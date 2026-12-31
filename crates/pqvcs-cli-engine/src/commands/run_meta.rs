@@ -1,4 +1,4 @@
-//! Local per-run metadata (`ord/run-meta/v1..v5`) and read-only active-lock
+//! Local per-run metadata (`ord/run-meta/v1..v6`) and read-only active-lock
 //! probing under `.ord/runs/<run_id>/`.
 //!
 //! Stores the optional human-readable task label (`-m` / `--message`), the
@@ -35,6 +35,9 @@ const METADATA_MAGIC_V4: &[u8] = b"ord/run-meta/v4\0";
 /// Magic header and version tag for v5 local run metadata (includes ephemeral isolated workspace ownership flag).
 const METADATA_MAGIC_V5: &[u8] = b"ord/run-meta/v5\0";
 
+/// Magic header and version tag for v6 local run metadata (includes optional blast-radius budget caps).
+const METADATA_MAGIC_V6: &[u8] = b"ord/run-meta/v6\0";
+
 /// Maximum UTF-8 byte length allowed for `ord agent -m / --message`.
 pub const MAX_RUN_MESSAGE_BYTES: usize = 4_096;
 
@@ -66,6 +69,12 @@ pub struct RunMetadata {
     pub discarded: bool,
     /// Whether the workspace named in `workspace_name` was provisioned as an ephemeral isolated workspace by `ord agent --isolated` (recorded in v5).
     pub ephemeral_workspace: bool,
+    /// Configured maximum changed files budget for this run (recorded in v6).
+    pub max_files: Option<u64>,
+    /// Configured maximum line-churn budget for this run (recorded in v6).
+    pub max_lines: Option<u64>,
+    /// Configured maximum diff byte-size budget for this run (recorded in v6).
+    pub max_bytes: Option<u64>,
 }
 
 /// Path to `.ord/runs/<run_id>/metadata`.
@@ -142,7 +151,7 @@ pub fn read_run_metadata(repo: &Repo, run: &[u8]) -> RunMetadata {
     decode_run_metadata(&bytes).unwrap_or_default()
 }
 
-/// Encodes [`RunMetadata`] into the bounded `ord/run-meta/v1..v5` binary format.
+/// Encodes [`RunMetadata`] into the bounded `ord/run-meta/v1..v6` binary format.
 ///
 /// If a command invocation has very large arguments that would exceed
 /// [`MAX_METADATA_FILE_BYTES`], trailing arguments are truncated cleanly so
@@ -152,7 +161,11 @@ pub fn encode_run_metadata(meta: &RunMetadata) -> Vec<u8> {
         .workspace_name
         .as_deref()
         .map(|ws| truncate_utf8_bytes(ws, MAX_WORKSPACE_NAME_BYTES));
-    let version: u8 = if meta.ephemeral_workspace {
+    let has_budget =
+        meta.max_files.is_some() || meta.max_lines.is_some() || meta.max_bytes.is_some();
+    let version: u8 = if has_budget {
+        6
+    } else if meta.ephemeral_workspace {
         5
     } else if meta.discarded {
         4
@@ -166,6 +179,7 @@ pub fn encode_run_metadata(meta: &RunMetadata) -> Vec<u8> {
 
     let mut out = Vec::with_capacity(128);
     out.extend_from_slice(match version {
+        6 => METADATA_MAGIC_V6,
         5 => METADATA_MAGIC_V5,
         4 => METADATA_MAGIC_V4,
         3 => METADATA_MAGIC_V3,
@@ -175,12 +189,17 @@ pub fn encode_run_metadata(meta: &RunMetadata) -> Vec<u8> {
 
     // Reserve space for trailing exit_code (5 bytes), optional v2 timeout fields
     // (1 + 1 + 8 = 10 bytes), optional v3 workspace_name (1 byte tag + optional 4 + len bytes),
-    // optional v4 discarded marker (1 byte), and optional v5 ephemeral_workspace flag (1 byte).
+    // optional v4 discarded marker (1 byte), optional v5 ephemeral_workspace flag (1 byte),
+    // and optional v6 blast-radius budget caps (3 * (1 + 8) = 27 bytes max).
     let ws_reserve = match ws_slice {
         Some(ws) => 1usize.saturating_add(4).saturating_add(ws.len()),
         None => 1,
     };
     let trailing_reserve: usize = match version {
+        6 => 15usize
+            .saturating_add(ws_reserve)
+            .saturating_add(2)
+            .saturating_add(27),
         5 => 15usize.saturating_add(ws_reserve).saturating_add(2),
         4 => 15usize.saturating_add(ws_reserve).saturating_add(1),
         3 => 15usize.saturating_add(ws_reserve),
@@ -272,16 +291,30 @@ pub fn encode_run_metadata(meta: &RunMetadata) -> Vec<u8> {
         out.push(u8::from(meta.ephemeral_workspace));
     }
 
+    if version >= 6 {
+        for opt in [meta.max_files, meta.max_lines, meta.max_bytes] {
+            match opt {
+                Some(val) => {
+                    out.push(1);
+                    out.extend_from_slice(&val.to_be_bytes());
+                }
+                None => out.push(0),
+            }
+        }
+    }
+
     out
 }
 
-/// Decodes bytes produced by [`encode_run_metadata`] (v1, v2, v3, v4, or v5),
+/// Decodes bytes produced by [`encode_run_metadata`] (v1..v6),
 /// rejecting any malformed, truncated, oversized, or trailing-garbage input.
 pub fn decode_run_metadata(bytes: &[u8]) -> Option<RunMetadata> {
     if bytes.len() > MAX_METADATA_FILE_BYTES {
         return None;
     }
-    let (mut rest, version) = if let Some(tail) = bytes.strip_prefix(METADATA_MAGIC_V5) {
+    let (mut rest, version) = if let Some(tail) = bytes.strip_prefix(METADATA_MAGIC_V6) {
+        (tail, 6u8)
+    } else if let Some(tail) = bytes.strip_prefix(METADATA_MAGIC_V5) {
         (tail, 5u8)
     } else if let Some(tail) = bytes.strip_prefix(METADATA_MAGIC_V4) {
         (tail, 4u8)
@@ -387,6 +420,20 @@ pub fn decode_run_metadata(bytes: &[u8]) -> Option<RunMetadata> {
         false
     };
 
+    let (max_files, max_lines, max_bytes) = if version >= 6 {
+        let mut vals = [None; 3];
+        for slot in &mut vals {
+            *slot = match take_u8(&mut rest)? {
+                0 => None,
+                1 => Some(take_u64(&mut rest)?),
+                _ => return None,
+            };
+        }
+        (vals[0], vals[1], vals[2])
+    } else {
+        (None, None, None)
+    };
+
     if !rest.is_empty() {
         return None;
     }
@@ -400,6 +447,9 @@ pub fn decode_run_metadata(bytes: &[u8]) -> Option<RunMetadata> {
         workspace_name,
         discarded,
         ephemeral_workspace,
+        max_files,
+        max_lines,
+        max_bytes,
     })
 }
 

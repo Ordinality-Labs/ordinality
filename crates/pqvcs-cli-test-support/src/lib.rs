@@ -12,22 +12,30 @@
 compile_error!(
     "pqvcs-cli-test-support is dev-only and must never be compiled into a release build"
 );
-
 pub mod fixture;
 mod fixture_built;
 mod fixture_snapshot;
+pub mod forge;
 pub mod git;
 pub mod git_in_process;
+mod git_run;
 pub mod lib_fixture;
 pub mod m9_support;
+mod output;
 mod parallel;
 pub mod reference;
 pub mod rng;
 mod test_dir;
 
+pub use output::{
+    assert_checked_action, assert_ok, checked_action, ok_output, run_ok, stderr, stdout, text,
+    trimmed_text,
+};
 pub use parallel::{panic_text, run_parallel, run_property_shard, workers, workers_from};
 pub use rng::Rng;
-pub use test_dir::{write_backdated, TestDir};
+#[cfg(unix)]
+pub use test_dir::write_executable;
+pub use test_dir::{snapshot_tree, snapshot_tree_if_exists, write_backdated, TestDir};
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -448,70 +456,6 @@ pub fn checked_args<S: std::fmt::Debug>(output: Output, args: &[S]) -> Vec<u8> {
     output.stdout
 }
 
-/// Asserts that `output` succeeded for `action` and returns its stdout bytes.
-pub fn checked_action(output: Output, action: &str) -> Vec<u8> {
-    assert!(
-        output.status.success(),
-        "{action}: status {:?}\nstdout: {}\nstderr: {}",
-        output.status,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    output.stdout
-}
-
-/// Asserts that `output` succeeded for `action`.
-pub fn assert_checked_action(output: &Output, action: &str) {
-    assert!(
-        output.status.success(),
-        "{action}: status {:?}, stderr {}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
-/// Asserts that `out` exited with code 0 and returns `out`.
-pub fn ok_output(out: Output) -> Output {
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "stderr: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    out
-}
-
-/// Asserts that `out` exited with code 0 for `command`, reporting stdout and stderr on failure.
-pub fn run_ok(out: Output, command: &str) {
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{command} failed\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-/// Lossily decodes `out.stdout` into an owned `String`.
-pub fn stdout(out: &Output) -> String {
-    String::from_utf8_lossy(&out.stdout).into_owned()
-}
-
-/// Lossily decodes `out.stderr` into an owned `String`.
-pub fn stderr(out: &Output) -> String {
-    String::from_utf8_lossy(&out.stderr).into_owned()
-}
-
-/// Lossily decodes `bytes` into an owned `String`.
-pub fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
-}
-
-/// Decodes UTF-8 `bytes` and trims leading and trailing whitespace.
-pub fn trimmed_text(bytes: &[u8]) -> String {
-    std::str::from_utf8(bytes).unwrap().trim().to_owned()
-}
-
 /// Loads and decodes a canonical object `T` from `repo`'s store.
 pub fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> T {
     T::decode(&repo.store().get(id).unwrap()).unwrap()
@@ -766,40 +710,39 @@ pub fn shard_indices_with_offset(
     (start..u64::from(total)).step_by(shards).collect()
 }
 
-/// Canonical remainder-rotation schedule for all 22 8-way sharded property
-/// modules in `crates/pqvcs-cli/tests/integration/*.rs`.
+/// Canonical remainder-rotation schedule for all 22 sharded property modules
+/// in `crates/pqvcs-cli/tests/integration/*.rs`.
 ///
-/// Each entry is `(module_name, default_cases, offset, uses_contiguous_range)`.
-/// Complementary offsets (`o` and `(o + 4) % 8`) ensure that when
-/// `default_cases % 8 == 4` (100 cases across 8 shards), remainder cases are
-/// distributed evenly across shards 0..7 rather than stacking on shards 0..3.
-pub const SHARDED_PROPERTY_SCHEDULE: &[(&str, u32, usize, bool)] = &[
+/// Each entry is `(module_name, default_cases, shards, offset, uses_contiguous_range)`.
+/// Complementary offsets (`o` and `(o + 4) % 8`) ensure remainder cases are
+/// distributed evenly across shards rather than stacking on shards 0..3.
+pub const SHARDED_PROPERTY_SCHEDULE: &[(&str, u32, usize, usize, bool)] = &[
     // Priority-100 Git subprocess-heavy modules (every shard gets 2 remainders)
-    ("prop_git_export", 100, 0, false),
-    ("prop_git_import", 100, 4, false),
-    ("prop_git_no_panic", 100, 2, true),
-    ("prop_git_smudge", 100, 6, false),
+    ("prop_git_export", 100, 8, 0, false),
+    ("prop_git_import", 100, 8, 4, false),
+    ("prop_git_no_panic", 100, 8, 2, true),
+    ("prop_git_smudge", 100, 8, 6, false),
     // Remaining cli_integration Git subprocess-heavy modules
-    ("prop_git_index", 100, 2, false),
-    ("prop_git_agent", 100, 6, false),
-    ("prop_git_clean", 100, 0, false),
-    ("prop_git_drift", 100, 4, false),
-    ("prop_git_ignore", 100, 1, false),
-    ("prop_git_objects", 100, 5, false),
-    ("prop_git_undo", 100, 3, false),
-    ("prop_git_verify", 100, 7, false),
-    ("prop_git_wc", 100, 1, false),
+    ("prop_git_index", 100, 8, 2, false),
+    ("prop_git_agent", 100, 8, 6, false),
+    ("prop_git_clean", 100, 8, 0, false),
+    ("prop_git_drift", 100, 8, 4, false),
+    ("prop_git_ignore", 100, 8, 1, false),
+    ("prop_git_objects", 100, 8, 5, false),
+    ("prop_git_undo", 100, 8, 3, false),
+    ("prop_git_verify", 100, 8, 7, false),
+    ("prop_git_wc", 100, 8, 1, false),
     // backend_integration + cli_integration ord property modules
-    ("backend_prop_no_panic", 100, 5, true),
-    ("prop_roundtrip", 100, 0, false),
-    ("prop_unmaterialized", 100, 4, false),
-    ("prop_undo", 100, 2, false),
-    ("prop_undo_run", 100, 6, false),
-    ("prop_verify", 100, 3, false),
-    ("prop_no_escape", 256, 7, false),
+    ("backend_prop_no_panic", 100, 8, 5, true),
+    ("prop_roundtrip", 100, 8, 0, false),
+    ("prop_unmaterialized", 100, 8, 4, false),
+    ("prop_undo", 100, 8, 2, false),
+    ("prop_undo_run", 100, 16, 6, false),
+    ("prop_verify", 100, 8, 3, false),
+    ("prop_no_escape", 256, 8, 7, false),
     // fault_integration modules (paired 0/4)
-    ("backend_prop_git_crash", 100, 0, false),
-    ("prop_checkout_safety", 100, 4, false),
+    ("backend_prop_git_crash", 100, 8, 0, false),
+    ("prop_checkout_safety", 100, 8, 4, false),
 ];
 
 /// Returns the configured remainder-rotation offset for a sharded property
@@ -807,8 +750,8 @@ pub const SHARDED_PROPERTY_SCHEDULE: &[(&str, u32, usize, bool)] = &[
 pub fn shard_offset(module: &str) -> usize {
     SHARDED_PROPERTY_SCHEDULE
         .iter()
-        .find(|&&(name, _, _, _)| name == module)
-        .map(|&(_, _, offset, _)| offset)
+        .find(|&&(name, _, _, _, _)| name == module)
+        .map(|&(_, _, _, offset, _)| offset)
         .unwrap_or_else(|| panic!("unknown sharded property module: {module}"))
 }
 

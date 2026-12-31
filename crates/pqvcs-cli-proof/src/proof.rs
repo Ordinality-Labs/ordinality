@@ -1424,17 +1424,6 @@ fn changed_path_shape_error(path: &[u8]) -> Option<&'static str> {
     None
 }
 
-fn folded_path_key(path: &[u8], folding: NameFolding) -> Vec<u8> {
-    let mut out = Vec::with_capacity(path.len());
-    for (index, segment) in path.split(|byte| *byte == b'/').enumerate() {
-        if index != 0 {
-            out.push(b'/');
-        }
-        out.extend_from_slice(&folding.key(segment));
-    }
-    out
-}
-
 /// Returns the exact byte-wise sorted changed paths after validating the
 /// producer-side repository-relative shape. This deliberately does not rewrite
 /// separators or other bytes: signed and POSIX byte names remain literal.
@@ -1449,7 +1438,7 @@ fn canonical_changed_paths(
             return Err(ProofSnapshotError::NonCanonicalChangedPath(reason));
         }
         if folding.any() {
-            let key = folded_path_key(path, folding);
+            let key = folding.path_key(path);
             folded.entry(key).or_insert_with(Vec::new).push(targets);
         }
         paths.push(path.clone());
@@ -1487,7 +1476,7 @@ fn object_format_name(format: ObjectFormat) -> &'static [u8] {
     }
 }
 
-mod git_bridge;
+pub(crate) mod git_bridge;
 use git_bridge::{observe_git, resolve_git_and_config_read_only};
 
 /// Captures a typed proof snapshot from an already computed scan.

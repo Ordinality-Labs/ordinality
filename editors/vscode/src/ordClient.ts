@@ -5,26 +5,20 @@ import * as path from "node:path";
 import { promisify } from "node:util";
 import * as opsArgs from "./opsArgs";
 export { resolveExecInvocation } from "./opsArgs";
+import { buildLogArgs, type LogQueryOptions } from "./logArgs";
+export type { LogQueryOptions } from "./logArgs";
 import {
-  buildGitFetchArgs,
-  buildGitPushArgs,
-  buildPrCheckArgs,
-  buildPrCheckoutArgs,
-  buildPrCommentsArgs,
-  buildPrCreateArgs,
-  buildPrListArgs,
-  buildPrReadyArgs,
-  buildPrStackStatusArgs,
-  buildPrSyncArgs,
-  buildPrViewArgs,
-  buildPullArgs,
-  GitFetchOptions,
-  GitPushOptions,
-  PrCheckOptions,
-  PrCreateOptions,
-  PrSyncOptions,
-  PrViewOptions,
-  PullOptions,
+  classifyFileShowExecError,
+  isAbsentConflictSideError,
+  OrdClientError,
+} from "./ordClientErrors";
+export { OrdClientError } from "./ordClientErrors";
+import {
+  buildGitFetchArgs, buildGitPushArgs, buildPrCheckArgs, buildPrCheckoutArgs,
+  buildPrCommentsArgs, buildPrCreateArgs, buildPrListArgs, buildPrReadyArgs,
+  buildPrStackStatusArgs, buildPrSyncArgs, buildPrViewArgs, buildPullArgs,
+  GitFetchOptions, GitPushOptions, PrCheckOptions, PrCreateOptions,
+  PrSyncOptions, PrViewOptions, PullOptions,
 } from "./remoteArgs";
 import {
   validateDescribeData,
@@ -95,26 +89,6 @@ import {
 } from "./types";
 
 const execFileAsync = promisify(execFile);
-
-export class OrdClientError extends Error {
-  public readonly kind: string;
-  public readonly hint?: string;
-  public readonly command: string;
-
-  constructor(command: string, kind: string, message: string, hint?: string) {
-    super(message);
-    this.name = "OrdClientError";
-    this.command = command;
-    this.kind = kind;
-    this.hint = hint;
-  }
-
-  public formatForUser(): string {
-    return this.hint
-      ? `ord ${this.command} [${this.kind}]: ${this.message} (Hint: ${this.hint})`
-      : `ord ${this.command} [${this.kind}]: ${this.message}`;
-  }
-}
 
 const protocolValidationError = (
   command: string,
@@ -306,6 +280,7 @@ export class OrdClient {
   }
 
   public async fileShow(relPath: string, revision = "@-"): Promise<string> {
+    const label = "file show";
     const fullArgs = [
       "-C",
       this.repoDir,
@@ -326,8 +301,12 @@ export class OrdClient {
         env: this.env ?? process.env,
       });
       return stdout;
-    } catch {
-      return "";
+    } catch (err: unknown) {
+      const classified = classifyFileShowExecError(err, this.executablePath);
+      if (classified === null) {
+        return "";
+      }
+      throw classified;
     }
   }
 
@@ -335,8 +314,15 @@ export class OrdClient {
     return this.callJson<StatusData>(["status", "--no-snapshot"], options);
   }
 
-  public log(limit = 50): Promise<LogData> {
-    return this.callJson<LogData>(["log", "--all", "-n", String(limit)]);
+  public log(
+    limitOrOptions: number | LogQueryOptions = 50,
+    callOptions?: CallJsonOptions
+  ): Promise<LogData> {
+    const opts =
+      typeof limitOrOptions === "object"
+        ? { signal: limitOrOptions.signal ?? callOptions?.signal, timeoutMs: limitOrOptions.timeoutMs ?? callOptions?.timeoutMs }
+        : callOptions;
+    return this.callJson<LogData>(buildLogArgs(limitOrOptions), opts);
   }
 
   public blame(relPath: string, options?: CallJsonOptions): Promise<BlameData> {
@@ -688,8 +674,11 @@ export class OrdClient {
         return fs.readFileSync(destPath, "utf8");
       }
       return "";
-    } catch {
-      return "";
+    } catch (err: unknown) {
+      if (isAbsentConflictSideError(err)) {
+        return "";
+      }
+      throw err;
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -697,14 +686,14 @@ export class OrdClient {
 
   public show(
     revision: string,
-    options?: { stat?: boolean }
+    options?: { stat?: boolean } & CallJsonOptions,
+    callOptions?: CallJsonOptions
   ): Promise<ShowData> {
-    const args = ["show"];
-    if (options?.stat) {
-      args.push("--stat");
-    }
-    args.push("--", revision);
-    return this.callJson<ShowData>(args);
+    const args = options?.stat ? ["show", "--stat", "--", revision] : ["show", "--", revision];
+    const signal = options?.signal ?? callOptions?.signal;
+    const timeoutMs = options?.timeoutMs ?? callOptions?.timeoutMs;
+    const merged = signal !== undefined || timeoutMs !== undefined ? { signal, timeoutMs } : callOptions;
+    return this.callJson<ShowData>(args, merged);
   }
 
   public opLog(limit = 50): Promise<OpLogData> {

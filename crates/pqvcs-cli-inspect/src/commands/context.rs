@@ -6,14 +6,14 @@
 //! either a bounded `ordinality.cli.v1` JSON packet or a concise human summary.
 
 use std::collections::BTreeSet;
-
-use clap::{Args, ValueEnum};
+use std::path::PathBuf;
 
 use super::RunContext;
 use crate::error::CliError;
 use crate::repo::LockMode;
 
 mod budget;
+mod budget_write;
 mod collect;
 mod collect_sections;
 mod render;
@@ -26,7 +26,7 @@ const MIN_MAX_BYTES: usize = 512;
 pub(crate) const DEFAULT_LOG_LIMIT: usize = 10;
 
 /// Selectable sections of `ord context`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum ContextSection {
     /// Working-copy status, conflicts, rescues, Git state, and warnings.
     Status,
@@ -55,34 +55,18 @@ impl ContextSection {
 }
 
 /// Arguments of `ord context`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct ContextArgs {
     /// Maximum JSON output size in bytes (default 65536).
-    #[arg(
-        long = "max-bytes",
-        value_name = "BYTES",
-        default_value_t = DEFAULT_MAX_BYTES,
-        value_parser = parse_max_bytes
-    )]
     pub(crate) max_bytes: usize,
     /// Maximum number of recent revisions to include in the `log` section (default 10).
-    #[arg(
-        long = "log-limit",
-        value_name = "N",
-        default_value_t = DEFAULT_LOG_LIMIT
-    )]
     pub(crate) log_limit: usize,
     /// Restrict output to specific sections (repeatable or comma-separated; defaults to all).
-    #[arg(
-        long = "section",
-        value_enum,
-        value_name = "SECTION",
-        value_delimiter = ','
-    )]
     pub(crate) sections: Vec<ContextSection>,
     /// Resolve agent guardrails with this named profile active.
-    #[arg(long = "profile", value_name = "NAME")]
     pub(crate) profile: Option<String>,
+    /// Limit status and diffstat output to these file or directory paths (repeatable).
+    pub(crate) paths: Vec<PathBuf>,
 }
 
 impl Default for ContextArgs {
@@ -92,6 +76,7 @@ impl Default for ContextArgs {
             log_limit: DEFAULT_LOG_LIMIT,
             sections: Vec::new(),
             profile: None,
+            paths: Vec::new(),
         }
     }
 }
@@ -129,4 +114,89 @@ pub fn context(args: &ContextArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let text = render::render_context_text(&packet, ctx.presentation().style());
     ctx.print_human(&text)
+}
+
+impl clap::ValueEnum for ContextSection {
+    fn value_variants<'a>() -> &'a [Self] {
+        &[
+            Self::Status,
+            Self::Diffstat,
+            Self::Branches,
+            Self::Log,
+            Self::Agent,
+            Self::Workspaces,
+        ]
+    }
+
+    fn to_possible_value(&self) -> Option<clap::builder::PossibleValue> {
+        Some(match self {
+            Self::Status => clap::builder::PossibleValue::new("status")
+                .help("Working-copy status, conflicts, rescues, Git state, and warnings"),
+            Self::Diffstat => clap::builder::PossibleValue::new("diffstat")
+                .help("Per-file diffstat line counts for the working copy (without unified hunks)"),
+            Self::Branches => clap::builder::PossibleValue::new("branches")
+                .help("Active branch, branch stack, and local branches summary"),
+            Self::Log => clap::builder::PossibleValue::new("log")
+                .help("Recent revision summaries walking back from `@`"),
+            Self::Agent => clap::builder::PossibleValue::new("agent")
+                .help("Active `ord agent` run identity and resolved guardrail policy"),
+            Self::Workspaces => {
+                clap::builder::PossibleValue::new("workspaces").help("Sibling workspace summaries")
+            }
+        })
+    }
+}
+
+impl clap::Args for ContextArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            clap::Arg::new("max_bytes")
+                .value_parser(clap::builder::ValueParser::new(parse_max_bytes))
+                .long("max-bytes")
+                .value_name("BYTES")
+                .default_value({
+                    static DEFAULT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+                    DEFAULT
+                        .get_or_init(|| (DEFAULT_MAX_BYTES).to_string())
+                        .as_str()
+                })
+                .help("Maximum JSON output size in bytes (default 65536)"),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::usize_arg("log_limit").long("log-limit").value_name("N").default_value({ static DEFAULT: std::sync::OnceLock<String> = std::sync::OnceLock::new(); DEFAULT.get_or_init(|| (DEFAULT_LOG_LIMIT).to_string()).as_str() }).help("Maximum number of recent revisions to include in the `log` section (default 10)"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::value_enums::<ContextSection>("sections").long("section").value_name("SECTION").value_delimiter(',').help("Restrict output to specific sections (repeatable or comma-separated; defaults to all)"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("profile")
+                .long("profile")
+                .value_name("NAME")
+                .help("Resolve agent guardrails with this named profile active"),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::paths("paths").long("path").value_name("PATH").help("Limit status and diffstat output to these file or directory paths (repeatable)"));
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for ContextArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            max_bytes: pqvcs_cli_runtime::cli_args::take_req(matches, "max_bytes")?,
+            log_limit: pqvcs_cli_runtime::cli_args::take_req(matches, "log_limit")?,
+            sections: pqvcs_cli_runtime::cli_args::take_vec(matches, "sections")?,
+            profile: pqvcs_cli_runtime::cli_args::take_opt(matches, "profile")?,
+            paths: pqvcs_cli_runtime::cli_args::take_vec(matches, "paths")?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }

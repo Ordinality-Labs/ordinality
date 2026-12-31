@@ -39,8 +39,7 @@ use pqvcs_hosted_net::{
     ServiceConfig, ServiceHandler, TransportError,
 };
 use pqvcs_hosted_service::admission::{
-    ControlCredential, FixtureControlDomain, PinnedApprovalKeys, ScopedServiceAdmission,
-    SignedRevisionInputs,
+    ControlCredential, FixtureControlDomain, PinnedApprovalKeys, SignedRevisionInputs,
 };
 use pqvcs_hosted_service::daemon_backup::{
     encode_bytes_field, encode_key_field, encode_request as encode_backup_request,
@@ -1891,7 +1890,9 @@ fn run(config_path: &Path) -> Result<(), String> {
         })?;
     let domain = FixtureControlDomain::new(fixed_hex::<16>(admission_config, "fixtureDomainHex")?)
         .map_err(|error| format!("ERR_M8_SERVICE_CONFIG: fixture domain {}", error.code()))?;
-    let admission: ScopedServiceAdmission = m8_service_ext::admit(&inputs, domain, &base, &config)?;
+    let tenant_id = fixed_hex::<16>(admission_config, "tenantIdHex")?;
+    let (admission, license_reload) =
+        m8_service_ext::admit_for_run(&inputs, domain, &base, &config, tenant_id)?;
     let time = object(admission_config, "trustedTime")?;
     let trusted_time_hi_ms = integer(time, "hiMs")?;
     let trusted_time = TimeIntervalMs::new(integer(time, "loMs")?, trusted_time_hi_ms)
@@ -1900,18 +1901,17 @@ fn run(config_path: &Path) -> Result<(), String> {
         array(admission_config, "revokedSignerKeyIdsHex")?,
         "revokedSignerKeyIdsHex[]",
     )?;
-    let build_digest = if admission_config.get("buildDigestHex").is_some() {
-        Some(fixed_hex::<48>(admission_config, "buildDigestHex")?)
-    } else {
-        None
-    };
+    let build_digest = admission_config
+        .get("buildDigestHex")
+        .map(|_| fixed_hex::<48>(admission_config, "buildDigestHex"))
+        .transpose()?;
     let shared_configured_scopes = SharedConfiguredScopes::new(configured_scopes.clone());
     let shared_scope_digests = SharedScopeDigests::from_configured_scopes(&configured_scopes)
         .map_err(|_| "ERR_M8_SERVICE_CONFIG: mutation gate configured scopes".to_owned())?;
     let provider = ControlPlaneAdmissionProvider {
         service: Arc::clone(&control_plane),
         credential: ControlCredential::IsolatedFixture(domain),
-        tenant_id: fixed_hex::<16>(admission_config, "tenantIdHex")?,
+        tenant_id,
         terms_revision: inputs.revision(),
         terms_digest: inputs.terms_digest(),
         build_digest,
@@ -2286,7 +2286,6 @@ fn run(config_path: &Path) -> Result<(), String> {
         ControlPlaneScopeExtractor,
         mutation_gate,
     );
-
     let listener = EncryptedIntakeListener::bind(tls_config, dispatcher)
         .map_err(|_| "ERR_M8_SERVICE_PREREQUISITE: TLS listener bind".to_owned())?;
     let reloader = ConfigReloader::new(
@@ -2298,7 +2297,8 @@ fn run(config_path: &Path) -> Result<(), String> {
         shared_scope_digests,
         control_plane,
         initial_enrolled_scopes,
-    );
+    )
+    .with_license_reload(license_reload);
     let _watcher = spawn_config_watcher(reloader, DEFAULT_POLL_INTERVAL, true)?;
     listener
         .serve_until(&CancellationToken::new())

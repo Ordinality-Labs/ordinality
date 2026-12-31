@@ -1,10 +1,9 @@
-//! `ord workspace {add, list, root, rename, remove, forget, prune, update-stale}`:
+//! `ord workspace {add, list, root, resolve, rename, remove, forget, prune, update-stale}`:
 //! native multi-workspace management and linked Git worktree colocation.
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-use clap::{Args, Subcommand};
 use pqvcs_cli_core::workspace_registry;
 use pqvcs_cli_engine::commands::workspace::{create_workspace, CreateWorkspaceOptions};
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -20,7 +19,7 @@ use super::save::print_snapshot_warnings;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
-use crate::json::{self, Json};
+use crate::json;
 use crate::ops::record;
 use crate::repo::{LockMode, Repo};
 use crate::term::{format_timestamp, shortest_unique_prefixes, Style, MIN_UNIQUE_PREFIX};
@@ -29,9 +28,10 @@ use crate::wc::checkout;
 pub use super::workspace_lifecycle::{
     WorkspacePruneArgs, WorkspaceRemoveArgs, WorkspaceRenameArgs, WorkspaceRootArgs,
 };
+pub use super::workspace_resolve::WorkspaceResolveArgs;
 
 /// Subcommands of `ord workspace`.
-#[derive(Debug, Subcommand)]
+#[derive(Debug)]
 pub enum WorkspaceCommand {
     /// Add a new secondary workspace (and linked Git worktree when colocated).
     Add(WorkspaceAddArgs),
@@ -39,6 +39,8 @@ pub enum WorkspaceCommand {
     List(WorkspaceListArgs),
     /// Print the root directory path of the current or named workspace.
     Root(WorkspaceRootArgs),
+    /// Resolve a single workspace's path, availability, and staleness in O(1) (read-only).
+    Resolve(WorkspaceResolveArgs),
     /// Rename a secondary workspace in the View, local registry, and workspace pointer.
     Rename(WorkspaceRenameArgs),
     /// Remove a secondary workspace directory, registry entry, and View entry.
@@ -52,37 +54,32 @@ pub enum WorkspaceCommand {
 }
 
 /// Arguments of `ord workspace add`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct WorkspaceAddArgs {
     /// Directory path for the new workspace (or an existing linked Git worktree).
-    #[arg(value_name = "PATH")]
     pub path: PathBuf,
     /// Name for the workspace (defaults to the directory basename).
-    #[arg(long, value_name = "NAME")]
     pub name: Option<String>,
     /// Revision to base the new workspace on (defaults to `@-`, or the initial root).
-    #[arg(short = 'r', long = "revision", value_name = "REV")]
     pub revision: Option<String>,
 }
 
 /// Arguments of `ord workspace list`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct WorkspaceListArgs {
     /// Inspect active agent runs, dirty counts, conflicts, and stale state for each workspace (read-only).
-    #[arg(long)]
     pub status: bool,
 }
 
 /// Arguments of `ord workspace forget`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct WorkspaceForgetArgs {
     /// Name of the secondary workspace to forget.
-    #[arg(value_name = "NAME")]
     pub name: String,
 }
 
 /// Arguments of `ord workspace update-stale`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct WorkspaceUpdateStaleArgs {}
 
 /// Dispatches an `ord workspace` subcommand.
@@ -92,6 +89,7 @@ pub fn workspace(command: &WorkspaceCommand, ctx: &RunContext) -> Result<(), Cli
         WorkspaceCommand::Add(args) => add(args, ctx),
         WorkspaceCommand::List(args) => list(args, ctx),
         WorkspaceCommand::Root(args) => super::workspace_lifecycle::root(args, ctx),
+        WorkspaceCommand::Resolve(args) => super::workspace_resolve::resolve(args, ctx),
         WorkspaceCommand::Rename(args) => super::workspace_lifecycle::rename(args, ctx),
         WorkspaceCommand::Remove(args) => super::workspace_lifecycle::remove(args, ctx),
         WorkspaceCommand::Forget(args) => forget(args, ctx),
@@ -143,21 +141,20 @@ fn add(args: &WorkspaceAddArgs, ctx: &RunContext) -> Result<(), CliError> {
     let new_rev = created.revision;
     let op = created.op;
     let rev_hex = hex::encode(new_rev.digest());
-    let output = if ctx.is_json() {
-        json::success(
-            "workspace add",
-            Json::Object(vec![
-                ("name", Json::text(created.name)),
-                ("path", Json::text(created.root.display().to_string())),
-                ("change_id", Json::text(change_id)),
-                ("revision", Json::text(format_object_id(&new_rev))),
-                ("git_worktree", Json::Bool(created.git_worktree)),
-                ("operation", Json::text(format_object_id(&op))),
-            ]),
-        )
+    let write_res = if ctx.is_json() {
+        json::print_success_stream(ctx, "workspace add", |w| {
+            w.object(|o| {
+                o.field_str("name", &created.name);
+                o.field_str("path", &created.root.display().to_string());
+                o.field_str("change_id", &change_id);
+                o.field_str("revision", &format_object_id(&new_rev));
+                o.field_bool("git_worktree", created.git_worktree);
+                o.field_str("operation", &format_object_id(&op));
+            });
+        })
     } else {
         let style = ctx.presentation().style();
-        format!(
+        let output = format!(
             "{} workspace {} at {} ({} {})\n",
             style.ok("added"),
             style.branch_badge(&escape(created.name.as_bytes())),
@@ -172,11 +169,7 @@ fn add(args: &WorkspaceAddArgs, ctx: &RunContext) -> Result<(), CliError> {
                 MIN_UNIQUE_PREFIX,
                 Style::revision_id_unique,
             ),
-        )
-    };
-    let write_res = if ctx.is_json() {
-        ctx.write_stdout(&output)
-    } else {
+        );
         ctx.print_human(&output)
     };
     write_res
@@ -192,10 +185,11 @@ fn list(args: &WorkspaceListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let idx = super::open_index_read_only(&repo)?;
     let Some(view_id) = idx.current_view() else {
         if ctx.is_json() {
-            return ctx.write_stdout(&json::success(
-                "workspace list",
-                Json::Object(vec![("workspaces", Json::Array(Vec::new()))]),
-            ));
+            return json::print_success_stream(ctx, "workspace list", |w| {
+                w.object(|o| {
+                    o.field_array("workspaces", |_| {});
+                });
+            });
         }
         return Ok(());
     };
@@ -223,18 +217,23 @@ fn list(args: &WorkspaceListArgs, ctx: &RunContext) -> Result<(), CliError> {
         let mut items = Vec::with_capacity(entries.len());
         for (name, rev, current) in &entries {
             let change = load_change(&repo, rev)?;
-            items.push(Json::Object(vec![
-                ("name", Json::text(name.clone())),
-                ("current", Json::Bool(*current)),
-                ("change_id", Json::text(change.id.render())),
-                ("revision", Json::text(format_object_id(rev))),
-                ("description", Json::text(escape(&change.description))),
-            ]));
+            items.push((name.as_str(), *current, change, rev));
         }
-        return ctx.write_stdout(&json::success(
-            "workspace list",
-            Json::Object(vec![("workspaces", Json::Array(items))]),
-        ));
+        return json::print_success_stream(ctx, "workspace list", |w| {
+            w.object(|o| {
+                o.field_array("workspaces", |a| {
+                    for (name, current, change, rev) in &items {
+                        a.object(|item| {
+                            item.field_str("name", name);
+                            item.field_bool("current", *current);
+                            item.field_str("change_id", &change.id.render());
+                            item.field_str("revision", &format_object_id(rev));
+                            item.field_str("description", &escape(&change.description));
+                        });
+                    }
+                });
+            });
+        });
     }
 
     let mut rows = Vec::with_capacity(entries.len());
@@ -335,25 +334,20 @@ fn forget(args: &WorkspaceForgetArgs, ctx: &RunContext) -> Result<(), CliError> 
     )?;
     let _ = workspace_registry::remove_workspace_root(repo.dir(), &args.name);
 
-    let output = if ctx.is_json() {
-        json::success(
-            "workspace forget",
-            Json::Object(vec![
-                ("name", Json::text(args.name.clone())),
-                ("operation", Json::text(format_object_id(&op))),
-            ]),
-        )
+    let write_res = if ctx.is_json() {
+        json::print_success_stream(ctx, "workspace forget", |w| {
+            w.object(|o| {
+                o.field_str("name", &args.name);
+                o.field_str("operation", &format_object_id(&op));
+            });
+        })
     } else {
         let style = ctx.presentation().style();
-        format!(
+        let output = format!(
             "{} workspace {}\n",
             style.ok("forgot"),
             style.branch_badge(&escape(args.name.as_bytes())),
-        )
-    };
-    let write_res = if ctx.is_json() {
-        ctx.write_stdout(&output)
-    } else {
+        );
         ctx.print_human(&output)
     };
     write_res
@@ -396,27 +390,30 @@ fn update_stale(_args: &WorkspaceUpdateStaleArgs, ctx: &RunContext) -> Result<()
             None => empty_tree,
         };
         let to_tree = load_change(&repo, &target_rev)?.tree;
-        checkout::begin(&repo, &from_tree, &to_tree)?;
-        checkout::checkout(&repo, &mut idx, &signer, &from_tree, &to_tree)?;
+        if from_tree != to_tree {
+            checkout::begin(&repo, &from_tree, &to_tree)?;
+            let _ = checkout::checkout_with_state(
+                &repo, &mut idx, &signer, &from_tree, &to_tree, None, None,
+            )?;
+        }
         repo.write_wc_rev(&target_rev)?;
     }
 
     let target_change = load_change(&repo, &target_rev)?;
-    let output = if ctx.is_json() {
-        json::success(
-            "workspace update-stale",
-            Json::Object(vec![
-                ("workspace", Json::text(repo.workspace_name().to_owned())),
-                ("updated", Json::Bool(updated)),
-                ("change_id", Json::text(target_change.id.render())),
-                ("revision", Json::text(format_object_id(&target_rev))),
-            ]),
-        )
+    if ctx.is_json() {
+        json::print_success_stream(ctx, "workspace update-stale", |w| {
+            w.object(|o| {
+                o.field_str("workspace", repo.workspace_name());
+                o.field_bool("updated", updated);
+                o.field_str("change_id", &target_change.id.render());
+                o.field_str("revision", &format_object_id(&target_rev));
+            });
+        })
     } else if updated {
         let style = ctx.presentation().style();
         let change_id = target_change.id.render();
         let rev_hex = hex::encode(target_rev.digest());
-        format!(
+        let output = format!(
             "{} workspace {} to {} {}\n",
             style.ok("updated"),
             style.branch_badge(&escape(repo.workspace_name().as_bytes())),
@@ -430,18 +427,15 @@ fn update_stale(_args: &WorkspaceUpdateStaleArgs, ctx: &RunContext) -> Result<()
                 MIN_UNIQUE_PREFIX,
                 Style::revision_id_unique,
             ),
-        )
+        );
+        ctx.print_human(&output)
     } else {
         let style = ctx.presentation().style();
-        format!(
+        let output = format!(
             "workspace {} is {}\n",
             style.branch_badge(&escape(repo.workspace_name().as_bytes())),
             style.dim("already up to date"),
-        )
-    };
-    if ctx.is_json() {
-        ctx.write_stdout(&output)
-    } else {
+        );
         ctx.print_human(&output)
     }
 }
@@ -456,4 +450,268 @@ fn load_change(repo: &Repo, id: &ObjectId) -> Result<Change, CliError> {
 
 fn format_object_id(id: &ObjectId) -> String {
     format!("{}:{}", id.alg().name(), hex::encode(id.digest()))
+}
+
+impl clap::Subcommand for WorkspaceCommand {
+    fn augment_subcommands(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.subcommand(<WorkspaceAddArgs as clap::Args>::augment_args(
+            clap::Command::new("add")
+                .about("Add a new secondary workspace (and linked Git worktree when colocated)"),
+        ));
+        cmd = cmd.subcommand(<WorkspaceListArgs as clap::Args>::augment_args(
+            clap::Command::new("list").about("List workspaces tracked in the repository View"),
+        ));
+        cmd = cmd.subcommand(<WorkspaceRootArgs as clap::Args>::augment_args(
+            clap::Command::new("root")
+                .about("Print the root directory path of the current or named workspace"),
+        ));
+        cmd = cmd.subcommand(<WorkspaceResolveArgs as clap::Args>::augment_args(clap::Command::new("resolve").about("Resolve a single workspace's path, availability, and staleness in O(1) (read-only)")));
+        cmd = cmd.subcommand(<WorkspaceRenameArgs as clap::Args>::augment_args(
+            clap::Command::new("rename").about(
+                "Rename a secondary workspace in the View, local registry, and workspace pointer",
+            ),
+        ));
+        cmd = cmd.subcommand(<WorkspaceRemoveArgs as clap::Args>::augment_args(
+            clap::Command::new("remove")
+                .about("Remove a secondary workspace directory, registry entry, and View entry"),
+        ));
+        cmd = cmd.subcommand(<WorkspaceForgetArgs as clap::Args>::augment_args(
+            clap::Command::new("forget")
+                .about("Stop tracking a secondary workspace in the repository View"),
+        ));
+        cmd = cmd.subcommand(<WorkspacePruneArgs as clap::Args>::augment_args(
+            clap::Command::new("prune").about(
+                "Prune stale secondary workspaces whose directories no longer exist on disk",
+            ),
+        ));
+        cmd = cmd.subcommand(<WorkspaceUpdateStaleArgs as clap::Args>::augment_args(
+            clap::Command::new("update-stale").about(
+                "Update a stale workspace working copy to match its current revision in the View",
+            ),
+        ));
+        cmd
+    }
+
+    fn augment_subcommands_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_subcommands(cmd)
+    }
+
+    fn has_subcommand(name: &str) -> bool {
+        matches!(
+            name,
+            "add"
+                | "list"
+                | "root"
+                | "resolve"
+                | "rename"
+                | "remove"
+                | "forget"
+                | "prune"
+                | "update-stale"
+        )
+    }
+}
+
+impl clap::FromArgMatches for WorkspaceCommand {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        let Some((name, mut sub_matches)) = matches.remove_subcommand() else {
+            return Err(pqvcs_cli_runtime::cli_args::missing_subcommand());
+        };
+        let _ = &mut sub_matches;
+        match name.as_str() {
+            "add" => Ok(Self::Add(
+                <WorkspaceAddArgs as clap::FromArgMatches>::from_arg_matches_mut(&mut sub_matches)?,
+            )),
+            "list" => Ok(Self::List(
+                <WorkspaceListArgs as clap::FromArgMatches>::from_arg_matches_mut(
+                    &mut sub_matches,
+                )?,
+            )),
+            "root" => Ok(Self::Root(
+                <WorkspaceRootArgs as clap::FromArgMatches>::from_arg_matches_mut(
+                    &mut sub_matches,
+                )?,
+            )),
+            "resolve" => Ok(Self::Resolve(
+                <WorkspaceResolveArgs as clap::FromArgMatches>::from_arg_matches_mut(
+                    &mut sub_matches,
+                )?,
+            )),
+            "rename" => Ok(Self::Rename(
+                <WorkspaceRenameArgs as clap::FromArgMatches>::from_arg_matches_mut(
+                    &mut sub_matches,
+                )?,
+            )),
+            "remove" => Ok(Self::Remove(
+                <WorkspaceRemoveArgs as clap::FromArgMatches>::from_arg_matches_mut(
+                    &mut sub_matches,
+                )?,
+            )),
+            "forget" => Ok(Self::Forget(
+                <WorkspaceForgetArgs as clap::FromArgMatches>::from_arg_matches_mut(
+                    &mut sub_matches,
+                )?,
+            )),
+            "prune" => Ok(Self::Prune(
+                <WorkspacePruneArgs as clap::FromArgMatches>::from_arg_matches_mut(
+                    &mut sub_matches,
+                )?,
+            )),
+            "update-stale" => Ok(Self::UpdateStale(
+                <WorkspaceUpdateStaleArgs as clap::FromArgMatches>::from_arg_matches_mut(
+                    &mut sub_matches,
+                )?,
+            )),
+            _ => Err(pqvcs_cli_runtime::cli_args::unknown_subcommand(&name)),
+        }
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Args for WorkspaceAddArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::path("path")
+                .required(true)
+                .value_name("PATH")
+                .help("Directory path for the new workspace (or an existing linked Git worktree)"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("name")
+                .long("name")
+                .value_name("NAME")
+                .help("Name for the workspace (defaults to the directory basename)"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("revision")
+                .short('r')
+                .long("revision")
+                .value_name("REV")
+                .help(
+                    "Revision to base the new workspace on (defaults to `@-`, or the initial root)",
+                ),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for WorkspaceAddArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            path: pqvcs_cli_runtime::cli_args::take_req(matches, "path")?,
+            name: pqvcs_cli_runtime::cli_args::take_opt(matches, "name")?,
+            revision: pqvcs_cli_runtime::cli_args::take_opt(matches, "revision")?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Args for WorkspaceListArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("status").long("status").help("Inspect active agent runs, dirty counts, conflicts, and stale state for each workspace (read-only)"));
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for WorkspaceListArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            status: pqvcs_cli_runtime::cli_args::take_flag(matches, "status"),
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Args for WorkspaceForgetArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("name")
+                .required(true)
+                .value_name("NAME")
+                .help("Name of the secondary workspace to forget"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for WorkspaceForgetArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            name: pqvcs_cli_runtime::cli_args::take_req(matches, "name")?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Args for WorkspaceUpdateStaleArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for WorkspaceUpdateStaleArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(_matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {})
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }

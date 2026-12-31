@@ -6,7 +6,6 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use crate::wc::scan::{scan_revision_with_store, scan_revision_with_store_and_context};
-use clap::Args;
 use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::helpers::load_view;
@@ -34,13 +33,11 @@ use super::{bytes_to_json_str, join_names};
 use crate::json;
 
 /// Arguments of `ord file untrack`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct FileUntrackArgs {
     /// Preview which tracked ignored paths would be untracked without modifying the repository.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Tracked ignored paths (files or directories) to stop tracking while keeping them on disk.
-    #[arg(required = true, value_name = "PATH")]
     pub paths: Vec<PathBuf>,
 }
 
@@ -90,6 +87,7 @@ pub fn untrack(args: &FileUntrackArgs, ctx: &RunContext) -> Result<(), CliError>
     let mut tree_cache = TreeCache::new(&batch);
     tree_cache.load_local_stats(&repo);
     let new_tree = tree_cache.splice_into(&batch, &current.tree, &patches)?;
+    let new_tree_stats = tree_cache.cached_root_stats(&new_tree);
     let dirty_stats = tree_cache.take_dirty_stats();
     drop(tree_cache);
 
@@ -154,10 +152,17 @@ pub fn untrack(args: &FileUntrackArgs, ctx: &RunContext) -> Result<(), CliError>
 
     // Update WcState after the oplog is durable so subsequent scans see the
     // paths as untracked without touching files on disk.
+    let was_synced = wc_state.base_tree.as_ref() == Some(&current.tree);
+    let has_empty_dirs = wc_state.has_empty_dirs();
     for path in &target_paths {
         wc_state.records.remove(path.as_slice());
     }
-    wc_state.base_tree = Some(new_tree);
+    if was_synced {
+        let flags = wc_state.summary_flags_from_records(has_empty_dirs);
+        wc_state.set_base_tree_with_stats(Some(new_tree), flags, new_tree_stats);
+    } else {
+        wc_state.set_base_tree(None, 0);
+    }
     wc_state
         .save(&repo)
         .and_then(|()| {
@@ -330,4 +335,35 @@ fn emit_untrack_output(
         }
     }
     ctx.print_human(&out)
+}
+
+impl clap::Args for FileUntrackArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("dry_run").short('n').long("dry-run").help("Preview which tracked ignored paths would be untracked without modifying the repository"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::paths("paths").required(true).num_args(1..).value_name("PATH").help("Tracked ignored paths (files or directories) to stop tracking while keeping them on disk"));
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for FileUntrackArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
+            paths: pqvcs_cli_runtime::cli_args::take_vec(matches, "paths")?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }

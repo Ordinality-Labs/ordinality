@@ -23,6 +23,10 @@ pub(crate) enum Source {
     ForgejoPr,
     /// An open Azure DevOps pull request, listed only with `--forge`.
     AzureDevOpsPr,
+    /// An open Bitbucket Cloud pull request, listed only with `--forge`.
+    BitbucketPr,
+    /// An open Bitbucket Data Center pull request, listed only with `--forge`.
+    BitbucketDataCenterPr,
 }
 
 impl Source {
@@ -38,6 +42,8 @@ impl Source {
             Self::GiteaPr => "gitea-pr",
             Self::ForgejoPr => "forgejo-pr",
             Self::AzureDevOpsPr => "azure-devops-pr",
+            Self::BitbucketPr => "bitbucket-pr",
+            Self::BitbucketDataCenterPr => "bitbucket-dc-pr",
         }
     }
 }

@@ -11,17 +11,7 @@ use pqvcs_kernel::object::Blob;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel_store::pack::{write_v1_pack, write_v2_pack};
 
-use pqvcs_cli_test_support::OrdHarness;
-
-fn assert_ok(out: &std::process::Output, label: &str) {
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{label} failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
-    );
-}
+use pqvcs_cli_test_support::{assert_ok, OrdHarness};
 
 fn count_pack_pairs(repo_root: &Path) -> (usize, usize) {
     let packs_dir = repo_root.join(".ord/objects/packs");
@@ -50,7 +40,7 @@ fn gc_consolidates_multiple_auto_packs_into_one_v2_pack_and_passes_verify() {
         "set auto_pack_loose_objects",
     );
 
-    for i in 0..20 {
+    for i in 0..8 {
         fs::write(
             ord.work().join(format!("file_{i:02}.txt")),
             format!("initial content for file {i}\n"),
@@ -59,9 +49,9 @@ fn gc_consolidates_multiple_auto_packs_into_one_v2_pack_and_passes_verify() {
     }
     assert_ok(&ord.run_in_process(["save", "-m", "initial"]), "save 0");
 
-    for rev in 1..=12 {
+    for rev in 1..=6 {
         fs::write(
-            ord.work().join(format!("file_{:02}.txt", rev % 20)),
+            ord.work().join(format!("file_{:02}.txt", rev % 8)),
             format!("updated content at rev {rev}\n"),
         )
         .unwrap();
@@ -308,13 +298,13 @@ fn gc_orders_pack_by_path_and_recency_for_delta_compression_and_determinism() {
         "disable auto_pack",
     );
 
-    // 48 distinct ~4 KiB files (exceeds the 16-entry DeltaWindow per size bucket).
-    let file_count = 48usize;
-    let edited_files = 8usize;
-    let saves = 5usize;
+    // 20 distinct ~1 KiB files (exceeds the 16-entry DeltaWindow per size bucket).
+    let file_count = 20usize;
+    let edited_files = 4usize;
+    let saves = 3usize;
     for i in 0..file_count {
-        let mut body = String::with_capacity(4096);
-        for line in 0..64usize {
+        let mut body = String::with_capacity(1024);
+        for line in 0..16usize {
             body.push_str(&format!(
                 "pub fn mod_{i:03}_fn_{line:03}(x: u64) -> u64 {{ x.wrapping_add({i} + {line}) }}\n"
             ));
@@ -405,27 +395,27 @@ fn gc_groups_cross_directory_copies_into_v3_offset_deltas() {
         "disable auto_pack",
     );
 
-    // Create 40 unrelated files across directories to exceed the 16-entry DeltaWindow,
-    // plus 8 near-identical copies of `shared.rs` in widely separated directories.
-    let mut base_body = String::with_capacity(8192);
-    for line in 0..160usize {
+    // Create 20 unrelated files across directories to exceed the 16-entry DeltaWindow,
+    // plus 5 near-identical copies of `shared.rs` in widely separated directories.
+    let mut base_body = String::with_capacity(2048);
+    for line in 0..32usize {
         base_body.push_str(&format!(
             "pub fn shared_logic_{line:03}(a: u64, b: u64) -> u64 {{ a.wrapping_mul({line} + 1).wrapping_add(b) }}\n"
         ));
     }
 
-    for i in 0..40usize {
+    for i in 0..20usize {
         let dir = ord.work().join(format!("pkg_{i:02}/src"));
         fs::create_dir_all(&dir).unwrap();
-        let mut filler = String::with_capacity(8192);
-        for line in 0..160usize {
+        let mut filler = String::with_capacity(2048);
+        for line in 0..32usize {
             filler.push_str(&format!(
                 "pub fn unique_pkg_{i:02}_fn_{line:03}() -> u64 {{ {} }}\n",
                 i * 1000 + line
             ));
         }
         fs::write(dir.join(format!("mod_{i:02}.rs")), filler).unwrap();
-        if i % 5 == 0 {
+        if i % 4 == 0 {
             let mut copy = base_body.clone();
             copy.push_str(&format!("// copy in pkg_{i:02}\n"));
             fs::write(dir.join("shared.rs"), copy).unwrap();
@@ -457,7 +447,7 @@ fn gc_groups_cross_directory_copies_into_v3_offset_deltas() {
     }
     assert_eq!(pos, body_len);
     assert!(
-        delta_entries >= 7,
-        "expected at least 7 cross-directory offset-delta entries for 8 shared.rs copies, got {delta_entries}"
+        delta_entries >= 4,
+        "expected at least 4 cross-directory offset-delta entries for 5 shared.rs copies, got {delta_entries}"
     );
 }

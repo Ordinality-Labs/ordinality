@@ -1,8 +1,6 @@
 //! Git sync, history/clean workflows (`merge`, `split`, `revert`, `clean`),
 //! Stash workflows, and Operation Log (`op log`, `op show`, `op restore`) handlers for [`App`].
 
-use crossterm::event::KeyCode;
-
 use crate::app::{App, Tab};
 use crate::client::ClientError;
 use crate::client_ext::SplitOptions;
@@ -284,6 +282,8 @@ impl App {
                     revision: Some(revision),
                     message: None,
                     paths,
+                    hunks: Vec::new(),
+                    expected_tree: None,
                     dry_run: true,
                 });
             }
@@ -449,32 +449,113 @@ impl App {
         }
     }
 
-    pub(crate) fn handle_ops_key(&mut self, code: KeyCode) {
-        match code {
-            KeyCode::Char('y') if self.active_tab == Tab::PullRequests => {
-                self.request_pr_sync_preview();
-            }
-            KeyCode::Char('y') => self.open_git_menu(),
-            KeyCode::Char('z') if matches!(self.active_tab, Tab::Status | Tab::Log) => {
-                self.open_stash_menu();
-            }
-            KeyCode::Char('M') if self.active_tab == Tab::PullRequests => {
-                self.request_pr_ready_preview();
-            }
-            KeyCode::Char('M') if matches!(self.active_tab, Tab::Status | Tab::Log) => {
-                self.open_merge_prompt();
-            }
-            KeyCode::Char('L') if matches!(self.active_tab, Tab::Status | Tab::Log) => {
-                self.open_split_prompt();
-            }
-            KeyCode::Char('v') if matches!(self.active_tab, Tab::Status | Tab::Log) => {
-                self.preview_revert_selected();
-            }
-            KeyCode::Char('X') if self.active_tab == Tab::Status => {
-                self.open_clean_mode_picker();
-            }
-            _ => {}
+    /// Resolves the primary copyable identifier `(label, raw_value)` for `tab`.
+    pub fn selected_identifier_for_tab(&self, tab: Tab) -> Option<(&'static str, String)> {
+        match tab {
+            Tab::Status => self
+                .selected_status_change()
+                .map(|c| ("path", c.path.clone())),
+            Tab::Log => self.selected_log_revision().map(|r| {
+                if !r.change_id.is_empty() {
+                    ("change ID", r.change_id.clone())
+                } else {
+                    ("revision", r.revision.clone())
+                }
+            }),
+            Tab::Diff => self.selected_diff_file().map(|f| ("path", f.path.clone())),
+            Tab::Blame => self
+                .selected_blame_file()
+                .map(|path| ("path", path.to_owned())),
+            Tab::Evolog => self.selected_evolog_entry().map(|e| {
+                if !e.change_id.is_empty() {
+                    ("change ID", e.change_id.clone())
+                } else {
+                    ("revision", e.revision.clone())
+                }
+            }),
+            Tab::Conflicts => self.selected_conflict().map(|c| ("path", c.path.clone())),
+            Tab::Agents => self
+                .selected_agent_run()
+                .map(|r| ("run ID", r.run_id.clone())),
+            Tab::ProofAndWaves => self
+                .proof_show
+                .as_ref()
+                .and_then(|p| p.ids.as_ref())
+                .and_then(|ids| {
+                    ids.bundle_id
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .map(|s| ("bundle ID", s.to_owned()))
+                        .or_else(|| {
+                            ids.proof_digest
+                                .as_deref()
+                                .filter(|s| !s.is_empty())
+                                .map(|s| ("proof digest", s.to_owned()))
+                        })
+                        .or_else(|| {
+                            ids.change_id
+                                .as_deref()
+                                .filter(|s| !s.is_empty())
+                                .map(|s| ("change ID", s.to_owned()))
+                        })
+                })
+                .or_else(|| {
+                    self.proof_bundle_path
+                        .as_ref()
+                        .map(|p| ("proof path", p.display().to_string()))
+                }),
+            Tab::PullRequests => self.selected_pr().and_then(|pr| {
+                if !pr.url.is_empty() {
+                    Some(("PR URL", pr.url))
+                } else if let Some(url) = self
+                    .pr_detail
+                    .as_ref()
+                    .filter(|d| d.number == pr.number && !d.url.is_empty())
+                    .map(|d| d.url.clone())
+                {
+                    Some(("PR URL", url))
+                } else if pr.number > 0 {
+                    Some(("PR number", pr.number.to_string()))
+                } else {
+                    None
+                }
+            }),
+            Tab::Workspaces => self.selected_workspace().and_then(|ws| {
+                if !ws.name.is_empty() {
+                    Some(("workspace", ws.name.clone()))
+                } else {
+                    ws.path
+                        .as_deref()
+                        .filter(|p| !p.is_empty())
+                        .map(|p| ("workspace path", p.to_owned()))
+                }
+            }),
+            Tab::Oplog => self
+                .selected_op_entry()
+                .map(|op| ("operation ID", op.op_id.clone())),
         }
+    }
+
+    /// Resolves and sanitizes the selected identifier on the active tab, queues it
+    /// for OSC 52 clipboard emission, and updates the status banner.
+    pub fn yank_selected_identifier(&mut self) {
+        let Some((label, raw)) = self.selected_identifier_for_tab(self.active_tab) else {
+            self.set_info("nothing selected to copy");
+            return;
+        };
+        let sanitized = crate::clipboard::sanitize_clipboard_text(&raw);
+        if sanitized.is_empty() {
+            self.set_info("nothing selected to copy");
+            return;
+        }
+        let capped = crate::clipboard::truncate_for_osc52(&sanitized);
+        let suffix = if capped.len() < sanitized.len() {
+            " (truncated)"
+        } else {
+            ""
+        };
+        self.pending_clipboard = Some(capped.to_owned());
+        self.set_info(format!("copied {label}: {capped}{suffix}"));
     }
 }
 

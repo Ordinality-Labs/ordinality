@@ -1,16 +1,55 @@
 # Merge queue for a user-owned repo, where GitHub's own merge queue is unavailable.
 # Every non-draft PR targeting main that passes all five required checks auto-queues
-# (add the `hold` label or convert to Draft to pause a PR). Mergify batches queued PRs,
-# tests them speculatively on top of main plus everything ahead of them, auto-bisects
-# on failure, and merges when all required checks pass.
+# (add the `hold` label or convert to Draft to pause a PR). Core changes use one-PR
+# batches; the default queue batches 1–6 PRs with at most a one-minute wait to fill
+# a batch. Mergify runs speculative checks and bisects failed multi-PR batches.
+# The `trunk-fix` label gives trunk repairs priority and can interrupt queue checks.
 merge_queue:
-  max_parallel_checks: 3
+  max_parallel_checks: 6
+
+priority_rules:
+  - name: trunk repair
+    conditions:
+      - label = trunk-fix
+    priority: high
+    allow_checks_interruption: true
 
 queue_rules:
+  - name: core-solo
+    batch_size: 1
+    queue_conditions:
+      - base=main
+      - -draft
+      - -label=hold
+      - or:
+          - files~=^crates/pqvcs-kernel/
+          - files~=^crates/pqvcs-keystore/
+          - 'files~=^\.github/workflows/'
+          - files=.mergify.yml
+      - check-success=check (linux)
+      - check-success=check (windows)
+      - check-success=check (macos apple silicon)
+      - check-success=Gitleaks secret scan
+      - "check-success=Privacy & hygiene guard"
+      - -check-failure=full-ci / check (linux)
+      - -check-failure=full-ci / check (windows)
+      - -check-failure=full-ci / check (macos apple silicon)
+    merge_conditions:
+      - check-success=check (linux)
+      - check-success=check (windows)
+      - check-success=check (macos apple silicon)
+      - check-success=Gitleaks secret scan
+      - "check-success=Privacy & hygiene guard"
+      - -check-failure=full-ci / check (linux)
+      - -check-failure=full-ci / check (windows)
+      - -check-failure=full-ci / check (macos apple silicon)
+    merge_method: merge
+
   - name: default
     batch_size:
       min: 1
-      max: 5
+      max: 6
+    batch_max_wait_time: 1 min
     queue_conditions:
       - base=main
       - -draft

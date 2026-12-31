@@ -36,10 +36,10 @@ after commercial license expiration.
 
 | Tier | Licensing / List Price | Seat Limit (`max_seats`) | Repository Limit (`max_repos`) | Included Entitlements & Support |
 | --- | --- | --- | --- | --- |
-| **Community** | Free (`Apache-2.0`) | Unlimited local users | Unlimited local repositories | Local `ord` CLI, `pqvcs-sign`, `pqvcs-kernel`, offline `.ocp` proof verification (`ord proof verify`), public GitHub Issues |
-| **Pilot** | 30-day offline evaluation ($0) | Up to 25 active OIDC seats | Up to 25 repositories | Self-hosted single-tenant appliance evaluation with all enterprise entitlements (`multi-witness-orchestration`, `backup-custody-daemons`, `compliance-audit-bundles`, `policy-publishing`, `enterprise-sla-support` preview) |
-| **Team** | $49 / seat / month (billed annually, `LICENSE-COMMERCIAL`) | Up to 50 active OIDC seats | Up to 50 repositories | `multi-witness-orchestration`, `backup-custody-daemons`, `compliance-audit-bundles`, `policy-publishing`; business-hours email support |
-| **Enterprise** | $99 / seat / month or custom volume (billed annually, `LICENSE-COMMERCIAL`) | 50+ / custom seats | Custom / unlimited repositories | All Team entitlements plus `enterprise-sla-support` (contractual SLA, air-gapped key ceremonies, custom retention & onboarding assistance) |
+| **Community** (`community`) | Free (`Apache-2.0`) | Unlimited local users | Unlimited local repositories | Local `ord` CLI, `pqvcs-sign`, `pqvcs-kernel`, offline `.ocp` proof verification (`ord proof verify`), public GitHub Issues |
+| **Pilot** (`enterprise-pilot`) | 30-day offline evaluation ($0) | Up to 25 active OIDC seats | Up to 25 repositories | Self-hosted single-tenant appliance evaluation with all enterprise entitlements (`multi-witness-orchestration`, `backup-custody-daemons`, `compliance-audit-bundles`, `policy-publishing`, `enterprise-sla-support` preview) |
+| **Team** (`team`) | $49 / seat / month (billed annually, `LICENSE-COMMERCIAL`) | Up to 50 active OIDC seats | Up to 50 repositories | `multi-witness-orchestration`, `backup-custody-daemons`, `compliance-audit-bundles`, `policy-publishing` (excludes `enterprise-sla-support`); business-hours email support |
+| **Enterprise** (`enterprise`) | $99 / seat / month or custom volume (billed annually, `LICENSE-COMMERCIAL`) | 50+ / custom seats | Custom / unlimited repositories | All Team entitlements plus `enterprise-sla-support` (contractual SLA, air-gapped key ceremonies, custom retention & onboarding assistance) |
 
 ### Local Evaluation vs. Offline Trial Request Checklist
 
@@ -50,24 +50,46 @@ after commercial license expiration.
    30-day evaluation license in explicit `self-hosted-local-evaluation` mode
    with enterprise writes unlocked and non-production banners in startup logs,
    `license-status`, and SIEM audit metadata. Production
-   `self-hosted-single-tenant` mode across `pqvcs-m8-production-service`,
+   `self-hosted-single-tenant` mode across the appliance's hosted service,
    enterprise daemons, IAM, and `license-status` verifies licenses strictly
    against the compiled-in Ordinality Labs ML-DSA-87 vendor root key set and
    rejects self-signed local keys with `ERR_LICENSE_ISSUER_MISMATCH`.
-2. **Request a vendor-signed offline Pilot, Team, or Enterprise license:**
+2. **Self-serve 30-day Pilot trial and Team checkout (online):**
+   - **Automated 30-day Pilot trial:** Visit **`https://ordinality.dev/pricing/#pilot-trial`**
+     with your work email and 32-char lowercase hex tenant ID (from
+     `iam-state.json` or `pqvcs-appliance license-status --json`) to receive an
+     immediately downloadable ML-DSA-87 signed 30-day Pilot `license.txt`
+     (rate-limited per email and tenant).
+   - **Self-serve Team tier ($49/seat/month billed annually, up to 50 seats & 50 repos):**
+     Configure your seat and repository limits at **`https://ordinality.dev/pricing/#pricing-configurator`**
+     and complete Stripe Checkout. Your signed `license.txt` is minted
+     automatically by our isolated billing service and available in the
+     Customer License Portal at **`https://ordinality.dev/portal/`**.
+   - **Renewals and seat expansion:** Billing owners sign in at
+     **`https://ordinality.dev/portal/`** to launch the Stripe Customer Portal,
+     adjust seats, or renew annually, then download the newly signed
+     `license.txt` artifact.
+3. **Custom Enterprise contracts (50+ seats, air-gapped procurement, or SLAs):**
    Email **`enterprise@ordinality.dev`** with the following checklist:
    - [ ] **Organization name** and primary technical contact
-   - [ ] **Target tier:** `Pilot` (30-day offline trial), `Team`, or `Enterprise`
-   - [ ] **Deployment environment:** Single-tenant datacenter / Kubernetes / air-gapped requirements (multi-tenant hosted SaaS remains out of scope while M8 external rollout gates remain closed)
+   - [ ] **Target tier:** `Enterprise` (or custom Pilot/Team invoicing)
+   - [ ] **Deployment environment:** Single-tenant datacenter / Kubernetes / air-gapped requirements (multi-tenant hosted SaaS remains out of scope for the early developer preview)
    - [ ] **Target tenant ID (32-char lowercase hex):** From `iam-state.json` (`team_id_hex`) or your planned `--team-id`
    - [ ] **Estimated active OIDC seats (`max_seats`) and repositories (`max_repos`)**
-   - [ ] **Contractual SLA / procurement requirements** (for Enterprise tier)
-3. **Activate and inspect offline:**
-   Mount the signed `license.txt` into your appliance, bootstrap with
-   `pqvcs-appliance bootstrap --license-file /path/to/license.txt`, and verify
-   active seat/repository usage, expiry, and entitlements offline at any time
-   with `pqvcs-appliance license-status --appliance-dir /var/lib/ordinality`
-   (see [deploy/appliance/README.md](deploy/appliance/README.md)).
+   - [ ] **Contractual SLA / procurement requirements**
+4. **Activate, promote, hot-reload with zero downtime, and inspect offline:**
+   Install or renew a downloaded `license.txt` with zero downtime using either:
+   - **Local CLI (with optional `--promote-production` from `--local-evaluation-pilot`):**
+     `pqvcs-appliance license-install --license-file /path/to/license.txt --appliance-dir /var/lib/ordinality [--promote-production]`
+   - **Remote HTTPS hot reload (`PUT /v1/admin/license`):**
+     `pqvcs-appliance license-install --license-file /path/to/license.txt --admin-endpoint https://127.0.0.1:8448 --ca-cert /var/lib/ordinality/tls/ca.der --admin-token-file /var/lib/ordinality/secrets/operator.secret`
+   - **Atomic file swap / `SIGHUP`:** Replace `/var/lib/ordinality/license.txt`
+     atomically on disk (or send `SIGHUP`)—the appliance's hosted service and all
+     three enterprise daemons (`witness-operator`, `backup-custody`, and
+     `telemetry`) validate the ML-DSA-87 signature and atomically swap the active
+     license with zero service restarts. Inspect status anytime via
+     `pqvcs-appliance license-status --appliance-dir /var/lib/ordinality` or
+     `GET /v1/admin/license-status` (see [deploy/appliance/README.md](deploy/appliance/README.md)).
 
 ## Filing a safe bug report
 

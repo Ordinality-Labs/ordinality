@@ -27,6 +27,12 @@ pub enum AgentProfileField {
     Scope,
     /// Comma-separated denied repository-relative path globs (`deny_paths`).
     DenyPaths,
+    /// Maximum changed files allowed in a run (`max_files`).
+    MaxFiles,
+    /// Maximum added + deleted lines across regular files allowed in a run (`max_lines`).
+    MaxLines,
+    /// Maximum total diff byte size allowed in a run (`max_bytes`).
+    MaxBytes,
 }
 
 impl AgentProfileField {
@@ -41,6 +47,9 @@ impl AgentProfileField {
             "remote_actions" => Some(Self::RemoteActions),
             "scope" => Some(Self::Scope),
             "deny_paths" => Some(Self::DenyPaths),
+            "max_files" => Some(Self::MaxFiles),
+            "max_lines" => Some(Self::MaxLines),
+            "max_bytes" => Some(Self::MaxBytes),
             _ => None,
         }
     }
@@ -56,7 +65,28 @@ impl AgentProfileField {
             Self::RemoteActions => "remote_actions",
             Self::Scope => "scope",
             Self::DenyPaths => "deny_paths",
+            Self::MaxFiles => "max_files",
+            Self::MaxLines => "max_lines",
+            Self::MaxBytes => "max_bytes",
         }
+    }
+}
+
+/// Optional blast-radius caps enforced at agent run close.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct BlastRadiusBudget {
+    /// Maximum number of changed files permitted in a run (`None` = unbounded).
+    pub max_files: Option<u64>,
+    /// Maximum total added + deleted lines across regular files (`None` = unbounded).
+    pub max_lines: Option<u64>,
+    /// Maximum total diff byte size permitted in a run (`None` = unbounded).
+    pub max_bytes: Option<u64>,
+}
+
+impl BlastRadiusBudget {
+    /// Returns `true` when no file, line, or byte limit is configured.
+    pub fn is_unbounded(self) -> bool {
+        self.max_files.is_none() && self.max_lines.is_none() && self.max_bytes.is_none()
     }
 }
 
@@ -169,6 +199,13 @@ impl RemoteActionsPolicy {
 
 /// String form of [`RemoteActionsPolicy::DEFAULT`].
 pub(super) const DEFAULT_AGENT_REMOTE_ACTIONS_STR: &str = "prompt";
+
+/// The environment variable that holds the active run's maximum changed-files budget.
+pub const AGENT_MAX_FILES_VAR: &str = "ORD_AGENT_MAX_FILES";
+/// The environment variable that holds the active run's maximum line-churn budget.
+pub const AGENT_MAX_LINES_VAR: &str = "ORD_AGENT_MAX_LINES";
+/// The environment variable that holds the active run's maximum diff-byte budget.
+pub const AGENT_MAX_BYTES_VAR: &str = "ORD_AGENT_MAX_BYTES";
 
 /// Test-only: minimum allowed agent TTL / timeout in milliseconds, below [`AgentDuration::MIN`].
 pub const AGENT_MIN_DURATION_ENV: &str = "ORD_TEST_AGENT_MIN_DURATION_MS";
@@ -291,6 +328,20 @@ pub fn parse_agent_hours(key: &str, raw: &str) -> Result<u64, CliError> {
         return Err(bad(key, "hours must be an integer from 1 to 168"));
     }
     Ok(hours)
+}
+
+/// Parses and validates a positive integer blast-radius limit (`>= 1`).
+pub fn parse_agent_budget_limit(key: &str, raw: &str, label: &str) -> Result<u64, CliError> {
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(bad(key, &format!("{label} must be a positive integer")));
+    }
+    let value = raw
+        .parse::<u64>()
+        .map_err(|_| bad(key, &format!("{label} is too large")))?;
+    if value == 0 {
+        return Err(bad(key, &format!("{label} must be a positive integer")));
+    }
+    Ok(value)
 }
 
 /// Parses a positive duration string supporting `s`, `m`, and `h` units
@@ -489,10 +540,35 @@ pub fn validate_agent_pref_value(key: &PrefKey, value: &str) -> Result<(), CliEr
             let _ = parse_agent_pattern_list(&key_str, value)?;
             Ok(())
         }
+        PrefKey::AgentDefaultMaxFiles
+        | PrefKey::AgentProfile {
+            field: AgentProfileField::MaxFiles,
+            ..
+        } => {
+            let _ = parse_agent_budget_limit(&key_str, value, "max_files")?;
+            Ok(())
+        }
+        PrefKey::AgentDefaultMaxLines
+        | PrefKey::AgentProfile {
+            field: AgentProfileField::MaxLines,
+            ..
+        } => {
+            let _ = parse_agent_budget_limit(&key_str, value, "max_lines")?;
+            Ok(())
+        }
+        PrefKey::AgentDefaultMaxBytes
+        | PrefKey::AgentProfile {
+            field: AgentProfileField::MaxBytes,
+            ..
+        } => {
+            let _ = parse_agent_budget_limit(&key_str, value, "max_bytes")?;
+            Ok(())
+        }
         PrefKey::CoreEditor
         | PrefKey::CommitTemplate
         | PrefKey::UserName
         | PrefKey::UserEmail
+        | PrefKey::KeyDir
         | PrefKey::UiColor
         | PrefKey::UiPager
         | PrefKey::UiTime
@@ -505,6 +581,7 @@ pub fn validate_agent_pref_value(key: &PrefKey, value: &str) -> Result<(), CliEr
         | PrefKey::MergeTool
         | PrefKey::MergeToolCmd
         | PrefKey::MergeReuseResolutions
+        | PrefKey::RebaseAutoSquash
         | PrefKey::GitAutoSyncLfs
         | PrefKey::GitAutoSyncSubmodules
         | PrefKey::LogDefaultRevset
@@ -536,3 +613,6 @@ pub(super) fn merge_additive_deny(key: &PrefKey, global: &str, local: &str) -> S
     }
     merged.join(",")
 }
+
+#[cfg(test)]
+mod budget_tests;

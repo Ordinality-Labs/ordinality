@@ -5,6 +5,19 @@ use serde::Deserialize;
 
 use crate::model::{RevisionConflicts, UndoFilePlan};
 
+/// Working-copy diff summary emitted by dry-run previews (`write_wc_diff_fields`).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct WcDiffSummary {
+    #[serde(default)]
+    pub total: u64,
+    #[serde(default)]
+    pub revert: u64,
+    #[serde(default)]
+    pub remove: u64,
+    #[serde(default)]
+    pub restore: u64,
+}
+
 /// `ord git colocate --json` response payload.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct GitColocateData {
@@ -60,6 +73,8 @@ pub struct SplitData {
     pub second_revision_prefix: String,
     #[serde(default)]
     pub conflicts: Vec<RevisionConflicts>,
+    #[serde(default)]
+    pub preview_diff: Option<String>,
 }
 
 /// `ord revert --json` response payload.

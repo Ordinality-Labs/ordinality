@@ -29,7 +29,7 @@ pub(crate) const TREE_STATS_CACHE_FILE: &str = "tree-stats.cache";
 pub(crate) const MAX_PERSISTED_TREE_STATS_ENTRIES: usize = 65_536;
 
 /// Magic header and schema version for `.ord/tree-stats.cache`.
-const STATS_INDEX_MAGIC: &[u8; 8] = b"ORDTST\x00\x02";
+const STATS_INDEX_MAGIC: &[u8; 8] = b"ORDTST\x00\x03";
 
 /// Persisted subtree conflict state stored alongside [`TreeStats`] in
 /// `.ord/tree-stats.cache`.
@@ -60,6 +60,18 @@ impl TreeStats {
         path_bytes: usize,
         max_depth: usize,
     ) -> Option<Self> {
+        Self::from_verified_parts_with_exact(entries, path_bytes, max_depth, true)
+    }
+
+    /// Constructs a [`TreeStats`] from raw counts and exactness flag after
+    /// verifying that they satisfy [`MAX_ENTRIES`], [`MAX_PATH_BYTES`], and
+    /// [`MAX_DEPTH`].
+    pub(crate) fn from_verified_parts_with_exact(
+        entries: usize,
+        path_bytes: usize,
+        max_depth: usize,
+        max_depth_exact: bool,
+    ) -> Option<Self> {
         if entries > MAX_ENTRIES || path_bytes > MAX_PATH_BYTES || max_depth >= MAX_DEPTH {
             return None;
         }
@@ -67,6 +79,7 @@ impl TreeStats {
             entries,
             path_bytes,
             max_depth,
+            max_depth_exact: max_depth_exact || max_depth == 0,
         })
     }
 }
@@ -141,6 +154,7 @@ pub fn tree_stats_from_sorted_leaf_paths<'a>(
         entries,
         path_bytes,
         max_depth,
+        max_depth_exact: true,
     })
 }
 
@@ -217,16 +231,24 @@ impl TreeStatsIndex {
     }
 
     fn insert_record(&mut self, id: ObjectId, stats: TreeStats, conflict: ConflictState) {
-        let merged_conflict = match (conflict, self.entries.entries.get(&id)) {
-            (ConflictState::Unknown, Some(&(existing, _))) if existing.stats == stats => {
-                existing.conflict
+        let (merged_stats, merged_conflict) = match self.entries.entries.get(&id) {
+            Some(&(existing, _))
+                if existing.stats.entries == stats.entries
+                    && existing.stats.path_bytes == stats.path_bytes =>
+            {
+                let merged_stats = existing.stats.merge_same_tree(stats);
+                let merged_conflict = match conflict {
+                    ConflictState::Unknown => existing.conflict,
+                    other => other,
+                };
+                (merged_stats, merged_conflict)
             }
-            _ => conflict,
+            _ => (stats, conflict),
         };
         self.entries.insert(
             id,
             TreeStatsRecord {
-                stats,
+                stats: merged_stats,
                 conflict: merged_conflict,
             },
         );
@@ -337,7 +359,7 @@ impl TreeStatsIndex {
         let skip = ordered.len().saturating_sub(cap);
         let kept = ordered.get(skip..)?;
         let count = u32::try_from(kept.len()).ok()?;
-        let mut out = Vec::with_capacity(kept.len().saturating_mul(86).saturating_add(16));
+        let mut out = Vec::with_capacity(kept.len().saturating_mul(87).saturating_add(16));
         out.extend_from_slice(STATS_INDEX_MAGIC);
         out.extend_from_slice(&count.to_le_bytes());
         for &(_, id, record) in kept {
@@ -346,6 +368,7 @@ impl TreeStatsIndex {
             out.extend_from_slice(&(u64::try_from(record.stats.entries).ok()?).to_le_bytes());
             out.extend_from_slice(&(u64::try_from(record.stats.path_bytes).ok()?).to_le_bytes());
             out.extend_from_slice(&(u32::try_from(record.stats.max_depth).ok()?).to_le_bytes());
+            out.push(u8::from(record.stats.max_depth_exact));
             out.push(conflict_state_to_tag(record.conflict));
         }
         let crc = pqvcs_kernel::crc32c(&out);
@@ -379,13 +402,24 @@ impl TreeStatsIndex {
             let (entries_b, after_entries) = after_digest.split_at_checked(8)?;
             let (path_bytes_b, after_pb) = after_entries.split_at_checked(8)?;
             let (depth_b, after_depth) = after_pb.split_at_checked(4)?;
-            let (&conflict_tag, next_rest) = after_depth.split_first()?;
+            let (&exact_tag, after_exact) = after_depth.split_first()?;
+            let max_depth_exact = match exact_tag {
+                0 => false,
+                1 => true,
+                _ => return None,
+            };
+            let (&conflict_tag, next_rest) = after_exact.split_first()?;
             let conflict = tag_to_conflict_state(conflict_tag)?;
             let entries = usize::try_from(u64::from_le_bytes(entries_b.try_into().ok()?)).ok()?;
             let path_bytes =
                 usize::try_from(u64::from_le_bytes(path_bytes_b.try_into().ok()?)).ok()?;
             let max_depth = usize::try_from(u32::from_le_bytes(depth_b.try_into().ok()?)).ok()?;
-            let stats = TreeStats::from_verified_parts(entries, path_bytes, max_depth)?;
+            let stats = TreeStats::from_verified_parts_with_exact(
+                entries,
+                path_bytes,
+                max_depth,
+                max_depth_exact,
+            )?;
             index.insert_record(id, stats, conflict);
             rest = next_rest;
         }
@@ -449,16 +483,20 @@ impl TreeCache<'_> {
     ) {
         match summary {
             SubtreeConflictSummary::Clean(stats) => {
+                let existing_stats = self.stats.entries.get(&id).and_then(|&(v, _)| v);
+                let merged_stats = existing_stats.map_or(stats, |prev| prev.merge_same_tree(stats));
                 let already_clean = matches!(
                     self.conflict_summaries.entries.get(&id),
-                    Some(&(SubtreeConflictSummary::Clean(prev), _)) if prev == stats
+                    Some(&(SubtreeConflictSummary::Clean(prev), _)) if prev == merged_stats
                 );
-                let stats_changed =
-                    self.stats.entries.get(&id).and_then(|&(v, _)| v) != Some(stats);
+                let stats_changed = existing_stats != Some(merged_stats);
                 if !already_clean || stats_changed {
                     self.dirty_stats_keys.insert(id.clone());
                 }
-                self.stats.insert(id.clone(), Some(stats));
+                self.stats.insert(id.clone(), Some(merged_stats));
+                self.conflict_summaries
+                    .insert(id, SubtreeConflictSummary::Clean(merged_stats));
+                return;
             }
             SubtreeConflictSummary::Conflicted => {
                 let already_conflicted = matches!(
@@ -510,12 +548,35 @@ impl TreeCache<'_> {
     /// Records newly computed [`TreeStats`] in memory and marks the key
     /// dirty when a new verified entry is added or changed.
     pub(super) fn record_computed_stats(&mut self, id: ObjectId, stats: Option<TreeStats>) {
-        if let Some(new_stats) = stats
+        let merged = match (self.stats.entries.get(&id).and_then(|&(v, _)| v), stats) {
+            (Some(existing), Some(new_stats)) => Some(existing.merge_same_tree(new_stats)),
+            (_, other) => other,
+        };
+        if let Some(new_stats) = merged
             && self.stats.entries.get(&id).and_then(|&(v, _)| v) != Some(new_stats)
         {
             self.dirty_stats_keys.insert(id.clone());
         }
-        self.stats.insert(id, stats);
+        self.stats.insert(id, merged);
+    }
+
+    pub(in crate::wc) fn insert_stats(&mut self, id: ObjectId, stats: Option<TreeStats>) {
+        self.record_computed_stats(id, stats);
+    }
+
+    pub(in crate::wc) fn conflict_summary(
+        &mut self,
+        id: &ObjectId,
+    ) -> Option<SubtreeConflictSummary> {
+        self.conflict_summaries.get(id).copied()
+    }
+
+    pub(in crate::wc) fn insert_conflict_summary(
+        &mut self,
+        id: ObjectId,
+        summary: SubtreeConflictSummary,
+    ) {
+        self.record_conflict_summary(id, summary);
     }
 
     /// Seeds this cache from `.ord/tree-stats.cache` for `repo`.

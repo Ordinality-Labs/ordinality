@@ -3,9 +3,9 @@
 
 use std::path::{Path, PathBuf};
 
-pub(super) struct TestTlogServer {
-    pub(super) url: String,
-    pub(super) ca_bundle: Option<PathBuf>,
+pub(in crate::sign) struct TestTlogServer {
+    pub(in crate::sign) url: String,
+    pub(in crate::sign) ca_bundle: Option<PathBuf>,
     #[cfg(feature = "https-transport")]
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     #[cfg(feature = "https-transport")]
@@ -14,7 +14,7 @@ pub(super) struct TestTlogServer {
 
 impl TestTlogServer {
     #[cfg(not(feature = "https-transport"))]
-    pub(super) fn start(_dir: &Path) -> Self {
+    pub(in crate::sign) fn start(_dir: &Path) -> Self {
         Self {
             url: "https://127.0.0.1:1".to_owned(),
             ca_bundle: None,
@@ -22,7 +22,7 @@ impl TestTlogServer {
     }
 
     #[cfg(feature = "https-transport")]
-    pub(super) fn start(dir: &Path) -> Self {
+    pub(in crate::sign) fn start(dir: &Path) -> Self {
         use std::io::{Read, Write};
         use std::net::TcpListener;
         use std::sync::atomic::{AtomicBool, Ordering};

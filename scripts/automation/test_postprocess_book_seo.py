@@ -1,0 +1,309 @@
+"""Offline unit tests for scripts/automation/postprocess_book_seo.py and pages.yml wiring."""
+
+from __future__ import annotations
+
+import html
+import json
+import re
+import shutil
+import tempfile
+import unittest
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+try:
+    from scripts.automation import check_book_links, postprocess_book_seo
+except ModuleNotFoundError:
+    import check_book_links  # type: ignore[no-redef]
+    import postprocess_book_seo  # type: ignore[no-redef]
+
+ROOT = Path(__file__).resolve().parents[2]
+BOOK_TOML = ROOT / "book.toml"
+PAGES_WORKFLOW = ROOT / ".github" / "workflows" / "pages.yml"
+
+
+def _docs_dir() -> Path:
+    return ROOT / check_book_links.load_book_src_dir(BOOK_TOML)
+
+
+def _summary_chapter_pairs() -> list[tuple[str, str]]:
+    """Return ``(title, rel_md)`` for all chapters listed in ``SUMMARY.md``."""
+    text = (_docs_dir() / "SUMMARY.md").read_text(encoding="utf-8")
+    return [
+        (m.group(1).strip(), m.group(2).strip())
+        for m in re.finditer(r"\[([^\]]+)\]\(([^)]+\.md)\)", text)
+    ]
+
+
+def _md_rel_to_html_rel(rel_md: str) -> str:
+    if rel_md.endswith("/README.md"):
+        return rel_md[: -len("README.md")] + "index.html"
+    if rel_md == "README.md":
+        return "index.html"
+    return rel_md[:-3] + ".html"
+
+
+def _render_synthetic_mdbook_chapter(title: str, md_path: Path, book_desc: str) -> str:
+    """Render minimal mdBook-like HTML from a real markdown chapter for offline testing."""
+    lines = md_path.read_text(encoding="utf-8").splitlines()
+    blocks: list[str] = []
+    in_fence = False
+    para_buf: list[str] = []
+
+    def _flush() -> None:
+        if not para_buf:
+            return
+        text = " ".join(para_buf).strip()
+        para_buf.clear()
+        if not text:
+            return
+        # Strip inline markdown links and backticks to plain text similar to rendered HTML.
+        plain = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
+        plain = plain.replace("`", "").replace("**", "").replace("*", "")
+        blocks.append(f"<p>{html.escape(plain)}</p>")
+
+    for raw in lines:
+        stripped = raw.strip()
+        if stripped.startswith("```") or stripped.startswith("~~~"):
+            _flush()
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        if not stripped:
+            _flush()
+            continue
+        if stripped.startswith("#"):
+            _flush()
+            heading = stripped.lstrip("#").strip()
+            blocks.append(f"<h1>{html.escape(heading)}</h1>")
+            continue
+        if stripped.startswith(">"):
+            _flush()
+            quote_text = stripped.lstrip(">").strip()
+            if quote_text:
+                blocks.append(f"<blockquote><p>{html.escape(quote_text)}</p></blockquote>")
+            continue
+        if stripped.startswith(("- ", "* ", "|", "---")) or re.match(r"^\d+\.\s", stripped):
+            _flush()
+            continue
+        para_buf.append(stripped)
+    _flush()
+
+    body = "\n".join(blocks)
+    return (
+        "<!DOCTYPE HTML>\n"
+        '<html lang="en">\n'
+        "<head>\n"
+        '    <meta charset="UTF-8">\n'
+        f"    <title>{html.escape(title)} - Ordinality Documentation</title>\n"
+        f'    <meta name="description" content="{html.escape(book_desc, quote=True)}">\n'
+        "</head>\n"
+        "<body>\n"
+        f'    <div id="content" class="content"><main>\n{body}\n    </main></div>\n'
+        "</body>\n"
+        "</html>\n"
+    )
+
+
+class PostprocessBookSeoTest(unittest.TestCase):
+    def _build_synthetic_book(self, root: Path, *, stage_prototypes: bool = True) -> Path:
+        book_dir = root / "book"
+        book_dir.mkdir(parents=True, exist_ok=True)
+        config = postprocess_book_seo.load_book_config(BOOK_TOML)
+
+        docs_dir = _docs_dir()
+        for title, rel_md in _summary_chapter_pairs():
+            html_rel = _md_rel_to_html_rel(rel_md)
+            out_path = book_dir / html_rel
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(
+                _render_synthetic_mdbook_chapter(title, docs_dir / rel_md, config.description),
+                encoding="utf-8",
+            )
+
+        # mdBook generates print.html, 404.html, and redirect stubs.
+        (book_dir / "print.html").write_text(
+            '<!DOCTYPE HTML><html><head><title>Ordinality Documentation</title></head><body><main><p>All chapters</p></main></body></html>\n',
+            encoding="utf-8",
+        )
+        (book_dir / "404.html").write_text(
+            '<!DOCTYPE HTML><html><head><title>Page Not Found - Ordinality Documentation</title></head><body><main><p>Document not found</p></main></body></html>\n',
+            encoding="utf-8",
+        )
+        for redirect_rel in sorted(config.redirects):
+            rpath = book_dir / redirect_rel
+            rpath.parent.mkdir(parents=True, exist_ok=True)
+            rpath.write_text(
+                '<!DOCTYPE HTML><html><head><meta http-equiv="refresh" content="0; url=index.html"></head><body>Redirecting...</body></html>\n',
+                encoding="utf-8",
+            )
+
+        if stage_prototypes:
+            proto_dst = book_dir / "prototypes"
+            if proto_dst.exists():
+                shutil.rmtree(proto_dst)
+            proto_dst.mkdir(parents=True, exist_ok=True)
+            proto_src = docs_dir / "prototypes"
+            for name in ("index.html", "Home.html", "HowItWorks.html", "TryIt.html"):
+                shutil.copy2(proto_src / name, proto_dst / name)
+
+        return book_dir
+
+    def test_all_summary_chapters_receive_unique_descriptions_and_seo_metadata(self) -> None:
+        chapters = _summary_chapter_pairs()
+        self.assertGreaterEqual(len(chapters), 24, "Expected at least 24 chapters in docs/SUMMARY.md")
+        prototype_chapters = sum(1 for _, rel_md in chapters if rel_md.startswith("prototypes/"))
+        non_prototype_chapters = len(chapters) - prototype_chapters
+        self.assertGreater(
+            non_prototype_chapters,
+            0,
+            "Expected at least one non-prototype chapter in docs/SUMMARY.md",
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            book_dir = self._build_synthetic_book(Path(td), stage_prototypes=False)
+            summary = postprocess_book_seo.postprocess_book_seo(book_dir, book_toml=BOOK_TOML)
+            # All non-prototype SUMMARY.md chapters + staged prototypes/index.html
+            self.assertEqual(summary.chapter_pages, non_prototype_chapters)
+            self.assertEqual(summary.prototype_pages, prototype_chapters)
+            self.assertEqual(summary.sitemap_urls, non_prototype_chapters)
+
+            descriptions: dict[str, str] = {}
+            for _, rel_md in chapters:
+                html_rel = _md_rel_to_html_rel(rel_md)
+                html_text = (book_dir / html_rel).read_text(encoding="utf-8")
+                parser = check_book_links._HeadSeoParser()
+                parser.feed(html_text)
+                parser.close()
+
+                self.assertEqual(len(parser.descriptions), 1, f"{html_rel}: expected 1 description")
+                desc = parser.descriptions[0]
+                self.assertTrue(desc, f"{html_rel}: empty description")
+                self.assertNotIn(desc, descriptions, f"{html_rel}: duplicate description with {descriptions.get(desc)}")
+                descriptions[desc] = html_rel
+
+                self.assertEqual(len(parser.canonicals), 1, f"{html_rel}: expected 1 canonical")
+                for prop in check_book_links.REQUIRED_OG_PROPS:
+                    self.assertTrue(parser.og.get(prop), f"{html_rel}: missing {prop}")
+                for name in check_book_links.REQUIRED_TWITTER_NAMES:
+                    self.assertTrue(parser.twitter.get(name), f"{html_rel}: missing {name}")
+                self.assertEqual(len(parser.json_ld_blocks), 1, f"{html_rel}: expected 1 JSON-LD block")
+                ld = json.loads(parser.json_ld_blocks[0])
+                self.assertEqual(ld["@context"], "https://schema.org")
+                if html_rel.startswith("prototypes/"):
+                    self.assertEqual(parser.canonicals[0], "https://ordinality.dev/workbench/")
+                else:
+                    self.assertEqual(ld["@type"], "TechArticle")
+
+            self.assertIn("format-spec/bundle.html", descriptions.values())
+
+    def test_staged_book_generates_robots_sitemap_noindex_and_prototype_canonicals(self) -> None:
+        chapters = _summary_chapter_pairs()
+        self.assertGreaterEqual(len(chapters), 24, "Expected at least 24 chapters in docs/SUMMARY.md")
+        prototype_chapters = sum(1 for _, rel_md in chapters if rel_md.startswith("prototypes/"))
+        non_prototype_chapters = len(chapters) - prototype_chapters
+        self.assertGreater(
+            non_prototype_chapters,
+            0,
+            "Expected at least one non-prototype chapter in docs/SUMMARY.md",
+        )
+        redirects = check_book_links.load_book_redirects(BOOK_TOML)
+
+        with tempfile.TemporaryDirectory() as td:
+            book_dir = self._build_synthetic_book(Path(td), stage_prototypes=True)
+            summary = postprocess_book_seo.postprocess_book_seo(book_dir, book_toml=BOOK_TOML)
+            self.assertEqual(summary.chapter_pages, non_prototype_chapters)
+            self.assertEqual(summary.prototype_pages, 4)
+            self.assertEqual(summary.noindex_pages, 2 + len(redirects))  # print.html, 404.html, redirects
+            self.assertEqual(summary.sitemap_urls, non_prototype_chapters)
+
+            # Verify robots.txt
+            robots = (book_dir / "robots.txt").read_text(encoding="utf-8")
+            self.assertIn("Sitemap: https://ordinality-labs.github.io/ordinality/sitemap.xml", robots)
+
+            # Verify sitemap.xml
+            sitemap_text = (book_dir / "sitemap.xml").read_text(encoding="utf-8")
+            root_el = ET.fromstring(sitemap_text)
+            ns = {"sm": "http://www.sitemaps.org/schemas/sitemap/0.9"}
+            locs = [el.text for el in root_el.findall(".//sm:url/sm:loc", ns)]
+            self.assertEqual(len(locs), non_prototype_chapters)
+            self.assertIn("https://ordinality-labs.github.io/ordinality/", locs)
+            self.assertIn("https://ordinality-labs.github.io/ordinality/guides/tutorial.html", locs)
+            for forbidden in ("print.html", "404.html", "README.html", "prototypes/"):
+                self.assertFalse(any(forbidden in (u or "") for u in locs), f"sitemap must exclude {forbidden}")
+
+            # Verify cross-origin canonicals on staged prototypes
+            expected_protos = {
+                "prototypes/index.html": "https://ordinality.dev/workbench/",
+                "prototypes/Home.html": "https://ordinality.dev/workbench/",
+                "prototypes/HowItWorks.html": "https://ordinality.dev/how-it-works/",
+                "prototypes/TryIt.html": "https://ordinality.dev/try/",
+            }
+            for rel, expected_url in expected_protos.items():
+                parser = check_book_links._HeadSeoParser()
+                parser.feed((book_dir / rel).read_text(encoding="utf-8"))
+                parser.close()
+                self.assertEqual(parser.canonicals, [expected_url], f"{rel}: unexpected canonicals")
+
+            # Verify check_book_seo passes cleanly
+            seo_errors = check_book_links.check_book_seo(
+                book_dir,
+                site_url="/ordinality/",
+                redirects=redirects,
+            )
+            self.assertEqual(seo_errors, [], [e.format() for e in seo_errors])
+
+    def test_postprocess_is_idempotent_on_repeated_runs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            book_dir = self._build_synthetic_book(Path(td), stage_prototypes=True)
+            postprocess_book_seo.postprocess_book_seo(book_dir, book_toml=BOOK_TOML)
+            first_snapshot = {
+                p.relative_to(book_dir).as_posix(): p.read_bytes()
+                for p in sorted(book_dir.rglob("*"))
+                if p.is_file()
+            }
+
+            postprocess_book_seo.postprocess_book_seo(book_dir, book_toml=BOOK_TOML)
+            second_snapshot = {
+                p.relative_to(book_dir).as_posix(): p.read_bytes()
+                for p in sorted(book_dir.rglob("*"))
+                if p.is_file()
+            }
+
+            self.assertEqual(first_snapshot, second_snapshot)
+
+    def test_falls_back_to_book_toml_description_when_chapter_has_no_paragraphs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            book_dir = Path(td) / "book"
+            book_dir.mkdir(parents=True, exist_ok=True)
+            (book_dir / "index.html").write_text(
+                "<!DOCTYPE HTML><html><head><title>Empty</title></head><body><main><h1>Empty</h1></main></body></html>\n",
+                encoding="utf-8",
+            )
+            postprocess_book_seo.postprocess_book_seo(book_dir, book_toml=BOOK_TOML)
+            parser = check_book_links._HeadSeoParser()
+            parser.feed((book_dir / "index.html").read_text(encoding="utf-8"))
+            parser.close()
+            self.assertEqual(len(parser.descriptions), 1)
+            self.assertIn("Local-first version control beside Git", parser.descriptions[0])
+
+    def test_pages_workflow_triggers_and_runs_postprocess_before_link_check(self) -> None:
+        text = PAGES_WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn('"scripts/automation/postprocess_book_seo.py"', text)
+        staging_pos = text.find("touch book/.nojekyll")
+        postprocess_pos = text.find(
+            "python3 scripts/automation/postprocess_book_seo.py --book-dir book --book-toml book.toml"
+        )
+        check_pos = text.find(
+            "python3 scripts/automation/check_book_links.py --book-dir book --book-toml book.toml --rewrite-repo-links m3/format.html"
+        )
+        upload_pos = text.find("actions/upload-pages-artifact@")
+        self.assertGreater(staging_pos, 0)
+        self.assertGreater(postprocess_pos, staging_pos)
+        self.assertGreater(check_pos, postprocess_pos)
+        self.assertGreater(upload_pos, check_pos)
+
+
+if __name__ == "__main__":
+    unittest.main()

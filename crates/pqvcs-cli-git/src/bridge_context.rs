@@ -253,15 +253,17 @@ impl BridgeContextGitExt for BridgeContext {
 
     fn set_mapping(&mut self, idx: &OpIndex, mapping: Mapping) {
         let state = state_mut(self);
-        let syncs = idx.git_syncs();
-        state.mapping = Some((syncs.len(), syncs.last().cloned(), mapping));
+        state.mapping = Some((idx.git_sync_count(), idx.last_git_sync().cloned(), mapping));
         state.sync_point = None;
     }
 
     fn set_sync_point(&mut self, idx: &OpIndex, sync_point: GitSyncRecord) {
         let state = state_mut(self);
-        let syncs = idx.git_syncs();
-        state.sync_point = Some((syncs.len(), syncs.last().cloned(), sync_point));
+        state.sync_point = Some((
+            idx.git_sync_count(),
+            idx.last_git_sync().cloned(),
+            sync_point,
+        ));
     }
 
     fn sync_point(&self, idx: &OpIndex) -> Option<&GitSyncRecord> {
@@ -269,14 +271,13 @@ impl BridgeContextGitExt for BridgeContext {
             return mapping.sync_point();
         }
         let (count, last, sync_point) = state_ref(self)?.sync_point.as_ref()?;
-        let syncs = idx.git_syncs();
-        (*count == syncs.len() && last.as_ref() == syncs.last()).then_some(sync_point)
+        (*count == idx.git_sync_count() && last.as_ref() == idx.last_git_sync())
+            .then_some(sync_point)
     }
 
     fn mapping(&self, idx: &OpIndex) -> Option<&Mapping> {
         let (count, last, mapping) = state_ref(self)?.mapping.as_ref()?;
-        let syncs = idx.git_syncs();
-        (*count == syncs.len() && last.as_ref() == syncs.last()).then_some(mapping)
+        (*count == idx.git_sync_count() && last.as_ref() == idx.last_git_sync()).then_some(mapping)
     }
 
     fn take_mapping(&mut self, idx: &OpIndex) -> Option<Mapping> {
@@ -378,29 +379,40 @@ fn excludes_from_config(
 /// missing or refused ownership, has only the Windows rule. `sparse_paths`
 /// itself starts no Git process when sparse checkout is off.
 pub fn git_wc_rules(repo: &Repo, ctx: Option<&mut BridgeContext>) -> Result<GitWcRules, CliError> {
-    git_wc_rules_inner(repo, ctx, true)
+    git_wc_rules_inner(repo, ctx, config::CacheWritePolicy::Required)
 }
 
-/// Like [`git_wc_rules`], but strictly read-only: reuses a valid
-/// `.ord/git/config-cache` without writing one on cache miss.
+/// Like [`git_wc_rules`], for routine read-only scans: reuses a valid
+/// `.ord/git/config-cache` and may best-effort refresh the rebuildable
+/// `.ord/git/config-cache` atomically on cache miss when `.ord/` is writable.
 pub fn git_wc_rules_read_only(repo: &Repo) -> Result<GitWcRules, CliError> {
     git_wc_rules_read_only_with_context(repo, None)
 }
 
+/// Like [`git_wc_rules`], but strictly zero-write: reuses a valid
+/// `.ord/git/config-cache` without creating or modifying it on cache miss.
+pub fn git_wc_rules_strict_read_only(
+    repo: &Repo,
+    ctx: Option<&mut BridgeContext>,
+) -> Result<GitWcRules, CliError> {
+    git_wc_rules_inner(repo, ctx, config::CacheWritePolicy::Never)
+}
+
 /// Like [`git_wc_rules_read_only`], reusing and populating cached Git handles
 /// and configuration in `ctx` so downstream read-only observers avoid a second
-/// Git probe on cache miss.
+/// Git probe on cache miss. May best-effort refresh the rebuildable
+/// `.ord/git/config-cache` when `.ord/` is writable.
 pub(crate) fn git_wc_rules_read_only_with_context(
     repo: &Repo,
     ctx: Option<&mut BridgeContext>,
 ) -> Result<GitWcRules, CliError> {
-    git_wc_rules_inner(repo, ctx, false)
+    git_wc_rules_inner(repo, ctx, config::CacheWritePolicy::BestEffort)
 }
 
 fn git_wc_rules_inner(
     repo: &Repo,
     mut ctx: Option<&mut BridgeContext>,
-    write_cache_on_miss: bool,
+    write_policy: config::CacheWritePolicy,
 ) -> Result<GitWcRules, CliError> {
     let mut rules = GitWcRules {
         ignore_case: repo.config().case_insensitive,
@@ -434,7 +446,9 @@ fn git_wc_rules_inner(
             }
             None
         }
-        (None, None) if ctx.is_none() && !write_cache_on_miss => {
+        (None, None)
+            if ctx.is_none() && !matches!(write_policy, config::CacheWritePolicy::Required) =>
+        {
             config::read_cached_config_after_dot_git_check(repo, &git_dirs)?
                 .map(|(cfg, hint)| (None, cfg, Some(hint)))
         }
@@ -478,7 +492,7 @@ fn git_wc_rules_inner(
         (git, cfg)
     } else {
         let (git, cfg) = match ctx.as_deref_mut().and_then(BridgeContextGitExt::take_git) {
-            Some(git) => match config::read_with_discovery(&git, repo, true, write_cache_on_miss) {
+            Some(git) => match config::read_with_discovery(&git, repo, true, write_policy) {
                 Ok(cfg) => (git, cfg),
                 Err(CliError::GitOwnershipRefused(_)) => {
                     if let Some(ctx) = ctx.as_deref_mut() {
@@ -494,10 +508,10 @@ fn git_wc_rules_inner(
                 }
             },
             None => {
-                let found = if write_cache_on_miss {
-                    config::find_and_read(repo)
-                } else {
-                    config::find_and_read_read_only(repo)
+                let found = match write_policy {
+                    config::CacheWritePolicy::Required => config::find_and_read(repo),
+                    config::CacheWritePolicy::BestEffort => config::find_and_read_best_effort(repo),
+                    config::CacheWritePolicy::Never => config::find_and_read_read_only(repo),
                 };
                 match found {
                     Ok(config::FoundGitConfig::Ready(git, cfg)) => (git, *cfg),

@@ -10,6 +10,7 @@ use pqvcs_kernel::artifact::{ArtifactDigest, Claims, SignatureFile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::PublicKeyFile;
 
+use pqvcs_cli_test_support::git::{colocated_with_save_repo, git_ok};
 use pqvcs_cli_test_support::{ok_output as ok, stdout, with_write_repo, OrdHarness};
 
 fn copy_dir_recursive(src: &Path, dst: &Path) {
@@ -48,6 +49,15 @@ fn snapshot_dir_tree(root: &Path) -> BTreeSet<(PathBuf, u64)> {
     }
     walk(root, root, &mut out);
     out
+}
+
+/// Snapshot `.ord/` excluding the rebuildable `wc-state` / `wc-state.journal`
+/// stat cache, which `prepare()` may refresh before rejecting conflicting imports.
+fn snapshot_ord_without_wc_state(root: &Path) -> BTreeSet<(PathBuf, u64)> {
+    snapshot_dir_tree(root)
+        .into_iter()
+        .filter(|(rel, _)| rel != Path::new("wc-state") && rel != Path::new("wc-state.journal"))
+        .collect()
 }
 
 fn setup_pair_with_shared_base(prefix: &str) -> (OrdHarness, OrdHarness) {
@@ -419,10 +429,13 @@ fn v2_import_refuses_non_ff_hierarchy_and_tag_overwrite_conflicts_before_writing
 
     // 1. Branch hierarchy conflict (`feat-a/sub` collides with `feat-a`).
     ok(bob.run_in_process(["branch", "create", "feat-a/sub", "-r", "main"]));
-    let before = snapshot_dir_tree(&bob.work().join(".ord"));
+    let before = snapshot_ord_without_wc_state(&bob.work().join(".ord"));
     let res = bob.run_in_process(["bundle", "import", bundle_path.to_str().unwrap()]);
     assert!(!res.status.success(), "hierarchy conflict must fail");
-    assert_eq!(snapshot_dir_tree(&bob.work().join(".ord")), before);
+    assert_eq!(
+        snapshot_ord_without_wc_state(&bob.work().join(".ord")),
+        before
+    );
     ok(bob.run_in_process(["branch", "delete", "feat-a/sub"]));
 
     // 2. Non-fast-forward branch conflict (`feat-a` diverged on Bob).
@@ -430,25 +443,31 @@ fn v2_import_refuses_non_ff_hierarchy_and_tag_overwrite_conflicts_before_writing
     ok(bob.run_in_process(["switch", "feat-a"]));
     fs::write(bob.work().join("diverge.txt"), "divergent\n").unwrap();
     ok(bob.run_in_process(["save", "-m", "divergent"]));
-    let before = snapshot_dir_tree(&bob.work().join(".ord"));
+    let before = snapshot_ord_without_wc_state(&bob.work().join(".ord"));
     let res = bob.run_in_process(["bundle", "import", bundle_path.to_str().unwrap()]);
     assert!(
         !res.status.success(),
         "non-ff branch update must fail without --force"
     );
-    assert_eq!(snapshot_dir_tree(&bob.work().join(".ord")), before);
+    assert_eq!(
+        snapshot_ord_without_wc_state(&bob.work().join(".ord")),
+        before
+    );
 
     // 3. Existing tag overwrite conflict (`v1.0.0` points to `main` on Bob).
     ok(bob.run_in_process(["switch", "main"]));
     ok(bob.run_in_process(["branch", "delete", "feat-a"]));
     ok(bob.run_in_process(["tag", "set", "v1.0.0", "-r", "main"]));
-    let before = snapshot_dir_tree(&bob.work().join(".ord"));
+    let before = snapshot_ord_without_wc_state(&bob.work().join(".ord"));
     let res = bob.run_in_process(["bundle", "import", bundle_path.to_str().unwrap()]);
     assert!(
         !res.status.success(),
         "existing tag overwrite must fail without --force"
     );
-    assert_eq!(snapshot_dir_tree(&bob.work().join(".ord")), before);
+    assert_eq!(
+        snapshot_ord_without_wc_state(&bob.work().join(".ord")),
+        before
+    );
 
     // 4. With `--force`, existing tag overwrite succeeds atomically.
     ok(bob.run_in_process(["bundle", "import", bundle_path.to_str().unwrap(), "--force"]));
@@ -613,3 +632,169 @@ fn legacy_v1_bundle_verifies_lists_zero_refs_and_imports_with_branch() {
     );
     ok(bob.run_in_process(["verify"]));
 }
+
+fn setup_colocated_pair(prefix: &str) -> (OrdHarness, OrdHarness) {
+    let alice = colocated_with_save_repo(&format!("{prefix}-alice"));
+    let bob = OrdHarness::new(&format!("{prefix}-bob"));
+    copy_dir_recursive(&alice.work(), &bob.work());
+    (alice, bob)
+}
+
+#[test]
+fn v2_import_in_colocated_git_repo_syncs_branches_and_tags_immediately() {
+    let alice = OrdHarness::new("bundle-v2-colocated-alice");
+    ok(alice.run_in_process(["init"]));
+    fs::write(alice.work().join("base.txt"), "base content\n").unwrap();
+    ok(alice.run_in_process(["save", "-m", "base"]));
+
+    let bob = OrdHarness::new("bundle-v2-colocated-bob");
+    copy_dir_recursive(&alice.work(), &bob.work());
+
+    ok(alice.run_in_process(["branch", "create", "feat-a", "-r", "main"]));
+    ok(alice.run_in_process(["switch", "feat-a"]));
+    fs::write(alice.work().join("a.txt"), "feature a\n").unwrap();
+    ok(alice.run_in_process(["save", "-m", "feat-a work"]));
+    ok(alice.run_in_process(["tag", "set", "lw-a", "-r", "feat-a"]));
+
+    ok(alice.run_in_process(["branch", "create", "feat-b", "-r", "feat-a"]));
+    ok(alice.run_in_process(["switch", "feat-b"]));
+    fs::write(alice.work().join("b.txt"), "feature b\n").unwrap();
+    ok(alice.run_in_process(["save", "-m", "feat-b work"]));
+    ok(alice.run_in_process([
+        "tag",
+        "set",
+        "ann-b",
+        "-m",
+        "annotated tag b",
+        "-r",
+        "feat-b",
+    ]));
+
+    let bundle_path = alice.dir().join("colocated.ordb");
+    ok(alice.run_in_process([
+        "bundle",
+        "create",
+        "main..feat-b",
+        "-o",
+        bundle_path.to_str().unwrap(),
+    ]));
+
+    trust_alice_on_bob(&alice, &bob);
+    ok(bob.run_in_process(["bundle", "import", bundle_path.to_str().unwrap()]));
+
+    // Immediately after `ord bundle import` (without running `ord git sync`),
+    // colocated Git branches and tags must be exported to `.git/refs/heads/*` and `.git/refs/tags/*`.
+    let heads_refs = String::from_utf8(git_ok(
+        &bob,
+        &["for-each-ref", "--format=%(refname)", "refs/heads"],
+    ))
+    .unwrap();
+    assert!(
+        heads_refs.lines().any(|l| l == "refs/heads/feat-a")
+            && heads_refs.lines().any(|l| l == "refs/heads/feat-b"),
+        "expected feat-a and feat-b in colocated Git refs/heads: {heads_refs}"
+    );
+
+    let tags_refs = String::from_utf8(git_ok(
+        &bob,
+        &["for-each-ref", "--format=%(refname)", "refs/tags"],
+    ))
+    .unwrap();
+    assert!(
+        tags_refs.lines().any(|l| l == "refs/tags/lw-a")
+            && tags_refs.lines().any(|l| l == "refs/tags/ann-b"),
+        "expected lw-a and ann-b in colocated Git refs/tags: {tags_refs}"
+    );
+
+    // Git branch and tag targets match between feat-a/lw-a and feat-b/ann-b.
+    let git_feat_a = git_ok(&bob, &["rev-parse", "refs/heads/feat-a^{commit}"]);
+    let git_lw_a = git_ok(&bob, &["rev-parse", "refs/tags/lw-a^{commit}"]);
+    assert_eq!(git_feat_a, git_lw_a);
+
+    let git_feat_b = git_ok(&bob, &["rev-parse", "refs/heads/feat-b^{commit}"]);
+    let git_ann_b = git_ok(&bob, &["rev-parse", "refs/tags/ann-b^{commit}"]);
+    assert_eq!(git_feat_b, git_ann_b);
+
+    ok(bob.run_in_process(["verify"]));
+}
+
+#[test]
+fn v2_import_with_branch_imports_tags_by_default_and_skips_with_no_tags() {
+    let (alice, bob_default) = setup_pair_with_shared_base("bundle-v2-branch-tags");
+    let bob_no_tags = OrdHarness::new("bundle-v2-branch-notags-bob");
+    copy_dir_recursive(&bob_default.work(), &bob_no_tags.work());
+
+    let (_rev_a, rev_b) = create_stacked_branches_and_tags(&alice);
+    let bundle_path = alice.dir().join("release.ordb");
+    ok(alice.run_in_process([
+        "bundle",
+        "create",
+        "main..feat-b",
+        "-o",
+        bundle_path.to_str().unwrap(),
+    ]));
+
+    // 1. Default `--branch incoming` imports packaged tags as well.
+    trust_alice_on_bob(&alice, &bob_default);
+    let import_json = stdout(&ok(bob_default.run_in_process([
+        "bundle",
+        "import",
+        bundle_path.to_str().unwrap(),
+        "--branch",
+        "incoming",
+        "--json",
+    ])));
+    assert!(
+        import_json.contains("\"branch\":\"incoming\"")
+            && import_json.contains("\"name\":\"lw-a\"")
+            && import_json.contains("\"name\":\"ann-b\"")
+            && import_json.contains("\"name\":\"v1.0.0\""),
+        "expected --branch import to include packaged tags by default: {import_json}"
+    );
+    assert_eq!(
+        extract_json_str(
+            &stdout(&ok(
+                bob_default.run_in_process(["show", "incoming", "--json"])
+            )),
+            "revision"
+        ),
+        rev_b
+    );
+    let tags_default = stdout(&ok(bob_default.run_in_process(["tag", "list", "--json"])));
+    assert!(
+        tags_default.contains("\"name\":\"lw-a\"")
+            && tags_default.contains("\"name\":\"ann-b\"")
+            && tags_default.contains("\"name\":\"v1.0.0\""),
+        "{tags_default}"
+    );
+    ok(bob_default.run_in_process(["tag", "verify", "v1.0.0"]));
+    ok(bob_default.run_in_process(["verify"]));
+
+    // 2. `--branch incoming --no-tags` skips packaged tags.
+    trust_alice_on_bob(&alice, &bob_no_tags);
+    let import_no_tags_json = stdout(&ok(bob_no_tags.run_in_process([
+        "bundle",
+        "import",
+        bundle_path.to_str().unwrap(),
+        "--branch",
+        "incoming",
+        "--no-tags",
+        "--json",
+    ])));
+    assert!(
+        import_no_tags_json.contains("\"branch\":\"incoming\"")
+            && import_no_tags_json.contains("\"tags\":[]"),
+        "expected --branch --no-tags to skip tags: {import_no_tags_json}"
+    );
+    let tags_skipped = stdout(&ok(bob_no_tags.run_in_process(["tag", "list", "--json"])));
+    assert!(
+        !tags_skipped.contains("\"name\":\"lw-a\"")
+            && !tags_skipped.contains("\"name\":\"ann-b\"")
+            && !tags_skipped.contains("\"name\":\"v1.0.0\""),
+        "{tags_skipped}"
+    );
+    ok(bob_no_tags.run_in_process(["verify"]));
+}
+
+mod colocated;
+mod round_trip;

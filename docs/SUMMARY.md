@@ -30,6 +30,7 @@
 - [Local History Formats](m2/format.md)
 - [Git Bridge Formats](m3/format.md)
 - [Signing Artifact and Key Formats](onramp/format.md)
+- [Bundle Wire Format](format-spec/bundle.md)
 
 # Interactive Prototypes
 

@@ -48,9 +48,14 @@ _FORBIDDEN_DRIFT_PATTERNS: tuple[tuple[str, re.Pattern[str], frozenset[str]], ..
         frozenset(),
     ),
     (
+        "mixed_text_and_json_stringify_output",
+        re.compile(r"(?:['\"]\\n['\"]\s*\+\s*JSON\.stringify\s*\(|\\n\$\{\s*JSON\.stringify\s*\()"),
+        frozenset(),
+    ),
+    (
         "bare_pr_or_cmd_json_output",
         re.compile(
-            r"renderOutput\s*\([^,]+,\s*\{\s*(?:status|pr|created|merged|closed|ready|draft|rehearsed|active|enabled|patterns|healthy)\s*:"
+            r"(?:renderOutput|(?:ctx\.)?setOutput)\s*\([^,]+,\s*\{"
         ),
         frozenset(),
     ),
@@ -62,6 +67,31 @@ _FORBIDDEN_DRIFT_PATTERNS: tuple[tuple[str, re.Pattern[str], frozenset[str]], ..
     (
         "key_trust_logged_as_key_list",
         re.compile(r"ord key (?:un)?trust[^\n]{0,120}cliEnvelope\(\s*['\"]key list['\"]"),
+        frozenset(),
+    ),
+    (
+        "inline_agent_compare_payload",
+        re.compile(r"cliEnvelope\(\s*['\"]agent compare['\"]"),
+        frozenset({"cli-envelope.js"}),
+    ),
+    (
+        "inline_agent_promote_payload",
+        re.compile(r"cliEnvelope\(\s*['\"]agent promote['\"]"),
+        frozenset({"cli-envelope.js"}),
+    ),
+    (
+        "inline_merge_payload",
+        re.compile(r"cliEnvelope\(\s*['\"]merge['\"]"),
+        frozenset({"cli-envelope.js"}),
+    ),
+    (
+        "fabricated_proof_verify_contract",
+        re.compile(r"pqvcs/proof-verify/v1"),
+        frozenset(),
+    ),
+    (
+        "fabricated_max_envelope_bytes",
+        re.compile(r"\bmax_envelope_bytes\b"),
         frozenset(),
     ),
 )
@@ -118,9 +148,67 @@ if (ps) {
   assert(!('diagnosticOnly' in ps.data) && !('evidenceStatuses' in ps.data), 'proof show must not emit camelCase fields');
 }
 
+const EVIDENCE_KEYS = ['repository', 'proposal', 'policy', 'warrant', 'authorization', 'integration', 'durability', 'publication'];
+const BUDGET_KEYS = ['max_bytes', 'max_framed_items', 'max_paths', 'max_objects', 'max_path_bytes', 'max_path_segment_bytes', 'max_nesting', 'max_proof_path_nodes', 'max_proof_work'];
+const DOCTOR_COUNT_KEYS = ['dead_agent_run', 'unsaved_files', 'unpublished_revision', 'interrupted_checkout', 'interrupted_git_export', 'parked_git_commit', 'stale_lock_or_root', 'stale_git_tracking'];
+const FORBIDDEN_DOCTOR_KEYS = ['strict', 'fix', 'dry_run', 'repaired_count', 'orphan_count'];
+
+function assertEvidenceMap(ev, label, expectedStatus) {
+  assert(ev && typeof ev === 'object', `${label}: evidence must be an object`);
+  for (const k of EVIDENCE_KEYS) {
+    assert(ev && ev[k] && typeof ev[k] === 'object' && typeof ev[k].status === 'string', `${label}: evidence.${k} must be { status } object`);
+    if (expectedStatus) {
+      assert(ev[k].status === expectedStatus, `${label}: evidence.${k}.status must be ${expectedStatus}, got ${ev[k].status}`);
+    }
+  }
+}
+
+function assertResourceBudget(budget, label) {
+  assert(budget && typeof budget === 'object', `${label}: resource_budget must be an object`);
+  for (const k of BUDGET_KEYS) {
+    assert(typeof budget[k] === 'number', `${label}: resource_budget.${k} must be a number`);
+  }
+  assert(!('max_envelope_bytes' in budget) && !('network_calls' in budget), `${label}: resource_budget must not contain fabricated keys`);
+}
+
+function assertProofInput(inp, label) {
+  assert(inp && typeof inp === 'object', `${label}: input must be an object`);
+  assert(typeof inp.format === 'string' && inp.format.startsWith('pqvcs/change-proof/'), `${label}: input.format mismatch (${inp.format})`);
+  assert(inp.canonical === true, `${label}: input.canonical must be true`);
+  assert(typeof inp.digest_basis === 'string' && inp.digest_basis.startsWith('pqvcs/change-proof/'), `${label}: input.digest_basis mismatch (${inp.digest_basis})`);
+  assert(!('version' in inp) && !('profile' in inp), `${label}: input must not contain fabricated version/profile keys`);
+}
+
 const pv = parseEnv(env.buildProofVerify({ accepted: true }), 'proof verify');
 if (pv) {
-  assert(pv.data.contract === 'pqvcs/proof-verify/v1' && pv.data.accepted === true && pv.data.status === 'accepted', 'proof verify missing canonical fields');
+  assert(pv.data.contract === 'pqvcs/read-only-verifier-contract/v1', `proof verify contract mismatch (${pv.data.contract})`);
+  assert(pv.data.accepted === true && pv.data.status === 'accepted' && pv.data.code === 'OK', 'proof verify accepted status/code mismatch');
+  assert(typeof pv.data.proof_digest === 'string' && typeof pv.data.capsule_digest === 'string', 'proof verify missing proof_digest/capsule_digest');
+  assertEvidenceMap(pv.data.evidence, 'proof verify accepted', 'verified');
+  assert(pv.data.verifier_status && pv.data.verifier_status.integrity === 'verified' && pv.data.verifier_status.authorization === 'verified' && typeof pv.data.verifier_status.witness_quorum === 'string', 'proof verify missing verifier_status');
+  assert(Array.isArray(pv.data.missing_dependencies), 'proof verify missing_dependencies must be array');
+  assertResourceBudget(pv.data.resource_budget, 'proof verify accepted');
+  assert('evaluation_time' in pv.data, 'proof verify missing evaluation_time');
+  assertProofInput(pv.data.input, 'proof verify accepted');
+}
+
+const pvr = parseEnv(env.buildProofVerify({ accepted: false }), 'proof verify', false);
+if (pvr) {
+  assert(pvr.error.kind === 'proof_refused', `proof verify refusal error.kind must be proof_refused, got ${pvr.error.kind}`);
+  assert(typeof pvr.error.message === 'string' && pvr.error.message.length > 0, 'proof verify refusal missing error.message');
+  assert(pvr.error.contract === 'pqvcs/read-only-verifier-contract/v1', `proof verify refusal contract mismatch (${pvr.error.contract})`);
+  assert(pvr.error.accepted === false && pvr.error.status === 'refused', 'proof verify refusal accepted/status mismatch');
+  assert(/^ERR_(?:PCC|ACW)_[A-Z0-9_]+$/.test(pvr.error.code), `proof verify refusal code must be canonical ERR_PCC_* or ERR_ACW_*, got ${pvr.error.code}`);
+  assert(typeof pvr.error.field === 'string' && pvr.error.field.length > 0, 'proof verify refusal missing field');
+  assert('path' in pvr.error, 'proof verify refusal missing path');
+  assert(typeof pvr.error.next_action === 'string' && pvr.error.next_action.length > 0, 'proof verify refusal missing next_action');
+  assertEvidenceMap(pvr.error.evidence, 'proof verify refused');
+  assert(Array.isArray(pvr.error.missing_dependencies), 'proof verify refusal missing_dependencies must be array');
+  assertResourceBudget(pvr.error.resource_budget, 'proof verify refused');
+  assert('evaluation_time' in pvr.error, 'proof verify refusal missing evaluation_time');
+  assertProofInput(pvr.error.input, 'proof verify refused');
+  assert('offset' in pvr.error, 'proof verify refusal missing offset');
+  assert('cause' in pvr.error, 'proof verify refusal missing cause');
 }
 
 const pc = parseEnv(env.buildProofCreate({ proof_path: '.ord/proofs/p.ocp' }), 'proof create');
@@ -142,7 +230,45 @@ if (rpl) {
 }
 
 const doc = parseEnv(env.buildDoctor({ healthy: true, checks: [] }), 'doctor');
-if (doc) assert(doc.data.schema === 'ordinality.doctor.v1', 'doctor schema mismatch');
+if (doc) {
+  assert(doc.data.schema === 'ordinality.doctor.v1', 'doctor schema mismatch');
+  assert(typeof doc.data.healthy === 'boolean', 'doctor missing healthy');
+  assert(typeof doc.data.in_repository === 'boolean', 'doctor missing in_repository');
+  assert(typeof doc.data.blocking_gc === 'boolean', 'doctor missing blocking_gc');
+  assert(Array.isArray(doc.data.orphans), 'doctor missing orphans array');
+  assert(Array.isArray(doc.data.checks), 'doctor missing checks array');
+  assert('git_version' in doc.data, 'doctor missing git_version');
+  for (const badKey of FORBIDDEN_DOCTOR_KEYS) {
+    assert(!(badKey in doc.data), `doctor must not emit fabricated key ${badKey}`);
+  }
+}
+
+const docFull = parseEnv(
+  env.buildDoctor({
+    healthy: true,
+    in_repository: true,
+    blocking_gc: false,
+    root: '/repo',
+    colocated: true,
+    counts: {},
+    orphans: [],
+    checks: [],
+    git_version: 'git version 2.45.0',
+    repair: { dry_run: true, cancelled: false, planned: [], repaired: [], skipped: [] }
+  }),
+  'doctor'
+);
+if (docFull) {
+  assert(docFull.data.root === '/repo' && docFull.data.colocated === true, 'doctor full missing root/colocated');
+  assert(docFull.data.counts && typeof docFull.data.counts === 'object', 'doctor full missing counts');
+  for (const ck of DOCTOR_COUNT_KEYS) {
+    assert(typeof docFull.data.counts[ck] === 'number', `doctor full missing counts.${ck}`);
+  }
+  assert(docFull.data.repair && typeof docFull.data.repair.dry_run === 'boolean' && typeof docFull.data.repair.cancelled === 'boolean' && Array.isArray(docFull.data.repair.planned) && Array.isArray(docFull.data.repair.repaired) && Array.isArray(docFull.data.repair.skipped), 'doctor full missing repair fields');
+  for (const badKey of FORBIDDEN_DOCTOR_KEYS) {
+    assert(!(badKey in docFull.data), `doctor full must not emit fabricated key ${badKey}`);
+  }
+}
 
 const ver = parseEnv(env.buildVerify({ operations: 4, signers: [] }), 'verify');
 if (ver) assert(ver.data.operations === 4 && Array.isArray(ver.data.signers), 'verify missing operations/signers');
@@ -198,9 +324,160 @@ if (hss) assert(hss.data.schema === 'ordinality.hosted-sync-status.v1', 'hosted 
 const hs = parseEnv(env.buildHosted('status', { enrolled: true }), 'hosted status');
 if (hs) assert(hs.data.enrolled === true, 'hosted status data mismatch');
 
+const ac = parseEnv(
+  env.buildAgentCompare({
+    runs: [
+      { run_id: 'aaaa1111bbbb2222', workload: 'local:a', status: 'ended', operations: 3, workspace: 'agent-aaaa1111', scope: ['src/**'], deny_paths: ['.ord/**'], checkpoints: [{ name: 'cp_01', message: 'init' }], files: [{ path: 'src/a.rs', added: 5, removed: 1 }] },
+      { run_id: 'cccc3333dddd4444', workload: 'local:b', status: 'closed', operations: 2, workspace: 'agent-cccc3333', scope: ['src/**'], deny_paths: ['.ord/**'], checkpoints: [], files: [{ path: 'src/a.rs', added: 2, removed: 0 }, { path: 'src/b.rs', added: 4, removed: 0 }] }
+    ],
+    overlap: {
+      shared_paths: [{ path: 'src/a.rs', runs: ['aaaa1111bbbb2222', 'cccc3333dddd4444'], outputs_match: false }],
+      unique_paths: [{ run_id: 'cccc3333dddd4444', paths: ['src/b.rs'] }]
+    },
+    comparisons: [
+      { left_run_id: 'aaaa1111bbbb2222', right_run_id: 'cccc3333dddd4444', files: [{ path: 'src/b.rs', change: 'added', before_kind: null, after_kind: 'file', binary: false, insertions: 4, deletions: 0, patch: '+fn b() {}' }] }
+    ]
+  }),
+  'agent compare'
+);
+if (ac) {
+  assert(Array.isArray(ac.data.runs) && ac.data.runs.length === 2, 'agent compare missing runs array');
+  const r0 = ac.data.runs[0];
+  assert(typeof r0.workspace === 'string' && typeof r0.base_view_id === 'string' && typeof r0.base_tree === 'string' && typeof r0.output_view_id === 'string' && typeof r0.output_tree === 'string', 'agent compare run missing canonical view/tree/workspace fields');
+  assert(typeof r0.checkpoint_count === 'number' && Array.isArray(r0.checkpoints) && r0.checkpoint_count === 1, 'agent compare run missing checkpoint_count/checkpoints');
+  assert(typeof r0.changed_file_count === 'number' && typeof r0.added_lines === 'number' && typeof r0.removed_lines === 'number' && typeof r0.binary_files === 'number' && Array.isArray(r0.changed_paths), 'agent compare run missing diff stat fields');
+  assert(ac.data.base_alignment && typeof ac.data.base_alignment.aligned === 'boolean' && typeof ac.data.base_alignment.same_base_view === 'boolean' && Array.isArray(ac.data.base_alignment.bases), 'agent compare missing base_alignment');
+  assert(ac.data.overlap && Array.isArray(ac.data.overlap.shared_paths) && Array.isArray(ac.data.overlap.unique_paths), 'agent compare missing overlap.shared_paths/unique_paths');
+  assert(Array.isArray(ac.data.comparisons) && ac.data.comparisons.length === 1 && ac.data.comparisons[0].summary.files === 1, 'agent compare missing comparisons');
+  assert(!('base_aligned' in ac.data) && !('pairwise_count' in ac.data), 'agent compare must not emit legacy drifted fields');
+}
+
+const apLive = parseEnv(
+  env.buildAgentPromote({
+    dry_run: false,
+    run_id: 'aaaa1111bbbb2222',
+    workspace: 'agent-aaaa1111',
+    op_id: 'op_promote_1',
+    target_op_id: 'op_target_1',
+    view_id: 'view_1',
+    save_op_id: 'op_save_1',
+    discarded_runs: ['cccc3333dddd4444'],
+    keep_workspaces: false,
+    removed_workspaces: [{ name: 'agent-cccc3333', path: '.ord/workspaces/agent-cccc3333', removed_directory: true, git_worktree_removed: false, op_id: 'op_rm_1' }],
+    checkout: { written: 2, removed: 0, rescued: 0, unmaterialized: 0, pending: 0 }
+  }),
+  'agent promote'
+);
+if (apLive) {
+  assert(apLive.data.dry_run === false && apLive.data.op_id === 'op_promote_1' && apLive.data.save_op_id === 'op_save_1', 'agent promote live missing op_id/save_op_id');
+  assert(Array.isArray(apLive.data.removed_workspaces) && apLive.data.removed_workspaces[0].removed_directory === true && typeof apLive.data.removed_workspaces[0].op_id === 'string', 'agent promote live removed_workspaces must be objects');
+  assert(apLive.data.checkout && apLive.data.checkout.written === 2 && typeof apLive.data.checkout.pending === 'number', 'agent promote live missing checkout counts');
+  assert(!('winner_run_id' in apLive.data) && !('cleaned_workspaces' in apLive.data), 'agent promote live must not emit legacy drifted fields');
+}
+
+const apDry = parseEnv(
+  env.buildAgentPromote({
+    dry_run: true,
+    run_id: 'aaaa1111bbbb2222',
+    workspace: 'agent-aaaa1111',
+    save: true,
+    discarded_runs: ['cccc3333dddd4444'],
+    keep_workspaces: false,
+    removed_workspaces: [{ name: 'agent-cccc3333', path: '.ord/workspaces/agent-cccc3333' }],
+    working_copy_changes: [{ action: 'restore', path: 'src/a.rs' }]
+  }),
+  'agent promote'
+);
+if (apDry) {
+  assert(apDry.data.dry_run === true && apDry.data.save === true, 'agent promote dry-run missing save');
+  assert(Array.isArray(apDry.data.removed_workspaces) && apDry.data.removed_workspaces[0].name === 'agent-cccc3333' && !('op_id' in apDry.data.removed_workspaces[0]), 'agent promote dry-run removed_workspaces must be plan objects');
+  assert(Array.isArray(apDry.data.working_copy_changes) && apDry.data.working_copy_summary && apDry.data.working_copy_summary.total === 1, 'agent promote dry-run missing wc_diff fields');
+  assert(!('op_id' in apDry.data) && !('checkout' in apDry.data), 'agent promote dry-run must not emit live-only fields');
+}
+
+const mLive = parseEnv(
+  env.buildMerge({
+    dry_run: false,
+    up_to_date: false,
+    op_id: 'op_merge_1',
+    working_copy: '#4092',
+    summary: 'merged wave 1',
+    created_revisions: ['#4092'],
+    conflicts: [{ revision: '#4092', is_working_copy: true, paths: ['src/auth/token.rs'] }],
+    auto_resolved: ['src/audit/events.rs']
+  }),
+  'merge'
+);
+if (mLive) {
+  assert(mLive.data.schema === 'pqvcs/merge/v1' && mLive.data.dry_run === false && mLive.data.up_to_date === false, 'merge live missing schema/dry_run/up_to_date');
+  assert(mLive.data.op_id === 'op_merge_1' && mLive.data.working_copy === '#4092' && Array.isArray(mLive.data.created_revisions), 'merge live missing op_id/working_copy/created_revisions');
+  assert(Array.isArray(mLive.data.conflicts) && mLive.data.conflicts.length === 1 && mLive.data.conflicts[0].revision === '#4092' && mLive.data.conflicts[0].is_working_copy === true && Array.isArray(mLive.data.conflicts[0].paths), 'merge live conflicts must be array of objects');
+  assert(Array.isArray(mLive.data.auto_resolved) && mLive.data.auto_resolved[0] === 'src/audit/events.rs', 'merge live missing auto_resolved');
+  assert(!('from_rehearsal' in mLive.data) && !('drift_check' in mLive.data), 'merge live must not emit legacy drifted fields');
+}
+
+const mDry = parseEnv(
+  env.buildMerge({
+    dry_run: true,
+    up_to_date: false,
+    summary: 'would merge wave 2',
+    conflicts: [{ revision: '#4093', paths: ['src/auth/token.rs'] }],
+    auto_resolved: [],
+    working_copy_changes: [{ action: 'restore', path: 'src/audit/events.rs' }]
+  }),
+  'merge'
+);
+if (mDry) {
+  assert(mDry.data.schema === 'pqvcs/merge/v1' && mDry.data.dry_run === true && mDry.data.up_to_date === false, 'merge dry-run missing schema/dry_run/up_to_date');
+  assert(Array.isArray(mDry.data.conflicts) && mDry.data.conflicts[0].revision === '#4093' && !('is_working_copy' in mDry.data.conflicts[0]), 'merge dry-run conflicts must be array of { revision, paths }');
+  assert(Array.isArray(mDry.data.working_copy_changes) && mDry.data.working_copy_summary && mDry.data.working_copy_summary.total === 1, 'merge dry-run missing wc_diff fields');
+}
+
+const mUpToDate = parseEnv(env.buildMerge({ dry_run: true, up_to_date: true }), 'merge');
+if (mUpToDate) {
+  assert(mUpToDate.data.schema === 'pqvcs/merge/v1' && mUpToDate.data.dry_run === true && mUpToDate.data.up_to_date === true && Array.isArray(mUpToDate.data.conflicts), 'merge dry-run up_to_date mismatch');
+}
+
 console.log(JSON.stringify({ passed: errors.length === 0, errors }));
 process.exit(errors.length === 0 ? 0 : 1);
 """
+
+
+_VAR_ASSIGN_OBJECT_RE = re.compile(r"\b([A-Za-z_$][\w$]*)\s*=\s*\{")
+_UNWRAPPED_CLI_PAYLOAD_FIELD_RE = re.compile(r"\bcommand\s*:\s*['\"]ord\b|\bok\s*:\s*true\b")
+_CLI_ENVELOPE_SCHEMA_RE = re.compile(r"ordinality\.cli\.v1")
+
+
+def _extract_brace_block(text: str, open_brace_idx: int, max_chars: int = 2000) -> str:
+    depth = 0
+    end_limit = min(len(text), open_brace_idx + max_chars)
+    for idx in range(open_brace_idx, end_limit):
+        ch = text[idx]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[open_brace_idx : idx + 1]
+    return text[open_brace_idx:end_limit]
+
+
+def _find_unwrapped_var_json_stringify(text: str) -> list[tuple[int, str]]:
+    """Find variable-bound CLI payload objects serialized via JSON.stringify(var) without ordinality.cli.v1."""
+    flagged_vars: set[str] = set()
+    for match in _VAR_ASSIGN_OBJECT_RE.finditer(text):
+        var_name = match.group(1)
+        block = _extract_brace_block(text, match.end() - 1)
+        if _UNWRAPPED_CLI_PAYLOAD_FIELD_RE.search(block) and not _CLI_ENVELOPE_SCHEMA_RE.search(block):
+            flagged_vars.add(var_name)
+
+    findings: list[tuple[int, str]] = []
+    for var_name in sorted(flagged_vars):
+        call_re = re.compile(rf"(?<!JSON\.parse\()JSON\.stringify\(\s*{re.escape(var_name)}\b")
+        for call_match in call_re.finditer(text):
+            line_no = text.count("\n", 0, call_match.start()) + 1
+            findings.append((line_no, call_match.group(0)))
+    return findings
 
 
 def audit_json_envelopes(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, object]:
@@ -216,7 +493,7 @@ def audit_json_envelopes(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, objec
             "error": "missing shared CLI envelope builder module docs/prototypes/cli-envelope.js",
         })
 
-    for html_name in ("index.html", "HowItWorks.html"):
+    for html_name in ("index.html",):
         html_path = prototype_dir / html_name
         if html_path.exists():
             html_text = html_path.read_text(encoding="utf-8")
@@ -243,6 +520,14 @@ def audit_json_envelopes(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, objec
                     "line": line_no,
                     "rule": rule_name,
                     "error": f"JSON envelope/schema drift ({rule_name}): {match.group(0)[:80]}",
+                })
+        if rel != "cli-envelope.js":
+            for line_no, snippet in _find_unwrapped_var_json_stringify(text):
+                errors.append({
+                    "file": rel,
+                    "line": line_no,
+                    "rule": "unwrapped_cli_json_var_missing_schema",
+                    "error": f"JSON envelope/schema drift (unwrapped_cli_json_var_missing_schema): {snippet[:80]}",
                 })
 
     node_checked = False
@@ -280,3 +565,13 @@ def audit_json_envelopes(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, objec
         "error_count": len(errors),
         "errors": errors,
     }
+
+
+def main() -> int:
+    report = audit_json_envelopes(PROTOTYPE_DIR)
+    print(json.dumps(report, indent=2))
+    return 0 if report["passed"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

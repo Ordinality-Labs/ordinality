@@ -9,9 +9,41 @@ use serde_json::{json, Map, Value};
 use crate::protocol::ToolDefinition;
 
 use super::{
-    mutation_annotations, opt_bool, opt_str, opt_str_list, opt_u64, req_non_empty_str,
-    ToolArgsError,
+    mutation_annotations, opt_bool, opt_str, opt_str_list, opt_u64, read_only_annotations,
+    req_non_empty_str, ToolArgsError,
 };
+
+/// Read-only working-copy stash inspection tools.
+pub(super) fn read_only_tools() -> Vec<ToolDefinition> {
+    vec![
+        ToolDefinition {
+            name: "ord_stash_list".to_owned(),
+            description: "List saved working-copy stashes (`ord stash list --json`).".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+            annotations: read_only_annotations("List Stashes"),
+        },
+        ToolDefinition {
+            name: "ord_stash_show".to_owned(),
+            description:
+                "Inspect the diff or diffstat of a saved working-copy stash (`ord stash show --json`)."
+                    .to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "stash": { "type": "string", "minLength": 1, "description": "Target stash index, name, or operation ID prefix (defaults to the latest stash)." },
+                    "stat": { "type": "boolean", "description": "Show per-file diffstat instead of unified hunks (`--stat`)." },
+                    "context": { "type": "integer", "minimum": 0, "description": "Context lines around unified diff hunks (`-U`)." }
+                },
+                "additionalProperties": false
+            }),
+            annotations: read_only_annotations("Show Stash"),
+        },
+    ]
+}
 
 /// History editing and working-copy mutation tools.
 pub(super) fn mutation_tools() -> Vec<ToolDefinition> {
@@ -123,17 +155,17 @@ pub(super) fn mutation_tools() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "ord_stash".to_owned(),
-            description: "Stash, list, show, apply, pop, drop, or clear uncommitted working-copy edits (`ord stash <action> --json`).".to_owned(),
+            description: "Stash, apply, pop, drop, or clear uncommitted working-copy edits (`ord stash <action> --json`).".to_owned(),
             input_schema: json!({
                 "type": "object",
                 "required": ["action"],
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["push", "pop", "apply", "show", "list", "drop", "clear"],
-                        "description": "Stash subcommand to execute."
+                        "enum": ["push", "pop", "apply", "drop", "clear"],
+                        "description": "Mutating stash subcommand to execute."
                     },
-                    "stash": { "type": "string", "minLength": 1, "description": "Target stash index, name, or operation ID prefix (for `pop`, `apply`, `show`, `drop`)." },
+                    "stash": { "type": "string", "minLength": 1, "description": "Target stash index, name, or operation ID prefix (for `pop`, `apply`, `drop`)." },
                     "name": { "type": "string", "minLength": 1, "description": "Optional unique name for the stash entry (for `push`)." },
                     "message": { "type": "string", "description": "Optional description for the stash entry (for `push`)." },
                     "paths": {
@@ -141,8 +173,6 @@ pub(super) fn mutation_tools() -> Vec<ToolDefinition> {
                         "items": { "type": "string", "minLength": 1 },
                         "description": "Optional paths to stash (for `push`)."
                     },
-                    "stat": { "type": "boolean", "description": "Show per-file diffstat instead of unified hunks (for `show`)." },
-                    "context": { "type": "integer", "minimum": 0, "description": "Context lines around unified diff hunks (for `show`)." },
                     "force": { "type": "boolean", "description": "Allow stash mutation during an active Git operation (`--force`)." },
                     "dry_run": { "type": "boolean", "description": "Preview stash mutation without modifying state (`-n`)." }
                 },
@@ -417,24 +447,49 @@ pub(super) fn build_merge_args(map: &Map<String, Value>) -> Result<Vec<String>, 
     Ok(out)
 }
 
+pub(super) fn build_stash_list_args(
+    _map: &Map<String, Value>,
+) -> Result<Vec<String>, ToolArgsError> {
+    Ok(vec!["stash".to_owned(), "list".to_owned()])
+}
+
+pub(super) fn build_stash_show_args(
+    map: &Map<String, Value>,
+) -> Result<Vec<String>, ToolArgsError> {
+    let stash = opt_non_empty_str(map, "stash")?;
+    let stat = opt_bool(map, "stat")?;
+    let context = opt_u64(map, "context")?;
+
+    let mut out = vec!["stash".to_owned(), "show".to_owned()];
+    if stat {
+        out.push("--stat".to_owned());
+    }
+    if let Some(c) = context {
+        out.push("-U".to_owned());
+        out.push(c.to_string());
+    }
+    if let Some(s) = stash {
+        out.push("--".to_owned());
+        out.push(s.to_owned());
+    }
+    Ok(out)
+}
+
 pub(super) fn build_stash_args(map: &Map<String, Value>) -> Result<Vec<String>, ToolArgsError> {
     let action = req_non_empty_str(map, "action")?;
     let stash = opt_non_empty_str(map, "stash")?;
     let name = opt_non_empty_str(map, "name")?;
     let message = opt_str(map, "message")?;
     let paths = opt_non_empty_str_list(map, "paths")?;
-    let stat = opt_bool(map, "stat")?;
-    let context = opt_u64(map, "context")?;
     let force = opt_bool(map, "force")?;
     let dry_run = opt_bool(map, "dry_run")?;
 
     let mut out = vec!["stash".to_owned(), action.to_owned()];
     match action {
         "push" => {
-            if stash.is_some() || stat || context.is_some() {
+            if stash.is_some() {
                 return Err(ToolArgsError::InvalidParams(
-                    "`stash`, `stat`, and `context` are not valid for `action: \"push\"`"
-                        .to_owned(),
+                    "`stash` is not valid for `action: \"push\"`".to_owned(),
                 ));
             }
             if let Some(n) = name {
@@ -457,10 +512,9 @@ pub(super) fn build_stash_args(map: &Map<String, Value>) -> Result<Vec<String>, 
             }
         }
         "pop" | "apply" | "drop" => {
-            if name.is_some() || message.is_some() || !paths.is_empty() || stat || context.is_some()
-            {
+            if name.is_some() || message.is_some() || !paths.is_empty() {
                 return Err(ToolArgsError::InvalidParams(format!(
-                    "`name`, `message`, `paths`, `stat`, and `context` are not valid for `action: \"{action}\"`"
+                    "`name`, `message`, and `paths` are not valid for `action: \"{action}\"`"
                 )));
             }
             if force {
@@ -474,48 +528,8 @@ pub(super) fn build_stash_args(map: &Map<String, Value>) -> Result<Vec<String>, 
                 out.push(s.to_owned());
             }
         }
-        "show" => {
-            if name.is_some() || message.is_some() || !paths.is_empty() || force || dry_run {
-                return Err(ToolArgsError::InvalidParams(
-                    "`name`, `message`, `paths`, `force`, and `dry_run` are not valid for `action: \"show\"`"
-                        .to_owned(),
-                ));
-            }
-            if stat {
-                out.push("--stat".to_owned());
-            }
-            if let Some(c) = context {
-                out.push("-U".to_owned());
-                out.push(c.to_string());
-            }
-            if let Some(s) = stash {
-                out.push("--".to_owned());
-                out.push(s.to_owned());
-            }
-        }
-        "list" => {
-            if stash.is_some()
-                || name.is_some()
-                || message.is_some()
-                || !paths.is_empty()
-                || stat
-                || context.is_some()
-                || force
-                || dry_run
-            {
-                return Err(ToolArgsError::InvalidParams(
-                    "`action: \"list\"` does not accept additional options".to_owned(),
-                ));
-            }
-        }
         "clear" => {
-            if stash.is_some()
-                || name.is_some()
-                || message.is_some()
-                || !paths.is_empty()
-                || stat
-                || context.is_some()
-            {
+            if stash.is_some() || name.is_some() || message.is_some() || !paths.is_empty() {
                 return Err(ToolArgsError::InvalidParams(
                     "`action: \"clear\"` only accepts `force` and `dry_run`".to_owned(),
                 ));
@@ -529,7 +543,7 @@ pub(super) fn build_stash_args(map: &Map<String, Value>) -> Result<Vec<String>, 
         }
         other => {
             return Err(ToolArgsError::InvalidParams(format!(
-                "invalid `action` value `{other}` (expected push, pop, apply, show, list, drop, or clear)"
+                "invalid `action` value `{other}` (expected push, pop, apply, drop, or clear; use `ord_stash_list` or `ord_stash_show` for read-only stash inspection)"
             )));
         }
     }

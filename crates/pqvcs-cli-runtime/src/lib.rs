@@ -17,12 +17,15 @@
 #![deny(unsafe_code)]
 #![warn(missing_docs, missing_debug_implementations)]
 
+pub mod cli_args;
 mod commands;
 mod console;
 #[cfg(test)]
 mod console_tests;
 pub mod json;
 pub use commands::message;
+#[cfg(test)]
+mod non_interactive_guards_tests;
 pub mod op_resolve;
 pub mod remote_gate;
 pub mod run_context;
@@ -32,6 +35,10 @@ mod run_context_cache_tests;
 mod run_context_interactive_tests;
 pub mod term;
 pub mod trust;
+pub mod trust_anchors;
+#[cfg(test)]
+mod trust_anchors_tests;
+pub mod trust_manifest;
 
 pub use remote_gate::RemoteActionApproval;
 pub use run_context::{OutputBuffer, RunContext};

@@ -3,14 +3,93 @@
 //! All untrusted patch lines are sanitized with [`sanitize_code_line`] before
 //! tokenization, span slicing, or widget construction.
 
+use std::collections::BTreeSet;
+
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Paragraph, Wrap};
+use ratatui::widgets::{Block, ListItem, Paragraph, Wrap};
 use ratatui::Frame;
 
-use crate::sanitize::sanitize_code_line;
-use crate::ui::{clamp_scroll_offset, pane_block, render_vertical_scrollbar};
+use crate::app::{App, PaneFocus, Tab, TabLoadState};
+use crate::pane_search::{append_search_title, highlight_lines_for_search, PaneSearchState};
+use crate::sanitize::{sanitize_code_line, sanitize_display};
+use crate::theme::Theme;
+use crate::ui::{clamp_scroll_offset, pane_block, pane_max_scroll, render_vertical_scrollbar};
+use crate::ui_modals::wrapped_lines_rows;
+use crate::ui_syntax::{
+    detect_language, highlight_change_line, highlight_context_line, highlight_intraline_line,
+    Language,
+};
+
+/// Formats an optional hunk selection badge (e.g., ` [2 sel]` or ` [2 hunk(s)]`).
+pub(crate) fn format_hunk_badge(count: usize, suffix: &str) -> String {
+    if count > 0 {
+        format!(" [{count} {suffix}]")
+    } else {
+        String::new()
+    }
+}
+
+/// Builds the left-hand diff file list items including per-file hunk selection badges.
+pub(crate) fn build_diff_list_items(app: &App, filtered: &[usize]) -> Vec<ListItem<'static>> {
+    if app.diff.files.is_empty() {
+        let msg = if app.tab_states[Tab::Diff.index()] == TabLoadState::Loading {
+            "Loading diff..."
+        } else {
+            "No diff entries"
+        };
+        vec![ListItem::new(msg)]
+    } else if filtered.is_empty() {
+        vec![ListItem::new("No matching diff files")]
+    } else {
+        filtered
+            .iter()
+            .map(|&idx| {
+                let f = &app.diff.files[idx];
+                let stats = if f.binary {
+                    "Bin".to_owned()
+                } else {
+                    format!(
+                        "+{}/-{}",
+                        f.insertions.unwrap_or(0),
+                        f.deletions.unwrap_or(0)
+                    )
+                };
+                let sel_badge = format_hunk_badge(
+                    app.diff_selected_hunks.get(&f.path).map_or(0, |s| s.len()),
+                    "sel",
+                );
+                ListItem::new(format!(
+                    "[{}] {} ({stats}){sel_badge}",
+                    sanitize_display(&f.change),
+                    sanitize_display(&f.path)
+                ))
+            })
+            .collect()
+    }
+}
+
+/// Builds the styled patch lines for the currently selected diff file.
+pub(crate) fn build_selected_diff_patch_lines(app: &App, theme: &Theme) -> Vec<Line<'static>> {
+    match app.selected_diff_file() {
+        Some(file) => match &file.patch {
+            Some(patch) => {
+                let state = HunkRenderState {
+                    focused_hunk: app.focused_diff_hunk_number(),
+                    selected_hunks: app.diff_selected_hunks.get(&file.path),
+                };
+                style_patch_lines(patch, Some(file.path.as_str()), theme, state)
+            }
+            None => vec![Line::from(if file.binary {
+                "Binary file changed"
+            } else {
+                "(no textual patch)"
+            })],
+        },
+        None => vec![Line::from("No diff selected.")],
+    }
+}
 
 /// Formats the active wrap or horizontal-scroll indicator for diff/blame pane titles.
 pub(crate) fn code_view_mode_indicator(wrap_code: bool, hscroll: u16) -> String {
@@ -39,27 +118,42 @@ pub(crate) fn build_code_paragraph<'a>(
     }
 }
 
-/// Renders a scrollable code pane with clamped vertical scroll and a vertical scrollbar.
+/// Renders a scrollable code pane with clamped vertical scroll, optional search
+/// match highlighting, and a vertical scrollbar.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn render_code_pane<'a>(
     frame: &mut Frame<'_>,
+    app: &App,
+    pane: PaneFocus,
     area: Rect,
     title: impl Into<Line<'a>>,
     lines: Vec<Line<'a>>,
     scroll: (u16, u16),
     wrap_code: bool,
-    focused: bool,
+    search: Option<&PaneSearchState>,
 ) {
-    let content_len = lines.len();
+    let focused = app.focused_pane == pane;
+    let theme = &app.theme;
+    let lines = highlight_lines_for_search(lines, search, theme);
+    let title = append_search_title(title, search, theme);
+    let content_len = if wrap_code {
+        let inner_width = area.width.saturating_sub(2).max(1);
+        wrapped_lines_rows(&lines, inner_width)
+    } else {
+        lines.len()
+    };
+    let max_scroll = pane_max_scroll(content_len, area);
+    app.set_cached_pane_max_scroll(pane, max_scroll);
     let vscroll = clamp_scroll_offset(scroll.0, content_len, area);
     let widget = build_code_paragraph(
         lines,
-        pane_block(title, focused),
+        pane_block(title, focused, theme),
         vscroll,
         scroll.1,
         wrap_code,
     );
     frame.render_widget(widget, area);
-    render_vertical_scrollbar(frame, area, content_len, vscroll, focused);
+    render_vertical_scrollbar(frame, area, content_len, vscroll, focused, theme);
 }
 
 /// Maximum number of lines on either side of a paired `-`/`+` run eligible for
@@ -79,48 +173,92 @@ struct BufferedDiffLine {
     trailing_markers: Vec<String>,
 }
 
-fn file_header_style() -> Style {
+/// Per-file hunk focus & selection state used when rendering `@@` hunk headers.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct HunkRenderState<'a> {
+    pub focused_hunk: Option<usize>,
+    pub selected_hunks: Option<&'a BTreeSet<usize>>,
+}
+
+fn file_header_style(theme: &Theme) -> Style {
     Style::default()
-        .fg(Color::Yellow)
+        .fg(theme.diff_file_header)
         .add_modifier(Modifier::BOLD)
 }
 
-fn meta_header_style() -> Style {
+fn meta_header_style(theme: &Theme) -> Style {
     Style::default()
-        .fg(Color::DarkGray)
+        .fg(theme.diff_meta)
         .add_modifier(Modifier::DIM)
 }
 
-fn hunk_header_style() -> Style {
+fn hunk_header_style(theme: &Theme) -> Style {
     Style::default()
-        .fg(Color::Cyan)
+        .fg(theme.diff_hunk_header)
         .add_modifier(Modifier::BOLD)
 }
 
-fn no_newline_style() -> Style {
+fn no_newline_style(theme: &Theme) -> Style {
     Style::default()
-        .fg(Color::DarkGray)
+        .fg(theme.diff_meta)
         .add_modifier(Modifier::DIM | Modifier::ITALIC)
 }
 
-fn deleted_base_style() -> Style {
-    Style::default().fg(Color::Red)
+fn deleted_base_style(theme: &Theme) -> Style {
+    Style::default().fg(theme.diff_deleted)
 }
 
-fn deleted_emphasis_style() -> Style {
+fn deleted_emphasis_style(theme: &Theme) -> Style {
     Style::default()
-        .fg(Color::Red)
+        .fg(theme.diff_deleted)
         .add_modifier(Modifier::REVERSED | Modifier::BOLD)
 }
 
-fn added_base_style() -> Style {
-    Style::default().fg(Color::Green)
+fn added_base_style(theme: &Theme) -> Style {
+    Style::default().fg(theme.diff_added)
 }
 
-fn added_emphasis_style() -> Style {
+fn added_emphasis_style(theme: &Theme) -> Style {
     Style::default()
-        .fg(Color::Green)
+        .fg(theme.diff_added)
         .add_modifier(Modifier::REVERSED | Modifier::BOLD)
+}
+
+fn render_hunk_header_line(
+    line: &str,
+    hunk_index_1based: usize,
+    hunk_state: HunkRenderState<'_>,
+    theme: &Theme,
+) -> Line<'static> {
+    let is_selected = hunk_state
+        .selected_hunks
+        .is_some_and(|set| set.contains(&hunk_index_1based));
+    let is_focused = hunk_state.focused_hunk == Some(hunk_index_1based);
+    let checkbox = if is_selected { "[x]" } else { "[ ]" };
+    let cursor = if is_focused { ">" } else { " " };
+    let prefix = format!("{cursor}{checkbox} #{hunk_index_1based} ");
+
+    let checkbox_style = if is_focused {
+        Style::default()
+            .bg(theme.diff_hunk_focused_bg)
+            .fg(theme.diff_hunk_focused_fg)
+            .add_modifier(Modifier::BOLD)
+    } else if is_selected {
+        Style::default()
+            .fg(theme.diff_hunk_selected)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(theme.muted)
+    };
+    let header_style = if is_focused {
+        hunk_header_style(theme).bg(theme.diff_hunk_focused_bg)
+    } else {
+        hunk_header_style(theme)
+    };
+    Line::from(vec![
+        Span::styled(prefix, checkbox_style),
+        Span::styled(sanitize_code_line(line).into_owned(), header_style),
+    ])
 }
 
 fn is_file_diff_header(line: &str) -> bool {
@@ -157,26 +295,31 @@ pub(crate) fn hunk_line_offsets(patch: &str) -> Vec<u16> {
 }
 
 /// Converts a raw unified patch string into styled Ratatui [`Line`]s with
-/// distinct header styling, sanitized text, and bounded intraline emphasis on
-/// paired `-`/`+` runs.
-pub(crate) fn style_patch_lines(patch: &str) -> Vec<Line<'static>> {
+/// distinct header styling, sanitized text, language-aware syntax highlighting,
+/// and bounded intraline emphasis on paired `-`/`+` runs.
+pub(crate) fn style_patch_lines(
+    patch: &str,
+    path: Option<&str>,
+    theme: &Theme,
+    hunk_state: HunkRenderState<'_>,
+) -> Vec<Line<'static>> {
+    let language = path.and_then(|p| detect_language(p.as_bytes()));
     let mut out = Vec::new();
     let mut in_hunk = false;
+    let mut hunk_index: usize = 0;
     let mut deleted: Vec<BufferedDiffLine> = Vec::new();
     let mut added: Vec<BufferedDiffLine> = Vec::new();
 
     for line in patch.lines() {
         if in_hunk && is_file_diff_header(line) {
-            flush_diff_run(&mut out, &mut deleted, &mut added);
+            flush_diff_run(&mut out, &mut deleted, &mut added, language, theme);
             in_hunk = false;
         }
 
         if !in_hunk {
             if line.starts_with("@@") {
-                out.push(Line::from(Span::styled(
-                    sanitize_code_line(line).into_owned(),
-                    hunk_header_style(),
-                )));
+                hunk_index += 1;
+                out.push(render_hunk_header_line(line, hunk_index, hunk_state, theme));
                 in_hunk = true;
             } else if is_file_diff_header(line)
                 || line.starts_with("---")
@@ -184,17 +327,17 @@ pub(crate) fn style_patch_lines(patch: &str) -> Vec<Line<'static>> {
             {
                 out.push(Line::from(Span::styled(
                     sanitize_code_line(line).into_owned(),
-                    file_header_style(),
+                    file_header_style(theme),
                 )));
             } else if is_meta_header(line) {
                 out.push(Line::from(Span::styled(
                     sanitize_code_line(line).into_owned(),
-                    meta_header_style(),
+                    meta_header_style(theme),
                 )));
             } else if line.starts_with("\\ ") {
                 out.push(Line::from(Span::styled(
                     sanitize_code_line(line).into_owned(),
-                    no_newline_style(),
+                    no_newline_style(theme),
                 )));
             } else {
                 out.push(Line::from(Span::raw(sanitize_code_line(line).into_owned())));
@@ -203,11 +346,9 @@ pub(crate) fn style_patch_lines(patch: &str) -> Vec<Line<'static>> {
         }
 
         if line.starts_with("@@") {
-            flush_diff_run(&mut out, &mut deleted, &mut added);
-            out.push(Line::from(Span::styled(
-                sanitize_code_line(line).into_owned(),
-                hunk_header_style(),
-            )));
+            flush_diff_run(&mut out, &mut deleted, &mut added, language, theme);
+            hunk_index += 1;
+            out.push(render_hunk_header_line(line, hunk_index, hunk_state, theme));
         } else if line.starts_with("\\ ") {
             let sanitized = sanitize_code_line(line).into_owned();
             if let Some(last) = added.last_mut() {
@@ -215,11 +356,11 @@ pub(crate) fn style_patch_lines(patch: &str) -> Vec<Line<'static>> {
             } else if let Some(last) = deleted.last_mut() {
                 last.trailing_markers.push(sanitized);
             } else {
-                out.push(Line::from(Span::styled(sanitized, no_newline_style())));
+                out.push(Line::from(Span::styled(sanitized, no_newline_style(theme))));
             }
         } else if let Some(rest) = line.strip_prefix('-') {
             if !added.is_empty() {
-                flush_diff_run(&mut out, &mut deleted, &mut added);
+                flush_diff_run(&mut out, &mut deleted, &mut added, language, theme);
             }
             deleted.push(BufferedDiffLine {
                 body: sanitize_code_line(rest).into_owned(),
@@ -230,13 +371,17 @@ pub(crate) fn style_patch_lines(patch: &str) -> Vec<Line<'static>> {
                 body: sanitize_code_line(rest).into_owned(),
                 trailing_markers: Vec::new(),
             });
+        } else if let Some(rest) = line.strip_prefix(' ') {
+            flush_diff_run(&mut out, &mut deleted, &mut added, language, theme);
+            let sanitized = sanitize_code_line(rest);
+            out.push(highlight_context_line(&sanitized, language, theme));
         } else {
-            flush_diff_run(&mut out, &mut deleted, &mut added);
+            flush_diff_run(&mut out, &mut deleted, &mut added, language, theme);
             out.push(Line::from(Span::raw(sanitize_code_line(line).into_owned())));
         }
     }
 
-    flush_diff_run(&mut out, &mut deleted, &mut added);
+    flush_diff_run(&mut out, &mut deleted, &mut added, language, theme);
     out
 }
 
@@ -244,6 +389,8 @@ fn flush_diff_run(
     out: &mut Vec<Line<'static>>,
     deleted: &mut Vec<BufferedDiffLine>,
     added: &mut Vec<BufferedDiffLine>,
+    language: Option<Language>,
+    theme: &Theme,
 ) {
     if deleted.is_empty() && added.is_empty() {
         return;
@@ -256,12 +403,24 @@ fn flush_diff_run(
 
     if !can_pair {
         for item in deleted.drain(..) {
-            out.push(whole_line('-', &item.body, deleted_base_style()));
-            push_trailing_markers(out, item.trailing_markers);
+            out.push(highlight_change_line(
+                '-',
+                &item.body,
+                deleted_base_style(theme),
+                language,
+                theme,
+            ));
+            push_trailing_markers(out, item.trailing_markers, theme);
         }
         for item in added.drain(..) {
-            out.push(whole_line('+', &item.body, added_base_style()));
-            push_trailing_markers(out, item.trailing_markers);
+            out.push(highlight_change_line(
+                '+',
+                &item.body,
+                added_base_style(theme),
+                language,
+                theme,
+            ));
+            push_trailing_markers(out, item.trailing_markers, theme);
         }
         return;
     }
@@ -274,12 +433,25 @@ fn flush_diff_run(
         if old_item.body.len() <= MAX_INTRALINE_LINE_BYTES
             && new_item.body.len() <= MAX_INTRALINE_LINE_BYTES
         {
-            let (del_line, add_line) = render_intraline_pair(&old_item.body, &new_item.body);
+            let (del_line, add_line) =
+                render_intraline_pair(&old_item.body, &new_item.body, language, theme);
             paired_del.push(del_line);
             paired_add.push(add_line);
         } else {
-            paired_del.push(whole_line('-', &old_item.body, deleted_base_style()));
-            paired_add.push(whole_line('+', &new_item.body, added_base_style()));
+            paired_del.push(highlight_change_line(
+                '-',
+                &old_item.body,
+                deleted_base_style(theme),
+                language,
+                theme,
+            ));
+            paired_add.push(highlight_change_line(
+                '+',
+                &new_item.body,
+                added_base_style(theme),
+                language,
+                theme,
+            ));
         }
     }
 
@@ -288,9 +460,15 @@ fn flush_diff_run(
         if let Some(rendered) = paired_del_iter.next() {
             out.push(rendered);
         } else {
-            out.push(whole_line('-', &item.body, deleted_base_style()));
+            out.push(highlight_change_line(
+                '-',
+                &item.body,
+                deleted_base_style(theme),
+                language,
+                theme,
+            ));
         }
-        push_trailing_markers(out, item.trailing_markers);
+        push_trailing_markers(out, item.trailing_markers, theme);
     }
 
     let mut paired_add_iter = paired_add.into_iter();
@@ -298,22 +476,21 @@ fn flush_diff_run(
         if let Some(rendered) = paired_add_iter.next() {
             out.push(rendered);
         } else {
-            out.push(whole_line('+', &item.body, added_base_style()));
+            out.push(highlight_change_line(
+                '+',
+                &item.body,
+                added_base_style(theme),
+                language,
+                theme,
+            ));
         }
-        push_trailing_markers(out, item.trailing_markers);
+        push_trailing_markers(out, item.trailing_markers, theme);
     }
 }
 
-fn whole_line(prefix: char, sanitized_body: &str, style: Style) -> Line<'static> {
-    let mut full = String::with_capacity(1 + sanitized_body.len());
-    full.push(prefix);
-    full.push_str(sanitized_body);
-    Line::from(Span::styled(full, style))
-}
-
-fn push_trailing_markers(out: &mut Vec<Line<'static>>, markers: Vec<String>) {
+fn push_trailing_markers(out: &mut Vec<Line<'static>>, markers: Vec<String>, theme: &Theme) {
     for marker in markers {
-        out.push(Line::from(Span::styled(marker, no_newline_style())));
+        out.push(Line::from(Span::styled(marker, no_newline_style(theme))));
     }
 }
 
@@ -427,25 +604,54 @@ fn match_tokens(old_tokens: &[&str], new_tokens: &[&str]) -> (Vec<bool>, Vec<boo
 fn render_intraline_pair(
     old_sanitized: &str,
     new_sanitized: &str,
+    language: Option<Language>,
+    theme: &Theme,
 ) -> (Line<'static>, Line<'static>) {
     let old_tokens = tokenize_intraline(old_sanitized);
     let new_tokens = tokenize_intraline(new_sanitized);
     let (old_matched, new_matched) = match_tokens(&old_tokens, &new_tokens);
 
-    let del_line = build_intraline_line(
-        '-',
-        &old_tokens,
-        &old_matched,
-        deleted_base_style(),
-        deleted_emphasis_style(),
-    );
-    let add_line = build_intraline_line(
-        '+',
-        &new_tokens,
-        &new_matched,
-        added_base_style(),
-        added_emphasis_style(),
-    );
+    let (del_line, add_line) = if let Some(lang) = language {
+        (
+            highlight_intraline_line(
+                '-',
+                old_sanitized,
+                &old_tokens,
+                &old_matched,
+                lang,
+                deleted_base_style(theme),
+                deleted_emphasis_style(theme),
+                theme,
+            ),
+            highlight_intraline_line(
+                '+',
+                new_sanitized,
+                &new_tokens,
+                &new_matched,
+                lang,
+                added_base_style(theme),
+                added_emphasis_style(theme),
+                theme,
+            ),
+        )
+    } else {
+        (
+            build_intraline_line(
+                '-',
+                &old_tokens,
+                &old_matched,
+                deleted_base_style(theme),
+                deleted_emphasis_style(theme),
+            ),
+            build_intraline_line(
+                '+',
+                &new_tokens,
+                &new_matched,
+                added_base_style(theme),
+                added_emphasis_style(theme),
+            ),
+        )
+    };
     (del_line, add_line)
 }
 

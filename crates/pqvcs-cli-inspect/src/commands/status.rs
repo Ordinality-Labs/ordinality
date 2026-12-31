@@ -5,7 +5,6 @@ use std::collections::BTreeSet;
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 
-use clap::Args;
 use pqvcs_cli_engine::wc::scan::{self, Warning};
 use pqvcs_cli_git::git::remotes::{observe_branch_upstream, BranchUpstream};
 use pqvcs_cli_git::BridgeContextGitExt;
@@ -36,10 +35,9 @@ use crate::wc::state::{Entry, WcState};
 use crate::wc::tree::{TreeCache, TreeDiffEntry};
 
 /// Arguments of `ord status`.
-#[derive(Debug, Default, Args)]
+#[derive(Debug, Default)]
 pub struct StatusArgs {
     /// Inspect the working copy read-only without taking a snapshot or acquiring a write lock.
-    #[arg(long)]
     pub no_snapshot: bool,
 }
 
@@ -151,18 +149,17 @@ fn status_read_only_with_repo(
         .as_ref()
         .map(bisect::BisectStatus::from_state);
     let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
-    let (view_override, report, mut bridge) =
-        snapshot::scan_read_only(repo, &idx, &overlay, bisect.as_ref())?;
+    let mut scan = snapshot::scan_read_only(repo, &idx, &overlay, bisect.as_ref())?;
     let mut warnings = Vec::new();
-    emit_scan_warnings(&report, is_json, ctx, &mut warnings);
+    emit_scan_warnings(&scan.report, is_json, ctx, &mut warnings);
     let status_report = collect_status_with_store_and_view(
         repo,
         &overlay,
         &idx,
-        view_override,
+        scan.view_override,
         bisect,
-        &report,
-        &mut bridge,
+        &scan.report,
+        &mut scan.bridge,
         warnings,
     )?;
     emit(&status_report)
@@ -476,9 +473,9 @@ pub(crate) enum GitObservation {
     OwnershipRefused(String),
 }
 
-/// Reads the live colocated Git state for display, without writing anything,
-/// reusing cached Git handles, config, ref state, and bridge marks from
-/// `bridge` when already populated during `prepare`.
+/// Reads live colocated Git state for display, reusing `bridge` state from
+/// `prepare`. Routine read-only scans may best-effort refresh the rebuildable
+/// `.ord/git/config-cache` when `.ord/` is writable.
 fn observe_git(
     repo: &Repo,
     idx: &OpIndex,
@@ -510,7 +507,7 @@ fn observe_git(
         },
         (None, None) => {
             let found = if repo.lock_mode() == LockMode::Read {
-                config::find_and_read_read_only(repo)
+                config::find_and_read_best_effort(repo)
             } else {
                 config::find_and_read(repo)
             };
@@ -805,7 +802,7 @@ enum PathChangeKind {
 
 #[derive(Debug)]
 pub(crate) struct PathChange {
-    path: Vec<u8>,
+    pub(crate) path: Vec<u8>,
     kind: PathChangeKind,
 }
 
@@ -962,3 +959,5 @@ pub(crate) mod status_json;
 mod status_render;
 #[cfg(test)]
 mod tests;
+
+mod cli_args;

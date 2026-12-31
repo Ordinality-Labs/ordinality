@@ -10,19 +10,28 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::RwLock;
 
 use pqvcs_hosted_net::{HostedRequest, HostedResponse, PeerRole, ServiceHandler, TransportError};
 use pqvcs_kernel::crypto::{KeyPair, SecretKey, SigAlgorithm};
 use pqvcs_server_foundation::rec_codec::{put_b, put_n, put_u64, Reader};
 use pqvcs_wire::sha384;
 
+mod strict;
+
+#[doc(hidden)]
+pub use self::strict::encode_strict_statement;
+use self::strict::{decode_request_payload, encode_strict_item};
+pub use self::strict::{encode_strict_request, StrictHeadInput};
+
 use crate::daemon_config::{
     create_private_dir_all, hex_array, hex_encode, load_text_config, read_bounded, write_immutable,
-    write_private_atomic, DaemonError, TextConfig,
+    write_private_atomic, DaemonError, ScopeLockTable, TextConfig,
 };
+use crate::daemon_wire::{finish, malformed, pb, rb, rd as rd16, rejected, rk as rd48, ru};
 use crate::operators::{
     OperatorNoteComponent, OperatorNoteSignature, OperatorWitnessChallenge,
-    MAX_SIGNATURES_PER_OPERATOR, MAX_STRICT_ITEMS_PER_OPERATOR,
+    MAX_SIGNATURES_PER_OPERATOR,
 };
 
 /// Daemon discriminator accepted in `daemon`.
@@ -37,242 +46,8 @@ pub const WITNESS_STATUS_TAG: &[u8] = b"pqvcs/m8/witness-operator-status/v1\0";
 const STATE_FILE: &str = "operator-state.bin";
 const MAX_STATE_BYTES: u64 = 16 * 1024;
 
-fn malformed(field: &'static str) -> TransportError {
-    TransportError::MalformedFrame(field)
-}
-
-fn rejected(code: &'static str) -> TransportError {
-    TransportError::Rejected(code.to_owned())
-}
-
-fn pb(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), TransportError> {
-    put_b(out, bytes).map_err(|_| malformed("bytes"))
-}
 fn pn(out: &mut Vec<u8>, count: usize) -> Result<(), TransportError> {
     put_n(out, count).map_err(|_| malformed("count"))
-}
-fn rb(reader: &mut Reader<'_>, field: &'static str) -> Result<Vec<u8>, TransportError> {
-    Ok(reader.b().map_err(|_| malformed(field))?.bytes.to_vec())
-}
-fn ru(reader: &mut Reader<'_>, field: &'static str) -> Result<u64, TransportError> {
-    reader.u64().map_err(|_| malformed(field))
-}
-fn rd16(reader: &mut Reader<'_>, field: &'static str) -> Result<[u8; 16], TransportError> {
-    reader.d().map_err(|_| malformed(field))
-}
-fn rd48(reader: &mut Reader<'_>, field: &'static str) -> Result<[u8; 48], TransportError> {
-    reader.k().map_err(|_| malformed(field))
-}
-fn finish(reader: &Reader<'_>, len: usize) -> Result<(), TransportError> {
-    if reader.pos() == len {
-        Ok(())
-    } else {
-        Err(malformed("trailing"))
-    }
-}
-
-/// One strict native-head statement input supplied by the hosted publisher.
-/// The daemon signs the exact redacted statement fields; it does not invent a
-/// checkpoint or substitute composite evidence for strict evidence.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StrictHeadInput {
-    /// Log-domain binding.
-    pub domain: [u8; 16],
-    /// Log identifier.
-    pub log: [u8; 16],
-    /// Head kind numeric label as fixed by the publisher.
-    pub kind: u64,
-    /// Native tree size.
-    pub size: u64,
-    /// Native hash algorithm bytes.
-    pub native_hash_algorithm: Vec<u8>,
-    /// Native root digest bytes.
-    pub native_root: Vec<u8>,
-    /// Rotation cut size.
-    pub cut_size: u64,
-    /// Cut hash algorithm bytes.
-    pub cut_hash_algorithm: Vec<u8>,
-    /// Cut root digest bytes.
-    pub cut_root: Vec<u8>,
-    /// Published checkpoint payload hash algorithm bytes.
-    pub head_payload_algorithm: Vec<u8>,
-    /// Published checkpoint payload digest bytes.
-    pub head_payload: Vec<u8>,
-    /// Origin identity bytes.
-    pub origin: Vec<u8>,
-    /// Publication position.
-    pub publication_position: u64,
-}
-
-impl StrictHeadInput {
-    fn validate(&self) -> Result<(), TransportError> {
-        let id_valid = |algorithm: &[u8], digest: &[u8]| {
-            (algorithm == b"sha384" && digest.len() == 48)
-                || (algorithm == b"sha512" && digest.len() == 64)
-        };
-        if self.domain == [0; 16]
-            || self.log == [0; 16]
-            || !(1..=4).contains(&self.kind)
-            || self.size == 0
-            || self.cut_size == 0
-            || !id_valid(&self.native_hash_algorithm, &self.native_root)
-            || !id_valid(&self.cut_hash_algorithm, &self.cut_root)
-            || !id_valid(&self.head_payload_algorithm, &self.head_payload)
-            || self.origin.is_empty()
-        {
-            return Err(malformed("strictInput"));
-        }
-        Ok(())
-    }
-    fn encode(&self, out: &mut Vec<u8>) -> Result<(), TransportError> {
-        self.validate()?;
-        pb(out, &self.domain)?;
-        pb(out, &self.log)?;
-        put_u64(out, self.kind);
-        put_u64(out, self.size);
-        pb(out, &self.native_hash_algorithm)?;
-        pb(out, &self.native_root)?;
-        put_u64(out, self.cut_size);
-        pb(out, &self.cut_hash_algorithm)?;
-        pb(out, &self.cut_root)?;
-        pb(out, &self.head_payload_algorithm)?;
-        pb(out, &self.head_payload)?;
-        pb(out, &self.origin)?;
-        put_u64(out, self.publication_position);
-        Ok(())
-    }
-    fn decode(reader: &mut Reader<'_>) -> Result<Self, TransportError> {
-        let input = Self {
-            domain: rd16(reader, "domain")?,
-            log: rd16(reader, "log")?,
-            kind: ru(reader, "kind")?,
-            size: ru(reader, "size")?,
-            native_hash_algorithm: rb(reader, "nativeHashAlgorithm")?,
-            native_root: rb(reader, "nativeRoot")?,
-            cut_size: ru(reader, "cutSize")?,
-            cut_hash_algorithm: rb(reader, "cutHashAlgorithm")?,
-            cut_root: rb(reader, "cutRoot")?,
-            head_payload_algorithm: rb(reader, "headPayloadAlgorithm")?,
-            head_payload: rb(reader, "headPayload")?,
-            origin: rb(reader, "origin")?,
-            publication_position: ru(reader, "publicationPosition")?,
-        };
-        input.validate()?;
-        Ok(input)
-    }
-}
-
-/// Encodes one extended witness request.
-pub fn encode_strict_request(
-    challenge: &OperatorWitnessChallenge,
-    strict_inputs: &[StrictHeadInput],
-) -> Result<Vec<u8>, TransportError> {
-    let challenge_bytes = challenge.encode_vec().map_err(|_| malformed("challenge"))?;
-    if strict_inputs.len() > MAX_STRICT_ITEMS_PER_OPERATOR {
-        return Err(malformed("strictInputs"));
-    }
-    let mut out = Vec::from(WITNESS_STRICT_REQUEST_TAG);
-    pb(&mut out, &challenge_bytes)?;
-    pn(&mut out, strict_inputs.len())?;
-    for input in strict_inputs {
-        input.encode(&mut out)?;
-    }
-    Ok(out)
-}
-
-fn decode_request_payload(
-    payload: &[u8],
-) -> Result<(OperatorWitnessChallenge, Vec<StrictHeadInput>), TransportError> {
-    if payload.starts_with(WITNESS_STRICT_REQUEST_TAG) {
-        let mut reader = Reader::new(payload);
-        reader
-            .tag(WITNESS_STRICT_REQUEST_TAG)
-            .map_err(|_| malformed("tag"))?;
-        let challenge_bytes = rb(&mut reader, "challenge")?;
-        let count = usize::try_from(reader.n().map_err(|_| malformed("strictInputs"))?)
-            .map_err(|_| malformed("strictInputs"))?;
-        if count > MAX_STRICT_ITEMS_PER_OPERATOR {
-            return Err(malformed("strictInputs"));
-        }
-        let mut inputs = Vec::with_capacity(count);
-        for _ in 0..count {
-            inputs.push(StrictHeadInput::decode(&mut reader)?);
-        }
-        finish(&reader, payload.len())?;
-        let challenge = OperatorWitnessChallenge::decode_vec(&challenge_bytes)
-            .map_err(|_| malformed("challenge"))?;
-        Ok((challenge, inputs))
-    } else {
-        let challenge =
-            OperatorWitnessChallenge::decode_vec(payload).map_err(|_| malformed("challenge"))?;
-        Ok((challenge, Vec::new()))
-    }
-}
-
-fn native_note_digest(algorithm: &[u8], note: &[u8]) -> Result<Vec<u8>, TransportError> {
-    use aws_lc_rs::digest::{digest, SHA384, SHA512};
-    if algorithm == b"sha384" {
-        Ok(digest(&SHA384, note).as_ref().to_vec())
-    } else if algorithm == b"sha512" {
-        Ok(digest(&SHA512, note).as_ref().to_vec())
-    } else {
-        Err(malformed("nativeHashAlgorithm"))
-    }
-}
-
-fn encode_typed_id(
-    out: &mut Vec<u8>,
-    algorithm: &[u8],
-    digest_bytes: &[u8],
-) -> Result<(), TransportError> {
-    pb(out, algorithm)?;
-    pb(out, digest_bytes)?;
-    Ok(())
-}
-
-#[doc(hidden)]
-pub fn encode_strict_statement(
-    input: &StrictHeadInput,
-    challenge: &OperatorWitnessChallenge,
-    operator: [u8; 16],
-    strict_key: &KeyPair,
-) -> Result<Vec<u8>, TransportError> {
-    if strict_key.alg() != SigAlgorithm::MlDsa87 {
-        return Err(rejected("ERR_M8_WITNESS_STRICT_KEY_ABSENT"));
-    }
-    let key_id = strict_key.key_id();
-    let mut out = Vec::from(b"pqvcs/strict-witness/v1\0".as_slice());
-    // Signed header: strict profile, ML-DSA-87, exactly one component Key_ID.
-    pb(&mut out, b"pqvcs-profile-strict-v1")?;
-    pb(&mut out, b"ML-DSA-87")?;
-    pn(&mut out, 1)?;
-    pb(&mut out, key_id.as_bytes())?;
-    pb(&mut out, &operator)?;
-    put_u64(&mut out, challenge.roster_epoch);
-    pb(&mut out, &input.domain)?;
-    pb(&mut out, &input.log)?;
-    put_u64(&mut out, input.kind);
-    put_u64(&mut out, input.size);
-    encode_typed_id(&mut out, &input.native_hash_algorithm, &input.native_root)?;
-    put_u64(&mut out, input.cut_size);
-    encode_typed_id(&mut out, &input.cut_hash_algorithm, &input.cut_root)?;
-    encode_typed_id(&mut out, &input.head_payload_algorithm, &input.head_payload)?;
-    pb(&mut out, &input.origin)?;
-    put_u64(&mut out, input.publication_position);
-    let note_digest = native_note_digest(&input.native_hash_algorithm, &challenge.note_text)?;
-    pb(&mut out, &note_digest)?;
-    Ok(out)
-}
-
-fn encode_strict_item(
-    payload: &[u8],
-    signature: &pqvcs_kernel::crypto::Signature,
-) -> Result<Vec<u8>, TransportError> {
-    let mut out = Vec::new();
-    pb(&mut out, payload)?;
-    pb(&mut out, signature.alg().id())?;
-    pb(&mut out, signature.bytes())?;
-    Ok(out)
 }
 
 struct EpochKeys {
@@ -331,7 +106,8 @@ pub struct WitnessOperatorDaemon {
     failure_domain: String,
     storage_dir: PathBuf,
     epochs: BTreeMap<u64, EpochKeys>,
-    state: DurableState,
+    state: RwLock<DurableState>,
+    response_locks: ScopeLockTable,
 }
 
 impl fmt::Debug for WitnessOperatorDaemon {
@@ -341,7 +117,7 @@ impl fmt::Debug for WitnessOperatorDaemon {
             .field("logical_id", &self.logical_id)
             .field("key_custody", &self.key_custody)
             .field("failure_domain", &self.failure_domain)
-            .field("active_epoch", &self.state.active_epoch)
+            .field("active_epoch", &self.active_epoch())
             .finish_non_exhaustive()
     }
 }
@@ -511,7 +287,8 @@ impl WitnessOperatorDaemon {
             failure_domain,
             storage_dir,
             epochs,
-            state,
+            state: RwLock::new(state),
+            response_locks: ScopeLockTable::new(),
         })
     }
 
@@ -520,8 +297,11 @@ impl WitnessOperatorDaemon {
         &self.operator
     }
     /// Active epoch from durable state.
-    pub const fn active_epoch(&self) -> u64 {
-        self.state.active_epoch
+    pub fn active_epoch(&self) -> u64 {
+        self.state
+            .read()
+            .map(|state| state.active_epoch)
+            .unwrap_or(u64::MAX)
     }
 
     fn state_path(&self) -> PathBuf {
@@ -534,8 +314,8 @@ impl WitnessOperatorDaemon {
             .join(hex_encode(&sha384(request_id)))
     }
 
-    fn persist_state(&self) -> Result<(), TransportError> {
-        write_private_atomic(&self.state_path(), &self.state.encode())
+    fn persist_state(&self, state: &DurableState) -> Result<(), TransportError> {
+        write_private_atomic(&self.state_path(), &state.encode())
             .map_err(|_| rejected("ERR_M8_WITNESS_STATE_UNAVAILABLE"))
     }
 
@@ -567,25 +347,30 @@ impl WitnessOperatorDaemon {
         request_id: &[u8],
         payload: &[u8],
         response: &[u8],
-    ) -> Result<(), TransportError> {
+    ) -> Result<Vec<u8>, TransportError> {
         let mut record = Vec::from(b"pqvcs/m8/witness-response/v1\0".as_slice());
         pb(&mut record, &sha384(payload))?;
         pb(&mut record, response)?;
+        let request_key = sha384(request_id);
+        let _guard = self
+            .response_locks
+            .write(&request_key)
+            .map_err(|_| rejected("ERR_M8_WITNESS_RESPONSE_STORE_UNAVAILABLE"))?;
         let created = write_immutable(&self.response_path(request_id), &record, true)
             .map_err(|_| rejected("ERR_M8_WITNESS_RESPONSE_STORE_UNAVAILABLE"))?;
-        if !created && self.lookup_exact_response(request_id, payload)?.as_deref() != Some(response)
-        {
-            return Err(rejected("ERR_M8_WITNESS_REQUEST_CONFLICT"));
+        if created {
+            return Ok(response.to_vec());
         }
-        Ok(())
+        self.lookup_exact_response(request_id, payload)?
+            .ok_or_else(|| rejected("ERR_M8_WITNESS_REQUEST_CONFLICT"))
     }
 
     fn sign_challenge(
         &self,
+        active: u64,
         challenge: &OperatorWitnessChallenge,
         strict_inputs: &[StrictHeadInput],
     ) -> Result<Vec<u8>, TransportError> {
-        let active = self.state.active_epoch;
         if challenge.roster_epoch != active {
             return Err(rejected("ERR_M8_WITNESS_EPOCH_MISMATCH"));
         }
@@ -655,9 +440,15 @@ impl WitnessOperatorDaemon {
             return HostedResponse::new(request.request_id.clone(), "host-inert-retry", response);
         }
         let (challenge, strict_inputs) = decode_request_payload(&request.payload)?;
-        let response = self.sign_challenge(&challenge, &strict_inputs)?;
-        self.store_response(&request.request_id, &request.payload, &response)?;
-        HostedResponse::accepted(request.request_id.clone(), response)
+        let response = {
+            let state = self
+                .state
+                .read()
+                .map_err(|_| rejected("ERR_M8_WITNESS_STATE_UNAVAILABLE"))?;
+            self.sign_challenge(state.active_epoch, &challenge, &strict_inputs)?
+        };
+        let stored = self.store_response(&request.request_id, &request.payload, &response)?;
+        HostedResponse::accepted(request.request_id.clone(), stored)
     }
 
     fn decode_rotation(payload: &[u8]) -> Result<(u64, u64, [u8; 48], [u8; 48]), TransportError> {
@@ -689,17 +480,21 @@ impl WitnessOperatorDaemon {
     }
 
     fn handle_status_or_rotation(
-        &mut self,
+        &self,
         request: &HostedRequest,
     ) -> Result<HostedResponse, TransportError> {
         if request.payload.is_empty() {
+            let state = self
+                .state
+                .read()
+                .map_err(|_| rejected("ERR_M8_WITNESS_STATE_UNAVAILABLE"))?;
             let mut out = Vec::from(WITNESS_STATUS_TAG);
             pb(&mut out, &self.operator)?;
-            put_u64(&mut out, self.state.active_epoch);
+            put_u64(&mut out, state.active_epoch);
             pb(&mut out, self.logical_id.as_bytes())?;
             pb(&mut out, self.key_custody.as_bytes())?;
             pb(&mut out, self.failure_domain.as_bytes())?;
-            pb(&mut out, &self.state.rotation_floor_digest)?;
+            pb(&mut out, &state.rotation_floor_digest)?;
             return HostedResponse::accepted(request.request_id.clone(), out);
         }
         if let Some(response) = self.lookup_exact_response(&request.request_id, &request.payload)? {
@@ -707,16 +502,23 @@ impl WitnessOperatorDaemon {
         }
         let (target_epoch, cut_size, cut_root, predecessor_floor) =
             Self::decode_rotation(&request.payload)?;
-        if target_epoch <= self.state.active_epoch {
+        let mut state = self
+            .state
+            .write()
+            .map_err(|_| rejected("ERR_M8_WITNESS_STATE_UNAVAILABLE"))?;
+        if let Some(response) = self.lookup_exact_response(&request.request_id, &request.payload)? {
+            return HostedResponse::new(request.request_id.clone(), "host-inert-retry", response);
+        }
+        if target_epoch <= state.active_epoch {
             return Err(rejected("ERR_M8_WITNESS_EPOCH_REGRESSION"));
         }
-        if target_epoch != self.state.active_epoch.saturating_add(1) || target_epoch > 2 {
+        if target_epoch != state.active_epoch.saturating_add(1) || target_epoch > 2 {
             return Err(rejected("ERR_M8_WITNESS_EPOCH_SKIP"));
         }
         if cut_size == 0 || cut_root == [0; 48] {
             return Err(rejected("ERR_M8_WITNESS_ROTATION_CUT_INVALID"));
         }
-        if predecessor_floor != self.state.rotation_floor_digest {
+        if predecessor_floor != state.rotation_floor_digest {
             return Err(rejected("ERR_M8_WITNESS_ROTATION_FORK"));
         }
         let floor_statement = {
@@ -726,33 +528,32 @@ impl WitnessOperatorDaemon {
             let _ = put_b(&mut bytes, &cut_root);
             bytes
         };
-        self.state.rotation_floor_digest = sha384(&floor_statement);
-        self.state.active_epoch = target_epoch;
-        self.state.response_count = self.state.response_count.saturating_add(1);
-        self.persist_state()?;
+        let mut next_state = state.clone();
+        next_state.rotation_floor_digest = sha384(&floor_statement);
+        next_state.active_epoch = target_epoch;
+        next_state.response_count = next_state.response_count.saturating_add(1);
+        self.persist_state(&next_state)?;
+        *state = next_state;
         let mut response = Vec::from(WITNESS_ROTATION_TAG);
         put_u64(&mut response, target_epoch);
-        pb(&mut response, &self.state.rotation_floor_digest)?;
-        self.store_response(&request.request_id, &request.payload, &response)?;
-        HostedResponse::accepted(request.request_id.clone(), response)
+        pb(&mut response, &state.rotation_floor_digest)?;
+        let stored = self.store_response(&request.request_id, &request.payload, &response)?;
+        HostedResponse::accepted(request.request_id.clone(), stored)
     }
 }
 
-/// Mutex-serialized witness service used by the binary. Transport challenge
+/// Concurrent witness service used by the binary. Transport challenge
 /// and request authentication happen before this point.
-pub struct WitnessOperatorService(std::sync::Mutex<WitnessOperatorDaemon>);
+pub struct WitnessOperatorService(WitnessOperatorDaemon);
 
 impl WitnessOperatorService {
-    /// Creates a serialized service.
+    /// Creates a witness service backed by internal epoch read-write locking.
     pub fn new(daemon: WitnessOperatorDaemon) -> Self {
-        Self(std::sync::Mutex::new(daemon))
+        Self(daemon)
     }
     /// Returns the active epoch without exposing key material.
     pub fn active_epoch(&self) -> u64 {
-        self.0
-            .lock()
-            .map(|daemon| daemon.active_epoch())
-            .unwrap_or(u64::MAX)
+        self.0.active_epoch()
     }
 }
 
@@ -774,13 +575,9 @@ impl ServiceHandler for WitnessOperatorService {
         if _role != PeerRole::Operator {
             return Err(TransportError::ScopeDenied);
         }
-        let mut daemon = self
-            .0
-            .lock()
-            .map_err(|_| rejected("ERR_M8_WITNESS_STATE_UNAVAILABLE"))?;
         match request.operation.as_str() {
-            "witness-submit" => daemon.handle_submit(&request),
-            "witness-status" => daemon.handle_status_or_rotation(&request),
+            "witness-submit" => self.0.handle_submit(&request),
+            "witness-status" => self.0.handle_status_or_rotation(&request),
             _ => Err(TransportError::UnknownFrame),
         }
     }

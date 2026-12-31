@@ -3,16 +3,15 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::crypto::{KeyId, PublicKey};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::PublicKeyFile;
 
-use super::manifest_format::{ManifestEntry, ManifestPublicKey, ManifestStatus, TrustManifest};
+use super::json_out;
 use super::{
     list_repo_signer_ids, load_active_device_public_key, resolve_key_id_with, write_stdout_bytes,
-    KeyExportManifestArgs, KeyImportArgs,
 };
 use crate::commands::log::{hex_prefix, print, HEX_PREFIX};
 use crate::commands::RunContext;
@@ -21,6 +20,41 @@ use crate::error::CliError;
 use crate::keys::{ensure_signer_file, read_signer, signer_path};
 use crate::repo::LockMode;
 use crate::trust::{global_store_path, local_store_path, validate_label, ScopeStore, TrustStore};
+use pqvcs_cli_runtime::trust_manifest::{
+    ManifestEntry, ManifestPublicKey, ManifestStatus, TrustManifest,
+};
+
+/// Arguments of `ord key export-manifest`.
+#[derive(Debug)]
+pub struct KeyExportManifestArgs {
+    /// Export this signer Key_ID (or unique hex prefix) instead of the active device key.
+    pub key_id: Option<String>,
+    /// Export all repository signers, active device key, and trusted or revoked trust-store keys.
+    pub all: bool,
+    /// Human-readable label for the exported signer entry.
+    pub label: Option<String>,
+    /// Write or update the manifest file at <PATH> instead of standard output.
+    pub output: Option<PathBuf>,
+    /// Omit inline pqvcs/publickey/v1 bytes from the exported manifest entries.
+    pub no_public_key: bool,
+}
+
+/// Arguments of `ord key import`.
+#[derive(Debug)]
+pub struct KeyImportArgs {
+    /// Path to a plain-text team signer manifest file.
+    pub path: PathBuf,
+    /// Apply trust entries to the repository-local store instead of the user-global store.
+    pub local: bool,
+    /// Preview planned trust and signer changes without modifying the trust store or `.ord/signers/`.
+    pub dry_run: bool,
+    /// Check whether the target trust store matches the manifest without modifying disk state (exits 1 on drift).
+    pub check: bool,
+    /// Clear trust (or record explicit local untrust overrides) for keys in the target scope absent from the manifest.
+    pub prune: bool,
+    /// Apply manifest changes without interactive confirmation.
+    pub yes: bool,
+}
 
 pub(super) fn export_manifest(
     args: &KeyExportManifestArgs,
@@ -52,33 +86,46 @@ pub(super) fn export_manifest(
 
     let mut keys_to_export: Vec<(KeyId, Option<PublicKey>)> = Vec::new();
     if args.all {
-        let Some(repo) = &repo else {
-            return Err(CliError::NoRepository);
-        };
-        let mut seen = BTreeMap::new();
-        for id in list_repo_signer_ids(repo)? {
-            let pk = read_signer(repo, &id)?;
-            seen.insert(id, pk);
+        let mut seen: BTreeMap<KeyId, Option<PublicKey>> = BTreeMap::new();
+        if let Some(repo) = &repo {
+            for id in list_repo_signer_ids(repo)? {
+                let pk = read_signer(repo, &id)?;
+                seen.insert(id, pk);
+            }
         }
         if let Ok(active) = load_active_device_public_key(ctx) {
             seen.entry(active.key_id()).or_insert(Some(active));
         }
+        for (id, resolved) in trust_store.entries() {
+            if resolved.trusted || resolved.revoked {
+                seen.entry(*id).or_insert(None);
+            }
+        }
         if seen.is_empty() {
             return Err(CliError::Key(
-                "no repository signers or active device key found to export".to_owned(),
+                "no repository signers, trusted/revoked keys, or active device key found to export"
+                    .to_owned(),
             ));
         }
         keys_to_export.extend(seen);
     } else if let Some(raw_id) = &args.key_id {
         let id = resolve_key_id_with(raw_id, repo.as_ref(), key_store.as_ref(), &trust_store)?;
-        let repo = repo.ok_or(CliError::NoRepository)?;
-        let pk = read_signer(&repo, &id)?.ok_or_else(|| {
-            CliError::Key(format!(
-                "signer key {} not found in repository signers",
+        let pk_from_repo = match &repo {
+            Some(repo) => read_signer(repo, &id)?,
+            None => None,
+        };
+        let pk = pk_from_repo.or_else(|| {
+            load_active_device_public_key(ctx)
+                .ok()
+                .filter(|k| k.key_id() == id)
+        });
+        if pk.is_none() && !trust_store.entries().contains_key(&id) {
+            return Err(CliError::Key(format!(
+                "signer key {} not found in repository signers, active device key, or trust store",
                 hex::encode(id.as_bytes())
-            ))
-        })?;
-        keys_to_export.push((id, Some(pk)));
+            )));
+        }
+        keys_to_export.push((id, pk));
     } else {
         let pk = load_active_device_public_key(ctx)?;
         keys_to_export.push((pk.key_id(), Some(pk)));
@@ -118,32 +165,46 @@ pub(super) fn export_manifest(
         })?;
     }
 
+    let rendered = manifest.render();
     match &args.output {
         Some(path) => {
             let dest = ctx.resolve_external(path);
             manifest.save(&dest)?;
-            print(
-                &format!(
-                    "wrote team signer manifest to {} ({} signer(s))\n",
-                    escape(dest.as_os_str().as_encoded_bytes()),
-                    manifest.entries().len()
-                ),
-                ctx,
-            )
+            if ctx.is_json() {
+                json_out::print_export_manifest_json(ctx, &manifest, Some(&dest), &rendered)
+            } else {
+                print(
+                    &format!(
+                        "wrote team signer manifest to {} ({} signer(s))\n",
+                        escape(dest.as_os_str().as_encoded_bytes()),
+                        manifest.entries().len()
+                    ),
+                    ctx,
+                )
+            }
         }
         None => {
-            let rendered = manifest.render();
-            write_stdout_bytes(ctx, rendered.as_bytes())
+            if ctx.is_json() {
+                json_out::print_export_manifest_json(ctx, &manifest, None, &rendered)
+            } else {
+                write_stdout_bytes(ctx, rendered.as_bytes())
+            }
         }
     }
 }
 
-struct PlannedImportEntry {
-    entry: ManifestEntry,
-    public_key: Option<PublicKey>,
-    actions: Vec<String>,
-    install_signer: bool,
-    updates_trust: bool,
+pub(super) struct PlannedImportEntry {
+    pub(super) entry: ManifestEntry,
+    pub(super) public_key: Option<PublicKey>,
+    pub(super) actions: Vec<String>,
+    pub(super) install_signer: bool,
+    pub(super) updates_trust: bool,
+}
+
+struct PlannedPruneEntry {
+    key_id: KeyId,
+    label: Option<String>,
+    action: &'static str,
 }
 
 pub(super) fn import_manifest(args: &KeyImportArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -161,7 +222,7 @@ pub(super) fn import_manifest(args: &KeyImportArgs, ctx: &RunContext) -> Result<
         resolved_keys.insert(*id, pk);
     }
 
-    let lock_mode = if args.dry_run {
+    let lock_mode = if args.dry_run || args.check {
         LockMode::Read
     } else {
         LockMode::Write
@@ -264,35 +325,116 @@ pub(super) fn import_manifest(args: &KeyImportArgs, ctx: &RunContext) -> Result<
         });
     }
 
-    let mut summary = String::new();
-    let _ = writeln!(
-        summary,
-        "Manifest {} ({} signer(s), target scope: {scope_name}):",
-        escape(manifest_path.as_os_str().as_encoded_bytes()),
-        plan.len()
-    );
-    let mut change_count = 0usize;
-    for item in &plan {
-        let id_hex = hex::encode(item.entry.key_id.as_bytes());
-        let label = escape(item.entry.label.as_bytes());
-        if item.actions.is_empty() {
-            let _ = writeln!(summary, "  = {id_hex}  {label}  (unchanged)");
-        } else {
-            change_count = change_count.saturating_add(1);
-            let prefix = if item.entry.status == ManifestStatus::Revoked {
-                "!"
-            } else {
-                "+"
+    let mut prunes = Vec::new();
+    if args.prune {
+        for (id, existing) in scope_store.entries() {
+            if manifest.entries().contains_key(id) {
+                continue;
+            }
+            if existing.trusted != Some(true) && !existing.revoked {
+                continue;
+            }
+            let action = match (args.local, existing.revoked) {
+                (true, true) => "prune (clear revocation, untrust override)",
+                (true, false) => "prune (untrust override)",
+                (false, true) => "prune (clear revocation)",
+                (false, false) => "prune (clear trust)",
             };
-            let _ = writeln!(
-                summary,
-                "  {prefix} {id_hex}  {label}  [{}]",
-                item.actions.join(", ")
-            );
+            prunes.push(PlannedPruneEntry {
+                key_id: *id,
+                label: existing.label.clone(),
+                action,
+            });
         }
     }
 
+    let mut change_count = plan.iter().filter(|item| !item.actions.is_empty()).count();
+    let mut summary = String::new();
+    if !ctx.is_json() {
+        let _ = writeln!(
+            summary,
+            "Manifest {} ({} signer(s), target scope: {scope_name}):",
+            escape(manifest_path.as_os_str().as_encoded_bytes()),
+            plan.len()
+        );
+        for item in &plan {
+            let id_hex = hex::encode(item.entry.key_id.as_bytes());
+            let label = escape(item.entry.label.as_bytes());
+            if item.actions.is_empty() {
+                let _ = writeln!(summary, "  = {id_hex}  {label}  (unchanged)");
+            } else {
+                let prefix = if item.entry.status == ManifestStatus::Revoked {
+                    "!"
+                } else {
+                    "+"
+                };
+                let _ = writeln!(
+                    summary,
+                    "  {prefix} {id_hex}  {label}  [{}]",
+                    item.actions.join(", ")
+                );
+            }
+        }
+    }
+    for item in &prunes {
+        change_count = change_count.saturating_add(1);
+        if !ctx.is_json() {
+            let id_hex = hex::encode(item.key_id.as_bytes());
+            let label = item
+                .label
+                .as_deref()
+                .map(|l| escape(l.as_bytes()))
+                .unwrap_or_else(|| "<unlabeled>".to_owned());
+            let _ = writeln!(summary, "  - {id_hex}  {label}  [{}]", item.action);
+        }
+    }
+
+    if args.check {
+        if change_count == 0 {
+            if ctx.is_json() {
+                return json_out::print_import_json(
+                    ctx,
+                    &json_out::ImportJsonSummary {
+                        manifest_path: &manifest_path,
+                        scope: scope_name,
+                        dry_run: false,
+                        applied: false,
+                        change_count: 0,
+                        installed_count: 0,
+                        plan: &plan,
+                    },
+                );
+            }
+            let _ = writeln!(summary, "check: trust store is up to date");
+            return print(&summary, ctx);
+        }
+        if !ctx.is_json() {
+            let _ = writeln!(
+                summary,
+                "check: drift detected ({change_count} signer(s) differ)"
+            );
+            print(&summary, ctx)?;
+        }
+        return Err(CliError::Key(format!(
+            "trust store drift detected ({change_count} signer(s) differ from manifest)"
+        )));
+    }
+
     if args.dry_run {
+        if ctx.is_json() {
+            return json_out::print_import_json(
+                ctx,
+                &json_out::ImportJsonSummary {
+                    manifest_path: &manifest_path,
+                    scope: scope_name,
+                    dry_run: true,
+                    applied: false,
+                    change_count,
+                    installed_count: 0,
+                    plan: &plan,
+                },
+            );
+        }
         let _ = writeln!(
             summary,
             "dry-run: no changes made ({change_count} signer(s) would change)"
@@ -300,15 +442,35 @@ pub(super) fn import_manifest(args: &KeyImportArgs, ctx: &RunContext) -> Result<
         return print(&summary, ctx);
     }
 
+    if ctx.is_json() && !args.yes {
+        return Err(CliError::NeedsYes);
+    }
+
     if change_count == 0 {
+        if ctx.is_json() {
+            return json_out::print_import_json(
+                ctx,
+                &json_out::ImportJsonSummary {
+                    manifest_path: &manifest_path,
+                    scope: scope_name,
+                    dry_run: false,
+                    applied: false,
+                    change_count: 0,
+                    installed_count: 0,
+                    plan: &plan,
+                },
+            );
+        }
         let _ = writeln!(summary, "no changes needed");
         return print(&summary, ctx);
     }
 
-    print(&summary, ctx)?;
+    if !ctx.is_json() {
+        print(&summary, ctx)?;
 
-    if !confirm_key_import(ctx, args.yes, change_count, scope_name)? {
-        return print("aborted; no changes made\n", ctx);
+        if !confirm_key_import(ctx, args.yes, change_count, scope_name)? {
+            return print("aborted; no changes made\n", ctx);
+        }
     }
 
     if let Some(r) = &repo {
@@ -346,18 +508,44 @@ pub(super) fn import_manifest(args: &KeyImportArgs, ctx: &RunContext) -> Result<
         }
         trust_modified = true;
     }
+    let mut pruned_count = 0usize;
+    for item in &prunes {
+        if scope_store.clear_trust(item.key_id, args.local) {
+            trust_modified = true;
+            pruned_count = pruned_count.saturating_add(1);
+        }
+    }
     if trust_modified {
         scope_store.save(&store_path, private_dir)?;
     }
 
     let installed_count = plan.iter().filter(|item| item.install_signer).count();
-    print(
-        &format!(
+    if ctx.is_json() {
+        return json_out::print_import_json(
+            ctx,
+            &json_out::ImportJsonSummary {
+                manifest_path: &manifest_path,
+                scope: scope_name,
+                dry_run: false,
+                applied: true,
+                change_count,
+                installed_count,
+                plan: &plan,
+            },
+        );
+    }
+    let msg = if pruned_count > 0 {
+        format!(
+            "imported {} signer(s) into {scope_name} trust store ({installed_count} public key(s) installed, {pruned_count} signer(s) pruned)\n",
+            plan.len()
+        )
+    } else {
+        format!(
             "imported {} signer(s) into {scope_name} trust store ({installed_count} public key(s) installed)\n",
             plan.len()
-        ),
-        ctx,
-    )
+        )
+    };
+    print(&msg, ctx)
 }
 
 fn confirm_key_import(
@@ -372,6 +560,108 @@ fn confirm_key_import(
     let prompt =
         format!("Apply {change_count} trust change(s) to the {scope_name} trust store? [y/N] ");
     ctx.confirm_prompt(yes, &prompt)
+}
+
+impl clap::Args for KeyExportManifestArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::string("key_id").value_name("KEY_ID").help("Export this signer Key_ID (or unique hex prefix) instead of the active device key"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("all").long("all").conflicts_with("key_id").help("Export all repository signers, active device key, and trusted or revoked trust-store keys"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("label")
+                .long("label")
+                .value_name("NAME")
+                .conflicts_with("all")
+                .allow_hyphen_values(true)
+                .help("Human-readable label for the exported signer entry"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::path("output")
+                .short('o')
+                .long("output")
+                .value_name("PATH")
+                .help("Write or update the manifest file at <PATH> instead of standard output"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("no_public_key")
+                .long("no-public-key")
+                .help("Omit inline pqvcs/publickey/v1 bytes from the exported manifest entries"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for KeyExportManifestArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            key_id: pqvcs_cli_runtime::cli_args::take_opt(matches, "key_id")?,
+            all: pqvcs_cli_runtime::cli_args::take_flag(matches, "all"),
+            label: pqvcs_cli_runtime::cli_args::take_opt(matches, "label")?,
+            output: pqvcs_cli_runtime::cli_args::take_opt(matches, "output")?,
+            no_public_key: pqvcs_cli_runtime::cli_args::take_flag(matches, "no_public_key"),
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Args for KeyImportArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::path("path")
+                .required(true)
+                .value_name("MANIFEST")
+                .help("Path to a plain-text team signer manifest file"),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("local").long("local").help("Apply trust entries to the repository-local store instead of the user-global store"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("dry_run").short('n').long("dry-run").help("Preview planned trust and signer changes without modifying the trust store or `.ord/signers/`"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("check").long("check").conflicts_with_all(["dry_run", "yes"]).help("Check whether the target trust store matches the manifest without modifying disk state (exits 1 on drift)"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("prune").long("prune").help("Clear trust (or record explicit local untrust overrides) for keys in the target scope absent from the manifest"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("yes")
+                .long("yes")
+                .help("Apply manifest changes without interactive confirmation"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for KeyImportArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            path: pqvcs_cli_runtime::cli_args::take_req(matches, "path")?,
+            local: pqvcs_cli_runtime::cli_args::take_flag(matches, "local"),
+            dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
+            check: pqvcs_cli_runtime::cli_args::take_flag(matches, "check"),
+            prune: pqvcs_cli_runtime::cli_args::take_flag(matches, "prune"),
+            yes: pqvcs_cli_runtime::cli_args::take_flag(matches, "yes"),
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

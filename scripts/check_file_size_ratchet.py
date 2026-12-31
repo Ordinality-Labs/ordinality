@@ -13,9 +13,10 @@ Fails when:
   - any allowlisted file exceeds its recorded baseline line count,
   - any production Rust file contains inline `#[cfg(test)] mod <name> { ... }`
     lines exceeding its recorded `inline_test_allowlist` cap (default 0), or
-  - with `--check-slack`, any baseline entry is missing from disk, is at or
-    below its default limit (`--max-lines` or 0 inline test lines), or exceeds
-    the file's current count by more than `--slack-tolerance` (default 0 lines).
+  - with `--check-slack`, any legacy file grows against its Git comparison
+    commit without an explicit cap edit, an allowance no longer matches a file,
+    or any changed allowance has slack. Without Git history in an exported
+    tree, audit every cap for slack.
 
 Tracked source files covered:
   - Production files:
@@ -54,13 +55,21 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 try:
-    from scripts.rust_lexer import (
-        find_inline_test_module_spans as _find_inline_test_module_spans,
+    from scripts.guard_git import (
+        check_section_cap_increases,
+        read_commit_blob,
+        read_commit_blobs_batch,
+        resolve_comparison_ref,
     )
+    from scripts.rust_lexer import find_inline_test_module_spans as _find_inline_test_module_spans
 except ModuleNotFoundError:
-    from rust_lexer import (
-        find_inline_test_module_spans as _find_inline_test_module_spans,
+    from guard_git import (
+        check_section_cap_increases,
+        read_commit_blob,
+        read_commit_blobs_batch,
+        resolve_comparison_ref,
     )
+    from rust_lexer import find_inline_test_module_spans as _find_inline_test_module_spans
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_BASELINE = ROOT / "scripts" / "file-size-ratchet-baseline.json"
@@ -184,7 +193,10 @@ def count_inline_test_lines(source: str) -> int:
 def _count_file_metrics(rel: str, full: Path, category: str) -> tuple[int, int]:
     """Return `(total_lines, inline_test_lines)` for a source file in a single read."""
     with open(full, "rb") as fh:
-        raw = fh.read()
+        return _count_blob_metrics(rel, fh.read(), category)
+
+
+def _count_blob_metrics(rel: str, raw: bytes, category: str) -> tuple[int, int]:
     lines = (
         raw.count(b"\n") + (1 if raw and raw[-1] != 10 else 0)
         if b"\r" not in raw
@@ -307,7 +319,11 @@ def _parse_allowlist_section(raw: dict[str, object], section: str, path: Path) -
 
 
 def load_baseline(path: Path) -> tuple[int, dict[str, int], dict[str, int], dict[str, int]]:
-    raw = json.loads(path.read_text(encoding="utf-8"))
+    return _parse_baseline(path.read_bytes(), path)
+
+
+def _parse_baseline(data: bytes, path: Path) -> tuple[int, dict[str, int], dict[str, int], dict[str, int]]:
+    raw = json.loads(data)
     if not isinstance(raw, dict):
         raise ValueError(f"Baseline {path} must be a JSON object")
     max_lines = int(raw.get("max_lines", DEFAULT_MAX_LINES))
@@ -315,6 +331,49 @@ def load_baseline(path: Path) -> tuple[int, dict[str, int], dict[str, int], dict
     test_allowlist = _parse_allowlist_section(raw, "test_allowlist", path)
     inline_test_allowlist = _parse_allowlist_section(raw, "inline_test_allowlist", path)
     return max_lines, allowlist, test_allowlist, inline_test_allowlist
+
+
+def _ratchet_caps(
+    root: Path, baseline_path: Path, base_ref: str, sections: tuple[dict[str, int], ...],
+    *, max_lines: int = DEFAULT_MAX_LINES, max_lines_override: int | None = None,
+    check_slack: bool = False, explicit_base_ref: bool = True,
+) -> tuple[tuple[dict[str, int], ...], list[str]]:
+    baseline_rel = baseline_path.relative_to(root).as_posix()
+    prior_data = read_commit_blob(root, base_ref, baseline_rel)
+    if prior_data is None:
+        if explicit_base_ref:
+            raise ValueError(f"Baseline {baseline_rel} not found at {base_ref}")
+        return sections, []
+    prior_max, *prior_sections = _parse_baseline(prior_data, baseline_path)
+    cap_violations: list[str] = []
+    if max_lines_override is None and max_lines > prior_max:
+        cap_violations.append(
+            f"{baseline_rel}: max_lines increased from {prior_max} to {max_lines} relative to {base_ref}"
+        )
+    for section_name, section, prior in zip(
+        ("allowlist", "test_allowlist", "inline_test_allowlist"), sections, prior_sections
+    ):
+        cap_violations.extend(
+            check_section_cap_increases(section_name, section, prior, base_ref, unit="lines")
+        )
+    compare_paths = {
+        rel for section, prior in zip(sections, prior_sections)
+        for rel, cap in section.items() if rel in prior and (not check_slack or prior[rel] == cap)
+    }
+    blobs = read_commit_blobs_batch(root, [(base_ref, rel) for rel in sorted(compare_paths)])
+    counts = {rel: _count_blob_metrics(rel, raw, classify_source(rel) or "") for (_, rel), raw in blobs.items()}
+    slack_sections = []
+    for index, (section, prior) in enumerate(zip(sections, prior_sections)):
+        slack_sections.append({rel: cap for rel, cap in section.items() if prior.get(rel) != cap})
+        for rel, cap in section.items():
+            if rel in prior and (not check_slack or prior[rel] == cap):
+                section[rel] = min(cap, counts.get(rel, (0, 0))[int(index == 2)])
+    return tuple(slack_sections), cap_violations
+
+
+def _comparison_ref(root: Path, requested: str | None) -> tuple[str | None, bool]:
+    """Return a comparison commit and whether a shallow checkout lacks one."""
+    return resolve_comparison_ref(root, requested, label="file-size ratchet")
 
 
 def _save_baseline(
@@ -435,13 +494,26 @@ def check_ratchet(
     paths: list[str] | None = None,
     check_slack: bool = False,
     slack_tolerance: int = 0,
+    base_ref: str | None = None,
+    explicit_base_ref: bool = True,
 ) -> RatchetResult:
     """Check production and test files (full workspace or explicit paths) against the ratchet baseline."""
     baseline_max, allowlist, test_allowlist, inline_test_allowlist = load_baseline(baseline_path)
     max_lines = max_lines_override if max_lines_override is not None else baseline_max
+    recorded_sections = (allowlist, test_allowlist, inline_test_allowlist)
+    slack_sections = recorded_sections
+    cap_violations: list[str] = []
+    if base_ref is not None:
+        effective_sections = tuple(section.copy() for section in recorded_sections)
+        slack_sections, cap_violations = _ratchet_caps(
+            root, baseline_path, base_ref, effective_sections,
+            max_lines=max_lines, max_lines_override=max_lines_override,
+            check_slack=check_slack, explicit_base_ref=explicit_base_ref,
+        )
+        allowlist, test_allowlist, inline_test_allowlist = effective_sections
 
     files = iter_source_files(root, paths=paths)
-    result = RatchetResult()
+    result = RatchetResult(violations=list(cap_violations))
     scanned_prod: dict[str, int] = {}
     scanned_test: dict[str, int] = {}
     scanned_inline: dict[str, int] = {}
@@ -506,16 +578,19 @@ def check_ratchet(
     if check_slack:
         def audit_section(
             section_name: str,
-            section_allowlist: dict[str, int],
+            recorded: dict[str, int],
+            slack_caps: dict[str, int],
             scanned: dict[str, int],
             default_limit: int,
         ) -> None:
-            for rel, cap in sorted(section_allowlist.items()):
+            for rel, cap in sorted(recorded.items()):
                 if rel not in scanned:
                     if paths is None:
                         result.slack_violations.append(
                             f"{rel}: stale {section_name} entry (cap {cap} lines) no longer matches a tracked file on disk"
                         )
+                    continue
+                if rel not in slack_caps:
                     continue
                 lines = scanned[rel]
                 if lines <= default_limit:
@@ -528,11 +603,12 @@ def check_ratchet(
                         f"(slack tolerance {slack_tolerance})"
                     )
 
-        audit_section("allowlist", allowlist, scanned_prod, max_lines)
-        audit_section("test_allowlist", test_allowlist, scanned_test, max_lines)
+        audit_section("allowlist", recorded_sections[0], slack_sections[0], scanned_prod, max_lines)
+        audit_section("test_allowlist", recorded_sections[1], slack_sections[1], scanned_test, max_lines)
         audit_section(
             "inline_test_allowlist",
-            inline_test_allowlist,
+            recorded_sections[2],
+            slack_sections[2],
             scanned_inline,
             DEFAULT_MAX_INLINE_TEST_LINES,
         )
@@ -555,6 +631,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="Path to baseline JSON (defaults to <root>/scripts/file-size-ratchet-baseline.json).",
     )
     parser.add_argument(
+        "--base-ref",
+        help="Git comparison commit in --root (defaults to the merge base with origin/main or HEAD^1).",
+    )
+    parser.add_argument(
         "--max-lines",
         type=int,
         default=None,
@@ -563,7 +643,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument(
         "--check-slack",
         action="store_true",
-        help="Fail if any baseline entry is missing, at or below --max-lines, or has slack above --slack-tolerance.",
+        help="Compare legacy file sizes with Git history and reject stale or slack allowance edits.",
     )
     parser.add_argument(
         "--slack-tolerance",
@@ -625,6 +705,10 @@ def main(argv: list[str]) -> int:
         )
         return 2
 
+    if args.base_ref is not None and (args.write_baseline or args.tighten_baseline or args.baseline):
+        print("ERROR: --base-ref cannot be combined with baseline overrides or writes.", file=sys.stderr)
+        return 2
+
     if args.write_baseline:
         if args.paths:
             print(
@@ -662,13 +746,20 @@ def main(argv: list[str]) -> int:
         return 1
 
     try:
+        base_ref, shallow = (
+            _comparison_ref(root, args.base_ref)
+            if args.base_ref is not None or args.baseline is None
+            else (None, False)
+        )
         result = check_ratchet(
             root,
             baseline_path,
             args.max_lines,
             paths=args.paths or None,
-            check_slack=args.check_slack,
+            check_slack=args.check_slack and not shallow,
             slack_tolerance=args.slack_tolerance,
+            base_ref=base_ref,
+            explicit_base_ref=args.base_ref is not None,
         )
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         print(f"ERROR: failed to run file-size ratchet: {exc}", file=sys.stderr)
@@ -679,7 +770,11 @@ def main(argv: list[str]) -> int:
         for err in all_violations:
             print(f"ERROR: {err}", file=sys.stderr)
         if result.slack_violations:
-            print(f"HINT: {TIGHTEN_HINT}", file=sys.stderr)
+            hint = (
+                "Match edited allowances to current counts, or revert the baseline edits."
+                if base_ref is not None else TIGHTEN_HINT
+            )
+            print(f"HINT: {hint}", file=sys.stderr)
         print(
             f"File-size ratchet failed with {len(all_violations)} violation(s) "
             f"across {result.prod_checked} production files and {result.test_checked} test files.",

@@ -19,8 +19,14 @@ PROTOTYPE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = PROTOTYPE_DIR.parent.parent
 README_MD = REPO_ROOT / "README.md"
 FIREWALL_RS = REPO_ROOT / "crates" / "pqvcs-build-firewall" / "src" / "firewall.rs"
+WIRE_CHANGE_PROOF_RS = REPO_ROOT / "crates" / "pqvcs-wire-proofs" / "src" / "change_proof" / "mod.rs"
+ORD_CLI_BUILDERS_JS = PROTOTYPE_DIR / "ord-cli-builders.js"
 
 try:
+    from docs.prototypes.prototype_clap_manual import (
+        collect_manual_clap_impls as _collect_manual_clap_impls, extract_brace_block as _extract_brace_block,
+        sibling_cli_args_path as _sibling_cli_args_path, strip_rust_comments as _strip_rust_comments,
+    )
     from docs.prototypes.prototype_docs_audit import (
         CLI_SCAN_EXTENSIONS, PROTOTYPE_TEXT_EXTENSIONS, audit_distribution_honesty,
         audit_readme_anchors, collect_prototype_files, github_heading_slugs,
@@ -31,6 +37,10 @@ try:
         extract_tryit_quickstart_sequences,
     )
 except ModuleNotFoundError:
+    from prototype_clap_manual import (  # type: ignore[import-not-found,no-redef]
+        collect_manual_clap_impls as _collect_manual_clap_impls, extract_brace_block as _extract_brace_block,
+        sibling_cli_args_path as _sibling_cli_args_path, strip_rust_comments as _strip_rust_comments,
+    )
     from prototype_docs_audit import (  # type: ignore[import-not-found,no-redef]
         CLI_SCAN_EXTENSIONS, PROTOTYPE_TEXT_EXTENSIONS, audit_distribution_honesty,
         audit_readme_anchors, collect_prototype_files, github_heading_slugs,
@@ -101,25 +111,6 @@ _DYNAMIC_SUBCMD_PARENTS = frozenset({
     "agent", "branch", "config", "file", "git", "hosted", "key", "op", "pr",
     "proof", "rehearse", "shelve", "stash", "tag", "workspace",
 })
-
-
-def _strip_rust_comments(text: str) -> str:
-    text = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
-    text = re.sub(r"//[^\n]*", "", text)
-    return text
-
-
-def _extract_brace_block(text: str, start_brace_idx: int) -> str:
-    depth = 0
-    for idx in range(start_brace_idx, len(text)):
-        ch = text[idx]
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                return text[start_brace_idx + 1 : idx]
-    return ""
 
 
 def _pascal_to_kebab(name: str) -> str:
@@ -196,48 +187,14 @@ def audit_forbidden_crypto(
             matched_text = match.group(0)
             if group == "blake3_prefix":
                 if "blake3" in token_set:
-                    violations.append(
-                        {
-                            "file": rel,
-                            "line": line_no,
-                            "rule": "forbidden_crypto_blake3",
-                            "match": matched_text[:-1],
-                        }
-                    )
-                violations.append(
-                    {
-                        "file": rel,
-                        "line": line_no,
-                        "rule": "forbidden_crypto_blake3_prefix",
-                        "match": matched_text,
-                    }
-                )
+                    violations.append({"file": rel, "line": line_no, "rule": "forbidden_crypto_blake3", "match": matched_text[:-1]})
+                violations.append({"file": rel, "line": line_no, "rule": "forbidden_crypto_blake3_prefix", "match": matched_text})
             elif group == "b3_prefix":
-                violations.append(
-                    {
-                        "file": rel,
-                        "line": line_no,
-                        "rule": "forbidden_crypto_b3_prefix",
-                        "match": matched_text,
-                    }
-                )
+                violations.append({"file": rel, "line": line_no, "rule": "forbidden_crypto_b3_prefix", "match": matched_text})
             else:
-                violations.append(
-                    {
-                        "file": rel,
-                        "line": line_no,
-                        "rule": f"forbidden_crypto_{matched_text.lower()}",
-                        "match": matched_text,
-                    }
-                )
+                violations.append({"file": rel, "line": line_no, "rule": f"forbidden_crypto_{matched_text.lower()}", "match": matched_text})
 
-    return {
-        "passed": len(violations) == 0,
-        "scanned_file_count": len(scanned_files),
-        "token_count": len(tokens),
-        "violation_count": len(violations),
-        "violations": violations,
-    }
+    return {"passed": len(violations) == 0, "scanned_file_count": len(scanned_files), "token_count": len(tokens), "violation_count": len(violations), "violations": violations}
 
 
 @dataclass
@@ -300,11 +257,16 @@ def _parse_rust_structs_and_enums(
     """Parse clap Parser/Args structs and Subcommand enums from the CLI crates."""
     dirs = (commands_dir,) if isinstance(commands_dir, Path) else tuple(commands_dir)
     rust_files = [cli_rs]
+    sib = _sibling_cli_args_path(cli_rs)
+    if sib is not None:
+        rust_files.append(sib)
     for directory in dirs:
         if directory.is_dir():
             rust_files.extend(sorted(directory.rglob("*.rs")))
     structs: dict[str, _StructSpec] = {}
     enums: dict[str, dict[str, tuple[str | None, bool, bool]]] = {}
+    manual_structs: dict[str, object] = {}
+    manual_enums: dict[str, dict[str, tuple[str | None, bool, bool]]] = {}
 
     for rs_path in rust_files:
         if not rs_path.exists():
@@ -523,6 +485,10 @@ def _parse_rust_structs_and_enums(
             if variants:
                 enums[enum_name] = variants
 
+        _collect_manual_clap_impls(text, _StructSpec, manual_structs, manual_enums)
+
+    structs.update(manual_structs)  # type: ignore[arg-type]
+    enums.update(manual_enums)
     return structs, enums
 
 
@@ -649,7 +615,7 @@ def extract_ord_commands_from_text(path: Path, text: str) -> list[tuple[int, str
                 continue
             if re.search(r"\bexited\s+\d+\b", seg):
                 continue
-            if second.startswith("<") or second.startswith("..."):
+            if second.startswith("<") or second.startswith("...") or re.match(r"^v?\d+\.\d+", second):
                 continue
             key = (line_no, seg)
             if key not in seen:
@@ -913,6 +879,28 @@ def validate_ord_command(
     return None
 
 
+def audit_wire_constant_parity(builders_js: Path = ORD_CLI_BUILDERS_JS, wire_rs: Path = WIRE_CHANGE_PROOF_RS) -> dict[str, object]:
+    """Compare shared JS PCC_MAX_BYTES against crates/pqvcs-wire-proofs/src/change_proof/mod.rs."""
+    errors: list[dict[str, object]] = []
+    rust_val: int | None = None
+    js_val: int | None = None
+    if not wire_rs.exists():
+        errors.append({"file": str(wire_rs), "line": 1, "command": "PCC_MAX_BYTES", "error": f"Rust wire source not found: {wire_rs}"})
+    elif (rust_m := re.search(r"pub\s+const\s+PCC_MAX_BYTES\s*:\s*usize\s*=\s*([0-9_]+)\s*;", wire_rs.read_text(encoding="utf-8"))):
+        rust_val = int(rust_m.group(1).replace("_", ""))
+    else:
+        errors.append({"file": str(wire_rs), "line": 1, "command": "PCC_MAX_BYTES", "error": "Could not parse pub const PCC_MAX_BYTES in change_proof/mod.rs"})
+    if not builders_js.exists():
+        errors.append({"file": builders_js.name, "line": 1, "command": "PCC_MAX_BYTES", "error": f"Shared JS builders module not found: {builders_js}"})
+    elif (js_m := re.search(r"\bPCC_MAX_BYTES\s*=\s*([0-9_]+)\s*;", builders_js.read_text(encoding="utf-8"))):
+        js_val = int(js_m.group(1).replace("_", ""))
+    else:
+        errors.append({"file": builders_js.name, "line": 1, "command": "PCC_MAX_BYTES", "error": "Could not parse PCC_MAX_BYTES in ord-cli-builders.js"})
+    if rust_val is not None and js_val is not None and rust_val != js_val:
+        errors.append({"file": builders_js.name, "line": 1, "command": "PCC_MAX_BYTES", "error": f"JS PCC_MAX_BYTES ({js_val}) != Rust PCC_MAX_BYTES ({rust_val})"})
+    return {"passed": len(errors) == 0, "rust_pcc_max_bytes": rust_val, "js_pcc_max_bytes": js_val, "error_count": len(errors), "errors": errors}
+
+
 def audit_cli_commands(
     prototype_dir: Path = PROTOTYPE_DIR,
     cli_rs: Path = CLI_RS,
@@ -935,21 +923,30 @@ def audit_cli_commands(
             if err is not None:
                 errors.append({"file": rel, "line": line_no, "command": cmd, "error": err})
 
+    parity_report: dict[str, object] | None = None
+    builders_path, wire_path = prototype_dir / "ord-cli-builders.js", repo_root / "crates" / "pqvcs-wire-proofs" / "src" / "change_proof" / "mod.rs"
+    if builders_path.exists() and wire_path.exists():
+        parity_report = audit_wire_constant_parity(builders_path, wire_path)
+        errors.extend(parity_report["errors"])  # type: ignore[arg-type]
+
     live_report: dict[str, object] | None = None
     if exec_ord_bin is not None:
-        live_report = audit_live_prototype_execution(
-            exec_ord_bin,
-            prototype_dir=prototype_dir,
-            repo_root=repo_root,
-        )
+        live_report = audit_live_prototype_execution(exec_ord_bin, prototype_dir=prototype_dir, repo_root=repo_root)
         errors.extend(live_report["errors"])  # type: ignore[arg-type]
 
-    report: dict[str, object] = {
-        "passed": len(errors) == 0,
-        "checked_command_count": checked_count,
-        "error_count": len(errors),
-        "errors": errors,
-    }
+    report: dict[str, object] = {"passed": len(errors) == 0, "checked_command_count": checked_count, "error_count": len(errors), "errors": errors}
+    if parity_report is not None:
+        report["wire_constant_parity"] = parity_report
     if live_report is not None:
         report["live_execution"] = live_report
     return report
+
+
+if __name__ == "__main__":
+    import sys as _sys
+    _parity, _crypto, _cli = audit_wire_constant_parity(), audit_forbidden_crypto(), audit_cli_commands()
+    print(f"CONTENT AUDIT: pcc_max_bytes={_parity['js_pcc_max_bytes']}, parity_errors={_parity['error_count']}, crypto_violations={_crypto['violation_count']}, cli_errors={_cli['error_count']}")
+    if not (_parity["passed"] and _crypto["passed"] and _cli["passed"]):
+        for _err in [*_parity["errors"], *_crypto["violations"], *_cli["errors"]]:  # type: ignore[misc]
+            print(f"  FAIL: {_err}", file=_sys.stderr)
+        raise SystemExit(1)

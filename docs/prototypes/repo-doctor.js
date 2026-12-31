@@ -65,24 +65,67 @@
     var unresolved = state.checks.filter(function (c) {
       return c.status !== 'ok';
     });
-    return global.OrdCliEnvelope.buildDoctor(
-      {
-        strict: Boolean(opts.strict),
-        fix: Boolean(opts.fix),
-        dry_run: Boolean(opts.dryRun),
-        healthy: unresolved.length === 0,
-        repaired_count: opts.repairedCount || 0,
-        checks: state.checks.map(function (c) {
-          return {
-            name: c.name,
-            status: c.status,
-            message: c.detail
-          };
-        }),
-        orphan_count: unresolved.length
+    var orphans = unresolved.map(function (c) {
+      return {
+        class: 'stale_lock_or_root',
+        id: '.ord/op.lock',
+        summary: c.detail,
+        reachable_elsewhere: false,
+        reachability_locations: [],
+        recovery_command: 'ord doctor --fix --yes',
+        recovery_guidance: 'Run ord doctor --fix --dry-run to preview removal of stale .ord/op.lock.',
+        blocks_gc: true
+      };
+    });
+    var payload = {
+      healthy: unresolved.length === 0,
+      in_repository: true,
+      blocking_gc: orphans.some(function (item) {
+        return item.blocks_gc;
+      }),
+      root: '/workspace/ordinality-demo',
+      colocated: true,
+      counts: {
+        dead_agent_run: 0,
+        unsaved_files: 0,
+        unpublished_revision: 0,
+        interrupted_checkout: 0,
+        interrupted_git_export: 0,
+        parked_git_commit: 0,
+        stale_lock_or_root: orphans.length,
+        stale_git_tracking: 0
       },
-      { pretty: true }
-    );
+      orphans: orphans,
+      checks: state.checks.map(function (c) {
+        return {
+          name: c.name,
+          status: c.status,
+          message: c.detail
+        };
+      }),
+      git_version: 'git version 2.45.0'
+    };
+    if (opts.fix) {
+      var repairItem = {
+        id: '.ord/op.lock',
+        kind: 'stale_agent_run_lock',
+        action: 'remove stale .ord/op.lock'
+      };
+      var planned =
+        opts.dryRun
+          ? (unresolved.length > 0 ? [repairItem] : [])
+          : (opts.repairedCount > 0 ? [repairItem] : []);
+      var repaired =
+        !opts.dryRun && opts.repairedCount > 0 ? [repairItem] : [];
+      payload.repair = {
+        dry_run: Boolean(opts.dryRun),
+        cancelled: false,
+        planned: planned,
+        repaired: repaired,
+        skipped: []
+      };
+    }
+    return global.OrdCliEnvelope.buildDoctor(payload, { pretty: true });
   }
 
   function mountDrawerShell() {
@@ -274,7 +317,7 @@
   }
 
   function syncDrawerTopOffset() {
-    var header = document.querySelector('header.topbar');
+    var header = document.querySelector('header.topbar, .workbench-subbar.unified-header');
     if (header) {
       var rect = header.getBoundingClientRect();
       if (rect.height > 0) {
@@ -287,6 +330,32 @@
         document.documentElement.style.setProperty(
           '--doctor-drawer-top',
           Math.round(rect.bottom) + 'px'
+        );
+      }
+      return;
+    }
+
+    var masthead = document.querySelector('header.masthead');
+    var subbar = document.querySelector('.workbench-subbar');
+    if (masthead || subbar) {
+      var mastRect = masthead ? masthead.getBoundingClientRect() : null;
+      var subRect = subbar ? subbar.getBoundingClientRect() : null;
+      if (mastRect && mastRect.height > 0) {
+        document.documentElement.style.setProperty(
+          '--shell-header-h',
+          Math.ceil(mastRect.height) + 'px'
+        );
+      }
+      var isDesktop =
+        typeof global.matchMedia === 'function' &&
+        global.matchMedia('(min-width: 961px)').matches;
+      var mastBottom = mastRect ? Math.round(mastRect.bottom) : 0;
+      var subBottom = subRect ? Math.round(subRect.bottom) : 0;
+      var drawerTop = isDesktop ? mastBottom : Math.max(mastBottom, subBottom);
+      if (drawerTop > 0) {
+        document.documentElement.style.setProperty(
+          '--doctor-drawer-top',
+          drawerTop + 'px'
         );
       }
     }
@@ -347,7 +416,8 @@
     var closeBtn = document.getElementById('close-doctor-btn');
     var resetBtn = document.getElementById('reset-fixtures-btn');
 
-    if (toggleBtn && drawer) {
+    if (toggleBtn && drawer && toggleBtn.getAttribute('data-doctor-bound') !== 'true') {
+      toggleBtn.setAttribute('data-doctor-bound', 'true');
       toggleBtn.addEventListener('click', function () {
         setDrawerOpen(!drawer.classList.contains('is-open'));
       });
@@ -375,11 +445,18 @@
       global.addEventListener('hashchange', syncDrawerTopOffset);
     }
     var headerEl = document.querySelector('header.topbar');
-    if (headerEl && typeof global.ResizeObserver === 'function') {
+    if (typeof global.ResizeObserver === 'function') {
       var headerObserver = new global.ResizeObserver(function () {
         syncDrawerTopOffset();
       });
-      headerObserver.observe(headerEl);
+      if (headerEl) {
+        headerObserver.observe(headerEl);
+      } else {
+        var mastheadEl = document.querySelector('header.masthead');
+        var subbarEl = document.querySelector('.workbench-subbar');
+        if (mastheadEl) headerObserver.observe(mastheadEl);
+        if (subbarEl) headerObserver.observe(subbarEl);
+      }
     }
   }
 

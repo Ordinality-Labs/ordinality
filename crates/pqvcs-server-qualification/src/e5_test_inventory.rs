@@ -586,25 +586,15 @@ fn valid_test_name(name: &str) -> bool {
 }
 
 fn valid_test_selector(selector: &str) -> bool {
-    selector.split("::").count() >= 2 && selector.split("::").all(validation::valid_ident_segment)
+    validation::valid_test_selector(selector)
 }
 
 fn valid_feature_id(feature: &str) -> bool {
-    let mut bytes = feature.bytes();
-    let Some(first) = bytes.next() else {
-        return false;
-    };
-    first.is_ascii_lowercase()
-        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    validation::valid_feature_id(feature)
 }
 
 fn valid_case_id(case: &str) -> bool {
-    let mut bytes = case.bytes();
-    let Some(first) = bytes.next() else {
-        return false;
-    };
-    (first.is_ascii_lowercase() || first == b'_')
-        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+    validation::valid_case_id(case)
 }
 
 fn valid_label(text: &str) -> bool {

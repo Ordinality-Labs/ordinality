@@ -9,10 +9,8 @@
   <link rel="icon" href="/assets/ordinality-icon.svg" type="image/svg+xml">
   {{seoHead}}
   <script>document.documentElement.classList.add('js');</script>
-  <link rel="stylesheet" href="/assets/tokens.css">
-  <link rel="stylesheet" href="/assets/site.css">
-  <script defer src="/assets/site.js"></script>
-</head>
+  {{styles}}{{scripts}}
+{{jsonld}}</head>
 <body class="{{id}}" id="top">
   <a class="skip" href="#main">Skip to content</a>
   <header class="masthead sticky">
@@ -33,6 +31,8 @@
   <footer class="wrap">
     <div class="row fine">
       <span>Ordinality</span>
+      <a href="/pricing/">Pricing</a>
+      <a href="/portal/">License portal</a>
       <a href="/status/">Project status</a>
       <a href="{{repo}}/blob/main/LICENSE">Apache 2.0</a>
       <a href="{{repo}}/blob/main/SECURITY.md">Security</a>

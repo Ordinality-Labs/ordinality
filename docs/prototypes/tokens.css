@@ -17,9 +17,24 @@
   /* Non-text Contrast Controls & Graph Edges (WCAG 2.2 SC 1.4.11 >= 3:1 on light surfaces) */
   --control-border: #64748B;
   --control-border-hover: #475569;
+  --control-border-active: #334155;
   --danger-border: #DC2626;
   --track-bg: #64748B;
   --graph-edge: #64748B;
+
+  /* Interactive Control State Tokens (WCAG 2.2 AA >= 4.5:1 text & >= 3:1 non-text borders) */
+  --control-hover-bg: #F1F5F9;
+  --control-active-bg: #E2E8F0;
+  --control-primary-active-bg: #153696;
+  --control-selected-bg: var(--cobalt);
+  --control-selected-fg: #FFFFFF;
+  --control-selected-border: var(--cobalt);
+  --focus-ring-color: var(--cobalt);
+  --focus-ring-width: 2px;
+  --focus-ring-offset: 2px;
+  --control-disabled-bg: #F8FAFC;
+  --control-disabled-fg: #526075;
+  --control-disabled-border: #78889C;
 
   /* Text & Gutter Inks (WCAG 2.2 SC 1.4.3 Level AA >= 4.5:1 on light surfaces) */
   --ink: #0F172A;
@@ -36,14 +51,16 @@
   --accent: var(--cobalt);
   --accent-hover: #0039B5;
   --accent-tint: #EEF2FF;
-  --accent-hover-tint: rgba(33, 81, 218, 0.08);
+  --accent-hover-tint: #EDF1FC;
   --accent-fixed: #DCE1FF;
   --accent-border: #3B66E0;
+  --on-accent: #FFFFFF;
 
-  /* Semantic Status & Diff Tokens */
+  /* Semantic Status & Diff Tokens (WCAG 2.2 SC 1.4.3 Level AA >= 4.5:1) */
   --ok: #166534;
   --ok-tint: #F0FDF4;
   --ok-border: #BBF7D0;
+  --ok-control-border: #15803D;
   --add-bg: #F0FDF4;
   --add-fg: #166534;
   --add-num: #15803D;
@@ -51,6 +68,10 @@
   --del-fg: #991B1B;
   --del-num: #B91C1C;
   --del-border: #FECACA;
+  --danger: #991B1B;
+  --danger-strong: #B91C1C;
+  --danger-tint: #FEF2F2;
+  --danger-border-strong: #FCA5A5;
   --warn: #802A00;
   --warn-tint: #FFF7ED;
   --warn-fixed: #FFDBCF;
@@ -68,11 +89,54 @@
   --reverted-dot-mark: var(--del-fg);
   --reverted-label: var(--del-num);
 
-  /* Typography & Radii */
+  /* Spacing Scale (4px base grid + dense workbench half-steps) */
+  --space-px: 1px;
+  --space-0-5: 2px;
+  --space-1: 4px;
+  --space-1-5: 6px;
+  --space-2: 8px;
+  --space-2-5: 10px;
+  --space-3: 12px;
+  --space-3-5: 14px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 28px;
+  --space-8: 32px;
+  --space-9: 36px;
+  --space-10: 40px;
+  --space-11: 44px;
+  --space-12: 48px;
+
+  /* Typography Families & Size Scale */
   --font-sans: 'Inter', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --text-2xs: 12px;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-md: 13px;
+  --text-base: 14px;
+  --text-lg: 16px;
+  --text-xl: 18px;
+  --text-2xl: 24px;
+  --text-h3: 13px;
+  --text-h2: 14px;
+  --text-h1: 16px;
+  --text-code-inline: 0.875em;
+  --text-display: clamp(2.5rem, 4.5vw, 3.75rem);
+  --text-display-alt: clamp(2.75rem, 5vw, 3.75rem);
+  --text-display-mobile: clamp(2rem, 8vw, 2.75rem);
+  --text-heading-xl: clamp(1.75rem, 2.8vw, 2.375rem);
+  --text-heading-lg: clamp(1.5rem, 2.2vw, 2.125rem);
+  --text-heading: clamp(1.5rem, 2.2vw, 2rem);
+  --text-heading-md: clamp(1.375rem, 2vw, 1.875rem);
+  --text-heading-sm: clamp(1.375rem, 2vw, 1.75rem);
+  --text-subheading: clamp(1.125rem, 1.4vw, 1.375rem);
+
+  /* Flat Geometry Radii */
   --radius-sm: 2px;
   --radius-md: 4px;
+  --radius-full: 50%;
 
   /* Sticky Header Scroll-Padding (WCAG 2.2 SC 2.4.11 / Technique C43) */
   --sticky-header-height: 65px;

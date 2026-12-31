@@ -1637,11 +1637,6 @@ def _build_replay_ord_binary() -> Path:
     return binary
 
 
-def _build_replay_ord() -> tuple[Path, str]:
-    binary = _build_replay_ord_binary()
-    return binary, sha384_file(binary)
-
-
 def _resolve_replay_ord_binary(ord_bin: str | None = None) -> Path:
     selected = ord_bin or os.environ.get("ORD_M8_REPLAY_BIN", "")
     if not selected:

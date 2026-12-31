@@ -28,7 +28,7 @@ fn sample_target() -> ForgeTarget {
 fn plans_az_commands_and_enforces_capabilities() {
     let target = sample_target();
     assert_eq!(
-        AzureDevOpsAdapter.capabilities(),
+        AzureDevOpsAdapter.capabilities(&target),
         ForgeCapabilities {
             checks: true,
             reviews: true,

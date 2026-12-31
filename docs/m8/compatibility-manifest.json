@@ -76,7 +76,7 @@
       "role": "dossier",
       "required": true,
       "bytes": 22725,
-      "sha384": "sha384:328ca3223afb7596713dbadb717fd87e59bcc39d9cc3499c8564fda5ea11924fd9ab0b3eba7112d55ffff67b40d9fd0a",
+      "sha384": "sha384:e202bfe6ff9de01918318cfcb92f6e2dd14dee441b6a136f50bc23f727f8e44bc685ea92b8c69ed07be2e8e201dcd2ba",
       "notes": "machine-readable M7 dossier; primary input to this inventory"
     },
     {
@@ -85,7 +85,7 @@
       "role": "dossier",
       "required": true,
       "bytes": 14545,
-      "sha384": "sha384:54ba6ba324cc13c9f6b9eba91878e77554dfc084a18088a7ca4c524f9df7fe0a956cf4ce780462489d4cab70843e6ebd",
+      "sha384": "sha384:60845c4770da66dfd9b321020296a8cf123a98edc4540a4357dd32ef132d85ffab66825ed29a53bc355062c6d10a90d0",
       "notes": "human-readable dossier companion"
     },
     {
@@ -94,7 +94,7 @@
       "role": "golden-corpus",
       "required": true,
       "bytes": 1517092,
-      "sha384": "sha384:9cf796c41ff2a4110f7b24f5c363d084a679231c57bd7341b1157e337191ca95aec45ee349f135874d713f4919f6c3e6",
+      "sha384": "sha384:3d62c471219212a7ba62fa6831c3e8822ebed2e63b7da6d7476904e7ee1a699a23b0899847ab40c4074187061035a08f",
       "notes": "47-case wire-vector corpus manifest with 76 embedded objects"
     },
     {
@@ -291,8 +291,8 @@
       "path": "docs/m4/approved-wire-table.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 66003,
-      "sha384": "sha384:7a132639bbe7777040f4d867dda58595850db96753d2699c471c2a15ca933333e860387745dc32424005e66d3930a8f8",
+      "bytes": 65995,
+      "sha384": "sha384:6bf2e807bed53984ae5f83457bc6a687c511d5585c58448d460328e3a74311e6232e4ce1a727e91bf20512de47f43580",
       "notes": "dossier legacy pin: approved authority wire table"
     },
     {
@@ -300,8 +300,8 @@
       "path": "docs/m4/approved-wire-table.json",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 107103,
-      "sha384": "sha384:dc0be71798ea76826310efa8bb26a1e0b9de11795394f35284718e6b133a25d82743564a3f73f71a84528b3c8b03bccd",
+      "bytes": 107095,
+      "sha384": "sha384:6131c1d2ca1b39cf53552d8d2bc4eecd5af387dc15e1694a528f2342bd9063670dee9a6b23cbf3458fc266df183a47f5",
       "notes": "machine-readable approved authority wire table"
     },
     {
@@ -309,8 +309,8 @@
       "path": "docs/m4/df09-vectors/manifest.json",
       "role": "legacy-fixture",
       "required": true,
-      "bytes": 436190,
-      "sha384": "sha384:8473e02eb8ba8aa84b76230feac697c681fbf7de2552026bd73d0a082d17632266ae2236fc1b1cfbc130749231d38fc9",
+      "bytes": 435207,
+      "sha384": "sha384:78788ea46b5d38908dde11bedaded3ba3bde998246f00eb3ea344431e28116a01b750ab29fcbbbdcac4aac1800ee9a28",
       "notes": "M4 structural/refusal vector corpus including reserved and unallocated wire names"
     },
     {
@@ -390,8 +390,8 @@
       "path": "docs/format-spec/01-encoding.md",
       "role": "kernel-contract",
       "required": true,
-      "bytes": 15512,
-      "sha384": "sha384:33f6273cdaef3128bd71212e78a5e8babb8730f79f7f4299a65fd3fee8955c3b170f702ce28ffe54f7f8d78a639e8620",
+      "bytes": 15688,
+      "sha384": "sha384:20df80f912875c4f91559a948cf5857927c06d259c51a9e824cafe6deb6ddb26315c73cc7350f37ed5ea3ac1288a4a48",
       "notes": "canonical encoding and domain-tag rules"
     },
     {
@@ -418,7 +418,7 @@
       "role": "kernel-contract",
       "required": true,
       "bytes": 37644,
-      "sha384": "sha384:66197c371da2a2282f127879472728cadb7e5706caf296e81b72f8a3bfac8945eb492ec2c71c17194d20a93d70ae3c8b",
+      "sha384": "sha384:9c4adf8a1a15a24c34c82834a7ce84aa15a9aac5bb1baae5f939a519b65c668fc5fcf8475d0603ea1d8e41520335b37b",
       "notes": "v1 signed-record layouts"
     },
     {
@@ -426,8 +426,8 @@
       "path": "docs/format-spec/05-logs.md",
       "role": "kernel-contract",
       "required": true,
-      "bytes": 13660,
-      "sha384": "sha384:23e0876d6d3f9a10bbddda26c625a61b270b88e644d6980f55511a22d53c99f6b495d41a67c9a45e8a2574885e83b4c9",
+      "bytes": 14501,
+      "sha384": "sha384:fcfef253053765fa9682e397177d4ddbd7d496e911386d7b1573445ed4a55ef16c14f9d1d9fcc128e2b22f4565c25cd2",
       "notes": "v1 log record layouts"
     },
     {
@@ -435,8 +435,8 @@
       "path": "docs/format-spec/06-verifier.md",
       "role": "kernel-contract",
       "required": true,
-      "bytes": 16485,
-      "sha384": "sha384:9b447283fe4316e17469740eafa26a6da08594b331c688cd70394a5fca6589fd69920a3b4c0dfbe6cd79917f7ebe524d",
+      "bytes": 16533,
+      "sha384": "sha384:06c16d759cb21f0bcc35164ebc39aa4e1d88494d02ea7f43f56c06fc4ee022c5d55b5d08dd7635eed4e78caee3a79f2c",
       "notes": "kernel verifier contract"
     },
     {
@@ -453,8 +453,8 @@
       "path": "docs/m2/format.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 90561,
-      "sha384": "sha384:ec265f39d7ab8b21ebdbd0716d016693897af434d7ce8edf4d83fc7dc093613795e882b5d48e6531c3f9bf59360b2d6d",
+      "bytes": 104300,
+      "sha384": "sha384:641bdfdd97794b2284095a9212dfb3f143f5f0039cd03209857221476f598c476d3e690af1ac989288c2b4293e314f63",
       "notes": "M2 local daily-driver formats"
     },
     {
@@ -462,8 +462,8 @@
       "path": "docs/onramp/format.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 51207,
-      "sha384": "sha384:75867a284e5d5857cae875495f33f2297a4d0a4b859437d01219711aa736c6aa13e3530206229dad95dfa3c393a77595",
+      "bytes": 63136,
+      "sha384": "sha384:677c2f38843db5d4e56b72d6920edc403e53dfd7d27b13cdba5aedd15099aa7e1c416f3a0960505d567a09d4858ea6c0",
       "notes": "signing on-ramp formats"
     },
     {
@@ -481,7 +481,7 @@
       "role": "legacy-fixture",
       "required": true,
       "bytes": 1829,
-      "sha384": "sha384:63e1564a5df05ad3c9bbf8da06ada4db829e84301e9e25fda71bd5f759c171ac4904814f85bc7ba9fcb4cd67ac2f0d02",
+      "sha384": "sha384:00e39b0780c6bfa09268d91443f014a27610da6254629d714c4c19a1937dcab4b1e39645af1eb57aee04b6ebb93a514f",
       "notes": "M4 standalone-format replay input"
     },
     {
@@ -490,7 +490,7 @@
       "role": "legacy-fixture",
       "required": true,
       "bytes": 7002,
-      "sha384": "sha384:c67a6b445c360bb7fd58273b5f6ea456bc88e8b9ee61ac5e156b7545a8fd3bb1a166a4225169cf37733cd49f5de96655",
+      "sha384": "sha384:463a109a53d5b7c8fc17e8fe6528df3dc7ef15f21a3180aac13a4ebca0da4e8ebe398d5b06851f5f41f6bd449c384785",
       "notes": "M4 standalone-format replay input"
     },
     {
@@ -498,8 +498,8 @@
       "path": "docs/m4/standalone-format/independent-fixtures.json",
       "role": "legacy-fixture",
       "required": true,
-      "bytes": 2409,
-      "sha384": "sha384:db7cfde60e99ada27f46c7473435a5a0c333dad49f76dd290510f1dd2b3f0659bca10aeaa1f883a0b4987d04814f4067",
+      "bytes": 2393,
+      "sha384": "sha384:c463061f028acf309909f0f3177a80eab5e28c244230b2142612ed3869b42aeb96945774f5154c3ec9e872a325439250",
       "notes": "M4 standalone-format replay input"
     },
     {
@@ -508,7 +508,7 @@
       "role": "legacy-fixture",
       "required": true,
       "bytes": 4536,
-      "sha384": "sha384:29a29461462873b254a34fdfca82cdb3c5b01726628ed8363010dfce9322e40c1016eccf88f2fbaefc11beebca278386",
+      "sha384": "sha384:cdbbb365a9558903dd94ceecb5cea9899a3b36fb1c86b68d1354e67670cd849bf4339519be45366f07ddb4faa34efc68",
       "notes": "M4 standalone-format replay input"
     },
     {
@@ -534,8 +534,8 @@
       "path": "docs/m4/standalone-format/registry.json",
       "role": "legacy-fixture",
       "required": true,
-      "bytes": 24328,
-      "sha384": "sha384:86ed56b0bca846802be01082b977f2b8149777e9251d02494fa3edc20fc6efefeb113a2652d414359cf6f261051a1e1c",
+      "bytes": 24320,
+      "sha384": "sha384:eecf7e3df201eb6e0477a9e99663c62f23558d0778497f1fcb41b23d909ff98e059614131de4d6f3676dc4fdb06fbf87",
       "notes": "M4 standalone-format replay input"
     },
     {
@@ -905,8 +905,8 @@
       "path": "docs/m4/wire_table_data.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 65279,
-      "sha384": "sha384:fe80ce4d2c97c736a1f2b396fe7fc01bd405350f8262f64d01ad91b5f4ffe1fe72e196f2e783284d0971a77c6fecfc1e",
+      "bytes": 65271,
+      "sha384": "sha384:5584262ce1ee0840f7cd30e4ff7b3503cd62532b237f587fbdf50d66008bc22693a840b2d334fd3f4b06240faea2791a",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -915,7 +915,7 @@
       "role": "replay-oracle",
       "required": true,
       "bytes": 38923,
-      "sha384": "sha384:ec55dde89662df10a9f86c39af86474392ab980936e01cb644e48f4ef2c9271bee90fcc48239a58a690c7aa39fdda75b",
+      "sha384": "sha384:df07909bad51a3cc3ecd525fac04f4feb79e4d1271a6875e2688b32386edc0102a40c68d4c337cace74796c744401d04",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -924,7 +924,7 @@
       "role": "replay-oracle",
       "required": true,
       "bytes": 14030,
-      "sha384": "sha384:8d4d1ef329f6543300edbea8ffd301f8b51201dc78b8718115ba3a9034f87367ca790b8ecf8c97d7dcf7ca24ad645009",
+      "sha384": "sha384:ddd3b6d7a0c7de0326e1f4aa538a7346ea421aa9e01b55ebda534285f3b68f23e0d8e5dd4bce3ec3514eabe02a934990",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -941,8 +941,8 @@
       "path": "docs/m4/df09_vector_generator.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 29222,
-      "sha384": "sha384:a1ffd46bd9f2fdfe970cb799f786c2fca6f010f4231fdd563951791008a8391601b837a4904d26064c30b5274237cafa",
+      "bytes": 28543,
+      "sha384": "sha384:9d3ae9297fc9a3da68f0df042636c780b700e824761240fb1ffaa513559a652090df8b0d2bb827a2d6090f85d003facc",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -950,8 +950,8 @@
       "path": "docs/m4/full_verifier.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 33484,
-      "sha384": "sha384:a6fe2d405a81d93282a37b00cdc7b05b51a6541c489bf0a5006acb1c7264fe5ca473a9a66c66cf01fe79770f4ab0a648",
+      "bytes": 32732,
+      "sha384": "sha384:cdae294c5343f9c924f267d1798e53de87ef828c966d049d39986e87c19f2a638fde356d9c2b00a0e90f506b00d89939",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -959,8 +959,8 @@
       "path": "docs/m4/test_full_verifier.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 12843,
-      "sha384": "sha384:cf21a9ad3d256f55dfa343d404917e507d671095dfdf8437330cc204db8ce9968b1b0734ffc87701cf09987d7a90dec7",
+      "bytes": 12577,
+      "sha384": "sha384:bd3f1b1b97b3d518b7db77337b15313972b7d371a92107bb77c05157d29950a1756659f1dd820c9f26978bce49fdc451",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -2085,13 +2085,13 @@
     "statusCounts": {
       "disabled-companion-gated": 7,
       "disabled-inactive-kind": 1,
-      "disabled-reserved-refused": 11,
+      "disabled-reserved-refused": 10,
       "disabled-unallocated-refused": 5,
       "enabled-constrained": 4,
       "enabled-contract-schema": 9,
       "enabled-core": 24,
       "enabled-legacy-replay": 15,
-      "enabled-local": 19,
+      "enabled-local": 27,
       "proposed-candidate-not-frozen": 8
     },
     "encodingRule": "NUL-terminated canonical wire records use the exact ASCII tag bytes followed by one 0x00 byte. JSON schema identifiers are marked nulTerminated=false and are not wire record tags.",
@@ -2710,6 +2710,66 @@
         "notes": "M2 view object"
       },
       {
+        "id": "m2-view/v2",
+        "wireTag": "pqvcs/view/v2",
+        "nulTerminated": true,
+        "family": "m2-local-format",
+        "status": "enabled-local",
+        "activation": "M2 local daily driver",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-local-format",
+        "source": "docs/m2/format.md",
+        "notes": "M2 view object with lightweight tags"
+      },
+      {
+        "id": "m2-view/v3",
+        "wireTag": "pqvcs/view/v3",
+        "nulTerminated": true,
+        "family": "m2-local-format",
+        "status": "enabled-local",
+        "activation": "M2 local daily driver",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-local-format",
+        "source": "docs/m2/format.md",
+        "notes": "M2 view object with named secondary workspaces"
+      },
+      {
+        "id": "m2-view/v4",
+        "wireTag": "pqvcs/view/v4",
+        "nulTerminated": true,
+        "family": "m2-local-format",
+        "status": "enabled-local",
+        "activation": "M2 local daily driver",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-local-format",
+        "source": "docs/m2/format.md",
+        "notes": "M2 view object with annotated/signed Tag object references"
+      },
+      {
+        "id": "m2-tag/v1",
+        "wireTag": "pqvcs/tag/v1",
+        "nulTerminated": true,
+        "family": "m2-local-format",
+        "status": "enabled-local",
+        "activation": "M2 local daily driver",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-local-format",
+        "source": "docs/m2/format.md",
+        "notes": "M2 native annotated or signed Tag object"
+      },
+      {
+        "id": "m2-tag-sig/v1",
+        "wireTag": "pqvcs/tag-sig/v1",
+        "nulTerminated": true,
+        "family": "m2-local-format",
+        "status": "enabled-local",
+        "activation": "M2 local daily driver",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-local-format",
+        "source": "docs/m2/format.md",
+        "notes": "canonical signing payload for a native Tag signature"
+      },
+      {
         "id": "m2-conflict/v1",
         "wireTag": "pqvcs/conflict/v1",
         "nulTerminated": true,
@@ -2720,6 +2780,18 @@
         "newAuthorityAdmission": "not-applicable-local-format",
         "source": "docs/m2/format.md",
         "notes": "M2 conflict object"
+      },
+      {
+        "id": "m2-conflict/v2",
+        "wireTag": "pqvcs/conflict/v2",
+        "nulTerminated": true,
+        "family": "m2-local-format",
+        "status": "enabled-local",
+        "activation": "M2 local daily driver",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-local-format",
+        "source": "docs/m2/format.md",
+        "notes": "M2 multi-sided conflict object"
       },
       {
         "id": "m2-storedrecord/v1",
@@ -2878,6 +2950,18 @@
         "notes": "M3 unsigned Git bridge object"
       },
       {
+        "id": "m3-gitsync/v2",
+        "wireTag": "pqvcs/gitsync/v2",
+        "nulTerminated": true,
+        "family": "m3-git-bridge-format",
+        "status": "enabled-local",
+        "activation": "M3 Git bridge object",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-local-format",
+        "source": "docs/m3/format.md",
+        "notes": "M3 Git sync record with per-workspace secondary HEAD states"
+      },
+      {
         "id": "m3-gitlink/v1",
         "wireTag": "pqvcs/gitlink/v1",
         "nulTerminated": true,
@@ -2924,6 +3008,18 @@
         "newAuthorityAdmission": "not-applicable-local-proof",
         "source": "docs/m5/verifier-contract.md",
         "notes": "agent change warrant artifact"
+      },
+      {
+        "id": "m5-hosted-policy-decision/v1",
+        "wireTag": "pqvcs/hosted-policy-decision/v1",
+        "nulTerminated": true,
+        "family": "m5-proof-wire-format",
+        "status": "enabled-local",
+        "activation": "M5 hosted-policy boundary",
+        "readReplay": "enabled",
+        "newAuthorityAdmission": "not-applicable-local-format",
+        "source": "docs/format-spec/04-signed-records.md",
+        "notes": "signed portable policy decision frames for the M5 hosted-policy boundary"
       },
       {
         "id": "contract-proof-create-result/v1",
@@ -3128,18 +3224,6 @@
         "newAuthorityAdmission": "disabled-until-explicit-1.0-ratification",
         "source": "docs/m7/candidate-wire-table.json",
         "notes": "candidate protected proof envelope"
-      },
-      {
-        "id": "reserved-tag/v1",
-        "wireTag": "pqvcs/tag/v1",
-        "nulTerminated": true,
-        "family": "m4-reserved-or-future",
-        "status": "disabled-reserved-refused",
-        "activation": "reserved by M4; no execution or admission",
-        "readReplay": "disabled",
-        "newAuthorityAdmission": "disabled-reserved-refused",
-        "source": "docs/m4/approved-wire-table.json",
-        "notes": "reserved/unallocated vocabulary must remain refused"
       },
       {
         "id": "reserved-coauthorattestation/v1",

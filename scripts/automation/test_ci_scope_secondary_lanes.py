@@ -72,9 +72,10 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
         for expected in (
             "needs: [scope, linux_build]",
             "if: \"!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && ((needs.scope.outputs.linux_rust == 'true' && (needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true') && needs.linux_build.result == 'success') || (needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.binary_replay == 'true'))\"",
-            "name: linux-nextest-archive",
+            "name: linux-nextest-helpers",
+            "name: linux-e5-nextest-archive",
             "name: linux-e5-test-adapter",
-            'scripts/check.sh --ci-lane E5 --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst"',
+            'scripts/check.sh --ci-lane E5 --archive-file "${RUNNER_TEMP}/linux-e5-nextest-archive.tar.zst"',
             "id: ord_cache_key",
             "scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli",
             "id: ord_cache",
@@ -95,7 +96,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             'ORD_M8_REPLAY_BIN="${PWD}/target/debug/ord" python3 -m unittest docs/m8/test_qualification_cases.py',
         ):
             self.assertIn(expected, linux_e5)
-        self.assertNotIn("rust-target-", linux_e5)
+        self.assertNotIn("- name: Save target cache", linux_e5)
 
         linux_conformance_static = self._extract_check_workflow_job_body(workflow_text, "linux_conformance_static")
         for expected in (
@@ -118,13 +119,13 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
         )
         self.assertNotIn("needs.scope.outputs.cache_pruning == 'true'\n", windows_build)
         upload_archive_match = re.search(
-            r"^      - name: Upload Windows nextest archive\n(.*?)(?=^      - |\Z)",
+            r"^      - name: Upload Windows nextest archive \(shard 1\)\n(.*?)(?=^      - |\Z)",
             windows_build,
             flags=re.MULTILINE | re.DOTALL,
         )
         self.assertIsNotNone(
             upload_archive_match,
-            "missing Upload Windows nextest archive step in windows_build",
+            "missing Upload Windows nextest archive (shard 1) step in windows_build",
         )
         assert upload_archive_match is not None
         self.assertIn(
@@ -205,18 +206,34 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             "if: (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')) && (needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true')",
             upload_windows_e5_match.group(1),
         )
+        linux_build = self._extract_check_workflow_job_body(
+            workflow_text, "linux_build"
+        )
+        upload_linux_qual_match = re.search(
+            r"^      - name: Upload Linux qualification adapter\n(.*?)(?=^      - |\Z)",
+            linux_build,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(
+            upload_linux_qual_match,
+            "missing Upload Linux qualification adapter step in linux_build",
+        )
+        assert upload_linux_qual_match is not None
+        self.assertIn(
+            "if: needs.scope.outputs.linux_fault == 'true' && needs.scope.outputs.linux_no_default == 'true'",
+            upload_linux_qual_match.group(1),
+        )
         windows_e5 = self._extract_check_workflow_job_body(
             workflow_text, "windows_e5"
         )
         for expected in (
             "name: check (windows E5)",
-            "needs: [scope, windows_build, windows_pr_core_build]",
-            "if: \"!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && (needs.windows_build.result == 'success' || needs.windows_build.result == 'skipped') && (needs.windows_pr_core_build.result == 'success' || needs.windows_pr_core_build.result == 'skipped') && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || needs.scope.outputs.binary_replay == 'true')\"",
-            "name: windows-nextest-archive",
-            "name: windows-pr-core-e5-archive",
-            "if: needs.windows_build.result == 'success' || needs.windows_pr_core_build.result == 'success'",
+            "needs: [scope, windows_build]",
+            "if: \"!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && (needs.windows_build.result == 'success' || needs.windows_build.result == 'skipped') && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || needs.scope.outputs.binary_replay == 'true')\"",
+            "name: windows-nextest-helpers",
+            "name: windows-e5-nextest-archive",
+            "if: needs.windows_build.result == 'success'",
             "name: windows-e5-test-adapter",
-            "name: windows-pr-core-e5-test-adapter",
             "- name: Download Windows ord binary",
             "name: windows-ord-binary",
             "path: ${{ runner.temp }}/ord-bin",
@@ -228,23 +245,36 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             "        env:\n"
             "          PQVCS_E5_TEST_ADAPTER_BIN: ${{ runner.temp }}\\adapter\\pqvcs-e5-test-adapter.exe\n"
             "          ORD_M8_REPLAY_BIN: ${{ runner.temp }}\\ord-bin\\ord.exe\n"
-            '        run: ./scripts/check.ps1 -CiLane E5 -ArchiveFile "$env:RUNNER_TEMP\\windows-nextest-archive.tar.zst"',
-            "      - name: Run Windows E5 checks (PR core archive)\n"
-            "        if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result == 'success'\n"
-            "        shell: pwsh\n"
-            "        env:\n"
-            "          PQVCS_E5_TEST_ADAPTER_BIN: ${{ runner.temp }}\\adapter\\pqvcs-e5-test-adapter.exe\n"
-            "          ORD_M8_REPLAY_BIN: ${{ runner.temp }}\\ord-bin\\ord.exe\n"
-            '        run: ./scripts/check.ps1 -CiLane E5 -ArchiveFile "$env:RUNNER_TEMP\\windows-pr-core-e5-archive.tar.zst"',
+            '        run: ./scripts/check.ps1 -CiLane E5 -ArchiveFile "$env:RUNNER_TEMP\\windows-e5-nextest-archive.tar.zst"',
+            "key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_cache_key.outputs.hash }}",
+            "- name: Stage cached ord binary (standalone)",
+            "ORD_M8_REPLAY_BIN=$replayBin",
             "key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-",
             "      - name: Run Windows E5 checks (standalone)\n"
-            "        if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success'\n"
+            "        if: needs.windows_build.result != 'success' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true'\n"
             "        shell: pwsh\n"
             '        run: ./scripts/check.ps1 -CiLane E5 -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"',
+            "- name: Build ord binary (standalone binary replay)",
+            "run: cargo build --locked -q -p pqvcs-cli --bin ord",
+            "- name: Save ord binary cache (standalone binary replay)",
+            "- name: Run Windows E5 binary replay (standalone)",
+            "python -m unittest docs/m8/test_qualification_cases.py",
         ):
             self.assertIn(expected, windows_e5)
-        self.assertNotIn("rust-target-E5-", windows_e5)
-        self.assertNotIn("- name: Save target cache", windows_e5)
+        self.assertLess(
+            windows_e5.index("- name: Stage cached ord binary (standalone)"),
+            windows_e5.index("- name: Restore target cache"),
+            "windows_e5 must stage cached ord.exe before Restore target cache",
+        )
+        for forbidden in (
+            "windows_pr_core_build",
+            "windows-pr-core-e5-archive",
+            "windows-pr-core-e5-test-adapter",
+            "Run Windows E5 checks (PR core archive)",
+            "rust-target-E5-",
+            "- name: Save target cache",
+        ):
+            self.assertNotIn(forbidden, windows_e5)
         for removed_job in (
             "windows_fault_build",
             "windows_fault",

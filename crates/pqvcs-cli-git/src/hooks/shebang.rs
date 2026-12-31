@@ -40,9 +40,7 @@ pub fn read_shebang_line(
     stage: &str,
     label: &str,
 ) -> Result<Option<String>, CliError> {
-    use std::io::Read;
-
-    let file = fs::File::open(path).map_err(|err| {
+    let mut file = fs::File::open(path).map_err(|err| {
         hook_failed(
             stage,
             label,
@@ -51,13 +49,14 @@ pub fn read_shebang_line(
     })?;
     let mut buf = Vec::new();
     let max_read = (MAX_SHEBANG_BYTES as u64).saturating_add(1);
-    file.take(max_read).read_to_end(&mut buf).map_err(|err| {
-        hook_failed(
-            stage,
-            label,
-            format!("cannot read {}: {err}", path.display()),
-        )
-    })?;
+    pqvcs_kernel::regular_file::append_bounded_from_file(&mut file, &mut buf, None, max_read)
+        .map_err(|err| {
+            hook_failed(
+                stage,
+                label,
+                format!("cannot read {}: {err}", path.display()),
+            )
+        })?;
 
     if !buf.starts_with(b"#!") {
         return Ok(None);

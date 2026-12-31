@@ -1,7 +1,7 @@
 //! Ratatui renderer for the `0:Workspaces` live supervision tab in `ord-tui`.
 
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::ListItem;
 use ratatui::Frame;
@@ -14,6 +14,7 @@ use crate::ui::{
 };
 
 pub(crate) fn render_workspaces(frame: &mut Frame<'_>, app: &App, area: Rect) {
+    let theme = &app.theme;
     let panes = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(42), Constraint::Percentage(58)])
@@ -30,12 +31,12 @@ pub(crate) fn render_workspaces(frame: &mut Frame<'_>, app: &App, area: Rect) {
         };
         vec![ListItem::new(Span::styled(
             msg,
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(theme.muted),
         ))]
     } else if filtered.is_empty() {
         vec![ListItem::new(Span::styled(
             "No matching workspaces",
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(theme.muted),
         ))]
     } else {
         filtered
@@ -46,20 +47,20 @@ pub(crate) fn render_workspaces(frame: &mut Frame<'_>, app: &App, area: Rect) {
                     Span::styled(
                         if ws.current { "* " } else { "  " },
                         Style::default()
-                            .fg(Color::Cyan)
+                            .fg(theme.accent)
                             .add_modifier(Modifier::BOLD),
                     ),
                     Span::styled(
                         sanitize_display(&ws.name).into_owned(),
-                        Style::default()
-                            .fg(Color::White)
-                            .add_modifier(Modifier::BOLD),
+                        Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
                     ),
                 ];
                 if !ws.available {
                     spans.push(Span::styled(
                         " [UNAVAILABLE]",
-                        Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+                        Style::default()
+                            .fg(theme.error)
+                            .add_modifier(Modifier::BOLD),
                     ));
                 }
                 if let Some(first_run) = ws.active_runs.first() {
@@ -75,30 +76,34 @@ pub(crate) fn render_workspaces(frame: &mut Frame<'_>, app: &App, area: Rect) {
                     spans.push(Span::styled(
                         badge,
                         Style::default()
-                            .fg(Color::Green)
+                            .fg(theme.success)
                             .add_modifier(Modifier::BOLD),
                     ));
                 }
                 if ws.available && ws.dirty_count > 0 {
                     spans.push(Span::styled(
                         format!(" [dirty:{}]", ws.dirty_count),
-                        Style::default().fg(Color::Yellow),
+                        Style::default().fg(theme.warning),
                     ));
                 }
                 if ws.out_of_scope_count > 0 {
                     spans.push(Span::styled(
                         format!(" [OOS:{}]", ws.out_of_scope_count),
-                        Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+                        Style::default()
+                            .fg(theme.error)
+                            .add_modifier(Modifier::BOLD),
                     ));
                 }
                 if ws.has_conflict {
                     spans.push(Span::styled(
                         " [CONFLICT]",
-                        Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+                        Style::default()
+                            .fg(theme.error)
+                            .add_modifier(Modifier::BOLD),
                     ));
                 }
                 if ws.stale {
-                    spans.push(Span::styled(" [STALE]", Style::default().fg(Color::Yellow)));
+                    spans.push(Span::styled(" [STALE]", Style::default().fg(theme.warning)));
                 }
                 ListItem::new(Line::from(spans))
             })
@@ -118,7 +123,7 @@ pub(crate) fn render_workspaces(frame: &mut Frame<'_>, app: &App, area: Rect) {
         panes[0],
         items,
         (!filtered.is_empty()).then_some(app.workspace_selected),
-        pane_block(list_title, app.focused_pane == PaneFocus::Left),
+        pane_block(list_title, app.focused_pane == PaneFocus::Left, theme),
     );
 
     let scope_label = if app.watch_filter_selected {
@@ -131,7 +136,26 @@ pub(crate) fn render_workspaces(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let live_badge = if app.watch_active { "LIVE" } else { "IDLE" };
     let right_title = format!(" Live Watch [{live_badge}] ({scope_label}) | c: Clear ");
 
-    let mut lines: Vec<Line<'_>> = Vec::new();
+    let lines = build_workspaces_detail_lines(app, theme);
+
+    render_detail_paragraph(
+        frame,
+        app,
+        PaneFocus::Right,
+        panes[1],
+        right_title,
+        lines,
+        app.watch_scroll,
+        Some(app.pane_search(Tab::Workspaces)),
+    );
+}
+
+/// Builds all sanitized lines for the `Tab::Workspaces` right-hand watch pane.
+pub(crate) fn build_workspaces_detail_lines<'a>(
+    app: &'a App,
+    theme: &crate::theme::Theme,
+) -> Vec<Line<'a>> {
+    let mut lines: Vec<Line<'a>> = Vec::new();
     if let Some(ws) = app.selected_workspace()
         && !ws.available
         && let Some(reason) = &ws.unavailable_reason
@@ -139,7 +163,9 @@ pub(crate) fn render_workspaces(frame: &mut Frame<'_>, app: &App, area: Rect) {
         lines.push(Line::from(vec![
             Span::styled(
                 "Unavailable: ",
-                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(theme.error)
+                    .add_modifier(Modifier::BOLD),
             ),
             Span::raw(sanitize_display(reason)),
         ]));
@@ -150,7 +176,9 @@ pub(crate) fn render_workspaces(frame: &mut Frame<'_>, app: &App, area: Rect) {
         lines.push(Line::from(vec![
             Span::styled(
                 "Watch error: ",
-                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(theme.error)
+                    .add_modifier(Modifier::BOLD),
             ),
             Span::raw(sanitize_display(err)),
         ]));
@@ -166,7 +194,7 @@ pub(crate) fn render_workspaces(frame: &mut Frame<'_>, app: &App, area: Rect) {
         };
         lines.push(Line::from(Span::styled(
             msg,
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(theme.muted),
         )));
     } else {
         for ev in events {
@@ -185,11 +213,13 @@ pub(crate) fn render_workspaces(frame: &mut Frame<'_>, app: &App, area: Rect) {
                     lines.push(Line::from(vec![
                         Span::styled(
                             format!("[{run_pfx} {ws_name}] "),
-                            Style::default().fg(Color::Cyan),
+                            Style::default().fg(theme.accent),
                         ),
                         Span::styled(
                             "UNAVAILABLE ",
-                            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+                            Style::default()
+                                .fg(theme.error)
+                                .add_modifier(Modifier::BOLD),
                         ),
                         Span::raw(sanitize_display(reason)),
                     ]));
@@ -198,25 +228,25 @@ pub(crate) fn render_workspaces(frame: &mut Frame<'_>, app: &App, area: Rect) {
                     lines.push(Line::from(vec![
                         Span::styled(
                             format!("[{run_pfx} {ws_name}] "),
-                            Style::default().fg(Color::Cyan),
+                            Style::default().fg(theme.accent),
                         ),
                         Span::styled(
                             format!("run {}", sanitize_display(&ev.status)),
-                            Style::default().fg(Color::DarkGray),
+                            Style::default().fg(theme.muted),
                         ),
                     ]));
                 }
                 _ => {
                     for f in &ev.files {
                         let (code, color) = match f.action.as_str() {
-                            "added" => ("A", Color::Green),
-                            "deleted" => ("D", Color::Red),
-                            _ => ("M", Color::Yellow),
+                            "added" => ("A", theme.diff_added),
+                            "deleted" => ("D", theme.diff_deleted),
+                            _ => ("M", theme.warning),
                         };
                         let mut spans = vec![
                             Span::styled(
                                 format!("[{run_pfx} {ws_name}] "),
-                                Style::default().fg(Color::Cyan),
+                                Style::default().fg(theme.accent),
                             ),
                             Span::styled(
                                 format!("{code} "),
@@ -227,7 +257,9 @@ pub(crate) fn render_workspaces(frame: &mut Frame<'_>, app: &App, area: Rect) {
                         if f.out_of_scope || !f.in_scope {
                             spans.push(Span::styled(
                                 " [OUT OF SCOPE]",
-                                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+                                Style::default()
+                                    .fg(theme.error)
+                                    .add_modifier(Modifier::BOLD),
                             ));
                         }
                         lines.push(Line::from(spans));
@@ -236,12 +268,12 @@ pub(crate) fn render_workspaces(frame: &mut Frame<'_>, app: &App, area: Rect) {
                         lines.push(Line::from(vec![
                             Span::styled(
                                 format!("[{run_pfx} {ws_name}] "),
-                                Style::default().fg(Color::Cyan),
+                                Style::default().fg(theme.accent),
                             ),
-                            Span::styled("R ", Style::default().fg(Color::DarkGray)),
+                            Span::styled("R ", Style::default().fg(theme.muted)),
                             Span::styled(
                                 format!("{} (reverted)", sanitize_display(path)),
-                                Style::default().fg(Color::DarkGray),
+                                Style::default().fg(theme.muted),
                             ),
                         ]));
                     }
@@ -249,13 +281,5 @@ pub(crate) fn render_workspaces(frame: &mut Frame<'_>, app: &App, area: Rect) {
             }
         }
     }
-
-    render_detail_paragraph(
-        frame,
-        panes[1],
-        right_title,
-        lines,
-        app.watch_scroll,
-        app.focused_pane == PaneFocus::Right,
-    );
+    lines
 }

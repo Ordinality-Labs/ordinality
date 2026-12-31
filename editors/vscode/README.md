@@ -1,5 +1,12 @@
 # Ordinality VS Code Extension
 
+> **Early developer preview.** This Visual Studio Code extension is early
+> developer preview software under active development—not a production release,
+> a production-readiness claim, or a compatibility promise. File formats are
+> drafts and not frozen, neither the default composite profile nor the strict
+> ML-DSA-87 profile is represented as CNSA 2.0 compliant, and no FIPS-validated
+> build or cryptographic certification is offered.
+
 Reference Visual Studio Code extension for [Ordinality](https://github.com/Ordinality-Labs/ordinality).
 
 ## Features
@@ -9,6 +16,8 @@ Reference Visual Studio Code extension for [Ordinality](https://github.com/Ordin
 - **Everyday write & history commands via `ord --json`**: Supports `save` (bound to the SCM input box), `describe`, `branch` (create/delete/switch), `switch`, `squash`, `rebase`, `undo`, `redo`, `stash` (save/list/pop/apply/drop), and `abandon`, all invoked with `--lock-timeout` and surfacing structured `OrdClientError` hints.
 - **Inline conflict resolution**: Open a 3-way merge editor (or side-by-side diff), choose a resolution side (`current`, `other`, `base`), or mark files resolved directly from the SCM Conflicts group or Conflicts view via `ord resolve --json`.
 - **Expandable Revision Log & historical diffs**: Expand any revision in the Revision Log to inspect its changed files via `ord show --stat --json` and open `vscode.diff` comparisons against the parent revision.
+- **Native File Timeline (`ord log --follow --json`)**: Open the VS Code Timeline view for any tracked file to browse rename-following history with Change IDs, signers, and timestamps, and click any entry to open a side-by-side diff via `ordinality-rev:`.
+- **Source Control Graph & Interactive Commit Graph webview**: Attaches a `SourceControlHistoryProvider` to VS Code's built-in Source Control Graph and contributes an **Ordinality: Commit Graph** webview rendering interactive SVG DAG lanes (`parents`, `effective_parents`, branches, remotes, tags, and conflict badges) under a strict zero-network, zero-inline-script Content Security Policy with filtering, incremental pagination, changed-file diffs, and quick actions (`evolog`, `switch`, `squash`, `rebase`).
 - **Toggleable inline blame & hover details**: Displays active-line blame annotations (`TextEditorDecorationType`) with hover metadata (change ID, revision, signer, timestamp) cached per document version, alongside the `Ordinality: Show File Blame` virtual document fallback.
 - **Guarded destructive & history-rewriting operations**: `discardFile`, `undo`, `redo`, `restoreOperation`, `stash drop`, `abandon`, `squash`, `rebase`, `branch delete`, destructive `switch`, and `undoAgentRun` run dry-run previews and/or require explicit modal confirmation before mutating history.
 

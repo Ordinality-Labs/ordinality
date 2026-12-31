@@ -11,27 +11,35 @@
 
 use std::rc::Rc;
 
-use pqvcs_kernel::chunk::{read_file, read_file_prefix, store_file, ChunkerParams};
+#[cfg(test)]
+use pqvcs_kernel::chunk::read_file;
+#[cfg(test)]
+use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 #[cfg(test)]
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{
-    ConflictOrigin, ConflictSide, EntryKind, MultiConflict, Tree, TreeEntry,
-};
+use pqvcs_kernel::history::{ConflictOrigin, EntryKind, Tree, TreeEntry};
+#[cfg(test)]
+use pqvcs_kernel::history::{ConflictSide, MultiConflict};
 use pqvcs_kernel::store::ObjectStore;
+#[cfg(test)]
 use pqvcs_kernel::KernelError;
 
-use crate::wc::merge::{self, MergeOutcome};
 use crate::wc::resolution_cache::ResolutionCache;
+#[cfg(test)]
 use crate::wc::state::Entry;
 use crate::wc::tree::{join, EntryClass, TreeBudget, TreeCache, TreeStats};
 use pqvcs_cli_core::error::CliError;
 
 mod conflicts;
+mod leaf;
 
 pub use conflicts::{conflict_paths, first_conflict_path, first_conflict_path_with_cache};
 use conflicts::{finish_dir_entry, record_merge_summary, store_tree_cached, MergeSubtreeSummary};
+#[cfg(test)]
+use leaf::{compose_exprs, resolve_expr, ConflictExpr, MergedPath};
+use leaf::{merge_leaf_entries, resolve_collision};
 
 /// Result of a 3-way tree merge.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,14 +98,14 @@ pub fn merge_trees(
 }
 
 struct MergeCtx<'a, 'b, 'c> {
-    cache: &'a mut TreeCache<'b>,
-    hash_alg: HashAlgorithm,
-    origin: ConflictOrigin,
+    pub(super) cache: &'a mut TreeCache<'b>,
+    pub(super) hash_alg: HashAlgorithm,
+    pub(super) origin: ConflictOrigin,
     budget: TreeBudget,
     conflicts: Vec<Vec<u8>>,
-    auto_resolved: Vec<Vec<u8>>,
-    resolution_cache: Option<&'c ResolutionCache>,
-    now: u64,
+    pub(super) auto_resolved: Vec<Vec<u8>>,
+    pub(super) resolution_cache: Option<&'c ResolutionCache>,
+    pub(super) now: u64,
 }
 
 /// Deterministic recursive 3-way tree merge using a shared [`TreeCache`] without
@@ -187,8 +195,14 @@ pub fn merge_trees_with_resolution_cache(
         resolution_cache,
         now: SystemClock.now(),
     };
-    let (entries, summary) =
-        merge_dir_entries(&mut ctx, Some(&base), Some(&ours), Some(&theirs), b"", 0)?;
+    let (entries, summary) = merge_dir_entries(
+        &mut ctx,
+        Some(Rc::clone(&base)),
+        Some(Rc::clone(&ours)),
+        Some(Rc::clone(&theirs)),
+        b"",
+        0,
+    )?;
 
     ctx.conflicts.sort();
     ctx.conflicts.dedup();
@@ -227,19 +241,6 @@ enum Classified<'a> {
     ExpandedDir(&'a TreeEntry, Rc<Tree>),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ConflictExpr {
-    bases: Vec<ConflictSide>,
-    adds: Vec<ConflictSide>,
-}
-
-enum MergedPath {
-    Absent,
-    Clean(Entry),
-    AutoResolved(Option<Entry>),
-    Conflict(Entry),
-}
-
 fn classify_opt<'a>(
     cache: &mut TreeCache<'_>,
     entry: Option<&'a TreeEntry>,
@@ -253,7 +254,7 @@ fn classify_opt<'a>(
     }
 }
 
-enum EntryStep<'a> {
+pub(super) enum EntryStep<'a> {
     Done(Option<TreeEntry>),
     Recurse {
         name: &'a [u8],
@@ -321,24 +322,15 @@ fn resolve_entry_step<'a>(
         .enter_raw(depth, prefix.len(), std::iter::once(name.len()))?;
 
     // O(1) subtree short-circuits: reuse identical subtrees without recursing
-    // into 3-way merge, while still verifying conflicts and charging full
-    // `TreeBudget` (in O(1) on warm `TreeCache` hits) via `collect_entry_conflicts`.
+    // into 3-way merge. `merge_dir_entries` centralizes conflict verification
+    // and full `TreeBudget` charging via `collect_entry_conflicts`.
     if o == t {
-        if let Some(entry) = o {
-            collect_entry_conflicts(ctx, prefix, depth, entry)?;
-        }
         return Ok(EntryStep::Done(o.cloned()));
     }
     if o == b {
-        if let Some(entry) = t {
-            collect_entry_conflicts(ctx, prefix, depth, entry)?;
-        }
         return Ok(EntryStep::Done(t.cloned()));
     }
     if t == b {
-        if let Some(entry) = o {
-            collect_entry_conflicts(ctx, prefix, depth, entry)?;
-        }
         return Ok(EntryStep::Done(o.cloned()));
     }
 
@@ -363,23 +355,9 @@ fn resolve_entry_step<'a>(
             })
         }
         (Classified::Leaf(_), Classified::ExpandedDir(oe, _), Classified::Absent) => {
-            ctx.cache.collect_conflict_paths(
-                &oe.target,
-                &path,
-                child_depth,
-                &mut ctx.budget,
-                &mut ctx.conflicts,
-            )?;
             Ok(EntryStep::Done(Some(oe.clone())))
         }
         (Classified::Leaf(_), Classified::Absent, Classified::ExpandedDir(te, _)) => {
-            ctx.cache.collect_conflict_paths(
-                &te.target,
-                &path,
-                child_depth,
-                &mut ctx.budget,
-                &mut ctx.conflicts,
-            )?;
             Ok(EntryStep::Done(Some(te.clone())))
         }
         (Classified::ExpandedDir(be, bt), Classified::ExpandedDir(oe, ot), Classified::Absent) => {
@@ -415,9 +393,6 @@ fn resolve_entry_step<'a>(
             )? {
                 resolve_collision(ctx, name, &path, b, Some(oe), Some(te))
             } else {
-                if te.kind == EntryKind::Conflict {
-                    ctx.conflicts.push(path);
-                }
                 Ok(EntryStep::Done(Some(te.clone())))
             }
         }
@@ -436,9 +411,6 @@ fn resolve_entry_step<'a>(
             )? {
                 resolve_collision(ctx, name, &path, b, Some(oe), Some(te))
             } else {
-                if oe.kind == EntryKind::Conflict {
-                    ctx.conflicts.push(path);
-                }
                 Ok(EntryStep::Done(Some(oe.clone())))
             }
         }
@@ -447,18 +419,8 @@ fn resolve_entry_step<'a>(
             // All of `base`'s descendants are deleted on both sides, so at
             // `path` itself the effective flattened base entry is `None`.
             match (co, ct) {
-                (Classified::Absent, Classified::Leaf(te)) => {
-                    if te.kind == EntryKind::Conflict {
-                        ctx.conflicts.push(path);
-                    }
-                    Ok(EntryStep::Done(Some(te.clone())))
-                }
-                (Classified::Leaf(oe), Classified::Absent) => {
-                    if oe.kind == EntryKind::Conflict {
-                        ctx.conflicts.push(path);
-                    }
-                    Ok(EntryStep::Done(Some(oe.clone())))
-                }
+                (Classified::Absent, Classified::Leaf(te)) => Ok(EntryStep::Done(Some(te.clone()))),
+                (Classified::Leaf(oe), Classified::Absent) => Ok(EntryStep::Done(Some(oe.clone()))),
                 (Classified::Leaf(oe), Classified::Leaf(te)) => {
                     resolve_collision(ctx, name, &path, None, Some(oe), Some(te))
                 }
@@ -490,17 +452,9 @@ fn resolve_entry_step<'a>(
                 ctx.now,
             )?;
             if was_auto_resolved {
-                ctx.auto_resolved.push(path.clone());
+                ctx.auto_resolved.push(path);
             }
-            match merged_entry {
-                None => Ok(EntryStep::Done(None)),
-                Some(entry) => {
-                    if entry.kind == EntryKind::Conflict {
-                        ctx.conflicts.push(path);
-                    }
-                    Ok(EntryStep::Done(Some(entry)))
-                }
-            }
+            Ok(EntryStep::Done(merged_entry))
         }
     }
 }
@@ -552,60 +506,186 @@ fn prefetch_merge_dir_children(
     cache.prefetch_trees(&candidates);
 }
 
+struct PendingDir {
+    name: Vec<u8>,
+    b_target: Option<ObjectId>,
+    o_target: Option<ObjectId>,
+    t_target: Option<ObjectId>,
+}
+
+struct MergeDirFrame {
+    base: Option<Rc<Tree>>,
+    ours: Option<Rc<Tree>>,
+    theirs: Option<Rc<Tree>>,
+    prefix: Vec<u8>,
+    depth: usize,
+    bi: usize,
+    oi: usize,
+    ti: usize,
+    out: Vec<TreeEntry>,
+    summary: MergeSubtreeSummary,
+    pending: Option<PendingDir>,
+}
+
+fn enter_merge_dir_frame(
+    ctx: &mut MergeCtx<'_, '_, '_>,
+    base: Option<Rc<Tree>>,
+    ours: Option<Rc<Tree>>,
+    theirs: Option<Rc<Tree>>,
+    prefix: Vec<u8>,
+    depth: usize,
+    pending: Option<PendingDir>,
+) -> Result<MergeDirFrame, CliError> {
+    ctx.budget.check_depth(depth)?;
+    let b_entries = base.as_deref().map_or(&[][..], Tree::entries);
+    let o_entries = ours.as_deref().map_or(&[][..], Tree::entries);
+    let t_entries = theirs.as_deref().map_or(&[][..], Tree::entries);
+    prefetch_merge_dir_children(ctx.cache, b_entries, o_entries, t_entries);
+    Ok(MergeDirFrame {
+        base,
+        ours,
+        theirs,
+        prefix,
+        depth,
+        bi: 0,
+        oi: 0,
+        ti: 0,
+        out: Vec::new(),
+        summary: MergeSubtreeSummary::Clean(TreeStats::default()),
+        pending,
+    })
+}
+
 fn merge_dir_entries(
     ctx: &mut MergeCtx<'_, '_, '_>,
-    base: Option<&Tree>,
-    ours: Option<&Tree>,
-    theirs: Option<&Tree>,
+    base: Option<Rc<Tree>>,
+    ours: Option<Rc<Tree>>,
+    theirs: Option<Rc<Tree>>,
     prefix: &[u8],
     depth: usize,
 ) -> Result<(Vec<TreeEntry>, MergeSubtreeSummary), CliError> {
-    ctx.budget.check_depth(depth)?;
-    let child_depth = depth.saturating_add(1);
+    let mut stack = vec![enter_merge_dir_frame(
+        ctx,
+        base,
+        ours,
+        theirs,
+        prefix.to_vec(),
+        depth,
+        None,
+    )?];
 
-    let b_entries = base.map_or(&[][..], Tree::entries);
-    let o_entries = ours.map_or(&[][..], Tree::entries);
-    let t_entries = theirs.map_or(&[][..], Tree::entries);
-    prefetch_merge_dir_children(ctx.cache, b_entries, o_entries, t_entries);
-    let (mut bi, mut oi, mut ti) = (0usize, 0usize, 0usize);
-    let mut out = Vec::new();
-    let mut summary = MergeSubtreeSummary::Clean(TreeStats::default());
-
-    while let Some(UnionEntry { name, b, o, t }) =
-        next_union_entry(b_entries, o_entries, t_entries, &mut bi, &mut oi, &mut ti)
-    {
-        match resolve_entry_step(ctx, prefix, depth, name, b, o, t)? {
-            EntryStep::Done(Some(entry)) => {
-                summary.record_entry(ctx.cache, &entry);
-                out.push(entry);
+    while let Some(frame) = stack.last_mut() {
+        let next_step = {
+            let b_entries = frame.base.as_deref().map_or(&[][..], Tree::entries);
+            let o_entries = frame.ours.as_deref().map_or(&[][..], Tree::entries);
+            let t_entries = frame.theirs.as_deref().map_or(&[][..], Tree::entries);
+            match next_union_entry(
+                b_entries,
+                o_entries,
+                t_entries,
+                &mut frame.bi,
+                &mut frame.oi,
+                &mut frame.ti,
+            ) {
+                Some(UnionEntry { name, b, o, t }) => {
+                    match resolve_entry_step(ctx, &frame.prefix, frame.depth, name, b, o, t)? {
+                        EntryStep::Done(Some(entry)) => {
+                            collect_entry_conflicts(ctx, &frame.prefix, frame.depth, &entry)?;
+                            frame.summary.record_entry(ctx.cache, &entry);
+                            frame.out.push(entry);
+                            Some(None)
+                        }
+                        EntryStep::Done(None) => Some(None),
+                        EntryStep::Recurse {
+                            name,
+                            path,
+                            b,
+                            o,
+                            t,
+                        } => Some(Some((
+                            frame.depth.saturating_add(1),
+                            path,
+                            PendingDir {
+                                name: name.to_vec(),
+                                b_target: b.as_ref().map(|(e, _)| e.target.clone()),
+                                o_target: o.as_ref().map(|(e, _)| e.target.clone()),
+                                t_target: t.as_ref().map(|(e, _)| e.target.clone()),
+                            },
+                            b.map(|(_, tree)| tree),
+                            o.map(|(_, tree)| tree),
+                            t.map(|(_, tree)| tree),
+                        ))),
+                    }
+                }
+                None => None,
             }
-            EntryStep::Done(None) => {}
-            EntryStep::Recurse {
-                name,
-                path,
-                b,
-                o,
-                t,
-            } => {
-                let (merged, child_summary) = merge_dir_entries(
+        };
+
+        match next_step {
+            Some(Some((child_depth, path, pending, b_tree, o_tree, t_tree))) => {
+                let child = enter_merge_dir_frame(
                     ctx,
-                    b.as_ref().map(|(_, bt)| bt.as_ref()),
-                    o.as_ref().map(|(_, ot)| ot.as_ref()),
-                    t.as_ref().map(|(_, tt)| tt.as_ref()),
-                    &path,
+                    b_tree,
+                    o_tree,
+                    t_tree,
+                    path,
                     child_depth,
+                    Some(pending),
                 )?;
-                if let Some(entry) =
-                    finish_dir_entry(ctx.cache, name, merged, child_summary, b, o, t)?
+                stack.push(child);
+            }
+            Some(None) => {}
+            None => {
+                let Some(finished) = stack.pop() else {
+                    break;
+                };
+                if let Some(parent) = stack.last_mut()
+                    && let Some(pending) = finished.pending
                 {
-                    summary.record_child_dir(entry.name.len(), child_summary);
-                    out.push(entry);
+                    if let Some(entry) = finish_dir_entry(
+                        ctx.cache,
+                        &pending.name,
+                        finished.out,
+                        finished.summary,
+                        pending.b_target.as_ref().zip(finished.base.as_deref()),
+                        pending.o_target.as_ref().zip(finished.ours.as_deref()),
+                        pending.t_target.as_ref().zip(finished.theirs.as_deref()),
+                    )? {
+                        parent
+                            .summary
+                            .record_child_dir(entry.name.len(), finished.summary);
+                        parent.out.push(entry);
+                    }
+                } else {
+                    return Ok((finished.out, finished.summary));
                 }
             }
         }
     }
 
-    Ok((out, summary))
+    Ok((Vec::new(), MergeSubtreeSummary::Clean(TreeStats::default())))
+}
+
+enum TreeRef<'a> {
+    Borrowed(&'a Tree),
+    Owned(Rc<Tree>),
+}
+
+impl TreeRef<'_> {
+    fn as_tree(&self) -> &Tree {
+        match self {
+            Self::Borrowed(tree) => tree,
+            Self::Owned(tree) => tree,
+        }
+    }
+}
+
+struct SurvivingFrame<'a> {
+    base_tree: TreeRef<'a>,
+    dir_tree: TreeRef<'a>,
+    prefix: Vec<u8>,
+    depth: usize,
+    idx: usize,
 }
 
 /// Returns `true` when `dir_tree` has at least one flattened entry (under
@@ -624,338 +704,73 @@ fn dir_has_surviving_entries(
         return Ok(!dir_tree.entries().is_empty());
     };
     budget.check_depth(depth)?;
-    let child_depth = depth.saturating_add(1);
+    let mut stack = vec![SurvivingFrame {
+        base_tree: TreeRef::Borrowed(base_tree),
+        dir_tree: TreeRef::Borrowed(dir_tree),
+        prefix: prefix.to_vec(),
+        depth,
+        idx: 0,
+    }];
 
-    for d_entry in dir_tree.entries() {
-        budget.enter_raw(depth, prefix.len(), std::iter::once(d_entry.name.len()))?;
-        let b_entry = base_tree.get(&d_entry.name);
-        if b_entry == Some(d_entry) {
-            continue;
-        }
-        match cache.classify_entry(d_entry)? {
-            EntryClass::Leaf => return Ok(true),
-            EntryClass::ExpandedDir(d_sub) => {
-                let b_sub = match b_entry {
-                    Some(be) => match cache.classify_entry(be)? {
-                        EntryClass::ExpandedDir(sub) => Some(sub),
-                        EntryClass::Leaf => None,
-                    },
-                    None => None,
-                };
-                let child_path = join(prefix, &d_entry.name);
-                if dir_has_surviving_entries(
-                    cache,
-                    b_sub.as_deref(),
-                    &d_sub,
-                    &child_path,
-                    child_depth,
-                    budget,
-                )? {
-                    return Ok(true);
+    while let Some(frame) = stack.last_mut() {
+        let next_child = {
+            let Some(d_entry) = frame.dir_tree.as_tree().entries().get(frame.idx) else {
+                stack.pop();
+                continue;
+            };
+            frame.idx = frame.idx.saturating_add(1);
+            budget.enter_raw(
+                frame.depth,
+                frame.prefix.len(),
+                std::iter::once(d_entry.name.len()),
+            )?;
+            let b_entry = frame.base_tree.as_tree().get(&d_entry.name);
+            if b_entry == Some(d_entry) {
+                None
+            } else {
+                match cache.classify_entry(d_entry)? {
+                    EntryClass::Leaf => return Ok(true),
+                    EntryClass::ExpandedDir(d_sub) => {
+                        let b_sub = match b_entry {
+                            Some(be) => match cache.classify_entry(be)? {
+                                EntryClass::ExpandedDir(sub) => Some(sub),
+                                EntryClass::Leaf => None,
+                            },
+                            None => None,
+                        };
+                        match b_sub {
+                            None => {
+                                if !d_sub.entries().is_empty() {
+                                    return Ok(true);
+                                }
+                                None
+                            }
+                            Some(b_sub) => Some(SurvivingFrame {
+                                base_tree: TreeRef::Owned(b_sub),
+                                dir_tree: TreeRef::Owned(d_sub),
+                                prefix: join(&frame.prefix, &d_entry.name),
+                                depth: frame.depth.saturating_add(1),
+                                idx: 0,
+                            }),
+                        }
+                    }
                 }
             }
+        };
+
+        if let Some(child) = next_child {
+            budget.check_depth(child.depth)?;
+            stack.push(child);
         }
     }
     Ok(false)
-}
-
-fn compose_with_crisscross_guard(
-    store: &dyn ObjectStore,
-    base: Option<&TreeEntry>,
-    ours: Option<&TreeEntry>,
-    theirs: Option<&TreeEntry>,
-) -> Result<ConflictExpr, CliError> {
-    let base_expr = entry_to_expr(store, base)?;
-    let ours_expr = entry_to_expr(store, ours)?;
-    let theirs_expr = entry_to_expr(store, theirs)?;
-    let mut composed = compose_exprs(base_expr, ours_expr.clone(), theirs_expr.clone());
-
-    // Guard against crisscross / opposing-resolution cancellation: when the
-    // base is a conflict (e.g. a virtual merge base `A + B - O`) and `ours`
-    // and `theirs` are distinct clean entries (`A` and `B`), pure algebraic
-    // cancellation produces `O`, which would silently drop both edits.
-    if base.is_some_and(|e| e.kind == EntryKind::Conflict)
-        && composed.bases.is_empty()
-        && composed.adds.len() == 1
-        && let (Some(only), Some(o_side), Some(t_side)) = (
-            composed.adds.first(),
-            (ours_expr.bases.is_empty())
-                .then(|| ours_expr.adds.first())
-                .flatten(),
-            (theirs_expr.bases.is_empty())
-                .then(|| theirs_expr.adds.first())
-                .flatten(),
-        )
-        && only != o_side
-        && only != t_side
-    {
-        composed = ConflictExpr {
-            bases: vec![only.clone()],
-            adds: vec![o_side.clone(), t_side.clone()],
-        };
-    }
-
-    Ok(composed)
-}
-
-fn resolve_collision<'a>(
-    ctx: &mut MergeCtx<'_, '_, '_>,
-    name: &[u8],
-    path: &[u8],
-    base: Option<&TreeEntry>,
-    ours: Option<&TreeEntry>,
-    theirs: Option<&TreeEntry>,
-) -> Result<EntryStep<'a>, CliError> {
-    let store = ctx.cache.store();
-    let composed = compose_with_crisscross_guard(store, base, ours, theirs)?;
-    match resolve_expr(
-        store,
-        ctx.hash_alg,
-        composed,
-        ctx.origin,
-        false,
-        ctx.resolution_cache,
-        ctx.now,
-    )? {
-        MergedPath::Absent => Ok(EntryStep::Done(None)),
-        MergedPath::Clean(entry) => Ok(EntryStep::Done(Some(TreeEntry {
-            name: name.to_vec(),
-            kind: entry.kind,
-            target: entry.target,
-        }))),
-        MergedPath::AutoResolved(entry_opt) => {
-            ctx.auto_resolved.push(path.to_vec());
-            Ok(EntryStep::Done(entry_opt.map(|entry| TreeEntry {
-                name: name.to_vec(),
-                kind: entry.kind,
-                target: entry.target,
-            })))
-        }
-        MergedPath::Conflict(entry) => {
-            ctx.conflicts.push(path.to_vec());
-            Ok(EntryStep::Done(Some(TreeEntry {
-                name: name.to_vec(),
-                kind: entry.kind,
-                target: entry.target,
-            })))
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn merge_leaf_entries(
-    store: &dyn ObjectStore,
-    hash_alg: HashAlgorithm,
-    origin: ConflictOrigin,
-    name: &[u8],
-    base: Option<&TreeEntry>,
-    ours: Option<&TreeEntry>,
-    theirs: Option<&TreeEntry>,
-    resolution_cache: Option<&ResolutionCache>,
-    now: u64,
-) -> Result<(Option<TreeEntry>, bool), CliError> {
-    let composed = compose_with_crisscross_guard(store, base, ours, theirs)?;
-    match resolve_expr(
-        store,
-        hash_alg,
-        composed,
-        origin,
-        true,
-        resolution_cache,
-        now,
-    )? {
-        MergedPath::Absent => Ok((None, false)),
-        MergedPath::Clean(entry) | MergedPath::Conflict(entry) => Ok((
-            Some(TreeEntry {
-                name: name.to_vec(),
-                kind: entry.kind,
-                target: entry.target,
-            }),
-            false,
-        )),
-        MergedPath::AutoResolved(entry_opt) => Ok((
-            entry_opt.map(|entry| TreeEntry {
-                name: name.to_vec(),
-                kind: entry.kind,
-                target: entry.target,
-            }),
-            true,
-        )),
-    }
-}
-
-fn entry_to_expr(
-    store: &dyn ObjectStore,
-    entry: Option<&TreeEntry>,
-) -> Result<ConflictExpr, CliError> {
-    match entry {
-        None => Ok(ConflictExpr {
-            bases: Vec::new(),
-            adds: vec![ConflictSide::absent()],
-        }),
-        Some(entry) if entry.kind == EntryKind::Conflict => {
-            let mc =
-                MultiConflict::decode_any(&store.get(&entry.target)?).map_err(KernelError::from)?;
-            Ok(ConflictExpr {
-                bases: mc.bases,
-                adds: mc.adds,
-            })
-        }
-        Some(entry) => Ok(ConflictExpr {
-            bases: Vec::new(),
-            adds: vec![ConflictSide::entry(entry.kind, entry.target.clone())],
-        }),
-    }
-}
-
-fn compose_exprs(base: ConflictExpr, ours: ConflictExpr, theirs: ConflictExpr) -> ConflictExpr {
-    let mut bases = ours.bases;
-    bases.extend(theirs.bases);
-    bases.extend(base.adds);
-
-    let mut adds = ours.adds;
-    adds.extend(theirs.adds);
-    adds.extend(base.bases);
-
-    let mut remaining_bases = bases;
-    let mut remaining_adds = Vec::with_capacity(adds.len());
-    for add in adds {
-        if let Some(pos) = remaining_bases.iter().position(|b| b == &add) {
-            remaining_bases.remove(pos);
-        } else {
-            remaining_adds.push(add);
-        }
-    }
-
-    ConflictExpr {
-        bases: remaining_bases,
-        adds: remaining_adds,
-    }
-}
-
-fn side_to_merged_path(side: &ConflictSide) -> Result<MergedPath, CliError> {
-    match (side.kind, &side.target) {
-        (None, None) => Ok(MergedPath::Absent),
-        (Some(kind), Some(target)) if kind != EntryKind::Conflict => Ok(MergedPath::Clean(Entry {
-            kind,
-            target: target.clone(),
-        })),
-        _ => Err(KernelError::InvalidParams("invalid conflict side").into()),
-    }
-}
-
-fn resolve_expr(
-    store: &dyn ObjectStore,
-    hash_alg: HashAlgorithm,
-    expr: ConflictExpr,
-    origin: ConflictOrigin,
-    allow_text_merge: bool,
-    resolution_cache: Option<&ResolutionCache>,
-    now: u64,
-) -> Result<MergedPath, CliError> {
-    if expr.bases.is_empty()
-        && let [only] = expr.adds.as_slice()
-    {
-        return side_to_merged_path(only);
-    }
-
-    if allow_text_merge
-        && let ([base], [ours, theirs]) = (expr.bases.as_slice(), expr.adds.as_slice())
-    {
-        if ours == theirs {
-            return side_to_merged_path(ours);
-        }
-        if let Some(merged_entry) = try_merge_text_sides(store, hash_alg, base, ours, theirs)? {
-            return Ok(MergedPath::Clean(merged_entry));
-        }
-    }
-
-    if let Some(res_cache) = resolution_cache
-        && let Some(cached) = res_cache.lookup(store, &expr.bases, &expr.adds, now)
-    {
-        return Ok(MergedPath::AutoResolved(cached.into_entry()));
-    }
-
-    let conflict = MultiConflict {
-        origin,
-        bases: expr.bases,
-        adds: expr.adds,
-    };
-    let id = store.put(&conflict.encode_minimal()?)?;
-    Ok(MergedPath::Conflict(Entry {
-        kind: EntryKind::Conflict,
-        target: id,
-    }))
-}
-
-fn merge_file_mode(b_kind: EntryKind, o_kind: EntryKind, t_kind: EntryKind) -> Option<EntryKind> {
-    if !matches!(b_kind, EntryKind::File | EntryKind::Executable)
-        || !matches!(o_kind, EntryKind::File | EntryKind::Executable)
-        || !matches!(t_kind, EntryKind::File | EntryKind::Executable)
-    {
-        return None;
-    }
-    if o_kind == t_kind || t_kind == b_kind {
-        Some(o_kind)
-    } else if o_kind == b_kind {
-        Some(t_kind)
-    } else {
-        None
-    }
-}
-
-fn try_merge_text_sides(
-    store: &dyn ObjectStore,
-    hash_alg: HashAlgorithm,
-    base: &ConflictSide,
-    ours: &ConflictSide,
-    theirs: &ConflictSide,
-) -> Result<Option<Entry>, CliError> {
-    let (
-        (Some(b_kind), Some(b_target)),
-        (Some(o_kind), Some(o_target)),
-        (Some(t_kind), Some(t_target)),
-    ) = (
-        (base.kind, &base.target),
-        (ours.kind, &ours.target),
-        (theirs.kind, &theirs.target),
-    )
-    else {
-        return Ok(None);
-    };
-    let Some(merged_kind) = merge_file_mode(b_kind, o_kind, t_kind) else {
-        return Ok(None);
-    };
-    for id in [b_target, o_target, t_target] {
-        let prefix = read_file_prefix(store, id, merge::MERGE_BINARY_SNIFF_LEN)?;
-        if !merge::is_utf8_text_prefix(&prefix, prefix.len() == merge::MERGE_BINARY_SNIFF_LEN) {
-            return Ok(None);
-        }
-    }
-    let b_bytes = read_file(store, b_target)?;
-    let o_bytes = read_file(store, o_target)?;
-    let t_bytes = read_file(store, t_target)?;
-    if !(merge::is_utf8_text(&b_bytes)
-        && merge::is_utf8_text(&o_bytes)
-        && merge::is_utf8_text(&t_bytes))
-    {
-        return Ok(None);
-    }
-    match merge::merge_text(&o_bytes, &b_bytes, &t_bytes) {
-        MergeOutcome::Clean(merged) => {
-            let target = store_file(store, hash_alg, &merged, &ChunkerParams::default())?;
-            Ok(Some(Entry {
-                kind: merged_kind,
-                target,
-            }))
-        }
-        MergeOutcome::Conflict { .. } => Ok(None),
-    }
 }
 
 #[cfg(test)]
 mod conflict_memo_tests;
 #[cfg(test)]
 mod prefetch_tests;
+#[cfg(test)]
+mod resolved_dir_tests;
 #[cfg(test)]
 mod tests;

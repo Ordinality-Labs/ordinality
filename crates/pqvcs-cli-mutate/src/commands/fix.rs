@@ -9,7 +9,6 @@ mod tests;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use clap::Args;
 use pqvcs_cli_core::prefs::{FixToolConfig, LayeredPreferences};
 use pqvcs_cli_core::wc::state::Entry;
 use pqvcs_cli_core::wc::tree::{EmptyDirs, TreeCache};
@@ -44,35 +43,19 @@ use self::runner::{FormatterCache, ToolRunOutcome};
 pub(crate) const FIX_JSON_SCHEMA: &str = "pqvcs/fix/v1";
 
 /// Arguments of `ord fix`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct FixArgs {
     /// Format the specified revision(s) and their mutable descendants.
-    #[arg(
-        short = 's',
-        long = "source",
-        value_name = "REVSET",
-        conflicts_with = "revset"
-    )]
     pub source: Vec<String>,
     /// Format the exact revision(s) matched by the revset without expanding descendants.
-    #[arg(
-        short = 'r',
-        long = "revset",
-        value_name = "REVSET",
-        conflicts_with = "source"
-    )]
     pub revset: Vec<String>,
     /// Format all matching regular files in each target revision's tree, not just changed files.
-    #[arg(long = "include-unchanged-files")]
     pub include_unchanged_files: bool,
     /// Run only the named configured formatter tool(s) (repeatable).
-    #[arg(long = "tool", value_name = "NAME")]
     pub tool: Vec<String>,
     /// Preview planned formatting changes without modifying the repository or working copy.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Allow fix during an active Git operation (overrides the Git-operation guard).
-    #[arg(long)]
     pub force: bool,
 }
 
@@ -173,7 +156,7 @@ fn select_tools(
         }
         if selected.is_empty() {
             return Err(CliError::Integrate(
-                "no enabled formatter tools configured; set fix.tool.<name>.command and fix.tool.<name>.patterns with 'ord config set'".to_owned(),
+                "no enabled formatter tools configured; set fix.tool.<name>.command and fix.tool.<name>.patterns with 'ord config set <key> <value>'".to_owned(),
             ));
         }
         return Ok(selected);
@@ -190,7 +173,7 @@ fn select_tools(
         }
         let Some(tool) = by_name.remove(name) else {
             return Err(CliError::Integrate(format!(
-                "unknown formatter tool '{name}'; configure fix.tool.{name}.command and fix.tool.{name}.patterns with 'ord config set'"
+                "unknown formatter tool '{name}'; configure fix.tool.{name}.command and fix.tool.{name}.patterns with 'ord config set <key> <value>'"
             )));
         };
         if !tool.enabled {
@@ -666,7 +649,68 @@ fn compute_fix(
         created,
         summary: ReshapeSummary::None,
         conflicted_revs,
+        preview_diff: None,
     };
 
     Ok((Some(plan), report))
+}
+
+impl clap::Args for FixArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::strings("source")
+                .short('s')
+                .long("source")
+                .value_name("REVSET")
+                .conflicts_with("revset")
+                .help("Format the specified revision(s) and their mutable descendants"),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::strings("revset").short('r').long("revset").value_name("REVSET").conflicts_with("source").help("Format the exact revision(s) matched by the revset without expanding descendants"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("include_unchanged_files").long("include-unchanged-files").help("Format all matching regular files in each target revision's tree, not just changed files"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::strings("tool")
+                .long("tool")
+                .value_name("NAME")
+                .help("Run only the named configured formatter tool(s) (repeatable)"),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("dry_run").short('n').long("dry-run").help("Preview planned formatting changes without modifying the repository or working copy"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("force")
+                .long("force")
+                .help(
+                    "Allow fix during an active Git operation (overrides the Git-operation guard)",
+                ),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for FixArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            source: pqvcs_cli_runtime::cli_args::take_vec(matches, "source")?,
+            revset: pqvcs_cli_runtime::cli_args::take_vec(matches, "revset")?,
+            include_unchanged_files: pqvcs_cli_runtime::cli_args::take_flag(
+                matches,
+                "include_unchanged_files",
+            ),
+            tool: pqvcs_cli_runtime::cli_args::take_vec(matches, "tool")?,
+            dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
+            force: pqvcs_cli_runtime::cli_args::take_flag(matches, "force"),
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }

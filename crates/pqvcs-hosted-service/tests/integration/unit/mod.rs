@@ -13,6 +13,7 @@ mod appliance_oidc_verified_email;
 mod appliance_saml_sp;
 mod appliance_saml_sp_request_id;
 mod appliance_scim_directory;
+mod appliance_scim_directory_perf;
 mod appliance_siem_forwarder;
 mod appliance_siem_forwarder_perf;
 mod daemon_backup;

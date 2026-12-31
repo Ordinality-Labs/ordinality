@@ -20,7 +20,6 @@ use std::fs;
 use std::fs::{File, OpenOptions};
 use std::io;
 
-use clap::{Subcommand, ValueEnum};
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::KeyId;
@@ -38,6 +37,7 @@ use pqvcs_keystore::KeyStore;
 
 mod args;
 mod checkpoint;
+mod cli_args;
 mod close;
 mod compare;
 mod isolated;
@@ -49,7 +49,7 @@ mod review;
 mod rollback;
 mod watch;
 mod workspace_view;
-pub use args::{AgentArgs, AgentListArgs, AgentShowArgs};
+pub use args::{AgentArgs, AgentListArgs, AgentShowArgs, RunStatus};
 use checkpoint::{
     agent_checkpoint, format_timeline_checkpoint_suffix, write_checkpoints_json,
     write_checkpoints_section,
@@ -114,33 +114,8 @@ use crate::wc;
 use crate::wc::state::{Entry, PathState, WcState};
 use crate::wc::tree::{TreeCache, TreeDiffEntry};
 
-/// Lifecycle status of an agent run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum RunStatus {
-    /// The run is open in the log and its active lock is currently held.
-    Active,
-    /// The run ended normally with a `run end` operation.
-    Ended,
-    /// The run was closed as dead by a later writing command.
-    Closed,
-    /// The run is open in the log, but its active lock is not held.
-    Dead,
-}
-
-impl RunStatus {
-    /// The stable lowercase status name used in text and JSON output.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Active => "active",
-            Self::Ended => "ended",
-            Self::Closed => "closed",
-            Self::Dead => "dead",
-        }
-    }
-}
-
 /// Subcommands of `ord agent`.
-#[derive(Debug, Subcommand)]
+#[derive(Debug)]
 pub enum AgentCommand {
     /// List recorded agent runs.
     List(AgentListArgs),
@@ -284,6 +259,7 @@ fn run_agent(
     let signed = SignedRecord::sign(&delegation, device_key, profile)?;
     publish_delegation(&repo, &run, &signed, device_key.public())?;
     let active = isolated::create_locked_active(&repo, &run)?;
+    let budget_caps = policy.budget();
     let mut run_metadata = RunMetadata {
         description: args.message.clone(),
         command: Some(
@@ -294,6 +270,9 @@ fn run_agent(
         ),
         workspace_name: Some(repo.workspace_name().to_owned()),
         ephemeral_workspace: isolated_workspace.is_some(),
+        max_files: budget_caps.max_files,
+        max_lines: budget_caps.max_lines,
+        max_bytes: budget_caps.max_bytes,
         ..RunMetadata::default()
     };
     write_run_metadata(&repo, &run, &run_metadata)?;
@@ -326,34 +305,35 @@ fn run_agent(
         .as_ref()
         .map(|(_, root)| root.as_path())
         .or_else(|| ctx.child_dir());
-    let mut child = match isolated::spawn_child(&resolved, operands, &run, secret, act, dir) {
-        Ok(child) => {
-            drop(device);
-            child
-        }
-        Err(launch) => {
-            if SystemClock.now() < expiry {
-                match end_unlaunched_run(&repo, &mut idx, &agent) {
-                    Ok(()) => {}
-                    Err(CliError::AgentWindow) => delegation_expired(None),
-                    Err(e) => write_warning(&format!("could not end the agent run: {e}")),
-                }
-            } else {
-                delegation_expired(None);
+    let mut child =
+        match isolated::spawn_child(&resolved, operands, &run, secret, act, budget_caps, dir) {
+            Ok(child) => {
+                drop(device);
+                child
             }
-            drop(agent);
-            drop(active);
-            drop(idx);
-            drop(repo);
-            isolated::cleanup_isolated_workspace_on_launch_error(
-                ctx,
-                &device,
-                isolated_workspace.as_ref(),
-            );
-            drop(device);
-            return Err(launch);
-        }
-    };
+            Err(launch) => {
+                if SystemClock.now() < expiry {
+                    match end_unlaunched_run(&repo, &mut idx, &agent) {
+                        Ok(()) => {}
+                        Err(CliError::AgentWindow) => delegation_expired(None),
+                        Err(e) => write_warning(&format!("could not end the agent run: {e}")),
+                    }
+                } else {
+                    delegation_expired(None);
+                }
+                drop(agent);
+                drop(active);
+                drop(idx);
+                drop(repo);
+                isolated::cleanup_isolated_workspace_on_launch_error(
+                    ctx,
+                    &device,
+                    isolated_workspace.as_ref(),
+                );
+                drop(device);
+                return Err(launch);
+            }
+        };
     drop(idx);
     drop(repo);
     let signal_guard = if install_signal_guard {
@@ -394,6 +374,7 @@ fn run_agent(
         SystemClock.now(),
         child_exit_code,
         policy.on_scope_violation,
+        budget_caps,
         Some(ctx),
     );
 

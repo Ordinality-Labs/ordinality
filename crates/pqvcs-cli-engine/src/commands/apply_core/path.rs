@@ -10,6 +10,116 @@ pub(super) fn is_dev_null(path: &[u8]) -> bool {
     path == b"/dev/null"
 }
 
+fn is_drive_qualified(path: &[u8]) -> bool {
+    path.len() >= 2
+        && path.first().is_some_and(u8::is_ascii_alphabetic)
+        && path.get(1) == Some(&b':')
+}
+
+fn validate_relative_components(path: &[u8], kind: &str) -> Result<Vec<u8>, CliError> {
+    let mut validated = Vec::with_capacity(path.len());
+    for (idx, comp) in path.split(|&b| b == b'/').enumerate() {
+        if comp.is_empty() || comp == b"." || comp == b".." {
+            return Err(CliError::Apply(format!(
+                "invalid path component in {kind}: {}",
+                escape(path)
+            )));
+        }
+        check_entry_name(comp)
+            .map_err(|_| CliError::Apply(format!("rejected unsafe {kind}: {}", escape(path))))?;
+        if is_hfs_repository_alias(comp) {
+            return Err(CliError::Apply(format!(
+                "refusing {kind} targeting repository metadata alias: {}",
+                escape(path)
+            )));
+        }
+        if let Some(problem) = windows_name_problem(comp) {
+            return Err(CliError::Apply(format!(
+                "rejected unportable {kind} ({}): {}",
+                problem.reason(),
+                escape(path)
+            )));
+        }
+        if idx > 0 {
+            validated.push(b'/');
+        }
+        validated.extend_from_slice(comp);
+    }
+    Ok(validated)
+}
+
+/// Validates and normalizes a `--directory` root prefix for `ord apply`.
+///
+/// Trailing `/` separators are trimmed. Empty inputs, NUL bytes, backslashes,
+/// absolute paths, Windows drive prefixes, `.`/`..` segments, `.ord`/`.git`
+/// aliases, and Windows-unportable names are rejected.
+pub fn validate_directory_prefix(raw: &[u8]) -> Result<Vec<u8>, CliError> {
+    if raw.is_empty() {
+        return Err(CliError::Apply(
+            "--directory prefix must not be empty".to_owned(),
+        ));
+    }
+    if raw.contains(&0) {
+        return Err(CliError::Apply(format!(
+            "--directory prefix contains NUL byte: {}",
+            escape(raw)
+        )));
+    }
+    if raw.contains(&b'\\') {
+        return Err(CliError::Apply(format!(
+            "--directory prefix contains unsupported backslash: {}",
+            escape(raw)
+        )));
+    }
+    if raw.starts_with(b"/") {
+        return Err(CliError::Apply(format!(
+            "--directory prefix must be relative, not absolute: {}",
+            escape(raw)
+        )));
+    }
+    if is_drive_qualified(raw) {
+        return Err(CliError::Apply(format!(
+            "--directory prefix must be relative, not drive-qualified: {}",
+            escape(raw)
+        )));
+    }
+
+    let mut trimmed = raw;
+    while let Some(rest) = trimmed.strip_suffix(b"/") {
+        trimmed = rest;
+    }
+    if trimmed.is_empty() {
+        return Err(CliError::Apply(
+            "--directory prefix must not be empty".to_owned(),
+        ));
+    }
+
+    let validated = validate_relative_components(trimmed, "--directory prefix")?;
+    if validated.is_empty() {
+        return Err(CliError::Apply(
+            "--directory prefix must not be empty".to_owned(),
+        ));
+    }
+    Ok(validated)
+}
+
+/// Prepends a validated `--directory` root prefix to a stripped relative patch path,
+/// enforcing the same safety checks as [`strip_and_validate_path`].
+pub fn prepend_directory_prefix(prefix: &[u8], path: &[u8]) -> Result<Vec<u8>, CliError> {
+    let valid_prefix = validate_directory_prefix(prefix)?;
+    let valid_path = strip_and_validate_path(path, 0)?;
+    let mut joined = Vec::with_capacity(
+        valid_prefix
+            .len()
+            .saturating_add(1)
+            .saturating_add(valid_path.len()),
+    );
+    joined.extend_from_slice(&valid_prefix);
+    joined.push(b'/');
+    joined.extend_from_slice(&valid_path);
+    strip_and_validate_path(&joined, 0)
+}
+
 /// Strips `strip` leading `/` components from `raw` and validates every
 /// remaining path component against traversal, absolute paths, NUL bytes,
 /// `.ord`/`.git` HFS aliases, and Windows portability rules.
@@ -39,10 +149,7 @@ pub fn strip_and_validate_path(raw: &[u8], strip: usize) -> Result<Vec<u8>, CliE
     }
 
     // Reject Windows drive-letter prefixes such as `C:/foo` before stripping.
-    if raw.len() >= 2
-        && raw.first().is_some_and(u8::is_ascii_alphabetic)
-        && raw.get(1) == Some(&b':')
-    {
+    if is_drive_qualified(raw) {
         return Err(CliError::Apply(format!(
             "patch path must be relative, not drive-qualified: {}",
             escape(raw)
@@ -58,45 +165,14 @@ pub fn strip_and_validate_path(raw: &[u8], strip: usize) -> Result<Vec<u8>, CliE
     }
 
     // Reject drive prefix even after stripping (e.g. `a/C:/foo` with `-p 1`).
-    if stripped.len() >= 2
-        && stripped.first().is_some_and(u8::is_ascii_alphabetic)
-        && stripped.get(1) == Some(&b':')
-    {
+    if is_drive_qualified(stripped) {
         return Err(CliError::Apply(format!(
             "patch path must be relative, not drive-qualified: {}",
             escape(stripped)
         )));
     }
 
-    let mut validated = Vec::with_capacity(stripped.len());
-    for (idx, comp) in stripped.split(|&b| b == b'/').enumerate() {
-        if comp.is_empty() || comp == b"." || comp == b".." {
-            return Err(CliError::Apply(format!(
-                "invalid path component in patch path: {}",
-                escape(stripped)
-            )));
-        }
-        check_entry_name(comp).map_err(|_| {
-            CliError::Apply(format!("rejected unsafe patch path: {}", escape(stripped)))
-        })?;
-        if is_hfs_repository_alias(comp) {
-            return Err(CliError::Apply(format!(
-                "refusing patch path targeting repository metadata alias: {}",
-                escape(stripped)
-            )));
-        }
-        if let Some(problem) = windows_name_problem(comp) {
-            return Err(CliError::Apply(format!(
-                "rejected unportable patch path ({}): {}",
-                problem.reason(),
-                escape(stripped)
-            )));
-        }
-        if idx > 0 {
-            validated.push(b'/');
-        }
-        validated.extend_from_slice(comp);
-    }
+    let validated = validate_relative_components(stripped, "patch path")?;
 
     if validated.is_empty() {
         return Err(CliError::Apply(format!(

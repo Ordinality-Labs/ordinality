@@ -1,22 +1,40 @@
 //! Multi-forge adapter trait and shared types for pull/merge request workflows.
-//! Authentication and network transport are delegated to external forge CLIs
-//! (`gh`/`ORD_GH`, `glab`/`ORD_GLAB`, `tea`/`ORD_TEA`, `az`/`ORD_AZ`), non-interactive,
-//! with no HTTP client crate or credential store linked.
+//!
+//! Native synchronous HTTPS transport (`rustls` + `aws-lc-rs`) with deterministic
+//! credential resolution (environment tokens -> `git credential fill`) is used by
+//! default, with automatic fallback to external forge CLIs (`gh`/`ORD_GH`,
+//! `glab`/`ORD_GLAB`, `tea`/`ORD_TEA`, `az`/`ORD_AZ`) when native credentials are
+//! absent.
 
+pub(crate) mod auth;
 pub(crate) mod azure;
 pub(crate) mod azure_api;
+pub(crate) mod azure_http;
 pub(crate) mod azure_parse;
 #[cfg(test)]
 mod azure_tests;
+pub(crate) mod bitbucket;
+pub(crate) mod bitbucket_dc;
+mod bitbucket_dc_parse;
 pub(crate) mod capabilities;
 #[cfg(test)]
 mod failure_tests;
+pub(crate) mod gitea_http;
 pub(crate) mod github;
 pub(crate) mod gitlab;
+mod gitlab_args;
+pub(crate) mod gitlab_http;
 pub(crate) mod gitlab_parse;
 pub(crate) mod gitlab_reviews;
 #[cfg(test)]
 mod gitlab_tests;
+pub(crate) mod http;
+mod http_tls;
+mod http_util;
+#[cfg(test)]
+mod native_http_bitbucket_tests;
+#[cfg(test)]
+mod native_http_tests;
 pub(crate) mod parallel;
 pub mod remote;
 #[cfg(test)]
@@ -24,11 +42,16 @@ mod remote_tests;
 pub(crate) mod reviews;
 #[cfg(test)]
 mod reviews_tests;
+pub(crate) mod runner;
+#[cfg(test)]
+mod runner_tests;
 pub(crate) mod tea;
+mod tea_parse;
 #[cfg(test)]
 mod tea_tests;
 #[cfg(test)]
 mod thread_and_checks_tests;
+pub(crate) mod validate;
 
 pub(crate) use self::capabilities::{
     require_capability, require_planned_op_capability, ForgeCapabilities,
@@ -37,14 +60,22 @@ pub(crate) use self::reviews::{
     derive_decision_from_reviews, InlineComment, InlineThread, ReviewEntry, ReviewFeedback,
     TopLevelComment,
 };
+#[cfg(any(test, debug_assertions))]
+pub use self::runner::test_hook;
+pub use self::validate::validate_pr_number;
+pub(crate) use self::validate::{
+    validate_branch_name, validate_handle, validate_host, validate_label_name,
+    validate_line_number, validate_list_state, validate_milestone, validate_numeric_id,
+    validate_remote_name, validate_repo_path, validate_review_path, validate_search_query,
+    validate_thread_id,
+};
 
-use clap::ValueEnum;
+use pqvcs_cli_runtime::RemoteActionApproval;
 use pqvcs_kernel::json::{
     parse_with_options, DuplicateKeyPolicy, JsonValue, LeadingZeroPolicy, NumberMode, ParseOptions,
     SurrogatePolicy,
 };
 
-use crate::display::escape;
 use crate::error::CliError;
 
 const FORGE_JSON_OPTIONS: ParseOptions = ParseOptions {
@@ -66,23 +97,22 @@ pub(crate) fn parse_forge_json(input: &str) -> Result<JsonValue, CliError> {
 }
 
 /// Supported Git hosting forges.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ForgeKind {
-    /// GitHub or GitHub Enterprise (`gh`).
-    #[value(name = "github")]
+    /// GitHub or GitHub Enterprise.
     GitHub,
-    /// GitLab or self-hosted GitLab (`glab`).
-    #[value(name = "gitlab")]
+    /// GitLab or self-hosted GitLab.
     GitLab,
-    /// Gitea (`tea`).
-    #[value(name = "gitea")]
+    /// Gitea.
     Gitea,
-    /// Forgejo / Codeberg (`tea`).
-    #[value(name = "forgejo")]
+    /// Forgejo / Codeberg.
     Forgejo,
-    /// Azure DevOps Repos (`az`).
-    #[value(name = "azure-devops", alias = "azdo")]
+    /// Azure DevOps Repos.
     AzureDevOps,
+    /// Bitbucket Cloud (`bitbucket.org`).
+    Bitbucket,
+    /// Bitbucket Data Center / Server.
+    BitbucketDataCenter,
 }
 
 impl ForgeKind {
@@ -94,6 +124,8 @@ impl ForgeKind {
             Self::Gitea => "gitea",
             Self::Forgejo => "forgejo",
             Self::AzureDevOps => "azure-devops",
+            Self::Bitbucket => "bitbucket",
+            Self::BitbucketDataCenter => "bitbucket-dc",
         }
     }
 
@@ -101,7 +133,12 @@ impl ForgeKind {
     pub const fn short_label(self) -> &'static str {
         match self {
             Self::GitLab => "MR",
-            Self::GitHub | Self::Gitea | Self::Forgejo | Self::AzureDevOps => "PR",
+            Self::GitHub
+            | Self::Gitea
+            | Self::Forgejo
+            | Self::AzureDevOps
+            | Self::Bitbucket
+            | Self::BitbucketDataCenter => "PR",
         }
     }
 }
@@ -474,13 +511,11 @@ pub(crate) enum PlannedForgeOp<'a> {
     Merge(&'a MergeRequestOptions),
 }
 
-use pqvcs_cli_runtime::RemoteActionApproval;
-
 /// Multi-forge adapter trait abstracting pull/merge request operations across
 /// GitHub (`gh`), GitLab (`glab`), Gitea/Forgejo (`tea`), and Azure DevOps (`az`).
 pub(crate) trait ForgeAdapter: std::fmt::Debug + Send + Sync {
-    /// Advertises optional workflows supported by this adapter.
-    fn capabilities(&self) -> ForgeCapabilities;
+    /// Advertises optional workflows supported by this adapter for `target`.
+    fn capabilities(&self, target: &ForgeTarget) -> ForgeCapabilities;
 
     /// Lists up to `limit` change requests in `state` (`open`, `closed`, `merged`, `all`).
     fn list(
@@ -505,8 +540,13 @@ pub(crate) trait ForgeAdapter: std::fmt::Debug + Send + Sync {
     /// Fetches the unified diff for a single change request.
     fn diff(&self, target: &ForgeTarget, number: u64) -> Result<String, CliError>;
 
-    /// Checks out the source branch of a pull/merge request locally.
-    fn checkout(&self, target: &ForgeTarget, number: u64) -> Result<(), CliError>;
+    /// Checks out the source branch of a pull/merge request locally (optionally in `working_dir`).
+    fn checkout(
+        &self,
+        target: &ForgeTarget,
+        number: u64,
+        working_dir: Option<&std::path::Path>,
+    ) -> Result<(), CliError>;
 
     /// Fetches CI check / pipeline statuses for a pull/merge request.
     fn checks(
@@ -616,6 +656,8 @@ pub(crate) fn adapter_for(kind: ForgeKind) -> Box<dyn ForgeAdapter> {
         ForgeKind::GitLab => Box::new(gitlab::GitLabAdapter),
         ForgeKind::Gitea | ForgeKind::Forgejo => Box::new(tea::TeaAdapter { kind }),
         ForgeKind::AzureDevOps => Box::new(azure::AzureDevOpsAdapter),
+        ForgeKind::Bitbucket => Box::new(bitbucket::BitbucketCloudAdapter),
+        ForgeKind::BitbucketDataCenter => Box::new(bitbucket_dc::BitbucketDataCenterAdapter),
     }
 }
 
@@ -641,295 +683,7 @@ pub fn diff_change_request(target: &ForgeTarget, number: u64) -> Result<String, 
     adapter_for(target.kind).diff(target, number)
 }
 
-/// Validates that a pull/merge request number is strictly positive.
-pub fn validate_pr_number(number: u64) -> Result<(), CliError> {
-    if number == 0 {
-        return Err(CliError::Forge(
-            "request number must be a positive integer".to_owned(),
-        ));
-    }
-    Ok(())
-}
-
-/// Validates a forge hostname (no leading `-`, no whitespace or slashes).
-pub(crate) fn validate_host(host: &str) -> Result<(), CliError> {
-    let ok = !host.is_empty()
-        && !host.starts_with('-')
-        && !host.starts_with('.')
-        && !host.ends_with('.')
-        && host
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b':'));
-    if ok {
-        Ok(())
-    } else {
-        Err(CliError::Forge(format!(
-            "invalid forge host '{}'",
-            escape(host.as_bytes())
-        )))
-    }
-}
-
-/// Validates a repository path for `kind` so the value cannot inject CLI flags.
-///
-/// - GitHub, Gitea, and Forgejo require two segments (`owner/repo`).
-/// - GitLab accepts two or more segments (`group/project` or `group/subgroup/project`).
-/// - Azure DevOps requires three segments (`org/project/repo`).
-pub(crate) fn validate_repo_path(kind: ForgeKind, spec: &str) -> Result<(), CliError> {
-    let segments: Vec<&str> = spec.split('/').collect();
-    let valid_count = match kind {
-        ForgeKind::GitHub | ForgeKind::Gitea | ForgeKind::Forgejo => segments.len() == 2,
-        ForgeKind::GitLab => segments.len() >= 2,
-        ForgeKind::AzureDevOps => segments.len() == 3,
-    };
-    let valid_segments = segments.iter().all(|part| {
-        !part.is_empty()
-            && !part.starts_with('-')
-            && *part != "."
-            && *part != ".."
-            && part
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-    });
-    if valid_count && valid_segments {
-        Ok(())
-    } else {
-        let expected = match kind {
-            ForgeKind::GitHub | ForgeKind::Gitea | ForgeKind::Forgejo => "OWNER/REPO",
-            ForgeKind::GitLab => "GROUP/[SUBGROUP/]PROJECT",
-            ForgeKind::AzureDevOps => "ORG/PROJECT/REPO",
-        };
-        Err(CliError::Forge(format!(
-            "invalid {} repository '{}': expected {expected}",
-            kind.as_str(),
-            escape(spec.as_bytes())
-        )))
-    }
-}
-
-/// Validates a Git branch name before passing it to an external forge CLI.
-pub(crate) fn validate_branch_name(branch: &str) -> Result<(), CliError> {
-    let bad = branch.is_empty()
-        || branch.starts_with('-')
-        || branch.starts_with('/')
-        || branch.ends_with('/')
-        || branch.ends_with('.')
-        || branch.ends_with(".lock")
-        || branch.contains("..")
-        || branch.contains("//")
-        || branch.contains("@{")
-        || branch.bytes().any(|b| {
-            b <= 0x20 || b == 0x7f || matches!(b, b'~' | b'^' | b':' | b'?' | b'*' | b'[' | b'\\')
-        });
-    if bad {
-        return Err(CliError::Forge(format!(
-            "invalid branch name '{}'",
-            escape(branch.as_bytes())
-        )));
-    }
-    Ok(())
-}
-
-/// Validates a Git remote name before passing it to `git`.
-pub(crate) fn validate_remote_name(remote: &str) -> Result<(), CliError> {
-    let ok = !remote.is_empty()
-        && !remote.starts_with('-')
-        && !remote.contains("..")
-        && remote.bytes().all(|b| {
-            b > 0x20 && b != 0x7f && !matches!(b, b'\\' | b'?' | b'*' | b'[' | b'~' | b'^')
-        });
-    if ok {
-        Ok(())
-    } else {
-        Err(CliError::Forge(format!(
-            "invalid remote name '{}'",
-            escape(remote.as_bytes())
-        )))
-    }
-}
-
-/// Validates the request state filter for `list`.
-pub(crate) fn validate_list_state(state: &str) -> Result<(), CliError> {
-    if matches!(state, "open" | "closed" | "merged" | "all") {
-        Ok(())
-    } else {
-        Err(CliError::Forge(format!(
-            "invalid state '{}': expected open, closed, merged, or all",
-            escape(state.as_bytes())
-        )))
-    }
-}
-
-/// Validates a repository-relative file path for an inline review comment
-/// to prevent flag injection and path traversal.
-pub(crate) fn validate_review_path(path: &str) -> Result<(), CliError> {
-    let bad = path.is_empty()
-        || path.starts_with('-')
-        || path.starts_with('/')
-        || path.starts_with('\\')
-        || path.ends_with('/')
-        || path.contains('\\')
-        || path.contains("//")
-        || path.bytes().any(|b| b < 0x20 || b == 0x7f)
-        || path
-            .split('/')
-            .any(|seg| seg.is_empty() || seg == "." || seg == "..");
-    if bad {
-        return Err(CliError::Forge(format!(
-            "invalid review file path '{}'",
-            escape(path.as_bytes())
-        )));
-    }
-    Ok(())
-}
-
-/// Validates that an inline review line number is strictly positive.
-pub(crate) fn validate_line_number(line: u64) -> Result<(), CliError> {
-    if line == 0 {
-        return Err(CliError::Forge(
-            "review line number must be a positive integer".to_owned(),
-        ));
-    }
-    Ok(())
-}
-
-/// Validates a forge label name to prevent flag injection.
-pub(crate) fn validate_label_name(label: &str) -> Result<(), CliError> {
-    let bad =
-        label.is_empty() || label.starts_with('-') || label.bytes().any(|b| b < 0x20 || b == 0x7f);
-    if bad {
-        return Err(CliError::Forge(format!(
-            "invalid label name '{}'",
-            escape(label.as_bytes())
-        )));
-    }
-    Ok(())
-}
-
-/// Validates a forge user/team handle (e.g. `alice`, `@alice`, `org/team`).
-pub(crate) fn validate_handle(handle: &str, field: &str) -> Result<(), CliError> {
-    let bad = handle.is_empty()
-        || handle.starts_with('-')
-        || handle
-            .bytes()
-            .any(|b| b <= 0x20 || b == 0x7f || matches!(b, b'\\' | b'?' | b'#' | b'"' | b'\''));
-    if bad {
-        return Err(CliError::Forge(format!(
-            "invalid {field} '{}'",
-            escape(handle.as_bytes())
-        )));
-    }
-    Ok(())
-}
-
-/// Validates a milestone name or identifier.
-pub(crate) fn validate_milestone(milestone: &str) -> Result<(), CliError> {
-    let bad = milestone.is_empty()
-        || milestone.starts_with('-')
-        || milestone.bytes().any(|b| b < 0x20 || b == 0x7f);
-    if bad {
-        return Err(CliError::Forge(format!(
-            "invalid milestone '{}'",
-            escape(milestone.as_bytes())
-        )));
-    }
-    Ok(())
-}
-
-/// Validates a list search query string.
-pub(crate) fn validate_search_query(query: &str) -> Result<(), CliError> {
-    let bad = query.trim().is_empty()
-        || query.starts_with('-')
-        || query.bytes().any(|b| b < 0x20 || b == 0x7f);
-    if bad {
-        return Err(CliError::Forge(format!(
-            "invalid search query '{}'",
-            escape(query.as_bytes())
-        )));
-    }
-    Ok(())
-}
-
-/// Validates a forge review thread or discussion identifier to prevent CLI flag
-/// or URL path injection.
-pub(crate) fn validate_thread_id(id: &str) -> Result<(), CliError> {
-    let ok = !id.is_empty()
-        && id.len() <= 256
-        && !id.starts_with('-')
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'=' | b'+' | b':'));
-    if ok {
-        Ok(())
-    } else {
-        Err(CliError::Forge(format!(
-            "invalid thread id '{}'",
-            escape(id.as_bytes())
-        )))
-    }
-}
-
-/// Validates a positive numeric forge run or job identifier.
-pub(crate) fn validate_numeric_id(kind: &str, id: &str) -> Result<(), CliError> {
-    let ok = !id.is_empty()
-        && id.len() <= 32
-        && id.bytes().all(|b| b.is_ascii_digit())
-        && id.bytes().any(|b| b != b'0');
-    if ok {
-        Ok(())
-    } else {
-        Err(CliError::Forge(format!(
-            "invalid {kind} id '{}'",
-            escape(id.as_bytes())
-        )))
-    }
-}
-
-/// Maximum number of raw stderr bytes preserved from a failed forge CLI invocation.
-pub(crate) const MAX_FORGE_STDERR_BYTES: usize = 4096;
-
-/// Formats a failed external forge CLI invocation (`gh`/`glab`), preserving the
-/// exit status and bounded, control-escaped multi-line stderr.
-pub(crate) fn format_forge_command_failure(
-    tool: &str,
-    status: std::process::ExitStatus,
-    stderr: &[u8],
-) -> CliError {
-    let exit_desc = match status.code() {
-        Some(code) => format!("exit status {code}"),
-        None => "terminated by signal".to_owned(),
-    };
-    let truncated = stderr.len() > MAX_FORGE_STDERR_BYTES;
-    let slice = stderr.get(..MAX_FORGE_STDERR_BYTES).unwrap_or(stderr);
-    let mut lines = Vec::new();
-    for raw_line in slice.split(|&b| b == b'\n') {
-        let line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
-        let trimmed = trim_ascii_spaces(line);
-        if !trimmed.is_empty() {
-            lines.push(escape(trimmed));
-        }
-    }
-    let detail = if lines.is_empty() {
-        "no error output".to_owned()
-    } else if truncated {
-        format!("{} ... (stderr truncated)", lines.join(" | "))
-    } else {
-        lines.join(" | ")
-    };
-    CliError::Forge(format!("{tool} failed ({exit_desc}): {detail}"))
-}
-
-fn trim_ascii_spaces(bytes: &[u8]) -> &[u8] {
-    let start = bytes
-        .iter()
-        .position(|&b| !matches!(b, b' ' | b'\t'))
-        .unwrap_or(bytes.len());
-    let end = bytes
-        .iter()
-        .rposition(|&b| !matches!(b, b' ' | b'\t'))
-        .map_or(start, |idx| idx.saturating_add(1));
-    bytes.get(start..end).unwrap_or(&[])
-}
-
 #[cfg(test)]
 mod tests;
+
+mod cli_args;

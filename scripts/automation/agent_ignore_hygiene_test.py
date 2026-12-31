@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import TextIO
 
 try:
+    from scripts.automation.agent_corpus_budget_support import find_duplicate_ignore_patterns
     from scripts.automation.agent_navigation_hygiene_support import (
         BINARY_MEDIA_EXTENSIONS,
         DATA_PAYLOAD_EXTENSIONS,
@@ -43,6 +44,7 @@ try:
         total_unignored_repo_bytes,
     )
 except ModuleNotFoundError:
+    from agent_corpus_budget_support import find_duplicate_ignore_patterns
     from agent_navigation_hygiene_support import (
         BINARY_MEDIA_EXTENSIONS,
         DATA_PAYLOAD_EXTENSIONS,
@@ -100,6 +102,20 @@ REQUIRED_ARCHIVE_MEDIA_BASELINE_IGNORE_ENTRIES: tuple[str, ...] = (
     "crates/pqvcs-m8-production-adapter/",
     "crates/pqvcs-m8-production-service/",
     "crates/pqvcs-test-git-shim/",
+    "crates/pqvcs-server-governance/",
+    "crates/pqvcs-server-admission/",
+    "crates/pqvcs-server-hosted-lifecycle/",
+    "crates/pqvcs-server-ops-workflows/",
+    "crates/pqvcs-build-firewall/",
+    "crates/pqvcs-server-proofs-aux/",
+    "crates/pqvcs-server-hosted-types/",
+    "crates/pqvcs-server-concealment/",
+    "crates/pqvcs-primitive-boundary/",
+    "crates/pqvcs-sign-assets/",
+    "crates/pqvcs-cli-assets/",
+    "crates/pqvcs-server-ops/",
+    "crates/pqvcs-server-proofs/",
+    "crates/pqvcs-server-hosted/",
     "crates/*/tests/**",
     "tests/",
     "*_tests/",
@@ -151,6 +167,23 @@ SITE_SEARCHABLE_SOURCE_PATHS: tuple[str, ...] = (
 class AgentIgnoreHygieneMixin:
     """Mixin with archive, media, baseline, and aggregate docs-cap checks."""
 
+    def _assert_no_duplicate_ignore_patterns(self, label: str, patterns: Sequence[str]) -> None:
+        dups = find_duplicate_ignore_patterns(patterns)
+        self.assertEqual(dups, [], f"{label} contains duplicate pattern(s):\n" + "\n".join(f"  {p}" for p in dups))
+
+    def test_duplicate_ignore_patterns_are_rejected(self) -> None:
+        self.assertEqual(find_duplicate_ignore_patterns(["Cargo.lock", "docs/m2/**"]), [])
+        cases = (
+            (".ignore", parse_ignore_patterns("Cargo.lock\ndocs/m2/**\nCargo.lock\n")),
+            (".spannercgignore", parse_ignore_patterns("**/test_*.rs\n**/test_*.rs\n")),
+            ("spannercg.json", parse_spannercg_json_excludes('{"exclude": ["docs/harness_common.py", "docs/harness_common.py"]}')),
+        )
+        for label, patterns in cases:
+            with self.subTest(ignore_file=label), self.assertRaises(AssertionError) as ctx:
+                self._assert_no_duplicate_ignore_patterns(label, patterns)
+            self.assertIn(label, str(ctx.exception))
+            self.assertIn(patterns[0], str(ctx.exception))
+
     def test_ignore_and_spannercgignore_exclude_archives_media_and_baselines(self) -> None:
         expected_ignored = (
             "docs/m2/README.md",
@@ -182,6 +215,20 @@ class AgentIgnoreHygieneMixin:
             "crates/pqvcs-m8-production-adapter/src/lib.rs",
             "crates/pqvcs-m8-production-service/src/main.rs",
             "crates/pqvcs-test-git-shim/src/main.rs",
+            "crates/pqvcs-server-governance/src/lib.rs",
+            "crates/pqvcs-server-admission/src/lib.rs",
+            "crates/pqvcs-server-hosted-lifecycle/src/lib.rs",
+            "crates/pqvcs-server-ops-workflows/src/lib.rs",
+            "crates/pqvcs-build-firewall/src/lib.rs",
+            "crates/pqvcs-server-proofs-aux/src/lib.rs",
+            "crates/pqvcs-server-hosted-types/src/lib.rs",
+            "crates/pqvcs-server-concealment/src/lib.rs",
+            "crates/pqvcs-primitive-boundary/src/main.rs",
+            "crates/pqvcs-sign-assets/src/main.rs",
+            "crates/pqvcs-cli-assets/src/main.rs",
+            "crates/pqvcs-server-ops/src/lib.rs",
+            "crates/pqvcs-server-proofs/src/lib.rs",
+            "crates/pqvcs-server-hosted/src/lib.rs",
             "crates/pqvcs-cli/tests/cli_core_integration.rs",
             "crates/pqvcs-cli-wc/src/wc/scan/tests/delta_only.rs",
             "crates/pqvcs-sign/src/verify/cache_tests/oidc.rs",
@@ -348,7 +395,7 @@ class AgentIgnoreHygieneMixin:
 
     def test_repo_corpus_budget_below_warning_warning_band_and_over_cap(self) -> None:
         cap = MAX_UNIGNORED_REPO_CORPUS_BYTES
-        self.assertEqual(cap, 32 * 1024 * 1024)
+        self.assertEqual(cap, 24 * 1024 * 1024)
         self.assertEqual(WARN_UNIGNORED_REPO_CORPUS_RATIO, 0.90)
 
         # Below warning threshold (including exact 90% boundary): passes silently.

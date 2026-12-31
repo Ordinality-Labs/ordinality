@@ -10,7 +10,6 @@
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-use clap::{Args, ValueEnum};
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -27,15 +26,15 @@ use crate::json;
 use crate::repo::{LockMode, Repo};
 use crate::revset::{self, ResolvedRevision};
 use crate::wc::overlay::ScanOverlayStore;
-use crate::wc::scan::scan_revision_with_store_scoped;
 use pqvcs_cli_core::prefs::{
     resolve_diff_context, resolve_diff_layout, resolve_diff_side_by_side_overflow,
     resolve_diff_syntax, DiffLayoutMode, DiffSideBySideOverflowMode, DiffSyntaxMode,
     LayeredPreferences, PrefKey,
 };
+use pqvcs_cli_engine::wc::scan::scan_revision_with_store_scoped_from_view;
 
 /// Value for the `--syntax` flag on diff-rendering commands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SyntaxChoice {
     /// Highlight syntax automatically when terminal color is active.
     Auto,
@@ -56,7 +55,7 @@ impl SyntaxChoice {
 }
 
 /// Value for the `--overflow` flag on side-by-side diff-rendering commands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OverflowChoice {
     /// Wrap long lines across aligned continuation rows.
     Wrap,
@@ -75,16 +74,13 @@ impl OverflowChoice {
 
 /// Whitespace-ignoring diff flags shared across `ord diff`, `ord show`,
 /// `ord log`, and `ord range-diff`.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Args)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DiffWhitespaceArgs {
     /// Ignore all whitespace when comparing lines.
-    #[arg(short = 'w', long = "ignore-all-space")]
     pub(crate) ignore_all_space: bool,
     /// Ignore changes in the amount of whitespace.
-    #[arg(short = 'b', long = "ignore-space-change")]
     pub(crate) ignore_space_change: bool,
     /// Ignore changes whose lines are all blank.
-    #[arg(long = "ignore-blank-lines")]
     pub(crate) ignore_blank_lines: bool,
 }
 
@@ -115,99 +111,43 @@ impl DiffWhitespaceArgs {
 }
 
 /// Arguments of `ord diff`.
-#[derive(Debug, Default, Args)]
+#[derive(Debug, Default)]
 pub struct DiffArgs {
     /// Show changes introduced by a single revision (compared against its first parent).
-    #[arg(
-        short = 'r',
-        long = "revision",
-        value_name = "REV",
-        conflicts_with_all = ["from", "to"]
-    )]
     pub revision: Option<String>,
     /// Starting revision for a comparison (defaults to `@-`, or empty tree if `@` has no parent).
-    #[arg(long = "from", value_name = "REV")]
     pub from: Option<String>,
     /// Ending revision for a comparison (defaults to `@`).
-    #[arg(long = "to", value_name = "REV")]
     pub to: Option<String>,
     /// Number of unchanged context lines around each unified diff hunk (defaults to `diff.context` or 3).
-    #[arg(short = 'U', long = "context", value_name = "N")]
     pub context: Option<usize>,
     /// Show per-file change kinds and line counts instead of unified hunks.
-    #[arg(long, conflicts_with_all = ["name_only", "name_status"])]
     pub stat: bool,
     /// Show only the paths of changed files instead of unified hunks.
-    #[arg(long = "name-only", conflicts_with_all = ["stat", "name_status", "word_diff", "tool"])]
     pub name_only: bool,
     /// Show changed file paths with their status codes (A/M/D/R/C) instead of unified hunks.
-    #[arg(long = "name-status", conflicts_with_all = ["stat", "name_only", "word_diff", "tool"])]
     pub name_status: bool,
     /// Show inline word-level diffs (`[-removed-]{+added+}`) instead of whole-line hunks.
-    #[arg(long = "word-diff", conflicts_with_all = ["stat", "name_only", "name_status"])]
     pub word_diff: bool,
     /// Control built-in syntax highlighting on terminal diffs (`auto`, `always`, or `never`; defaults to `diff.syntax` or `auto`).
-    #[arg(long = "syntax", value_name = "MODE")]
     pub(crate) syntax: Option<SyntaxChoice>,
     /// Show changes in a built-in two-column side-by-side layout (falls back to unified below 60 columns).
-    #[arg(
-        short = 'y',
-        long = "side-by-side",
-        conflicts_with_all = ["unified", "stat", "name_only", "name_status", "word_diff", "tool"]
-    )]
     pub side_by_side: bool,
     /// Show changes in single-column unified layout (overrides `diff.layout=side-by-side`).
-    #[arg(
-        long = "unified",
-        conflicts_with_all = ["side_by_side", "stat", "name_only", "name_status", "word_diff", "tool"]
-    )]
     pub unified: bool,
     /// Target terminal width in columns for side-by-side output (defaults to `COLUMNS`, terminal width, or 80).
-    #[arg(
-        long = "width",
-        value_name = "COLS",
-        conflicts_with_all = ["unified", "stat", "name_only", "name_status", "word_diff", "tool"]
-    )]
     pub width: Option<usize>,
     /// Control how long lines overflow side-by-side panes (`wrap` or `truncate`; defaults to `diff.side_by_side_overflow` or `wrap`).
-    #[arg(
-        long = "overflow",
-        value_name = "MODE",
-        conflicts_with_all = ["unified", "stat", "name_only", "name_status", "word_diff", "tool"]
-    )]
     pub(crate) overflow: Option<OverflowChoice>,
     /// Detect renamed files (optional similarity percentage 0..=100, default 50).
-    #[arg(
-        short = 'M',
-        long = "find-renames",
-        value_name = "PERCENT",
-        num_args = 0..=1,
-        default_missing_value = "50",
-        value_parser = clap::value_parser!(u8).range(0..=100)
-    )]
     pub find_renames: Option<u8>,
     /// Detect copied files as well as renames (optional similarity percentage 0..=100, default 50).
-    #[arg(
-        short = 'c',
-        long = "find-copies",
-        value_name = "PERCENT",
-        num_args = 0..=1,
-        default_missing_value = "50",
-        value_parser = clap::value_parser!(u8).range(0..=100)
-    )]
     pub find_copies: Option<u8>,
     /// Launch an external 2-way diff tool (`vimdiff`, `meld`, `kdiff3`, `code`, `smerge`, `opendiff`, `custom`, or `env`).
-    #[arg(
-        long = "tool",
-        value_name = "TOOL",
-        conflicts_with_all = ["stat", "name_only", "name_status", "json", "word_diff"]
-    )]
     pub tool: Option<String>,
     /// Whitespace-ignoring diff flags.
-    #[command(flatten)]
     pub(crate) whitespace: DiffWhitespaceArgs,
     /// Limit diff output to these file or directory paths.
-    #[arg(value_name = "PATH")]
     pub paths: Vec<PathBuf>,
 }
 
@@ -220,11 +160,37 @@ pub(crate) use pqvcs_cli_engine::commands::diff_core::{
     DEFAULT_SIDE_BY_SIDE_WIDTH,
 };
 
+/// Defers loading layered preferences until a flag, revset, or rendering mode
+/// actually reads a preference key.
+struct LazyPreferences<'a> {
+    ctx: &'a RunContext,
+    repo_dir: &'a std::path::Path,
+    loaded: Option<LayeredPreferences>,
+}
+
+impl<'a> LazyPreferences<'a> {
+    fn new(ctx: &'a RunContext, repo_dir: &'a std::path::Path) -> Self {
+        Self {
+            ctx,
+            repo_dir,
+            loaded: None,
+        }
+    }
+
+    fn get(&mut self) -> Result<&LayeredPreferences, CliError> {
+        if let Some(ref prefs) = self.loaded {
+            return Ok(prefs);
+        }
+        let loaded = self.ctx.layered_preferences(Some(self.repo_dir))?;
+        Ok(self.loaded.insert(loaded))
+    }
+}
+
 /// Shows unified diffs or file stats for the working copy or between revisions
 /// under a shared read lock.
 pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
-    let prefs = ctx.layered_preferences(Some(repo.dir()))?;
+    let mut prefs = LazyPreferences::new(ctx, repo.dir());
     let effective_tool = if ctx.is_json()
         || args.stat
         || args.name_only
@@ -235,15 +201,14 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     {
         None
     } else {
-        let pref_tool = prefs.configured_get(&PrefKey::DiffTool).map(|(v, _)| v);
-        let pref_cmd = prefs.configured_get(&PrefKey::DiffToolCmd).map(|(v, _)| v);
+        let loaded = prefs.get()?;
+        let pref_tool = loaded.configured_get(&PrefKey::DiffTool).map(|(v, _)| v);
+        let pref_cmd = loaded.configured_get(&PrefKey::DiffToolCmd).map(|(v, _)| v);
         difftool::resolve_effective_tool(args.tool.as_deref(), pref_tool, pref_cmd)
     };
     if let Some((ref tool, ref env_tmpl)) = effective_tool {
         difftool::validate_tool(tool, env_tmpl.as_deref())?;
     }
-    let context = resolve_diff_context(args.context, &prefs)?;
-    let syntax_mode = resolve_diff_syntax(args.syntax.map(SyntaxChoice::into_mode), &prefs)?;
     let explicit_layout = if args.side_by_side {
         Some(DiffLayoutMode::SideBySide)
     } else if args.unified {
@@ -251,20 +216,28 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     } else {
         None
     };
-    let layout_pref = resolve_diff_layout(explicit_layout, &prefs)?;
-    let overflow_pref =
-        resolve_diff_side_by_side_overflow(args.overflow.map(OverflowChoice::into_mode), &prefs)?;
-    if args.width.is_some() && layout_pref != DiffLayoutMode::SideBySide {
-        return Err(KernelError::InvalidParams(
-            "--width requires --side-by-side or diff.layout=side-by-side",
-        )
-        .into());
-    }
-    if args.overflow.is_some() && layout_pref != DiffLayoutMode::SideBySide {
-        return Err(KernelError::InvalidParams(
-            "--overflow requires --side-by-side or diff.layout=side-by-side",
-        )
-        .into());
+    let mut layout_pref = explicit_layout;
+    if args.width.is_some() || args.overflow.is_some() {
+        let resolved_layout = match layout_pref {
+            Some(mode) => mode,
+            None => {
+                let mode = resolve_diff_layout(None, prefs.get()?)?;
+                layout_pref = Some(mode);
+                mode
+            }
+        };
+        if args.width.is_some() && resolved_layout != DiffLayoutMode::SideBySide {
+            return Err(KernelError::InvalidParams(
+                "--width requires --side-by-side or diff.layout=side-by-side",
+            )
+            .into());
+        }
+        if args.overflow.is_some() && resolved_layout != DiffLayoutMode::SideBySide {
+            return Err(KernelError::InvalidParams(
+                "--overflow requires --side-by-side or diff.layout=side-by-side",
+            )
+            .into());
+        }
     }
 
     let idx = open_index_read_only(&repo)?;
@@ -276,14 +249,23 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     ))?;
     let persisted_view = View::decode(&overlay.get(view_id)?).map_err(KernelError::from)?;
 
-    let mut endpoints = resolve_endpoints(&repo, &overlay, &idx, &persisted_view, args, &prefs)?;
+    let mut endpoints =
+        resolve_endpoints(&repo, &overlay, &idx, &persisted_view, args, &mut prefs)?;
     if endpoints.from_is_wc || endpoints.to_is_wc {
         let path_scope: &[Vec<u8>] = if args.find_renames.is_none() && args.find_copies.is_none() {
             &include
         } else {
             &[]
         };
-        let scan = scan_revision_with_store_scoped(&repo, &idx, &[], path_scope, &overlay)?;
+        let scan = scan_revision_with_store_scoped_from_view(
+            &repo,
+            &idx,
+            view_id,
+            &persisted_view,
+            &[],
+            path_scope,
+            &overlay,
+        )?;
         if !ctx.is_json() {
             print_snapshot_warnings(ctx, &scan.report);
         }
@@ -328,6 +310,14 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
         DiffDetail::FullPatch
     };
     let include_patch = detail == DiffDetail::FullPatch;
+    let context = if include_patch {
+        match args.context {
+            Some(lines) => lines,
+            None => resolve_diff_context(None, prefs.get()?)?,
+        }
+    } else {
+        args.context.unwrap_or(3)
+    };
     let options = DiffOptions {
         context,
         detail,
@@ -366,7 +356,13 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
         planned = filtered;
     }
     if detail != DiffDetail::MetadataOnly {
-        super::promisor_hydrate::hydrate_planned_diffs(&repo, &overlay, &mut planned)?;
+        super::promisor_hydrate::hydrate_planned_diffs(
+            &repo,
+            &overlay,
+            from_tree.as_ref(),
+            &to_change.tree,
+            &mut planned,
+        )?;
     }
 
     if ctx.is_json() {
@@ -376,6 +372,7 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
                 w.object(|obj| {
                     obj.field_opt_str("from", from_id.as_ref().map(ObjectId::render).as_deref());
                     obj.field_str("to", &to_id.render());
+                    obj.field_str("to_tree", &to_change.tree.render());
                     let mut total_files = 0usize;
                     let mut total_ins = 0usize;
                     let mut total_del = 0usize;
@@ -426,6 +423,7 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
             w.object(|obj| {
                 obj.field_opt_str("from", from_id.as_ref().map(ObjectId::render).as_deref());
                 obj.field_str("to", &to_id.render());
+                obj.field_str("to_tree", &to_change.tree.render());
                 obj.field_array("files", |arr| write_diff_files(arr, &diffs, false));
                 obj.field_object("summary", |summary| write_diff_summary(summary, &diffs));
             });
@@ -455,6 +453,27 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 
     let render_mode = PatchRenderMode::from_context(ctx);
+    let (layout_pref, overflow_pref, syntax_mode) = if args.name_only || args.name_status {
+        (
+            DiffLayoutMode::Unified,
+            DiffSideBySideOverflowMode::Wrap,
+            DiffSyntaxMode::Auto,
+        )
+    } else {
+        let layout_pref = match layout_pref {
+            Some(mode) => mode,
+            None => resolve_diff_layout(None, prefs.get()?)?,
+        };
+        let overflow_pref = match args.overflow {
+            Some(choice) => choice.into_mode(),
+            None => resolve_diff_side_by_side_overflow(None, prefs.get()?)?,
+        };
+        let syntax_mode = match args.syntax {
+            Some(choice) => choice.into_mode(),
+            None => resolve_diff_syntax(None, prefs.get()?)?,
+        };
+        (layout_pref, overflow_pref, syntax_mode)
+    };
     let use_side_by_side = args.side_by_side
         || (layout_pref == DiffLayoutMode::SideBySide
             && !args.word_diff
@@ -534,7 +553,7 @@ fn launch_external_difftool(
         find_renames,
         find_copies,
     )?;
-    super::promisor_hydrate::hydrate_planned_diffs(repo, store, &mut planned)?;
+    super::promisor_hydrate::hydrate_planned_diffs(repo, store, from_tree, to_tree, &mut planned)?;
     for item in &planned {
         let left_bytes = match &item.before {
             Some(entry) if is_regular_file(entry.kind) => read_file(store, &entry.target)?,
@@ -562,7 +581,7 @@ fn resolve_endpoints(
     idx: &crate::ops::OpIndex,
     view: &View,
     args: &DiffArgs,
-    prefs: &LayeredPreferences,
+    prefs: &mut LazyPreferences<'_>,
 ) -> Result<ResolvedEndpoints, CliError> {
     if let Some(rev_expr) = &args.revision {
         let to: ResolvedRevision = revset::resolve_with_metadata_with_prefs(
@@ -571,7 +590,7 @@ fn resolve_endpoints(
             idx,
             Some(view),
             rev_expr,
-            prefs,
+            prefs.get()?,
         )?;
         let to_change = load_change(store, &to.id)?;
         let from_id = to_change.parents.first().cloned();
@@ -603,7 +622,7 @@ fn resolve_endpoints(
                 idx,
                 Some(view),
                 expr,
-                prefs,
+                prefs.get()?,
             )?;
             (resolved.id, resolved.targets_working_copy)
         }
@@ -617,7 +636,7 @@ fn resolve_endpoints(
                 idx,
                 Some(view),
                 expr,
-                prefs,
+                prefs.get()?,
             )?;
             (resolved.id, resolved.targets_working_copy)
         }
@@ -630,3 +649,5 @@ fn resolve_endpoints(
         to_is_wc,
     })
 }
+
+mod cli_args;

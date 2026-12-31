@@ -26,22 +26,26 @@ fn small_file_batching_uses_put_batch_and_validates_store_responses() {
         None,
     )
     .unwrap();
-    let sizes = counting.put_batch_sizes();
+    let prepared_batches = counting.put_prepared_batch_count();
+    let prepared_objects = counting.put_prepared_object_count();
+    let put_batch_sizes = counting.put_batch_sizes();
     let single_puts = counting.single_put_count();
     batch.finish().unwrap();
 
-    assert_eq!(
-        sizes,
-        vec![SMALL_BATCH_MAX_FILES, SMALL_BATCH_MAX_FILES, 12]
+    assert_eq!(prepared_batches, 3);
+    assert_eq!(prepared_objects, total_files);
+    assert!(
+        put_batch_sizes.is_empty(),
+        "small files must flush via put_prepared_batch rather than put_batch (got {put_batch_sizes:?})"
     );
     assert!(
         single_puts < total_files,
-        "small files must be flushed via put_batch rather than single puts (got {single_puts} single puts for {total_files} files)"
+        "small files must be flushed via put_prepared_batch rather than single puts (got {single_puts} single puts for {total_files} files)"
     );
     assert!(scan.changed.is_some());
     assert_eq!(scan.state.records.len(), total_files);
 
-    // Wrong-length put_batch response -> InvalidParams.
+    // Wrong-length put_prepared_batch response -> InvalidParams.
     struct ShortBatchStore<'a>(&'a dyn ObjectStore);
     impl ObjectStore for ShortBatchStore<'_> {
         fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
@@ -53,8 +57,11 @@ fn small_file_batching_uses_put_batch_and_validates_store_responses() {
         fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
             self.0.contains(id)
         }
-        fn put_batch(&self, encoded: &[&[u8]]) -> Result<Vec<ObjectId>, KernelError> {
-            let mut ids = self.0.put_batch(encoded)?;
+        fn put_prepared_batch(
+            &self,
+            objects: Vec<pqvcs_kernel::store::PreparedObject>,
+        ) -> Result<Vec<ObjectId>, KernelError> {
+            let mut ids = self.0.put_prepared_batch(objects)?;
             ids.pop();
             Ok(ids)
         }
@@ -75,7 +82,7 @@ fn small_file_batching_uses_put_batch_and_validates_store_responses() {
         CliError::Kernel(KernelError::InvalidParams(_))
     ));
 
-    // Wrong hash algorithm returned by put_batch -> InvalidParams.
+    // Wrong hash algorithm returned by put_prepared_batch -> InvalidParams.
     struct WrongAlgStore<'a> {
         inner: &'a dyn ObjectStore,
         other_alg: HashAlgorithm,
@@ -90,10 +97,13 @@ fn small_file_batching_uses_put_batch_and_validates_store_responses() {
         fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
             self.inner.contains(id)
         }
-        fn put_batch(&self, encoded: &[&[u8]]) -> Result<Vec<ObjectId>, KernelError> {
-            Ok(encoded
+        fn put_prepared_batch(
+            &self,
+            objects: Vec<pqvcs_kernel::store::PreparedObject>,
+        ) -> Result<Vec<ObjectId>, KernelError> {
+            Ok(objects
                 .iter()
-                .map(|bytes| ObjectId::of_encoded(self.other_alg, bytes))
+                .map(|obj| ObjectId::of_encoded(self.other_alg, obj.as_bytes()))
                 .collect())
         }
     }
@@ -353,8 +363,10 @@ fn small_file_scan_handles_growth_vanish_symlink_and_fifo_races() {
     // Simulate growth race.
     scan.seen.insert(b"grown.bin");
     let grown_path = root(&f).join("grown.bin");
+    let grown_meta = fs::symlink_metadata(&grown_path).unwrap();
     scan.file(
         meta::LazyPath::Full(&grown_path),
+        dir_fd::DirAnchor::none(),
         b"grown.bin",
         &small_meta,
         empty_lookup,
@@ -369,12 +381,19 @@ fn small_file_scan_handles_growth_vanish_symlink_and_fifo_races() {
         scan.upserts[b"grown.bin".as_slice()].size,
         grown_bytes.len() as u64
     );
-    assert_eq!(scan.upserts[b"grown.bin".as_slice()].fingerprint, None);
+    #[cfg(unix)]
+    assert_eq!(
+        scan.upserts[b"grown.bin".as_slice()].fingerprint,
+        crate::wc::state::fingerprint_of_metadata(&grown_meta)
+    );
+    #[cfg(not(unix))]
+    let _ = grown_meta;
 
     // Simulate vanish race.
     scan.seen.insert(b"vanished.txt");
     scan.file(
         meta::LazyPath::Full(&vanished_path),
+        dir_fd::DirAnchor::none(),
         b"vanished.txt",
         &small_meta,
         empty_lookup,
@@ -394,6 +413,7 @@ fn small_file_scan_handles_growth_vanish_symlink_and_fifo_races() {
         scan.seen.insert(b"replaced_by_symlink");
         scan.file(
             meta::LazyPath::Full(&link_path),
+            dir_fd::DirAnchor::none(),
             b"replaced_by_symlink",
             &small_meta,
             empty_lookup,
@@ -414,6 +434,7 @@ fn small_file_scan_handles_growth_vanish_symlink_and_fifo_races() {
             scan.seen.insert(b"replaced_by_fifo");
             scan.file(
                 meta::LazyPath::Full(&fifo_path),
+                dir_fd::DirAnchor::none(),
                 b"replaced_by_fifo",
                 &small_meta,
                 empty_lookup,
@@ -452,6 +473,17 @@ fn scan_hints_expected_size_upfront_before_first_put_batch() {
         }
         fn put_batch(&self, encoded: &[&[u8]]) -> Result<Vec<ObjectId>, KernelError> {
             let ids = self.inner.put_batch(encoded)?;
+            let mut first = self.staged_after_first_put_batch.borrow_mut();
+            if first.is_none() {
+                *first = Some(self.inner.staged_counts());
+            }
+            Ok(ids)
+        }
+        fn put_prepared_batch(
+            &self,
+            objects: Vec<pqvcs_kernel::store::PreparedObject>,
+        ) -> Result<Vec<ObjectId>, KernelError> {
+            let ids = self.inner.put_prepared_batch(objects)?;
             let mut first = self.staged_after_first_put_batch.borrow_mut();
             if first.is_none() {
                 *first = Some(self.inner.staged_counts());

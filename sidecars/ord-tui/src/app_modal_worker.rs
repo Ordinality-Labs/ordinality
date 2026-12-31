@@ -210,31 +210,14 @@ impl App {
                 }
             }
             // --- 9 Dry-run previews ---
-            WorkerPayload::RestoreDryRun { path, result } => {
-                if !self.take_modal_read_if_latest(id) {
-                    return;
-                }
-                match result {
-                    Ok(plan) => {
-                        let mut lines = vec![format!("Source revision: {}", plan.from)];
-                        if plan.working_copy_changes.is_empty() {
-                            lines.push("No working-copy file changes would be applied.".to_owned());
-                        } else {
-                            lines.push("Planned file actions:".to_owned());
-                            append_file_plan_lines(&mut lines, &plan.working_copy_changes);
-                        }
-                        self.modal = Some(ActiveModal::Confirm(ConfirmModal {
-                            title: " Confirm Restore ".to_owned(),
-                            header: format!("Dry-Run Preview: ord restore -- {path}"),
-                            lines,
-                            confirm_prompt:
-                                "Press [y] to execute `ord restore --json`, or [n]/[Esc] to cancel."
-                                    .to_owned(),
-                            scroll: 0,
-                            action: ConfirmAction::Restore { path },
-                        }));
-                    }
-                    Err(err) => self.set_active_error(&err),
+            WorkerPayload::RestoreDryRun {
+                path,
+                hunks,
+                expected_tree,
+                result,
+            } => {
+                if self.take_modal_read_if_latest(id) {
+                    self.handle_restore_dry_run_response(path, hunks, expected_tree, result);
                 }
             }
             WorkerPayload::ResolveMarkResolvedDryRun { path, result } => {
@@ -463,40 +446,12 @@ impl App {
             WorkerPayload::SquashDryRun {
                 source,
                 into,
+                hunks,
+                expected_tree,
                 result,
             } => {
-                if !self.take_modal_read_if_latest(id) {
-                    return;
-                }
-                match result {
-                    Ok(plan) => {
-                        let mut lines = vec![format!(
-                            "Would squash {} into {} (new rev {})",
-                            plan.source_change_prefix,
-                            plan.dest_change_prefix,
-                            plan.dest_revision_prefix
-                        )];
-                        if !plan.conflicts.is_empty() {
-                            lines.push(format!(
-                                "Revisions with conflicts: {}",
-                                plan.conflicts.len()
-                            ));
-                        }
-                        self.modal = Some(ActiveModal::Confirm(ConfirmModal {
-                            title: " Confirm Squash ".to_owned(),
-                            header: format!(
-                                "Dry-Run Preview: ord squash --from {} --into {into}",
-                                short_id(&source, 12)
-                            ),
-                            lines,
-                            confirm_prompt:
-                                "Press [y] to execute `ord squash --json`, or [n]/[Esc] to cancel."
-                                    .to_owned(),
-                            scroll: 0,
-                            action: ConfirmAction::Squash { source, into },
-                        }));
-                    }
-                    Err(err) => self.set_active_error(&err),
+                if self.take_modal_read_if_latest(id) {
+                    self.handle_squash_dry_run_response(source, into, hunks, expected_tree, result);
                 }
             }
             WorkerPayload::RebaseDryRun {
@@ -668,7 +623,7 @@ impl App {
                     Err(err) => self.set_active_error(&err),
                 }
             }
-            WorkerPayload::Restore { path, result } => {
+            WorkerPayload::Restore { label, result } => {
                 if !self.take_write_mutation_if_active(id) {
                     return;
                 }
@@ -676,7 +631,7 @@ impl App {
                     Ok(res) => {
                         let op = res.op_id.as_deref().unwrap_or("-");
                         self.invalidate_and_refresh_active();
-                        self.set_info(format!("restored {path} (op {})", short_id(op, 12)));
+                        self.set_info(format!("restored {label} (op {})", short_id(op, 12)));
                     }
                     Err(err) => self.set_active_error(&err),
                 }

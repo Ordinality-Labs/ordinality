@@ -12,34 +12,33 @@ pub(crate) mod state;
 
 use std::collections::HashSet;
 use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-use clap::{ArgAction, Args, Subcommand};
+use clap::ArgAction;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
-use pqvcs_kernel::KernelError;
 
 use self::dag::{compute_plan, find_descendant_of, is_ancestor, BisectPlan, PlanOutcome};
 use self::materialize::{materialize_tree_diff, materialize_tree_full, IsolatedDir};
-use self::render::emit_output;
+use self::render::{build_output, emit_output};
 pub(crate) use self::state::BisectState;
 use self::state::{BisectStep, StepVerdict};
 use super::integrate::{load_change, load_current_view, rev_prefix};
-use super::log::{hex_prefix, prefix, read_workload, CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
-use super::verify;
 use super::RunContext;
 use crate::display::escape;
-use crate::error::CliError;
+use crate::error::{CliError, InvalidPathReason};
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
 use crate::revset;
+use crate::tree_path;
 use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::scan::scan_revision_with_store;
 use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
 
 /// Subcommands of `ord bisect`.
-#[derive(Debug, Subcommand)]
+#[derive(Debug)]
 pub enum BisectCommand {
     /// Start a bisect session between known good and bad revisions.
     Start(BisectStartArgs),
@@ -58,61 +57,49 @@ pub enum BisectCommand {
 }
 
 /// Arguments of `ord bisect start`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct BisectStartArgs {
     /// Known-bad revision (default: `@`).
-    #[arg(long, value_name = "REV")]
     pub bad: Option<String>,
     /// Known-good revision (may be repeated).
-    #[arg(long, value_name = "REV", required = true, action = ArgAction::Append)]
     pub good: Vec<String>,
     /// Do not materialize the first candidate into the working copy (useful before `ord bisect run --isolated`).
-    #[arg(long)]
     pub no_checkout: bool,
+    /// Optional paths to restrict bisection to revisions touching them (pass after `--`).
+    pub paths: Vec<PathBuf>,
 }
 
 /// Arguments of `ord bisect good` and `ord bisect bad`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct BisectMarkArgs {
     /// Revision to mark (defaults to the current bisect candidate).
-    #[arg(value_name = "REV")]
     pub revision: Option<String>,
 }
 
 /// Arguments of `ord bisect skip`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct BisectSkipArgs {
     /// Revision(s) to skip (defaults to the current bisect candidate).
-    #[arg(value_name = "REV")]
     pub revisions: Vec<String>,
 }
 
 /// Arguments of `ord bisect run`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct BisectRunArgs {
     /// Materialize each candidate tree in a temporary directory without touching the active working copy.
-    #[arg(long)]
     pub isolated: bool,
     /// Command and arguments to run for each candidate (pass after `--`).
-    #[arg(
-        value_name = "COMMAND",
-        required = true,
-        num_args = 1..,
-        trailing_var_arg = true,
-        allow_hyphen_values = true
-    )]
     pub command: Vec<OsString>,
 }
 
 /// Arguments of `ord bisect status`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct BisectStatusArgs {}
 
 /// Arguments of `ord bisect reset`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct BisectResetArgs {
     /// Remove an unreadable `.ord/bisect-state.json` file directly without restoring the pre-bisect working copy.
-    #[arg(long)]
     pub force: bool,
 }
 
@@ -164,6 +151,7 @@ struct BisectOutput {
     bad: Option<String>,
     good: Vec<String>,
     skipped: Vec<String>,
+    paths: Vec<String>,
     current: Option<CandidateSummary>,
     remaining_candidates: usize,
     estimated_steps: u64,
@@ -198,9 +186,19 @@ fn start(args: &BisectStartArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
     }
 
+    let paths = normalize_bisect_paths(&repo, ctx.work_dir(), &args.paths)?;
+    let path_segments = split_canonical_paths(&paths);
+
     let good_set: HashSet<ObjectId> = good_list.iter().cloned().collect();
     let skipped_set = HashSet::new();
-    let plan = compute_plan(repo.store(), &bad, &good_set, &skipped_set)?;
+    let plan = compute_plan(
+        repo.store(),
+        &bad,
+        &good_set,
+        &skipped_set,
+        &path_segments,
+        repo.config().name_folding(),
+    )?;
 
     let mut state = BisectState {
         original_revision: active_wc.clone(),
@@ -209,6 +207,7 @@ fn start(args: &BisectStartArgs, ctx: &RunContext) -> Result<(), CliError> {
         bad,
         good: good_list,
         skipped: Vec::new(),
+        paths,
         current: None,
         culprit: None,
         steps: Vec::new(),
@@ -237,11 +236,14 @@ fn mark(args: &BisectMarkArgs, verdict: StepVerdict, ctx: &RunContext) -> Result
     };
 
     apply_verdict(repo.store(), &mut state, target, verdict, None)?;
+    let path_segments = state.path_segments();
     let plan = compute_plan(
         repo.store(),
         &state.bad,
         &state.good_set(),
         &state.skipped_set(),
+        &path_segments,
+        repo.config().name_folding(),
     )?;
     apply_plan_to_state(&repo, &mut state, &plan, true)?;
     state.save(&repo)?;
@@ -280,11 +282,14 @@ fn skip(args: &BisectSkipArgs, ctx: &RunContext) -> Result<(), CliError> {
         apply_verdict(repo.store(), &mut state, target, StepVerdict::Skip, None)?;
     }
 
+    let path_segments = state.path_segments();
     let plan = compute_plan(
         repo.store(),
         &state.bad,
         &state.good_set(),
         &state.skipped_set(),
+        &path_segments,
+        repo.config().name_folding(),
     )?;
     apply_plan_to_state(&repo, &mut state, &plan, true)?;
     state.save(&repo)?;
@@ -305,11 +310,14 @@ fn run_automated(args: &BisectRunArgs, ctx: &RunContext) -> Result<(), CliError>
     let (mut candidate, mut work_dir, mut isolated_guard) = {
         let repo = ctx.open_repo(LockMode::Write)?;
         let mut state = load_active_state(&repo)?;
+        let path_segments = state.path_segments();
         let plan = compute_plan(
             repo.store(),
             &state.bad,
             &state.good_set(),
             &state.skipped_set(),
+            &path_segments,
+            repo.config().name_folding(),
         )?;
 
         match &plan.outcome {
@@ -373,11 +381,14 @@ fn run_automated(args: &BisectRunArgs, ctx: &RunContext) -> Result<(), CliError>
                 verdict,
                 Some(i64::from(code)),
             )?;
+            let path_segments = state.path_segments();
             let plan = compute_plan(
                 repo.store(),
                 &state.bad,
                 &state.good_set(),
                 &state.skipped_set(),
+                &path_segments,
+                repo.config().name_folding(),
             )?;
             let checkout_next = !args.isolated;
             apply_plan_to_state(&repo, &mut state, &plan, checkout_next)?;
@@ -458,6 +469,7 @@ fn status(ctx: &RunContext) -> Result<(), CliError> {
             bad: None,
             good: Vec::new(),
             skipped: Vec::new(),
+            paths: Vec::new(),
             current: None,
             remaining_candidates: 0,
             estimated_steps: 0,
@@ -469,11 +481,14 @@ fn status(ctx: &RunContext) -> Result<(), CliError> {
     };
 
     let idx = super::open_index_read_only(&repo)?;
+    let path_segments = state.path_segments();
     let plan = compute_plan(
         repo.store(),
         &state.bad,
         &state.good_set(),
         &state.skipped_set(),
+        &path_segments,
+        repo.config().name_folding(),
     )?;
     let output = build_output(&repo, &idx, &state, &plan, "status", "bisect status")?;
     emit_output(&output, ctx)
@@ -504,6 +519,7 @@ fn reset(args: &BisectResetArgs, ctx: &RunContext) -> Result<(), CliError> {
                 bad: None,
                 good: Vec::new(),
                 skipped: Vec::new(),
+                paths: Vec::new(),
                 current: None,
                 remaining_candidates: 0,
                 estimated_steps: 0,
@@ -536,6 +552,7 @@ fn reset(args: &BisectResetArgs, ctx: &RunContext) -> Result<(), CliError> {
         bad: Some(state.bad.render()),
         good: state.good.iter().map(ObjectId::render).collect(),
         skipped: state.skipped.iter().map(ObjectId::render).collect(),
+        paths: state.paths,
         current: None,
         remaining_candidates: 0,
         estimated_steps: 0,
@@ -668,142 +685,6 @@ fn apply_plan_to_state(
     Ok(())
 }
 
-fn build_output(
-    repo: &Repo,
-    idx: &OpIndex,
-    state: &BisectState,
-    plan: &BisectPlan,
-    action: &'static str,
-    command_name: &'static str,
-) -> Result<BisectOutput, CliError> {
-    let (state_label, current, culprit, ambiguous_candidates) = match &plan.outcome {
-        PlanOutcome::NextCandidate(cand) => (
-            "in_progress",
-            Some(summarize_candidate(repo, cand)?),
-            None,
-            Vec::new(),
-        ),
-        PlanOutcome::Culprit(culprit_rev) => (
-            "isolated",
-            None,
-            Some(build_culprit_report(repo, idx, culprit_rev)?),
-            Vec::new(),
-        ),
-        PlanOutcome::Ambiguous(rems) => (
-            "ambiguous",
-            None,
-            None,
-            rems.iter().map(ObjectId::render).collect(),
-        ),
-    };
-
-    Ok(BisectOutput {
-        action,
-        command_name,
-        active: true,
-        state_label,
-        original_revision: Some(state.original_revision.render()),
-        bad: Some(state.bad.render()),
-        good: state.good.iter().map(ObjectId::render).collect(),
-        skipped: state.skipped.iter().map(ObjectId::render).collect(),
-        current,
-        remaining_candidates: plan.testable_candidates,
-        estimated_steps: plan.estimated_steps,
-        steps: state.steps.clone(),
-        culprit,
-        ambiguous_candidates,
-    })
-}
-
-fn summarize_candidate(repo: &Repo, rev: &ObjectId) -> Result<CandidateSummary, CliError> {
-    let change = load_change(repo.store(), rev)?;
-    let change_id = change.id.render();
-    let change_id_prefix = prefix(&change_id, CHANGE_PREFIX).to_owned();
-    let revision = rev.render();
-    let revision_prefix = hex_prefix(rev.digest(), HEX_PREFIX);
-    let description = escape(&change.description);
-    Ok(CandidateSummary {
-        revision,
-        revision_prefix,
-        change_id,
-        change_id_prefix,
-        description,
-    })
-}
-
-fn build_culprit_report(
-    repo: &Repo,
-    idx: &OpIndex,
-    rev: &ObjectId,
-) -> Result<CulpritReport, CliError> {
-    let change = load_change(repo.store(), rev)?;
-    let change_id = change.id.render();
-    let change_id_prefix = prefix(&change_id, CHANGE_PREFIX).to_owned();
-    let revision = rev.render();
-    let revision_prefix = hex_prefix(rev.digest(), HEX_PREFIX);
-    let description = escape(&change.description);
-
-    let verified = verify::verify_repo(repo).is_ok();
-    let (signer_key_id, signer_key_prefix, run_id, run_id_prefix, workload, undo_hint) =
-        if let Some(op) = idx.creator(rev) {
-            let key_full = hex::encode(op.signer.as_bytes());
-            let key_pref = hex_prefix(op.signer.as_bytes(), HEX_PREFIX);
-            if let Some(run_bytes) = &op.run {
-                let run_full = hex::encode(run_bytes);
-                let run_pref = hex_prefix(run_bytes, RUN_PREFIX);
-                let wl =
-                    lookup_workload(repo, idx, op.position, run_bytes)?.map(|bytes| escape(&bytes));
-                let hint = format!("ord undo --run {run_pref}");
-                (
-                    Some(key_full),
-                    Some(key_pref),
-                    Some(run_full),
-                    Some(run_pref),
-                    wl,
-                    Some(hint),
-                )
-            } else {
-                (Some(key_full), Some(key_pref), None, None, None, None)
-            }
-        } else {
-            (None, None, None, None, None, None)
-        };
-
-    Ok(CulpritReport {
-        revision,
-        revision_prefix,
-        change_id,
-        change_id_prefix,
-        description,
-        signer_key_id,
-        signer_key_prefix,
-        run_id,
-        run_id_prefix,
-        workload,
-        verified,
-        undo_hint,
-    })
-}
-
-fn lookup_workload(
-    repo: &Repo,
-    idx: &OpIndex,
-    position: usize,
-    run: &[u8],
-) -> Result<Option<Vec<u8>>, CliError> {
-    let corrupt = || KernelError::Corrupt {
-        index: u64::try_from(position).unwrap_or(u64::MAX),
-    };
-    let record = idx.operation(position).map_err(|err| match err {
-        KernelError::Io(source) => CliError::Kernel(KernelError::Io(source)),
-        _ => corrupt().into(),
-    })?;
-    Ok(record
-        .delegation
-        .as_deref()
-        .and_then(|named| read_workload(repo, run, named)))
-}
-
 /// Classifies a subprocess exit code for `ord bisect run`.
 ///
 /// Preserves POSIX `git bisect run` conventions (`0` = Good, `125` = Skip,
@@ -824,45 +705,45 @@ fn classify_bisect_exit_code(code: i32) -> Result<StepVerdict, CliError> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{classify_bisect_exit_code, StepVerdict};
-
-    #[test]
-    fn classify_bisect_exit_code_handles_posix_and_negative_windows_crash_codes() {
-        assert_eq!(classify_bisect_exit_code(0).unwrap(), StepVerdict::Good);
-        assert_eq!(classify_bisect_exit_code(125).unwrap(), StepVerdict::Skip);
-        for bad_code in [1, 2, 124, 126, 127] {
-            assert_eq!(
-                classify_bisect_exit_code(bad_code).unwrap(),
-                StepVerdict::Bad,
-                "expected Bad for {bad_code}"
-            );
+fn normalize_bisect_paths(
+    repo: &Repo,
+    work_dir: &Path,
+    raw_paths: &[PathBuf],
+) -> Result<Vec<String>, CliError> {
+    let folding = repo.config().name_folding();
+    let mut normalized = Vec::with_capacity(raw_paths.len());
+    for raw in raw_paths {
+        let segments = tree_path::repo_names(repo.root(), work_dir, raw, folding)?;
+        let mut parts = Vec::with_capacity(segments.len());
+        for seg in segments {
+            let s = String::from_utf8(seg).map_err(|_| CliError::InvalidPath {
+                path: raw.clone(),
+                reason: InvalidPathReason::InvalidUnicode,
+            })?;
+            parts.push(s);
         }
-
-        // Negative Windows NTSTATUS crash codes (e.g. STATUS_ACCESS_VIOLATION 0xC0000005).
-        let access_violation = i32::from_ne_bytes(0xC000_0005_u32.to_ne_bytes());
-        let stack_overflow = i32::from_ne_bytes(0xC000_00FD_u32.to_ne_bytes());
-        for crash_code in [-1, access_violation, stack_overflow, i32::MIN] {
-            assert_eq!(
-                classify_bisect_exit_code(crash_code).unwrap(),
-                StepVerdict::Bad,
-                "expected Bad for negative Windows crash code {crash_code}"
-            );
+        let canonical = parts.join("/");
+        if !normalized.contains(&canonical) {
+            normalized.push(canonical);
         }
-
-        // POSIX abort range 128..=255 must abort with an accurate message.
-        for abort_code in [128, 130, 139, 255] {
-            let err = classify_bisect_exit_code(abort_code).unwrap_err();
-            let msg = err.to_string();
-            assert!(
-                msg.contains(&format!("abort code {abort_code} (128..=255)")),
-                "unexpected abort message for {abort_code}: {msg}"
-            );
-        }
-
-        // Codes above 255 also abort without misreporting negative codes.
-        let err = classify_bisect_exit_code(256).unwrap_err();
-        assert!(err.to_string().contains("abort code 256"), "{err}");
     }
+    Ok(normalized)
 }
+
+fn split_canonical_paths(paths: &[String]) -> Vec<Vec<Vec<u8>>> {
+    paths
+        .iter()
+        .map(|p| {
+            if p.is_empty() {
+                Vec::new()
+            } else {
+                p.split('/').map(|seg| seg.as_bytes().to_vec()).collect()
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests;
+
+mod cli_args;

@@ -15,7 +15,7 @@ use crate::{OrdHarness, TestDir};
 
 static CACHED_PROBE_EXE: OnceLock<(TestDir, PathBuf)> = OnceLock::new();
 
-fn cached_probe_exe() -> &'static Path {
+pub(super) fn cached_probe_exe() -> &'static Path {
     &CACHED_PROBE_EXE
         .get_or_init(|| {
             let exe_dir = TestDir::new_executable("git-probe");
@@ -34,8 +34,40 @@ fn cached_probe_exe() -> &'static Path {
         .1
 }
 
+/// Returns `true` when `path` points at a `GitProbe` shim inside a
+/// `pqvcs-cli-git-probe-<...>/probe bin/{git,git.exe}` directory.
+pub(super) fn is_probe_exe_path(path: &Path) -> bool {
+    let Some(file_name) = path.file_name().and_then(OsStr::to_str) else {
+        return false;
+    };
+    let exe_matches = if cfg!(windows) {
+        file_name.eq_ignore_ascii_case("git.exe")
+    } else {
+        file_name == "git"
+    };
+    if !exe_matches {
+        return false;
+    }
+    let Some(bin_dir) = path.parent() else {
+        return false;
+    };
+    if bin_dir.file_name() != Some(OsStr::new("probe bin")) {
+        return false;
+    }
+    let Some(probe_dir) = bin_dir.parent() else {
+        return false;
+    };
+    let Some(probe_dir_name) = probe_dir.file_name().and_then(OsStr::to_str) else {
+        return false;
+    };
+    probe_dir_name
+        .strip_prefix("pqvcs-cli-git-probe-")
+        .is_some_and(|suffix| !suffix.is_empty())
+}
+
 pub struct GitProbe {
     pub exe: PathBuf,
+    _exe_dir: Option<TestDir>,
     real_git: PathBuf,
     trace: PathBuf,
 }
@@ -48,6 +80,33 @@ impl GitProbe {
         fs::write(&trace, "").unwrap();
         Self {
             exe,
+            _exe_dir: None,
+            real_git,
+            trace,
+        }
+    }
+
+    /// Like [`Self::new`], but places the probe shim at a unique per-test path
+    /// so process-wide Git version caching never aliases across parallel
+    /// in-process tests.
+    pub fn new_isolated(ord: &OrdHarness) -> Self {
+        let real_git = git_executable().to_path_buf();
+        let exe_dir = TestDir::new_executable("git-probe-isolated");
+        let bin = exe_dir.path().join("probe bin");
+        fs::create_dir(&bin).unwrap();
+        #[cfg(windows)]
+        let exe = bin.join("git.exe");
+        #[cfg(not(windows))]
+        let exe = bin.join("git");
+        let shim = cached_probe_exe();
+        if fs::hard_link(shim, &exe).is_err() {
+            fs::copy(shim, &exe).unwrap();
+        }
+        let trace = ord.dir().join("git-starts");
+        fs::write(&trace, "").unwrap();
+        Self {
+            exe,
+            _exe_dir: Some(exe_dir),
             real_git,
             trace,
         }
@@ -129,11 +188,22 @@ impl GitProbe {
         run_ord_in_process_with_env(ord, cwd, args, &env_entries)
     }
 
-    /// Runs `ord` in-process in `ord.work()` through this probe's Git shim and asserts success.
-    pub fn ok_in_process(&self, ord: &OrdHarness, args: &[&str]) -> Output {
-        let out = self.run_in_process_with_env(ord, &ord.work(), args, &[]);
+    /// Runs `ord` in-process in `ord.work()` through this probe's Git shim with
+    /// optional extra environment overrides and asserts success.
+    pub fn ok_in_process_with_env(
+        &self,
+        ord: &OrdHarness,
+        args: &[&str],
+        extra_env: &[(&str, Option<&OsStr>)],
+    ) -> Output {
+        let out = self.run_in_process_with_env(ord, &ord.work(), args, extra_env);
         assert!(out.status.success(), "probed ord {args:?}: {out:?}");
         out
+    }
+
+    /// Runs `ord` in-process in `ord.work()` through this probe's Git shim and asserts success.
+    pub fn ok_in_process(&self, ord: &OrdHarness, args: &[&str]) -> Output {
+        self.ok_in_process_with_env(ord, args, &[])
     }
 
     /// Runs default `ord init` (colocated Git enabled) in-process through this

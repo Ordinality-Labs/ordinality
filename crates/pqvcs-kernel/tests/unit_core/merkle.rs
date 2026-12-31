@@ -12,8 +12,12 @@ use pqvcs_kernel::merkle::{
 struct Sha256;
 
 impl MerkleHash for Sha256 {
-    fn hash(&self, data: &[u8]) -> Vec<u8> {
-        digest::digest(&digest::SHA256, data).as_ref().to_vec()
+    fn hash_slices_into(&self, slices: &[&[u8]], out: &mut Vec<u8>) {
+        let mut ctx = digest::Context::new(&digest::SHA256);
+        for slice in slices {
+            ctx.update(slice);
+        }
+        out.extend_from_slice(ctx.finish().as_ref());
     }
 
     fn output_len(&self) -> usize {
@@ -342,9 +346,9 @@ fn verification_rejects_malformed_inputs() {
 struct Counting(std::cell::Cell<usize>);
 
 impl MerkleHash for Counting {
-    fn hash(&self, data: &[u8]) -> Vec<u8> {
+    fn hash_slices_into(&self, slices: &[&[u8]], out: &mut Vec<u8>) {
         self.0.set(self.0.get() + 1);
-        Sha256.hash(data)
+        Sha256.hash_slices_into(slices, out);
     }
 
     fn output_len(&self) -> usize {
@@ -388,4 +392,84 @@ fn roots_and_proofs_cost_logarithmic_hashes() {
             assert!(cost < 200, "consistency {old} to {n} used {cost} hashes");
         }
     }
+}
+
+#[test]
+fn flat_levels_large_tree_and_boundary_indexing() {
+    for alg in HashAlgorithm::ALL {
+        let total = 2_055usize;
+        let mut tree = MerkleTree::new(alg);
+        let mut from_hashes = Levels::default();
+        let mut from_leaves = Levels::default();
+
+        for i in 0..total {
+            let payload = i.to_be_bytes();
+            tree.push(&payload);
+            from_hashes.push(&alg, leaf_hash(alg, &payload));
+            from_leaves.push_leaf(&alg, &payload);
+        }
+
+        assert_eq!(tree.len(), total as u64);
+        assert_eq!(from_hashes.len(), total);
+        assert_eq!(from_leaves.len(), total);
+
+        let checkpoints = [
+            0usize, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 63, 64, 65, 511, 512, 513, 1_023, 1_024,
+            1_025, 2_047, 2_048, 2_049, total,
+        ];
+        for &size in &checkpoints {
+            let root = tree.root(size as u64).unwrap();
+            assert_eq!(root, from_hashes.mth(&alg, 0, size), "size {size}");
+            assert_eq!(root, from_leaves.mth(&alg, 0, size), "size {size}");
+
+            if size > 0 {
+                for idx in [0, size / 2, size - 1] {
+                    let proof = tree.inclusion_proof(idx as u64, size as u64).unwrap();
+                    let lh = leaf_hash(alg, &idx.to_be_bytes());
+                    verify_inclusion(alg, &lh, idx as u64, size as u64, &proof, &root).unwrap();
+                }
+            }
+        }
+
+        let final_root = tree.root(total as u64).unwrap();
+        for &old in &checkpoints {
+            if old == 0 {
+                continue;
+            }
+            let old_root = tree.root(old as u64).unwrap();
+            let cp = tree.consistency_proof(old as u64, total as u64).unwrap();
+            verify_consistency(alg, old as u64, total as u64, &old_root, &final_root, &cp).unwrap();
+        }
+    }
+}
+
+#[test]
+fn flat_levels_guards_empty_and_mismatched_digests() {
+    let mut cache = Levels::default();
+    assert_eq!(cache.len(), 0);
+    assert_eq!(cache.mth(&Sha256, 0, 0), Sha256.hash(&[]));
+
+    // Mismatched leaf hash length on empty Levels is ignored without corrupting state.
+    cache.push(&Sha256, vec![0u8; 31]);
+    cache.push(&Sha256, vec![0u8; 33]);
+    assert_eq!(cache.len(), 0);
+
+    // Valid pushes initialize digest_len and build expected roots.
+    let h0 = leaf_hash_with(&Sha256, b"alpha");
+    let h1 = leaf_hash_with(&Sha256, b"beta");
+    cache.push(&Sha256, h0.clone());
+    assert_eq!(cache.len(), 1);
+    assert_eq!(cache.mth(&Sha256, 0, 1), h0);
+
+    // Mismatched length or mismatched hash width after initialization is ignored.
+    cache.push(&Sha256, vec![0u8; 16]);
+    cache.push(&HashAlgorithm::Sha384, vec![0u8; 48]);
+    cache.push_leaf(&HashAlgorithm::Sha384, b"wrong-width");
+    assert_eq!(cache.len(), 1);
+    assert_eq!(cache.mth(&Sha256, 0, 1), h0);
+
+    // Subsequent valid push still pairs cleanly with h0.
+    cache.push(&Sha256, h1.clone());
+    assert_eq!(cache.len(), 2);
+    assert_eq!(cache.mth(&Sha256, 0, 2), node_hash_with(&Sha256, &h0, &h1));
 }

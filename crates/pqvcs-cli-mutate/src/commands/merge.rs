@@ -4,7 +4,6 @@
 use std::io::{self, BufRead};
 use std::path::PathBuf;
 
-use clap::Args;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -44,55 +43,27 @@ use pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled;
 pub(crate) const MERGE_JSON_SCHEMA: &str = "pqvcs/merge/v1";
 
 /// Arguments of `ord merge`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct MergeArgs {
     /// Revision(s) to merge. Pass one revision to merge into the current line
     /// of work, or two or more revisions to create an explicit multi-parent merge.
-    #[arg(
-        value_name = "REV",
-        required_unless_present = "from_rehearsal",
-        conflicts_with_all = ["from_rehearsal", "wave", "strict_all_candidates"],
-        num_args = 1..
-    )]
     pub revisions: Vec<String>,
     /// Land a verified wave from a saved `ord rehearse plan --json` file.
-    #[arg(
-        long = "from-rehearsal",
-        value_name = "PATH",
-        requires = "wave",
-        conflicts_with = "revisions"
-    )]
     pub from_rehearsal: Option<PathBuf>,
     /// 1-indexed wave number to land from `--from-rehearsal`.
-    #[arg(
-        long = "wave",
-        value_name = "N",
-        requires = "from_rehearsal",
-        conflicts_with = "revisions"
-    )]
     pub wave: Option<usize>,
     /// Verify every candidate in the rehearsal plan for drift, not only the
     /// pinned base and target wave members.
-    #[arg(
-        long = "strict-all-candidates",
-        requires = "from_rehearsal",
-        conflicts_with = "revisions"
-    )]
     pub strict_all_candidates: bool,
     /// Message input (`-m`/`--message`, `-F`/`--file`) and trailers (`--trailer`, `-s`/`--signoff`).
-    #[command(flatten)]
     pub message: MessageArgs,
     /// Create a merge revision even when fast-forward is possible.
-    #[arg(long)]
     pub no_ff: bool,
     /// Allow merge during an active Git operation (overrides the Git-operation guard).
-    #[arg(short = 'f', long)]
     pub force: bool,
     /// Show what merge would change without modifying the repository or working copy.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Disable automatic replay of cached conflict resolutions from `.ord/resolution-cache/`.
-    #[arg(long = "no-reuse-resolutions")]
     pub no_reuse_resolutions: bool,
 }
 
@@ -182,7 +153,16 @@ fn merge_with_terminal_and_input(
             };
 
             match prepare_merge_prompt(&repo, &overlay, &idx, &view, args)? {
-                Some(template) => Some((editor::resolve_editor_for_repo(&repo)?, template)),
+                Some(template) => Some((
+                    editor::resolve_interactive_editor_for_repo(
+                        &repo,
+                        ctx,
+                        is_terminal,
+                        "ord merge",
+                        "pass '-m <MESSAGE>' or '-F <PATH>' to provide a merge message without launching an editor",
+                    )?,
+                    template,
+                )),
                 None => None,
             }
         };
@@ -507,6 +487,7 @@ fn prepare_merge_prompt(
     let hash_alg = repo.config().hash;
     let mut cache = TreeCache::new(store);
     cache.load_local_stats(repo);
+    cache.load_commit_graph(repo);
 
     let (parents, single_arg_mode) = resolve_merge_parents(store, active_wc, &wc_change, resolved)?;
 
@@ -632,6 +613,7 @@ fn compute_merge(
     let now = SystemClock.now();
     let mut cache = TreeCache::new(store);
     cache.load_local_stats(repo);
+    cache.load_commit_graph(repo);
 
     // Determine the parent list to merge.
     let (parents, single_arg_mode) = resolve_merge_parents(store, active_wc, &wc_change, resolved)?;
@@ -776,3 +758,5 @@ fn compute_merge(
         auto_resolved_paths,
     })
 }
+
+mod cli_args;

@@ -14,7 +14,6 @@ use pqvcs_cli::wc::build_tree;
 use pqvcs_cli::wc::checkout::{execute_transaction, CheckoutTx};
 use pqvcs_cli::wc::state::Entry;
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
-use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{check_entry_name, Change, ChangeId, EntryKind, Tree, TreeEntry, View};
@@ -24,6 +23,9 @@ use proptest::prelude::*;
 
 use pqvcs_cli_test_support::fixture::copy_dir_linking_objects;
 use pqvcs_cli_test_support::{self as common, TestDir};
+
+mod template;
+use template::FixtureTemplate;
 
 /// Windows-absolute forms. None is a format violation: the danger is the
 /// platform's path parser, so every one must remain just one component or be
@@ -367,44 +369,6 @@ fn junction_mount(case: &HostileCase) -> &'static str {
         "disk-junction-ord"
     } else {
         "disk-junction-out"
-    }
-}
-
-struct FixtureTemplate {
-    _dir: TestDir,
-    sentinel: PathBuf,
-    signer: Signer,
-    config_before: Vec<u8>,
-}
-
-impl FixtureTemplate {
-    fn new(name: &str) -> Self {
-        let dir = TestDir::new(name);
-        let sentinel = dir.path().to_path_buf();
-        let wc = sentinel.join("wc");
-        let outside = sentinel.join("outside");
-        fs::create_dir(&wc).unwrap();
-        fs::create_dir_all(outside.join("nested")).unwrap();
-        fs::write(outside.join("keep.txt"), b"sentinel keep\n").unwrap();
-        fs::write(
-            outside.join("nested").join("inner.txt"),
-            b"sentinel inner\n",
-        )
-        .unwrap();
-        let signer = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
-        let config_before = {
-            let repo = Repo::init(&wc, HashAlgorithm::Sha384, Profile::Default).unwrap();
-            let (mut idx, _) = OpIndex::open(&repo).unwrap();
-            let config_before = fs::read(repo.dir().join("config")).unwrap();
-            init(&repo, &mut idx, &signer);
-            config_before
-        };
-        Self {
-            _dir: dir,
-            sentinel,
-            signer,
-            config_before,
-        }
     }
 }
 
@@ -823,12 +787,10 @@ fn assert_no_links_inside_ord(dir: &Path, skip_objects: bool) {
 
 fn assert_ord_not_written(f: &Fixture<'_>) {
     let config_after = fs::read(f.repo.dir().join("config")).unwrap();
-    assert_eq!(
-        config_after, f.config_before,
-        ".ord/config changed during checkout"
-    );
+    assert_eq!(config_after, f.config_before, ".ord/config changed");
     let allowed = [
         "checkout-pending",
+        "commit-graph.cache",
         "config",
         "lock",
         "lock.info",
@@ -844,8 +806,7 @@ fn assert_ord_not_written(f: &Fixture<'_>) {
         "wc-state",
     ];
     for entry in fs::read_dir(f.repo.dir()).unwrap() {
-        let entry = entry.unwrap();
-        let name = entry.file_name().to_string_lossy().into_owned();
+        let name = entry.unwrap().file_name().to_string_lossy().into_owned();
         assert!(
             allowed.contains(&name.as_str()),
             "unexpected entry inside .ord: {name}"
@@ -935,7 +896,7 @@ fn checkout_never_writes_outside_the_working_copy_shard(shard: usize) {
     if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {
         return;
     }
-    let template = FixtureTemplate::new("no-escape-template");
+    let template = FixtureTemplate::cached();
     common::run_property_shard(count, NO_ESCAPE_SHARD_SEEDS[shard], hostile_case, |case| {
         run_case(case, &template)
     })

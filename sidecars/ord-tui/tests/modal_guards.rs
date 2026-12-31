@@ -270,7 +270,9 @@ fn confirm_modal_pins_prompt_and_scrolls_long_plans() {
         confirm_prompt: prompt_text.to_owned(),
         scroll: 0,
         action: ConfirmAction::Restore {
-            path: "all".to_owned(),
+            path: Some("all".to_owned()),
+            hunks: Vec::new(),
+            expected_tree: None,
         },
     }));
 

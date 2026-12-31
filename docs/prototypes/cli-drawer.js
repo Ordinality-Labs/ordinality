@@ -102,6 +102,14 @@
           '".';
         return { output: notFoundMsg, exitCode: 1, announcement: notFoundMsg, isError: true };
       }
+      var cliBuilders = window.OrdCliBuilders;
+      var isRunUndo = Boolean(undoParsed && undoParsed.targetKind === 'run');
+      var undoCmdStr = (parsed && (parsed.normalizedCmd || parsed.cleaned)) || '';
+      var undoCheck = isRunUndo && cliBuilders ? cliBuilders.evaluateUndoRunInvocation(undoCmdStr) : null;
+      if (undoCheck && !undoCheck.ok) {
+        var needsYesMsg = 'REFUSED (EXIT 1): ' + undoCheck.code + ' — ' + undoCheck.message;
+        return { output: needsYesMsg, exitCode: 1, announcement: needsYesMsg, isError: true };
+      }
       syncSharedRevisionContext(targetOp.id, {});
       var isUndoTarget = undoCfg ? targetOp.id === undoCfg.targetRevId : targetOp.id === '4091';
       if (isUndoTarget) {
@@ -128,6 +136,17 @@
           preserved +
           ' preserved.';
         return { output: dryMsg, exitCode: 0, announcement: dryMsg, isError: false };
+      }
+      if (undoCheck && undoCheck.requiresConfirmation) {
+        renderActionLog();
+        var confirmPromptMsg =
+          'Confirmation required for #' +
+          targetOp.id +
+          ' (' +
+          targetOp.opId +
+          '): ' +
+          undoCheck.message;
+        return { output: confirmPromptMsg, exitCode: 0, announcement: confirmPromptMsg, isError: false };
       }
       targetOp.reverted = true;
       if (isUndoTarget) {
@@ -225,22 +244,56 @@
       }
 
       if (cmdHead === 'log') {
-        var authorIdx = args.indexOf('--author');
-        if (authorIdx === -1) {
-          authorIdx = args.indexOf('--actor');
-        }
-        var nodeIdx = args.indexOf('--node');
-        var hasExplicitFilter = false;
-        if (authorIdx !== -1 && args[authorIdx + 1]) {
-          var reqAuthor = args[authorIdx + 1].toLowerCase();
-          if (['all', 'human', 'agent', 'bridge'].indexOf(reqAuthor) !== -1) {
-            state.actionLogFilter = reqAuthor;
-            state.actionLogNode = 'all';
-            hasExplicitFilter = true;
+        var reqAuthor = null;
+        var unknownFlag = null;
+        var validValueFlags = ['--author', '-n', '-r', '--revision'];
+        var validBoolFlags = ['--all', '--ops', '--json', '--no-graph'];
+        for (var li = 0; li < args.length; li += 1) {
+          var tok = args[li];
+          if (tok === '--author') {
+            if (li + 1 >= args.length || args[li + 1].indexOf('-') === 0) {
+              var missingAuthorMsg =
+                'error: flag `--author` requires a value (use `--author <TEXT>`).';
+              return { output: missingAuthorMsg, exitCode: 1, announcement: missingAuthorMsg, isError: true };
+            }
+            reqAuthor = args[li + 1].trim().toLowerCase();
+            li += 1;
+          } else if (tok.indexOf('--author=') === 0) {
+            var eqAuthorVal = tok.slice('--author='.length).trim();
+            if (!eqAuthorVal) {
+              var missingEqAuthorMsg =
+                'error: flag `--author` requires a value (use `--author <TEXT>`).';
+              return { output: missingEqAuthorMsg, exitCode: 1, announcement: missingEqAuthorMsg, isError: true };
+            }
+            reqAuthor = eqAuthorVal.toLowerCase();
+          } else if (validValueFlags.indexOf(tok) !== -1) {
+            li += 1;
+          } else if (
+            tok.indexOf('--revision=') === 0 ||
+            tok.indexOf('-r=') === 0 ||
+            tok.indexOf('-n=') === 0
+          ) {
+            // supported value flag with inline assignment
+          } else if (validBoolFlags.indexOf(tok) !== -1) {
+            // supported boolean flag
+          } else if (tok.indexOf('-') === 0) {
+            unknownFlag = tok;
+            break;
           }
-        } else if (nodeIdx !== -1 && args[nodeIdx + 1]) {
-          state.actionLogNode = args[nodeIdx + 1];
-          state.actionLogFilter = 'all';
+        }
+        if (unknownFlag) {
+          var flagHint =
+            unknownFlag === '--actor' || unknownFlag === '--node'
+              ? ' Use `--author <TEXT>` instead.'
+              : '';
+          var unknownFlagMsg =
+            'error: unknown flag `' + unknownFlag + '` for `ord log`.' + flagHint;
+          return { output: unknownFlagMsg, exitCode: 1, announcement: unknownFlagMsg, isError: true };
+        }
+        var hasExplicitFilter = false;
+        if (reqAuthor !== null) {
+          state.actionLogFilter = reqAuthor;
+          state.actionLogNode = 'all';
           hasExplicitFilter = true;
         } else if (args.length === 0) {
           state.actionLogFilter = 'all';
@@ -280,8 +333,23 @@
             return b.bundleId === bundleId;
           }) ||
           state.data.proofBundles[0];
+        var proofBuilders = window.OrdCliBuilders;
+        var proofCmdStr = (parsed && (parsed.normalizedCmd || parsed.cleaned)) || '';
+        var precondition = proofBuilders ? proofBuilders.validateProofVerifyInvocation(proofCmdStr, bundle) : null;
         var proofOut = 'repo: ' + repoLabel + ' | ACCEPTED (EXIT 0) | 0 network calls';
         var proofExitCode = 0;
+        if (precondition && !precondition.ok) {
+          var prePrefix = bundle ? 'repo: ' + repoLabel + ' | ' + bundle.bundleId + ' (' + bundle.changeId + '): ' : 'repo: ' + repoLabel + ' | ';
+          proofOut =
+            prePrefix +
+            'REFUSED (EXIT 1) | ' +
+            precondition.code +
+            ' (' +
+            precondition.field +
+            ') | ' +
+            precondition.hint;
+          return { output: proofOut, exitCode: 1, announcement: proofOut, isError: true };
+        }
         if (bundle) {
           var verification = evaluateProofBundle(bundle);
           state.proofVerifications[bundle.bundleId] = verification;
@@ -395,11 +463,37 @@
       return null;
     }
 
+    var acController =
+      window.OrdCliDrawerAutocomplete && typeof window.OrdCliDrawerAutocomplete.create === 'function'
+        ? window.OrdCliDrawerAutocomplete.create({
+            getState: ctx.getState,
+            escapeHtml: escapeHtml,
+            announceStatus: announceStatus,
+            executeCliCommand: function (cmd) {
+              state = ctx.getState();
+              return executeCliCommand(cmd);
+            }
+          })
+        : null;
+
+    function ensureAutocompleteElements() {
+      return acController ? acController.ensureAutocompleteElements() : null;
+    }
+    function closeAutocomplete() {
+      if (acController) acController.closeAutocomplete();
+    }
+    function renderQuickChips() {
+      if (acController) acController.renderQuickChips();
+    }
+
     function renderCliDrawer() {
       var container = document.getElementById('cli-log-entries');
       var filterBar = document.getElementById('cli-filter-bar');
       var filterBtn = document.getElementById('cli-filter-btn');
       var filterInput = document.getElementById('cli-filter-input');
+
+      ensureAutocompleteElements();
+      renderQuickChips();
 
       if (filterBar && filterBtn) {
         filterBar.classList.toggle('is-hidden', !state.cliFilterOpen);
@@ -418,7 +512,8 @@
         ? state.cliLog.filter(function (entry) {
             return (
               entry.cmd.toLowerCase().indexOf(query) !== -1 ||
-              entry.out.toLowerCase().indexOf(query) !== -1
+              entry.out.toLowerCase().indexOf(query) !== -1 ||
+              String(entry.adapterLabel || '').toLowerCase().indexOf(query) !== -1
             );
           })
         : state.cliLog;
@@ -441,6 +536,14 @@
             var exitCode = typeof entry.exitCode === 'number' ? entry.exitCode : entry.isError ? 1 : 0;
             var isError = Boolean(entry.isError || exitCode !== 0);
             var statusLabel = isError ? 'exit ' + exitCode + ' · ERROR' : 'exit ' + exitCode;
+            var viewBadge =
+              entry.adapterLabel ||
+              (window.OrdCommandRouter && typeof window.OrdCommandRouter.resolveAdapterLabel === 'function'
+                ? window.OrdCommandRouter.resolveAdapterLabel(entry.cmd, { activeView: state.activeView })
+                : '');
+            var viewBadgeHtml = viewBadge
+              ? '<span class="cli-entry-view-badge">' + escapeHtml(viewBadge) + '</span>'
+              : '';
             return (
               '<div class="cli-entry' +
               (isError ? ' is-error' : '') +
@@ -459,6 +562,7 @@
               '">' +
               statusLabel +
               '</span>' +
+              viewBadgeHtml +
               '</div>' +
               '<div class="cli-entry-actions">' +
               '<button type="button" class="btn btn-xs cli-replay-btn" data-cli-entry-id="' +
@@ -505,6 +609,42 @@
 
     if (window.OrdCommandRouter && typeof window.OrdCommandRouter.registerAdapter === 'function') {
       window.OrdCommandRouter.registerAdapter('cli-drawer', {
+        label: 'Action Log & Proofs',
+        view: 'action-log',
+        verbs: ['clone', 'pull'],
+        sharedVerbs: ['status', 'log', 'proof', 'undo'],
+        help: function (helpCtx) {
+          var proofPath = (helpCtx && helpCtx.proofPath) || '.ord/proofs/pcc_8f2a9c41.ocp';
+          var repoName = (helpCtx && helpCtx.repoName) || 'my-team/app-repo';
+          var sampleProofCmd =
+            window.OrdCliBuilders && typeof window.OrdCliBuilders.buildProofVerifyCommand === 'function'
+              ? window.OrdCliBuilders.buildProofVerifyCommand({
+                  bundle: (helpCtx && helpCtx.proofBundle) || null,
+                  path: proofPath
+                })
+              : 'ord proof verify --trust-anchors .ord/signers ' + proofPath;
+          return [
+            'ord log [--author <TEXT>] | ord undo --dry-run --run 8f2a | ord undo --run 8f2a --yes | ord undo --op op_91f4c2',
+            sampleProofCmd,
+            'ord clone https://github.com/' + repoName + '.git | ord pull --dry-run'
+          ];
+        },
+        suggestions: function (helpCtx) {
+          var proofPath = (helpCtx && helpCtx.proofPath) || '.ord/proofs/pcc_8f2a9c41.ocp';
+          var sampleProofCmd =
+            window.OrdCliBuilders && typeof window.OrdCliBuilders.buildProofVerifyCommand === 'function'
+              ? window.OrdCliBuilders.buildProofVerifyCommand({
+                  bundle: (helpCtx && helpCtx.proofBundle) || null,
+                  path: proofPath
+                })
+              : 'ord proof verify --trust-anchors .ord/signers ' + proofPath;
+          return [
+            { cmd: 'ord log --author agent', label: 'Action Log', view: 'action-log' },
+            { cmd: 'ord undo --dry-run --run 8f2a', label: 'Action Log', view: 'action-log' },
+            { cmd: sampleProofCmd, label: 'Offline Proofs', view: 'offline-proofs' },
+            { cmd: 'ord pull --dry-run', label: 'Git Bridge', view: 'git-bridge' }
+          ];
+        },
         execute: bind(executeCliAdapter),
         executeUndo: bind(executeCliUndo),
         resolveActionLogTarget: bind(findActionLogOpByTarget),
@@ -516,12 +656,10 @@
           return state.activeView || 'working-copy';
         }),
         getHelpContext: bind(function () {
+          var firstBundle = state.data.proofBundles && state.data.proofBundles[0];
           return {
-            proofPath:
-              (state.data.proofBundles &&
-                state.data.proofBundles[0] &&
-                state.data.proofBundles[0].filePath) ||
-              '.ord/proofs/pcc_8f2a9c41.ocp',
+            proofBundle: firstBundle || null,
+            proofPath: (firstBundle && firstBundle.filePath) || '.ord/proofs/pcc_8f2a9c41.ocp',
             repoName: (state.data.repo && state.data.repo.name) || 'my-team/app-repo'
           };
         })
@@ -531,13 +669,37 @@
     return {
       copyCliText: bind(copyCliText),
       executeCliCommand: bind(executeCliCommand),
-      renderCliDrawer: bind(renderCliDrawer)
+      renderCliDrawer: bind(renderCliDrawer),
+      renderQuickChips: bind(renderQuickChips),
+      closeAutocomplete: closeAutocomplete
     };
+  }
+
+  function matchesAuthorFilter(entry, actor, node, rawFilter) {
+    var filter = String(rawFilter || 'all').toLowerCase();
+    if (filter === 'all') return true;
+    if (filter === 'human' || filter === 'agent' || filter === 'bridge') {
+      return actor === filter;
+    }
+    var authorHaystack = [
+      actor,
+      node,
+      entry.author,
+      entry.signer,
+      entry.cardActorLabel,
+      entry.warrant && entry.warrant.assignee,
+      entry.subtitle
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    return authorHaystack.indexOf(filter) !== -1;
   }
 
   window.OrdCliDrawer = {
     create: create,
     writeClipboardText: writeClipboardText,
-    flashCopyButton: flashCopyButton
+    flashCopyButton: flashCopyButton,
+    matchesAuthorFilter: matchesAuthorFilter
   };
 })();

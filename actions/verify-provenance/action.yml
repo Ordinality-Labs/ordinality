@@ -142,88 +142,35 @@ runs:
         INPUT_BUILD_PROFILE: ${{ inputs.build-profile }}
       run: |
         set -euo pipefail
-        build_profile="${INPUT_BUILD_PROFILE:-release}"
-        case "$build_profile" in
-          release | release-dist) ;;
-          *)
-            echo "::error::build-profile must be release or release-dist, not '$build_profile'" >&2
-            exit 1
-            ;;
-        esac
-        action_repo="$(cd "$GITHUB_ACTION_PATH/../.." && pwd)"
-        rustup_home="${RUSTUP_HOME:-$HOME/.rustup}"
-        channel="$(tr -d '\r' < "$action_repo/rust-toolchain.toml" | sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*["'\'']([^"'\'']+)["'\''].*/\1/p' | head -n 1)"
-        host="$(cd "${RUNNER_TEMP:-/tmp}" && rustc -vV 2>/dev/null | tr -d '\r' | sed -n 's/^host: //p' || true)"
-        if [[ -z "$host" ]]; then
-          host="x86_64-unknown-linux-gnu"
-        fi
-        toolchain_dir=""
-        toolchain_installed="false"
-        if [[ -n "$channel" ]]; then
-          toolchain_dir="${rustup_home}/toolchains/${channel}-${host}"
-          if [[ -x "${toolchain_dir}/bin/rustc" && -x "${toolchain_dir}/bin/cargo" ]]; then
-            toolchain_installed="true"
-          fi
-        fi
-        toolchain_hash="$(sha256sum "$action_repo/rust-toolchain.toml" | awk '{print $1}')"
-        cargo_lock_hash="$(sha256sum "$action_repo/Cargo.lock" | awk '{print $1}')"
-        source_hash="$(
-          cd "$action_repo"
-          LC_ALL=C find Cargo.toml \
-            crates/pqvcs-cli \
-            crates/pqvcs-cli-agent \
-            crates/pqvcs-cli-bridge-api \
-            crates/pqvcs-cli-core \
-            crates/pqvcs-cli-engine \
-            crates/pqvcs-cli-git \
-            crates/pqvcs-cli-hosted \
-            crates/pqvcs-cli-inspect \
-            crates/pqvcs-cli-mutate \
-            crates/pqvcs-cli-proof \
-            crates/pqvcs-cli-rehearse \
-            crates/pqvcs-cli-runtime \
-            crates/pqvcs-cli-wc \
-            crates/pqvcs-hosted-client \
-            crates/pqvcs-hosted-net \
-            crates/pqvcs-kernel \
-            crates/pqvcs-kernel-store \
-            crates/pqvcs-keystore \
-            crates/pqvcs-path-guard \
-            crates/pqvcs-platform-signers \
-            crates/pqvcs-proof-verifier \
-            crates/pqvcs-server-error \
-            crates/pqvcs-wire \
-            crates/pqvcs-wire-proofs \
-            \( \( -path 'crates/*/tests' -o -path 'crates/*/benches' -o -path 'crates/*/examples' \) -a ! -path 'crates/*/src/*' \) -prune -o \
-            -type f \( -name 'Cargo.toml' -o -name '*.rs' -o -name 'build.rs' \) -print \
-            | LC_ALL=C sort \
-            | xargs sha256sum \
-            | sha256sum \
-            | awk '{print $1}'
-        )"
-        target="$RUNNER_TEMP/ord-verify-provenance-target"
-        bin_name="ord"
-        if [[ "${RUNNER_OS:-}" == "Windows" ]]; then
-          bin_name="ord.exe"
-        fi
-        bin="$target/$build_profile/$bin_name"
-        stamp_file="$target/$build_profile/ord.cache-stamp"
-        build_stamp="${build_profile}:${toolchain_hash}:${cargo_lock_hash}:${source_hash}"
-        local_bin_hit="false"
-        if [[ -x "$bin" && -f "$stamp_file" && "$(cat "$stamp_file")" == "$build_stamp" ]]; then
-          local_bin_hit="true"
-        fi
-        {
-          echo "bin-name=$bin_name"
-          echo "build-profile=$build_profile"
-          echo "toolchain-dir=$toolchain_dir"
-          echo "toolchain-installed=$toolchain_installed"
-          echo "toolchain-hash=$toolchain_hash"
-          echo "cargo-lock-hash=$cargo_lock_hash"
-          echo "source-hash=$source_hash"
-          echo "build-stamp=$build_stamp"
-          echo "local-bin-hit=$local_bin_hit"
-        } >> "$GITHUB_OUTPUT"
+        "$GITHUB_ACTION_PATH/../resolve-source-build-cache-keys.sh" \
+          --target-dir "$RUNNER_TEMP/ord-verify-provenance-target" \
+          --binary ord \
+          --resolve-toolchain \
+          -- \
+          crates/pqvcs-cli \
+          crates/pqvcs-cli-agent \
+          crates/pqvcs-cli-bridge-api \
+          crates/pqvcs-cli-core \
+          crates/pqvcs-cli-engine \
+          crates/pqvcs-cli-git \
+          crates/pqvcs-cli-hosted \
+          crates/pqvcs-cli-inspect \
+          crates/pqvcs-cli-mutate \
+          crates/pqvcs-cli-proof \
+          crates/pqvcs-cli-rehearse \
+          crates/pqvcs-cli-runtime \
+          crates/pqvcs-cli-wc \
+          crates/pqvcs-hosted-client \
+          crates/pqvcs-hosted-net \
+          crates/pqvcs-kernel \
+          crates/pqvcs-kernel-store \
+          crates/pqvcs-keystore \
+          crates/pqvcs-path-guard \
+          crates/pqvcs-platform-signers \
+          crates/pqvcs-proof-verifier \
+          crates/pqvcs-server-error \
+          crates/pqvcs-wire \
+          crates/pqvcs-wire-proofs
 
     - name: Restore pqvcs-cli build cache
       id: build_cache
@@ -231,7 +178,7 @@ runs:
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/ord-verify-provenance-target/${{ steps.cache_keys.outputs.build-profile }}/${{ steps.cache_keys.outputs.bin-name }}
-        key: ord-verify-provenance-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-${{ steps.cache_keys.outputs.source-hash }}
+        key: ord-verify-provenance-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.deps-env-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-${{ steps.cache_keys.outputs.source-hash }}
 
     - name: Restore pqvcs-cli dependency cache
       id: deps_cache
@@ -247,10 +194,9 @@ runs:
           ${{ runner.temp }}/ord-verify-provenance-target/${{ steps.cache_keys.outputs.build-profile }}/deps
           ${{ runner.temp }}/ord-verify-provenance-target/${{ steps.cache_keys.outputs.build-profile }}/build
           ${{ runner.temp }}/ord-verify-provenance-target/${{ steps.cache_keys.outputs.build-profile }}/.fingerprint
-        key: ord-verify-provenance-deps-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}
+        key: ord-verify-provenance-deps-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.deps-env-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}
         restore-keys: |
-          ord-verify-provenance-deps-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}
-          ord-verify-provenance-deps-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-${{ steps.cache_keys.outputs.toolchain-hash }}-
+          ord-verify-provenance-deps-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.deps-env-hash }}-
 
     - name: Restore pinned Rust toolchain cache
       id: toolchain_cache

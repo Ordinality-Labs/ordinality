@@ -7,9 +7,15 @@
       "command": "init",
       "ok": true,
       "data": {
-        "repo_root": ".ord",
-        "colocated_git": true,
-        "signature_profile": "composite-mldsa87-p384"
+        "schema": "pqvcs/init/v1",
+        "root": ".ord",
+        "op_id": "op_4091a8c2",
+        "colocated": true,
+        "git_colocation": "active",
+        "signing_profile": "default",
+        "hash": "sha384",
+        "device_key_id": "7b91e0c4a2d5f8103e6c94b1d2a7f08e",
+        "tracked_files": 2
       }
     }
   },
@@ -21,9 +27,15 @@
       "command": "init",
       "ok": true,
       "data": {
-        "repo_root": ".ord",
-        "colocated_git": false,
-        "signature_profile": "composite-mldsa87-p384"
+        "schema": "pqvcs/init/v1",
+        "root": ".ord",
+        "op_id": "op_4091a8c2",
+        "colocated": false,
+        "git_colocation": "off_no_git",
+        "signing_profile": "default",
+        "hash": "sha384",
+        "device_key_id": "7b91e0c4a2d5f8103e6c94b1d2a7f08e",
+        "tracked_files": 2
       }
     }
   },
@@ -35,14 +47,30 @@
       "command": "status",
       "ok": true,
       "data": {
-        "head": "rev_4092",
-        "modified": [
-          "charts/Sales.tsx"
+        "working_copy": "rev_4092",
+        "working_copy_prefix": "rev_4092",
+        "parent": "rev_4091",
+        "parent_prefix": "rev_4091",
+        "changes": [
+          {
+            "path": "charts/Sales.tsx",
+            "kind": "modified"
+          },
+          {
+            "path": "toolbar/Export.tsx",
+            "kind": "added"
+          }
         ],
-        "added": [
-          "toolbar/Export.tsx"
-        ],
-        "conflicted": []
+        "conflicts": [],
+        "unmaterialized_paths": [],
+        "pending_paths": [],
+        "too_large": [],
+        "rescues": [],
+        "portability_warnings": [],
+        "git": null,
+        "bisect": null,
+        "rebase": null,
+        "warnings": []
       }
     }
   },
@@ -54,12 +82,27 @@
       "command": "save",
       "ok": true,
       "data": {
+        "schema": "pqvcs/save/v1",
+        "dry_run": false,
+        "op_id": "op_4093f1c0",
+        "change_id": "chg_4093a7b2",
         "revision": "rev_4093",
-        "message": "Add CSV export",
-        "paths": [
+        "working_copy": "rev_4094",
+        "description": "Add CSV export",
+        "summary": {
+          "added": 1,
+          "modified": 0,
+          "deleted": 0
+        },
+        "added": [
           "toolbar/Export.tsx"
         ],
-        "signed": true
+        "modified": [],
+        "deleted": [],
+        "proof_path": null,
+        "replayed_descendants": 0,
+        "moved_branches": [],
+        "conflicts": []
       }
     }
   },
@@ -71,8 +114,24 @@
       "command": "restore",
       "ok": true,
       "data": {
-        "dry_run_supported": true,
-        "default_source": "@-"
+        "schema": "pqvcs/restore/v1",
+        "dry_run": true,
+        "from": "@-",
+        "paths": [
+          "charts/Sales.tsx"
+        ],
+        "working_copy_changes": [
+          {
+            "action": "restore",
+            "path": "charts/Sales.tsx"
+          }
+        ],
+        "working_copy_summary": {
+          "total": 1,
+          "revert": 0,
+          "remove": 0,
+          "restore": 1
+        }
       }
     }
   },
@@ -84,12 +143,29 @@
       "command": "log",
       "ok": true,
       "data": {
+        "schema": "pqvcs/log/v1",
+        "mode": "revisions",
         "revisions": [
-          "rev_4093",
-          "rev_4092",
-          "rev_4091"
-        ],
-        "total": 3
+          {
+            "change_id": "chg_4093a7b2",
+            "revision": "rev_4093",
+            "signer": "device-key-01",
+            "description": "Add CSV export"
+          },
+          {
+            "change_id": "chg_4092e5d1",
+            "revision": "rev_4092",
+            "signer": "agent-runner-04",
+            "agent_run": "8f2a",
+            "description": "Try line chart"
+          },
+          {
+            "change_id": "chg_4091b4c0",
+            "revision": "rev_4091",
+            "signer": "device-key-01",
+            "description": "Save dashboard"
+          }
+        ]
       }
     }
   },
@@ -101,17 +177,29 @@
       "command": "who",
       "ok": true,
       "data": {
+        "schema": "pqvcs/who/v1",
+        "mode": "path",
         "path": "charts/Sales.tsx",
-        "signers": [
+        "revisions": [
           {
-            "rev": "rev_4092",
-            "run": "8f2a",
-            "verified": true
+            "action": "changed",
+            "revision_id": "rev_4092",
+            "change_id": "chg_4092e5d1",
+            "timestamp_ns": 1735516800000000000,
+            "signer": "agent-runner-04",
+            "signer_key_id": "8f2a9c41d7e30b12",
+            "tag": "agent",
+            "description": "Try line chart"
           },
           {
-            "rev": "rev_4091",
-            "actor": "human",
-            "verified": true
+            "action": "added",
+            "revision_id": "rev_4091",
+            "change_id": "chg_4091b4c0",
+            "timestamp_ns": 1735513200000000000,
+            "signer": "device-key-01",
+            "signer_key_id": "7b91e0c4a2d5f810",
+            "tag": null,
+            "description": "Save dashboard"
           }
         ]
       }
@@ -125,9 +213,24 @@
       "command": "verify",
       "ok": true,
       "data": {
-        "checked_revisions": 3,
-        "invalid": 0,
-        "mode": "offline"
+        "operations": 3,
+        "signers": [
+          {
+            "key_id": "7b91e0c4a2d5f8103e6c94b1d2a7f08e",
+            "kind": "device",
+            "label": "device-key-01",
+            "trusted": true,
+            "revoked": false,
+            "revocation_reason": null
+          }
+        ],
+        "objects": 12,
+        "unknown_kind_objects": 0,
+        "warnings": [],
+        "operation_log": {
+          "unrecovered_tail_bytes": 0,
+          "unrecovered_tail_offset": 0
+        }
       }
     }
   },
@@ -147,11 +250,21 @@
       "data": {
         "runs": [
           {
-            "id": "8f2a",
+            "run_id": "8f2a",
+            "workload": "agent-runner-04",
             "status": "ended",
-            "paths": [
-              "charts/Sales.tsx"
-            ]
+            "started_at": "2026-12-30T12:00:00Z",
+            "ended_at": "2026-12-30T12:00:14Z",
+            "start_op": "op_4092a100",
+            "end_op": "op_4092a104",
+            "operations": 2,
+            "undone": false,
+            "duration_secs": 14,
+            "description": "Try line chart",
+            "command": [
+              "./update-chart"
+            ],
+            "exit_code": 0
           }
         ]
       }
@@ -166,10 +279,46 @@
       "ok": true,
       "data": {
         "run_id": "8f2a",
+        "workload": "agent-runner-04",
+        "status": "ended",
+        "started_at": "2026-12-30T12:00:00Z",
+        "ended_at": "2026-12-30T12:00:14Z",
+        "start_op": "op_4092a100",
+        "end_op": "op_4092a104",
+        "operations": 2,
+        "undone": false,
+        "duration_secs": 14,
+        "description": "Try line chart",
+        "command": [
+          "./update-chart"
+        ],
+        "exit_code": 0,
         "scope": [
           "charts/**"
         ],
-        "files_changed": 1
+        "deny_paths": [],
+        "changed_paths": [
+          "charts/Sales.tsx"
+        ],
+        "changes": [
+          {
+            "path": "charts/Sales.tsx",
+            "action": "modified",
+            "added_lines": 1,
+            "removed_lines": 1,
+            "binary": false
+          }
+        ],
+        "checkpoints": [],
+        "timeline": [
+          {
+            "op_id": "op_4092a104",
+            "op_type": "save",
+            "time": "2026-12-30T12:00:14Z",
+            "revision": "rev_4092",
+            "description": "Try line chart"
+          }
+        ]
       }
     }
   },
@@ -181,13 +330,17 @@
       "command": "undo",
       "ok": true,
       "data": {
+        "schema": "pqvcs/undo/v1",
+        "mode": "run",
         "dry_run": true,
+        "noop": false,
+        "op_id": null,
         "run_id": "8f2a",
-        "reverts": [
-          "charts/Sales.tsx"
-        ],
-        "preserves": [
-          "toolbar/Export.tsx"
+        "plans": [
+          {
+            "path": "charts/Sales.tsx",
+            "action": "revert"
+          }
         ]
       }
     }
@@ -200,10 +353,38 @@
       "command": "resolve",
       "ok": true,
       "data": {
-        "conflicted_paths": [
+        "schema": "pqvcs/resolve/v1",
+        "mode": "list",
+        "revision": "rev_4092",
+        "is_working_copy": true,
+        "conflicts": [
           {
             "path": "src/auth/token.rs",
-            "hunks": 2
+            "kind": "text",
+            "origin": "undo_run",
+            "multi_sided": false,
+            "modified_on_disk": false,
+            "hunk_count": 2,
+            "sides": [
+              {
+                "role": "add",
+                "label": "current",
+                "kind": "file",
+                "detail": "rev_4092"
+              },
+              {
+                "role": "base",
+                "label": "base",
+                "kind": "file",
+                "detail": "rev_4091"
+              },
+              {
+                "role": "add",
+                "label": "other",
+                "kind": "file",
+                "detail": "run 8f2a"
+              }
+            ]
           }
         ]
       }
@@ -217,10 +398,61 @@
       "command": "proof verify",
       "ok": true,
       "data": {
+        "contract": "pqvcs/read-only-verifier-contract/v1",
         "accepted": true,
+        "status": "accepted",
         "code": "OK",
-        "bundle": "change.ocp",
-        "scope_match": true
+        "proof_digest": "sha384:9c418f2a7b0e1d3c5a6b8e9f0123456789abcdef0123456789abcdef01234567",
+        "capsule_digest": "sha384:4a91e0c8b7d6f50123456789abcdef0123456789abcdef0123456789abcdef01",
+        "evidence": {
+          "repository": {
+            "status": "verified"
+          },
+          "proposal": {
+            "status": "verified"
+          },
+          "policy": {
+            "status": "verified"
+          },
+          "warrant": {
+            "status": "verified"
+          },
+          "authorization": {
+            "status": "verified"
+          },
+          "integration": {
+            "status": "verified"
+          },
+          "durability": {
+            "status": "verified"
+          },
+          "publication": {
+            "status": "verified"
+          }
+        },
+        "verifier_status": {
+          "integrity": "verified",
+          "authorization": "verified",
+          "witness_quorum": "not_required"
+        },
+        "missing_dependencies": [],
+        "resource_budget": {
+          "max_bytes": 268435456,
+          "max_framed_items": 65536,
+          "max_paths": 4096,
+          "max_objects": 4096,
+          "max_path_bytes": 4096,
+          "max_path_segment_bytes": 255,
+          "max_nesting": 32,
+          "max_proof_path_nodes": 64,
+          "max_proof_work": 65536
+        },
+        "evaluation_time": null,
+        "input": {
+          "format": "pqvcs/change-proof/v1",
+          "canonical": true,
+          "digest_basis": "pqvcs/change-proof/envelope-transport-digest/v1"
+        }
       }
     }
   },
@@ -232,11 +464,8 @@
       "command": "proof warrant",
       "ok": true,
       "data": {
-        "output": "allowed.acw",
-        "run": "8f2a",
-        "scope_globs": [
-          "charts/**"
-        ]
+        "warrant_id": "8f2a9c417b0e1d3c5a6b8e9f01234567",
+        "warrant_path": "allowed.acw"
       }
     }
   },
@@ -248,9 +477,47 @@
       "command": "proof create",
       "ok": true,
       "data": {
-        "bundle": "change.ocp",
-        "run_id": "8f2a",
-        "warrant": "allowed.acw"
+        "accepted": true,
+        "code": "OK",
+        "warrant_id": "8f2a9c417b0e1d3c5a6b8e9f01234567",
+        "warrant_path": ".ord/proofs/warrants/8f2a9c417b0e1d3c5a6b8e9f01234567.acw",
+        "proof_path": "change.ocp",
+        "proof_digest": "sha384:9c418f2a7b0e1d3c5a6b8e9f0123456789abcdef0123456789abcdef01234567",
+        "capsule_digest": "sha384:4a91e0c8b7d6f50123456789abcdef0123456789abcdef0123456789abcdef01",
+        "durable_receipt": {
+          "operation_id": "94c1a8d2e7f01b3456789abcdef01234",
+          "position": 4
+        },
+        "git_mapping": {
+          "present": true,
+          "branch": "main"
+        },
+        "evidence": {
+          "repository": {
+            "status": "verified"
+          },
+          "proposal": {
+            "status": "verified"
+          },
+          "policy": {
+            "status": "verified"
+          },
+          "warrant": {
+            "status": "verified"
+          },
+          "authorization": {
+            "status": "verified"
+          },
+          "integration": {
+            "status": "verified"
+          },
+          "durability": {
+            "status": "verified"
+          },
+          "publication": {
+            "status": "verified"
+          }
+        }
       }
     }
   },
@@ -262,19 +529,63 @@
       "command": "proof show",
       "ok": true,
       "data": {
-        "bundle_id": "pcc_8f2a9c41",
-        "signer": "agent-runner-04",
-        "allowed": [
-          "charts/**"
-        ]
+        "diagnostic_only": true,
+        "schema": "pqvcs/change-proof/v1",
+        "ids": {
+          "bundle_id": "8f2a9c417b0e1d3c",
+          "proof_digest": "9c418f2a7b0e1d3c5a6b8e9f0123456789abcdef0123456789abcdef01234567",
+          "repository_id": "7b91e0c4a2d5f810",
+          "change_id": "4092e5d1a7b6c890",
+          "proposal_digest": "4a91e0c8b7d6f501",
+          "warrant_id": "8f2a9c417b0e1d3c5a6b8e9f01234567"
+        },
+        "evidence_statuses": {
+          "repository": "present_unverified",
+          "proposal": "present_unverified",
+          "policy": "present_unverified",
+          "warrant": "present_unverified",
+          "authorization": "present_unverified",
+          "integration": "present_unverified",
+          "durability": "present_unverified",
+          "publication": "present_unverified"
+        },
+        "producer_status_claim": "accepted",
+        "warrant_scope": {
+          "present": true,
+          "paths": [
+            "charts/**"
+          ]
+        },
+        "publication": {
+          "kind": "local",
+          "target_ref": "refs/heads/main",
+          "before_git_head": "4a91e0c8b7d6f50123456789abcdef0123456789",
+          "after_git_commit": "9f82c1d4a7b6e50123456789abcdef0123456789",
+          "git_tree": "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d",
+          "ordinal_head": "rev_4092",
+          "mapping_record": "94c1a8d2e7f01b34",
+          "receipt": "94c1a8d2e7f01b34",
+          "reread": true,
+          "producer_status": "published"
+        },
+        "first_refusal": null
       }
     }
   },
   "proof-protect": {
-    "status": "read-only · help",
+    "status": "protected · protected.ocp",
     "diff": "Usage: ord proof protect <PROOF> --descriptor <PATH> --reconciliation <PATH> --evaluation-time <MS> --trust-anchors <PATH> --output <PATH>\nComposes an offline protected v2 proof from local witness evidence.",
-    "json": null,
-    "jsonNotice": "Plain-text output only: `ord proof protect` does not support `--json`.\nVerify the resulting bundle with `ord proof verify <bundle> --trust-anchors <path> --json`."
+    "json": {
+      "schema": "ordinality.cli.v1",
+      "command": "proof protect",
+      "ok": true,
+      "data": {
+        "output_path": "protected.ocp",
+        "bytes_written": 4096,
+        "evaluation_time": 1735689600000,
+        "strict_witness": true
+      }
+    }
   },
   "config": {
     "status": "local · .ord/config",
@@ -315,10 +626,9 @@
       "command": "git colocate",
       "ok": true,
       "data": {
-        "colocated": true,
-        "tracked_refs": [
-          "refs/heads/main"
-        ]
+        "schema": "pqvcs/git-colocate/v1",
+        "already_colocated": false,
+        "colocated": true
       }
     }
   },
@@ -330,9 +640,17 @@
       "command": "git sync",
       "ok": true,
       "data": {
-        "synced_refs": 1,
+        "schema": "pqvcs/git-sync/v1",
+        "changed": true,
+        "imported_commits": 0,
         "parked_refs": [],
-        "uncommitted_drift": 0
+        "exported_commits": 1,
+        "updated_refs": [
+          {
+            "action": "updated",
+            "name": "refs/heads/main"
+          }
+        ]
       }
     }
   },

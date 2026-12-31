@@ -12,6 +12,7 @@ use pqvcs_kernel::artifact::{verify_artifact, ArtifactDigest, SignatureFile, Ver
 use pqvcs_kernel::crypto::{KeyId, PublicKey};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::json::{JsonArray, JsonSink};
 use pqvcs_kernel::object::{inspect_object, ChildExpect, InspectedObject, ObjectKind};
 use pqvcs_kernel::record::{
     op_type, DelegationRecord, LocalOperationRecord, PublicKeyFile, SignedHeader, SignedRecord,
@@ -23,16 +24,14 @@ use super::format::{
     decode_container, object_id_sort_key, BundlePayload, BundleVersion, MAX_BUNDLE_BYTES,
 };
 use super::refs::{
-    render_verified_human, validate_ref_table, validate_tag_objects_subset, verified_bundle_json,
-    verify_packaged_tags, VerifiedBundleTag,
+    render_verified_human, verify_packaged_tags, write_verified_bundle_json, VerifiedBundleTag,
 };
 use super::BundleVerifyArgs;
-use crate::commands::save::write_stdout;
 use crate::commands::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::read_bounded;
-use crate::json::{self, Json};
+use crate::json;
 use crate::repo::{LockMode, Repo};
 use crate::trust::TrustStore;
 
@@ -147,11 +146,9 @@ pub(super) fn verify(args: &BundleVerifyArgs, ctx: &RunContext) -> Result<(), Cl
     }
 
     if ctx.is_json() {
-        let out = json::success(
-            "bundle verify",
-            verified_bundle_json(&bundle_path, &verified),
-        );
-        write_stdout(ctx, &out)
+        json::print_success_stream(ctx, "bundle verify", |w| {
+            w.object(|o| write_verified_bundle_json(o, &bundle_path, &verified));
+        })
     } else {
         let msg = render_verified_human(&bundle_path, &verified, ctx.presentation().style());
         ctx.print_human(&msg)
@@ -246,10 +243,6 @@ pub(super) fn verify_bundle_file(
         }
     }
 
-    validate_ref_table(&payload.branches, "branches", true)?;
-    validate_ref_table(&payload.tags, "tags", false)?;
-    validate_ref_table(&payload.tag_objects, "tag_objects", false)?;
-    validate_tag_objects_subset(&payload.tags, &payload.tag_objects)?;
     for (name, target) in &payload.branches {
         if !rev_set.contains(target) {
             return Err(CliError::Bundle(format!(
@@ -304,7 +297,7 @@ pub(super) fn verify_bundle_file(
             Some(InspectedObject::Change(_)) => {}
             Some(other) => {
                 return Err(CliError::Bundle(format!(
-                    "exported revision {} has unexpected object kind {:?}",
+                    "exported revision {} has unexpected object kind {}",
                     rev_id.render(),
                     other.kind()
                 )));
@@ -360,7 +353,7 @@ pub(super) fn verify_bundle_file(
             match child.expect {
                 ChildExpect::Change if target.kind() != ObjectKind::Change => {
                     return Err(CliError::Bundle(format!(
-                        "object {} expected Change child {}, found {:?}",
+                        "object {} expected Change child {}, found {}",
                         id.render(),
                         child.id.render(),
                         target.kind()
@@ -368,7 +361,7 @@ pub(super) fn verify_bundle_file(
                 }
                 ChildExpect::Tree if target.kind() != ObjectKind::Tree => {
                     return Err(CliError::Bundle(format!(
-                        "object {} expected Tree child {}, found {:?}",
+                        "object {} expected Tree child {}, found {}",
                         id.render(),
                         child.id.render(),
                         target.kind()
@@ -384,7 +377,7 @@ pub(super) fn verify_bundle_file(
                     }
                     other => {
                         return Err(CliError::Bundle(format!(
-                            "object {} expected Chunk child {}, found {:?}",
+                            "object {} expected Chunk child {}, found {}",
                             id.render(),
                             child.id.render(),
                             other.kind()
@@ -393,7 +386,7 @@ pub(super) fn verify_bundle_file(
                 },
                 ChildExpect::GitCommit if target.kind() != ObjectKind::GitCommit => {
                     return Err(CliError::Bundle(format!(
-                        "object {} expected GitCommit child {}, found {:?}",
+                        "object {} expected GitCommit child {}, found {}",
                         id.render(),
                         child.id.render(),
                         target.kind()
@@ -744,44 +737,27 @@ fn check_sorted_unique(ids: &[ObjectId], field: &'static str) -> Result<(), CliE
     Ok(())
 }
 
-pub(super) fn signers_to_json(signers: &[BundleSignerStatus]) -> Json {
-    Json::Array(
-        signers
-            .iter()
-            .map(|s| {
-                let (role_str, run_json) = match s.role {
-                    BundleSignerRole::Exporter => ("exporter", Json::Null),
-                    BundleSignerRole::Device => ("device", Json::Null),
-                    BundleSignerRole::Agent { run_id } => {
-                        ("agent", Json::text(hex::encode(run_id)))
-                    }
-                    BundleSignerRole::Tag => ("tag", Json::Null),
-                };
-                Json::Object(vec![
-                    ("key_id", Json::text(hex::encode(s.key_id.as_bytes()))),
-                    ("role", Json::text(role_str)),
-                    ("agent_run", run_json),
-                    (
-                        "delegator",
-                        s.delegator
-                            .map_or(Json::Null, |d| Json::text(hex::encode(d.as_bytes()))),
-                    ),
-                    (
-                        "label",
-                        s.label
-                            .as_ref()
-                            .map_or(Json::Null, |l| Json::text(l.clone())),
-                    ),
-                    ("trusted", Json::Bool(s.trusted)),
-                    ("revoked", Json::Bool(s.revoked)),
-                    (
-                        "revocation_reason",
-                        s.revocation_reason
-                            .as_ref()
-                            .map_or(Json::Null, |r| Json::text(r.clone())),
-                    ),
-                ])
-            })
-            .collect(),
-    )
+pub(super) fn write_signers_json<S: JsonSink>(
+    arr: &mut JsonArray<'_, S>,
+    signers: &[BundleSignerStatus],
+) {
+    for s in signers {
+        let (role_str, run_str) = match s.role {
+            BundleSignerRole::Exporter => ("exporter", None),
+            BundleSignerRole::Device => ("device", None),
+            BundleSignerRole::Agent { run_id } => ("agent", Some(hex::encode(run_id))),
+            BundleSignerRole::Tag => ("tag", None),
+        };
+        let delegator_str = s.delegator.map(|d| hex::encode(d.as_bytes()));
+        arr.object(|o| {
+            o.field_str("key_id", &hex::encode(s.key_id.as_bytes()));
+            o.field_str("role", role_str);
+            o.field_opt_str("agent_run", run_str.as_deref());
+            o.field_opt_str("delegator", delegator_str.as_deref());
+            o.field_opt_str("label", s.label.as_deref());
+            o.field_bool("trusted", s.trusted);
+            o.field_bool("revoked", s.revoked);
+            o.field_opt_str("revocation_reason", s.revocation_reason.as_deref());
+        });
+    }
 }

@@ -18,6 +18,8 @@ use crate::wc::tree::{
     TreeCache, TreeStats, TreeStatsIndex, MAX_DEPTH, MAX_ENTRIES, TREE_STATS_CACHE_FILE,
 };
 
+mod upper_bound_depth_tests;
+
 struct ReadWriteCountingStore<'a> {
     inner: &'a dyn ObjectStore,
     gets: RefCell<Vec<ObjectId>>,
@@ -341,9 +343,30 @@ fn delta_patch_matches_build_tree_and_validate_cached_across_random_mutations() 
             .unwrap();
         let expected_stats = cold_cache.cached_root_stats(&patched).unwrap();
         assert_eq!(
-            got_stats, expected_stats,
-            "step {step}: TreeStats mismatch between delta patch_tree and full oracle"
+            got_stats.entries(),
+            expected_stats.entries(),
+            "step {step}: TreeStats entries mismatch between delta patch_tree and full oracle"
         );
+        assert_eq!(
+            got_stats.path_bytes(),
+            expected_stats.path_bytes(),
+            "step {step}: TreeStats path_bytes mismatch between delta patch_tree and full oracle"
+        );
+        assert!(
+            got_stats.max_depth() >= expected_stats.max_depth()
+                && got_stats.max_depth() < MAX_DEPTH,
+            "step {step}: upper-bound max_depth {} out of valid range [{}..{})",
+            got_stats.max_depth(),
+            expected_stats.max_depth(),
+            MAX_DEPTH
+        );
+        if got_stats.max_depth_exact() {
+            assert_eq!(
+                got_stats.max_depth(),
+                expected_stats.max_depth(),
+                "step {step}: exact max_depth mismatch between delta patch_tree and full oracle"
+            );
+        }
 
         root = patched;
         cache = delta_cache;
@@ -647,7 +670,7 @@ fn tree_stats_index_v2_conflict_states_and_v1_degradation() {
         Some(ConflictState::Conflicted)
     );
 
-    // 2. Valid v1 payload (ORDTST\x00\x01 with valid CRC32C) degrades cleanly to empty.
+    // 2. Valid v1 (ORDTST\x00\x01) and v2 (ORDTST\x00\x02) payloads degrade cleanly to empty.
     let mut v1_bytes = Vec::new();
     v1_bytes.extend_from_slice(b"ORDTST\x00\x01");
     v1_bytes.extend_from_slice(&1u32.to_le_bytes());
@@ -664,14 +687,49 @@ fn tree_stats_index_v2_conflict_states_and_v1_degradation() {
         "v1 tree-stats.cache must degrade cleanly to an empty index"
     );
 
-    // 3. Recovery on next persist writes valid v2 cache.
+    let mut v2_bytes = Vec::new();
+    v2_bytes.extend_from_slice(b"ORDTST\x00\x02");
+    v2_bytes.extend_from_slice(&1u32.to_le_bytes());
+    v2_bytes.push(0u8); // Sha384
+    v2_bytes.extend_from_slice(id(9).digest());
+    v2_bytes.extend_from_slice(&10u64.to_le_bytes());
+    v2_bytes.extend_from_slice(&80u64.to_le_bytes());
+    v2_bytes.extend_from_slice(&2u32.to_le_bytes());
+    v2_bytes.push(1u8); // Clean
+    let crc = pqvcs_kernel::crc32c(&v2_bytes);
+    v2_bytes.extend_from_slice(&crc.to_le_bytes());
+    fs::write(&cache_path, &v2_bytes).unwrap();
+    assert!(
+        TreeStatsIndex::load_from(&cache_path, 16).is_empty(),
+        "v2 tree-stats.cache must degrade cleanly to an empty index"
+    );
+
+    // 3. v3 round-trip of upper-bound stats and conflict-state preservation across exact/upper-bound updates.
+    let upper = TreeStats::from_verified_parts_with_exact(20, 160, 5, false).unwrap();
+    let upper_only = TreeStats::from_verified_parts_with_exact(40, 320, 7, false).unwrap();
+    // Inserting upper-bound stats with matching entries/path_bytes must preserve Clean and exact depth.
+    idx.insert(id(2), upper);
+    idx.insert_with_conflict(id(4), upper_only, ConflictState::Clean);
+    // Upgrading id(4) with exact stats must preserve Clean and tighten depth.
+    let exact4 = TreeStats::from_verified_parts(40, 320, 3).unwrap();
+    idx.insert(id(4), exact4);
+    idx.insert(id(5), upper_only);
     idx.save_to(&dir.0);
+
     let mut recovered = TreeStatsIndex::load_from(&cache_path, 16);
-    assert_eq!(recovered.len(), 3);
+    assert_eq!(recovered.len(), 5);
+    assert_eq!(recovered.get(&id(2)), Some(s(20)));
     assert_eq!(
         recovered.get_conflict_state(&id(2)),
         Some(ConflictState::Clean)
     );
+    assert_eq!(recovered.get(&id(4)), Some(exact4));
+    assert_eq!(
+        recovered.get_conflict_state(&id(4)),
+        Some(ConflictState::Clean)
+    );
+    assert_eq!(recovered.get(&id(5)), Some(upper_only));
+    assert!(!recovered.get(&id(5)).unwrap().max_depth_exact());
 }
 
 mod dirty_keys_tests;

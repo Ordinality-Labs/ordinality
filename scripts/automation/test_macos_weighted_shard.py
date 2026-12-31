@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import subprocess
 import sys
@@ -36,6 +38,28 @@ def _tc(ignored: bool = False, status: str = "matches") -> dict[str, object]:
         "ignored": ignored,
         "filter-match": {"status": status},
     }
+
+
+def _run_cli_in_process(argv: list[str]) -> subprocess.CompletedProcess[str]:
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+        try:
+            rc = mws.main(argv)
+        except SystemExit as exc:
+            if exc.code is None:
+                rc = 0
+            elif isinstance(exc.code, int):
+                rc = exc.code
+            else:
+                print(exc.code, file=sys.stderr)
+                rc = 1
+    return subprocess.CompletedProcess(
+        args=[str(CLI_SHIM), *argv],
+        returncode=rc,
+        stdout=stdout.getvalue(),
+        stderr=stderr.getvalue(),
+    )
 
 
 class MacosWeightedShardTest(unittest.TestCase):
@@ -131,7 +155,25 @@ class MacosWeightedShardTest(unittest.TestCase):
         self.assertEqual(plan_a, plan_b)
 
     def test_weight_lookup_precedence(self) -> None:
-        weights = mws.load_shard_weights(LINUX_WEIGHTS_FILE)
+        with tempfile.TemporaryDirectory() as tmp:
+            weights_path = Path(tmp) / "weights.json"
+            weights_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "default_weight_secs": 0.05,
+                        "module_weights_secs": {
+                            "pqvcs-cli::prop_git_export": 4.0,
+                            "pqvcs-kernel::backend_prop_oplog": 2.0,
+                        },
+                        "test_weights_secs": {
+                            "pqvcs-cli::cli_git_integration::prop_git_export::exported_history_is_what_git_expects_shard_0": 10.0,
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            weights = mws.load_shard_weights(weights_path)
         exact = mws.ListedTest(
             package="pqvcs-cli",
             binary="cli_git_integration",
@@ -192,27 +234,29 @@ class MacosWeightedShardTest(unittest.TestCase):
             )
             for shard in range(1, 5):
                 out_cfg = tmp_path / f"shard-{shard}.toml"
-                res = subprocess.run(
-                    [
-                        sys.executable,
-                        str(CLI_SHIM),
-                        "--test-list-json",
-                        str(list_path),
-                        "--weights-file",
-                        str(LINUX_WEIGHTS_FILE),
-                        "--shard",
-                        str(shard),
-                        "--shard-count",
-                        "4",
-                        "--base-config",
-                        str(BASE_NEXTEST_CONFIG),
-                        "--output-config",
-                        str(out_cfg),
-                    ],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
+                cli_args = [
+                    "--test-list-json",
+                    str(list_path),
+                    "--weights-file",
+                    str(LINUX_WEIGHTS_FILE),
+                    "--shard",
+                    str(shard),
+                    "--shard-count",
+                    "4",
+                    "--base-config",
+                    str(BASE_NEXTEST_CONFIG),
+                    "--output-config",
+                    str(out_cfg),
+                ]
+                if shard == 1:
+                    res = subprocess.run(
+                        [sys.executable, str(CLI_SHIM), *cli_args],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                else:
+                    res = _run_cli_in_process(cli_args)
                 self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
                 self.assertIn(f"macos weighted shard {shard}/4:", res.stdout)
                 cfg_text = out_cfg.read_text(encoding="utf-8")
@@ -297,10 +341,8 @@ class MacosWeightedShardTest(unittest.TestCase):
                 mws.load_shard_weights(tmp_path / "nonexistent-weights.json")
 
             # 7. CLI fails closed with non-zero exit code on bad shard or missing weights
-            res = subprocess.run(
+            res = _run_cli_in_process(
                 [
-                    sys.executable,
-                    str(CLI_SHIM),
                     "--test-list-json",
                     str(valid_list),
                     "--weights-file",
@@ -313,10 +355,7 @@ class MacosWeightedShardTest(unittest.TestCase):
                     str(BASE_NEXTEST_CONFIG),
                     "--output-config",
                     str(tmp_path / "out.toml"),
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
+                ]
             )
             self.assertNotEqual(res.returncode, 0)
             self.assertIn("error:", res.stderr)
@@ -343,9 +382,12 @@ class MacosWeightedShardTest(unittest.TestCase):
         self.assertIn(4, weights.shard_overhead_ms)
         self.assertGreater(weights.shard_overhead_ms[4], 0)
 
-        # Linux manifest without shard_overhead_secs remains schema_version=1 compatible.
+        # Linux manifest is calibrated and carries a positive shard 1 overhead budget.
         linux_weights = mws.load_shard_weights(LINUX_WEIGHTS_FILE)
-        self.assertEqual(linux_weights.shard_overhead_ms, {})
+        self.assertGreater(len(linux_weights.module_weights_ms), 50)
+        self.assertGreater(len(linux_weights.test_weights_ms), 100)
+        self.assertIn(1, linux_weights.shard_overhead_ms)
+        self.assertGreater(linux_weights.shard_overhead_ms[1], 0)
 
         with tempfile.TemporaryDirectory() as tmp:
             list_path = Path(tmp) / "list.json"
@@ -397,10 +439,8 @@ class MacosWeightedShardTest(unittest.TestCase):
 
             # Valid CLI repeatable --shard-overhead-secs overrides manifest overhead.
             out_cfg = tmp_path / "shard-4.toml"
-            res = subprocess.run(
+            res = _run_cli_in_process(
                 [
-                    sys.executable,
-                    str(CLI_SHIM),
                     "--test-list-json",
                     str(list_path),
                     "--weights-file",
@@ -417,10 +457,7 @@ class MacosWeightedShardTest(unittest.TestCase):
                     str(BASE_NEXTEST_CONFIG),
                     "--output-config",
                     str(out_cfg),
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
+                ]
             )
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             self.assertIn("macos weighted shard 4/4:", res.stdout)
@@ -485,10 +522,8 @@ class MacosWeightedShardTest(unittest.TestCase):
             # Fail-closed CLI --shard-overhead-secs cases (negative, non-finite, malformed, out-of-range).
             for bad_arg in ("4=-1.0", "4=nan", "4=inf", "4=-inf", "0=5.0", "5=5.0", "4", "abc=1.0", "4=abc"):
                 with self.subTest(bad_cli_overhead=bad_arg):
-                    bad_res = subprocess.run(
+                    bad_res = _run_cli_in_process(
                         [
-                            sys.executable,
-                            str(CLI_SHIM),
                             "--test-list-json",
                             str(list_path),
                             "--weights-file",
@@ -503,13 +538,257 @@ class MacosWeightedShardTest(unittest.TestCase):
                             str(BASE_NEXTEST_CONFIG),
                             "--output-config",
                             str(tmp_path / "bad-out.toml"),
-                        ],
-                        capture_output=True,
-                        text=True,
-                        check=False,
+                        ]
                     )
                     self.assertNotEqual(bad_res.returncode, 0, f"expected failure for {bad_arg!r}")
                     self.assertIn("error:", bad_res.stderr)
+
+    def test_ignore_manifest_shard_overhead_allows_macos_weights_with_two_shards(self) -> None:
+        weights = mws.load_shard_weights(MACOS_WEIGHTS_FILE)
+        self.assertIn(4, weights.shard_overhead_ms)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            list_path = tmp_path / "list.json"
+            list_path.write_text(json.dumps(_make_test_list_payload(self._sample_suites())), encoding="utf-8")
+            tests = mws.load_nextest_list(list_path)
+            # Default fail-closed validation rejects shard-4 overhead at shard_count=2.
+            with self.assertRaises(mws.ShardSelectionError):
+                mws.partition_tests_lpt(tests, 2, weights, runner_concurrency=3)
+            # Opting into ignore_manifest_shard_overhead=True succeeds and covers 100% of tests.
+            plan = mws.partition_tests_lpt(tests, 2, weights, runner_concurrency=3, ignore_manifest_shard_overhead=True)
+            self.assertEqual(len(plan.buckets), 2)
+            self.assertEqual({t.test_id for b in plan.buckets for t in b}, {t.test_id for t in tests})
+            # Explicit shard_overhead_ms overrides still validate fail-closed.
+            with self.assertRaises(mws.ShardSelectionError):
+                mws.partition_tests_lpt(
+                    tests, 2, weights, shard_overhead_ms={3: 5_000}, runner_concurrency=3, ignore_manifest_shard_overhead=True
+                )
+            base_cmd = [
+                sys.executable, str(CLI_SHIM), "--test-list-json", str(list_path),
+                "--weights-file", str(MACOS_WEIGHTS_FILE), "--shard", "1", "--shard-count", "2",
+                "--runner-concurrency", "3", "--base-config", str(BASE_NEXTEST_CONFIG),
+            ]
+            # CLI fails closed without --ignore-manifest-shard-overhead at --shard-count 2.
+            fail_res = subprocess.run([*base_cmd, "--output-config", str(tmp_path / "fail-2.toml")], capture_output=True, text=True, check=False)
+            self.assertNotEqual(fail_res.returncode, 0)
+            self.assertIn("error:", fail_res.stderr)
+            # CLI succeeds with --ignore-manifest-shard-overhead at --shard-count 2.
+            out_ok = tmp_path / "ok-2.toml"
+            ok_res = subprocess.run([*base_cmd, "--ignore-manifest-shard-overhead", "--output-config", str(out_ok)], capture_output=True, text=True, check=False)
+            self.assertEqual(ok_res.returncode, 0, ok_res.stdout + ok_res.stderr)
+            self.assertIn("[profile.ci-weighted-shard]", out_ok.read_text(encoding="utf-8"))
+
+    def test_concurrency_aware_lpt_reduces_shard_4_weight_by_roughly_3x(self) -> None:
+        weights = mws.load_shard_weights(MACOS_WEIGHTS_FILE)
+        self.assertEqual(weights.shard_overhead_ms.get(4), 13_000)
+
+        # Build a realistic workload with enough total test weight and fine-grained
+        # backfill tests across 4 shards so 3-vCPU parallel packing has ample headroom
+        # above shard 4's 13s wall overhead without large-chunk quantization skew.
+        suites = self._sample_suites()
+        extra_cases = {
+            f"prop_git_import::extra_case_{i}": _tc() for i in range(16)
+        }
+        extra_cases.update({f"cli_git_export::case_{i}": _tc() for i in range(80)})
+        suites["pqvcs-cli::cli_git_integration"]["testcases"].update(extra_cases)  # type: ignore[union-attr]
+        with tempfile.TemporaryDirectory() as tmp:
+            list_path = Path(tmp) / "list.json"
+            list_path.write_text(
+                json.dumps(_make_test_list_payload(suites)),
+                encoding="utf-8",
+            )
+            tests = mws.load_nextest_list(list_path)
+
+        rules = mws.load_threads_required_rules(BASE_NEXTEST_CONFIG, profile_name="ci")
+
+        def _assigned_weight_ms(plan: mws.PartitionPlan, shard_idx: int) -> int:
+            total = 0
+            for test in plan.buckets[shard_idx - 1]:
+                if test.ignored:
+                    continue
+                w = weights.lookup_weight_ms(test)
+                total += w if w is not None else weights.default_weight_ms
+            return total
+
+        plan_c1_zero = mws.partition_tests_lpt(
+            tests, 4, weights, shard_overhead_ms={4: 0}, runner_concurrency=1
+        )
+        plan_c1_12s = mws.partition_tests_lpt(
+            tests, 4, weights, shard_overhead_ms={4: 12_000}, runner_concurrency=1
+        )
+        plan_c3_zero = mws.partition_tests_lpt(
+            tests, 4, weights, shard_overhead_ms={4: 0}, runner_concurrency=3, threads_required_rules=rules
+        )
+        plan_c3_13s = mws.partition_tests_lpt(
+            tests, 4, weights, runner_concurrency=3, threads_required_rules=rules
+        )
+
+        scalar_reduction_12s = _assigned_weight_ms(plan_c1_zero, 4) - _assigned_weight_ms(plan_c1_12s, 4)
+        c3_reduction_13s = _assigned_weight_ms(plan_c3_zero, 4) - _assigned_weight_ms(plan_c3_13s, 4)
+
+        self.assertGreater(scalar_reduction_12s, 5_000)
+        # 13.0s across 3 parallel slots budgets ~39s of scalar test work vs ~12s under scalar packing (~3.25x).
+        self.assertGreaterEqual(c3_reduction_13s, int(scalar_reduction_12s * 2.5))
+        self.assertLessEqual(c3_reduction_13s, int(scalar_reduction_12s * 4.0))
+
+        # Deterministic across input ordering and 100% test completeness.
+        plan_c3_rev = mws.partition_tests_lpt(
+            list(reversed(tests)), 4, weights, runner_concurrency=3, threads_required_rules=rules
+        )
+        self.assertEqual(plan_c3_13s, plan_c3_rev)
+        all_assigned = [t.test_id for bucket in plan_c3_13s.buckets for t in bucket]
+        self.assertEqual(len(all_assigned), len(tests))
+        self.assertEqual(set(all_assigned), {t.test_id for t in tests})
+
+    def test_threads_required_rules_from_nextest_toml_and_slot_accounting(self) -> None:
+        rules = mws.load_threads_required_rules(BASE_NEXTEST_CONFIG, profile_name="ci")
+        self.assertTrue(rules, "expected threads-required rules from .config/nextest.toml")
+
+        sim_two_thread = mws.ListedTest(
+            package="pqvcs-server-sim",
+            binary="sim_atc",
+            selector="atc12_at09_real_os_fault_runner::positive_real_os_process_kill_matrix_matches_crash_oracle",
+            ignored=False,
+        )
+        cli_one_thread = mws.ListedTest(
+            package="pqvcs-cli",
+            binary="cli_git_integration",
+            selector="prop_git_export::exported_history_is_what_git_expects_shard_0",
+            ignored=False,
+        )
+        self.assertEqual(mws.resolve_threads_required(sim_two_thread, rules, 3), 2)
+        self.assertEqual(mws.resolve_threads_required(sim_two_thread, rules, 1), 1)
+        self.assertEqual(mws.resolve_threads_required(cli_one_thread, rules, 3), 1)
+
+        # Verify a 2-thread test occupies 2 of 3 slots on a shard so makespan accounts for it.
+        t_wide = sim_two_thread
+        t_a = mws.ListedTest("pqvcs-cli", "bin", "unit::a", False)
+        t_b = mws.ListedTest("pqvcs-cli", "bin", "unit::b", False)
+        t_c = mws.ListedTest("pqvcs-cli", "bin", "unit::c", False)
+        synth_weights = mws.ShardWeights(
+            default_weight_ms=10_000,
+            test_weights_ms={},
+            module_weights_ms={},
+            binary_weights_ms={},
+            shard_overhead_ms={},
+        )
+        # On 1 shard with C=3:
+        # - t_wide (2 threads, 10s) occupies slots [10s, 10s, 0s] -> makespan 10s
+        # - t_a (1 thread, 10s) fills the 3rd slot -> [10s, 10s, 10s] -> makespan 10s
+        # - t_b (1 thread, 10s) spills to 20s -> [10s, 10s, 20s] -> makespan 20s
+        plan_with_rules = mws.partition_tests_lpt(
+            [t_wide, t_a, t_b],
+            1,
+            synth_weights,
+            runner_concurrency=3,
+            threads_required_rules=rules,
+        )
+        self.assertEqual(plan_with_rules.shard_loads_ms, (20_000,))
+
+        # Without the threads-required=2 rule, 3 single-thread 10s tests fit in 3 slots in 10s.
+        plan_without_rules = mws.partition_tests_lpt(
+            [t_wide, t_a, t_b],
+            1,
+            synth_weights,
+            runner_concurrency=3,
+            threads_required_rules=(),
+        )
+        self.assertEqual(plan_without_rules.shard_loads_ms, (10_000,))
+
+        # Across 2 shards with C=3, t_wide (2 slots) + t_a + t_b + t_c must balance to 10s makespan each.
+        plan_two_shards = mws.partition_tests_lpt(
+            [t_wide, t_a, t_b, t_c],
+            2,
+            synth_weights,
+            runner_concurrency=3,
+            threads_required_rules=rules,
+        )
+        self.assertEqual(plan_two_shards.shard_loads_ms, (10_000, 10_000))
+
+        # Custom num-cpus rule reserves all runner_concurrency slots.
+        with tempfile.TemporaryDirectory() as tmp:
+            custom_toml = Path(tmp) / "nextest.toml"
+            custom_toml.write_text(
+                '[profile.ci]\n'
+                '[[profile.ci.overrides]]\n'
+                'filter = "package(=pqvcs-cli) & test(=unit::a)"\n'
+                'threads-required = "num-cpus"\n',
+                encoding="utf-8",
+            )
+            custom_rules = mws.load_threads_required_rules(custom_toml, profile_name="ci")
+            self.assertEqual(mws.resolve_threads_required(t_a, custom_rules, 3), 3)
+
+    def test_cli_runner_concurrency_flag_and_fail_closed_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            list_path = tmp_path / "list.json"
+            list_path.write_text(
+                json.dumps(_make_test_list_payload(self._sample_suites())),
+                encoding="utf-8",
+            )
+            tests = mws.load_nextest_list(list_path)
+            weights = mws.load_shard_weights(MACOS_WEIGHTS_FILE)
+
+            # Valid CLI invocation with --runner-concurrency 3
+            out_cfg = tmp_path / "shard-4.toml"
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    str(CLI_SHIM),
+                    "--test-list-json",
+                    str(list_path),
+                    "--weights-file",
+                    str(MACOS_WEIGHTS_FILE),
+                    "--shard",
+                    "4",
+                    "--shard-count",
+                    "4",
+                    "--runner-concurrency",
+                    "3",
+                    "--base-config",
+                    str(BASE_NEXTEST_CONFIG),
+                    "--output-config",
+                    str(out_cfg),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("macos weighted shard 4/4:", res.stdout)
+            self.assertTrue(out_cfg.is_file())
+
+            # Fail-closed on invalid runner_concurrency
+            for bad_c in (0, -1, True):
+                with self.assertRaises(mws.ShardSelectionError):
+                    mws.partition_tests_lpt(tests, 4, weights, runner_concurrency=bad_c)  # type: ignore[arg-type]
+
+            for bad_cli_c in ("0", "-2"):
+                bad_res = subprocess.run(
+                    [
+                        sys.executable,
+                        str(CLI_SHIM),
+                        "--test-list-json",
+                        str(list_path),
+                        "--weights-file",
+                        str(MACOS_WEIGHTS_FILE),
+                        "--shard",
+                        "1",
+                        "--shard-count",
+                        "4",
+                        "--runner-concurrency",
+                        bad_cli_c,
+                        "--base-config",
+                        str(BASE_NEXTEST_CONFIG),
+                        "--output-config",
+                        str(tmp_path / "bad-c.toml"),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(bad_res.returncode, 0)
+                self.assertIn("error:", bad_res.stderr)
 
 
 if __name__ == "__main__":

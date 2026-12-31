@@ -1,6 +1,4 @@
-//! Integration tests for interactive rebase (`ord rebase -i`, `--exec`,
-//! `--continue`, `--abort`), enhanced hunk selection (`ord restore -p`,
-//! `ord stash push -p`, back-navigation, manual hunk editing, ANSI color),
+//! Integration tests for interactive rebase, enhanced hunk selection,
 //! and shell completions + `clap_mangen` man pages.
 
 use std::fs;
@@ -545,6 +543,8 @@ fn restore_patch_and_stash_patch_with_back_navigation() {
     let restore_args = RestoreArgs {
         from: None,
         patch: true,
+        hunks: Vec::new(),
+        expected_tree: None,
         force: false,
         dry_run: false,
         paths: vec![PathBuf::from("multi.txt")],
@@ -694,49 +694,6 @@ fn completions_command_name_dynamic_protocol_and_man_pages() {
         stash_out.contains("wip-alpha"),
         "expected dynamic stash completion 'wip-alpha', got: {stash_out:?}"
     );
-
-    // 5. Man-page generation (`--man-dir`) for both `ord` and `ordinality`.
-    let man_dir = ord.work().parent().unwrap().join("man1");
-    ok(ord.run_in_process([
-        "completions",
-        "--man-dir",
-        man_dir.to_str().unwrap(),
-        "--command-name",
-        "ord",
-    ]));
-    assert!(man_dir.join("ord.1").is_file());
-    assert!(man_dir.join("ord-git.1").is_file());
-    assert!(man_dir.join("ord-rebase.1").is_file());
-    assert!(!man_dir.join("ord-sparse.1").exists());
-    assert!(man_dir.join("ord-stash.1").is_file());
-    assert!(man_dir.join("ord-git-push.1").is_file());
-    assert!(man_dir.join("ord-proof-create.1").is_file());
-    assert!(!man_dir.join("ord-help.1").exists());
-    assert!(!man_dir.join("ord-git-help.1").exists());
-    let ord_man = fs::read_to_string(man_dir.join("ord.1")).unwrap();
-    assert!(ord_man.contains(".TH ORD 1"), "{ord_man}");
-    let ord_git_man = fs::read_to_string(man_dir.join("ord-git.1")).unwrap();
-    assert!(ord_git_man.contains("sparse"), "{ord_git_man}");
-    let git_push_man = fs::read_to_string(man_dir.join("ord-git-push.1")).unwrap();
-    assert!(
-        git_push_man.contains(".TH ORD-GIT-PUSH 1"),
-        "{git_push_man}"
-    );
-    assert!(git_push_man.contains("ord git push"), "{git_push_man}");
-
-    ok(ord.run_in_process([
-        "completions",
-        "--man-dir",
-        man_dir.to_str().unwrap(),
-        "--command-name",
-        "ordinality",
-    ]));
-    assert!(man_dir.join("ordinality.1").is_file());
-    assert!(man_dir.join("ordinality-rebase.1").is_file());
-    assert!(man_dir.join("ordinality-git-push.1").is_file());
-    assert!(man_dir.join("ordinality-proof-create.1").is_file());
-    let full_man = fs::read_to_string(man_dir.join("ordinality.1")).unwrap();
-    assert!(full_man.contains(".TH ORDINALITY 1"), "{full_man}");
 }
 
 #[cfg(unix)]

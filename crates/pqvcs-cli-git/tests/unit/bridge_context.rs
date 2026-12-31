@@ -202,7 +202,7 @@ fn git_wc_rules_read_only_skips_binary_probe_and_invalidates_on_config_or_sparse
 
     // Editing `.git/config` (changing its byte size deterministically even
     // within coarse filesystem timestamp ticks) invalidates the warm cache
-    // immediately and falls back to a fresh read without writing `config-cache`.
+    // immediately and best-effort refreshes `config-cache` when `.ord/` is writable.
     let edit_cfg = real_git(f.repo.root(), &["config", "user.name", "invalidated"]);
     assert!(edit_cfg.status.success(), "{edit_cfg:?}");
     let ro_after_repo_config = git_wc_rules_read_only(&f.repo).unwrap();
@@ -210,10 +210,16 @@ fn git_wc_rules_read_only_skips_binary_probe_and_invalidates_on_config_or_sparse
         ro_after_repo_config.ignore_case,
         "editing .git/config must invalidate git_wc_rules_read_only immediately"
     );
-    assert_eq!(
+    let refreshed_cache =
+        read_cache(&cache_path).expect("best-effort read-only miss should refresh config-cache");
+    assert!(
+        refreshed_cache.config.ignorecase,
+        "refreshed config-cache should reflect updated repo config"
+    );
+    assert_ne!(
         fs::read(&cache_path).unwrap(),
         mutated_cache_bytes,
-        "read-only fallback must not overwrite config-cache"
+        "read-only fallback should atomically refresh stale config-cache when writable"
     );
 
     // Re-warm cache, then create `~/.gitconfig` with a custom excludes file.

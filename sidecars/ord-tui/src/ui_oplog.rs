@@ -1,7 +1,7 @@
 //! Operation Log (`Tab::Oplog`) split-pane renderer for `ord-tui`.
 
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::ListItem;
 use ratatui::Frame;
@@ -14,6 +14,7 @@ use crate::ui::{
 };
 
 pub(crate) fn render_oplog(frame: &mut Frame<'_>, app: &App, area: Rect) {
+    let theme = &app.theme;
     let panes = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(48), Constraint::Percentage(52)])
@@ -46,16 +47,16 @@ pub(crate) fn render_oplog(frame: &mut Frame<'_>, app: &App, area: Rect) {
                     Span::styled(
                         format!("{} ", sanitize_display(short_id(&op.op_id, 10))),
                         Style::default()
-                            .fg(Color::Cyan)
+                            .fg(theme.accent)
                             .add_modifier(Modifier::BOLD),
                     ),
                     Span::styled(
                         format!("[{}] ", sanitize_display(&op.op_type)),
-                        Style::default().fg(Color::Yellow),
+                        Style::default().fg(theme.warning),
                     ),
                     Span::styled(
                         format!("{} ", sanitize_display(&op.timestamp)),
-                        Style::default().fg(Color::DarkGray),
+                        Style::default().fg(theme.muted),
                     ),
                     Span::raw(format!(
                         "{}{workload}{undone}",
@@ -79,18 +80,42 @@ pub(crate) fn render_oplog(frame: &mut Frame<'_>, app: &App, area: Rect) {
         panes[0],
         items,
         (!filtered.is_empty()).then_some(app.oplog_selected),
-        pane_block(list_title, app.focused_pane == PaneFocus::Left),
+        pane_block(list_title, app.focused_pane == PaneFocus::Left, theme),
     );
 
+    let detail_lines = build_oplog_detail_lines(app, theme);
+
+    let detail_title = if app.is_oplog_detail_loading() {
+        " Operation Details [Loading...] "
+    } else {
+        " Operation Details "
+    };
+    render_detail_paragraph(
+        frame,
+        app,
+        PaneFocus::Right,
+        panes[1],
+        detail_title,
+        detail_lines,
+        app.oplog_scroll,
+        Some(app.pane_search(Tab::Oplog)),
+    );
+}
+
+/// Builds all sanitized lines for the `Tab::Oplog` right-hand detail pane.
+pub(crate) fn build_oplog_detail_lines<'a>(
+    app: &'a App,
+    theme: &crate::theme::Theme,
+) -> Vec<Line<'a>> {
     let mut detail_lines = Vec::new();
     if let Some(detail) = &app.oplog_detail {
         let entry = &detail.entry;
         detail_lines.push(Line::from(vec![
-            Span::styled("Op ID:      ", Style::default().fg(Color::Cyan)),
+            Span::styled("Op ID:      ", Style::default().fg(theme.accent)),
             Span::raw(sanitize_display(&entry.op_id)),
         ]));
         detail_lines.push(Line::from(vec![
-            Span::styled("Type:       ", Style::default().fg(Color::Cyan)),
+            Span::styled("Type:       ", Style::default().fg(theme.accent)),
             Span::raw(format!(
                 "{} (pos #{})",
                 sanitize_display(&entry.op_type),
@@ -98,27 +123,27 @@ pub(crate) fn render_oplog(frame: &mut Frame<'_>, app: &App, area: Rect) {
             )),
         ]));
         detail_lines.push(Line::from(vec![
-            Span::styled("Timestamp:  ", Style::default().fg(Color::Cyan)),
+            Span::styled("Timestamp:  ", Style::default().fg(theme.accent)),
             Span::raw(sanitize_display(&entry.timestamp)),
         ]));
         detail_lines.push(Line::from(vec![
-            Span::styled("Signer:     ", Style::default().fg(Color::Cyan)),
+            Span::styled("Signer:     ", Style::default().fg(theme.accent)),
             Span::raw(sanitize_display(&entry.signer)),
         ]));
         if let Some(workload) = entry.workload.as_deref() {
             detail_lines.push(Line::from(vec![
-                Span::styled("Workload:   ", Style::default().fg(Color::Cyan)),
+                Span::styled("Workload:   ", Style::default().fg(theme.accent)),
                 Span::raw(sanitize_display(workload)),
             ]));
         }
         if let Some(run) = entry.agent_run.as_deref() {
             detail_lines.push(Line::from(vec![
-                Span::styled("Agent Run:  ", Style::default().fg(Color::Yellow)),
+                Span::styled("Agent Run:  ", Style::default().fg(theme.warning)),
                 Span::raw(sanitize_display(short_id(run, 12))),
             ]));
         }
         detail_lines.push(Line::from(vec![
-            Span::styled("Undone:     ", Style::default().fg(Color::Cyan)),
+            Span::styled("Undone:     ", Style::default().fg(theme.accent)),
             Span::raw(entry.undone.to_string()),
         ]));
 
@@ -126,7 +151,7 @@ pub(crate) fn render_oplog(frame: &mut Frame<'_>, app: &App, area: Rect) {
         detail_lines.push(Line::from(Span::styled(
             "Working Copy Delta:",
             Style::default()
-                .fg(Color::Cyan)
+                .fg(theme.accent)
                 .add_modifier(Modifier::BOLD),
         )));
         let wc_before = detail
@@ -149,7 +174,7 @@ pub(crate) fn render_oplog(frame: &mut Frame<'_>, app: &App, area: Rect) {
         detail_lines.push(Line::from(Span::styled(
             "Created Revisions:",
             Style::default()
-                .fg(Color::Cyan)
+                .fg(theme.accent)
                 .add_modifier(Modifier::BOLD),
         )));
         if detail.created_revisions.is_empty() {
@@ -174,7 +199,7 @@ pub(crate) fn render_oplog(frame: &mut Frame<'_>, app: &App, area: Rect) {
         detail_lines.push(Line::from(Span::styled(
             "Branch Deltas:",
             Style::default()
-                .fg(Color::Cyan)
+                .fg(theme.accent)
                 .add_modifier(Modifier::BOLD),
         )));
         if detail.branches.is_empty() {
@@ -203,18 +228,5 @@ pub(crate) fn render_oplog(frame: &mut Frame<'_>, app: &App, area: Rect) {
     } else {
         detail_lines.push(Line::from("Select an operation to inspect details."));
     }
-
-    let detail_title = if app.is_oplog_detail_loading() {
-        " Operation Details [Loading...] "
-    } else {
-        " Operation Details "
-    };
-    render_detail_paragraph(
-        frame,
-        panes[1],
-        detail_title,
-        detail_lines,
-        app.oplog_scroll,
-        app.focused_pane == PaneFocus::Right,
-    );
+    detail_lines
 }

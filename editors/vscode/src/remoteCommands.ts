@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
+import { showError } from "./errors";
 import type { RepoClientResolver } from "./extension";
-import { OrdClient, OrdClientError } from "./ordClient";
+import { OrdClient } from "./ordClient";
 import { PrTreeItem, PrTreeProvider } from "./prProvider";
 import { RepoTargetHint, WorkspaceManager } from "./workspaceManager";
 
@@ -10,16 +11,6 @@ export interface RemoteCommandsDeps {
   resolveRepoClient: RepoClientResolver;
   refreshAll: (repoRoot?: string) => void;
   prProvider: PrTreeProvider;
-}
-
-function showError(err: unknown): void {
-  const message =
-    err instanceof OrdClientError
-      ? err.formatForUser()
-      : err instanceof Error
-        ? err.message
-        : String(err);
-  void vscode.window.showErrorMessage(message);
 }
 
 async function withCancellableProgress<T>(

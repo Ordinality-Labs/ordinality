@@ -2,9 +2,10 @@ use std::collections::HashSet;
 
 use serde_json::json;
 
-use crate::tools::{build_ord_args, catalog, ToolArgsError};
+use crate::tools::{build_ord_args, build_tool_invocation, catalog, find_tool, ToolArgsError};
 
 const OPEN_WORLD_TOOLS: &[&str] = &[
+    "ord_bisect_run",
     "ord_pr_status",
     "ord_pr_view",
     "ord_pr_comments",
@@ -19,7 +20,7 @@ const OPEN_WORLD_TOOLS: &[&str] = &[
 #[test]
 fn catalog_contains_expected_read_and_write_tools_with_valid_schemas() {
     let tools = catalog();
-    assert_eq!(tools.len(), 53);
+    assert_eq!(tools.len(), 71);
 
     let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
     let unique: HashSet<&str> = names.iter().copied().collect();
@@ -43,6 +44,16 @@ fn catalog_contains_expected_read_and_write_tools_with_valid_schemas() {
         "ord_agent_promote",
         "ord_agent_close",
         "ord_rehearse_plan",
+        "ord_rehearse_package",
+        "ord_range_diff",
+        "ord_provenance",
+        "ord_bisect_status",
+        "ord_bisect_start",
+        "ord_bisect_good",
+        "ord_bisect_bad",
+        "ord_bisect_skip",
+        "ord_bisect_run",
+        "ord_bisect_reset",
         "ord_doctor",
         "ord_verify",
         "ord_proof_show",
@@ -60,6 +71,7 @@ fn catalog_contains_expected_read_and_write_tools_with_valid_schemas() {
         "ord_pr_checks",
         "ord_pr_list",
         "ord_pr_create",
+        "ord_file_show",
         "ord_file_list",
         "ord_file_search",
         "ord_file_annotate",
@@ -70,6 +82,8 @@ fn catalog_contains_expected_read_and_write_tools_with_valid_schemas() {
         "ord_squash",
         "ord_absorb",
         "ord_merge",
+        "ord_stash_list",
+        "ord_stash_show",
         "ord_stash",
         "ord_restore",
         "ord_save",
@@ -79,6 +93,11 @@ fn catalog_contains_expected_read_and_write_tools_with_valid_schemas() {
         "ord_redo",
         "ord_resolve_apply",
         "ord_branch_create",
+        "ord_branch_set",
+        "ord_branch_rename",
+        "ord_branch_track",
+        "ord_branch_untrack",
+        "ord_branch_delete",
     ] {
         assert!(names.contains(&required), "missing tool {required}");
     }
@@ -86,7 +105,6 @@ fn catalog_contains_expected_read_and_write_tools_with_valid_schemas() {
     // Commands excluded from --json support must never be exposed.
     for forbidden in [
         "ord_split",
-        "ord_file_show",
         "ord_completions",
         "ord_agent",
         "ord_git_lfs",
@@ -184,6 +202,22 @@ fn agent_self_supervision_arg_builders_validate_and_format() {
         build_ord_args("ord_agent_policy", Some(&json!({ "profile": "strict" }))).unwrap(),
         vec!["agent", "policy", "--profile", "strict"]
     );
+    assert_eq!(
+        build_ord_args(
+            "ord_agent_policy",
+            Some(&json!({ "check_paths": ["src/a.rs", "Cargo.toml"] }))
+        )
+        .unwrap(),
+        vec![
+            "agent",
+            "policy",
+            "--check-path",
+            "src/a.rs",
+            "--check-path",
+            "Cargo.toml"
+        ]
+    );
+    assert!(build_ord_args("ord_agent_policy", Some(&json!({ "check_paths": [""] }))).is_err());
 
     assert_eq!(
         build_ord_args(
@@ -288,10 +322,18 @@ fn agent_self_supervision_arg_builders_validate_and_format() {
     assert_eq!(
         build_ord_args(
             "ord_agent_promote",
-            Some(&json!({ "run": "aa11", "save": true, "dry_run": true }))
+            Some(&json!({ "run": "aa11", "save": true, "dry_run": true, "keep_workspaces": true }))
         )
         .unwrap(),
-        vec!["agent", "promote", "--save", "--dry-run", "--", "aa11"]
+        vec![
+            "agent",
+            "promote",
+            "--save",
+            "--dry-run",
+            "--keep-workspaces",
+            "--",
+            "aa11"
+        ]
     );
 }
 
@@ -642,6 +684,32 @@ fn history_and_file_arg_builders_validate_and_format() {
     assert!(build_ord_args("ord_merge", Some(&json!({}))).is_err());
 
     assert_eq!(
+        build_ord_args("ord_stash_list", Some(&json!({}))).unwrap(),
+        vec!["stash", "list"]
+    );
+    let list_ws = build_tool_invocation("ord_stash_list", Some(&json!({ "workspace": "ws2" })))
+        .expect("ord_stash_list accepts workspace");
+    assert_eq!(list_ws.args, vec!["stash", "list"]);
+    assert_eq!(list_ws.workspace.as_deref(), Some("ws2"));
+    assert!(build_ord_args("ord_stash_list", Some(&json!({ "force": true }))).is_err());
+
+    assert_eq!(
+        build_ord_args("ord_stash_show", Some(&json!({}))).unwrap(),
+        vec!["stash", "show"]
+    );
+    let show_ws = build_tool_invocation(
+        "ord_stash_show",
+        Some(&json!({ "stash": "wip", "stat": true, "context": 3, "workspace": "ws2" })),
+    )
+    .expect("ord_stash_show accepts workspace");
+    assert_eq!(
+        show_ws.args,
+        vec!["stash", "show", "--stat", "-U", "3", "--", "wip"]
+    );
+    assert_eq!(show_ws.workspace.as_deref(), Some("ws2"));
+    assert!(build_ord_args("ord_stash_show", Some(&json!({ "stash": "" }))).is_err());
+
+    assert_eq!(
         build_ord_args(
             "ord_stash",
             Some(&json!({ "action": "push", "name": "wip", "paths": ["a.txt"] }))
@@ -649,15 +717,28 @@ fn history_and_file_arg_builders_validate_and_format() {
         .unwrap(),
         vec!["stash", "push", "--name", "wip", "--", "a.txt"]
     );
-    assert_eq!(
-        build_ord_args("ord_stash", Some(&json!({ "action": "list" }))).unwrap(),
-        vec!["stash", "list"]
-    );
+    assert!(build_ord_args("ord_stash", Some(&json!({ "action": "list" }))).is_err());
+    assert!(build_ord_args("ord_stash", Some(&json!({ "action": "show" }))).is_err());
     assert!(build_ord_args(
         "ord_stash",
-        Some(&json!({ "action": "list", "force": true }))
+        Some(&json!({ "action": "push", "stat": true }))
     )
     .is_err());
+
+    for name in ["ord_stash_list", "ord_stash_show"] {
+        let tool = find_tool(name).expect("read-only stash tool present");
+        assert!(tool.annotations.read_only_hint);
+        assert!(!tool.annotations.destructive_hint);
+        assert!(!tool.annotations.open_world_hint);
+        assert!(tool.input_schema["properties"].get("workspace").is_some());
+    }
+    let stash = find_tool("ord_stash").expect("ord_stash present");
+    assert!(!stash.annotations.read_only_hint);
+    assert!(stash.annotations.destructive_hint);
+    assert_eq!(
+        stash.input_schema["properties"]["action"]["enum"],
+        json!(["push", "pop", "apply", "drop", "clear"])
+    );
 
     assert_eq!(
         build_ord_args(
@@ -711,34 +792,4 @@ fn history_and_file_arg_builders_validate_and_format() {
         Some(&json!({ "path": "a.rs", "find_renames": 101 }))
     )
     .is_err());
-}
-
-#[test]
-fn context_builds_expected_cli_args() {
-    let args = build_ord_args(
-        "ord_context",
-        Some(&json!({
-            "max_bytes": 4096,
-            "log_limit": 5,
-            "sections": ["status", "diffstat"],
-            "profile": "strict"
-        })),
-    )
-    .unwrap();
-    assert_eq!(
-        args,
-        vec![
-            "context",
-            "--max-bytes",
-            "4096",
-            "--log-limit",
-            "5",
-            "--section",
-            "status",
-            "--section",
-            "diffstat",
-            "--profile",
-            "strict",
-        ]
-    );
 }

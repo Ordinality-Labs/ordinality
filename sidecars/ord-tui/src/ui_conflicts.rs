@@ -1,7 +1,7 @@
 //! Split-view renderer for `Tab::Conflicts` backed by `ord resolve --list` and `--show` JSON.
 
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::ListItem;
 use ratatui::Frame;
@@ -42,6 +42,7 @@ pub(crate) fn conflict_block_offsets(entry: &ResolveShowEntry) -> Vec<u16> {
 }
 
 pub(crate) fn render_conflicts(frame: &mut Frame<'_>, app: &App, area: Rect) {
+    let theme = &app.theme;
     let panes = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(48), Constraint::Percentage(52)])
@@ -58,7 +59,7 @@ pub(crate) fn render_conflicts(frame: &mut Frame<'_>, app: &App, area: Rect) {
         };
         vec![ListItem::new(Span::styled(
             msg,
-            Style::default().fg(Color::Green),
+            Style::default().fg(theme.success),
         ))]
     } else if filtered.is_empty() {
         vec![ListItem::new("No matching conflicts.")]
@@ -96,7 +97,9 @@ pub(crate) fn render_conflicts(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 ListItem::new(Line::from(vec![
                     Span::styled(
                         format!("[{}] ", sanitize_display(&c.kind)),
-                        Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+                        Style::default()
+                            .fg(theme.error)
+                            .add_modifier(Modifier::BOLD),
                     ),
                     Span::raw(sanitize_display(&c.path)),
                     Span::styled(
@@ -104,7 +107,7 @@ pub(crate) fn render_conflicts(frame: &mut Frame<'_>, app: &App, area: Rect) {
                             " (origin: {}{hunk_tag}; {sides_summary}){multi_tag}{mod_tag}",
                             sanitize_display(c.origin.as_deref().unwrap_or("-")),
                         ),
-                        Style::default().fg(Color::DarkGray),
+                        Style::default().fg(theme.muted),
                     ),
                 ]))
             })
@@ -124,9 +127,33 @@ pub(crate) fn render_conflicts(frame: &mut Frame<'_>, app: &App, area: Rect) {
         panes[0],
         items,
         (!filtered.is_empty()).then_some(app.conflict_selected),
-        pane_block(title, app.focused_pane == PaneFocus::Left),
+        pane_block(title, app.focused_pane == PaneFocus::Left, theme),
     );
 
+    let preview_lines = build_conflict_preview_lines(app, theme);
+
+    let preview_title = if app.is_conflict_preview_loading() {
+        " Conflict Preview [Loading...] "
+    } else {
+        " Conflict Preview "
+    };
+    render_detail_paragraph(
+        frame,
+        app,
+        PaneFocus::Right,
+        panes[1],
+        preview_title,
+        preview_lines,
+        app.conflict_scroll,
+        Some(app.pane_search(Tab::Conflicts)),
+    );
+}
+
+/// Builds all sanitized lines for the `Tab::Conflicts` right-hand preview pane.
+pub(crate) fn build_conflict_preview_lines<'a>(
+    app: &'a App,
+    theme: &crate::theme::Theme,
+) -> Vec<Line<'a>> {
     let mut preview_lines = Vec::new();
     if let Some(entry) = &app.conflict_preview {
         preview_lines.push(Line::from(format!(
@@ -163,7 +190,7 @@ pub(crate) fn render_conflicts(frame: &mut Frame<'_>, app: &App, area: Rect) {
         preview_lines.push(Line::from(Span::styled(
             "Sides:",
             Style::default()
-                .fg(Color::Cyan)
+                .fg(theme.accent)
                 .add_modifier(Modifier::BOLD),
         )));
         if entry.sides.is_empty() {
@@ -183,7 +210,7 @@ pub(crate) fn render_conflicts(frame: &mut Frame<'_>, app: &App, area: Rect) {
             preview_lines.push(Line::from(Span::styled(
                 "Hunks (n/N to select, h to take selected hunk):",
                 Style::default()
-                    .fg(Color::Cyan)
+                    .fg(theme.accent)
                     .add_modifier(Modifier::BOLD),
             )));
             let active_idx = app
@@ -193,7 +220,7 @@ pub(crate) fn render_conflicts(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 let marker = if idx == active_idx { ">" } else { " " };
                 let style = if idx == active_idx {
                     Style::default()
-                        .fg(Color::Yellow)
+                        .fg(theme.warning)
                         .add_modifier(Modifier::BOLD)
                 } else {
                     Style::default()
@@ -214,13 +241,13 @@ pub(crate) fn render_conflicts(frame: &mut Frame<'_>, app: &App, area: Rect) {
         preview_lines.push(Line::from(Span::styled(
             "Preview:",
             Style::default()
-                .fg(Color::Cyan)
+                .fg(theme.accent)
                 .add_modifier(Modifier::BOLD),
         )));
         if entry.preview.trim().is_empty() {
             preview_lines.push(Line::from(Span::styled(
                 "  (no inline preview available)",
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(theme.muted),
             )));
         } else {
             for raw_line in entry.preview.lines() {
@@ -233,12 +260,12 @@ pub(crate) fn render_conflicts(frame: &mut Frame<'_>, app: &App, area: Rect) {
                     || raw_line.starts_with("-------")
                 {
                     Style::default()
-                        .fg(Color::Yellow)
+                        .fg(theme.warning)
                         .add_modifier(Modifier::BOLD)
                 } else if raw_line.starts_with('+') {
-                    Style::default().fg(Color::Green)
+                    Style::default().fg(theme.diff_added)
                 } else if raw_line.starts_with('-') {
-                    Style::default().fg(Color::Red)
+                    Style::default().fg(theme.diff_deleted)
                 } else {
                     Style::default()
                 };
@@ -257,18 +284,5 @@ pub(crate) fn render_conflicts(frame: &mut Frame<'_>, app: &App, area: Rect) {
             "Select a conflict or press Enter to load preview.",
         ));
     }
-
-    let preview_title = if app.is_conflict_preview_loading() {
-        " Conflict Preview [Loading...] "
-    } else {
-        " Conflict Preview "
-    };
-    render_detail_paragraph(
-        frame,
-        panes[1],
-        preview_title,
-        preview_lines,
-        app.conflict_scroll,
-        app.focused_pane == PaneFocus::Right,
-    );
+    preview_lines
 }

@@ -29,8 +29,6 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io;
 
-use clap::Args;
-
 use pqvcs_kernel::crypto::{KeyId, PublicKey};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitId, GitSyncRecord};
@@ -62,6 +60,7 @@ use crate::json;
 use crate::repo::{LockMode, Repo};
 use crate::trust::TrustStore;
 use crate::wc::tree::TreeCache;
+pub use signatures::VerifyArgs;
 
 /// Largest signer file read. A composite public key file is about 2.7 KB.
 const MAX_SIGNER_FILE_LEN: u64 = 16 * 1024;
@@ -117,26 +116,6 @@ pub struct Summary {
     pub report: ReadReport,
 }
 
-/// Arguments of `ord verify`.
-#[derive(Debug, Args)]
-pub struct VerifyArgs {
-    /// Fail with exit code 1 if any verified device signer or agent delegator is not locally trusted.
-    #[arg(long = "trusted-only")]
-    pub trusted_only: bool,
-    /// Evaluate only the repository-local trust store without loading the user-global key store.
-    #[arg(long = "local-trust-only")]
-    pub local_trust_only: bool,
-    /// Salvage a verified operation-log prefix when a mid-file oplog frame is corrupt.
-    #[arg(long)]
-    pub repair: bool,
-    /// Preview what `ord verify --repair` would do without modifying `.ord/` or the working copy.
-    #[arg(short = 'n', long, requires = "repair")]
-    pub dry_run: bool,
-    /// Apply `ord verify --repair` without asking for interactive confirmation.
-    #[arg(long, requires = "repair")]
-    pub yes: bool,
-}
-
 /// Checks the repository under the read lock, without a Snapshot, and prints the summary (Req 16).
 pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.repair {
@@ -152,9 +131,7 @@ pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     if let Some(warning) = tail_warning(&summary.report).filter(|_| !ctx.is_json()) {
         ctx.write_warning(&warning);
     }
-    if args.trusted_only {
-        signatures::enforce_trusted_only(&summary)?;
-    }
+    signatures::enforce_trust_policy(&summary, args.trusted_only, args.fail_on_revoked)?;
     if ctx.is_json() {
         json::print_success_stream(ctx, "verify", |w| write_summary_json(w, &summary))?;
     } else {
@@ -601,16 +578,10 @@ impl<'a> Verify<'a> {
             .verify_delegations_batch(&delegation_inputs)
             .into_iter();
 
-        // Pass 1c: run post-delegation scope/window checks and collect surviving chains in order.
-        struct SurvivingChain<'o> {
-            signer: KeyId,
-            key: PublicKey,
-            borrowed_ops: Vec<BorrowedLocalOp<'o>>,
-        }
-
         let mut signers = Vec::with_capacity(slots.len());
         let mut agent_delegations = HashMap::new();
-        let mut surviving_chains: Vec<SurvivingChain<'_>> = Vec::with_capacity(slots.len());
+        let mut surviving_chains: Vec<(KeyId, PublicKey, Vec<BorrowedLocalOp<'_>>)> =
+            Vec::with_capacity(slots.len());
 
         for slot in slots {
             match slot {
@@ -628,11 +599,7 @@ impl<'a> Verify<'a> {
                             })
                         })
                         .collect();
-                    surviving_chains.push(SurvivingChain {
-                        signer,
-                        key,
-                        borrowed_ops,
-                    });
+                    surviving_chains.push((signer, key, borrowed_ops));
                     signers.push(VerifiedSigner {
                         key_id: signer,
                         kind: SignerKind::Device,
@@ -683,11 +650,7 @@ impl<'a> Verify<'a> {
                             })
                         })
                         .collect();
-                    surviving_chains.push(SurvivingChain {
-                        signer,
-                        key,
-                        borrowed_ops,
-                    });
+                    surviving_chains.push((signer, key, borrowed_ops));
                     signers.push(VerifiedSigner {
                         key_id: signer,
                         kind: SignerKind::Agent { run },
@@ -702,19 +665,7 @@ impl<'a> Verify<'a> {
         }
 
         // Pass 2: verify all surviving device and agent signer chains in one batched call.
-        let op_batches: Vec<(&[BorrowedLocalOp<'_>], &PublicKey)> = surviving_chains
-            .iter()
-            .map(|chain| (chain.borrowed_ops.as_slice(), &chain.key))
-            .collect();
-        let batch_results = verifier.verify_local_ops_batches_decoded(&op_batches);
-
-        for (chain, result) in surviving_chains.iter().zip(batch_results) {
-            if let Err((position, err)) = result
-                && let Some(group) = groups.get(&chain.signer)
-            {
-                self.report_chain_failure(ops, group, &chain.key, position, err);
-            }
-        }
+        checkpoint::verify_signer_chains(self, &verifier, ops, &groups, &surviving_chains)?;
 
         Ok((signers, agent_delegations))
     }
@@ -836,6 +787,11 @@ impl<'a> Verify<'a> {
         let mut positions: HashMap<&ObjectId, usize> = HashMap::new();
         // Per Run_ID: started, ended, closed.
         let mut runs: HashMap<Vec<u8>, (bool, bool, bool)> = HashMap::new();
+        let ckpt_state = checkpoint::load_checkpoint_state(self.repo, ops)
+            .ok()
+            .and_then(Result::ok)
+            .flatten();
+        let ckpt_seed = checkpoint::CheckpointChainSeed::from_state(ckpt_state.as_ref(), &mut runs);
         let mut previous: Option<&Op> = None;
         for (k, op) in ops.iter().enumerate().take(self.limit(ops.len())) {
             if let Err(reason) = shape(op, k) {
@@ -872,26 +828,30 @@ impl<'a> Verify<'a> {
             let target = second
                 .and_then(|s| positions.get(s))
                 .and_then(|&p| ops.get(p));
-            if second.is_some() && target.is_none() {
+            let target_type = target
+                .map(|t| t.rec.operation_type)
+                .or_else(|| second.and_then(|s| ckpt_seed.op_type(s)));
+            if second.is_some() && target_type.is_none() {
                 self.fail(k, "the operation's second input names no earlier operation");
                 return;
             }
-            let target_run = target.filter(|t| t.rec.operation_type == op_type::RUN_START);
+            let target_run_id = target
+                .filter(|t| t.rec.operation_type == op_type::RUN_START)
+                .and_then(|t| t.rec.agent_run.as_ref())
+                .or_else(|| second.and_then(|s| ckpt_seed.run_id(s)));
             match rec.operation_type {
-                op_type::UNDO_RUN if target_run.is_none() => {
+                op_type::UNDO_RUN if target_type != Some(op_type::RUN_START) => {
                     self.fail(k, "undo by agent run doesn't name a run start operation");
                     return;
                 }
                 op_type::STASH_POP | op_type::STASH_DROP
-                    if !target.is_some_and(|t| t.rec.operation_type == op_type::STASH_PUSH) =>
+                    if target_type != Some(op_type::STASH_PUSH) =>
                 {
                     self.fail(k, "stash operation doesn't name an earlier stash push");
                     return;
                 }
                 op_type::RUN_CLOSED => {
-                    let state = target_run
-                        .and_then(|t| t.rec.agent_run.as_ref())
-                        .and_then(|r| runs.get_mut(r));
+                    let state = target_run_id.and_then(|r| runs.get_mut(r));
                     match state {
                         Some(s) if !s.1 && !s.2 => s.2 = true,
                         _ => {
@@ -939,6 +899,14 @@ impl<'a> Verify<'a> {
         };
         let mut mapping = Mapping::empty();
         let mut claims: HashMap<GitId, ObjectId> = HashMap::new();
+        let seeded = checkpoint::seed_bridge_from_checkpoint(
+            self,
+            ops,
+            walk,
+            &mut expected_format,
+            &mut mapping,
+            &mut claims,
+        )?;
         let mut reachable_commits: HashMap<usize, Vec<&ObjectId>> = HashMap::new();
         for (position, commit_id) in &walk.git_commits {
             reachable_commits
@@ -1011,7 +979,7 @@ impl<'a> Verify<'a> {
             }
             if let Some(extra) = reachable_commits.get(&k) {
                 for commit_id in extra {
-                    if in_sync.contains(commit_id) {
+                    if in_sync.contains(commit_id) || (k == 0 && seeded.contains(*commit_id)) {
                         continue;
                     }
                     let Some(commit) = walk.git_commit_records.get(*commit_id) else {
@@ -1098,7 +1066,7 @@ fn shape(op: &Op, position: usize) -> Result<(), String> {
     let t = rec.operation_type;
     // (inputs, (min_created, max_created), signer: Some(true) agent only, Some(false) device only)
     let (inputs, (min_created, max_created), agent) = match t {
-        op_type::INIT => (0, (1, Some(1)), Some(false)),
+        op_type::INIT | op_type::CHECKPOINT => (0, (1, Some(1)), Some(false)),
         op_type::RESTORE | op_type::RESCUE | op_type::GIT_IMPORT | op_type::GIT_EXPORT => {
             (1, (1, Some(1)), None)
         }
@@ -1115,8 +1083,8 @@ fn shape(op: &Op, position: usize) -> Result<(), String> {
         op_type::WORKSPACE => (1, (0, Some(1)), None),
         _ => return Err(format!("unknown operation type {t}")),
     };
-    if (position == 0) != (t == op_type::INIT) {
-        return Err("init must be the first operation, and only the first".into());
+    if (position == 0) != matches!(t, op_type::INIT | op_type::CHECKPOINT) {
+        return Err(checkpoint::root_position_error(t, position).into());
     }
     if rec.inputs.len() != inputs {
         return Err(format!("operation type {t} has the wrong number of inputs"));
@@ -1149,6 +1117,7 @@ fn shape(op: &Op, position: usize) -> Result<(), String> {
     Ok(())
 }
 
+mod checkpoint;
 mod signatures;
 mod walk;
 use walk::Walk;

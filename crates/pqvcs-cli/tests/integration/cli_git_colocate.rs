@@ -1,6 +1,7 @@
 //! CLI examples for Git discovery, colocation and non-interference.
 
 use std::env;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::PathBuf;
 
@@ -285,15 +286,7 @@ mod tests {
         assert_eq!(working.tree, parent.tree);
     }
 
-    #[test]
-    fn old_git_override_disables_colocation_with_one_warning() {
-        let ord = OrdHarness::shared("colocate-old-git");
-        let probe = GitProbe::new(&ord);
-        let mut init = probe.command(&ord, &["init"]);
-        init.env("TEST_GIT_MODE", "old")
-            .env("PATH", env::var_os("PATH").unwrap());
-        let out = ok(init);
-        let stdout = String::from_utf8_lossy(&out.stdout);
+    fn assert_init_without_git_stdout(stdout: &str) {
         assert!(
             stdout.starts_with("initialized ord repository at "),
             "{stdout}"
@@ -306,6 +299,19 @@ mod tests {
             stdout.contains("next: ord status, ord save -m \"<message>\", ord agent -- <cmd>, ord proof create, ord verify\n"),
             "{stdout}"
         );
+    }
+
+    #[test]
+    fn old_git_override_disables_colocation_with_one_warning() {
+        let ord = OrdHarness::shared("colocate-old-git");
+        let probe = GitProbe::new_isolated(&ord);
+        let path = env::var_os("PATH").unwrap();
+        let env = [
+            ("TEST_GIT_MODE", Some(OsStr::new("old"))),
+            ("PATH", Some(&*path)),
+        ];
+        let out = probe.ok_in_process_with_env(&ord, &["init"], &env);
+        assert_init_without_git_stdout(&String::from_utf8_lossy(&out.stdout));
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(stderr.matches("git older than 2.34").count(), 1, "{stderr}");
         assert!(stderr.contains("ord git colocate"), "{stderr}");
@@ -324,19 +330,7 @@ mod tests {
         let env = [("ORD_GIT", Some(missing.as_os_str()))];
         let out = run_ord_in_process_with_env(&ord, &ord.work(), ["init"], &env);
         assert!(out.status.success(), "{out:?}");
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(
-            stdout.starts_with("initialized ord repository at "),
-            "{stdout}"
-        );
-        assert!(
-            stdout.contains("git colocation: off (git unavailable)\n"),
-            "{stdout}"
-        );
-        assert!(
-            stdout.contains("next: ord status, ord save -m \"<message>\", ord agent -- <cmd>, ord proof create, ord verify\n"),
-            "{stdout}"
-        );
+        assert_init_without_git_stdout(&String::from_utf8_lossy(&out.stdout));
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(stderr.matches("git not found").count(), 1, "{stderr}");
         assert!(stderr.contains("ord git colocate"), "{stderr}");
@@ -352,12 +346,19 @@ mod tests {
         let probe = GitProbe::new(&ord);
         let wrong_git = ord.dir().join("wrong-git");
         let wrong_index = ord.dir().join("wrong-index");
-        let mut init = probe.command(&ord, &["init"]);
-        init.env("TEST_GIT_MODE", "env")
-            .env("GIT_DIR", &wrong_git)
-            .env("GIT_INDEX_FILE", &wrong_index)
-            .env("ORD_AGENT_KEY", "test sentinel, not a key");
-        ok(init);
+        probe.ok_in_process_with_env(
+            &ord,
+            &["init"],
+            &[
+                ("TEST_GIT_MODE", Some(OsStr::new("env"))),
+                ("GIT_DIR", Some(wrong_git.as_os_str())),
+                ("GIT_INDEX_FILE", Some(wrong_index.as_os_str())),
+                (
+                    "ORD_AGENT_KEY",
+                    Some(OsStr::new("test sentinel, not a key")),
+                ),
+            ],
+        );
         let starts = probe.starts();
         assert!(starts.lines().any(|verb| verb == "config"), "{starts}");
         assert!(!starts.contains("environment leaked"), "{starts}");
@@ -372,9 +373,8 @@ mod tests {
         let probe = GitProbe::new(&ord);
         let dot_git = ord.work().join(".git");
         let before = tree(&dot_git);
-        let mut save = probe.command(&ord, &["save", "--allow-empty"]);
-        save.env("TEST_GIT_MODE", "unsafe");
-        let out = ok(save);
+        let env = [("TEST_GIT_MODE", Some(OsStr::new("unsafe")))];
+        let out = probe.ok_in_process_with_env(&ord, &["save", "--allow-empty"], &env);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(
             stderr.matches("detected dubious ownership").count(),
@@ -430,12 +430,12 @@ mod tests {
     #[test]
     fn version_cache_is_reused_during_a_later_export() {
         let ord = OrdHarness::shared("colocate-version-cache");
-        let probe = GitProbe::new(&ord);
-        ok(probe.command(&ord, &["init"]));
+        let probe = GitProbe::new_isolated(&ord);
+        probe.ok_in_process(&ord, &["init"]);
         assert!(probe.starts().lines().any(|verb| verb == "version"));
         let ic = git_ignorecase(&ord);
         probe.clear();
-        ok(probe.command(&ord, &["save", "--allow-empty"]));
+        probe.ok_in_process(&ord, &["save", "--allow-empty"]);
         let starts = probe.starts();
         assert!(!starts.lines().any(|verb| verb == "version"), "{starts}");
         assert!(ic || starts.is_empty(), "{starts}");
@@ -923,7 +923,7 @@ mod tests {
         use pqvcs_cli::test_env::EnvGuard;
         use pqvcs_keystore::KeyStore;
 
-        let ord = OrdHarness::new("colocate-git-core-editor");
+        let ord = OrdHarness::shared("colocate-git-core-editor");
         pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["init"]);
 
         // Remove any config-cache written by `ord init` to verify read-only editor lookup.
@@ -955,15 +955,7 @@ mod tests {
         let key_store = KeyStore::file(ord.key_dir());
         let args = SaveArgs {
             message: Default::default(),
-            include: Vec::new(),
-            allow_empty: false,
-            no_verify: false,
-            amend: false,
-            no_rebase: false,
-            verbose: false,
-            patch: false,
-            dry_run: false,
-            paths: Vec::new(),
+            ..Default::default()
         };
         let run_save = || {
             let mut env = EnvGuard::new();

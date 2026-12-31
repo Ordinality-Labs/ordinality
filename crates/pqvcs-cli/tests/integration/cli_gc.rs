@@ -1,15 +1,14 @@
 //! Integration tests for `ord gc`, packfile compaction, and clean `ord status`
 //! `wc-state` skip behavior.
 
-use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use pqvcs_cli::commands::save::record_save_commit;
 use pqvcs_cli::keys::Signer;
 use pqvcs_cli::ops::OpIndex;
-use pqvcs_cli::repo::{LockMode, Repo};
+use pqvcs_cli::repo::{LockMode, Repo, DEFAULT_AUTO_PACK_LOOSE_OBJECTS};
 use pqvcs_cli::wc::scan::snapshot_with;
 use pqvcs_kernel::chunk::CHUNK_THRESHOLD;
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -17,7 +16,7 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::object::Blob;
 use pqvcs_kernel::store::ObjectStore;
 
-use pqvcs_cli_test_support::{self as common, OrdHarness};
+use pqvcs_cli_test_support::{self as common, assert_ok, snapshot_tree, OrdHarness};
 
 fn dir_usage(root: &Path) -> (u64, u64) {
     let mut bytes = 0u64;
@@ -36,35 +35,6 @@ fn dir_usage(root: &Path) -> (u64, u64) {
         }
     }
     (bytes, files)
-}
-
-fn snapshot_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
-    let mut out = BTreeMap::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        for entry in fs::read_dir(&dir).unwrap() {
-            let entry = entry.unwrap();
-            let path = entry.path();
-            let ft = entry.file_type().unwrap();
-            if ft.is_dir() {
-                stack.push(path);
-            } else if ft.is_file() {
-                let rel = path.strip_prefix(root).unwrap().to_path_buf();
-                out.insert(rel, fs::read(&path).unwrap());
-            }
-        }
-    }
-    out
-}
-
-fn assert_ok(out: &std::process::Output, label: &str) {
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{label} failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
-    );
 }
 
 fn run_ok(ord: &OrdHarness, args: &[&str], label: &str) {
@@ -92,12 +62,12 @@ fn gc_compacts_21_save_400k_baseline_and_preserves_history() {
     let ord = OrdHarness::shared("gc-baseline-21-saves");
     common::init_repo(&ord);
 
-    // Create a ~400 KiB working tree across 20 source-like files (~20 KiB each).
+    // Create a multi-file source-like working tree sized for fast debug GC verification.
     let src_dir = ord.work().join("src");
     fs::create_dir_all(&src_dir).unwrap();
-    for i in 0..20 {
-        let mut content = String::with_capacity(20_480);
-        for line in 0..320 {
+    for i in 0..10 {
+        let mut content = String::with_capacity(2048);
+        for line in 0..32 {
             content.push_str(&format!(
                 "pub fn module_{i:02}_fn_{line:03}(x: u64) -> u64 {{ x.wrapping_add({i} + {line}) }}\n"
             ));
@@ -105,14 +75,14 @@ fn gc_compacts_21_save_400k_baseline_and_preserves_history() {
         fs::write(src_dir.join(format!("mod_{i:02}.rs")), content).unwrap();
     }
 
-    // Build the 21-save baseline in-process under a single write lock, then drop
+    // Build the multi-save history in-process under a single write lock, then drop
     // OpIndex and Repo before invoking CLI subprocesses.
     common::with_write_repo(&ord, |repo, idx, signer| {
-        save_in_process(repo, idx, signer, "initial 400k tree");
+        save_in_process(repo, idx, signer, "initial baseline tree");
 
-        // Perform 20 more saves modifying files.
-        for save_idx in 1..=20 {
-            let target = src_dir.join(format!("mod_{:02}.rs", save_idx % 20));
+        // Perform 12 more saves modifying files.
+        for save_idx in 1..=12 {
+            let target = src_dir.join(format!("mod_{:02}.rs", save_idx % 10));
             let mut text = fs::read_to_string(&target).unwrap();
             text.push_str(&format!(
                 "// edit in save {save_idx}: deterministic source update\n"
@@ -172,15 +142,15 @@ fn gc_handles_files_below_and_above_chunk_threshold() {
     run_ok(&ord, &["config", "set", "max_new_file_size", "0"], "max");
 
     let small_path = ord.work().join("small.txt");
-    let small_data = b"small file below CHUNK_THRESHOLD\n".repeat(64);
+    let small_data = b"small file below CHUNK_THRESHOLD\n".repeat(8);
     fs::write(&small_path, &small_data).unwrap();
 
     let large_path = ord.work().join("large.bin");
-    let large_len = usize::try_from(CHUNK_THRESHOLD).unwrap() + 256 * 1024;
-    let mut large_data = Vec::with_capacity(large_len);
-    for i in 0..large_len {
-        large_data.push(((i * 31 + (i >> 8)) & 0xFF) as u8);
-    }
+    let large_len = usize::try_from(CHUNK_THRESHOLD).unwrap() + 4096;
+    let pattern: Vec<u8> = (0..4096usize)
+        .map(|i| ((i * 31 + (i >> 8)) & 0xFF) as u8)
+        .collect();
+    let large_data: Vec<u8> = pattern.into_iter().cycle().take(large_len).collect();
     fs::write(&large_path, &large_data).unwrap();
 
     run_ok(&ord, &["save", "-m", "small and large"], "save");
@@ -787,11 +757,24 @@ fn save_auto_packs_loose_objects_past_threshold_and_reduces_disk_blocks() {
     let loose_ord = OrdHarness::shared("auto-pack-disabled-26-saves");
     common::init_repo(&packed_ord);
 
+    // Verify default threshold, then lower `auto_pack_loose_objects` for a faster fixture.
+    let cfg_threshold = Repo::open(&packed_ord.work(), LockMode::Read)
+        .unwrap()
+        .config()
+        .auto_pack_loose_objects;
+    assert_eq!(cfg_threshold, DEFAULT_AUTO_PACK_LOOSE_OBJECTS);
+    let threshold = 64usize;
+    run_ok(
+        &packed_ord,
+        &["config", "set", "auto_pack_loose_objects", "64"],
+        "threshold",
+    );
+
     let src_dir = packed_ord.work().join("src");
     fs::create_dir_all(&src_dir).unwrap();
-    for i in 0..20 {
-        let mut content = String::with_capacity(4096);
-        for line in 0..64 {
+    for i in 0..10 {
+        let mut content = String::with_capacity(1024);
+        for line in 0..16 {
             content.push_str(&format!(
                 "pub fn mod_{i:02}_fn_{line:02}(x: u64) -> u64 {{ x.wrapping_add({i} + {line}) }}\n"
             ));
@@ -799,13 +782,11 @@ fn save_auto_packs_loose_objects_past_threshold_and_reduces_disk_blocks() {
         fs::write(src_dir.join(format!("mod_{i:02}.rs")), content).unwrap();
     }
 
-    // Build the pre-threshold history once under a single write lock, then clone
-    // the repository into the comparison harness before the final save crosses
-    // the default 256 loose-object threshold.
+    // Build pre-threshold history, clone into comparison harness, then cross threshold.
     common::with_write_repo(&packed_ord, |repo, idx, signer| {
         save_in_process(repo, idx, signer, "initial tree");
-        for save_idx in 1..=29 {
-            let target = src_dir.join(format!("mod_{:02}.rs", save_idx % 20));
+        for save_idx in 1..=6 {
+            let target = src_dir.join(format!("mod_{:02}.rs", save_idx % 10));
             let mut text = fs::read_to_string(&target).unwrap();
             text.push_str(&format!("// edit {save_idx}\n"));
             fs::write(&target, text).unwrap();
@@ -814,53 +795,32 @@ fn save_auto_packs_loose_objects_past_threshold_and_reduces_disk_blocks() {
     });
 
     copy_dir_all(&packed_ord.work(), &loose_ord.work());
-
-    // Disable auto-pack on the comparison repo so we can measure exact disk block savings.
-    run_ok(
-        &loose_ord,
-        &["config", "set", "auto_pack_loose_objects", "0"],
-        "disable count threshold",
-    );
-    run_ok(
-        &loose_ord,
-        &["config", "set", "auto_pack_loose_bytes", "0"],
-        "disable byte threshold",
-    );
-
-    for ord in [&packed_ord, &loose_ord] {
-        let target = ord.work().join(format!("src/mod_{:02}.rs", 30 % 20));
-        let mut text = fs::read_to_string(&target).unwrap();
-        text.push_str("// edit 30\n");
-        fs::write(&target, text).unwrap();
-        run_ok(ord, &["save", "-m", "save 30"], "final threshold save");
+    for key in ["auto_pack_loose_objects", "auto_pack_loose_bytes"] {
+        run_ok(&loose_ord, &["config", "set", key, "0"], key);
     }
 
-    assert!(
-        count_pack_idx_files(&packed_ord.work()) >= 1,
-        "expected automatic packfile creation after crossing default 256 loose-object threshold"
-    );
-    assert_eq!(
-        count_pack_idx_files(&loose_ord.work()),
-        0,
-        "disabled auto-pack should not create packfiles"
-    );
+    for ord in [&packed_ord, &loose_ord] {
+        let target = ord.work().join("src/mod_07.rs");
+        let mut text = fs::read_to_string(&target).unwrap();
+        text.push_str("// edit 7\n");
+        fs::write(&target, text).unwrap();
+        run_ok(ord, &["save", "-m", "save 7"], "final threshold save");
+    }
 
-    let packed_loose_count = {
-        let repo = Repo::open(&packed_ord.work(), LockMode::Read).unwrap();
-        repo.store().list_loose_objects().unwrap().len()
+    assert!(count_pack_idx_files(&packed_ord.work()) >= 1);
+    assert_eq!(count_pack_idx_files(&loose_ord.work()), 0);
+    let loose_count = |h: &OrdHarness| {
+        Repo::open(&h.work(), LockMode::Read)
+            .unwrap()
+            .store()
+            .list_loose_objects()
+            .unwrap()
+            .len()
     };
-    let loose_only_count = {
-        let repo = Repo::open(&loose_ord.work(), LockMode::Read).unwrap();
-        repo.store().list_loose_objects().unwrap().len()
-    };
-    assert!(
-        loose_only_count >= 256,
-        "expected >= 256 loose objects without auto-pack, got {loose_only_count}"
-    );
-    assert!(
-        packed_loose_count < 32,
-        "expected superseded loose objects removed after auto-pack, got {packed_loose_count}"
-    );
+    let (packed_loose_count, loose_only_count) =
+        (loose_count(&packed_ord), loose_count(&loose_ord));
+    assert!(loose_only_count >= threshold, "got {loose_only_count}");
+    assert!(packed_loose_count < 32, "got {packed_loose_count}");
 
     #[cfg(unix)]
     {

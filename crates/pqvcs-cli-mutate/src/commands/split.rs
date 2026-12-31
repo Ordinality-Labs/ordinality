@@ -7,7 +7,6 @@ use std::collections::HashMap;
 use std::io::{self, BufRead};
 use std::path::PathBuf;
 
-use clap::Args;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -15,12 +14,13 @@ use pqvcs_kernel::history::{Change, ChangeId, ConflictOrigin, View};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
-use super::editor::resolve_editor_for_repo;
+use super::editor::resolve_interactive_editor_for_repo;
 use super::file_diff::hunk_select::{
     build_candidates, materialize_selected_tree, prompt_select_hunks, HunkSelection,
 };
+use super::file_diff::hunk_spec::{render_selection_diff_preview, select_tree_hunks};
 use super::integrate::{
-    dedup_preserving_order, descendants_of_target_cached, ensure_no_existing_conflicts,
+    dedup_preserving_order, descendants_of_target_in_repo_cached, ensure_no_existing_conflicts,
     load_change, load_change_cached, load_current_view, parents_tree, replay_revision_with_cache,
     resolve_single, rev_prefix, topo_sort_cached,
 };
@@ -40,30 +40,23 @@ use crate::wc::tree::TreeCache;
 use pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled;
 
 /// Arguments of `ord split`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct SplitArgs {
     /// Revision to split (default `@`).
-    #[arg(short = 'r', long = "revision", value_name = "REV")]
     pub revision: Option<String>,
     /// Description for the first split revision.
-    #[arg(short = 'm', long = "message", value_name = "TEXT")]
     pub message: Option<String>,
     /// Allow split during an active Git operation (overrides the Git-operation guard).
-    #[arg(long)]
     pub force: bool,
     /// Interactively select hunks for the first revision (alias: `-i`/`--interactive`).
-    #[arg(
-        short = 'p',
-        long = "patch",
-        short_alias = 'i',
-        visible_alias = "interactive"
-    )]
     pub patch: bool,
+    /// Non-interactively select hunks (`<path>:<indices>`, e.g. `src/lib.rs:1,3` or `1-2`).
+    pub hunks: Vec<String>,
+    /// Expected target revision tree hash (or prefix); fails with refresh hint if stale.
+    pub expected_tree: Option<String>,
     /// Show what split would change without modifying the repository or working copy.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Paths to place in the first revision (remaining changes go into the second revision).
-    #[arg(value_name = "PATH")]
     pub paths: Vec<PathBuf>,
 }
 
@@ -159,7 +152,13 @@ fn split_with_terminal_and_input(
                     "no changes to split in this revision".to_owned(),
                 ));
             }
-            let editor = resolve_editor_for_repo(&repo);
+            let editor = resolve_interactive_editor_for_repo(
+                &repo,
+                ctx,
+                is_terminal,
+                "ord split -p/--patch",
+                "omit '-p'/'--patch' or pass explicit file paths to split non-interactively",
+            );
             (candidates, target_change.tree, editor)
         };
         // `repo` and its read lock are dropped before interactive hunk prompting.
@@ -223,9 +222,10 @@ fn compute_split(
     interactive: Option<&(HunkSelection, ObjectId)>,
     dry_run: bool,
 ) -> Result<ReshapePlan, CliError> {
-    if interactive.is_none() && repo_paths.is_empty() {
+    if interactive.is_none() && args.hunks.is_empty() && repo_paths.is_empty() {
         return Err(CliError::Integrate(
-            "split requires at least one path to place in the first revision".to_owned(),
+            "split requires at least one path or --hunk specification to place in the first revision"
+                .to_owned(),
         ));
     }
 
@@ -241,7 +241,8 @@ fn compute_split(
     cache.load_local_stats(repo);
     ensure_no_existing_conflicts(&mut cache, &target_id, &target_change, active_wc, "split")?;
 
-    let descendants = descendants_of_target_cached(store, view, &target_id, &mut changes)?;
+    let descendants =
+        descendants_of_target_in_repo_cached(repo, store, view, &target_id, &mut changes)?;
     let desc_order = topo_sort_cached(store, &descendants, &mut changes)?;
     for desc_id in &desc_order {
         let desc_change = load_change_cached(store, desc_id, &mut changes)?;
@@ -256,6 +257,8 @@ fn compute_split(
     )?
     .tree;
 
+    let has_hunk_selection = interactive.is_some() || !args.hunks.is_empty();
+    let mut preview_diff = None;
     let first_tree = if let Some((selection, expected_target_tree)) = interactive {
         if target_change.tree != *expected_target_tree {
             return Err(CliError::Integrate(
@@ -264,6 +267,21 @@ fn compute_split(
             ));
         }
         materialize_selected_tree(&mut cache, store, hash_alg, &parent_tree, selection)?
+    } else if !args.hunks.is_empty() {
+        let selection = select_tree_hunks(
+            store,
+            &parent_tree,
+            &target_change.tree,
+            repo_paths,
+            repo.config().name_folding(),
+            &args.hunks,
+            args.expected_tree.as_deref(),
+            "no hunks selected for the first revision",
+        )?;
+        if dry_run {
+            preview_diff = Some(render_selection_diff_preview(&selection));
+        }
+        materialize_selected_tree(&mut cache, store, hash_alg, &parent_tree, &selection)?
     } else {
         let folding = repo.config().name_folding();
         let mut resolved = Vec::with_capacity(repo_paths.len());
@@ -280,7 +298,7 @@ fn compute_split(
     };
     if first_tree == parent_tree {
         return Err(CliError::Integrate(
-            if interactive.is_some() {
+            if has_hunk_selection {
                 "no hunks selected for the first revision"
             } else {
                 "selected paths have no changes in this revision"
@@ -290,7 +308,7 @@ fn compute_split(
     }
     if first_tree == target_change.tree {
         return Err(CliError::Integrate(
-            if interactive.is_some() {
+            if has_hunk_selection {
                 "selected hunks cover all changes in this revision; nothing remains for the second revision"
             } else {
                 "selected paths cover all changes in this revision; nothing remains for the second revision"
@@ -382,5 +400,74 @@ fn compute_split(
         created,
         summary,
         conflicted_revs,
+        preview_diff,
     })
+}
+
+impl clap::Args for SplitArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("revision")
+                .short('r')
+                .long("revision")
+                .value_name("REV")
+                .help("Revision to split (default `@`)"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("message")
+                .short('m')
+                .long("message")
+                .value_name("TEXT")
+                .help("Description for the first split revision"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("force")
+                .long("force")
+                .help(
+                "Allow split during an active Git operation (overrides the Git-operation guard)",
+            ),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("patch").short('p').long("patch").conflicts_with("hunks").visible_alias("interactive").short_alias('i').help("Interactively select hunks for the first revision (alias: `-i`/`--interactive`)"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::strings("hunks").long("hunk").action(clap::ArgAction::Append).value_name("SPEC").help("Non-interactively select hunks (`<path>:<indices>`, e.g. `src/lib.rs:1,3` or `1-2`)"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::string("expected_tree").long("expected-tree").value_name("TREE").help("Expected target revision tree hash (or prefix); fails with refresh hint if stale"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("dry_run")
+                .short('n')
+                .long("dry-run")
+                .help(
+                    "Show what split would change without modifying the repository or working copy",
+                ),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::paths("paths").num_args(0..).value_name("PATH").help("Paths to place in the first revision (remaining changes go into the second revision)"));
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for SplitArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            revision: pqvcs_cli_runtime::cli_args::take_opt(matches, "revision")?,
+            message: pqvcs_cli_runtime::cli_args::take_opt(matches, "message")?,
+            force: pqvcs_cli_runtime::cli_args::take_flag(matches, "force"),
+            patch: pqvcs_cli_runtime::cli_args::take_flag(matches, "patch"),
+            hunks: pqvcs_cli_runtime::cli_args::take_vec(matches, "hunks")?,
+            expected_tree: pqvcs_cli_runtime::cli_args::take_opt(matches, "expected_tree")?,
+            dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
+            paths: pqvcs_cli_runtime::cli_args::take_vec(matches, "paths")?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }

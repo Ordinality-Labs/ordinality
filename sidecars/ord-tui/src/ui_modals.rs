@@ -3,15 +3,17 @@
 use std::cell::Cell;
 
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::Frame;
 
 use crate::app::App;
 use crate::app_mouse::LayoutCache;
+use crate::keymap::Keymap;
 use crate::modal::{ActiveModal, ConfirmModal, LoadingModal, PickerModal, TextPromptModal};
 use crate::sanitize::sanitize_display;
+use crate::theme::Theme;
 
 const SPINNER_FRAMES: [&str; 4] = ["|", "/", "-", "\\"];
 
@@ -62,7 +64,15 @@ fn render_modal_shell(
 pub fn render_modal(frame: &mut Frame<'_>, modal: &ActiveModal, spinner_tick: u64) {
     let picker_offset = Cell::new(0);
     let mut cache = LayoutCache::default();
-    render_modal_with_cache(frame, modal, spinner_tick, &picker_offset, &mut cache);
+    let theme = Theme::dark();
+    render_modal_with_cache(
+        frame,
+        modal,
+        spinner_tick,
+        &picker_offset,
+        &mut cache,
+        &theme,
+    );
 }
 
 pub(crate) fn render_modal_with_cache(
@@ -71,12 +81,17 @@ pub(crate) fn render_modal_with_cache(
     spinner_tick: u64,
     picker_offset: &Cell<usize>,
     cache: &mut LayoutCache,
+    theme: &Theme,
 ) {
     match modal {
-        ActiveModal::Loading(loading) => render_loading_modal(frame, loading, spinner_tick, cache),
-        ActiveModal::TextPrompt(prompt) => render_text_prompt_modal(frame, prompt, cache),
-        ActiveModal::Picker(picker) => render_picker_modal(frame, picker, picker_offset, cache),
-        ActiveModal::Confirm(confirm) => render_confirm_modal(frame, confirm, cache),
+        ActiveModal::Loading(loading) => {
+            render_loading_modal(frame, loading, spinner_tick, cache, theme);
+        }
+        ActiveModal::TextPrompt(prompt) => render_text_prompt_modal(frame, prompt, cache, theme),
+        ActiveModal::Picker(picker) => {
+            render_picker_modal(frame, picker, picker_offset, cache, theme);
+        }
+        ActiveModal::Confirm(confirm) => render_confirm_modal(frame, confirm, cache, theme),
     }
 }
 
@@ -85,13 +100,14 @@ fn render_loading_modal(
     modal: &LoadingModal,
     spinner_tick: u64,
     cache: &mut LayoutCache,
+    theme: &Theme,
 ) {
     let area = bounded_centered_rect(78, 34, 62, 8, frame.area());
     let shell = render_modal_shell(
         frame,
         area,
         sanitize_display(&modal.title).into_owned(),
-        Style::default().fg(Color::Yellow),
+        Style::default().fg(theme.warning),
         1,
         1,
         cache,
@@ -108,10 +124,10 @@ fn render_loading_modal(
         Span::styled(
             format!(" {spinner} "),
             Style::default()
-                .fg(Color::Yellow)
+                .fg(theme.warning)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::styled("Operation in progress", Style::default().fg(Color::Yellow)),
+        Span::styled("Operation in progress", Style::default().fg(theme.warning)),
     ]));
     frame.render_widget(header, shell.header);
 
@@ -121,7 +137,7 @@ fn render_loading_modal(
 
     let footer = Paragraph::new(Line::from(Span::styled(
         sanitize_display(hint),
-        Style::default().fg(Color::DarkGray),
+        Style::default().fg(theme.muted),
     )));
     frame.render_widget(footer, shell.footer);
 }
@@ -130,6 +146,7 @@ fn render_text_prompt_modal(
     frame: &mut Frame<'_>,
     modal: &TextPromptModal,
     cache: &mut LayoutCache,
+    theme: &Theme,
 ) {
     let area = if modal.multiline {
         bounded_centered_rect(76, 65, 58, 14, frame.area())
@@ -140,7 +157,7 @@ fn render_text_prompt_modal(
         frame,
         area,
         sanitize_display(&modal.title).into_owned(),
-        Style::default(),
+        Style::default().fg(theme.border_focused),
         2,
         1,
         cache,
@@ -149,7 +166,7 @@ fn render_text_prompt_modal(
     let header = Paragraph::new(Line::from(Span::styled(
         sanitize_display(&modal.prompt),
         Style::default()
-            .fg(Color::Yellow)
+            .fg(theme.warning)
             .add_modifier(Modifier::BOLD),
     )))
     .wrap(Wrap { trim: false });
@@ -163,9 +180,9 @@ fn render_text_prompt_modal(
     // newlines render as real line breaks while unsafe controls stay escaped.
     for (line_idx, raw_line) in modal.input.split('\n').enumerate() {
         let prefix = if line_idx == 0 {
-            Span::styled("> ", Style::default().fg(Color::Cyan))
+            Span::styled("> ", Style::default().fg(theme.accent))
         } else {
-            Span::styled("  ", Style::default().fg(Color::DarkGray))
+            Span::styled("  ", Style::default().fg(theme.muted))
         };
 
         let mut spans = vec![prefix.clone()];
@@ -195,14 +212,14 @@ fn render_text_prompt_modal(
                 let sanitized_cur = sanitize_display(cur_slice);
                 spans.push(Span::styled(
                     sanitized_cur.clone(),
-                    Style::default().bg(Color::Cyan).fg(Color::Black),
+                    Style::default().bg(theme.cursor_bg).fg(theme.cursor_fg),
                 ));
                 prefix_spans.push(Span::raw(sanitized_cur));
                 if !after.is_empty() {
                     spans.push(Span::raw(sanitize_display(after)));
                 }
             } else {
-                spans.push(Span::styled("_", Style::default().fg(Color::Cyan)));
+                spans.push(Span::styled("_", Style::default().fg(theme.accent)));
                 prefix_spans.push(Span::raw("_"));
             }
             cursor_prefix_line = Line::from(prefix_spans);
@@ -228,7 +245,7 @@ fn render_text_prompt_modal(
 
     let footer = Paragraph::new(Line::from(Span::styled(
         sanitize_display(&modal.hint),
-        Style::default().fg(Color::DarkGray),
+        Style::default().fg(theme.muted),
     )));
     frame.render_widget(footer, shell.footer);
 }
@@ -238,13 +255,14 @@ fn render_picker_modal(
     modal: &PickerModal,
     picker_offset: &Cell<usize>,
     cache: &mut LayoutCache,
+    theme: &Theme,
 ) {
     let area = bounded_centered_rect(70, 55, 56, 12, frame.area());
     let shell = render_modal_shell(
         frame,
         area,
         sanitize_display(&modal.title).into_owned(),
-        Style::default(),
+        Style::default().fg(theme.border_focused),
         2,
         1,
         cache,
@@ -252,7 +270,7 @@ fn render_picker_modal(
 
     let subtitle = Paragraph::new(Line::from(Span::styled(
         sanitize_display(&modal.subtitle),
-        Style::default().fg(Color::Yellow),
+        Style::default().fg(theme.warning),
     )))
     .wrap(Wrap { trim: false });
     frame.render_widget(subtitle, shell.header);
@@ -265,7 +283,7 @@ fn render_picker_modal(
             if !item.detail.is_empty() {
                 spans.push(Span::styled(
                     format!("  {}", sanitize_display(&item.detail)),
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(theme.muted),
                 ));
             }
             ListItem::new(Line::from(spans))
@@ -278,7 +296,8 @@ fn render_picker_modal(
     }
     let list = List::new(items).highlight_style(
         Style::default()
-            .bg(Color::DarkGray)
+            .bg(theme.highlight_bg)
+            .fg(theme.highlight_fg)
             .add_modifier(Modifier::BOLD),
     );
     frame.render_stateful_widget(list, shell.body, &mut list_state);
@@ -287,18 +306,23 @@ fn render_picker_modal(
 
     let footer = Paragraph::new(Line::from(Span::styled(
         "j/k/Up/Down/Wheel: Select | Enter/Double-click: Choose | Esc: Cancel",
-        Style::default().fg(Color::Cyan),
+        Style::default().fg(theme.accent),
     )));
     frame.render_widget(footer, shell.footer);
 }
 
-fn render_confirm_modal(frame: &mut Frame<'_>, modal: &ConfirmModal, cache: &mut LayoutCache) {
+fn render_confirm_modal(
+    frame: &mut Frame<'_>,
+    modal: &ConfirmModal,
+    cache: &mut LayoutCache,
+    theme: &Theme,
+) {
     let area = bounded_centered_rect(74, 65, 58, 14, frame.area());
     let shell = render_modal_shell(
         frame,
         area,
         sanitize_display(&modal.title).into_owned(),
-        Style::default(),
+        Style::default().fg(theme.border_focused),
         2,
         1,
         cache,
@@ -307,7 +331,7 @@ fn render_confirm_modal(frame: &mut Frame<'_>, modal: &ConfirmModal, cache: &mut
     let header = Paragraph::new(Line::from(Span::styled(
         sanitize_display(&modal.header),
         Style::default()
-            .fg(Color::Yellow)
+            .fg(theme.warning)
             .add_modifier(Modifier::BOLD),
     )))
     .wrap(Wrap { trim: false });
@@ -316,7 +340,30 @@ fn render_confirm_modal(frame: &mut Frame<'_>, modal: &ConfirmModal, cache: &mut
     let body_lines: Vec<Line<'_>> = modal
         .lines
         .iter()
-        .map(|line| Line::from(sanitize_display(line)))
+        .map(|line| {
+            let clean = sanitize_display(line);
+            if line.starts_with("@@") {
+                Line::from(Span::styled(
+                    clean,
+                    Style::default()
+                        .fg(theme.diff_hunk_header)
+                        .add_modifier(Modifier::BOLD),
+                ))
+            } else if line.starts_with('+') && !line.starts_with("+++") {
+                Line::from(Span::styled(clean, Style::default().fg(theme.diff_added)))
+            } else if line.starts_with('-') && !line.starts_with("---") {
+                Line::from(Span::styled(clean, Style::default().fg(theme.diff_deleted)))
+            } else if line.starts_with("--- ") || line.starts_with("+++ ") {
+                Line::from(Span::styled(
+                    clean,
+                    Style::default()
+                        .fg(theme.diff_file_header)
+                        .add_modifier(Modifier::BOLD),
+                ))
+            } else {
+                Line::from(clean)
+            }
+        })
         .collect();
     let body = Paragraph::new(body_lines)
         .scroll((modal.scroll, 0))
@@ -325,7 +372,7 @@ fn render_confirm_modal(frame: &mut Frame<'_>, modal: &ConfirmModal, cache: &mut
 
     let footer = Paragraph::new(Line::from(Span::styled(
         sanitize_display(&modal.confirm_prompt),
-        Style::default().fg(Color::Cyan),
+        Style::default().fg(theme.accent),
     )));
     frame.render_widget(footer, shell.footer);
 }
@@ -334,7 +381,9 @@ fn render_confirm_modal(frame: &mut Frame<'_>, modal: &ConfirmModal, cache: &mut
 pub fn render_help_modal(frame: &mut Frame<'_>) {
     let mut cache = LayoutCache::default();
     let max_scroll = Cell::new(None);
-    render_help_modal_with_cache(frame, 0, &max_scroll, &mut cache);
+    let theme = Theme::dark();
+    let keymap = Keymap::default();
+    render_help_modal_with_cache(frame, 0, &max_scroll, &mut cache, &theme, &keymap);
 }
 
 pub(crate) fn render_help_modal_with_cache(
@@ -342,13 +391,15 @@ pub(crate) fn render_help_modal_with_cache(
     scroll: u16,
     max_scroll_cell: &Cell<Option<u16>>,
     cache: &mut LayoutCache,
+    theme: &Theme,
+    keymap: &Keymap,
 ) {
     let area = bounded_centered_rect(86, 92, 68, 18, frame.area());
     let shell = render_modal_shell(
         frame,
         area,
         " Help ".to_owned(),
-        Style::default().fg(Color::Cyan),
+        Style::default().fg(theme.border_focused),
         1,
         1,
         cache,
@@ -359,42 +410,15 @@ pub(crate) fn render_help_modal_with_cache(
             "Ordinality TUI Keybindings & Mouse Controls (all reads & mutations via `ord --json`)",
         ),
         Style::default()
-            .fg(Color::Yellow)
+            .fg(theme.warning)
             .add_modifier(Modifier::BOLD),
     )));
     frame.render_widget(header, shell.header);
 
-    const HELP_ENTRIES: &[&str] = &[
-        "  1..9, 0, - / [ / ]     : Switch tabs (9:PRs opt-in forge, 0:Workspaces, -:Oplog)",
-        "  w / a / c (Workspaces) : Toggle live watch / All vs Selected / Clear stream",
-        "  Tab / Shift+Tab        : Toggle focus between left and right panes",
-        "  j / k / Up / Down      : Move selection or scroll focused detail pane",
-        "  g / G                  : Jump to top / bottom of focused pane",
-        "  Ctrl+d / Ctrl+u        : Scroll half-page down / up (PgUp/PgDn: 10 lines)",
-        "  { / }                  : Jump prev / next hunk (Diff) or conflict block (Conflicts)",
-        "  h/l / Left/Right/Home  : Pan horizontally / reset col 0 (Diff & Blame, wrap off)",
-        "  W (on Diff / Blame)    : Toggle code line wrapping",
-        "  / / f                  : Filter active list (Log `/`: revset `ord log -r`)",
-        "  Enter / b / e          : Diff/PR detail/Oplog restore | Blame | Evolog",
-        "  s / d / c / n / D / x  : Save (`ord save --non-interactive`) / Describe / Branch / Restore",
-        "  S / R / A (on Log)     : Dry-run Squash / Rebase / Abandon revision",
-        "  t / m (on Conflicts)   : Resolve `--take <side>` / `--mark-resolved`",
-        "  R (on Oplog)           : Dry-run restore selected operation (`ord op restore`)",
-        "  u / U                  : Dry-run Undo (or Agent run undo) / Redo",
-        "  F / p / P / Y          : Remote Fetch / Pull / Push / Git Sync (Esc or Ctrl+x cancels)",
-        "  y (non-PR tabs)        : Git Sync & Remote menu (same workflows; Esc/Ctrl+x cancels)",
-        "  z/M/L/v (Status/Log), X: Stash | Dry-run Merge / Split / Revert / Clean (Status)",
-        "  K/y/o/N/M (on 9:PRs)   : Offline Check / Stack Sync / Checkout / Create / Ready",
-        "  E                      : Open Error Inspector (full error messages, hints & history)",
-        "  Mouse Wheel / Click    : Scroll hovered pane or modal | Click tabs/panes/rows (2x: open)",
-        "  Alt+m / F2 / --no-mouse: Toggle mouse capture for native terminal text selection",
-        "  r / ? / Esc / Ctrl+x   : Refresh (forge on 9:PRs) / Help / Cancel remote / Clear",
-        "  q / Ctrl+c             : Quit (Ctrl+c exits from all modes & modals)",
-    ];
-
-    let lines: Vec<Line<'_>> = HELP_ENTRIES
+    let help_entries = keymap.help_entries();
+    let lines: Vec<Line<'_>> = help_entries
         .iter()
-        .map(|entry| Line::from(sanitize_display(entry)))
+        .map(|entry| Line::from(sanitize_display(entry).into_owned()))
         .collect();
     let body_width = shell.body.width.max(1);
     let viewport_height = usize::from(shell.body.height.max(1));
@@ -413,7 +437,7 @@ pub(crate) fn render_help_modal_with_cache(
     );
     let footer = Paragraph::new(Line::from(Span::styled(
         sanitize_display(&footer_text).into_owned(),
-        Style::default().fg(Color::Cyan),
+        Style::default().fg(theme.accent),
     )));
     frame.render_widget(footer, shell.footer);
 }
@@ -423,12 +447,13 @@ pub(crate) fn render_error_inspector_modal_with_cache(
     app: &App,
     cache: &mut LayoutCache,
 ) {
+    let theme = &app.theme;
     let area = bounded_centered_rect(86, 90, 68, 16, frame.area());
     let shell = render_modal_shell(
         frame,
         area,
         " Error Inspector ".to_owned(),
-        Style::default().fg(Color::Red),
+        Style::default().fg(theme.error),
         1,
         1,
         cache,
@@ -448,7 +473,7 @@ pub(crate) fn render_error_inspector_modal_with_cache(
     let header = Paragraph::new(Line::from(Span::styled(
         sanitize_display(&header_text).into_owned(),
         Style::default()
-            .fg(Color::Yellow)
+            .fg(theme.warning)
             .add_modifier(Modifier::BOLD),
     )));
     frame.render_widget(header, shell.header);
@@ -463,13 +488,15 @@ pub(crate) fn render_error_inspector_modal_with_cache(
             lines.push(Line::from(vec![
                 Span::styled(
                     format!("#{num} [{}] ", sanitize_display(entry.tab.title())),
-                    Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .fg(theme.error)
+                        .add_modifier(Modifier::BOLD),
                 ),
                 Span::raw(sanitize_display(&entry.message)),
             ]));
             if let Some(hint) = entry.hint.as_deref() {
                 lines.push(Line::from(vec![
-                    Span::styled("  Hint: ", Style::default().fg(Color::Yellow)),
+                    Span::styled("  Hint: ", Style::default().fg(theme.warning)),
                     Span::raw(sanitize_display(hint)),
                 ]));
             }
@@ -478,20 +505,22 @@ pub(crate) fn render_error_inspector_modal_with_cache(
         lines.push(Line::from(vec![
             Span::styled(
                 "#1 [Active] ",
-                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(theme.error)
+                    .add_modifier(Modifier::BOLD),
             ),
             Span::raw(sanitize_display(&banner.message)),
         ]));
         if let Some(hint) = banner.hint.as_deref() {
             lines.push(Line::from(vec![
-                Span::styled("  Hint: ", Style::default().fg(Color::Yellow)),
+                Span::styled("  Hint: ", Style::default().fg(theme.warning)),
                 Span::raw(sanitize_display(hint)),
             ]));
         }
     } else {
         lines.push(Line::from(Span::styled(
             "No errors recorded in this session.",
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(theme.muted),
         )));
     }
 
@@ -512,7 +541,7 @@ pub(crate) fn render_error_inspector_modal_with_cache(
     );
     let footer = Paragraph::new(Line::from(Span::styled(
         sanitize_display(&footer_text).into_owned(),
-        Style::default().fg(Color::Cyan),
+        Style::default().fg(theme.accent),
     )));
     frame.render_widget(footer, shell.footer);
 }

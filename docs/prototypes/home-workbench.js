@@ -59,7 +59,7 @@
   }
   function captureWcBaseline() { const ws = getActiveWorkspace(); if (controls && controls.computeWcFingerprint && ws) ws.workspaceBaselines[ws.activeWorkspaceName || 'default'] = controls.computeWcFingerprint(ws); }
   function reportWcDirty() { if (controls && controls.reportWcDirty && workspaceStore) controls.reportWcDirty(state.repoId, getActiveWorkspace()); }
-  function buildWorkspaceStore() { const s = {}; fixtures.repositories.forEach(function (r) { s[r.id] = buildSingleRepoStore(r); }); return s; }
+  function buildWorkspaceStore() { const s = {}; fixtures.repositories.forEach(function (r) { if (fixtures.repoWorkspaces && fixtures.repoWorkspaces[r.id]) s[r.id] = buildSingleRepoStore(r); }); return s; }
 
   let controls = null;
   let workspaceStore = null;
@@ -187,8 +187,8 @@
   function setCommandOutput(text, exitCode, announcement) {
     state.lastOutput = text;
     state.lastExitCode = exitCode;
-    commandOutputPre.textContent = text;
-    cmdStatusCode.textContent = 'exit ' + exitCode;
+    if (commandOutputPre.textContent !== text) commandOutputPre.textContent = text;
+    if (cmdStatusCode.textContent !== 'exit ' + exitCode) cmdStatusCode.textContent = 'exit ' + exitCode;
     cmdStatusCode.classList.toggle('is-error', exitCode !== 0);
     if (announcement === false) {
       return;
@@ -200,12 +200,25 @@
     }
   }
 
+  function getActiveProofBundlePath() {
+    const k = state.repoId || fixtures.defaultRepoId;
+    const d = (global.ORD_FIXTURES_BY_REPO && global.ORD_FIXTURES_BY_REPO[k]) || global.ORD_FIXTURES;
+    return (d && Array.isArray(d.proofBundles) && d.proofBundles[0] && d.proofBundles[0].filePath) || '.ord/proofs/pcc_8f2a9c41.ocp';
+  }
+  function getProofVerifyCommand() { return 'ord proof verify ' + getActiveProofBundlePath() + ' --trust-anchors .ord/signers'; }
+  function syncProofVerifyVerbButton() {
+    const pc = getProofVerifyCommand();
+    verbButtons.forEach(function (btn) {
+      if (/^ord\s+proof\s+verify(?:\s|$)/.test(btn.dataset.ordCmd || '')) btn.dataset.ordCmd = pc;
+    });
+  }
   function setActiveVerbButton(verb) {
     state.activeVerb = verb;
+    const isProofVerb = /^ord\s+proof\s+verify(?:\s|$)/.test(verb || '');
     verbButtons.forEach(function (btn) {
-      const isMatch = btn.dataset.ordCmd === verb;
-      btn.classList.toggle('is-active', isMatch);
-      btn.setAttribute('aria-pressed', isMatch ? 'true' : 'false');
+      const cmd = btn.dataset.ordCmd || '';
+      const isMatch = cmd === verb || (isProofVerb && /^ord\s+proof\s+verify(?:\s|$)/.test(cmd));
+      btn.classList.toggle('is-active', isMatch); btn.setAttribute('aria-pressed', isMatch ? 'true' : 'false');
     });
   }
 
@@ -294,6 +307,13 @@
     reportWcDirty();
   }
 
+  function handleHunkToggle(entry, hunk, rev, ws, isRestore) {
+    recomputeFileStatusFromHunks(entry); renderFileTree(); renderDiffPane();
+    if (global.OrdShellBus && global.OrdShellBus.store) global.OrdShellBus.store.dispatchWorkingCopyHunk({ action: isRestore ? 'restore' : 'revert', filePath: ws.selectedFile, hunkHeader: hunk.header, hunkId: hunk.id, revId: rev.id, sourceView: 'working-copy' });
+    var verb = isRestore ? 'Restored hunk ' : 'Reverted hunk ';
+    setCommandOutput(verb + hunk.header + ' in ' + ws.selectedFile + '\n' + formatStatusJson(), 0, verb + hunk.header + ' in ' + ws.selectedFile + '. ' + wcChangeCounter.textContent + '.');
+  }
+
   function renderDiffPane() {
     const ws = getActiveWorkspace();
     const rev = getCurrentRevision();
@@ -303,28 +323,21 @@
     if (window.OrdKeyboardWidgets && typeof window.OrdKeyboardWidgets.enhanceScrollRegion === 'function') {
       window.OrdKeyboardWidgets.enhanceScrollRegion(diffContainer, diffLabel);
     } else {
-      diffContainer.setAttribute('tabindex', '0');
-      diffContainer.setAttribute('role', 'region');
-      diffContainer.setAttribute('aria-label', diffLabel);
+      diffContainer.setAttribute('tabindex', '0'); diffContainer.setAttribute('role', 'region'); diffContainer.setAttribute('aria-label', diffLabel);
     }
+    if (global.OrdHunkSelection && global.OrdHunkSelection.hydrateSsrDiffPane && global.OrdHunkSelection.hydrateSsrDiffPane(diffContainer, entry, rev, ws, { announceStatus: announceStatus, onHunkToggle: handleHunkToggle })) return;
 
     preserveFocus(
       diffContainer,
       function () {
         diffContainer.innerHTML = '';
 
-        if (!entry) {
-          return;
-        }
+        if (!entry) return;
 
         if (!entry.hunks || entry.hunks.length === 0) {
           const header = document.createElement('div');
           header.className = 'hunk-header';
-          header.innerHTML =
-            '<span class="hunk-range">Working copy clean · ' +
-            escapeHtml(rev.id) +
-            '</span>' +
-            '<span class="hunk-status-pill is-clean" data-hunk-status="clean">CLEAN</span>';
+          header.innerHTML = '<span class="hunk-range">Working copy clean · ' + escapeHtml(rev.id) + '</span><span class="hunk-status-pill is-clean" data-hunk-status="clean">CLEAN</span>';
           diffContainer.appendChild(header);
 
           const linesWrap = document.createElement('div');
@@ -334,14 +347,7 @@
           (entry.cleanLines || []).forEach(function (line) {
             const row = document.createElement('div');
             row.className = 'diff-line diff-line-ctx';
-            row.innerHTML =
-              '<span class="line-num">' +
-              line.num +
-              '</span><span class="line-num">' +
-              line.num +
-              '</span><span class="line-code">' +
-              escapeHtml(line.text) +
-              '</span>';
+            row.innerHTML = '<span class="line-num">' + line.num + '</span><span class="line-num">' + line.num + '</span><span class="line-code">' + escapeHtml(line.text) + '</span>';
             linesWrap.appendChild(row);
           });
 
@@ -390,14 +396,7 @@
             var isRestore = hunk.status === 'reverted';
             hunk.status = isRestore ? 'modified' : 'reverted';
             hunk.selected = isRestore;
-            recomputeFileStatusFromHunks(entry);
-            renderFileTree();
-            renderDiffPane();
-            if (global.OrdShellBus && global.OrdShellBus.store) {
-              global.OrdShellBus.store.dispatchWorkingCopyHunk({ action: isRestore ? 'restore' : 'revert', filePath: ws.selectedFile, hunkHeader: hunk.header, hunkId: hunk.id, revId: rev.id, sourceView: 'working-copy' });
-            }
-            var verb = isRestore ? 'Restored hunk ' : 'Reverted hunk ';
-            setCommandOutput(verb + hunk.header + ' in ' + ws.selectedFile + '\n' + formatStatusJson(), 0, verb + hunk.header + ' in ' + ws.selectedFile + '. ' + wcChangeCounter.textContent + '.');
+            handleHunkToggle(entry, hunk, rev, ws, isRestore);
           });
           actions.appendChild(revertBtn);
           header.appendChild(headerLeft);
@@ -804,19 +803,18 @@
   }
 
   function setRepo(repoId, options) {
-    const opts = options || {};
-    const match = fixtures.repositories.find(function (r) { return r.id === repoId; });
+    const opts = options || {}, match = fixtures.repositories.find(function (r) { return r.id === repoId; });
     if (!match) return;
+    if (fixtures.ensureRepoWorkspace && fixtures.ensureRepoWorkspace(match.id, function () { workspaceStore[match.id] = buildSingleRepoStore(match); setRepo(match.id, options); })) return;
+    if (!workspaceStore[match.id]) workspaceStore[match.id] = buildSingleRepoStore(match);
     state.repoId = match.id;
     if (repoSelector && repoSelector.value !== match.id) repoSelector.value = match.id;
-    renderDagAndScrubber();
-    renderFileTree();
-    renderDiffPane();
+    renderDagAndScrubber(); renderFileTree(); renderDiffPane();
     if (controls) controls.renderAll();
     const activeWs = getActiveWorkspace();
     if (activeWs && !activeWs.workspaceBaselines[activeWs.activeWorkspaceName || 'default']) captureWcBaseline();
     reportWcDirty();
-    setActiveVerbButton('ord status');
+    syncProofVerifyVerbButton(); setActiveVerbButton('ord status');
     if (paletteInput) paletteInput.value = '$ ord status --json';
     const shouldAnnounce = !opts.silent && isWorkingCopyVisible();
     setCommandOutput(formatStatusJson(), 0, shouldAnnounce ? 'Switched repository to ' + match.repo + ' on ' + match.branch + '. ' + wcChangeCounter.textContent + '.' : false);
@@ -840,7 +838,7 @@
     if (state.repoId === match.id) {
       state.activeVerb = 'ord status'; if (paletteInput) paletteInput.value = '$ ord status --json';
       renderDagAndScrubber(); renderFileTree(); renderDiffPane(); if (controls) controls.renderAll();
-      captureWcBaseline(); setActiveVerbButton('ord status'); setCommandOutput(formatStatusJson(), 0, false);
+      captureWcBaseline(); syncProofVerifyVerbButton(); setActiveVerbButton('ord status'); setCommandOutput(formatStatusJson(), 0, false);
     }
     reportWcDirty();
   }
@@ -849,7 +847,7 @@
     if (repoSelector) repoSelector.value = state.repoId;
     if (paletteInput) paletteInput.value = '$ ord status --json';
     renderDagAndScrubber(); renderFileTree(); renderDiffPane(); if (controls) controls.renderAll();
-    captureWcBaseline(); setActiveVerbButton('ord status'); setCommandOutput(formatStatusJson(), 0, false); reportWcDirty();
+    captureWcBaseline(); syncProofVerifyVerbButton(); setActiveVerbButton('ord status'); setCommandOutput(formatStatusJson(), 0, false); reportWcDirty();
   }
 
   function executeWorkingCopyUndo(parsed, undoParsed) {
@@ -1025,74 +1023,54 @@
 
     if (parsed.verb === 'log') {
       setActiveVerbButton('ord log');
-      return {
-        output: renderAsciiLogGraph(),
-        exitCode: 0,
-        announcement:
-          'ord log exited 0. Showing ' + ws.revisions.length + ' revisions; HEAD at ' + rev.id + ' ' + rev.label + '.',
-        isError: false,
-      };
+      return { output: renderAsciiLogGraph(), exitCode: 0, announcement: 'ord log exited 0. Showing ' + ws.revisions.length + ' revisions; HEAD at ' + rev.id + ' ' + rev.label + '.', isError: false };
     }
 
     if (parsed.verb === 'proof') {
-      setActiveVerbButton('ord proof verify');
-      const proofMsg =
-        'Proof OK (offline): ML-DSA-87 + ECDSA P-384 composite signature + SHA-384 tree digest ' +
-        rev.proofDigest +
-        ' verified for ' +
-        rev.id +
-        ' (' +
-        rev.changeId +
-        ', early-preview draft format).';
-      return { output: proofMsg, exitCode: 0, announcement: 'ord proof verify exited 0. ' + proofMsg, isError: false };
+      setActiveVerbButton(getProofVerifyCommand());
+      const proofBuilders = window.OrdCliBuilders;
+      const pre = proofBuilders ? proofBuilders.validateProofVerifyInvocation(cleaned, { warranted: Boolean(rev.warranted) }) : null;
+      if (pre && !pre.ok) { const refMsg = 'REFUSED (exit 1): ' + pre.code + ' (' + pre.field + ') — ' + pre.hint; return { output: refMsg, exitCode: 1, announcement: refMsg, isError: true }; }
+      const proofMsg = 'Proof OK (offline): ML-DSA-87 + ECDSA P-384 composite signature + SHA-384 tree digest ' + rev.proofDigest + ' verified for ' + rev.id + ' (' + rev.changeId + ', early-preview draft format).';
+      return { output: proofMsg, exitCode: 0, announcement: 'ord proof verify ' + getActiveProofBundlePath() + ' exited 0. ' + proofMsg, isError: false };
     }
-
     if (controls && typeof controls.executeControlCommand === 'function') {
       capturedCommandResult = null;
-      const prevSetOutput = state.lastOutput;
-      const prevExit = state.lastExitCode;
-      const handled = controls.executeControlCommand(cleaned);
-      if (handled) {
+      const prevSetOutput = state.lastOutput, prevExit = state.lastExitCode;
+      if (controls.executeControlCommand(cleaned)) {
         reportWcDirty();
         const res = capturedCommandResult || {
           output: state.lastOutput !== prevSetOutput ? state.lastOutput : '',
           exitCode: state.lastExitCode !== prevExit ? state.lastExitCode : state.lastExitCode,
-          announcement: false,
-          isError: state.lastExitCode !== 0,
+          announcement: false, isError: state.lastExitCode !== 0,
         };
         capturedCommandResult = null;
         return res;
       }
     }
-
+    if (global.OrdWorkbenchLoader && (!global.OrdWorkbenchControlCmds || !global.OrdRepoDoctor)) {
+      if (global.OrdWorkbenchCoreHelpers) global.OrdWorkbenchCoreHelpers.loadChunkWithRecovery('workbench-controls-cmds', { styles: ['pr-workbench'], label: 'command module', onLoaded: function () { executeCommand(cleaned); }, onError: function () { setCommandOutput('Failed to load command module (workbench-controls-cmds). Check your connection and retry.', 1, false); }, onRetry: function () { executeCommand(cleaned); }, announceAlert: announceAlert });
+      return { output: 'Loading command module...', exitCode: 0, announcement: false, isError: false, skipCliLog: true };
+    }
     return null;
   }
 
   function syncWorkingCopyOutput(output, exitCode, normalizedCmd) {
-    if (paletteInput && normalizedCmd) {
-      paletteInput.value = '$ ' + normalizedCmd;
-    }
-    setCommandOutput(output, exitCode, false);
-    reportWcDirty();
+    if (paletteInput && normalizedCmd) paletteInput.value = '$ ' + normalizedCmd;
+    setCommandOutput(output, exitCode, false); reportWcDirty();
   }
-
   function executeCommand(rawCmd) {
     if (global.OrdCommandRouter && typeof global.OrdCommandRouter.dispatch === 'function') {
-      return global.OrdCommandRouter.dispatch(rawCmd, {
-        surface: 'toolbar',
-        activeView: 'working-copy',
-      });
+      return global.OrdCommandRouter.dispatch(rawCmd, { surface: 'toolbar', activeView: 'working-copy' });
     }
     const cleaned = String(rawCmd || '').replace(/^\$\s*/, '').trim();
-    if (!cleaned) {
-      setCommandOutput('Usage: ord <status|diff|save|undo|log|proof verify|help>', 1);
-      return null;
-    }
+    if (!cleaned) { setCommandOutput('Usage: ord <status|diff|save|undo --run 8f2a|log|proof verify ' + getActiveProofBundlePath() + ' --trust-anchors .ord/signers|help>', 1); return null; }
     emitCommandEvent('$ ' + cleaned, state.lastOutput, state.lastExitCode);
     return null;
   }
 
   // Event bindings
+  if (global.OrdHunkSelection && global.OrdHunkSelection.bindLazyDoctorToggle) global.OrdHunkSelection.bindLazyDoctorToggle();
   if (repoSelector) {
     repoSelector.addEventListener('change', function () { setRepo(repoSelector.value); });
   }
@@ -1127,13 +1105,12 @@
   workspaceStore = buildWorkspaceStore();
   renderDagAndScrubber(); renderFileTree(); renderDiffPane();
   if (controls) controls.renderAll();
-  captureWcBaseline(); setActiveVerbButton('ord status'); setCommandOutput(formatStatusJson(), 0, false);
+  captureWcBaseline(); syncProofVerifyVerbButton(); setActiveVerbButton('ord status'); setCommandOutput(formatStatusJson(), 0, false);
   if (global.OrdCommandRouter && typeof global.OrdCommandRouter.registerAdapter === 'function') {
-    global.OrdCommandRouter.registerAdapter('working-copy', {
-      execute: executeWorkingCopyAdapter,
-      executeUndo: executeWorkingCopyUndo,
-      syncOutput: syncWorkingCopyOutput,
-    });
+    const wcMeta = (global.OrdCommandRouterHelp && global.OrdCommandRouterHelp.WORKING_COPY_META) || (global.OrdCommandRouter.getWorkingCopyMeta && global.OrdCommandRouter.getWorkingCopyMeta()) || {};
+    global.OrdCommandRouter.registerAdapter('working-copy', Object.assign({}, wcMeta, {
+      execute: executeWorkingCopyAdapter, executeUndo: executeWorkingCopyUndo, syncOutput: syncWorkingCopyOutput
+    }));
   }
   global.OrdWorkingCopy = {
     getState: function () { const ws = getActiveWorkspace(); const rev = getCurrentRevision(); return { repoId: state.repoId, revId: rev.id.replace(/^#/, ''), revIndex: ws.selectedRevIndex, workspaceName: ws.activeWorkspaceName || 'default' }; },

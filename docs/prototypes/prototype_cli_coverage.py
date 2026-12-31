@@ -69,7 +69,6 @@ CLI_SINGLE_VERB_EXCLUSIONS: dict[str, str] = {
     "fetch": "Remote Git fetch transport; non-UI transport sync command.",
     "fix": "Configured code formatter runner across mutable revision stacks; terminal-first formatting utility.",
     "gc": "Loose object packing and repository garbage collection; low-level maintenance CLI utility.",
-    "merge": "Multi-parent merge revision creation; deferred until multi-parent graph merge UX is modeled.",
     "next": "Linear forward stack navigation to descendant revisions; terminal-first counterpart to the timeline scrubber.",
     "pick": "Visible compatibility alias for `ord cherry-pick`; covered via ord cherry-pick.",
     "prev": "Linear backward stack navigation to ancestor revisions; terminal-first counterpart to the timeline scrubber.",
@@ -82,8 +81,6 @@ CLI_SINGLE_VERB_EXCLUSIONS: dict[str, str] = {
 # covered CLI families. Covered families with full UI parity (`key`, `hosted`,
 # `tag`) intentionally have zero subcommand exclusions.
 CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
-    "agent compare": "Side-by-side multi-run agent diff comparison; deferred from Agent Guardrails preview.",
-    "agent promote": "Winning agent run tree promotion and discard marking; deferred from Agent Guardrails preview.",
     "branch rename": "Local branch rename utility; terminal-first pointer maintenance command.",
     "branch track": "Upstream tracking configuration in colocated `.git/config`; terminal-first Git config utility.",
     "branch untrack": "Clear upstream tracking in colocated `.git/config`; terminal-first Git config utility.",
@@ -94,6 +91,7 @@ CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
     "git remote": "Remote repository URL management; terminal-first configuration utility.",
     "git setup-signing": "Local Git GPG/SSH config helper; terminal-first setup command.",
     "git submodule": "Nested Git submodule management; filesystem-level CLI utility.",
+    "op abandon": "Checkpointed operation-log prefix compaction utility; terminal-first maintenance command.",
     "op restore": "Low-level operation-log state restore; superseded by ord undo/redo in prototype.",
     "pr close": "PR close mutation; emitted dynamically via action template in PR workbench preview.",
     "pr reopen": "Reopen closed PR; emitted dynamically via action template in PR workbench preview.",
@@ -105,6 +103,7 @@ CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
     "shelve list": "Named shelf listing; reflected inline via Working Copy stash/shelf drawer.",
     "shelve pop": "Named shelf pop alias; superseded by ord stash pop in Working Copy workbench preview.",
     "stash drop": "Individual stash entry deletion; handled dynamically via prefix in Working Copy workbench preview.",
+    "workspace resolve": "Read-only O(1) workspace path, availability, and staleness lookup for CLI and MCP agents; terminal-first inspection utility.",
 }
 
 

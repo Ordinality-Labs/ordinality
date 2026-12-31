@@ -198,7 +198,7 @@ class PreCommitVisualToolsHooksMixin:
         self.assertIn("npm ci", res_no_npm.stderr)
 
     def test_pre_commit_cli_only_skips_visual_tools_and_fail_open_runs_both(self):
-        self.init_hook_repo(real_m8_lab=True)
+        self.init_hook_repo()
         setup_visual_tools_packages(self.repo, include_workspace=True)
         bin_dir = self.make_cargo_stubs()
         write_sidecar_cargo_stub(bin_dir)
@@ -377,7 +377,7 @@ class PrePushVisualToolsHooksMixin:
         self.assertIn("npm ci", res_no_npm.stderr)
 
     def test_pre_push_shared_ord_build_full_prepush_and_fail_open_for_visual_tools(self):
-        self.init_hook_repo(real_m8_lab=True)
+        self.init_hook_repo()
         setup_visual_tools_packages(self.repo, include_workspace=True, include_check_sh=True)
         base_sha = git(self.repo, "rev-parse", "HEAD")
 
@@ -444,7 +444,7 @@ class PrePushVisualToolsHooksMixin:
         self.assertTrue(check_log.exists())
 
     def test_pre_push_cli_only_skips_vscode_when_node_deps_missing_but_strict_modes_fail_closed(self):
-        self.init_hook_repo(real_m8_lab=True)
+        self.init_hook_repo()
         setup_visual_tools_packages(self.repo, include_workspace=True, include_check_sh=True)
         write_text(
             self.repo / "crates" / "pqvcs-cli-mutate" / "Cargo.toml",

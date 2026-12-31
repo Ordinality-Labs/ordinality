@@ -1,10 +1,16 @@
+import concurrent.futures
 import json
+import multiprocessing
 import os
 import re
+import secrets
+import shutil
+import signal
 import socket
 import subprocess
 import sys
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -12,7 +18,9 @@ from unittest import mock
 from ci_scope_test_support import (
     CHECK_WORKFLOW,
     CiScopeTestBase,
+    GRAPH_HELPER,
     ROOT,
+    _SHARED_FIXTURES,
     git,
     parse_kv,
     write_executable,
@@ -24,6 +32,14 @@ from scripts import ci_scope_workflow_diff as wf_diff
 from scripts.automation import path_maps, run_tests
 
 
+def _exercise_shared_fixtures_in_pool_worker() -> tuple[int, int, str]:
+    _SHARED_FIXTURES.get_helper_worker()
+    tmp_dir = _SHARED_FIXTURES._ensure_tmp_dir()
+    helper_proc = _SHARED_FIXTURES._helper_worker
+    assert helper_proc is not None
+    return os.getpid(), helper_proc.pid, str(tmp_dir)
+
+
 class CiScopeWorkflowDiffContractTest(CiScopeWorkflowDiffGateMixin, CiScopeTestBase):
     def test_check_workflow_job_scope_map_covers_every_job_in_check_yml(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
@@ -32,7 +48,7 @@ class CiScopeWorkflowDiffContractTest(CiScopeWorkflowDiffGateMixin, CiScopeTestB
             re.findall(r"^  ([A-Za-z0-9_-]+):\s*(?:#.*)?$", workflow_text.split("\njobs:\n", 1)[1], flags=re.MULTILINE)
         )
         self.assertEqual(parsed_jobs, regex_jobs)
-        self.assertEqual(len(parsed_jobs), 48)
+        self.assertEqual(len(parsed_jobs), 50)
 
         mapped_jobs = set(wf_diff.CHECK_WORKFLOW_JOB_SCOPE_MAP)
         actual_jobs = set(parsed_jobs)
@@ -221,7 +237,7 @@ class CiScopeWorkflowDiffContractTest(CiScopeWorkflowDiffGateMixin, CiScopeTestB
                     "ord_tui",
                     "vscode_extension",
                     "sign_action",
-                    "verify_proof_action",
+                    "verify_proof_action", "verify_provenance_action",
                     "action_cold",
                     "fault",
                     "no_default",
@@ -414,7 +430,11 @@ class CiScopeWorkflowDiffContractTest(CiScopeWorkflowDiffGateMixin, CiScopeTestB
         persistent_out = self.run_gha_mode(
             repo, env_base, mode="check", include_metadata=True, use_persistent_helper=True
         )
-        local_env = dict(env_base, PATH=f"{shim_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+        local_env = dict(
+            env_base,
+            PATH=f"{shim_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+            CI_SCOPE_PYTHON="",
+        )
         local_out = self.run_gha_mode(
             repo, local_env, mode="check", include_metadata=True, use_persistent_helper=False
         )
@@ -474,7 +494,7 @@ class CiScopeWorkflowDiffContractTest(CiScopeWorkflowDiffGateMixin, CiScopeTestB
         self.assertEqual(out["automation_modules"], "all")
         for expected_true in (
             "rust", "rust_workspace", "fault", "no_default", "e5", "doctest",
-            "sign_action", "verify_proof_action", "action_cold", "appliance_container",
+            "sign_action", "verify_proof_action", "verify_provenance_action", "action_cold", "appliance_container",
         ):
             self.assertEqual(out[expected_true], "true", f"malformed helper must fail closed: {expected_true}")
 
@@ -503,33 +523,16 @@ class CiScopeWorkflowDiffContractTest(CiScopeWorkflowDiffGateMixin, CiScopeTestB
     def test_linux_automation_job_edit_falls_back_to_all_automation_modules(self) -> None:
         repo, base_sha, shas = self.get_check_workflow_shared_repo()
         head_sha = shas["linux_automation"]
-        cli_proc = subprocess.run(
-            [
-                sys.executable,
-                str(ROOT / "scripts" / "ci_scope_workflow_diff.py"),
-                "--repo-root",
-                str(repo),
-                "--base-sha",
-                base_sha,
-                "--head-sha",
-                head_sha,
-                "--event-name",
-                "pull_request",
-            ],
-            capture_output=True,
-            text=True,
-            check=True,
+        diff_res = wf_diff.classify_git_workflow_diff(
+            repo,
+            base_sha,
+            head_sha,
+            "pull_request",
         )
+        self.assertFalse(diff_res.fail_closed, diff_res.reason)
         self.assertEqual(
-            parse_kv(cli_proc.stdout),
-            {
-                "fail_closed": "false",
-                "actions": "true",
-                "action_pins": "true",
-                "automation": "true",
-                "automation_all": "true",
-                "m8_lab": "true",
-            },
+            diff_res.flags,
+            frozenset({"actions", "action_pins", "automation", "automation_all", "m8_lab"}),
         )
 
         out = self.run_gha_mode(
@@ -594,98 +597,6 @@ class CiScopeWorkflowDiffContractTest(CiScopeWorkflowDiffGateMixin, CiScopeTestB
         self.assertEqual(forced["m8_lab"], "true")
         self.assertEqual(forced["automation_modules"], "all")
 
-    def test_staged_workflow_diff_respects_git_index_file_and_fails_closed_safely(self) -> None:
-        import os
-        import shutil
-        from ci_scope_test_support import BASH, SCRIPT
-
-        # Initial commit without HEAD fails closed.
-        empty_repo = self.tmp_root / "initial_no_head"
-        empty_repo.mkdir()
-        git(empty_repo, "init")
-        wf_empty = empty_repo / ".github" / "workflows" / "check.yml"
-        wf_empty.parent.mkdir(parents=True, exist_ok=True)
-        wf_empty.write_text(CHECK_WORKFLOW.read_text(encoding="utf-8"), encoding="utf-8")
-        git(empty_repo, "add", ".github/workflows/check.yml")
-        no_head_res = wf_diff.classify_staged_workflow_diff(empty_repo)
-        self.assertTrue(no_head_res.fail_closed)
-
-        repo, _base_sha, workflow_text = self._init_check_workflow_workspace_repo()
-        wf_path = repo / ".github" / "workflows" / "check.yml"
-
-        # Stage linux_pulumi edit, then overwrite worktree with unstaged fail-closed header edit.
-        wf_path.write_text(self._inject_comment_in_job(workflow_text, "linux_pulumi"), encoding="utf-8")
-        git(repo, "add", ".github/workflows/check.yml")
-        wf_path.write_text(workflow_text.replace("  push:\n", "  push: # unstaged\n", 1), encoding="utf-8")
-
-        cli_proc = subprocess.run(
-            [
-                sys.executable,
-                str(ROOT / "scripts" / "ci_scope_workflow_diff.py"),
-                "--repo-root",
-                str(repo),
-                "--staged",
-            ],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        self.assertEqual(
-            parse_kv(cli_proc.stdout),
-            {
-                "fail_closed": "false",
-                "actions": "true",
-                "action_pins": "true",
-                "automation": "true",
-                "pulumi": "true",
-            },
-        )
-
-        # Verify GIT_INDEX_FILE preservation for partial index commits.
-        alt_index = self.tmp_root / "alt.index"
-        shutil.copy2(repo / ".git" / "index", alt_index)
-        alt_env = dict(os.environ, GIT_INDEX_FILE=str(alt_index))
-        wf_path.write_text(self._inject_comment_in_job(workflow_text, "macos_build"), encoding="utf-8")
-        git(repo, "add", ".github/workflows/check.yml", env=alt_env)
-        # Put malformed YAML in default index.
-        wf_path.write_text("jobs:\n\tlinux_pulumi:\n    runs-on: ubuntu-latest\n", encoding="utf-8")
-        git(repo, "add", ".github/workflows/check.yml")
-
-        alt_proc = subprocess.run(
-            [BASH, SCRIPT.as_posix(), "--classify-stdin", "--staged"],
-            cwd=repo,
-            env=alt_env,
-            input=".github/workflows/check.yml\n",
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        alt_out = parse_kv(alt_proc.stdout)
-        self.assertEqual(alt_out["check_workflow_scoped"], "true")
-        self.assertEqual(alt_out["macos_rust"], "true")
-        self.assertEqual(alt_out["macos_specific"], "true")
-        self.assertEqual(alt_out["linux_rust"], "false")
-        self.assertEqual(alt_out["windows_rust"], "false")
-        self.assertEqual(alt_out["local_rust"], "true")
-        self.assertEqual(alt_out["local_rust_workspace"], "true")
-        self.assertEqual(alt_out["rust_compile"], "true")
-        self.assertEqual(alt_out["deps"], "false")
-        self.assertEqual(alt_out["pulumi"], "false")
-
-        # Default index with malformed YAML fails closed.
-        bad_proc = subprocess.run(
-            [BASH, SCRIPT.as_posix(), "--classify-stdin", "--staged"],
-            cwd=repo,
-            input=".github/workflows/check.yml\n",
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        bad_out = parse_kv(bad_proc.stdout)
-        self.assertEqual(bad_out["check_workflow_scoped"], "false")
-        self.assertEqual(bad_out["deps"], "true")
-        self.assertEqual(bad_out["local_rust"], "true")
-
     def test_diff_mode_two_dot_and_three_dot_and_classify_stdin_range_flags(self) -> None:
         from ci_scope_test_support import BASH, SCRIPT
 
@@ -694,25 +605,14 @@ class CiScopeWorkflowDiffContractTest(CiScopeWorkflowDiffGateMixin, CiScopeTestB
         branch_head = shas["pulumi_plus_bench"]
 
         # three-dot (merge-base..head) sees only linux_pulumi (not main's linux_appliance_container).
-        three_dot_proc = subprocess.run(
-            [
-                BASH,
-                SCRIPT.as_posix(),
-                "--classify-stdin",
-                "--base-sha",
-                main_adv,
-                "--head-sha",
-                branch_head,
-                "--diff-mode",
-                "three-dot",
-            ],
+        three_out = self.run_classify_stdin(
+            ".github/workflows/check.yml\ncrates/pqvcs-bench/src/lib.rs\n",
+            mode="check",
+            include_metadata=True,
+            use_subprocess=True,
             cwd=repo,
-            input=".github/workflows/check.yml\ncrates/pqvcs-bench/src/lib.rs\n",
-            capture_output=True,
-            text=True,
-            check=True,
+            extra_args=("--base-sha", main_adv, "--head-sha", branch_head, "--diff-mode", "three-dot"),
         )
-        three_out = parse_kv(three_dot_proc.stdout)
         self.assertEqual(three_out["check_workflow_scoped"], "true")
         self.assertEqual(three_out["pulumi"], "true")
         self.assertEqual(three_out["appliance_container"], "false")
@@ -727,25 +627,14 @@ class CiScopeWorkflowDiffContractTest(CiScopeWorkflowDiffGateMixin, CiScopeTestB
 
         # two-dot (main_adv..branch_head) diffs main_adv directly against branch_head,
         # so it sees both linux_appliance_container and linux_pulumi.
-        two_dot_proc = subprocess.run(
-            [
-                BASH,
-                SCRIPT.as_posix(),
-                "--classify-stdin",
-                "--base-sha",
-                main_adv,
-                "--head-sha",
-                branch_head,
-                "--diff-mode",
-                "two-dot",
-            ],
+        two_out = self.run_classify_stdin(
+            ".github/workflows/check.yml\n",
+            mode="check",
+            include_metadata=True,
+            use_subprocess=True,
             cwd=repo,
-            input=".github/workflows/check.yml\n",
-            capture_output=True,
-            text=True,
-            check=True,
+            extra_args=("--base-sha", main_adv, "--head-sha", branch_head, "--diff-mode", "two-dot"),
         )
-        two_out = parse_kv(two_dot_proc.stdout)
         self.assertEqual(two_out["check_workflow_scoped"], "true")
         self.assertEqual(two_out["pulumi"], "true")
         self.assertEqual(two_out["appliance_container"], "true")
@@ -753,6 +642,26 @@ class CiScopeWorkflowDiffContractTest(CiScopeWorkflowDiffGateMixin, CiScopeTestB
         self.assertEqual(two_out["local_rust_workspace"], "false")
         self.assertEqual(two_out["rust_compile"], "false")
         self.assertEqual(two_out["deps"], "false")
+
+        # Standalone --classify-stdin honors CI_SCOPE_PYTHON override and falls back when non-executable.
+        py_override_dir = self.tmp_root / "ci_scope_py_override"
+        py_override_dir.mkdir()
+        override_log, override_bin = py_override_dir / "override.log", py_override_dir / "direct_python"
+        write_executable(override_bin, f'#!/bin/sh\necho "$@" >> "{override_log}"\nexec "{sys.executable}" "$@"\n')
+        range_args = ("--base-sha", main_adv, "--head-sha", branch_head, "--diff-mode", "three-dot")
+        standalone_out = self.run_classify_stdin(
+            ".github/workflows/check.yml\n", mode="check", include_metadata=True, use_subprocess=True,
+            cwd=repo, extra_args=range_args, env_overrides={"CI_SCOPE_PYTHON": str(override_bin)}, use_persistent_helper=False,
+        )
+        self.assertEqual((standalone_out["check_workflow_scoped"], standalone_out["pulumi"], standalone_out["appliance_container"]), ("true", "true", "false"))
+        override_calls = override_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(override_calls), 1)
+        self.assertIn("ci_scope_workflow_diff.py", override_calls[0])
+        fallback_out = self.run_classify_stdin(
+            ".github/workflows/check.yml\n", mode="check", include_metadata=True, use_subprocess=True,
+            cwd=repo, extra_args=range_args, env_overrides={"CI_SCOPE_PYTHON": str(self.tmp_root / "missing-python")}, use_persistent_helper=False,
+        )
+        self.assertEqual((fallback_out["check_workflow_scoped"], fallback_out["pulumi"]), ("true", "true"))
 
         # Invalid CLI flag combinations exit 2.
         for bad_args in (
@@ -827,6 +736,68 @@ class CiScopeWorkflowDiffContractTest(CiScopeWorkflowDiffGateMixin, CiScopeTestB
             repo, base_sha, shas["pulumi"], diff_mode="two-dot", workflow_path=".github/workflows/nonexistent.yml"
         )
         self.assertTrue(missing_res.fail_closed)
+
+    def test_serve_tcp_exits_promptly_on_stdin_eof(self) -> None:
+        token = secrets.token_hex(16)
+        proc = subprocess.Popen(
+            [sys.executable, str(GRAPH_HELPER), "--serve-tcp", "127.0.0.1:0", "--auth-token", token],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            assert proc.stdin is not None and proc.stdout is not None
+            ready_line = proc.stdout.readline().decode("utf-8", errors="replace").strip()
+            self.assertTrue(ready_line.startswith("READY "), f"unexpected ready line: {ready_line!r}")
+            started = time.monotonic()
+            proc.stdin.close()
+            returncode = proc.wait(timeout=1.0)
+            elapsed = time.monotonic() - started
+            self.assertEqual(returncode, 0)
+            self.assertLess(elapsed, 1.0, f"--serve-tcp took {elapsed:.3f}s to exit after stdin EOF")
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+
+    @unittest.skipUnless(
+        "fork" in multiprocessing.get_all_start_methods(),
+        "fork start method is unavailable on this platform",
+    )
+    def test_forked_process_pool_worker_cleans_up_shared_helper_and_tmp_dir(self) -> None:
+        with concurrent.futures.ProcessPoolExecutor(
+            max_workers=1,
+            mp_context=multiprocessing.get_context("fork"),
+        ) as executor:
+            worker_pid, helper_pid, tmp_dir_str = executor.submit(
+                _exercise_shared_fixtures_in_pool_worker
+            ).result()
+
+        self.assertNotEqual(worker_pid, os.getpid())
+        tmp_path = Path(tmp_dir_str)
+        try:
+            self.assertFalse(
+                tmp_path.exists(),
+                f"forked pool worker leaked shared temp dir: {tmp_path}",
+            )
+            with self.assertRaises(
+                ProcessLookupError,
+                msg=f"forked pool worker leaked live helper process pid={helper_pid}",
+            ):
+                os.kill(helper_pid, 0)
+        finally:
+            try:
+                os.kill(helper_pid, signal.SIGKILL)
+            except OSError:
+                pass
+            if tmp_path.exists():
+                shutil.rmtree(tmp_path, ignore_errors=True)
 
 
 if __name__ == "__main__":

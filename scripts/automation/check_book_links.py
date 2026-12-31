@@ -12,9 +12,11 @@ Strictly offline and stdlib-only (zero external dependencies, zero network I/O).
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 import tomllib
+import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from dataclasses import dataclass
 from html.parser import HTMLParser
@@ -25,12 +27,23 @@ DEFAULT_BOOK_DIR = Path("book")
 DEFAULT_BOOK_TOML = Path("book.toml")
 DEFAULT_REPO_ROOT = Path(".")
 DEFAULT_SITE_URL = "/ordinality/"
+DEFAULT_DOCS_ORIGIN = "https://ordinality-labs.github.io"
+DEFAULT_PRIMARY_ORIGIN = "https://ordinality.dev"
 DEFAULT_GIT_REPO_URL = "https://github.com/Ordinality-Labs/ordinality"
 DEFAULT_GIT_BRANCH = "main"
 
 EXTERNAL_SCHEMES = frozenset({"http", "https", "mailto", "tel", "javascript", "data"})
 SKIP_HTML_FILES = frozenset({"print.html"})
 _HREF_ATTR_RE = re.compile(r'href=(["\'])([^"\']*)\1')
+
+REQUIRED_OG_PROPS = ("og:type", "og:title", "og:description", "og:url", "og:image")
+REQUIRED_TWITTER_NAMES = ("twitter:card", "twitter:title", "twitter:description", "twitter:image")
+PROTOTYPE_CANONICAL_PATHS: dict[str, str] = {
+    "prototypes/index.html": "/workbench/",
+    "prototypes/Home.html": "/workbench/",
+    "prototypes/HowItWorks.html": "/how-it-works/",
+    "prototypes/TryIt.html": "/try/",
+}
 
 
 @dataclass(frozen=True)
@@ -104,6 +117,21 @@ def load_book_src_dir(book_toml: Path) -> str:
     if isinstance(raw, str) and raw.strip():
         return raw.strip().strip("/")
     return "docs"
+
+
+def load_book_redirects(book_toml: Path) -> frozenset[str]:
+    """Read ``[output.html.redirect]`` keys from ``book.toml`` when present."""
+    if not book_toml.is_file():
+        return frozenset()
+    data = tomllib.loads(book_toml.read_text(encoding="utf-8"))
+    redirect_cfg = data.get("output", {}).get("html", {}).get("redirect", {})
+    if not isinstance(redirect_cfg, dict):
+        return frozenset()
+    return frozenset(
+        str(key).replace("\\", "/").lstrip("./")
+        for key in redirect_cfg
+        if isinstance(key, str) and key.strip()
+    )
 
 
 def rewrite_frozen_repo_links(
@@ -289,9 +317,195 @@ def check_book_links(
     return checked_files, checked_links, errors
 
 
+@dataclass(frozen=True)
+class SeoError:
+    """A single SEO, canonical, JSON-LD, robots, or sitemap validation failure."""
+
+    rel_path: str
+    reason: str
+
+    def format(self) -> str:
+        return f"{self.rel_path}: {self.reason}"
+
+
+class _HeadSeoParser(HTMLParser):
+    """Collect SEO meta/link tags and JSON-LD script blocks from HTML."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.descriptions: list[str] = []
+        self.robots: list[str] = []
+        self.canonicals: list[str] = []
+        self.og: dict[str, list[str]] = {}
+        self.twitter: dict[str, list[str]] = {}
+        self.json_ld_blocks: list[str] = []
+        self._in_json_ld = False
+        self._json_ld_parts: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        attr_map = {k.lower(): (v or "").strip() for k, v in attrs}
+        if t == "meta":
+            name = attr_map.get("name", "").lower()
+            prop = attr_map.get("property", "").lower()
+            content = attr_map.get("content", "")
+            if name == "description":
+                self.descriptions.append(content)
+            elif name == "robots":
+                self.robots.append(content)
+            elif name.startswith("twitter:"):
+                self.twitter.setdefault(name, []).append(content)
+            if prop.startswith("og:"):
+                self.og.setdefault(prop, []).append(content)
+        elif t == "link":
+            rel_tokens = {tok.lower() for tok in attr_map.get("rel", "").split()}
+            if "canonical" in rel_tokens:
+                self.canonicals.append(attr_map.get("href", ""))
+        elif t == "script":
+            script_type = attr_map.get("type", "").split(";", 1)[0].strip().lower()
+            if script_type == "application/ld+json":
+                self._in_json_ld = True
+                self._json_ld_parts = []
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() == "script" and self._in_json_ld:
+            self._in_json_ld = False
+            self.json_ld_blocks.append("".join(self._json_ld_parts).strip())
+            self._json_ld_parts = []
+
+    def handle_data(self, data: str) -> None:
+        if self._in_json_ld:
+            self._json_ld_parts.append(data)
+
+
+def check_book_seo(
+    book_dir: Path,
+    *,
+    site_url: str = DEFAULT_SITE_URL,
+    docs_origin: str = DEFAULT_DOCS_ORIGIN,
+    primary_origin: str = DEFAULT_PRIMARY_ORIGIN,
+    redirects: frozenset[str] = frozenset(),
+) -> list[SeoError]:
+    """Validate SEO metadata, JSON-LD, noindex rules, robots.txt, and sitemap.xml."""
+    book_root = book_dir.resolve()
+    if not book_root.is_dir():
+        return [SeoError(book_dir.as_posix(), "book directory does not exist")]
+
+    norm_site_url = normalize_site_url(site_url)
+    docs_base_url = f"{docs_origin.rstrip('/')}{norm_site_url}"
+    norm_primary = primary_origin.rstrip("/")
+    errors: list[SeoError] = []
+
+    expected_sitemap_urls: set[str] = set()
+    descriptions_seen: dict[str, str] = {}
+
+    for html_file in sorted(book_root.rglob("*.html")):
+        rel_posix = html_file.relative_to(book_root).as_posix()
+        parser = _HeadSeoParser()
+        parser.feed(html_file.read_text(encoding="utf-8", errors="replace"))
+        parser.close()
+
+        if rel_posix in {"print.html", "404.html"} or rel_posix in redirects:
+            if not any("noindex" in r.lower() for r in parser.robots):
+                errors.append(SeoError(rel_posix, 'missing <meta name="robots" content="noindex...">'))
+            if rel_posix in {"print.html", "404.html"} and parser.canonicals:
+                errors.append(SeoError(rel_posix, "noindex error/print page must not emit rel=canonical"))
+            continue
+
+        if rel_posix.startswith("prototypes/"):
+            expected_proto_canonical = f"{norm_primary}{PROTOTYPE_CANONICAL_PATHS.get(rel_posix, '/workbench/')}"
+            if len(parser.canonicals) != 1 or parser.canonicals[0] != expected_proto_canonical:
+                errors.append(
+                    SeoError(
+                        rel_posix,
+                        f'expected cross-origin rel="canonical"={expected_proto_canonical!r}, got {parser.canonicals!r}',
+                    )
+                )
+            continue
+
+        expected_canonical = docs_base_url if rel_posix == "index.html" else f"{docs_base_url}{rel_posix}"
+        expected_sitemap_urls.add(expected_canonical)
+
+        if len(parser.descriptions) != 1 or not parser.descriptions[0]:
+            errors.append(SeoError(rel_posix, f"expected 1 non-empty meta description, got {len(parser.descriptions)}"))
+        else:
+            desc = parser.descriptions[0]
+            prior = descriptions_seen.get(desc)
+            if prior is not None:
+                errors.append(SeoError(rel_posix, f"duplicate meta description also used by {prior}"))
+            else:
+                descriptions_seen[desc] = rel_posix
+
+        if len(parser.canonicals) != 1 or parser.canonicals[0] != expected_canonical:
+            errors.append(
+                SeoError(
+                    rel_posix,
+                    f'expected rel="canonical"={expected_canonical!r}, got {parser.canonicals!r}',
+                )
+            )
+
+        for prop in REQUIRED_OG_PROPS:
+            vals = [v for v in parser.og.get(prop, []) if v]
+            if not vals:
+                errors.append(SeoError(rel_posix, f'missing OpenGraph tag property="{prop}"'))
+
+        for name in REQUIRED_TWITTER_NAMES:
+            vals = [v for v in parser.twitter.get(name, []) if v]
+            if not vals:
+                errors.append(SeoError(rel_posix, f'missing Twitter Card tag name="{name}"'))
+
+        if not parser.json_ld_blocks:
+            errors.append(SeoError(rel_posix, 'missing <script type="application/ld+json"> block'))
+        else:
+            for idx, raw_block in enumerate(parser.json_ld_blocks, start=1):
+                try:
+                    payload = json.loads(raw_block)
+                except json.JSONDecodeError as exc:
+                    errors.append(SeoError(rel_posix, f"invalid JSON-LD block #{idx}: {exc}"))
+                    continue
+                if not isinstance(payload, dict) or not payload.get("@context") or not payload.get("@type"):
+                    errors.append(SeoError(rel_posix, f"JSON-LD block #{idx} missing @context or @type"))
+
+    robots_path = book_root / "robots.txt"
+    expected_sitemap_line = f"Sitemap: {docs_base_url}sitemap.xml"
+    if not robots_path.is_file():
+        errors.append(SeoError("robots.txt", "missing robots.txt"))
+    else:
+        robots_text = robots_path.read_text(encoding="utf-8", errors="replace")
+        if expected_sitemap_line not in robots_text:
+            errors.append(SeoError("robots.txt", f"missing {expected_sitemap_line!r}"))
+
+    sitemap_path = book_root / "sitemap.xml"
+    if not sitemap_path.is_file():
+        errors.append(SeoError("sitemap.xml", "missing sitemap.xml"))
+    else:
+        try:
+            root_el = ET.fromstring(sitemap_path.read_text(encoding="utf-8"))
+        except ET.ParseError as exc:
+            errors.append(SeoError("sitemap.xml", f"invalid XML: {exc}"))
+        else:
+            ns = {"sm": "http://www.sitemaps.org/schemas/sitemap/0.9"}
+            locs = [
+                (el.text or "").strip()
+                for el in root_el.findall(".//sm:url/sm:loc", ns)
+                if (el.text or "").strip()
+            ]
+            loc_set = set(locs)
+            if len(locs) != len(loc_set):
+                errors.append(SeoError("sitemap.xml", "contains duplicate <loc> entries"))
+            missing_urls = sorted(expected_sitemap_urls - loc_set)
+            for url in missing_urls:
+                errors.append(SeoError("sitemap.xml", f"missing canonical chapter URL {url}"))
+            extra_urls = sorted(loc_set - expected_sitemap_urls)
+            for url in extra_urls:
+                errors.append(SeoError("sitemap.xml", f"unexpected non-canonical URL {url}"))
+
+    return errors
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Verify all local HTML links under the built mdBook directory offline."
+        description="Verify all local HTML links and SEO metadata under the built mdBook directory offline."
     )
     parser.add_argument(
         "--book-dir",
@@ -309,6 +523,21 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--site-url",
         default=None,
         help="Optional site-url override (defaults to [output.html].site-url in book.toml).",
+    )
+    parser.add_argument(
+        "--docs-origin",
+        default=DEFAULT_DOCS_ORIGIN,
+        help=f"Hosted mdBook origin for SEO canonical/sitemap checks (default: {DEFAULT_DOCS_ORIGIN}).",
+    )
+    parser.add_argument(
+        "--primary-origin",
+        default=DEFAULT_PRIMARY_ORIGIN,
+        help=f"Primary site origin for prototype cross-origin canonical checks (default: {DEFAULT_PRIMARY_ORIGIN}).",
+    )
+    parser.add_argument(
+        "--skip-seo",
+        action="store_true",
+        help="Skip SEO metadata, robots.txt, and sitemap.xml checks (links only).",
     )
     parser.add_argument(
         "--rewrite-repo-links",
@@ -338,19 +567,37 @@ def main(argv: list[str] | None = None) -> int:
         )
     site_url = normalize_site_url(args.site_url) if args.site_url else load_site_url(args.book_toml)
     checked_files, checked_links, errors = check_book_links(args.book_dir, site_url=site_url)
-
-    if errors:
-        print(
-            f"FAIL: found {len(errors)} broken or unrendered local link(s) across "
-            f"{checked_files} HTML file(s) ({checked_links} local links checked):",
-            file=sys.stderr,
+    seo_errors: list[SeoError] = []
+    if not args.skip_seo:
+        seo_errors = check_book_seo(
+            args.book_dir,
+            site_url=site_url,
+            docs_origin=args.docs_origin,
+            primary_origin=args.primary_origin,
+            redirects=load_book_redirects(args.book_toml),
         )
-        for err in errors:
-            print(f"  {err.format()}", file=sys.stderr)
+
+    if errors or seo_errors:
+        if errors:
+            print(
+                f"FAIL: found {len(errors)} broken or unrendered local link(s) across "
+                f"{checked_files} HTML file(s) ({checked_links} local links checked):",
+                file=sys.stderr,
+            )
+            for err in errors:
+                print(f"  {err.format()}", file=sys.stderr)
+        if seo_errors:
+            print(
+                f"FAIL: found {len(seo_errors)} SEO metadata/sitemap error(s) under "
+                f"{args.book_dir.as_posix()}:",
+                file=sys.stderr,
+            )
+            for seo_err in seo_errors:
+                print(f"  {seo_err.format()}", file=sys.stderr)
         return 1
 
     print(
-        f"OK: verified {checked_links} local links across {checked_files} HTML file(s) "
+        f"OK: verified {checked_links} local links and SEO metadata across {checked_files} HTML file(s) "
         f"under {args.book_dir.as_posix()} (site-url={site_url})"
     )
     return 0

@@ -24,6 +24,7 @@ artifacts/**/*.schema.json
 supply-chain/approved-graph.toml
 .config/windows-shard-weights.json
 .config/macos-shard-weights.json
+.config/linux-shard-weights.json
 
 # Exclude static offline prototypes and auto-generated vendored agent plugins.
 docs/prototypes/**
@@ -54,10 +55,10 @@ docs/m8/**
 docs/m9/**
 scripts/m5-*
 scripts/m6-*
-scripts/m7-*
-scripts/m8-*
 scripts/m7_*
+scripts/m7-*
 scripts/m8_*
+scripts/m8-*
 scripts/m8_lab/
 scripts/experiment-2/
 scripts/experiment-2.sh
@@ -79,8 +80,20 @@ crates/pqvcs-m8-production-service/
 crates/pqvcs-test-git-shim/
 crates/pqvcs-build-firewall/
 crates/pqvcs-primitive-boundary/
+crates/pqvcs-server-governance/
+crates/pqvcs-server-admission/
+crates/pqvcs-server-hosted-lifecycle/
+crates/pqvcs-server-ops-workflows/
+crates/pqvcs-server-proofs-aux/
+crates/pqvcs-server-hosted-types/
+crates/pqvcs-server-concealment/
+crates/pqvcs-sign-assets/
+crates/pqvcs-cli-assets/
+crates/pqvcs-server-ops/
+crates/pqvcs-server-proofs/
+crates/pqvcs-server-hosted/
 
-# Exclude test directories, test-support crates, and standalone test files (pass --no-ignore to search tests).
+# Exclude test directories, test-support crates, benchmark examples, harnesses, fixtures, and standalone test files (pass --no-ignore to search tests).
 crates/*/tests/**
 tests/
 *_tests/
@@ -94,7 +107,9 @@ crates/*-test-support/**
 **/*_bench.rs
 **/*_harness.rs
 **/*_fixtures.rs
+**/*_oracle.rs
 **/*_fixture*.py
+**/*_fixtures.py
 **/*-test.sh
 **/test_*.py
 **/*_test.py
@@ -103,18 +118,11 @@ scripts/automation/workflow_cache_keys_support.py
 scripts/automation/workflow_linker_hash_support.py
 scripts/automation/harness_helpers.py
 docs/harness_common.py
+**/harness_helpers.py
+scripts/*-smoke.sh
+scripts/site_try_smoke.py
 **/*.test.ts
 **/*.spec.ts
-**/tests_*.rs
-**/test_*.rs
-**/*_bench.rs
-**/*_harness.rs
-**/*_fixtures.rs
-**/*_oracle.rs
-**/*-test.sh
-**/*_fixtures.py
-docs/harness_common.py
-**/harness_helpers.py
 
 # Exclude static site binary media, icon assets, and generated Worker bundles while keeping HTML/CSS/JS sources searchable.
 site/dist/**

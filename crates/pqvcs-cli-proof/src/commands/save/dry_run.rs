@@ -40,6 +40,7 @@ pub(super) fn save_dry_run(
     if args.no_rebase && !args.amend {
         return Err(KernelError::InvalidParams("--no-rebase requires --amend").into());
     }
+    let fixup_target = super::fixup::validate_fixup_args(args)?;
     args.message.validate(args.patch, "ord save -p/--patch")?;
     let explicit_message = message::read_message_source(&args.message, ctx, input)?;
     let repo = ctx.open_repo(LockMode::Read)?;
@@ -140,9 +141,8 @@ pub(super) fn save_dry_run(
         let res_cache =
             pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled(repo.dir(), false);
         let staged = stage_amend_with_replay(
+            &repo,
             &overlay,
-            repo.config().hash,
-            repo.workspace_name().as_bytes(),
             &view,
             &working_copy_rev,
             &prev_rev,
@@ -184,10 +184,19 @@ pub(super) fn save_dry_run(
             return Err(CliError::NothingToSave);
         }
         let diff = diff_trees(&repo, &overlay, Some(base_tree), &saved_tree, &empty_tree)?;
-        let description = match &explicit_message {
-            Some(msg) => message::compose_message(msg, &trailers).into_bytes(),
-            None if !trailers.is_empty() => message::compose_message("", &trailers).into_bytes(),
-            None => Vec::new(),
+        let description = if let Some((kind, rev_expr)) = fixup_target {
+            let header =
+                super::fixup::resolve_target_header(&repo, &overlay, &idx, &view, kind, rev_expr)?;
+            super::fixup::compose_fixup_message(&header, explicit_message.as_deref(), &trailers)
+                .into_bytes()
+        } else {
+            match &explicit_message {
+                Some(msg) => message::compose_message(msg, &trailers).into_bytes(),
+                None if !trailers.is_empty() => {
+                    message::compose_message("", &trailers).into_bytes()
+                }
+                None => Vec::new(),
+            }
         };
         let target_branch = branch_to_move(&view, current.parents.first(), &attached);
         let moved_branches = target_branch.iter().cloned().collect();

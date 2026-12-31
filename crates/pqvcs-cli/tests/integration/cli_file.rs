@@ -420,20 +420,16 @@ fn streaming_save_restore_show_and_search_preserve_chunked_files_and_json() {
     let init = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
-    // >1 MiB binary file (with leading NUL byte) and >1 MiB text file.
-    let mut bin_bytes = vec![0x5Au8; (1 << 20) + 128 * 1024];
+    // >1 MiB binary and text files just above CHUNK_THRESHOLD (multi-chunk without 70k short lines).
+    let mut bin_bytes = vec![0x5Au8; (1 << 20) + 4096];
     bin_bytes[0] = 0;
     bin_bytes[42] = 0xAA;
     *bin_bytes.last_mut().unwrap() = 0xEE;
 
-    let mut text_bytes = Vec::new();
-    for i in 0..70_000usize {
-        if i == 50_000 {
-            text_bytes.extend_from_slice(b"needle-across-chunk-boundary\r\n");
-        } else {
-            text_bytes.extend_from_slice(b"regular-text-line-0123456789\n");
-        }
-    }
+    let regular_line = [b"regular-text-line-".as_slice(), &[b'a'; 1005], b"\n"].concat();
+    let mut text_bytes = regular_line.repeat(1024);
+    text_bytes.extend_from_slice(b"needle-across-chunk-boundary\r\n");
+    text_bytes.extend_from_slice(&regular_line.repeat(5));
     assert!(text_bytes.len() > (1 << 20));
 
     let bin_path = ord.work().join("large.bin");
@@ -469,7 +465,7 @@ fn streaming_save_restore_show_and_search_preserve_chunked_files_and_json() {
     assert_eq!(search.status.code(), Some(0), "{}", stderr(&search));
     assert_eq!(
         stdout(&search),
-        "large.txt:50001:needle-across-chunk-boundary\n"
+        "large.txt:1025:needle-across-chunk-boundary\n"
     );
 
     let search_json = ord.run_in_process([
@@ -488,7 +484,7 @@ fn streaming_save_restore_show_and_search_preserve_chunked_files_and_json() {
     let json_text = stdout(&search_json);
     assert!(
         json_text.contains(
-            "\"matches\":[{\"path\":\"large.txt\",\"line_number\":50001,\"line\":\"needle-across-chunk-boundary\"}]"
+            "\"matches\":[{\"path\":\"large.txt\",\"line_number\":1025,\"line\":\"needle-across-chunk-boundary\"}]"
         ),
         "{json_text}"
     );
@@ -869,10 +865,13 @@ fn file_json_streaming_matches_dom_for_utf8_and_non_utf8_inputs() {
 
     let ord = b.finish();
 
+    let dom_success =
+        |command: &str, data: Json| json::success_stream(command, 256, |w| w.value(&data));
+
     // 1. `ord file list --json` matches exact DOM output for UTF-8 and non-UTF-8 paths.
     let list_out = ord.run_in_process(["file", "list", "-r", &r, "--json"]);
     assert_eq!(list_out.status.code(), Some(0), "{}", stderr(&list_out));
-    let expected_list = json::success(
+    let expected_list = dom_success(
         "file list",
         Json::Object(vec![
             ("revision", Json::text(&rev_hex)),
@@ -923,7 +922,8 @@ fn file_json_streaming_matches_dom_for_utf8_and_non_utf8_inputs() {
     // 2. `ord file annotate --json` on UTF-8 file with quotes, escapes, control chars, and multi-byte UTF-8.
     let ann_utf8 = ord.run_in_process(["file", "annotate", "-r", &r, "--json", "utf8.txt"]);
     assert_eq!(ann_utf8.status.code(), Some(0), "{}", stderr(&ann_utf8));
-    let expected_ann_utf8 = json::success(
+    let utf8_line = "match \"quoted\" \\path\t\x1b[31m☃日本語";
+    let expected_ann_utf8 = dom_success(
         "file annotate",
         Json::Object(vec![
             ("revision", Json::text(&rev_hex)),
@@ -931,7 +931,7 @@ fn file_json_streaming_matches_dom_for_utf8_and_non_utf8_inputs() {
             (
                 "lines",
                 Json::Array(vec![
-                    ann_line(1, "match \"quoted\" \\path\t\x1b[31m☃日本語".to_owned()),
+                    ann_line(1, utf8_line.to_owned()),
                     ann_line(2, "second line".to_owned()),
                 ]),
             ),
@@ -942,15 +942,13 @@ fn file_json_streaming_matches_dom_for_utf8_and_non_utf8_inputs() {
     // 3. `ord file annotate --json` on non-UTF-8 content.
     let ann_raw = ord.run_in_process(["file", "annotate", "-r", &r, "--json", "non_utf8.txt"]);
     assert_eq!(ann_raw.status.code(), Some(0), "{}", stderr(&ann_raw));
-    let expected_ann_raw = json::success(
+    let raw_line = escape(b"match \xff\xfe invalid");
+    let expected_ann_raw = dom_success(
         "file annotate",
         Json::Object(vec![
             ("revision", Json::text(&rev_hex)),
             ("path", Json::text("non_utf8.txt")),
-            (
-                "lines",
-                Json::Array(vec![ann_line(1, escape(b"match \xff\xfe invalid"))]),
-            ),
+            ("lines", Json::Array(vec![ann_line(1, raw_line.clone())])),
         ]),
     );
     assert_eq!(stdout(&ann_raw), expected_ann_raw);
@@ -958,7 +956,14 @@ fn file_json_streaming_matches_dom_for_utf8_and_non_utf8_inputs() {
     // 4. `ord file search --json` on both UTF-8 and non-UTF-8 paths and lines.
     let search_out = ord.run_in_process(["file", "search", "-r", &r, "-F", "--json", "match"]);
     assert_eq!(search_out.status.code(), Some(0), "{}", stderr(&search_out));
-    let expected_search = json::success(
+    let match_row = |path: String, line: &str| {
+        Json::Object(vec![
+            ("path", Json::text(path)),
+            ("line_number", Json::Number(1)),
+            ("line", Json::text(line)),
+        ])
+    };
+    let expected_search = dom_success(
         "file search",
         Json::Object(vec![
             ("revision", Json::text(&rev_hex)),
@@ -966,24 +971,9 @@ fn file_json_streaming_matches_dom_for_utf8_and_non_utf8_inputs() {
             (
                 "matches",
                 Json::Array(vec![
-                    Json::Object(vec![
-                        ("path", Json::text(escape(b"bad-\xff.txt"))),
-                        ("line_number", Json::Number(1)),
-                        ("line", Json::text(escape(b"match \xff\xfe invalid"))),
-                    ]),
-                    Json::Object(vec![
-                        ("path", Json::text("non_utf8.txt")),
-                        ("line_number", Json::Number(1)),
-                        ("line", Json::text(escape(b"match \xff\xfe invalid"))),
-                    ]),
-                    Json::Object(vec![
-                        ("path", Json::text("utf8.txt")),
-                        ("line_number", Json::Number(1)),
-                        (
-                            "line",
-                            Json::text("match \"quoted\" \\path\t\x1b[31m☃日本語"),
-                        ),
-                    ]),
+                    match_row(escape(b"bad-\xff.txt"), &raw_line),
+                    match_row("non_utf8.txt".to_owned(), &raw_line),
+                    match_row("utf8.txt".to_owned(), utf8_line),
                 ]),
             ),
             ("skipped_conflicted", Json::Array(vec![])),

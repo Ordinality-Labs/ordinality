@@ -3,16 +3,13 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io::{self, BufRead, IsTerminal, Write as _};
+use std::io::{self, BufRead, Write as _};
 use std::path::PathBuf;
 
-use clap::Args;
 use pqvcs_cli_core::keys::{
     device_signer_verified, ensure_key_store_outside_repo, existing_device_signer_verified,
     KeyStoreProvider,
 };
-use pqvcs_cli_engine::commands::diff_core::{diff_path_entries, render_stat_entries_styled};
-use pqvcs_cli_engine::commands::file_diff::DEFAULT_CONTEXT_LINES;
 use pqvcs_cli_engine::commands::restore_paths::apply_restore_paths;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -34,27 +31,23 @@ use crate::json;
 use crate::keys::existing_device_signer;
 use crate::keys::{device_signer, Signer, SignerProvider};
 use crate::ops::{record, OpIndex};
-use crate::prefs::ScopeViolationAction;
+use crate::prefs::{BlastRadiusBudget, ScopeViolationAction};
 use crate::repo::{LockMode, Repo};
 use crate::wc;
 use crate::wc::state::WcState;
 use crate::wc::tree::TreeCache;
 
+mod budget;
+use budget::{format_scope_violation_diffstat, record_scan_with_blast_radius};
+
 /// Arguments of `ord agent close`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct AgentCloseArgs {
     /// The dead agent run to close (a Run_ID hex prefix).
-    #[arg(
-        value_name = "PREFIX",
-        conflicts_with = "all",
-        required_unless_present = "all"
-    )]
     pub run: Option<String>,
     /// Close all dead agent runs.
-    #[arg(long, conflicts_with = "run")]
     pub all: bool,
     /// Snapshot the current working copy into `RUN_CLOSED` instead of recording a zero-revision close.
-    #[arg(long)]
     pub snapshot: bool,
 }
 
@@ -407,6 +400,7 @@ pub(super) fn finalize_after_child_exit(
         now,
         child_exit_code,
         on_scope_violation,
+        BlastRadiusBudget::default(),
         None,
     )
 }
@@ -421,6 +415,7 @@ pub(super) fn finalize_after_child_exit_with_context(
     now: u64,
     child_exit_code: i32,
     on_scope_violation: ScopeViolationAction,
+    budget: BlastRadiusBudget,
     ctx: Option<&RunContext>,
 ) -> Result<(), CliError> {
     run_metadata.exit_code = Some(child_exit_code);
@@ -433,6 +428,7 @@ pub(super) fn finalize_after_child_exit_with_context(
             agent,
             child_exit_code != 0,
             on_scope_violation,
+            budget,
             ctx,
         )
     } else {
@@ -556,58 +552,6 @@ enum ScopePromptDecision {
     Keep,
 }
 
-fn format_scope_violation_diffstat(
-    repo: &Repo,
-    idx: &OpIndex,
-    agent: &Signer,
-    new_view: &View,
-    ctx: &RunContext,
-) -> Result<String, CliError> {
-    let Signer::Agent { delegation, .. } = agent else {
-        return Ok(String::new());
-    };
-    let Some(before_view_id) = idx.current_view() else {
-        return Ok(String::new());
-    };
-    let before_view =
-        View::decode(&repo.store().get(before_view_id)?).map_err(KernelError::from)?;
-    let before_wc = repo.workspace_working_copy(&before_view)?;
-    let after_wc = repo.workspace_working_copy(new_view)?;
-    let before_change = Change::decode(&repo.store().get(before_wc)?).map_err(KernelError::from)?;
-    let after_change = Change::decode(&repo.store().get(after_wc)?).map_err(KernelError::from)?;
-
-    let mut changed_paths = BTreeSet::new();
-    let mut tree_cache = TreeCache::new(repo.store());
-    tree_cache.diff_paths_into(&before_change.tree, &after_change.tree, &mut changed_paths)?;
-    let all_changed: Vec<Vec<u8>> = changed_paths.into_iter().collect();
-    let delegation_record = delegation.decode_record().map_err(KernelError::from)?;
-    let rejected = uncovered_paths(
-        &delegation_record,
-        &repo.config().repository,
-        ActionType::Land,
-        &all_changed,
-    );
-    let mut diffs = Vec::new();
-    for path in &rejected {
-        let before = tree_cache.flat_entry_at(&before_change.tree, path)?;
-        let after = tree_cache.flat_entry_at(&after_change.tree, path)?;
-        if before == after {
-            continue;
-        }
-        diffs.push(diff_path_entries(
-            repo.store(),
-            path,
-            before.as_ref(),
-            after.as_ref(),
-            DEFAULT_CONTEXT_LINES,
-            false,
-        )?);
-    }
-    let mut out = String::new();
-    render_stat_entries_styled(&mut out, &diffs, "  ", ctx.presentation().style());
-    Ok(out)
-}
-
 fn prompt_scope_violation_with_io(
     paths: &[String],
     diffstat: &str,
@@ -660,7 +604,15 @@ pub(super) fn end_run(
     child_failed: bool,
     on_scope_violation: ScopeViolationAction,
 ) -> Result<(), CliError> {
-    end_run_with_context(repo, idx, agent, child_failed, on_scope_violation, None)
+    end_run_with_context(
+        repo,
+        idx,
+        agent,
+        child_failed,
+        on_scope_violation,
+        BlastRadiusBudget::default(),
+        None,
+    )
 }
 
 pub(super) fn end_run_with_context(
@@ -669,6 +621,7 @@ pub(super) fn end_run_with_context(
     agent: &Signer,
     child_failed: bool,
     on_scope_violation: ScopeViolationAction,
+    budget: BlastRadiusBudget,
     ctx: Option<&RunContext>,
 ) -> Result<(), CliError> {
     let mut bridge = BridgeContext::default();
@@ -688,25 +641,23 @@ pub(super) fn end_run_with_context(
                 Ok(())
             };
             match scope_check {
-                Ok(()) => match wc::scan::record_scan_returning_state(repo, idx, agent, scan) {
-                    Ok((report, state)) => {
-                        bridge.set_wc_state(state);
-                        for warning in &report.warnings {
-                            crate::helpers::write_warning(&warning.to_string());
-                        }
-                        None
-                    }
-                    Err(scope_err @ CliError::AgentScopeViolation { .. }) => Some(scope_err),
-                    Err(error) => return Err(error),
-                },
+                Ok(()) => record_scan_with_blast_radius(
+                    repo,
+                    idx,
+                    agent,
+                    scan,
+                    on_scope_violation,
+                    budget,
+                    ctx,
+                    &mut bridge,
+                )?,
                 Err(mut scope_err @ CliError::AgentScopeViolation { .. }) => {
                     let decision = match on_scope_violation {
                         ScopeViolationAction::Revert => ScopePromptDecision::Revert,
                         ScopeViolationAction::Keep => ScopePromptDecision::Keep,
                         ScopeViolationAction::Prompt => {
-                            let interactive = ctx.is_some_and(|c| {
-                                !c.is_json() && c.is_interactive(io::stdin().is_terminal())
-                            });
+                            let interactive =
+                                ctx.is_some_and(|c| !c.is_json() && c.stdin_is_interactive());
                             if let (true, Some(run_ctx), Some((new_view, _))) =
                                 (interactive, ctx, &scan.changed)
                             {
@@ -976,3 +927,5 @@ mod tests {
 
 #[cfg(test)]
 mod prompt_tests;
+
+mod cli_args;

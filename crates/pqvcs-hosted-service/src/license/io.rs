@@ -1,6 +1,7 @@
 //! Offline license file I/O, operator inspection reports, and UTC formatting
 //! helpers for `pqvcs-appliance license-status`.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -142,6 +143,8 @@ pub struct LicenseInspectionReport {
     pub grace_ends_at_ms: Option<u64>,
     /// Active enterprise entitlements when unlocked (or listed entitlements when inspected).
     pub entitlements: Vec<String>,
+    /// Optional extensible quota metadata encoded in the signed license.
+    pub extra_quotas: BTreeMap<String, u64>,
     /// Diagnostic error message when invalid or expired.
     pub diagnostic: Option<String>,
     /// Actionable renewal instructions.
@@ -202,6 +205,15 @@ impl LicenseInspectionReport {
                 "Limits:                     {seats} seats / {repos} repositories"
             ));
         }
+        if !self.extra_quotas.is_empty() {
+            let formatted = self
+                .extra_quotas
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            lines.push(format!("Extra quotas:               {formatted}"));
+        }
         if let Some(issued) = self.issued_at_ms {
             lines.push(format!(
                 "Issued at:                  {} ({issued} ms)",
@@ -261,6 +273,7 @@ impl LicenseInspectionReport {
             "graceEndsAtMs": self.grace_ends_at_ms,
             "graceEndsAtUtc": self.grace_ends_at_ms.map(format_utc_ms),
             "entitlements": self.entitlements,
+            "extraQuotas": self.extra_quotas,
             "diagnostic": self.diagnostic,
             "renewalInstructions": self.renewal_instructions,
         })
@@ -396,6 +409,7 @@ pub fn inspect_license_file_with_usage(
                 expires_at_ms: Some(p.expires_at_ms),
                 grace_ends_at_ms: Some(p.grace_ends_at_ms()),
                 entitlements,
+                extra_quotas: p.extra_quotas.clone(),
                 diagnostic,
                 renewal_instructions: RENEWAL_INSTRUCTIONS.to_owned(),
             }
@@ -416,6 +430,7 @@ pub fn inspect_license_file_with_usage(
             expires_at_ms: None,
             grace_ends_at_ms: None,
             entitlements: Vec::new(),
+            extra_quotas: BTreeMap::new(),
             diagnostic: Some(err.to_string()),
             renewal_instructions: RENEWAL_INSTRUCTIONS.to_owned(),
         },

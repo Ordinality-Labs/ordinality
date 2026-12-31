@@ -11,7 +11,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest import mock
@@ -20,6 +20,7 @@ try:
     from scripts.automation import check_pages_enabled
     from scripts.automation import storefront_audit
     from scripts.automation import storefront_sync
+    from scripts.automation.test_storefront_sync_homepage import StorefrontSyncHomepageOnlyTests
     from scripts.automation import test_workflow_concurrency as wf_concurrency
     from scripts.automation import test_workflow_permissions as wf_permissions
     from scripts.automation.harness_helpers import serve_http_server
@@ -27,6 +28,7 @@ except ModuleNotFoundError:
     import check_pages_enabled  # type: ignore[no-redef]
     import storefront_audit  # type: ignore[no-redef]
     import storefront_sync  # type: ignore[no-redef]
+    from test_storefront_sync_homepage import StorefrontSyncHomepageOnlyTests  # type: ignore[no-redef]
     import test_workflow_concurrency as wf_concurrency  # type: ignore[no-redef]
     import test_workflow_permissions as wf_permissions  # type: ignore[no-redef]
     from harness_helpers import serve_http_server  # type: ignore[no-redef]
@@ -332,7 +334,7 @@ class StorefrontSyncBranchPruningTests(unittest.TestCase):
 
 class StorefrontSyncBotPrTriageTests(unittest.TestCase):
     def test_classify_bot_pull_requests_identifies_superseded_stale_and_active(self) -> None:
-        now = datetime(2026, 12, 27, 12, 0, 0, tzinfo=timezone.utc)
+        now = datetime(2026, 12, 27, 12, 0, 0, tzinfo=UTC)
         open_prs = [
             # Human PR: untouched
             {

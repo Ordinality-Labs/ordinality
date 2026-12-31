@@ -1,12 +1,7 @@
 import * as vscode from "vscode";
+import { shortId } from "./formatting";
 import { OrdClient } from "./ordClient";
 import { BranchInfo, LogRevision, OpEntry, ShowFileEntry } from "./types";
-
-function shortId(id: string, len = 8): string {
-  const colonIdx = id.indexOf(":");
-  const body = colonIdx >= 0 ? id.slice(colonIdx + 1) : id;
-  return body.length > len ? body.slice(0, len) : body;
-}
 
 interface ValueQuickPickItem extends vscode.QuickPickItem {
   readonly value: string;

@@ -14,46 +14,35 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import subprocess
 import sys
 import time
-import urllib.error
-import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 try:
-    from scripts.automation import storefront_audit
-    from scripts.automation.storefront_sync_support import (
-        BOT_PR_KEEP_OPEN_LABELS,
-        DEFAULT_BOT_AUTHOR,
-        DEFAULT_STALE_DAYS,
-        BotPrDecision,
-        BotPrTriageResult,
-        StorefrontSyncError,
-        apply_bot_pr_triage as _apply_bot_pr_triage_impl,
-        apply_branch_pruning as _apply_branch_pruning_impl,
-        assert_branch_deletable,
-        classify_bot_pull_requests,
-        resolve_approved_branches,
-    )
+    from scripts.automation import storefront_audit, storefront_sync_support as _support
+    from scripts.automation.github_api import github_api_request as _github_api_request
+    from scripts.automation.github_token import resolve_github_token
 except ModuleNotFoundError:
     import storefront_audit  # type: ignore[no-redef]
-    from storefront_sync_support import (  # type: ignore[no-redef]
-        BOT_PR_KEEP_OPEN_LABELS,
-        DEFAULT_BOT_AUTHOR,
-        DEFAULT_STALE_DAYS,
-        BotPrDecision,
-        BotPrTriageResult,
-        StorefrontSyncError,
-        apply_bot_pr_triage as _apply_bot_pr_triage_impl,
-        apply_branch_pruning as _apply_branch_pruning_impl,
-        assert_branch_deletable,
-        classify_bot_pull_requests,
-        resolve_approved_branches,
-    )
+    import storefront_sync_support as _support  # type: ignore[no-redef]
+    from github_api import github_api_request as _github_api_request  # type: ignore[no-redef]
+    from github_token import resolve_github_token  # type: ignore[no-redef]
+
+BOT_PR_KEEP_OPEN_LABELS = _support.BOT_PR_KEEP_OPEN_LABELS
+DEFAULT_BOT_AUTHOR = _support.DEFAULT_BOT_AUTHOR
+DEFAULT_STALE_DAYS = _support.DEFAULT_STALE_DAYS
+BotPrDecision = _support.BotPrDecision
+BotPrTriageResult = _support.BotPrTriageResult
+HomepageSyncPlan = _support.HomepageSyncPlan
+StorefrontSyncError = _support.StorefrontSyncError
+assert_branch_deletable = _support.assert_branch_deletable
+classify_bot_pull_requests = _support.classify_bot_pull_requests
+format_sync_plan_markdown = _support.format_sync_plan_markdown
+plan_homepage_sync = _support.plan_homepage_sync
+resolve_approved_branches = _support.resolve_approved_branches
 
 DEFAULT_REPO = storefront_audit.DEFAULT_REPO
 DEFAULT_API_URL = storefront_audit.DEFAULT_API_URL
@@ -91,10 +80,12 @@ __all__ = [
     "DESIRED_TOPICS",
     "BotPrDecision",
     "BotPrTriageResult",
+    "HomepageSyncPlan",
     "StorefrontSettingsPlan",
     "StorefrontSyncError",
     "apply_bot_pr_triage",
     "apply_branch_pruning",
+    "apply_homepage_sync",
     "apply_storefront_settings",
     "assert_branch_deletable",
     "classify_bot_pull_requests",
@@ -103,6 +94,7 @@ __all__ = [
     "github_api_request",
     "main",
     "parse_args",
+    "plan_homepage_sync",
     "plan_storefront_settings",
     "resolve_approved_branches",
     "resolve_token",
@@ -145,42 +137,20 @@ def resolve_token(
     allow_anonymous: bool = False,
 ) -> str | None:
     """Resolve a GitHub API token from environment variables or gh CLI."""
-    if token_env:
-        token = os.environ.get(token_env, "").strip()
-        if not token:
-            raise StorefrontSyncError(
-                f"Required environment variable {token_env} is not set or empty."
-            )
-        return token
-
     env_order = (
         ("STOREFRONT_SYNC_TOKEN", "GH_TOKEN", "GITHUB_TOKEN")
         if mode == "apply"
         else ("STOREFRONT_SYNC_TOKEN", "STOREFRONT_AUDIT_TOKEN", "GH_TOKEN", "GITHUB_TOKEN")
     )
-    for env_name in env_order:
-        token = os.environ.get(env_name, "").strip()
-        if token:
-            return token
-
-    try:
-        output = subprocess.check_output(
-            ["gh", "auth", "token"],
-            stderr=subprocess.DEVNULL,
-            timeout=10,
-        )
-        token = output.decode("utf-8", errors="replace").strip()
-        if token:
-            return token
-    except (OSError, subprocess.SubprocessError):
-        pass
-
-    if mode != "apply" and allow_anonymous:
-        return None
-
-    raise StorefrontSyncError(
-        "No GitHub API token found. Set STOREFRONT_SYNC_TOKEN, GH_TOKEN, or "
-        "GITHUB_TOKEN (or authenticate with `gh auth login`)."
+    return resolve_github_token(
+        token_env,
+        fallback_envs=env_order,
+        allow_anonymous=mode != "apply" and allow_anonymous,
+        error_cls=StorefrontSyncError,
+        missing_token_message=(
+            "No GitHub API token found. Set STOREFRONT_SYNC_TOKEN, GH_TOKEN, or "
+            "GITHUB_TOKEN (or authenticate with `gh auth login`)."
+        ),
     )
 
 
@@ -193,42 +163,20 @@ def github_api_request(
     timeout: int = 30,
 ) -> Any:
     """Perform a GitHub REST API request and parse JSON when present."""
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "User-Agent": "ordinality-storefront-sync",
-        "X-GitHub-Api-Version": "2022-11-28",
-    }
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-
-    data: bytes | None = None
-    if payload is not None:
-        headers["Content-Type"] = "application/json"
-        data = json.dumps(payload).encode("utf-8")
-
-    request = urllib.request.Request(url, data=data, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            raw = response.read().decode("utf-8")
-            if not raw.strip():
-                return None
-            return json.loads(raw)
-    except urllib.error.HTTPError as exc:
-        detail = ""
-        try:
-            err_body = exc.read().decode("utf-8", errors="replace")
-            parsed = json.loads(err_body)
-            detail = parsed.get("message") or err_body
-        except Exception:
-            detail = exc.reason if isinstance(exc.reason, str) else str(exc)
-        raise StorefrontSyncError(
-            f"GitHub API {method} {url} failed with HTTP {exc.code}: {detail}",
+    return _github_api_request(
+        method,
+        url,
+        token=token,
+        user_agent="ordinality-storefront-sync",
+        payload=payload,
+        timeout=timeout,
+        empty_response=None,
+        error_cls=StorefrontSyncError,
+        http_error_factory=lambda exc, message: StorefrontSyncError(
+            message,
             status_code=exc.code,
-        ) from exc
-    except urllib.error.URLError as exc:
-        raise StorefrontSyncError(
-            f"GitHub API {method} {url} network error: {exc.reason}"
-        ) from exc
+        ),
+    )
 
 
 def fetch_pages_config(
@@ -501,6 +449,20 @@ def apply_storefront_settings(
     }
 
 
+def apply_homepage_sync(
+    plan: HomepageSyncPlan,
+    *,
+    api_url: str,
+    repo: str,
+    token: str,
+    request_fn: Callable[..., Any] | None = None,
+) -> dict[str, Any]:
+    """Apply a planned homepage-only PATCH to /repos/{repo}."""
+    return _support.apply_homepage_sync(
+        plan, api_url=api_url, repo=repo, token=token, request_fn=request_fn or github_api_request
+    )
+
+
 def apply_bot_pr_triage(
     triage: BotPrTriageResult,
     *,
@@ -512,7 +474,7 @@ def apply_bot_pr_triage(
     request_fn: Callable[..., Any] | None = None,
 ) -> list[int]:
     """Close stale or superseded bot pull requests safely."""
-    return _apply_bot_pr_triage_impl(
+    return _support.apply_bot_pr_triage(
         triage,
         api_url=api_url,
         repo=repo,
@@ -533,7 +495,7 @@ def apply_branch_pruning(
     request_fn: Callable[..., Any] | None = None,
 ) -> list[str]:
     """Delete explicitly approved safe remote branches."""
-    return _apply_branch_pruning_impl(
+    return _support.apply_branch_pruning(
         approved_branches,
         classification,
         api_url=api_url,
@@ -541,102 +503,6 @@ def apply_branch_pruning(
         token=token,
         request_fn=request_fn or github_api_request,
     )
-
-
-def format_sync_plan_markdown(
-    *,
-    repo: str,
-    mode: str,
-    settings_plan: StorefrontSettingsPlan | None,
-    branch_classification: storefront_audit.BranchAuditResult | None,
-    approved_branches: list[str] | None,
-    bot_triage: BotPrTriageResult | None,
-    apply_summary: dict[str, Any] | None = None,
-) -> str:
-    """Format a human-readable Markdown summary for stdout and $GITHUB_STEP_SUMMARY."""
-    lines = [f"## Storefront Sync ({repo}) — `{mode}`", ""]
-
-    if settings_plan is not None:
-        lines.extend(["### 1. Repository settings & GitHub Pages", ""])
-        if settings_plan.enable_pages_method:
-            lines.append(
-                f"- GitHub Pages: enable/update `build_type: workflow` via `{settings_plan.enable_pages_method}`"
-            )
-        else:
-            lines.append("- GitHub Pages: already configured (`build_type: workflow`)")
-        if settings_plan.dispatch_pages_workflow:
-            lines.append(
-                f"- Pages workflow: dispatch `{DEFAULT_PAGES_WORKFLOW}` on `main` and wait for HTTP 200 on `{settings_plan.walkthrough_url}`"
-            )
-        else:
-            lines.append(f"- Pages workflow: `{settings_plan.walkthrough_url}` already returns HTTP 200")
-        if settings_plan.topics_to_set is not None:
-            lines.append(
-                f"- Topics: set {len(settings_plan.topics_to_set)} curated preview-honest topics "
-                f"(`{', '.join(settings_plan.topics_to_set)}`)"
-            )
-        else:
-            lines.append("- Topics: already in sync")
-        if settings_plan.repo_patch:
-            lines.append(f"- Repository PATCH fields: `{', '.join(sorted(settings_plan.repo_patch))}`")
-        else:
-            lines.append("- Repository PATCH fields: already in sync")
-        lines.append(
-            f"- Homepage target: `{settings_plan.desired_homepage}` "
-            f"(live: `{settings_plan.desired_homepage_live_before}`)"
-        )
-        if settings_plan.pending_homepage_after_pages:
-            lines.append(
-                f"- Homepage guardrail: will set `homepage` to `{settings_plan.desired_homepage}` "
-                "only after HTTP 200 probe succeeds"
-            )
-        lines.append("")
-
-    if bot_triage is not None:
-        lines.extend(
-            [
-                "### 2. Bot pull request triage",
-                "",
-                f"- Close candidates (stale/superseded): **{len(bot_triage.close_candidates)}**",
-                f"- Keep open (active/protected): **{len(bot_triage.keep_open)}**",
-                f"- Non-bot open PRs (untouched): **{bot_triage.skipped_non_bot}**",
-            ]
-        )
-        if bot_triage.close_candidates:
-            lines.append("")
-            for item in bot_triage.close_candidates[:20]:
-                lines.append(f"  - `#{item.number}` `{item.head_ref}` ({item.reason}: {item.detail})")
-            if len(bot_triage.close_candidates) > 20:
-                lines.append(f"  - ... and {len(bot_triage.close_candidates) - 20} more close candidate(s)")
-        lines.append("")
-
-    if branch_classification is not None:
-        lines.extend(
-            [
-                "### 3. Remote branch hygiene",
-                "",
-                f"- Excluded (protected/`main`/open PR/infra): **{len(branch_classification.excluded)}**",
-                f"- Safe prune candidates (merged/closed-PR stale prefix): **{len(branch_classification.candidates)}**",
-                f"- Manual review required (unmerged): **{len(branch_classification.manual_review)}**",
-            ]
-        )
-        if approved_branches is not None:
-            lines.append(f"- Explicitly approved for deletion: **{len(approved_branches)}**")
-        lines.append("")
-
-    if apply_summary:
-        lines.extend(["### Execution results", ""])
-        for action in apply_summary.get("actions", []):
-            lines.append(f"- {action}")
-        if "closed_bot_prs" in apply_summary:
-            lines.append(f"- Closed bot PRs: **{len(apply_summary['closed_bot_prs'])}**")
-        if "deleted_branches" in apply_summary:
-            lines.append(f"- Deleted remote branches: **{len(apply_summary['deleted_branches'])}**")
-        for warning in apply_summary.get("warnings", []):
-            lines.append(f"- WARNING: {warning}")
-        lines.append("")
-
-    return "\n".join(lines)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -654,6 +520,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--token-env", default=None, help="Read the GitHub token strictly from this environment variable.")
     parser.add_argument("--allow-anonymous", action="store_true", help="Allow unauthenticated GET requests in --dry-run mode only.")
     parser.add_argument("--skip-settings", action="store_true", help="Skip repository metadata, topics, Pages, and Discussions reconciliation.")
+    parser.add_argument("--homepage-only", action="store_true", help="Reconcile only the repository homepage URL (skip Pages, topics, description, Discussions, PRs, and branches).")
     parser.add_argument("--homepage-url", default=DEFAULT_HOMEPAGE_URL, help=f"Desired GitHub repository homepage URL (default: {DEFAULT_HOMEPAGE_URL}).")
     parser.add_argument("--force-dispatch-pages", action="store_true", help="Dispatch pages.yml on main even if walkthrough URL already returns HTTP 200.")
     parser.add_argument("--pages-wait-seconds", type=int, default=DEFAULT_PAGES_WAIT_SECONDS, help=f"Seconds to wait for Pages HTTP 200 (default: {DEFAULT_PAGES_WAIT_SECONDS}).")
@@ -669,7 +536,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--no-comment-on-close", action="store_true", help="Skip posting an explanatory comment when closing stale/superseded bot PRs.")
     parser.add_argument("--report-dir", type=Path, default=None, help="Optional directory to write branch and bot PR triage report files.")
     parser.add_argument("--step-summary", type=Path, default=None, help="Optional Markdown file (e.g. $GITHUB_STEP_SUMMARY) to append summary to.")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    _support.validate_homepage_only_args(args, parser)
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -679,6 +548,18 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         token = resolve_token(args.token_env, mode=mode, allow_anonymous=args.allow_anonymous)
+        if args.homepage_only:
+            summary_md, exit_code = _support.run_homepage_only_sync(
+                repo=args.repo, api_url=base, mode=mode, token=token,
+                desired_homepage=args.homepage_url, request_fn=github_api_request,
+                get_json_fn=storefront_audit.github_api_get_json,
+                homepage_checker=storefront_audit.check_homepage_url,
+            )
+            if args.step_summary is not None:
+                with args.step_summary.open("a", encoding="utf-8") as fh:
+                    fh.write(summary_md + "\n")
+            print(summary_md)
+            return exit_code
         walkthrough_url = storefront_audit.extract_readme_walkthrough_url() or DEFAULT_WALKTHROUGH_URL
 
         settings_plan: StorefrontSettingsPlan | None = None

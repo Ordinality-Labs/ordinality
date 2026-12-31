@@ -12,16 +12,13 @@
 //! `alias.<name>`, `revset-alias.<name>`) live in separate user-global and
 //! repository-local preference files written atomically.
 
-use clap::{Args, Subcommand};
-use pqvcs_kernel::crypto::keys::Profile;
-
 use crate::commands::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::json::{self, JsonObject, JsonSink};
 use crate::prefs::{
-    global_preferences_path, local_preferences_path, read_preferences_if_exists, write_preferences,
-    PrefKey, PrefScope, Preferences,
+    global_preferences_path, local_preferences_path, read_local_preferences_if_exists,
+    read_preferences_if_exists, write_preferences, PrefKey, PrefScope, Preferences, ScopeCondition,
 };
 use crate::repo::{
     bad, parse_bool_setting, parse_hook_command, parse_size, Config, LockMode,
@@ -30,11 +27,16 @@ use crate::repo::{
 };
 use crate::term::Style;
 
+mod prefs_cache;
+mod storage;
 mod validate;
+use prefs_cache::{load_global_preferences, load_local_preferences};
+pub use storage::storage_key_catalog;
+use storage::{write_storage_entry, write_storage_fields, ConfigKey, ALL_STORAGE_KEYS};
 use validate::validate_pref_value;
 
 /// Subcommands of `ord config`.
-#[derive(Debug, Subcommand)]
+#[derive(Debug)]
 pub enum ConfigCommand {
     /// List configuration keys and values.
     List(ConfigListArgs),
@@ -49,332 +51,108 @@ pub enum ConfigCommand {
 }
 
 /// Scope selection shared across `ord config` subcommands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum ConfigScope {
     Auto,
     Global,
     Local,
+    Conditional(ScopeCondition),
 }
 
 impl ConfigScope {
-    fn from_flags(global: bool, local: bool) -> Self {
-        if global {
-            Self::Global
-        } else if local {
-            Self::Local
-        } else {
-            Self::Auto
+    fn from_flags(
+        global: bool,
+        local: bool,
+        when_path: Option<&str>,
+        when_remote: Option<&str>,
+    ) -> Result<Self, CliError> {
+        if let Some(prefix) = when_path {
+            return Ok(Self::Conditional(ScopeCondition::path(prefix)?));
         }
+        if let Some(pattern) = when_remote {
+            return Ok(Self::Conditional(ScopeCondition::remote(pattern)?));
+        }
+        if global {
+            Ok(Self::Global)
+        } else if local {
+            Ok(Self::Local)
+        } else {
+            Ok(Self::Auto)
+        }
+    }
+
+    fn is_global_file(&self) -> bool {
+        matches!(self, Self::Global | Self::Conditional(_))
     }
 }
 
 /// Arguments of `ord config list`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct ConfigListArgs {
     /// Operate on user-global preferences (works outside a repository).
-    #[arg(long, conflicts_with = "local")]
     pub global: bool,
     /// Operate on repository-local configuration and preferences.
-    #[arg(long, conflicts_with = "global")]
     pub local: bool,
+    /// Operate on a `[when.path "<PREFIX>"]` conditional block in user-global preferences.
+    pub when_path: Option<String>,
+    /// Operate on a `[when.remote "<PATTERN>"]` conditional block in user-global preferences.
+    pub when_remote: Option<String>,
 }
 
 /// Arguments of `ord config get`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct ConfigGetArgs {
     /// Configuration or preference key to read.
     pub key: String,
     /// Operate on user-global preferences (works outside a repository).
-    #[arg(long, conflicts_with = "local")]
     pub global: bool,
     /// Operate on repository-local configuration and preferences.
-    #[arg(long, conflicts_with = "global")]
     pub local: bool,
+    /// Operate on a `[when.path "<PREFIX>"]` conditional block in user-global preferences.
+    pub when_path: Option<String>,
+    /// Operate on a `[when.remote "<PATTERN>"]` conditional block in user-global preferences.
+    pub when_remote: Option<String>,
 }
 
 /// Arguments of `ord config set`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct ConfigSetArgs {
     /// Configuration or preference key to update.
     pub key: String,
     /// New value for the key.
-    #[arg(allow_hyphen_values = true)]
     pub value: String,
     /// Write to user-global preferences (works outside a repository).
-    #[arg(long, conflicts_with = "local")]
     pub global: bool,
     /// Write to repository-local configuration or preferences.
-    #[arg(long, conflicts_with = "global")]
     pub local: bool,
+    /// Write to a `[when.path "<PREFIX>"]` conditional block in user-global preferences.
+    pub when_path: Option<String>,
+    /// Write to a `[when.remote "<PATTERN>"]` conditional block in user-global preferences.
+    pub when_remote: Option<String>,
 }
 
 /// Arguments of `ord config unset`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct ConfigUnsetArgs {
     /// Configuration key to reset or preference key to remove.
     pub key: String,
     /// Remove from user-global preferences (works outside a repository).
-    #[arg(long, conflicts_with = "local")]
     pub global: bool,
     /// Remove from repository-local configuration or preferences.
-    #[arg(long, conflicts_with = "global")]
     pub local: bool,
+    /// Remove from a `[when.path "<PREFIX>"]` conditional block in user-global preferences.
+    pub when_path: Option<String>,
+    /// Remove from a `[when.remote "<PATTERN>"]` conditional block in user-global preferences.
+    pub when_remote: Option<String>,
 }
 
 /// Arguments of `ord config path`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct ConfigPathArgs {
     /// Print the user-global preferences file path (works outside a repository).
-    #[arg(long, conflicts_with = "local")]
     pub global: bool,
     /// Print the repository-local preferences file path.
-    #[arg(long, conflicts_with = "global")]
     pub local: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ConfigKey {
-    Format,
-    Repository,
-    Hash,
-    Profile,
-    CaseInsensitive,
-    Normalization,
-    MaxNewFileSize,
-    GitProvenanceTrailers,
-    Mergetool,
-    PreSaveHook,
-    CommitMsgHook,
-    PostSaveHook,
-    PrePushHook,
-    AllowTrackedPreSaveHook,
-    AllowTrackedHooks,
-    GitPreCommitHook,
-    GitHooks,
-    GitPrePushHook,
-    HookTimeoutSeconds,
-    LockTimeoutMs,
-    AutoPackLooseObjects,
-    AutoPackLooseBytes,
-}
-
-const ALL_STORAGE_KEYS: [ConfigKey; 22] = [
-    ConfigKey::Format,
-    ConfigKey::Repository,
-    ConfigKey::Hash,
-    ConfigKey::Profile,
-    ConfigKey::CaseInsensitive,
-    ConfigKey::Normalization,
-    ConfigKey::MaxNewFileSize,
-    ConfigKey::GitProvenanceTrailers,
-    ConfigKey::Mergetool,
-    ConfigKey::PreSaveHook,
-    ConfigKey::CommitMsgHook,
-    ConfigKey::PostSaveHook,
-    ConfigKey::PrePushHook,
-    ConfigKey::AllowTrackedPreSaveHook,
-    ConfigKey::AllowTrackedHooks,
-    ConfigKey::GitPreCommitHook,
-    ConfigKey::GitHooks,
-    ConfigKey::GitPrePushHook,
-    ConfigKey::HookTimeoutSeconds,
-    ConfigKey::LockTimeoutMs,
-    ConfigKey::AutoPackLooseObjects,
-    ConfigKey::AutoPackLooseBytes,
-];
-
-/// Returns all repository storage configuration key names with their mutability
-/// flag (`true` if mutable via `ord config set`, `false` if fixed at init).
-pub fn storage_key_catalog() -> Vec<(&'static str, bool)> {
-    ALL_STORAGE_KEYS
-        .iter()
-        .map(|key| (key.as_str(), key.is_mutable()))
-        .collect()
-}
-
-impl ConfigKey {
-    fn parse(key: &str) -> Option<Self> {
-        match key {
-            "format" => Some(Self::Format),
-            "repository" => Some(Self::Repository),
-            "hash" => Some(Self::Hash),
-            "profile" => Some(Self::Profile),
-            "case_insensitive" => Some(Self::CaseInsensitive),
-            "normalization" => Some(Self::Normalization),
-            "max_new_file_size" => Some(Self::MaxNewFileSize),
-            "git_provenance_trailers" => Some(Self::GitProvenanceTrailers),
-            "mergetool" => Some(Self::Mergetool),
-            "pre_save_hook" => Some(Self::PreSaveHook),
-            "commit_msg_hook" => Some(Self::CommitMsgHook),
-            "post_save_hook" => Some(Self::PostSaveHook),
-            "pre_push_hook" => Some(Self::PrePushHook),
-            "allow_tracked_pre_save_hook" => Some(Self::AllowTrackedPreSaveHook),
-            "allow_tracked_hooks" => Some(Self::AllowTrackedHooks),
-            "git_pre_commit_hook" => Some(Self::GitPreCommitHook),
-            "git_hooks" => Some(Self::GitHooks),
-            "git_pre_push_hook" => Some(Self::GitPrePushHook),
-            "hook_timeout_seconds" => Some(Self::HookTimeoutSeconds),
-            "lock_timeout_ms" => Some(Self::LockTimeoutMs),
-            "auto_pack_loose_objects" => Some(Self::AutoPackLooseObjects),
-            "auto_pack_loose_bytes" => Some(Self::AutoPackLooseBytes),
-            _ => None,
-        }
-    }
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Format => "format",
-            Self::Repository => "repository",
-            Self::Hash => "hash",
-            Self::Profile => "profile",
-            Self::CaseInsensitive => "case_insensitive",
-            Self::Normalization => "normalization",
-            Self::MaxNewFileSize => "max_new_file_size",
-            Self::GitProvenanceTrailers => "git_provenance_trailers",
-            Self::Mergetool => "mergetool",
-            Self::PreSaveHook => "pre_save_hook",
-            Self::CommitMsgHook => "commit_msg_hook",
-            Self::PostSaveHook => "post_save_hook",
-            Self::PrePushHook => "pre_push_hook",
-            Self::AllowTrackedPreSaveHook => "allow_tracked_pre_save_hook",
-            Self::AllowTrackedHooks => "allow_tracked_hooks",
-            Self::GitPreCommitHook => "git_pre_commit_hook",
-            Self::GitHooks => "git_hooks",
-            Self::GitPrePushHook => "git_pre_push_hook",
-            Self::HookTimeoutSeconds => "hook_timeout_seconds",
-            Self::LockTimeoutMs => "lock_timeout_ms",
-            Self::AutoPackLooseObjects => "auto_pack_loose_objects",
-            Self::AutoPackLooseBytes => "auto_pack_loose_bytes",
-        }
-    }
-
-    fn is_mutable(self) -> bool {
-        matches!(
-            self,
-            Self::MaxNewFileSize
-                | Self::GitProvenanceTrailers
-                | Self::Mergetool
-                | Self::PreSaveHook
-                | Self::CommitMsgHook
-                | Self::PostSaveHook
-                | Self::PrePushHook
-                | Self::AllowTrackedPreSaveHook
-                | Self::AllowTrackedHooks
-                | Self::GitPreCommitHook
-                | Self::GitHooks
-                | Self::GitPrePushHook
-                | Self::HookTimeoutSeconds
-                | Self::LockTimeoutMs
-                | Self::AutoPackLooseObjects
-                | Self::AutoPackLooseBytes
-        )
-    }
-
-    fn immutability_reason(self) -> Option<&'static str> {
-        match self {
-            Self::Format => Some("repository format version is fixed when the repository is created"),
-            Self::Repository => {
-                Some("repository identity is bound into signed operations and delegations")
-            }
-            Self::Hash => {
-                Some("object IDs and the operation log depend on the repository hash algorithm")
-            }
-            Self::Profile => Some("signature profile is fixed for repository verification"),
-            Self::CaseInsensitive => {
-                Some("filesystem case folding is probed from the working copy disk at initialization")
-            }
-            Self::Normalization => Some(
-                "filesystem Unicode normalization is probed from the working copy disk at initialization",
-            ),
-            Self::MaxNewFileSize
-            | Self::GitProvenanceTrailers
-            | Self::Mergetool
-            | Self::PreSaveHook
-            | Self::CommitMsgHook
-            | Self::PostSaveHook
-            | Self::PrePushHook
-            | Self::AllowTrackedPreSaveHook
-            | Self::AllowTrackedHooks
-            | Self::GitPreCommitHook
-            | Self::GitHooks
-            | Self::GitPrePushHook
-            | Self::HookTimeoutSeconds
-            | Self::LockTimeoutMs
-            | Self::AutoPackLooseObjects
-            | Self::AutoPackLooseBytes => None,
-        }
-    }
-
-    fn format_value(self, config: &Config) -> String {
-        match self {
-            Self::Format => config.format.to_string(),
-            Self::Repository => hex::encode(config.repository),
-            Self::Hash => config.hash.name().to_owned(),
-            Self::Profile => profile_name(config.profile).to_owned(),
-            Self::CaseInsensitive => config.case_insensitive.to_string(),
-            Self::Normalization => config.normalization.as_str().to_owned(),
-            Self::MaxNewFileSize => config.max_new_file_size.to_string(),
-            Self::GitProvenanceTrailers => config.git_provenance_trailers.to_string(),
-            Self::Mergetool => config.mergetool.clone().unwrap_or_default(),
-            Self::PreSaveHook => config.pre_save_hook.clone().unwrap_or_default(),
-            Self::CommitMsgHook => config.commit_msg_hook.clone().unwrap_or_default(),
-            Self::PostSaveHook => config.post_save_hook.clone().unwrap_or_default(),
-            Self::PrePushHook => config.pre_push_hook.clone().unwrap_or_default(),
-            Self::AllowTrackedPreSaveHook => config.allow_tracked_pre_save_hook.to_string(),
-            Self::AllowTrackedHooks => config.allow_tracked_hooks.to_string(),
-            Self::GitPreCommitHook => config.git_pre_commit_hook.to_string(),
-            Self::GitHooks => config.git_hooks.to_string(),
-            Self::GitPrePushHook => config.git_pre_push_hook.to_string(),
-            Self::HookTimeoutSeconds => config.hook_timeout_seconds.to_string(),
-            Self::LockTimeoutMs => config
-                .lock_timeout_ms
-                .map(|ms| ms.to_string())
-                .unwrap_or_default(),
-            Self::AutoPackLooseObjects => config.auto_pack_loose_objects.to_string(),
-            Self::AutoPackLooseBytes => config.auto_pack_loose_bytes.to_string(),
-        }
-    }
-
-    fn write_json_field<S: JsonSink>(
-        self,
-        obj: &mut JsonObject<'_, S>,
-        name: &str,
-        config: &Config,
-    ) {
-        match self {
-            Self::Format => obj.field_u64(name, config.format),
-            Self::Repository => obj.field_str(name, &hex::encode(config.repository)),
-            Self::Hash => obj.field_str(name, config.hash.name()),
-            Self::Profile => obj.field_str(name, profile_name(config.profile)),
-            Self::CaseInsensitive => obj.field_bool(name, config.case_insensitive),
-            Self::Normalization => obj.field_str(name, config.normalization.as_str()),
-            Self::MaxNewFileSize => obj.field_u64(name, config.max_new_file_size),
-            Self::GitProvenanceTrailers => obj.field_bool(name, config.git_provenance_trailers),
-            Self::Mergetool => obj.field_opt_str(name, config.mergetool.as_deref()),
-            Self::PreSaveHook => obj.field_opt_str(name, config.pre_save_hook.as_deref()),
-            Self::CommitMsgHook => obj.field_opt_str(name, config.commit_msg_hook.as_deref()),
-            Self::PostSaveHook => obj.field_opt_str(name, config.post_save_hook.as_deref()),
-            Self::PrePushHook => obj.field_opt_str(name, config.pre_push_hook.as_deref()),
-            Self::AllowTrackedPreSaveHook => {
-                obj.field_bool(name, config.allow_tracked_pre_save_hook);
-            }
-            Self::AllowTrackedHooks => obj.field_bool(name, config.allow_tracked_hooks),
-            Self::GitPreCommitHook => obj.field_bool(name, config.git_pre_commit_hook),
-            Self::GitHooks => obj.field_bool(name, config.git_hooks),
-            Self::GitPrePushHook => obj.field_bool(name, config.git_pre_push_hook),
-            Self::HookTimeoutSeconds => obj.field_u64(name, config.hook_timeout_seconds),
-            Self::LockTimeoutMs => obj.field_opt_u64(name, config.lock_timeout_ms),
-            Self::AutoPackLooseObjects => obj.field_u64(name, config.auto_pack_loose_objects),
-            Self::AutoPackLooseBytes => obj.field_u64(name, config.auto_pack_loose_bytes),
-        }
-    }
-}
-
-fn profile_name(profile: Profile) -> &'static str {
-    match profile {
-        Profile::Default => "default",
-        Profile::Strict => "strict",
-    }
 }
 
 /// Dispatches `ord config`.
@@ -388,11 +166,14 @@ pub fn config(command: &ConfigCommand, ctx: &RunContext) -> Result<(), CliError>
     }
 }
 
-fn write_storage_entry<S: JsonSink>(obj: &mut JsonObject<'_, S>, key: ConfigKey, config: &Config) {
-    obj.field_str("key", key.as_str());
-    key.write_json_field(obj, "value", config);
-    obj.field_bool("mutable", key.is_mutable());
-    obj.field_str("scope", PrefScope::Repo.as_str());
+fn write_scope_fields<S: JsonSink>(obj: &mut JsonObject<'_, S>, scope: &PrefScope) {
+    obj.field_str("scope", scope.as_str());
+    if let Some(cond) = scope.condition() {
+        match cond {
+            ScopeCondition::Path(prefix) => obj.field_str("when_path", prefix),
+            ScopeCondition::Remote(pattern) => obj.field_str("when_remote", pattern),
+        }
+    }
 }
 
 fn write_text_entry<S: JsonSink>(
@@ -400,31 +181,32 @@ fn write_text_entry<S: JsonSink>(
     key: &str,
     value: &str,
     mutable: bool,
-    scope: PrefScope,
+    scope: &PrefScope,
 ) {
     obj.field_str("key", key);
     obj.field_str("value", value);
     obj.field_bool("mutable", mutable);
-    obj.field_str("scope", scope.as_str());
-}
-
-fn write_storage_fields<S: JsonSink>(obj: &mut JsonObject<'_, S>, cfg: &Config) {
-    for key in ALL_STORAGE_KEYS {
-        key.write_json_field(obj, key.as_str(), cfg);
-    }
+    write_scope_fields(obj, scope);
 }
 
 fn append_config_entry(
     out: &mut String,
     key: &str,
     value: &str,
-    scope: Option<PrefScope>,
+    scope: Option<&PrefScope>,
     style: Style,
 ) {
     if !style.is_enabled() {
         out.push_str(key);
         out.push_str(" = ");
         out.push_str(value);
+        if let Some(src_scope) = scope
+            && src_scope.condition().is_some()
+        {
+            out.push_str(" [");
+            out.push_str(&src_scope.label());
+            out.push(']');
+        }
         out.push('\n');
         return;
     }
@@ -437,7 +219,7 @@ fn append_config_entry(
     out.push_str(&escaped_value);
     if let Some(src_scope) = scope {
         out.push(' ');
-        out.push_str(&style.dim(&format!("[{}]", src_scope.as_str())));
+        out.push_str(&style.dim(&format!("[{}]", src_scope.label())));
     }
     out.push('\n');
 }
@@ -445,7 +227,7 @@ fn append_config_entry(
 fn append_rendered_storage_entries(
     out: &mut String,
     cfg: &Config,
-    scope: Option<PrefScope>,
+    scope: Option<&PrefScope>,
     style: Style,
 ) {
     let rendered = cfg.render();
@@ -464,12 +246,16 @@ fn append_rendered_storage_entries(
 }
 
 fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let scope = ConfigScope::from_flags(args.global, args.local);
+    let scope = ConfigScope::from_flags(
+        args.global,
+        args.local,
+        args.when_path.as_deref(),
+        args.when_remote.as_deref(),
+    )?;
     let style = ctx.presentation().style();
     match scope {
         ConfigScope::Global => {
-            let global_path = global_preferences_path()?;
-            let prefs = read_preferences_if_exists(&global_path)?;
+            let prefs = load_global_preferences(ctx)?;
             if ctx.is_json() {
                 json::print_success_stream(ctx, "config list", |w| {
                     w.object(|obj| {
@@ -481,9 +267,23 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
                                         &k.as_key_string(),
                                         v,
                                         true,
-                                        PrefScope::Global,
+                                        &PrefScope::Global,
                                     );
                                 });
+                            }
+                            for block in prefs.conditionals() {
+                                let cond_scope = PrefScope::Conditional(block.condition().clone());
+                                for (k, v) in block.iter() {
+                                    arr.object(|entry| {
+                                        write_text_entry(
+                                            entry,
+                                            &k.as_key_string(),
+                                            v,
+                                            true,
+                                            &cond_scope,
+                                        );
+                                    });
+                                }
                             }
                         });
                         obj.field_str("scope", PrefScope::Global.as_str());
@@ -494,20 +294,65 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
                 for (k, v) in prefs.iter() {
                     append_config_entry(&mut out, &k.as_key_string(), v, None, style);
                 }
+                for block in prefs.conditionals() {
+                    if !out.is_empty() {
+                        out.push('\n');
+                    }
+                    let header = block.condition().render_header();
+                    if style.is_enabled() {
+                        out.push_str(&style.dim(&escape(header.as_bytes())));
+                    } else {
+                        out.push_str(&header);
+                    }
+                    out.push('\n');
+                    for (k, v) in block.iter() {
+                        append_config_entry(&mut out, &k.as_key_string(), v, None, style);
+                    }
+                }
+                ctx.print_paged(&out)
+            }
+        }
+        ConfigScope::Conditional(cond) => {
+            let prefs = load_global_preferences(ctx)?;
+            let cond_scope = PrefScope::Conditional(cond.clone());
+            let entries = prefs.conditional_entries(&cond);
+            if ctx.is_json() {
+                json::print_success_stream(ctx, "config list", |w| {
+                    w.object(|obj| {
+                        obj.field_array("entries", |arr| {
+                            for (k, v) in &entries {
+                                arr.object(|entry| {
+                                    write_text_entry(
+                                        entry,
+                                        &k.as_key_string(),
+                                        v,
+                                        true,
+                                        &cond_scope,
+                                    );
+                                });
+                            }
+                        });
+                        write_scope_fields(obj, &cond_scope);
+                    });
+                })
+            } else {
+                let mut out = String::new();
+                for (k, v) in entries {
+                    append_config_entry(&mut out, &k.as_key_string(), v, None, style);
+                }
                 ctx.print_paged(&out)
             }
         }
         ConfigScope::Local => {
-            let repo = ctx.open_repo_without_oplog_check(LockMode::Read)?;
-            let cfg = repo.config();
-            let local_prefs = read_preferences_if_exists(&local_preferences_path(repo.dir()))?;
+            let (repo_dir, cfg) = ctx.read_repo_config()?;
+            let local_prefs = load_local_preferences(ctx, &repo_dir)?;
             if ctx.is_json() {
                 json::print_success_stream(ctx, "config list", |w| {
                     w.object(|obj| {
-                        write_storage_fields(obj, cfg);
+                        write_storage_fields(obj, &cfg);
                         obj.field_array("entries", |arr| {
                             for key in ALL_STORAGE_KEYS {
-                                arr.object(|entry| write_storage_entry(entry, key, cfg));
+                                arr.object(|entry| write_storage_entry(entry, key, &cfg));
                             }
                             for (key, value) in local_prefs.iter() {
                                 arr.object(|entry| {
@@ -516,7 +361,7 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
                                         &key.as_key_string(),
                                         value,
                                         true,
-                                        PrefScope::Local,
+                                        &PrefScope::Local,
                                     );
                                 });
                             }
@@ -526,7 +371,7 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
                 })
             } else {
                 let mut out = String::new();
-                append_rendered_storage_entries(&mut out, cfg, None, style);
+                append_rendered_storage_entries(&mut out, &cfg, None, style);
                 for (key, value) in local_prefs.iter() {
                     append_config_entry(&mut out, &key.as_key_string(), value, None, style);
                 }
@@ -534,21 +379,20 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
             }
         }
         ConfigScope::Auto => {
-            let repo = ctx.open_repo_without_oplog_check(LockMode::Read)?;
-            let cfg = repo.config();
-            let layered = ctx.layered_preferences(Some(repo.dir()))?;
+            let (repo_dir, cfg) = ctx.read_repo_config()?;
+            let layered = ctx.layered_preferences(Some(&repo_dir))?;
             let pref_entries = layered.effective_entries();
             if ctx.is_json() {
                 json::print_success_stream(ctx, "config list", |w| {
                     w.object(|obj| {
-                        write_storage_fields(obj, cfg);
+                        write_storage_fields(obj, &cfg);
                         obj.field_array("entries", |arr| {
                             for key in ALL_STORAGE_KEYS {
-                                arr.object(|entry| write_storage_entry(entry, key, cfg));
+                                arr.object(|entry| write_storage_entry(entry, key, &cfg));
                             }
                             for (key, value, src_scope) in &pref_entries {
                                 arr.object(|entry| {
-                                    write_text_entry(entry, key, value, true, *src_scope);
+                                    write_text_entry(entry, key, value, true, src_scope);
                                 });
                             }
                         });
@@ -557,9 +401,9 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
                 })
             } else {
                 let mut out = String::new();
-                append_rendered_storage_entries(&mut out, cfg, Some(PrefScope::Repo), style);
+                append_rendered_storage_entries(&mut out, &cfg, Some(&PrefScope::Repo), style);
                 for (key, value, src_scope) in pref_entries {
-                    append_config_entry(&mut out, &key, &value, Some(src_scope), style);
+                    append_config_entry(&mut out, &key, &value, Some(&src_scope), style);
                 }
                 ctx.print_paged(&out)
             }
@@ -568,21 +412,25 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
 }
 
 fn get(args: &ConfigGetArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let scope = ConfigScope::from_flags(args.global, args.local);
+    let scope = ConfigScope::from_flags(
+        args.global,
+        args.local,
+        args.when_path.as_deref(),
+        args.when_remote.as_deref(),
+    )?;
     if let Some(key) = ConfigKey::parse(&args.key) {
-        if scope == ConfigScope::Global {
+        if scope.is_global_file() {
             return Err(bad(
                 key.as_str(),
-                "repository storage config keys are not available in --global scope",
+                "repository storage config keys are not available in --global or conditional scope",
             ));
         }
-        let repo = ctx.open_repo_without_oplog_check(LockMode::Read)?;
-        let cfg = repo.config();
+        let (_, cfg) = ctx.read_repo_config()?;
         if ctx.is_json() {
             return json::print_success_stream(ctx, "config get", |w| {
                 w.object(|obj| {
                     obj.field_str("key", key.as_str());
-                    key.write_json_field(obj, "value", cfg);
+                    key.write_json_field(obj, "value", &cfg);
                     obj.field_bool("mutable", key.is_mutable());
                     if scope == ConfigScope::Local {
                         obj.field_str("scope", PrefScope::Repo.as_str());
@@ -590,24 +438,31 @@ fn get(args: &ConfigGetArgs, ctx: &RunContext) -> Result<(), CliError> {
                 });
             });
         }
-        let line = format!("{}\n", key.format_value(cfg));
+        let line = format!("{}\n", key.format_value(&cfg));
         return super::log::print(&line, ctx);
     }
 
     let pref_key = PrefKey::parse(&args.key)?;
     let (value, active_scope) = match scope {
         ConfigScope::Global => {
-            let global_path = global_preferences_path()?;
-            let prefs = read_preferences_if_exists(&global_path)?;
+            let prefs = load_global_preferences(ctx)?;
             let value = prefs
                 .get(&pref_key)
                 .ok_or_else(|| bad(&args.key, "not set"))?
                 .to_owned();
             (value, PrefScope::Global)
         }
+        ConfigScope::Conditional(cond) => {
+            let prefs = load_global_preferences(ctx)?;
+            let value = prefs
+                .get_conditional(&cond, &pref_key)
+                .ok_or_else(|| bad(&args.key, "not set"))?
+                .to_owned();
+            (value, PrefScope::Conditional(cond))
+        }
         ConfigScope::Local => {
             let repo_dir = ctx.discover_repo_dir()?.ok_or(CliError::NoRepository)?;
-            let prefs = read_preferences_if_exists(&local_preferences_path(&repo_dir))?;
+            let prefs = load_local_preferences(ctx, &repo_dir)?;
             let value = prefs
                 .get(&pref_key)
                 .ok_or_else(|| bad(&args.key, "not set"))?
@@ -626,11 +481,20 @@ fn get(args: &ConfigGetArgs, ctx: &RunContext) -> Result<(), CliError> {
     if ctx.is_json() {
         json::print_success_stream(ctx, "config get", |w| {
             w.object(|obj| {
-                write_text_entry(obj, &pref_key.as_key_string(), &value, true, active_scope);
+                write_text_entry(obj, &pref_key.as_key_string(), &value, true, &active_scope);
             });
         })
     } else {
-        let line = format!("{value}\n");
+        let style = ctx.presentation().style();
+        let line = if style.is_enabled() && active_scope.condition().is_some() {
+            format!(
+                "{} {}\n",
+                escape(value.as_bytes()),
+                style.dim(&format!("[{}]", active_scope.label()))
+            )
+        } else {
+            format!("{value}\n")
+        };
         super::log::print(&line, ctx)
     }
 }
@@ -655,12 +519,17 @@ enum ParsedUpdate {
 }
 
 fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let scope = ConfigScope::from_flags(args.global, args.local);
+    let scope = ConfigScope::from_flags(
+        args.global,
+        args.local,
+        args.when_path.as_deref(),
+        args.when_remote.as_deref(),
+    )?;
     if let Some(key) = ConfigKey::parse(&args.key) {
-        if scope == ConfigScope::Global {
+        if scope.is_global_file() {
             return Err(bad(
                 key.as_str(),
-                "repository storage config keys cannot be set in --global scope",
+                "repository storage config keys cannot be set in --global or conditional scope",
             ));
         }
         if let Some(reason) = key.immutability_reason() {
@@ -785,10 +654,30 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
             ctx.invalidate_preferences();
             (PrefScope::Global, args.value.clone())
         }
+        ConfigScope::Conditional(cond) => {
+            let path = global_preferences_path()?;
+            let mut prefs = read_preferences_if_exists(&path)?;
+            let cmd_key = match pref_key {
+                PrefKey::MergeTool => Some(PrefKey::MergeToolCmd),
+                PrefKey::DiffTool => Some(PrefKey::DiffToolCmd),
+                _ => None,
+            };
+            let existing_cmd = cmd_key.as_ref().and_then(|key| {
+                prefs
+                    .get_conditional(&cond, key)
+                    .or_else(|| prefs.get(key))
+                    .map(str::to_owned)
+            });
+            validate_pref_value(&pref_key, &args.value, existing_cmd.as_deref())?;
+            prefs.set_conditional(cond.clone(), pref_key.clone(), args.value.clone())?;
+            write_preferences(&path, &prefs)?;
+            ctx.invalidate_preferences();
+            (PrefScope::Conditional(cond), args.value.clone())
+        }
         ConfigScope::Local | ConfigScope::Auto => {
             let repo = ctx.open_repo_without_oplog_check(LockMode::Write)?;
             let path = local_preferences_path(repo.dir());
-            let mut prefs = read_preferences_if_exists(&path)?;
+            let mut prefs = read_local_preferences_if_exists(&path)?;
             let cmd_key = match pref_key {
                 PrefKey::MergeTool => Some(PrefKey::MergeToolCmd),
                 PrefKey::DiffTool => Some(PrefKey::DiffToolCmd),
@@ -824,7 +713,7 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
                     &pref_key.as_key_string(),
                     &saved_value,
                     true,
-                    target_scope,
+                    &target_scope,
                 );
             });
         })
@@ -835,12 +724,17 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
 }
 
 fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let scope = ConfigScope::from_flags(args.global, args.local);
+    let scope = ConfigScope::from_flags(
+        args.global,
+        args.local,
+        args.when_path.as_deref(),
+        args.when_remote.as_deref(),
+    )?;
     if let Some(key) = ConfigKey::parse(&args.key) {
-        if scope == ConfigScope::Global {
+        if scope.is_global_file() {
             return Err(bad(
                 key.as_str(),
-                "repository storage config keys cannot be unset in --global scope",
+                "repository storage config keys cannot be unset in --global or conditional scope",
             ));
         }
         if let Some(reason) = key.immutability_reason() {
@@ -906,10 +800,19 @@ fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
             }
             PrefScope::Global
         }
+        ConfigScope::Conditional(cond) => {
+            let path = global_preferences_path()?;
+            let mut prefs: Preferences = read_preferences_if_exists(&path)?;
+            if prefs.unset_conditional(&cond, &pref_key).is_some() {
+                write_preferences(&path, &prefs)?;
+                ctx.invalidate_preferences();
+            }
+            PrefScope::Conditional(cond)
+        }
         ConfigScope::Local | ConfigScope::Auto => {
             let repo = ctx.open_repo_without_oplog_check(LockMode::Write)?;
             let path = local_preferences_path(repo.dir());
-            let mut prefs = read_preferences_if_exists(&path)?;
+            let mut prefs = read_local_preferences_if_exists(&path)?;
             if prefs.unset(&pref_key).is_some() {
                 write_preferences(&path, &prefs)?;
                 ctx.invalidate_preferences();
@@ -924,7 +827,7 @@ fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
                 obj.field_str("key", &pref_key.as_key_string());
                 obj.field_null("value");
                 obj.field_bool("mutable", true);
-                obj.field_str("scope", target_scope.as_str());
+                write_scope_fields(obj, &target_scope);
             });
         })
     } else {
@@ -934,9 +837,11 @@ fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
 }
 
 fn path(args: &ConfigPathArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let scope = ConfigScope::from_flags(args.global, args.local);
+    let scope = ConfigScope::from_flags(args.global, args.local, None, None)?;
     let (target_path, active_scope) = match scope {
-        ConfigScope::Global => (global_preferences_path()?, PrefScope::Global),
+        ConfigScope::Global | ConfigScope::Conditional(_) => {
+            (global_preferences_path()?, PrefScope::Global)
+        }
         ConfigScope::Local => {
             let repo_dir = ctx.discover_repo_dir()?.ok_or(CliError::NoRepository)?;
             (local_preferences_path(&repo_dir), PrefScope::Local)
@@ -962,3 +867,5 @@ fn path(args: &ConfigPathArgs, ctx: &RunContext) -> Result<(), CliError> {
 
 #[cfg(test)]
 mod tests;
+
+mod cli_args;

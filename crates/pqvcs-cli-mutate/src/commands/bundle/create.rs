@@ -2,7 +2,7 @@
 //! revision range with matching branch and tag ref tables to an
 //! `ordinality-bundle/v2` (`.ordb`) file.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -25,12 +25,11 @@ use super::format::{
     encode_container, object_id_sort_key, BundlePayload, BUNDLE_VERSION_V2, MAX_REVSET_LEN,
 };
 use super::BundleCreateArgs;
-use crate::commands::save::write_stdout;
 use crate::commands::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::{load_view, read_bounded};
-use crate::json::{self, Json};
+use crate::json;
 use crate::repo::{flush_dir, LockMode, Repo};
 use crate::revset;
 
@@ -62,9 +61,10 @@ pub(super) fn create(args: &BundleCreateArgs, ctx: &RunContext) -> Result<(), Cl
     }
 
     // Load all selected Change objects to compute prerequisite bases and range tips.
+    let selected_ids: Vec<&ObjectId> = selected.iter().collect();
+    let selected_raw = store.get_batch(&selected_ids)?;
     let mut selected_changes: HashMap<ObjectId, Change> = HashMap::with_capacity(selected.len());
-    for rev_id in &selected {
-        let raw = store.get(rev_id)?;
+    for (rev_id, raw) in selected_ids.into_iter().zip(selected_raw) {
         let change = Change::decode(&raw).map_err(KernelError::from)?;
         selected_changes.insert(rev_id.clone(), change);
     }
@@ -98,54 +98,7 @@ pub(super) fn create(args: &BundleCreateArgs, ctx: &RunContext) -> Result<(), Cl
     let base_ancestors = collect_change_ancestors(store, &bases)?;
 
     // 3. Walk complete content-addressed object closure above those bases.
-    let mut objects_map: HashMap<ObjectId, Vec<u8>> = HashMap::new();
-    let mut queue: VecDeque<ObjectId> = VecDeque::new();
-    for rev_id in &revisions {
-        queue.push_back(rev_id.clone());
-    }
-
-    while let Some(id) = queue.pop_front() {
-        if objects_map.contains_key(&id) || base_ancestors.contains(&id) {
-            continue;
-        }
-        let raw = store.get(&id)?;
-        let inspected = inspect_object(&raw).map_err(KernelError::from)?;
-        match &inspected {
-            InspectedObject::Change(change) => {
-                queue.push_back(change.tree.clone());
-                for parent in &change.parents {
-                    if !base_ancestors.contains(parent) {
-                        queue.push_back(parent.clone());
-                    }
-                }
-                for pred in &change.predecessors {
-                    if !base_ancestors.contains(pred) {
-                        queue.push_back(pred.clone());
-                    }
-                }
-            }
-            InspectedObject::Tree(_)
-            | InspectedObject::FileManifest(_)
-            | InspectedObject::Conflict(_)
-            | InspectedObject::MultiConflict(_)
-            | InspectedObject::Blob { .. }
-            | InspectedObject::Chunk { .. }
-            | InspectedObject::GitLink(_)
-            | InspectedObject::GitPromisorRef(_) => {
-                for child in inspected.child_refs() {
-                    queue.push_back(child.id);
-                }
-            }
-            _ => {
-                return Err(CliError::Bundle(format!(
-                    "unexpected object kind {:?} reachable from revision closure ({})",
-                    inspected.kind(),
-                    id.render()
-                )));
-            }
-        }
-        objects_map.insert(id, raw);
-    }
+    let mut objects_map = collect_object_closure(store, &revisions, &base_ancestors)?;
 
     // 4. Collect creating LocalOperationRecord prefix chains, signer PublicKeyFiles,
     //    and agent DelegationRecords.
@@ -310,67 +263,58 @@ pub(super) fn create(args: &BundleCreateArgs, ctx: &RunContext) -> Result<(), Cl
 
     // 6. Render output.
     if ctx.is_json() {
-        let out = json::success(
-            "bundle create",
-            Json::Object(vec![
-                ("version", Json::text(BUNDLE_VERSION_V2)),
-                (
-                    "path",
-                    Json::text(escape(output_path.as_os_str().as_encoded_bytes())),
-                ),
-                ("digest", Json::text(digest.render())),
-                (
+        json::print_success_stream(ctx, "bundle create", |w| {
+            w.object(|o| {
+                o.field_str("version", BUNDLE_VERSION_V2);
+                o.field_str("path", &escape(output_path.as_os_str().as_encoded_bytes()));
+                o.field_str("digest", &digest.render());
+                o.field_u64(
                     "bytes",
-                    Json::Number(u64::try_from(container_bytes.len()).unwrap_or(u64::MAX)),
-                ),
-                ("hash", Json::text(hash_alg.name())),
-                (
-                    "profile",
-                    Json::text(String::from_utf8_lossy(profile.id()).into_owned()),
-                ),
-                (
-                    "exporter_key_id",
-                    Json::text(hex::encode(exporter_key_id.as_bytes())),
-                ),
-                (
-                    "bases",
-                    Json::Array(bases.iter().map(|id| Json::text(id.render())).collect()),
-                ),
-                (
-                    "tips",
-                    Json::Array(tips.iter().map(|id| Json::text(id.render())).collect()),
-                ),
-                (
+                    u64::try_from(container_bytes.len()).unwrap_or(u64::MAX),
+                );
+                o.field_str("hash", hash_alg.name());
+                o.field_str("profile", &String::from_utf8_lossy(profile.id()));
+                o.field_str("exporter_key_id", &hex::encode(exporter_key_id.as_bytes()));
+                o.field_array("bases", |a| {
+                    for id in &bases {
+                        a.str(&id.render());
+                    }
+                });
+                o.field_array("tips", |a| {
+                    for id in &tips {
+                        a.str(&id.render());
+                    }
+                });
+                o.field_u64(
                     "revisions",
-                    Json::Number(u64::try_from(revisions.len()).unwrap_or(u64::MAX)),
-                ),
-                (
+                    u64::try_from(revisions.len()).unwrap_or(u64::MAX),
+                );
+                o.field_u64(
                     "objects",
-                    Json::Number(u64::try_from(payload.objects.len()).unwrap_or(u64::MAX)),
-                ),
-                (
+                    u64::try_from(payload.objects.len()).unwrap_or(u64::MAX),
+                );
+                o.field_u64(
                     "operations",
-                    Json::Number(u64::try_from(payload.operations.len()).unwrap_or(u64::MAX)),
-                ),
-                (
+                    u64::try_from(payload.operations.len()).unwrap_or(u64::MAX),
+                );
+                o.field_u64(
                     "signers",
-                    Json::Number(u64::try_from(payload.signers.len()).unwrap_or(u64::MAX)),
-                ),
-                (
+                    u64::try_from(payload.signers.len()).unwrap_or(u64::MAX),
+                );
+                o.field_u64(
                     "delegations",
-                    Json::Number(u64::try_from(payload.delegations.len()).unwrap_or(u64::MAX)),
-                ),
-                (
+                    u64::try_from(payload.delegations.len()).unwrap_or(u64::MAX),
+                );
+                o.field_u64(
                     "branches",
-                    Json::Number(u64::try_from(payload.branches.len()).unwrap_or(u64::MAX)),
-                ),
-                (
+                    u64::try_from(payload.branches.len()).unwrap_or(u64::MAX),
+                );
+                o.field_u64(
                     "tags",
-                    Json::Number(u64::try_from(payload.tags.len()).unwrap_or(u64::MAX)),
-                ),
-            ]),
-        );
-        write_stdout(ctx, &out)
+                    u64::try_from(payload.tags.len()).unwrap_or(u64::MAX),
+                );
+            });
+        })
     } else {
         let style = ctx.presentation().style();
         let shown_path = escape(output_path.as_os_str().as_encoded_bytes());
@@ -390,30 +334,103 @@ pub(super) fn create(args: &BundleCreateArgs, ctx: &RunContext) -> Result<(), Cl
     }
 }
 
-fn collect_change_ancestors(
+pub(super) fn collect_object_closure(
+    store: &dyn ObjectStore,
+    revisions: &[ObjectId],
+    base_ancestors: &HashSet<ObjectId>,
+) -> Result<HashMap<ObjectId, Vec<u8>>, CliError> {
+    let mut objects_map: HashMap<ObjectId, Vec<u8>> = HashMap::new();
+    let mut seen: HashSet<ObjectId> = HashSet::new();
+    let mut frontier: Vec<ObjectId> = Vec::new();
+    for rev_id in revisions {
+        if !base_ancestors.contains(rev_id) && seen.insert(rev_id.clone()) {
+            frontier.push(rev_id.clone());
+        }
+    }
+
+    while !frontier.is_empty() {
+        let batch_ids: Vec<&ObjectId> = frontier.iter().collect();
+        let raw_objects = store.get_batch(&batch_ids)?;
+        let mut next_frontier = Vec::new();
+
+        for (id, raw) in frontier.into_iter().zip(raw_objects) {
+            let inspected = inspect_object(&raw).map_err(KernelError::from)?;
+            match &inspected {
+                InspectedObject::Change(change) => {
+                    if !base_ancestors.contains(&change.tree) && seen.insert(change.tree.clone()) {
+                        next_frontier.push(change.tree.clone());
+                    }
+                    for parent in &change.parents {
+                        if !base_ancestors.contains(parent) && seen.insert(parent.clone()) {
+                            next_frontier.push(parent.clone());
+                        }
+                    }
+                    for pred in &change.predecessors {
+                        if !base_ancestors.contains(pred) && seen.insert(pred.clone()) {
+                            next_frontier.push(pred.clone());
+                        }
+                    }
+                }
+                InspectedObject::Tree(_)
+                | InspectedObject::FileManifest(_)
+                | InspectedObject::Conflict(_)
+                | InspectedObject::MultiConflict(_)
+                | InspectedObject::Blob { .. }
+                | InspectedObject::Chunk { .. }
+                | InspectedObject::GitLink(_)
+                | InspectedObject::GitPromisorRef(_) => {
+                    for child in inspected.child_refs() {
+                        if !base_ancestors.contains(&child.id) && seen.insert(child.id.clone()) {
+                            next_frontier.push(child.id);
+                        }
+                    }
+                }
+                _ => {
+                    return Err(CliError::Bundle(format!(
+                        "unexpected object kind {} reachable from revision closure ({})",
+                        inspected.kind(),
+                        id.render()
+                    )));
+                }
+            }
+            objects_map.insert(id, raw);
+        }
+
+        frontier = next_frontier;
+    }
+
+    Ok(objects_map)
+}
+
+pub(super) fn collect_change_ancestors(
     store: &dyn ObjectStore,
     bases: &[ObjectId],
 ) -> Result<HashSet<ObjectId>, CliError> {
     let mut visited = HashSet::new();
-    let mut queue: VecDeque<ObjectId> = VecDeque::new();
+    let mut frontier: Vec<ObjectId> = Vec::new();
     for base in bases {
         if visited.insert(base.clone()) {
-            queue.push_back(base.clone());
+            frontier.push(base.clone());
         }
     }
-    while let Some(id) = queue.pop_front() {
-        let raw = store.get(&id)?;
-        let change = Change::decode(&raw).map_err(KernelError::from)?;
-        for parent in &change.parents {
-            if visited.insert(parent.clone()) {
-                queue.push_back(parent.clone());
+    while !frontier.is_empty() {
+        let batch_ids: Vec<&ObjectId> = frontier.iter().collect();
+        let raw_objects = store.get_batch(&batch_ids)?;
+        let mut next_frontier = Vec::new();
+        for raw in raw_objects {
+            let change = Change::decode(&raw).map_err(KernelError::from)?;
+            for parent in &change.parents {
+                if visited.insert(parent.clone()) {
+                    next_frontier.push(parent.clone());
+                }
+            }
+            for pred in &change.predecessors {
+                if visited.insert(pred.clone()) {
+                    next_frontier.push(pred.clone());
+                }
             }
         }
-        for pred in &change.predecessors {
-            if visited.insert(pred.clone()) {
-                queue.push_back(pred.clone());
-            }
-        }
+        frontier = next_frontier;
     }
     Ok(visited)
 }

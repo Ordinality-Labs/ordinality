@@ -1,5 +1,3 @@
-use std::fs;
-
 use super::super::{
     actor_alias, commit_coverage_digest, control_plane_transactional_request,
     decode_audit_payloads, ensure_configured_scopes_enrolled, fixed_hex, fixed_hex_array,
@@ -17,11 +15,12 @@ use super::super::{
     OnCallSlot, OperationIntent, PayloadScopeError, PeerRole, ProductionDispatcher,
     ProductionMutationGate, PublicKeyFile, RecoveryCoordinator, RecoveryKeyCustody, RecoveryStore,
     SafetyFloorAuthenticator, SafetyFloors, ScopedMutationFact, ScopedRecoveryKeyCustody,
-    ScopedServiceAdmission, SealedJournalEntry, ServiceHandler, ServiceOperationsAdapter,
-    SignedRevisionInputs, StorageFailure, TimeIntervalMs, TransactionCoordinator,
-    TransactionCoverage, TransportError, UnconfiguredFloorAuth, UnconfiguredKeyCustody, WireScope,
-    ARCHIVE_STATE_SUBJECT, AUDIT_HEAD_TAG, MUTATION_GATE_SUBJECT,
+    SealedJournalEntry, ServiceHandler, ServiceOperationsAdapter, SignedRevisionInputs,
+    StorageFailure, TimeIntervalMs, TransactionCoordinator, TransactionCoverage, TransportError,
+    UnconfiguredFloorAuth, UnconfiguredKeyCustody, WireScope, ARCHIVE_STATE_SUBJECT,
+    AUDIT_HEAD_TAG, MUTATION_GATE_SUBJECT,
 };
+use pqvcs_hosted_service::admission::ScopedServiceAdmission;
 use pqvcs_hosted_service::ingress::{IngressContextProvider, PayloadScopeExtractor};
 use pqvcs_hosted_store::transaction::{FencedResolution, ImmutableObject, ImmutableWriteReceipt};
 use pqvcs_hosted_store::{JournalSnapshot, PendingResolution, StateCommit, StateSnapshot};
@@ -29,6 +28,7 @@ use pqvcs_hosted_store_test_support::{FailureMode, InMemoryHostedStateStore, InM
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_server_foundation::storage::StoragePath;
 use serde_json::json;
+use std::fs;
 
 fn stub_write_no_replace(
     _path: &StoragePath,

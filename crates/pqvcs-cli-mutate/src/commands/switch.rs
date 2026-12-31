@@ -1,8 +1,9 @@
 //! `ord switch <target> [-c|--create] [--detach] [-r|--revision <REV>] [--carry | --discard] [-n|--dry-run] [-f|--force] [--json]`.
 
-use std::fmt::Write as _;
+mod output;
+#[cfg(test)]
+mod tests;
 
-use clap::Args;
 use pqvcs_cli_git::git::remotes::{validate_upstream, ResolvedUpstream};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -12,12 +13,15 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
+use self::output::{
+    append_dry_run_footers, format_dry_run_header, render_switch_output, write_switch_edits_json,
+    write_switch_target_json,
+};
 use super::branch::{find_branch_conflict, validate_branch_name};
 use super::dry_run::{render_dry_run_preview, run_dry_run};
 use super::edit::{is_in_place_revision, refuse_branch_checked_out_elsewhere, stage_in_place_edit};
 use super::git::monorepo_sync::trees_eq;
 use super::integrate::load_change;
-use super::log::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
 use super::save::{id_prefix, print_snapshot_warnings, write_stdout};
 use super::switch_hooks::{apply_switch_upstream_tracking, SwitchExportHooks};
 use super::RunContext;
@@ -28,51 +32,37 @@ use crate::git::drift::ref_for_branch;
 use crate::git::sync::{try_stage_save_export, StagedSaveExportOutcome};
 use crate::head::{self, HeadTransition, LocalHead};
 use crate::helpers::load_view;
-use crate::json::{self, Json};
+use crate::json;
 use crate::ops::{OpIndex, PendingOp};
 use crate::repo::{LockMode, Repo};
 use crate::revset;
 use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::scan::scan_revision_with_store_and_context;
 use crate::wc::tree::TreeCache;
-use crate::wc::{checkout, tree_merge};
+use crate::wc::tree_merge;
 use pqvcs_cli_wc::wc::checkout::{execute_transaction_with_hooks, CheckoutTx};
 use pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled;
 
 /// Arguments of `ord switch`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct SwitchArgs {
     /// Branch name to switch to (or create with `-c`), or revision to detach at with `--detach`.
-    #[arg(value_name = "TARGET", required_unless_present = "detach")]
     pub target: Option<String>,
     /// Create a new branch named `<TARGET>` and switch to it.
-    #[arg(short = 'c', long, conflicts_with = "detach")]
     pub create: bool,
     /// Detach HEAD at the target revision (defaults to `@-` when `<TARGET>` is omitted).
-    #[arg(long, conflicts_with = "create")]
     pub detach: bool,
     /// Starting revision when creating a branch with `-c`/`--create` (defaults to `@-`).
-    #[arg(
-        short = 'r',
-        long = "revision",
-        value_name = "REV",
-        requires = "create"
-    )]
     pub revision: Option<String>,
     /// Configure upstream tracking for the newly created branch (requires `-c`/`--create`).
-    #[arg(long, value_name = "UPSTREAM", requires = "create")]
     pub track: Option<String>,
     /// Carry unsaved working-copy edits onto the target branch or revision.
-    #[arg(long, conflicts_with = "discard")]
     pub carry: bool,
     /// Discard unsaved working-copy edits into an unreferenced snapshot revision and switch cleanly.
-    #[arg(long, conflicts_with = "carry")]
     pub discard: bool,
     /// Preview planned branch and working-copy changes without mutating `.ord/`, `.git/`, or the working copy.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Allow switching during an active Git merge/rebase or to a branch checked out in another workspace.
-    #[arg(short = 'f', long)]
     pub force: bool,
 }
 
@@ -175,7 +165,7 @@ where
             let current = load_change(&overlay, active_wc)?;
             let parent_tree = parent_tree_of(&repo, &overlay, &current)?;
             if !trees_eq(&repo, &overlay, &parent_tree, &current.tree)?
-                && !is_in_place_revision(&overlay, &effective_view, active_wc)?
+                && !is_in_place_revision(&repo, &overlay, &effective_view, active_wc)?
             {
                 return Err(dirty_switch_error(carry_suggestion));
             }
@@ -321,7 +311,7 @@ where
     }
 
     let op = tx_res.op;
-    let post = (|| -> Result<(), CliError> {
+    let post = (|| -> Result<String, CliError> {
         if let Some(err) = deferred_export_error {
             return Err(err);
         }
@@ -349,17 +339,24 @@ where
             }
         }
         apply_switch_upstream_tracking(&repo, &op, plan.upstream.as_ref(), &plan.next_head)?;
-        let output = render_switch_output(cmd_name, &plan, &op, &tx_res.report, ctx.is_json());
-        write_stdout(ctx, &output)
+        let output = render_switch_output(
+            cmd_name,
+            &plan,
+            &op,
+            &tx_res.report,
+            ctx.is_json(),
+            ctx.presentation().style(),
+        );
+        Ok(output)
     })();
 
-    post.map_err(|source| CliError::RecordedThenFailed {
+    let output = post.map_err(|source| CliError::RecordedThenFailed {
         op: id_prefix(&op),
         source: Box::new(source),
     })?;
     drop(signer);
     drop((bridge, idx, repo));
-    super::git::monorepo_sync::maybe_auto_sync_for_ctx(ctx)
+    super::git::monorepo_sync::auto_sync_and_write_stdout(ctx, &op, &output)
 }
 
 fn parent_tree_of(
@@ -427,70 +424,42 @@ where
         if ctx.is_json() {
             let mut cache = TreeCache::new(state.overlay);
             let diff = cache.diff_trees(&plan.current.tree, &plan.next_tree)?;
-            let mut changes = Vec::with_capacity(diff.len());
-            for (path, entry) in &diff {
-                let action = match (&entry.old, &entry.new) {
-                    (Some(_), Some(_)) => "revert",
-                    (Some(_), None) => "remove",
-                    (None, Some(_)) => "restore",
-                    (None, None) => continue,
-                };
-                changes.push(Json::Object(vec![
-                    ("path", Json::text(escape(path))),
-                    ("action", Json::text(action)),
-                ]));
-            }
-            let mut fields = vec![
-                ("dry_run", Json::Bool(true)),
-                ("head", head_json(&plan.next_head)),
-                ("created_branch", Json::Bool(plan.created_branch)),
-                ("revision", Json::text(format_object_id(&plan.target_rev))),
-                ("change_id", Json::text(plan.target_change.id.render())),
-                ("carried_edits", Json::Bool(plan.carried_edits)),
-                ("orphaned_change_id", orphaned_change_id_json(&plan)),
-                ("orphaned_revision", orphaned_revision_json(&plan)),
-                ("conflicts", conflicts_json(&plan.conflicts)),
-                ("paths", Json::Array(changes)),
-            ];
-            if let Some(upstream) = &plan.upstream {
-                fields.push(("upstream", Json::text(upstream.display.clone())));
-            }
-            let body = json::success(cmd_name, Json::Object(fields));
-            return write_stdout(ctx, &body);
+            return json::print_success_stream(ctx, cmd_name, |w| {
+                w.object(|o| {
+                    o.field_bool("dry_run", true);
+                    write_switch_target_json(o, &plan);
+                    write_switch_edits_json(o, &plan);
+                    o.field_array("paths", |a| {
+                        for (path, entry) in &diff {
+                            let action = match (&entry.old, &entry.new) {
+                                (Some(_), Some(_)) => "revert",
+                                (Some(_), None) => "remove",
+                                (None, Some(_)) => "restore",
+                                (None, None) => continue,
+                            };
+                            a.object(|p| {
+                                p.field_str("path", &escape(path));
+                                p.field_str("action", action);
+                            });
+                        }
+                    });
+                    if let Some(upstream) = &plan.upstream {
+                        o.field_str("upstream", &upstream.display);
+                    }
+                });
+            });
         }
 
+        let style = ctx.presentation().style();
         let header = format_dry_run_header(&plan);
         let mut out = render_dry_run_preview(
             state.overlay,
             &header,
             &plan.current.tree,
             &plan.next_tree,
-            ctx.presentation().style(),
+            style,
         )?;
-        if plan.carried_edits {
-            out.push_str("would carry unsaved edits onto target\n");
-            if !plan.conflicts.is_empty() {
-                let _ = writeln!(
-                    out,
-                    "would create {} {}",
-                    plan.conflicts.len(),
-                    if plan.conflicts.len() == 1 {
-                        "conflict"
-                    } else {
-                        "conflicts"
-                    },
-                );
-            }
-        }
-        if let Some(orphaned) = &plan.orphaned {
-            let orphan_change_id = orphaned.change_id.render();
-            let orphan_change = prefix(&orphan_change_id, CHANGE_PREFIX);
-            let orphan_rev = hex_prefix(orphaned.revision.digest(), HEX_PREFIX);
-            let _ = writeln!(
-                out,
-                "warning: would discard unsaved edits into snapshot {orphan_change} ({orphan_rev}); recover with 'ord undo' or 'ord restore --from {orphan_change}'"
-            );
-        }
+        append_dry_run_footers(&mut out, &plan, style);
         write_stdout(ctx, &out)
     })
 }
@@ -508,7 +477,7 @@ fn plan_switch(
     let current = load_change(store, active_wc)?;
     let parent_tree = parent_tree_of(repo, store, &current)?;
     let has_unsaved_edits = !trees_eq(repo, store, &parent_tree, &current.tree)?
-        && !is_in_place_revision(store, view, active_wc)?;
+        && !is_in_place_revision(repo, store, view, active_wc)?;
 
     if has_unsaved_edits && !args.carry && !args.discard {
         return Err(dirty_switch_error(carry_suggestion));
@@ -681,7 +650,7 @@ pub(crate) fn plan_target_switch(
     let parent_tree = parent_tree_of(repo, store, &current)?;
     let has_unsaved_edits = !trees_eq(repo, store, &parent_tree, &current.tree)?
         && target_rev != *active_wc
-        && !is_in_place_revision(store, view, active_wc)?;
+        && !is_in_place_revision(repo, store, view, active_wc)?;
 
     if has_unsaved_edits && !opts.carry && !opts.discard {
         return Err(dirty_switch_error(carry_suggestion));
@@ -775,144 +744,4 @@ fn finish_switch_plan(
     })
 }
 
-fn head_json(head: &LocalHead) -> Json {
-    match head {
-        LocalHead::Attached(name) => Json::Object(vec![
-            ("state", Json::text("attached")),
-            ("branch", Json::text(escape(name))),
-        ]),
-        LocalHead::Detached => Json::Object(vec![
-            ("state", Json::text("detached")),
-            ("branch", Json::Null),
-        ]),
-    }
-}
-
-fn orphaned_change_id_json(plan: &SwitchPlan) -> Json {
-    match &plan.orphaned {
-        Some(orphaned) => Json::text(orphaned.change_id.render()),
-        None => Json::Null,
-    }
-}
-
-fn orphaned_revision_json(plan: &SwitchPlan) -> Json {
-    match &plan.orphaned {
-        Some(orphaned) => Json::text(format_object_id(&orphaned.revision)),
-        None => Json::Null,
-    }
-}
-
-fn conflicts_json(conflicts: &[Vec<u8>]) -> Json {
-    Json::Array(conflicts.iter().map(|p| Json::text(escape(p))).collect())
-}
-
-fn format_dry_run_header(plan: &SwitchPlan) -> String {
-    let change_id = plan.target_change.id.render();
-    let change = prefix(&change_id, CHANGE_PREFIX);
-    let rev = hex_prefix(plan.target_rev.digest(), HEX_PREFIX);
-    if plan.edit_in_place {
-        return format!("would edit {change} {rev} in place");
-    }
-    match &plan.next_head {
-        LocalHead::Attached(name) if plan.created_branch => match &plan.upstream {
-            Some(up) => format!(
-                "would create and switch to branch {} at {change} {rev} (tracking {})",
-                escape(name),
-                up.display,
-            ),
-            None => format!(
-                "would create and switch to branch {} at {change} {rev}",
-                escape(name)
-            ),
-        },
-        LocalHead::Attached(name) => {
-            format!("would switch to branch {} at {change} {rev}", escape(name))
-        }
-        LocalHead::Detached => format!("would detach HEAD at {change} {rev}"),
-    }
-}
-
-fn render_switch_output(
-    cmd_name: &'static str,
-    plan: &SwitchPlan,
-    op: &ObjectId,
-    checkout_report: &checkout::CheckoutReport,
-    as_json: bool,
-) -> String {
-    if as_json {
-        let mut fields = vec![
-            ("dry_run", Json::Bool(false)),
-            ("head", head_json(&plan.next_head)),
-            ("created_branch", Json::Bool(plan.created_branch)),
-            ("revision", Json::text(format_object_id(&plan.target_rev))),
-            ("change_id", Json::text(plan.target_change.id.render())),
-            ("op_id", Json::text(format_object_id(op))),
-            (
-                "updated",
-                Json::Number(u64::try_from(checkout_report.written.len()).unwrap_or(u64::MAX)),
-            ),
-            (
-                "removed",
-                Json::Number(u64::try_from(checkout_report.removed.len()).unwrap_or(u64::MAX)),
-            ),
-            ("carried_edits", Json::Bool(plan.carried_edits)),
-            ("orphaned_change_id", orphaned_change_id_json(plan)),
-            ("orphaned_revision", orphaned_revision_json(plan)),
-            ("conflicts", conflicts_json(&plan.conflicts)),
-        ];
-        if let Some(upstream) = &plan.upstream {
-            fields.push(("upstream", Json::text(upstream.display.clone())));
-        }
-        return json::success(cmd_name, Json::Object(fields));
-    }
-
-    let change_id = plan.target_change.id.render();
-    let change = prefix(&change_id, CHANGE_PREFIX);
-    let rev = hex_prefix(plan.target_rev.digest(), HEX_PREFIX);
-    let mut out = if plan.edit_in_place {
-        format!("editing {change} {rev} in place (HEAD is detached)\n")
-    } else {
-        match &plan.next_head {
-            LocalHead::Attached(name) if plan.created_branch => match &plan.upstream {
-                Some(up) => format!(
-                    "switched to new branch {} ({change} {rev}), tracking {}\n",
-                    escape(name),
-                    up.display,
-                ),
-                None => format!("switched to new branch {} ({change} {rev})\n", escape(name)),
-            },
-            LocalHead::Attached(name) => {
-                format!("switched to branch {} ({change} {rev})\n", escape(name))
-            }
-            LocalHead::Detached => {
-                format!("HEAD is now detached at {change} {rev}\n")
-            }
-        }
-    };
-    if plan.carried_edits && !plan.conflicts.is_empty() {
-        let _ = writeln!(
-            out,
-            "{} conflicted {}; run 'ord resolve --list' to inspect",
-            plan.conflicts.len(),
-            if plan.conflicts.len() == 1 {
-                "path"
-            } else {
-                "paths"
-            },
-        );
-    }
-    if let Some(orphaned) = &plan.orphaned {
-        let orphan_change_id = orphaned.change_id.render();
-        let orphan_change = prefix(&orphan_change_id, CHANGE_PREFIX);
-        let orphan_rev = hex_prefix(orphaned.revision.digest(), HEX_PREFIX);
-        let _ = writeln!(
-            out,
-            "warning: discarded unsaved edits were snapshotted in {orphan_change} ({orphan_rev}); recover with 'ord undo' or 'ord restore --from {orphan_change}'"
-        );
-    }
-    out
-}
-
-fn format_object_id(id: &ObjectId) -> String {
-    format!("{}:{}", id.alg().name(), hex::encode(id.digest()))
-}
+mod cli_args;

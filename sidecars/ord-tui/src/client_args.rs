@@ -91,12 +91,22 @@ pub(crate) fn build_switch_args(target: &str, options: SwitchOptions) -> Vec<Str
 pub(crate) fn build_restore_args(
     path: Option<&str>,
     from: Option<&str>,
+    hunks: &[String],
+    expected_tree: Option<&str>,
     dry_run: bool,
 ) -> Vec<String> {
     let mut args = vec!["restore".to_owned()];
     if let Some(rev) = from {
         args.push("--from".to_owned());
         args.push(rev.to_owned());
+    }
+    for hunk in hunks {
+        args.push("--hunk".to_owned());
+        args.push(hunk.clone());
+    }
+    if let Some(tree) = expected_tree.filter(|s| !s.is_empty()) {
+        args.push("--expected-tree".to_owned());
+        args.push(tree.to_owned());
     }
     if dry_run {
         args.push("--dry-run".to_owned());
@@ -151,6 +161,8 @@ pub(crate) fn build_squash_args(
     into: Option<&str>,
     revision: Option<&str>,
     message: Option<&str>,
+    hunks: &[String],
+    expected_tree: Option<&str>,
     dry_run: bool,
 ) -> Vec<String> {
     let mut args = vec!["squash".to_owned()];
@@ -172,6 +184,14 @@ pub(crate) fn build_squash_args(
     if let Some(msg) = message {
         args.push("-m".to_owned());
         args.push(msg.to_owned());
+    }
+    for hunk in hunks {
+        args.push("--hunk".to_owned());
+        args.push(hunk.clone());
+    }
+    if let Some(tree) = expected_tree.filter(|s| !s.is_empty()) {
+        args.push("--expected-tree".to_owned());
+        args.push(tree.to_owned());
     }
     if dry_run {
         args.push("--dry-run".to_owned());

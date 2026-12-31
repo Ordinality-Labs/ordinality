@@ -1,6 +1,6 @@
 //! Interactive conflict resolution wizard and inline preview (`ord resolve`, `ord resolve --show`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -9,16 +9,18 @@ use pqvcs_kernel::clock::Clock;
 
 use crate::term::Style;
 
+use super::tree_lookup::{
+    collect_all_conflict_paths, open_tree_cache, open_tree_cache_for_root,
+    resolve_optional_list_conflicts, verify_expected_conflict,
+};
 use super::{
-    after_snapshot, apply_conflict_side, apply_disk_state, build_tree, cache, check_disk_markers,
-    commit_tool_resolution, conflict, conflict_entries, escape, execute_rewrite_tx,
-    format_conflict_entry, id_prefix, is_conflict_modified_on_disk, json, load_conflict,
-    load_revision_by_id, load_target_revision, mergetool, not_conflicted_error, paths_for_repo,
-    prepare_tool_file, print_snapshot_warnings, render_conflict_list, render_resolved,
-    resolve_configured_tool, resolve_conflict_path, rewrite_and_replay_in, scan, select_side,
-    write_stdout, CheckoutReport, CliError, ConflictOrigin, ConflictSideArg, Entry, EntryKind,
-    LazySigner, LockMode, ObjectId, ResolutionMode, RunContext, SystemClock, WcState,
-    PREVIEW_CONTEXT_LINES, RESOLVE_JSON_SCHEMA,
+    after_snapshot, apply_conflict_side, apply_disk_state, cache, check_disk_markers, conflict,
+    escape, execute_rewrite_tx, format_conflict_entry, id_prefix, is_conflict_modified_on_disk,
+    json, load_conflict, load_revision_by_id, load_target_revision, paths_for_repo,
+    print_snapshot_warnings, render_conflict_list, render_resolved, rewrite_and_replay_in, scan,
+    select_side, write_stdout, CachedTrees, CheckoutReport, CliError, ConflictOrigin,
+    ConflictSideArg, EntryKind, LazySigner, LockMode, ObjectId, ResolutionMode, RunContext,
+    SystemClock, WcState, PREVIEW_CONTEXT_LINES, RESOLVE_JSON_SCHEMA,
 };
 
 pub(super) fn resolve_interactive(
@@ -54,46 +56,73 @@ pub(super) fn write_out(output: &mut dyn Write, text: &str) -> Result<(), CliErr
 
 #[cfg(test)]
 pub(super) fn wizard_prompt(summary: &conflict::ConflictSummary) -> String {
-    wizard_prompt_with_options(summary, true, false)
+    wizard_prompt_with_options(summary, true, false, summary.kind.is_text(), Style::plain())
 }
 
-fn wizard_prompt_with_options(
+#[cfg(test)]
+pub(super) fn wizard_prompt_styled(
     summary: &conflict::ConflictSummary,
     allow_mark_resolved: bool,
     allow_hunks: bool,
+    allow_edit: bool,
+    style: Style,
 ) -> String {
-    let hunk_opt = if allow_hunks { "h=hunks, " } else { "" };
-    let mark_opt = if allow_mark_resolved {
-        ", r=mark-resolved"
-    } else {
-        ""
-    };
-    if summary.is_multi_sided() {
-        let base_opt = match summary.bases.len() {
-            0 => String::new(),
-            1 => ", base-1".to_owned(),
-            m => format!(", base-1..=base-{m}"),
-        };
-        return format!(
-            "Action [p=preview, {hunk_opt}side-1..=side-{}{base_opt}, m=mergetool{mark_opt}, s=skip, q=quit]: ",
-            summary.adds.len(),
-        );
-    }
-    let (cur, base, oth) = conflict::side_labels(summary.origin);
-    match summary.origin {
-        ConflictOrigin::UndoRun => format!(
-            "Action [p=preview, {hunk_opt}c={cur}, a={base}, t={oth}, m=mergetool{mark_opt}, s=skip, q=quit]: "
-        ),
-        ConflictOrigin::Merge | ConflictOrigin::Rebase => format!(
-            "Action [p=preview, {hunk_opt}o={cur}, b={base}, t={oth}, m=mergetool{mark_opt}, s=skip, q=quit]: "
-        ),
-    }
+    wizard_prompt_with_options(summary, allow_mark_resolved, allow_hunks, allow_edit, style)
 }
 
-fn unrecognized_action_message(
+pub(super) fn wizard_prompt_with_options(
     summary: &conflict::ConflictSummary,
     allow_mark_resolved: bool,
+    allow_hunks: bool,
+    allow_edit: bool,
+    style: Style,
 ) -> String {
+    let mut options = vec!["p=preview".to_owned()];
+    if allow_hunks {
+        options.push("h=hunks".to_owned());
+    }
+    if summary.is_multi_sided() {
+        options.push(format!("side-1..=side-{}", summary.adds.len()));
+        match summary.bases.len() {
+            0 => {}
+            1 => options.push("base-1".to_owned()),
+            m => options.push(format!("base-1..=base-{m}")),
+        }
+    } else {
+        let (cur, base, oth) = conflict::side_labels(summary.origin);
+        match summary.origin {
+            ConflictOrigin::UndoRun => {
+                options.push(format!("c={cur}"));
+                options.push(format!("a={base}"));
+                options.push(format!("t={oth}"));
+            }
+            ConflictOrigin::Merge | ConflictOrigin::Rebase => {
+                options.push(format!("o={cur}"));
+                options.push(format!("b={base}"));
+                options.push(format!("t={oth}"));
+            }
+        }
+    }
+    options.push("m=mergetool".to_owned());
+    if allow_edit {
+        options.push("e=edit".to_owned());
+    }
+    if allow_mark_resolved {
+        options.push("r=mark-resolved".to_owned());
+    }
+    options.push("s=skip".to_owned());
+    options.push("q=quit".to_owned());
+    super::interactive_hunk::format_prompt("Action", &options, style)
+}
+
+pub(super) fn unrecognized_action_message(
+    summary: &conflict::ConflictSummary,
+    allow_mark_resolved: bool,
+    allow_hunks: bool,
+    allow_edit: bool,
+) -> String {
+    let h_opt = if allow_hunks { "h, " } else { "" };
+    let e_opt = if allow_edit { "e, " } else { "" };
     let r_opt = if allow_mark_resolved { "r, " } else { "" };
     if summary.is_multi_sided() {
         let base_opt = match summary.bases.len() {
@@ -102,11 +131,11 @@ fn unrecognized_action_message(
             m => format!(", base-1..=base-{m}"),
         };
         return format!(
-            "unrecognized action; enter p, side-1..=side-{}{base_opt}, m, {r_opt}s, or q\n",
+            "unrecognized action; enter p, {h_opt}side-1..=side-{}{base_opt}, m, {e_opt}{r_opt}s, or q\n",
             summary.adds.len(),
         );
     }
-    format!("unrecognized action; enter p, o/c, b/a, t, m, {r_opt}s, or q\n")
+    format!("unrecognized action; enter p, {h_opt}o/c, b/a, t, m, {e_opt}{r_opt}s, or q\n")
 }
 
 pub(super) fn parse_wizard_side(choice: &str) -> Option<ConflictSideArg> {
@@ -114,6 +143,7 @@ pub(super) fn parse_wizard_side(choice: &str) -> Option<ConflictSideArg> {
         "o" | "c" => Some(ConflictSideArg::Current),
         "b" | "a" => Some(ConflictSideArg::After),
         "t" | "other" => Some(ConflictSideArg::Before),
+        "k" => Some(ConflictSideArg::Both),
         _ => ConflictSideArg::from_str(choice).ok(),
     }
 }
@@ -132,14 +162,14 @@ fn load_wizard_file_snapshot(
     let repo = ctx.open_repo(LockMode::Read)?;
     let idx = crate::commands::open_index_read_only(&repo)?;
     let target = load_revision_by_id(&repo, &idx, rev_id)?;
-    let Some(entry) = target
-        .flat
-        .get(path)
+    let mut cache = open_tree_cache(&repo, repo.store());
+    let Some(entry) = cache
+        .entry_at(&target.change.tree, path)?
         .filter(|e| e.kind == EntryKind::Conflict)
     else {
         return Ok(None);
     };
-    let conflict_id = entry.target.clone();
+    let conflict_id = entry.target;
     let conflict = load_conflict(&repo, &conflict_id)?;
     let summary = conflict::summarize_multi(repo.store(), &conflict)?;
     let modified = if is_wc {
@@ -163,9 +193,9 @@ fn load_wizard_preview(
     let repo = ctx.open_repo(LockMode::Read)?;
     let idx = crate::commands::open_index_read_only(&repo)?;
     let target = load_revision_by_id(&repo, &idx, rev_id)?;
-    let Some(entry) = target
-        .flat
-        .get(path)
+    let mut cache = open_tree_cache(&repo, repo.store());
+    let Some(entry) = cache
+        .entry_at(&target.change.tree, path)?
         .filter(|e| e.kind == EntryKind::Conflict)
     else {
         return Ok(format!("{} is no longer conflicted\n", escape(path)));
@@ -208,25 +238,18 @@ pub(super) fn resolve_interactive_for_rev_in(
         let repo = ctx.open_repo(LockMode::Read)?;
         let idx = crate::commands::open_index_read_only(&repo)?;
         let target = load_target_revision(&repo, &idx, rev_expr)?;
-        let conflicts = conflict_entries(&target.flat);
-        if conflicts.is_empty() {
+        let mut cache = open_tree_cache(&repo, repo.store());
+        let target_entries = resolve_optional_list_conflicts(
+            &repo,
+            ctx,
+            &mut cache,
+            &target.change.tree,
+            raw_paths,
+        )?;
+        if target_entries.is_empty() {
             return write_out(output, &super::format::format_no_conflicts(style));
         }
-        let target_paths = if raw_paths.is_empty() {
-            conflicts.keys().cloned().collect::<Vec<_>>()
-        } else {
-            let paths = paths_for_repo(&repo, ctx.work_dir(), raw_paths)?;
-            let folding = repo.config().name_folding();
-            let mut out = Vec::with_capacity(paths.len());
-            let mut seen = BTreeSet::new();
-            for req in &paths {
-                let resolved = resolve_conflict_path(&conflicts, req, folding)?;
-                if seen.insert(resolved.clone()) {
-                    out.push(resolved);
-                }
-            }
-            out
-        };
+        let target_paths: Vec<Vec<u8>> = target_entries.into_iter().map(|(p, _)| p).collect();
         (target.rev_id, target.is_wc, target_paths)
     };
 
@@ -252,12 +275,20 @@ pub(super) fn resolve_interactive_for_rev_in(
         write_out(output, &header)?;
 
         loop {
-            let disk_hunks = if is_wc && snapshot.summary.kind.is_text() {
+            let allow_edit = is_wc && snapshot.summary.kind.is_text();
+            let disk_hunks = if allow_edit {
                 super::interactive_hunk::count_disk_hunks(ctx, path)?
             } else {
                 0
             };
-            let prompt = wizard_prompt_with_options(&snapshot.summary, is_wc, disk_hunks > 1);
+            let allow_hunks = disk_hunks > 1;
+            let prompt = wizard_prompt_with_options(
+                &snapshot.summary,
+                is_wc,
+                allow_hunks,
+                allow_edit,
+                style,
+            );
             write_out(output, &prompt)?;
             let mut line = String::new();
             let read_bytes = input.read_line(&mut line).map_err(|source| CliError::Io {
@@ -316,12 +347,40 @@ pub(super) fn resolve_interactive_for_rev_in(
                         }
                     }
                 }
+                "e" | "edit" if allow_edit => {
+                    match super::interactive_hunk::run_wizard_edit_action(
+                        ctx,
+                        force,
+                        &current_rev_id,
+                        path,
+                        &snapshot.conflict_id,
+                        input,
+                        output,
+                        style,
+                    )? {
+                        super::interactive_hunk::HunkStepOutcome::ResolvedFile(new_rev) => {
+                            current_rev_id = new_rev;
+                            resolved_count = resolved_count.saturating_add(1);
+                            break;
+                        }
+                        super::interactive_hunk::HunkStepOutcome::BackToFileMenu => {}
+                        super::interactive_hunk::HunkStepOutcome::Quit => {
+                            write_out(
+                                output,
+                                &format!(
+                                    "{} {resolved_count} resolved, {skipped_count} skipped\n",
+                                    style.warning("quit:")
+                                ),
+                            )?;
+                            return Ok(());
+                        }
+                    }
+                }
                 "r" | "resolve" | "mark-resolved" => {
                     if !is_wc {
-                        write_out(
-                            output,
-                            &unrecognized_action_message(&snapshot.summary, false),
-                        )?;
+                        let msg =
+                            unrecognized_action_message(&snapshot.summary, false, false, false);
+                        write_out(output, &msg)?;
                         continue;
                     }
                     match commit_wizard_resolution(
@@ -352,7 +411,7 @@ pub(super) fn resolve_interactive_for_rev_in(
                     }
                 }
                 "m" | "mergetool" | "merge" => {
-                    match run_wizard_mergetool(
+                    match super::tool_mode::run_wizard_mergetool(
                         ctx,
                         force,
                         &current_rev_id,
@@ -377,7 +436,14 @@ pub(super) fn resolve_interactive_for_rev_in(
                     }
                 }
                 "s" | "skip" => {
-                    write_out(output, &format!("skipped {}\n", escape(path)))?;
+                    write_out(
+                        output,
+                        &format!(
+                            "{} {}\n",
+                            style.warning("skipped"),
+                            style.path(&escape(path))
+                        ),
+                    )?;
                     skipped_count = skipped_count.saturating_add(1);
                     break;
                 }
@@ -425,10 +491,13 @@ pub(super) fn resolve_interactive_for_rev_in(
                             }
                         }
                     } else {
-                        write_out(
-                            output,
-                            &unrecognized_action_message(&snapshot.summary, is_wc),
-                        )?;
+                        let msg = unrecognized_action_message(
+                            &snapshot.summary,
+                            is_wc,
+                            allow_hunks,
+                            allow_edit,
+                        );
+                        write_out(output, &msg)?;
                     }
                 }
             }
@@ -445,64 +514,12 @@ pub(super) fn resolve_interactive_for_rev_in(
     Ok(())
 }
 
-fn is_conflict_changed_error(err: &CliError) -> bool {
+pub(super) fn is_conflict_changed_error(err: &CliError) -> bool {
     matches!(
         err,
         CliError::Resolve(msg)
             if msg.contains("conflict changed") || msg.contains("already resolved or modified")
     )
-}
-
-fn run_wizard_mergetool(
-    ctx: &RunContext,
-    force: bool,
-    target_rev: &ObjectId,
-    is_wc: bool,
-    path: &[u8],
-    expected_conflict_id: &ObjectId,
-) -> Result<(String, ObjectId, Option<CheckoutReport>), CliError> {
-    let key_store;
-    let (tool, configured_cmd, verified_key_store) = {
-        let repo = ctx.open_repo(LockMode::Read)?;
-        let (tool, configured_cmd) = resolve_configured_tool(&repo, None, None)?;
-        mergetool::validate_tool(&tool, configured_cmd.as_deref())?;
-        key_store = crate::keys::device_key_store()?;
-        let verified_key_store =
-            crate::keys::ensure_key_store_outside_repo(repo.root(), &key_store)?;
-        (tool, configured_cmd, verified_key_store)
-    };
-    let prepared = prepare_tool_file(ctx, target_rev, is_wc, path)?;
-    if &prepared.conflict_id != expected_conflict_id {
-        return Err(CliError::Resolve(format!(
-            "cannot launch merge tool for {}: conflict changed while waiting for input; run 'ord resolve --list' and retry",
-            escape(path)
-        )));
-    }
-    let merged_bytes = mergetool::run_merge_tool(
-        &tool,
-        configured_cmd.as_deref(),
-        path,
-        &prepared.base_bytes,
-        &prepared.current_bytes,
-        &prepared.other_bytes,
-        &prepared.initial_output,
-    )?;
-    let (new_rev, checkout_report, _auto_resolved) = commit_tool_resolution(
-        ctx,
-        force,
-        &verified_key_store,
-        target_rev,
-        is_wc,
-        path,
-        expected_conflict_id,
-        prepared.resolved_kind,
-        &merged_bytes,
-    )?;
-    Ok((
-        format!("merged with {}", escape(tool.as_bytes())),
-        new_rev,
-        checkout_report,
-    ))
 }
 
 pub(super) fn commit_wizard_resolution(
@@ -529,7 +546,18 @@ pub(super) fn commit_wizard_resolution(
     } else {
         load_revision_by_id(&repo, &idx, target_rev)?
     };
-    let pre_entry = verify_expected_conflict(&pre_target.flat, path, expected_conflict_id)?;
+    let mut pre_cache = open_tree_cache_for_root(
+        &repo,
+        repo.store(),
+        &pre_target.change.tree,
+        bridge.take_cached_trees(),
+    );
+    let pre_entry = verify_expected_conflict(
+        &mut pre_cache,
+        &pre_target.change.tree,
+        path,
+        expected_conflict_id,
+    )?;
 
     match mode {
         ResolutionMode::Take(side_arg) => {
@@ -547,10 +575,12 @@ pub(super) fn commit_wizard_resolution(
     }
 
     let preserve_paths: Vec<Vec<u8>> = if is_wc {
-        conflict_entries(&pre_target.flat).into_keys().collect()
+        collect_all_conflict_paths(&mut pre_cache, &pre_target.change.tree)?
     } else {
         Vec::new()
     };
+    bridge.set_cached_trees(pre_cache.into_cached_trees());
+
     let report = scan::snapshot_preserving_conflicts_with_context(
         &repo,
         &mut idx,
@@ -561,73 +591,94 @@ pub(super) fn commit_wizard_resolution(
     print_snapshot_warnings(ctx, &report);
     let snapshot_op = report.op.clone();
 
-    let prepared =
-        (|| -> Result<(String, cache::PendingCacheEntry, super::RewritePlan), CliError> {
-            let target = if is_wc {
-                load_target_revision(&repo, &idx, None)?
-            } else {
-                load_revision_by_id(&repo, &idx, target_rev)?
+    let prepared = (|| -> Result<
+        (String, cache::PendingCacheEntry, super::RewritePlan, CachedTrees),
+        CliError,
+    > {
+        let target = if is_wc {
+            load_target_revision(&repo, &idx, None)?
+        } else {
+            load_revision_by_id(&repo, &idx, target_rev)?
+        };
+        let wc_state = match (mode, bridge.wc_state()) {
+            (ResolutionMode::MarkResolved { .. }, Some(state)) => state.clone(),
+            (ResolutionMode::MarkResolved { .. }, None) => WcState::load(&repo)?,
+            (ResolutionMode::Take(_), _) => WcState::default(),
+        };
+        let cached_trees = bridge.take_cached_trees();
+        repo.with_store_batch(|batch| {
+            let mut cache =
+                open_tree_cache_for_root(&repo, batch, &target.change.tree, cached_trees);
+            let entry = verify_expected_conflict(
+                &mut cache,
+                &target.change.tree,
+                path,
+                expected_conflict_id,
+            )?;
+            let conflict = load_conflict(&repo, &entry.target)?;
+            let (resolved_entry, how) = match mode {
+                ResolutionMode::Take(side_arg) => {
+                    let side = select_side(&conflict, side_arg, path)?;
+                    let resolved = apply_conflict_side(batch, side)?;
+                    (
+                        resolved,
+                        format!("took {}", side_arg.label_for_origin(conflict.origin)),
+                    )
+                }
+                ResolutionMode::MarkResolved { allow_markers } => {
+                    let resolved = apply_disk_state(
+                        &repo,
+                        batch,
+                        path,
+                        &conflict,
+                        &wc_state,
+                        allow_markers,
+                    )?;
+                    (resolved, "marked resolved".to_owned())
+                }
             };
-            let entry = verify_expected_conflict(&target.flat, path, expected_conflict_id)?;
-            let conflict_target = entry.target.clone();
-            let mut target_flat = target.flat;
-            repo.with_store_batch(|batch| {
-                let conflict = load_conflict(&repo, &conflict_target)?;
-                let how = match mode {
-                    ResolutionMode::Take(side_arg) => {
-                        let side = select_side(&conflict, side_arg, path)?;
-                        apply_conflict_side(batch, &mut target_flat, path, side)?;
-                        format!("took {}", side_arg.label_for_origin(conflict.origin))
-                    }
-                    ResolutionMode::MarkResolved { allow_markers } => {
-                        let wc_state = match bridge.wc_state() {
-                            Some(state) => state.clone(),
-                            None => WcState::load(&repo)?,
-                        };
-                        apply_disk_state(
-                            &repo,
-                            batch,
-                            &mut target_flat,
-                            path,
-                            &conflict,
-                            &wc_state,
-                            allow_markers,
-                        )?;
-                        "marked resolved".to_owned()
-                    }
-                };
-                let cached = cache::extract_cached_resolution(batch, &target_flat, path)?;
-                let cache_entry = cache::PendingCacheEntry {
-                    conflict,
-                    path: path.to_vec(),
-                    resolution: cached,
-                };
-                let target_tree = build_tree(batch, &target_flat)?;
-                let rewrite = rewrite_and_replay_in(
-                    &repo,
-                    batch,
-                    &target.view,
-                    &target.rev_id,
-                    &target.change,
-                    target_tree,
-                )?;
-                Ok((how, cache_entry, rewrite))
-            })
-        })();
+            let cached = cache::extract_cached_resolution(resolved_entry.as_ref());
+            let cache_entry = cache::PendingCacheEntry {
+                conflict,
+                path: path.to_vec(),
+                resolution: cached,
+            };
+            let mut changes = BTreeMap::new();
+            changes.insert(path.to_vec(), resolved_entry);
+            let target_tree = cache.patch_tree(batch, &target.change.tree, &changes)?;
+            let rewrite = rewrite_and_replay_in(
+                &repo,
+                batch,
+                &mut cache,
+                &target.view,
+                &target.rev_id,
+                &target.change,
+                target_tree,
+            )?;
+            Ok((how, cache_entry, rewrite, cache.into_cached_trees()))
+        })
+    })();
 
-    let (how, cache_entry, rewrite) = match prepared {
+    let (how, cache_entry, rewrite, cached_trees) = match prepared {
         Ok(v) => v,
         Err(err) => return Err(after_snapshot(snapshot_op.as_ref(), err)),
     };
 
-    let (op, checkout_report) = execute_rewrite_tx(&repo, &mut idx, &signer, &rewrite, &mut bridge)
-        .map_err(|err| {
-            if matches!(err, CliError::RecordedThenFailed { .. }) {
-                err
-            } else {
-                after_snapshot(snapshot_op.as_ref(), err)
-            }
-        })?;
+    let (op, checkout_report) = execute_rewrite_tx(
+        &repo,
+        &mut idx,
+        &signer,
+        &rewrite,
+        Some(cached_trees),
+        &mut bridge,
+    )
+    .map_err(|err| {
+        if matches!(err, CliError::RecordedThenFailed { .. }) {
+            err
+        } else {
+            after_snapshot(snapshot_op.as_ref(), err)
+        }
+    })?;
     cache::record_entries_best_effort(&repo, &[cache_entry]);
     crate::commands::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)).map_err(
         |source| CliError::RecordedThenFailed {
@@ -636,28 +687,6 @@ pub(super) fn commit_wizard_resolution(
         },
     )?;
     Ok((how, rewrite.resolved_id, checkout_report))
-}
-
-pub(super) fn verify_expected_conflict<'a>(
-    flat: &'a BTreeMap<Vec<u8>, Entry>,
-    path: &[u8],
-    expected_conflict_id: &ObjectId,
-) -> Result<&'a Entry, CliError> {
-    match flat.get(path) {
-        Some(entry) if entry.kind == EntryKind::Conflict => {
-            if &entry.target != expected_conflict_id {
-                return Err(CliError::Resolve(format!(
-                    "cannot commit resolution for {}: conflict changed while waiting for input; run 'ord resolve --list' and retry",
-                    escape(path)
-                )));
-            }
-            Ok(entry)
-        }
-        _ => Err(CliError::Resolve(format!(
-            "cannot commit resolution for {}: conflict was already resolved or modified by another command; run 'ord status' to inspect the working copy",
-            escape(path)
-        ))),
-    }
 }
 
 pub(super) fn show_conflicts(
@@ -680,10 +709,17 @@ pub(super) fn show_conflicts(
     let repo = ctx.open_repo(LockMode::Read)?;
     let idx = crate::commands::open_index_read_only(&repo)?;
     let target = load_target_revision(&repo, &idx, rev_expr)?;
-    let conflicts = conflict_entries(&target.flat);
+    let mut cache = open_tree_cache(&repo, repo.store());
     let folding = repo.config().name_folding();
-    let target_paths = if all {
-        if conflicts.is_empty() {
+    let target_entries = if all {
+        let entries = super::tree_lookup::resolve_optional_list_conflicts(
+            &repo,
+            ctx,
+            &mut cache,
+            &target.change.tree,
+            &[],
+        )?;
+        if entries.is_empty() {
             if as_json {
                 let out = json::success_stream("resolve", 192, |w| {
                     w.object(|obj| {
@@ -698,30 +734,25 @@ pub(super) fn show_conflicts(
             }
             return write_stdout(ctx, "no conflicts\n");
         }
-        conflicts.keys().cloned().collect::<Vec<_>>()
+        entries
     } else {
         let paths = paths_for_repo(&repo, ctx.work_dir(), raw_paths)?;
-        let mut out = Vec::with_capacity(paths.len());
-        let mut seen = BTreeSet::new();
-        for req in &paths {
-            let resolved = resolve_conflict_path(&conflicts, req, folding)?;
-            if seen.insert(resolved.clone()) {
-                out.push(resolved);
-            }
-        }
-        out
+        super::tree_lookup::resolve_target_conflicts(
+            &mut cache,
+            &target.change.tree,
+            false,
+            &paths,
+            folding,
+        )?
     };
 
     if as_json {
-        return super::hunk::show_conflicts_json(&repo, ctx, &target, &conflicts, &target_paths);
+        return super::hunk::show_conflicts_json(&repo, ctx, &target, &target_entries);
     }
 
     let style = ctx.presentation().style();
     let mut out = String::new();
-    for (idx, path) in target_paths.iter().enumerate() {
-        let entry = conflicts
-            .get(path)
-            .ok_or_else(|| not_conflicted_error(path, &conflicts))?;
+    for (idx, (path, entry)) in target_entries.iter().enumerate() {
         let conflict = load_conflict(&repo, &entry.target)?;
         let summary = conflict::summarize_multi(repo.store(), &conflict)?;
         let kind_desc = match conflict::origin_label(summary.origin) {

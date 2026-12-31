@@ -1,0 +1,372 @@
+/* Ordinality Shared Interactive Control Primitives & State System
+ * Linked by site/layout.html (/assets/control-states.css) and imported by
+ * docs/prototypes/styles.css and docs/prototypes/walkthrough-chrome.css.
+ * Five canonical primitives: .btn, .tab, .pill-control, .icon-btn, .input-control.
+ * Strict flat zero-clutter aesthetic: no gradients, no drop shadows, no animations or transitions.
+ * Every control provides explicit :hover, :focus-visible, :active/selected, and :disabled/[aria-disabled="true"] states.
+ * All selectors sit at (0,0,0) specificity inside @layer control-states so page-level state rules win cleanly.
+ */
+
+@layer control-states {
+  /* ── 1. Canonical Primitives: Zero-Specificity Base Geometry ───────────── */
+
+  :where(.btn, .tab, .pill-control, .icon-btn) {
+    min-height: var(--target-size-min);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+  }
+
+  :where(.input-control) {
+    min-height: var(--target-size-min);
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--control-border);
+    background-color: var(--panel);
+    color: var(--ink);
+  }
+
+  /* ── 2. Primitive: .btn & Mapped Action Buttons ────────────────────────── */
+
+  :where(
+    :where(
+      .btn, .btn-primary, .btn.outline, .btn-sm, .btn-xs, .btn-full, .btn-confirm, .btn-ghost, .btn-outline,
+      .btn-hunk, .btn-hunk-revert, .btn-hunk-stage, .btn-graph-cmd, .btn-patch-cmd, .btn-patch-cmd-primary,
+      .al-btn-primary, .command-run-btn, .doctor-toggle-btn, .doctor-cmd-btn, .workspace-selector-btn,
+      .workspace-switch-btn, .reset-repo-btn, .pr-checks-summary-btn, .pr-line-comment-btn,
+      .pr-inline-submit-btn, .pr-inline-cancel-btn, .dry-run-jump-btn, .dry-run-file-btn, .diff-tool-btn,
+      .ord-verb-btn, .ord-btn, .ord-btn-primary, .ord-btn-sm, .ord-btn-block, .ord-preview-copy,
+      .ord-accordion-trigger, .accordion-trigger, .stepper-btn, .wb-ctrl-btn, .wb-link-btn, .link-btn,
+      .inline-link-btn, .inline-copy-btn, .cli-copy-btn, .cli-replay-btn, .receipt-copy-btn,
+      .receipt-row-btn, .hunk-nav-btn, .header-toggle-btn, .drift-toggle-btn, .patch-shelf-toggle,
+      .patch-shelf-name-btn, .wc-branches-toggle, .hiw-detail-toggle, .hosted-client-toggle,
+      .proof-sync-banner-link, .more-views-summary, .blame-rev-btn, .deny-rule-btn, .meta-value-btn,
+      .json-field-btn, .copy, .export-csv-btn, .run-cmd-btn, .sandbox-btn, .sandbox-btn.primary,
+      .sandbox-btn.outline, .hero-dry-run-btn, .proof-toggle, .commands button, .switch button,
+      .system-picker button
+    ):hover:not(:disabled):not([aria-disabled="true"])
+  ) {
+    background-color: var(--control-hover-bg);
+    border-color: var(--control-border-hover);
+    color: var(--ink);
+  }
+
+  :where(
+    :where(
+      .btn-primary, .btn-patch-cmd-primary, .al-btn-primary, .ord-btn-primary, .sandbox-btn.primary
+    ):hover:not(:disabled):not([aria-disabled="true"])
+  ) {
+    background-color: var(--cobalt-hover);
+    border-color: var(--cobalt-hover);
+    color: var(--control-selected-fg);
+  }
+
+  :where(
+    :where(
+      .btn, .btn.outline, .copy, .sandbox-btn.primary, .sandbox-btn.outline,
+      .commands button, .switch button, .system-picker button,
+      .btn-primary, .btn-sm, .btn-xs, .btn-full, .btn-confirm, .btn-ghost, .btn-outline,
+      .btn-hunk, .btn-hunk-revert, .btn-hunk-stage, .btn-graph-cmd, .btn-patch-cmd, .btn-patch-cmd-primary,
+      .al-btn-primary, .command-run-btn, .doctor-toggle-btn, .doctor-cmd-btn, .workspace-selector-btn,
+      .workspace-switch-btn, .reset-repo-btn, .pr-checks-summary-btn, .pr-line-comment-btn,
+      .pr-inline-submit-btn, .pr-inline-cancel-btn, .dry-run-jump-btn, .dry-run-file-btn, .diff-tool-btn,
+      .ord-verb-btn, .ord-btn, .ord-btn-primary, .ord-btn-sm, .ord-btn-block, .ord-preview-copy,
+      .ord-accordion-trigger, .accordion-trigger, .stepper-btn, .wb-ctrl-btn, .wb-link-btn, .link-btn,
+      .inline-link-btn, .inline-copy-btn, .cli-copy-btn, .cli-replay-btn, .receipt-copy-btn,
+      .receipt-row-btn, .hunk-nav-btn, .header-toggle-btn, .drift-toggle-btn, .patch-shelf-toggle,
+      .patch-shelf-name-btn, .wc-branches-toggle, .hiw-detail-toggle, .hosted-client-toggle,
+      .proof-sync-banner-link, .more-views-summary, .blame-rev-btn, .deny-rule-btn, .meta-value-btn,
+      .json-field-btn, .export-csv-btn, .run-cmd-btn, .sandbox-btn, .hero-dry-run-btn, .proof-toggle
+    ):focus-visible
+  ) {
+    outline: var(--focus-ring-width) solid var(--focus-ring-color);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  :where(
+    :where(
+      .btn, .btn.outline, .btn-sm, .btn-xs, .btn-full, .btn-confirm, .btn-ghost, .btn-outline,
+      .btn-hunk, .btn-hunk-revert, .btn-hunk-stage, .btn-graph-cmd, .btn-patch-cmd,
+      .command-run-btn, .doctor-toggle-btn, .doctor-cmd-btn, .workspace-selector-btn,
+      .workspace-switch-btn, .reset-repo-btn, .pr-checks-summary-btn, .pr-line-comment-btn,
+      .pr-inline-submit-btn, .pr-inline-cancel-btn, .dry-run-jump-btn, .dry-run-file-btn, .diff-tool-btn,
+      .ord-verb-btn, .ord-btn, .ord-btn-sm, .ord-btn-block, .ord-preview-copy,
+      .ord-accordion-trigger, .accordion-trigger, .stepper-btn, .wb-ctrl-btn, .wb-link-btn, .link-btn,
+      .inline-link-btn, .inline-copy-btn, .cli-copy-btn, .cli-replay-btn, .receipt-copy-btn,
+      .receipt-row-btn, .hunk-nav-btn, .header-toggle-btn, .drift-toggle-btn, .patch-shelf-toggle,
+      .patch-shelf-name-btn, .wc-branches-toggle, .hiw-detail-toggle, .hosted-client-toggle,
+      .proof-sync-banner-link, .more-views-summary, .blame-rev-btn, .deny-rule-btn, .meta-value-btn,
+      .json-field-btn, .copy, .export-csv-btn, .run-cmd-btn, .sandbox-btn, .sandbox-btn.outline,
+      .hero-dry-run-btn, .proof-toggle, .commands button, .switch button, .system-picker button
+    ):active:not(:disabled):not([aria-disabled="true"])
+  ) {
+    background-color: var(--control-active-bg);
+    border-color: var(--control-border-active);
+    color: var(--ink);
+  }
+
+  :where(
+    :where(
+      .btn-primary, .btn-patch-cmd-primary, .al-btn-primary, .ord-btn-primary, .sandbox-btn.primary
+    ):active:not(:disabled):not([aria-disabled="true"])
+  ) {
+    background-color: var(--control-primary-active-bg);
+    border-color: var(--control-primary-active-bg);
+    color: var(--control-selected-fg);
+  }
+
+  :where(
+    .btn:where([aria-pressed="true"], [aria-selected="true"], [aria-current="page"], .is-active),
+    :where(
+      .btn-primary, .btn.outline, .btn-sm, .btn-xs, .btn-full, .btn-confirm, .btn-ghost, .btn-outline,
+      .btn-hunk, .btn-hunk-revert, .btn-hunk-stage, .btn-graph-cmd, .btn-patch-cmd, .btn-patch-cmd-primary,
+      .al-btn-primary, .command-run-btn, .doctor-toggle-btn, .doctor-cmd-btn, .workspace-selector-btn,
+      .workspace-switch-btn, .reset-repo-btn, .pr-checks-summary-btn, .pr-line-comment-btn,
+      .pr-inline-submit-btn, .pr-inline-cancel-btn, .dry-run-jump-btn, .dry-run-file-btn, .diff-tool-btn,
+      .ord-verb-btn, .ord-btn, .ord-btn-primary, .ord-btn-sm, .ord-btn-block, .ord-preview-copy,
+      .ord-accordion-trigger, .accordion-trigger, .stepper-btn, .wb-ctrl-btn, .wb-link-btn, .link-btn,
+      .inline-link-btn, .inline-copy-btn, .cli-copy-btn, .cli-replay-btn, .receipt-copy-btn,
+      .receipt-row-btn, .hunk-nav-btn, .header-toggle-btn, .drift-toggle-btn, .patch-shelf-toggle,
+      .patch-shelf-name-btn, .wc-branches-toggle, .hiw-detail-toggle, .hosted-client-toggle,
+      .proof-sync-banner-link, .more-views-summary, .blame-rev-btn, .deny-rule-btn, .meta-value-btn,
+      .json-field-btn, .copy, .export-csv-btn, .run-cmd-btn, .sandbox-btn, .sandbox-btn.primary,
+      .sandbox-btn.outline, .hero-dry-run-btn, .proof-toggle, .commands button, .switch button,
+      .system-picker button
+    ):where([aria-pressed="true"], [aria-selected="true"], [aria-current="page"], .is-active):not(:disabled):not([aria-disabled="true"])
+  ) {
+    background-color: var(--control-selected-bg);
+    border-color: var(--control-selected-border);
+    color: var(--control-selected-fg);
+  }
+
+  /* ── 3. Primitive: .tab & Mapped Navigation/Panel Tabs ─────────────────── */
+
+  :where(
+    :where(
+      .tab, .nav-tab, .inspector-tab, .bridge-diff-tab, .log-path-tab, .ord-tab-btn, .qs-tab,
+      .pr-forge-btn, .families button, .setup-tabs button, .sandbox-tabs [role="tab"]
+    ):hover:not(:disabled):not([aria-disabled="true"])
+  ) {
+    background-color: var(--control-hover-bg);
+    border-bottom-color: var(--control-border-hover);
+    color: var(--ink);
+  }
+
+  :where(
+    :where(
+      .tab, .nav-tab, .inspector-tab, .bridge-diff-tab, .log-path-tab, .ord-tab-btn, .qs-tab,
+      .pr-forge-btn, .families button, .setup-tabs button, .sandbox-tabs [role="tab"]
+    ):focus-visible
+  ) {
+    outline: var(--focus-ring-width) solid var(--focus-ring-color);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  :where(
+    :where(
+      .tab, .nav-tab, .inspector-tab, .bridge-diff-tab, .log-path-tab, .ord-tab-btn, .qs-tab,
+      .pr-forge-btn, .families button, .setup-tabs button, .sandbox-tabs [role="tab"]
+    ):active:not(:disabled):not([aria-disabled="true"])
+  ) {
+    background-color: var(--control-active-bg);
+    color: var(--ink);
+  }
+
+  :where(
+    .tab:where([aria-pressed="true"], [aria-selected="true"], [aria-current="page"], .is-active),
+    :where(
+      .nav-tab, .inspector-tab, .bridge-diff-tab, .log-path-tab, .ord-tab-btn, .qs-tab,
+      .pr-forge-btn, .families button, .setup-tabs button, .sandbox-tabs [role="tab"]
+    ):where([aria-pressed="true"], [aria-selected="true"], [aria-current="page"], .is-active):not(:disabled):not([aria-disabled="true"])
+  ) {
+    background-color: var(--cobalt-tint);
+    border-bottom-color: var(--cobalt);
+    color: var(--cobalt);
+  }
+
+  /* ── 4. Primitive: .pill-control & Mapped Filter/Chip/Row Controls ─────── */
+
+  :where(
+    :where(
+      .pill-control, .filter-btn, .filter-pill, .filter-chip-btn, .ord-filter-btn, .delegation-filter-btn,
+      .cli-chip-btn, .inline-chip-btn, .scope-chip-btn, .status-chip-btn, .status-badge-btn,
+      .badge-btn, .fault-chip, .policy-toggle-chip, .file-select-btn, .diff-file-btn,
+      .affected-file-btn, .affected-file-row, .queue-item-btn, .key-select-btn, .matrix-cell-btn,
+      .tree-card-btn, .tree-card, .tree-node, .ord-tree-btn, .log-tree-node, .dag-node,
+      .action-card-select, .pr-list-item, .ord-sig-profile-card, .ord-stage-card, .stage-card,
+      .ref-card, .history-item
+    ):hover:not(:disabled):not([aria-disabled="true"])
+  ) {
+    background-color: var(--control-hover-bg);
+    border-color: var(--control-border-hover);
+    color: var(--ink);
+  }
+
+  :where(
+    :where(
+      .pill-control, .filter-btn, .filter-pill, .filter-chip-btn, .ord-filter-btn, .delegation-filter-btn,
+      .cli-chip-btn, .inline-chip-btn, .scope-chip-btn, .status-chip-btn, .status-badge-btn,
+      .badge-btn, .fault-chip, .policy-toggle-chip, .file-select-btn, .diff-file-btn,
+      .affected-file-btn, .affected-file-row, .queue-item-btn, .key-select-btn, .matrix-cell-btn,
+      .tree-card-btn, .tree-card, .tree-node, .ord-tree-btn, .log-tree-node, .dag-node,
+      .action-card-select, .pr-list-item, .ord-sig-profile-card, .ord-stage-card, .stage-card,
+      .ref-card, .history-item
+    ):focus-visible
+  ) {
+    outline: var(--focus-ring-width) solid var(--focus-ring-color);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  :where(
+    :where(
+      .pill-control, .filter-btn, .filter-pill, .filter-chip-btn, .ord-filter-btn, .delegation-filter-btn,
+      .cli-chip-btn, .inline-chip-btn, .scope-chip-btn, .status-chip-btn, .status-badge-btn,
+      .badge-btn, .fault-chip, .policy-toggle-chip, .file-select-btn, .diff-file-btn,
+      .affected-file-btn, .affected-file-row, .queue-item-btn, .key-select-btn, .matrix-cell-btn,
+      .tree-card-btn, .tree-card, .tree-node, .ord-tree-btn, .log-tree-node, .dag-node,
+      .action-card-select, .pr-list-item, .ord-sig-profile-card, .ord-stage-card, .stage-card,
+      .ref-card, .history-item
+    ):active:not(:disabled):not([aria-disabled="true"])
+  ) {
+    background-color: var(--control-active-bg);
+    border-color: var(--control-border-active);
+    color: var(--ink);
+  }
+
+  :where(
+    .pill-control:where([aria-pressed="true"], [aria-selected="true"], [aria-current="page"], .is-active, .is-selected),
+    :where(
+      .filter-btn, .filter-pill, .filter-chip-btn, .ord-filter-btn, .delegation-filter-btn,
+      .cli-chip-btn, .inline-chip-btn, .scope-chip-btn, .status-chip-btn, .status-badge-btn,
+      .badge-btn, .fault-chip, .policy-toggle-chip, .file-select-btn, .diff-file-btn,
+      .affected-file-btn, .affected-file-row, .queue-item-btn, .key-select-btn, .matrix-cell-btn,
+      .tree-card-btn, .tree-card, .tree-node, .ord-tree-btn, .log-tree-node, .dag-node,
+      .action-card-select, .pr-list-item, .ord-sig-profile-card, .ord-stage-card, .stage-card,
+      .ref-card, .history-item
+    ):where([aria-pressed="true"], [aria-selected="true"], [aria-current="page"], .is-active, .is-selected):not(:disabled):not([aria-disabled="true"])
+  ) {
+    background-color: var(--cobalt-tint);
+    border-color: var(--cobalt);
+    color: var(--cobalt);
+  }
+
+  /* ── 5. Primitive: .icon-btn & Mapped Icon Controls ────────────────────── */
+
+  :where(
+    :where(.icon-btn, .mobile-nav-toggle, .ord-mobile-btn):hover:not(:disabled):not([aria-disabled="true"])
+  ) {
+    background-color: var(--control-hover-bg);
+    border-color: var(--control-border-hover);
+    color: var(--ink);
+  }
+
+  :where(
+    :where(.icon-btn, .mobile-nav-toggle, .ord-mobile-btn):focus-visible
+  ) {
+    outline: var(--focus-ring-width) solid var(--focus-ring-color);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  :where(
+    :where(.icon-btn, .mobile-nav-toggle, .ord-mobile-btn):active:not(:disabled):not([aria-disabled="true"])
+  ) {
+    background-color: var(--control-active-bg);
+    border-color: var(--control-border-active);
+    color: var(--ink);
+  }
+
+  :where(
+    .icon-btn:where([aria-pressed="true"], [aria-selected="true"], [aria-current="page"], .is-active),
+    :where(.mobile-nav-toggle, .ord-mobile-btn):where([aria-pressed="true"], [aria-selected="true"], [aria-current="page"], .is-active):not(:disabled):not([aria-disabled="true"])
+  ) {
+    background-color: var(--cobalt-tint);
+    border-color: var(--cobalt);
+    color: var(--cobalt);
+  }
+
+  /* ── 6. Primitive: .input-control & Mapped Form/Picker Inputs ──────────── */
+
+  :where(
+    :where(
+      .input-control, .command-input, .repo-selector, .compact-select, .compact-input, .cli-command-input,
+      .cli-filter-input, .warrant-input, .workspace-text-input, .pr-comments-input, .pr-edit-input,
+      .pr-inline-comment-input, .pr-output-filter-input, .wc-ref-input, .hunk-card-editor,
+      .diff-line-checkbox, .hunk-select-checkbox, .timeline-scrubber, .code-line-picker,
+      .agent-promote-msg-input, .agent-run-checkbox
+    ):hover:not(:disabled):not([aria-disabled="true"])
+  ) {
+    border-color: var(--control-border-hover);
+  }
+
+  :where(
+    :where(
+      .input-control, .command-input, .repo-selector, .compact-select, .compact-input, .cli-command-input,
+      .cli-filter-input, .warrant-input, .workspace-text-input, .pr-comments-input, .pr-edit-input,
+      .pr-inline-comment-input, .pr-output-filter-input, .wc-ref-input, .hunk-card-editor,
+      .diff-line-checkbox, .hunk-select-checkbox, .timeline-scrubber, .code-line-picker,
+      .agent-promote-msg-input, .agent-run-checkbox
+    ):focus-visible
+  ) {
+    outline: var(--focus-ring-width) solid var(--focus-ring-color);
+    outline-offset: var(--focus-ring-offset);
+    border-color: var(--cobalt);
+  }
+
+  :where(
+    .input-control:active:not(:disabled):not([aria-disabled="true"]),
+    .input-control:where([aria-pressed="true"], [aria-selected="true"], [aria-current="page"], .is-active),
+    :where(
+      .command-input, .repo-selector, .compact-select, .compact-input, .cli-command-input,
+      .cli-filter-input, .warrant-input, .workspace-text-input, .pr-comments-input, .pr-edit-input,
+      .pr-inline-comment-input, .pr-output-filter-input, .wc-ref-input, .hunk-card-editor,
+      .diff-line-checkbox, .hunk-select-checkbox, .timeline-scrubber, .code-line-picker,
+      .agent-promote-msg-input, .agent-run-checkbox
+    ):where(:active, [aria-pressed="true"], [aria-selected="true"], [aria-current="page"], .is-active):not(:disabled):not([aria-disabled="true"])
+  ) {
+    border-color: var(--control-border-active);
+  }
+
+  /* ── 7. Unified Disabled State Across All 5 Primitives & Mapped Controls ─ */
+
+  :where(
+    :where(
+      .btn, .tab, .pill-control, .icon-btn, .input-control,
+      .btn-primary, .btn.outline, .btn-sm, .btn-xs, .btn-full, .btn-confirm, .btn-ghost, .btn-outline,
+      .btn-hunk, .btn-hunk-revert, .btn-hunk-stage, .btn-graph-cmd, .btn-patch-cmd, .btn-patch-cmd-primary,
+      .al-btn-primary, .command-run-btn, .doctor-toggle-btn, .doctor-cmd-btn, .workspace-selector-btn,
+      .workspace-switch-btn, .reset-repo-btn, .pr-checks-summary-btn, .pr-line-comment-btn,
+      .pr-inline-submit-btn, .pr-inline-cancel-btn, .dry-run-jump-btn, .dry-run-file-btn, .diff-tool-btn,
+      .ord-verb-btn, .ord-btn, .ord-btn-primary, .ord-btn-sm, .ord-btn-block, .ord-preview-copy,
+      .ord-accordion-trigger, .accordion-trigger, .stepper-btn, .wb-ctrl-btn, .wb-link-btn, .link-btn,
+      .inline-link-btn, .inline-copy-btn, .cli-copy-btn, .cli-replay-btn, .receipt-copy-btn,
+      .receipt-row-btn, .hunk-nav-btn, .header-toggle-btn, .drift-toggle-btn, .patch-shelf-toggle,
+      .patch-shelf-name-btn, .wc-branches-toggle, .hiw-detail-toggle, .hosted-client-toggle,
+      .proof-sync-banner-link, .more-views-summary, .blame-rev-btn, .deny-rule-btn, .meta-value-btn,
+      .json-field-btn, .copy, .export-csv-btn, .run-cmd-btn, .sandbox-btn, .sandbox-btn.primary,
+      .sandbox-btn.outline, .hero-dry-run-btn, .proof-toggle, .commands button, .switch button,
+      .system-picker button,
+      .nav-tab, .inspector-tab, .bridge-diff-tab, .log-path-tab, .ord-tab-btn, .qs-tab,
+      .pr-forge-btn, .families button, .setup-tabs button, .sandbox-tabs [role="tab"],
+      .filter-btn, .filter-pill, .filter-chip-btn, .ord-filter-btn, .delegation-filter-btn,
+      .cli-chip-btn, .inline-chip-btn, .scope-chip-btn, .status-chip-btn, .status-badge-btn,
+      .badge-btn, .fault-chip, .policy-toggle-chip, .file-select-btn, .diff-file-btn,
+      .affected-file-btn, .affected-file-row, .queue-item-btn, .key-select-btn, .matrix-cell-btn,
+      .tree-card-btn, .tree-card, .tree-node, .ord-tree-btn, .log-tree-node, .dag-node,
+      .action-card-select, .pr-list-item, .ord-sig-profile-card, .ord-stage-card, .stage-card,
+      .ref-card, .history-item, .mobile-nav-toggle, .ord-mobile-btn,
+      .command-input, .repo-selector, .compact-select, .compact-input, .cli-command-input,
+      .cli-filter-input, .warrant-input, .workspace-text-input, .pr-comments-input, .pr-edit-input,
+      .pr-inline-comment-input, .pr-output-filter-input, .wc-ref-input, .hunk-card-editor,
+      .diff-line-checkbox, .hunk-select-checkbox, .timeline-scrubber, .code-line-picker,
+      .agent-promote-msg-input, .agent-run-checkbox
+    ):where(:disabled, [aria-disabled="true"], :disabled:hover, [aria-disabled="true"]:hover),
+    #view-action-log :where(
+      .btn-confirm, .al-btn-primary, .btn-ghost, .btn-outline, .inspector-tab, .filter-pill,
+      .diff-file-btn, .dry-run-jump-btn, .dry-run-file-btn, .diff-tool-btn, .action-card-select, .tree-node
+    ):where(:disabled, [aria-disabled="true"], :disabled:hover, [aria-disabled="true"]:hover)
+  ) {
+    background-color: var(--control-disabled-bg);
+    border-color: var(--control-disabled-border);
+    color: var(--control-disabled-fg);
+    cursor: not-allowed;
+    opacity: 1;
+  }
+}

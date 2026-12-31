@@ -965,6 +965,8 @@ fn digits_prefix(text: &str) -> Option<u32> {
         .flatten()
 }
 
+mod config;
+mod hooks;
 #[cfg(debug_assertions)]
 #[allow(
     missing_docs,
@@ -975,5 +977,3 @@ fn digits_prefix(text: &str) -> Option<u32> {
     clippy::panic
 )]
 pub mod test_support;
-
-mod hooks;

@@ -130,3 +130,37 @@ pub fn resolve_diff_side_by_side_overflow(
     }
     Ok(DiffSideBySideOverflowMode::Wrap)
 }
+
+/// Built-in default unified diff context line count for `diff.context`.
+pub(super) const DEFAULT_DIFF_CONTEXT: usize = 3;
+
+/// Built-in default unified diff context line count as a string.
+pub(super) const DEFAULT_DIFF_CONTEXT_STR: &str = "3";
+
+/// Parses and validates a `diff.context` preference value (non-negative integer).
+pub fn parse_diff_context(value: &str) -> Result<usize, CliError> {
+    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(bad(
+            "diff.context",
+            "expected a non-negative integer context line count",
+        ));
+    }
+    value
+        .parse::<usize>()
+        .map_err(|_| bad("diff.context", "context line count is too large"))
+}
+
+/// Resolves the effective unified diff context line count with precedence:
+/// explicit `-U`/`--context` > local/global `diff.context` > [`DEFAULT_DIFF_CONTEXT`].
+pub fn resolve_diff_context(
+    explicit: Option<usize>,
+    prefs: &LayeredPreferences,
+) -> Result<usize, CliError> {
+    if let Some(lines) = explicit {
+        return Ok(lines);
+    }
+    if let Some((raw, _)) = prefs.configured_get(&PrefKey::DiffContext) {
+        return parse_diff_context(raw);
+    }
+    Ok(DEFAULT_DIFF_CONTEXT)
+}

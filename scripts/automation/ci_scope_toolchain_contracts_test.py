@@ -163,8 +163,15 @@ class CiScopeToolchainContractsMixin:
                         "        uses: ./actions/setup-rust-toolchain\n",
                         job_body,
                     )
+                    self.assertIn(
+                        "      - name: Setup CI tools\n"
+                        "        if: needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.binary_replay == 'true' && steps.ord_cache.outputs.cache-hit != 'true'\n"
+                        "        uses: ./actions/setup-ci-tools\n",
+                        job_body,
+                    )
                     self.assertEqual(job_body.count("uses: ./actions/setup-rust-toolchain"), 1)
-                    self.assertEqual(job_body.count("actions/cache/restore@"), 2)
+                    self.assertEqual(job_body.count("uses: ./actions/setup-ci-tools"), 1)
+                    self.assertEqual(job_body.count("actions/cache/restore@"), 3)
                     self.assertNotIn("actions/cache@", job_body)
                     self.assertIn(
                         "      - name: Restore ord binary cache (standalone binary replay)\n"
@@ -187,6 +194,7 @@ class CiScopeToolchainContractsMixin:
                     )
                 elif job_name == "macos_shard":
                     self.assertNotIn("uses: ./actions/setup-rust-toolchain", job_body)
+                    self.assertNotIn("uses: ./actions/setup-ci-tools", job_body)
                     self.assertEqual(job_body.count("actions/cache/restore@"), 1)
                     self.assertIn(
                         "      - name: Restore Homebrew Bash 4+ cache\n"
@@ -196,8 +204,8 @@ class CiScopeToolchainContractsMixin:
                     )
                 else:
                     self.assertNotIn("uses: ./actions/setup-rust-toolchain", job_body)
+                    self.assertNotIn("uses: ./actions/setup-ci-tools", job_body)
                     self.assertNotIn("actions/cache/restore@", job_body)
-                self.assertNotIn("uses: ./actions/setup-ci-tools", job_body)
                 self.assertNotIn("Swatinem/rust-cache", job_body)
                 self.assertIn("- name: Activate bundled cargo-nextest", job_body)
                 self.assertIn("nextest --version", job_body)
@@ -313,7 +321,9 @@ class CiScopeToolchainContractsMixin:
                         "doctest": "false",
                         "sign_action": "false",
                         "verify_proof_action": "false",
+                        "verify_provenance_action": "false",
                         "ord_tui": "false",
+                        "ord_mcp": "false",
                         "vscode_extension": "false",
                         "appliance_container": "false",
                     },

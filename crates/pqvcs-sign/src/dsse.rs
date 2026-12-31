@@ -11,15 +11,12 @@ use std::ffi::OsString;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
-use clap::Args;
 use pqvcs_kernel::artifact::ArtifactDigest;
-use pqvcs_kernel::crypto::{verify_signature, KeyId, Profile, PublicKey, SigAlgorithm, Signature};
-use pqvcs_kernel::hash::HashAlgorithm;
+use pqvcs_kernel::crypto::{KeyId, Profile};
 
 use crate::base64::{decode_standard_whitespace, encode_standard};
 use crate::bundle::{
-    load_verification_material, read_bounded_json_object, read_bundle_file, write_bundle_atomic,
-    BundleContent, PqBundle,
+    load_verification_material, read_bounded_json_object, write_bundle_atomic, PqBundle,
 };
 use crate::display::escape;
 use crate::error::ToolError;
@@ -28,15 +25,10 @@ use crate::keys::{
     profile_name, select_signer_with_env_and_mode, ProfileArg, SignerBackendArg, KEY_URI_HELP,
     SIGNER_BACKEND_HELP,
 };
-use crate::oidc::{
-    load_trusted_tsa_keys, verify_oidc_attestation_text_with_tsa_keys, JwksResolver,
-    VerifiedOidcAttestation, DEFAULT_GITHUB_OIDC_ISSUER,
-};
 use crate::output::{BatchOut, OutputFormat, OutputMode};
 use crate::regular_file::open_regular_file;
-use crate::revocation::{load_revocation_manifest, parse_and_verify_manifest};
 use crate::sign::HashArg;
-use crate::verify::{load_key_file_public, parse_key_id};
+use crate::verify::parse_key_id;
 
 mod proofs;
 
@@ -56,136 +48,86 @@ const MAX_PREDICATE_LEN: u64 = 512 * 1024;
 const ATTESTATION_BUNDLE_SUFFIX: &str = ".intoto.pqbundle";
 
 /// Flags for `pqvcs-sign attest`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct AttestArgs {
     /// Subject artifact file to attest.
-    #[arg(value_name = "FILE")]
     pub file: PathBuf,
     /// Predicate type (`slsa-provenance`, `spdx`, `cyclonedx`, or a full URI).
-    #[arg(
-        long = "predicate-type",
-        value_name = "TYPE",
-        default_value = "slsa-provenance"
-    )]
     pub predicate_type: String,
     /// Path to a JSON predicate file (optional for `slsa-provenance`, required for other types).
-    #[arg(long = "predicate", value_name = "PATH")]
     pub predicate: Option<PathBuf>,
     /// Output `.pqbundle` path (defaults to `<FILE>.intoto.pqbundle`).
-    #[arg(short = 'o', long = "out", value_name = "PATH")]
     pub out: Option<PathBuf>,
     /// Subject digest hash algorithm.
-    #[arg(long, value_enum, value_name = "ALG", default_value = "sha384")]
     pub hash: HashArg,
     /// Subject name to record (defaults to FILE's file name).
-    #[arg(long, value_name = "NAME")]
     pub name: Option<String>,
     /// Optional source repository URI for synthesized SLSA provenance.
-    #[arg(long, value_name = "REPO")]
     pub repo: Option<String>,
     /// Optional source revision for synthesized SLSA provenance.
-    #[arg(long, value_name = "REV")]
     pub revision: Option<String>,
     /// Optional CI run URI for synthesized SLSA provenance.
-    #[arg(long, value_name = "RUN")]
     pub run: Option<String>,
     /// Replace an existing output bundle file.
-    #[arg(short = 'f', long)]
     pub force: bool,
     /// Optional OIDC attestation JSON file to embed in the `.pqbundle`.
-    #[arg(long = "oidc-attestation", value_name = "PATH")]
     pub oidc_attestation: Option<PathBuf>,
     /// Optional transparency log proof JSON file to embed in the `.pqbundle`.
-    #[arg(long = "tlog-proof", value_name = "PATH")]
     pub tlog_proof: Option<PathBuf>,
     /// Optional signed revocation manifest JSON file to embed in the `.pqbundle`.
-    #[arg(long = "revocation-file", value_name = "PATH")]
     pub revocation_file: Option<PathBuf>,
     /// Optional RFC 3161 DER timestamp token file to embed in the `.pqbundle`.
-    #[arg(long = "timestamp-token", value_name = "PATH")]
     pub timestamp_token: Option<PathBuf>,
     /// Use the key in this file instead of PQVCS_SIGNING_KEY or the laptop key.
-    #[arg(long, value_name = "F")]
     pub key_file: Option<PathBuf>,
     /// Pluggable signer backend selection (see [`SIGNER_BACKEND_HELP`]).
-    #[arg(long = "signer-backend", value_enum, value_name = "BACKEND", help = SIGNER_BACKEND_HELP)]
     pub signer_backend: Option<SignerBackendArg>,
     /// Key URI for a pluggable signer backend (see [`KEY_URI_HELP`]).
-    #[arg(long = "key-uri", value_name = "URI", help = KEY_URI_HELP)]
     pub key_uri: Option<String>,
     /// Trusted PEM CA bundle for custom HTTPS endpoints (requires `--features https-transport`).
-    #[arg(long = "ca-bundle", value_name = "PATH")]
     pub ca_bundle: Option<PathBuf>,
     /// The profile the key must have.
-    #[arg(long, value_enum, value_name = "P")]
     pub profile: Option<ProfileArg>,
 }
 
 /// Flags for `pqvcs-sign verify-attestation`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct VerifyAttestationArgs {
     /// Subject artifact file whose digest must match the attestation.
-    #[arg(value_name = "FILE")]
     pub file: PathBuf,
     /// Path to the `.pqbundle` attestation file.
-    #[arg(long = "bundle", value_name = "PATH")]
     pub bundle: PathBuf,
     /// A pinned Key_ID (96 hex characters). Repeat for several.
-    #[arg(
-        long = "key",
-        value_name = "KEY_ID",
-        value_parser = parse_key_id,
-        required_unless_present_any = ["key_files", "oidc_repo", "oidc_issuer", "oidc_subject"]
-    )]
     pub keys: Vec<KeyId>,
     /// Read pinned Key_IDs from this file. Repeat for several.
-    #[arg(
-        long = "key-file",
-        value_name = "PATH",
-        required_unless_present_any = ["keys", "oidc_repo", "oidc_issuer", "oidc_subject"]
-    )]
     pub key_files: Vec<PathBuf>,
     /// Expected predicate type (`slsa-provenance`, `spdx`, `cyclonedx`, or a full URI).
-    #[arg(long = "predicate-type", value_name = "TYPE")]
     pub predicate_type: Option<String>,
     /// Expected subject name (if omitted, any subject matching the file digest is accepted).
-    #[arg(long, value_name = "NAME")]
     pub name: Option<String>,
     /// Verify an OIDC-attested ephemeral key issued by this issuer URL.
-    #[arg(long = "oidc-issuer", value_name = "URL")]
     pub oidc_issuer: Option<String>,
     /// Verify an OIDC-attested ephemeral key scoped to this repository (`owner/name`).
-    #[arg(long = "oidc-repo", value_name = "OWNER/NAME")]
     pub oidc_repo: Option<String>,
     /// Verify an OIDC-attested ephemeral key scoped to this subject (`sub` or verified `email`).
-    #[arg(long = "oidc-subject", value_name = "SUBJECT")]
     pub oidc_subject: Option<String>,
     /// Path to an offline OIDC JWKS JSON snapshot (or set PQVCS_OIDC_JWKS_FILE).
-    #[arg(long = "oidc-jwks", value_name = "PATH")]
     pub oidc_jwks: Option<PathBuf>,
     /// Explicit OIDC attestation file (otherwise uses embedded bundle material).
-    #[arg(long = "oidc-attestation", value_name = "PATH")]
     pub oidc_attestation: Option<PathBuf>,
     /// Disable online HTTPS OIDC discovery; require `--oidc-jwks` or cached JWKS.
-    #[arg(long)]
     pub offline: bool,
     /// Optional PEM CA bundle for HTTPS OIDC discovery.
-    #[arg(long = "ca-bundle", value_name = "PATH")]
     pub ca_bundle: Option<PathBuf>,
     /// Trusted RFC 3161 TSA certificate (PEM or DER) to verify bound timestamp tokens.
-    #[arg(long = "tsa-cert", value_name = "PATH")]
     pub tsa_cert: Option<PathBuf>,
     /// Require and pin this transparency log operator Key_ID (96 hex characters).
-    #[arg(long = "tlog-key", value_name = "KEY_ID", value_parser = parse_key_id)]
     pub tlog_key: Option<KeyId>,
     /// Require and pin this transparency log checkpoint Merkle root hash (hex).
-    #[arg(long = "tlog-root", value_name = "HEX")]
     pub tlog_root: Option<String>,
     /// Signed revocation manifest checked offline (in addition to any manifest embedded in the bundle).
-    #[arg(long = "revocation-file", value_name = "PATH")]
     pub revocation_file: Option<PathBuf>,
     /// Pinned revocation authority Key_ID allowed to sign revocations for other keys.
-    #[arg(long = "revocation-authority", value_name = "KEY_ID", value_parser = parse_key_id)]
     pub revocation_authorities: Vec<KeyId>,
 }
 
@@ -398,456 +340,8 @@ pub(crate) fn attest_with_env_and_mode(
     }
 }
 
-/// Verified DSSE attestation summary returned internally.
-#[derive(Debug)]
-struct VerifiedDsse {
-    key_id: KeyId,
-    alg: SigAlgorithm,
-    predicate_type: String,
-    subject_name: String,
-    matched_digest: String,
-    oidc: Option<VerifiedOidcAttestation>,
-}
-
-fn verify_dsse_signature(
-    envelope: &JsonValue,
-    pins: &[KeyId],
-    oidc_key: Option<&KeyId>,
-) -> Result<(KeyId, SigAlgorithm, Vec<u8>), ToolError> {
-    let env_obj = envelope
-        .as_object()
-        .ok_or_else(|| ToolError::Attestation("DSSE envelope must be a JSON object".to_owned()))?;
-    let payload_type = env_obj
-        .get("payloadType")
-        .and_then(JsonValue::as_str)
-        .ok_or_else(|| ToolError::Attestation("DSSE envelope missing payloadType".to_owned()))?;
-    if payload_type != INTOTO_PAYLOAD_TYPE {
-        return Err(ToolError::Attestation(format!(
-            "unsupported DSSE payloadType '{payload_type}'"
-        )));
-    }
-    let payload_b64 = env_obj
-        .get("payload")
-        .and_then(JsonValue::as_str)
-        .ok_or_else(|| ToolError::Attestation("DSSE envelope missing payload".to_owned()))?;
-    let payload_bytes = decode_standard_whitespace(payload_b64)
-        .map_err(|e| ToolError::Attestation(format!("invalid base64 in DSSE payload: {e}")))?;
-    let sigs = env_obj
-        .get("signatures")
-        .and_then(JsonValue::as_array)
-        .ok_or_else(|| ToolError::Attestation("DSSE envelope missing signatures".to_owned()))?;
-    if sigs.is_empty() {
-        return Err(ToolError::Attestation(
-            "DSSE envelope contains no signatures".to_owned(),
-        ));
-    }
-    let pae = dsse_pae(payload_type, &payload_bytes);
-    let mut last_err = "no matching signature in DSSE envelope".to_owned();
-    for entry in sigs {
-        let Some(s_obj) = entry.as_object() else {
-            last_err = "DSSE signature entry must be an object".to_owned();
-            continue;
-        };
-        let Some(keyid_str) = s_obj.get("keyid").and_then(JsonValue::as_str) else {
-            last_err = "DSSE signature missing keyid".to_owned();
-            continue;
-        };
-        let key_id = match parse_key_id(keyid_str) {
-            Ok(id) => id,
-            Err(e) => {
-                last_err = format!("DSSE signature keyid invalid: {e}");
-                continue;
-            }
-        };
-        let Some(alg_str) = s_obj.get("algorithm").and_then(JsonValue::as_str) else {
-            last_err = "DSSE signature missing algorithm".to_owned();
-            continue;
-        };
-        let Some(alg) = SigAlgorithm::from_id(alg_str.as_bytes()) else {
-            last_err = format!("unsupported DSSE signature algorithm '{alg_str}'");
-            continue;
-        };
-        let Some(pk_hex) = s_obj.get("publicKey").and_then(JsonValue::as_str) else {
-            last_err = "DSSE signature missing publicKey".to_owned();
-            continue;
-        };
-        let Ok(pk_bytes) = hex::decode(pk_hex) else {
-            last_err = "DSSE signature publicKey is not valid hex".to_owned();
-            continue;
-        };
-        let Ok(pk) = PublicKey::from_encoded(alg, &pk_bytes) else {
-            last_err = "DSSE signature publicKey is invalid".to_owned();
-            continue;
-        };
-        if pk.key_id() != key_id {
-            last_err = "DSSE signature keyid does not match publicKey".to_owned();
-            continue;
-        }
-        let pinned_ok = match oidc_key {
-            Some(ok_id) => *ok_id == key_id && (pins.is_empty() || pins.contains(&key_id)),
-            None => pins.contains(&key_id),
-        };
-        if !pinned_ok {
-            last_err = format!(
-                "DSSE signer key {} is not pinned",
-                hex::encode(key_id.as_bytes())
-            );
-            continue;
-        }
-        let Some(sig_b64) = s_obj.get("sig").and_then(JsonValue::as_str) else {
-            last_err = "DSSE signature missing sig".to_owned();
-            continue;
-        };
-        let Ok(sig_bytes) = decode_standard_whitespace(sig_b64) else {
-            last_err = "DSSE signature sig is not valid base64".to_owned();
-            continue;
-        };
-        let sig = Signature::new(alg, sig_bytes);
-        match verify_signature(&pk, &pae, &sig) {
-            Ok(()) => return Ok((key_id, alg, payload_bytes)),
-            Err(e) => {
-                last_err = format!("DSSE cryptographic signature verification failed: {e}");
-            }
-        }
-    }
-    Err(ToolError::Attestation(last_err))
-}
-
-fn verify_statement_subject(
-    payload_bytes: &[u8],
-    artifact_path: &Path,
-    expected_predicate_type: Option<&str>,
-    expected_name: Option<&str>,
-) -> Result<(String, String, String), ToolError> {
-    let text = std::str::from_utf8(payload_bytes)
-        .map_err(|_| ToolError::Attestation("DSSE payload is not valid UTF-8".to_owned()))?;
-    let stmt_val = parse_json(text)
-        .map_err(|e| ToolError::Attestation(format!("invalid in-toto statement JSON: {e}")))?;
-    let stmt_obj = stmt_val
-        .as_object()
-        .ok_or_else(|| ToolError::Attestation("in-toto statement must be an object".to_owned()))?;
-    let stmt_type = stmt_obj
-        .get("_type")
-        .and_then(JsonValue::as_str)
-        .ok_or_else(|| ToolError::Attestation("in-toto statement missing _type".to_owned()))?;
-    if stmt_type != INTOTO_STATEMENT_TYPE_V1 {
-        return Err(ToolError::Attestation(format!(
-            "unsupported in-toto statement _type '{stmt_type}'"
-        )));
-    }
-    let predicate_type = stmt_obj
-        .get("predicateType")
-        .and_then(JsonValue::as_str)
-        .ok_or_else(|| {
-            ToolError::Attestation("in-toto statement missing predicateType".to_owned())
-        })?;
-    if let Some(want_pt) = expected_predicate_type
-        && predicate_type != want_pt
-    {
-        return Err(ToolError::Attestation(format!(
-            "predicateType mismatch: expected '{want_pt}', got '{predicate_type}'"
-        )));
-    }
-    let subjects = stmt_obj
-        .get("subject")
-        .and_then(JsonValue::as_array)
-        .ok_or_else(|| {
-            ToolError::Attestation("in-toto statement missing subject array".to_owned())
-        })?;
-    if subjects.is_empty() {
-        return Err(ToolError::Attestation(
-            "in-toto statement has no subjects".to_owned(),
-        ));
-    }
-
-    let mut sha384_hex: Option<String> = None;
-    let mut sha512_hex: Option<String> = None;
-    let compute_digest = |alg: HashAlgorithm| -> Result<String, ToolError> {
-        let mut f = open_regular_file(artifact_path)?;
-        let (d, _) =
-            ArtifactDigest::of_reader(alg, &mut BufReader::new(&mut f)).map_err(|source| {
-                ToolError::Io {
-                    path: artifact_path.to_path_buf(),
-                    source,
-                }
-            })?;
-        let rendered = d.render();
-        let (_, hex_part) = split_rendered_digest(&rendered)?;
-        Ok(hex_part.to_owned())
-    };
-
-    for subj in subjects {
-        let Some(subj_obj) = subj.as_object() else {
-            continue;
-        };
-        let subj_name = subj_obj
-            .get("name")
-            .and_then(JsonValue::as_str)
-            .unwrap_or("");
-        if let Some(want_name) = expected_name
-            && subj_name != want_name
-        {
-            continue;
-        }
-        let Some(digest_obj) = subj_obj.get("digest").and_then(JsonValue::as_object) else {
-            continue;
-        };
-        if let Some(expected_hex) = digest_obj.get("sha384").and_then(JsonValue::as_str) {
-            let actual = match &sha384_hex {
-                Some(h) => h.clone(),
-                None => {
-                    let h = compute_digest(HashAlgorithm::Sha384)?;
-                    sha384_hex = Some(h.clone());
-                    h
-                }
-            };
-            if actual.eq_ignore_ascii_case(expected_hex) {
-                return Ok((
-                    predicate_type.to_owned(),
-                    subj_name.to_owned(),
-                    format!("sha384:{actual}"),
-                ));
-            }
-        }
-        if let Some(expected_hex) = digest_obj.get("sha512").and_then(JsonValue::as_str) {
-            let actual = match &sha512_hex {
-                Some(h) => h.clone(),
-                None => {
-                    let h = compute_digest(HashAlgorithm::Sha512)?;
-                    sha512_hex = Some(h.clone());
-                    h
-                }
-            };
-            if actual.eq_ignore_ascii_case(expected_hex) {
-                return Ok((
-                    predicate_type.to_owned(),
-                    subj_name.to_owned(),
-                    format!("sha512:{actual}"),
-                ));
-            }
-        }
-    }
-
-    Err(ToolError::Attestation(format!(
-        "subject digest mismatch: {} does not match any subject in the attestation",
-        artifact_path.display()
-    )))
-}
-
-/// `pqvcs-sign verify-attestation`: verifies a DSSE / in-toto `.pqbundle`
-/// against a target artifact file.
-pub fn verify_attestation_with_mode(
-    args: &VerifyAttestationArgs,
-    mode: OutputMode,
-) -> Result<(), ToolError> {
-    let oidc_mode =
-        args.oidc_repo.is_some() || args.oidc_issuer.is_some() || args.oidc_subject.is_some();
-    let mut pins = args.keys.clone();
-    for path in &args.key_files {
-        for id in load_key_file_public(path)? {
-            if !pins.contains(&id) {
-                pins.push(id);
-            }
-        }
-    }
-    if pins.is_empty() && !oidc_mode {
-        return Err(ToolError::Attestation(
-            "verify-attestation requires --key, --key-file, or OIDC flags".to_owned(),
-        ));
-    }
-
-    let expected_predicate_type = match &args.predicate_type {
-        Some(raw) => Some(resolve_predicate_type(raw)?),
-        None => None,
-    };
-    let tlog_root = proofs::parse_tlog_root(args.tlog_root.as_deref())?;
-
-    let bundle = read_bundle_file(&args.bundle)?;
-    let envelope = match &bundle.content {
-        BundleContent::DsseEnvelope(env) => env,
-        BundleContent::Signature(_) => {
-            return Err(ToolError::Attestation(format!(
-                "{} is an artifact signature bundle, not a DSSE attestation bundle (use `pqvcs-sign verify --bundle`)",
-                args.bundle.display()
-            )));
-        }
-    };
-
-    let tsa_keys = load_trusted_tsa_keys(args.tsa_cert.as_deref())?;
-    let oidc = if oidc_mode {
-        let issuer = args
-            .oidc_issuer
-            .as_deref()
-            .unwrap_or(DEFAULT_GITHUB_OIDC_ISSUER);
-        let resolver = JwksResolver::new(
-            issuer,
-            args.oidc_jwks.as_deref(),
-            args.offline,
-            args.ca_bundle.as_deref(),
-        )?;
-        let att_text = if let Some(path) = &args.oidc_attestation {
-            crate::oidc_jwks::read_bounded_utf8(path, "OIDC attestation")?
-        } else {
-            bundle.oidc_attestation_json().ok_or_else(|| {
-                ToolError::OidcVerification(format!(
-                    "bundle {} contains no embedded OIDC attestation",
-                    args.bundle.display()
-                ))
-            })?
-        };
-        let att_label_path = args.oidc_attestation.as_deref().unwrap_or(&args.bundle);
-        let att = verify_oidc_attestation_text_with_tsa_keys(
-            att_label_path,
-            &att_text,
-            &resolver,
-            issuer,
-            args.oidc_repo.as_deref(),
-            tsa_keys.as_ref(),
-            false,
-        )?;
-        if let Some(want_sub) = args.oidc_subject.as_deref() {
-            let matches_sub = att.subject.as_deref() == Some(want_sub);
-            let matches_email = att.email.as_deref() == Some(want_sub);
-            if !matches_sub && !matches_email {
-                let actual = att
-                    .subject
-                    .as_deref()
-                    .or(att.email.as_deref())
-                    .unwrap_or("(missing)");
-                return Err(ToolError::OidcVerification(format!(
-                    "OIDC subject mismatch: expected '{want_sub}', got '{actual}'"
-                )));
-            }
-        }
-        Some(att)
-    } else {
-        None
-    };
-
-    let (key_id, alg, payload_bytes) =
-        verify_dsse_signature(envelope, &pins, oidc.as_ref().map(|a| &a.key_id))?;
-
-    if let Some(rev_json) = bundle.revocation_manifest_json() {
-        let rev = parse_and_verify_manifest(&rev_json, &args.revocation_authorities).map_err(
-            |reason| ToolError::RevocationManifest {
-                path: args.bundle.clone(),
-                reason,
-            },
-        )?;
-        rev.check_not_revoked(&key_id)?;
-    }
-    if let Some(rev_path) = &args.revocation_file {
-        let rev = load_revocation_manifest(rev_path, &args.revocation_authorities)?;
-        rev.check_not_revoked(&key_id)?;
-    }
-
-    let (predicate_type, subject_name, matched_digest) = verify_statement_subject(
-        &payload_bytes,
-        &args.file,
-        expected_predicate_type.as_deref(),
-        args.name.as_deref(),
-    )?;
-    proofs::verify_dsse_embedded_proofs(
-        &bundle,
-        &args.bundle,
-        &payload_bytes,
-        &matched_digest,
-        args.tlog_key.as_ref(),
-        tlog_root.as_deref(),
-        tsa_keys.as_deref(),
-        oidc.as_ref(),
-    )?;
-
-    let verified = VerifiedDsse {
-        key_id,
-        alg,
-        predicate_type,
-        subject_name,
-        matched_digest,
-        oidc,
-    };
-
-    match mode.format() {
-        OutputFormat::Human => {
-            let style = mode.stdout_style();
-            let mut out = BatchOut::default();
-            out.line(format_args!(
-                "{} {}",
-                style.ok("verified attestation"),
-                args.file.display()
-            ));
-            out.line(format_args!(
-                "  {}    {}",
-                style.label("digest"),
-                verified.matched_digest
-            ));
-            out.line(format_args!(
-                "  {}   {}",
-                style.label("subject"),
-                escape(verified.subject_name.as_bytes())
-            ));
-            out.line(format_args!(
-                "  {} {}",
-                style.label("predicate"),
-                escape(verified.predicate_type.as_bytes())
-            ));
-            out.line(format_args!(
-                "  {}       {}",
-                style.label("key"),
-                style.key_id(&hex::encode(verified.key_id.as_bytes()))
-            ));
-            out.line(format_args!(
-                "  {} {}",
-                style.label("algorithm"),
-                escape(verified.alg.id())
-            ));
-            if let Some(ref att) = verified.oidc {
-                out.line(format_args!(
-                    "  {}      issuer={}",
-                    style.label("oidc"),
-                    escape(att.issuer.as_bytes())
-                ));
-                if let Some(ref repo) = att.repository {
-                    out.line(format_args!(
-                        "  {} {}",
-                        style.label("oidc_repo"),
-                        escape(repo.as_bytes())
-                    ));
-                }
-            }
-            out.finish()
-        }
-        OutputFormat::Quiet => Ok(()),
-        OutputFormat::Json => {
-            let file_str = args.file.display().to_string();
-            let bundle_str = args.bundle.display().to_string();
-            let key_id_hex = hex::encode(verified.key_id.as_bytes());
-            let alg_str = escape(verified.alg.id());
-            json::write_success_stream("verify-attestation", |w| {
-                w.object(|obj| {
-                    obj.field_bool("verified", true);
-                    obj.field_str("file", &file_str);
-                    obj.field_str("bundle", &bundle_str);
-                    obj.field_str("digest", &verified.matched_digest);
-                    obj.field_str("subject", &escape(verified.subject_name.as_bytes()));
-                    obj.field_str(
-                        "predicate_type",
-                        &escape(verified.predicate_type.as_bytes()),
-                    );
-                    obj.field_str("key_id", &key_id_hex);
-                    obj.field_str("algorithm", &alg_str);
-                    if let Some(ref att) = verified.oidc {
-                        obj.field_object("oidc", |o| {
-                            o.field_str("issuer", &att.issuer);
-                            o.field_opt_str("repository", att.repository.as_deref());
-                            o.field_opt_str("subject", att.subject.as_deref());
-                        });
-                    }
-                });
-            })
-        }
-    }
-}
+mod verify;
+pub use verify::verify_attestation_with_mode;
 
 /// Inspects a parsed DSSE envelope to extract untrusted summary fields for `pqvcs-sign inspect`.
 pub(crate) struct DsseInspectSummary {
@@ -910,4 +404,293 @@ pub(crate) fn summarize_dsse_for_inspect(
         subjects,
         signer_key_ids,
     })
+}
+
+#[cfg(test)]
+mod tests;
+
+impl clap::Args for AttestArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            crate::cli::args_helper::path("file")
+                .required(true)
+                .value_name("FILE")
+                .help("Subject artifact file to attest"),
+        );
+        cmd = cmd.arg(
+            crate::cli::args_helper::string("predicate_type")
+                .long("predicate-type")
+                .value_name("TYPE")
+                .default_value("slsa-provenance")
+                .help("Predicate type (`slsa-provenance`, `spdx`, `cyclonedx`, or a full URI)"),
+        );
+        cmd = cmd.arg(crate::cli::args_helper::path("predicate").long("predicate").value_name("PATH").help("Path to a JSON predicate file (optional for `slsa-provenance`, required for other types)"));
+        cmd = cmd.arg(
+            crate::cli::args_helper::path("out")
+                .short('o')
+                .long("out")
+                .value_name("PATH")
+                .help("Output `.pqbundle` path (defaults to `<FILE>.intoto.pqbundle`)"),
+        );
+        cmd = cmd.arg(
+            crate::cli::args_helper::value_enum::<HashArg>("hash")
+                .long("hash")
+                .value_name("ALG")
+                .default_value("sha384")
+                .help("Subject digest hash algorithm"),
+        );
+        cmd = cmd.arg(
+            crate::cli::args_helper::string("name")
+                .long("name")
+                .value_name("NAME")
+                .help("Subject name to record (defaults to FILE's file name)"),
+        );
+        cmd = cmd.arg(
+            crate::cli::args_helper::string("repo")
+                .long("repo")
+                .value_name("REPO")
+                .help("Optional source repository URI for synthesized SLSA provenance"),
+        );
+        cmd = cmd.arg(
+            crate::cli::args_helper::string("revision")
+                .long("revision")
+                .value_name("REV")
+                .help("Optional source revision for synthesized SLSA provenance"),
+        );
+        cmd = cmd.arg(
+            crate::cli::args_helper::string("run")
+                .long("run")
+                .value_name("RUN")
+                .help("Optional CI run URI for synthesized SLSA provenance"),
+        );
+        cmd = cmd.arg(
+            crate::cli::args_helper::flag("force")
+                .short('f')
+                .long("force")
+                .help("Replace an existing output bundle file"),
+        );
+        cmd = cmd.arg(
+            crate::cli::args_helper::path("oidc_attestation")
+                .long("oidc-attestation")
+                .value_name("PATH")
+                .help("Optional OIDC attestation JSON file to embed in the `.pqbundle`"),
+        );
+        cmd = cmd.arg(
+            crate::cli::args_helper::path("tlog_proof")
+                .long("tlog-proof")
+                .value_name("PATH")
+                .help("Optional transparency log proof JSON file to embed in the `.pqbundle`"),
+        );
+        cmd = cmd.arg(
+            crate::cli::args_helper::path("revocation_file")
+                .long("revocation-file")
+                .value_name("PATH")
+                .help("Optional signed revocation manifest JSON file to embed in the `.pqbundle`"),
+        );
+        cmd = cmd.arg(
+            crate::cli::args_helper::path("timestamp_token")
+                .long("timestamp-token")
+                .value_name("PATH")
+                .help("Optional RFC 3161 DER timestamp token file to embed in the `.pqbundle`"),
+        );
+        cmd = cmd.arg(
+            crate::cli::args_helper::path("key_file")
+                .long("key-file")
+                .value_name("F")
+                .help("Use the key in this file instead of PQVCS_SIGNING_KEY or the laptop key"),
+        );
+        cmd = cmd.arg(
+            crate::cli::args_helper::value_enum::<SignerBackendArg>("signer_backend")
+                .long("signer-backend")
+                .value_name("BACKEND")
+                .help(SIGNER_BACKEND_HELP),
+        );
+        cmd = cmd.arg(
+            crate::cli::args_helper::string("key_uri")
+                .long("key-uri")
+                .value_name("URI")
+                .help(KEY_URI_HELP),
+        );
+        cmd = cmd.arg(crate::cli::args_helper::path("ca_bundle").long("ca-bundle").value_name("PATH").help("Trusted PEM CA bundle for custom HTTPS endpoints (requires `--features https-transport`)"));
+        cmd = cmd.arg(
+            crate::cli::args_helper::value_enum::<ProfileArg>("profile")
+                .long("profile")
+                .value_name("P")
+                .help("The profile the key must have"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for AttestArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            file: crate::cli::args_helper::take_req(matches, "file")?,
+            predicate_type: crate::cli::args_helper::take_req(matches, "predicate_type")?,
+            predicate: crate::cli::args_helper::take_opt(matches, "predicate")?,
+            out: crate::cli::args_helper::take_opt(matches, "out")?,
+            hash: crate::cli::args_helper::take_req(matches, "hash")?,
+            name: crate::cli::args_helper::take_opt(matches, "name")?,
+            repo: crate::cli::args_helper::take_opt(matches, "repo")?,
+            revision: crate::cli::args_helper::take_opt(matches, "revision")?,
+            run: crate::cli::args_helper::take_opt(matches, "run")?,
+            force: crate::cli::args_helper::take_flag(matches, "force"),
+            oidc_attestation: crate::cli::args_helper::take_opt(matches, "oidc_attestation")?,
+            tlog_proof: crate::cli::args_helper::take_opt(matches, "tlog_proof")?,
+            revocation_file: crate::cli::args_helper::take_opt(matches, "revocation_file")?,
+            timestamp_token: crate::cli::args_helper::take_opt(matches, "timestamp_token")?,
+            key_file: crate::cli::args_helper::take_opt(matches, "key_file")?,
+            signer_backend: crate::cli::args_helper::take_opt(matches, "signer_backend")?,
+            key_uri: crate::cli::args_helper::take_opt(matches, "key_uri")?,
+            ca_bundle: crate::cli::args_helper::take_opt(matches, "ca_bundle")?,
+            profile: crate::cli::args_helper::take_opt(matches, "profile")?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Args for VerifyAttestationArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            crate::cli::args_helper::path("file")
+                .required(true)
+                .value_name("FILE")
+                .help("Subject artifact file whose digest must match the attestation"),
+        );
+        cmd = cmd.arg(
+            crate::cli::args_helper::path("bundle")
+                .long("bundle")
+                .required(true)
+                .value_name("PATH")
+                .help("Path to the `.pqbundle` attestation file"),
+        );
+        cmd = cmd.arg(
+            clap::Arg::new("keys")
+                .action(clap::ArgAction::Append)
+                .value_parser(clap::builder::ValueParser::new(parse_key_id))
+                .long("key")
+                .value_name("KEY_ID")
+                .help("A pinned Key_ID (96 hex characters). Repeat for several"),
+        );
+        cmd = cmd.arg(
+            crate::cli::args_helper::paths("key_files")
+                .long("key-file")
+                .value_name("PATH")
+                .help("Read pinned Key_IDs from this file. Repeat for several"),
+        );
+        cmd = cmd.arg(crate::cli::args_helper::string("predicate_type").long("predicate-type").value_name("TYPE").help("Expected predicate type (`slsa-provenance`, `spdx`, `cyclonedx`, or a full URI)"));
+        cmd = cmd.arg(crate::cli::args_helper::string("name").long("name").value_name("NAME").help("Expected subject name (if omitted, any subject matching the file digest is accepted)"));
+        cmd = cmd.arg(
+            crate::cli::args_helper::string("oidc_issuer")
+                .long("oidc-issuer")
+                .value_name("URL")
+                .help("Verify an OIDC-attested ephemeral key issued by this issuer URL"),
+        );
+        cmd = cmd.arg(crate::cli::args_helper::string("oidc_repo").long("oidc-repo").value_name("OWNER/NAME").help("Verify an OIDC-attested ephemeral key scoped to this repository (`owner/name`)"));
+        cmd = cmd.arg(crate::cli::args_helper::string("oidc_subject").long("oidc-subject").value_name("SUBJECT").help("Verify an OIDC-attested ephemeral key scoped to this subject (`sub` or verified `email`)"));
+        cmd = cmd.arg(
+            crate::cli::args_helper::path("oidc_jwks")
+                .long("oidc-jwks")
+                .value_name("PATH")
+                .help("Path to an offline OIDC JWKS JSON snapshot (or set PQVCS_OIDC_JWKS_FILE)"),
+        );
+        cmd = cmd.arg(
+            crate::cli::args_helper::path("oidc_attestation")
+                .long("oidc-attestation")
+                .value_name("PATH")
+                .help("Explicit OIDC attestation file (otherwise uses embedded bundle material)"),
+        );
+        cmd = cmd.arg(
+            crate::cli::args_helper::flag("offline")
+                .long("offline")
+                .help("Disable online HTTPS OIDC discovery; require `--oidc-jwks` or cached JWKS"),
+        );
+        cmd = cmd.arg(
+            crate::cli::args_helper::path("ca_bundle")
+                .long("ca-bundle")
+                .value_name("PATH")
+                .help("Optional PEM CA bundle for HTTPS OIDC discovery"),
+        );
+        cmd = cmd.arg(crate::cli::args_helper::path("tsa_cert").long("tsa-cert").value_name("PATH").help("Trusted RFC 3161 TSA certificate (PEM or DER) to verify bound timestamp tokens"));
+        cmd = cmd.arg(
+            clap::Arg::new("tlog_key")
+                .value_parser(clap::builder::ValueParser::new(parse_key_id))
+                .long("tlog-key")
+                .value_name("KEY_ID")
+                .help("Require and pin this transparency log operator Key_ID (96 hex characters)"),
+        );
+        cmd = cmd.arg(
+            crate::cli::args_helper::string("tlog_root")
+                .long("tlog-root")
+                .value_name("HEX")
+                .help("Require and pin this transparency log checkpoint Merkle root hash (hex)"),
+        );
+        cmd = cmd.arg(crate::cli::args_helper::path("revocation_file").long("revocation-file").value_name("PATH").help("Signed revocation manifest checked offline (in addition to any manifest embedded in the bundle)"));
+        cmd = cmd.arg(
+            clap::Arg::new("revocation_authorities")
+                .action(clap::ArgAction::Append)
+                .value_parser(clap::builder::ValueParser::new(parse_key_id))
+                .long("revocation-authority")
+                .value_name("KEY_ID")
+                .help(
+                    "Pinned revocation authority Key_ID allowed to sign revocations for other keys",
+                ),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for VerifyAttestationArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            file: crate::cli::args_helper::take_req(matches, "file")?,
+            bundle: crate::cli::args_helper::take_req(matches, "bundle")?,
+            keys: crate::cli::args_helper::take_vec(matches, "keys")?,
+            key_files: crate::cli::args_helper::take_vec(matches, "key_files")?,
+            predicate_type: crate::cli::args_helper::take_opt(matches, "predicate_type")?,
+            name: crate::cli::args_helper::take_opt(matches, "name")?,
+            oidc_issuer: crate::cli::args_helper::take_opt(matches, "oidc_issuer")?,
+            oidc_repo: crate::cli::args_helper::take_opt(matches, "oidc_repo")?,
+            oidc_subject: crate::cli::args_helper::take_opt(matches, "oidc_subject")?,
+            oidc_jwks: crate::cli::args_helper::take_opt(matches, "oidc_jwks")?,
+            oidc_attestation: crate::cli::args_helper::take_opt(matches, "oidc_attestation")?,
+            offline: crate::cli::args_helper::take_flag(matches, "offline"),
+            ca_bundle: crate::cli::args_helper::take_opt(matches, "ca_bundle")?,
+            tsa_cert: crate::cli::args_helper::take_opt(matches, "tsa_cert")?,
+            tlog_key: crate::cli::args_helper::take_opt(matches, "tlog_key")?,
+            tlog_root: crate::cli::args_helper::take_opt(matches, "tlog_root")?,
+            revocation_file: crate::cli::args_helper::take_opt(matches, "revocation_file")?,
+            revocation_authorities: crate::cli::args_helper::take_vec(
+                matches,
+                "revocation_authorities",
+            )?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }

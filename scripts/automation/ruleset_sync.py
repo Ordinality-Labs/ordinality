@@ -16,12 +16,17 @@ import argparse
 import copy
 import json
 import os
-from pathlib import Path
-import subprocess
 import sys
 import urllib.error
-import urllib.request
+from pathlib import Path
 from typing import Any
+
+try:
+    from scripts.automation.github_api import github_api_request
+    from scripts.automation.github_token import resolve_github_token
+except ModuleNotFoundError:
+    from github_api import github_api_request  # type: ignore[no-redef]
+    from github_token import resolve_github_token  # type: ignore[no-redef]
 
 DEFAULT_REPO = "Ordinality-Labs/ordinality"
 DEFAULT_RULESET_ID = 29454572
@@ -293,38 +298,24 @@ def format_drift_report(
 def resolve_token(token_env: str | None = None, *, mode: str = "verify") -> str:
     """Resolve a GitHub API token from environment or gh CLI."""
     required_perm = "administration: write" if mode == "apply" else "administration: read"
-
-    if token_env:
-        token = os.environ.get(token_env, "").strip()
-        if not token:
-            raise RulesetApiError(
-                f"Required environment variable {token_env} is not set or empty. "
-                f"Configure a fine-grained token with repository permission "
-                f"'{required_perm}'."
-            )
-        return token
-
-    for env_name in ("RULESET_AUDIT_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"):
-        token = os.environ.get(env_name, "").strip()
-        if token:
-            return token
-
-    try:
-        output = subprocess.check_output(
-            ["gh", "auth", "token"],
-            stderr=subprocess.DEVNULL,
-            timeout=10,
-        )
-        token = output.decode("utf-8", errors="replace").strip()
-        if token:
-            return token
-    except (OSError, subprocess.SubprocessError):
-        pass
-
-    raise RulesetApiError(
-        "No GitHub API token found. Set RULESET_AUDIT_TOKEN, GH_TOKEN, or "
-        "GITHUB_TOKEN (or authenticate with `gh auth login`) using a token "
-        f"with repository permission '{required_perm}'."
+    missing_env_message = (
+        f"Required environment variable {token_env} is not set or empty. "
+        f"Configure a fine-grained token with repository permission "
+        f"'{required_perm}'."
+        if token_env
+        else None
+    )
+    return resolve_github_token(
+        token_env,
+        fallback_envs=("RULESET_AUDIT_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"),
+        allow_anonymous=False,
+        error_cls=RulesetApiError,
+        missing_env_message=missing_env_message,
+        missing_token_message=(
+            "No GitHub API token found. Set RULESET_AUDIT_TOKEN, GH_TOKEN, or "
+            "GITHUB_TOKEN (or authenticate with `gh auth login`) using a token "
+            f"with repository permission '{required_perm}'."
+        ),
     )
 
 
@@ -339,46 +330,27 @@ def github_ruleset_request(
 ) -> dict[str, Any]:
     """Perform a GET or PUT request against the GitHub Repository Rulesets API."""
     url = f"{api_url.rstrip('/')}/repos/{repo}/rulesets/{ruleset_id}"
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "Authorization": f"Bearer {token}",
-        "User-Agent": "ordinality-ruleset-sync",
-        "X-GitHub-Api-Version": "2022-11-28",
-    }
-    data: bytes | None = None
-    if payload is not None:
-        headers["Content-Type"] = "application/json"
-        data = json.dumps(payload).encode("utf-8")
-
-    request = urllib.request.Request(url, data=data, headers=headers, method=method)
     required_perm = "administration: write" if method == "PUT" else "administration: read"
 
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            body = response.read().decode("utf-8")
-            return json.loads(body)
-    except urllib.error.HTTPError as exc:
-        detail = ""
-        try:
-            err_body = exc.read().decode("utf-8", errors="replace")
-            parsed = json.loads(err_body)
-            detail = parsed.get("message") or err_body
-        except Exception:
-            detail = exc.reason if isinstance(exc.reason, str) else str(exc)
-
+    def _build_http_error(exc: urllib.error.HTTPError, message: str) -> RulesetApiError:
         if exc.code in (401, 403, 404):
-            raise RulesetApiError(
-                f"GitHub API {method} {url} failed with HTTP {exc.code}: {detail}. "
+            return RulesetApiError(
+                f"{message}. "
                 f"Ensure the token is valid and grants repository permission "
                 f"'{required_perm}' on {repo}."
-            ) from exc
-        raise RulesetApiError(
-            f"GitHub API {method} {url} failed with HTTP {exc.code}: {detail}"
-        ) from exc
-    except urllib.error.URLError as exc:
-        raise RulesetApiError(
-            f"GitHub API {method} {url} network error: {exc.reason}"
-        ) from exc
+            )
+        return RulesetApiError(message)
+
+    return github_api_request(
+        method,
+        url,
+        token=token,
+        user_agent="ordinality-ruleset-sync",
+        payload=payload,
+        timeout=30,
+        error_cls=RulesetApiError,
+        http_error_factory=_build_http_error,
+    )
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:

@@ -7,7 +7,15 @@ on:
       - 'site/**'
       - 'docs/prototypes/**'
       - '.github/workflows/site-deploy.yml'
+  schedule:
+    - cron: '37 7 * * *'
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Skip Wrangler deployment and run offline validation plus live parity checks only'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -19,6 +27,7 @@ concurrency:
 jobs:
   validate:
     name: Validate site build, parity, and external links
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -35,18 +44,20 @@ jobs:
           node site/build.mjs
           node site/smoke.mjs
           python3 site/site_audit.py --check-links
+          python3 site/site_audit.py --json > /dev/null
           python3 scripts/automation/site_audit.py
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s site -p 'test_*.py'
           python3 docs/prototypes/prototype_audit.py
           python3 -m unittest docs/prototypes/test_prototype_site_audit.py
 
   deploy:
-    name: Deploy Cloudflare Worker and verify live site
+    name: Deploy Cloudflare Worker and verify live parity
     needs: validate
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:
-      name: production
+      name: production-site
       url: https://ordinality.dev/
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -59,6 +70,7 @@ jobs:
       - name: Build Cloudflare Worker bundle
         run: node site/build.mjs
       - name: Deploy Worker with Wrangler
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -66,19 +78,51 @@ jobs:
           CLOUDFLARE_ROUTE_PATTERN: ${{ vars.CLOUDFLARE_ROUTE_PATTERN || '' }}
         run: |
           set -euo pipefail
-          if [ -z "${CLOUDFLARE_API_TOKEN}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID}" ]; then
-            echo "ERROR: CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID secrets must be configured in the production environment." >&2
+          missing_secrets=()
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
+            missing_secrets+=("CLOUDFLARE_API_TOKEN")
+          fi
+          if [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+            missing_secrets+=("CLOUDFLARE_ACCOUNT_ID")
+          fi
+          if [ "${#missing_secrets[@]}" -gt 0 ]; then
+            echo "ERROR: Missing required secret(s) in the production-site environment: ${missing_secrets[*]}" >&2
             exit 1
           fi
+          if [ ! -f site/dist/worker.mjs ] || [ ! -d site/dist/public ]; then
+            echo "ERROR: site/dist/worker.mjs and site/dist/public/ must be built before deploying." >&2
+            exit 1
+          fi
+          node -e '
+            const fs = require("node:fs");
+            fs.writeFileSync("site/dist/wrangler.json", JSON.stringify({
+              name: process.env.CLOUDFLARE_WORKER_NAME,
+              main: "worker.mjs",
+              compatibility_date: "2026-12-01",
+              assets: {
+                directory: "public",
+                binding: "ASSETS",
+                run_worker_first: true,
+                html_handling: "none",
+                not_found_handling: "none"
+              }
+            }, null, 2) + "\n");
+          '
           deploy_args=(
-            site/dist/worker.mjs
-            --name "${CLOUDFLARE_WORKER_NAME}"
-            --compatibility-date 2026-12-01
+            --config site/dist/wrangler.json
           )
           if [ -n "${CLOUDFLARE_ROUTE_PATTERN}" ]; then
             deploy_args+=(--route "${CLOUDFLARE_ROUTE_PATTERN}")
           fi
           npx --yes wrangler@4 deploy "${deploy_args[@]}"
+      - name: Verify live route parity with bounded retries
+        run: |
+          set -euo pipefail
+          node site/live_parity.mjs \
+            --origin https://ordinality.dev \
+            --retries 6 \
+            --retry-delay-ms 10000 \
+            --step-summary "${GITHUB_STEP_SUMMARY}"
       - name: Run post-deploy live-site drift audit
         run: |
           set -euo pipefail
@@ -92,3 +136,25 @@ jobs:
             fi
           done
           exit 1
+
+  scheduled-parity:
+    name: Daily live route parity check
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22"
+      - name: Verify live route parity against main
+        run: |
+          set -euo pipefail
+          node site/live_parity.mjs \
+            --origin https://ordinality.dev \
+            --retries 3 \
+            --retry-delay-ms 5000 \
+            --step-summary "${GITHUB_STEP_SUMMARY}"

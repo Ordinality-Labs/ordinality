@@ -266,7 +266,11 @@ impl App {
             format!("Destination revset to squash {short} into (empty = `@-`):"),
             String::new(),
             "Enter: Dry-run preview | Esc: Cancel",
-            PromptAction::SquashDest { source },
+            PromptAction::SquashDest {
+                source,
+                hunks: Vec::new(),
+                expected_tree: None,
+            },
             false,
         )));
     }
@@ -296,7 +300,11 @@ impl App {
         let path = change.path.clone();
         let message = format!("Running `ord restore --dry-run -- {path}`...");
         self.dispatch_modal_read(
-            RequestKind::RestoreDryRun { path },
+            RequestKind::RestoreDryRun {
+                path: Some(path),
+                hunks: Vec::new(),
+                expected_tree: None,
+            },
             " Loading Restore Preview ",
             message,
         );
@@ -387,13 +395,32 @@ impl App {
         );
     }
 
-    fn preview_squash(&mut self, source: String, into: String) {
-        let message = format!(
-            "Running `ord squash --from {} --into {into} --dry-run`...",
-            short_id(&source, 12)
-        );
+    fn preview_squash(
+        &mut self,
+        source: String,
+        into: String,
+        hunks: Vec<String>,
+        expected_tree: Option<String>,
+    ) {
+        let message = if hunks.is_empty() {
+            format!(
+                "Running `ord squash --from {} --into {into} --dry-run`...",
+                short_id(&source, 12)
+            )
+        } else {
+            format!(
+                "Running `ord squash --from {} --into {into} --hunk {} --dry-run`...",
+                short_id(&source, 12),
+                hunks.join(" ")
+            )
+        };
         self.dispatch_modal_read(
-            RequestKind::SquashDryRun { source, into },
+            RequestKind::SquashDryRun {
+                source,
+                into,
+                hunks,
+                expected_tree,
+            },
             " Loading Squash Preview ",
             message,
         );
@@ -476,13 +503,17 @@ impl App {
                     message,
                 );
             }
-            PromptAction::SquashDest { source } => {
+            PromptAction::SquashDest {
+                source,
+                hunks,
+                expected_tree,
+            } => {
                 let into = if trimmed.is_empty() {
                     "@-".to_owned()
                 } else {
                     trimmed
                 };
-                self.preview_squash(source, into);
+                self.preview_squash(source, into, hunks, expected_tree);
             }
             PromptAction::RebaseDest { revision } => {
                 if trimmed.is_empty() {
@@ -568,14 +599,11 @@ impl App {
                 }
                 self.dispatch_undo_run_confirm(run_id);
             }
-            ConfirmAction::Restore { path } => {
-                let message = format!("Running `ord restore -- {path}`...");
-                self.dispatch_write_mutation(
-                    RequestKind::Restore { path },
-                    " Restoring File ",
-                    message,
-                );
-            }
+            ConfirmAction::Restore {
+                path,
+                hunks,
+                expected_tree,
+            } => self.execute_restore_confirm(path, hunks, expected_tree),
             ConfirmAction::Switch {
                 target,
                 carry,
@@ -600,13 +628,23 @@ impl App {
                     message,
                 );
             }
-            ConfirmAction::Squash { source, into } => {
+            ConfirmAction::Squash {
+                source,
+                into,
+                hunks,
+                expected_tree,
+            } => {
                 let message = format!(
                     "Running `ord squash --from {} --into {into}`...",
                     short_id(&source, 12)
                 );
                 self.dispatch_write_mutation(
-                    RequestKind::Squash { source, into },
+                    RequestKind::Squash {
+                        source,
+                        into,
+                        hunks,
+                        expected_tree,
+                    },
                     " Squashing Revision ",
                     message,
                 );

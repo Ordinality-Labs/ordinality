@@ -514,7 +514,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
             assert "o #4090 .git Sync" in log_out
             wait_for_live_text(page, "#ord-live-status", "ord log exited 0")
 
-            page.locator(".ord-verb-btn[data-ord-cmd='ord proof verify']").click()
+            page.locator(".ord-verb-btn[data-ord-cmd^='ord proof verify ']").click()
             proof_out = page.locator("#command-output-pre").text_content() or ""
             assert "Proof OK (offline)" in proof_out
             assert "ML-DSA-87 + ECDSA P-384" in proof_out
@@ -796,8 +796,8 @@ def verify_chrome_consolidation_and_mobile_drawer(
         metrics = wp.evaluate(
             """() => ({
                 walkthroughBarCount: document.querySelectorAll('.ord-walkthrough-bar').length,
-                headerHeight: document.querySelector('.ord-header').getBoundingClientRect().height,
-                footerDisclosure: Boolean(document.querySelector('footer.ord-footer[data-prototype-disclosure="static-preview"]')),
+                headerHeight: document.querySelector('header.masthead').getBoundingClientRect().height,
+                footerDisclosure: Boolean(document.querySelector('footer[data-prototype-disclosure="static-preview"]')),
                 pageOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
             })"""
         )

@@ -299,18 +299,15 @@ class CiScopeWorkerPlanMixin:
                 self.assertFalse(mixed_plan.fail_closed, f"mixed {ci_path} should not fail closed")
                 self.assertEqual(mixed_plan.crates, ("pqvcs-bench",))
 
-        # CLI subprocess contract check on audited CI helpers and .gitattributes (standalone + mixed).
+        # Worker plan contract check on audited CI helpers and .gitattributes (standalone + mixed).
         for sample_path in (
             "scripts/check_fmt.py",
             "scripts/agent-workflows-doc-smoke.sh",
             "actions/setup-rust-toolchain/action.yml",
             ".gitattributes",
         ):
-            use_subproc = sample_path == "scripts/check_fmt.py"
             with self.subTest(cli_worker_plan_path=sample_path):
-                cli_standalone = self._run_worker_plan(
-                    f"{sample_path}\n", use_subprocess=use_subproc
-                )
+                cli_standalone = self._run_worker_plan(f"{sample_path}\n")
                 self.assertIn("FAIL_CLOSED=0", cli_standalone)
                 self.assertIn("fault=false", cli_standalone)
                 self.assertIn("no_default=false", cli_standalone)
@@ -320,7 +317,6 @@ class CiScopeWorkerPlanMixin:
 
                 cli_mixed = self._run_worker_plan(
                     f"crates/pqvcs-bench/src/lib.rs\n{sample_path}\n",
-                    use_subprocess=use_subproc,
                 )
                 self.assertIn("FAIL_CLOSED=0", cli_mixed)
                 self.assertIn("fault=false", cli_mixed)
@@ -354,7 +350,7 @@ class CiScopeWorkerPlanMixin:
             if graph._matches_any(p, graph.NON_SECONDARY_CI_CONFIG_PATTERNS)
             and not graph._matches_any(p, graph.WORKER_FAIL_CLOSED_CI_CONFIG_PATTERNS)
         )
-        self.assertEqual(len(expected_ci_only_paths), 24)
+        self.assertEqual(len(expected_ci_only_paths), 26)
 
         actual_local_rust_false_ci_paths: list[str] = []
         for path, scoped in tracked_scopes.items():
@@ -410,9 +406,9 @@ class CiScopeWorkerPlanMixin:
             ("deploy/helm/ordinality-appliance/Chart.yaml", "automation", "false"),
             ("editors/vscode/package.json", "docs", "false"),
             ("sidecars/ord-tui/src/main.rs", "docs", "true"),
-            ("sidecars/ord-tui/Cargo.toml", "docs", "true"),
+            ("sidecars/ord-tui/Cargo.toml", "automation", "true"),
             ("sidecars/ord-tui/Cargo.lock", "docs", "true"),
-            ("sidecars/ord-tui/README.md", "docs", "false"),
+            ("sidecars/ord-tui/README.md", "automation", "false"),
         )
         for path, expected_tier, expected_codeql_rust in allowlisted_cases:
             with self.subTest(allowlisted_path=path):
@@ -665,7 +661,6 @@ class CiScopeWorkerPlanMixin:
                 self.assertTrue(graph_mod._matches_any(path, graph_mod.NON_RUST_ALLOWLIST_PATTERNS))
                 lines = self._run_worker_plan(
                     f"crates/pqvcs-cli-core/src/lib.rs\n{path}\n",
-                    use_subprocess=(path == "scripts/ci-scope.sh"),
                 )
                 self.assertIn("FAIL_CLOSED=0", lines)
                 self.assertIn("e5=false", lines)
@@ -685,7 +680,6 @@ class CiScopeWorkerPlanMixin:
                 self.assertFalse(graph_mod._matches_any(path, graph_mod.NON_RUST_ALLOWLIST_PATTERNS))
                 lines = self._run_worker_plan(
                     f"crates/pqvcs-cli-core/src/lib.rs\n{path}\n",
-                    use_subprocess=(path == "scripts/ci_scope_graph.py"),
                 )
                 self.assertIn("FAIL_CLOSED=1", lines)
                 self.assertIn("e5=true", lines)

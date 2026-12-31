@@ -13,11 +13,11 @@
 //!   mismatched, or expired past the grace window.
 
 mod io;
+mod reload;
 mod vendor_roots;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::path::Path;
 
 use pqvcs_kernel::crypto::{verify_signature, KeyPair, PublicKey, SigAlgorithm, Signature};
 use pqvcs_server_foundation::rec_codec::{put_b, put_n, put_u64};
@@ -29,6 +29,8 @@ pub use self::io::{
     current_time_ms, inspect_license_file, inspect_license_file_with_usage,
     load_and_verify_license, load_and_verify_pinned_license, LicenseInspectionReport,
 };
+use self::reload::{decode_fixed_hex, is_valid_extra_quota_key, parse_u64};
+pub use self::reload::{LicenseGate, SharedLicenseGate};
 pub use self::vendor_roots::{is_pinned_vendor_issuer_key, pinned_vendor_issuer_keys};
 
 /// Exact text-file schema for offline appliance license files.
@@ -36,15 +38,24 @@ const LICENSE_SCHEMA: &str = "pqvcs/appliance-license/v1";
 /// Domain separation tag prepended to the canonical binary payload before
 /// ML-DSA-87 signing and verification.
 const LICENSE_SIGNATURE_DOMAIN_TAG: &[u8] = b"pqvcs/appliance-license/v1\0";
+/// Domain separation tag for optional extensible quota metadata appended to the
+/// canonical signing bytes only when `extra_quotas` is non-empty, preserving
+/// byte-for-byte backward compatibility with existing v1 signed files.
+const EXTRA_QUOTAS_DOMAIN_TAG: &[u8] = b"pqvcs/appliance-license/extra-quotas/v1\0";
+/// Maximum number of optional extensible quota entries in a license payload.
+const MAX_EXTRA_QUOTAS: usize = 32;
+/// Maximum byte length of an extensible quota key.
+const MAX_EXTRA_QUOTA_KEY_LEN: usize = 64;
 /// Default pilot license validity window (30 days in milliseconds).
 pub(crate) const DEFAULT_PILOT_VALIDITY_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 /// Default post-expiry grace window (7 days in milliseconds).
 pub(crate) const DEFAULT_GRACE_WINDOW_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 /// Actionable renewal guidance included in CLI inspection and expiry errors.
-pub(super) const RENEWAL_INSTRUCTIONS: &str =
-    "Request a renewed offline ML-DSA-87 license via the enterprise pilot channel in SUPPORT.md, \
-     replace the mounted license file, and reload the appliance. Read-only audit inspection, \
-     `pqvcs-appliance export`, and offline `ord proof verify` remain permanently unlocked.";
+pub(crate) const RENEWAL_INSTRUCTIONS: &str =
+    "Renew or expand seats online at https://ordinality.dev/portal/ (or purchase a self-serve \
+     Pilot/Team license at https://ordinality.dev/pricing/; see SUPPORT.md or email \
+     enterprise@ordinality.dev for custom Enterprise contracts), then activate with zero downtime \
+     via `pqvcs-appliance license-install`, `PUT /v1/admin/license`, or by replacing license.txt (or sending SIGHUP). Read-only audit inspection, `pqvcs-appliance export`, and offline `ord proof verify` remain permanently unlocked.";
 
 /// Recognized deployment modes for `pqvcs-m8-production-service`, enterprise
 /// appliance daemons, IAM authorization, and `pqvcs-appliance license-status`.
@@ -113,6 +124,8 @@ pub enum LicenseTier {
     Community,
     /// Self-hosted single-tenant enterprise evaluation/pilot license.
     EnterprisePilot,
+    /// Self-hosted single-tenant Team commercial license ($49/seat/month).
+    Team,
     /// Full self-hosted single-tenant enterprise commercial license.
     Enterprise,
 }
@@ -123,6 +136,7 @@ impl LicenseTier {
         match self {
             Self::Community => "community",
             Self::EnterprisePilot => "enterprise-pilot",
+            Self::Team => "team",
             Self::Enterprise => "enterprise",
         }
     }
@@ -132,6 +146,7 @@ impl LicenseTier {
         match text {
             "community" => Ok(Self::Community),
             "enterprise-pilot" => Ok(Self::EnterprisePilot),
+            "team" => Ok(Self::Team),
             "enterprise" => Ok(Self::Enterprise),
             _ => Err(LicenseError::Malformed("unsupported license tier")),
         }
@@ -139,7 +154,16 @@ impl LicenseTier {
 
     /// Whether this tier authorizes commercial self-hosted enterprise capabilities.
     pub const fn is_commercial_enterprise(self) -> bool {
-        matches!(self, Self::EnterprisePilot | Self::Enterprise)
+        matches!(self, Self::EnterprisePilot | Self::Team | Self::Enterprise)
+    }
+
+    /// Returns the default set of entitlements granted for this tier.
+    pub fn default_entitlements(self) -> BTreeSet<EnterpriseEntitlement> {
+        match self {
+            Self::Community => BTreeSet::new(),
+            Self::Team => EnterpriseEntitlement::team_set(),
+            Self::EnterprisePilot | Self::Enterprise => EnterpriseEntitlement::all_set(),
+        }
     }
 }
 
@@ -174,6 +198,14 @@ impl EnterpriseEntitlement {
         Self::EnterpriseSlaSupport,
     ];
 
+    /// Commercial entitlements included in the Team tier (excludes `enterprise-sla-support`).
+    pub const TEAM: [Self; 4] = [
+        Self::MultiWitnessOrchestration,
+        Self::BackupCustodyDaemons,
+        Self::ComplianceAuditBundles,
+        Self::PolicyPublishing,
+    ];
+
     /// Canonical lowercase identifier used in license text and canonical signing bytes.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -202,6 +234,11 @@ impl EnterpriseEntitlement {
     /// Returns all enterprise entitlements as a set.
     pub fn all_set() -> BTreeSet<Self> {
         Self::ALL.into_iter().collect()
+    }
+
+    /// Returns all Team-tier entitlements as a set (excluding `enterprise-sla-support`).
+    pub fn team_set() -> BTreeSet<Self> {
+        Self::TEAM.into_iter().collect()
     }
 }
 
@@ -399,6 +436,9 @@ pub struct ApplianceLicensePayload {
     pub grace_window_ms: u64,
     /// Active enterprise entitlements granted by this license.
     pub entitlements: BTreeSet<EnterpriseEntitlement>,
+    /// Optional extensible quota metadata (e.g. `max_witnesses`, `max_storage_gb`).
+    /// Empty for legacy `pqvcs/appliance-license/v1` payloads.
+    pub extra_quotas: BTreeMap<String, u64>,
 }
 
 impl ApplianceLicensePayload {
@@ -423,6 +463,23 @@ impl ApplianceLicensePayload {
             return Err(LicenseError::Malformed(
                 "commercial tier requires nonzero max_seats and max_repos",
             ));
+        }
+        if self.tier == LicenseTier::Team
+            && self
+                .entitlements
+                .contains(&EnterpriseEntitlement::EnterpriseSlaSupport)
+        {
+            return Err(LicenseError::Malformed(
+                "team tier cannot include enterprise-sla-support",
+            ));
+        }
+        if self.extra_quotas.len() > MAX_EXTRA_QUOTAS {
+            return Err(LicenseError::Malformed("too many extra quota entries"));
+        }
+        for key in self.extra_quotas.keys() {
+            if !is_valid_extra_quota_key(key) {
+                return Err(LicenseError::Malformed("invalid extra quota key"));
+            }
         }
         Ok(())
     }
@@ -450,6 +507,16 @@ impl ApplianceLicensePayload {
         for entitlement in &self.entitlements {
             put_b(&mut out, entitlement.as_str().as_bytes())
                 .map_err(|_| LicenseError::Malformed("encode entitlement"))?;
+        }
+        if !self.extra_quotas.is_empty() {
+            out.extend_from_slice(EXTRA_QUOTAS_DOMAIN_TAG);
+            put_n(&mut out, self.extra_quotas.len())
+                .map_err(|_| LicenseError::Malformed("encode extra_quotas count"))?;
+            for (key, value) in &self.extra_quotas {
+                put_b(&mut out, key.as_bytes())
+                    .map_err(|_| LicenseError::Malformed("encode extra_quota key"))?;
+                put_u64(&mut out, *value);
+            }
         }
         Ok(out)
     }
@@ -603,6 +670,10 @@ impl SignedApplianceLicense {
             .join(",");
         let sig_alg_text = std::str::from_utf8(&self.signature_algorithm)
             .map_err(|_| LicenseError::Malformed("signature_algorithm utf8"))?;
+        let mut extra_quota_lines = String::new();
+        for (key, value) in &self.payload.extra_quotas {
+            extra_quota_lines.push_str(&format!("quota.{key} = {value}\n"));
+        }
         Ok(format!(
             "schema = {LICENSE_SCHEMA}\n\
 tenant_id_hex = {}\n\
@@ -613,6 +684,7 @@ issued_at_ms = {}\n\
 expires_at_ms = {}\n\
 grace_window_ms = {}\n\
 entitlements = {entitlements}\n\
+{extra_quota_lines}\
 issuer_key_id_hex = {}\n\
 signature_algorithm = {sig_alg_text}\n\
 signature_hex = {}\n",
@@ -674,6 +746,16 @@ signature_hex = {}\n",
             }
         }
 
+        let mut extra_quotas = BTreeMap::new();
+        for (key, value) in &fields {
+            if let Some(quota_key) = key.strip_prefix("quota.") {
+                if !is_valid_extra_quota_key(quota_key) {
+                    return Err(LicenseError::Malformed("invalid extra quota key"));
+                }
+                extra_quotas.insert(quota_key.to_owned(), parse_u64(value, "quota")?);
+            }
+        }
+
         let issuer_key_id = decode_fixed_hex::<48>(get("issuer_key_id_hex")?, "issuer_key_id_hex")?;
         let signature_algorithm = get("signature_algorithm")?.as_bytes().to_vec();
         let signature = hex::decode(get("signature_hex")?)
@@ -688,6 +770,7 @@ signature_hex = {}\n",
             expires_at_ms,
             grace_window_ms,
             entitlements,
+            extra_quotas,
         };
         payload.validate()?;
 
@@ -768,103 +851,4 @@ impl VerifiedApplianceLicense {
             TimeIntervalMs::new(now_ms, now_ms).map_err(|_| LicenseError::Malformed("time"))?;
         self.authorize_entitlement_interval(tenant_id, entitlement, interval)
     }
-}
-
-/// Service-admission license gate attached to [`crate::admission::ScopedServiceAdmission`].
-///
-/// Even when the license is `Missing` or `Invalid`, read-only audit inspection
-/// and `export` remain permanently unlocked; enterprise write operations fail
-/// closed with the underlying [`LicenseError`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LicenseGate {
-    /// A cryptographically verified offline ML-DSA-87 license.
-    Verified(VerifiedApplianceLicense),
-    /// No license file was provided to the self-hosted appliance.
-    Missing,
-    /// License loading or cryptographic verification failed at startup.
-    Invalid(LicenseError),
-}
-
-impl LicenseGate {
-    /// Wraps a verified license.
-    pub const fn verified(license: VerifiedApplianceLicense) -> Self {
-        Self::Verified(license)
-    }
-
-    /// Constructs a fail-closed gate for a missing license.
-    pub const fn missing() -> Self {
-        Self::Missing
-    }
-
-    /// Constructs a fail-closed gate preserving the verification/load error.
-    pub const fn invalid(error: LicenseError) -> Self {
-        Self::Invalid(error)
-    }
-
-    /// Loads and cryptographically verifies a license file and issuer public
-    /// key file from disk, returning `LicenseGate::Invalid` on failure so
-    /// read-only audit and export paths remain available.
-    pub fn load_from_files(license_path: &Path, issuer_key_path: &Path) -> Self {
-        match load_and_verify_license(license_path, issuer_key_path) {
-            Ok(verified) => Self::Verified(verified),
-            Err(err) => Self::Invalid(err),
-        }
-    }
-
-    /// Loads and cryptographically verifies a license file against the
-    /// compiled-in Ordinality Labs ML-DSA-87 vendor root key set, returning
-    /// `LicenseGate::Invalid` on failure so read-only audit and export paths
-    /// remain permanently available.
-    pub fn load_from_files_pinned(license_path: &Path, issuer_key_path: Option<&Path>) -> Self {
-        let roots = pinned_vendor_issuer_keys();
-        Self::load_from_files_with_roots(license_path, issuer_key_path, &roots)
-    }
-
-    /// Loads and cryptographically verifies a license file against an explicit
-    /// set of pinned ML-DSA-87 issuer root keys.
-    pub fn load_from_files_with_roots(
-        license_path: &Path,
-        issuer_key_path: Option<&Path>,
-        pinned_roots: &[PublicKey],
-    ) -> Self {
-        match load_and_verify_pinned_license(license_path, issuer_key_path, pinned_roots) {
-            Ok(verified) => Self::Verified(verified),
-            Err(err) => Self::Invalid(err),
-        }
-    }
-
-    /// Evaluates whether `operation` is permitted under this license gate.
-    ///
-    /// Permanently unlocked operations (`ExportEvidence`, `ReadAudit`,
-    /// `ReadEvidence`, `ReadPolicy`) always return `Ok(())`.
-    pub fn authorize_operation(
-        &self,
-        operation: HostedOperation,
-        tenant_id: [u8; 16],
-        trusted_time: TimeIntervalMs,
-    ) -> Result<(), LicenseError> {
-        let Some(required_entitlement) = operation_requires_entitlement(operation) else {
-            return Ok(());
-        };
-        match self {
-            Self::Verified(verified) => verified
-                .authorize_entitlement_interval(Some(tenant_id), required_entitlement, trusted_time)
-                .map(|_| ()),
-            Self::Missing => Err(LicenseError::Missing),
-            Self::Invalid(err) => Err(err.clone()),
-        }
-    }
-}
-
-fn parse_u64(text: &str, field: &'static str) -> Result<u64, LicenseError> {
-    text.parse::<u64>()
-        .map_err(|_| LicenseError::Malformed(field))
-}
-
-fn decode_fixed_hex<const N: usize>(
-    text: &str,
-    field: &'static str,
-) -> Result<[u8; N], LicenseError> {
-    let bytes = hex::decode(text).map_err(|_| LicenseError::Malformed(field))?;
-    bytes.try_into().map_err(|_| LicenseError::Malformed(field))
 }

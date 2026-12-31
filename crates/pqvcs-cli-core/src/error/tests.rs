@@ -1,4 +1,6 @@
-use super::{CliError, Duration, InvalidPathReason, Path, PathBuf, ScopeViolationDisposition};
+use std::path::Path;
+
+use super::{CliError, Duration, InvalidPathReason, PathBuf, ScopeViolationDisposition};
 
 #[test]
 fn repository_exists_hint_does_not_interpolate_path_into_rmdir() {
@@ -372,4 +374,65 @@ fn invalid_path_escapes_control_bytes_and_has_stable_kind() {
     );
     assert!(!shown.contains(['\n', '\x1b']));
     assert_eq!(err.stable_kind(), "invalid_path");
+}
+
+#[test]
+fn agent_blast_radius_violation_reports_exceeded_limits_and_dispositions() {
+    let reverted = CliError::AgentBlastRadiusViolation {
+        changed_files: 5,
+        max_files: Some(3),
+        changed_lines: 120,
+        max_lines: Some(200),
+        diff_bytes: 8_192,
+        max_bytes: Some(4_096),
+        disposition: ScopeViolationDisposition::Reverted,
+    };
+    assert_eq!(reverted.stable_kind(), "agent_blast_radius_violation");
+    let shown = reverted.to_string();
+    assert!(shown.contains("files 5 > max_files 3"), "{shown}");
+    assert!(shown.contains("bytes 8192 > max_bytes 4096"), "{shown}");
+    assert!(!shown.contains("max_lines 200"), "{shown}");
+    let rev_diag = reverted.diagnostic();
+    let rev_hint = rev_diag.hint.as_deref().unwrap_or_default();
+    assert!(rev_hint.contains("automatically reverted"), "{rev_hint}");
+    assert!(rev_hint.contains("--max-files"), "{rev_hint}");
+    assert!(rev_hint.contains("--on-scope-violation keep"), "{rev_hint}");
+
+    let kept = CliError::AgentBlastRadiusViolation {
+        changed_files: 2,
+        max_files: Some(5),
+        changed_lines: 350,
+        max_lines: Some(100),
+        diff_bytes: 1_000,
+        max_bytes: None,
+        disposition: ScopeViolationDisposition::Kept,
+    };
+    let kept_shown = kept.to_string();
+    assert!(
+        kept_shown.contains("lines 350 > max_lines 100"),
+        "{kept_shown}"
+    );
+    assert!(
+        kept_shown.contains("kept unrecorded on disk"),
+        "{kept_shown}"
+    );
+    assert!(kept_shown.contains("ord restore ."), "{kept_shown}");
+    let kept_hint = kept.diagnostic().hint.unwrap_or_default();
+    assert!(kept_hint.contains("kept unrecorded on disk"), "{kept_hint}");
+    assert!(kept_hint.contains("ord restore ."), "{kept_hint}");
+
+    let pending = CliError::AgentBlastRadiusViolation {
+        changed_files: 4,
+        max_files: Some(2),
+        changed_lines: 10,
+        max_lines: None,
+        diff_bytes: 200,
+        max_bytes: None,
+        disposition: ScopeViolationDisposition::PendingRevert,
+    };
+    let pending_hint = pending.diagnostic().hint.unwrap_or_default();
+    assert!(
+        pending_hint.contains("ord agent will automatically revert"),
+        "{pending_hint}"
+    );
 }

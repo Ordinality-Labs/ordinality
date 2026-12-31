@@ -1092,7 +1092,7 @@ Position is a zero-based byte offset from the start of the record being decoded.
 
 | Task | Names |
 |---|---|
-| 1.42 | tag/v1, coauthorattestation/v1 |
+| 1.42 | coauthorattestation/v1 |
 | 1.43 | deppointer/v1 and inactive capsule kinds |
 | 1.44 | logfreeze/v1, segmentgenesis/v1 |
 | 1.45 | hashtranslation/v1, hashmigration/v1 |

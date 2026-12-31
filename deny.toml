@@ -34,14 +34,14 @@ exceptions = [
 crate = "pqvcs-hosted-service"
 expression = "LicenseRef-Ordinality-Commercial"
 license-files = [
-    { path = "../../LICENSE-COMMERCIAL", hash = 0xe251c76b },
+    { path = "../../LICENSE-COMMERCIAL", hash = 0xc9e73b4f },
 ]
 
 [[licenses.clarify]]
 crate = "pqvcs-m8-production-service"
 expression = "LicenseRef-Ordinality-Commercial"
 license-files = [
-    { path = "../../LICENSE-COMMERCIAL", hash = 0xe251c76b },
+    { path = "../../LICENSE-COMMERCIAL", hash = 0xc9e73b4f },
 ]
 
 [bans]

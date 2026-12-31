@@ -122,6 +122,20 @@ impl TerminalGuard {
     }
 }
 
+/// Writes an OSC 52 clipboard sequence for `text` to `writer` and flushes it.
+pub fn write_osc52_to<W: Write>(writer: &mut W, text: &str, in_tmux: bool) -> io::Result<()> {
+    let seq = crate::clipboard::encode_osc52(text, in_tmux);
+    writer.write_all(seq.as_bytes())?;
+    writer.flush()
+}
+
+/// Writes an OSC 52 clipboard sequence for `text` to stdout and flushes it,
+/// automatically wrapping in tmux DCS passthrough when `TMUX` is set.
+pub fn write_osc52(text: &str) -> io::Result<()> {
+    let mut stdout = io::stdout();
+    write_osc52_to(&mut stdout, text, crate::clipboard::in_tmux_env())
+}
+
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
         restore_terminal();

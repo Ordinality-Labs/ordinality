@@ -19,6 +19,7 @@ from docs.prototypes.prototype_audit_a11y import (
     panel_has_interactive_controls,
 )
 from docs.prototypes.prototype_cli_coverage import (
+    CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS,
     _index_ord_commands,
     audit_cli_family_prototype_coverage,
     is_static_or_fixture_file,
@@ -287,6 +288,7 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
 
             good_tryit = (
                 "<pre>scripts/install-ord.sh --bin target/release/ord --alias-only &amp;&amp; ordinality version --json</pre>\n"
+                "<pre>bash scripts/install-ord.sh --alias-only</pre>\n"
                 "<script>\n"
                 "var qsRaw = {\n"
                 "  install: 'git clone https://example.invalid/repo.git\\ncargo build --release\\n./target/release/ord version --json',\n"
@@ -311,6 +313,58 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
                 any("nothing to save" in str(e["error"]) and e["file"] == "TryIt.html" for e in fail_report["errors"]),
                 fail_report,
             )
+
+    def test_workbench_cli_syntax_for_log_hunk_resolve_git_sparse_and_proof_verify(self) -> None:
+        global_flags, commands = load_ord_cli_schema()
+
+        for bad_cmd in (
+            "ord log --actor agent",
+            "ord log --node 4091",
+        ):
+            with self.subTest(bad_cmd=bad_cmd):
+                err = validate_ord_command(bad_cmd, global_flags, commands)
+                self.assertIsNotNone(err, f"Expected `{bad_cmd}` to fail validation")
+
+        for good_cmd in (
+            "ord log --author agent",
+            "ord resolve --take ours --hunk 1 src/auth/token.rs",
+            "ord resolve --take theirs --hunk 2 src/auth/token.rs",
+            "ord resolve --mark-resolved src/auth/token.rs",
+            "ord git sparse init --no-cone",
+            "ord git sparse set --no-cone src/auth/**",
+            "ord git sparse add Cargo.toml",
+            "ord git sparse list",
+            "ord git sparse disable",
+            "ord shelve show wip-hunks",
+            "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers",
+        ):
+            with self.subTest(good_cmd=good_cmd):
+                err = validate_ord_command(good_cmd, global_flags, commands)
+                self.assertIsNone(err, f"Expected `{good_cmd}` to pass validation, got: {err}")
+
+        self.assertNotIn("git sparse", CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS)
+
+        app_js = (PROTOTYPE_DIR / "app.js").read_text(encoding="utf-8")
+        conflict_resolver_js = (PROTOTYPE_DIR / "view-conflict-resolver.js").read_text(encoding="utf-8")
+        self.assertIn("--take ' + choice + ' --hunk ' + hunk.index", conflict_resolver_js)
+        for source_text in (app_js, conflict_resolver_js):
+            self.assertNotIn("# hunk ", source_text)
+            self.assertNotIn("# combined hunk ", source_text)
+
+        controls_js = (PROTOTYPE_DIR / "workbench-controls.js").read_text(encoding="utf-8")
+        self.assertIn("ord git sparse init --no-cone", controls_js)
+        self.assertNotIn("host.executeCommand('ord sparse ", controls_js)
+
+        router_js = (PROTOTYPE_DIR / "command-router.js").read_text(encoding="utf-8")
+        self.assertIn("ord git sparse list", router_js)
+        self.assertIn("ord shelve show wip-hunks", router_js)
+        self.assertIn("--trust-anchors .ord/signers", router_js)
+
+        index_html = (PROTOTYPE_DIR / "index.html").read_text(encoding="utf-8")
+        self.assertIn(
+            'data-ord-cmd="ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers"',
+            index_html,
+        )
 
     def test_single_pass_cli_coverage_matches_legacy_regex_on_live_prototypes(self) -> None:
         _, commands = load_ord_cli_schema()

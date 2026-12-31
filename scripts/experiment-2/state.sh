@@ -460,7 +460,8 @@ e2e_capture_state_pair() {
         E2E_HASH_PATHS=()
         E2E_HASH_DIGESTS=()
 
-        find "$repo_a" "$repo_b" \( -name .git -o -name .ord \) -prune -o -printf '%p\t%y\t%m\t%l\0' >"$tmp_find" 2>/dev/null &
+        { find "$repo_a" "$repo_b" \( -name .git -o -name .ord \) -prune -o -printf '%p\t%y\t%m\t%l\0' 2>/dev/null || true; } \
+            | LC_ALL=C sort -z >"$tmp_find" &
         pid_find=$!
         wait "$pid_find" || true
 
@@ -477,7 +478,6 @@ e2e_capture_state_pair() {
 
         local a_rels=() a_kinds=() a_targets=() a_modes=()
         if [ "${#E2E_SORT_ITEMS[@]}" -gt 0 ]; then
-            e2e_sort_records_c "$out_a.tmp"
             e2e_parse_printf_recs "$strip_a"
             a_rels=("${E2E_SCAN_RELS[@]}")
             a_kinds=("${E2E_SCAN_KINDS[@]}")
@@ -493,7 +493,6 @@ e2e_capture_state_pair() {
         E2E_SCAN_MODES=()
         if [ "${#b_recs[@]}" -gt 0 ]; then
             E2E_SORT_ITEMS=("${b_recs[@]}")
-            e2e_sort_records_c "$out_b.tmp"
             e2e_parse_printf_recs "$strip_b"
         fi
 
@@ -536,8 +535,7 @@ e2e_capture_state_pair() {
             e2e_file_manifest_hash_batch "$out_a.pair" 0 2>>"$out_a.err" || rc=1
         fi
 
-        rm -f "$refs_a" "$ls_a" "$refs_b" "$ls_b" "$tmp_find" "$tmp_sha" \
-            "$out_a.tmp.unsorted" "$out_a.tmp.sorted" "$out_b.tmp.unsorted" "$out_b.tmp.sorted"
+        [ "${E2E_SKIP_TEMP_CLEANUP:-0}" = "1" ] || rm -f "$refs_a" "$ls_a" "$refs_b" "$ls_b" "$tmp_find" "$tmp_sha"
         [ "$rc" -eq 0 ] || return 1
 
         if [ "${#a_rels[@]}" -gt 0 ]; then
@@ -603,7 +601,7 @@ e2e_capture_state_pair() {
         e2e_file_manifest_hash_batch "$out_a.pair" "$need_stat" 2>>"$out_a.err" || rc=1
     fi
 
-    rm -f "$refs_a" "$ls_a" "$refs_b" "$ls_b" \
+    [ "${E2E_SKIP_TEMP_CLEANUP:-0}" = "1" ] || rm -f "$refs_a" "$ls_a" "$refs_b" "$ls_b" \
         "$out_a.tmp.find" "$out_a.tmp.sorted" "$out_a.tmp.unsorted" \
         "$out_b.tmp.find" "$out_b.tmp.sorted" "$out_b.tmp.unsorted" \
         "$out_a.pair.stat" "$out_a.pair.sha"

@@ -18,7 +18,7 @@ use rustls::server::WebPkiClientVerifier;
 use rustls::{RootCertStore, ServerConfig, ServerConnection, StreamOwned};
 use serde_json::{json, Value};
 
-use super::admin_api::{handle_admin_request, AdminAuthConfig, HttpRequestContext, HttpResponse};
+use super::admin_api::{AdminAuthConfig, HttpRequestContext, HttpResponse};
 #[cfg(not(unix))]
 use super::http_keepalive::configure_http_socket;
 use super::http_keepalive::{drive_http_session, establish_http_tls_session, HttpTlsSession};
@@ -27,12 +27,13 @@ use super::http_safety::{
 };
 use super::iam::{exchange_oidc_token, exchange_saml_assertion, load_iam_state};
 use super::jwks_cache::with_allowed_private_jwks_hosts;
+use super::license_status_api::dispatch_admin_or_scim;
 use super::observability::{
     render_prometheus_metrics, HttpMetrics, ReadinessChecker, SiemMetrics,
     DEFAULT_READYZ_CACHE_TTL, DEFAULT_SIEM_MAX_LAG_BYTES,
 };
 use super::saml::{build_sp_login_redirect, render_sp_metadata_xml};
-use super::scim_api::{handle_scim_request, percent_decode};
+use super::scim_api::percent_decode;
 use super::siem_forwarder::{SiemForwarderHandle, SiemPushConfig, SiemPushForwarder};
 
 /// Default bounded HTTP request size limit (64 KiB) for OIDC and admin routes.
@@ -509,11 +510,7 @@ pub(super) fn dispatch_http_request(
             query,
             body,
         };
-        let resp = if path.starts_with("/v1/admin/") {
-            handle_admin_request(&req)
-        } else {
-            handle_scim_request(&req)
-        };
+        let resp = dispatch_admin_or_scim(&req);
         http_metrics.record(path, resp.status);
         return write_http_response(stream, &resp, keep_alive);
     }

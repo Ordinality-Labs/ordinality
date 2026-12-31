@@ -7,8 +7,8 @@ use crate::wc::scan::helpers::{has_nested_repository, DirListingEntry};
 use crate::wc::scan::verify::verify_wc_matches_state;
 
 use super::{
-    root, scan_revision_with_store_and_rules_configured, setup, snap, write, Fixture, GitWcRules,
-    RevisionScan, Warning, WcState,
+    root, scan_revision_with_store_and_rules_configured, setup, snap, write, ExplicitView, Fixture,
+    GitWcRules, RevisionScan, ScanTimestamp, Warning, WcState,
 };
 
 const FIXED_CHANGE_TIME: u64 = 1_700_000_000_000;
@@ -18,12 +18,12 @@ fn run_scan(f: &Fixture, workers: usize) -> RevisionScan {
     scan_revision_with_store_and_rules_configured(
         &f.repo,
         &f.idx,
-        None,
+        ExplicitView::LoadCurrent,
         &[],
         &[],
         &[],
         &overlay,
-        Some(FIXED_CHANGE_TIME),
+        ScanTimestamp::Explicit(FIXED_CHANGE_TIME),
         GitWcRules::default(),
         None,
         true,

@@ -12,9 +12,21 @@ import { withMockedVscode } from "./vscodeTestHelpers";
 const EXTENSION_DIR = path.resolve(__dirname, "..", "..");
 const PACKAGE_JSON_PATH = path.join(EXTENSION_DIR, "package.json");
 
+const TREE_VIEW_IDS = [
+  "ordinality.status",
+  "ordinality.log",
+  "ordinality.evolog",
+  "ordinality.oplog",
+  "ordinality.conflicts",
+  "ordinality.agents",
+  "ordinality.proof",
+  "ordinality.prs",
+] as const;
+
 const ALL_VIEW_IDS = [
   "ordinality.status",
   "ordinality.log",
+  "ordinality.graph",
   "ordinality.evolog",
   "ordinality.oplog",
   "ordinality.conflicts",
@@ -342,7 +354,7 @@ test("ordinality.hasRepo context key syncs on activation and folder changes, all
       assert.deepEqual(hasRepoCalls(), [false]);
 
       // All 8 tree providers return [] when trusted with no .ord repository
-      for (const viewId of ALL_VIEW_IDS) {
+      for (const viewId of TREE_VIEW_IDS) {
         const provider = harness.treeProviders.get(viewId);
         assert.ok(provider, `provider ${viewId} must be registered`);
         const children = await provider.getChildren();
@@ -359,7 +371,7 @@ test("ordinality.hasRepo context key syncs on activation and folder changes, all
       assert.deepEqual(hasRepoCalls(), [false, true]);
 
       // All 8 tree providers return [] in Restricted Mode
-      for (const viewId of ALL_VIEW_IDS) {
+      for (const viewId of TREE_VIEW_IDS) {
         const provider = harness.treeProviders.get(viewId);
         assert.ok(provider);
         const children = await provider.getChildren();
@@ -372,7 +384,7 @@ test("ordinality.hasRepo context key syncs on activation and folder changes, all
 
       // Subscribe to onDidChangeTreeData for all 8 providers and grant trust
       const refreshCounts = new Map<string, number>();
-      for (const viewId of ALL_VIEW_IDS) {
+      for (const viewId of TREE_VIEW_IDS) {
         refreshCounts.set(viewId, 0);
         const provider = harness.treeProviders.get(viewId);
         provider?.onDidChangeTreeData?.(() => {
@@ -382,7 +394,7 @@ test("ordinality.hasRepo context key syncs on activation and folder changes, all
 
       harness.grantWorkspaceTrust();
 
-      for (const viewId of ALL_VIEW_IDS) {
+      for (const viewId of TREE_VIEW_IDS) {
         assert.ok(
           (refreshCounts.get(viewId) ?? 0) >= 1,
           `granting workspace trust must refresh ${viewId}`

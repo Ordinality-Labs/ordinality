@@ -3,7 +3,6 @@
 
 use std::ffi::OsStr;
 
-use clap::{Args, Subcommand};
 use pqvcs_cli_git::BridgeContextGitExt;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_keystore::KeyStore;
@@ -30,7 +29,7 @@ pub use remote::{RemoteArgs, RemoteCommand};
 pub use setup_signing::SetupSigningArgs;
 
 /// Commands for the colocated Git bridge.
-#[derive(Debug, Subcommand)]
+#[derive(Debug)]
 pub enum GitCommand {
     /// Set up colocation with Git.
     Colocate(ColocateArgs),
@@ -59,25 +58,22 @@ pub enum GitCommand {
 }
 
 /// Arguments of `ord git colocate`.
-#[derive(Debug, Default, Args)]
+#[derive(Debug, Default)]
 pub struct ColocateArgs {}
 
 /// Arguments of `ord git sync`.
-#[derive(Debug, Default, Args)]
+#[derive(Debug, Default)]
 pub struct SyncArgs {
     /// Exit 0 with a degraded status message when Git is unavailable or refuses repository ownership.
-    #[arg(long = "allow-unavailable")]
     pub allow_unavailable: bool,
 }
 
 /// Arguments of `ord git fetch`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct FetchArgs {
     /// Remove remote-tracking references that no longer exist on the remote.
-    #[arg(long)]
     pub prune: bool,
     /// Fetch all configured remotes.
-    #[arg(long, conflicts_with = "remote")]
     pub all: bool,
     /// Remote name to fetch from (defaults to Git's configured remote).
     pub remote: Option<String>,
@@ -86,36 +82,23 @@ pub struct FetchArgs {
 }
 
 /// Arguments of `ord git push`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct PushArgs {
     /// Push all local branches in the current stack using `--force-with-lease`.
-    #[arg(long, conflicts_with_all = ["refspecs", "tags", "delete"])]
     pub stack: bool,
     /// Push all local tags (`refs/tags/*`) to the remote.
-    #[arg(long, conflicts_with_all = ["stack", "delete"])]
     pub tags: bool,
     /// Delete the specified ref(s) on the remote.
-    #[arg(
-        short = 'd',
-        long = "delete",
-        value_name = "REF",
-        conflicts_with_all = ["stack", "tags", "set_upstream", "refspecs"]
-    )]
     pub delete: Vec<String>,
     /// Force-update remote refs safely using `--force-with-lease`.
-    #[arg(short = 'f', long)]
     pub force: bool,
     /// Set upstream tracking for pushed branches.
-    #[arg(short = 'u', long)]
     pub set_upstream: bool,
     /// Show the target remote, planned branches, and force mode without pushing.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Include the remote's trunk branch when pushing with `--stack`.
-    #[arg(long, requires = "stack")]
     pub include_trunk: bool,
     /// Skip repository `pre-push` hooks (allowed for human device signers only; refused in `ord agent` runs).
-    #[arg(long)]
     pub no_verify: bool,
     /// Remote name to push to (defaults to the branch's configured remote or `origin`).
     pub remote: Option<String>,
@@ -124,15 +107,14 @@ pub struct PushArgs {
 }
 
 /// Arguments of `ord git sparse`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct SparseArgs {
     /// Git sparse-checkout subcommand to run.
-    #[command(subcommand)]
     pub command: super::sparse::SparseCommand,
 }
 
 /// Arguments of `ord git mapping`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct MappingArgs {}
 
 /// Runs a Git bridge command.
@@ -143,13 +125,7 @@ pub fn git(command: &GitCommand, ctx: &RunContext) -> Result<(), CliError> {
         GitCommand::Sync(args) => sync(args, ctx),
         GitCommand::Clone(args) => clone_pull::clone_repo(args, ctx, "git clone"),
         GitCommand::Fetch(args) => fetch(args, ctx, "git fetch"),
-        GitCommand::Pull(args) => {
-            clone_pull::pull(args, ctx, "git pull")?;
-            if !args.dry_run {
-                monorepo_sync::maybe_auto_sync_for_ctx(ctx)?;
-            }
-            Ok(())
-        }
+        GitCommand::Pull(args) => monorepo_sync::run_pull(args, ctx, "git pull"),
         GitCommand::Push(args) => push(args, ctx, "git push"),
         GitCommand::Remote(args) => remote::remote(args, ctx),
         GitCommand::Lfs(args) => git_lfs(args, ctx),
@@ -175,11 +151,7 @@ pub fn fetch_top(args: &FetchArgs, ctx: &RunContext) -> Result<(), CliError> {
 /// Top-level `ord pull` entrypoint.
 pub fn pull_top(args: &PullArgs, ctx: &RunContext) -> Result<(), CliError> {
     let _git_guard = ctx.scope_git_executable();
-    clone_pull::pull(args, ctx, "pull")?;
-    if !args.dry_run {
-        monorepo_sync::maybe_auto_sync_for_ctx(ctx)?;
-    }
-    Ok(())
+    monorepo_sync::run_pull(args, ctx, "pull")
 }
 
 /// Top-level `ord push` entrypoint.
@@ -892,3 +864,5 @@ mod format;
 mod json_output;
 #[cfg(test)]
 mod tests;
+
+mod cli_args;

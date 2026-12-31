@@ -743,9 +743,7 @@ fn same_entry_tells_one_entry_from_two() {
     let (a, b) = (root(&f).join("a"), root(&f).join("b"));
     assert!(same_entry(&a, &a).unwrap());
     assert!(!same_entry(&a, &root(&f).join("missing")).unwrap());
-    #[cfg(unix)]
     assert!(!same_entry(&a, &b).unwrap());
-    let _ = b;
 }
 
 #[test]
@@ -2888,7 +2886,9 @@ fn macos_rejects_non_utf8_names_as_not_utf8_while_linux_allows_raw_bytes() {
         assert!(os_name_for_unix(b".git", false).is_none());
     }
 }
-
+mod dirty_dir_tracking_tests;
 mod prepass_tests;
+#[cfg(windows)]
+mod same_entry_tests;
 mod sync_pool_tests;
 mod windows_fast_path_tests;

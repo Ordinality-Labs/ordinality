@@ -623,7 +623,6 @@ def verify_more_views_menu_dismissal(browser, port: int, screenshots_dir: Path |
     # button#proof-meta-file-btn sits under the open #more-views-menu popover (SC 2.4.11 Note 2).
     proof_target = page.locator("button#proof-meta-file-btn")
     assert proof_target.count() == 1, "Expected button#proof-meta-file-btn on #offline-proofs"
-
     def is_element_unobscured(selector: str) -> dict[str, object]:
         return page.evaluate(
             """(sel) => {
@@ -889,9 +888,7 @@ def verify_list_renderer_focus(browser, port: int, screenshots_dir: Path | None)
     assert info["hasIndicator"], f"Missing visible focus indicator after Workspace Rename: {info}"
 
     # Remove moves focus to next remaining .workspace-switch-btn (ci-stale)
-    remove_btn = page.locator(
-        '#workspace-list button[data-workspace-name="review-wt-renamed"][data-workspace-action="remove"]'
-    )
+    remove_btn = page.locator('#workspace-list button[data-workspace-name="review-wt-renamed"][data-workspace-action="remove"]')
     info = activate_with_keyboard(page, remove_btn, "Enter")
     assert page.locator("#workspace-popover").is_visible(), "Expected #workspace-popover to stay open on Remove"
     assert not info["isBody"], f"Workspace Remove dropped focus to BODY: {info}"

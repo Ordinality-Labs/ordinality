@@ -16,11 +16,15 @@ try:
     from scripts.automation import test_workflow_permissions as wf_permissions
     from scripts.automation.harness_helpers import strip_yaml_scalar
     from scripts.automation.required_checks_support import (
+        assert_mergify_full_ci_guards,
+        assert_mergify_queue_policy,
         assert_ruleset_apply_preflight_behavior,
         assert_ruleset_plan_preflight_behavior,
         extract_job_property,
+        extract_mergify_block,
         extract_mergify_check_names,
         extract_mergify_conditions,
+        extract_mergify_queue_rules,
         extract_pull_request_trigger_block,
         extract_trigger_block,
         extract_trigger_branches,
@@ -36,11 +40,15 @@ try:
 except ModuleNotFoundError:
     from harness_helpers import strip_yaml_scalar
     from required_checks_support import (
+        assert_mergify_full_ci_guards,
+        assert_mergify_queue_policy,
         assert_ruleset_apply_preflight_behavior,
         assert_ruleset_plan_preflight_behavior,
         extract_job_property,
+        extract_mergify_block,
         extract_mergify_check_names,
         extract_mergify_conditions,
+        extract_mergify_queue_rules,
         extract_pull_request_trigger_block,
         extract_trigger_block,
         extract_trigger_branches,
@@ -74,31 +82,49 @@ RULESET_SYNC_WORKFLOW = ROOT / ".github" / "workflows" / "ruleset-sync.yml"
 class RequiredChecksContractTest(unittest.TestCase):
     def test_mergify_requires_all_five_checks_on_main(self) -> None:
         mergify_text = MERGIFY_CONFIG.read_text(encoding="utf-8")
-        queue_conditions = extract_mergify_conditions(mergify_text, "queue_conditions")
-        merge_conditions = extract_mergify_conditions(mergify_text, "merge_conditions")
-        protection_conditions = extract_mergify_conditions(mergify_text, "success_conditions")
 
-        self.assertIn("base=main", queue_conditions)
-        self.assertEqual(
-            extract_mergify_check_names(queue_conditions),
-            list(EXPECTED_REQUIRED_CHECKS),
-        )
-        self.assertEqual(
-            extract_mergify_check_names(merge_conditions),
-            list(EXPECTED_REQUIRED_CHECKS),
+        for name, rule in extract_mergify_queue_rules(mergify_text).items():
+            with self.subTest(queue_rule=name):
+                queue_conditions = extract_mergify_conditions(rule, "queue_conditions")
+                merge_conditions = extract_mergify_conditions(rule, "merge_conditions")
+                self.assertIn("base=main", queue_conditions)
+                self.assertIn("-draft", queue_conditions)
+                self.assertIn("-label=hold", queue_conditions)
+                self.assertEqual(
+                    extract_mergify_check_names(queue_conditions),
+                    list(EXPECTED_REQUIRED_CHECKS),
+                )
+                self.assertEqual(
+                    extract_mergify_check_names(merge_conditions),
+                    list(EXPECTED_REQUIRED_CHECKS),
+                )
+
+        protection_conditions = extract_mergify_conditions(
+            mergify_text, "success_conditions"
         )
         self.assertEqual(
             extract_mergify_check_names(protection_conditions),
             list(EXPECTED_REQUIRED_CHECKS),
         )
 
+    def test_mergify_queue_batch_sizes_parallel_checks_and_core_routing(self) -> None:
+        assert_mergify_queue_policy(self, MERGIFY_CONFIG.read_text(encoding="utf-8"))
+
+    def test_mergify_prioritizes_trunk_repairs(self) -> None:
+        text = MERGIFY_CONFIG.read_text(encoding="utf-8")
+        self.assertRegex(text, r"(?m)^priority_rules:\s*$")
+        rules = extract_mergify_block(text, "priority_rules")
+        self.assertRegex(
+            "\n".join(rules),
+            r"(?m)^  - name: trunk repair\n"
+            r"    conditions:\n"
+            r"      - label = trunk-fix\n"
+            r"    priority: high\n"
+            r"    allow_checks_interruption: true$",
+        )
+
     def test_workflow_job_names_match_mergify(self) -> None:
         mergify_text = MERGIFY_CONFIG.read_text(encoding="utf-8")
-        mergify_checks = set(
-            extract_mergify_check_names(
-                extract_mergify_conditions(mergify_text, "merge_conditions")
-            )
-        )
 
         check_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
         gitleaks_text = GITLEAKS_WORKFLOW.read_text(encoding="utf-8")
@@ -115,7 +141,14 @@ class RequiredChecksContractTest(unittest.TestCase):
         }
 
         self.assertEqual(workflow_job_names, set(EXPECTED_REQUIRED_CHECKS))
-        self.assertEqual(workflow_job_names, mergify_checks)
+        for name, rule in extract_mergify_queue_rules(mergify_text).items():
+            with self.subTest(queue_rule=name):
+                mergify_checks = set(
+                    extract_mergify_check_names(
+                        extract_mergify_conditions(rule, "merge_conditions")
+                    )
+                )
+                self.assertEqual(workflow_job_names, mergify_checks)
 
     def test_security_workflows_run_unconditionally_on_pull_requests_to_main(self) -> None:
         security_workflows = (
@@ -271,6 +304,7 @@ class RequiredChecksContractTest(unittest.TestCase):
             has_cache_miss_save_gate = any(
                 "steps.target_cache.outputs.cache-hit != 'true'" in line
                 or "steps.restore_mtimes.outputs.needs_refresh == 'true'" in line
+                or "steps.static_checks.outputs.duration_refresh == 'true'" in line
                 for line in job_block
             )
             if not primary_keys or not has_cache_miss_save_gate:
@@ -298,7 +332,7 @@ class RequiredChecksContractTest(unittest.TestCase):
 
             self.assertTrue(restore_entries, f"{CHECK_WORKFLOW.name} job {job_id!r} must define rust-target-* restore-keys")
             self.assertIn(pruner_hash, restore_entries[0], f"{CHECK_WORKFLOW.name} job {job_id!r} first restore-key must hash both pruner scripts: {restore_entries[0]}")
-            if job_id in {"linux_static", "windows_static", "macos_clippy"}:
+            if job_id in {"linux_build", "linux_static", "windows_build", "windows_static", "macos_build", "macos_clippy"}:
                 self.assertTrue(
                     restore_entries[0].endswith(f"${{{{ {manifest_hash} }}}}-{bucket_expr}-"),
                     f"{CHECK_WORKFLOW.name} job {job_id!r} first restore-key must end with manifest hash and cache bucket: {restore_entries[0]}",
@@ -312,7 +346,7 @@ class RequiredChecksContractTest(unittest.TestCase):
                 with self.subTest(job_id=job_id):
                     self.assertNotIn("'crates/**/*.rs'", key_value, f"{CHECK_WORKFLOW.name} job {job_id!r} must not hash 'crates/**/*.rs' in its primary key: {key_value}")
                     self.assertIn(bucket_expr, key_value, f"{CHECK_WORKFLOW.name} job {job_id!r} must include the shared UTC cache bucket in its primary key: {key_value}")
-                    if job_id in {"linux_static", "windows_static", "macos_clippy"}:
+                    if job_id in {"linux_build", "linux_static", "windows_build", "windows_static", "macos_build", "macos_clippy"}:
                         self.assertTrue(
                             key_value.endswith(f"{bucket_expr}-r${{{{ github.run_id }}}}-${{{{ github.run_attempt }}}}"),
                             f"{CHECK_WORKFLOW.name} job {job_id!r} primary key must append -r<run_id>-<run_attempt> after cache_bucket: {key_value}",
@@ -632,25 +666,7 @@ class RulesetSyncContractTest(RulesetDriftAlertTestMixin, unittest.TestCase):
         self.assertIn("strict_required_status_checks_policy=False", stdout.getvalue())
 
     def test_mergify_blocks_failed_full_ci_caller_checks(self) -> None:
-        mergify_text = MERGIFY_CONFIG.read_text(encoding="utf-8")
-        expected_checks = (
-            "full-ci / check (linux)",
-            "full-ci / check (windows)",
-            "full-ci / check (macos apple silicon)",
-        )
-        for section in ("queue_conditions", "merge_conditions", "success_conditions"):
-            conditions = extract_mergify_conditions(mergify_text, section)
-            negated_failures = [
-                re.sub(r"\s*=\s*", "=", cond)
-                for cond in conditions
-                if re.match(r"^-check-failure\s*=", cond)
-            ]
-            for check_name in expected_checks:
-                self.assertIn(
-                    f"-check-failure={check_name}",
-                    negated_failures,
-                    f".mergify.yml {section} must block auto-merge when {check_name!r} fails",
-                )
+        assert_mergify_full_ci_guards(self, MERGIFY_CONFIG.read_text(encoding="utf-8"))
 
     def test_contributing_lists_all_expected_required_checks(self) -> None:
         text = CONTRIBUTING_DOC.read_text(encoding="utf-8")

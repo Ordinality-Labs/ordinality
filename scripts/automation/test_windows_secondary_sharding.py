@@ -11,12 +11,14 @@ import unittest
 from pathlib import Path
 
 try:
+    from scripts.automation.ci_scope_test_support import CiScopeTestBase
     from scripts.automation.harness_helpers import (
         git as _git,
         parse_kv as _parse_kv,
         write_stub_binary as _write_stub_binary,
     )
 except ModuleNotFoundError:
+    from ci_scope_test_support import CiScopeTestBase
     from harness_helpers import (
         git as _git,
         parse_kv as _parse_kv,
@@ -95,11 +97,11 @@ class CheckPs1SecondaryShardingTest(unittest.TestCase):
             text,
         )
         self.assertIn(
-            'Invoke-NextestArchive "cargo nextest archive (no default features, lib)" (@("--archive-file", $noDefaultLibArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $interimLib + @("--lib"))',
+            'Invoke-NextestArchive "cargo nextest archive (no default features, lib)" (@("--archive-file", $noDefaultLibArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + $interimLib + @("--lib"))',
             text,
         )
         self.assertIn(
-            'Invoke-NextestArchive "cargo nextest archive (no default features, integration)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $interimTests + @("--test", "integration", "--test", "unit_backend", "--test", "backend_integration"))',
+            'Invoke-NextestArchive "cargo nextest archive (no default features, integration)" (@("--archive-file", $ArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + $interimTests + @("--test", "integration", "--test", "unit_backend", "--test", "backend_integration"))',
             text,
         )
         self.assertIn(
@@ -314,40 +316,9 @@ class CheckPs1SecondaryShardingTest(unittest.TestCase):
         self.assertEqual((len(assigned_int), sorted(assigned_int)), (len(expected_int), sorted(expected_int)))
 
 
-@unittest.skipUnless(
-    shutil.which("git") and shutil.which("bash"),
-    "ci-scope.sh tests need git and bash",
-)
-class WindowsSecondaryScopeAndGateTest(unittest.TestCase):
-    def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.tmp_root = Path(self.tmp.name)
-
-    def _init_workspace_repo(self) -> tuple[Path, str]:
-        repo = self.tmp_root / "repo"
-        repo.mkdir()
-        _git(repo, "init")
-        _git(repo, "symbolic-ref", "HEAD", "refs/heads/main")
-        _git(repo, "config", "user.name", "Scope Test")
-        _git(repo, "config", "user.email", "scope-test@example.invalid")
-        _git(repo, "config", "commit.gpgsign", "false")
-        shutil.copy2(ROOT / "Cargo.toml", repo / "Cargo.toml")
-        for manifest in sorted((ROOT / "crates").glob("*/Cargo.toml")):
-            rel_dir = manifest.parent.relative_to(ROOT)
-            dest_dir = repo / rel_dir
-            dest_dir.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(manifest, dest_dir / "Cargo.toml")
-            if (manifest.parent / "src" / "lib.rs").is_file():
-                src_dir = dest_dir / "src"
-                src_dir.mkdir(parents=True, exist_ok=True)
-                (src_dir / "lib.rs").write_text("// stub\n", encoding="utf-8")
-        _git(repo, "add", "Cargo.toml", "crates")
-        _git(repo, "commit", "-m", "workspace manifests")
-        return repo, _git(repo, "rev-parse", "HEAD")
-
+class WindowsSecondaryScopeAndGateTest(CiScopeTestBase):
     def test_ci_scope_emits_windows_secondary_lane_flags(self) -> None:
-        repo, base = self._init_workspace_repo()
+        repo, base = self.init_workspace_repo()
         cases = (
             ("none_enabled", "crates/pqvcs-server-sim/tests/pr545.rs", [], "false", "false"),
             ("e5_only", "crates/pqvcs-server-ops/src/lib.rs", [], "false", "false"),
@@ -376,26 +347,16 @@ class WindowsSecondaryScopeAndGateTest(unittest.TestCase):
                 _git(repo, "commit", "-m", label)
                 head = _git(repo, "rev-parse", "HEAD")
 
-                output_file = self.tmp_root / f"gh-out-{idx}.txt"
-                output_file.write_text("", encoding="utf-8")
-                env = os.environ.copy()
-                env.update(
+                out = self.run_gha_mode(
+                    repo,
                     {
-                        "GITHUB_OUTPUT": str(output_file),
                         "EVENT_NAME": "pull_request",
                         "BASE_SHA": base,
                         "HEAD_SHA": head,
-                    }
+                    },
+                    mode="check",
+                    include_metadata=True,
                 )
-                proc = subprocess.run(
-                    [BASH, SCOPE_SCRIPT.as_posix(), "--mode", "check"],
-                    cwd=repo,
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                )
-                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                out = _parse_kv(output_file.read_text(encoding="utf-8"))
                 self.assertEqual(json.loads(out["windows_secondary_lanes"]), expected_lanes)
                 self.assertEqual(out["fault"], expected_fault)
                 self.assertEqual(out["no_default"], expected_no_default)

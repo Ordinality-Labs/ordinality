@@ -4,12 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Ordinality — Unified Desktop Workbench (1280px)</title>
-  <link rel="stylesheet" href="./tokens.css">
-  <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./tokens.css"><link rel="stylesheet" href="./control-states.css">
+  <link rel="stylesheet" href="./styles.css"><link rel="stylesheet" href="./view-conflict-resolver.css"><link rel="stylesheet" href="./view-bridge-proofs.css"><link rel="stylesheet" href="./view-offline-proofs.css"><link rel="stylesheet" href="./view-more-secondary.css">
   <link rel="stylesheet" href="./workbench-views.css">
   <link rel="stylesheet" href="./workbench-layout.css">
   <link rel="stylesheet" href="./walkthrough-chrome.css">
-  <link rel="stylesheet" href="./pr-workbench.css"><link rel="stylesheet" href="./workbench-controls.css"><link rel="stylesheet" href="./workbench-extensions.css"><link rel="stylesheet" href="./interactive-readouts.css">
+  <link rel="stylesheet" href="./pr-workbench.css"><link rel="stylesheet" href="./pr-workbench-readouts.css"><link rel="stylesheet" href="./workbench-controls.css"><link rel="stylesheet" href="./workbench-extensions.css"><link rel="stylesheet" href="./cli-drawer.css"><link rel="stylesheet" href="./cli-drawer-autocomplete.css"><link rel="stylesheet" href="./workbench-agent-rehearsal.css"><link rel="stylesheet" href="./workbench-secondary-views.css"><link rel="stylesheet" href="./interactive-readouts.css">
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -19,7 +19,7 @@
       <!-- Row 1: Wordmark, Tools & Compact Action Controls -->
       <div class="header-row-1">
         <div class="header-row-1-left wb-topbar-group">
-          <a class="wordmark brand" href="#working-copy"><span class="wordmark-mark" aria-hidden="true">Ø</span><span>Ordinality</span></a>
+          <a class="wordmark brand" href="/"><img class="wordmark-icon" src="./ordinality-icon.svg" width="22" height="22" alt=""><span>Ordinality</span></a>
         </div>
         <div class="mobile-nav-drawer-tools">
           <div class="repo-selector-wrap">
@@ -110,7 +110,7 @@
         <button type="button" class="cli-chip-btn" data-quick-cmd="ord status">ord status</button>
         <button type="button" class="cli-chip-btn" data-quick-cmd="ord log --author agent">ord log --author agent</button>
         <button type="button" class="cli-chip-btn" data-quick-cmd="ord undo --dry-run">ord undo --dry-run</button>
-        <button type="button" class="cli-chip-btn" data-quick-cmd="ord proof verify .ord/proofs/pcc_8f2a9c41.ocp">ord proof verify .ord/proofs/pcc_8f2a9c41.ocp</button>
+        <button type="button" class="cli-chip-btn" data-quick-cmd="ord proof verify --trust-anchors .ord/signers --evaluation-time 1797868330 .ord/proofs/pcc_8f2a9c41.ocp">ord proof verify --trust-anchors .ord/signers .ord/proofs/pcc_8f2a9c41.ocp</button>
       </div>
       <div class="cli-drawer-body" id="cli-log-entries" tabindex="0" role="region" aria-label="ord CLI command log output"></div>
       <form class="cli-command-form" id="cli-command-form" autocomplete="off">
@@ -164,7 +164,7 @@
                   <button class="ord-verb-btn" data-ord-cmd="ord save" aria-pressed="false" type="button">ord save</button>
                   <button class="ord-verb-btn" data-ord-cmd="ord undo" aria-pressed="false" type="button">ord undo</button>
                   <button class="ord-verb-btn" data-ord-cmd="ord log" aria-pressed="false" type="button">ord log</button>
-                  <button class="ord-verb-btn" data-ord-cmd="ord proof verify" aria-pressed="false" type="button">ord proof verify</button>
+                  <button class="ord-verb-btn" data-ord-cmd="ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers" aria-pressed="false" type="button">ord proof verify</button>
                 </div>
                 <span class="active-file-label" id="active-file-label">src/auth/token.rs</span>
               </div>
@@ -279,12 +279,12 @@
                 <button type="button" class="hunk-nav-btn" id="next-hunk-btn" title="Next hunk">Next</button>
                 <span class="header-divider" aria-hidden="true"></span>
                 <button type="button" class="header-toggle-btn is-active" id="diff-sync-scroll-btn" aria-pressed="true" title="Synchronize horizontal scroll across all three diff columns">Sync Scroll</button>
-                <button type="button" class="header-toggle-btn" id="diff-wrap-btn" aria-pressed="false" title="Toggle soft line wrap in 3-way diff columns">Wrap</button>
+                <button type="button" class="header-toggle-btn is-active" id="diff-wrap-btn" aria-pressed="true" title="Toggle soft line wrap in 3-way diff columns">Wrap</button>
                 <button type="button" class="header-toggle-btn" id="expand-proof-rail-btn" aria-controls="resolver-proof-rail" aria-expanded="true" hidden title="Show Offline Proof &amp; Receipt rail">Proof</button>
               </div>
             </div>
             <!-- 3-Way Code Comparison Grid -->
-            <div class="diff-grid wb-grid" id="resolver-diff-grid"></div>
+            <div class="diff-grid wb-grid is-wrapped" id="resolver-diff-grid"></div>
             <!-- Per-Hunk Direct Manipulation Toolbar -->
             <div class="hunk-toolbar">
               <h2 class="section-label" id="hunk-toolbar-label">Hunk 1 Resolution:</h2>
@@ -299,7 +299,7 @@
               <div class="resolved-header">
                 <div class="file-header-left">
                   <h2 class="section-label">RESOLVED OUTPUT PREVIEW</h2>
-                  <span class="mono text-muted" style="font-size: 11px;">(editable)</span>
+                  <span class="mono text-muted text-xs">(editable)</span>
                 </div>
                 <div class="hunk-toolbar-actions" id="resolved-status-badges"></div>
               </div>
@@ -314,7 +314,7 @@
                 <button type="button" class="btn btn-sm" id="collapse-proof-rail-btn" aria-controls="resolver-proof-rail" aria-expanded="true" title="Hide Proof Rail">Collapse</button>
               </div>
               <div class="proof-cmd-strip">
-                <span class="code-chip" id="resolver-proof-cmd">ord proof verify .ord/proofs/pcc_8f2a9c41.ocp</span>
+                <span class="code-chip" id="resolver-proof-cmd">ord proof verify --trust-anchors .ord/signers --evaluation-time 1797868330 .ord/proofs/pcc_8f2a9c41.ocp</span>
                 <div class="proof-rail-actions">
                   <button type="button" class="btn btn-sm" id="resolver-reverify-proof-btn">Re-verify Offline</button>
                   <button type="button" class="btn btn-sm" id="resolver-open-proofs-btn">Open in Offline Proofs</button>
@@ -327,11 +327,11 @@
                   <button type="button" class="btn btn-sm receipt-copy-btn" id="resolver-copy-bundle-btn">Copy</button>
                 </div>
                 <div class="receipt-row">
-                  <button type="button" class="receipt-row-btn" id="resolver-proof-sig-btn" aria-expanded="false" aria-controls="resolver-proof-sig-detail"><span class="receipt-row-title">ML-DSA-87 + ECDSA P-384 signature check</span><span class="receipt-row-meta"><span class="badge badge-accent badge-mono" id="resolver-proof-sig">PASS</span><span class="receipt-row-chevron" id="resolver-proof-sig-chevron" aria-hidden="true">&#9662;</span></span></button>
+                  <button type="button" class="receipt-row-btn" id="resolver-proof-sig-btn" aria-expanded="false" aria-controls="resolver-proof-sig-detail"><span class="receipt-row-title">ML-DSA-87 + ECDSA P-384 signature check</span><span class="receipt-row-meta"><span class="badge badge-ok badge-mono" id="resolver-proof-sig">PASS</span><span class="receipt-row-chevron" id="resolver-proof-sig-chevron" aria-hidden="true">&#9662;</span></span></button>
                   <div class="receipt-row-detail" id="resolver-proof-sig-detail" hidden>Key: agent-runner-04 &middot; Verified offline</div>
                 </div>
                 <div class="receipt-row">
-                  <button type="button" class="receipt-row-btn" id="resolver-proof-hash-btn" aria-expanded="false" aria-controls="resolver-proof-hash-detail"><span class="receipt-row-title">SHA-384 tree hash match</span><span class="receipt-row-meta"><span class="badge badge-accent badge-mono" id="resolver-proof-hash">PASS</span><span class="receipt-row-action" id="resolver-proof-hash-action">Inspect</span></span></button>
+                  <button type="button" class="receipt-row-btn" id="resolver-proof-hash-btn" aria-expanded="false" aria-controls="resolver-proof-hash-detail"><span class="receipt-row-title">SHA-384 tree hash match</span><span class="receipt-row-meta"><span class="badge badge-ok badge-mono" id="resolver-proof-hash">PASS</span><span class="receipt-row-action" id="resolver-proof-hash-action">Inspect</span></span></button>
                   <div class="receipt-row-detail" id="resolver-proof-hash-detail" hidden>matches working-copy snapshot</div>
                 </div>
                 <div class="receipt-row">
@@ -363,11 +363,11 @@
             <aside class="card" aria-label="Colocation Status">
               <div class="card-header">
                 <h2 class="panel-heading">Colocation Status</h2>
-                <span class="mono text-muted" style="font-size: 11px;">ord status</span>
+                <span class="mono text-muted text-xs">ord status</span>
               </div>
               <div class="card-section">
                 <div class="sync-pill-row">
-                  <span class="mono" style="font-size: 12px; font-weight: 500;">.ord &lt;-&gt; .git</span>
+                  <span class="mono text-sm font-medium">.ord &lt;-&gt; .git</span>
                   <span class="badge badge-accent" id="bridge-colocation-badge">synced</span>
                 </div>
                 <div class="stat-grid-2">
@@ -386,9 +386,9 @@
                 </div>
               </div>
               <div class="card-section">
-                <div class="card-header" style="padding: 0 0 8px; border-bottom: none;">
+                <div class="card-header card-header-flush">
                   <h3 class="section-label">REF MAPPINGS</h3>
-                  <span class="mono text-muted" style="font-size: 11px;" id="bridge-ref-count">2 active</span>
+                  <span class="mono text-muted text-xs" id="bridge-ref-count">2 active</span>
                 </div>
                 <div id="bridge-ref-list"></div>
               </div>
@@ -403,7 +403,7 @@
                   <button type="button" class="btn btn-sm" id="preview-clone-btn">ord clone</button>
                   <button type="button" class="btn btn-sm" id="preview-pull-btn">ord pull</button>
                 </div>
-                <p class="text-muted mt-2" style="margin-bottom: 0; font-size: 12px;" id="sync-rail-feedback">Last verified: 14s ago via <code class="mono">ord status</code></p>
+                <p class="text-muted mt-2 mb-0 text-sm" id="sync-rail-feedback">Last verified: 14s ago via <code class="mono">ord status</code></p>
               </div>
             </aside>
             <!-- 2. Center Parked & Diverged Revisions Table + Unified Tree Diff -->
@@ -415,10 +415,10 @@
                     <span class="badge" id="bridge-revisions-count">3 revisions</span>
                   </div>
                   <div id="bridge-filter-slot">
-                    <span class="mono text-muted" style="font-size: 11px;">ord git mapping</span>
+                    <span class="mono text-muted text-xs">ord git mapping</span>
                   </div>
                 </div>
-                <div class="wb-2d-scroll" style="overflow-x: auto;">
+                <div class="wb-2d-scroll overflow-x-auto">
                   <table class="data-table">
                     <caption class="sr-only">Tracked Git bridge revisions</caption>
                     <thead>
@@ -440,7 +440,7 @@
               <section class="card" id="bridge-diff-card" aria-label="Unified Tree Diff">
                 <div class="card-header">
                   <h2 class="panel-heading">Unified Tree Diff</h2>
-                  <span class="mono text-muted" style="font-size: 11px;" id="bridge-diff-meta">ord diff · ord-change-7c1b</span>
+                  <span class="mono text-muted text-xs" id="bridge-diff-meta">ord diff · ord-change-7c1b</span>
                 </div>
                 <div class="bridge-diff-tabs" id="bridge-diff-tabs" role="tablist" aria-label="Affected files in revision"></div>
                 <div class="bridge-diff-drift-banner" id="bridge-diff-drift-banner" hidden></div>
@@ -456,7 +456,7 @@
               <div class="card-header">
                 <div>
                   <h2 class="panel-heading">Ref &amp; Tree Inspector</h2>
-                  <div class="mono text-accent" style="font-size: 11px; margin-top: 2px;" id="inspector-subtitle">ord-change-7c1b (a4f9d21)</div>
+                  <div class="mono text-accent text-xs mt-0-5" id="inspector-subtitle">ord-change-7c1b (a4f9d21)</div>
                 </div>
                 <span class="badge badge-warn" id="inspector-badge">Parked</span>
               </div>
@@ -482,16 +482,16 @@
                 </div>
               </div>
               <div class="card-section">
-                <div class="card-header" style="padding: 0 0 8px; border-bottom: none;">
+                <div class="card-header card-header-flush">
                   <h3 class="section-label">AFFECTED FILE PATHS</h3>
-                  <span class="mono text-muted" style="font-size: 11px;" id="affected-files-count">2 files</span>
+                  <span class="mono text-muted text-xs" id="affected-files-count">2 files</span>
                 </div>
                 <div id="affected-files-list"></div>
               </div>
               <div class="card-section">
-                <div class="card-header" style="padding: 0 0 6px; border-bottom: none;">
+                <div class="card-header card-header-flush-sm">
                   <h3 class="section-label" id="inspector-preview-label">CLI SYNC PREVIEW</h3>
-                  <span class="mono text-muted" style="font-size: 11px;">ord git sync</span>
+                  <span class="mono text-muted text-xs">ord git sync</span>
                 </div>
                 <div class="dry-run-box">
                   <div class="dry-run-cmd" id="dry-run-cmd">$ ord git push --dry-run origin main</div>
@@ -529,9 +529,9 @@
               <div class="card-header">
                 <div class="file-header-left">
                   <h2 class="panel-heading" id="proof-detail-title">pcc_8f2a9c41</h2>
-                  <span class="code-chip" id="proof-detail-cmd">ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json</span>
+                  <span class="code-chip" id="proof-detail-cmd">ord proof verify --trust-anchors .ord/signers --evaluation-time 1797868330 .ord/proofs/pcc_8f2a9c41.ocp --json</span>
                 </div>
-                <span class="badge badge-accent badge-mono" id="proof-detail-verdict">ACCEPTED (EXIT 0)</span>
+                <span class="badge badge-ok badge-mono" id="proof-detail-verdict">ACCEPTED (EXIT 0)</span>
               </div>
               <div class="kv-table" id="proof-detail-meta"></div>
               <!-- Fault & Tamper Simulator Toolbar -->
@@ -558,7 +558,7 @@
               </section>
               <!-- Verification Checklist -->
               <div class="card-section">
-                <div class="card-header" style="padding: 0 0 8px; border-bottom: none;">
+                <div class="card-header card-header-flush">
                   <h3 class="section-label">VERIFICATION CHECKLIST</h3>
                   <button type="button" class="btn btn-sm btn-primary" id="rerun-proof-verify-btn">Re-verify Offline</button>
                 </div>
@@ -571,12 +571,12 @@
             <aside class="card" aria-label="Diagnostic Proof Projection">
               <div class="card-header">
                 <h2 class="panel-heading">Diagnostic Projection</h2>
-                <span class="mono text-muted" style="font-size: 11px;">ord proof show --json</span>
+                <span class="mono text-muted text-xs">ord proof show --json</span>
               </div>
               <div class="card-section">
                 <div class="diagnostic-banner" id="proof-diagnostic-banner">
                   <span class="mono">diagnostic_only: true</span>
-                  <span>Unverified until <code class="mono">ord proof verify</code> runs</span>
+                  <span>Unverified until <code class="mono">ord proof verify &lt;bundle&gt; --trust-anchors .ord/signers</code> runs</span>
                 </div>
                 <div class="json-viewer" id="proof-json-viewer" role="region" aria-label="Diagnostic JSON projection" tabindex="0"></div>
               </div>
@@ -704,7 +704,7 @@
                       </button>
                     </div>
                     <div class="undo-feedback is-hidden" id="undo-feedback">
-                      OK: Executed ord undo --run 8f2a (2 files restored, #4092 preserved)
+                      OK: Executed ord undo --run 8f2a --yes (2 files restored, #4092 preserved)
                     </div>
                   </div>
                 </div>
@@ -823,11 +823,11 @@
                   <div>
                     <h3 class="proof-title" id="proof-title">Cryptographic Receipt (#4091)</h3>
                     <p class="proof-desc">
-                      Verified locally with zero network calls using <code>ord proof verify</code>.
+                      Verified locally with zero network calls using <code>ord proof verify &lt;bundle&gt; --trust-anchors .ord/signers</code>.
                     </p>
                   </div>
                   <button class="btn-outline" id="reverify-proof-btn" type="button">
-                    Run ord proof verify
+                    Run ord proof verify --trust-anchors .ord/signers bundle.ocp
                   </button>
                 </div>
 
@@ -846,7 +846,7 @@
                   </div>
                   <div class="checklist-row">
                     <dt>Verification Command</dt>
-                    <dd id="proof-cli-cmd">ord proof verify .ord/proofs/4091.ocp --json</dd>
+                    <dd id="proof-cli-cmd">ord proof verify --trust-anchors .ord/signers --evaluation-time 1797868330 .ord/proofs/4091.ocp --json</dd>
                   </div>
                   <div class="checklist-row">
                     <dt>Root Hash</dt>
@@ -917,7 +917,7 @@
               </div>
               <ul class="candidate-list" id="rehearsal-candidate-list"></ul>
               <div class="card-section">
-                <div class="inline-controls" style="justify-content: space-between;">
+                <div class="inline-controls justify-between">
                   <label class="section-label" for="rehearsal-base-select">BASE</label>
                   <select id="rehearsal-base-select" class="compact-select" aria-label="Rehearsal base revision">
                     <option value="main">main</option>
@@ -926,7 +926,7 @@
                 </div>
               </div>
               <div class="card-footer">
-                <span class="mono" id="rehearsal-cap-summary" style="font-size: 11px;">Base: main · Cap: 12 / 64 MiB</span>
+                <span class="mono text-xs" id="rehearsal-cap-summary">Base: main · Cap: 12 / 64 MiB</span>
               </div>
             </aside>
 
@@ -937,7 +937,7 @@
                   <h2 class="section-label">PAIRWISE REHEARSAL MATRIX</h2>
                   <span class="code-chip">ord rehearse pairs --json</span>
                 </div>
-                <span class="mono text-muted" id="rehearsal-matrix-dims" style="font-size: 11px;">3 × 3 active</span>
+                <span class="mono text-muted text-xs" id="rehearsal-matrix-dims">3 × 3 active</span>
               </div>
               <div class="matrix-wrap wb-2d-scroll" tabindex="0" role="region" aria-label="Pairwise compatibility matrix grid">
                 <table class="matrix-table" id="rehearsal-matrix-table">
@@ -946,7 +946,7 @@
               </div>
               <div class="card-footer">
                 <span id="rehearsal-matrix-summary">Read-only in-memory merge rehearsal (0 objects written)</span>
-                <span class="mono">pqvcs/rehearsal/v1</span>
+                <span class="mono">ordinality.cli.v1</span>
               </div>
             </section>
 
@@ -958,14 +958,14 @@
               </div>
               <div class="card-section" id="rehearsal-inspector-body"></div>
               <div class="card-section">
-                <div class="kv-table" style="border-bottom: none;" id="rehearsal-overlay-stats"></div>
+                <div class="kv-table border-b-0" id="rehearsal-overlay-stats"></div>
               </div>
               <div class="card-section">
-                <div class="action-row-end" style="margin-top: 0;">
+                <div class="action-row-end mt-0">
                   <button type="button" class="btn btn-primary" id="rehearsal-open-resolver-btn">Open in Conflict Resolver</button>
                   <button type="button" class="btn" id="rehearsal-copy-cmd-btn">Copy ord Command</button>
                 </div>
-                <div class="save-feedback" id="rehearsal-feedback"></div>
+                <div class="save-feedback" id="rehearsal-feedback" role="status" aria-live="polite"></div>
               </div>
             </aside>
           </div>
@@ -975,7 +975,7 @@
             <div class="cli-strip-head">
               <div class="file-header-left">
                 <h2 class="section-label">CLI COMMAND OUTPUT</h2>
-                <span class="mono text-accent" id="rehearsal-cli-cmd" style="font-size: 11px;">$ ord rehearse pairs --base main --json</span>
+                <span class="mono text-accent text-xs" id="rehearsal-cli-cmd">$ ord rehearse pairs --base main --json</span>
               </div>
               <div class="cli-strip-actions">
                 <span class="mono badge badge-ok">exit 0</span>
@@ -997,7 +997,7 @@
             <aside class="card" aria-label="Agent Runs List">
               <div class="card-header">
                 <h2 class="panel-heading">Agent Runs</h2>
-                <span class="mono text-muted" style="font-size: 11px;">ord agent list</span>
+                <span class="mono text-muted text-xs">ord agent list</span>
               </div>
               <div class="card-section">
                 <h3 class="section-label mb-2">FILTER BY STATUS</h3>
@@ -1030,7 +1030,7 @@
               </div>
               <div class="kv-table" id="agent-detail-meta"></div>
               <div class="card-section">
-                <div class="card-header" style="padding: 0 0 8px; border-bottom: none;">
+                <div class="card-header card-header-flush">
                   <h3 class="section-label" id="agent-pane-label">UNIFIED DIFF</h3>
                   <span class="code-chip" id="agent-pane-cmd">ord agent diff dc1b867b --json</span>
                 </div>
@@ -1042,10 +1042,10 @@
             <aside class="card" aria-label="Layered Agent Policy Inspector">
               <div class="card-header">
                 <h2 class="panel-heading">Effective Guardrails</h2>
-                <span class="mono text-muted" style="font-size: 11px;">ord agent policy</span>
+                <span class="mono text-muted text-xs">ord agent policy</span>
               </div>
               <div class="card-section">
-                <div class="inline-controls" style="justify-content: space-between;">
+                <div class="inline-controls justify-between">
                   <label class="section-label" for="agent-profile-select">PROFILE</label>
                   <select id="agent-profile-select" class="compact-select" aria-label="Agent guardrail profile">
                     <option value="default">(default)</option>
@@ -1060,7 +1060,7 @@
               </div>
               <div class="card-section">
                 <button type="button" class="btn btn-primary btn-full" id="agent-close-dead-btn">Close Dead Run (ord agent close)</button>
-                <div class="save-feedback" id="agent-action-feedback"></div>
+                <div class="save-feedback" id="agent-action-feedback" role="status" aria-live="polite"></div>
               </div>
             </aside>
           </div>
@@ -1076,7 +1076,7 @@
             <aside class="card" aria-label="Signed Operation Log">
               <div class="card-header">
                 <h2 class="panel-heading">Operation Log</h2>
-                <span class="mono text-muted" style="font-size: 11px;">ord op log</span>
+                <span class="mono text-muted text-xs">ord op log</span>
               </div>
               <ul class="queue-list" id="opdiff-op-list"></ul>
               <div class="card-section">
@@ -1118,7 +1118,7 @@
               <div class="card-header">
                 <div>
                   <h2 class="panel-heading">Change Evolution</h2>
-                  <span class="mono text-muted" style="font-size: 11px;">ord evolog --stat --json</span>
+                  <span class="mono text-muted text-xs">ord evolog --stat --json</span>
                 </div>
                 <select id="evolog-rev-select" class="compact-select" aria-label="Evolution revision">
                   <option value="@">@ (working copy)</option>
@@ -1144,7 +1144,7 @@
             <aside class="card" aria-label="Local Signer Key Store">
               <div class="card-header">
                 <h2 class="panel-heading">Signer Keys</h2>
-                <span class="mono text-muted" style="font-size: 11px;">ord key list</span>
+                <span class="mono text-muted text-xs">ord key list</span>
               </div>
               <div class="card-section">
                 <label class="checkbox-label">
@@ -1154,7 +1154,7 @@
               </div>
               <div id="key-trust-list"></div>
               <div class="card-section">
-                <div class="save-feedback" id="key-trust-feedback" style="margin-top: 0;"></div>
+                <div class="save-feedback mt-0" id="key-trust-feedback" role="status" aria-live="polite"></div>
               </div>
             </aside>
 
@@ -1196,7 +1196,7 @@
               <div class="card-header">
                 <div>
                   <h2 class="panel-heading">Provenance</h2>
-                  <span class="mono text-muted" style="font-size: 11px;">ord provenance --format json</span>
+                  <span class="mono text-muted text-xs">ord provenance --format json</span>
                 </div>
                 <select id="provenance-revset-select" class="compact-select" aria-label="Provenance revset">
                   <option value="main..@">main..@</option>
@@ -1227,7 +1227,7 @@
               <div class="kv-table" id="hosted-status-meta"></div>
               <div class="card-section">
                 <button type="button" class="btn btn-primary btn-full" id="hosted-toggle-sync-btn">Disable Sync (disable-sync)</button>
-                <div class="save-feedback" id="hosted-sync-feedback"></div>
+                <div class="save-feedback" id="hosted-sync-feedback" role="status" aria-live="polite"></div>
               </div>
               <div class="card-section">
                 <div class="notice-bar">
@@ -1257,7 +1257,7 @@
               <div class="card-header">
                 <div>
                   <h2 class="panel-heading">Policy Import</h2>
-                  <span class="mono text-muted" style="font-size: 11px;">ord hosted policy-import</span>
+                  <span class="mono text-muted text-xs">ord hosted policy-import</span>
                 </div>
                 <select id="hosted-release-select" class="compact-select" aria-label="Signed policy release file">
                   <option value="policy-release-v4-draft.rec">policy-release-v4-draft.rec</option>
@@ -1297,9 +1297,9 @@
           <span>Interactive browser walkthrough using simulated local fixtures — no live backend, daemon, or server is connected.</span>
         </p>
         <div class="shell-footer-links">
-          <a href="index.html">Unified Shell</a>
-          <a href="index.html#action-log">Action Log</a>
-          <a href="index.html#working-copy">Working Copy</a>
+          <a href="#working-copy">Unified Shell</a>
+          <a href="#action-log">Action Log</a>
+          <a href="#working-copy">Working Copy</a>
           <a href="HowItWorks.html">How It Works</a>
           <a href="TryIt.html">Try It</a>
           <a href="https://github.com/Ordinality-Labs/ordinality">GitHub: Ordinality-Labs/ordinality</a>
@@ -1307,16 +1307,16 @@
       </div>
     </footer>
   </div>
-  <script src="./cli-envelope.js"></script><script src="./live-announcer.js"></script><script src="./focus-manager.js"></script><script src="./aria-state.js"></script>
-  <script src="./keyboard-widgets.js"></script><script src="./command-router.js"></script>
-  <script src="./home-fixtures.js"></script>
+  <script src="./cli-envelope.js"></script><script src="./ord-cli-builders.js"></script><script src="./live-announcer.js"></script><script src="./focus-manager.js"></script><script src="./aria-state.js"></script>
+  <script src="./keyboard-widgets.js"></script><script src="./command-router-help.js"></script><script src="./command-router.js"></script>
+  <script src="./home-fixtures.js"></script><script src="./home-fixtures-auth-v2.js"></script><script src="./home-fixtures-core-sdk.js"></script>
   <script src="./hunk-patch-engine.js"></script><script src="./hunk-selection.js"></script><script src="./repo-doctor.js"></script><script src="./workbench-branches-history.js"></script><script src="./workbench-controls-cmds.js"></script><script src="./workbench-controls.js"></script>
   <script src="./home-workbench.js"></script>
   <script src="./pr-fixtures.js"></script>
   <script src="./fixtures.js"></script>
-  <script src="./repo-fixtures.js"></script><script src="./repo-fixtures-auth-v2.js"></script><script src="./repo-fixtures-core-sdk.js"></script><script src="./shell-bus.js"></script><script src="./shell-state-cache.js"></script>
-  <script src="./view-agent-controls.js"></script><script src="./view-agent-ops.js"></script><script src="./view-trust-hosted-controls.js"></script><script src="./view-trust-hosted.js"></script>
-  <script src="./cli-drawer.js"></script><script src="./resolver-receipt.js"></script><script src="./action-log-controls.js"></script><script src="./app.js"></script>
+  <script src="./repo-fixtures.js"></script><script src="./fixtures-conflict-resolver.js"></script><script src="./fixtures-git-bridge.js"></script><script src="./fixtures-offline-proofs.js"></script><script src="./fixtures-action-log.js"></script><script src="./fixtures-rehearsal.js"></script><script src="./fixtures-agent-ops.js"></script><script src="./fixtures-trust-hosted.js"></script><script src="./repo-fixtures-auth-v2.js"></script><script src="./repo-fixtures-core-sdk.js"></script><script src="./shell-bus.js"></script><script src="./shell-state-cache.js"></script>
+  <script src="./view-agent-controls.js"></script><script src="./view-agent-cli.js"></script><script src="./view-agent-events.js"></script><script src="./view-agent-ops.js"></script><script src="./view-trust-hosted-controls.js"></script><script src="./view-trust-hosted-cli.js"></script><script src="./view-trust-hosted-events.js"></script><script src="./view-trust-hosted.js"></script><script src="./view-offline-proofs-eval.js"></script><script src="./view-offline-proofs.js"></script><script src="./view-conflict-resolver.js"></script><script src="./view-git-bridge.js"></script><script src="./view-action-log.js"></script><script src="./view-rehearsal-matrix.js"></script>
+  <script src="./cli-drawer-autocomplete.js"></script><script src="./cli-drawer.js"></script><script src="./resolver-receipt.js"></script><script src="./action-log-controls.js"></script><script src="./app-view-adapters.js"></script><script src="./app.js"></script>
   <script src="./pr-workbench-comments.js"></script><script src="./pr-workbench-cli.js"></script><script src="./pr-workbench.js"></script><script src="./workbench-extensions.js"></script>
 </body>
 </html>

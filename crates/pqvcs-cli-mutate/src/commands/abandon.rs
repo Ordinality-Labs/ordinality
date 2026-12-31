@@ -5,7 +5,6 @@
 
 use std::collections::{HashMap, HashSet};
 
-use clap::Args;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -13,7 +12,7 @@ use pqvcs_kernel::history::{Change, ChangeId, ConflictOrigin, View};
 use pqvcs_kernel::store::ObjectStore;
 
 use super::integrate::{
-    dedup_preserving_order, descendants_of, descendants_of_target_cached,
+    dedup_preserving_order, descendants_of, descendants_of_target_in_repo_cached,
     ensure_no_existing_conflicts, load_change, load_change_cached, parents_tree,
     reachable_children_cached, replay_revision_with_cache, resolve_revisions, topo_sort_cached,
 };
@@ -26,16 +25,13 @@ use crate::wc::tree::TreeCache;
 use pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled;
 
 /// Arguments of `ord abandon`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct AbandonArgs {
     /// Revision(s) to abandon (default `@`).
-    #[arg(value_name = "REV")]
     pub revisions: Vec<String>,
     /// Allow abandon during an active Git operation (overrides the Git-operation guard).
-    #[arg(long)]
     pub force: bool,
     /// Show what abandon would change without modifying the repository or working copy.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
 }
 
@@ -103,7 +99,9 @@ fn compute_abandon(
 
     let all_descendants = if abandoned.len() == 1 {
         match abandoned.iter().next() {
-            Some(only) => descendants_of_target_cached(store, view, only, &mut changes)?,
+            Some(only) => {
+                descendants_of_target_in_repo_cached(repo, store, view, only, &mut changes)?
+            }
             None => HashSet::new(),
         }
     } else {
@@ -250,5 +248,50 @@ fn compute_abandon(
         created,
         summary,
         conflicted_revs,
+        preview_diff: None,
     })
+}
+
+impl clap::Args for AbandonArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::strings("revisions")
+                .num_args(0..)
+                .value_name("REV")
+                .help("Revision(s) to abandon (default `@`)"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("force")
+                .long("force")
+                .help(
+                "Allow abandon during an active Git operation (overrides the Git-operation guard)",
+            ),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("dry_run").short('n').long("dry-run").help("Show what abandon would change without modifying the repository or working copy"));
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for AbandonArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            revisions: pqvcs_cli_runtime::cli_args::take_vec(matches, "revisions")?,
+            force: pqvcs_cli_runtime::cli_args::take_flag(matches, "force"),
+            dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }

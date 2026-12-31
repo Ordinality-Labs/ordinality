@@ -1,67 +1,58 @@
-//! GitHub forge adapter backed by the `gh` CLI (`ORD_GH`).
+//! GitHub forge adapter with native HTTPS REST v3 / GraphQL transport and `gh` CLI (`ORD_GH`) fallback.
 
+mod cli_args;
+pub(crate) mod http;
 pub(crate) mod parse;
 
-use std::process::{Command, Stdio};
-
+pub(crate) use self::cli_args::build_list_args;
+use self::cli_args::{
+    build_checkout_args, build_close_args, build_create_args, build_edit_args, build_enqueue_args,
+    build_graphql_reply_args, build_graphql_thread_state_args, build_merge_args, build_ready_args,
+    build_reopen_args, build_reply_thread_args, build_resolve_thread_args, build_review_args,
+};
 use self::parse::{
     parse_pr_checks, parse_pr_list, parse_pr_review_threads_json, parse_pr_reviews_view_json,
     parse_pr_status_json, parse_pr_view, parse_pr_view_json,
 };
 use crate::error::CliError;
+use crate::forge::auth::{resolve_auth, ForgeAuth};
+use crate::forge::runner::{run_forge_command, run_forge_command_in_dir, GH_SPEC};
 use crate::forge::{
     require_planned_op_capability, validate_branch_name, validate_handle, validate_label_name,
     validate_line_number, validate_list_state, validate_milestone, validate_numeric_id,
     validate_pr_number, validate_review_path, validate_thread_id, ChangeRequestSummary,
     ChangeRequestView, CheckStatus, CloseChangeRequest, CreateChangeRequest, EditChangeRequest,
     ForgeAdapter, ForgeCapabilities, ForgeKind, ForgeStatus, ForgeTarget, ListChangeRequestFilters,
-    MergeMethod, MergeRequestOptions, PlannedForgeOp, ReadyChangeRequest, ReopenChangeRequest,
-    ResolveThreadRequest, ReviewAction, ReviewFeedback, ReviewRequest, ThreadReplyRequest,
+    MergeRequestOptions, PlannedForgeOp, ReadyChangeRequest, ReopenChangeRequest,
+    ResolveThreadRequest, ReviewFeedback, ReviewRequest, ThreadReplyRequest,
 };
 
 /// Environment variable overriding the `gh` executable (used in tests and custom installs).
 pub(crate) const GH_ENV: &str = "ORD_GH";
 
 const GITHUB_REVIEW_THREADS_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){nodes{id isResolved path line originalLine comments(first:100){nodes{id author{login} body createdAt}}}}}}}";
-const GITHUB_REPLY_THREAD_MUTATION: &str = "mutation($threadId:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$threadId,body:$body}){comment{id}}}";
-const GITHUB_RESOLVE_THREAD_MUTATION: &str = "mutation($threadId:ID!){resolveReviewThread(input:{threadId:$threadId}){thread{id isResolved}}}";
-const GITHUB_UNRESOLVE_THREAD_MUTATION: &str = "mutation($threadId:ID!){unresolveReviewThread(input:{threadId:$threadId}){thread{id isResolved}}}";
-const GITHUB_ENQUEUE_PR_MUTATION: &str = "mutation($pullRequestId:ID!){enqueuePullRequest(input:{pullRequestId:$pullRequestId}){mergeQueueEntry{id state position}}}";
+pub(super) const GITHUB_REPLY_THREAD_MUTATION: &str = "mutation($threadId:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$threadId,body:$body}){comment{id}}}";
+pub(super) const GITHUB_RESOLVE_THREAD_MUTATION: &str = "mutation($threadId:ID!){resolveReviewThread(input:{threadId:$threadId}){thread{id isResolved}}}";
+pub(super) const GITHUB_UNRESOLVE_THREAD_MUTATION: &str = "mutation($threadId:ID!){unresolveReviewThread(input:{threadId:$threadId}){thread{id isResolved}}}";
+pub(super) const GITHUB_ENQUEUE_PR_MUTATION: &str = "mutation($pullRequestId:ID!){enqueuePullRequest(input:{pullRequestId:$pullRequestId}){mergeQueueEntry{id state position}}}";
 
-/// GitHub adapter delegating to `gh` with interactive prompts disabled.
+/// GitHub adapter using native HTTPS REST/GraphQL when credentials are available,
+/// falling back to the `gh` CLI with interactive prompts disabled.
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct GitHubAdapter;
 
 impl GitHubAdapter {
+    fn native_auth(target: &ForgeTarget) -> Option<ForgeAuth> {
+        resolve_auth(ForgeKind::GitHub, http::host_for(target))
+    }
+
     fn run(&self, args: &[String]) -> Result<String, CliError> {
-        let exe = crate::env::var_os(GH_ENV).unwrap_or_else(|| "gh".into());
-        let mut command = Command::new(exe);
-        command
-            .args(args)
-            .env("GH_PROMPT_DISABLED", "1")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        crate::env::apply_to_command(&mut command);
-        let output = command.output().map_err(|error| {
-            CliError::Forge(format!(
-                "gh could not be started: {}",
-                crate::display::escape(error.to_string().as_bytes())
-            ))
-        })?;
-        if !output.status.success() {
-            return Err(crate::forge::format_forge_command_failure(
-                "gh",
-                output.status,
-                &output.stderr,
-            ));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        run_forge_command(&GH_SPEC, args)
     }
 }
 
 impl ForgeAdapter for GitHubAdapter {
-    fn capabilities(&self) -> ForgeCapabilities {
+    fn capabilities(&self, _target: &ForgeTarget) -> ForgeCapabilities {
         ForgeCapabilities::full()
     }
 
@@ -75,6 +66,9 @@ impl ForgeAdapter for GitHubAdapter {
         target.validate()?;
         validate_list_state(state)?;
         filters.validate()?;
+        if let Some(auth) = Self::native_auth(target) {
+            return http::list(target, &auth, state, limit, filters);
+        }
         let args = build_list_args(target, state, limit, filters);
         let stdout = self.run(&args)?;
         parse_pr_list(&stdout)
@@ -89,6 +83,17 @@ impl ForgeAdapter for GitHubAdapter {
         target.validate()?;
         validate_branch_name(head_ref)?;
         validate_list_state(state)?;
+        if let Some(auth) = Self::native_auth(target) {
+            let filters = ListChangeRequestFilters {
+                head: Some(head_ref.to_owned()),
+                ..Default::default()
+            };
+            let items = http::list(target, &auth, state, 100, &filters)?;
+            return Ok(items
+                .into_iter()
+                .filter(|item| item.head_ref == head_ref)
+                .collect());
+        }
         let repo = target.repo_arg();
         let args = vec![
             "pr".to_owned(),
@@ -117,6 +122,9 @@ impl ForgeAdapter for GitHubAdapter {
     fn view(&self, target: &ForgeTarget, number: u64) -> Result<ChangeRequestView, CliError> {
         target.validate()?;
         validate_pr_number(number)?;
+        if let Some(auth) = Self::native_auth(target) {
+            return http::view(target, &auth, number);
+        }
         let repo = target.repo_arg();
         let args = vec![
             "pr".to_owned(),
@@ -137,6 +145,9 @@ impl ForgeAdapter for GitHubAdapter {
     fn diff(&self, target: &ForgeTarget, number: u64) -> Result<String, CliError> {
         target.validate()?;
         validate_pr_number(number)?;
+        if let Some(auth) = Self::native_auth(target) {
+            return http::diff(target, &auth, number);
+        }
         let args = vec![
             "pr".to_owned(),
             "diff".to_owned(),
@@ -147,11 +158,19 @@ impl ForgeAdapter for GitHubAdapter {
         self.run(&args)
     }
 
-    fn checkout(&self, target: &ForgeTarget, number: u64) -> Result<(), CliError> {
+    fn checkout(
+        &self,
+        target: &ForgeTarget,
+        number: u64,
+        working_dir: Option<&std::path::Path>,
+    ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(number)?;
-        let args = build_checkout_args(target, number);
-        let _ = self.run(&args)?;
+        if let Some(auth) = Self::native_auth(target) {
+            return http::checkout(target, &auth, number, working_dir);
+        }
+        let _ =
+            run_forge_command_in_dir(&GH_SPEC, &build_checkout_args(target, number), working_dir)?;
         Ok(())
     }
 
@@ -163,6 +182,9 @@ impl ForgeAdapter for GitHubAdapter {
     ) -> Result<Vec<CheckStatus>, CliError> {
         target.validate()?;
         validate_pr_number(number)?;
+        if let Some(auth) = Self::native_auth(target) {
+            return http::checks(target, &auth, number, required_only);
+        }
         let mut args = vec![
             "pr".to_owned(),
             "checks".to_owned(),
@@ -186,12 +208,15 @@ impl ForgeAdapter for GitHubAdapter {
         &self,
         target: &ForgeTarget,
         request: &CreateChangeRequest,
-        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+        approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<ChangeRequestView, CliError> {
         target.validate()?;
         validate_branch_name(&request.base_ref)?;
         validate_branch_name(&request.head_ref)?;
         validate_create_metadata(request)?;
+        if let Some(auth) = Self::native_auth(target) {
+            return http::create(target, &auth, request, approval);
+        }
         let args = build_create_args(target, request);
         let stdout = self.run(&args)?;
         let trimmed = stdout.trim();
@@ -228,7 +253,7 @@ impl ForgeAdapter for GitHubAdapter {
         &self,
         target: &ForgeTarget,
         request: &EditChangeRequest,
-        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+        approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<ChangeRequestView, CliError> {
         target.validate()?;
         validate_pr_number(request.number)?;
@@ -239,6 +264,9 @@ impl ForgeAdapter for GitHubAdapter {
             validate_label_name(label)?;
         }
         validate_edit_metadata(request)?;
+        if let Some(auth) = Self::native_auth(target) {
+            return http::edit(target, &auth, request, approval);
+        }
         let args = build_edit_args(target, request);
         let stdout = self.run(&args)?;
         let trimmed = stdout.trim();
@@ -270,10 +298,13 @@ impl ForgeAdapter for GitHubAdapter {
         &self,
         target: &ForgeTarget,
         request: &CloseChangeRequest,
-        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+        approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(request.number)?;
+        if let Some(auth) = Self::native_auth(target) {
+            return http::close(target, &auth, request, approval);
+        }
         let args = build_close_args(target, request);
         let _ = self.run(&args)?;
         Ok(())
@@ -283,10 +314,13 @@ impl ForgeAdapter for GitHubAdapter {
         &self,
         target: &ForgeTarget,
         request: &ReopenChangeRequest,
-        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+        approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(request.number)?;
+        if let Some(auth) = Self::native_auth(target) {
+            return http::reopen(target, &auth, request, approval);
+        }
         let args = build_reopen_args(target, request);
         let _ = self.run(&args)?;
         Ok(())
@@ -296,10 +330,13 @@ impl ForgeAdapter for GitHubAdapter {
         &self,
         target: &ForgeTarget,
         request: &ReadyChangeRequest,
-        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+        approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(request.number)?;
+        if let Some(auth) = Self::native_auth(target) {
+            return http::ready(target, &auth, request, approval);
+        }
         let args = build_ready_args(target, request);
         let _ = self.run(&args)?;
         Ok(())
@@ -313,6 +350,9 @@ impl ForgeAdapter for GitHubAdapter {
         target.validate()?;
         if let Some(branch) = current_branch {
             validate_branch_name(branch)?;
+        }
+        if let Some(auth) = Self::native_auth(target) {
+            return http::status(target, &auth, current_branch);
         }
         let args = vec![
             "pr".to_owned(),
@@ -340,7 +380,7 @@ impl ForgeAdapter for GitHubAdapter {
         &self,
         target: &ForgeTarget,
         request: &ReviewRequest,
-        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+        approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(request.number)?;
@@ -358,6 +398,9 @@ impl ForgeAdapter for GitHubAdapter {
         }
         if let Some(id) = request.unresolve.as_deref() {
             validate_thread_id(id)?;
+        }
+        if let Some(auth) = Self::native_auth(target) {
+            return http::review(target, &auth, request, approval);
         }
         if request.reply_to.is_some() || request.resolve.is_some() || request.unresolve.is_some() {
             if let Some(thread_id) = request.reply_to.as_deref() {
@@ -386,6 +429,9 @@ impl ForgeAdapter for GitHubAdapter {
     fn reviews(&self, target: &ForgeTarget, number: u64) -> Result<ReviewFeedback, CliError> {
         target.validate()?;
         validate_pr_number(number)?;
+        if let Some(auth) = Self::native_auth(target) {
+            return http::reviews(target, &auth, number);
+        }
         let view_args = vec![
             "pr".to_owned(),
             "view".to_owned(),
@@ -432,7 +478,7 @@ impl ForgeAdapter for GitHubAdapter {
         &self,
         target: &ForgeTarget,
         request: &ThreadReplyRequest,
-        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+        approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(request.number)?;
@@ -441,6 +487,9 @@ impl ForgeAdapter for GitHubAdapter {
             return Err(CliError::Forge(
                 "reply requires a non-empty --body <TEXT>".to_owned(),
             ));
+        }
+        if let Some(auth) = Self::native_auth(target) {
+            return http::reply_thread(target, &auth, request, approval);
         }
         let args = build_reply_thread_args(target, request);
         let _ = self.run(&args)?;
@@ -451,11 +500,14 @@ impl ForgeAdapter for GitHubAdapter {
         &self,
         target: &ForgeTarget,
         request: &ResolveThreadRequest,
-        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+        approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(request.number)?;
         validate_thread_id(&request.thread_id)?;
+        if let Some(auth) = Self::native_auth(target) {
+            return http::set_thread_resolved(target, &auth, request, approval);
+        }
         let args = build_resolve_thread_args(target, request);
         let _ = self.run(&args)?;
         Ok(())
@@ -463,6 +515,9 @@ impl ForgeAdapter for GitHubAdapter {
 
     fn check_logs(&self, target: &ForgeTarget, check: &CheckStatus) -> Result<String, CliError> {
         target.validate()?;
+        if let Some(auth) = Self::native_auth(target) {
+            return http::check_logs(target, &auth, check);
+        }
         if let Some(run_id) = check.run_id.as_deref() {
             validate_numeric_id("run", run_id)?;
             let mut args = vec![
@@ -500,10 +555,13 @@ impl ForgeAdapter for GitHubAdapter {
         &self,
         target: &ForgeTarget,
         options: &MergeRequestOptions,
-        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+        approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(options.number)?;
+        if let Some(auth) = Self::native_auth(target) {
+            return http::merge(target, &auth, options, approval);
+        }
         if options.queue {
             let id_args = vec![
                 "pr".to_owned(),
@@ -537,7 +595,7 @@ impl ForgeAdapter for GitHubAdapter {
         target: &ForgeTarget,
         op: PlannedForgeOp<'_>,
     ) -> Result<Vec<String>, CliError> {
-        require_planned_op_capability(ForgeKind::GitHub, self.capabilities(), &op)?;
+        require_planned_op_capability(ForgeKind::GitHub, self.capabilities(target), &op)?;
         let mut argv = vec!["gh".to_owned()];
         argv.extend(match op {
             PlannedForgeOp::Create(req) => build_create_args(target, req),
@@ -590,394 +648,6 @@ fn validate_edit_metadata(request: &EditChangeRequest) -> Result<(), CliError> {
         validate_milestone(m)?;
     }
     Ok(())
-}
-
-pub(crate) fn build_list_args(
-    target: &ForgeTarget,
-    state: &str,
-    limit: usize,
-    filters: &ListChangeRequestFilters,
-) -> Vec<String> {
-    let mut args = vec![
-        "pr".to_owned(),
-        "list".to_owned(),
-        "--repo".to_owned(),
-        target.repo_arg(),
-        "--state".to_owned(),
-        state.to_owned(),
-        "--limit".to_owned(),
-        limit.to_string(),
-    ];
-    if let Some(author) = filters.author.as_deref() {
-        args.push("--author".to_owned());
-        args.push(author.to_owned());
-    }
-    if let Some(assignee) = filters.assignee.as_deref() {
-        args.push("--assignee".to_owned());
-        args.push(assignee.to_owned());
-    }
-    for label in &filters.labels {
-        args.push("--label".to_owned());
-        args.push(label.clone());
-    }
-    if let Some(base) = filters.base.as_deref() {
-        args.push("--base".to_owned());
-        args.push(base.to_owned());
-    }
-    if let Some(head) = filters.head.as_deref() {
-        args.push("--head".to_owned());
-        args.push(head.to_owned());
-    }
-    if filters.draft {
-        args.push("--draft".to_owned());
-    }
-    if let Some(search) = filters.search.as_deref() {
-        args.push("--search".to_owned());
-        args.push(search.to_owned());
-    }
-    args.extend([
-        "--json".to_owned(),
-        "number,title,state,author,baseRefName,headRefName,headRefOid,url,body".to_owned(),
-        "--jq".to_owned(),
-        r#".[] | [.number, (.title // ""), (.state // ""), (.author.login // ""), (.baseRefName // ""), (.headRefName // ""), (.headRefOid // ""), (.url // ""), (.body // "")] | @tsv"#.to_owned(),
-    ]);
-    args
-}
-
-fn build_create_args(target: &ForgeTarget, request: &CreateChangeRequest) -> Vec<String> {
-    let mut args = vec![
-        "pr".to_owned(),
-        "create".to_owned(),
-        "--repo".to_owned(),
-        target.repo_arg(),
-        "--base".to_owned(),
-        request.base_ref.clone(),
-        "--head".to_owned(),
-        request.head_ref.clone(),
-        "--title".to_owned(),
-        request.title.clone(),
-        "--body".to_owned(),
-        request.body.clone(),
-    ];
-    if request.draft {
-        args.push("--draft".to_owned());
-    }
-    for reviewer in &request.reviewers {
-        args.push("--reviewer".to_owned());
-        args.push(reviewer.clone());
-    }
-    for assignee in &request.assignees {
-        args.push("--assignee".to_owned());
-        args.push(assignee.clone());
-    }
-    for label in &request.labels {
-        args.push("--label".to_owned());
-        args.push(label.clone());
-    }
-    if let Some(milestone) = request.milestone.as_deref() {
-        args.push("--milestone".to_owned());
-        args.push(milestone.to_owned());
-    }
-    if request.fill {
-        args.push("--fill".to_owned());
-    }
-    if request.web {
-        args.push("--web".to_owned());
-    }
-    args
-}
-
-fn build_edit_args(target: &ForgeTarget, request: &EditChangeRequest) -> Vec<String> {
-    let mut args = vec![
-        "pr".to_owned(),
-        "edit".to_owned(),
-        request.number.to_string(),
-        "--repo".to_owned(),
-        target.repo_arg(),
-    ];
-    if let Some(base) = request.base_ref.as_deref() {
-        args.push("--base".to_owned());
-        args.push(base.to_owned());
-    }
-    if let Some(title) = request.title.as_deref() {
-        args.push("--title".to_owned());
-        args.push(title.to_owned());
-    }
-    if let Some(body) = request.body.as_deref() {
-        args.push("--body".to_owned());
-        args.push(body.to_owned());
-    }
-    for label in &request.add_labels {
-        args.push("--add-label".to_owned());
-        args.push(label.clone());
-    }
-    for label in &request.remove_labels {
-        args.push("--remove-label".to_owned());
-        args.push(label.clone());
-    }
-    for reviewer in &request.add_reviewers {
-        args.push("--add-reviewer".to_owned());
-        args.push(reviewer.clone());
-    }
-    for reviewer in &request.remove_reviewers {
-        args.push("--remove-reviewer".to_owned());
-        args.push(reviewer.clone());
-    }
-    for assignee in &request.add_assignees {
-        args.push("--add-assignee".to_owned());
-        args.push(assignee.clone());
-    }
-    for assignee in &request.remove_assignees {
-        args.push("--remove-assignee".to_owned());
-        args.push(assignee.clone());
-    }
-    if let Some(milestone) = request.milestone.as_deref() {
-        args.push("--milestone".to_owned());
-        args.push(milestone.to_owned());
-    }
-    if request.web {
-        args.push("--web".to_owned());
-    }
-    args
-}
-
-fn build_checkout_args(target: &ForgeTarget, number: u64) -> Vec<String> {
-    vec![
-        "pr".to_owned(),
-        "checkout".to_owned(),
-        number.to_string(),
-        "--repo".to_owned(),
-        target.repo_arg(),
-    ]
-}
-
-fn build_close_args(target: &ForgeTarget, request: &CloseChangeRequest) -> Vec<String> {
-    let mut args = vec![
-        "pr".to_owned(),
-        "close".to_owned(),
-        request.number.to_string(),
-        "--repo".to_owned(),
-        target.repo_arg(),
-    ];
-    if let Some(comment) = request.comment.as_deref().filter(|c| !c.is_empty()) {
-        args.push("--comment".to_owned());
-        args.push(comment.to_owned());
-    }
-    if request.delete_branch {
-        args.push("--delete-branch".to_owned());
-    }
-    args
-}
-
-fn build_reopen_args(target: &ForgeTarget, request: &ReopenChangeRequest) -> Vec<String> {
-    let mut args = vec![
-        "pr".to_owned(),
-        "reopen".to_owned(),
-        request.number.to_string(),
-        "--repo".to_owned(),
-        target.repo_arg(),
-    ];
-    if let Some(comment) = request.comment.as_deref().filter(|c| !c.is_empty()) {
-        args.push("--comment".to_owned());
-        args.push(comment.to_owned());
-    }
-    args
-}
-
-fn build_ready_args(target: &ForgeTarget, request: &ReadyChangeRequest) -> Vec<String> {
-    let mut args = vec![
-        "pr".to_owned(),
-        "ready".to_owned(),
-        request.number.to_string(),
-        "--repo".to_owned(),
-        target.repo_arg(),
-    ];
-    if request.undo {
-        args.push("--undo".to_owned());
-    }
-    args
-}
-
-fn build_graphql_reply_args(target: &ForgeTarget, thread_id: &str, body: &str) -> Vec<String> {
-    let mut args = vec!["api".to_owned()];
-    if let Some(host) = target.host.as_deref() {
-        args.push("--hostname".to_owned());
-        args.push(host.to_owned());
-    }
-    args.extend([
-        "graphql".to_owned(),
-        "-f".to_owned(),
-        format!("query={GITHUB_REPLY_THREAD_MUTATION}"),
-        "-f".to_owned(),
-        format!("threadId={thread_id}"),
-        "-f".to_owned(),
-        format!("body={body}"),
-    ]);
-    args
-}
-
-fn build_graphql_thread_state_args(
-    target: &ForgeTarget,
-    thread_id: &str,
-    resolve: bool,
-) -> Vec<String> {
-    let mut args = vec!["api".to_owned()];
-    if let Some(host) = target.host.as_deref() {
-        args.push("--hostname".to_owned());
-        args.push(host.to_owned());
-    }
-    let mutation = if resolve {
-        GITHUB_RESOLVE_THREAD_MUTATION
-    } else {
-        GITHUB_UNRESOLVE_THREAD_MUTATION
-    };
-    args.extend([
-        "graphql".to_owned(),
-        "-f".to_owned(),
-        format!("query={mutation}"),
-        "-f".to_owned(),
-        format!("threadId={thread_id}"),
-    ]);
-    args
-}
-
-fn build_enqueue_args(target: &ForgeTarget, pull_request_id: &str) -> Vec<String> {
-    let mut args = vec!["api".to_owned()];
-    if let Some(host) = target.host.as_deref() {
-        args.push("--hostname".to_owned());
-        args.push(host.to_owned());
-    }
-    args.extend([
-        "graphql".to_owned(),
-        "-f".to_owned(),
-        format!("query={GITHUB_ENQUEUE_PR_MUTATION}"),
-        "-f".to_owned(),
-        format!("pullRequestId={pull_request_id}"),
-    ]);
-    args
-}
-
-fn build_review_args(target: &ForgeTarget, request: &ReviewRequest) -> Vec<String> {
-    if let Some(thread_id) = request.reply_to.as_deref() {
-        return build_graphql_reply_args(
-            target,
-            thread_id,
-            request.body.as_deref().unwrap_or_default(),
-        );
-    }
-    if let Some(thread_id) = request.resolve.as_deref() {
-        return build_graphql_thread_state_args(target, thread_id, true);
-    }
-    if let Some(thread_id) = request.unresolve.as_deref() {
-        return build_graphql_thread_state_args(target, thread_id, false);
-    }
-    if let (Some(path), Some(line)) = (request.path.as_deref(), request.line) {
-        let mut args = vec!["api".to_owned()];
-        if let Some(host) = target.host.as_deref() {
-            args.push("--hostname".to_owned());
-            args.push(host.to_owned());
-        }
-        let event = match request.action {
-            ReviewAction::Approve => "APPROVE",
-            ReviewAction::Comment => "COMMENT",
-            ReviewAction::RequestChanges => "REQUEST_CHANGES",
-        };
-        let body = request.body.as_deref().unwrap_or_default();
-        args.extend([
-            format!("repos/{}/pulls/{}/reviews", target.repo, request.number),
-            "--method".to_owned(),
-            "POST".to_owned(),
-            "-f".to_owned(),
-            format!("event={event}"),
-            "-f".to_owned(),
-            format!("comments[][path]={path}"),
-            "-F".to_owned(),
-            format!("comments[][line]={line}"),
-            "-f".to_owned(),
-            "comments[][side]=RIGHT".to_owned(),
-            "-f".to_owned(),
-            format!("comments[][body]={body}"),
-        ]);
-        return args;
-    }
-
-    let mut args = vec![
-        "pr".to_owned(),
-        "review".to_owned(),
-        request.number.to_string(),
-        "--repo".to_owned(),
-        target.repo_arg(),
-    ];
-    match request.action {
-        ReviewAction::Approve => args.push("--approve".to_owned()),
-        ReviewAction::Comment => args.push("--comment".to_owned()),
-        ReviewAction::RequestChanges => args.push("--request-changes".to_owned()),
-    }
-    if let Some(body) = request.body.as_deref().filter(|b| !b.is_empty()) {
-        args.push("--body".to_owned());
-        args.push(body.to_owned());
-    }
-    args
-}
-
-fn build_merge_args(target: &ForgeTarget, options: &MergeRequestOptions) -> Vec<String> {
-    if options.queue {
-        return build_enqueue_args(target, &format!("<PR#{}>", options.number));
-    }
-    let mut args = vec![
-        "pr".to_owned(),
-        "merge".to_owned(),
-        options.number.to_string(),
-        "--repo".to_owned(),
-        target.repo_arg(),
-    ];
-    match options.method {
-        MergeMethod::Merge => args.push("--merge".to_owned()),
-        MergeMethod::Squash => args.push("--squash".to_owned()),
-        MergeMethod::Rebase => args.push("--rebase".to_owned()),
-    }
-    if options.delete_branch {
-        args.push("--delete-branch".to_owned());
-    }
-    if options.auto {
-        args.push("--auto".to_owned());
-    }
-    args
-}
-
-fn build_graphql_prefix(target: &ForgeTarget, query: &str) -> Vec<String> {
-    let mut args = vec!["api".to_owned()];
-    if let Some(host) = target.host.as_deref() {
-        args.extend(["--hostname".to_owned(), host.to_owned()]);
-    }
-    args.extend([
-        "graphql".to_owned(),
-        "-f".to_owned(),
-        format!("query={query}"),
-    ]);
-    args
-}
-
-fn build_reply_thread_args(target: &ForgeTarget, request: &ThreadReplyRequest) -> Vec<String> {
-    let mut args = build_graphql_prefix(target, GITHUB_REPLY_THREAD_MUTATION);
-    args.extend([
-        "-f".to_owned(),
-        format!("threadId={}", request.thread_id),
-        "-f".to_owned(),
-        format!("body={}", request.body),
-    ]);
-    args
-}
-
-fn build_resolve_thread_args(target: &ForgeTarget, request: &ResolveThreadRequest) -> Vec<String> {
-    let mutation = if request.resolved {
-        GITHUB_RESOLVE_THREAD_MUTATION
-    } else {
-        GITHUB_UNRESOLVE_THREAD_MUTATION
-    };
-    let mut args = build_graphql_prefix(target, mutation);
-    args.extend(["-f".to_owned(), format!("threadId={}", request.thread_id)]);
-    args
 }
 
 pub(crate) fn extract_trailing_number(text: &str) -> Option<u64> {

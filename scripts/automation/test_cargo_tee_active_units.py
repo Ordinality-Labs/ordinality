@@ -41,12 +41,12 @@ class CargoTeeActiveUnitsTest(unittest.TestCase):
             with Path(os.environ["STUB_CARGO_LOG"]).open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(args) + "\\n")
 
-            if args[:1] == ["metadata"]:
+            if "metadata" in args:
                 print(json.dumps({"packages": [{"name": "pqvcs-kernel"}]}))
                 sys.stderr.write("metadata stderr\\n")
                 raise SystemExit(int(os.environ.get("STUB_EXIT_CODE", "0")))
 
-            if args[:1] == ["test"]:
+            if "test" in args:
                 records = [
                     {
                         "reason": "compiler-artifact",
@@ -83,21 +83,26 @@ class CargoTeeActiveUnitsTest(unittest.TestCase):
         base_env["ORD_ACTIVE_UNITS_FILE"] = str(units_file)
         base_env.pop("STUB_EXIT_CODE", None)
 
-        # 1. `metadata` forwards directly without creating/writing active-units file.
-        meta_proc = subprocess.run(
-            [*cmd_prefix, "metadata", "--format-version", "1"],
-            env=base_env,
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(meta_proc.returncode, 0, meta_proc.stderr)
-        self.assertEqual(json.loads(meta_proc.stdout)["packages"][0]["name"], "pqvcs-kernel")
-        self.assertIn("metadata stderr", meta_proc.stderr)
-        self.assertFalse(units_file.exists(), f"{label}: metadata must not write active-units file")
+        # 1. `metadata` (bare or after leading global flags) forwards directly without writing active-units file.
+        for meta_args in (
+            ["metadata", "--format-version", "1"],
+            ["--color=auto", "metadata", "--format-version=1"],
+            ["--color", "always", "metadata", "--format-version=1"],
+        ):
+            meta_proc = subprocess.run(
+                [*cmd_prefix, *meta_args],
+                env=base_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(meta_proc.returncode, 0, meta_proc.stderr)
+            self.assertEqual(json.loads(meta_proc.stdout)["packages"][0]["name"], "pqvcs-kernel")
+            self.assertIn("metadata stderr", meta_proc.stderr)
+            self.assertFalse(units_file.exists(), f"{label}: metadata must not write active-units file")
 
-        # 2. `test` streams stdout verbatim, appends JSONL, preserves stderr, and returns 0.
+        # 2. `test` (including after leading `--color=auto` emitted by cargo-nextest) streams stdout verbatim and appends JSONL.
         test_proc = subprocess.run(
-            [*cmd_prefix, "test", "--no-run", "--message-format", "json-render-diagnostics"],
+            [*cmd_prefix, "--color=auto", "test", "--no-run", "--message-format", "json-render-diagnostics"],
             env=base_env,
             capture_output=True,
             text=True,
@@ -116,10 +121,10 @@ class CargoTeeActiveUnitsTest(unittest.TestCase):
             ["compiler-artifact", "build-script-executed", "build-finished"],
         )
 
-        # 3. Non-zero exit code from `cargo test` is preserved across the tee pipe.
+        # 3. Non-zero exit code from `cargo test` (with separate `--color always` flag) is preserved across the tee pipe.
         fail_env = dict(base_env, STUB_EXIT_CODE="101")
         fail_proc = subprocess.run(
-            [*cmd_prefix, "test", "--no-run", "--message-format", "json-render-diagnostics"],
+            [*cmd_prefix, "--color", "always", "test", "--no-run", "--message-format", "json-render-diagnostics"],
             env=fail_env,
             capture_output=True,
             text=True,
@@ -175,12 +180,23 @@ class CargoTeeActiveUnitsTest(unittest.TestCase):
     def test_posix_shell_tee_wrapper_streams_appends_and_propagates_exit_code(self) -> None:
         self._verify_wrapper([str(TEE_SH)], "sh")
 
+    @unittest.skipUnless(
+        os.name != "nt" and shutil.which("bash") is not None,
+        "scripts/cargo-tee-active-units.sh requires POSIX bash",
+    )
+    def test_posix_shell_tee_wrapper_records_nextest_color_prefixed_test(self) -> None:
+        self._verify_wrapper([str(TEE_SH)], "sh-color")
+        calls = [json.loads(line) for line in (self.tmp_root / "cargo-calls.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(calls[1], ["--color=auto", "metadata", "--format-version=1"])
+        self.assertEqual(calls[3][:2], ["--color=auto", "test"])
+        self.assertEqual(calls[4][:3], ["--color", "always", "test"])
+
     def test_windows_cmd_wrapper_contract(self) -> None:
         text = TEE_CMD.read_text(encoding="utf-8")
         self.assertIn("ORD_REAL_CARGO", text)
         self.assertIn("ORD_ACTIVE_UNITS_FILE", text)
         self.assertIn("cargo_tee_active_units.py", text)
-        self.assertIn('if not "%~1"=="test"', text)
+        self.assertNotIn('if not "%~1"=="test"', text)
         self.assertIn("exit /b %ERRORLEVEL%", text)
 
 

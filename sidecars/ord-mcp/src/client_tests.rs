@@ -39,3 +39,24 @@ fn debug_redacts_agent_key() {
     assert!(debug_str.contains("[REDACTED]"));
     assert!(!debug_str.contains("super-secret-agent-key-value"));
 }
+
+#[test]
+fn with_repo_dir_overrides_directory_and_preserves_client_settings() {
+    let base = OrdClient::new(
+        PathBuf::from("/usr/bin/ord"),
+        PathBuf::from("/repo/primary"),
+        "12s".to_owned(),
+    )
+    .with_agent_env(Some("run-42".to_owned()), Some("secret-key".to_owned()))
+    .with_max_stdout_bytes(4096);
+
+    let scoped = base.clone().with_repo_dir(PathBuf::from("/repo/ws-2"));
+    assert_eq!(base.repo_dir(), PathBuf::from("/repo/primary"));
+    assert_eq!(scoped.repo_dir(), PathBuf::from("/repo/ws-2"));
+    let debug_str = format!("{scoped:?}");
+    assert!(debug_str.contains("12s"));
+    assert!(debug_str.contains("run-42"));
+    assert!(debug_str.contains("[REDACTED]"));
+    assert!(debug_str.contains("4096"));
+    assert!(!debug_str.contains("secret-key"));
+}

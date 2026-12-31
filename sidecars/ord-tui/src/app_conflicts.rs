@@ -1,7 +1,5 @@
 //! Conflict hunk navigation, resolution pickers, and worker response handlers for `Tab::Conflicts`.
 
-use crossterm::event::KeyCode;
-
 use crate::app::App;
 use crate::client::ClientError;
 use crate::modal::{
@@ -23,18 +21,6 @@ fn append_wc_change_lines(lines: &mut Vec<String>, changes: &[UndoFilePlan]) {
 }
 
 impl App {
-    pub(crate) fn handle_conflicts_tab_key(&mut self, code: KeyCode) -> bool {
-        match code {
-            KeyCode::Char('h') => self.open_resolve_hunk_take_picker(),
-            KeyCode::Char('n') => self.select_next_conflict_hunk(),
-            KeyCode::Char('N') => self.select_prev_conflict_hunk(),
-            KeyCode::Char('t') => self.open_resolve_take_picker(),
-            KeyCode::Char('m') => self.preview_resolve_mark_resolved(),
-            _ => return false,
-        }
-        true
-    }
-
     pub(crate) fn select_next_conflict_hunk(&mut self) {
         let count = self
             .conflict_preview

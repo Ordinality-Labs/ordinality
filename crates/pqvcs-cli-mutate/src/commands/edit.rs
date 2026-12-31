@@ -5,7 +5,6 @@
 
 use std::collections::{HashMap, HashSet};
 
-use clap::Args;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -13,7 +12,7 @@ use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::store::ObjectStore;
 
 use super::integrate::{
-    dedup_preserving_order, descendants_of_target_cached, load_change, load_change_cached,
+    dedup_preserving_order, descendants_of_target_in_repo_cached, load_change, load_change_cached,
     replay_revision_with_cache, resolve_single, rev_prefix, topo_sort_cached,
 };
 use super::log::{device_key, RepoRevsetContext};
@@ -29,22 +28,17 @@ use crate::wc::tree::TreeCache;
 use pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled;
 
 /// Arguments of `ord edit`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct EditArgs {
     /// Revision (or revset resolving to one revision) to edit directly in place.
-    #[arg(value_name = "REV")]
     pub target: String,
     /// Carry unsaved working-copy edits into the target revision.
-    #[arg(long, conflicts_with = "discard")]
     pub carry: bool,
     /// Discard unsaved working-copy edits into an unreferenced snapshot revision and edit cleanly.
-    #[arg(long, conflicts_with = "carry")]
     pub discard: bool,
     /// Preview planned working-copy changes without mutating `.ord/`, `.git/`, or the working copy.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Allow editing an immutable revision or editing during an active Git merge/rebase.
-    #[arg(short = 'f', long)]
     pub force: bool,
 }
 
@@ -90,6 +84,7 @@ pub fn edit(args: &EditArgs, ctx: &RunContext) -> Result<(), CliError> {
 /// (referenced by a branch, a tag, or at least one strict descendant in `view`)
 /// rather than being an unanchored leaf working-copy child.
 pub(crate) fn is_in_place_revision(
+    repo: &Repo,
     store: &dyn ObjectStore,
     view: &View,
     active_wc: &ObjectId,
@@ -99,9 +94,11 @@ pub(crate) fn is_in_place_revision(
     {
         return Ok(true);
     }
-    let mut changes = HashMap::new();
-    let descendants = descendants_of_target_cached(store, view, active_wc, &mut changes)?;
-    Ok(!descendants.is_empty())
+    if pqvcs_cli_core::commit_graph::all_view_roots_equal(view, active_wc) {
+        return Ok(false);
+    }
+    let mut graph = pqvcs_cli_core::commit_graph::CommitGraphCache::load(repo);
+    graph.has_strict_descendants(store, view, active_wc, None)
 }
 
 /// Refuses in-place editing of an immutable or protected revision matched by
@@ -180,7 +177,7 @@ pub(crate) fn stage_in_place_edit(
 
     let mut changes: HashMap<ObjectId, Change> = HashMap::new();
     let mut descendants =
-        descendants_of_target_cached(store, view, &plan.target_rev, &mut changes)?;
+        descendants_of_target_in_repo_cached(repo, store, view, &plan.target_rev, &mut changes)?;
     descendants.remove(active_wc);
 
     let mut rewritten: HashMap<ObjectId, ObjectId> =
@@ -301,4 +298,54 @@ pub(crate) fn refuse_branch_checked_out_elsewhere(
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests;
+
+impl clap::Args for EditArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("target")
+                .required(true)
+                .value_name("REV")
+                .help("Revision (or revset resolving to one revision) to edit directly in place"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("carry")
+                .long("carry")
+                .conflicts_with("discard")
+                .help("Carry unsaved working-copy edits into the target revision"),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("discard").long("discard").conflicts_with("carry").help("Discard unsaved working-copy edits into an unreferenced snapshot revision and edit cleanly"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("dry_run").short('n').long("dry-run").help("Preview planned working-copy changes without mutating `.ord/`, `.git/`, or the working copy"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("force").short('f').long("force").help("Allow editing an immutable revision or editing during an active Git merge/rebase"));
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for EditArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            target: pqvcs_cli_runtime::cli_args::take_req(matches, "target")?,
+            carry: pqvcs_cli_runtime::cli_args::take_flag(matches, "carry"),
+            discard: pqvcs_cli_runtime::cli_args::take_flag(matches, "discard"),
+            dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
+            force: pqvcs_cli_runtime::cli_args::take_flag(matches, "force"),
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }

@@ -574,6 +574,7 @@ fn oidc_concurrent_logins_strictly_enforce_seat_quota_and_preserve_audit_chain()
         expires_at_ms: now_ms + 86_400_000,
         grace_window_ms: 86_400_000,
         entitlements: EnterpriseEntitlement::all_set(),
+        extra_quotas: std::collections::BTreeMap::new(),
     };
     let signed = SignedApplianceLicense::sign(payload, &issuer).expect("sign license");
     fs::write(

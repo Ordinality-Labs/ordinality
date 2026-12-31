@@ -176,6 +176,30 @@ pub(crate) fn parse_strict_json(bytes: &[u8], max_depth: usize) -> Result<Value,
     Ok(value)
 }
 
+const fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        _ => None,
+    }
+}
+
+/// Decodes one non-empty, even-length lowercase hexadecimal string in a single pass.
+pub(crate) fn decode_lowercase_hex(text: &str) -> Option<Vec<u8>> {
+    let bytes = text.as_bytes();
+    let (pairs, remainder) = bytes.as_chunks::<2>();
+    if pairs.is_empty() || !remainder.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(pairs.len());
+    for &[hi_byte, lo_byte] in pairs {
+        let hi = hex_nibble(hi_byte)?;
+        let lo = hex_nibble(lo_byte)?;
+        out.push((hi << 4) | lo);
+    }
+    Some(out)
+}
+
 /// Decodes one lowercase, non-empty, even-length hexadecimal JSON string.
 pub(crate) fn lowercase_hex_field(
     value: &Value,
@@ -186,74 +210,9 @@ pub(crate) fn lowercase_hex_field(
         .get(key)
         .and_then(Value::as_str)
         .ok_or_else(|| shape(path, format!("missing string field {key}")))?;
-    if text.is_empty()
-        || text.len() % 2 != 0
-        || !text
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
-        return Err(shape(
-            path,
-            format!("field {key} is not lowercase even hex"),
-        ));
-    }
-    hex::decode(text).map_err(|error| shape(path, format!("invalid hex field {key}: {error}")))
+    decode_lowercase_hex(text)
+        .ok_or_else(|| shape(path, format!("field {key} is not lowercase even hex")))
 }
 
 #[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn parse_strict_json_decodes_all_json_value_types() {
-        let input = br#"{"null":null,"bool":true,"neg":-7,"pos":42,"flt":1.5,"str":"hi\u0021","arr":[1,false,null,"x",{"k":"v"}]}"#;
-        let parsed = parse_strict_json(input, 8).unwrap();
-        assert_eq!(
-            parsed,
-            json!({
-                "null": null,
-                "bool": true,
-                "neg": -7,
-                "pos": 42,
-                "flt": 1.5,
-                "str": "hi!",
-                "arr": [1, false, null, "x", {"k": "v"}]
-            })
-        );
-    }
-
-    #[test]
-    fn parse_strict_json_rejects_duplicate_escaped_keys_depth_and_trailing_bytes() {
-        let dup = parse_strict_json(br#"{"a":1,"\u0061":2}"#, 8).unwrap_err();
-        assert!(matches!(dup, AdapterError::Shape(_)));
-        assert!(dup.to_string().contains("duplicate object key"));
-
-        let at_limit = parse_strict_json(br#"[[[]]]"#, 2).unwrap();
-        assert_eq!(at_limit, json!([[[]]]));
-
-        let over_limit = parse_strict_json(br#"[[[[]]]]"#, 2).unwrap_err();
-        assert!(matches!(over_limit, AdapterError::Shape(_)));
-        assert!(over_limit
-            .to_string()
-            .contains("nesting depth exceeds adapter limit"));
-
-        let trailing = parse_strict_json(br#"{"ok":true} 1"#, 8).unwrap_err();
-        assert!(matches!(trailing, AdapterError::Shape(_)));
-        assert!(trailing.to_string().contains("trailing"));
-    }
-
-    #[test]
-    fn exact_keys_accepts_exact_match_and_reports_sorted_missing_and_unknown() {
-        exact_keys(&json!({"b": 1, "a": 2}), "obj", &["a", "b"]).unwrap();
-
-        let err =
-            exact_keys(&json!({"z": 1, "b": 2, "x": 3}), "obj", &["c", "a", "b"]).unwrap_err();
-        assert!(matches!(err, AdapterError::Shape(_)));
-        assert_eq!(
-            err.to_string(),
-            "obj: object keys differ from closed schema (missing: a,c, unknown: x,z)"
-        );
-    }
-}
+mod tests;

@@ -51,6 +51,8 @@ fn save_tty_persists_last_editmsg_on_hook_failure_and_cleans_up_on_success() {
         allow_empty: false,
         no_verify: false,
         amend: false,
+        fixup: None,
+        squash: None,
         no_rebase: false,
         verbose: false,
         patch: false,
@@ -138,6 +140,8 @@ fn save_tty_verbose_template_includes_headers_and_strips_scissor_diff() {
         allow_empty: false,
         no_verify: false,
         amend: false,
+        fixup: None,
+        squash: None,
         no_rebase: false,
         verbose: true,
         patch: false,
@@ -265,6 +269,8 @@ fn non_interactive_gate_blocks_editor_and_hunk_prompts_on_tty() {
         allow_empty: false,
         no_verify: false,
         amend: false,
+        fixup: None,
+        squash: None,
         no_rebase: false,
         verbose: false,
         patch: false,
@@ -339,6 +345,8 @@ fn non_interactive_gate_blocks_editor_and_hunk_prompts_on_tty() {
         message: Default::default(),
         force: false,
         patch: true,
+        hunks: Vec::new(),
+        expected_tree: None,
         dry_run: false,
         paths: Vec::new(),
     };
@@ -362,6 +370,8 @@ fn non_interactive_gate_blocks_editor_and_hunk_prompts_on_tty() {
         message: None,
         force: false,
         patch: true,
+        hunks: Vec::new(),
+        expected_tree: None,
         dry_run: false,
         paths: Vec::new(),
     };
@@ -385,6 +395,8 @@ fn non_interactive_gate_blocks_editor_and_hunk_prompts_on_tty() {
         force: false,
         dry_run: false,
         patch: true,
+        hunks: Vec::new(),
+        expected_tree: None,
         paths: Vec::new(),
     };
     for ctx_case in [
@@ -454,6 +466,8 @@ fn non_interactive_gate_blocks_editor_and_hunk_prompts_on_tty() {
         message: Default::default(),
         force: false,
         patch: false,
+        hunks: Vec::new(),
+        expected_tree: None,
         dry_run: false,
         paths: Vec::new(),
     };

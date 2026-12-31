@@ -1,6 +1,5 @@
 //! Hierarchical tree building, flattening, diffing, and patching.
 
-use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
@@ -36,19 +35,20 @@ pub(super) const DEFAULT_CONFLICT_SUMMARY_CACHE_CAPACITY: usize = 65_536;
 
 mod budget;
 pub use budget::{validate_ord_tree_budget_cached, TreeBudget};
+mod merge_base;
 mod prefetch;
 mod stats_index;
 pub use stats_index::{tree_stats_from_sorted_leaf_paths, TreeStatsIndex, TreeStatsRecord};
 #[cfg(test)]
 pub(crate) use stats_index::{ConflictState, TREE_STATS_CACHE_FILE};
 
-/// Aggregated expanded-tree counts for one tree node, used for O(unique nodes)
-/// DAG budget validation before performing per-path I/O.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Aggregated expanded-tree counts for O(unique nodes) DAG budget validation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TreeStats {
     pub(crate) entries: usize,
     pub(crate) path_bytes: usize,
     pub(crate) max_depth: usize,
+    pub(crate) max_depth_exact: bool,
 }
 
 /// Controls whether empty directories are omitted or kept during tree flattening.
@@ -293,6 +293,7 @@ pub struct TreeCache<'a> {
     blob_budget: usize,
     max_blob_bytes: usize,
     pub(super) peak_blob_bytes: usize,
+    merge_base: merge_base::MergeBaseCache,
 }
 
 impl std::fmt::Debug for TreeCache<'_> {
@@ -332,6 +333,7 @@ impl<'a> TreeCache<'a> {
             max_blob_bytes: DEFAULT_MAX_CACHED_BLOB_BYTES,
             #[cfg(test)]
             peak_blob_bytes: 0,
+            merge_base: merge_base::MergeBaseCache::default(),
         }
     }
 
@@ -353,23 +355,8 @@ impl<'a> TreeCache<'a> {
             blob_budget,
             max_blob_bytes,
             peak_blob_bytes: 0,
+            merge_base: merge_base::MergeBaseCache::default(),
         }
-    }
-
-    pub(super) fn insert_stats(&mut self, id: ObjectId, stats: Option<TreeStats>) {
-        self.record_computed_stats(id, stats);
-    }
-
-    pub(super) fn conflict_summary(&mut self, id: &ObjectId) -> Option<SubtreeConflictSummary> {
-        self.conflict_summaries.get(id).copied()
-    }
-
-    pub(super) fn insert_conflict_summary(
-        &mut self,
-        id: ObjectId,
-        summary: SubtreeConflictSummary,
-    ) {
-        self.record_conflict_summary(id, summary);
     }
 
     /// Returns a cloned handle to a cached decoded [`Blob`] payload, if present.
@@ -482,7 +469,7 @@ impl<'a> TreeCache<'a> {
         self.classify_entry_with(entry, EmptyDirs::Keep)
     }
 
-    fn classify_entry_with(
+    pub(super) fn classify_entry_with(
         &mut self,
         entry: &TreeEntry,
         empty_dirs: EmptyDirs,
@@ -496,343 +483,6 @@ impl<'a> TreeCache<'a> {
             return Ok(EntryClass::ExpandedDir(sub));
         }
         Ok(EntryClass::Leaf)
-    }
-
-    /// Structurally diffs two root trees under [`EmptyDirs::Keep`] semantics,
-    /// skipping subtrees whose `kind` and `target` match in O(1).
-    pub fn diff_trees(
-        &mut self,
-        old_root: &ObjectId,
-        new_root: &ObjectId,
-    ) -> Result<BTreeMap<Vec<u8>, TreeDiffEntry>, CliError> {
-        self.diff_trees_with(old_root, new_root, EmptyDirs::Keep)
-    }
-
-    /// Structurally diffs two root trees under the requested [`EmptyDirs`]
-    /// semantics, skipping subtrees whose `kind` and `target` match in O(1).
-    pub fn diff_trees_with(
-        &mut self,
-        old_root: &ObjectId,
-        new_root: &ObjectId,
-        empty_dirs: EmptyDirs,
-    ) -> Result<BTreeMap<Vec<u8>, TreeDiffEntry>, CliError> {
-        let mut out = BTreeMap::new();
-        if old_root == new_root {
-            return Ok(out);
-        }
-        let old = self.load(old_root)?;
-        let new = self.load(new_root)?;
-        let mut budget = TreeBudget::default();
-        self.diff_trees_at(
-            &old,
-            &new,
-            b"",
-            0,
-            empty_dirs,
-            &mut budget,
-            &mut |path, diff| {
-                out.insert(path, diff);
-            },
-        )?;
-        Ok(out)
-    }
-
-    /// Collects every leaf entry in `root` as an added [`TreeDiffEntry`]
-    /// (`old: None, new: Some(...)`) under the requested [`EmptyDirs`]
-    /// semantics. Used for diffing parentless root revisions against an empty
-    /// tree.
-    pub fn diff_from_empty_with(
-        &mut self,
-        root: &ObjectId,
-        empty_dirs: EmptyDirs,
-    ) -> Result<BTreeMap<Vec<u8>, TreeDiffEntry>, CliError> {
-        let mut out = BTreeMap::new();
-        let tree = self.load(root)?;
-        let mut budget = TreeBudget::default();
-        self.collect_tree_leaves(
-            &tree,
-            b"",
-            0,
-            true,
-            empty_dirs,
-            &mut budget,
-            &mut |path, diff| {
-                out.insert(path, diff);
-            },
-        )?;
-        Ok(out)
-    }
-
-    /// Structurally diffs two root trees under [`EmptyDirs::Keep`] semantics,
-    /// inserting every changed path into `out`.
-    pub fn diff_paths_into(
-        &mut self,
-        old_root: &ObjectId,
-        new_root: &ObjectId,
-        out: &mut BTreeSet<Vec<u8>>,
-    ) -> Result<(), CliError> {
-        self.diff_entries_into(old_root, new_root, &mut |path, _| {
-            out.insert(path);
-        })
-    }
-
-    /// Structurally diffs two root trees under [`EmptyDirs::Keep`] semantics,
-    /// invoking `emit` for each changed path and its before/after leaf entry.
-    pub fn diff_entries_into<F>(
-        &mut self,
-        old_root: &ObjectId,
-        new_root: &ObjectId,
-        emit: &mut F,
-    ) -> Result<(), CliError>
-    where
-        F: FnMut(Vec<u8>, TreeDiffEntry),
-    {
-        if old_root == new_root {
-            return Ok(());
-        }
-        let old = self.load(old_root)?;
-        let new = self.load(new_root)?;
-        let mut budget = TreeBudget::default();
-        self.diff_trees_at(&old, &new, b"", 0, EmptyDirs::Keep, &mut budget, emit)
-    }
-
-    /// Inserts every leaf path present in `root` into `out`.
-    pub fn collect_paths_into(
-        &mut self,
-        root: &ObjectId,
-        out: &mut BTreeSet<Vec<u8>>,
-    ) -> Result<(), CliError> {
-        let tree = self.load(root)?;
-        let mut budget = TreeBudget::default();
-        self.collect_tree_leaves(
-            &tree,
-            b"",
-            0,
-            true,
-            EmptyDirs::Keep,
-            &mut budget,
-            &mut |path, _| {
-                out.insert(path);
-            },
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn collect_tree_leaves<F>(
-        &mut self,
-        tree: &Tree,
-        prefix: &[u8],
-        depth: usize,
-        is_new: bool,
-        empty_dirs: EmptyDirs,
-        budget: &mut TreeBudget,
-        emit: &mut F,
-    ) -> Result<(), CliError>
-    where
-        F: FnMut(Vec<u8>, TreeDiffEntry),
-    {
-        budget.enter_raw(
-            depth,
-            prefix.len(),
-            tree.entries().iter().map(|entry| entry.name.len()),
-        )?;
-        self.prefetch_dir_entries(tree.entries());
-        let child_depth = depth.saturating_add(1);
-        for entry in tree.entries() {
-            let path = join(prefix, &entry.name);
-            match self.classify_entry_with(entry, empty_dirs)? {
-                EntryClass::ExpandedDir(sub) => {
-                    self.collect_tree_leaves(
-                        &sub,
-                        &path,
-                        child_depth,
-                        is_new,
-                        empty_dirs,
-                        budget,
-                        emit,
-                    )?;
-                }
-                EntryClass::Leaf => {
-                    let leaf = tree_entry_to_entry(entry);
-                    let diff = if is_new {
-                        TreeDiffEntry {
-                            old: None,
-                            new: Some(leaf),
-                        }
-                    } else {
-                        TreeDiffEntry {
-                            old: Some(leaf),
-                            new: None,
-                        }
-                    };
-                    emit(path, diff);
-                }
-            }
-        }
-        Ok(())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn collect_entry_leaves<F>(
-        &mut self,
-        entry: &TreeEntry,
-        prefix: &[u8],
-        depth: usize,
-        is_new: bool,
-        empty_dirs: EmptyDirs,
-        budget: &mut TreeBudget,
-        emit: &mut F,
-    ) -> Result<(), CliError>
-    where
-        F: FnMut(Vec<u8>, TreeDiffEntry),
-    {
-        let path = join(prefix, &entry.name);
-        match self.classify_entry_with(entry, empty_dirs)? {
-            EntryClass::ExpandedDir(sub) => self.collect_tree_leaves(
-                &sub,
-                &path,
-                depth.saturating_add(1),
-                is_new,
-                empty_dirs,
-                budget,
-                emit,
-            ),
-            EntryClass::Leaf => {
-                let leaf = tree_entry_to_entry(entry);
-                let diff = if is_new {
-                    TreeDiffEntry {
-                        old: None,
-                        new: Some(leaf),
-                    }
-                } else {
-                    TreeDiffEntry {
-                        old: Some(leaf),
-                        new: None,
-                    }
-                };
-                emit(path, diff);
-                Ok(())
-            }
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn diff_trees_at<F>(
-        &mut self,
-        old: &Tree,
-        new: &Tree,
-        prefix: &[u8],
-        depth: usize,
-        empty_dirs: EmptyDirs,
-        budget: &mut TreeBudget,
-        emit: &mut F,
-    ) -> Result<(), CliError>
-    where
-        F: FnMut(Vec<u8>, TreeDiffEntry),
-    {
-        budget.check_depth(depth)?;
-        self.prefetch_diff_trees(old, new);
-        let child_depth = depth.saturating_add(1);
-        let mut old_entries = old.entries().iter().peekable();
-        let mut new_entries = new.entries().iter().peekable();
-
-        while let (Some(&old_entry), Some(&new_entry)) = (old_entries.peek(), new_entries.peek()) {
-            match old_entry.name.cmp(&new_entry.name) {
-                Ordering::Less => {
-                    old_entries.next();
-                    budget.enter_raw(depth, prefix.len(), std::iter::once(old_entry.name.len()))?;
-                    self.collect_entry_leaves(
-                        old_entry, prefix, depth, false, empty_dirs, budget, emit,
-                    )?;
-                }
-                Ordering::Greater => {
-                    new_entries.next();
-                    budget.enter_raw(depth, prefix.len(), std::iter::once(new_entry.name.len()))?;
-                    self.collect_entry_leaves(
-                        new_entry, prefix, depth, true, empty_dirs, budget, emit,
-                    )?;
-                }
-                Ordering::Equal => {
-                    old_entries.next();
-                    new_entries.next();
-                    budget.enter_raw(depth, prefix.len(), std::iter::once(old_entry.name.len()))?;
-                    if old_entry.kind == new_entry.kind && old_entry.target == new_entry.target {
-                        continue;
-                    }
-                    let path = join(prefix, &old_entry.name);
-                    match (
-                        self.classify_entry_with(old_entry, empty_dirs)?,
-                        self.classify_entry_with(new_entry, empty_dirs)?,
-                    ) {
-                        (EntryClass::ExpandedDir(old_sub), EntryClass::ExpandedDir(new_sub)) => {
-                            self.diff_trees_at(
-                                &old_sub,
-                                &new_sub,
-                                &path,
-                                child_depth,
-                                empty_dirs,
-                                budget,
-                                emit,
-                            )?;
-                        }
-                        (EntryClass::ExpandedDir(old_sub), EntryClass::Leaf) => {
-                            emit(
-                                path.clone(),
-                                TreeDiffEntry {
-                                    old: None,
-                                    new: Some(tree_entry_to_entry(new_entry)),
-                                },
-                            );
-                            self.collect_tree_leaves(
-                                &old_sub,
-                                &path,
-                                child_depth,
-                                false,
-                                empty_dirs,
-                                budget,
-                                emit,
-                            )?;
-                        }
-                        (EntryClass::Leaf, EntryClass::ExpandedDir(new_sub)) => {
-                            emit(
-                                path.clone(),
-                                TreeDiffEntry {
-                                    old: Some(tree_entry_to_entry(old_entry)),
-                                    new: None,
-                                },
-                            );
-                            self.collect_tree_leaves(
-                                &new_sub,
-                                &path,
-                                child_depth,
-                                true,
-                                empty_dirs,
-                                budget,
-                                emit,
-                            )?;
-                        }
-                        (EntryClass::Leaf, EntryClass::Leaf) => {
-                            emit(
-                                path,
-                                TreeDiffEntry {
-                                    old: Some(tree_entry_to_entry(old_entry)),
-                                    new: Some(tree_entry_to_entry(new_entry)),
-                                },
-                            );
-                        }
-                    }
-                }
-            }
-        }
-        for old_entry in old_entries {
-            budget.enter_raw(depth, prefix.len(), std::iter::once(old_entry.name.len()))?;
-            self.collect_entry_leaves(old_entry, prefix, depth, false, empty_dirs, budget, emit)?;
-        }
-        for new_entry in new_entries {
-            budget.enter_raw(depth, prefix.len(), std::iter::once(new_entry.name.len()))?;
-            self.collect_entry_leaves(new_entry, prefix, depth, true, empty_dirs, budget, emit)?;
-        }
-        Ok(())
     }
 
     /// The exact entry at `path` in a hierarchical [`Tree`], including a
@@ -1590,6 +1240,9 @@ pub fn join(prefix: &[u8], name: &[u8]) -> Vec<u8> {
 mod budget_memo_tests;
 #[cfg(test)]
 mod delta_budget_tests;
+mod diff;
+#[cfg(test)]
+mod diff_budget_tests;
 mod patch;
 mod splice;
 #[cfg(test)]

@@ -12,14 +12,15 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use clap::{Args, Subcommand};
 use pqvcs_kernel::crypto::{KeyId, Profile, PublicKey};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::PublicKeyFile;
 use pqvcs_keystore::{device_entry_name, KeyStore, RotatedKey};
 
+mod json_out;
 mod manifest;
-mod manifest_format;
+
+pub use manifest::{KeyExportManifestArgs, KeyImportArgs};
 
 use super::log::{device_algorithm, device_key, prefix, HEX_PREFIX};
 use super::RunContext;
@@ -39,7 +40,7 @@ use crate::trust::{
 const MAX_PUBLIC_KEY_FILE_LEN: u64 = 16 * 1024;
 
 /// Subcommands of `ord key`.
-#[derive(Debug, Subcommand)]
+#[derive(Debug)]
 pub enum KeyCommand {
     /// Export the current device public key (or a repository signer) in pqvcs/publickey/v1 format.
     Export(KeyExportArgs),
@@ -62,127 +63,69 @@ pub enum KeyCommand {
 }
 
 /// Arguments of `ord key export`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct KeyExportArgs {
     /// Export this repository signer Key_ID (or unique hex prefix) instead of the current device key.
-    #[arg(value_name = "KEY_ID")]
     pub key_id: Option<String>,
     /// Write the public key file to <PATH> instead of standard output.
-    #[arg(short = 'o', long = "output", value_name = "PATH")]
     pub output: Option<PathBuf>,
-}
-
-/// Arguments of `ord key export-manifest`.
-#[derive(Debug, Args)]
-pub struct KeyExportManifestArgs {
-    /// Export this repository signer Key_ID (or unique hex prefix) instead of the active device key.
-    #[arg(value_name = "KEY_ID")]
-    pub key_id: Option<String>,
-    /// Export all repository signers (and the active device key if present).
-    #[arg(long, conflicts_with = "key_id")]
-    pub all: bool,
-    /// Human-readable label for the exported signer entry.
-    #[arg(
-        long,
-        value_name = "NAME",
-        allow_hyphen_values = true,
-        conflicts_with = "all"
-    )]
-    pub label: Option<String>,
-    /// Write or update the manifest file at <PATH> instead of standard output.
-    #[arg(short = 'o', long = "output", value_name = "PATH")]
-    pub output: Option<PathBuf>,
-    /// Omit inline pqvcs/publickey/v1 bytes from the exported manifest entries.
-    #[arg(long = "no-public-key")]
-    pub no_public_key: bool,
-}
-
-/// Arguments of `ord key import`.
-#[derive(Debug, Args)]
-pub struct KeyImportArgs {
-    /// Path to a plain-text team signer manifest file.
-    #[arg(value_name = "MANIFEST")]
-    pub path: PathBuf,
-    /// Apply trust entries to the repository-local store instead of the user-global store.
-    #[arg(long)]
-    pub local: bool,
-    /// Preview planned trust and signer changes without modifying the trust store or `.ord/signers/`.
-    #[arg(short = 'n', long)]
-    pub dry_run: bool,
-    /// Apply manifest changes without interactive confirmation.
-    #[arg(long)]
-    pub yes: bool,
 }
 
 /// Arguments of `ord key rotate`.
-#[derive(Debug, Default, Args)]
+#[derive(Debug, Default)]
 pub struct KeyRotateArgs {
     /// Store the carried-over or specified label in the repository-local trust store.
-    #[arg(long)]
     pub local: bool,
     /// Optional human-readable label to assign to the newly generated device key.
-    #[arg(long, value_name = "NAME", allow_hyphen_values = true)]
     pub label: Option<String>,
 }
 
 /// Arguments of `ord key revoke`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct KeyRevokeArgs {
     /// Signer Key_ID (full 96-character hex ID or unique hex prefix of at least 4 characters).
-    #[arg(value_name = "KEY_ID")]
     pub key_id: String,
     /// Record revocation in the repository-local store instead of the user-global store.
-    #[arg(long)]
     pub local: bool,
     /// Optional human-readable revocation reason.
-    #[arg(long, value_name = "REASON", allow_hyphen_values = true)]
     pub reason: Option<String>,
 }
 
 /// Arguments of `ord key list`.
-#[derive(Debug, Default, Args)]
+#[derive(Debug, Default)]
 pub struct KeyListArgs {
     /// Print full 96-character hex Key_IDs instead of 12-character prefixes.
-    #[arg(long)]
     pub full: bool,
 }
 
 /// Arguments of `ord key label`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct KeyLabelArgs {
     /// Signer Key_ID (full 96-character hex ID or unique hex prefix of at least 4 characters).
-    #[arg(value_name = "KEY_ID")]
     pub key_id: String,
     /// Human-readable label for this signer.
-    #[arg(allow_hyphen_values = true)]
     pub label: String,
     /// Store the label in the repository-local store instead of the user-global store.
-    #[arg(long)]
     pub local: bool,
 }
 
 /// Arguments of `ord key trust`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct KeyTrustArgs {
     /// Path to a pqvcs/publickey/v1 file, full 96-character hex Key_ID, or unique hex prefix.
-    #[arg(value_name = "KEY_FILE_OR_KEY_ID")]
     pub target: String,
     /// Optional human-readable label to assign to this signer.
-    #[arg(long, value_name = "NAME", allow_hyphen_values = true)]
     pub label: Option<String>,
     /// Store trust in the repository-local store instead of the user-global store.
-    #[arg(long)]
     pub local: bool,
 }
 
 /// Arguments of `ord key untrust`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct KeyUntrustArgs {
     /// Signer Key_ID (full 96-character hex ID or unique hex prefix of at least 4 characters).
-    #[arg(value_name = "KEY_ID")]
     pub key_id: String,
     /// Clear trust in the repository-local store instead of the user-global store.
-    #[arg(long)]
     pub local: bool,
 }
 
@@ -215,14 +158,25 @@ fn export(args: &KeyExportArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
         None => load_active_device_public_key(ctx)?,
     };
+    let key_id_hex = hex::encode(public_key.key_id().as_bytes());
     let bytes = PublicKeyFile { key: public_key }.encode()?;
     match &args.output {
         Some(path) => {
             let dest = ctx.resolve_external(path);
             write_atomic(&dest, &bytes, false)?;
-            Ok(())
+            if ctx.is_json() {
+                json_out::print_export_json(ctx, &key_id_hex, Some(&dest), &bytes)
+            } else {
+                Ok(())
+            }
         }
-        None => write_stdout_bytes(ctx, &bytes),
+        None => {
+            if ctx.is_json() {
+                json_out::print_export_json(ctx, &key_id_hex, None, &bytes)
+            } else {
+                write_stdout_bytes(ctx, &bytes)
+            }
+        }
     }
 }
 
@@ -526,8 +480,11 @@ fn label(args: &KeyLabelArgs, ctx: &RunContext) -> Result<(), CliError> {
         store.save(&path, true)?;
         "global"
     };
-    let style = ctx.presentation().style();
     let id_hex = hex::encode(id.as_bytes());
+    if ctx.is_json() {
+        return json_out::print_label_json(ctx, &id_hex, &args.label, scope_name);
+    }
+    let style = ctx.presentation().style();
     ctx.print_human(&format!(
         "{} {} as {} ({})\n",
         style.ok("labeled"),
@@ -591,8 +548,18 @@ fn trust(args: &KeyTrustArgs, ctx: &RunContext) -> Result<(), CliError> {
         "global"
     };
 
-    let style = ctx.presentation().style();
     let id_hex = hex::encode(id.as_bytes());
+    if ctx.is_json() {
+        let installed_in_repository = repo_for_write.is_some() && public_key.is_some();
+        return json_out::print_trust_json(
+            ctx,
+            &id_hex,
+            scope_name,
+            args.label.as_deref(),
+            installed_in_repository,
+        );
+    }
+    let style = ctx.presentation().style();
     let id_styled =
         style.format_unique_prefix(&id_hex, MIN_UNIQUE_PREFIX, Style::revision_id_unique);
     let msg = match &args.label {
@@ -660,8 +627,11 @@ fn untrust(args: &KeyUntrustArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
         "global"
     };
-    let style = ctx.presentation().style();
     let id_hex = hex::encode(id.as_bytes());
+    if ctx.is_json() {
+        return json_out::print_untrust_json(ctx, &id_hex, scope_name);
+    }
+    let style = ctx.presentation().style();
     ctx.print_human(&format!(
         "{} {} ({})\n",
         style.warning("untrusted"),
@@ -739,56 +709,21 @@ fn rotate(args: &KeyRotateArgs, ctx: &RunContext) -> Result<(), CliError> {
         None
     };
 
-    let mut out = String::new();
-    if let Some(archive) = &rotated.archive_entry {
-        match rotated.previous_key_id {
-            Some(prev_id) => {
-                let _ = writeln!(
-                    out,
-                    "archived previous device key {} as {}",
-                    hex::encode(prev_id.as_bytes()),
-                    escape(archive.as_bytes())
-                );
-            }
-            None => {
-                let _ = writeln!(
-                    out,
-                    "archived previous device key entry as {}",
-                    escape(archive.as_bytes())
-                );
-            }
-        }
-    }
-    let _ = writeln!(
-        out,
-        "created new active device key {new_id_hex} (stored in {})",
-        escape(key_store.dir().as_os_str().as_encoded_bytes())
-    );
-    if let (Some(label), Some(scope)) = (&carried_label, label_scope) {
-        let _ = writeln!(
-            out,
-            "labeled {new_id_hex} as {} ({scope})",
-            escape(label.as_bytes())
-        );
-    }
-    let _ = writeln!(
-        out,
-        "next steps: run 'ord key export-manifest -o <manifest>' to share the new key with your team"
-    );
-    if let Some(prev_id) = rotated.previous_key_id {
-        let _ = writeln!(
-            out,
-            "if the previous key was compromised, run 'ord key revoke {} --reason \"...\"'",
-            hex::encode(prev_id.as_bytes())
-        );
-    }
-    ctx.print_human(&out)
+    json_out::emit_rotate_output(
+        ctx,
+        &new_id_hex,
+        &rotated,
+        carried_label.as_deref(),
+        label_scope,
+        repo.is_some(),
+        key_store.dir(),
+    )
 }
 
 fn revoke(args: &KeyRevokeArgs, ctx: &RunContext) -> Result<(), CliError> {
     let id = resolve_key_id(&args.key_id, ctx)?;
     if let Some(reason) = &args.reason {
-        manifest_format::validate_reason(reason)?;
+        pqvcs_cli_runtime::trust_manifest::validate_reason(reason)?;
     }
     let scope_name = if args.local {
         let repo = ctx.open_repo(LockMode::Write)?;
@@ -806,6 +741,9 @@ fn revoke(args: &KeyRevokeArgs, ctx: &RunContext) -> Result<(), CliError> {
         "global"
     };
     let id_hex = hex::encode(id.as_bytes());
+    if ctx.is_json() {
+        return json_out::print_revoke_json(ctx, &id_hex, scope_name, args.reason.as_deref());
+    }
     let msg = match &args.reason {
         Some(reason) => format!(
             "revoked {id_hex} ({}) ({scope_name})\n",
@@ -815,3 +753,5 @@ fn revoke(args: &KeyRevokeArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
     ctx.print_human(&msg)
 }
+
+mod cli_args;

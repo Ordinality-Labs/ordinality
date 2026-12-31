@@ -13,7 +13,7 @@ use crate::commands::RunContext;
 use crate::error::CliError;
 use crate::keys::{publish_delegation, AgentCredentials};
 use crate::ops::test_support::{fixture, init};
-use crate::prefs::{LayeredPreferences, ScopeViolationAction};
+use crate::prefs::{BlastRadiusBudget, LayeredPreferences, ScopeViolationAction};
 use crate::term::Presentation;
 
 use super::active::{
@@ -63,8 +63,24 @@ fn active_run_policy_extracts_live_scope_ttl_and_violation_policy() {
         61_000,
     );
 
-    let active =
-        resolve_active_run_policy_from_record(&run, &record, repo_id, 11_000, Some("keep"));
+    let active = resolve_active_run_policy_from_record(
+        &run,
+        &record,
+        repo_id,
+        11_000,
+        Some("keep"),
+        BlastRadiusBudget {
+            max_files: Some(10),
+            max_lines: Some(250),
+            max_bytes: None,
+        },
+    );
+    assert_eq!(active.max_files, Some(10));
+    assert_eq!(active.max_files_source, "active_run");
+    assert_eq!(active.max_lines, Some(250));
+    assert_eq!(active.max_lines_source, "active_run");
+    assert_eq!(active.max_bytes, None);
+    assert_eq!(active.max_bytes_source, "default");
     assert_eq!(active.run_id, hex::encode(run));
     assert_eq!(active.workload, b"local:scoped-coder");
     assert_eq!(active.name, b"scoped-coder");
@@ -122,7 +138,14 @@ fn expired_active_delegation_clamps_ttl_to_zero_and_denies_all_paths() {
         5_000,
     );
 
-    let active = resolve_active_run_policy_from_record(&run, &record, repo_id, 9_500, None);
+    let active = resolve_active_run_policy_from_record(
+        &run,
+        &record,
+        repo_id,
+        9_500,
+        None,
+        BlastRadiusBudget::default(),
+    );
     assert_eq!(active.remaining_ttl_ms, 0);
     assert!(active.expired);
     assert_eq!(active.on_scope_violation, ScopeViolationAction::Revert);
@@ -292,5 +315,245 @@ fn active_run_policy_errors_on_invalid_run_env_or_missing_delegation() {
             "{\"path\":\"src/secret/key.txt\",\"allowed\":false,\"reason\":\"out_of_scope\"}"
         ),
         "{out}"
+    );
+}
+
+#[test]
+fn check_args_rejects_zero_blast_radius_limits() {
+    use crate::commands::agent::AgentArgs;
+
+    for (max_files, max_lines, max_bytes) in [
+        (Some(0), None, None),
+        (None, Some(0), None),
+        (None, None, Some(0)),
+    ] {
+        let mut args = AgentArgs::for_command(vec!["true".into()]);
+        args.max_files = max_files;
+        args.max_lines = max_lines;
+        args.max_bytes = max_bytes;
+        let err = super::check_args(&args).unwrap_err();
+        assert!(matches!(err, CliError::BadAgentArgs(_)), "{err:?}");
+    }
+
+    let mut ok_args = AgentArgs::for_command(vec!["true".into()]);
+    ok_args.max_files = Some(1);
+    ok_args.max_lines = Some(10);
+    ok_args.max_bytes = Some(1024);
+    super::check_args(&ok_args).unwrap();
+}
+
+#[test]
+fn blast_radius_budget_precedence_layers_correctly() {
+    use crate::prefs::Preferences;
+
+    // 1. Default: all unbounded.
+    let empty = LayeredPreferences::default();
+    let p_default = resolve_agent_policy(&empty, &CliPolicyOverrides::default()).unwrap();
+    assert_eq!(p_default.max_files, None);
+    assert_eq!(p_default.max_files_source.label(), "default");
+    assert_eq!(p_default.max_lines, None);
+    assert_eq!(p_default.max_lines_source.label(), "default");
+    assert_eq!(p_default.max_bytes, None);
+    assert_eq!(p_default.max_bytes_source.label(), "default");
+
+    // 2. Global < local < global profile < local profile < CLI.
+    let global = Preferences::parse(
+        b"agent.default_max_files = 50\n\
+          agent.default_max_lines = 5000\n\
+          agent.default_max_bytes = 500000\n\
+          agent.profile.ci.max_files = 20\n\
+          agent.profile.ci.max_lines = 2000\n",
+    )
+    .unwrap();
+    let local = Preferences::parse(
+        b"agent.default_max_files = 30\n\
+          agent.default_max_bytes = 300000\n\
+          agent.profile.ci.max_files = 10\n",
+    )
+    .unwrap();
+    let layered = LayeredPreferences::from_layers(global, local);
+
+    // Without profile: local beats global, global beats default.
+    let p_no_profile = resolve_agent_policy(&layered, &CliPolicyOverrides::default()).unwrap();
+    assert_eq!(p_no_profile.max_files, Some(30));
+    assert_eq!(p_no_profile.max_files_source.label(), "local");
+    assert_eq!(p_no_profile.max_lines, Some(5000));
+    assert_eq!(p_no_profile.max_lines_source.label(), "global");
+    assert_eq!(p_no_profile.max_bytes, Some(300_000));
+    assert_eq!(p_no_profile.max_bytes_source.label(), "local");
+
+    // With profile "ci": local profile > global profile > local > global.
+    let p_profile = resolve_agent_policy(
+        &layered,
+        &CliPolicyOverrides {
+            profile: Some("ci"),
+            ..CliPolicyOverrides::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(p_profile.max_files, Some(10));
+    assert_eq!(p_profile.max_files_source.label(), "profile:ci (local)");
+    assert_eq!(p_profile.max_lines, Some(2000));
+    assert_eq!(p_profile.max_lines_source.label(), "profile:ci (global)");
+    assert_eq!(p_profile.max_bytes, Some(300_000));
+    assert_eq!(p_profile.max_bytes_source.label(), "local");
+
+    // Partial CLI override: overrides only max_lines while keeping profile/local values for others.
+    let p_cli = resolve_agent_policy(
+        &layered,
+        &CliPolicyOverrides {
+            profile: Some("ci"),
+            max_lines: Some(42),
+            ..CliPolicyOverrides::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(p_cli.max_files, Some(10));
+    assert_eq!(p_cli.max_files_source.label(), "profile:ci (local)");
+    assert_eq!(p_cli.max_lines, Some(42));
+    assert_eq!(p_cli.max_lines_source.label(), "cli");
+    assert_eq!(p_cli.max_bytes, Some(300_000));
+    assert_eq!(p_cli.max_bytes_source.label(), "local");
+}
+
+#[test]
+fn static_and_active_agent_policy_render_blast_radius_text_and_json() {
+    use crate::commands::agent::metadata::{write_run_metadata, RunMetadata};
+
+    let mut f = fixture();
+    init(&mut f);
+    let valid_run = [0x77; 16];
+    let now = SystemClock.now();
+    let agent_key = KeyPair::generate(Profile::Default).unwrap();
+    let record = DelegationRecord {
+        delegator: f.device.key().key_id(),
+        agent_public_key: agent_key.public().clone(),
+        workload: b"local:budget-bot".to_vec(),
+        agent_run: valid_run.to_vec(),
+        scopes: vec![DelegationScope {
+            repository: f.repo.config().repository.to_vec(),
+            patterns: build_delegation_patterns(&["**".to_owned()], &[]).unwrap(),
+            actions: vec![ActionType::Land],
+        }],
+        not_before: now.saturating_sub(1_000),
+        expiry: now.saturating_add(60_000),
+    };
+    let signed = SignedRecord::sign(&record, f.device.key(), Profile::Default).unwrap();
+    publish_delegation(&f.repo, &valid_run, &signed, f.device.key().public()).unwrap();
+    write_run_metadata(
+        &f.repo,
+        &valid_run,
+        &RunMetadata {
+            max_files: Some(4),
+            max_lines: Some(150),
+            max_bytes: Some(8_192),
+            ..RunMetadata::default()
+        },
+    )
+    .unwrap();
+
+    // Write local prefs for static policy output check.
+    std::fs::write(
+        f.repo.dir().join("preferences"),
+        "agent.default_max_files = 7\nagent.default_max_bytes = 2048\n",
+    )
+    .unwrap();
+
+    let root = f.repo.root().to_path_buf();
+    let _keep_dir = f._dir;
+    drop(f.idx);
+    drop(f.repo);
+
+    // Static text output.
+    let stdout = OutputBuffer::new();
+    let ctx_text = RunContext::resolve(slice::from_ref(&root), None)
+        .unwrap()
+        .with_presentation(Presentation::plain())
+        .with_output_buffers(stdout.clone(), OutputBuffer::new());
+    agent_policy(
+        &AgentPolicyArgs {
+            profile: None,
+            check_path: Vec::new(),
+        },
+        &ctx_text,
+    )
+    .unwrap();
+    let text = String::from_utf8(stdout.take_bytes()).unwrap();
+    assert!(text.contains("max_files:  7  (local)"), "{text}");
+    assert!(
+        text.contains("max_lines:  (unbounded)  (default)"),
+        "{text}"
+    );
+    assert!(text.contains("max_bytes:  2048  (local)"), "{text}");
+
+    // Static JSON output.
+    let mut json_pres = Presentation::plain();
+    json_pres.json = true;
+    let stdout = OutputBuffer::new();
+    let ctx_json = RunContext::resolve(slice::from_ref(&root), None)
+        .unwrap()
+        .with_presentation(json_pres)
+        .with_output_buffers(stdout.clone(), OutputBuffer::new());
+    agent_policy(
+        &AgentPolicyArgs {
+            profile: None,
+            check_path: Vec::new(),
+        },
+        &ctx_json,
+    )
+    .unwrap();
+    let json_out = String::from_utf8(stdout.take_bytes()).unwrap();
+    assert!(json_out.contains("\"max_files\":7"), "{json_out}");
+    assert!(
+        json_out.contains("\"max_files_source\":\"local\""),
+        "{json_out}"
+    );
+    assert!(json_out.contains("\"max_lines\":null"), "{json_out}");
+    assert!(
+        json_out.contains("\"max_lines_source\":\"default\""),
+        "{json_out}"
+    );
+    assert!(json_out.contains("\"max_bytes\":2048"), "{json_out}");
+    assert!(
+        json_out.contains("\"max_bytes_source\":\"local\""),
+        "{json_out}"
+    );
+
+    // Active-run JSON output (falls back to run metadata when env vars unset).
+    let mut active_json_pres = Presentation::plain();
+    active_json_pres.json = true;
+    let stdout = OutputBuffer::new();
+    let ctx_active = RunContext::resolve(slice::from_ref(&root), None)
+        .unwrap()
+        .with_presentation(active_json_pres)
+        .with_output_buffers(stdout.clone(), OutputBuffer::new())
+        .with_agent_credentials(AgentCredentials::from_str_pair(
+            hex::encode(valid_run),
+            "dummy-key",
+        ));
+    agent_policy(
+        &AgentPolicyArgs {
+            profile: None,
+            check_path: Vec::new(),
+        },
+        &ctx_active,
+    )
+    .unwrap();
+    let active_out = String::from_utf8(stdout.take_bytes()).unwrap();
+    assert!(active_out.contains("\"active_run\":true"), "{active_out}");
+    assert!(active_out.contains("\"max_files\":4"), "{active_out}");
+    assert!(
+        active_out.contains("\"max_files_source\":\"active_run\""),
+        "{active_out}"
+    );
+    assert!(active_out.contains("\"max_lines\":150"), "{active_out}");
+    assert!(
+        active_out.contains("\"max_lines_source\":\"active_run\""),
+        "{active_out}"
+    );
+    assert!(active_out.contains("\"max_bytes\":8192"), "{active_out}");
+    assert!(
+        active_out.contains("\"max_bytes_source\":\"active_run\""),
+        "{active_out}"
     );
 }

@@ -557,8 +557,21 @@ def run_verification(screenshots_dir: Path | None) -> None:
                 "window.getComputedStyle(document.getElementById('resolver-proof-rail')).display !== 'none'"
             ), "Expected proof rail visible after clicking Proof button"
 
-            # Synchronized horizontal scroll on Hunk 2 (long lines)
+            # Soft wrap is enabled by default on Conflict Resolver 3-way diff
             page.locator("#next-hunk-btn").click()
+            assert page.locator("#diff-wrap-btn").get_attribute("aria-pressed") == "true"
+            hunk2_wrap = page.evaluate(
+                """() => Array.from(document.querySelectorAll('#resolver-diff-grid .diff-code'))
+                    .map(p => ({ scrollWidth: p.scrollWidth, clientWidth: p.clientWidth }))"""
+            )
+            for idx, pane_m in enumerate(hunk2_wrap):
+                assert pane_m["scrollWidth"] <= pane_m["clientWidth"] + 1, (
+                    f"Expected scrollWidth <= clientWidth on token.rs Hunk 2 col {idx} when wrapped: {pane_m}"
+                )
+
+            # Toggle Wrap off to verify synchronized horizontal scroll on Hunk 2 (long lines), then toggle back on
+            page.locator("#diff-wrap-btn").click()
+            assert page.locator("#diff-wrap-btn").get_attribute("aria-pressed") == "false"
             sync_offsets = page.evaluate(
                 """() => {
                     const panes = Array.from(document.querySelectorAll('#resolver-diff-grid .diff-code'));
@@ -570,18 +583,8 @@ def run_verification(screenshots_dir: Path | None) -> None:
             assert sync_offsets[0] > 0 and sync_offsets[1] == sync_offsets[0] and sync_offsets[2] == sync_offsets[0], (
                 f"Expected synchronized scrollLeft across all 3 columns, got {sync_offsets}"
             )
-
-            # Soft wrap toggle on src/auth/token.rs Hunk 2 and src/session/store.rs Hunk 1
             page.locator("#diff-wrap-btn").click()
             assert page.locator("#diff-wrap-btn").get_attribute("aria-pressed") == "true"
-            hunk2_wrap = page.evaluate(
-                """() => Array.from(document.querySelectorAll('#resolver-diff-grid .diff-code'))
-                    .map(p => ({ scrollWidth: p.scrollWidth, clientWidth: p.clientWidth }))"""
-            )
-            for idx, pane_m in enumerate(hunk2_wrap):
-                assert pane_m["scrollWidth"] <= pane_m["clientWidth"] + 1, (
-                    f"Expected scrollWidth <= clientWidth on token.rs Hunk 2 col {idx} when wrapped: {pane_m}"
-                )
 
             # Per-line checkboxes on Hunk 2 (Ours line 79 + Theirs line 79)
             page.locator('.diff-line-checkbox[data-picker-side="ours"]').first.check()
@@ -621,8 +624,8 @@ def run_verification(screenshots_dir: Path | None) -> None:
                 f"Expected inline verification PASS status, got {verify_status!r}"
             )
             cli_text = page.locator("#cli-log-entries").inner_text()
-            assert "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json" in cli_text, (
-                f"Expected ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json in CLI drawer, got {cli_text!r}"
+            assert "ord proof verify --trust-anchors .ord/signers --evaluation-time 1797868330 .ord/proofs/pcc_8f2a9c41.ocp --json" in cli_text, (
+                f"Expected ord proof verify with --trust-anchors and --evaluation-time in CLI drawer, got {cli_text!r}"
             )
 
             # Open in Offline Proofs navigates to #offline-proofs with active bundleId selected

@@ -55,7 +55,7 @@ fn attempt(writer: u32, path: &'static [u8], fact_fill: u8) -> LandAttemptRecord
 
 /// Builds a positive row; integration tests reuse this shape through the public API.
 pub(crate) fn row(
-    platform: ExperimentPlatform,
+    platform: HostPlatform,
     ide: IdeKind,
     topology: ExperimentTopology,
 ) -> Experiment2Row {
@@ -104,7 +104,7 @@ pub(crate) fn row(
 
 #[test]
 fn positive_linux_and_windows_rows_pass() {
-    for platform in [ExperimentPlatform::Linux, ExperimentPlatform::Windows] {
+    for platform in [HostPlatform::Linux, HostPlatform::Windows] {
         let report = check_experiment2_row(&row(
             platform,
             IdeKind::VsCode,
@@ -119,22 +119,19 @@ fn positive_linux_and_windows_rows_pass() {
 #[test]
 fn windows_ord_case_and_separator_are_private_but_linux_is_exact() {
     assert_eq!(
-        classify_repository_path(ExperimentPlatform::Windows, br"dir\.ORD\oplog"),
+        classify_repository_path(HostPlatform::Windows, br"dir\.ORD\oplog"),
         RepositoryArea::OrdOperationLog
     );
     assert_eq!(
-        classify_repository_path(ExperimentPlatform::Linux, br"dir\.ORD\oplog"),
+        classify_repository_path(HostPlatform::Linux, br"dir\.ORD\oplog"),
         RepositoryArea::WorkingTree
     );
     assert_eq!(
-        classify_repository_path(ExperimentPlatform::Linux, b"dir/.ord/objects/x"),
+        classify_repository_path(HostPlatform::Linux, b"dir/.ord/objects/x"),
         RepositoryArea::OrdObjects
     );
     assert_eq!(
-        classify_repository_path(
-            ExperimentPlatform::Windows,
-            b"dir/.ord/remotes/origin/cursor"
-        ),
+        classify_repository_path(HostPlatform::Windows, b"dir/.ord/remotes/origin/cursor"),
         RepositoryArea::OrdRemoteSidecar
     );
 }
@@ -142,7 +139,7 @@ fn windows_ord_case_and_separator_are_private_but_linux_is_exact() {
 #[test]
 fn premature_success_and_success_mismatch_are_distinct() {
     let mut premature = row(
-        ExperimentPlatform::Linux,
+        HostPlatform::Linux,
         IdeKind::VsCode,
         ExperimentTopology::SingleMainDisjointPaths,
     );
@@ -153,7 +150,7 @@ fn premature_success_and_success_mismatch_are_distinct() {
     );
 
     let mut mismatched = row(
-        ExperimentPlatform::Linux,
+        HostPlatform::Linux,
         IdeKind::VsCode,
         ExperimentTopology::SingleMainDisjointPaths,
     );
@@ -167,7 +164,7 @@ fn premature_success_and_success_mismatch_are_distinct() {
 #[test]
 fn wrong_provenance_never_satisfies_m4() {
     let mut wrong = row(
-        ExperimentPlatform::Linux,
+        HostPlatform::Linux,
         IdeKind::VsCode,
         ExperimentTopology::SingleMainDisjointPaths,
     );
@@ -214,7 +211,7 @@ fn matrix_is_missing_not_pass_and_complete_when_all_rows_exist() {
 #[test]
 fn forbidden_remote_localop_and_ide_write_are_refused() {
     let mut localop = row(
-        ExperimentPlatform::Windows,
+        HostPlatform::Windows,
         IdeKind::VsCode,
         ExperimentTopology::SingleMainDisjointPaths,
     );
@@ -232,7 +229,7 @@ fn forbidden_remote_localop_and_ide_write_are_refused() {
     ));
 
     let mut ide_write = row(
-        ExperimentPlatform::Windows,
+        HostPlatform::Windows,
         IdeKind::VsCode,
         ExperimentTopology::SingleMainDisjointPaths,
     );
@@ -250,7 +247,7 @@ fn forbidden_remote_localop_and_ide_write_are_refused() {
 #[test]
 fn token_conflict_must_not_accept_second_payload() {
     let mut conflict = row(
-        ExperimentPlatform::Linux,
+        HostPlatform::Linux,
         IdeKind::VsCode,
         ExperimentTopology::SingleMainDisjointPaths,
     );
@@ -264,7 +261,7 @@ fn token_conflict_must_not_accept_second_payload() {
 #[test]
 fn measurement_spans_are_exact_and_missing_rows_are_not_passes() {
     let mut missing = row(
-        ExperimentPlatform::Linux,
+        HostPlatform::Linux,
         IdeKind::VsCode,
         ExperimentTopology::SingleMainDisjointPaths,
     );

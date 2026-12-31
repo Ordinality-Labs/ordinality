@@ -5,7 +5,6 @@
 use std::collections::HashMap;
 use std::io::{self, BufRead};
 
-use clap::Args;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -15,7 +14,7 @@ use pqvcs_keystore::KeyStore;
 
 use super::editor;
 use super::integrate::{
-    dedup_preserving_order, descendants_of_target_cached, load_change, load_change_cached,
+    dedup_preserving_order, descendants_of_target_in_repo_cached, load_change, load_change_cached,
     load_current_view, replay_revision_with_cache, resolve_single, rev_prefix, topo_sort_cached,
 };
 use super::message::{self, MessageArgs};
@@ -33,19 +32,15 @@ use crate::wc::tree::TreeCache;
 use pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled;
 
 /// Arguments of `ord describe`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct DescribeArgs {
     /// Revision to describe (default `@`).
-    #[arg(short = 'r', long = "revision", value_name = "REV")]
     pub revision: Option<String>,
     /// Message input (`-m`/`--message`, `-F`/`--file`) and trailers (`--trailer`, `-s`/`--signoff`).
-    #[command(flatten)]
     pub message: MessageArgs,
     /// Allow describe during an active Git operation (overrides the Git-operation guard).
-    #[arg(long)]
     pub force: bool,
     /// Show what describe would change without modifying the repository or working copy.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
 }
 
@@ -116,7 +111,16 @@ fn describe_with_terminal_and_input(
                 let target_id = resolve_single(&repo, &overlay, &idx, &view, rev_expr)?;
                 let target_change = load_change(&overlay, &target_id)?;
                 let template = describe_editor_template(&target_id, &target_change);
-                (editor::resolve_editor_for_repo(&repo)?, template)
+                (
+                    editor::resolve_interactive_editor_for_repo(
+                        &repo,
+                        ctx,
+                        is_terminal,
+                        "ord describe",
+                        "pass '-m <MESSAGE>' or '-F <PATH>' to provide a description without launching an editor",
+                    )?,
+                    template,
+                )
             };
             // `repo` and its read lock are dropped before spawning the editor.
             editor::prompt_message_with(&editor_spec, &template)?
@@ -182,7 +186,8 @@ fn compute_describe(
     let target_id = resolve_single(repo, store, idx, view, rev_expr)?;
     let target_change = load_change_cached(store, &target_id, &mut changes)?.clone();
 
-    let descendants = descendants_of_target_cached(store, view, &target_id, &mut changes)?;
+    let descendants =
+        descendants_of_target_in_repo_cached(repo, store, view, &target_id, &mut changes)?;
     let desc_order = topo_sort_cached(store, &descendants, &mut changes)?;
 
     let trailers = message::resolve_trailers(&args.message, repo)?;
@@ -252,5 +257,53 @@ fn compute_describe(
         created,
         summary,
         conflicted_revs,
+        preview_diff: None,
     })
+}
+
+impl clap::Args for DescribeArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("revision")
+                .short('r')
+                .long("revision")
+                .value_name("REV")
+                .help("Revision to describe (default `@`)"),
+        );
+        cmd = <MessageArgs as clap::Args>::augment_args(cmd);
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("force")
+                .long("force")
+                .help(
+                "Allow describe during an active Git operation (overrides the Git-operation guard)",
+            ),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("dry_run").short('n').long("dry-run").help("Show what describe would change without modifying the repository or working copy"));
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for DescribeArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            revision: pqvcs_cli_runtime::cli_args::take_opt(matches, "revision")?,
+            message: <MessageArgs as clap::FromArgMatches>::from_arg_matches_mut(matches)?,
+            force: pqvcs_cli_runtime::cli_args::take_flag(matches, "force"),
+            dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }

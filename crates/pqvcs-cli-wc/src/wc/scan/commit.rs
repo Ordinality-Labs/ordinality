@@ -13,6 +13,8 @@ use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::{record, OpIndex};
 #[cfg(target_os = "linux")]
 use pqvcs_cli_core::ops::{record_batch_coalesced_with_op_ids, CheckpointPolicy, PendingOp};
+#[cfg(target_os = "linux")]
+use pqvcs_cli_core::repo::flush_dir;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::tree::TreeStatsIndex;
 
@@ -62,6 +64,7 @@ pub(super) fn record_scan_returning_context_with_batch(
         mut report,
         snapshot_tree,
         pending_tree_stats,
+        observed_wc_rev: _,
     } = scan;
 
     let did_change = changed.is_some();
@@ -76,6 +79,7 @@ pub(super) fn record_scan_returning_context_with_batch(
             && let Some(batch) = batch
         {
             let published = batch.publish_without_sync()?;
+            let staged_wc_state = state.stage_with_delta(repo, state_delta.as_ref())?;
             let pending = PendingOp {
                 op_type: op_type::SNAPSHOT,
                 view: &view,
@@ -89,15 +93,25 @@ pub(super) fn record_scan_returning_context_with_batch(
                 std::slice::from_ref(&pending),
                 None,
                 true,
-                CheckpointPolicy::Write,
+                CheckpointPolicy::Defer,
             )?;
             if syncfs_used {
                 published.mark_synced();
             } else {
                 published.sync_targeted()?;
             }
+            idx.write_checkpoint(repo);
+            pqvcs_cli_core::commit_graph::CommitGraphCache::persist_view(repo, repo.store(), &view);
             report.op = op_ids.pop();
-            state.save_with_delta(repo, state_delta.as_ref())?;
+            if let Some(staged) = staged_wc_state {
+                if !syncfs_used {
+                    staged.sync_file()?;
+                }
+                staged.commit_nosync(&mut state)?;
+                flush_dir(repo.workspace_dir())?;
+            } else {
+                state.save_with_delta(repo, state_delta.as_ref())?;
+            }
             TreeStatsIndex::persist_records(repo, &pending_tree_stats);
             return Ok((report, state, snapshot_tree));
         }

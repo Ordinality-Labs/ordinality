@@ -11,10 +11,10 @@ use pqvcs_cli_git::git::config::{AutoCrlf, Eol, GitConfig, RefStorage};
 use pqvcs_cli_git::git::index::dirc::{self, StatFields};
 use pqvcs_cli_git::git::index::refresh::{refresh_zeroed_entries, TargetedRefresh};
 
-struct Scratch {
-    root: PathBuf,
+pub(crate) struct Scratch {
+    pub(crate) root: PathBuf,
     home: PathBuf,
-    work: PathBuf,
+    pub(crate) work: PathBuf,
 }
 
 impl Scratch {
@@ -34,7 +34,7 @@ impl Scratch {
         Self { root, home, work }
     }
 
-    fn git_dir(&self) -> PathBuf {
+    pub(crate) fn git_dir(&self) -> PathBuf {
         self.work.join(".git")
     }
 }
@@ -79,13 +79,13 @@ fn run_git(scratch: &Scratch, args: &[&str]) -> Output {
     command.output().unwrap()
 }
 
-fn git_ok(scratch: &Scratch, args: &[&str]) -> Output {
+pub(crate) fn git_ok(scratch: &Scratch, args: &[&str]) -> Output {
     let out = run_git(scratch, args);
     assert!(out.status.success(), "git {args:?}: {out:?}");
     out
 }
 
-fn init_scratch(name: &str) -> Option<(Scratch, Git)> {
+pub(crate) fn init_scratch(name: &str) -> Option<(Scratch, Git)> {
     let scratch = Scratch::new(name);
     let init = run_git(&scratch, &["init", "--quiet", "--template=", "-b", "main"]);
     if !init.status.success() {
@@ -96,7 +96,7 @@ fn init_scratch(name: &str) -> Option<(Scratch, Git)> {
     Some((scratch, git))
 }
 
-fn commit_bytes(scratch: &Scratch, rel: &str, bytes: &[u8]) {
+pub(crate) fn commit_bytes(scratch: &Scratch, rel: &str, bytes: &[u8]) {
     let target = scratch.work.join(rel);
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent).unwrap();
@@ -106,12 +106,12 @@ fn commit_bytes(scratch: &Scratch, rel: &str, bytes: &[u8]) {
     git_ok(scratch, &["commit", "-q", "-m", "commit"]);
 }
 
-fn head_hex(scratch: &Scratch) -> String {
+pub(crate) fn head_hex(scratch: &Scratch) -> String {
     let out = git_ok(scratch, &["rev-parse", "HEAD"]);
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
-fn make_cfg() -> GitConfig {
+pub(crate) fn make_cfg() -> GitConfig {
     GitConfig {
         autocrlf: AutoCrlf::False,
         eol: Eol::Native,
@@ -144,7 +144,7 @@ fn make_cfg() -> GitConfig {
     }
 }
 
-fn prepare_zeroed_index(scratch: &Scratch, base_rev: &str, target_rev: &str) -> Vec<u8> {
+pub(crate) fn prepare_zeroed_index(scratch: &Scratch, base_rev: &str, target_rev: &str) -> Vec<u8> {
     git_ok(scratch, &["read-tree", "--reset", base_rev]);
     git_ok(scratch, &["read-tree", "--reset", target_rev]);
     fs::read(scratch.git_dir().join("index")).unwrap()
@@ -447,6 +447,179 @@ fn ignorecase_scoped_collisions_absent_attributes_and_exact_case_verification() 
         }
         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(err) => panic!("unexpected hard_link error: {err}"),
+    }
+
+    // Cross-name hard links must verify both link names accurately against
+    // cached directory entries on both Unix (including case-insensitive APFS)
+    // and Windows (NTFS), while still rejecting case-mismatched aliases.
+    fs::hard_link(
+        scratch.work.join("Sub/Item.txt"),
+        scratch.work.join("Sub/Alias.txt"),
+    )
+    .unwrap();
+    let mut cross_name_entries = vec![
+        DircEntry {
+            stat: StatFields::default(),
+            mode: 0o100644,
+            oid: item_oid.clone(),
+            skip_worktree: false,
+            path: b"Sub/Item.txt".to_vec(),
+        },
+        DircEntry {
+            stat: StatFields::default(),
+            mode: 0o100644,
+            oid: item_oid.clone(),
+            skip_worktree: false,
+            path: b"Sub/Alias.txt".to_vec(),
+        },
+    ];
+    let outcome = refresh_dirc_entries(
+        &git,
+        &cfg,
+        &mut cross_name_entries,
+        SystemTime::now() + Duration::from_secs(5),
+        None,
+    );
+    assert_eq!(
+        outcome,
+        TargetedRefresh::Updated,
+        "both cross-name hardlink entries must refresh cleanly under core.ignorecase"
+    );
+    for entry in &cross_name_entries {
+        assert_ne!(
+            entry.stat,
+            StatFields::default(),
+            "cross-name hardlink entry {:?} must receive non-zero stat",
+            String::from_utf8_lossy(&entry.path)
+        );
+    }
+
+    let mut wrong_case_hardlink = vec![DircEntry {
+        stat: StatFields::default(),
+        mode: 0o100644,
+        oid: item_oid.clone(),
+        skip_worktree: false,
+        path: b"Sub/alias.txt".to_vec(),
+    }];
+    let outcome = refresh_dirc_entries(
+        &git,
+        &cfg,
+        &mut wrong_case_hardlink,
+        SystemTime::now() + Duration::from_secs(5),
+        None,
+    );
+    assert_eq!(
+        outcome,
+        TargetedRefresh::Unchanged,
+        "case-mismatched hardlink alias must be rejected under core.ignorecase"
+    );
+    assert_eq!(wrong_case_hardlink[0].stat, StatFields::default());
+    fs::remove_file(scratch.work.join("Sub/Alias.txt")).unwrap();
+
+    // Non-alphabetic Win32 aliases (trailing dot, trailing space, and numeric
+    // 8.3 short names) must be rejected while exact non-alphabetic entries
+    // refresh cleanly.
+    #[cfg(windows)]
+    {
+        fs::write(scratch.work.join("Sub/123"), b"hello\n").unwrap();
+        let mut exact_digits = vec![DircEntry {
+            stat: StatFields::default(),
+            mode: 0o100644,
+            oid: item_oid.clone(),
+            skip_worktree: false,
+            path: b"Sub/123".to_vec(),
+        }];
+        assert_eq!(
+            refresh_dirc_entries(
+                &git,
+                &cfg,
+                &mut exact_digits,
+                SystemTime::now() + Duration::from_secs(5),
+                None,
+            ),
+            TargetedRefresh::Updated,
+            "exact non-alphabetic entry must refresh cleanly under core.ignorecase"
+        );
+        assert_ne!(exact_digits[0].stat, StatFields::default());
+
+        let case_sensitive_cfg = make_cfg();
+        for alias in [
+            b"Sub/123.".as_slice(),
+            b"Sub/123 ".as_slice(),
+            b"Sub./123".as_slice(),
+            b"Sub /123".as_slice(),
+        ] {
+            for (label, test_cfg) in [
+                ("ignorecase=true", &cfg),
+                ("ignorecase=false", &case_sensitive_cfg),
+            ] {
+                let mut entries = vec![DircEntry {
+                    stat: StatFields::default(),
+                    mode: 0o100644,
+                    oid: item_oid.clone(),
+                    skip_worktree: false,
+                    path: alias.to_vec(),
+                }];
+                assert_eq!(
+                    refresh_dirc_entries(
+                        &git,
+                        test_cfg,
+                        &mut entries,
+                        SystemTime::now() + Duration::from_secs(5),
+                        None,
+                    ),
+                    TargetedRefresh::Unchanged,
+                    "Win32 trailing dot/space alias {:?} must be rejected ({label})",
+                    String::from_utf8_lossy(alias)
+                );
+                assert_eq!(entries[0].stat, StatFields::default());
+            }
+        }
+        fs::remove_file(scratch.work.join("Sub/123")).unwrap();
+
+        fs::write(scratch.work.join("Sub/1234567890"), b"hello\n").unwrap();
+        let mut exact_long_digits = vec![DircEntry {
+            stat: StatFields::default(),
+            mode: 0o100644,
+            oid: item_oid.clone(),
+            skip_worktree: false,
+            path: b"Sub/1234567890".to_vec(),
+        }];
+        assert_eq!(
+            refresh_dirc_entries(
+                &git,
+                &cfg,
+                &mut exact_long_digits,
+                SystemTime::now() + Duration::from_secs(5),
+                None,
+            ),
+            TargetedRefresh::Updated,
+            "exact long non-alphabetic entry must refresh cleanly under core.ignorecase"
+        );
+        assert_ne!(exact_long_digits[0].stat, StatFields::default());
+
+        if fs::symlink_metadata(scratch.work.join("Sub/123456~1")).is_ok() {
+            let mut short_alias = vec![DircEntry {
+                stat: StatFields::default(),
+                mode: 0o100644,
+                oid: item_oid.clone(),
+                skip_worktree: false,
+                path: b"Sub/123456~1".to_vec(),
+            }];
+            assert_eq!(
+                refresh_dirc_entries(
+                    &git,
+                    &cfg,
+                    &mut short_alias,
+                    SystemTime::now() + Duration::from_secs(5),
+                    None,
+                ),
+                TargetedRefresh::Unchanged,
+                "numeric 8.3 short-name alias must be rejected under core.ignorecase"
+            );
+            assert_eq!(short_alias[0].stat, StatFields::default());
+        }
+        fs::remove_file(scratch.work.join("Sub/1234567890")).unwrap();
     }
 
     let non_zero_stat = StatFields {

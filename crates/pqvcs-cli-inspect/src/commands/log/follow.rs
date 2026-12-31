@@ -7,8 +7,9 @@ use std::collections::HashMap;
 
 use pqvcs_cli_engine::commands::diff_core::{
     diff_planned_entry, is_regular_file, render_name_status_styled, render_patches_styled,
-    render_stat_entries_styled, render_stat_summary_styled, resolve_rename_source, DiffChangeKind,
-    DiffDetail, DiffOptions, FileDiff, PatchRenderMode, PlannedDiffEntry,
+    render_stat_entries_styled, render_stat_summary_styled, resolve_rename_source_cached,
+    DiffChangeKind, DiffDetail, DiffOptions, FileDiff, PatchRenderMode, PlannedDiffEntry,
+    RenameDiffCache,
 };
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -59,6 +60,7 @@ pub(super) struct FollowState {
     folding: NameFolding,
     active_paths: HashMap<ObjectId, Vec<Vec<u8>>>,
     entry_cache: HashMap<(ObjectId, Vec<u8>), TreeEntry>,
+    rename_diff_cache: RenameDiffCache,
     rev_info: HashMap<ObjectId, FollowRevInfo>,
 }
 
@@ -70,6 +72,7 @@ impl FollowState {
             folding,
             active_paths: HashMap::new(),
             entry_cache: HashMap::new(),
+            rename_diff_cache: RenameDiffCache::new(),
             rev_info: HashMap::new(),
         }
     }
@@ -167,9 +170,10 @@ impl FollowState {
                     kind: *kind,
                     target: target.clone(),
                 };
-                if let Some(matched) = resolve_rename_source(
+                if let Some(matched) = resolve_rename_source_cached(
                     store,
                     tree_cache,
+                    &mut self.rename_diff_cache,
                     &parent_tree,
                     &tree,
                     &new_entry,

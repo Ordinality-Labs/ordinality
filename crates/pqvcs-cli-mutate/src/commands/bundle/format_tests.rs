@@ -5,6 +5,7 @@ use super::format::{
     decode_container, encode_container, encode_container_version, BundlePayload, BundleVersion,
     BUNDLE_MAGIC_V2,
 };
+use super::refs::validate_ref_table;
 
 fn sample_v1_payload() -> BundlePayload {
     let alg = HashAlgorithm::Sha384;
@@ -359,4 +360,311 @@ fn verify_rejects_missing_tag_object_bad_tag_sig_and_mismatched_target() {
     assert_eq!(verified.version, BundleVersion::V2);
     assert_eq!(verified.verified_tags.len(), 1);
     assert_eq!(verified.verified_tags[0].kind.as_str(), "signed");
+}
+
+#[test]
+fn non_adjacent_ref_prefix_conflicts_fail_closed() {
+    let alg = HashAlgorithm::Sha384;
+    let id1 = ObjectId::of_encoded(alg, b"pqvcs/blob/v1\0\0\0\0\x02hi");
+
+    // '-' (0x2D) sorts before '/' (0x2F), separating "a" and "a/c" with "a-b".
+    let branch_entries = vec![
+        (b"a".to_vec(), id1.clone()),
+        (b"a-b".to_vec(), id1.clone()),
+        (b"a/c".to_vec(), id1.clone()),
+    ];
+    let err = validate_ref_table(&branch_entries, "branches", true).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("bundle branches contains conflicting ref hierarchy: 'a' and 'a/c'"),
+        "unexpected error: {err}"
+    );
+
+    // '.' (0x2E) sorts before '/' (0x2F), separating "v1" and "v1/rc1" with "v1.0".
+    let tag_entries = vec![
+        (b"v1".to_vec(), id1.clone()),
+        (b"v1.0".to_vec(), id1.clone()),
+        (b"v1/rc1".to_vec(), id1.clone()),
+    ];
+    let err = validate_ref_table(&tag_entries, "tags", false).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("bundle tags contains conflicting ref hierarchy: 'v1' and 'v1/rc1'"),
+        "unexpected error: {err}"
+    );
+
+    // Deeper nested non-adjacent prefix conflict: "a/b", "a/b-c", "a/b/d".
+    let nested_entries = vec![
+        (b"a/b".to_vec(), id1.clone()),
+        (b"a/b-c".to_vec(), id1.clone()),
+        (b"a/b/d".to_vec(), id1.clone()),
+    ];
+    let err = validate_ref_table(&nested_entries, "branches", true).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("bundle branches contains conflicting ref hierarchy: 'a/b' and 'a/b/d'"),
+        "unexpected error: {err}"
+    );
+
+    // Non-conflicting siblings with '-' and '.' prefixes must succeed.
+    let valid_entries = vec![
+        (b"a-b".to_vec(), id1.clone()),
+        (b"a/b".to_vec(), id1.clone()),
+        (b"a/c".to_vec(), id1.clone()),
+        (b"v1.0".to_vec(), id1.clone()),
+        (b"v1/rc1".to_vec(), id1.clone()),
+    ];
+    validate_ref_table(&valid_entries, "branches", true).expect("siblings should be valid");
+
+    // Verify BundlePayload::encode rejects non-adjacent branch and tag conflicts.
+    let mut bad_branches = sample_v1_payload();
+    bad_branches.branches = branch_entries;
+    let err = bad_branches.encode().unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("bundle branches contains conflicting ref hierarchy: 'a' and 'a/c'"),
+        "unexpected encode error: {err}"
+    );
+
+    let mut bad_tags = sample_v1_payload();
+    bad_tags.tags = tag_entries;
+    let err = bad_tags.encode().unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("bundle tags contains conflicting ref hierarchy: 'v1' and 'v1/rc1'"),
+        "unexpected encode error: {err}"
+    );
+
+    // Verify decode_container rejects raw v2 payload bytes with non-adjacent conflicts.
+    let base = sample_v1_payload();
+    let mut raw_payload = base
+        .encode_version(BundleVersion::V1)
+        .expect("encode v1 base");
+    raw_payload.extend_from_slice(&3u32.to_be_bytes());
+    for name in [b"a".as_slice(), b"a-b".as_slice(), b"a/c".as_slice()] {
+        raw_payload.extend_from_slice(&(name.len() as u32).to_be_bytes());
+        raw_payload.extend_from_slice(name);
+        let alg_name = id1.alg().name().as_bytes();
+        raw_payload.extend_from_slice(&(alg_name.len() as u32).to_be_bytes());
+        raw_payload.extend_from_slice(alg_name);
+        raw_payload.extend_from_slice(&(id1.digest().len() as u32).to_be_bytes());
+        raw_payload.extend_from_slice(id1.digest());
+    }
+    raw_payload.extend_from_slice(&0u32.to_be_bytes());
+    raw_payload.extend_from_slice(&0u32.to_be_bytes());
+    let container = encode_container(&raw_payload, b"sig").expect("container");
+    let err = decode_container(&container).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("bundle branches contains conflicting ref hierarchy: 'a' and 'a/c'"),
+        "unexpected decode error: {err}"
+    );
+}
+
+#[test]
+fn malformed_object_kind_errors_in_verify_and_refs_use_lowercase_display_labels() {
+    use pqvcs_kernel::artifact::{ArtifactDigest, Claims, SignatureFile};
+    use pqvcs_kernel::chunk::{ChunkerParams, CHUNKER_ID};
+    use pqvcs_kernel::crypto::KeyPair;
+    use pqvcs_kernel::encoding::Canonical;
+    use pqvcs_kernel::history::{Change, ChangeId, Tree};
+    use pqvcs_kernel::object::{Blob, FileManifest};
+    use pqvcs_kernel::record::{
+        op_type, LocalOperationRecord, PublicKeyFile, SignedRecord, StoredRecord,
+    };
+
+    use super::format::{object_id_sort_key, BUNDLE_VERSION_V2};
+    use super::verify::verify_bundle_file;
+
+    let alg = HashAlgorithm::Sha384;
+    let profile = Profile::Default;
+    let kp = KeyPair::generate(profile).expect("keygen");
+    let repo_id = [0x66u8; 16];
+
+    let blob_raw = Blob {
+        content: b"not a tree".to_vec(),
+    }
+    .encode()
+    .expect("blob encode");
+    let blob_id = ObjectId::of_encoded(alg, &blob_raw);
+
+    let tree_raw = Tree::new(vec![])
+        .expect("empty tree")
+        .encode()
+        .expect("tree encode");
+    let tree_id = ObjectId::of_encoded(alg, &tree_raw);
+
+    let manifest_raw = FileManifest {
+        chunker_id: CHUNKER_ID.to_owned(),
+        params: ChunkerParams {
+            min: 1,
+            avg: 2,
+            max: 3,
+            normalization: 1,
+        },
+        total_length: 4,
+        chunks: vec![(blob_id.clone(), 4)],
+    }
+    .encode()
+    .expect("manifest encode");
+    let manifest_id = ObjectId::of_encoded(alg, &manifest_raw);
+
+    let change_raw = Change {
+        id: ChangeId::random().expect("change id"),
+        parents: vec![],
+        predecessors: vec![],
+        tree: tree_id.clone(),
+        description: b"ok".to_vec(),
+        time: 1_700_000_000_000,
+    }
+    .encode()
+    .expect("change encode");
+    let change_id = ObjectId::of_encoded(alg, &change_raw);
+
+    let op_rec = LocalOperationRecord {
+        repository: repo_id.to_vec(),
+        signer: kp.public().key_id(),
+        previous: vec![0u8; alg.digest(b"").len()],
+        client_time: 1_700_000_000_000,
+        operation_type: op_type::SAVE,
+        inputs: vec![],
+        outputs: vec![change_id.clone(), change_id.clone()],
+        delegation: None,
+        agent_run: None,
+    };
+    let signed_op = SignedRecord::sign(&op_rec, &kp, profile).expect("sign op");
+    let stored_op = StoredRecord::from_signed(&signed_op)
+        .encode()
+        .expect("encode op");
+    let signer_bytes = PublicKeyFile {
+        key: kp.public().clone(),
+    }
+    .encode()
+    .expect("pk file");
+
+    let build_and_verify = |name: &str,
+                            mut objects: Vec<(ObjectId, Vec<u8>)>,
+                            revisions: Vec<ObjectId>,
+                            tags: Vec<(Vec<u8>, ObjectId)>,
+                            tag_objects: Vec<(Vec<u8>, ObjectId)>| {
+        objects.sort_by(|(a, _), (b, _)| object_id_sort_key(a).cmp(&object_id_sort_key(b)));
+        let payload = BundlePayload {
+            hash_alg: alg,
+            profile,
+            source_repo: repo_id,
+            revset: "all()".to_owned(),
+            bases: vec![],
+            tips: revisions.clone(),
+            revisions,
+            objects,
+            operations: vec![stored_op.clone()],
+            signers: vec![signer_bytes.clone()],
+            delegations: vec![],
+            branches: vec![],
+            tags,
+            tag_objects,
+        };
+        let p_bytes = payload.encode().expect("encode payload");
+        let digest = ArtifactDigest::new(alg, &alg.digest(&p_bytes)).expect("digest");
+        let claims = Claims::new(1_700_000_000_000).with_name(BUNDLE_VERSION_V2.as_bytes());
+        let sig = SignatureFile::sign(&kp, digest, p_bytes.len() as u64, claims)
+            .expect("sign bundle")
+            .encode()
+            .expect("encode sig");
+        let container = encode_container(&p_bytes, &sig).expect("container");
+        let dir = crate::test_tmp::temp_root()
+            .join(format!("bundle-kind-unit-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join("test.ordb");
+        std::fs::write(&path, container).expect("write");
+        let res = verify_bundle_file(&path, None, true);
+        let _ = std::fs::remove_dir_all(&dir);
+        res
+    };
+
+    // 1. verify.rs: exported revision has unexpected object kind (`file manifest`, not `FileManifest`)
+    let err = build_and_verify(
+        "rev-kind",
+        vec![
+            (manifest_id.clone(), manifest_raw.clone()),
+            (blob_id.clone(), blob_raw.clone()),
+        ],
+        vec![manifest_id.clone()],
+        vec![],
+        vec![],
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("has unexpected object kind file manifest") && !err.contains("FileManifest"),
+        "unexpected error text: {err}"
+    );
+
+    // 2. verify.rs: Change child expected Tree, found `blob` (not `Blob`)
+    let bad_tree_change_raw = Change {
+        id: ChangeId::random().expect("change id"),
+        parents: vec![],
+        predecessors: vec![],
+        tree: blob_id.clone(),
+        description: b"bad tree".to_vec(),
+        time: 1_700_000_000_000,
+    }
+    .encode()
+    .expect("bad change encode");
+    let bad_tree_change_id = ObjectId::of_encoded(alg, &bad_tree_change_raw);
+    let err = build_and_verify(
+        "tree-child",
+        vec![
+            (bad_tree_change_id.clone(), bad_tree_change_raw),
+            (blob_id.clone(), blob_raw.clone()),
+        ],
+        vec![bad_tree_change_id],
+        vec![],
+        vec![],
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("found blob") && !err.contains("Blob"),
+        "unexpected error text: {err}"
+    );
+
+    // 3. verify.rs: FileManifest child expected Chunk, found `blob` (not `Blob`)
+    let err = build_and_verify(
+        "chunk-child",
+        vec![
+            (change_id.clone(), change_raw.clone()),
+            (tree_id.clone(), tree_raw.clone()),
+            (manifest_id.clone(), manifest_raw),
+            (blob_id.clone(), blob_raw.clone()),
+        ],
+        vec![change_id.clone()],
+        vec![],
+        vec![],
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("found blob") && !err.contains("Blob"),
+        "unexpected error text: {err}"
+    );
+
+    // 4. refs.rs: packaged tag object has unexpected kind `blob` (not `Blob`)
+    let err = build_and_verify(
+        "tag-kind",
+        vec![
+            (change_id.clone(), change_raw),
+            (tree_id, tree_raw),
+            (blob_id.clone(), blob_raw),
+        ],
+        vec![change_id.clone()],
+        vec![(b"v1.0.0".to_vec(), change_id)],
+        vec![(b"v1.0.0".to_vec(), blob_id)],
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("has unexpected kind blob") && !err.contains("Blob"),
+        "unexpected error text: {err}"
+    );
 }

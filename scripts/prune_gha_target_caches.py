@@ -4,14 +4,16 @@
 Queries the GitHub Actions Caches API via `gh api`, groups managed entries on
 the target git ref (default: `refs/heads/main`) across managed cache families
 (`rust-target-*`, `v0-rust-*`, `cargo-registry-packed-*`, `codeql-rust-target-*`,
-`action-build`, `cargo-deny-advisory-db-*`, `sentry-sidecar`, `ord-tui-target-*`,
-`ord-mcp-target-*`, `aws-lc-prefix-*`, `aws-lc-primitive-boundary-*`,
-`sccache-gha-*`, `buildkit-index`, `buildkit-gha` [purged by default when
-`--buildkit-max-mib 0`]), keeps `--keep` newest per group, expires aged entries,
-and prunes closed/stale PR caches without modifying pinned tool caches on main.
+`scip-cargo-target-*`, `scip-python-cli-*`, `scip-typescript-cli-*`,
+`spannercg-cli-*`, `action-build`, `cargo-deny-advisory-db-*`, `sentry-sidecar`,
+`ord-tui-target-*`, `ord-mcp-target-*`, `aws-lc-prefix-*`,
+`aws-lc-primitive-boundary-*`, `sccache-gha-*`, `buildkit-index`, `buildkit-gha`
+[purged by default when `--buildkit-max-mib 0`]), keeps `--keep` newest per
+group, expires aged entries, and prunes closed/stale PR caches without modifying
+pinned tool caches on main.
 
 Usage:
-    python3 scripts/prune-gha-target-caches.py [--repo OWNER/REPO] [--ref refs/heads/main] [--expected-head SHA] [--keep 1] [--main-max-age-days 5] [--sccache-max-mib 512] [--buildkit-max-mib 0] [--pr-max-age-days 3] [--pr-max-mib 512] [--max-workers 2] [--delete-delay-ms 250] [--max-deletes 200] [--dry-run]
+    python3 scripts/prune-gha-target-caches.py [--repo OWNER/REPO] [--ref refs/heads/main] [--expected-head SHA] [--keep 1] [--main-max-age-days 5] [--sccache-max-mib 256] [--sccache-max-entries 150] [--buildkit-max-mib 0] [--pr-max-age-days 3] [--pr-max-mib 512] [--max-workers 2] [--delete-delay-ms 250] [--max-deletes 500] [--dry-run]
 """
 
 from __future__ import annotations
@@ -24,52 +26,30 @@ import sys
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 try:
     from scripts.prune_gha_api import (
-        COMMIT_SHA_RE,
-        DEFAULT_DELETE_DELAY_MS,
-        RateLimitCoordinator,
-        RetryPolicy,
-        _delete_cache_result,
-        _gh_bin,
-        _git_ref_api_path,
-        delete_cache,
-        fetch_pr_states,
-        get_pr_state,
-        get_ref_head_sha,
-        is_retryable_gh_error,
-        list_caches_raw,
-        list_open_pr_numbers,
-        parse_gh_api_response,
-        parse_retry_after_secs,
-        run_gh_api_with_retry,
+        COMMIT_SHA_RE, DEFAULT_DELETE_DELAY_MS, RateLimitCoordinator, RetryPolicy,
+        _delete_cache_result, _gh_bin, _git_ref_api_path, delete_cache, fetch_pr_states,
+        get_pr_state, get_ref_head_sha, is_retryable_gh_error, list_caches_raw,
+        list_open_pr_numbers, parse_gh_api_response, parse_retry_after_secs, run_gh_api_with_retry,
     )
 except ModuleNotFoundError:
     from prune_gha_api import (
-        COMMIT_SHA_RE,
-        DEFAULT_DELETE_DELAY_MS,
-        RateLimitCoordinator,
-        RetryPolicy,
-        _delete_cache_result,
-        _gh_bin,
-        _git_ref_api_path,
-        delete_cache,
-        fetch_pr_states,
-        get_pr_state,
-        get_ref_head_sha,
-        is_retryable_gh_error,
-        list_caches_raw,
-        list_open_pr_numbers,
-        parse_gh_api_response,
-        parse_retry_after_secs,
-        run_gh_api_with_retry,
+        COMMIT_SHA_RE, DEFAULT_DELETE_DELAY_MS, RateLimitCoordinator, RetryPolicy,
+        _delete_cache_result, _gh_bin, _git_ref_api_path, delete_cache, fetch_pr_states,
+        get_pr_state, get_ref_head_sha, is_retryable_gh_error, list_caches_raw,
+        list_open_pr_numbers, parse_gh_api_response, parse_retry_after_secs, run_gh_api_with_retry,
     )
 
 DEFAULT_MAX_WORKERS = 2
-DEFAULT_MAX_DELETES = 200
+DEFAULT_MAX_DELETES = 500
+DEFAULT_SCCACHE_MAX_MIB = 256
+DEFAULT_SCCACHE_MAX_ENTRIES = 150
+DEFAULT_STALE_HEAD_GRACE_MINUTES = 10
+DEFAULT_STALE_HEAD_HIGH_WATER_MIB = 6144
 
 LANE_KEY_RE = re.compile(r"^(rust-target-[^-]+-[^-]+-[^-]+)-")
 V0_RUST_KEY_RE = re.compile(
@@ -78,34 +58,18 @@ V0_RUST_KEY_RE = re.compile(
 )
 CARGO_REGISTRY_PACKED_KEY_RE = re.compile(r"^(cargo-registry-packed-[^-]+-[^-]+)-")
 CODEQL_TARGET_KEY_RE = re.compile(r"^(codeql-rust-target-[^-]+-[^-]+)-")
+SCIP_CARGO_TARGET_KEY_RE = re.compile(r"^(scip-cargo-target-[^-]+(?:-[^-]+)*-(?:Linux|Windows|macOS)-[^-]+)-.+$", re.IGNORECASE)
+SCIP_CLI_KEY_RE = re.compile(r"^((?:scip-python-cli|scip-typescript-cli|spannercg-cli)-(?:Linux|Windows|macOS)-[^-]+)-.+$", re.IGNORECASE)
 ACTION_BUILD_KEY_RE = re.compile(
-    r"^((?:ord-verify-proof-build|ord-verify-proof-deps|ord-verify-proof-target|pqvcs-sign-build|pqvcs-sign-deps|pqvcs-sign-target|pqvcs-build-firewall)-[^-]+-[^-]+)-"
+    r"^((?:ord-verify-proof-build|ord-verify-proof-deps|ord-verify-proof-target|ord-verify-provenance-build|ord-verify-provenance-deps|ord-verify-provenance-target|pqvcs-sign-build|pqvcs-sign-deps|pqvcs-sign-target|pqvcs-build-firewall)-[^-]+-[^-]+)-"
 )
 ADVISORY_DB_KEY_RE = re.compile(r"^(cargo-deny-advisory-db-[^-]+-[^-]+)-")
-SENTRY_SIDECAR_KEY_RE = re.compile(
-    r"^(sentry-sidecar-(?:target|cargo-registry-packed|cargo-registry)-(?:Linux|Windows|macOS)-[^-]+)-",
-    re.IGNORECASE,
-)
-ORD_TUI_TARGET_KEY_RE = re.compile(
-    r"^(ord-tui-target-(?:Linux|Windows|macOS)-[^-]+)-",
-    re.IGNORECASE,
-)
-ORD_MCP_TARGET_KEY_RE = re.compile(
-    r"^(ord-mcp-target-(?:Linux|Windows|macOS)-[^-]+)-",
-    re.IGNORECASE,
-)
-ORD_REPLAY_KEY_RE = re.compile(
-    r"^(ord-replay-(?:Linux|Windows|macOS)-[^-]+)-",
-    re.IGNORECASE,
-)
-AWS_LC_PREFIX_KEY_RE = re.compile(
-    r"^aws-lc-prefix-(?:v\d+-)?((?:Linux|Windows|macOS)-[^-]+)-([^-]+)-.+$",
-    re.IGNORECASE,
-)
-AWS_LC_PRIMITIVE_BOUNDARY_KEY_RE = re.compile(
-    r"^(aws-lc-primitive-boundary-(?:Linux|Windows|macOS)-[^-]+)-.+$",
-    re.IGNORECASE,
-)
+SENTRY_SIDECAR_KEY_RE = re.compile(r"^(sentry-sidecar-(?:target|cargo-registry-packed|cargo-registry)-(?:Linux|Windows|macOS)-[^-]+)-", re.IGNORECASE)
+ORD_TUI_TARGET_KEY_RE = re.compile(r"^(ord-tui-target-(?:Linux|Windows|macOS)-[^-]+)-", re.IGNORECASE)
+ORD_MCP_TARGET_KEY_RE = re.compile(r"^(ord-mcp-target-(?:Linux|Windows|macOS)-[^-]+)-", re.IGNORECASE)
+ORD_REPLAY_KEY_RE = re.compile(r"^(ord-replay-(?:Linux|Windows|macOS)-[^-]+)-", re.IGNORECASE)
+AWS_LC_PREFIX_KEY_RE = re.compile(r"^aws-lc-prefix-(?:v\d+-)?((?:Linux|Windows|macOS)-[^-]+)-([^-]+)-.+$", re.IGNORECASE)
+AWS_LC_PRIMITIVE_BOUNDARY_KEY_RE = re.compile(r"^(aws-lc-primitive-boundary-(?:Linux|Windows|macOS)-[^-]+)-.+$", re.IGNORECASE)
 SCCACHE_GHA_KEY_RE = re.compile(r"^(sccache-gha-[^-]+-[^-]+)-")
 DEFAULT_BUILDKIT_MAX_MIB = 0
 BUILDKIT_INDEX_KEY_RE = re.compile(r"^index-(.+?)-v?\d+(?:-[^-#]+(?:#\d+)?|#\d+)?$")
@@ -120,14 +84,12 @@ AGE_ONLY_FAMILIES = frozenset({"sccache-gha", "buildkit-gha"})
 
 # PR cache key prefixes that are always purged on `refs/pull/*/merge` regardless
 # of whether the pull request is open or closed.
-PR_IMMEDIATE_PURGE_PREFIXES = (
-    "sccache/",
-    "ord-replay-",
-    "ord-verify-proof-build-",
-    "ord-verify-proof-deps-",
-    "pqvcs-sign-build-",
-    "pqvcs-sign-deps-",
+PR_ACTION_BUILD_PURGE_PREFIXES = (
+    "ord-verify-proof-build-", "ord-verify-proof-deps-",
+    "ord-verify-provenance-build-", "ord-verify-provenance-deps-",
+    "pqvcs-sign-build-", "pqvcs-sign-deps-",
 )
+PR_IMMEDIATE_PURGE_PREFIXES = ("sccache/", "ord-replay-", *PR_ACTION_BUILD_PURGE_PREFIXES)
 
 
 def _is_immediate_pr_purge_key(key: Any) -> bool:
@@ -138,6 +100,8 @@ FAMILY_ORDER = (
     "v0-rust",
     "cargo-registry-packed",
     "codeql-rust-target",
+    "scip-cargo-target",
+    "scip-cli",
     "action-build",
     "cargo-deny-advisory-db",
     "sentry-sidecar",
@@ -179,8 +143,9 @@ def classify_cache_key(cache_key: str) -> tuple[str, str] | None:
     """Classify a managed cache key into `(family, group_key)` or `None`.
 
     Returns `None` for unmanaged keys such as pinned tool/toolchain caches
-    (`ord-verify-proof-toolchain-*`, `rust-toolchain-*`, `mold-*`,
-    `cargo-deny-*`, `gitleaks-cache-*`, `cargo-nextest-*`).
+    (`ord-verify-proof-toolchain-*`, `ord-verify-provenance-toolchain-*`,
+    `rust-toolchain-*`, `mold-*`, `cargo-deny-*`, `gitleaks-cache-*`,
+    `cargo-nextest-*`).
     """
     if cache_key.startswith("rust-target-"):
         match = LANE_KEY_RE.match(cache_key)
@@ -194,13 +159,17 @@ def classify_cache_key(cache_key: str) -> tuple[str, str] | None:
     if cache_key.startswith("codeql-rust-target-"):
         match = CODEQL_TARGET_KEY_RE.match(cache_key)
         return ("codeql-rust-target", match.group(1)) if match else None
+    if cache_key.startswith("scip-cargo-target-"):
+        match = SCIP_CARGO_TARGET_KEY_RE.match(cache_key)
+        return ("scip-cargo-target", match.group(1)) if match else None
+    if cache_key.startswith(("scip-python-cli-", "scip-typescript-cli-", "spannercg-cli-")):
+        match = SCIP_CLI_KEY_RE.match(cache_key)
+        return ("scip-cli", match.group(1)) if match else None
     if cache_key.startswith(
         (
-            "ord-verify-proof-build-",
-            "ord-verify-proof-deps-",
+            *PR_ACTION_BUILD_PURGE_PREFIXES,
             "ord-verify-proof-target-",
-            "pqvcs-sign-build-",
-            "pqvcs-sign-deps-",
+            "ord-verify-provenance-target-",
             "pqvcs-sign-target-",
             "pqvcs-build-firewall-",
         )
@@ -267,8 +236,8 @@ def parse_iso_timestamp(raw: Any) -> datetime | None:
     except ValueError:
         return None
     if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
 
 
 def _entry_sort_key(entry: dict[str, Any]) -> tuple[str, str, int]:
@@ -280,10 +249,22 @@ def _entry_sort_key(entry: dict[str, Any]) -> tuple[str, str, int]:
 
 
 def _lru_sort_key(entry: dict[str, Any]) -> tuple[datetime, datetime, int]:
-    epoch_min = datetime.min.replace(tzinfo=timezone.utc)
+    epoch_min = datetime.min.replace(tzinfo=UTC)
     created = parse_iso_timestamp(entry.get("created_at")) or epoch_min
     last_activity = parse_iso_timestamp(entry.get("last_accessed_at")) or created
     return (last_activity, created, int(entry.get("id") or 0))
+
+
+def _sccache_eviction_sort_key(entry: dict[str, Any]) -> tuple[int, datetime, datetime, int]:
+    """Order never-reused entries oldest-first before reused entries ordered by LRU."""
+    epoch_min = datetime.min.replace(tzinfo=UTC)
+    created = parse_iso_timestamp(entry.get("created_at"))
+    last_accessed = parse_iso_timestamp(entry.get("last_accessed_at"))
+    created_dt = created or epoch_min
+    entry_id = int(entry.get("id") or 0)
+    if last_accessed is None or (created is not None and last_accessed <= created):
+        return (0, created_dt, last_accessed or created_dt, entry_id)
+    return (1, last_accessed, created_dt, entry_id)
 
 
 def _dedupe_caches_by_id(caches: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -315,7 +296,8 @@ def plan_cache_pruning(
     target_ref: str = "refs/heads/main",
     keep: int = 1,
     main_max_age_days: int = 5,
-    sccache_max_mib: int = 512,
+    sccache_max_mib: int = DEFAULT_SCCACHE_MAX_MIB,
+    sccache_max_entries: int = DEFAULT_SCCACHE_MAX_ENTRIES,
     buildkit_max_mib: int = DEFAULT_BUILDKIT_MAX_MIB,
     pr_states: dict[int, str | None] | None = None,
     pr_max_age_days: int = 3,
@@ -324,9 +306,9 @@ def plan_cache_pruning(
     now: datetime | None = None,
 ) -> PrunePlan:
     """Partition managed caches on `target_ref` and all caches on stale PR refs into a plan."""
-    current_time = now if now is not None else datetime.now(timezone.utc)
+    current_time = now if now is not None else datetime.now(UTC)
     if current_time.tzinfo is None:
-        current_time = current_time.replace(tzinfo=timezone.utc)
+        current_time = current_time.replace(tzinfo=UTC)
     main_max_age = timedelta(days=main_max_age_days) if main_max_age_days > 0 else None
     max_age = timedelta(days=pr_max_age_days)
     states = pr_states or {}
@@ -408,29 +390,36 @@ def plan_cache_pruning(
             stats_accum[family][2] += 1
             stats_accum[family][3] += int(entry.get("size_in_bytes") or 0)
 
-    for family, retained_entries, max_mib, label in (
-        ("sccache-gha", retained_sccache, sccache_max_mib, "sccache"),
-        ("buildkit-gha", retained_buildkit, buildkit_max_mib, "buildkit"),
+    for family, retained_entries, max_mib, max_entries, sort_key_fn, label in (
+        ("sccache-gha", retained_sccache, sccache_max_mib, sccache_max_entries, _sccache_eviction_sort_key, "sccache"),
+        ("buildkit-gha", retained_buildkit, buildkit_max_mib, 0, _lru_sort_key, "buildkit"),
     ):
         if not retained_entries:
             continue
         budget_bytes = max_mib * 1024 * 1024 if max_mib > 0 else None
+        entry_limit = max_entries if max_entries > 0 else None
         total_bytes = sum(int(entry.get("size_in_bytes") or 0) for _, entry in retained_entries)
+        remaining_count = len(retained_entries)
         evicted_objs: set[int] = set()
-        if budget_bytes is not None and total_bytes > budget_bytes:
-            for group_key, entry in sorted(retained_entries, key=lambda item: _lru_sort_key(item[1])):
-                if total_bytes <= budget_bytes:
+        if (budget_bytes is not None and total_bytes > budget_bytes) or (
+            entry_limit is not None and remaining_count > entry_limit
+        ):
+            for group_key, entry in sorted(retained_entries, key=lambda item: sort_key_fn(item[1])):
+                over_bytes = budget_bytes is not None and total_bytes > budget_bytes
+                over_entries = entry_limit is not None and remaining_count > entry_limit
+                if not over_bytes and not over_entries:
                     break
                 size_bytes = int(entry.get("size_in_bytes") or 0)
                 total_bytes -= size_bytes
+                remaining_count -= 1
                 evicted_objs.add(id(entry))
-                to_delete.append(
-                    PruneAction(
-                        entry=entry,
-                        family=family,
-                        reason=f"{label} budget exceeded in {group_key} (> {max_mib} MiB)",
-                    )
-                )
+                if over_entries and over_bytes:
+                    reason = f"{label} entry cap and budget exceeded in {group_key} (> {entry_limit} entries, > {max_mib} MiB)"
+                elif over_entries:
+                    reason = f"{label} entry cap exceeded in {group_key} (> {entry_limit} entries)"
+                else:
+                    reason = f"{label} budget exceeded in {group_key} (> {max_mib} MiB)"
+                to_delete.append(PruneAction(entry=entry, family=family, reason=reason))
                 stats_accum[family][2] += 1
                 stats_accum[family][3] += size_bytes
         for _, entry in retained_entries:
@@ -453,14 +442,7 @@ def plan_cache_pruning(
                 reason = f"PR sccache entry on PR #{pr_number}"
             elif isinstance(key, str) and key.startswith("ord-replay-"):
                 reason = f"PR ord-replay entry on PR #{pr_number}"
-            elif isinstance(key, str) and key.startswith(
-                (
-                    "ord-verify-proof-build-",
-                    "ord-verify-proof-deps-",
-                    "pqvcs-sign-build-",
-                    "pqvcs-sign-deps-",
-                )
-            ):
+            elif isinstance(key, str) and key.startswith(PR_ACTION_BUILD_PURGE_PREFIXES):
                 reason = f"PR action-build entry on PR #{pr_number}"
             elif state == "closed":
                 reason = f"closed PR #{pr_number}"
@@ -556,6 +538,61 @@ def list_caches(
     return _dedupe_caches_by_id(list_caches_raw(repo, coordinator=coordinator))
 
 
+def filter_stale_head_plan(
+    plan: PrunePlan,
+    caches: list[dict[str, Any]],
+    *,
+    grace_minutes: int = DEFAULT_STALE_HEAD_GRACE_MINUTES,
+    high_water_mib: int = DEFAULT_STALE_HEAD_HIGH_WATER_MIB,
+    now: datetime | None = None,
+) -> tuple[PrunePlan, bool, int]:
+    """Restrict a prune plan for a stale `--expected-head` run to safe superseded deletions."""
+    current_time = now if now is not None else datetime.now(UTC)
+    if current_time.tzinfo is None:
+        current_time = current_time.replace(tzinfo=UTC)
+    grace_delta = timedelta(minutes=grace_minutes)
+    total_repo_bytes = sum(int(c.get("size_in_bytes") or 0) for c in _dedupe_caches_by_id(caches))
+    high_water_triggered = high_water_mib > 0 and total_repo_bytes > (high_water_mib * 1024 * 1024)
+
+    kept = list(plan.kept)
+    to_delete: list[PruneAction] = []
+    protected_recent = 0
+    stats_accum: dict[str, list[int]] = {
+        family: [fs.kept_count, fs.kept_bytes, 0, 0] for family, fs in plan.family_stats.items()
+    }
+    for action in plan.to_delete:
+        size_bytes = int(action.entry.get("size_in_bytes") or 0)
+        stats = stats_accum.setdefault(action.family, [0, 0, 0, 0])
+        is_superseded = action.family != "stale-pr" and action.reason.startswith("superseded in ")
+        allow_delete = False
+        if is_superseded:
+            if high_water_triggered:
+                allow_delete = True
+            else:
+                created_at = parse_iso_timestamp(action.entry.get("created_at")) or parse_iso_timestamp(
+                    action.entry.get("last_accessed_at")
+                )
+                if created_at is not None and (current_time - created_at) > grace_delta:
+                    allow_delete = True
+                else:
+                    protected_recent += 1
+        if allow_delete:
+            to_delete.append(action)
+            stats[2] += 1
+            stats[3] += size_bytes
+        else:
+            kept.append(action.entry)
+            stats[0] += 1
+            stats[1] += size_bytes
+
+    family_stats = {
+        family: FamilyStats(kept_count=v[0], kept_bytes=v[1], delete_count=v[2], delete_bytes=v[3])
+        for family, v in stats_accum.items()
+        if v[0] > 0 or v[2] > 0
+    }
+    return PrunePlan(kept=kept, to_delete=to_delete, family_stats=family_stats), high_water_triggered, protected_recent
+
+
 def select_deletions_for_run(
     actions: list[PruneAction],
     max_deletes: int,
@@ -577,145 +614,54 @@ def select_deletions_for_run(
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         description=(
-            "Delete superseded or stale rust-target-*, v0-rust-*, cargo-registry-packed-*, "
-            "codeql-rust-target-*, ord-verify-proof-build-*, pqvcs-sign-build-*, "
-            "pqvcs-build-firewall-*, cargo-deny-advisory-db-*, sentry-sidecar-target-*, "
-            "sentry-sidecar-cargo-registry-*, ord-tui-target-*, aws-lc-prefix-*, "
+            "Delete superseded or stale rust-target-*, v0-rust-*, cargo-registry-packed-*, codeql-rust-target-*, "
+            "scip-cargo-target-*, scip-python-cli-*, scip-typescript-cli-*, spannercg-cli-*, ord-verify-proof-build-*, "
+            "ord-verify-provenance-build-*, pqvcs-sign-build-*, pqvcs-build-firewall-*, cargo-deny-advisory-db-*, "
+            "sentry-sidecar-target-*, sentry-sidecar-cargo-registry-*, ord-tui-target-*, aws-lc-prefix-*, "
             "aws-lc-primitive-boundary-*, sccache-gha-*, index-<scope>-*, and buildkit-* "
             "GitHub Actions caches on main, plus all caches on stale PR refs."
         )
     )
-    parser.add_argument(
-        "--repo",
-        default=os.environ.get("GH_REPO") or os.environ.get("GITHUB_REPOSITORY") or "",
-        help="GitHub repository in OWNER/REPO format (defaults to GH_REPO or GITHUB_REPOSITORY).",
-    )
-    parser.add_argument(
-        "--ref",
-        default="refs/heads/main",
-        help="Git ref whose managed caches should be pruned (default: refs/heads/main).",
-    )
-    parser.add_argument(
-        "--expected-head",
-        default="",
-        help=(
-            "Optional 40-char commit SHA expected at --ref; if the remote ref head "
-            "differs, skip destructive pruning and exit 0."
-        ),
-    )
-    parser.add_argument(
-        "--keep",
-        type=int,
-        default=1,
-        help="Number of newest cache entries to retain per lane/prefix (default: 1).",
-    )
-    parser.add_argument(
-        "--main-max-age-days",
-        type=int,
-        default=5,
-        help="Delete managed target-ref caches inactive longer than this many days (0 to disable; default: 5).",
-    )
-    parser.add_argument(
-        "--sccache-max-mib",
-        type=int,
-        default=512,
-        help="Maximum retained MiB for target-ref sccache/ caches after age expiry (0 to disable; default: 512).",
-    )
-    parser.add_argument(
-        "--buildkit-max-mib",
-        type=int,
-        default=DEFAULT_BUILDKIT_MAX_MIB,
-        help=(
-            "Maximum retained MiB for target-ref BuildKit GHA caches after age expiry "
-            f"(0 purges all buildkit-gha and buildkit-index entries; default: {DEFAULT_BUILDKIT_MAX_MIB})."
-        ),
-    )
-    parser.add_argument(
-        "--pr-max-age-days",
-        type=int,
-        default=3,
-        help="Delete open PR caches inactive longer than this many days (default: 3).",
-    )
-    parser.add_argument(
-        "--pr-max-mib",
-        type=int,
-        default=512,
-        help="Maximum retained MiB across remaining open-PR caches after age/dedupe pruning (0 to disable; default: 512).",
-    )
-    parser.add_argument(
-        "--max-workers",
-        type=int,
-        default=DEFAULT_MAX_WORKERS,
-        help=f"Maximum concurrent gh api worker threads for PR lookups and deletions (default: {DEFAULT_MAX_WORKERS}).",
-    )
-    parser.add_argument(
-        "--delete-delay-ms",
-        type=int,
-        default=DEFAULT_DELETE_DELAY_MS,
-        help=(
-            "Minimum delay in milliseconds between DELETE API requests across workers "
-            f"(0 to disable; default: {DEFAULT_DELETE_DELAY_MS})."
-        ),
-    )
-    parser.add_argument(
-        "--max-deletes",
-        type=int,
-        default=DEFAULT_MAX_DELETES,
-        help=(
-            "Maximum cache deletions to perform in a single run, prioritizing largest then oldest "
-            f"entries and deferring any remainder with exit code 0 (0 for unlimited; default: {DEFAULT_MAX_DELETES})."
-        ),
-    )
-    parser.add_argument(
-        "--no-prune-stale-prs",
-        action="store_true",
-        help="Disable pruning of closed or inactive refs/pull/*/merge caches.",
-    )
-    parser.add_argument(
-        "--now",
-        default="",
-        help="Optional ISO-8601 UTC timestamp override for inactivity checks (testing).",
-    )
-    parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Print planned deletions without calling DELETE.",
-    )
+    parser.add_argument("--repo", default=os.environ.get("GH_REPO") or os.environ.get("GITHUB_REPOSITORY") or "", help="GitHub repository in OWNER/REPO format (defaults to GH_REPO or GITHUB_REPOSITORY).")
+    parser.add_argument("--ref", default="refs/heads/main", help="Git ref whose managed caches should be pruned (default: refs/heads/main).")
+    parser.add_argument("--expected-head", default="", help="Optional 40-char commit SHA expected at --ref; if the remote ref head differs, restrict pruning to safe superseded entries.")
+    parser.add_argument("--stale-head-grace-minutes", type=int, default=DEFAULT_STALE_HEAD_GRACE_MINUTES, help=f"Protect superseded caches created within this many minutes during stale-head runs (default: {DEFAULT_STALE_HEAD_GRACE_MINUTES}).")
+    parser.add_argument("--stale-head-high-water-mib", type=int, default=DEFAULT_STALE_HEAD_HIGH_WATER_MIB, help=f"Total repo cache MiB threshold above which stale-head runs prune superseded entries regardless of grace window (0 to disable; default: {DEFAULT_STALE_HEAD_HIGH_WATER_MIB}).")
+    parser.add_argument("--keep", type=int, default=1, help="Number of newest cache entries to retain per lane/prefix (default: 1).")
+    parser.add_argument("--main-max-age-days", type=int, default=5, help="Delete managed target-ref caches inactive longer than this many days (0 to disable; default: 5).")
+    parser.add_argument("--sccache-max-mib", type=int, default=DEFAULT_SCCACHE_MAX_MIB, help=f"Maximum retained MiB for target-ref sccache/ caches after age expiry (0 to disable; default: {DEFAULT_SCCACHE_MAX_MIB}).")
+    parser.add_argument("--sccache-max-entries", type=int, default=DEFAULT_SCCACHE_MAX_ENTRIES, help=f"Maximum retained target-ref sccache/ cache entries after age expiry (0 to disable; default: {DEFAULT_SCCACHE_MAX_ENTRIES}).")
+    parser.add_argument("--buildkit-max-mib", type=int, default=DEFAULT_BUILDKIT_MAX_MIB, help=f"Maximum retained MiB for target-ref BuildKit GHA caches after age expiry (0 purges all buildkit-gha and buildkit-index entries; default: {DEFAULT_BUILDKIT_MAX_MIB}).")
+    parser.add_argument("--pr-max-age-days", type=int, default=3, help="Delete open PR caches inactive longer than this many days (default: 3).")
+    parser.add_argument("--pr-max-mib", type=int, default=512, help="Maximum retained MiB across remaining open-PR caches after age/dedupe pruning (0 to disable; default: 512).")
+    parser.add_argument("--max-workers", type=int, default=DEFAULT_MAX_WORKERS, help=f"Maximum concurrent gh api worker threads for PR lookups and deletions (default: {DEFAULT_MAX_WORKERS}).")
+    parser.add_argument("--delete-delay-ms", type=int, default=DEFAULT_DELETE_DELAY_MS, help=f"Minimum delay in milliseconds between DELETE API requests across workers (0 to disable; default: {DEFAULT_DELETE_DELAY_MS}).")
+    parser.add_argument("--max-deletes", type=int, default=DEFAULT_MAX_DELETES, help=f"Maximum cache deletions to perform in a single run, prioritizing largest then oldest entries and deferring any remainder with exit code 0 (0 for unlimited; default: {DEFAULT_MAX_DELETES}).")
+    parser.add_argument("--no-prune-stale-prs", action="store_true", help="Disable pruning of closed or inactive refs/pull/*/merge caches.")
+    parser.add_argument("--now", default="", help="Optional ISO-8601 UTC timestamp override for inactivity checks (testing).")
+    parser.add_argument("--dry-run", action="store_true", help="Print planned deletions without calling DELETE.")
     args = parser.parse_args(argv)
 
     if not args.repo:
-        print(
-            "prune-gha-target-caches: error: --repo or GITHUB_REPOSITORY is required.",
-            file=sys.stderr,
-        )
+        print("prune-gha-target-caches: error: --repo or GITHUB_REPOSITORY is required.", file=sys.stderr)
         return 2
-    if args.keep < 1:
-        print("prune-gha-target-caches: error: --keep must be >= 1.", file=sys.stderr)
-        return 2
-    if args.main_max_age_days < 0:
-        print("prune-gha-target-caches: error: --main-max-age-days must be >= 0.", file=sys.stderr)
-        return 2
-    if args.sccache_max_mib < 0:
-        print("prune-gha-target-caches: error: --sccache-max-mib must be >= 0.", file=sys.stderr)
-        return 2
-    if args.buildkit_max_mib < 0:
-        print("prune-gha-target-caches: error: --buildkit-max-mib must be >= 0.", file=sys.stderr)
-        return 2
-    if args.pr_max_age_days < 0:
-        print("prune-gha-target-caches: error: --pr-max-age-days must be >= 0.", file=sys.stderr)
-        return 2
-    if args.pr_max_mib < 0:
-        print("prune-gha-target-caches: error: --pr-max-mib must be >= 0.", file=sys.stderr)
-        return 2
-    if args.max_workers < 1:
-        print("prune-gha-target-caches: error: --max-workers must be >= 1.", file=sys.stderr)
-        return 2
-    if args.delete_delay_ms < 0:
-        print("prune-gha-target-caches: error: --delete-delay-ms must be >= 0.", file=sys.stderr)
-        return 2
-    if args.max_deletes < 0:
-        print("prune-gha-target-caches: error: --max-deletes must be >= 0.", file=sys.stderr)
-        return 2
+    for flag, val, minimum in (
+        ("--keep", args.keep, 1),
+        ("--main-max-age-days", args.main_max_age_days, 0),
+        ("--sccache-max-mib", args.sccache_max_mib, 0),
+        ("--sccache-max-entries", args.sccache_max_entries, 0),
+        ("--buildkit-max-mib", args.buildkit_max_mib, 0),
+        ("--pr-max-age-days", args.pr_max_age_days, 0),
+        ("--pr-max-mib", args.pr_max_mib, 0),
+        ("--max-workers", args.max_workers, 1),
+        ("--delete-delay-ms", args.delete_delay_ms, 0),
+        ("--max-deletes", args.max_deletes, 0),
+        ("--stale-head-grace-minutes", args.stale_head_grace_minutes, 0),
+        ("--stale-head-high-water-mib", args.stale_head_high_water_mib, 0),
+    ):
+        if val < minimum:
+            print(f"prune-gha-target-caches: error: {flag} must be >= {minimum}.", file=sys.stderr)
+            return 2
 
     coordinator = RateLimitCoordinator(delete_delay_secs=args.delete_delay_ms / 1000.0)
 
@@ -725,20 +671,16 @@ def main(argv: list[str]) -> int:
         if now_dt is None:
             print(f"prune-gha-target-caches: error: invalid --now timestamp: {args.now}", file=sys.stderr)
             return 2
+    effective_now = now_dt if now_dt is not None else datetime.now(UTC)
 
+    stale_head = False
     expected_head = args.expected_head.strip().lower()
     if expected_head:
         if not args.ref:
-            print(
-                "prune-gha-target-caches: error: --expected-head requires --ref.",
-                file=sys.stderr,
-            )
+            print("prune-gha-target-caches: error: --expected-head requires --ref.", file=sys.stderr)
             return 2
         if not COMMIT_SHA_RE.fullmatch(expected_head):
-            print(
-                f"prune-gha-target-caches: error: invalid --expected-head SHA: {args.expected_head}",
-                file=sys.stderr,
-            )
+            print(f"prune-gha-target-caches: error: invalid --expected-head SHA: {args.expected_head}", file=sys.stderr)
             return 2
         try:
             current_head = get_ref_head_sha(args.repo, args.ref, coordinator=coordinator)
@@ -746,11 +688,12 @@ def main(argv: list[str]) -> int:
             print(f"prune-gha-target-caches: error: {exc}", file=sys.stderr)
             return 1
         if current_head != expected_head:
+            stale_head = True
             print(
-                f"prune-gha-target-caches: skipping pruning because {args.ref} "
-                f"is at {current_head} (expected {expected_head})."
+                f"prune-gha-target-caches: {args.ref} is at {current_head} (expected {expected_head}); "
+                f"restricting pruning to superseded caches (grace={args.stale_head_grace_minutes}m, "
+                f"high-water={args.stale_head_high_water_mib} MiB)."
             )
-            return 0
 
     try:
         caches = list_caches(args.repo, coordinator=coordinator)
@@ -758,7 +701,7 @@ def main(argv: list[str]) -> int:
         print(f"prune-gha-target-caches: error: {exc}", file=sys.stderr)
         return 1
 
-    prune_stale_prs = not args.no_prune_stale_prs
+    prune_stale_prs = (not args.no_prune_stale_prs) and (not stale_head)
     pr_states: dict[int, str | None] = {}
     if prune_stale_prs and args.ref:
         pr_numbers = sorted(
@@ -784,13 +727,34 @@ def main(argv: list[str]) -> int:
         keep=args.keep,
         main_max_age_days=args.main_max_age_days,
         sccache_max_mib=args.sccache_max_mib,
+        sccache_max_entries=args.sccache_max_entries,
         buildkit_max_mib=args.buildkit_max_mib,
         pr_states=pr_states,
         pr_max_age_days=args.pr_max_age_days,
         pr_max_mib=args.pr_max_mib,
         prune_stale_prs=prune_stale_prs,
-        now=now_dt,
+        now=effective_now,
     )
+    if stale_head:
+        plan, high_water_triggered, protected_recent = filter_stale_head_plan(
+            plan,
+            caches,
+            grace_minutes=args.stale_head_grace_minutes,
+            high_water_mib=args.stale_head_high_water_mib,
+            now=effective_now,
+        )
+        if high_water_triggered:
+            total_mib = sum(int(c.get("size_in_bytes") or 0) for c in caches) / (1024 * 1024)
+            print(
+                f"prune-gha-target-caches: high-water threshold exceeded "
+                f"({total_mib:.1f} MiB > {args.stale_head_high_water_mib} MiB); "
+                "pruning all superseded target-ref caches."
+            )
+        elif protected_recent:
+            print(
+                f"prune-gha-target-caches: protected {protected_recent} recent superseded cache(s) "
+                f"within the {args.stale_head_grace_minutes}m stale-head grace window."
+            )
     kept_bytes = sum(int(c.get("size_in_bytes") or 0) for c in plan.kept)
     delete_bytes = sum(int(a.entry.get("size_in_bytes") or 0) for a in plan.to_delete)
 

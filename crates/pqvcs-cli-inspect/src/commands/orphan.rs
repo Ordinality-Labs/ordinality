@@ -33,12 +33,11 @@ use crate::git::colocate;
 use crate::git::drift;
 use crate::git::sync as git_sync;
 use crate::helpers::load_view;
-use crate::json::Json;
+use crate::json::{JsonObject, JsonSink};
 use crate::ops::OpIndex;
 use crate::repo::{LockProbeStatus, Repo};
 use crate::wc::checkout;
 use crate::wc::overlay::ScanOverlayStore;
-use crate::wc::scan::scan_revision_with_store;
 use crate::wc::tree::TreeCache;
 
 /// Short prefix length used in human and machine identifiers.
@@ -156,25 +155,20 @@ pub(crate) struct OrphanItem {
 }
 
 impl OrphanItem {
-    /// Serializes this item into the `ordinality.cli.v1` JSON DOM.
-    pub fn to_json(&self) -> Json {
-        let recovery_command = match &self.recovery.command {
-            Some(cmd) => Json::text(cmd),
-            None => Json::Null,
-        };
-        Json::Object(vec![
-            ("class", Json::text(self.class.as_str())),
-            ("id", Json::text(&self.id)),
-            ("summary", Json::text(&self.summary)),
-            ("reachable_elsewhere", Json::Bool(self.reachable_elsewhere)),
-            (
-                "reachability_locations",
-                Json::Array(self.reachability_locations.iter().map(Json::text).collect()),
-            ),
-            ("recovery_command", recovery_command),
-            ("recovery_guidance", Json::text(&self.recovery.guidance)),
-            ("blocks_gc", Json::Bool(self.blocks_gc)),
-        ])
+    /// Streams this item's fields into a JSON object without building a DOM tree.
+    pub fn write_json<S: JsonSink>(&self, obj: &mut JsonObject<'_, S>) {
+        obj.field_str("class", self.class.as_str());
+        obj.field_str("id", &self.id);
+        obj.field_str("summary", &self.summary);
+        obj.field_bool("reachable_elsewhere", self.reachable_elsewhere);
+        obj.field_array("reachability_locations", |arr| {
+            for loc in &self.reachability_locations {
+                arr.str(loc);
+            }
+        });
+        obj.field_opt_str("recovery_command", self.recovery.command.as_deref());
+        obj.field_str("recovery_guidance", &self.recovery.guidance);
+        obj.field_bool("blocks_gc", self.blocks_gc);
     }
 }
 
@@ -420,7 +414,8 @@ fn scan_unsaved_files(
         return Ok(false);
     };
     let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
-    let scan = scan_revision_with_store(repo, idx, &[], &overlay)?;
+    let rules = pqvcs_cli_git::git_wc_rules_strict_read_only(repo, None)?;
+    let scan = pqvcs_cli_wc::wc::scan::scan_revision_with_store(repo, idx, &[], &overlay, rules)?;
     let truncated_tail = scan.state.journal_had_truncated_tail();
     let Some((_, snap_rev)) = scan.changed else {
         return Ok(truncated_tail);
