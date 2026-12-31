@@ -50,7 +50,7 @@ after commercial license expiration.
    30-day evaluation license in explicit `self-hosted-local-evaluation` mode
    with enterprise writes unlocked and non-production banners in startup logs,
    `license-status`, and SIEM audit metadata. Production
-   `self-hosted-single-tenant` mode across `pqvcs-m8-production-service`,
+   `self-hosted-single-tenant` mode across the appliance's hosted service,
    enterprise daemons, IAM, and `license-status` verifies licenses strictly
    against the compiled-in Ordinality Labs ML-DSA-87 vendor root key set and
    rejects self-signed local keys with `ERR_LICENSE_ISSUER_MISMATCH`.
@@ -58,7 +58,7 @@ after commercial license expiration.
    Email **`enterprise@ordinality.dev`** with the following checklist:
    - [ ] **Organization name** and primary technical contact
    - [ ] **Target tier:** `Pilot` (30-day offline trial), `Team`, or `Enterprise`
-   - [ ] **Deployment environment:** Single-tenant datacenter / Kubernetes / air-gapped requirements (multi-tenant hosted SaaS remains out of scope while M8 external rollout gates remain closed)
+   - [ ] **Deployment environment:** Single-tenant datacenter / Kubernetes / air-gapped requirements (multi-tenant hosted SaaS remains out of scope for the early developer preview)
    - [ ] **Target tenant ID (32-char lowercase hex):** From `iam-state.json` (`team_id_hex`) or your planned `--team-id`
    - [ ] **Estimated active OIDC seats (`max_seats`) and repositories (`max_repos`)**
    - [ ] **Contractual SLA / procurement requirements** (for Enterprise tier)
@@ -69,7 +69,7 @@ after commercial license expiration.
    `pqvcs-appliance license-status --appliance-dir /var/lib/ordinality` or
    remotely via the authenticated `GET /v1/admin/license-status` HTTPS endpoint.
    To renew or expand quotas on a running appliance, replace
-   `/var/lib/ordinality/license.txt` on disk (or send `SIGHUP`)—`pqvcs-m8-production-service`
+   `/var/lib/ordinality/license.txt` on disk (or send `SIGHUP`)—the appliance's hosted service
    and all three enterprise daemons (`witness-operator`, `backup-custody`, and
    `telemetry`) validate the ML-DSA-87 signature and atomically swap the active
    license with zero service restarts (see [deploy/appliance/README.md](deploy/appliance/README.md)).
