@@ -25,12 +25,16 @@ use pqvcs_kernel::store::ObjectStore;
 
 use crate::commands::integrate::load_change;
 use crate::error::CliError;
+use crate::tree_path::{self, TreeEntry};
+use crate::wc::portable::NameFolding;
+use crate::wc::tree::TreeCache;
 
 const COLOR_BAD: u8 = 0b01;
 const COLOR_GOOD: u8 = 0b10;
 const COLOR_BOTH: u8 = COLOR_BAD | COLOR_GOOD;
 
 const BAD_ANCESTOR_OF_GOOD_ERR: &str = "bad revision is equal to or an ancestor of a good revision; no bad revisions exist in this range; choose a newer --bad revision or an older --good revision";
+const NO_MATCHING_PATH_REVISIONS_ERR: &str = "no revisions in this range modify the specified path(s); choose different bounds or path filters";
 
 /// Computed bisection state over the revision DAG.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,11 +82,18 @@ impl PartialOrd for FrontierEntry {
 }
 
 /// Computes the candidate DAG and selects the next deterministic midpoint.
+///
+/// When `paths` is non-empty, only revisions in `ancestors(bad) \ ancestors(good)`
+/// that modify at least one target path relative to all parents remain relevant
+/// candidates; all `COLOR_BAD` edges are preserved for ancestor reachability so
+/// midpoint weights balance relevant revisions accurately.
 pub(crate) fn compute_plan(
     store: &dyn ObjectStore,
     bad: &ObjectId,
     good: &HashSet<ObjectId>,
     skipped: &HashSet<ObjectId>,
+    paths: &[Vec<Vec<u8>>],
+    folding: NameFolding,
 ) -> Result<BisectPlan, CliError> {
     if good.contains(bad) {
         return Err(CliError::Bisect(BAD_ANCESTOR_OF_GOOD_ERR.to_owned()));
@@ -100,24 +111,40 @@ pub(crate) fn compute_plan(
     nodes.sort_by(|a, b| a.digest().cmp(b.digest()));
 
     let total = nodes.len();
-    if total <= 1 {
-        return Ok(BisectPlan {
-            total_candidates: total,
-            testable_candidates: 0,
-            estimated_steps: 0,
-            outcome: PlanOutcome::Culprit(bad.clone()),
-        });
-    }
+    let is_relevant = if paths.is_empty() {
+        vec![true; total]
+    } else {
+        let mut tree_cache = TreeCache::new(store);
+        let mut path_cache: HashMap<ObjectId, Vec<TreeEntry>> = HashMap::new();
+        let mut relevant = Vec::with_capacity(total);
+        for id in &nodes {
+            relevant.push(node_matches_paths(
+                store,
+                id,
+                paths,
+                folding,
+                &mut change_cache,
+                &mut tree_cache,
+                &mut path_cache,
+            )?);
+        }
+        relevant
+    };
 
+    let mut relevant_nodes: Vec<ObjectId> = Vec::new();
     let mut id_to_idx: HashMap<&ObjectId, usize> = HashMap::with_capacity(total);
     let mut bad_idx = None;
     let mut testable_count = 0usize;
     let mut is_testable = vec![false; total];
     for (idx, id) in nodes.iter().enumerate() {
         id_to_idx.insert(id, idx);
+        let relevant = is_relevant.get(idx).copied().unwrap_or(false);
+        if relevant {
+            relevant_nodes.push(id.clone());
+        }
         if id == bad {
             bad_idx = Some(idx);
-        } else if !skipped.contains(id) {
+        } else if relevant && !skipped.contains(id) {
             if let Some(slot) = is_testable.get_mut(idx) {
                 *slot = true;
             }
@@ -125,12 +152,25 @@ pub(crate) fn compute_plan(
         }
     }
 
-    if testable_count == 0 {
+    let relevant_count = relevant_nodes.len();
+    if relevant_count == 0 {
+        return Err(CliError::Bisect(NO_MATCHING_PATH_REVISIONS_ERR.to_owned()));
+    }
+    if relevant_count == 1 && relevant_nodes.first() == Some(bad) {
         return Ok(BisectPlan {
-            total_candidates: total,
+            total_candidates: 1,
             testable_candidates: 0,
             estimated_steps: 0,
-            outcome: PlanOutcome::Ambiguous(nodes),
+            outcome: PlanOutcome::Culprit(bad.clone()),
+        });
+    }
+
+    if testable_count == 0 {
+        return Ok(BisectPlan {
+            total_candidates: relevant_count,
+            testable_candidates: 0,
+            estimated_steps: 0,
+            outcome: PlanOutcome::Ambiguous(relevant_nodes),
         });
     }
 
@@ -194,11 +234,14 @@ pub(crate) fn compute_plan(
         let u_start = u.saturating_mul(words_per_node);
         let u_end = u_start.saturating_add(words_per_node);
 
-        // Mark self bit `u` in `bitsets[u]`.
-        let self_word = u >> 6;
-        let self_bit = u32::try_from(u & 63).unwrap_or(0);
-        if let Some(word) = bitsets.get_mut(u_start.saturating_add(self_word)) {
-            *word |= 1u64.wrapping_shl(self_bit);
+        // Mark self bit `u` in `bitsets[u]` only for relevant candidates so
+        // ancestor counts and midpoint weights balance relevant revisions.
+        if is_relevant.get(u).copied().unwrap_or(false) {
+            let self_word = u >> 6;
+            let self_bit = u32::try_from(u & 63).unwrap_or(0);
+            if let Some(word) = bitsets.get_mut(u_start.saturating_add(self_word)) {
+                *word |= 1u64.wrapping_shl(self_bit);
+            }
         }
 
         // Propagate parent bitsets into `u`.
@@ -218,7 +261,7 @@ pub(crate) fn compute_plan(
                 .iter()
                 .map(|w| usize::try_from(w.count_ones()).unwrap_or(0))
                 .sum();
-            let complement = total.saturating_sub(anc);
+            let complement = relevant_count.saturating_sub(anc);
             let weight = anc.min(complement);
             let replace = match best {
                 None => true,
@@ -238,7 +281,7 @@ pub(crate) fn compute_plan(
     let estimated_steps = estimate_steps(testable_count);
 
     Ok(BisectPlan {
-        total_candidates: total,
+        total_candidates: relevant_count,
         testable_candidates: testable_count,
         estimated_steps,
         outcome: PlanOutcome::NextCandidate(chosen),
@@ -480,5 +523,53 @@ fn load_change_cached(
     Ok(change)
 }
 
+/// Returns whether `id` modified at least one path in `paths` relative to every
+/// parent, mirroring `log::follow::matches_paths` with `TreeCache` + per-tree-ID
+/// entry caching.
+fn node_matches_paths(
+    store: &dyn ObjectStore,
+    id: &ObjectId,
+    paths: &[Vec<Vec<u8>>],
+    folding: NameFolding,
+    change_cache: &mut HashMap<ObjectId, Change>,
+    tree_cache: &mut TreeCache<'_>,
+    path_cache: &mut HashMap<ObjectId, Vec<TreeEntry>>,
+) -> Result<bool, CliError> {
+    let change = load_change_cached(store, id, change_cache)?;
+    let here = cached_lookup_paths(tree_cache, &change.tree, paths, folding, path_cache)?;
+    if change.parents.is_empty() {
+        return Ok(here.iter().any(Option::is_some));
+    }
+    for parent_id in &change.parents {
+        let parent_change = load_change_cached(store, parent_id, change_cache)?;
+        let before =
+            cached_lookup_paths(tree_cache, &parent_change.tree, paths, folding, path_cache)?;
+        if !here.iter().zip(&before).any(|(h, b)| h != b) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn cached_lookup_paths(
+    tree_cache: &mut TreeCache<'_>,
+    root: &ObjectId,
+    paths: &[Vec<Vec<u8>>],
+    folding: NameFolding,
+    path_cache: &mut HashMap<ObjectId, Vec<TreeEntry>>,
+) -> Result<Vec<TreeEntry>, CliError> {
+    if let Some(entries) = path_cache.get(root) {
+        return Ok(entries.clone());
+    }
+    let mut entries = Vec::with_capacity(paths.len());
+    for names in paths {
+        entries.push(tree_path::lookup_cached(tree_cache, root, names, folding)?);
+    }
+    path_cache.insert(root.clone(), entries.clone());
+    Ok(entries)
+}
+
+#[cfg(test)]
+mod path_tests;
 #[cfg(test)]
 mod tests;

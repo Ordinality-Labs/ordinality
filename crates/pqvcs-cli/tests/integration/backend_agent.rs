@@ -5,7 +5,7 @@
 //! save` through the agent environment. The outer command under test is
 //! always the real `ord` binary.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -883,7 +883,7 @@ fn a_live_run_is_left_alone_and_a_dead_run_is_closed_device_signed() {
     first.wait().unwrap();
 
     fs::write(&release, b"release\n").unwrap();
-    let third = ord.run(vec!["status"]);
+    let third = ord.run_in_process(["status"]);
     assert_eq!(
         third.status.code(),
         Some(0),
@@ -910,16 +910,21 @@ fn a_live_run_is_left_alone_and_a_dead_run_is_closed_device_signed() {
     assert_eq!(closed.created.len(), 1, "the dead child's file is recorded");
 }
 
-#[test]
-fn agent_proof_create_out_of_scope_refuses_before_mutation() {
-    let ord = ord_with_private_key_dir("agent-proof-acw-scope");
-    git_test::init_git(&ord, "false");
-    let init = git_test::ord_command(&ord, &["init"]).output().unwrap();
+fn init_git_ord_in_process(ord: &OrdHarness) {
+    git_test::init_git(ord, "false");
+    let _git_env = git_test::isolate_git_env(ord);
+    let init = ord.run_in_process(["init"]);
     assert!(
         init.status.success(),
         "ord init failed: {}",
         String::from_utf8_lossy(&init.stderr)
     );
+}
+
+#[test]
+fn agent_proof_create_out_of_scope_refuses_before_mutation() {
+    let ord = ord_with_private_key_dir("agent-proof-acw-scope");
+    init_git_ord_in_process(&ord);
     let mut command = agent_command(&ord, "proof-scope");
     git_test::isolate_git(&mut command, &ord);
     let out = command.output().unwrap();
@@ -942,13 +947,7 @@ stderr: {}",
 #[test]
 fn agent_proof_create_without_warrant_refuses_before_mutation_and_creates_no_device_key() {
     let ord = ord_with_private_key_dir("agent-proof-missing-warrant");
-    git_test::init_git(&ord, "false");
-    let init = git_test::ord_command(&ord, &["init"]).output().unwrap();
-    assert!(
-        init.status.success(),
-        "ord init failed: {}",
-        String::from_utf8_lossy(&init.stderr)
-    );
+    init_git_ord_in_process(&ord);
     let mut command = agent_command(&ord, "proof-missing-warrant");
     git_test::isolate_git(&mut command, &ord);
     let out = command.output().unwrap();
@@ -970,13 +969,7 @@ fn agent_proof_create_without_warrant_refuses_before_mutation_and_creates_no_dev
 #[test]
 fn agent_proof_create_rejects_mismatched_delegator_warrant_before_mutation() {
     let ord = ord_with_private_key_dir("agent-proof-wrong-delegator");
-    git_test::init_git(&ord, "false");
-    let init = git_test::ord_command(&ord, &["init"]).output().unwrap();
-    assert!(
-        init.status.success(),
-        "ord init failed: {}",
-        String::from_utf8_lossy(&init.stderr)
-    );
+    init_git_ord_in_process(&ord);
     let mut command = agent_command(&ord, "proof-wrong-delegator");
     git_test::isolate_git(&mut command, &ord);
     let out = command.output().unwrap();
@@ -998,13 +991,7 @@ fn agent_proof_create_rejects_mismatched_delegator_warrant_before_mutation() {
 #[test]
 fn agent_proof_create_rejects_tampered_warrant_signature_before_mutation() {
     let ord = ord_with_private_key_dir("agent-proof-tampered-sig");
-    git_test::init_git(&ord, "false");
-    let init = git_test::ord_command(&ord, &["init"]).output().unwrap();
-    assert!(
-        init.status.success(),
-        "ord init failed: {}",
-        String::from_utf8_lossy(&init.stderr)
-    );
+    init_git_ord_in_process(&ord);
     let mut command = agent_command(&ord, "proof-tampered-signature");
     git_test::isolate_git(&mut command, &ord);
     let out = command.output().unwrap();
@@ -1026,13 +1013,17 @@ fn agent_proof_create_rejects_tampered_warrant_signature_before_mutation() {
 #[test]
 fn nested_agent_is_refused_before_touching_the_repository() {
     let ord = ord_with_private_key_dir("agent-nested");
-    let mut command = ord.command(vec![
-        "agent", "--name", "tester", "--hours", "1", "--", "cmd",
-    ]);
-    command
-        .env(AGENT_RUN_VAR, "00000000000000000000000000000000")
-        .env(AGENT_KEY_VAR, "not-a-real-key");
-    let out = command.output().unwrap();
+    let out = ord.run_in_process_with_env(
+        &ord.work(),
+        ["agent", "--name", "tester", "--hours", "1", "--", "cmd"],
+        &[
+            (
+                AGENT_RUN_VAR,
+                Some(OsStr::new("00000000000000000000000000000000")),
+            ),
+            (AGENT_KEY_VAR, Some(OsStr::new("not-a-real-key"))),
+        ],
+    );
     assert_eq!(out.status.code(), Some(1));
     assert!(
         String::from_utf8_lossy(&out.stderr).contains("ord agent cannot start inside an agent run"),
@@ -1061,13 +1052,7 @@ fn empty_agent_placeholders_allow_a_new_run() {
 fn hours_zero_and_over_one_week_are_refused_before_anything_is_written() {
     let ord = OrdHarness::new("agent-hours");
     for hours in ["0", "169"] {
-        let out = ord.run(vec![
-            "agent".to_string(),
-            "--hours".to_string(),
-            hours.to_string(),
-            "--".to_string(),
-            "definitely-not-a-program".to_string(),
-        ]);
+        let out = ord.run_in_process(["agent", "--hours", hours, "--", "definitely-not-a-program"]);
         assert_eq!(out.status.code(), Some(1), "hours {hours}");
         assert!(
             String::from_utf8_lossy(&out.stderr).contains("--hours"),
@@ -1240,13 +1225,7 @@ fn save_reuse_child(work: &Path) {
 #[test]
 fn agent_save_reuses_proof_scan_and_preserves_invariants() {
     let ord = ord_with_private_key_dir("agent-save-reuse");
-    git_test::init_git(&ord, "false");
-    let init = git_test::ord_command(&ord, &["init"]).output().unwrap();
-    assert!(
-        init.status.success(),
-        "ord init failed: {}",
-        String::from_utf8_lossy(&init.stderr)
-    );
+    init_git_ord_in_process(&ord);
     let mut command = agent_command(&ord, "save-reuse");
     git_test::isolate_git(&mut command, &ord);
     let out = command.output().unwrap();
@@ -1385,7 +1364,7 @@ fn agent_rejects_invalid_scope_and_deny_path_arguments_before_creating_run() {
         ("--deny-path", "../outside"),
         ("--deny-path", "/etc/passwd"),
     ] {
-        let out = ord.run(["agent", flag, bad, "--", "true"]);
+        let out = ord.run_in_process(["agent", flag, bad, "--", "true"]);
         assert_eq!(
             out.status.code(),
             Some(1),
@@ -1422,7 +1401,7 @@ fn agent_scope_allows_in_scope_save_and_refuses_out_of_scope_edits() {
         String::from_utf8_lossy(&out.stderr)
     );
 
-    let verify = ord.run(["verify"]);
+    let verify = ord.run_in_process(["verify"]);
     assert_eq!(
         verify.status.code(),
         Some(0),
@@ -1437,7 +1416,7 @@ fn agent_deny_path_refuses_save_and_end_run_snapshot() {
     init_repository(&ord);
     fs::create_dir_all(ord.work().join("crates")).unwrap();
     fs::write(ord.work().join("crates/lib.rs"), b"pub fn ok() {}\n").unwrap();
-    let baseline = ord.run(["save", "-m", "baseline"]);
+    let baseline = ord.run_in_process(["save", "-m", "baseline"]);
     assert_eq!(
         baseline.status.code(),
         Some(0),
@@ -1470,7 +1449,7 @@ fn agent_deny_path_refuses_save_and_end_run_snapshot() {
     assert_eq!(types.last(), Some(&op_type::RUN_END), "{types:?}");
 
     // The run must not be left dead.
-    let list = ord.run(["agent", "list"]);
+    let list = ord.run_in_process(["agent", "list"]);
     assert_eq!(list.status.code(), Some(0));
     let list_stdout = String::from_utf8_lossy(&list.stdout);
     let statuses = crate::backend_agent_scope::agent_list_statuses(&list_stdout);
@@ -1488,7 +1467,7 @@ fn agent_deny_path_refuses_save_and_end_run_snapshot() {
         "{types_after:?}"
     );
 
-    let verify = ord.run(["verify"]);
+    let verify = ord.run_in_process(["verify"]);
     assert_eq!(
         verify.status.code(),
         Some(0),
@@ -1514,7 +1493,7 @@ fn agent_sigint_records_run_end_and_preserves_subsequent_human_edit() {
     let ord = ord_with_private_key_dir("agent-sigint-teardown");
     init_repository(&ord);
     fs::write(ord.work().join("base.txt"), b"base\n").unwrap();
-    let baseline = ord.run(["save", "-m", "baseline"]);
+    let baseline = ord.run_in_process(["save", "-m", "baseline"]);
     assert_eq!(baseline.status.code(), Some(0));
 
     let ready_file = ord.dir().join("ready");
@@ -1556,7 +1535,7 @@ fn agent_sigint_records_run_end_and_preserves_subsequent_human_edit() {
 
     // Make a subsequent human edit and save it.
     fs::write(ord.work().join("human.txt"), b"human edit\n").unwrap();
-    let save = ord.run(["save", "-m", "human work"]);
+    let save = ord.run_in_process(["save", "-m", "human work"]);
     assert_eq!(
         save.status.code(),
         Some(0),
@@ -1565,7 +1544,7 @@ fn agent_sigint_records_run_end_and_preserves_subsequent_human_edit() {
     );
 
     // Undo the agent run: agent-work.txt is reverted, human.txt is preserved.
-    let undo = ord.run(["undo", "--run", &run_hex[..8], "--yes"]);
+    let undo = ord.run_in_process(["undo", "--run", &run_hex[..8], "--yes"]);
     assert_eq!(
         undo.status.code(),
         Some(0),
@@ -1578,7 +1557,7 @@ fn agent_sigint_records_run_end_and_preserves_subsequent_human_edit() {
         "human edit\n"
     );
 
-    let verify = ord.run(["verify"]);
+    let verify = ord.run_in_process(["verify"]);
     assert_eq!(
         verify.status.code(),
         Some(0),
@@ -1595,7 +1574,7 @@ fn agent_sigterm_forwards_to_child_records_run_end_and_preserves_human_edit() {
     let ord = ord_with_private_key_dir("agent-sigterm-teardown");
     init_repository(&ord);
     fs::write(ord.work().join("base.txt"), b"base\n").unwrap();
-    let baseline = ord.run(["save", "-m", "baseline"]);
+    let baseline = ord.run_in_process(["save", "-m", "baseline"]);
     assert_eq!(baseline.status.code(), Some(0));
 
     let ready_file = ord.dir().join("ready");
@@ -1635,7 +1614,7 @@ fn agent_sigterm_forwards_to_child_records_run_end_and_preserves_human_edit() {
         .expect("RUN_START must have run id");
 
     fs::write(ord.work().join("human.txt"), b"human after sigterm\n").unwrap();
-    let save = ord.run(["save", "-m", "human work"]);
+    let save = ord.run_in_process(["save", "-m", "human work"]);
     assert_eq!(
         save.status.code(),
         Some(0),
@@ -1643,7 +1622,7 @@ fn agent_sigterm_forwards_to_child_records_run_end_and_preserves_human_edit() {
         String::from_utf8_lossy(&save.stderr)
     );
 
-    let undo = ord.run(["undo", "--run", &run_hex[..8], "--yes"]);
+    let undo = ord.run_in_process(["undo", "--run", &run_hex[..8], "--yes"]);
     assert_eq!(
         undo.status.code(),
         Some(0),
@@ -1656,7 +1635,7 @@ fn agent_sigterm_forwards_to_child_records_run_end_and_preserves_human_edit() {
         "human after sigterm\n"
     );
 
-    let verify = ord.run(["verify"]);
+    let verify = ord.run_in_process(["verify"]);
     assert_eq!(
         verify.status.code(),
         Some(0),
