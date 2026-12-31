@@ -1,6 +1,6 @@
 //! Manual `clap` trait implementations for `mod`.
 
-use super::{
+use crate::{
     AttestArgs, Cli, ColorChoice, Command, GitSignerArgs, GlobalArgs, InspectArgs, KeyArgs,
     KeygenArgs, SetupCiArgs, SignArgs, VerifyArgs, VerifyAttestationArgs, CLI_ABOUT,
     CLI_LONG_ABOUT,
@@ -9,9 +9,9 @@ use super::{
 impl clap::Args for GlobalArgs {
     fn augment_args(cmd: clap::Command) -> clap::Command {
         let mut cmd = cmd;
-        cmd = cmd.arg(crate::cli::args_helper::flag("json").long("json").conflicts_with("quiet").global(true).help("Write one minified JSON envelope (`ordinality.sign.v1`) instead of human prose"));
+        cmd = cmd.arg(crate::args_helper::flag("json").long("json").conflicts_with("quiet").global(true).help("Write one minified JSON envelope (`ordinality.sign.v1`) instead of human prose"));
         cmd = cmd.arg(
-            crate::cli::args_helper::flag("quiet")
+            crate::args_helper::flag("quiet")
                 .short('q')
                 .long("quiet")
                 .conflicts_with("json")
@@ -19,7 +19,7 @@ impl clap::Args for GlobalArgs {
                 .help("Suppress standard output on success"),
         );
         cmd = cmd.arg(
-            crate::cli::args_helper::value_enum::<ColorChoice>("color")
+            crate::args_helper::value_enum::<ColorChoice>("color")
                 .long("color")
                 .value_name("WHEN")
                 .global(true)
@@ -50,9 +50,9 @@ impl clap::FromArgMatches for GlobalArgs {
 
     fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
         Ok(Self {
-            json: crate::cli::args_helper::take_flag(matches, "json"),
-            quiet: crate::cli::args_helper::take_flag(matches, "quiet"),
-            color: crate::cli::args_helper::take_req(matches, "color")?,
+            json: crate::args_helper::take_flag(matches, "json"),
+            quiet: crate::args_helper::take_flag(matches, "quiet"),
+            color: crate::args_helper::take_req(matches, "color")?,
         })
     }
 
@@ -83,7 +83,7 @@ impl clap::Parser for Cli {}
 impl clap::Args for Cli {
     fn augment_args(cmd: clap::Command) -> clap::Command {
         let mut cmd = cmd;
-        cmd = cmd.arg(crate::cli::args_helper::flag("version").short('V').long("version").help("Print the version, the build kind, the composite algorithm ID, and HTTPS transport status"));
+        cmd = cmd.arg(crate::args_helper::flag("version").short('V').long("version").help("Print the version, the build kind, the composite algorithm ID, and HTTPS transport status"));
         cmd = <GlobalArgs as clap::Args>::augment_args(cmd);
         cmd = <Command as clap::Subcommand>::augment_subcommands(cmd);
         cmd
@@ -101,7 +101,7 @@ impl clap::FromArgMatches for Cli {
 
     fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
         Ok(Self {
-            version: crate::cli::args_helper::take_flag(matches, "version"),
+            version: crate::args_helper::take_flag(matches, "version"),
             global: <GlobalArgs as clap::FromArgMatches>::from_arg_matches_mut(matches)?,
             command: if matches.subcommand().is_some() {
                 Some(<Command as clap::FromArgMatches>::from_arg_matches_mut(
@@ -183,7 +183,7 @@ impl clap::FromArgMatches for Command {
 
     fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
         let Some((name, mut sub_matches)) = matches.remove_subcommand() else {
-            return Err(crate::cli::args_helper::missing_subcommand());
+            return Err(crate::args_helper::missing_subcommand());
         };
         let _ = &mut sub_matches;
         match name.as_str() {
@@ -216,7 +216,7 @@ impl clap::FromArgMatches for Command {
                     &mut sub_matches,
                 )?,
             ))),
-            _ => Err(crate::cli::args_helper::unknown_subcommand(&name)),
+            _ => Err(crate::args_helper::unknown_subcommand(&name)),
         }
     }
 

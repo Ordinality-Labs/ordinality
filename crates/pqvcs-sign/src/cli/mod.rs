@@ -15,8 +15,8 @@ use std::process::ExitCode;
 
 use clap::error::ErrorKind;
 use clap::{Arg, ArgAction, Args, Command as ClapCommand, CommandFactory, FromArgMatches};
+pub(crate) use pqvcs_sign_cli_schema::{Cli, Command, GlobalArgs, CLI_ABOUT, CLI_LONG_ABOUT};
 
-pub(crate) mod args_helper;
 mod fast_path;
 mod fast_path_sign;
 mod scan;
@@ -39,78 +39,8 @@ use crate::style::{self, ColorChoice};
 use crate::verify::{self, InspectArgs, VerifyArgs};
 use crate::version;
 
-/// Global flags accepted before or after any `pqvcs-sign` subcommand.
-#[derive(Debug)]
-pub(crate) struct GlobalArgs {
-    /// Write one minified JSON envelope (`ordinality.sign.v1`) instead of human prose.
-    pub(crate) json: bool,
-    /// Suppress standard output on success.
-    pub(crate) quiet: bool,
-    /// When to emit ANSI color in human-readable output.
-    pub(crate) color: ColorChoice,
-}
-
-const CLI_ABOUT: &str = "Signs release files and CI artifacts with post-quantum signatures, and verifies them against Key_IDs a project publishes";
-
-const CLI_LONG_ABOUT: &str = "\
-Signs release files and CI artifacts with post-quantum signatures, and verifies them against Key_IDs a project publishes.
-
-Early developer preview: supports local software keys, native OS keychain storage (macOS Keychain, Linux Secret Service, Windows Credential Manager), native PKCS#11 module loading (`cryptoki`, requires `--features pkcs11`) and helper bridges (`PQVCS_PKCS11_HELPER`), native HTTPS cloud KMS signers (AWS KMS SigV4, GCP KMS, Azure Key Vault) plus custom proxy/helper bridges (`PQVCS_KMS_ENDPOINT` / `PQVCS_KMS_HELPER`), online HTTPS or offline OIDC JWKS verification with interactive PKCE login, Rekor v1 and custom transparency log inclusion proofs (`--tlog-url` / `--tlog-key` / `--tlog-root`), built-in RFC 3161 TSA requests (`--tsa-url`) and verification, and forge-compatible OpenSSH `SSHSIG` / dual `.pqsig` Git commit signing; makes no FIPS or CNSA 2.0 certification claims. Standard prebuilt release binaries, Homebrew packages, the evaluation container, and `actions/sign` include `https-transport`; default `cargo build -p pqvcs-sign` builds and `pqvcs-sign-offline` archives are offline-only for HTTPS (rebuild with `--features https-transport` for online cloud KMS, `PQVCS_KMS_ENDPOINT`, online OIDC JWKS discovery, `--tlog-url`, and `--tsa-url`, or pass `--oidc-jwks` / `--offline` for offline OIDC verification).";
-#[derive(Debug)]
-pub(crate) struct Cli {
-    /// Print the version, the build kind, the composite algorithm ID, and HTTPS transport status.
-    pub(crate) version: bool,
-    /// Global output and color flags.
-    pub(crate) global: GlobalArgs,
-    /// The selected subcommand.
-    pub(crate) command: Option<Command>,
-}
-
-impl Cli {
-    /// Resolves the active [`OutputMode`] from the parsed global flags.
-    pub(crate) fn output_mode(&self) -> OutputMode {
-        OutputMode::resolve(self.global.json, self.global.quiet, self.global.color)
-    }
-}
-
-/// Top-level `pqvcs-sign` subcommands.
-#[derive(Debug)]
-pub(crate) enum Command {
-    /// Sign files: writes <file>.pqsig for each one.
-    Sign(SignArgs),
-    /// Verify files against Key_IDs the project publishes.
-    Verify(Box<VerifyArgs>),
-    /// Show what a .pqsig or .pqbundle file says, without verifying anything.
-    Inspect(InspectArgs),
-    /// Show the Key_ID and profile this computer would sign with (creates a laptop key if missing outside CI).
-    Key(KeyArgs),
-    /// Create a CI signing key and save it as a GitHub Actions secret (or print it to stdout with --print-secret).
-    SetupCi(SetupCiArgs),
-    /// Generate a new local or CI signing key and write it to a new file.
-    Keygen(KeygenArgs),
-    /// Git gpg.program adapter for signing and verifying commits and tags.
-    GitSigner(GitSignerArgs),
-    /// Sign an in-toto Statement v1 DSSE attestation and package it as a .pqbundle.
-    Attest(AttestArgs),
-    /// Verify a DSSE / in-toto Statement v1 .pqbundle attestation against an artifact.
-    VerifyAttestation(Box<VerifyAttestationArgs>),
-}
-
-impl Command {
-    /// Wire/CLI name of this subcommand.
-    pub(crate) fn name(&self) -> &'static str {
-        match self {
-            Self::Sign(_) => "sign",
-            Self::Verify(_) => "verify",
-            Self::Inspect(_) => "inspect",
-            Self::Key(_) => "key",
-            Self::SetupCi(_) => "setup-ci",
-            Self::Keygen(_) => "keygen",
-            Self::GitSigner(_) => "git-signer",
-            Self::Attest(_) => "attest",
-            Self::VerifyAttestation(_) => "verify-attestation",
-        }
-    }
+fn output_mode(cli: &Cli) -> OutputMode {
+    OutputMode::resolve(cli.global.json, cli.global.quiet, cli.global.color)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -456,13 +386,6 @@ fn validate_cli(cli: &Cli, cmd: &mut ClapCommand) -> Result<(), clap::Error> {
     }
 }
 
-/// Builds the full `clap::Command` definition for `pqvcs-sign` so external
-/// packaging tools can generate shell completions and man pages without adding
-/// `clap_complete` or `clap_mangen` to the `pqvcs-sign` binary.
-pub(crate) fn build_cli_command() -> ClapCommand {
-    Cli::command()
-}
-
 fn parse_scoped_command(
     stage_one: StageOneMatch,
     args: &[OsString],
@@ -743,7 +666,7 @@ pub(crate) fn run_binary() -> ExitCode {
         Ok(cli) => cli,
         Err(err) => return exit_clap_error(&err, &args),
     };
-    let mode = parsed.output_mode();
+    let mode = output_mode(&parsed);
     let (command_name, result) = match &parsed.command {
         Some(command) => (command.name(), run(command, mode)),
         None => ("version", version::version_with_mode(mode)),
@@ -764,5 +687,3 @@ mod fast_path_tests;
 mod inspect_help_tests;
 #[cfg(test)]
 mod tests;
-
-mod cli_args;

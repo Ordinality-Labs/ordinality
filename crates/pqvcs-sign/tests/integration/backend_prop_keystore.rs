@@ -59,7 +59,14 @@ fn go(
 ) -> Result<SelectedKey, ToolError> {
     let env = |name: &str| isolated_env(tool, name);
     match run {
-        Run::Key => select_key_with_env(None, profile.map(Profile::from), env),
+        Run::Key => select_key_with_env(
+            None,
+            profile.map(|p| match p {
+                ProfileArg::Default => Profile::Default,
+                ProfileArg::Strict => Profile::Strict,
+            }),
+            env,
+        ),
         Run::Sign => {
             let file = tool.dir().join(format!("artifact-{n}"));
             std::fs::write(&file, format!("artifact {n}")).unwrap();
