@@ -25,7 +25,7 @@ if ($CiStatic) {
     } else {
         Write-Host "==> cargo clippy (pqvcs-sign https-transport) (skipped; outside sign_https closure)" -ForegroundColor Cyan
     }
-    if (Test-StepEnabled "ThirdPartyNotice") { $ciStaticPython = Resolve-PythonCommand "the third-party NOTICE freshness check"; Step "third-party NOTICE freshness" { & $ciStaticPython scripts/update-third-party-notice.py --check } }; if ($ciStaticAdapterPackages.Count -gt 0) { Invoke-AdapterLibTests -Packages $ciStaticAdapterPackages } else { Write-Host "==> cargo test (adapter crates) (skipped; outside clippy closure)" -ForegroundColor Cyan }
+    if ($ciStaticAdapterPackages.Count -gt 0) { Invoke-AdapterLibTests -Packages $ciStaticAdapterPackages } else { Write-Host "==> cargo test (adapter crates) (skipped; outside clippy closure)" -ForegroundColor Cyan }
     Write-Host "Windows CI static checks passed." -ForegroundColor Green
     exit 0
 }

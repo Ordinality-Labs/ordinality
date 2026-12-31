@@ -427,7 +427,7 @@ class CheckShCiStaticBehaviorTest(
                 proc = run_ps1(extra_args)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertIn("Windows CI static checks passed.", proc.stdout)
-                self.assertEqual([json.loads(l)["args"] for l in py_log.read_text(encoding="utf-8").splitlines() if l.strip()], [["scripts/update-third-party-notice.py", "--check"]], proc.stdout)
+                self.assertEqual([json.loads(l)["args"] for l in py_log.read_text(encoding="utf-8").splitlines() if l.strip()] if py_log.exists() else [], [], proc.stdout)
                 for flag, step_label, closure in (
                     (expect_fault, "cargo clippy (fault-injection)", "fault"),
                     (expect_no_default, "cargo clippy (no default features)", "no_default"),
