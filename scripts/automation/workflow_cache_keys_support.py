@@ -571,7 +571,7 @@ def assert_sign_action_hashes_pqvcs_sign_closure_and_checks_local_stamp(
             "pqvcs-keystore",
             "pqvcs-path-guard",
             "pqvcs-platform-signers",
-            "pqvcs-sign",
+            "pqvcs-sign", "pqvcs-sign-cli-schema",
         ],
     )
     test_case.assertNotIn("LC_ALL=C find Cargo.toml crates ", text)

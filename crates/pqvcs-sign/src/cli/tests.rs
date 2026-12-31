@@ -821,7 +821,7 @@ fn fast_path_parsed_args_and_output_mode_match_full_cli() {
 
         let expected = parse_full_cli(&full_args)
             .unwrap_or_else(|e| panic!("full Cli::command() failed for {raw:?}: {e}"));
-        let expected_mode = expected.output_mode();
+        let expected_mode = super::output_mode(&expected);
         let matched = match_fast_path(&full_args[1..])
             .unwrap_or_else(|| panic!("expected fast-path match for {raw:?}"));
 
