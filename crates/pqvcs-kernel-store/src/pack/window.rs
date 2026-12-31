@@ -16,10 +16,15 @@ pub(super) enum DeltaCodec {
     Zstd,
 }
 
+/// Number of fixed deterministic delta window shards used to bound total
+/// retained memory to `MAX_WINDOW_TOTAL_BYTES` identically across worker counts.
+pub(super) const DELTA_SHARD_COUNT: usize = 4;
 /// Maximum number of candidate base objects retained per `(domain_tag, size_bucket)` window.
 pub(super) const DELTA_WINDOW_SIZE: usize = 16;
 /// Maximum total bytes of raw candidate payloads and delta index tables retained across all delta windows (16 MiB).
 pub(super) const MAX_WINDOW_TOTAL_BYTES: usize = 16 * 1024 * 1024;
+/// Per-shard retained byte budget (`MAX_WINDOW_TOTAL_BYTES / DELTA_SHARD_COUNT` = 4 MiB).
+pub(super) const SHARD_WINDOW_MAX_BYTES: usize = MAX_WINDOW_TOTAL_BYTES / DELTA_SHARD_COUNT;
 /// Maximum single object size eligible for delta encoding / window retention (2 MiB).
 pub(super) const MAX_DELTA_OBJECT_LEN: usize = 2 * 1024 * 1024;
 /// Maximum number of top-scoring window candidates passed to full delta encoding.
@@ -33,17 +38,42 @@ pub(super) struct WindowKey {
     pub(super) size_bucket: u8,
 }
 
+/// Deterministically maps a [`WindowKey`] to a shard index in `0..shard_count`
+/// using fixed-seed FNV-1a 64-bit hashing so partition assignment is identical
+/// across runs and worker counts.
+pub(super) fn delta_shard_for_key(key: &WindowKey, shard_count: usize) -> usize {
+    if shard_count <= 1 {
+        return 0;
+    }
+    const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_PRIME: u64 = 0x0100_0000_01b3;
+    let mut hash = FNV_OFFSET_BASIS;
+    for &byte in &key.tag {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(FNV_PRIME);
+    }
+    hash ^= 0xFF;
+    hash = hash.wrapping_mul(FNV_PRIME);
+    hash ^= u64::from(key.size_bucket);
+    hash = hash.wrapping_mul(FNV_PRIME);
+    let shard_u64 = u64::try_from(shard_count).unwrap_or(1);
+    let idx_u64 = hash.checked_rem(shard_u64).unwrap_or(0);
+    usize::try_from(idx_u64).unwrap_or(0)
+}
+
 struct WindowEntry {
-    offset: u64,
+    base_ref: u64,
     depth: usize,
     raw: Vec<u8>,
-    index: DeltaIndex,
+    index: Option<DeltaIndex>,
     seq: u64,
 }
 
 impl WindowEntry {
     fn retained_bytes(&self) -> usize {
-        self.raw.len().saturating_add(self.index.memory_bytes())
+        self.raw
+            .len()
+            .saturating_add(self.index.as_ref().map_or(0, DeltaIndex::memory_bytes))
     }
 }
 
@@ -53,7 +83,7 @@ struct BucketSlot {
 }
 
 pub(super) struct SelectedDelta {
-    pub(super) rel_offset: u64,
+    pub(super) base_ref: u64,
     pub(super) depth: usize,
     pub(super) comp: u8,
     pub(super) raw_delta_len: usize,
@@ -72,6 +102,7 @@ pub(super) struct DeltaWindow {
 }
 
 impl DeltaWindow {
+    #[cfg(any(test, debug_assertions))]
     pub(super) fn new() -> Self {
         Self::with_max_total_bytes(MAX_WINDOW_TOTAL_BYTES)
     }
@@ -117,6 +148,16 @@ impl DeltaWindow {
             .sum()
     }
 
+    #[cfg(any(test, debug_assertions))]
+    pub(super) fn indexed_count(&self) -> usize {
+        self.buckets
+            .iter()
+            .filter_map(Option::as_ref)
+            .flat_map(|slot| slot.entries.iter())
+            .filter(|entry| entry.index.is_some())
+            .count()
+    }
+
     #[cfg(debug_assertions)]
     pub(super) fn active_bucket_count(&self) -> usize {
         self.key_to_id.len()
@@ -129,22 +170,21 @@ impl DeltaWindow {
             .iter()
             .filter_map(Option::as_ref)
             .flat_map(|slot| slot.entries.iter())
-            .map(|entry| (entry.seq, entry.offset))
+            .map(|entry| (entry.seq, entry.base_ref))
             .collect();
         out.sort_unstable_by_key(|&(seq, _)| seq);
         out
     }
 
     pub(super) fn find_best_delta(
-        &self,
+        &mut self,
         key: &WindowKey,
         target: &[u8],
-        entry_offset: u64,
+        target_ref: u64,
         best_non_delta_len: usize,
         delta_codec: DeltaCodec,
     ) -> Option<SelectedDelta> {
         let &bucket_id = self.key_to_id.get(key)?;
-        let bucket = self.buckets.get(bucket_id)?.as_ref()?;
         if best_non_delta_len <= OFS_DELTA_HEADER_LEN {
             return None;
         }
@@ -155,59 +195,84 @@ impl DeltaWindow {
             .len()
             .min(best_non_delta_len.saturating_add(best_non_delta_len.checked_div(4).unwrap_or(0)));
         let payload_start = domain_payload_start(target);
+        let max_total_bytes = self.max_total_bytes;
 
-        // Score eligible bucket candidates newest-to-oldest, then encode only the
-        // top-scoring shortlist (stable sort preserves newest-to-oldest tie-breaking).
-        let mut scored: Vec<(usize, u64, &WindowEntry)> = Vec::with_capacity(bucket.entries.len());
-        for cand in bucket.entries.iter().rev() {
-            if cand.depth >= MAX_DELTA_CHAIN_DEPTH {
-                continue;
+        let mut added_index_bytes: usize = 0;
+        let best_raw: Option<(u64, usize, Vec<u8>)> = {
+            let bucket = self.buckets.get_mut(bucket_id)?.as_mut()?;
+
+            // Score eligible bucket candidates newest-to-oldest, building `DeltaIndex`
+            // lazily only when another object searches the same bucket.
+            let mut scored: Vec<(usize, usize)> = Vec::with_capacity(bucket.entries.len());
+            for (entry_idx, cand) in bucket.entries.iter_mut().enumerate().rev() {
+                if cand.depth >= MAX_DELTA_CHAIN_DEPTH {
+                    continue;
+                }
+                if cand.base_ref >= target_ref {
+                    continue;
+                }
+                // Limit search to bases within 4x size ratio.
+                if cand.raw.len().saturating_mul(4) < target.len()
+                    || target.len().saturating_mul(4) < cand.raw.len()
+                {
+                    continue;
+                }
+                if cand.index.is_none() {
+                    let idx = DeltaIndex::new(&cand.raw);
+                    let idx_bytes = idx.memory_bytes();
+                    if cand.raw.len().saturating_add(idx_bytes) > max_total_bytes {
+                        continue;
+                    }
+                    cand.index = Some(idx);
+                    added_index_bytes = added_index_bytes.saturating_add(idx_bytes);
+                }
+                let Some(ref idx) = cand.index else {
+                    continue;
+                };
+                let score = idx.anchor_match_count(&cand.raw, target, payload_start);
+                if score < PREFILTER_MIN_ANCHOR_HITS {
+                    continue;
+                }
+                scored.push((score, entry_idx));
             }
-            let Some(rel_offset) = entry_offset.checked_sub(cand.offset) else {
-                continue;
-            };
-            if rel_offset == 0 {
-                continue;
+
+            if scored.is_empty() {
+                None
+            } else {
+                // Stable sort preserves newest-to-oldest tie-breaking.
+                scored.sort_by_key(|a| std::cmp::Reverse(a.0));
+                scored.truncate(DELTA_ENCODE_SHORTLIST);
+
+                let mut best: Option<(u64, usize, Vec<u8>)> = None;
+                for &(_, entry_idx) in &scored {
+                    let Some(cand) = bucket.entries.get(entry_idx) else {
+                        continue;
+                    };
+                    let Some(ref idx) = cand.index else {
+                        continue;
+                    };
+                    let current_limit = best.as_ref().map_or(max_raw_delta, |(_, _, prev)| {
+                        prev.len().saturating_sub(1).min(max_raw_delta)
+                    });
+                    if current_limit == 0 {
+                        break;
+                    }
+                    let Some(delta) = idx.encode_prefiltered(&cand.raw, target, current_limit)
+                    else {
+                        continue;
+                    };
+                    best = Some((cand.base_ref, cand.depth.saturating_add(1), delta));
+                }
+                best
             }
-            // Limit search to bases within 4x size ratio.
-            if cand.raw.len().saturating_mul(4) < target.len()
-                || target.len().saturating_mul(4) < cand.raw.len()
-            {
-                continue;
-            }
-            let score = cand
-                .index
-                .anchor_match_count(&cand.raw, target, payload_start);
-            if score < PREFILTER_MIN_ANCHOR_HITS {
-                continue;
-            }
-            scored.push((score, rel_offset, cand));
+        };
+
+        if added_index_bytes > 0 {
+            self.total_bytes = self.total_bytes.saturating_add(added_index_bytes);
+            self.evict_to_cap();
         }
 
-        if scored.is_empty() {
-            return None;
-        }
-        scored.sort_by_key(|a| std::cmp::Reverse(a.0));
-        scored.truncate(DELTA_ENCODE_SHORTLIST);
-
-        let mut best_raw: Option<(u64, usize, Vec<u8>)> = None;
-        for &(_, rel_offset, cand) in &scored {
-            let current_limit = best_raw.as_ref().map_or(max_raw_delta, |(_, _, prev)| {
-                prev.len().saturating_sub(1).min(max_raw_delta)
-            });
-            if current_limit == 0 {
-                break;
-            }
-            let Some(delta) = cand
-                .index
-                .encode_prefiltered(&cand.raw, target, current_limit)
-            else {
-                continue;
-            };
-            best_raw = Some((rel_offset, cand.depth.saturating_add(1), delta));
-        }
-
-        let (rel_offset, depth, delta) = best_raw?;
+        let (base_ref, depth, delta) = best_raw?;
         let raw_delta_len = delta.len();
         let raw_stored = OFS_DELTA_HEADER_LEN.saturating_add(raw_delta_len);
         let (comp, body, effective_len) = match delta_codec {
@@ -237,7 +302,7 @@ impl DeltaWindow {
 
         if effective_len < best_non_delta_len {
             Some(SelectedDelta {
-                rel_offset,
+                base_ref,
                 depth,
                 comp,
                 raw_delta_len,
@@ -248,38 +313,13 @@ impl DeltaWindow {
         }
     }
 
-    pub(super) fn insert(&mut self, key: WindowKey, offset: u64, depth: usize, raw: Vec<u8>) {
+    pub(super) fn insert(&mut self, key: WindowKey, base_ref: u64, depth: usize, raw: Vec<u8>) {
         let len = raw.len();
         if len > MAX_DELTA_OBJECT_LEN || len > self.max_total_bytes {
             return;
         }
         // Only insert entries that can still serve as delta bases.
         if depth >= MAX_DELTA_CHAIN_DEPTH {
-            return;
-        }
-        let index = DeltaIndex::new(&raw);
-        self.insert_indexed(key, offset, depth, raw, index);
-    }
-
-    fn insert_indexed(
-        &mut self,
-        key: WindowKey,
-        offset: u64,
-        depth: usize,
-        raw: Vec<u8>,
-        index: DeltaIndex,
-    ) {
-        let len = raw.len();
-        if len > MAX_DELTA_OBJECT_LEN || len > self.max_total_bytes {
-            return;
-        }
-        // Only insert entries that can still serve as delta bases.
-        if depth >= MAX_DELTA_CHAIN_DEPTH {
-            return;
-        }
-
-        let entry_bytes = len.saturating_add(index.memory_bytes());
-        if entry_bytes > self.max_total_bytes {
             return;
         }
 
@@ -287,10 +327,10 @@ impl DeltaWindow {
         self.next_seq = self.next_seq.saturating_add(1);
 
         let entry = WindowEntry {
-            offset,
+            base_ref,
             depth,
             raw,
-            index,
+            index: None,
             seq,
         };
 
@@ -304,13 +344,16 @@ impl DeltaWindow {
                 popped_per_bucket = true;
             }
             slot.entries.push_back(entry);
-            self.total_bytes = self.total_bytes.saturating_add(entry_bytes);
+            self.total_bytes = self.total_bytes.saturating_add(len);
             self.eviction_queue.push_back((seq, bucket_id));
         }
         if popped_per_bucket {
             self.prune_stale_front();
         }
+        self.evict_to_cap();
+    }
 
+    fn evict_to_cap(&mut self) {
         while self.total_bytes > self.max_total_bytes {
             let Some((queued_seq, evict_id)) = self.eviction_queue.pop_front() else {
                 break;
@@ -468,6 +511,24 @@ impl DeltaWindowProbe {
     /// Returns the number of currently retained entries across all buckets.
     pub fn retained_count(&self) -> usize {
         self.0.retained_count()
+    }
+
+    /// Returns the number of currently retained entries that have materialized a `DeltaIndex`.
+    pub fn indexed_count(&self) -> usize {
+        self.0.indexed_count()
+    }
+
+    /// Runs a delta lookup against `(tag, size_bucket(target.len()))`, lazily
+    /// materializing `DeltaIndex` tables for eligible candidates in that bucket,
+    /// and returns whether a delta was selected.
+    pub fn lookup_zstd(&mut self, tag: Vec<u8>, target: &[u8], target_ref: u64) -> bool {
+        let key = WindowKey {
+            tag,
+            size_bucket: size_bucket(target.len()),
+        };
+        self.0
+            .find_best_delta(&key, target, target_ref, target.len(), DeltaCodec::Zstd)
+            .is_some()
     }
 
     /// Returns the number of non-empty active buckets.
