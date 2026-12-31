@@ -1,0 +1,214 @@
+/* Walkthrough Header & Mobile Menu Chrome */
+.ord-header {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  background: var(--panel);
+  border-bottom: 1px solid var(--hairline);
+}
+
+.ord-header-inner {
+  min-height: 60px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+
+.ord-header-left {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  min-width: 0;
+}
+
+.ord-brand-link {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-2-5);
+  text-decoration: none;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.ord-brand-wordmark {
+  display: inline-flex;
+  align-items: baseline;
+  font-size: var(--text-xl);
+  line-height: 1.3;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+
+.ord-brand-domain {
+  display: none;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--ink-muted);
+}
+
+@media (min-width: 480px) {
+  .ord-brand-domain {
+    display: inline;
+  }
+}
+
+.ord-header-nav {
+  display: none;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+@media (min-width: 900px) {
+  .ord-header-nav {
+    display: flex;
+  }
+}
+
+.ord-header-nav a {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--ink-muted);
+  text-decoration: none;
+  padding: var(--space-1) 0;
+  border-bottom: 2px solid transparent;
+  white-space: nowrap;
+}
+
+.ord-header-nav a:hover {
+  color: var(--ink);
+}
+
+.ord-header-nav a[aria-current="page"] {
+  color: var(--cobalt);
+  border-bottom-color: var(--cobalt);
+  font-weight: 600;
+}
+
+.ord-header-right {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2-5);
+  flex-shrink: 0;
+}
+
+.ord-header-right .ord-header-action--desktop {
+  display: none;
+}
+
+@media (min-width: 900px) {
+  .ord-header-right .ord-header-action--desktop {
+    display: inline-flex;
+  }
+}
+
+.ord-badge-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--space-1) var(--space-2-5);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--hairline);
+  background: var(--canvas);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.ord-badge-chip--desktop {
+  display: none;
+}
+
+@media (min-width: 1080px) {
+  .ord-badge-chip--desktop {
+    display: inline-flex;
+  }
+}
+
+.ord-mobile-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 36px;
+  min-height: 36px;
+  padding: var(--space-1-5) var(--space-2);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--control-border);
+  background: var(--panel);
+  color: var(--ink);
+}
+
+.ord-mobile-btn:hover {
+  border-color: var(--control-border-hover);
+}
+
+@media (min-width: 900px) {
+  .ord-mobile-btn {
+    display: none;
+  }
+}
+
+.ord-mobile-menu {
+  border-top: 1px solid var(--hairline);
+  background: var(--panel);
+  padding: var(--space-3) var(--space-6) var(--space-4);
+}
+
+.ord-mobile-menu nav {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.ord-mobile-menu a {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--target-size-min);
+  padding: var(--space-2-5) 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-md);
+  color: var(--ink-secondary);
+  text-decoration: none;
+}
+
+.ord-mobile-menu nav a {
+  width: 100%;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.ord-mobile-menu nav a:last-child {
+  border-bottom: none;
+}
+
+.ord-mobile-menu a[aria-current="page"] {
+  color: var(--cobalt);
+  font-weight: 600;
+}
+
+.ord-mobile-menu-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2-5);
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--hairline);
+}
+
+.ord-mobile-menu .ord-mobile-menu-actions a.ord-btn {
+  width: 100%;
+  min-height: 40px;
+  padding: var(--space-2);
+  gap: var(--space-1-5);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+  justify-content: center;
+  color: var(--ink);
+}
+
+.ord-mobile-menu .ord-mobile-menu-actions a.ord-btn-primary {
+  color: var(--panel);
+}
