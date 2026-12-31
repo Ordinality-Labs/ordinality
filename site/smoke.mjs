@@ -51,6 +51,7 @@ const ISO_LASTMOD_RE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+
 assert.ok(Object.hasOwn(routes, '/'), 'Worker routes manifest must include /.');
 assert.ok(Object.hasOwn(routes, '/workbench/'), 'Worker routes manifest must include /workbench/.');
 assert.ok(Object.hasOwn(routes, '/assets/control-states.css'), 'Worker routes manifest must include /assets/control-states.css.');
+assert.ok(Object.hasOwn(routes, '/assets/ordinality-logo.png'), 'Worker routes manifest must include /assets/ordinality-logo.png.');
 assert.ok(Object.hasOwn(routes, '/404.html'), 'Worker routes manifest must include /404.html.');
 assert.ok(Object.hasOwn(routes, '/robots.txt'), 'Worker routes manifest must include /robots.txt.');
 assert.ok(Object.hasOwn(routes, '/sitemap.xml'), 'Worker routes manifest must include /sitemap.xml.');
@@ -117,7 +118,7 @@ for (const routePath of Object.keys(routes)) {
   assert.ok(existsSync(diskPath), `Missing static asset in site/dist/public/ for route ${routePath}`);
 }
 
-const FINGERPRINTED_ASSET_RE = /\.[0-9a-f]{16}\.(?:css|js|svg|jpg)$/;
+const FINGERPRINTED_ASSET_RE = /\.[0-9a-f]{16}\.(?:css|js|svg|jpg|png)$/;
 const allRoutes = Object.entries(routes).filter(([path]) => path !== '/404.html');
 const unhashedRoutes = allRoutes
   .filter(([path]) => !FINGERPRINTED_ASSET_RE.test(path))
@@ -127,16 +128,60 @@ const expectedRoutes = [...unhashedRoutes, ...fingerprintedRoutes];
 assert.ok(unhashedRoutes.length > 0, 'Worker routes manifest must include unhashed servable routes.');
 assert.ok(fingerprintedRoutes.length > 0, 'Worker routes manifest must include fingerprinted static routes.');
 
+const interactiveMarketingRoutes = new Set([
+  '/',
+  '/how-it-works/',
+  '/try/',
+  '/pricing/',
+  '/portal/',
+  '/docs/',
+  '/status/',
+]);
+
 const expectedJsonLdTypes = {
-  '/': ['Organization', 'WebSite', 'SoftwareApplication'],
+  '/': ['Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
   '/how-it-works/': ['HowTo', 'BreadcrumbList'],
   '/try/': ['HowTo', 'BreadcrumbList'],
   '/pricing/': ['OfferCatalog', 'BreadcrumbList'],
-  '/portal/': ['WebPage', 'BreadcrumbList'],
-  '/docs/': ['TechArticle', 'BreadcrumbList'],
+  '/portal/': ['WebPage', 'BreadcrumbList', 'Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
+  '/docs/': ['TechArticle', 'BreadcrumbList', 'Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
   '/status/': ['FAQPage', 'BreadcrumbList'],
-  '/workbench/': ['WebApplication', 'BreadcrumbList'],
+  '/workbench/': ['WebApplication', 'BreadcrumbList', 'Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
 };
+
+function jsonLdNodeTypes(node) {
+  if (!node || typeof node !== 'object') return [];
+  const raw = node['@type'];
+  if (typeof raw === 'string') return [raw];
+  if (Array.isArray(raw)) return raw.filter(t => typeof t === 'string');
+  return [];
+}
+
+function hasJsonLdType(node, typeName) {
+  return jsonLdNodeTypes(node).includes(typeName);
+}
+
+function extractJsonLdLogoUrl(logo) {
+  if (typeof logo === 'string') return logo;
+  if (logo && typeof logo === 'object' && typeof logo.url === 'string') return logo.url;
+  return '';
+}
+
+function collectJsonLdIdRefs(value, out) {
+  if (Array.isArray(value)) {
+    for (const item of value) collectJsonLdIdRefs(item, out);
+    return;
+  }
+  if (!value || typeof value !== 'object') return;
+  const keys = Object.keys(value);
+  if (keys.length === 1 && keys[0] === '@id' && typeof value['@id'] === 'string') {
+    out.push(value['@id']);
+    return;
+  }
+  for (const val of Object.values(value)) {
+    collectJsonLdIdRefs(val, out);
+  }
+}
 
 const indexableHtmlPaths = Object.keys(expectedJsonLdTypes);
 
@@ -244,6 +289,7 @@ const expectedSocialBytes = readFileSync(new URL('./social.jpg', import.meta.url
 
 for (const [path, expectedType] of expectedRoutes) {
   const isHtml = expectedType.startsWith('text/html');
+  const hasSiteJs = interactiveMarketingRoutes.has(path);
   const isFingerprinted = FINGERPRINTED_ASSET_RE.test(path);
   const expectedCacheControl = isFingerprinted ? IMMUTABLE_CC : 'no-cache';
   const getRes = await worker.fetch(new Request(`${origin}${path}`, { method: 'GET' }), assetsEnv);
@@ -330,12 +376,56 @@ for (const [path, expectedType] of expectedRoutes) {
     const doc = JSON.parse(blocks[0]);
     assert.equal(doc['@context'], 'https://schema.org', `GET ${path}: unexpected JSON-LD @context`);
     assert.ok(Array.isArray(doc['@graph']), `GET ${path}: JSON-LD @graph must be an array`);
-    const types = new Set(doc['@graph'].map(node => node?.['@type']).filter(Boolean));
+    const types = new Set(doc['@graph'].flatMap(node => jsonLdNodeTypes(node)));
     for (const expectedNodeType of expectedJsonLdTypes[path]) {
       assert.ok(
         types.has(expectedNodeType),
         `GET ${path}: missing expected JSON-LD @type ${expectedNodeType}`
       );
+    }
+    const definedIds = new Set(
+      doc['@graph']
+        .map(node => (node && typeof node['@id'] === 'string' ? node['@id'] : ''))
+        .filter(Boolean)
+    );
+    const idRefs = [];
+    collectJsonLdIdRefs(doc['@graph'], idRefs);
+    for (const refId of idRefs) {
+      assert.ok(
+        definedIds.has(refId),
+        `GET ${path}: unresolved JSON-LD @id reference ${refId}`
+      );
+    }
+    for (const node of doc['@graph']) {
+      if (node && Object.hasOwn(node, 'codeRepository')) {
+        assert.ok(
+          hasJsonLdType(node, 'SoftwareSourceCode'),
+          `GET ${path}: JSON-LD node with codeRepository must include SoftwareSourceCode in @type`
+        );
+      }
+      if (hasJsonLdType(node, 'Organization')) {
+        const logoUrl = extractJsonLdLogoUrl(node.logo);
+        assert.ok(logoUrl, `GET ${path}: Organization missing logo URL`);
+        assert.ok(
+          !/\.svg(?:$|[?#])/i.test(logoUrl),
+          `GET ${path}: Organization.logo must not use SVG URL (${logoUrl})`
+        );
+        assert.match(
+          logoUrl,
+          new RegExp(`^${origin}/assets/ordinality-logo\\.[0-9a-f]{16}\\.png$`),
+          `GET ${path}: Organization.logo must use fingerprinted PNG URL`
+        );
+      }
+      if (hasJsonLdType(node, 'WebApplication')) {
+        assert.ok(
+          node.offers &&
+            typeof node.offers === 'object' &&
+            node.offers['@type'] === 'Offer' &&
+            node.offers.price !== undefined &&
+            Boolean(node.offers.priceCurrency),
+          `GET ${path}: WebApplication missing valid Offer in offers`
+        );
+      }
     }
     if (path === '/workbench/') {
       assert.ok(
@@ -346,9 +436,11 @@ for (const [path, expectedType] of expectedRoutes) {
         '<meta name="description" content="',
         '<meta name="theme-color" content="#F8FAFC">',
         '<meta property="og:type" content="website">',
+        '<meta property="og:locale" content="en_US">',
         '<meta property="og:site_name" content="Ordinality">',
         '<meta property="og:title" content="',
         '<meta property="og:description" content="',
+        '<meta property="og:image:type" content="image/jpeg">',
         '<meta name="twitter:card" content="summary_large_image">',
         'href="#action-log"',
         'href="#working-copy"',
@@ -369,6 +461,28 @@ for (const [path, expectedType] of expectedRoutes) {
       );
       assert.ok(!html.includes('href="index.html"'), 'GET /workbench/: unrewritten href="index.html" found');
       assert.ok(!html.includes('href="index.html#'), 'GET /workbench/: unrewritten href="index.html# found');
+    } else {
+      assert.match(html, /<style>[\s\S]+<\/style>/, `GET ${path}: missing inline <style> block`);
+      assert.ok(
+        !/href="\/assets\/(?:tokens|control-states|site)(?:\.[0-9a-f]{16})?\.css"/.test(html),
+        `GET ${path}: unexpected external stylesheet link`
+      );
+      assert.ok(
+        !html.includes('@import "./control-states.css"'),
+        `GET ${path}: unexpected @import "./control-states.css" in inline <style>`
+      );
+      if (hasSiteJs) {
+        assert.match(
+          html,
+          /<script defer src="\/assets\/site\.[0-9a-f]{16}\.js"><\/script>/,
+          `GET ${path}: expected fingerprinted /assets/site.<hash>.js script tag`
+        );
+      } else {
+        assert.ok(
+          !/\/assets\/site(?:\.[0-9a-f]{16})?\.js/.test(html),
+          `GET ${path}: unexpected /assets/site.js reference on static route`
+        );
+      }
     }
   } else if (path === '/sitemap.xml') {
     const xml = new TextDecoder().decode(bytes);
@@ -422,11 +536,11 @@ for (const [path, expectedType] of expectedRoutes) {
 
 const workbenchCoreJs = new TextDecoder().decode(unhashedBodies.get('/workbench/workbench-core.js'));
 const fingerprintedRefs = new Set([
-  ...[...homeHtml.matchAll(/\/assets\/[a-z0-9-]+\.[0-9a-f]{16}\.(?:css|js|svg|jpg)/g)].map(m => m[0]),
-  ...[...workbenchHtml.matchAll(/\/(?:assets|workbench)\/[a-z0-9-]+\.[0-9a-f]{16}\.(?:css|js|svg|jpg)/g)].map(m => m[0]),
+  ...[...homeHtml.matchAll(/\/assets\/[a-z0-9-]+\.[0-9a-f]{16}\.(?:css|js|svg|jpg|png)/g)].map(m => m[0]),
+  ...[...workbenchHtml.matchAll(/\/(?:assets|workbench)\/[a-z0-9-]+\.[0-9a-f]{16}\.(?:css|js|svg|jpg|png)/g)].map(m => m[0]),
   ...[...workbenchCoreJs.matchAll(/\/workbench\/chunks\/[a-z0-9-]+\.[0-9a-f]{16}\.(?:js|css)/g)].map(m => m[0]),
 ]);
-assert.ok(fingerprintedRefs.size >= 14, `Expected fingerprinted static URLs in HTML and chunk loader, found ${fingerprintedRefs.size}`);
+assert.ok(fingerprintedRefs.size >= 12, `Expected fingerprinted static URLs in HTML and chunk loader, found ${fingerprintedRefs.size}`);
 assert.ok(
   !/(?:href|src)="\.\/[^"]+\.(?:css|js)"/.test(workbenchHtml),
   'Found unhashed CSS/JS asset reference in /workbench/ HTML'
@@ -589,6 +703,19 @@ for (const notFoundPath of ['/no-such-route', '/404.html', '/missing/index.html'
   assert.ok(!notFoundHtml.includes('rel="canonical"'), `GET ${notFoundPath}: must not emit rel="canonical"`);
   assert.ok(!notFoundHtml.includes('og:'), `GET ${notFoundPath}: must not emit og: tags`);
   assert.ok(!notFoundHtml.includes('twitter:'), `GET ${notFoundPath}: must not emit twitter: tags`);
+  assert.match(notFoundHtml, /<style>[\s\S]+<\/style>/, `GET ${notFoundPath}: missing inline <style> block`);
+  assert.ok(
+    !/href="\/assets\/(?:tokens|control-states|site)(?:\.[0-9a-f]{16})?\.css"/.test(notFoundHtml),
+    `GET ${notFoundPath}: unexpected external stylesheet link`
+  );
+  assert.ok(
+    !notFoundHtml.includes('@import "./control-states.css"'),
+    `GET ${notFoundPath}: unexpected @import "./control-states.css" in inline <style>`
+  );
+  assert.ok(
+    !/\/assets\/site(?:\.[0-9a-f]{16})?\.js/.test(notFoundHtml),
+    `GET ${notFoundPath}: unexpected /assets/site.js reference`
+  );
   for (const recoveryHref of ['/', '/docs/', '/try/', '/workbench/']) {
     assert.ok(
       notFoundHtml.includes(`href="${recoveryHref}"`),

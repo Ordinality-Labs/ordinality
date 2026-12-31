@@ -4,10 +4,37 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use pqvcs_kernel::crypto::Profile;
+use pqvcs_kernel::error::ProofError;
 use pqvcs_kernel::identity::KeyState;
 
+use super::CliDiagnostic;
 use crate::display::{escape, escape_controls};
 use crate::error::ScopeViolationDisposition;
+
+pub(super) fn format_proof_diagnostic(error: &ProofError) -> CliDiagnostic {
+    match error {
+        ProofError::IndexOutOfRange { index, size } => CliDiagnostic::with_hint(
+            format!("proof entry index {index} is outside the log of size {size}"),
+            "run 'ord verify' or regenerate the proof bundle with 'ord proof create'",
+        ),
+        ProofError::InvalidSizes { old, new } => CliDiagnostic::with_hint(
+            format!("invalid proof log sizes ({old} to {new})"),
+            "regenerate the proof bundle with 'ord proof create'",
+        ),
+        ProofError::WrongLength => CliDiagnostic::with_hint(
+            "Merkle proof has an unexpected number of hashes",
+            "regenerate or re-download the proof bundle and retry verification",
+        ),
+        ProofError::HashLength => CliDiagnostic::with_hint(
+            "proof hash has an invalid length for the hash algorithm",
+            "regenerate or re-download the proof bundle and retry verification",
+        ),
+        ProofError::RootMismatch => CliDiagnostic::with_hint(
+            "proof root hash does not match the expected log root",
+            "the proof bundle does not match the repository history; run 'ord verify'",
+        ),
+    }
+}
 
 /// Maximum number of untrusted bytes shown in a diagnostic message.
 const SHOW_LIMIT: usize = 64;

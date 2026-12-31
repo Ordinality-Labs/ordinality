@@ -244,13 +244,13 @@ if (byId('workflow-sandbox')) {
       if (proofChanged) proofChanged.textContent = 'charts/Sales.tsx';
       if (proofIntact) proofIntact.textContent = '✗ Tampered (SHA-384 MISMATCH)';
       if (proofVerdict) {
-        proofVerdict.innerHTML = '<b>&#10007; Rejected (<code>accepted: false</code>, <code>code: "DIGEST_MISMATCH"</code>)</b> The recorded tree digest does not match the signed proof bundle.';
+        proofVerdict.innerHTML = '<b>&#10007; Rejected (<code>accepted: false</code>, <code>code: "ERR_PCC_DIGEST_MISMATCH"</code>)</b> The recorded tree digest does not match the signed proof bundle.';
       }
     } else if (proofMode === 'scope') {
       if (proofChanged) proofChanged.textContent = 'charts/Sales.tsx, toolbar/Export.tsx';
       if (proofIntact) proofIntact.textContent = '✗ Scope violation (toolbar/Export.tsx outside warrant)';
       if (proofVerdict) {
-        proofVerdict.innerHTML = '<b>&#10007; Rejected (<code>accepted: false</code>, <code>code: "SCOPE_VIOLATION"</code>)</b> The recorded edit touched a file outside the granted permission.';
+        proofVerdict.innerHTML = '<b>&#10007; Rejected (<code>accepted: false</code>, <code>code: "ERR_ACW_SCOPE"</code>)</b> The recorded edit touched a file outside the granted permission.';
       }
     } else {
       if (proofChanged) proofChanged.textContent = 'charts/Sales.tsx';
@@ -306,9 +306,9 @@ if (byId('workflow-sandbox')) {
       ? '$ ord undo --run 8f2a --yes  # applied as op_94c1a8'
       : step.cmd;
     const [proofCls, proofText] = proofMode === 'tamper'
-      ? ['cli-error', 'Rejected (DIGEST_MISMATCH)']
+      ? ['cli-error', 'Rejected (ERR_PCC_DIGEST_MISMATCH)']
       : proofMode === 'scope'
-        ? ['cli-error', 'Rejected (SCOPE_VIOLATION)']
+        ? ['cli-error', 'Rejected (ERR_ACW_SCOPE)']
         : proofVerified
           ? ['cli-ok', 'Verified']
           : ['cli-pending', 'Pending offline check'];
@@ -367,9 +367,9 @@ if (byId('workflow-sandbox')) {
           ? 'Signature:     ML-DSA-87 + ECDSA P-384 · pending offline check'
           : 'Signature:     ML-DSA-87 + ECDSA P-384 · SHA-384 tree PASS';
       const verdictLine = proofMode === 'tamper'
-        ? 'Verdict:       accepted: false · code: "DIGEST_MISMATCH"'
+        ? 'Verdict:       accepted: false · code: "ERR_PCC_DIGEST_MISMATCH"'
         : proofMode === 'scope'
-          ? 'Verdict:       accepted: false · code: "SCOPE_VIOLATION"'
+          ? 'Verdict:       accepted: false · code: "ERR_ACW_SCOPE"'
           : proofVerified
             ? 'Verdict:       accepted: true · code: "OK" (Verified)'
             : 'Verdict:       pending — click "Verify change.ocp" to run offline check';

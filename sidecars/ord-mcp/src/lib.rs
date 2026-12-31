@@ -17,6 +17,9 @@ mod tools_context;
 mod tools_new_tests;
 #[cfg(test)]
 mod tools_tests;
+pub mod toolsets;
+#[cfg(test)]
+mod toolsets_tests;
 pub mod workspace;
 #[cfg(test)]
 mod workspace_tests;
