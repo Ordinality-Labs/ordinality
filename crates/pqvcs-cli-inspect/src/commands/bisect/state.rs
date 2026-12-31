@@ -95,6 +95,8 @@ pub(crate) struct BisectState {
     pub(crate) good: Vec<ObjectId>,
     /// Revisions skipped during bisection.
     pub(crate) skipped: Vec<ObjectId>,
+    /// Canonical `/`-separated repository-relative paths restricting candidate testing.
+    pub(crate) paths: Vec<String>,
     /// Current candidate revision under test, or `None` once isolated/ambiguous.
     pub(crate) current: Option<ObjectId>,
     /// Isolated first bad revision, if found.
@@ -211,6 +213,20 @@ impl BisectState {
         self.skipped.iter().cloned().collect()
     }
 
+    /// Returns persisted canonical `/`-separated paths as byte segments for tree lookup.
+    pub(crate) fn path_segments(&self) -> Vec<Vec<Vec<u8>>> {
+        self.paths
+            .iter()
+            .map(|p| {
+                if p.is_empty() {
+                    Vec::new()
+                } else {
+                    p.split('/').map(|seg| seg.as_bytes().to_vec()).collect()
+                }
+            })
+            .collect()
+    }
+
     /// Adds a revision to `good` if not already present, removing it from `skipped`.
     pub(crate) fn add_good(&mut self, rev: ObjectId) {
         self.skipped.retain(|id| id != &rev);
@@ -243,6 +259,11 @@ impl BisectState {
             obj.field_array("skipped", |arr| {
                 for id in &self.skipped {
                     arr.str(&id.render());
+                }
+            });
+            obj.field_array("paths", |arr| {
+                for p in &self.paths {
+                    arr.str(p);
                 }
             });
             let current = self.current.as_ref().map(ObjectId::render);
@@ -298,6 +319,7 @@ impl BisectState {
         let bad = require_object_id(path, obj, "bad")?;
         let good = require_object_id_list(path, obj, "good")?;
         let skipped = require_object_id_list(path, obj, "skipped")?;
+        let paths = optional_string_list(path, obj, "paths")?;
         let current = optional_object_id(path, obj, "current")?;
         let culprit = optional_object_id(path, obj, "culprit")?;
         let steps = require_steps(path, obj, "steps")?;
@@ -309,6 +331,7 @@ impl BisectState {
             bad,
             good,
             skipped,
+            paths,
             current,
             culprit,
             steps,
@@ -404,6 +427,34 @@ fn require_object_id_list(
     Ok(out)
 }
 
+fn optional_string_list(
+    path: &Path,
+    obj: &BTreeMap<String, JsonValue>,
+    key: &str,
+) -> Result<Vec<String>, CliError> {
+    let items = match obj.get(key) {
+        None | Some(JsonValue::Null) => return Ok(Vec::new()),
+        Some(JsonValue::Array(items)) => items,
+        Some(_) => {
+            return Err(CliError::corrupt_local_metadata(
+                path,
+                format!("corrupt bisect state: expected array or null for '{key}'"),
+            ));
+        }
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let raw = item.as_str().ok_or_else(|| {
+            CliError::corrupt_local_metadata(
+                path,
+                format!("corrupt bisect state: non-string entry in array '{key}'"),
+            )
+        })?;
+        out.push(raw.to_owned());
+    }
+    Ok(out)
+}
+
 fn require_steps(
     path: &Path,
     obj: &BTreeMap<String, JsonValue>,
@@ -451,113 +502,4 @@ fn require_steps(
 }
 
 #[cfg(test)]
-mod tests {
-    use pqvcs_kernel::encoding::Canonical;
-    use pqvcs_kernel::hash::HashAlgorithm;
-    use pqvcs_kernel::object::Blob;
-    use pqvcs_kernel::store::{MemoryStore, ObjectStore};
-
-    use super::{fs, BisectState, BisectStep, CliError, ObjectId, Repo, StepVerdict};
-
-    fn oid(seed: u8) -> ObjectId {
-        let store = MemoryStore::new(HashAlgorithm::Sha384);
-        let bytes = Blob {
-            content: vec![seed],
-        }
-        .encode()
-        .unwrap();
-        store.put(&bytes).unwrap()
-    }
-
-    #[test]
-    fn state_json_round_trip() {
-        let state = BisectState {
-            original_revision: oid(1),
-            original_tree: oid(2),
-            checked_out_tree: oid(3),
-            bad: oid(4),
-            good: vec![oid(5), oid(6)],
-            skipped: vec![oid(7)],
-            current: Some(oid(8)),
-            culprit: None,
-            steps: vec![
-                BisectStep {
-                    revision: oid(5),
-                    verdict: StepVerdict::Good,
-                    exit_code: Some(0),
-                },
-                BisectStep {
-                    revision: oid(7),
-                    verdict: StepVerdict::Skip,
-                    exit_code: Some(125),
-                },
-                BisectStep {
-                    revision: oid(4),
-                    verdict: StepVerdict::Bad,
-                    exit_code: None,
-                },
-            ],
-        };
-        let rendered = state.to_json_string();
-        let parsed = BisectState::from_json_str(&rendered).unwrap();
-        assert_eq!(parsed, state);
-    }
-
-    #[test]
-    fn rejects_unknown_schema_version() {
-        let bad = r#"{"schema":"pqvcs/bisect-state/v99"}"#;
-        let err = BisectState::from_json_str(bad).unwrap_err();
-        assert!(matches!(err, CliError::CorruptLocalMetadata { .. }));
-        assert!(err.to_string().contains("unsupported bisect state schema"));
-    }
-
-    #[test]
-    fn rejects_corrupt_json() {
-        let err = BisectState::from_json_str("{not valid json").unwrap_err();
-        assert!(matches!(err, CliError::CorruptLocalMetadata { .. }));
-        assert!(err.to_string().contains("corrupt bisect state file"));
-    }
-
-    #[test]
-    fn load_classifies_oversized_non_utf8_and_directory_as_corrupt_local_metadata() {
-        let dir = pqvcs_cli_core::test_tmp::temp_root()
-            .join(format!("ord-bisect-state-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let repo = Repo::init(
-            &dir,
-            HashAlgorithm::Sha384,
-            pqvcs_kernel::crypto::keys::Profile::Default,
-        )
-        .unwrap();
-        let path = BisectState::path(&repo);
-
-        // Non-UTF-8 bytes.
-        fs::write(&path, [0xff, 0xfe, 0x00]).unwrap();
-        assert!(matches!(
-            BisectState::load(&repo).unwrap_err(),
-            CliError::CorruptLocalMetadata { .. }
-        ));
-
-        // Oversized (>4 MiB).
-        fs::write(&path, vec![b' '; (super::MAX_STATE_BYTES as usize) + 1]).unwrap();
-        assert!(matches!(
-            BisectState::load(&repo).unwrap_err(),
-            CliError::CorruptLocalMetadata { .. }
-        ));
-        BisectState::remove_force(&repo).unwrap();
-        assert!(!path.exists());
-
-        // Non-regular directory.
-        fs::create_dir(&path).unwrap();
-        assert!(matches!(
-            BisectState::load(&repo).unwrap_err(),
-            CliError::CorruptLocalMetadata { .. }
-        ));
-        BisectState::remove_force(&repo).unwrap();
-        assert!(!path.exists());
-
-        drop(repo);
-        let _ = fs::remove_dir_all(&dir);
-    }
-}
+mod tests;
