@@ -63,7 +63,7 @@ const expectedRoutes = [...unhashedRoutes, ...fingerprintedRoutes];
 assert.ok(unhashedRoutes.length > 0, 'Worker routes manifest must include unhashed servable routes.');
 assert.ok(fingerprintedRoutes.length > 0, 'Worker routes manifest must include fingerprinted static routes.');
 
-const interactiveMarketingRoutes = new Set(['/', '/how-it-works/', '/try/']);
+const interactiveMarketingRoutes = new Set(['/', '/how-it-works/', '/try/', '/docs/']);
 
 const expectedJsonLdTypes = {
   '/': ['Organization', 'WebSite', 'SoftwareApplication'],
@@ -282,9 +282,8 @@ for (const [path, expectedType] of expectedRoutes) {
         '<meta property="og:title" content="',
         '<meta property="og:description" content="',
         '<meta name="twitter:card" content="summary_large_image">',
-        'href="/workbench/"',
-        'href="/workbench/#action-log"',
-        'href="/workbench/#working-copy"',
+        'href="#action-log"',
+        'href="#working-copy"',
       ]) {
         assert.ok(html.includes(expectedTag), `GET /workbench/: missing ${expectedTag}`);
       }
@@ -581,6 +580,12 @@ for (const notFoundPath of ['/no-such-route', '/404.html', '/missing/index.html'
     !/\/assets\/site(?:\.[0-9a-f]{16})?\.js/.test(notFoundHtml),
     `GET ${notFoundPath}: unexpected /assets/site.js reference`
   );
+  for (const recoveryHref of ['/', '/docs/', '/try/', '/workbench/']) {
+    assert.ok(
+      notFoundHtml.includes(`href="${recoveryHref}"`),
+      `GET ${notFoundPath}: expected 404 HTML to contain link to ${recoveryHref}`
+    );
+  }
   assert.equal(
     extractJsonLdBlocks(notFoundHtml).length,
     0,
