@@ -276,3 +276,63 @@ fn bounded_hunk_and_on_disk_previews_include_hunk_headers() {
     assert!(disk.contains("@@ lines 1-9 @@"));
     assert!(disk.contains("<<<<<<< ours"));
 }
+
+#[test]
+fn replace_conflict_hunk_keep_both_splices_diff3_and_rejects_stacked_multi() {
+    let merge_crlf = concat!(
+        "head\r\n",
+        "<<<<<<< ours\r\n",
+        "import a;\r\n",
+        "||||||| base\r\n",
+        "import base;\r\n",
+        "=======\r\n",
+        "import b;\r\n",
+        ">>>>>>> theirs\r\n",
+        "tail\r\n",
+    );
+    let rep = replace_conflict_hunk(merge_crlf.as_bytes(), 1, HunkSideSelector::Both).unwrap();
+    assert_eq!(rep.bytes, b"head\r\nimport a;\r\nimport b;\r\ntail\r\n");
+    assert_eq!(rep.remaining_hunks, 0);
+    assert!(!rep.has_remaining_markers);
+
+    let undo = concat!(
+        "<<<<<<< current\n",
+        "cur-line\n",
+        "||||||| after agent run\n",
+        "after-line\n",
+        "=======\n",
+        "before-line\n",
+        ">>>>>>> before agent run\n",
+    );
+    let undo_rep = replace_conflict_hunk(undo.as_bytes(), 1, HunkSideSelector::Both).unwrap();
+    assert_eq!(undo_rep.bytes, b"cur-line\nbefore-line\n");
+
+    let rebase = concat!(
+        "<<<<<<< ours (destination)\n",
+        "dest-line\n",
+        "=======\n",
+        "rebased-line\n",
+        ">>>>>>> theirs (rebased)\n",
+    );
+    let rebase_rep = replace_conflict_hunk(rebase.as_bytes(), 1, HunkSideSelector::Both).unwrap();
+    assert_eq!(rebase_rep.bytes, b"dest-line\nrebased-line\n");
+
+    let multi = concat!(
+        "<<<<<<< conflict (3 sides)\n",
+        "+++++++ side 1\n",
+        "alpha\n",
+        "+++++++ side 2\n",
+        "beta\n",
+        "+++++++ side 3\n",
+        "gamma\n",
+        ">>>>>>> conflict ends\n",
+    );
+    assert!(matches!(
+        replace_conflict_hunk(multi.as_bytes(), 1, HunkSideSelector::Both),
+        Err(HunkError::SideNotAvailable {
+            hunk: 1,
+            ref side,
+            ..
+        }) if side == "both"
+    ));
+}
