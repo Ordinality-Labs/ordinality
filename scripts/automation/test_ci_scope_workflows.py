@@ -801,6 +801,11 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             "uses: ./actions/cargo-registry-cache",
             "key: rust-target-appliance-${{ runner.os }}-${{ runner.arch }}-",
             "python3 scripts/prune-target-cache.py --restore-mtimes --target target-appliance",
+            "id: appliance_builder_base_cache",
+            "key: appliance-builder-base-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('deploy/appliance/Dockerfile') }}",
+            "zstd -dc \"$cache_tar\" | docker load",
+            "--target builder-base",
+            "ordinality-appliance-builder:ci",
             "bash /src/scripts/build-appliance-binaries.sh",
             "docker build -f deploy/appliance/Dockerfile --target runtime-prebuilt --build-context prebuilt=dist-appliance-ci -t ordinality-appliance:ci-smoke .",
             "/usr/local/bin/pqvcs-m8-production-service",
@@ -813,10 +818,22 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             "ERR_LICENSE_MISSING",
             "--local-evaluation-pilot",
             "actions/cache/save@",
+            "key: ${{ steps.appliance_builder_base_cache.outputs.cache-primary-key }}",
         ):
             self.assertIn(snippet, appliance_body)
-        for forbidden in ("docker/setup-buildx-action", "docker/build-push-action", "type=gha"):
+        for forbidden in ("docker/setup-buildx-action", "docker/build-push-action", "type=gha", "apt-get"):
             self.assertNotIn(forbidden, appliance_body)
+
+        dockerfile_text = (CHECK_WORKFLOW.parents[2] / "deploy" / "appliance" / "Dockerfile").read_text(
+            encoding="utf-8"
+        )
+        for df_snippet in (
+            "FROM ${RUST_IMAGE} AS builder-base",
+            "FROM builder-base AS builder",
+            "mold --version",
+            "ld.mold --version",
+        ):
+            self.assertIn(df_snippet, dockerfile_text)
 
         linux_body = self._extract_check_workflow_job_body(workflow_text, "linux")
         needs_match = re.search(r"^    needs:\s*\[([^\]]+)\]", linux_body, flags=re.MULTILINE)
@@ -834,33 +851,9 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
                 ("non_rust_appliance_pr_passes_when_appliance_succeeds", self.linux_gate_non_rust_env(SCOPE_APPLIANCE_CONTAINER="true", LINUX_APPLIANCE_CONTAINER_RESULT="success"), 0, "verify=false"),
                 ("non_rust_appliance_pr_fails_when_appliance_skipped", self.linux_gate_non_rust_env(SCOPE_APPLIANCE_CONTAINER="true", LINUX_APPLIANCE_CONTAINER_RESULT="skipped"), 1, None),
                 ("non_rust_appliance_pr_fails_when_appliance_fails", self.linux_gate_non_rust_env(SCOPE_APPLIANCE_CONTAINER="true", LINUX_APPLIANCE_CONTAINER_RESULT="failure"), 1, None),
-                (
-                    "rust_and_appliance_pr_passes_when_appliance_succeeds",
-                    self.linux_gate_rust_env(
-                        SCOPE_APPLIANCE_CONTAINER="true",
-                        LINUX_APPLIANCE_CONTAINER_RESULT="success",
-                    ),
-                    0,
-                    "verify=true",
-                ),
-                (
-                    "rust_and_appliance_pr_fails_when_appliance_fails",
-                    self.linux_gate_rust_env(
-                        SCOPE_APPLIANCE_CONTAINER="true",
-                        LINUX_APPLIANCE_CONTAINER_RESULT="failure",
-                    ),
-                    1,
-                    None,
-                ),
-                (
-                    "rust_and_appliance_pr_fails_when_appliance_skipped",
-                    self.linux_gate_rust_env(
-                        SCOPE_APPLIANCE_CONTAINER="true",
-                        LINUX_APPLIANCE_CONTAINER_RESULT="skipped",
-                    ),
-                    1,
-                    None,
-                ),
+                ("rust_and_appliance_pr_passes_when_appliance_succeeds", self.linux_gate_rust_env(SCOPE_APPLIANCE_CONTAINER="true", LINUX_APPLIANCE_CONTAINER_RESULT="success"), 0, "verify=true"),
+                ("rust_and_appliance_pr_fails_when_appliance_fails", self.linux_gate_rust_env(SCOPE_APPLIANCE_CONTAINER="true", LINUX_APPLIANCE_CONTAINER_RESULT="failure"), 1, None),
+                ("rust_and_appliance_pr_fails_when_appliance_skipped", self.linux_gate_rust_env(SCOPE_APPLIANCE_CONTAINER="true", LINUX_APPLIANCE_CONTAINER_RESULT="skipped"), 1, None),
             ],
             base_env=LINUX_GATE_BASE_ENV, use_github_output=True, subtest_key="appliance_gate_case",
         )
