@@ -365,7 +365,7 @@ fn automated_pilot_work_email_validation_and_rate_limiting() {
     // Consumer email domains rejected for automated Pilot issuance.
     let rejected = svc.issue_pilot_license(
         PilotTrialRequest {
-            work_email: "dev@gmail.com".to_owned(),
+            work_email: "dev@mailinator.com".to_owned(),
             tenant_id_hex: TENANT_A_HEX.to_owned(),
             max_seats: 10,
             max_repos: 10,
