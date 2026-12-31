@@ -14,6 +14,7 @@
 //! 5. Explicit CLI flags
 //!
 //! File formats in Ordinality are early preview drafts.
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use crate::error::CliError;
@@ -21,6 +22,7 @@ use crate::repo::bad;
 
 mod agent;
 mod alias;
+mod conditional;
 mod diff;
 mod fix;
 mod io;
@@ -38,6 +40,10 @@ pub use agent::{
 use agent::{
     DEFAULT_AGENT_ON_SCOPE_VIOLATION_STR, DEFAULT_AGENT_REMOTE_ACTIONS_STR, DEFAULT_AGENT_TTL_STR,
 };
+pub use conditional::{
+    expand_tilde_path, path_prefix_matches, remote_pattern_matches, ConditionalBlock,
+    ScopeCondition,
+};
 pub use diff::{
     parse_diff_context, parse_diff_layout, parse_diff_side_by_side_overflow, parse_diff_syntax,
     resolve_diff_context, resolve_diff_layout, resolve_diff_side_by_side_overflow,
@@ -50,7 +56,8 @@ use diff::{
 use fix::validate_fix_tool_name;
 pub use fix::{validate_fix_pref_value, FixToolConfig, FixToolField};
 pub use io::{
-    global_preferences_path, local_preferences_path, read_preferences_if_exists, write_preferences,
+    global_preferences_path, local_preferences_path, read_local_preferences_if_exists,
+    read_preferences_if_exists, write_preferences,
 };
 pub use sandbox::{
     parse_agent_env_list, parse_agent_host_list, parse_agent_path_list, validate_env_var_name,
@@ -176,29 +183,49 @@ const RESERVED_REVSET_NAMES: &[&str] = &[
 ];
 
 /// Source scope of an effective configuration or preference value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PrefScope {
     /// Built-in default value.
     Default,
-    /// User-global preferences file.
+    /// User-global preferences file (top-level).
     Global,
+    /// Matching conditional block in the user-global preferences file.
+    Conditional(ScopeCondition),
     /// Repository-local preferences file.
     Local,
     /// Repository storage configuration file (`.ord/config`).
     Repo,
-    /// Combined additively across user-global and repository-local preferences.
+    /// Combined additively across global, conditional, and/or local preferences.
     Merged,
 }
 
 impl PrefScope {
     /// Stable string label for JSON and display output.
-    pub fn as_str(self) -> &'static str {
+    pub fn as_str(&self) -> &'static str {
         match self {
             Self::Default => "default",
             Self::Global => "global",
+            Self::Conditional(_) => "conditional",
             Self::Local => "local",
             Self::Repo => "repo",
             Self::Merged => "merged",
+        }
+    }
+
+    /// Detailed human-readable provenance label, including the condition for
+    /// conditional scopes (e.g. `when.path "~/work/"`).
+    pub fn label(&self) -> Cow<'static, str> {
+        match self {
+            Self::Conditional(cond) => Cow::Owned(cond.label()),
+            other => Cow::Borrowed(other.as_str()),
+        }
+    }
+
+    /// Returns the matching [`ScopeCondition`] when this is [`Self::Conditional`].
+    pub fn condition(&self) -> Option<&ScopeCondition> {
+        match self {
+            Self::Conditional(cond) => Some(cond),
+            _ => None,
         }
     }
 }
@@ -214,6 +241,8 @@ pub enum PrefKey {
     UserName,
     /// Preferred author email address (`user.email`).
     UserEmail,
+    /// Per-scope device signing key store directory (`key.dir`).
+    KeyDir,
     /// Default terminal color mode (`ui.color`: `auto`, `always`, or `never`).
     UiColor,
     /// Default pager mode or command (`ui.pager`: `auto`, `never`, or command).
@@ -346,6 +375,7 @@ impl PrefKey {
         ),
         ("user.name", "preference: author display name"),
         ("user.email", "preference: author email address"),
+        ("key.dir", "preference: device signing key store directory"),
         ("ui.color", "preference: default terminal color mode"),
         ("ui.pager", "preference: default pager mode or command"),
         ("ui.time", "preference: default timestamp display mode"),
@@ -479,6 +509,7 @@ impl PrefKey {
             "commit.template" => Ok(Self::CommitTemplate),
             "user.name" => Ok(Self::UserName),
             "user.email" => Ok(Self::UserEmail),
+            "key.dir" => Ok(Self::KeyDir),
             "ui.color" => Ok(Self::UiColor),
             "ui.pager" => Ok(Self::UiPager),
             "ui.time" => Ok(Self::UiTime),
@@ -565,6 +596,7 @@ impl PrefKey {
             Self::CommitTemplate => "commit.template".to_owned(),
             Self::UserName => "user.name".to_owned(),
             Self::UserEmail => "user.email".to_owned(),
+            Self::KeyDir => "key.dir".to_owned(),
             Self::UiColor => "ui.color".to_owned(),
             Self::UiPager => "ui.pager".to_owned(),
             Self::UiTime => "ui.time".to_owned(),
@@ -722,6 +754,7 @@ pub fn validate_raw_value(key: &str, value: &str) -> Result<(), CliError> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Preferences {
     entries: BTreeMap<PrefKey, String>,
+    conditionals: Vec<ConditionalBlock>,
 }
 
 impl Preferences {
@@ -729,20 +762,22 @@ impl Preferences {
     pub fn new() -> Self {
         Self {
             entries: BTreeMap::new(),
+            conditionals: Vec::new(),
         }
     }
 
-    /// Whether no preference entries are set.
+    /// Whether no top-level or conditional preference entries are set.
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.entries.is_empty() && self.conditionals.is_empty()
     }
 
-    /// Looks up `key` in this single layer.
+    /// Looks up `key` in the top-level layer.
     pub fn get(&self, key: &PrefKey) -> Option<&str> {
         self.entries.get(key).map(String::as_str)
     }
 
-    /// Inserts or updates `key` with `value` after raw and domain validation.
+    /// Inserts or updates `key` with `value` in the top-level layer after raw
+    /// and domain validation.
     pub fn set(&mut self, key: PrefKey, value: String) -> Result<(), CliError> {
         let key_str = key.as_key_string();
         validate_raw_value(&key_str, &value)?;
@@ -752,63 +787,19 @@ impl Preferences {
         Ok(())
     }
 
-    /// Removes `key`, returning its previous value if present.
+    /// Removes `key` from the top-level layer, returning its previous value if present.
     pub fn unset(&mut self, key: &PrefKey) -> Option<String> {
         self.entries.remove(key)
     }
 
-    /// Iterates over all entries in deterministic sorted order.
+    /// Iterates over all top-level entries in deterministic sorted order.
     pub fn iter(&self) -> impl Iterator<Item = (&PrefKey, &str)> {
         self.entries.iter().map(|(k, v)| (k, v.as_str()))
     }
 
-    /// Renders all entries in deterministic sorted `key = value\n` format.
-    pub fn render(&self) -> String {
-        let mut out = String::new();
-        for (key, value) in &self.entries {
-            out.push_str(&key.as_key_string());
-            out.push_str(" = ");
-            out.push_str(value);
-            out.push('\n');
-        }
-        out
-    }
-
-    /// Strictly parses UTF-8 preference file bytes without panicking.
-    ///
-    /// Accepts empty files, blank lines, `#` comment lines, and `key = value`
-    /// lines. Rejects invalid UTF-8, malformed lines, duplicate keys, unknown
-    /// keys, shadowed built-ins, and control bytes (`\0`, `\r`, `\n`).
-    pub fn parse(bytes: &[u8]) -> Result<Self, CliError> {
-        let Ok(text) = std::str::from_utf8(bytes) else {
-            return Err(bad("preferences", "not UTF-8"));
-        };
-        if text.is_empty() {
-            return Ok(Self::new());
-        }
-        let body = text.strip_suffix('\n').unwrap_or(text);
-        let mut entries = BTreeMap::new();
-        for raw_line in body.split('\n') {
-            let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') {
-                continue;
-            }
-            let Some((raw_key, value)) = line.split_once(" = ") else {
-                return Err(bad(line, "expected 'key = value'"));
-            };
-            let key = PrefKey::parse(raw_key).map_err(|err| match err {
-                CliError::ConfigUnknownKey(unknown) => bad(&unknown, "unknown preference key"),
-                other => other,
-            })?;
-            validate_raw_value(raw_key, value)?;
-            validate_agent_pref_value(&key, value)?;
-            validate_fix_pref_value(&key, value)?;
-            if entries.insert(key, value.to_owned()).is_some() {
-                return Err(bad(raw_key, "duplicate key"));
-            }
-        }
-        Ok(Self { entries })
+    /// Conditional `[when.*]` blocks in file order.
+    pub fn conditionals(&self) -> &[ConditionalBlock] {
+        &self.conditionals
     }
 }
 
@@ -835,6 +826,8 @@ pub fn expand_command_alias(
     alias::expand_command_alias_impl(name, aliases)
 }
 
+#[cfg(test)]
+mod conditional_tests;
 #[cfg(test)]
 mod diff_tests;
 #[cfg(test)]
