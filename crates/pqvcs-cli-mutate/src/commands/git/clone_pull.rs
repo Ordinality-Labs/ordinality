@@ -18,13 +18,13 @@ use crate::bridge_context::DesiredHead;
 use crate::display::escape;
 use crate::git::binary::Git;
 use crate::git::drift::ref_for_branch;
-use crate::head::{self, LocalHead};
+use crate::head::{self, HeadTransition, LocalHead};
 use crate::helpers::{load_view, remove_dir_tree_no_follow};
 use crate::keys::{ensure_key_store_outside_repo, LazySigner};
-use crate::ops::record;
+use crate::ops::PendingOp;
 use crate::repo::{LockMode, Repo};
 use crate::revset;
-use crate::wc::checkout;
+use crate::wc::checkout::{self, CheckoutTx};
 use crate::CliError;
 use clap::Args;
 use pqvcs_cli_git::git::remotes::{
@@ -485,10 +485,9 @@ pub(super) fn pull(
         );
     };
 
-    let local_rev = view.branch(current_branch.as_bytes()).cloned();
-    if local_rev.as_ref() == Some(&upstream_rev) {
+    let up_to_date = |rev: &ObjectId| {
         let out = if ctx.is_json() {
-            let rev_str = upstream_rev.render();
+            let rev_str = rev.render();
             json_output::format_pull_json(
                 json_cmd,
                 "up_to_date",
@@ -501,11 +500,15 @@ pub(super) fn pull(
         } else {
             "Already up to date.\n".to_owned()
         };
-        return Ok(PullOutcome {
+        PullOutcome {
             output: Some(out),
             changed: false,
             recorded_op: None,
-        });
+        }
+    };
+    let local_rev = view.branch(current_branch.as_bytes()).cloned();
+    if local_rev.as_ref() == Some(&upstream_rev) {
+        return Ok(up_to_date(&upstream_rev));
     }
 
     let upstream_ancestors = revset::ancestors_of(&repo, [upstream_rev.clone()])?;
@@ -516,25 +519,7 @@ pub(super) fn pull(
     if let Some(local) = &local_rev {
         let local_ancestors = revset::ancestors_of(&repo, [local.clone()])?;
         if local_ancestors.contains(&upstream_rev) {
-            let out = if ctx.is_json() {
-                let rev_str = local.render();
-                json_output::format_pull_json(
-                    json_cmd,
-                    "up_to_date",
-                    false,
-                    &remote,
-                    &current_branch,
-                    &upstream_ref,
-                    Some(&rev_str),
-                )
-            } else {
-                "Already up to date.\n".to_owned()
-            };
-            return Ok(PullOutcome {
-                output: Some(out),
-                changed: false,
-                recorded_op: None,
-            });
+            return Ok(up_to_date(local));
         }
     }
 
@@ -545,58 +530,62 @@ pub(super) fn pull(
         branches.retain(|(name, _)| name.as_slice() != current_branch.as_bytes());
         branches.push((current_branch.as_bytes().to_vec(), upstream_rev.clone()));
         let before_head = head::read(&repo)?;
-        let (target_tree, new_wc_rev, next_view) = repo.with_store_batch(|batch| {
-            let target_tree = super::monorepo_sync::hydrate_in_cone_promisor_tree(
-                &repo,
-                batch,
-                &upstream_change.tree,
-            )?;
-            let new_wc_change = Change {
-                id: ChangeId::random()?,
-                parents: vec![upstream_rev.clone()],
-                predecessors: vec![active_wc.clone()],
-                tree: target_tree.clone(),
-                description: Vec::new(),
-                time: now,
-            };
-            let new_wc_rev = batch.put(&new_wc_change.encode()?)?;
-            let next_view =
-                repo.with_workspace_revision(&view.with_branches(branches)?, new_wc_rev.clone())?;
-            Ok((target_tree, new_wc_rev, next_view))
-        })?;
+        let batch = repo.store().batch();
+        let target_tree = super::monorepo_sync::hydrate_in_cone_promisor_tree(
+            &repo,
+            &batch,
+            &upstream_change.tree,
+        )?;
+        let new_wc_change = Change {
+            id: ChangeId::random()?,
+            parents: vec![upstream_rev.clone()],
+            predecessors: vec![active_wc.clone()],
+            tree: target_tree.clone(),
+            description: Vec::new(),
+            time: now,
+        };
+        let new_wc_rev = batch.put(&new_wc_change.encode()?)?;
+        let next_view =
+            repo.with_workspace_revision(&view.with_branches(branches)?, new_wc_rev.clone())?;
+        let _ = batch.put(&next_view.encode()?)?;
 
-        let needs_checkout = current_wc.tree != target_tree;
-        if needs_checkout {
-            checkout::begin(&repo, &current_wc.tree, &target_tree)?;
+        let skip_checkout = current_wc.tree == target_tree;
+        if !skip_checkout {
+            progress.phase("updating working copy...");
         }
-        let op = record(
+        let tx_res = checkout::execute_transaction(
             &repo,
             &mut idx,
-            signer.resolve()?,
-            op_type::SWITCH,
-            &next_view,
-            std::slice::from_ref(&new_wc_rev),
-            None,
+            &signer,
+            CheckoutTx {
+                from: &current_wc.tree,
+                to: &target_tree,
+                ops: &[PendingOp {
+                    op_type: op_type::SWITCH,
+                    view: &next_view,
+                    created: std::slice::from_ref(&new_wc_rev),
+                    second_input: None,
+                }],
+                batch: Some(batch),
+                wc_state: bridge.take_wc_state(),
+                cached_trees: bridge.take_cached_trees(),
+                head_transition: Some(HeadTransition {
+                    before: before_head,
+                    next: LocalHead::Attached(current_branch.as_bytes().to_vec()),
+                }),
+                skip_checkout,
+            },
         )?;
-        head::write_transition(
-            &repo,
-            &op,
-            before_head,
-            &LocalHead::Attached(current_branch.as_bytes().to_vec()),
-        )?;
+        if let Some(wc_state) = tx_res.wc_state {
+            bridge.set_wc_state(wc_state);
+        }
+        if let Some(cached_trees) = tx_res.cached_trees {
+            bridge.set_cached_trees(cached_trees);
+        }
+        let op = tx_res.op;
         bridge.set_desired_head(DesiredHead::Attached(ref_for_branch(
             current_branch.as_bytes(),
         )));
-
-        if needs_checkout {
-            progress.phase("updating working copy...");
-            checkout::checkout(&repo, &mut idx, &signer, &current_wc.tree, &target_tree).map_err(
-                |source| CliError::RecordedThenFailed {
-                    op: id_prefix(&op),
-                    source: Box::new(source),
-                },
-            )?;
-        }
         progress.finish();
         super::super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)).map_err(
             |source| CliError::RecordedThenFailed {
