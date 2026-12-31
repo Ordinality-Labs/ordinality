@@ -54,6 +54,22 @@ class PrototypeJsonEnvelopeAuditTest(unittest.TestCase):
             self.assertFalse(report["passed"])
             self.assertTrue(any("index.html must load cli-envelope.js" in e["error"] for e in report["errors"]))
 
+    def test_flags_unwrapped_set_output_calls(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            shutil.copy(PROTOTYPE_DIR / "cli-envelope.js", tmp_dir / "cli-envelope.js")
+            (tmp_dir / "index.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
+            (tmp_dir / "HowItWorks.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
+            (tmp_dir / "unwrapped.js").write_text(
+                "setOutput('ord pr view 1', { forge: 'github', number: 1 });\n"
+                "ctx.setOutput('ord pr reply 1', { forge: 'github', thread_id: 'c-1' });\n",
+                encoding="utf-8",
+            )
+            report = audit_json_envelopes(tmp_dir)
+            self.assertFalse(report["passed"])
+            bare_errs = [e for e in report["errors"] if e.get("rule") == "bare_pr_or_cmd_json_output"]
+            self.assertEqual(len(bare_errs), 2, bare_errs)
+
     def test_flags_fabricated_proof_verify_contract_and_max_envelope_bytes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
