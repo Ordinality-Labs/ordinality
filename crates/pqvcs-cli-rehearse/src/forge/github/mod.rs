@@ -2,7 +2,7 @@
 
 pub(crate) mod parse;
 
-use std::process::{Command, Stdio};
+use std::path::Path;
 
 use self::parse::{
     parse_pr_checks, parse_pr_list, parse_pr_review_threads_json, parse_pr_reviews_view_json,
@@ -34,29 +34,17 @@ pub(crate) struct GitHubAdapter;
 
 impl GitHubAdapter {
     fn run(&self, args: &[String]) -> Result<String, CliError> {
-        let exe = crate::env::var_os(GH_ENV).unwrap_or_else(|| "gh".into());
-        let mut command = Command::new(exe);
-        command
-            .args(args)
-            .env("GH_PROMPT_DISABLED", "1")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        crate::env::apply_to_command(&mut command);
-        let output = command.output().map_err(|error| {
-            CliError::Forge(format!(
-                "gh could not be started: {}",
-                crate::display::escape(error.to_string().as_bytes())
-            ))
-        })?;
-        if !output.status.success() {
-            return Err(crate::forge::format_forge_command_failure(
-                "gh",
-                output.status,
-                &output.stderr,
-            ));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        self.run_in_dir(args, None)
+    }
+
+    fn run_in_dir(&self, args: &[String], working_dir: Option<&Path>) -> Result<String, CliError> {
+        crate::forge::exec::run_forge_cli(
+            GH_ENV,
+            "gh",
+            args,
+            &[("GH_PROMPT_DISABLED", "1")],
+            working_dir,
+        )
     }
 }
 
@@ -147,11 +135,16 @@ impl ForgeAdapter for GitHubAdapter {
         self.run(&args)
     }
 
-    fn checkout(&self, target: &ForgeTarget, number: u64) -> Result<(), CliError> {
+    fn checkout(
+        &self,
+        target: &ForgeTarget,
+        number: u64,
+        working_dir: Option<&Path>,
+    ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(number)?;
         let args = build_checkout_args(target, number);
-        let _ = self.run(&args)?;
+        let _ = self.run_in_dir(&args, working_dir)?;
         Ok(())
     }
 
