@@ -46,11 +46,18 @@ if (!initFixture || !initFixture.json) {
   throw new Error('site/try-fixtures.generated.json is missing the required init JSON fixture.');
 }
 function expandDocsLinks(html) {
-  if (docsIsRepoBlob) return html.replaceAll('{{docs}}', docs);
+  if (docsIsRepoBlob) {
+    return html.replace(/\{\{docs\}\}\/([^\s"'<>]*)/g, (_, relPath) => {
+      const [, pathPart, suffix] = relPath.match(/^([^#?]*)(.*)$/);
+      if (!pathPart || pathPart === 'index.md') return `${docs}/README.md${suffix}`;
+      return `${docs}/${relPath}`;
+    }).replaceAll('{{docs}}', docs);
+  }
   return html.replace(/\{\{docs\}\}\/([^\s"'<>]*)/g, (_, relPath) => {
-    if (!relPath || relPath === 'index.md') return `${docs}/`;
-    if (relPath.endsWith('/README.md')) return `${docs}/${relPath.slice(0, -'README.md'.length)}index.html`;
-    if (relPath.endsWith('.md')) return `${docs}/${relPath.slice(0, -3)}.html`;
+    const [, pathPart, suffix] = relPath.match(/^([^#?]*)(.*)$/);
+    if (!pathPart || pathPart === 'index.md' || pathPart === 'README.md') return `${docs}/${suffix}`;
+    if (pathPart.endsWith('/README.md')) return `${docs}/${pathPart.slice(0, -'README.md'.length)}index.html${suffix}`;
+    if (pathPart.endsWith('.md')) return `${docs}/${pathPart.slice(0, -3)}.html${suffix}`;
     return `${docs}/${relPath}`;
   }).replaceAll('{{docs}}', docs);
 }
@@ -62,10 +69,13 @@ const tryInitStatusHtml = escapeHtml(initFixture.status);
 const tryInitDiffHtml = escapeHtml(initFixture.diff);
 const tryInitJsonPillHtml = escapeHtml(initFixture.json_pill || 'ok: true');
 const tryInitJsonHtml = escapeHtml(JSON.stringify(initFixture.json, null, 2));
-const blobs = {};
-const routes = {};
+const textChunks = [];
+const textManifest = {};
+const binaryBlobs = {};
+const binaryManifest = {};
 const assetUrls = new Map();
 const workbenchAssetUrls = new Map();
+let textOffset = 0;
 
 function escapeHtmlAttr(value) {
   return String(value)
@@ -323,21 +333,8 @@ function buildWorkbenchJsonLd() {
   ]);
 }
 
-function storeBlob(content) {
-  const buf = typeof content === 'string' ? Buffer.from(content, 'utf8') : content;
-  const hash = createHash('sha256').update(buf).digest('hex').slice(0, 16);
-  if (!Object.hasOwn(blobs, hash)) {
-    const gz = gzipSync(buf, { level: 9 });
-    blobs[hash] = [gz.toString('base64'), gz.byteLength];
-  }
-  return { hash, length: buf.byteLength };
-}
-
-function add(path, type, content, immutable = false) {
-  const mime = typeof content === 'string' ? `${type}; charset=utf-8` : type;
-  const { hash, length } = storeBlob(content);
-  routes[path] = [mime, hash, length, immutable ? 1 : 0];
-  return { mime, hash, length };
+function hashBuffer(buf) {
+  return createHash('sha256').update(buf).digest('hex').slice(0, 16);
 }
 
 function fingerprintPath(path, hash) {
@@ -345,28 +342,56 @@ function fingerprintPath(path, hash) {
   return `${path.slice(0, dot)}.${hash}${path.slice(dot)}`;
 }
 
-function addStatic(path, type, content, urlMap) {
-  const mime = typeof content === 'string' ? `${type}; charset=utf-8` : type;
-  const { hash, length } = storeBlob(content);
+function addText(path, type, content, immutable = false) {
+  const mime = `${type}; charset=utf-8`;
+  const processed = type === 'text/css' ? minifyCss(content) : content;
+  const buf = Buffer.from(processed, 'utf8');
+  const hash = hashBuffer(buf);
+  textManifest[path] = [mime, textOffset, buf.byteLength, hash, immutable ? 1 : 0];
+  textChunks.push(buf);
+  textOffset += buf.byteLength;
+  return { mime, hash, length: buf.byteLength };
+}
+
+function addStaticText(path, type, content, urlMap) {
+  const mime = `${type}; charset=utf-8`;
+  const processed = type === 'text/css' ? minifyCss(content) : content;
+  const buf = Buffer.from(processed, 'utf8');
+  const hash = hashBuffer(buf);
+  const offset = textOffset;
+  textChunks.push(buf);
+  textOffset += buf.byteLength;
   const fingerprinted = fingerprintPath(path, hash);
-  routes[fingerprinted] = [mime, hash, length, 1];
-  routes[path] = [mime, hash, length, 0];
+  textManifest[fingerprinted] = [mime, offset, buf.byteLength, hash, 1];
+  textManifest[path] = [mime, offset, buf.byteLength, hash, 0];
   urlMap.set(path, fingerprinted);
   return fingerprinted;
 }
 
-addStatic('/assets/tokens.css', 'text/css', read('../docs/prototypes/tokens.css'), assetUrls);
-addStatic('/assets/control-states.css', 'text/css', read('../docs/prototypes/control-states.css'), assetUrls);
-addStatic('/assets/site.css', 'text/css', read('site.css'), assetUrls);
+function addStaticBinary(path, type, content, urlMap) {
+  const hash = hashBuffer(content);
+  if (!Object.hasOwn(binaryBlobs, hash)) {
+    binaryBlobs[hash] = content.toString('base64');
+  }
+  const fingerprinted = fingerprintPath(path, hash);
+  binaryManifest[fingerprinted] = [type, hash, content.byteLength, 1];
+  binaryManifest[path] = [type, hash, content.byteLength, 0];
+  urlMap.set(path, fingerprinted);
+  return fingerprinted;
+}
+
+addStaticText('/assets/tokens.css', 'text/css', read('../docs/prototypes/tokens.css'), assetUrls);
+addStaticText('/assets/control-states.css', 'text/css', read('../docs/prototypes/control-states.css'), assetUrls);
+addStaticText('/assets/site.css', 'text/css', read('site.css'), assetUrls);
 const siteJsSource = read('site.js');
 const fixturesMarker = '/*__TRY_CLI_FIXTURES__*/ {}';
 if (!siteJsSource.includes(fixturesMarker)) {
   throw new Error('site/site.js is missing the /*__TRY_CLI_FIXTURES__*/ {} placeholder.');
 }
 const siteJsBundled = siteJsSource.replace(fixturesMarker, () => JSON.stringify(tryFixtures));
-addStatic('/assets/site.js', 'text/javascript', siteJsBundled, assetUrls);
-addStatic('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-icon.svg'), assetUrls);
-addStatic('/assets/social.jpg', 'image/jpeg', readFileSync(file('social.jpg')), assetUrls);
+addStaticText('/assets/site.js', 'text/javascript', siteJsBundled, assetUrls);
+addStaticText('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-icon.svg'), assetUrls);
+addStaticBinary('/assets/social.jpg', 'image/jpeg', readFileSync(file('social.jpg')), assetUrls);
 
 function rewriteAssetRefs(html) {
   let out = html;
@@ -433,16 +458,16 @@ function renderPage(path, id, title, description, ogType = '', ogImageAlt = '') 
   return rewriteAssetRefs(layout.replace(/\{\{(\w+)\}\}/g, (_, key) => parts[key]));
 }
 for (const [path, id, title, description, ogType, ogImageAlt] of pages) {
-  add(path, 'text/html', renderPage(path, id, title, description, ogType, ogImageAlt));
+  addText(path, 'text/html', renderPage(path, id, title, description, ogType, ogImageAlt));
 }
-add('/404.html', 'text/html', renderPage(
+addText('/404.html', 'text/html', renderPage(
   '/404.html',
   '404',
   'Page not found | Ordinality',
   'The requested page could not be found on ordinality.dev.'
 ));
-add('/robots.txt', 'text/plain', `User-agent: *\nAllow: /\nSitemap: ${origin}/sitemap.xml\n`);
-add('/sitemap.xml', 'application/xml', `<?xml version="1.0" encoding="UTF-8"?>
+addText('/robots.txt', 'text/plain', `User-agent: *\nAllow: /\nSitemap: ${origin}/sitemap.xml\n`);
+addText('/sitemap.xml', 'application/xml', `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 ${[...pages.map(([path]) => path), '/workbench/'].map(path => `  <url><loc>${origin}${path}</loc></url>`).join('\n')}
 </urlset>`);
@@ -520,21 +545,21 @@ const workbenchLazyChunks = {
     'repo-fixtures-core-sdk.js'
   ]
 };
-if (existsSync(protoDir)) {
+if (existsSync(new URL('index.html', protoDir))) {
   const coreCssRaw = workbenchCoreCssFiles
     .map(name => readProto(name).replaceAll('@import "./tokens.css";', ''))
     .join('\n');
-  const coreCssUrl = addStatic(
+  const coreCssUrl = addStaticText(
     '/workbench/workbench-core.css',
     'text/css',
-    minifyCss(coreCssRaw),
+    coreCssRaw,
     workbenchAssetUrls
   );
 
   const chunkUrlMap = {};
   for (const [chunkName, files] of Object.entries(workbenchLazyChunks)) {
     const chunkRaw = files.map(name => `${readProto(name)}\n;`).join('\n');
-    chunkUrlMap[chunkName] = addStatic(
+    chunkUrlMap[chunkName] = addStaticText(
       `/workbench/chunks/${chunkName}.js`,
       'text/javascript',
       minifyJs(chunkRaw, `chunks/${chunkName}.js`),
@@ -546,7 +571,7 @@ if (existsSync(protoDir)) {
 
   const coreJsRaw =
     chunkLoaderSnippet + workbenchCoreJsFiles.map(name => `${readProto(name)}\n;`).join('\n');
-  const coreJsUrl = addStatic(
+  const coreJsUrl = addStaticText(
     '/workbench/workbench-core.js',
     'text/javascript',
     minifyJs(coreJsRaw, 'workbench-core.js'),
@@ -608,13 +633,20 @@ if (existsSync(protoDir)) {
   if (/href=["']index\.html(?:#[^"']*)?["']/.test(bundledHtml)) {
     throw new Error('docs/prototypes/index.html contains non-canonical index.html workbench link(s); use hash routes instead.');
   }
-  add('/workbench/', 'text/html', bundledHtml);
+  addText('/workbench/', 'text/html', bundledHtml);
 }
+
+const data = {
+  archive: gzipSync(Buffer.concat(textChunks), { level: 9 }).toString('base64'),
+  text: textManifest,
+  blobs: binaryBlobs,
+  binary: binaryManifest
+};
 
 // The live Worker serves an explicit asset map, not the workspace directory.
 mkdirSync(file('dist/'), { recursive: true });
 writeFileSync(
   file('dist/worker.mjs'),
-  `${read('handler.mjs')}\nconst data=${JSON.stringify({ blobs, routes })};\nexport const routes=Object.fromEntries(Object.entries(data.routes).map(([path,[type]])=>[path,type]));\nexport default createHandler(data);\n`
+  `${read('handler.mjs')}\nconst data=${JSON.stringify(data)};\nexport const routes=Object.fromEntries([...Object.entries(data.text),...Object.entries(data.binary)].map(([path,[type]])=>[path,type]));\nexport default createHandler(data);\n`
 );
-console.log('Packaged', Object.keys(routes).join(' '));
+console.log('Packaged', [...Object.keys(textManifest), ...Object.keys(binaryManifest)].join(' '));

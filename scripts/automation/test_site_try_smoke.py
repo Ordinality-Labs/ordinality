@@ -97,7 +97,7 @@ class SiteTrySmokeTests(unittest.TestCase):
         self.assertEqual(len(commands), 23)
         modes = {cmd: generate_try_fixtures.classify_json_mode(cmd, ex) for cmd, ex in commands}
         self.assertEqual(modes["agent"], "unsupported")
-        self.assertEqual(modes["proof-protect"], "unsupported")
+        self.assertEqual(modes["proof-protect"], "help")
         self.assertEqual(modes["restore"], "help")
         self.assertEqual(modes["proof-warrant"], "help")
         self.assertEqual(modes["init"], "json")

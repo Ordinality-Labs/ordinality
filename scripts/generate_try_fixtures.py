@@ -48,7 +48,7 @@ CHANGE_ID_32_RE = re.compile(r"\b([k-z]{32})\b")
 ISO_TS_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\b")
 DURATION_SECS_RE = re.compile(r"\b\d+s\b")
 
-NON_JSON_METADATA_COMMANDS = frozenset({"agent", "proof-protect"})
+NON_JSON_METADATA_COMMANDS = frozenset({"agent"})
 
 
 class _TryCommandParser(HTMLParser):
@@ -76,11 +76,10 @@ def parse_try_commands(try_html: Path) -> list[tuple[str, str]]:
 
 
 def verify_metadata_json_eligibility(metadata_rs: Path) -> None:
-    """Confirm metadata.rs rejects --json for direct `agent` and `proof protect`."""
+    """Confirm metadata.rs rejects --json for direct `agent`."""
     text = metadata_rs.read_text(encoding="utf-8")
     for arm in (
         "Command::Agent(args) if args.subcommand.is_none() => false",
-        "Command::Proof(ProofCommand::Protect(_)) => false",
     ):
         if arm not in text:
             raise RuntimeError(
@@ -488,8 +487,8 @@ def generate_fixtures(
             (
                 "proof-protect",
                 ["proof", "protect", "--help"],
-                "--json unsupported",
-                "Plain-text usage output. `ord proof protect` does not support --json output (json_unsupported).",
+                "plain text",
+                "Plain-text usage output (--help does not emit ordinality.cli.v1 JSON).",
             ),
         ):
             raw[key] = {

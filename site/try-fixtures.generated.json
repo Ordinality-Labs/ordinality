@@ -663,8 +663,8 @@
     "status": "read-only · help",
     "diff": "Compose a protected proof from explicit local evidence\n\nUsage: ord proof protect [OPTIONS] --descriptor <DESCRIPTOR> --reconciliation <RECONCILIATION> --evaluation-time <EVALUATION_TIME> --output <PATH> <PROOF>\n\nArguments:\n  <PROOF>\n          Verified canonical v1 proof produced by `ord proof create`\n\nOptions:\n      --descriptor <DESCRIPTOR>\n          Canonical witness evidence descriptor (`witnessevidence/v1`)\n\n      --reconciliation <RECONCILIATION>\n          Canonical witness/intake reconciliation state\n\n      --evaluation-time <EVALUATION_TIME>",
     "json": null,
-    "json_pill": "--json unsupported",
-    "json_text": "Plain-text usage output. `ord proof protect` does not support --json output (json_unsupported)."
+    "json_pill": "plain text",
+    "json_text": "Plain-text usage output (--help does not emit ordinality.cli.v1 JSON)."
   },
   "init-no-git": {
     "status": "clean · standalone",
