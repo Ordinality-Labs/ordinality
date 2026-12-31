@@ -146,6 +146,16 @@ fn evolog_html_emits_mode_op_metadata_files_and_evolution_labels() {
     assert!(html1.contains("if (node.change !== compareNode.change)"));
     assert!(html1.contains("function buildPatchView("));
     assert!(html1.contains("file-patch-toggle"));
+    assert!(html1.contains("<defs><clipPath id=\"card-text-clip\">"));
+    assert!(html1.contains("clip-path=\"url(#card-text-clip)\""));
+    assert!(html1.contains("@media (min-width: 1240px)"));
+    assert!(html1.contains(".legend { flex-shrink: 0;"));
+    assert!(html1.contains("id=\"sidebar-splitter\""));
+    assert!(html1.contains("swapBtn.id = 'swap-compare-btn'"));
+    assert!(html1.contains("function buildRangeSummary("));
+    assert!(html1.contains("copyBtn.textContent = 'Copy Patch'"));
+    assert!(html1.contains("kind-filter-pill"));
+    assert!(html1.contains("conflict-filter-pill"));
 
     // Bounded patch helper caps oversized patches on UTF-8 boundaries.
     let huge = "x".repeat(MAX_EXPORT_PATCH_BYTES_PER_FILE + 256);
