@@ -2,7 +2,6 @@
 
 use std::collections::HashMap;
 
-use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_engine::commands::integrate::{
     dedup_preserving_order, descendants_of_target_in_repo_cached, load_change_cached,
     replay_revision_with_cache, topo_sort_cached,
@@ -17,6 +16,7 @@ use pqvcs_kernel::history::{Change, ChangeId, View};
 use pqvcs_kernel::store::ObjectStore;
 
 use crate::error::CliError;
+use crate::repo::Repo;
 use crate::wc::tree::TreeCache;
 
 /// Result of staging an amended revision and optionally replaying its strict
