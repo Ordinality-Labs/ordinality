@@ -200,20 +200,101 @@
     return (hex + hex).slice(0, 64);
   }
 
+  function writeClipboardText(text) {
+    if (window.OrdCliDrawer && typeof window.OrdCliDrawer.writeClipboardText === 'function') {
+      return window.OrdCliDrawer.writeClipboardText(text);
+    }
+    if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+      return Promise.reject(new Error('Clipboard API unavailable'));
+    }
+    try {
+      return Promise.resolve(navigator.clipboard.writeText(text));
+    } catch (err) {
+      return Promise.reject(err);
+    }
+  }
+
+  function flashCopyButton(btn, nextLabel, durationMs) {
+    if (window.OrdCliDrawer && typeof window.OrdCliDrawer.flashCopyButton === 'function') {
+      return window.OrdCliDrawer.flashCopyButton(btn, nextLabel, durationMs);
+    }
+    if (!btn) return;
+    if (!btn.hasAttribute('data-copy-orig-label')) {
+      btn.setAttribute('data-copy-orig-label', btn.textContent || '');
+    }
+    var orig = btn.getAttribute('data-copy-orig-label') || '';
+    if (btn._ordCopyResetTimer) {
+      window.clearTimeout(btn._ordCopyResetTimer);
+    }
+    btn.textContent = nextLabel;
+    btn._ordCopyResetTimer = window.setTimeout(function () {
+      btn._ordCopyResetTimer = null;
+      if (btn.isConnected) btn.textContent = orig;
+    }, durationMs || 1200);
+  }
+
   function copyValueText(label, text, feedbackEl, triggerBtn) {
-    var helpers = window.OrdCliDrawer;
-    var write = helpers && helpers.writeClipboardText ? helpers.writeClipboardText(text) : Promise.reject(new Error('Clipboard API unavailable'));
-    return write.then(function () {
+    return writeClipboardText(text).then(function () {
       var msg = 'Copied ' + label + ': ' + text;
       if (feedbackEl) feedbackEl.textContent = msg;
-      if (triggerBtn && helpers && helpers.flashCopyButton) helpers.flashCopyButton(triggerBtn, 'Copied', 1200);
+      if (triggerBtn) flashCopyButton(triggerBtn, 'Copied', 1200);
       announceStatus(msg); return true;
     }, function () {
       var errMsg = 'Clipboard unavailable. Unable to copy ' + label + '.';
       if (feedbackEl) feedbackEl.textContent = errMsg;
-      if (triggerBtn && helpers && helpers.flashCopyButton) helpers.flashCopyButton(triggerBtn, 'Copy failed', 2000);
+      if (triggerBtn) flashCopyButton(triggerBtn, 'Copy failed', 2000);
       announceAlert(errMsg); return false;
     });
+  }
+
+  function clearChunkLoadError(chunkName) {
+    var selector = chunkName
+      ? '.chunk-load-error[data-chunk-error="' + chunkName + '"]'
+      : '.chunk-load-error';
+    document.querySelectorAll(selector).forEach(function (el) {
+      if (el.parentNode) el.parentNode.removeChild(el);
+    });
+  }
+
+  function showChunkLoadError(options) {
+    var opts = options || {};
+    var chunkName = String(opts.chunkName || 'workbench');
+    var label = String(opts.label || chunkName);
+    var container = opts.container || document.getElementById('main-content');
+    var onRetry = typeof opts.onRetry === 'function' ? opts.onRetry : null;
+    var msg = 'Failed to load ' + label + ' (' + chunkName + '). Check your connection and retry.';
+
+    clearChunkLoadError(chunkName);
+    announceAlert(msg);
+
+    if (!container) return null;
+    var banner = document.createElement('div');
+    banner.className = 'notice-bar chunk-load-error';
+    banner.setAttribute('role', 'alert');
+    banner.setAttribute('data-chunk-error', chunkName);
+
+    var textEl = document.createElement('span');
+    textEl.className = 'chunk-load-error-msg';
+    textEl.textContent = msg;
+    banner.appendChild(textEl);
+
+    if (onRetry) {
+      var retryBtn = document.createElement('button');
+      retryBtn.type = 'button';
+      retryBtn.className = 'btn btn-sm btn-primary chunk-load-retry-btn';
+      retryBtn.setAttribute('data-chunk-retry', chunkName);
+      retryBtn.textContent = 'Retry';
+      retryBtn.addEventListener('click', function () {
+        retryBtn.disabled = true;
+        retryBtn.textContent = 'Retrying...';
+        clearChunkLoadError(chunkName);
+        onRetry();
+      });
+      banner.appendChild(retryBtn);
+    }
+
+    container.insertBefore(banner, container.firstChild);
+    return banner;
   }
 
   function escapeHtml(str) {
@@ -437,9 +518,22 @@
     var opts = options || {}, byRepo = window.ORD_FIXTURES_BY_REPO || {}, fixtureChunk = REPO_FIXTURE_CHUNKS[repoId];
     if (fixtureChunk && !byRepo[repoId] && window.OrdWorkbenchLoader) {
       var token = ++repoSwitchToken;
-      window.OrdWorkbenchLoader.loadChunk(fixtureChunk).then(function () { if (token === repoSwitchToken) applyRepositoryState(repoId, options); });
+      window.OrdWorkbenchLoader.loadChunk(fixtureChunk).then(function () {
+        clearChunkLoadError(fixtureChunk);
+        if (token === repoSwitchToken) applyRepositoryState(repoId, options);
+      }).catch(function () {
+        if (token !== repoSwitchToken) return;
+        showChunkLoadError({
+          container: document.getElementById('main-content'),
+          chunkName: fixtureChunk,
+          label: 'repository fixtures for ' + repoId,
+          onRetry: function () { applyRepositoryState(repoId, options); }
+        });
+      });
       return;
     }
+    clearChunkLoadError('repo-fixtures-auth-v2');
+    clearChunkLoadError('repo-fixtures-core-sdk');
     repoSwitchToken += 1;
     var resolvedRepoId = byRepo[repoId] ? repoId : 'my-team/app-repo@main';
     if (!opts.skipSave && state && state.repoId && shellBus.saveStateSnapshot) {
@@ -508,8 +602,20 @@
     if ((viewName === 'pr-workbench' || viewName === 'git-bridge') && !window.OrdPrWorkbench && window.OrdWorkbenchLoader) {
       var prToken = ++viewSwitchToken;
       window.OrdWorkbenchLoader.loadChunk('pr-workbench').then(function () {
+        clearChunkLoadError('pr-workbench');
         if (window.OrdPrWorkbench && typeof window.OrdPrWorkbench.setRepository === 'function') window.OrdPrWorkbench.setRepository(state.repoId, { silent: true, workspaceName: state.activeWorkspaceName || 'default' });
         if (prToken === viewSwitchToken && state.activeView === 'git-bridge') renderGitBridge();
+      }).catch(function () {
+        if (prToken !== viewSwitchToken) return;
+        var targetContainer = viewName === 'pr-workbench'
+          ? document.getElementById('pr-workbench-root')
+          : (document.querySelector('#view-git-bridge .workbench-container') || document.getElementById('view-git-bridge'));
+        showChunkLoadError({
+          container: targetContainer || document.getElementById('main-content'),
+          chunkName: 'pr-workbench',
+          label: viewName === 'pr-workbench' ? 'Pull Requests workbench' : 'Git Bridge PR tools',
+          onRetry: function () { switchView(viewName, false, { silent: true }); }
+        });
       });
     } else { viewSwitchToken += 1; }
     renderViewByName(viewName);
@@ -3357,8 +3463,19 @@
     if (window.OrdWorkbenchLoader) {
       var token = viewSwitchToken;
       window.OrdWorkbenchLoader.loadChunk(chunkName).then(function () {
+        clearChunkLoadError(chunkName);
         var loaded = ensureFn();
         if (loaded && token === viewSwitchToken && state.activeView === viewName) loaded[method]();
+      }).catch(function () {
+        if (token !== viewSwitchToken || state.activeView !== viewName) return;
+        var panel = document.getElementById('view-' + viewName);
+        var target = (panel && panel.querySelector('.workbench-container')) || panel || document.getElementById('main-content');
+        showChunkLoadError({
+          container: target,
+          chunkName: chunkName,
+          label: (VIEW_LABELS[viewName] || viewName) + ' view',
+          onRetry: function () { runLazyView(chunkName, ensureFn, method, viewName, args); }
+        });
       });
     }
   }
@@ -3392,6 +3509,13 @@
     }
     return cliDrawerModule;
   }
+  function getCliChunkErrorContainer() {
+    var drawerEl = document.getElementById('cli-drawer');
+    if (drawerEl && drawerEl.classList.contains('is-open')) {
+      return document.getElementById('cli-log-entries') || drawerEl;
+    }
+    return document.getElementById('main-content');
+  }
   if (window.OrdCliDrawer) {
     ensureCliDrawerModule();
   } else if (window.OrdWorkbenchLoader && window.OrdCommandRouter && typeof window.OrdCommandRouter.registerAdapter === 'function') {
@@ -3399,15 +3523,54 @@
       getActiveView: function () { return state.activeView; },
       appendCliLog: appendCliLog,
       openDrawer: function () { if (typeof openCliDrawerRef === 'function') openCliDrawerRef(); },
-      execute: function (parsed, opts) { window.OrdWorkbenchLoader.loadChunk('cli-drawer').then(function () { if (ensureCliDrawerModule()) window.OrdCommandRouter.dispatch(parsed.raw, opts); }); return { output: 'Loading CLI drawer...', exitCode: 0, announcement: false, isError: false, skipCliLog: true }; },
-      executeUndo: function (parsed) { window.OrdWorkbenchLoader.loadChunk('cli-drawer').then(function () { if (ensureCliDrawerModule()) window.OrdCommandRouter.dispatch(parsed.raw, { surface: 'cli-drawer', activeView: state.activeView }); }); return { output: 'Loading CLI drawer...', exitCode: 0, announcement: false, isError: false, skipCliLog: true }; }
+      execute: function (parsed, opts) {
+        window.OrdWorkbenchLoader.loadChunk('cli-drawer').then(function () {
+          clearChunkLoadError('cli-drawer');
+          if (ensureCliDrawerModule()) window.OrdCommandRouter.dispatch(parsed.raw, opts);
+        }).catch(function () {
+          showChunkLoadError({
+            container: getCliChunkErrorContainer(),
+            chunkName: 'cli-drawer',
+            label: 'CLI command handler',
+            onRetry: function () { window.OrdCommandRouter.dispatch(parsed.raw, opts); }
+          });
+        });
+        return { output: 'Loading CLI drawer...', exitCode: 0, announcement: false, isError: false, skipCliLog: true };
+      },
+      executeUndo: function (parsed) {
+        window.OrdWorkbenchLoader.loadChunk('cli-drawer').then(function () {
+          clearChunkLoadError('cli-drawer');
+          if (ensureCliDrawerModule()) window.OrdCommandRouter.dispatch(parsed.raw, { surface: 'cli-drawer', activeView: state.activeView });
+        }).catch(function () {
+          showChunkLoadError({
+            container: getCliChunkErrorContainer(),
+            chunkName: 'cli-drawer',
+            label: 'CLI undo handler',
+            onRetry: function () { window.OrdCommandRouter.dispatch(parsed.raw, { surface: 'cli-drawer', activeView: state.activeView }); }
+          });
+        });
+        return { output: 'Loading CLI drawer...', exitCode: 0, announcement: false, isError: false, skipCliLog: true };
+      }
     });
   }
-  function copyCliText(text, btn) { var mod = ensureCliDrawerModule(); return mod ? mod.copyCliText(text, btn) : copyValueText(text, btn); }
+  function copyCliText(text, btn) { var mod = ensureCliDrawerModule(); return mod ? mod.copyCliText(text, btn) : copyValueText('command', text, null, btn); }
   function executeCliCommand(rawCmd) {
     var mod = ensureCliDrawerModule();
     if (mod) return mod.executeCliCommand(rawCmd);
-    if (window.OrdWorkbenchLoader) window.OrdWorkbenchLoader.loadChunk('cli-drawer').then(function () { var loaded = ensureCliDrawerModule(); if (loaded) loaded.executeCliCommand(rawCmd); });
+    if (window.OrdWorkbenchLoader) {
+      window.OrdWorkbenchLoader.loadChunk('cli-drawer').then(function () {
+        clearChunkLoadError('cli-drawer');
+        var loaded = ensureCliDrawerModule();
+        if (loaded) loaded.executeCliCommand(rawCmd);
+      }).catch(function () {
+        showChunkLoadError({
+          container: getCliChunkErrorContainer(),
+          chunkName: 'cli-drawer',
+          label: 'CLI command runner',
+          onRetry: function () { executeCliCommand(rawCmd); }
+        });
+      });
+    }
   }
   function renderCliDrawer() { var mod = ensureCliDrawerModule(); if (mod) return mod.renderCliDrawer(); }
 
@@ -4606,7 +4769,19 @@
       setOverlayOpen(cliDrawer, toggleCliBtn, true, { rootClass: 'cli-drawer-open', initialFocusEl: closeCliBtn });
       syncSharedOverlay('cli-drawer', true, { panel: cliDrawer, returnFocusEl: toggleCliBtn, isOpen: function () { return cliDrawer.classList.contains('is-open'); }, close: closeCliDrawer });
       if (ensureCliDrawerModule()) renderCliDrawer();
-      else if (window.OrdWorkbenchLoader) window.OrdWorkbenchLoader.loadChunk('cli-drawer').then(renderCliDrawer);
+      else if (window.OrdWorkbenchLoader) {
+        window.OrdWorkbenchLoader.loadChunk('cli-drawer').then(function () {
+          clearChunkLoadError('cli-drawer');
+          renderCliDrawer();
+        }).catch(function () {
+          showChunkLoadError({
+            container: document.getElementById('cli-log-entries') || cliDrawer,
+            chunkName: 'cli-drawer',
+            label: 'CLI command log drawer',
+            onRetry: function () { openCliDrawer(); }
+          });
+        });
+      }
     }
     openCliDrawerRef = function () { if (!cliDrawer.classList.contains('is-open')) openCliDrawer(); };
     function closeCliDrawer() {
@@ -4646,6 +4821,55 @@
       if (cliDrawer.classList.contains('is-open')) closeCliDrawer(); else openCliDrawer();
     });
     closeCliBtn.addEventListener('click', closeCliDrawer);
+
+    var toggleDoctorBtn = document.getElementById('toggle-doctor-btn');
+    if (toggleDoctorBtn && !window.OrdRepoDoctor && window.OrdWorkbenchLoader) {
+      var loadAndOpenDoctor = function () {
+        if (window.OrdRepoDoctor) {
+          toggleDoctorBtn.removeEventListener('click', handleDoctorBootstrapClick);
+          return;
+        }
+        if (toggleDoctorBtn.getAttribute('data-doctor-loading') === 'true') return;
+        toggleDoctorBtn.setAttribute('data-doctor-loading', 'true');
+        window.OrdWorkbenchLoader.loadChunk('workbench-controls-cmds').then(function () {
+          toggleDoctorBtn.removeAttribute('data-doctor-loading');
+          toggleDoctorBtn.removeEventListener('click', handleDoctorBootstrapClick);
+          clearChunkLoadError('workbench-controls-cmds');
+          if (window.OrdRepoDoctor && typeof window.OrdRepoDoctor.setOpen === 'function') {
+            window.OrdRepoDoctor.setOpen(true);
+          }
+        }).catch(function () {
+          toggleDoctorBtn.removeAttribute('data-doctor-loading');
+          var doctorDrawer = document.getElementById('repo-doctor-drawer');
+          if (doctorDrawer) {
+            doctorDrawer.classList.add('is-open');
+            toggleDoctorBtn.setAttribute('aria-expanded', 'true');
+            document.documentElement.classList.add('doctor-drawer-open');
+          }
+          showChunkLoadError({
+            container: doctorDrawer || document.getElementById('main-content'),
+            chunkName: 'workbench-controls-cmds',
+            label: 'Repo Doctor diagnostics',
+            onRetry: loadAndOpenDoctor
+          });
+        });
+      };
+      var handleDoctorBootstrapClick = function () {
+        if (window.OrdRepoDoctor) {
+          toggleDoctorBtn.removeEventListener('click', handleDoctorBootstrapClick);
+          return;
+        }
+        var doctorDrawer = document.getElementById('repo-doctor-drawer');
+        if (doctorDrawer && doctorDrawer.classList.contains('is-open') && doctorDrawer.querySelector('.chunk-load-error')) {
+          doctorDrawer.classList.remove('is-open');
+          toggleDoctorBtn.setAttribute('aria-expanded', 'false');
+          document.documentElement.classList.remove('doctor-drawer-open');
+          return;
+        }
+        loadAndOpenDoctor();
+      };
+      toggleDoctorBtn.addEventListener('click', handleDoctorBootstrapClick);
+    }
 
     var cliFilterBtn = document.getElementById('cli-filter-btn');
     var cliFilterInput = document.getElementById('cli-filter-input');
@@ -4749,7 +4973,7 @@
   }
   function renderAll() { renderActiveView(); }
   if (shellBus.store) shellBus.store.init(state, { recordActionLogEntry: recordActionLogEntry, renderView: renderViewByName, syncSharedRevisionContext: syncSharedRevisionContext, updateHeaderIndicators: function () { if (shellBus.updateHeaderIndicators) shellBus.updateHeaderIndicators(state); } });
-  window.OrdAppBridge = { appendCliLog: appendCliLog, announceStatus: announceStatus, announceAlert: announceAlert, getRepoId: function () { return state.repoId; }, getState: function () { return state; }, cliEnvelope: cliEnvelope, renderRehearsalMatrix: renderRehearsalMatrix, renderOfflineProofs: renderOfflineProofs, renderGitBridge: renderGitBridge, refreshIndicators: function () { if (shellBus.updateHeaderIndicators) shellBus.updateHeaderIndicators(state); } };
+  window.OrdAppBridge = { appendCliLog: appendCliLog, announceStatus: announceStatus, announceAlert: announceAlert, showChunkLoadError: showChunkLoadError, clearChunkLoadError: clearChunkLoadError, getRepoId: function () { return state.repoId; }, getState: function () { return state; }, cliEnvelope: cliEnvelope, renderRehearsalMatrix: renderRehearsalMatrix, renderOfflineProofs: renderOfflineProofs, renderGitBridge: renderGitBridge, refreshIndicators: function () { if (shellBus.updateHeaderIndicators) shellBus.updateHeaderIndicators(state); } };
   var mainEl = document.getElementById('main-content');
   if (mainEl) {
     var syncAfterUi = function () { Promise.resolve().then(function () { if (shellBus.updateHeaderIndicators) shellBus.updateHeaderIndicators(state); }); };
