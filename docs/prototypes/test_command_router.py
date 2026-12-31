@@ -47,9 +47,14 @@ def run_verification() -> None:
             assert "is-reverted" not in (page.locator(".dag-node[data-id='#4091']").get_attribute("class") or "")
             wait_for_live_text(page, "#ord-live-alert", "missing value")
 
-            # Explicit ord undo --run 8f2a --yes while #4092 is selected resolves to #4091 (not #4092)
+            # Explicit ord undo --run 8f2a while #4092 is selected prompts for confirmation, and --yes resolves to #4091 (not #4092)
             page.locator(".dag-node[data-id='#4092']").click()
             assert page.locator("#wc-head-label").text_content() == "HEAD: #4092"
+            page.locator("#command-palette-input").fill("ord undo --run 8f2a")
+            page.locator("#command-run-btn").click()
+            assert page.locator("#cmd-status-code").text_content() == "exit 0"
+            assert "--yes" in (page.locator("#command-output-pre").text_content() or "")
+            assert "is-reverted" not in (page.locator(".dag-node[data-id='#4091']").get_attribute("class") or "")
             page.locator("#command-palette-input").fill("ord undo --run 8f2a --yes")
             page.locator("#command-run-btn").click()
             assert page.locator("#cmd-status-code").text_content() == "exit 0"
