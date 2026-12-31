@@ -1,9 +1,7 @@
 //! Integration tests for `ord doctor` (read-only orphan scanner) and the
 //! `ord gc` pre-prune safety guard + human-only `--force` RESCUE (9) path.
 
-use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::path::{Path, PathBuf};
 
 use pqvcs_cli::keys::device_signer;
 use pqvcs_cli::ops::{record, OpIndex};
@@ -18,36 +16,7 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
-use pqvcs_cli_test_support::{self as common, OrdHarness};
-
-fn snapshot_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
-    let mut out = BTreeMap::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        for entry in fs::read_dir(&dir).unwrap() {
-            let entry = entry.unwrap();
-            let path = entry.path();
-            let ft = entry.file_type().unwrap();
-            if ft.is_dir() {
-                stack.push(path);
-            } else if ft.is_file() {
-                let rel = path.strip_prefix(root).unwrap().to_path_buf();
-                out.insert(rel, fs::read(&path).unwrap());
-            }
-        }
-    }
-    out
-}
-
-fn assert_ok(out: &std::process::Output, label: &str) {
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{label} failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
-    );
-}
+use pqvcs_cli_test_support::{self as common, assert_ok, snapshot_tree, OrdHarness};
 
 #[test]
 fn doctor_clean_repo_reports_healthy_human_and_json_without_mutating_ord() {

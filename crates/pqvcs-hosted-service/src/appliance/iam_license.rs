@@ -10,7 +10,7 @@ use aws_lc_rs::digest::{Context, SHA384};
 use serde_json::Value;
 
 use super::iam::load_service_config_json;
-use super::iam_types::ApplianceIamState;
+use super::iam_types::{ApplianceIamState, ScimUserIdentityIndex};
 use crate::license::{
     load_and_verify_license, load_and_verify_pinned_license, pinned_vendor_issuer_keys,
     DeploymentMode, LicenseError, LicenseStatus, VerifiedApplianceLicense,
@@ -162,15 +162,13 @@ pub(super) fn active_oidc_subjects(state: &ApplianceIamState, now_ms: u64) -> BT
         .filter(|user| user.active)
         .map(|user| user.id.as_str())
         .collect();
+    let active_scim_index =
+        ScimUserIdentityIndex::from_users(state.scim_users.iter().filter(|user| user.active));
     for cred in &state.issued_credentials {
         if cred.revoked || cred.expires_at_ms <= now_ms {
             continue;
         }
-        let matched_active_scim = state
-            .scim_users
-            .iter()
-            .any(|u| u.active && u.matches_identity(&cred.subject, cred.email.as_deref()));
-        if !matched_active_scim {
+        if !active_scim_index.matches_identity(&cred.subject, cred.email.as_deref()) {
             subjects.insert(cred.subject.as_str());
         }
     }

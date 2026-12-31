@@ -1,47 +1,8 @@
 //! Manual `clap` trait implementations for `lifecycle`.
 
 use super::{
-    ForgeOverrideArgs, PrCheckoutArgs, PrCloseArgs, PrDiffArgs, PrEditArgs, PrReadyArgs,
-    PrReopenArgs, PrStatusArgs,
+    ForgeOverrideArgs, PrCloseArgs, PrDiffArgs, PrEditArgs, PrReadyArgs, PrReopenArgs, PrStatusArgs,
 };
-
-impl clap::Args for PrCheckoutArgs {
-    fn augment_args(cmd: clap::Command) -> clap::Command {
-        let mut cmd = cmd;
-        cmd = cmd.arg(
-            pqvcs_cli_runtime::cli_args::u64_arg("number")
-                .required(true)
-                .value_name("NUMBER")
-                .help("Pull request or merge request number"),
-        );
-        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("dry_run").short('n').long("dry-run").help("Print the planned forge command without contacting the network or mutating local state"));
-        cmd = <ForgeOverrideArgs as clap::Args>::augment_args(cmd);
-        cmd
-    }
-
-    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
-        Self::augment_args(cmd)
-    }
-}
-
-impl clap::FromArgMatches for PrCheckoutArgs {
-    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
-        Self::from_arg_matches_mut(&mut matches.clone())
-    }
-
-    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
-        Ok(Self {
-            number: pqvcs_cli_runtime::cli_args::take_req(matches, "number")?,
-            dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
-            overrides: <ForgeOverrideArgs as clap::FromArgMatches>::from_arg_matches_mut(matches)?,
-        })
-    }
-
-    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
-        *self = Self::from_arg_matches(matches)?;
-        Ok(())
-    }
-}
 
 impl clap::Args for PrEditArgs {
     fn augment_args(cmd: clap::Command) -> clap::Command {
