@@ -298,20 +298,11 @@ fn verify_reason(e: &ArtifactError) -> String {
 
 #[cfg(test)]
 mod tests {
-    use clap::Parser;
+    use clap::{Args, Command, FromArgMatches};
 
     use super::ToolError;
+    use crate::cli::GlobalArgs;
     use crate::setup_ci::SetupCiArgs;
-
-    #[derive(Debug, Parser)]
-    struct SetupCiHarness {
-        #[arg(long)]
-        json: bool,
-        #[arg(short = 'q', long)]
-        quiet: bool,
-        #[command(flatten)]
-        args: SetupCiArgs,
-    }
 
     #[test]
     fn ci_needs_key_hint_includes_required_repo_flag_and_parses() {
@@ -320,8 +311,12 @@ mod tests {
             msg.contains("pqvcs-sign setup-ci --repo <owner/name>"),
             "{msg}"
         );
-        let parsed = SetupCiHarness::try_parse_from(["setup-ci", "--repo", "owner/name"])
+        let cmd = SetupCiArgs::augment_args(GlobalArgs::augment_args(Command::new("setup-ci")));
+        let matches = cmd
+            .try_get_matches_from(["setup-ci", "--repo", "owner/name"])
             .expect("printed setup-ci hint should parse cleanly with clap");
-        assert_eq!(parsed.args.repo, "owner/name");
+        let parsed =
+            SetupCiArgs::from_arg_matches(&matches).expect("setup-ci args should decode cleanly");
+        assert_eq!(parsed.repo, "owner/name");
     }
 }

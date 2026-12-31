@@ -377,11 +377,21 @@ If there is nothing to save and `--allow-empty` was not given, the command recor
 ord: nothing to save
 ```
 
-### `ord restore [--from <revision>] [<path>...]`
+### `ord restore [--from <revision>] [-p | --patch] [--hunk <SPEC>...] [--expected-tree <TREE>] [-n | --dry-run] [-f | --force] [--json] [<path>...]`
 
-Takes paths from another revision and checks them out.
+Takes paths or selected diff hunks from another revision and checks them out.
 
-Without paths, it restores every path. With paths, it restores only those paths. Paths are relative to where you run the command. The default revision is `@-`, the parent of the working-copy change.
+Without paths or hunk selectors, it restores every path. With paths, it restores only those paths. Paths are relative to where you run the command. The default revision is `@-`, the parent of the working-copy change.
+
+Arguments and flags:
+
+- `--from <revision>`: revision to take files or hunks from (default `@-`, the parent).
+- `-p` / `--patch`: interactively select individual diff hunks to restore (conflicts with `--hunk`).
+- `--hunk <SPEC>`: non-interactively select hunks to restore (`<path>:<indices>`, for example `src/lib.rs:1,3`; repeatable; conflicts with `-p`/`--patch`).
+- `--expected-tree <TREE>`: expected working-copy tree hash (or prefix); fails with a refresh hint if the working copy is stale.
+- `-n` / `--dry-run`: preview what restore would change without modifying the repository or working copy.
+- `-f` / `--force`: allow restore during an active Git operation (overrides the Git-operation guard).
+- `--json`: emit a single `ordinality.cli.v1` JSON envelope (`"command":"restore"`, payload schema `pqvcs/restore/v1`).
 
 Revision names are:
 
@@ -571,6 +581,12 @@ Flags and defaults:
 - `--isolated`: provision an ephemeral managed secondary workspace under `.ord/agent-workspaces/<name>` (and a linked Git worktree when colocated), run the child command inside it, and leave the caller's working copy untouched (rolling back the workspace if child launch fails).
 - `--workspace <name>`: custom name for the isolated workspace (requires `--isolated`; defaults to `agent-<run_prefix>`).
 - `--base <rev>`: base revision revset for the isolated workspace (requires `--isolated`; defaults to `@-`, or the initial root).
+- `--sandbox <strict|workspace|off>`: native OS sandbox enforcement mode (`workspace` by default; `strict` restricts reads to system directories, active workspace, `.ord`, and `--allow-read`; `off` disables OS sandboxing and env scrubbing). Fails closed if the host OS cannot enforce the requested mode.
+- `--network <off|allowlist|host>`: outbound network policy (`off` by default in sandboxed runs; `allowlist` proxies only `--allow-host` targets; `host` allows unrestricted host networking).
+- `--allow-host <host[:port]>`: allowed outbound host (and optional port) when `--network allowlist` is active (repeatable; merged additively with `agent.network_allowlist`).
+- `--allow-read <path>`: extra host path allowed for read-only access under `--sandbox strict` (repeatable; merged with `agent.allow_read`).
+- `--allow-write <path>`: extra host path allowed for read-write access under `--sandbox workspace` or `strict` (repeatable; merged with `agent.allow_write`).
+- `--allow-env <VAR>`: host environment variable name to pass through environment scrubbing in sandboxed modes (repeatable; merged with `agent.allow_env`).
 
 Example:
 
@@ -864,7 +880,7 @@ Inspects or safely updates strict repository storage configuration in `.ord/conf
   - `auto_pack_loose_objects`: resets to `256`;
   - `auto_pack_loose_bytes`: resets to `33554432` (32 MiB).
 
-Layered user preferences (`core.editor`, `commit.template`, `user.name`, `user.email`, `key.dir`, `ui.color`, `ui.pager`, `ui.time`, `diff.context`, `diff.layout`, `diff.side_by_side_overflow`, `diff.syntax`, `diff.tool`, `diff.tool_cmd`, `merge.tool`, `merge.tool_cmd`, `merge.reuse_resolutions` (default `true`), `rebase.auto_squash` (default `false`), `git.auto_sync_lfs` (default `false`), `git.auto_sync_submodules` (default `false`), `log.default_revset`, `log.template`, `revset.trunk`, `revset.immutable_heads`, `fix.default_revset`, `fix.tool.<name>.<command|patterns|enabled>`, `agent.default_name`, `agent.default_hours`, `agent.default_ttl`, `agent.default_timeout`, `agent.on_scope_violation`, `agent.remote_actions`, `agent.default_scope`, `agent.deny_paths`, `agent.default_max_files`, `agent.default_max_lines`, `agent.default_max_bytes`, `agent.profile.<name>.<name|hours|ttl|timeout|on_scope_violation|remote_actions|scope|deny_paths|max_files|max_lines|max_bytes>`, `alias.<name>`, and `revset-alias.<name>`) live in separate user-global (`$ORD_CONFIG_HOME/preferences`, `$XDG_CONFIG_HOME/ord/preferences`, or `~/.config/ord/preferences` on Unix; `%APPDATA%\ord\preferences` on Windows) and repository-local (`.ord/preferences`) files written atomically. User-global preferences may also define `[when.path "<prefix>"]` and `[when.remote "<pattern>"]` conditional blocks evaluated in file order between global defaults and repository-local preferences (`Default < Global < Conditional < Local`).
+Layered user preferences (`core.editor`, `commit.template`, `user.name`, `user.email`, `key.dir`, `ui.color`, `ui.pager`, `ui.time`, `diff.context`, `diff.layout`, `diff.side_by_side_overflow`, `diff.syntax`, `diff.tool`, `diff.tool_cmd`, `merge.tool`, `merge.tool_cmd`, `merge.reuse_resolutions` (default `true`), `rebase.auto_squash` (default `false`), `git.auto_sync_lfs` (default `false`), `git.auto_sync_submodules` (default `false`), `log.default_revset`, `log.template`, `revset.trunk`, `revset.immutable_heads`, `fix.default_revset`, `fix.tool.<name>.<command|patterns|enabled>`, `agent.default_name`, `agent.default_hours`, `agent.default_ttl`, `agent.default_timeout`, `agent.on_scope_violation`, `agent.remote_actions`, `agent.default_scope`, `agent.deny_paths`, `agent.sandbox`, `agent.network`, `agent.network_allowlist`, `agent.allow_read`, `agent.allow_write`, `agent.allow_env`, `agent.default_max_files`, `agent.default_max_lines`, `agent.default_max_bytes`, `agent.profile.<name>.<name|hours|ttl|timeout|on_scope_violation|remote_actions|scope|deny_paths|sandbox|network|network_allowlist|allow_read|allow_write|allow_env|max_files|max_lines|max_bytes>`, `alias.<name>`, and `revset-alias.<name>`) live in separate user-global (`$ORD_CONFIG_HOME/preferences`, `$XDG_CONFIG_HOME/ord/preferences`, or `~/.config/ord/preferences` on Unix; `%APPDATA%\ord\preferences` on Windows) and repository-local (`.ord/preferences`) files written atomically. User-global preferences may also define `[when.path "<prefix>"]` and `[when.remote "<pattern>"]` conditional blocks evaluated in file order between global defaults and repository-local preferences (`Default < Global < Conditional < Local`).
 
 #### Local resolution cache (`.ord/resolution-cache/`)
 
@@ -1169,7 +1185,7 @@ Lists integration candidates and says why each is or is not available. Opens the
 
 `ord rehearse inventory [--candidate <rev>]... [--github <owner/repo>] [--forge [--remote <remote>] [--repo <repo>]] [--limit <n>] [--json]`
 
-- Sources, in order: `--candidate` arguments, ord branches, Git branch refs of a colocated repository, and open pull/merge requests when `--github` or `--forge` is given. `--github` runs `gh pr list` only (no fetch) and `--forge` queries the auto-detected Git remote forge (`gh` or `glab`, configurable with `--remote <remote>` and `--repo <repo>`, which require `--forge`); these are the only options that can use the network (`ORD_GH` / `ORD_GLAB` name alternate executables). If `gh` or `glab` is missing or fails, one `unknown` row says so.
+- Sources, in order: `--candidate` arguments, ord branches, Git branch refs of a colocated repository, and open pull/merge requests when `--github` or `--forge` is given. `--github` runs `gh pr list` only (no fetch) and `--forge` queries the auto-detected Git remote forge across GitHub (`gh`), GitLab (`glab`), Gitea and Forgejo (`tea`), Azure DevOps (`az`), and Bitbucket Cloud / Bitbucket Data Center (`bitbucket` / `bitbucket-dc` via native HTTPS) (configurable with `--remote <remote>` and `--repo <repo>`, which require `--forge`); these are the only options that can use the network (`ORD_GH` / `ORD_GLAB` / `ORD_TEA` / `ORD_AZ` name alternate executables). If the required forge CLI (`gh`, `glab`, `tea`, or `az`) or native HTTP request is missing or fails, one `unknown` row says so.
 - States: `available`, `missing-objects`, `shallow`, `format-mismatch`, `unsupported`, `unreadable`, `unknown`. Each unavailable row carries a reason and the next step.
 - Rows sort by source, then name (byte order). At most `--limit` rows are listed (default 256, maximum 1024); the rest are reported as truncated.
 - With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"rehearse inventory"`) whose `data.schema` is `pqvcs/rehearsal-inventory/v1`.
@@ -1215,12 +1231,12 @@ Emits an advisory-only, digest-bound repair package for one conflicted candidate
 
 ### `ord rehearse pr` (deprecated)
 
-Deprecated hidden compatibility shim that forwards to `ord pr view` (emitting a deprecation warning on stderr). Inspects one pull request or merge request's metadata and unified diff via `gh` (`ORD_GH`) or `glab` (`ORD_GLAB`) in strictly read-only mode (releasing any `.ord` lock before invoking the external forge CLI).
+Deprecated hidden compatibility shim that forwards to `ord pr view` (emitting a deprecation warning on stderr). Inspects one pull request or merge request's metadata and unified diff across GitHub (`gh` / `ORD_GH`), GitLab (`glab` / `ORD_GLAB`), Gitea and Forgejo (`tea` / `ORD_TEA`), Azure DevOps (`az` / `ORD_AZ`), and Bitbucket Cloud / Bitbucket Data Center (`bitbucket` / `bitbucket-dc` via native HTTPS) in strictly read-only mode (releasing any `.ord` lock before making network calls or invoking the external forge CLI).
 
-`ord rehearse pr <number> [--github <owner/repo>] [--forge <github|gitlab>] [--remote <remote>] [--repo <repo>] [--no-diff] [--json]`
+`ord rehearse pr <number> [--github <owner/repo>] [--forge <github|gitlab|gitea|forgejo|azure-devops|bitbucket|bitbucket-dc>] [--remote <remote>] [--repo <repo>] [--no-diff] [--json]`
 
 - `<number>`: pull request or merge request number to inspect.
-- `--github <owner/repo>`: explicit GitHub repository (`OWNER/REPO`); when omitted, the forge and repository are inferred from the colocated Git remote (optionally overridden with `--forge <github|gitlab>`, `--remote <remote>`, and `--repo <repo>`).
+- `--github <owner/repo>`: explicit GitHub repository (`OWNER/REPO`); when omitted, the forge and repository are inferred from the colocated Git remote (optionally overridden with `--forge <github|gitlab|gitea|forgejo|azure-devops|bitbucket|bitbucket-dc>`, `--remote <remote>`, and `--repo <repo>`).
 - `--no-diff`: show only pull/merge request metadata without fetching the unified diff.
 - With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"rehearse pr"`) containing `forge`, `repo`, `number`, `title`, `state`, `author`, `base_ref`, `head_ref`, `head_oid`, `url`, `body`, `draft` (boolean), and `diff`.
 

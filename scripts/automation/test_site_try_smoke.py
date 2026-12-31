@@ -6,7 +6,7 @@ import re
 import unittest
 from pathlib import Path
 
-from scripts import site_try_smoke
+from scripts import generate_try_fixtures, site_try_smoke
 
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -84,6 +84,25 @@ class SiteTrySmokeTests(unittest.TestCase):
 
         cli_smoke_body = extract_job_body("linux_cli_smoke")
         self.assertIn('python3 scripts/site_try_smoke.py --ord "$ORD_BIN"', cli_smoke_body)
+        self.assertIn(
+            'python3 scripts/generate_try_fixtures.py --ord "$ORD_BIN" --check',
+            cli_smoke_body,
+        )
+
+    def test_generate_try_fixtures_parses_all_23_commands_and_metadata(self) -> None:
+        generate_try_fixtures.verify_metadata_json_eligibility(
+            generate_try_fixtures.DEFAULT_METADATA_RS
+        )
+        commands = generate_try_fixtures.parse_try_commands(TRY_HTML)
+        self.assertEqual(len(commands), 23)
+        modes = {cmd: generate_try_fixtures.classify_json_mode(cmd, ex) for cmd, ex in commands}
+        self.assertEqual(modes["agent"], "unsupported")
+        self.assertEqual(modes["proof-protect"], "help")
+        self.assertEqual(modes["restore"], "help")
+        self.assertEqual(modes["proof-warrant"], "help")
+        self.assertEqual(modes["init"], "json")
+        self.assertEqual(modes["status"], "json")
+        self.assertEqual(modes["git-mapping"], "json")
 
 
 if __name__ == "__main__":

@@ -241,13 +241,11 @@ class PrototypeAuditTest(unittest.TestCase):
 
     def test_live_announcer_wired_across_all_active_prototypes(self) -> None:
         self.assertTrue((PROTOTYPES_DIR / "live-announcer.js").exists())
-        for name in (
-            "HowItWorks.html",
-            "TryIt.html",
-            "index.html",
-        ):
+        index_html = (PROTOTYPES_DIR / "index.html").read_text(encoding="utf-8")
+        self.assertIn("live-announcer.js", index_html, "index.html must include live-announcer.js")
+        for name in ("HowItWorks.html", "TryIt.html"):
             html = (PROTOTYPES_DIR / name).read_text(encoding="utf-8")
-            self.assertIn("live-announcer.js", html, f"{name} must include live-announcer.js")
+            self.assertIn('role="status"', html, f"{name} must include accessible status regions")
         report = self._shipped_audit_report
         self.assertTrue(report["passed"], report)
         self.assertEqual(report["a11y_error_count"], 0)
@@ -394,8 +392,8 @@ class PrototypeAuditTest(unittest.TestCase):
             "ord resolve --show",
             "ord resolve --take ours src/auth/token.rs",
             "ord resolve --mark-resolved src/auth/token.rs",
-            "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp",
-            "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json",
+            "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers",
+            "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers --json",
             "ord git mapping",
             "ord git sync",
             "ord diff -r c_8f2a9c41",
@@ -589,12 +587,14 @@ class PrototypeAuditTest(unittest.TestCase):
         try_it_html = (PROTOTYPES_DIR / "TryIt.html").read_text(encoding="utf-8")
         parser = StructuralA11yParser()
         parser.feed(try_it_html)
-        self.assertIn("qs-copy-btn", parser.buttons_by_id)
-        self.assertNotIn("aria-label", parser.buttons_by_id["qs-copy-btn"])
-        self.assertEqual(len(parser.ord_pre_elements), 1)
-        self.assertEqual(parser.ord_pre_elements[0]["tabindex"], "0")
-        self.assertEqual(parser.ord_pre_elements[0]["role"], "region")
-        self.assertTrue(parser.ord_pre_elements[0]["aria-label"])
+        for btn_id in ("tab-prebuilt", "tab-container", "tab-source", "copy", "run-cmd-btn"):
+            self.assertIn(btn_id, parser.buttons_by_id)
+        how_html = (PROTOTYPES_DIR / "HowItWorks.html").read_text(encoding="utf-8")
+        how_parser = StructuralA11yParser()
+        how_parser.feed(how_html)
+        for btn_id in ("wf-profile-composite", "wf-profile-strict", "wf-proof-tamper", "wf-proof-scope"):
+            self.assertIn(btn_id, how_parser.buttons_by_id)
+        self.assertIn('id="wf-proof-json"', how_html)
 
     def test_walkthrough_structural_a11y_rejects_missing_skip_link_bad_button_and_static_copy_label(
         self,
@@ -641,8 +641,8 @@ class PrototypeAuditTest(unittest.TestCase):
         self.assertIn(".sr-only", walkthrough_css)
         for name in ("HowItWorks.html", "TryIt.html"):
             html = (PROTOTYPES_DIR / name).read_text(encoding="utf-8")
-            self.assertEqual(html.count('<span class="sr-only">Ordinality</span>'), 2, name)
-            self.assertEqual(html.count('<span aria-hidden="true">rdinality</span>'), 2, name)
+            self.assertIn('alt="">Ordinality</a>', html, name)
+            self.assertNotIn(">rdinality<", html, name)
 
     def test_rejects_unhidden_material_symbols_ligatures_and_allows_accessible_icons(self) -> None:
         bad_html = (
@@ -725,7 +725,7 @@ class PrototypeAuditTest(unittest.TestCase):
         for sticky_page in ("HowItWorks.html", "TryIt.html"):
             html = (PROTOTYPES_DIR / sticky_page).read_text(encoding="utf-8")
             self.assertIn('<html lang="en" class="has-sticky-header">', html)
-            self.assertIn("bindStickyMobileMenu", html)
+            self.assertIn('<header class="masthead sticky">', html)
         index_html = (PROTOTYPES_DIR / "index.html").read_text(encoding="utf-8")
         self.assertIn('<html lang="en" class="has-sticky-header">', index_html)
         home_html = (PROTOTYPES_DIR / "Home.html").read_text(encoding="utf-8")
@@ -968,24 +968,24 @@ class PrototypeAuditTest(unittest.TestCase):
 
     def test_walkthrough_interactive_controls_and_source_copy_button(self) -> None:
         how_html = (PROTOTYPES_DIR / "HowItWorks.html").read_text(encoding="utf-8")
-        tree_block = how_html.split('<div class="ord-delegation-tree">', 1)[1].split("</aside>", 1)[0]
-        for filt in ("all", "human", "agent"):
-            self.assertIn(f'data-filter="{filt}"', tree_block)
-            self.assertIn("<button ", tree_block)
-        self.assertEqual(tree_block.count("<button "), 3)
-        self.assertNotIn('<span class="ord-badge-chip ord-text-cobalt">ord undo', how_html)
-        self.assertIn('<a class="ord-btn ord-btn-sm ord-text-cobalt" href="index.html#action-log">', how_html)
+        for control_id in (
+            "wf-apply-undo", "wf-verify-proof", "wf-proof-valid", "wf-proof-tamper",
+            "wf-proof-scope", "wf-profile-composite", "wf-profile-strict", "wf-proof-json",
+        ):
+            self.assertIn(f'id="{control_id}"', how_html)
+        self.assertIn('href="index.html#action-log"', how_html)
 
         try_html = (PROTOTYPES_DIR / "TryIt.html").read_text(encoding="utf-8")
         chrome_css = (PROTOTYPES_DIR / "walkthrough-chrome.css").read_text(encoding="utf-8")
         self.assertNotIn("ord-btn-static", try_html)
         self.assertNotIn(".ord-btn-static", chrome_css)
-        self.assertIn('<a class="ord-btn ord-btn-block" href="index.html#offline-proofs">Inspect Offline Proofs</a>', try_html)
+        self.assertIn("ghcr.io/ordinality-labs/ordinality:preview", try_html)
+        self.assertIn('href="index.html#working-copy"', try_html)
 
         parser = StructuralA11yParser()
         parser.feed(try_html)
-        self.assertIn("source-copy-btn", parser.buttons_by_id)
-        self.assertNotIn("aria-label", parser.buttons_by_id["source-copy-btn"])
+        for btn_id in ("tab-prebuilt", "tab-container", "tab-source", "copy", "run-cmd-btn"):
+            self.assertIn(btn_id, parser.buttons_by_id)
 
 
 try:

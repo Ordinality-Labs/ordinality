@@ -28,7 +28,16 @@ fn spawn_ws_agent(
     denied_file: Option<&str>,
 ) -> std::process::Child {
     let test_exe = std::env::current_exe().unwrap();
-    let mut cmd = ord.command(["agent"]);
+    let mut cmd = ord.command([
+        "agent",
+        "--allow-env=ORD_MULTI_WS_DIR",
+        "--allow-env=ORD_MULTI_WS_READY",
+        "--allow-env=ORD_MULTI_WS_STOP",
+        "--allow-env=ORD_MULTI_WS_ALLOWED",
+        "--allow-env=ORD_MULTI_WS_DENIED",
+        "--allow-write",
+        ready_file.parent().unwrap().to_str().unwrap(),
+    ]);
     cmd.current_dir(ws_dir);
     cmd.args(extra_args);
     cmd.args([
@@ -256,7 +265,7 @@ fn multi_workspace_watch_all_and_workspace_list_status_end_to_end() {
     assert!(human_text.contains("[out-of-scope:1]"), "{human_text}");
     assert!(human_text.contains("[unavailable]"), "{human_text}");
 
-    // Verify metadata v3 persisted workspace_name in `.ord/runs/<run_id>/metadata`.
+    // Verify metadata v6 persisted workspace_name (and sandbox policy) in `.ord/runs/<run_id>/metadata`.
     let alpha_meta_bytes = fs::read(
         ord.work()
             .join(".ord/runs")
@@ -265,8 +274,8 @@ fn multi_workspace_watch_all_and_workspace_list_status_end_to_end() {
     )
     .unwrap();
     assert!(
-        alpha_meta_bytes.starts_with(b"ord/run-meta/v3\0"),
-        "expected v3 metadata header"
+        alpha_meta_bytes.starts_with(b"ord/run-meta/v7\0"),
+        "expected v7 metadata header"
     );
 
     // Start `ord agent watch --all --interval 25ms --json` from the PRIMARY workspace

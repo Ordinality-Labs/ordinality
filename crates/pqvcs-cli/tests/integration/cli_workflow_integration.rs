@@ -7,6 +7,7 @@ mod cli_agent_inspect;
 mod cli_agent_isolated;
 mod cli_agent_metadata;
 mod cli_agent_review;
+mod cli_agent_sandbox;
 mod cli_apply;
 mod cli_apply_scoping;
 mod cli_bisect;

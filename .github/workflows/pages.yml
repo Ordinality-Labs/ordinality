@@ -73,10 +73,12 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
+          REQUIRE_PAGES_ON_PUSH: ${{ vars.REQUIRE_PAGES_ON_PUSH }}
         run: |
           python3 scripts/automation/check_pages_enabled.py \
             --repo "${GITHUB_REPOSITORY}" \
             --event-name "${EVENT_NAME}" \
+            --require-pages-on-push "${REQUIRE_PAGES_ON_PUSH}" \
             --github-output "${GITHUB_OUTPUT}" \
             --step-summary "${GITHUB_STEP_SUMMARY}"
 

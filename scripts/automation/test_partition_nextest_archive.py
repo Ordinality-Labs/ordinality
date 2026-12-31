@@ -10,6 +10,7 @@ from pathlib import Path
 
 from scripts import partition_nextest_archive as pna
 from scripts.automation import macos_weighted_shard as mws
+from scripts.automation.harness_helpers import read_check_ps1_text, read_check_sh_text
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
@@ -262,8 +263,8 @@ class PartitionNextestArchiveTests(unittest.TestCase):
 
     def test_workflow_and_scripts_use_fast_zstd_and_partitioned_shard_artifacts(self) -> None:
         workflow = CHECK_WORKFLOW.read_text(encoding="utf-8")
-        check_sh = CHECK_SH.read_text(encoding="utf-8")
-        check_ps1 = CHECK_PS1.read_text(encoding="utf-8")
+        check_sh = read_check_sh_text(CHECK_SH)
+        check_ps1 = read_check_ps1_text(CHECK_PS1)
 
         # No hardcoded --zstd-level 6 anywhere in check.sh, check.ps1, or check.yml.
         self.assertNotIn("--zstd-level 6", check_sh)

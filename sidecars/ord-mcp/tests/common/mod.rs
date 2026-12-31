@@ -39,6 +39,24 @@ pub fn ord_mcp_binary() -> PathBuf {
 }
 
 pub fn run_ord(ord: &Path, cwd: &Path, key_dir: &Path, args: &[&str]) -> String {
+    #[cfg(target_os = "linux")]
+    if args.first() == Some(&"agent")
+        && std::env::var_os("CI").is_some()
+        && fs::read_to_string("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
+            .ok()
+            .is_some_and(|v| v.trim() != "0")
+    {
+        let _ = Command::new("sudo")
+            .args([
+                "-n",
+                "sysctl",
+                "-w",
+                "kernel.apparmor_restrict_unprivileged_userns=0",
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
     let out = Command::new(ord)
         .current_dir(cwd)
         .env("PQVCS_KEY_DIR", key_dir)

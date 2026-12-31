@@ -14,7 +14,6 @@ use std::fmt::Write as _;
 use std::io::BufRead;
 use std::path::PathBuf;
 
-use clap::Args;
 use pqvcs_cli_engine::commands::bisect::refuse_bisect_in_progress;
 use pqvcs_cli_engine::commands::editor::{
     prompt_message_with, resolve_interactive_editor_for_repo, InteractiveEditor,
@@ -57,25 +56,19 @@ const DRIFT_MESSAGE: &str =
     "working copy or repository state changed during interactive review; please retry";
 
 /// Arguments of `ord agent review`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct AgentReviewArgs {
     /// The finished agent run to review (a Run_ID hex prefix).
-    #[arg(value_name = "PREFIX")]
     pub run: String,
     /// Exclude these file or directory paths from review.
-    #[arg(long = "exclude", value_name = "PATH")]
     pub exclude: Vec<PathBuf>,
     /// Promote the accepted working-copy state into a described `SAVE` revision.
-    #[arg(long)]
     pub save: bool,
     /// Save message for the promoted revision (implies `--save`).
-    #[arg(short = 'm', long = "message", value_name = "TEXT")]
     pub message: Option<String>,
     /// List reviewable files and change counts without modifying `.ord/` or the working copy.
-    #[arg(short = 'n', long = "dry-run")]
     pub dry_run: bool,
     /// Limit review to these file or directory paths.
-    #[arg(value_name = "PATH")]
     pub paths: Vec<PathBuf>,
 }
 
@@ -707,4 +700,68 @@ fn render_dry_run(
         }
     }
     write_stdout(ctx, &out)
+}
+
+impl clap::Args for AgentReviewArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("run")
+                .required(true)
+                .value_name("PREFIX")
+                .help("The finished agent run to review (a Run_ID hex prefix)"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::paths("exclude")
+                .long("exclude")
+                .value_name("PATH")
+                .help("Exclude these file or directory paths from review"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("save")
+                .long("save")
+                .help("Promote the accepted working-copy state into a described `SAVE` revision"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("message")
+                .short('m')
+                .long("message")
+                .value_name("TEXT")
+                .help("Save message for the promoted revision (implies `--save`)"),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("dry_run").short('n').long("dry-run").help("List reviewable files and change counts without modifying `.ord/` or the working copy"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::paths("paths")
+                .num_args(0..)
+                .value_name("PATH")
+                .help("Limit review to these file or directory paths"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for AgentReviewArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            run: pqvcs_cli_runtime::cli_args::take_req(matches, "run")?,
+            exclude: pqvcs_cli_runtime::cli_args::take_vec(matches, "exclude")?,
+            save: pqvcs_cli_runtime::cli_args::take_flag(matches, "save"),
+            message: pqvcs_cli_runtime::cli_args::take_opt(matches, "message")?,
+            dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
+            paths: pqvcs_cli_runtime::cli_args::take_vec(matches, "paths")?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }

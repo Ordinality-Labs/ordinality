@@ -76,8 +76,8 @@ SIGN_ACTION_ROOTS = frozenset({"pqvcs-sign"})
 VERIFY_PROOF_ACTION_ROOTS = VERIFY_PROVENANCE_ACTION_ROOTS = ORD_TUI_ROOTS = ORD_MCP_ROOTS = VSCODE_EXTENSION_ROOTS = frozenset({"pqvcs-cli"})
 APPLIANCE_CONTAINER_ROOTS = frozenset({"pqvcs-m8-production-service", "pqvcs-hosted-service"})
 WINDOWS_PR_CORE_ROOTS = frozenset({
-    "pqvcs-kernel", "pqvcs-kernel-store", "pqvcs-keystore", "pqvcs-sign", "pqvcs-cli-core",
-    "pqvcs-cli-wc", "pqvcs-cli-git", "pqvcs-cli", "pqvcs-proof-verifier", "pqvcs-test-git-shim",
+    "pqvcs-kernel", "pqvcs-kernel-store", "pqvcs-keystore", "pqvcs-sign-cli-schema", "pqvcs-sign",
+    "pqvcs-cli-core", "pqvcs-cli-wc", "pqvcs-cli-git", "pqvcs-cli", "pqvcs-proof-verifier", "pqvcs-test-git-shim",
 })
 MACOS_PR_CORE_ROOTS = frozenset({
     "pqvcs-path-guard", "pqvcs-kernel", "pqvcs-kernel-store", "pqvcs-keystore", "pqvcs-sign",
@@ -85,7 +85,7 @@ MACOS_PR_CORE_ROOTS = frozenset({
     "pqvcs-wire", "pqvcs-wire-proofs", "pqvcs-proof-verifier", "pqvcs-platform-signers", "pqvcs-test-git-shim",
 })
 MACOS_CLIPPY_ROOTS = frozenset({
-    "pqvcs-path-guard", "pqvcs-kernel", "pqvcs-kernel-store", "pqvcs-sign", "pqvcs-cli-core",
+    "pqvcs-path-guard", "pqvcs-kernel", "pqvcs-kernel-store", "pqvcs-sign-cli-schema", "pqvcs-sign", "pqvcs-cli-core",
     "pqvcs-cli-bridge-api", "pqvcs-cli-wc", "pqvcs-cli-git", "pqvcs-cli-runtime", "pqvcs-cli-hosted",
     "pqvcs-cli-engine", "pqvcs-cli-proof", "pqvcs-cli-rehearse", "pqvcs-cli-agent", "pqvcs-cli-inspect",
     "pqvcs-cli-mutate", "pqvcs-cli", "pqvcs-hosted-client", "pqvcs-platform-signers", "pqvcs-keystore",
@@ -113,8 +113,8 @@ FAIL_CLOSED_PATTERNS = (
     ".cargo/*",
     "deny.toml",
     "supply-chain/*",
-    "scripts/check.sh",
-    "scripts/check.ps1",
+    "scripts/check.sh", "scripts/check_sh/*",
+    "scripts/check.ps1", "scripts/check_ps1/*",
     "scripts/ci-scope-graph.py",
     "scripts/ci_scope_graph.py",
     "scripts/ci_scope_graph_cache.py",
@@ -142,7 +142,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     ".kiro/*", ".agents/*", ".claude/*", ".codex/*", ".cursor/*", ".factory/*", ".opencode/*", ".pi/*", ".entire/*",
     "scripts/automation/*", "scripts/ci-scope.sh", "scripts/ci_scope_helper.py", "scripts/ci_scope_lock_diff.py", "scripts/ci_scope_workflow_*.py",
     "scripts/ci-runner/*", "scripts/ci_runner_staleness.py", "scripts/m8_lab/*",
-    "LICENSE*", "NOTICE", ".gitignore", ".gitattributes", ".ignore", "scripts/.ignore",
+    "LICENSE*", "NOTICE", ".gitignore", ".gitattributes", ".ignore", "crates/.ignore", "scripts/.ignore",
     ".spannercgignore", "spannercg.json", ".mergify.yml", ".githooks/*", "scripts/staged_rustfmt.py",
     "scripts/guard_git.py", "scripts/privacy-guard.py", "scripts/privacy_guard.py",
     "scripts/naming-guard.py", "scripts/naming_guard.py", "scripts/naming-guard-baseline.json",
@@ -161,7 +161,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     ".github/dependabot.yml",
     ".github/hooks/*",
     ".github/ISSUE_TEMPLATE/*",
-    ".github/badges/*",
+    ".github/badges/*", ".github/npm-tools/*",
     ".gitleaks.toml",
     "infra/pulumi/*",
     "scripts/install-ord.ps1",
@@ -180,7 +180,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/test_check_python_imports.py",
     "scripts/check-cli-mldsa-cfg.py",
     "scripts/check_cli_mldsa_cfg.py",
-    "scripts/check-archive-bin-allowlist.py",
+    "scripts/check-archive-bin-allowlist.py", "scripts/check_archive_bin_allowlist.py",
     "scripts/check-file-size-ratchet.py",
     "scripts/check_file_size_ratchet.py",
     "scripts/file-size-ratchet-baseline.json",
@@ -189,8 +189,8 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/visibility-ratchet-baseline.json",
     "scripts/check-cli-docs-coverage.py",
     "scripts/check_cli_docs_coverage.py",
-    "scripts/cli_docs_parity.py",
-    "scripts/cli_docs_drift.py", "scripts/cli_docs_guide_checks.py",
+    "scripts/cli_docs_parity.py", "scripts/clap_manual_parser.py",
+    "scripts/cli_docs_drift.py", "scripts/cli_docs_guide_checks.py", "scripts/cli_contract_*.py",
     "scripts/artifact_schema_fixtures.py",
     "scripts/onramp_schema_fixtures.py",
     "scripts/test_artifact_schemas.py",
@@ -227,7 +227,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/check_feature_parity.py",
     "scripts/test_check_feature_parity.py",
     "scripts/agent-workflows-doc-smoke.sh",
-    "scripts/site_try_smoke.py",
+    "scripts/generate_cli_fixtures.py", "scripts/generate_try_fixtures.py", "scripts/site_try_smoke.py",
     "scripts/tutorial-doc-smoke.sh",
     "sidecars/ord-mcp/*",
     "sidecars/ord-tui/*",

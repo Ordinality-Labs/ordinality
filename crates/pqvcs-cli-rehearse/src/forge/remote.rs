@@ -297,7 +297,7 @@ fn normalize_forge_remote(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{parse_remote_url, parse_repo_spec, ForgeKind, ForgeTarget};
 
     #[test]
     fn parses_github_ssh_and_https_urls() {

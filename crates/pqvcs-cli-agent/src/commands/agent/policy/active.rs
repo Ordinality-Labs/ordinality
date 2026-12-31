@@ -48,6 +48,9 @@ pub(super) struct ActiveRunPolicy {
     pub(super) expired: bool,
     pub(super) on_scope_violation: ScopeViolationAction,
     pub(super) on_scope_violation_source: &'static str,
+    pub(super) sandbox_mode: Option<String>,
+    pub(super) sandbox_backend: Option<String>,
+    pub(super) network_policy: Option<String>,
     pub(super) max_files: Option<u64>,
     pub(super) max_files_source: &'static str,
     pub(super) max_lines: Option<u64>,
@@ -96,6 +99,9 @@ pub(super) fn resolve_active_run_policy_from_record(
         expired,
         on_scope_violation,
         on_scope_violation_source,
+        sandbox_mode: None,
+        sandbox_backend: None,
+        network_policy: None,
         max_files: budget.max_files,
         max_files_source: source_for(budget.max_files),
         max_lines: budget.max_lines,
@@ -261,7 +267,7 @@ pub(super) fn run_active_agent_policy(
         max_lines: parse_env_u64(AGENT_MAX_LINES_VAR).or(meta.max_lines),
         max_bytes: parse_env_u64(AGENT_MAX_BYTES_VAR).or(meta.max_bytes),
     };
-    let active = resolve_active_run_policy_from_record(
+    let mut active = resolve_active_run_policy_from_record(
         &run,
         &record,
         &repo.config().repository,
@@ -269,6 +275,9 @@ pub(super) fn run_active_agent_policy(
         on_scope_violation_env.as_deref(),
         budget,
     );
+    active.sandbox_mode = meta.sandbox_mode;
+    active.sandbox_backend = meta.sandbox_backend;
+    active.network_policy = meta.network_policy;
     let path_checks =
         evaluate_active_paths(&record, &repo.config().repository, now_ms, check_paths)?;
     print_active_run_policy(&active, &path_checks, ctx)
@@ -299,6 +308,9 @@ fn print_active_run_policy(
                     "on_scope_violation_source",
                     active.on_scope_violation_source,
                 );
+                obj.field_opt_str("sandbox", active.sandbox_mode.as_deref());
+                obj.field_opt_str("sandbox_backend", active.sandbox_backend.as_deref());
+                obj.field_opt_str("network", active.network_policy.as_deref());
                 obj.field_opt_u64("max_files", active.max_files);
                 obj.field_str("max_files_source", active.max_files_source);
                 obj.field_opt_u64("max_lines", active.max_lines);
@@ -367,6 +379,28 @@ fn print_active_run_policy(
         active.on_scope_violation.as_str(),
         style.dim(&format!("({})", active.on_scope_violation_source)),
     );
+    if let Some(ref mode) = active.sandbox_mode {
+        let backend_suffix = active
+            .sandbox_backend
+            .as_deref()
+            .map_or_else(String::new, |b| {
+                format!("  {}", style.dim(&format!("({b})")))
+            });
+        let _ = writeln!(
+            out,
+            "{}     {}{backend_suffix}",
+            style.header("sandbox:"),
+            escape(mode.as_bytes()),
+        );
+    }
+    if let Some(ref net) = active.network_policy {
+        let _ = writeln!(
+            out,
+            "{}     {}",
+            style.header("network:"),
+            escape(net.as_bytes()),
+        );
+    }
     let max_files_text = active
         .max_files
         .map_or_else(|| style.dim("(unbounded)"), |n| n.to_string());

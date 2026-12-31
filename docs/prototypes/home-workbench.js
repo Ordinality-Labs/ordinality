@@ -59,7 +59,7 @@
   }
   function captureWcBaseline() { const ws = getActiveWorkspace(); if (controls && controls.computeWcFingerprint && ws) ws.workspaceBaselines[ws.activeWorkspaceName || 'default'] = controls.computeWcFingerprint(ws); }
   function reportWcDirty() { if (controls && controls.reportWcDirty && workspaceStore) controls.reportWcDirty(state.repoId, getActiveWorkspace()); }
-  function buildWorkspaceStore() { const s = {}; fixtures.repositories.forEach(function (r) { s[r.id] = buildSingleRepoStore(r); }); return s; }
+  function buildWorkspaceStore() { const s = {}; fixtures.repositories.forEach(function (r) { if (fixtures.repoWorkspaces && fixtures.repoWorkspaces[r.id]) s[r.id] = buildSingleRepoStore(r); }); return s; }
 
   let controls = null;
   let workspaceStore = null;
@@ -803,14 +803,13 @@
   }
 
   function setRepo(repoId, options) {
-    const opts = options || {};
-    const match = fixtures.repositories.find(function (r) { return r.id === repoId; });
+    const opts = options || {}, match = fixtures.repositories.find(function (r) { return r.id === repoId; });
     if (!match) return;
+    if (fixtures.ensureRepoWorkspace && fixtures.ensureRepoWorkspace(match.id, function () { workspaceStore[match.id] = buildSingleRepoStore(match); setRepo(match.id, options); })) return;
+    if (!workspaceStore[match.id]) workspaceStore[match.id] = buildSingleRepoStore(match);
     state.repoId = match.id;
     if (repoSelector && repoSelector.value !== match.id) repoSelector.value = match.id;
-    renderDagAndScrubber();
-    renderFileTree();
-    renderDiffPane();
+    renderDagAndScrubber(); renderFileTree(); renderDiffPane();
     if (controls) controls.renderAll();
     const activeWs = getActiveWorkspace();
     if (activeWs && !activeWs.workspaceBaselines[activeWs.activeWorkspaceName || 'default']) captureWcBaseline();
@@ -1050,9 +1049,7 @@
       }
     }
     if (global.OrdWorkbenchLoader && (!global.OrdWorkbenchControlCmds || !global.OrdRepoDoctor)) {
-      const doctorTasks = [global.OrdWorkbenchLoader.loadChunk('workbench-controls-cmds')];
-      if (typeof global.OrdWorkbenchLoader.loadStyle === 'function') doctorTasks.push(global.OrdWorkbenchLoader.loadStyle('pr-workbench'));
-      Promise.all(doctorTasks).then(function () { executeCommand(cleaned); });
+      if (global.OrdWorkbenchCoreHelpers) global.OrdWorkbenchCoreHelpers.loadChunkWithRecovery('workbench-controls-cmds', { styles: ['pr-workbench'], label: 'command module', onLoaded: function () { executeCommand(cleaned); }, onError: function () { setCommandOutput('Failed to load command module (workbench-controls-cmds). Check your connection and retry.', 1, false); }, onRetry: function () { executeCommand(cleaned); }, announceAlert: announceAlert });
       return { output: 'Loading command module...', exitCode: 0, announcement: false, isError: false, skipCliLog: true };
     }
     return null;
@@ -1110,7 +1107,8 @@
   if (controls) controls.renderAll();
   captureWcBaseline(); syncProofVerifyVerbButton(); setActiveVerbButton('ord status'); setCommandOutput(formatStatusJson(), 0, false);
   if (global.OrdCommandRouter && typeof global.OrdCommandRouter.registerAdapter === 'function') {
-    global.OrdCommandRouter.registerAdapter('working-copy', Object.assign({}, global.OrdCommandRouterHelp && global.OrdCommandRouterHelp.WORKING_COPY_META, {
+    const wcMeta = (global.OrdCommandRouterHelp && global.OrdCommandRouterHelp.WORKING_COPY_META) || (global.OrdCommandRouter.getWorkingCopyMeta && global.OrdCommandRouter.getWorkingCopyMeta()) || {};
+    global.OrdCommandRouter.registerAdapter('working-copy', Object.assign({}, wcMeta, {
       execute: executeWorkingCopyAdapter, executeUndo: executeWorkingCopyUndo, syncOutput: syncWorkingCopyOutput
     }));
   }

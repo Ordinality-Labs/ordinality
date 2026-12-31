@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 try:
-    from scripts.automation.harness_helpers import write_stub_binary as _write_stub_binary
+    from scripts.automation.harness_helpers import write_stub_binary as _write_stub_binary, read_check_ps1_text
 except ModuleNotFoundError:
     from harness_helpers import write_stub_binary as _write_stub_binary
 
@@ -169,7 +169,7 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         self.assertIn("WINDOWS_PR_CORE_SHARD_RESULT: ${{ needs.windows_pr_core_shard.result }}", windows_gate)
 
     def test_check_ps1_pr_core_archive_and_weighted_sharding_contracts(self) -> None:
-        text = CHECK_PS1.read_text(encoding="utf-8")
+        text = read_check_ps1_text(CHECK_PS1)
         self.assertIn('$isPrCoreArchiveBuild = ($CiBuild -and $CiPrCore -and $CiLane -eq "")', text)
         self.assertIn(
             "if (-not $isDeferred8WayArchiveShard -and -not $CiPrCore) {",

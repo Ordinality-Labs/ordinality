@@ -60,17 +60,19 @@ fn leaf_dirty_scan_performs_zero_historical_change_reads_with_warm_commit_graph(
     const HISTORY: usize = 2_000;
     let dir = TestRepoDir::new("wc-replay-leaf");
     let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
-    let counting = CountingStore::new(repo.store());
-    let tree = empty_tree_id(&counting).unwrap();
+    let batch = repo.store().batch();
+    let tree = empty_tree_id(&batch).unwrap();
 
-    let (mut prev_id, mut prev_change) = put_change(&counting, &tree, vec![], 1);
+    let (mut prev_id, mut prev_change) = put_change(&batch, &tree, vec![], 1);
     let mut chain = vec![prev_id.clone()];
     for seq in 2..=(HISTORY as u64) {
-        let (id, ch) = put_change(&counting, &tree, vec![prev_id], seq);
+        let (id, ch) = put_change(&batch, &tree, vec![prev_id], seq);
         prev_id = id;
         prev_change = ch;
         chain.push(prev_id.clone());
     }
+    batch.finish().unwrap();
+    let counting = CountingStore::new(repo.store());
     let leaf_ws = prev_id;
     let leaf_change = prev_change;
     let mid_rev = chain[HISTORY - 5].clone();

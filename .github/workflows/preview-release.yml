@@ -151,6 +151,12 @@ jobs:
               printf '%s\n' "$dyn" >&2
               exit 1
             fi
+          done
+          for bin in \
+            "target/${TARGET}/release-dist/ord" \
+            "target/${TARGET}/release-dist/pqvcs-sign" \
+            "sidecars/ord-tui/target/${TARGET}/release/ord-tui" \
+            "sidecars/ord-mcp/target/${TARGET}/release/ord-mcp"; do
             secs="$(readelf -SW "$bin")"
             if grep -Eq '[[:space:]]\.symtab[[:space:]]' <<< "$secs" || grep -Eq '[[:space:]]\.strtab[[:space:]]' <<< "$secs"; then
               echo "::error::Unstripped .symtab/.strtab section present in ${bin}" >&2
@@ -1073,7 +1079,7 @@ jobs:
         run: |
           set -euo pipefail
           cd editors/vscode
-          npm ci
+          npm ci --ignore-scripts
       - name: Publish pre-release to VS Code Marketplace
         shell: bash
         env:
@@ -1101,4 +1107,8 @@ jobs:
             echo "::notice::OVSX_PAT is not configured; skipping Open VSX pre-release publish for ${TAG}."
             exit 0
           fi
-          npx --yes ovsx@0.10.10 publish --pre-release "dist-vscode/ordinality-vscode-${TAG}.vsix" --pat "${OVSX_PAT}"
+          vsix="${GITHUB_WORKSPACE}/dist-vscode/ordinality-vscode-${TAG}.vsix"
+          (
+            cd editors/vscode
+            npx --no-install ovsx publish --pre-release "${vsix}" --pat "${OVSX_PAT}"
+          )

@@ -1,117 +1,34 @@
 //! End-to-end state-machine and CLI integration tests for daily VCS mutations in `ord-tui`.
 
+mod common;
+
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::backend::TestBackend;
-use ratatui::Terminal;
+use crossterm::event::KeyCode;
 
+use common::input::{send_key, type_text};
+use common::process::{run_ord, setup_repo_with_initial_commit};
+use common::render::render_safe_at;
 use ord_tui::app::{App, Tab};
 use ord_tui::client::OrdClient;
 use ord_tui::modal::{
     ActiveModal, PickerAction, PickerItem, PickerModal, PromptAction, TextPromptModal,
 };
-use ord_tui::sanitize::is_unsafe_display_char;
-use ord_tui::ui;
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-fn ord_binary() -> PathBuf {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let repo_root = manifest_dir
-        .parent()
-        .and_then(Path::parent)
-        .expect("sidecars/ord-tui is two levels below repo root");
-    let exe_name = if cfg!(windows) { "ord.exe" } else { "ord" };
-    let debug_bin = repo_root.join("target").join("debug").join(exe_name);
-    assert!(
-        debug_bin.is_file(),
-        "expected built ord binary at {} (run `cargo build --locked -p pqvcs-cli --bin ord`)",
-        debug_bin.display()
-    );
-    debug_bin
-}
-
-fn run_ord(ord: &Path, cwd: &Path, key_dir: &Path, args: &[&str]) {
-    let out = Command::new(ord)
-        .current_dir(cwd)
-        .env("PQVCS_KEY_DIR", key_dir)
-        .args(args)
-        .output()
-        .expect("spawn ord");
-    assert!(
-        out.status.success(),
-        "ord {:?} failed:\nstdout: {}\nstderr: {}",
-        args,
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-fn setup_repo(name: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
-    let ord = ord_binary();
-    let base = std::env::temp_dir().join(format!("ord-tui-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&base);
-    let repo = base.join("repo");
-    let key_dir = base.join("keys");
-    fs::create_dir_all(&repo).expect("create repo dir");
-    fs::create_dir_all(&key_dir).expect("create key dir");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&key_dir, fs::Permissions::from_mode(0o700))
-            .expect("chmod 700 key_dir");
-    }
-    run_ord(&ord, &repo, &key_dir, &["init", "--no-git"]);
-    fs::write(repo.join("file.txt"), "base line\n").expect("write file.txt");
-    run_ord(&ord, &repo, &key_dir, &["save", "-m", "initial commit"]);
-    // SAFETY: serialized by ENV_LOCK across tests in this integration binary.
-    unsafe {
-        std::env::set_var("PQVCS_KEY_DIR", &key_dir);
-    }
-    (ord, base, repo, key_dir)
-}
-
-fn send_key(app: &mut App, code: KeyCode) {
-    app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
-}
-
-fn type_text(app: &mut App, text: &str) {
-    for ch in text.chars() {
-        app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
-    }
-}
-
-fn render_to_string(app: &App) -> String {
-    let backend = TestBackend::new(140, 36);
-    let mut terminal = Terminal::new(backend).expect("create test terminal");
-    terminal
-        .draw(|frame| ui::draw(frame, app))
-        .expect("draw frame");
-    let buffer = terminal.backend().buffer();
-    let mut out = String::new();
-    for y in 0..buffer.area.height {
-        for x in 0..buffer.area.width {
-            let sym = buffer[(x, y)].symbol();
-            assert!(
-                !sym.chars().any(is_unsafe_display_char),
-                "unsafe display char at ({x}, {y}): {sym:?}"
-            );
-            out.push_str(sym);
-        }
-        out.push('\n');
-    }
-    out
-}
 
 #[test]
 fn save_describe_restore_undo_redo_and_revset_filter_workflow() {
     let _env_guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (ord, base, repo, _key_dir) = setup_repo("mut-basic");
+    let (ord, base, repo, key_dir) =
+        setup_repo_with_initial_commit("mut-basic", "file.txt", "base line\n", "initial commit");
+    // SAFETY: serialized by ENV_LOCK across tests in this integration binary.
+    unsafe {
+        std::env::set_var("PQVCS_KEY_DIR", &key_dir);
+    }
     let client = OrdClient::new(ord, repo.clone(), "5s".to_owned());
     let mut app = App::new(client, None);
     assert!(app.wait_for_idle(Duration::from_secs(15)));
@@ -127,7 +44,7 @@ fn save_describe_restore_undo_redo_and_revset_filter_workflow() {
     send_key(&mut app, KeyCode::Char('x'));
     assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
-    let restore_modal = render_to_string(&app);
+    let restore_modal = render_safe_at(&app, 140, 36);
     assert!(restore_modal.contains("Dry-Run Preview: ord restore"));
     send_key(&mut app, KeyCode::Esc);
     assert!(app.modal.is_none());
@@ -162,7 +79,7 @@ fn save_describe_restore_undo_redo_and_revset_filter_workflow() {
     send_key(&mut app, KeyCode::Char('s'));
     type_text(&mut app, "second commitX");
     send_key(&mut app, KeyCode::Backspace);
-    let prompt_screen = render_to_string(&app);
+    let prompt_screen = render_safe_at(&app, 140, 36);
     assert!(prompt_screen.contains("second commit"));
     send_key(&mut app, KeyCode::Enter);
     assert!(app.wait_for_idle(Duration::from_secs(15)));
@@ -214,7 +131,7 @@ fn save_describe_restore_undo_redo_and_revset_filter_workflow() {
     assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert_eq!(app.log_revset.as_deref(), Some("@-..@"));
     assert_eq!(app.log.revisions.len(), 1);
-    let filtered_screen = render_to_string(&app);
+    let filtered_screen = render_safe_at(&app, 140, 36);
     assert!(filtered_screen.contains("[revset: @-..@]"));
 
     // Invalid revset surfaces structured error banner without losing prior filter
@@ -242,7 +159,7 @@ fn save_describe_restore_undo_redo_and_revset_filter_workflow() {
     send_key(&mut app, KeyCode::Char('u'));
     assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
-    let undo_screen = render_to_string(&app);
+    let undo_screen = render_safe_at(&app, 140, 36);
     assert!(undo_screen.contains("Dry-Run Preview: ord undo"));
     send_key(&mut app, KeyCode::Char('y'));
     assert!(app.wait_for_idle(Duration::from_secs(15)));
@@ -262,7 +179,7 @@ fn save_describe_restore_undo_redo_and_revset_filter_workflow() {
     send_key(&mut app, KeyCode::Char('U'));
     assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
-    let redo_screen = render_to_string(&app);
+    let redo_screen = render_safe_at(&app, 140, 36);
     assert!(redo_screen.contains("Dry-Run Preview: ord redo"));
     send_key(&mut app, KeyCode::Char('y'));
     assert!(app.wait_for_idle(Duration::from_secs(15)));
@@ -283,7 +200,12 @@ fn save_describe_restore_undo_redo_and_revset_filter_workflow() {
 #[test]
 fn branch_create_switch_delete_squash_and_rebase_workflow() {
     let _env_guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (ord, base, repo, _key_dir) = setup_repo("mut-branch");
+    let (ord, base, repo, key_dir) =
+        setup_repo_with_initial_commit("mut-branch", "file.txt", "base line\n", "initial commit");
+    // SAFETY: serialized by ENV_LOCK across tests in this integration binary.
+    unsafe {
+        std::env::set_var("PQVCS_KEY_DIR", &key_dir);
+    }
     let client = OrdClient::new(ord, repo.clone(), "5s".to_owned());
     let mut app = App::new(client, None);
     assert!(app.wait_for_idle(Duration::from_secs(15)));
@@ -302,7 +224,7 @@ fn branch_create_switch_delete_squash_and_rebase_workflow() {
     send_key(&mut app, KeyCode::Char('c'));
     assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(matches!(app.modal, Some(ActiveModal::Picker(_))));
-    let picker_screen = render_to_string(&app);
+    let picker_screen = render_safe_at(&app, 140, 36);
     assert!(picker_screen.contains("Switch Branch"));
     // Move selection to 'feature'
     if let Some(ActiveModal::Picker(ref picker)) = app.modal
@@ -321,7 +243,7 @@ fn branch_create_switch_delete_squash_and_rebase_workflow() {
     send_key(&mut app, KeyCode::Enter);
     assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
-    let sw_screen = render_to_string(&app);
+    let sw_screen = render_safe_at(&app, 140, 36);
     assert!(sw_screen.contains("Dry-Run Preview: ord switch"));
     send_key(&mut app, KeyCode::Char('y'));
     assert!(app.wait_for_idle(Duration::from_secs(15)));
@@ -360,7 +282,7 @@ fn branch_create_switch_delete_squash_and_rebase_workflow() {
     send_key(&mut app, KeyCode::Enter);
     assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
-    let squash_screen = render_to_string(&app);
+    let squash_screen = render_safe_at(&app, 140, 36);
     assert!(squash_screen.contains("Dry-Run Preview: ord squash"));
     send_key(&mut app, KeyCode::Char('y'));
     assert!(app.wait_for_idle(Duration::from_secs(15)));
@@ -392,7 +314,7 @@ fn branch_create_switch_delete_squash_and_rebase_workflow() {
     send_key(&mut app, KeyCode::Enter);
     assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
-    let rebase_screen = render_to_string(&app);
+    let rebase_screen = render_safe_at(&app, 140, 36);
     assert!(rebase_screen.contains("Dry-Run Preview: ord rebase"));
     send_key(&mut app, KeyCode::Char('y'));
     assert!(app.wait_for_idle(Duration::from_secs(15)));
@@ -455,14 +377,14 @@ fn branch_create_switch_delete_squash_and_rebase_workflow() {
     send_key(&mut app, KeyCode::Enter);
     // Should open the dirty-strategy picker (Carry vs Discard)
     assert!(matches!(app.modal, Some(ActiveModal::Picker(_))));
-    let strat_screen = render_to_string(&app);
+    let strat_screen = render_safe_at(&app, 140, 36);
     assert!(strat_screen.contains("Working Copy Has Changes"));
     // Choose Discard (second item)
     send_key(&mut app, KeyCode::Char('j'));
     send_key(&mut app, KeyCode::Enter);
     assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
-    let discard_screen = render_to_string(&app);
+    let discard_screen = render_safe_at(&app, 140, 36);
     assert!(discard_screen.contains("--discard"));
     send_key(&mut app, KeyCode::Char('y'));
     assert!(app.wait_for_idle(Duration::from_secs(15)));
@@ -504,7 +426,12 @@ fn branch_create_switch_delete_squash_and_rebase_workflow() {
 #[test]
 fn conflict_resolution_take_and_mark_resolved_workflow() {
     let _env_guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (ord, base, repo, key_dir) = setup_repo("mut-conflict");
+    let (ord, base, repo, key_dir) =
+        setup_repo_with_initial_commit("mut-conflict", "file.txt", "base line\n", "initial commit");
+    // SAFETY: serialized by ENV_LOCK across tests in this integration binary.
+    unsafe {
+        std::env::set_var("PQVCS_KEY_DIR", &key_dir);
+    }
     let client = OrdClient::new(ord.clone(), repo.clone(), "5s".to_owned());
 
     // Create two diverging branches that modify the same line of file.txt, then rebase to create a conflict
@@ -560,12 +487,12 @@ fn conflict_resolution_take_and_mark_resolved_workflow() {
     // 1. Resolve via 't' (ConflictSide picker -> choose 'current' -> dry-run confirm -> Esc cancels, then 'y' applies)
     send_key(&mut app, KeyCode::Char('t'));
     assert!(matches!(app.modal, Some(ActiveModal::Picker(_))));
-    let take_screen = render_to_string(&app);
+    let take_screen = render_safe_at(&app, 140, 36);
     assert!(take_screen.contains("Resolve Conflict (--take)"));
     send_key(&mut app, KeyCode::Enter);
     assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
-    let take_confirm_screen = render_to_string(&app);
+    let take_confirm_screen = render_safe_at(&app, 140, 36);
     assert!(take_confirm_screen.contains("Dry-Run Preview: ord resolve --take current"));
     // Cancel leaves conflict untouched
     send_key(&mut app, KeyCode::Esc);
@@ -599,7 +526,7 @@ fn conflict_resolution_take_and_mark_resolved_workflow() {
     send_key(&mut app, KeyCode::Char('m'));
     assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
-    let mark_screen = render_to_string(&app);
+    let mark_screen = render_safe_at(&app, 140, 36);
     assert!(mark_screen.contains("Dry-Run Preview: ord resolve --mark-resolved"));
     send_key(&mut app, KeyCode::Char('y'));
     assert!(app.wait_for_idle(Duration::from_secs(15)));
@@ -635,7 +562,7 @@ fn modals_sanitize_control_and_bidi_sequences() {
         PromptAction::Save,
         false,
     )));
-    let prompt_screen = render_to_string(&app);
+    let prompt_screen = render_safe_at(&app, 140, 36);
     assert!(prompt_screen.contains("\\x1b"));
     assert!(prompt_screen.contains("\\xe2\\x80\\xae"));
 
@@ -650,14 +577,14 @@ fn modals_sanitize_control_and_bidi_sequences() {
         selected: 0,
         action: PickerAction::SwitchBranch,
     }));
-    let picker_screen = render_to_string(&app);
+    let picker_screen = render_safe_at(&app, 140, 36);
     assert!(picker_screen.contains("\\x1b"));
     assert!(picker_screen.contains("\\xe2\\x80\\xae"));
 
     // Help modal renders cleanly with new keybindings
     app.modal = None;
     app.show_help = true;
-    let help_screen = render_to_string(&app);
+    let help_screen = render_safe_at(&app, 140, 36);
     assert!(help_screen.contains("ord save --non-interactive"));
     assert!(help_screen.contains("ord log -r"));
     assert!(help_screen.contains("ord op restore"));
@@ -666,7 +593,16 @@ fn modals_sanitize_control_and_bidi_sequences() {
 #[test]
 fn oplog_tab_filters_previews_and_restores_operation_with_dry_run_confirm_and_cancel() {
     let _env_guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (ord, base, repo, _key_dir) = setup_repo("mut-oplog-restore");
+    let (ord, base, repo, key_dir) = setup_repo_with_initial_commit(
+        "mut-oplog-restore",
+        "file.txt",
+        "base line\n",
+        "initial commit",
+    );
+    // SAFETY: serialized by ENV_LOCK across tests in this integration binary.
+    unsafe {
+        std::env::set_var("PQVCS_KEY_DIR", &key_dir);
+    }
     let client = OrdClient::new(ord, repo.clone(), "5s".to_owned());
     let mut app = App::new(client, None);
     assert!(app.wait_for_idle(Duration::from_secs(15)));
@@ -687,7 +623,7 @@ fn oplog_tab_filters_previews_and_restores_operation_with_dry_run_confirm_and_ca
     assert!(app.oplog_detail.is_some());
 
     // Render Tab::Oplog and confirm details pane renders cleanly
-    let oplog_screen = render_to_string(&app);
+    let oplog_screen = render_safe_at(&app, 140, 36);
     assert!(oplog_screen.contains("Operation Log"));
     assert!(oplog_screen.contains("Operation Details"));
 
@@ -710,7 +646,7 @@ fn oplog_tab_filters_previews_and_restores_operation_with_dry_run_confirm_and_ca
     send_key(&mut app, KeyCode::Char('R'));
     assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
-    let dry_run_screen = render_to_string(&app);
+    let dry_run_screen = render_safe_at(&app, 140, 36);
     assert!(dry_run_screen.contains("Confirm Operation Restore"));
     assert!(dry_run_screen.contains("Dry-Run Preview: ord op restore"));
     assert!(dry_run_screen.contains("file.txt"));
