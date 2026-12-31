@@ -416,7 +416,13 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
         planned = filtered;
     }
     if detail != DiffDetail::MetadataOnly {
-        super::promisor_hydrate::hydrate_planned_diffs(&repo, &overlay, &mut planned)?;
+        super::promisor_hydrate::hydrate_planned_diffs(
+            &repo,
+            &overlay,
+            from_tree.as_ref(),
+            &to_change.tree,
+            &mut planned,
+        )?;
     }
 
     if ctx.is_json() {
@@ -607,7 +613,7 @@ fn launch_external_difftool(
         find_renames,
         find_copies,
     )?;
-    super::promisor_hydrate::hydrate_planned_diffs(repo, store, &mut planned)?;
+    super::promisor_hydrate::hydrate_planned_diffs(repo, store, from_tree, to_tree, &mut planned)?;
     for item in &planned {
         let left_bytes = match &item.before {
             Some(entry) if is_regular_file(entry.kind) => read_file(store, &entry.target)?,
