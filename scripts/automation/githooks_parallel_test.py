@@ -12,7 +12,15 @@ try:
         _wait_for_path,
         _wait_for_pids_dead,
     )
-    from scripts.automation.githooks_test_support import git, shell_path, write_executable, write_text
+    from scripts.automation.githooks_test_support import (
+        NOOP_UNITTEST_FAIL_STUB,
+        NOOP_UNITTEST_STUB,
+        git,
+        posix_exit_stub,
+        shell_path,
+        write_executable,
+        write_text,
+    )
 except ModuleNotFoundError:
     from githooks_signal_test_support import (
         _force_kill_pids,
@@ -21,7 +29,15 @@ except ModuleNotFoundError:
         _wait_for_path,
         _wait_for_pids_dead,
     )
-    from githooks_test_support import git, shell_path, write_executable, write_text
+    from githooks_test_support import (
+        NOOP_UNITTEST_FAIL_STUB,
+        NOOP_UNITTEST_STUB,
+        git,
+        posix_exit_stub,
+        shell_path,
+        write_executable,
+        write_text,
+    )
 
 PINNED_SHA = "a" * 40
 
@@ -60,28 +76,11 @@ class ParallelPreCommitHooksMixin:
         # exact exit code propagation, and temp-dir cleanup.
         write_text(
             self.repo / "scripts" / "privacy-guard.py",
-            "import os, sys, time\n"
-            "time.sleep(0.05)\n"
-            "if os.environ.get('HOOK_TEST_INDEX_LOG'):\n"
-            "    with open(os.environ['HOOK_TEST_INDEX_LOG'], 'a', encoding='utf-8') as h:\n"
-            "        h.write('privacy:' + os.environ.get('GIT_INDEX_FILE', '') + '\\n')\n"
-            "print('privacy-stdout')\n"
-            "rc = int(os.environ.get('HOOK_TEST_PRIVACY_RC', '0'))\n"
-            "if rc != 0:\n"
-            "    print('privacy-stderr-fail', file=sys.stderr)\n"
-            "sys.exit(rc)\n",
+            posix_exit_stub(exit_env="HOOK_TEST_PRIVACY_RC", stdout="privacy-stdout", stderr="privacy-stderr-fail", sleep_seconds="0.05", log_env_var=("HOOK_TEST_INDEX_LOG", "privacy", "GIT_INDEX_FILE")),
         )
         write_text(
             self.repo / "scripts" / "naming-guard.py",
-            "import os, sys\n"
-            "if os.environ.get('HOOK_TEST_INDEX_LOG'):\n"
-            "    with open(os.environ['HOOK_TEST_INDEX_LOG'], 'a', encoding='utf-8') as h:\n"
-            "        h.write('naming:' + os.environ.get('GIT_INDEX_FILE', '') + '\\n')\n"
-            "print('naming-stdout')\n"
-            "rc = int(os.environ.get('HOOK_TEST_NAMING_RC', '0'))\n"
-            "if rc != 0:\n"
-            "    print('naming-stderr-fail', file=sys.stderr)\n"
-            "sys.exit(rc)\n",
+            posix_exit_stub(exit_env="HOOK_TEST_NAMING_RC", stdout="naming-stdout", stderr="naming-stderr-fail", log_env_var=("HOOK_TEST_INDEX_LOG", "naming", "GIT_INDEX_FILE")),
         )
 
         alt_index = self.tmp_root / "concurrent.index"
@@ -168,19 +167,19 @@ class ParallelPreCommitHooksMixin:
             f"name: sample-multi\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{PINNED_SHA}\n",
         )
         write_text(
-            self.repo / "scripts" / "automation" / "test_sample.py",
-            "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(2 + 2, 4)\n",
+            self.repo / "scripts" / "automation" / "test_parallel_sample.py",
+            NOOP_UNITTEST_STUB,
         )
         write_text(
-            self.repo / "scripts" / "m8_lab" / "test_sample.py",
-            "import unittest\n\n\nclass SampleM8LabTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(3 + 3, 6)\n",
+            self.repo / "scripts" / "m8_lab" / "test_parallel_sample.py",
+            NOOP_UNITTEST_STUB,
         )
         git(
             self.repo,
             "add",
             ".github/workflows/sample.yml",
-            "scripts/automation/test_sample.py",
-            "scripts/m8_lab/test_sample.py",
+            "scripts/automation/test_parallel_sample.py",
+            "scripts/m8_lab/test_parallel_sample.py",
         )
 
         passed = self.run_hook(".githooks/pre-commit", env)
@@ -195,10 +194,10 @@ class ParallelPreCommitHooksMixin:
 
         # Break m8_lab while action_pins and automation remain green -> fails reliably.
         write_text(
-            self.repo / "scripts" / "m8_lab" / "test_sample.py",
-            "import unittest\n\n\nclass SampleM8LabTest(unittest.TestCase):\n    def test_broken(self):\n        self.assertEqual(1, 2)\n",
+            self.repo / "scripts" / "m8_lab" / "test_parallel_sample.py",
+            NOOP_UNITTEST_FAIL_STUB,
         )
-        git(self.repo, "add", "scripts/m8_lab/test_sample.py")
+        git(self.repo, "add", "scripts/m8_lab/test_parallel_sample.py")
         failed = self.run_hook(".githooks/pre-commit", env)
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn("==> [pre-commit] GitHub Actions SHA pinning", failed.stdout)
@@ -248,7 +247,7 @@ class ParallelPreCommitHooksMixin:
         self.assertNotIn("--workspace", mixed_calls)
 
     def test_pre_commit_early_hygiene_failure_gates_heavy_jobs_and_exits_fast(self):
-        self.init_hook_repo(cargo_env_fails=True, real_action_pins=True, real_m8_lab=True)
+        self.init_hook_repo(cargo_env_fails=True)
         bin_dir = self.make_cargo_stubs()
         cargo_log = self.tmp_root / "pre_commit_gate_cargo.log"
         custom_tmp = self.tmp_root / "pre_commit_gate_tmp"
@@ -258,7 +257,7 @@ class ParallelPreCommitHooksMixin:
 
         write_text(
             self.repo / "scripts" / "privacy-guard.py",
-            "import sys\nprint('privacy-hygiene-violation', file=sys.stderr)\nsys.exit(11)\n",
+            posix_exit_stub(exit_code=11, stderr="privacy-hygiene-violation"),
         )
         write_text(self.repo / "scripts" / "automation" / "run_tests.py", SLOW_CHILD_AUTOMATION_STUB)
         write_text(
@@ -304,7 +303,7 @@ class ParallelPreCommitHooksMixin:
     def test_pre_commit_sigint_terminates_background_process_trees(self):
         if os.name == "nt":
             self.skipTest("POSIX SIGINT process-tree test")
-        self.init_hook_repo(cargo_env_fails=True, real_action_pins=True, real_m8_lab=True)
+        self.init_hook_repo(cargo_env_fails=True)
         bin_dir = self.make_cargo_stubs()
         cargo_log = self.tmp_root / "pre_commit_sigint_cargo.log"
         custom_tmp = self.tmp_root / "pre_commit_sigint_tmp"
@@ -387,22 +386,11 @@ class ParallelPrePushHooksMixin:
 
         write_text(
             self.repo / "scripts" / "privacy-guard.py",
-            "import os, sys, time\n"
-            "time.sleep(0.05)\n"
-            "print('privacy-push-stdout')\n"
-            "rc = int(os.environ.get('HOOK_TEST_PRIVACY_RC', '0'))\n"
-            "if rc != 0:\n"
-            "    print('privacy-push-stderr-fail', file=sys.stderr)\n"
-            "sys.exit(rc)\n",
+            posix_exit_stub(exit_env="HOOK_TEST_PRIVACY_RC", stdout="privacy-push-stdout", stderr="privacy-push-stderr-fail", sleep_seconds="0.05"),
         )
         write_text(
             self.repo / "scripts" / "naming-guard.py",
-            "import os, sys\n"
-            "print('naming-push-stdout')\n"
-            "rc = int(os.environ.get('HOOK_TEST_NAMING_RC', '0'))\n"
-            "if rc != 0:\n"
-            "    print('naming-push-stderr-fail', file=sys.stderr)\n"
-            "sys.exit(rc)\n",
+            posix_exit_stub(exit_env="HOOK_TEST_NAMING_RC", stdout="naming-push-stdout", stderr="naming-push-stderr-fail"),
         )
         git(self.repo, "add", "scripts/privacy-guard.py", "scripts/naming-guard.py")
         git(self.repo, "commit", "-m", "stub hygiene guards for pre-push")
@@ -477,28 +465,20 @@ class ParallelPrePushHooksMixin:
         # Stub the 3 docs_static checks so we can verify deterministic flush order and failure propagation.
         write_text(
             self.repo / "scripts" / "test_doc_honesty.py",
-            "import os, time, unittest\n\n\n"
-            "class DocHonestyParallelStub(unittest.TestCase):\n"
-            "    def test_ok(self):\n"
-            "        time.sleep(0.05)\n"
-            "        if os.environ.get('HOOK_FAIL_STEP') == 'doc_honesty':\n"
-            "            self.fail('synthetic doc honesty failure')\n",
+            NOOP_UNITTEST_STUB,
         )
         write_text(
             self.repo / "scripts" / "check-cli-docs-coverage.py",
-            "import os, sys\n"
-            "print('cli-docs-ok')\n"
-            "if os.environ.get('HOOK_FAIL_STEP') == 'cli_docs':\n"
-            "    print('synthetic cli docs failure', file=sys.stderr)\n"
-            "    sys.exit(3)\n",
+            posix_exit_stub(
+                exit_code=0,
+                exit_env="HOOK_FAIL_CLI_DOCS_RC",
+                stdout="cli-docs-ok",
+                stderr="synthetic cli docs failure",
+            ),
         )
         write_text(
             self.repo / "docs" / "prototypes" / "prototype_audit.py",
-            "import os, sys\n"
-            "print('prototype-audit-ok')\n"
-            "if os.environ.get('HOOK_FAIL_STEP') == 'prototype_audit':\n"
-            "    print('synthetic prototype audit failure', file=sys.stderr)\n"
-            "    sys.exit(4)\n",
+            posix_exit_stub(exit_code=0, stdout="prototype-audit-ok"),
         )
         git(
             self.repo,
@@ -553,7 +533,7 @@ class ParallelPrePushHooksMixin:
 
         # Fail one docs_static check -> exact exit code propagated, all steps flushed, temp cleaned.
         fail_env = env.copy()
-        fail_env["HOOK_FAIL_STEP"] = "cli_docs"
+        fail_env["HOOK_FAIL_CLI_DOCS_RC"] = "3"
         failed = self.run_hook(".githooks/pre-push", fail_env, stdin_text, "origin")
         self.assertEqual(failed.returncode, 3, failed.stdout + failed.stderr)
         for h in headers:
@@ -715,7 +695,7 @@ class ParallelPrePushHooksMixin:
         self.assertNotIn("--workspace", mixed_out)
 
     def test_pre_push_early_hygiene_failure_gates_heavy_jobs_and_exits_fast(self):
-        self.init_hook_repo(cargo_env_fails=True, real_action_pins=True, real_m8_lab=True)
+        self.init_hook_repo(cargo_env_fails=True)
         bin_dir = self.make_cargo_stubs()
         cargo_log = self.tmp_root / "pre_push_gate_cargo.log"
         custom_tmp = self.tmp_root / "pre_push_gate_tmp"
@@ -725,7 +705,7 @@ class ParallelPrePushHooksMixin:
 
         write_text(
             self.repo / "scripts" / "privacy-guard.py",
-            "import sys\nprint('privacy-push-hygiene-violation', file=sys.stderr)\nsys.exit(12)\n",
+            posix_exit_stub(exit_code=12, stderr="privacy-push-hygiene-violation"),
         )
         write_text(self.repo / "scripts" / "automation" / "run_tests.py", SLOW_CHILD_AUTOMATION_STUB)
         git(self.repo, "add", "scripts/privacy-guard.py", "scripts/automation/run_tests.py")
@@ -780,7 +760,7 @@ class ParallelPrePushHooksMixin:
     def test_pre_push_sigint_terminates_background_process_trees(self):
         if os.name == "nt":
             self.skipTest("POSIX SIGINT process-tree test")
-        self.init_hook_repo(cargo_env_fails=True, real_action_pins=True, real_m8_lab=True)
+        self.init_hook_repo(cargo_env_fails=True)
         bin_dir = self.make_cargo_stubs()
         cargo_log = self.tmp_root / "pre_push_sigint_cargo.log"
         custom_tmp = self.tmp_root / "pre_push_sigint_tmp"
@@ -864,7 +844,7 @@ class ParallelPrePushHooksMixin:
             _force_kill_pids(recorded_pids)
 
     def test_pre_push_overlaps_visual_suites_with_worker_and_propagates_failures(self):
-        self.init_hook_repo(real_m8_lab=True)
+        self.init_hook_repo()
         write_text(self.repo / "Cargo.toml", '[workspace]\nmembers = ["crates/pqvcs-cli"]\n[workspace.package]\nedition = "2021"\n')
         write_text(self.repo / "crates" / "pqvcs-cli" / "Cargo.toml", '[package]\nname = "pqvcs-cli"\nversion = "0.1.0"\nedition.workspace = true\n')
         write_text(self.repo / "crates" / "pqvcs-cli" / "src" / "main.rs", "fn main() {}\n")
