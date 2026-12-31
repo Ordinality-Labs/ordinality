@@ -94,10 +94,19 @@ mod backend_tests {
         init_no_git(&ord);
 
         let helper = std::env::current_exe().unwrap();
-        let mut args: Vec<OsString> = ["agent", "--name", "backend-smoke", "--hours", "1", "--"]
-            .into_iter()
-            .map(OsString::from)
-            .collect();
+        let mut args: Vec<OsString> = [
+            "agent",
+            "--name",
+            "backend-smoke",
+            "--hours",
+            "1",
+            "--allow-env=ORD_BACKEND_SMOKE_CHILD",
+            "--allow-env=ORD_BACKEND_SMOKE_WORK",
+            "--",
+        ]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
         args.push(helper.into_os_string());
         for arg in [
             "cli_backend_smoke::backend_tests::agent_child_helper",

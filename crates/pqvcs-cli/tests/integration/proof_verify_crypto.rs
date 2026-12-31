@@ -377,10 +377,9 @@ fn proof_verify_refuses_tampered_warrant_device_signature() {
     assert!(ord.run_in_process(["init", "--no-git"]).status.success());
 
     let capture = ord.dir().join("agent-create.json");
-    let current_exe = std::env::current_exe().expect("current test binary");
-    let agent = ord
-        .command(["agent", "--name", "crypto-warrant-test", "--"])
-        .arg(&current_exe)
+    let mut cmd = ord.command(["agent", "--sandbox=off", "--name=crypto-warrant-test", "--"]);
+    let agent = cmd
+        .arg(std::env::current_exe().expect("current test binary"))
         .args([
             "--exact",
             "proof_verify_crypto::proof_verify_crypto_warrant_child_helper",

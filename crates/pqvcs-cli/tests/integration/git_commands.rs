@@ -169,10 +169,10 @@ fn save_moves_the_attached_sync_point_branch_instead_of_main() {
 
 fn agent_command_for_helper(ord: &OrdHarness, helper: &str, exit_code: &str) -> Command {
     let helper_binary = std::env::current_exe().unwrap();
-    let mut args: Vec<OsString> = ["agent", "--name", "idle", "--hours", "1", "--"]
-        .into_iter()
-        .map(OsString::from)
-        .collect();
+    let mut args = crate::git_common::agent_git_prefix_args(
+        "idle",
+        &["ORD_AGENT_CHILD_WORK", "ORD_AGENT_CHILD_EXIT"],
+    );
     args.push(helper_binary.into_os_string());
     for arg in [helper, "--exact", "--ignored", "--nocapture"] {
         args.push(OsString::from(arg));
@@ -343,10 +343,8 @@ fn agent_child_helper() {
 fn agent_imports_git_work_inside_and_at_end_as_the_agent_key() {
     let ord = colocated_repo("git-agent-import");
     let helper = std::env::current_exe().unwrap();
-    let mut args: Vec<OsString> = ["agent", "--name", "git import", "--hours", "1", "--"]
-        .into_iter()
-        .map(OsString::from)
-        .collect();
+    let mut args =
+        crate::git_common::agent_git_prefix_args("git import", &["ORD_AGENT_CHILD_WORK"]);
     args.push(helper.into());
     args.push(OsString::from("git_commands::agent_child_helper"));
     args.extend(["--exact", "--ignored", "--nocapture"].map(OsString::from));
