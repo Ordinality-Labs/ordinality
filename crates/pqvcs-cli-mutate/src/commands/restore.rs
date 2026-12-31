@@ -19,8 +19,10 @@ pub(crate) use pqvcs_cli_engine::commands::restore_paths::{
 
 use super::editor::resolve_editor_for_repo;
 use super::file_diff::hunk_select::{
-    build_candidates, materialize_selected_tree, prompt_select_hunks, HunkSelection, SelectedFile,
+    build_candidates, materialize_remaining_tree, materialize_selected_tree, prompt_select_hunks,
+    HunkSelection, SelectedFile,
 };
+use super::file_diff::hunk_spec::{render_selection_diff_preview, select_tree_hunks};
 
 use crate::commands::dry_run::{
     compute_wc_diff, render_dry_run_preview, run_dry_run, write_wc_diff_fields,
@@ -56,8 +58,14 @@ pub struct RestoreArgs {
     #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Interactively select individual diff hunks to restore.
-    #[arg(short = 'p', long = "patch")]
+    #[arg(short = 'p', long = "patch", conflicts_with = "hunks")]
     pub patch: bool,
+    /// Non-interactively select hunks to restore (`<path>:<indices>`, e.g. `src/lib.rs:1,3`).
+    #[arg(long = "hunk", value_name = "SPEC", action = clap::ArgAction::Append)]
+    pub hunks: Vec<String>,
+    /// Expected working-copy tree hash (or prefix); fails with refresh hint if stale.
+    #[arg(long = "expected-tree", value_name = "TREE")]
+    pub expected_tree: Option<String>,
     /// The paths to restore (default: every path).
     pub paths: Vec<PathBuf>,
 }
@@ -68,6 +76,7 @@ struct RestorePlan {
     resolved_paths: Vec<Vec<u8>>,
     source_label: String,
     dirty_stats: Vec<(ObjectId, TreeStats)>,
+    preview_diff: Option<String>,
 }
 
 /// Takes paths from another revision and checks them out.
@@ -247,7 +256,10 @@ fn restore_with_terminal_and_input(
             resolved_paths,
             source_label,
             dirty_stats: Vec::new(),
+            preview_diff: None,
         }
+    } else if !args.hunks.is_empty() {
+        plan_restore_hunks(&repo, &batch, &idx, &view, args, &paths, false)?
     } else {
         plan_restore(&repo, &batch, &idx, &view, args.from.as_deref(), &paths)?
     };
@@ -360,14 +372,26 @@ fn restore_dry_run(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError>
     run_dry_run(ctx, args.force, "ord restore", |state| {
         let paths = paths_for_repo(state.repo, ctx.work_dir(), &args.paths)?;
         let view = state.effective_view()?;
-        let plan = plan_restore(
-            state.repo,
-            state.overlay,
-            state.idx,
-            &view,
-            args.from.as_deref(),
-            &paths,
-        )?;
+        let plan = if !args.hunks.is_empty() {
+            plan_restore_hunks(
+                state.repo,
+                state.overlay,
+                state.idx,
+                &view,
+                args,
+                &paths,
+                true,
+            )?
+        } else {
+            plan_restore(
+                state.repo,
+                state.overlay,
+                state.idx,
+                &view,
+                args.from.as_deref(),
+                &paths,
+            )?
+        };
         if ctx.is_json() {
             let from_label = args.from.as_deref().unwrap_or(&plan.source_label);
             let wc_diff = compute_wc_diff(state.overlay, &plan.current.tree, &plan.target_tree)?;
@@ -381,6 +405,9 @@ fn restore_dry_run(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError>
                             arr.str(&String::from_utf8_lossy(p));
                         }
                     });
+                    if let Some(preview) = plan.preview_diff.as_deref() {
+                        obj.field_str("preview_diff", preview);
+                    }
                     write_wc_diff_fields(obj, &wc_diff);
                 });
             });
@@ -483,6 +510,65 @@ fn plan_restore(
         resolved_paths,
         source_label,
         dirty_stats,
+        preview_diff: None,
+    })
+}
+
+fn plan_restore_hunks(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    idx: &OpIndex,
+    view: &View,
+    args: &RestoreArgs,
+    paths: &[Vec<u8>],
+    dry_run: bool,
+) -> Result<RestorePlan, CliError> {
+    let active_wc = repo.workspace_working_copy(view)?;
+    let current = load_change(store, active_wc)?;
+    let (source_tree, source_label) =
+        resolve_restore_source(repo, store, idx, view, &current, args.from.as_deref())?;
+    let selection = select_tree_hunks(
+        store,
+        &source_tree,
+        &current.tree,
+        paths,
+        repo.config().name_folding(),
+        &args.hunks,
+        args.expected_tree.as_deref(),
+        "no hunks selected to restore",
+    )?;
+    let mut cache = TreeCache::new(store);
+    cache.load_local_stats(repo);
+    let target_tree = materialize_remaining_tree(
+        &mut cache,
+        store,
+        repo.config().hash,
+        &current.tree,
+        &selection,
+    )?;
+    let resolved_paths: Vec<Vec<u8>> = selection
+        .files
+        .iter()
+        .filter_map(|f| match f {
+            SelectedFile::TextHunks { path, accepted, .. } if !accepted.is_empty() => {
+                Some(path.clone())
+            }
+            SelectedFile::WholeFile {
+                path,
+                accepted: true,
+                ..
+            } => Some(path.clone()),
+            _ => None,
+        })
+        .collect();
+    let preview_diff = dry_run.then(|| render_selection_diff_preview(&selection));
+    Ok(RestorePlan {
+        current,
+        target_tree,
+        resolved_paths,
+        source_label,
+        dirty_stats: cache.take_dirty_stats(),
+        preview_diff,
     })
 }
 

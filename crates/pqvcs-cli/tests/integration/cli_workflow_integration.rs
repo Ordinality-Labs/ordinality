@@ -11,6 +11,7 @@ mod cli_apply;
 mod cli_apply_scoping;
 mod cli_bisect;
 mod cli_bisect_guard_status;
+mod cli_bisect_paths;
 #[cfg(unix)]
 mod cli_bisect_symlink;
 mod cli_branch_rename_track;
@@ -23,6 +24,7 @@ mod cli_evolog_html_export;
 mod cli_evolog_op;
 mod cli_evolog_op_presentation;
 mod cli_fix;
+mod cli_hunk_flags;
 mod cli_hunk_select;
 mod cli_inline_patches;
 mod cli_integrate;
