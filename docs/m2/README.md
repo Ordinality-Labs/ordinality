@@ -377,11 +377,21 @@ If there is nothing to save and `--allow-empty` was not given, the command recor
 ord: nothing to save
 ```
 
-### `ord restore [--from <revision>] [<path>...]`
+### `ord restore [--from <revision>] [-p | --patch] [--hunk <SPEC>...] [--expected-tree <TREE>] [-n | --dry-run] [-f | --force] [--json] [<path>...]`
 
-Takes paths from another revision and checks them out.
+Takes paths or selected diff hunks from another revision and checks them out.
 
-Without paths, it restores every path. With paths, it restores only those paths. Paths are relative to where you run the command. The default revision is `@-`, the parent of the working-copy change.
+Without paths or hunk selectors, it restores every path. With paths, it restores only those paths. Paths are relative to where you run the command. The default revision is `@-`, the parent of the working-copy change.
+
+Arguments and flags:
+
+- `--from <revision>`: revision to take files or hunks from (default `@-`, the parent).
+- `-p` / `--patch`: interactively select individual diff hunks to restore (conflicts with `--hunk`).
+- `--hunk <SPEC>`: non-interactively select hunks to restore (`<path>:<indices>`, for example `src/lib.rs:1,3`; repeatable; conflicts with `-p`/`--patch`).
+- `--expected-tree <TREE>`: expected working-copy tree hash (or prefix); fails with a refresh hint if the working copy is stale.
+- `-n` / `--dry-run`: preview what restore would change without modifying the repository or working copy.
+- `-f` / `--force`: allow restore during an active Git operation (overrides the Git-operation guard).
+- `--json`: emit a single `ordinality.cli.v1` JSON envelope (`"command":"restore"`, payload schema `pqvcs/restore/v1`).
 
 Revision names are:
 
