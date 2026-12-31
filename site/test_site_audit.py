@@ -293,6 +293,27 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any("narrow th:first-child percentage width" in e for e in errors), errors)
             self.assertTrue(any("stack .availability table rows with display: block" in e for e in errors), errors)
 
+    def test_rejects_missing_availability_table_link_styles(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site.css"
+            text = css.read_text(encoding="utf-8")
+            updated = (
+                text.replace(
+                    ".availability td a { color: var(--cobalt); text-decoration: underline; text-underline-offset: .2em }\n",
+                    "",
+                    1,
+                )
+                .replace(".availability td a:hover { color: var(--cobalt-hover) }\n", "", 1)
+                .replace(".availability td a code { color: inherit }\n", "", 1)
+            )
+            self.assertNotEqual(text, updated)
+            css.write_text(updated, encoding="utf-8")
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(any("missing .availability td a rule" in e for e in errors), errors)
+            self.assertTrue(any("missing .availability td a:hover rule" in e for e in errors), errors)
+            self.assertTrue(any("missing .availability td a code rule" in e for e in errors), errors)
+
     def test_rejects_unwrapped_switch_control(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
