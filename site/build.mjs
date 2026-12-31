@@ -335,6 +335,7 @@ function addStatic(path, type, content, urlMap) {
 }
 
 addStatic('/assets/tokens.css', 'text/css', read('../docs/prototypes/tokens.css'), assetUrls);
+addStatic('/assets/control-states.css', 'text/css', read('../docs/prototypes/control-states.css'), assetUrls);
 addStatic('/assets/site.css', 'text/css', read('site.css'), assetUrls);
 const siteJsSource = read('site.js');
 const fixturePlaceholder = '/*__CLI_FIXTURES__*/ {}';
