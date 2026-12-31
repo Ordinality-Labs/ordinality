@@ -1189,6 +1189,10 @@ function renderStandalonePrototype(fileName, id, title, description) {
   }
   mainHtml = rewriteStandaloneLinks(mainHtml);
 
+  const standaloneStyles =
+    `<link rel="stylesheet" href="./tokens.css">\n` +
+    `  <link rel="stylesheet" href="./control-states.css">\n` +
+    `  <style>\n${standaloneSiteCss}\n  </style>`;
   const parts = {
     id,
     nav,
@@ -1200,23 +1204,20 @@ function renderStandalonePrototype(fileName, id, title, description) {
     docs,
     walkthrough: 'index.html#working-copy',
     seoHead: '',
+    styles: standaloneStyles,
+    scripts: '',
     jsonld: '',
     main: mainHtml
   };
 
-  let html = layout.replace(/\{\{(\w+)\}\}/g, (_, key) => parts[key]);
+  let html = layout.replace(/\{\{(\w+)\}\}/g, (_, key) => {
+    if (!(key in parts)) {
+      throw new Error(`renderStandalonePrototype: missing layout placeholder {{${key}}}`);
+    }
+    return parts[key];
+  });
   html = html
     .replaceAll('/assets/ordinality-icon.svg', iconSvgDataUri)
-    .replace('<link rel="stylesheet" href="/assets/tokens.css">', '<link rel="stylesheet" href="./tokens.css">')
-    .replace(
-      '<link rel="stylesheet" href="/assets/control-states.css">',
-      '<link rel="stylesheet" href="./control-states.css">'
-    )
-    .replace(
-      '<link rel="stylesheet" href="/assets/site.css">',
-      `<style>\n${standaloneSiteCss}\n  </style>`
-    )
-    .replace(/\s*<script defer src="\/assets\/site\.js"><\/script>\n?/, '\n')
     .replace('<a class="skip" href="#main">Skip to content</a>', '<a class="skip skip-link" href="#main-content">Skip to content</a>')
     .replace('<a class="brand" href="/">', '<a class="brand" href="index.html#working-copy">')
     .replace('<main id="main" tabindex="-1">', '<main id="main-content" tabindex="-1">')
