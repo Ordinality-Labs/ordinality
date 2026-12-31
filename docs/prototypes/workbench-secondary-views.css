@@ -1,0 +1,449 @@
+/* Secondary-view interactive readouts & workflow controls.
+ * Loaded lazily with the workbench-views stylesheet chunk on /workbench/.
+ */
+
+/* ── 1. #offline-proofs Diagnostic JSON Viewer Density (1280x800 above-the-fold) ── */
+
+#view-offline-proofs aside.card .card-header {
+  padding: var(--space-2) var(--space-2-5);
+  gap: var(--space-1-5);
+}
+
+#view-offline-proofs aside.card .card-header .panel-heading {
+  font-size: var(--text-h2);
+}
+
+#view-offline-proofs aside.card .card-header #proof-create-toggle-btn {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+#view-offline-proofs aside.card .card-section {
+  padding: var(--space-1-5) var(--space-2-5);
+}
+
+#view-offline-proofs aside.card .card-footer {
+  padding: var(--space-1-5) var(--space-3);
+}
+
+#view-offline-proofs .diagnostic-banner {
+  gap: var(--space-1-5);
+  padding: var(--space-1) var(--space-2);
+  margin-bottom: var(--space-1-5);
+  line-height: 14px;
+}
+
+#view-offline-proofs .json-viewer {
+  padding: var(--space-1) var(--space-1-5);
+  font-size: var(--text-xs);
+  line-height: 13px;
+  max-height: 504px;
+  overflow-y: auto;
+}
+
+#view-offline-proofs .json-brace {
+  line-height: 12px;
+}
+
+#view-offline-proofs .json-field-btn {
+  padding: var(--space-0-5) var(--space-1-5);
+  margin: 0;
+  font-size: var(--text-xs);
+  line-height: 13px;
+}
+
+/* ── 2. #action-log Interactive Dry-Run Rows & Inspector Utilities ─────────────── */
+
+#view-action-log .dry-run-files {
+  gap: var(--space-1-5);
+}
+
+#view-action-log .dry-run-files li.dry-run-file-row {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: var(--space-0-5);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--hairline);
+  background-color: var(--panel);
+}
+
+#view-action-log .dry-run-files li.dry-run-file-row.is-active {
+  border-color: var(--cobalt-border);
+  background-color: var(--cobalt-tint);
+}
+
+#view-action-log .dry-run-file-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: var(--target-size-min, 24px);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-1-5);
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  text-align: left;
+  cursor: pointer;
+}
+
+#view-action-log .dry-run-file-btn:hover {
+  background-color: var(--surface-low);
+}
+
+#view-action-log .dry-run-file-row.is-active .dry-run-file-btn:hover {
+  background-color: var(--accent-hover-tint);
+}
+
+#view-action-log .dry-run-file-main {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-width: 0;
+  overflow: hidden;
+}
+
+#view-action-log .dry-run-file-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#view-action-log .dry-run-active-tag {
+  color: var(--cobalt);
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+#view-action-log .dry-run-row-hint {
+  color: var(--ink-muted);
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+#view-action-log .dry-run-jump-btn {
+  flex-shrink: 0;
+  min-height: var(--target-size-min, 24px);
+  padding: var(--space-0-5) var(--space-2);
+  margin-right: var(--space-0-5);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--cobalt-border);
+  background-color: var(--panel);
+  color: var(--cobalt);
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+#view-action-log .dry-run-jump-btn:hover {
+  background-color: var(--cobalt-tint);
+  border-color: var(--cobalt);
+}
+
+#view-action-log .dry-run-op {
+  min-width: 54px;
+  border-color: var(--cobalt-border);
+  background-color: var(--cobalt-tint);
+  flex-shrink: 0;
+}
+
+#view-action-log .dry-run-op-keep {
+  border-color: var(--ok-border);
+  background-color: var(--ok-tint);
+}
+
+#view-action-log .diff-card-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+#view-action-log .diff-toolbar {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding-left: var(--space-2);
+  border-left: 1px solid var(--hairline);
+}
+
+#view-action-log .diff-tool-btn {
+  min-height: var(--target-size-min, 24px);
+  padding: var(--space-0-5) var(--space-2);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--control-border);
+  background-color: var(--panel);
+  color: var(--ink-secondary);
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+#view-action-log .diff-tool-btn:hover {
+  background-color: var(--surface-low);
+  color: var(--ink);
+}
+
+#view-action-log .diff-tool-btn.is-active {
+  border-color: var(--cobalt);
+  background-color: var(--cobalt-tint);
+  color: var(--cobalt);
+  font-weight: 600;
+}
+
+#view-action-log .checklist-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+#view-action-log .checklist-verified-bar {
+  margin-top: var(--space-2);
+  padding: var(--space-1-5) var(--space-2);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--ok-border);
+  background-color: var(--ok-tint);
+  color: var(--ok);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+#view-action-log .checklist-verified-bar.is-refused {
+  border-color: var(--del-num);
+  background-color: var(--del-bg);
+  color: var(--del-fg);
+}
+
+#view-action-log .checklist-verified-bar.is-incomplete {
+  border-color: var(--warn-border);
+  background-color: var(--warn-tint);
+  color: var(--warn);
+}
+
+/* ── 3. #key-trust-blame Manifest Toolbar ────────────────────────────────────── */
+
+.manifest-toolbar {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-wrap: wrap;
+}
+
+.manifest-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.manifest-status-text {
+  font-size: var(--text-xs);
+  color: var(--cobalt);
+  font-weight: 500;
+}
+
+.manifest-preview-pre {
+  padding: var(--space-1-5) var(--space-2);
+  line-height: 14px;
+  max-height: 54px;
+}
+
+/* ── 4. Agent Guardrails: Review Hunks, Watch Stream, Checkpoints ────────────── */
+
+.agent-mode-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.agent-hunk-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.agent-hunk-triage-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-1-5) var(--space-2-5);
+  background: var(--surface-subtle);
+  border-bottom: 1px solid var(--border);
+}
+
+.agent-hunk-triage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+.agent-hunk-status-text {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--ink-muted);
+}
+
+.agent-hunk-card.is-dropped .unified-diff-box {
+  opacity: 0.6;
+}
+
+.agent-watch-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+
+.agent-watch-status {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--ink-muted);
+}
+
+.agent-watch-stream {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.agent-watch-event {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1-5);
+  padding: var(--space-1-5) var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  font-size: var(--text-xs);
+}
+
+.agent-checkpoints-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+
+.agent-checkpoint-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+}
+
+.agent-checkpoint-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1-5);
+  padding: var(--space-1-5) var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+}
+
+.agent-checkpoint-label {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--ink);
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-checkpoint-row .btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* ── 5. Rehearsal Matrix: Synthesized Merge Plan Preview ─────────────────────── */
+
+#view-rehearsal-matrix .action-row-end,
+#view-rehearsal-matrix .rehearsal-actions {
+  flex-wrap: wrap;
+}
+
+#rehearsal-synthesize-plan-btn {
+  white-space: nowrap;
+}
+
+.rehearsal-plan-box {
+  margin-top: var(--space-2);
+  padding: var(--space-2) var(--space-2-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+}
+
+.rehearsal-plan-box[hidden] {
+  display: none;
+}
+
+.rehearsal-plan-steps {
+  margin: var(--space-1-5) 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-xs);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+}
+
+/* ── 6. Op Diff & Evolog: Revision Actions Strip ─────────────────────────────── */
+
+.opdiff-rev-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+/* ── 7. Offline Proofs: Create Proof Form ────────────────────────────────────── */
+
+.proof-create-form {
+  margin-top: var(--space-2);
+  padding: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+}
+
+.proof-create-form[hidden] {
+  display: none;
+}

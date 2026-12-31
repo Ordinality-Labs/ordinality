@@ -4,7 +4,6 @@ use std::fmt::Write as _;
 use std::io;
 use std::path::PathBuf;
 
-use clap::{Args, Subcommand};
 use pqvcs_kernel::regular_file::{self, BoundedFile};
 use pqvcs_wire_proofs::change_proof::{
     self, ProofEnvelope, ProofRecord, RecordKind, PCC_MAX_BYTES,
@@ -17,7 +16,7 @@ use crate::term::Style;
 use crate::CliError;
 
 /// Create, warrant, verify, protect, or show proof bundles.
-#[derive(Debug, Subcommand)]
+#[derive(Debug)]
 pub enum ProofCommand {
     /// Create a proof-carrying change from the working copy.
     Create(super::proof_create::ProofCreateArgs),
@@ -32,7 +31,7 @@ pub enum ProofCommand {
 }
 
 /// Arguments of `ord proof show`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct ShowArgs {
     /// Canonical `.ocp` proof bundle to inspect.
     pub path: PathBuf,
@@ -382,6 +381,104 @@ fn render_styled(envelope: &ProofEnvelope, style: Style) -> String {
     }
 
     out
+}
+
+impl clap::Subcommand for ProofCommand {
+    fn augment_subcommands(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.subcommand(
+            <super::proof_create::ProofCreateArgs as clap::Args>::augment_args(
+                clap::Command::new("create")
+                    .about("Create a proof-carrying change from the working copy"),
+            ),
+        );
+        cmd = cmd.subcommand(
+            <super::proof_create::ProofWarrantArgs as clap::Args>::augment_args(
+                clap::Command::new("warrant")
+                    .about("Issue a device-signed agent change warrant for an active agent run"),
+            ),
+        );
+        cmd = cmd.subcommand(<super::proof_verify::ProofVerifyArgs as clap::Args>::augment_args(clap::Command::new("verify").about("Verify one portable proof bundle offline (with optional local `--repo` or `--object-root` lookups)")));
+        cmd = cmd.subcommand(
+            <super::proof_protect::ProofProtectArgs as clap::Args>::augment_args(
+                clap::Command::new("protect")
+                    .about("Compose a protected proof from explicit local evidence"),
+            ),
+        );
+        cmd = cmd.subcommand(<ShowArgs as clap::Args>::augment_args(
+            clap::Command::new("show")
+                .about("Show IDs and producer-reported evidence without verifying acceptance"),
+        ));
+        cmd
+    }
+
+    fn augment_subcommands_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_subcommands(cmd)
+    }
+
+    fn has_subcommand(name: &str) -> bool {
+        matches!(name, "create" | "warrant" | "verify" | "protect" | "show")
+    }
+}
+
+impl clap::FromArgMatches for ProofCommand {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        let Some((name, mut sub_matches)) = matches.remove_subcommand() else {
+            return Err(pqvcs_cli_runtime::cli_args::missing_subcommand());
+        };
+        let _ = &mut sub_matches;
+        match name.as_str() {
+            "create" => Ok(Self::Create(<super::proof_create::ProofCreateArgs as clap::FromArgMatches>::from_arg_matches_mut(&mut sub_matches)?)),
+            "warrant" => Ok(Self::Warrant(<super::proof_create::ProofWarrantArgs as clap::FromArgMatches>::from_arg_matches_mut(&mut sub_matches)?)),
+            "verify" => Ok(Self::Verify(<super::proof_verify::ProofVerifyArgs as clap::FromArgMatches>::from_arg_matches_mut(&mut sub_matches)?)),
+            "protect" => Ok(Self::Protect(<super::proof_protect::ProofProtectArgs as clap::FromArgMatches>::from_arg_matches_mut(&mut sub_matches)?)),
+            "show" => Ok(Self::Show(<ShowArgs as clap::FromArgMatches>::from_arg_matches_mut(&mut sub_matches)?)),
+            _ => Err(pqvcs_cli_runtime::cli_args::unknown_subcommand(&name)),
+        }
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Args for ShowArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::path("path")
+                .required(true)
+                .value_name("PATH")
+                .help("Canonical `.ocp` proof bundle to inspect"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for ShowArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            path: pqvcs_cli_runtime::cli_args::take_req(matches, "path")?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

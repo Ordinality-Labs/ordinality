@@ -317,7 +317,7 @@
   }
 
   function syncDrawerTopOffset() {
-    var header = document.querySelector('header.topbar');
+    var header = document.querySelector('header.topbar, .workbench-subbar.unified-header');
     if (header) {
       var rect = header.getBoundingClientRect();
       if (rect.height > 0) {
@@ -330,6 +330,32 @@
         document.documentElement.style.setProperty(
           '--doctor-drawer-top',
           Math.round(rect.bottom) + 'px'
+        );
+      }
+      return;
+    }
+
+    var masthead = document.querySelector('header.masthead');
+    var subbar = document.querySelector('.workbench-subbar');
+    if (masthead || subbar) {
+      var mastRect = masthead ? masthead.getBoundingClientRect() : null;
+      var subRect = subbar ? subbar.getBoundingClientRect() : null;
+      if (mastRect && mastRect.height > 0) {
+        document.documentElement.style.setProperty(
+          '--shell-header-h',
+          Math.ceil(mastRect.height) + 'px'
+        );
+      }
+      var isDesktop =
+        typeof global.matchMedia === 'function' &&
+        global.matchMedia('(min-width: 961px)').matches;
+      var mastBottom = mastRect ? Math.round(mastRect.bottom) : 0;
+      var subBottom = subRect ? Math.round(subRect.bottom) : 0;
+      var drawerTop = isDesktop ? mastBottom : Math.max(mastBottom, subBottom);
+      if (drawerTop > 0) {
+        document.documentElement.style.setProperty(
+          '--doctor-drawer-top',
+          drawerTop + 'px'
         );
       }
     }
@@ -419,11 +445,18 @@
       global.addEventListener('hashchange', syncDrawerTopOffset);
     }
     var headerEl = document.querySelector('header.topbar');
-    if (headerEl && typeof global.ResizeObserver === 'function') {
+    if (typeof global.ResizeObserver === 'function') {
       var headerObserver = new global.ResizeObserver(function () {
         syncDrawerTopOffset();
       });
-      headerObserver.observe(headerEl);
+      if (headerEl) {
+        headerObserver.observe(headerEl);
+      } else {
+        var mastheadEl = document.querySelector('header.masthead');
+        var subbarEl = document.querySelector('.workbench-subbar');
+        if (mastheadEl) headerObserver.observe(mastheadEl);
+        if (subbarEl) headerObserver.observe(subbarEl);
+      }
     }
   }
 

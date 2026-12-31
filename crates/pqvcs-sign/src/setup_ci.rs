@@ -9,7 +9,6 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-use clap::Args;
 use pqvcs_kernel::crypto::{KeyPair, Profile, SecretText};
 
 use crate::display::escape;
@@ -24,38 +23,26 @@ use crate::version::interim_key_note;
 pub const DEFAULT_SECRET_NAME: &str = "PQVCS_SIGNING_KEY";
 
 /// Flags for `pqvcs-sign setup-ci`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct SetupCiArgs {
     /// The GitHub repository, as owner/name.
-    #[arg(long, value_name = "OWNER/NAME", value_parser = parse_repo)]
     pub repo: String,
     /// The Actions secret's name (default PQVCS_SIGNING_KEY).
-    #[arg(long, value_name = "N", value_parser = parse_secret_name)]
     pub secret_name: Option<String>,
     /// The new key's profile (default: default).
-    #[arg(long, value_enum, value_name = "P")]
     pub profile: Option<ProfileArg>,
     /// Replace an existing secret of the same name. Destroys the old key for good.
-    #[arg(long)]
     pub replace: bool,
     /// Print the secret to standard output instead of running gh.
-    #[arg(long, conflicts_with_all = ["json", "quiet"])]
     pub print_secret: bool,
 }
 
 /// Flags for `pqvcs-sign keygen`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct KeygenArgs {
     /// The new key file. Must not exist.
-    #[arg(
-        short = 'o',
-        long = "output",
-        visible_alias = "out",
-        value_name = "PATH"
-    )]
     pub out: PathBuf,
     /// The new key's profile (default: default).
-    #[arg(long, value_enum, value_name = "P")]
     pub profile: Option<ProfileArg>,
 }
 
@@ -372,4 +359,112 @@ fn gh_set_secret(name: &str, repo: &str, text: &SecretText) -> Result<(), ToolEr
         return Err(gh_failed("gh secret set", out.status, &stderr));
     }
     written.map_err(|e| ToolError::Gh(format!("could not send the secret to gh: {e}")))
+}
+
+impl clap::Args for SetupCiArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            clap::Arg::new("repo")
+                .value_parser(clap::builder::ValueParser::new(parse_repo))
+                .long("repo")
+                .required(true)
+                .value_name("OWNER/NAME")
+                .help("The GitHub repository, as owner/name"),
+        );
+        cmd = cmd.arg(
+            clap::Arg::new("secret_name")
+                .value_parser(clap::builder::ValueParser::new(parse_secret_name))
+                .long("secret-name")
+                .value_name("N")
+                .help("The Actions secret's name (default PQVCS_SIGNING_KEY)"),
+        );
+        cmd = cmd.arg(
+            crate::cli::args_helper::value_enum::<ProfileArg>("profile")
+                .long("profile")
+                .value_name("P")
+                .help("The new key's profile (default: default)"),
+        );
+        cmd = cmd.arg(
+            crate::cli::args_helper::flag("replace")
+                .long("replace")
+                .help("Replace an existing secret of the same name. Destroys the old key for good"),
+        );
+        cmd = cmd.arg(
+            crate::cli::args_helper::flag("print_secret")
+                .long("print-secret")
+                .conflicts_with_all(["json", "quiet"])
+                .help("Print the secret to standard output instead of running gh"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for SetupCiArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            repo: crate::cli::args_helper::take_req(matches, "repo")?,
+            secret_name: crate::cli::args_helper::take_opt(matches, "secret_name")?,
+            profile: crate::cli::args_helper::take_opt(matches, "profile")?,
+            replace: crate::cli::args_helper::take_flag(matches, "replace"),
+            print_secret: crate::cli::args_helper::take_flag(matches, "print_secret"),
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Args for KeygenArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            crate::cli::args_helper::path("out")
+                .short('o')
+                .long("output")
+                .required(true)
+                .value_name("PATH")
+                .visible_alias("out")
+                .help("The new key file. Must not exist"),
+        );
+        cmd = cmd.arg(
+            crate::cli::args_helper::value_enum::<ProfileArg>("profile")
+                .long("profile")
+                .value_name("P")
+                .help("The new key's profile (default: default)"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for KeygenArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            out: crate::cli::args_helper::take_req(matches, "out")?,
+            profile: crate::cli::args_helper::take_opt(matches, "profile")?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }

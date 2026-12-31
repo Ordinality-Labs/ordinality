@@ -221,9 +221,12 @@ if (byId('workflow-sandbox')) {
   const step4Badge = byId('wf-step4-badge');
   const proofCard = byId('wf-proof-card');
   const proofChanged = byId('wf-proof-changed');
+  const proofSig = byId('wf-proof-sig');
   const proofIntact = byId('wf-proof-intact');
   const proofVerdict = byId('wf-proof-verdict');
-  const proofToggles = [...document.querySelectorAll('#wf-proof-card .proof-toggle')];
+  const proofJson = byId('wf-proof-json');
+  const proofToggles = [...document.querySelectorAll('#wf-proof-card [data-proof-mode]')];
+  const proofProfileToggles = [...document.querySelectorAll('#wf-proof-card [data-proof-profile]')];
   const tablist = document.querySelector('[data-sandbox-tabs="workflow"]');
 
   let currentStep = 3;
@@ -231,11 +234,77 @@ if (byId('workflow-sandbox')) {
   let undoApplied = false;
   let proofVerified = false;
   let proofMode = 'valid';
+  let proofProfile = 'composite';
+
+  const proofProfiles = {
+    composite: {
+      label: 'ML-DSA-87 + ECDSA P-384',
+      id: 'composite-mldsa87-p384'
+    },
+    strict: {
+      label: 'ML-DSA-87 (Strict)',
+      id: 'mldsa87-strict'
+    }
+  };
+
+  function buildProofEnvelope() {
+    const profile = proofProfiles[proofProfile] || proofProfiles.composite;
+    if (proofMode === 'tamper') {
+      return {
+        schema: 'ordinality.cli.v1',
+        command: 'proof verify',
+        ok: false,
+        error: {
+          kind: 'DIGEST_MISMATCH',
+          message: 'The recorded tree digest does not match the signed proof bundle.',
+          bundle: 'change.ocp',
+          signature_profile: profile.id,
+          verified_offline: false
+        }
+      };
+    }
+    if (proofMode === 'scope') {
+      return {
+        schema: 'ordinality.cli.v1',
+        command: 'proof verify',
+        ok: false,
+        error: {
+          kind: 'SCOPE_VIOLATION',
+          message: 'The recorded edit touched toolbar/Export.tsx outside the granted charts/** warrant.',
+          bundle: 'change.ocp',
+          signature_profile: profile.id,
+          expected_scope: 'charts/**',
+          verified_offline: false
+        }
+      };
+    }
+    return {
+      schema: 'ordinality.cli.v1',
+      command: 'proof verify',
+      ok: true,
+      data: {
+        accepted: true,
+        code: 'OK',
+        bundle: 'change.ocp',
+        signature_profile: profile.id,
+        run_id: '8f2a',
+        scope_match: true,
+        verified_offline: true
+      }
+    };
+  }
 
   function renderProofCard() {
+    const profile = proofProfiles[proofProfile] || proofProfiles.composite;
     proofToggles.forEach(btn => {
       btn.setAttribute('aria-pressed', String(btn.dataset.proofMode === proofMode));
     });
+    proofProfileToggles.forEach(btn => {
+      btn.setAttribute('aria-pressed', String(btn.dataset.proofProfile === proofProfile));
+    });
+    if (proofSig) {
+      proofSig.textContent = profile.label;
+    }
     if (proofCard) {
       proofCard.classList.toggle('is-error', proofMode !== 'valid');
       proofCard.classList.toggle('is-pending', proofMode === 'valid' && !proofVerified);
@@ -264,6 +333,9 @@ if (byId('workflow-sandbox')) {
           ? '<b>&#10003; Verified (<code>accepted: true</code>, <code>code: "OK"</code>)</b> The recorded edit was within the agent&rsquo;s permission.'
           : '<b>Pending offline verification</b> Click <code>Verify change.ocp</code> to check signatures and permission scope offline.';
       }
+    }
+    if (proofJson) {
+      proofJson.textContent = JSON.stringify(buildProofEnvelope(), null, 2);
     }
     const verifiedValid = proofVerified && proofMode === 'valid';
     for (const btn of verifyProofBtns) {
@@ -358,14 +430,15 @@ if (byId('workflow-sandbox')) {
       head.className = 'lens-head';
       head.textContent = 'Offline Proof Inspector · change.ocp';
       lensPanel.append(head);
+      const profile = proofProfiles[proofProfile] || proofProfiles.composite;
       const changedLine = proofMode === 'scope'
         ? 'Changed paths: charts/Sales.tsx, toolbar/Export.tsx (run 8f2a)'
         : 'Changed paths: charts/Sales.tsx (run 8f2a)';
       const sigLine = proofMode === 'tamper'
-        ? 'Signature:     ML-DSA-87 + ECDSA P-384 · SHA-384 tree MISMATCH'
+        ? `Signature:     ${profile.label} · SHA-384 tree MISMATCH`
         : proofMode === 'valid' && !proofVerified
-          ? 'Signature:     ML-DSA-87 + ECDSA P-384 · pending offline check'
-          : 'Signature:     ML-DSA-87 + ECDSA P-384 · SHA-384 tree PASS';
+          ? `Signature:     ${profile.label} · pending offline check`
+          : `Signature:     ${profile.label} · SHA-384 tree PASS`;
       const verdictLine = proofMode === 'tamper'
         ? 'Verdict:       accepted: false · code: "ERR_PCC_DIGEST_MISMATCH"'
         : proofMode === 'scope'
@@ -443,6 +516,13 @@ if (byId('workflow-sandbox')) {
   proofToggles.forEach(btn => {
     btn.addEventListener('click', () => {
       proofMode = btn.dataset.proofMode || 'valid';
+      renderWorkflow();
+    });
+  });
+
+  proofProfileToggles.forEach(btn => {
+    btn.addEventListener('click', () => {
+      proofProfile = btn.dataset.proofProfile || 'composite';
       renderWorkflow();
     });
   });
@@ -947,7 +1027,7 @@ if (byId('commands')) {
         return {
           status: latestProof.protected ? `protected · ${latestProof.file}` : 'read-only · help',
           diff: execute
-            ? `ord proof protect ${latestProof.file} --output ${outputPath}\nWrapped ${latestProof.file} (${latestProof.id}) as policy-checked protected v2 proof.\nLocal-only composition complete (0 network calls).`
+            ? `ord proof protect ${latestProof.file} --descriptor policy.json --reconciliation witness.json --evaluation-time 1735689600000 --trust-anchors signers --output ${outputPath}\nWrapped ${latestProof.file} (${latestProof.id}) as policy-checked protected v2 proof.\nLocal-only composition complete (0 network calls).`
             : cliFixtures['proof-protect'].diff,
           json: {
             schema: 'ordinality.cli.v1',
@@ -1345,6 +1425,7 @@ for (const probeBtn of document.querySelectorAll('.capability-probe[data-probe-c
   }
 }
 
+/* @status-only-start */
 if (byId('status-profile-controls')) {
   const platformBtns = [...document.querySelectorAll('[data-status-platform]')];
   const profileBtns = [...document.querySelectorAll('[data-status-profile]')];
@@ -1405,6 +1486,7 @@ if (byId('status-profile-controls')) {
   }
   renderStatusProfile();
 }
+/* @status-only-end */
 
 for (const button of document.querySelectorAll('.copy')) {
   const targetId = button.dataset.copyTarget;

@@ -4,7 +4,6 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use clap::Args;
 use pqvcs_cli_engine::commands::workspace::{
     create_workspace, remove_workspace, CreateWorkspaceOptions, RemoveWorkspaceOptions,
 };
@@ -38,25 +37,19 @@ const PR_WORKSPACES_DIR: &str = "pr-workspaces";
 const MAX_ISOLATED_SUFFIX: u32 = 1000;
 
 /// Arguments of `ord pr checkout`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct PrCheckoutArgs {
     /// Pull request or merge request number.
-    #[arg(value_name = "NUMBER")]
     pub number: u64,
     /// Check out the pull request into a secondary workspace at PATH (linked Git worktree).
-    #[arg(long, value_name = "PATH", conflicts_with = "isolated")]
     pub workspace: Option<PathBuf>,
     /// Check out the pull request into a managed isolated workspace under `.ord/pr-workspaces/<name>`.
-    #[arg(long, conflicts_with = "workspace")]
     pub isolated: bool,
     /// Allow in-place checkout even when the active working copy has unsaved edits.
-    #[arg(long)]
     pub force: bool,
     /// Print the planned forge command without contacting the network or mutating local state.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Shared forge overrides.
-    #[command(flatten)]
     pub overrides: ForgeOverrideArgs,
 }
 
@@ -425,4 +418,70 @@ fn sync_colocated_after_checkout(
         GitUnavailablePolicy::Fail,
     )?;
     Ok(true)
+}
+
+impl clap::Args for PrCheckoutArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::u64_arg("number")
+                .required(true)
+                .value_name("NUMBER")
+                .help("Pull request or merge request number"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::path("workspace")
+                .long("workspace")
+                .value_name("PATH")
+                .conflicts_with("isolated")
+                .help("Check out the pull request into a secondary workspace at PATH (linked Git worktree)"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("isolated")
+                .long("isolated")
+                .conflicts_with("workspace")
+                .help("Check out the pull request into a managed isolated workspace under `.ord/pr-workspaces/<name>`"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("force")
+                .long("force")
+                .help(
+                    "Allow in-place checkout even when the active working copy has unsaved edits",
+                ),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("dry_run")
+                .short('n')
+                .long("dry-run")
+                .help("Print the planned forge command without contacting the network or mutating local state"),
+        );
+        cmd = <ForgeOverrideArgs as clap::Args>::augment_args(cmd);
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for PrCheckoutArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            number: pqvcs_cli_runtime::cli_args::take_req(matches, "number")?,
+            workspace: pqvcs_cli_runtime::cli_args::take_opt(matches, "workspace")?,
+            isolated: pqvcs_cli_runtime::cli_args::take_flag(matches, "isolated"),
+            force: pqvcs_cli_runtime::cli_args::take_flag(matches, "force"),
+            dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
+            overrides: <ForgeOverrideArgs as clap::FromArgMatches>::from_arg_matches_mut(matches)?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }

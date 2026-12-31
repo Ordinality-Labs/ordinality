@@ -127,6 +127,27 @@ def _last_clipboard_write(page: Page) -> str:
     return str(writes[-1])
 
 
+def _wait_for_lazy_view(
+    page: Page,
+    view_id: str,
+    chunks: tuple[str, ...],
+    styles: tuple[str, ...] = ("workbench-views",),
+    ready_selector: str | None = None,
+) -> None:
+    page.wait_for_selector(f"#view-{view_id}.is-active")
+    page.wait_for_function(
+        """({ chunks, styles }) => {
+            const loader = window.OrdWorkbenchLoader;
+            if (!loader) return false;
+            return chunks.every((c) => loader.isLoaded(c)) &&
+                styles.every((s) => typeof loader.isStyleLoaded !== 'function' || loader.isStyleLoaded(s));
+        }""",
+        arg={"chunks": list(chunks), "styles": list(styles)},
+    )
+    if ready_selector:
+        page.wait_for_selector(ready_selector)
+
+
 def _verify_fresh_load_copy_controls(page: Page, base_url: str) -> None:
     page_errors: list[str] = []
     page.on("pageerror", lambda err: page_errors.append(str(err)))
@@ -138,7 +159,13 @@ def _verify_fresh_load_copy_controls(page: Page, base_url: str) -> None:
 
     # 1 & 2. Rehearsal Matrix: Copy ord Command + Copy JSON
     page.goto(f"{base_url}/workbench/#rehearsal-matrix", wait_until="load")
-    page.wait_for_selector("#view-rehearsal-matrix.is-active")
+    _wait_for_lazy_view(
+        page,
+        "rehearsal-matrix",
+        ("view-rehearsal-matrix", "workbench-extensions"),
+        ("workbench-views", "workbench-agent-rehearsal"),
+        ready_selector="#view-rehearsal-matrix.is-active #rehearsal-matrix-table [data-rehearse-pair]",
+    )
 
     page.click("#rehearsal-copy-cmd-btn")
     page.wait_for_function(
@@ -156,7 +183,7 @@ def _verify_fresh_load_copy_controls(page: Page, base_url: str) -> None:
 
     # 3 & 4. Action Log: Copy diff + Export patch
     page.goto(f"{base_url}/workbench/#action-log", wait_until="load")
-    page.wait_for_selector("#view-action-log.is-active")
+    _wait_for_lazy_view(page, "action-log", ("proof-eval", "view-action-log"))
 
     page.click("#al-diff-copy-btn")
     page.wait_for_function(
@@ -172,7 +199,7 @@ def _verify_fresh_load_copy_controls(page: Page, base_url: str) -> None:
 
     # 5. Conflict Resolver: Copy PCC Bundle ID
     page.goto(f"{base_url}/workbench/#conflict-resolver", wait_until="load")
-    page.wait_for_selector("#view-conflict-resolver.is-active")
+    _wait_for_lazy_view(page, "conflict-resolver", ("proof-eval", "view-conflict-resolver"))
     page.click("#resolver-copy-bundle-btn")
     page.wait_for_function(
         "() => (document.getElementById('resolver-copy-bundle-btn')?.textContent || '').trim() === 'Copied'"

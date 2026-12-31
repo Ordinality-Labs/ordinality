@@ -3,7 +3,6 @@
 
 use std::fmt::Write as _;
 
-use clap::Args;
 use pqvcs_cli_engine::commands::diff_core::render::{render_unified_patch_styled, PatchRenderMode};
 
 use super::render::{escape_command, style_pr_id, style_refs_left, style_state_badge};
@@ -19,128 +18,96 @@ use crate::forge::{
 use crate::json;
 
 /// Arguments of `ord pr edit`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct PrEditArgs {
     /// Pull request or merge request number (inferred from current branch when omitted).
-    #[arg(value_name = "NUMBER")]
     pub number: Option<u64>,
     /// Update the request title.
-    #[arg(short = 't', long, value_name = "TITLE")]
     pub title: Option<String>,
     /// Update the request description body.
-    #[arg(short = 'b', long, value_name = "BODY")]
     pub body: Option<String>,
     /// Update the target / base branch.
-    #[arg(long, value_name = "BRANCH")]
     pub base: Option<String>,
     /// Add one or more labels.
-    #[arg(long = "add-label", alias = "label", value_name = "LABEL")]
     pub add_labels: Vec<String>,
     /// Remove one or more labels.
-    #[arg(long = "remove-label", value_name = "LABEL")]
     pub remove_labels: Vec<String>,
     /// Add one or more reviewers.
-    #[arg(long = "add-reviewer", alias = "reviewer", value_name = "USER")]
     pub add_reviewers: Vec<String>,
     /// Remove one or more reviewers.
-    #[arg(long = "remove-reviewer", value_name = "USER")]
     pub remove_reviewers: Vec<String>,
     /// Add one or more assignees.
-    #[arg(long = "add-assignee", alias = "assignee", value_name = "USER")]
     pub add_assignees: Vec<String>,
     /// Remove one or more assignees.
-    #[arg(long = "remove-assignee", value_name = "USER")]
     pub remove_assignees: Vec<String>,
     /// Update the milestone.
-    #[arg(short = 'm', long = "milestone", value_name = "MILESTONE")]
     pub milestone: Option<String>,
     /// Open in the web browser.
-    #[arg(short = 'w', long)]
     pub web: bool,
     /// Print the planned forge command without contacting the network.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Shared forge overrides.
-    #[command(flatten)]
     pub overrides: ForgeOverrideArgs,
 }
 
 /// Arguments of `ord pr close`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct PrCloseArgs {
     /// Pull request or merge request number (inferred from current branch when omitted).
-    #[arg(value_name = "NUMBER")]
     pub number: Option<u64>,
     /// Optional closing comment.
-    #[arg(short = 'c', long, value_name = "TEXT")]
     pub comment: Option<String>,
     /// Delete the source/head branch after closing.
-    #[arg(long)]
     pub delete_branch: bool,
     /// Print the planned forge command without contacting the network.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Shared forge overrides.
-    #[command(flatten)]
     pub overrides: ForgeOverrideArgs,
 }
 
 /// Arguments of `ord pr reopen`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct PrReopenArgs {
     /// Pull request or merge request number (inferred from current branch when omitted).
-    #[arg(value_name = "NUMBER")]
     pub number: Option<u64>,
     /// Optional comment when reopening.
-    #[arg(short = 'c', long, value_name = "TEXT")]
     pub comment: Option<String>,
     /// Print the planned forge command without contacting the network.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Shared forge overrides.
-    #[command(flatten)]
     pub overrides: ForgeOverrideArgs,
 }
 
 /// Arguments of `ord pr ready`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct PrReadyArgs {
     /// Pull request or merge request number (inferred from current branch when omitted).
-    #[arg(value_name = "NUMBER")]
     pub number: Option<u64>,
     /// Convert the request back to draft instead of marking it ready.
-    #[arg(long)]
     pub undo: bool,
     /// Print the planned forge command without contacting the network.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Shared forge overrides.
-    #[command(flatten)]
     pub overrides: ForgeOverrideArgs,
 }
 
 /// Arguments of standalone `ord pr diff`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct PrDiffArgs {
     /// Pull request or merge request number (inferred from current branch when omitted).
-    #[arg(value_name = "NUMBER")]
     pub number: Option<u64>,
     /// Shared forge overrides.
-    #[command(flatten)]
     pub overrides: ForgeOverrideArgs,
 }
 
 /// Arguments of `ord pr status`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct PrStatusArgs {
     /// Show the local branch stack in bottom-to-top order with PR state, CI checks, and reviews.
-    #[arg(long)]
     pub stack: bool,
     /// Override the trunk / base branch for `--stack` (defaults to remote trunk or `main`).
-    #[arg(long, value_name = "BRANCH", requires = "stack")]
     pub base: Option<String>,
     /// Shared forge overrides.
-    #[command(flatten)]
     pub overrides: ForgeOverrideArgs,
 }
 
@@ -625,3 +592,5 @@ pub(super) fn status(args: &PrStatusArgs, ctx: &RunContext) -> Result<(), CliErr
         ctx.print_human(&out)
     }
 }
+
+mod cli_args;
