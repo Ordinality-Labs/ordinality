@@ -209,3 +209,164 @@ fn lazy_stale_checkpoint_tail_overlay_handles_normal_and_undo_tails() {
     assert_eq!(ro_undo.recent_ops(6), expected_undo_recent);
     assert!(ro_undo.is_full_index_loaded());
 }
+
+#[test]
+fn read_only_commands_and_git_mapping_and_revset_stay_lazy_in_non_git_and_colocated_repos() {
+    use pqvcs_cli::git::mapping;
+    use pqvcs_cli::repo::{LockMode, Repo};
+    use pqvcs_cli::revset;
+    use pqvcs_cli_test_support::{assert_ok, OrdHarness};
+
+    let git_in = |dir: &std::path::Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "Test User")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test User")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .output()
+            .expect("spawn git");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    // 1. Non-Git repository: log -n 1, status --no-snapshot, show, file list -r main
+    let nongit = OrdHarness::shared("lazy-ro-non-git");
+    assert_ok(
+        &nongit.run_in_process(["init", "--no-git"]),
+        "init --no-git",
+    );
+    for i in 1..=6 {
+        std::fs::write(nongit.work().join("f.txt"), format!("non-git {i}\n")).unwrap();
+        assert_ok(
+            &nongit.run_in_process(["save", "-m", &format!("save {i}")]),
+            "save",
+        );
+    }
+
+    for args in [
+        &["log", "-n", "1"][..],
+        &["status", "--no-snapshot"][..],
+        &["show"][..],
+        &["file", "list", "-r", "main"][..],
+    ] {
+        let before = OpIndex::thread_full_index_load_count();
+        assert_ok(&nongit.run_in_process(args), &format!("non-git {args:?}"));
+        assert_eq!(
+            OpIndex::thread_full_index_load_count(),
+            before,
+            "non-git `ord {}` must not hydrate full OpIndex",
+            args.join(" ")
+        );
+    }
+
+    // 2. Colocated Git repository with a remote-tracking branch `origin/main`
+    let colocated = OrdHarness::shared("lazy-ro-colocated-git");
+    let colocated_work = colocated.work();
+    let remote_bare = colocated_work.parent().unwrap().join("origin.git");
+    std::fs::create_dir_all(&remote_bare).unwrap();
+    git_in(&remote_bare, &["init", "--bare"]);
+    git_in(&colocated_work, &["init", "-b", "main"]);
+    git_in(
+        &colocated_work,
+        &["remote", "add", "origin", remote_bare.to_str().unwrap()],
+    );
+    std::fs::write(colocated_work.join("f.txt"), b"git commit 1\n").unwrap();
+    git_in(&colocated_work, &["add", "f.txt"]);
+    git_in(&colocated_work, &["commit", "-m", "git commit 1"]);
+    git_in(&colocated_work, &["push", "-u", "origin", "main"]);
+
+    assert_ok(&colocated.run_in_process(["init"]), "colocated init");
+    for i in 1..=3 {
+        std::fs::write(colocated.work().join("f.txt"), format!("ord save {i}\n")).unwrap();
+        assert_ok(
+            &colocated.run_in_process(["save", "-m", &format!("ord save {i}")]),
+            "colocated save",
+        );
+    }
+    // Warm mapping-cache to match the latest export sync point.
+    assert_ok(&colocated.run_in_process(["status"]), "warm status");
+
+    for args in [
+        &["log", "-n", "1"][..],
+        &["status", "--no-snapshot"][..],
+        &["show"][..],
+        &["file", "list", "-r", "main"][..],
+    ] {
+        let before = OpIndex::thread_full_index_load_count();
+        assert_ok(
+            &colocated.run_in_process(args),
+            &format!("colocated {args:?}"),
+        );
+        assert_eq!(
+            OpIndex::thread_full_index_load_count(),
+            before,
+            "colocated `ord {}` must not hydrate full OpIndex",
+            args.join(" ")
+        );
+    }
+
+    // 3. Direct regression checks for mapping cache header/reader and revset resolution.
+    let repo = Repo::open(&colocated.work(), LockMode::Read).unwrap();
+    let (ro, _) = OpIndex::open_read_only(&repo).unwrap();
+    assert!(!ro.is_full_index_loaded());
+    assert!(ro.git_sync_count() >= 1);
+    assert!(ro.last_git_sync().is_some());
+    assert!(!ro.is_full_index_loaded());
+
+    assert!(mapping::load_cached_sync_point(&repo, &ro)
+        .unwrap()
+        .is_some());
+    assert!(
+        !ro.is_full_index_loaded(),
+        "load_cached_sync_point must not hydrate OpIndex"
+    );
+    assert!(mapping::open_cache_reader(&repo, &ro, None)
+        .unwrap()
+        .is_some());
+    assert!(
+        !ro.is_full_index_loaded(),
+        "open_cache_reader must not hydrate OpIndex"
+    );
+
+    let at_id = revset::resolve(&repo, &ro, "@").unwrap();
+    let main_id = revset::resolve(&repo, &ro, "main").unwrap();
+    assert_ne!(at_id, main_id);
+    assert!(
+        !ro.is_full_index_loaded(),
+        "local revset resolution must not hydrate OpIndex"
+    );
+
+    let explicit_remote = revset::resolve(&repo, &ro, "remote:origin/main").unwrap();
+    let bare_remote = revset::resolve(&repo, &ro, "origin/main").unwrap();
+    assert_eq!(explicit_remote, bare_remote);
+    assert!(
+        !ro.is_full_index_loaded(),
+        "remote revset resolution with warm mapping-cache must not hydrate OpIndex"
+    );
+
+    // 4. Even if mapping-cache is deleted (so current_remote_branches would
+    //    hydrate OpIndex), local revset lookups must defer remote loading and
+    //    stay unhydrated, while explicit remote lookup still loads on demand.
+    std::fs::remove_file(repo.dir().join("git").join("mapping-cache")).unwrap();
+    let (ro_no_cache, _) = OpIndex::open_read_only(&repo).unwrap();
+    assert!(!ro_no_cache.is_full_index_loaded());
+    assert_eq!(revset::resolve(&repo, &ro_no_cache, "@").unwrap(), at_id);
+    assert_eq!(
+        revset::resolve(&repo, &ro_no_cache, "main").unwrap(),
+        main_id
+    );
+    assert!(
+        !ro_no_cache.is_full_index_loaded(),
+        "local revset resolution must defer current_remote_branches even without mapping-cache"
+    );
+    assert_eq!(
+        revset::resolve(&repo, &ro_no_cache, "remote:origin/main").unwrap(),
+        explicit_remote
+    );
+}
