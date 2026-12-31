@@ -58,8 +58,6 @@ pub(crate) use self::reviews::{
     TopLevelComment,
 };
 pub use self::validate::validate_pr_number;
-#[cfg(test)]
-use self::validate::MAX_FORGE_STDERR_BYTES;
 pub(crate) use self::validate::{
     format_forge_command_failure, validate_branch_name, validate_handle, validate_host,
     validate_label_name, validate_line_number, validate_list_state, validate_milestone,
