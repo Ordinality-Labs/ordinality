@@ -8,17 +8,17 @@
 /* ── 1. Canonical Primitives: Zero-Specificity Base Geometry ───────────── */
 
 :where(.btn, .tab, .pill-control, .icon-btn) {
-  min-height: var(--target-size-min, 24px);
-  border-radius: var(--radius-sm, 2px);
+  min-height: var(--target-size-min);
+  border-radius: var(--radius-sm);
   cursor: pointer;
 }
 
 :where(.input-control) {
-  min-height: var(--target-size-min, 24px);
-  border-radius: var(--radius-sm, 2px);
-  border: 1px solid var(--control-border, #64748B);
-  background-color: var(--panel, #FFFFFF);
-  color: var(--ink, #0F172A);
+  min-height: var(--target-size-min);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--control-border);
+  background-color: var(--panel);
+  color: var(--ink);
 }
 
 /* ── 2. Primitive: .btn & Mapped Action Buttons ────────────────────────── */
@@ -36,26 +36,26 @@
   .receipt-row-btn, .hunk-nav-btn, .header-toggle-btn, .drift-toggle-btn, .patch-shelf-toggle,
   .patch-shelf-name-btn, .wc-branches-toggle, .hiw-detail-toggle, .hosted-client-toggle,
   .proof-sync-banner-link, .more-views-summary, .blame-rev-btn, .deny-rule-btn, .meta-value-btn,
-  .json-field-btn, .snippet .copy, .export-csv-btn, .run-cmd-btn, .sandbox-btn, .sandbox-btn.primary,
+  .json-field-btn, .copy, .export-csv-btn, .run-cmd-btn, .sandbox-btn, .sandbox-btn.primary,
   .sandbox-btn.outline, .hero-dry-run-btn, .proof-toggle, .commands button, .switch button,
   .system-picker button
 ):hover:not(:disabled):not([aria-disabled="true"]) {
-  background-color: var(--control-hover-bg, #F1F5F9);
-  border-color: var(--control-border-hover, #475569);
-  color: var(--ink, #0F172A);
+  background-color: var(--control-hover-bg);
+  border-color: var(--control-border-hover);
+  color: var(--ink);
 }
 
 :is(
   .btn-primary, .btn-patch-cmd-primary, .al-btn-primary, .ord-btn-primary, .sandbox-btn.primary
 ):hover:not(:disabled):not([aria-disabled="true"]) {
-  background-color: var(--cobalt-hover, #1A43B8);
-  border-color: var(--cobalt-hover, #1A43B8);
-  color: var(--control-selected-fg, #FFFFFF);
+  background-color: var(--cobalt-hover);
+  border-color: var(--cobalt-hover);
+  color: var(--control-selected-fg);
 }
 
 .btn:focus-visible,
 .btn.outline:focus-visible,
-.snippet .copy:focus-visible,
+.copy:focus-visible,
 .sandbox-btn.primary:focus-visible,
 .sandbox-btn.outline:focus-visible,
 .commands button:focus-visible,
@@ -75,8 +75,8 @@
   .proof-sync-banner-link, .more-views-summary, .blame-rev-btn, .deny-rule-btn, .meta-value-btn,
   .json-field-btn, .export-csv-btn, .run-cmd-btn, .sandbox-btn, .hero-dry-run-btn, .proof-toggle
 ):focus-visible {
-  outline: var(--focus-ring-width, 2px) solid var(--focus-ring-color, #2151DA);
-  outline-offset: var(--focus-ring-offset, 2px);
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
 }
 
 .btn:active:not(:disabled):not([aria-disabled="true"]),
@@ -92,20 +92,20 @@
   .receipt-row-btn, .hunk-nav-btn, .header-toggle-btn, .drift-toggle-btn, .patch-shelf-toggle,
   .patch-shelf-name-btn, .wc-branches-toggle, .hiw-detail-toggle, .hosted-client-toggle,
   .proof-sync-banner-link, .more-views-summary, .blame-rev-btn, .deny-rule-btn, .meta-value-btn,
-  .json-field-btn, .snippet .copy, .export-csv-btn, .run-cmd-btn, .sandbox-btn, .sandbox-btn.outline,
+  .json-field-btn, .copy, .export-csv-btn, .run-cmd-btn, .sandbox-btn, .sandbox-btn.outline,
   .hero-dry-run-btn, .proof-toggle, .commands button, .switch button, .system-picker button
 ):active:not(:disabled):not([aria-disabled="true"]) {
-  background-color: var(--control-active-bg, #E2E8F0);
-  border-color: var(--control-border-active, #334155);
-  color: var(--ink, #0F172A);
+  background-color: var(--control-active-bg);
+  border-color: var(--control-border-active);
+  color: var(--ink);
 }
 
 :is(
   .btn-primary, .btn-patch-cmd-primary, .al-btn-primary, .ord-btn-primary, .sandbox-btn.primary
 ):active:not(:disabled):not([aria-disabled="true"]) {
-  background-color: var(--control-primary-active-bg, #153696);
-  border-color: var(--control-primary-active-bg, #153696);
-  color: var(--control-selected-fg, #FFFFFF);
+  background-color: var(--control-primary-active-bg);
+  border-color: var(--control-primary-active-bg);
+  color: var(--control-selected-fg);
 }
 
 .btn:is([aria-pressed="true"], [aria-selected="true"], [aria-current="page"], .is-active),
@@ -121,13 +121,13 @@
   .receipt-row-btn, .hunk-nav-btn, .header-toggle-btn, .drift-toggle-btn, .patch-shelf-toggle,
   .patch-shelf-name-btn, .wc-branches-toggle, .hiw-detail-toggle, .hosted-client-toggle,
   .proof-sync-banner-link, .more-views-summary, .blame-rev-btn, .deny-rule-btn, .meta-value-btn,
-  .json-field-btn, .snippet .copy, .export-csv-btn, .run-cmd-btn, .sandbox-btn, .sandbox-btn.primary,
+  .json-field-btn, .copy, .export-csv-btn, .run-cmd-btn, .sandbox-btn, .sandbox-btn.primary,
   .sandbox-btn.outline, .hero-dry-run-btn, .proof-toggle, .commands button, .switch button,
   .system-picker button
 ):is([aria-pressed="true"], [aria-selected="true"], [aria-current="page"], .is-active):not(:disabled):not([aria-disabled="true"]) {
-  background-color: var(--control-selected-bg, #2151DA);
-  border-color: var(--control-selected-border, #2151DA);
-  color: var(--control-selected-fg, #FFFFFF);
+  background-color: var(--control-selected-bg);
+  border-color: var(--control-selected-border);
+  color: var(--control-selected-fg);
 }
 
 /* ── 3. Primitive: .tab & Mapped Navigation/Panel Tabs ─────────────────── */
@@ -137,9 +137,9 @@
   .nav-tab, .inspector-tab, .bridge-diff-tab, .log-path-tab, .ord-tab-btn, .qs-tab,
   .pr-forge-btn, .families button, .setup-tabs button, .sandbox-tabs [role="tab"]
 ):hover:not(:disabled):not([aria-disabled="true"]) {
-  background-color: var(--control-hover-bg, #F1F5F9);
-  border-bottom-color: var(--control-border-hover, #475569);
-  color: var(--ink, #0F172A);
+  background-color: var(--control-hover-bg);
+  border-bottom-color: var(--control-border-hover);
+  color: var(--ink);
 }
 
 .tab:focus-visible,
@@ -147,8 +147,8 @@
   .nav-tab, .inspector-tab, .bridge-diff-tab, .log-path-tab, .ord-tab-btn, .qs-tab,
   .pr-forge-btn, .families button, .setup-tabs button, .sandbox-tabs [role="tab"]
 ):focus-visible {
-  outline: var(--focus-ring-width, 2px) solid var(--focus-ring-color, #2151DA);
-  outline-offset: var(--focus-ring-offset, 2px);
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
 }
 
 .tab:active:not(:disabled):not([aria-disabled="true"]),
@@ -156,8 +156,8 @@
   .nav-tab, .inspector-tab, .bridge-diff-tab, .log-path-tab, .ord-tab-btn, .qs-tab,
   .pr-forge-btn, .families button, .setup-tabs button, .sandbox-tabs [role="tab"]
 ):active:not(:disabled):not([aria-disabled="true"]) {
-  background-color: var(--control-active-bg, #E2E8F0);
-  color: var(--ink, #0F172A);
+  background-color: var(--control-active-bg);
+  color: var(--ink);
 }
 
 .tab:is([aria-pressed="true"], [aria-selected="true"], [aria-current="page"], .is-active),
@@ -165,9 +165,9 @@
   .nav-tab, .inspector-tab, .bridge-diff-tab, .log-path-tab, .ord-tab-btn, .qs-tab,
   .pr-forge-btn, .families button, .setup-tabs button, .sandbox-tabs [role="tab"]
 ):is([aria-pressed="true"], [aria-selected="true"], [aria-current="page"], .is-active):not(:disabled):not([aria-disabled="true"]) {
-  background-color: var(--cobalt-tint, #EFF6FF);
-  border-bottom-color: var(--cobalt, #2151DA);
-  color: var(--cobalt, #2151DA);
+  background-color: var(--cobalt-tint);
+  border-bottom-color: var(--cobalt);
+  color: var(--cobalt);
 }
 
 /* ── 4. Primitive: .pill-control & Mapped Filter/Chip/Row Controls ─────── */
@@ -182,9 +182,9 @@
   .action-card-select, .pr-list-item, .ord-sig-profile-card, .ord-stage-card, .stage-card,
   .ref-card, .history-item
 ):hover:not(:disabled):not([aria-disabled="true"]) {
-  background-color: var(--control-hover-bg, #F1F5F9);
-  border-color: var(--control-border-hover, #475569);
-  color: var(--ink, #0F172A);
+  background-color: var(--control-hover-bg);
+  border-color: var(--control-border-hover);
+  color: var(--ink);
 }
 
 .pill-control:focus-visible,
@@ -197,8 +197,8 @@
   .action-card-select, .pr-list-item, .ord-sig-profile-card, .ord-stage-card, .stage-card,
   .ref-card, .history-item
 ):focus-visible {
-  outline: var(--focus-ring-width, 2px) solid var(--focus-ring-color, #2151DA);
-  outline-offset: var(--focus-ring-offset, 2px);
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
 }
 
 .pill-control:active:not(:disabled):not([aria-disabled="true"]),
@@ -211,9 +211,9 @@
   .action-card-select, .pr-list-item, .ord-sig-profile-card, .ord-stage-card, .stage-card,
   .ref-card, .history-item
 ):active:not(:disabled):not([aria-disabled="true"]) {
-  background-color: var(--control-active-bg, #E2E8F0);
-  border-color: var(--control-border-active, #334155);
-  color: var(--ink, #0F172A);
+  background-color: var(--control-active-bg);
+  border-color: var(--control-border-active);
+  color: var(--ink);
 }
 
 .pill-control:is([aria-pressed="true"], [aria-selected="true"], [aria-current="page"], .is-active, .is-selected),
@@ -226,38 +226,38 @@
   .action-card-select, .pr-list-item, .ord-sig-profile-card, .ord-stage-card, .stage-card,
   .ref-card, .history-item
 ):is([aria-pressed="true"], [aria-selected="true"], [aria-current="page"], .is-active, .is-selected):not(:disabled):not([aria-disabled="true"]) {
-  background-color: var(--cobalt-tint, #EFF6FF);
-  border-color: var(--cobalt, #2151DA);
-  color: var(--cobalt, #2151DA);
+  background-color: var(--cobalt-tint);
+  border-color: var(--cobalt);
+  color: var(--cobalt);
 }
 
 /* ── 5. Primitive: .icon-btn & Mapped Icon Controls ────────────────────── */
 
 .icon-btn:hover:not(:disabled):not([aria-disabled="true"]),
 :is(.mobile-nav-toggle, .ord-mobile-btn):hover:not(:disabled):not([aria-disabled="true"]) {
-  background-color: var(--control-hover-bg, #F1F5F9);
-  border-color: var(--control-border-hover, #475569);
-  color: var(--ink, #0F172A);
+  background-color: var(--control-hover-bg);
+  border-color: var(--control-border-hover);
+  color: var(--ink);
 }
 
 .icon-btn:focus-visible,
 :is(.mobile-nav-toggle, .ord-mobile-btn):focus-visible {
-  outline: var(--focus-ring-width, 2px) solid var(--focus-ring-color, #2151DA);
-  outline-offset: var(--focus-ring-offset, 2px);
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
 }
 
 .icon-btn:active:not(:disabled):not([aria-disabled="true"]),
 :is(.mobile-nav-toggle, .ord-mobile-btn):active:not(:disabled):not([aria-disabled="true"]) {
-  background-color: var(--control-active-bg, #E2E8F0);
-  border-color: var(--control-border-active, #334155);
-  color: var(--ink, #0F172A);
+  background-color: var(--control-active-bg);
+  border-color: var(--control-border-active);
+  color: var(--ink);
 }
 
 .icon-btn:is([aria-pressed="true"], [aria-selected="true"], [aria-current="page"], .is-active),
 :is(.mobile-nav-toggle, .ord-mobile-btn):is([aria-pressed="true"], [aria-selected="true"], [aria-current="page"], .is-active):not(:disabled):not([aria-disabled="true"]) {
-  background-color: var(--cobalt-tint, #EFF6FF);
-  border-color: var(--cobalt, #2151DA);
-  color: var(--cobalt, #2151DA);
+  background-color: var(--cobalt-tint);
+  border-color: var(--cobalt);
+  color: var(--cobalt);
 }
 
 /* ── 6. Primitive: .input-control & Mapped Form/Picker Inputs ──────────── */
@@ -270,7 +270,7 @@
   .diff-line-checkbox, .hunk-select-checkbox, .timeline-scrubber, .code-line-picker,
   .agent-promote-msg-input, .agent-run-checkbox
 ):hover:not(:disabled):not([aria-disabled="true"]) {
-  border-color: var(--control-border-hover, #475569);
+  border-color: var(--control-border-hover);
 }
 
 .input-control:focus-visible,
@@ -281,9 +281,9 @@
   .diff-line-checkbox, .hunk-select-checkbox, .timeline-scrubber, .code-line-picker,
   .agent-promote-msg-input, .agent-run-checkbox
 ):focus-visible {
-  outline: var(--focus-ring-width, 2px) solid var(--focus-ring-color, #2151DA);
-  outline-offset: var(--focus-ring-offset, 2px);
-  border-color: var(--cobalt, #2151DA);
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+  border-color: var(--cobalt);
 }
 
 .input-control:active:not(:disabled):not([aria-disabled="true"]),
@@ -295,7 +295,7 @@
   .diff-line-checkbox, .hunk-select-checkbox, .timeline-scrubber, .code-line-picker,
   .agent-promote-msg-input, .agent-run-checkbox
 ):is(:active, [aria-pressed="true"], [aria-selected="true"], [aria-current="page"], .is-active):not(:disabled):not([aria-disabled="true"]) {
-  border-color: var(--control-border-active, #334155);
+  border-color: var(--control-border-active);
 }
 
 /* ── 7. Unified Disabled State Across All 5 Primitives & Mapped Controls ─ */
@@ -313,7 +313,7 @@
   .receipt-row-btn, .hunk-nav-btn, .header-toggle-btn, .drift-toggle-btn, .patch-shelf-toggle,
   .patch-shelf-name-btn, .wc-branches-toggle, .hiw-detail-toggle, .hosted-client-toggle,
   .proof-sync-banner-link, .more-views-summary, .blame-rev-btn, .deny-rule-btn, .meta-value-btn,
-  .json-field-btn, .snippet .copy, .export-csv-btn, .run-cmd-btn, .sandbox-btn, .sandbox-btn.primary,
+  .json-field-btn, .copy, .export-csv-btn, .run-cmd-btn, .sandbox-btn, .sandbox-btn.primary,
   .sandbox-btn.outline, .hero-dry-run-btn, .proof-toggle, .commands button, .switch button,
   .system-picker button,
   .nav-tab, .inspector-tab, .bridge-diff-tab, .log-path-tab, .ord-tab-btn, .qs-tab,
@@ -335,9 +335,9 @@
   .btn-confirm, .al-btn-primary, .btn-ghost, .btn-outline, .inspector-tab, .filter-pill,
   .diff-file-btn, .dry-run-jump-btn, .dry-run-file-btn, .diff-tool-btn, .action-card-select, .tree-node
 ):is(:disabled, [aria-disabled="true"], :disabled:hover, [aria-disabled="true"]:hover) {
-  background-color: var(--control-disabled-bg, #F8FAFC);
-  border-color: var(--control-disabled-border, #78889C);
-  color: var(--control-disabled-fg, #526075);
+  background-color: var(--control-disabled-bg);
+  border-color: var(--control-disabled-border);
+  color: var(--control-disabled-fg);
   cursor: not-allowed;
   opacity: 1;
 }
