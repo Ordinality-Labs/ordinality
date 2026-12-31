@@ -210,6 +210,7 @@ The vector files under `crates/pqvcs-kernel/vectors/` share one text format:
 | `history/wc-state.txt` | WC_State local working-copy cache encodings (`pqvcs/wcstate/v1`) and optional on-disk Zstd framing (`\0ORDWC\x01`) |
 | `pack/pack-v1.txt`, `pack/pack-v2.txt`, `pack/pack-v3.txt`, `pack/delta.txt` | Draft M2 packfile v1, packfile v2, Zstd packfile v3 (`ORDPACK\x03`), and LEB128 delta frames |
 | `git/*.txt` | M3 Git object IDs, commit/sync records, links, submodule trees and operations |
+| `bundle/bundle-v1.txt`, `bundle/bundle-v2.txt` | Portable `.ordb` bundle containers (`ordinality-bundle/v1` and `ordinality-bundle/v2`) and negative bounds/ref-table cases |
 
 An implementation SHOULD run every vector file as a test: decode `encoding`,
 re-encode it, compare bytes, and compare the hashes.
