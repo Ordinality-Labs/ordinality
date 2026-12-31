@@ -1,9 +1,7 @@
 //! Single-hunk conflict resolution (`ord resolve --take <side> --hunk <N>`) and
 //! on-disk hunk inspection helpers for `ord resolve --show --json`.
 
-use std::fs;
-use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::history::MultiConflict;
 
@@ -19,8 +17,8 @@ use super::super::RunContext;
 use super::tree_lookup::{open_tree_cache, resolve_conflict_path_in_tree};
 use super::{
     apply_resolution, disk_path, dry_run, is_conflict_modified_on_disk, json_output, load_conflict,
-    load_target_revision, ConflictSideArg, Entry, ResolutionMode, ResolveArgs, TargetRevision,
-    PREVIEW_CONTEXT_LINES,
+    load_target_revision, read_regular_file_nofollow, write_regular_file_nofollow, ConflictSideArg,
+    Entry, RegularFileRead, ResolutionMode, ResolveArgs, TargetRevision, PREVIEW_CONTEXT_LINES,
 };
 
 pub(super) fn dispatch_take(
@@ -143,7 +141,7 @@ pub(super) fn apply_hunk_resolution(
     }
 
     let abs = disk_path(repo.root(), &resolved)?;
-    let disk_bytes = read_regular_conflict_file(&abs, &resolved, hunk_index)?;
+    let disk_bytes = read_regular_conflict_file(repo.root(), &abs, &resolved, hunk_index)?;
     let replacement = conflict_hunks::replace_conflict_hunk(
         &disk_bytes,
         hunk_index,
@@ -152,10 +150,7 @@ pub(super) fn apply_hunk_resolution(
     .map_err(|err| format_hunk_error(hunk_index, &resolved, err))?;
 
     if !dry_run {
-        fs::write(&abs, &replacement.bytes).map_err(|source| CliError::Io {
-            path: abs.clone(),
-            source,
-        })?;
+        write_regular_file_nofollow(repo.root(), &abs, &replacement.bytes)?;
     }
 
     let side_label = side_arg.label_for_origin(conflict.origin);
@@ -221,40 +216,22 @@ pub(super) fn format_hunk_error(
 }
 
 pub(super) fn read_regular_conflict_file(
-    abs: &std::path::Path,
+    repo_root: &Path,
+    abs: &Path,
     rel_path: &[u8],
     hunk_index: usize,
 ) -> Result<Vec<u8>, CliError> {
-    let meta = match fs::symlink_metadata(abs) {
-        Ok(meta) => meta,
-        Err(err)
-            if matches!(
-                err.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-            ) =>
-        {
-            return Err(CliError::Resolve(format!(
-                "cannot resolve hunk {hunk_index} of {}: file does not exist on disk",
-                escape(rel_path)
-            )));
-        }
-        Err(source) => {
-            return Err(CliError::Io {
-                path: abs.to_path_buf(),
-                source,
-            });
-        }
-    };
-    if !meta.file_type().is_file() {
-        return Err(CliError::Resolve(format!(
+    match read_regular_file_nofollow(repo_root, abs)? {
+        RegularFileRead::Bytes(bytes) => Ok(bytes),
+        RegularFileRead::NotFound => Err(CliError::Resolve(format!(
+            "cannot resolve hunk {hunk_index} of {}: file does not exist on disk",
+            escape(rel_path)
+        ))),
+        RegularFileRead::NotRegular => Err(CliError::Resolve(format!(
             "cannot resolve hunk {hunk_index} of {}: --hunk only supports regular text files on disk",
             escape(rel_path)
-        )));
+        ))),
     }
-    fs::read(abs).map_err(|source| CliError::Io {
-        path: abs.to_path_buf(),
-        source,
-    })
 }
 
 /// Loads authoritative parsed hunks and optional on-disk preview for `ord resolve --show`.
@@ -271,10 +248,7 @@ pub(super) fn load_conflict_hunks_for_show(
     }
     if is_wc {
         let abs = disk_path(repo.root(), path)?;
-        if let Ok(meta) = fs::symlink_metadata(&abs)
-            && meta.file_type().is_file()
-            && let Ok(bytes) = fs::read(&abs)
-        {
+        if let RegularFileRead::Bytes(bytes) = read_regular_file_nofollow(repo.root(), &abs)? {
             let hunks = conflict_hunks::parse_conflict_hunks(&bytes).unwrap_or_default();
             let preview = if modified_on_disk {
                 conflict_hunks::format_bounded_on_disk_preview(&bytes, PREVIEW_CONTEXT_LINES)

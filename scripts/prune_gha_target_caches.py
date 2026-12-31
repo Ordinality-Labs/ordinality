@@ -4,11 +4,13 @@
 Queries the GitHub Actions Caches API via `gh api`, groups managed entries on
 the target git ref (default: `refs/heads/main`) across managed cache families
 (`rust-target-*`, `v0-rust-*`, `cargo-registry-packed-*`, `codeql-rust-target-*`,
-`action-build`, `cargo-deny-advisory-db-*`, `sentry-sidecar`, `ord-tui-target-*`,
-`ord-mcp-target-*`, `aws-lc-prefix-*`, `aws-lc-primitive-boundary-*`,
-`sccache-gha-*`, `buildkit-index`, `buildkit-gha` [purged by default when
-`--buildkit-max-mib 0`]), keeps `--keep` newest per group, expires aged entries,
-and prunes closed/stale PR caches without modifying pinned tool caches on main.
+`scip-cargo-target-*`, `scip-python-cli-*`, `scip-typescript-cli-*`,
+`spannercg-cli-*`, `action-build`, `cargo-deny-advisory-db-*`, `sentry-sidecar`,
+`ord-tui-target-*`, `ord-mcp-target-*`, `aws-lc-prefix-*`,
+`aws-lc-primitive-boundary-*`, `sccache-gha-*`, `buildkit-index`, `buildkit-gha`
+[purged by default when `--buildkit-max-mib 0`]), keeps `--keep` newest per
+group, expires aged entries, and prunes closed/stale PR caches without modifying
+pinned tool caches on main.
 
 Usage:
     python3 scripts/prune-gha-target-caches.py [--repo OWNER/REPO] [--ref refs/heads/main] [--expected-head SHA] [--keep 1] [--main-max-age-days 5] [--sccache-max-mib 256] [--sccache-max-entries 150] [--buildkit-max-mib 0] [--pr-max-age-days 3] [--pr-max-mib 512] [--max-workers 2] [--delete-delay-ms 250] [--max-deletes 500] [--dry-run]
@@ -54,34 +56,18 @@ V0_RUST_KEY_RE = re.compile(
 )
 CARGO_REGISTRY_PACKED_KEY_RE = re.compile(r"^(cargo-registry-packed-[^-]+-[^-]+)-")
 CODEQL_TARGET_KEY_RE = re.compile(r"^(codeql-rust-target-[^-]+-[^-]+)-")
+SCIP_CARGO_TARGET_KEY_RE = re.compile(r"^(scip-cargo-target-[^-]+(?:-[^-]+)*-(?:Linux|Windows|macOS)-[^-]+)-.+$", re.IGNORECASE)
+SCIP_CLI_KEY_RE = re.compile(r"^((?:scip-python-cli|scip-typescript-cli|spannercg-cli)-(?:Linux|Windows|macOS)-[^-]+)-.+$", re.IGNORECASE)
 ACTION_BUILD_KEY_RE = re.compile(
     r"^((?:ord-verify-proof-build|ord-verify-proof-deps|ord-verify-proof-target|ord-verify-provenance-build|ord-verify-provenance-deps|pqvcs-sign-build|pqvcs-sign-deps|pqvcs-sign-target|pqvcs-build-firewall)-[^-]+-[^-]+)-"
 )
 ADVISORY_DB_KEY_RE = re.compile(r"^(cargo-deny-advisory-db-[^-]+-[^-]+)-")
-SENTRY_SIDECAR_KEY_RE = re.compile(
-    r"^(sentry-sidecar-(?:target|cargo-registry-packed|cargo-registry)-(?:Linux|Windows|macOS)-[^-]+)-",
-    re.IGNORECASE,
-)
-ORD_TUI_TARGET_KEY_RE = re.compile(
-    r"^(ord-tui-target-(?:Linux|Windows|macOS)-[^-]+)-",
-    re.IGNORECASE,
-)
-ORD_MCP_TARGET_KEY_RE = re.compile(
-    r"^(ord-mcp-target-(?:Linux|Windows|macOS)-[^-]+)-",
-    re.IGNORECASE,
-)
-ORD_REPLAY_KEY_RE = re.compile(
-    r"^(ord-replay-(?:Linux|Windows|macOS)-[^-]+)-",
-    re.IGNORECASE,
-)
-AWS_LC_PREFIX_KEY_RE = re.compile(
-    r"^aws-lc-prefix-(?:v\d+-)?((?:Linux|Windows|macOS)-[^-]+)-([^-]+)-.+$",
-    re.IGNORECASE,
-)
-AWS_LC_PRIMITIVE_BOUNDARY_KEY_RE = re.compile(
-    r"^(aws-lc-primitive-boundary-(?:Linux|Windows|macOS)-[^-]+)-.+$",
-    re.IGNORECASE,
-)
+SENTRY_SIDECAR_KEY_RE = re.compile(r"^(sentry-sidecar-(?:target|cargo-registry-packed|cargo-registry)-(?:Linux|Windows|macOS)-[^-]+)-", re.IGNORECASE)
+ORD_TUI_TARGET_KEY_RE = re.compile(r"^(ord-tui-target-(?:Linux|Windows|macOS)-[^-]+)-", re.IGNORECASE)
+ORD_MCP_TARGET_KEY_RE = re.compile(r"^(ord-mcp-target-(?:Linux|Windows|macOS)-[^-]+)-", re.IGNORECASE)
+ORD_REPLAY_KEY_RE = re.compile(r"^(ord-replay-(?:Linux|Windows|macOS)-[^-]+)-", re.IGNORECASE)
+AWS_LC_PREFIX_KEY_RE = re.compile(r"^aws-lc-prefix-(?:v\d+-)?((?:Linux|Windows|macOS)-[^-]+)-([^-]+)-.+$", re.IGNORECASE)
+AWS_LC_PRIMITIVE_BOUNDARY_KEY_RE = re.compile(r"^(aws-lc-primitive-boundary-(?:Linux|Windows|macOS)-[^-]+)-.+$", re.IGNORECASE)
 SCCACHE_GHA_KEY_RE = re.compile(r"^(sccache-gha-[^-]+-[^-]+)-")
 DEFAULT_BUILDKIT_MAX_MIB = 0
 BUILDKIT_INDEX_KEY_RE = re.compile(r"^index-(.+?)-v?\d+(?:-[^-#]+(?:#\d+)?|#\d+)?$")
@@ -112,6 +98,8 @@ FAMILY_ORDER = (
     "v0-rust",
     "cargo-registry-packed",
     "codeql-rust-target",
+    "scip-cargo-target",
+    "scip-cli",
     "action-build",
     "cargo-deny-advisory-db",
     "sentry-sidecar",
@@ -169,6 +157,12 @@ def classify_cache_key(cache_key: str) -> tuple[str, str] | None:
     if cache_key.startswith("codeql-rust-target-"):
         match = CODEQL_TARGET_KEY_RE.match(cache_key)
         return ("codeql-rust-target", match.group(1)) if match else None
+    if cache_key.startswith("scip-cargo-target-"):
+        match = SCIP_CARGO_TARGET_KEY_RE.match(cache_key)
+        return ("scip-cargo-target", match.group(1)) if match else None
+    if cache_key.startswith(("scip-python-cli-", "scip-typescript-cli-", "spannercg-cli-")):
+        match = SCIP_CLI_KEY_RE.match(cache_key)
+        return ("scip-cli", match.group(1)) if match else None
     if cache_key.startswith(
         (
             *PR_ACTION_BUILD_PURGE_PREFIXES,
@@ -563,11 +557,12 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         description=(
             "Delete superseded or stale rust-target-*, v0-rust-*, cargo-registry-packed-*, "
-            "codeql-rust-target-*, ord-verify-proof-build-*, pqvcs-sign-build-*, "
-            "pqvcs-build-firewall-*, cargo-deny-advisory-db-*, sentry-sidecar-target-*, "
-            "sentry-sidecar-cargo-registry-*, ord-tui-target-*, aws-lc-prefix-*, "
-            "aws-lc-primitive-boundary-*, sccache-gha-*, index-<scope>-*, and buildkit-* "
-            "GitHub Actions caches on main, plus all caches on stale PR refs."
+            "codeql-rust-target-*, scip-cargo-target-*, scip-python-cli-*, "
+            "scip-typescript-cli-*, spannercg-cli-*, ord-verify-proof-build-*, "
+            "pqvcs-sign-build-*, pqvcs-build-firewall-*, cargo-deny-advisory-db-*, "
+            "sentry-sidecar-target-*, sentry-sidecar-cargo-registry-*, ord-tui-target-*, "
+            "aws-lc-prefix-*, aws-lc-primitive-boundary-*, sccache-gha-*, index-<scope>-*, "
+            "and buildkit-* GitHub Actions caches on main, plus all caches on stale PR refs."
         )
     )
     parser.add_argument(
