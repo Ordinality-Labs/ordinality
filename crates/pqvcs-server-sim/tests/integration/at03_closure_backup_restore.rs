@@ -505,13 +505,22 @@ fn at03_restore_backup_batches_writes_syncs_dirs_once_and_rereads_once() {
         "newly created marker object must not be read back on fresh restore"
     );
 
-    // Partial restore reads back only pre-existing objects and skips newly created ones.
+    // Partial restore reads back only AlreadyExists objects, skipping Created ones.
     let mut partial_store = ClosureBackupStore::new(CountingSimFs::new(), paths());
-    install_fixture(&mut partial_store, &fixture);
+    let partial_bundle_id = install_fixture(&mut partial_store, &fixture);
+    let partial_raw_path = paths()
+        .object_path(&partial_bundle_id, &fixture.raw_item.original)
+        .expect("partial raw path");
+    let partial_marker_path = paths()
+        .object_path(&partial_bundle_id, &fixture.marker_item.original)
+        .expect("partial marker path");
     partial_store
         .storage_mut()
-        .create_exclusive(&raw_path, &fixture.raw_item.encode().expect("raw encode"))
-        .expect("pre-seed raw object");
+        .create_exclusive(
+            &partial_raw_path,
+            &fixture.raw_item.encode().expect("raw encode"),
+        )
+        .expect("seed existing raw object");
     partial_store.storage_mut().reset_counters();
     let partial_outcome = partial_store
         .restore_backup(&verification)
@@ -521,7 +530,7 @@ fn at03_restore_backup_batches_writes_syncs_dirs_once_and_rereads_once() {
         partial_store
             .storage()
             .read_at_offset_zero
-            .get(&raw_path)
+            .get(&partial_raw_path)
             .copied(),
         Some(1),
         "pre-existing raw object must be read back exactly once"
@@ -530,7 +539,7 @@ fn at03_restore_backup_batches_writes_syncs_dirs_once_and_rereads_once() {
         partial_store
             .storage()
             .read_at_offset_zero
-            .get(&marker_path)
+            .get(&partial_marker_path)
             .copied(),
         None,
         "newly created marker object must not be read back during partial restore"
