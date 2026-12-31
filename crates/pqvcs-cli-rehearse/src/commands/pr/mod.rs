@@ -1,11 +1,9 @@
-//! Top-level `ord pr` command: multi-forge pull request and merge request
-//! workflows (`check`, `list`, `view`, `comments`, `create`, `sync`, `checkout`,
-//! `checks`, `edit`, `close`, `reopen`, `ready`, `diff`, `status`, `review`, `merge`).
-//!
-//! All network transport and authentication are delegated to `gh` (`ORD_GH`)
-//! and `glab` (`ORD_GLAB`) subprocesses through [`crate::forge::ForgeAdapter`].
-//! Repository locks are always released before invoking external forge CLIs.
+//! Top-level `ord pr` command: multi-forge pull/merge request workflows.
+//! Network transport and authentication are delegated to external forge CLIs
+//! (`gh`, `glab`, `tea`, `az`) through [`crate::forge::ForgeAdapter`], always
+//! releasing repository locks before invoking subprocesses.
 
+mod checkout;
 pub(crate) mod checks;
 #[cfg(test)]
 mod checks_watch;
@@ -44,10 +42,11 @@ use std::path::PathBuf;
 use clap::builder::TypedValueParser as _;
 use clap::{Args, Subcommand};
 
+pub use self::checkout::PrCheckoutArgs;
 pub use self::checks::PrChecksArgs;
 pub use self::comments::PrCommentsArgs;
 pub use self::lifecycle::{
-    PrCheckoutArgs, PrCloseArgs, PrDiffArgs, PrEditArgs, PrReadyArgs, PrReopenArgs, PrStatusArgs,
+    PrCloseArgs, PrDiffArgs, PrEditArgs, PrReadyArgs, PrReopenArgs, PrStatusArgs,
 };
 pub use self::proof::{check_proof_for_branch, ProofCheckOutcome};
 pub use self::provenance::{create_with_provenance, sync_with_provenance, ProvenanceRenderer};
@@ -437,7 +436,7 @@ pub fn pr(command: &PrCommand, ctx: &RunContext) -> Result<(), CliError> {
         PrCommand::Comments(args) => comments::comments(args, ctx),
         PrCommand::Create(args) => create::create(args, ctx, None),
         PrCommand::Sync(args) => sync::sync(args, ctx, None),
-        PrCommand::Checkout(args) => lifecycle::checkout(args, ctx),
+        PrCommand::Checkout(args) => checkout::checkout(args, ctx),
         PrCommand::Checks(args) => checks::checks(args, ctx),
         PrCommand::Edit(args) => lifecycle::edit(args, ctx),
         PrCommand::Close(args) => lifecycle::close(args, ctx),
