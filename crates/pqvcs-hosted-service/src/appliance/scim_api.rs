@@ -3,14 +3,15 @@
 //! `/scim/v2/Groups`) for automated enterprise IdP lifecycle management
 //! (Okta, Microsoft Entra ID, etc.).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use serde_json::{json, Value};
 
 use super::admin_api::{
-    append_appliance_governance_event, authenticate_request, now_unix_ms, AuthOutcome, AuthScope,
-    AuthenticatedCaller, HttpRequestContext, HttpResponse,
+    append_appliance_governance_event, append_appliance_governance_event_with_state,
+    authenticate_request, now_unix_ms, AuthOutcome, AuthScope, AuthenticatedCaller,
+    HttpRequestContext, HttpResponse,
 };
 use super::iam::{
     load_iam_state, load_service_config_json, save_iam_state, save_service_config_json,
@@ -25,7 +26,7 @@ use super::random_bytes;
 use super::scim_discovery::{
     apply_user_patch_op, extract_primary_email, group_resource_type_json, group_schema_json,
     parse_scim_bool, resource_types_list_json, schemas_list_json, service_provider_config_json,
-    user_resource_type_json, user_schema_json, SCIM_ERROR_SCHEMA, SCIM_GROUP_SCHEMA,
+    user_resource_type_json, user_schema_json, ScimUserView, SCIM_ERROR_SCHEMA, SCIM_GROUP_SCHEMA,
     SCIM_LIST_SCHEMA, SCIM_PATCH_SCHEMA, SCIM_USER_SCHEMA,
 };
 pub(super) use super::scim_discovery::{
@@ -36,57 +37,6 @@ use super::scim_groups::{
     handle_patch_group, handle_replace_group,
 };
 use crate::license::LicenseError;
-
-#[derive(Debug, Clone)]
-struct ScimUserView {
-    id: String,
-    external_id: Option<String>,
-    user_name: String,
-    display_name: Option<String>,
-    email: Option<String>,
-    active: bool,
-}
-
-impl ScimUserView {
-    fn from_record(rec: &ScimUserRecord) -> Self {
-        Self {
-            id: rec.id.clone(),
-            external_id: rec.external_id.clone(),
-            user_name: rec.user_name.clone(),
-            display_name: rec.display_name.clone(),
-            email: rec.email.clone(),
-            active: rec.active,
-        }
-    }
-
-    fn to_json(&self) -> Value {
-        let emails = match &self.email {
-            Some(email) => json!([{"value": email, "type": "work", "primary": true}]),
-            None => json!([]),
-        };
-        let mut obj = serde_json::Map::new();
-        obj.insert("schemas".to_owned(), json!([SCIM_USER_SCHEMA]));
-        obj.insert("id".to_owned(), Value::String(self.id.clone()));
-        obj.insert(
-            "externalId".to_owned(),
-            Value::String(self.external_id.clone().unwrap_or_else(|| self.id.clone())),
-        );
-        obj.insert("userName".to_owned(), Value::String(self.user_name.clone()));
-        if let Some(dn) = &self.display_name {
-            obj.insert("displayName".to_owned(), Value::String(dn.clone()));
-        }
-        obj.insert("active".to_owned(), Value::Bool(self.active));
-        obj.insert("emails".to_owned(), emails);
-        obj.insert(
-            "meta".to_owned(),
-            json!({
-                "resourceType": "User",
-                "location": format!("/scim/v2/Users/{}", percent_encode(&self.id)),
-            }),
-        );
-        Value::Object(obj)
-    }
-}
 
 pub(super) fn scim_error(status: u16, reason: &'static str, detail: &str) -> HttpResponse {
     HttpResponse::scim_json(
@@ -262,15 +212,28 @@ pub(super) fn handle_scim_request(req: &HttpRequestContext<'_>) -> HttpResponse 
 
 fn collect_scim_users_from_state(state: &ApplianceIamState, now_ms: u64) -> Vec<ScimUserView> {
     let mut by_key: BTreeMap<String, ScimUserView> = BTreeMap::new();
+    let mut exact_ids: HashSet<&str> = HashSet::with_capacity(state.scim_users.len());
+    let mut lower_identities: HashSet<String> = HashSet::with_capacity(state.scim_users.len());
     for rec in &state.scim_users {
+        exact_ids.insert(rec.id.as_str());
+        if let Some(ext) = rec.external_id.as_deref() {
+            exact_ids.insert(ext);
+        }
+        lower_identities.insert(rec.user_name.to_ascii_lowercase());
+        if let Some(em) = rec.email.as_deref() {
+            lower_identities.insert(em.to_ascii_lowercase());
+        }
         by_key.insert(rec.id.clone(), ScimUserView::from_record(rec));
     }
     for cred in &state.issued_credentials {
-        if state
-            .scim_users
-            .iter()
-            .any(|u| u.matches_identity(&cred.subject, cred.email.as_deref()))
-        {
+        let matched = exact_ids.contains(cred.subject.as_str())
+            || (!lower_identities.is_empty()
+                && (lower_identities.contains(&cred.subject.to_ascii_lowercase())
+                    || cred
+                        .email
+                        .as_deref()
+                        .is_some_and(|em| lower_identities.contains(&em.to_ascii_lowercase()))));
+        if matched {
             continue;
         }
         let is_active = !cred.revoked && cred.expires_at_ms > now_ms;
@@ -399,8 +362,9 @@ fn handle_list_users(
     let (total_results, start_index, page) =
         paginate_resources(filtered, parsed_q.start_index, parsed_q.count);
 
-    let _ = append_appliance_governance_event(
+    let _ = append_appliance_governance_event_with_state(
         appliance_dir,
+        &state,
         now_ms,
         &caller.identity,
         "scim-user-list",
@@ -430,14 +394,19 @@ fn handle_get_user(
         Ok(s) => s,
         Err(err) => return scim_error(500, "Internal Server Error", &err),
     };
-    let users = collect_scim_users_from_state(&state, now_ms);
-    let user = match find_user_view(&users, user_id) {
-        ScimUserLookup::Found(u) => u,
-        ScimUserLookup::NotFound => return scim_error(404, "Not Found", "user not found"),
-        ScimUserLookup::Ambiguous => return scim_conflict(AMBIGUOUS_USER_DETAIL),
+    let user = if let Some(rec) = state.scim_users.iter().find(|u| u.id == user_id) {
+        ScimUserView::from_record(rec)
+    } else {
+        let users = collect_scim_users_from_state(&state, now_ms);
+        match find_user_view(&users, user_id) {
+            ScimUserLookup::Found(u) => u.clone(),
+            ScimUserLookup::NotFound => return scim_error(404, "Not Found", "user not found"),
+            ScimUserLookup::Ambiguous => return scim_conflict(AMBIGUOUS_USER_DETAIL),
+        }
     };
-    let _ = append_appliance_governance_event(
+    let _ = append_appliance_governance_event_with_state(
         appliance_dir,
+        &state,
         now_ms,
         &caller.identity,
         "scim-user-get",

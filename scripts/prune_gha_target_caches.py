@@ -28,22 +28,19 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 try:
-    from scripts import prune_gha_api as _api
+    from scripts.prune_gha_api import (
+        COMMIT_SHA_RE, DEFAULT_DELETE_DELAY_MS, RateLimitCoordinator, RetryPolicy,
+        _delete_cache_result, _gh_bin, _git_ref_api_path, delete_cache, fetch_pr_states,
+        get_pr_state, get_ref_head_sha, is_retryable_gh_error, list_caches_raw,
+        list_open_pr_numbers, parse_gh_api_response, parse_retry_after_secs, run_gh_api_with_retry,
+    )
 except ModuleNotFoundError:
-    import prune_gha_api as _api
-
-COMMIT_SHA_RE, DEFAULT_DELETE_DELAY_MS, RateLimitCoordinator, RetryPolicy = (
-    _api.COMMIT_SHA_RE, _api.DEFAULT_DELETE_DELAY_MS, _api.RateLimitCoordinator, _api.RetryPolicy,
-)
-_delete_cache_result, _gh_bin, _git_ref_api_path, delete_cache = (
-    _api._delete_cache_result, _api._gh_bin, _api._git_ref_api_path, _api.delete_cache,
-)
-fetch_pr_states, get_pr_state, get_ref_head_sha, is_retryable_gh_error = (
-    _api.fetch_pr_states, _api.get_pr_state, _api.get_ref_head_sha, _api.is_retryable_gh_error,
-)
-list_caches_raw, list_open_pr_numbers, parse_gh_api_response, parse_retry_after_secs, run_gh_api_with_retry = (
-    _api.list_caches_raw, _api.list_open_pr_numbers, _api.parse_gh_api_response, _api.parse_retry_after_secs, _api.run_gh_api_with_retry,
-)
+    from prune_gha_api import (
+        COMMIT_SHA_RE, DEFAULT_DELETE_DELAY_MS, RateLimitCoordinator, RetryPolicy,
+        _delete_cache_result, _gh_bin, _git_ref_api_path, delete_cache, fetch_pr_states,
+        get_pr_state, get_ref_head_sha, is_retryable_gh_error, list_caches_raw,
+        list_open_pr_numbers, parse_gh_api_response, parse_retry_after_secs, run_gh_api_with_retry,
+    )
 
 DEFAULT_MAX_WORKERS = 2
 DEFAULT_MAX_DELETES = 500
@@ -266,14 +263,15 @@ def _lru_sort_key(entry: dict[str, Any]) -> tuple[datetime, datetime, int]:
 
 
 def _sccache_eviction_sort_key(entry: dict[str, Any]) -> tuple[int, datetime, datetime, int]:
-    """Order never-reused sccache entries oldest-first ahead of reused entries by LRU."""
+    """Order never-reused entries oldest-first before reused entries ordered by LRU."""
     epoch_min = datetime.min.replace(tzinfo=timezone.utc)
     created = parse_iso_timestamp(entry.get("created_at"))
-    accessed = parse_iso_timestamp(entry.get("last_accessed_at"))
-    if accessed is None or (created is not None and accessed <= created):
-        created_dt = created or epoch_min
-        return (0, created_dt, accessed or created_dt, int(entry.get("id") or 0))
-    return (1, *_lru_sort_key(entry))
+    last_accessed = parse_iso_timestamp(entry.get("last_accessed_at"))
+    created_dt = created or epoch_min
+    entry_id = int(entry.get("id") or 0)
+    if last_accessed is None or (created is not None and last_accessed <= created):
+        return (0, created_dt, last_accessed or created_dt, entry_id)
+    return (1, last_accessed, created_dt, entry_id)
 
 
 def _dedupe_caches_by_id(caches: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -415,22 +413,19 @@ def plan_cache_pruning(
         ):
             for group_key, entry in sorted(retained_entries, key=lambda item: sort_key_fn(item[1])):
                 over_bytes = budget_bytes is not None and total_bytes > budget_bytes
-                over_count = entry_limit is not None and remaining_count > entry_limit
-                if not over_bytes and not over_count:
+                over_entries = entry_limit is not None and remaining_count > entry_limit
+                if not over_bytes and not over_entries:
                     break
-                if over_count and over_bytes:
-                    reason = (
-                        f"{label} entry and byte budget exceeded in {group_key} "
-                        f"(> {max_entries} entries, > {max_mib} MiB)"
-                    )
-                elif over_count:
-                    reason = f"{label} entry cap exceeded in {group_key} (> {max_entries} entries)"
-                else:
-                    reason = f"{label} budget exceeded in {group_key} (> {max_mib} MiB)"
                 size_bytes = int(entry.get("size_in_bytes") or 0)
                 total_bytes -= size_bytes
                 remaining_count -= 1
                 evicted_objs.add(id(entry))
+                if over_entries and over_bytes:
+                    reason = f"{label} entry cap and budget exceeded in {group_key} (> {entry_limit} entries, > {max_mib} MiB)"
+                elif over_entries:
+                    reason = f"{label} entry cap exceeded in {group_key} (> {entry_limit} entries)"
+                else:
+                    reason = f"{label} budget exceeded in {group_key} (> {max_mib} MiB)"
                 to_delete.append(PruneAction(entry=entry, family=family, reason=reason))
                 stats_accum[family][2] += 1
                 stats_accum[family][3] += size_bytes
@@ -620,13 +615,19 @@ def main(argv: list[str]) -> int:
         "--sccache-max-mib",
         type=int,
         default=DEFAULT_SCCACHE_MAX_MIB,
-        help=f"Maximum retained MiB for target-ref sccache/ caches after age expiry (0 to disable; default: {DEFAULT_SCCACHE_MAX_MIB}).",
+        help=(
+            "Maximum retained MiB for target-ref sccache/ caches after age expiry "
+            f"(0 to disable; default: {DEFAULT_SCCACHE_MAX_MIB})."
+        ),
     )
     parser.add_argument(
         "--sccache-max-entries",
         type=int,
         default=DEFAULT_SCCACHE_MAX_ENTRIES,
-        help=f"Maximum retained entry count for target-ref sccache/ caches after age expiry (0 to disable; default: {DEFAULT_SCCACHE_MAX_ENTRIES}).",
+        help=(
+            "Maximum retained target-ref sccache/ cache entries after age expiry "
+            f"(0 to disable; default: {DEFAULT_SCCACHE_MAX_ENTRIES})."
+        ),
     )
     parser.add_argument(
         "--buildkit-max-mib",
@@ -696,17 +697,17 @@ def main(argv: list[str]) -> int:
             file=sys.stderr,
         )
         return 2
-    for val, minimum, flag in (
-        (args.keep, 1, "--keep"),
-        (args.main_max_age_days, 0, "--main-max-age-days"),
-        (args.sccache_max_mib, 0, "--sccache-max-mib"),
-        (args.sccache_max_entries, 0, "--sccache-max-entries"),
-        (args.buildkit_max_mib, 0, "--buildkit-max-mib"),
-        (args.pr_max_age_days, 0, "--pr-max-age-days"),
-        (args.pr_max_mib, 0, "--pr-max-mib"),
-        (args.max_workers, 1, "--max-workers"),
-        (args.delete_delay_ms, 0, "--delete-delay-ms"),
-        (args.max_deletes, 0, "--max-deletes"),
+    for flag, val, minimum in (
+        ("--keep", args.keep, 1),
+        ("--main-max-age-days", args.main_max_age_days, 0),
+        ("--sccache-max-mib", args.sccache_max_mib, 0),
+        ("--sccache-max-entries", args.sccache_max_entries, 0),
+        ("--buildkit-max-mib", args.buildkit_max_mib, 0),
+        ("--pr-max-age-days", args.pr_max_age_days, 0),
+        ("--pr-max-mib", args.pr_max_mib, 0),
+        ("--max-workers", args.max_workers, 1),
+        ("--delete-delay-ms", args.delete_delay_ms, 0),
+        ("--max-deletes", args.max_deletes, 0),
     ):
         if val < minimum:
             print(f"prune-gha-target-caches: error: {flag} must be >= {minimum}.", file=sys.stderr)
