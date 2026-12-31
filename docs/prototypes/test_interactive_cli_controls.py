@@ -228,12 +228,153 @@ def run_verification(screenshots_dir: Path | None = None) -> None:
             page.locator("#toggle-cli-btn").click()
             assert page.locator("#cli-drawer.is-open").is_visible()
             assert page.locator("#cli-log-entries .cli-entry").count() >= 5
+            page.close()
+
+            # 9. Fresh-page check: proof verify args, git sparse, log flags, and resolve --hunk
+            _verify_cli_flags_hunk_sparse_and_proof_args(
+                browser, port, console_errors, page_errors
+            )
+
+            # 9. Workbench runtime rejects invalid `ord log` flags and emits
+            #    valid hunk, `ord git sparse`, and `ord proof verify` args.
+            runtime_page = browser.new_page(viewport={"width": 1280, "height": 900})
+            runtime_page.on(
+                "console",
+                lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+            )
+            runtime_page.on("pageerror", lambda err: page_errors.append(str(err)))
+            runtime_page.goto(f"http://127.0.0.1:{port}/index.html#working-copy", wait_until="load")
+
+            # Working Copy proof verify verb button carries active bundle + trust anchors
+            proof_btn = runtime_page.locator(".ord-verb-btn[data-ord-cmd^='ord proof verify ']")
+            assert (
+                proof_btn.get_attribute("data-ord-cmd")
+                == "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers"
+            )
+            runtime_page.locator("#repo-selector").select_option("my-team/core-sdk@main")
+            assert (
+                proof_btn.get_attribute("data-ord-cmd")
+                == "ord proof verify .ord/proofs/pcc_2203c9e1.ocp --trust-anchors .ord/signers"
+            )
+            runtime_page.locator("#repo-selector").select_option("my-team/app-repo@main")
+
+            # Sparse controls emit public `ord git sparse` commands
+            runtime_page.locator("#sparse-edit-toggle").click()
+            runtime_page.locator("#sparse-list-btn").click()
+            runtime_page.locator("#toggle-cli-btn").click()
+            cli_entries = runtime_page.locator("#cli-log-entries").text_content() or ""
+            assert "ord git sparse list" in cli_entries
+
+            # CLI drawer rejects `ord log --actor` and `--node`, accepts `--author`
+            runtime_page.locator("#cli-command-input").fill("ord log --actor agent")
+            runtime_page.locator("#cli-run-btn").click()
+            actor_out = runtime_page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+            assert "error: unknown flag `--actor`" in actor_out
+            assert "--author" in actor_out
+
+            runtime_page.locator("#cli-command-input").fill("ord log --node 4091")
+            runtime_page.locator("#cli-run-btn").click()
+            node_out = runtime_page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+            assert "error: unknown flag `--node`" in node_out
+
+            runtime_page.locator("#cli-command-input").fill("ord log --author agent")
+            runtime_page.locator("#cli-run-btn").click()
+            author_out = runtime_page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+            assert "error: unknown flag" not in author_out
+
+            # Conflict resolver emits `--hunk <N>` on `--take` and no `--hunk`/comment on `--mark-resolved`
+            runtime_page.locator("#close-cli-btn").click()
+            runtime_page.locator('button.nav-tab[data-view="conflict-resolver"]').click()
+            runtime_page.locator('#hunk-actions button[data-choice="ours"]').click()
+            runtime_page.locator('#hunk-actions button[data-choice="both"]').click()
+            runtime_page.locator("#toggle-cli-btn").click()
+            cmds = [
+                (runtime_page.locator("#cli-log-entries .cli-entry .cli-entry-cmd").nth(i).text_content() or "").strip()
+                for i in range(runtime_page.locator("#cli-log-entries .cli-entry .cli-entry-cmd").count())
+            ]
+            assert any("ord resolve --take ours --hunk 1 " in c and "#" not in c for c in cmds), cmds
+            assert any(
+                "ord resolve --mark-resolved " in c and "--hunk" not in c and "#" not in c
+                for c in cmds
+            ), cmds
+            runtime_page.close()
 
             browser.close()
 
     assert not console_errors, f"Console errors: {console_errors}"
     assert not page_errors, f"Page errors: {page_errors}"
     print("PASS: All interactive CLI workbench controls verified end-to-end with zero overflow.")
+
+
+def _verify_cli_flags_hunk_sparse_and_proof_args(
+    browser,
+    port: int,
+    console_errors: list[str],
+    page_errors: list[str],
+) -> None:
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    page.on(
+        "console",
+        lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+    )
+    page.on("pageerror", lambda err: page_errors.append(str(err)))
+    try:
+        page.goto(f"http://127.0.0.1:{port}/index.html#working-copy", wait_until="load")
+
+        # 1. Working Copy proof verify verb button carries active bundle + trust anchors
+        proof_btn = page.locator(".ord-verb-btn[data-ord-cmd^='ord proof verify ']")
+        assert (
+            proof_btn.get_attribute("data-ord-cmd")
+            == "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers"
+        )
+        page.locator("#repo-selector").select_option("my-team/core-sdk@main")
+        assert (
+            proof_btn.get_attribute("data-ord-cmd")
+            == "ord proof verify .ord/proofs/pcc_2203c9e1.ocp --trust-anchors .ord/signers"
+        )
+        page.locator("#repo-selector").select_option("my-team/app-repo@main")
+
+        # 2. Sparse controls emit public `ord git sparse` commands
+        page.locator("#sparse-edit-toggle").click()
+        page.locator("#sparse-list-btn").click()
+        page.locator("#toggle-cli-btn").click()
+        cli_entries = page.locator("#cli-log-entries").text_content() or ""
+        assert "ord git sparse list" in cli_entries
+
+        # 3. CLI drawer rejects `ord log --actor` and `--node`, accepts `--author`
+        page.locator("#cli-command-input").fill("ord log --actor agent")
+        page.locator("#cli-run-btn").click()
+        actor_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+        assert "error: unknown flag `--actor`" in actor_out
+        assert "--author" in actor_out
+
+        page.locator("#cli-command-input").fill("ord log --node 4091")
+        page.locator("#cli-run-btn").click()
+        node_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+        assert "error: unknown flag `--node`" in node_out
+
+        page.locator("#cli-command-input").fill("ord log --author agent")
+        page.locator("#cli-run-btn").click()
+        author_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+        assert "error: unknown flag" not in author_out
+
+        # 4. Conflict resolver emits `--hunk <N>` on `--take` and no `--hunk`/comment on `--mark-resolved`
+        page.locator("#close-cli-btn").click()
+        page.locator('button.nav-tab[data-view="conflict-resolver"]').click()
+        page.locator('#hunk-actions button[data-choice="ours"]').click()
+        page.locator('#hunk-actions button[data-choice="both"]').click()
+        page.locator("#toggle-cli-btn").click()
+        cmds = [
+            (page.locator("#cli-log-entries .cli-entry .cli-entry-cmd").nth(i).text_content() or "").strip()
+            for i in range(page.locator("#cli-log-entries .cli-entry .cli-entry-cmd").count())
+        ]
+        assert any("ord resolve --take ours --hunk 1 " in c and "#" not in c for c in cmds), cmds
+        assert any(
+            "ord resolve --mark-resolved " in c and "--hunk" not in c and "#" not in c
+            for c in cmds
+        ), cmds
+    finally:
+        page.close()
 
 
 def main() -> None:
