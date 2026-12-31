@@ -119,7 +119,7 @@ classify_paths() {
         case "$path" in scripts/m8_lab/*) m8_lab=true ;; esac
         case "$path" in scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|scripts/prune-gha-target-caches.py|scripts/prune_gha_target_caches.py|scripts/prune_gha_api.py) cache_pruning=true ;; esac
         case "$path" in
-            scripts/check_fmt.py|scripts/test_check_fmt.py|scripts/check-feature-parity.py|scripts/check_feature_parity.py|scripts/test_check_feature_parity.py|scripts/update-third-party-notice.py|scripts/update_third_party_notice.py|scripts/naming-guard.py|scripts/naming_guard.py|scripts/naming-guard-baseline.json|scripts/check-no-path-attrs.py|scripts/check_no_path_attrs.py|scripts/check-wildcard-reexports.py|scripts/check_wildcard_reexports.py|scripts/test_check_wildcard_reexports.py|scripts/wildcard-ratchet-baseline.json|scripts/rust_lexer.py|scripts/check-python-imports.py|scripts/check_python_imports.py|scripts/test_check_python_imports.py|scripts/check-cli-mldsa-cfg.py|scripts/check_cli_mldsa_cfg.py|scripts/check-archive-bin-allowlist.py|scripts/check-file-size-ratchet.py|scripts/check_file_size_ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-visibility-ratchet.py|scripts/check_visibility_ratchet.py|scripts/visibility-ratchet-baseline.json|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|scripts/cli_docs_guide_checks.py|scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|scripts/artifact_schema_fixtures.py|scripts/onramp_schema_fixtures.py|scripts/test_artifact_schemas.py|scripts/test_artifact_schemas_batch.py|scripts/validate_artifact_schemas.py|scripts/test_doc_honesty.py|scripts/doc_honesty_scanner.py|scripts/doc_honesty_spec_paths.py|scripts/doc_honesty_appliance.py)
+            scripts/check_fmt.py|scripts/test_check_fmt.py|scripts/check-feature-parity.py|scripts/check_feature_parity.py|scripts/test_check_feature_parity.py|scripts/update-third-party-notice.py|scripts/update_third_party_notice.py|scripts/naming-guard.py|scripts/naming_guard.py|scripts/naming-guard-baseline.json|scripts/check-no-path-attrs.py|scripts/check_no_path_attrs.py|scripts/check-wildcard-reexports.py|scripts/check_wildcard_reexports.py|scripts/test_check_wildcard_reexports.py|scripts/wildcard-ratchet-baseline.json|scripts/rust_lexer.py|scripts/check-python-imports.py|scripts/check_python_imports.py|scripts/test_check_python_imports.py|scripts/check-cli-mldsa-cfg.py|scripts/check_cli_mldsa_cfg.py|scripts/check-archive-bin-allowlist.py|scripts/check-file-size-ratchet.py|scripts/check_file_size_ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-visibility-ratchet.py|scripts/check_visibility_ratchet.py|scripts/visibility-ratchet-baseline.json|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|scripts/cli_docs_guide_checks.py|scripts/prune-target-cache.py|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|scripts/artifact_schema_fixtures.py|scripts/onramp_schema_fixtures.py|scripts/test_artifact_schemas.py|scripts/test_artifact_schemas_batch.py|scripts/validate_artifact_schemas.py|scripts/test_doc_honesty.py|scripts/doc_honesty_scanner.py|scripts/doc_honesty_spec_paths.py|scripts/doc_honesty_appliance.py|scripts/doc_honesty_onboarding.py)
                 static_scripts=true; path_static_script=true ;;
         esac
         case "$path" in
@@ -127,7 +127,7 @@ classify_paths() {
             docs/wire_cursor_common.py|docs/harness_common.py|docs/m4/*|docs/m5/*|docs/m6/*|docs/m7/*|docs/m8/*|docs/m9/*|docs/prototypes/*|scripts/m5-*|scripts/m6-*|scripts/m7-*|scripts/m7_*|scripts/m8-*|scripts/m8_*|scripts/qualify_common.py) conformance_static=true ;;
         esac
         case "$path" in
-            *.md|LICENSE-COMMERCIAL|book.toml|docs/*|site/*|sidecars/*|.github/ISSUE_TEMPLATE/*|.github/workflows/release.yml|.github/workflows/preview-release.yml|packaging/homebrew/*|crates/pqvcs-cli/src/cli.rs|crates/pqvcs-cli/src/cli/help.rs|crates/pqvcs-cli/src/cli/dispatch.rs|crates/pqvcs-cli/src/commands/*|crates/pqvcs-cli-*/src/*|crates/pqvcs-sign/src/*|crates/pqvcs-sign-cli-schema/src/*|actions/*/action.yml|actions/*/action.yaml|deploy/*|infra/*|scripts/test_doc_honesty.py|scripts/doc_honesty_scanner.py|scripts/doc_honesty_spec_paths.py|scripts/doc_honesty_appliance.py|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|scripts/cli_docs_guide_checks.py|docs/prototypes/prototype_audit.py) docs_static=true ;;
+            *.md|LICENSE-COMMERCIAL|book.toml|docs/*|site/*|sidecars/*|.github/ISSUE_TEMPLATE/*|.github/workflows/release.yml|.github/workflows/preview-release.yml|packaging/homebrew/*|crates/pqvcs-cli/src/cli.rs|crates/pqvcs-cli/src/cli/help.rs|crates/pqvcs-cli/src/cli/dispatch.rs|crates/pqvcs-cli/src/commands/*|crates/pqvcs-cli-*/src/*|crates/pqvcs-sign/src/*|crates/pqvcs-sign-cli-schema/src/*|actions/*/action.yml|actions/*/action.yaml|deploy/*|infra/*|scripts/test_doc_honesty.py|scripts/doc_honesty_scanner.py|scripts/doc_honesty_spec_paths.py|scripts/doc_honesty_appliance.py|scripts/doc_honesty_onboarding.py|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|scripts/cli_docs_guide_checks.py|docs/prototypes/prototype_audit.py) docs_static=true ;;
         esac
         case "$path" in docs/prototypes/*|.github/workflows/check.yml) prototype_browser=true ;; esac
         if [[ "$mode" == "codeql" ]]; then
@@ -183,7 +183,7 @@ classify_paths() {
                     linux_rust=true; windows_rust=true; macos_rust=true; path_rust=true; rust_compile=true ;;
                 sidecars/sentry-telemetry/*)
                     sentry_sidecar=true ;;
-                scripts/naming-guard.py|scripts/naming_guard.py|scripts/naming-guard-baseline.json|scripts/check-no-path-attrs.py|scripts/check_no_path_attrs.py|scripts/check-wildcard-reexports.py|scripts/check_wildcard_reexports.py|scripts/test_check_wildcard_reexports.py|scripts/wildcard-ratchet-baseline.json|scripts/rust_lexer.py|scripts/check-python-imports.py|scripts/check_python_imports.py|scripts/test_check_python_imports.py|scripts/check-cli-mldsa-cfg.py|scripts/check_cli_mldsa_cfg.py|scripts/check-archive-bin-allowlist.py|scripts/check-file-size-ratchet.py|scripts/check_file_size_ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-visibility-ratchet.py|scripts/check_visibility_ratchet.py|scripts/visibility-ratchet-baseline.json|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|scripts/cli_docs_guide_checks.py|scripts/artifact_schema_fixtures.py|scripts/onramp_schema_fixtures.py|scripts/test_artifact_schemas.py|scripts/test_artifact_schemas_batch.py|scripts/validate_artifact_schemas.py|scripts/test_doc_honesty.py|scripts/doc_honesty_scanner.py|scripts/doc_honesty_spec_paths.py|scripts/doc_honesty_appliance.py) ;;
+                scripts/naming-guard.py|scripts/naming_guard.py|scripts/naming-guard-baseline.json|scripts/check-no-path-attrs.py|scripts/check_no_path_attrs.py|scripts/check-wildcard-reexports.py|scripts/check_wildcard_reexports.py|scripts/test_check_wildcard_reexports.py|scripts/wildcard-ratchet-baseline.json|scripts/rust_lexer.py|scripts/check-python-imports.py|scripts/check_python_imports.py|scripts/test_check_python_imports.py|scripts/check-cli-mldsa-cfg.py|scripts/check_cli_mldsa_cfg.py|scripts/check-archive-bin-allowlist.py|scripts/check-file-size-ratchet.py|scripts/check_file_size_ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-visibility-ratchet.py|scripts/check_visibility_ratchet.py|scripts/visibility-ratchet-baseline.json|scripts/check-cli-docs-coverage.py|scripts/check_cli_docs_coverage.py|scripts/cli_docs_parity.py|scripts/cli_docs_drift.py|scripts/cli_docs_guide_checks.py|scripts/artifact_schema_fixtures.py|scripts/onramp_schema_fixtures.py|scripts/test_artifact_schemas.py|scripts/test_artifact_schemas_batch.py|scripts/validate_artifact_schemas.py|scripts/test_doc_honesty.py|scripts/doc_honesty_scanner.py|scripts/doc_honesty_spec_paths.py|scripts/doc_honesty_appliance.py|scripts/doc_honesty_onboarding.py) ;;
                 .github/workflows/*|.github/dependabot.yml|.github/hooks/*|.github/codeql/*|.github/ISSUE_TEMPLATE/*|.github/badges/*|.githooks/*|.gitleaks.toml|book.toml|docs/*|site/*|*.md|.kiro/*|.agents/*|.claude/*|.codex/*|.cursor/*|.factory/*|.opencode/*|.pi/*|.entire/*|infra/pulumi/*|deploy/appliance/*|deploy/helm/*|editors/vscode/*|editors/neovim/*|sidecars/ord-mcp/*|sidecars/ord-tui/*|packaging/homebrew/*|pyproject.toml|Dockerfile|.dockerignore|.devcontainer/*|scripts/automation/*|scripts/ci-runner/*|scripts/ci_runner_staleness.py|scripts/m8_lab/*|LICENSE*|.gitignore|.gitattributes|.ignore|scripts/.ignore|.spannercgignore|spannercg.json|.mergify.yml|\
                 scripts/__init__.py|scripts/build-appliance-binaries.sh|scripts/ci-scope.sh|scripts/ci-scope-graph.py|scripts/ci_scope_graph.py|scripts/ci_scope_graph_cache.py|scripts/ci_scope_fixture_patterns.py|scripts/ci_scope_helper.py|scripts/ci_scope_lock_diff.py|scripts/ci_scope_workflow_diff.py|scripts/ci_scope_workflow_subjob.py|scripts/guard_git.py|scripts/privacy-guard.py|scripts/privacy_guard.py|scripts/check-action-pins.py|scripts/check_action_pins.py|scripts/diff-pe-summary.py|scripts/diff_pe_summary.py|scripts/check-pe-imports.py|scripts/check_pe_imports.py|scripts/fetch-release-binary.sh|scripts/install-hooks.*|scripts/install-ord.sh|scripts/install-ord.ps1|scripts/onramp-action-test.sh|scripts/prune-gha-target-caches.py|scripts/prune_gha_target_caches.py|scripts/prune_gha_api.py|scripts/render-homebrew-formula.py|scripts/render_homebrew_formula.py|scripts/sccache-probe.sh|scripts/stitch_loop_sync.py|scripts/update-windows-shard-weights.py|scripts/update_windows_shard_weights.py|\
                 scripts/m5-*|scripts/m6-*|scripts/m7-*|scripts/m7_*|scripts/m8-*|scripts/m8_*|scripts/qualify_common.py|\
@@ -217,7 +217,7 @@ classify_paths() {
             crates/pqvcs-cli/*|crates/pqvcs-cli-*/*) if [[ ! "$path" =~ ^crates/pqvcs-cli(-[^/]+)?/(tests|benches|examples)/ ]]; then ord_tui=true; ord_mcp=true; vscode_extension=true; fi ;;
         esac
         case "$path" in infra/pulumi/*|.github/workflows/check.yml) pulumi=true ;; esac
-        case "$path" in site/*|docs/prototypes/tokens.css|README.md|docs/format-spec/README.md|docs/index.md|docs/SUMMARY.md|docs/prototypes/prototype_audit.py|docs/prototypes/test_prototype_site_audit.py|.github/workflows/check.yml) site=true ;; esac
+        case "$path" in site/*|docs/prototypes/tokens.css|README.md|docs/format-spec/README.md|docs/index.md|docs/SUMMARY.md|docs/prototypes/prototype_audit.py|docs/prototypes/test_prototype_site_audit.py|.github/workflows/check.yml|crates/pqvcs-cli-runtime/src/json.rs|crates/pqvcs-cli/src/cli/metadata.rs|crates/pqvcs-cli-proof/src/commands/proof_create.rs|crates/pqvcs-cli-proof/src/commands/proof_protect.rs|crates/pqvcs-cli-mutate/src/commands/restore.rs|crates/pqvcs-cli-inspect/src/commands/config.rs|crates/pqvcs-cli-inspect/src/commands/config/*|crates/pqvcs-cli-inspect/src/commands/version.rs|crates/pqvcs-kernel/src/git.rs|crates/pqvcs-cli-git/src/git/drift.rs) site=true ;; esac
         case "$path" in deploy/appliance/*|deploy/helm/*|.dockerignore|rust-toolchain.toml|Cargo.toml|Cargo.lock|.cargo/*|.github/workflows/check.yml|scripts/build-appliance-binaries.sh|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|crates/pqvcs-m8-production-service/*|crates/pqvcs-hosted-service/*) appliance_container=true ;; esac
 
         local crate_names="" _crate
@@ -478,8 +478,8 @@ if [[ "$classify_stdin" == true ]]; then
     else
         set_fail_closed_scope_defaults
     fi
-    printf 'rust=%s\nrust_compile=%s\nlinux_rust=%s\nlinux_rust_static=%s\ncli_smoke=%s\nwindows_rust=%s\nmacos_rust=%s\nmacos_specific=%s\nrust_workspace=%s\nlocal_rust=%s\nlocal_rust_workspace=%s\nstatic_scripts=%s\nconformance_static=%s\ndocs_static=%s\nprototype_browser=%s\nbinary_replay=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\nm8_lab=%s\ncache_pruning=%s\nsign_action=%s\nverify_proof_action=%s\naction_cold=%s\nsentry_sidecar=%s\nord_tui=%s\nord_mcp=%s\nvscode_extension=%s\npulumi=%s\nsite=%s\nappliance_container=%s\ntier=%s\naffected_crates=%s\ncheck_workflow_scoped=%s\ncargo_lock_internal_only=%s\n' \
-        "$rust" "$rust_compile" "$linux_rust" "$linux_rust_static" "$cli_smoke" "$windows_rust" "$macos_rust" "$macos_specific" "$rust_workspace" "$local_rust" "$local_rust_workspace" "$static_scripts" "$conformance_static" "$docs_static" "$prototype_browser" "$binary_replay" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$verify_proof_action" "$action_cold" "$sentry_sidecar" "$ord_tui" "$ord_mcp" "$vscode_extension" "$pulumi" "$site" "$appliance_container" "$tier" "$affected_crates" "$check_workflow_scoped" "$cargo_lock_internal_only"
+    printf 'rust=%s\nrust_compile=%s\nlinux_rust=%s\nlinux_rust_static=%s\ncli_smoke=%s\nwindows_rust=%s\nmacos_rust=%s\nmacos_specific=%s\nrust_workspace=%s\nlocal_rust=%s\nlocal_rust_workspace=%s\nstatic_scripts=%s\nconformance_static=%s\ndocs_static=%s\nprototype_browser=%s\nbinary_replay=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\nm8_lab=%s\ncache_pruning=%s\nsign_action=%s\nverify_proof_action=%s\naction_cold=%s\nsentry_sidecar=%s\nord_tui=%s\nord_mcp=%s\nvscode_extension=%s\npulumi=%s\nsite=%s\nappliance_container=%s\ntier=%s\naffected_crates=%s\ncheck_workflow_scoped=%s\ncargo_lock_internal_only=%s\ncargo_lock_crates=%s\n' \
+        "$rust" "$rust_compile" "$linux_rust" "$linux_rust_static" "$cli_smoke" "$windows_rust" "$macos_rust" "$macos_specific" "$rust_workspace" "$local_rust" "$local_rust_workspace" "$static_scripts" "$conformance_static" "$docs_static" "$prototype_browser" "$binary_replay" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$verify_proof_action" "$action_cold" "$sentry_sidecar" "$ord_tui" "$ord_mcp" "$vscode_extension" "$pulumi" "$site" "$appliance_container" "$tier" "$affected_crates" "$check_workflow_scoped" "$cargo_lock_internal_only" "$cargo_lock_crates"
     exit 0
 fi
 
@@ -610,35 +610,35 @@ resolve_main_push_base() {
     local jq_filter
     jq_filter="((.workflow_runs // []) | map(select(.event != \"pull_request\" and ((.id | tostring) != \"${run_id}\") and ((.head_sha // \"\") != \"\") and (.conclusion != \"cancelled\")))) as \$runs | (\$runs[0] // {}) as \$latest | ((\$runs | map(select(.conclusion == \"success\")) | .[0].head_sha) // \"\") as \$green | [(\$latest.id // \"\" | tostring), (\$latest.conclusion // \"\"), (\$latest.head_sha // \"\"), \$green] | join(\"|\")"
 
-    local runs_meta=""
-    if ! runs_meta="$(gh api "repos/${repo}/actions/workflows/${workflow_file}/runs?branch=${ref_name}&status=completed&per_page=100" --jq "$jq_filter" 2>/dev/null)"; then
-        return 1
-    fi
-    runs_meta="${runs_meta//$'\r'/}"
-    runs_meta="${runs_meta%%$'\n'*}"
-
-    local latest_id="" latest_conclusion="" latest_sha="" green_sha=""
-    IFS='|' read -r latest_id latest_conclusion latest_sha green_sha <<< "$runs_meta"
-
-    if [[ "$latest_conclusion" == "failure" && "$latest_id" =~ ^[0-9]+$ && -n "$latest_sha" ]] && ! is_zero_oid "$latest_sha" && is_valid_oid "$latest_sha"; then
-        local inspect_rc=0
-        inspect_failed_run_jobs "$repo" "$latest_id" || inspect_rc=$?
-        if [[ "$inspect_rc" -eq 0 ]]; then
-            resolved_base="$latest_sha"
-            return 0
-        fi
-        reset_forced_scope_flags
-        if [[ "$inspect_rc" -eq 1 ]]; then
+    local per_page runs_meta="" latest_id="" latest_conclusion="" latest_sha="" green_sha="" inspected_failed_id=""
+    for per_page in 10 100; do
+        if ! runs_meta="$(gh api "repos/${repo}/actions/workflows/${workflow_file}/runs?branch=${ref_name}&status=completed&per_page=${per_page}" --jq "$jq_filter" 2>/dev/null)"; then
             return 1
         fi
-    fi
+        runs_meta="${runs_meta//$'\r'/}"; runs_meta="${runs_meta%%$'\n'*}"
+        latest_id="" latest_conclusion="" latest_sha="" green_sha=""
+        IFS='|' read -r latest_id latest_conclusion latest_sha green_sha <<< "$runs_meta"
 
-    if [[ -z "$green_sha" ]] || is_zero_oid "$green_sha" || ! is_valid_oid "$green_sha"; then
-        return 1
-    fi
+        if [[ "$latest_conclusion" == "failure" && "$latest_id" =~ ^[0-9]+$ && "$latest_id" != "$inspected_failed_id" && -n "$latest_sha" ]] && ! is_zero_oid "$latest_sha" && is_valid_oid "$latest_sha"; then
+            inspected_failed_id="$latest_id"
+            local inspect_rc=0
+            inspect_failed_run_jobs "$repo" "$latest_id" || inspect_rc=$?
+            if [[ "$inspect_rc" -eq 0 ]]; then
+                resolved_base="$latest_sha"
+                return 0
+            fi
+            reset_forced_scope_flags
+            if [[ "$inspect_rc" -eq 1 ]]; then
+                return 1
+            fi
+        fi
 
-    resolved_base="$green_sha"
-    return 0
+        if [[ -n "$green_sha" ]] && ! is_zero_oid "$green_sha" && is_valid_oid "$green_sha"; then
+            resolved_base="$green_sha"
+            return 0
+        fi
+    done
+    return 1
 }
 
 treeless_diff_ready() {
