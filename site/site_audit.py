@@ -2577,7 +2577,7 @@ _FIXTURE_RUST_FIELD_SPECS: dict[str, tuple[tuple[str, str, str, bool, bool], ...
     "verify": (
         (
             "crates/pqvcs-cli-inspect/src/commands/verify_output.rs",
-            r"fn\s+write_summary_json\b[^{]*\{",
+            r"fn\s+write_summary_fields\b[^{]*\{",
             "obj",
             False,
             False,
