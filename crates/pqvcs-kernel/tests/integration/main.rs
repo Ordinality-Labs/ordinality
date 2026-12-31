@@ -23,6 +23,7 @@ mod backend_golden_tag;
 mod backend_golden_view_v3;
 mod backend_golden_view_v4;
 mod backend_malleability;
+mod backend_op_checkpoint;
 mod backend_prop_checkpoint;
 mod backend_prop_encoding;
 mod backend_prop_history_malformed;
