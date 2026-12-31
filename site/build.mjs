@@ -645,10 +645,10 @@ const standaloneNavItems = [
 ];
 
 const iconSvgDataUri = `data:image/svg+xml;base64,${Buffer.from(read('ordinality-icon.svg'), 'utf8').toString('base64')}`;
-const standaloneSiteCss = read('site.css')
-  .replace(/^\s*@import\s+["']\.\/control-states\.css["'];\s*$/gm, '')
-  .trim();
-const standaloneSiteJs = escapeInlineScript(siteJsBundled).trim();
+const standaloneSiteCss = minifyCss(
+  read('site.css').replace(/^\s*@import\s+["']\.\/control-states\.css["'];\s*$/gm, '')
+);
+const standaloneSiteJs = escapeInlineScript(minifyJs(siteJsBundled)).trim();
 
 function rewriteStandaloneLinks(html) {
   return html

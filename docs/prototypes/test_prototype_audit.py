@@ -969,14 +969,8 @@ class PrototypeAuditTest(unittest.TestCase):
     def test_walkthrough_interactive_controls_and_source_copy_button(self) -> None:
         how_html = (PROTOTYPES_DIR / "HowItWorks.html").read_text(encoding="utf-8")
         for control_id in (
-            "wf-apply-undo",
-            "wf-verify-proof",
-            "wf-proof-valid",
-            "wf-proof-tamper",
-            "wf-proof-scope",
-            "wf-profile-composite",
-            "wf-profile-strict",
-            "wf-proof-json",
+            "wf-apply-undo", "wf-verify-proof", "wf-proof-valid", "wf-proof-tamper",
+            "wf-proof-scope", "wf-profile-composite", "wf-profile-strict", "wf-proof-json",
         ):
             self.assertIn(f'id="{control_id}"', how_html)
         self.assertIn('href="index.html#action-log"', how_html)
