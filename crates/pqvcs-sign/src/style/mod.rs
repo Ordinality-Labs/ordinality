@@ -6,7 +6,6 @@
 //! sequences.
 
 use std::ffi::OsString;
-use std::io::{self, IsTerminal as _};
 
 use clap::ValueEnum;
 
@@ -20,6 +19,38 @@ pub(crate) enum ColorChoice {
     Always,
     /// Never emit ANSI color.
     Never,
+}
+
+/// Color policy derived solely from process environment variables under
+/// `--color=auto`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EnvColorPolicy {
+    /// Force ANSI color on regardless of terminal state (`CLICOLOR_FORCE`).
+    Always,
+    /// Disable ANSI color regardless of terminal state (`NO_COLOR`, `TERM=dumb`, `CLICOLOR=0`).
+    Never,
+    /// Defer color enablement to each output stream's terminal check.
+    UseTty,
+}
+
+/// Evaluates the environment-variable color policy once in standard precedence:
+/// 1. Non-empty `NO_COLOR`, `TERM=dumb`, or `CLICOLOR=0` disables color.
+/// 2. Non-empty, non-`"0"` `CLICOLOR_FORCE` enables color.
+/// 3. Otherwise, defer to each stream's terminal state.
+pub(crate) fn resolve_env_color_policy(env: impl Fn(&str) -> Option<OsString>) -> EnvColorPolicy {
+    if env("NO_COLOR").is_some_and(|v| !v.is_empty()) {
+        return EnvColorPolicy::Never;
+    }
+    if env("TERM").is_some_and(|v| v == "dumb") {
+        return EnvColorPolicy::Never;
+    }
+    if env("CLICOLOR").is_some_and(|v| v == "0") {
+        return EnvColorPolicy::Never;
+    }
+    if env("CLICOLOR_FORCE").is_some_and(|v| !v.is_empty() && v != "0") {
+        return EnvColorPolicy::Always;
+    }
+    EnvColorPolicy::UseTty
 }
 
 /// Resolves whether a single output stream (stdout or stderr) should emit ANSI
@@ -42,19 +73,11 @@ pub(crate) fn resolve_stream_color_with_env(
     if choice == ColorChoice::Always {
         return true;
     }
-    if env("NO_COLOR").is_some_and(|v| !v.is_empty()) {
-        return false;
+    match resolve_env_color_policy(env) {
+        EnvColorPolicy::Always => true,
+        EnvColorPolicy::Never => false,
+        EnvColorPolicy::UseTty => is_tty(),
     }
-    if env("TERM").is_some_and(|v| v == "dumb") {
-        return false;
-    }
-    if env("CLICOLOR").is_some_and(|v| v == "0") {
-        return false;
-    }
-    if env("CLICOLOR_FORCE").is_some_and(|v| !v.is_empty() && v != "0") {
-        return true;
-    }
-    is_tty()
 }
 
 /// Resolves whether a single stream should emit ANSI styling against the
@@ -67,20 +90,10 @@ pub(crate) fn resolve_stream_color(
     resolve_stream_color_with_env(choice, is_json, |name| std::env::var_os(name), is_tty)
 }
 
-/// Resolves independent `(stdout_color, stderr_color)` flags against the
-/// process environment and terminal probes.
-pub(crate) fn resolve_stdio_colors(choice: ColorChoice, is_json: bool) -> (bool, bool) {
-    resolve_stdio_colors_with_env_and_tty(
-        choice,
-        is_json,
-        |name| std::env::var_os(name),
-        || io::stdout().is_terminal(),
-        || io::stderr().is_terminal(),
-    )
-}
-
 /// Resolves independent `(stdout_color, stderr_color)` flags using caller-supplied
-/// environment and terminal probes.
+/// environment and terminal probes, evaluating the environment policy at most once
+/// and probing each terminal only when neither flags nor environment decide color.
+#[cfg(test)]
 pub(crate) fn resolve_stdio_colors_with_env_and_tty(
     choice: ColorChoice,
     is_json: bool,
@@ -88,9 +101,17 @@ pub(crate) fn resolve_stdio_colors_with_env_and_tty(
     stdout_is_tty: impl FnOnce() -> bool,
     stderr_is_tty: impl FnOnce() -> bool,
 ) -> (bool, bool) {
-    let stdout_color = resolve_stream_color_with_env(choice, is_json, &env, stdout_is_tty);
-    let stderr_color = resolve_stream_color_with_env(choice, is_json, &env, stderr_is_tty);
-    (stdout_color, stderr_color)
+    if is_json || choice == ColorChoice::Never {
+        return (false, false);
+    }
+    if choice == ColorChoice::Always {
+        return (true, true);
+    }
+    match resolve_env_color_policy(env) {
+        EnvColorPolicy::Always => (true, true),
+        EnvColorPolicy::Never => (false, false),
+        EnvColorPolicy::UseTty => (stdout_is_tty(), stderr_is_tty()),
+    }
 }
 
 /// Zero-dependency semantic ANSI SGR styler for `pqvcs-sign` output.

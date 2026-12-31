@@ -472,6 +472,13 @@ p + .textlink { margin-top: var(--space-3) }
   padding: var(--space-2) 0 var(--space-2) var(--space-4);
   border-left: 2px solid var(--cobalt);
 }
+.reference-example-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
 .reference-example b { display: block; font-size: var(--text-base); color: var(--ink) }
 .reference-example code { color: var(--cobalt); font-size: var(--text-base) }
 .reference-example figcaption { margin-top: var(--space-1-5); font-size: var(--text-base); color: var(--ink-muted) }
@@ -511,8 +518,19 @@ p + .textlink { margin-top: var(--space-3) }
 .build p { max-width: 72ch; font-size: var(--text-lg) }
 .build .snippet { margin-block: var(--space-4) }
 
+.setup-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3) var(--space-4);
+  margin-top: var(--space-4);
+}
+.setup-controls .setup-tabs,
+.setup-controls .system-picker { margin: 0 }
 .setup-tabs { margin-top: var(--space-4); flex-wrap: wrap }
-.setup-tabs button { min-height: 2.75rem }
+.setup-tabs button,
+.setup-controls .system-picker button { min-height: 2.75rem }
 .setup-panel { margin-top: var(--space-3) }
 .setup-panel + .setup-panel { margin-top: var(--space-7); padding-top: var(--space-6); border-top: 1px solid var(--hairline) }
 .setup-panel[hidden] + .setup-panel { margin-top: var(--space-3); padding-top: 0; border-top: 0 }
@@ -548,7 +566,7 @@ p + .textlink { margin-top: var(--space-3) }
   padding-top: var(--space-4);
   color: var(--ink);
 }
-.snippet .copy {
+.copy {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -561,14 +579,17 @@ p + .textlink { margin-top: var(--space-3) }
   background: var(--panel);
   border: 1px solid var(--control-border);
   border-radius: var(--radius-md);
+  flex-shrink: 0;
 }
-.snippet .copy:hover:not(:disabled):not([aria-disabled="true"]) {
+.copy:hover:not(:disabled):not([aria-disabled="true"]) {
   color: var(--cobalt);
   border-color: var(--cobalt);
   background: var(--cobalt-tint);
 }
-.snippet [role="status"] { margin: 0; font-size: var(--text-md); color: var(--ok); font-weight: 500 }
+.snippet [role="status"],
+.copy-status { margin: 0; min-height: 0; font-size: var(--text-md); color: var(--ok); font-weight: 500 }
 .snippet [role="status"]:not(:empty) { padding-top: var(--space-2-5) }
+.copy-status:not(:empty) { padding-top: var(--space-2) }
 
 .system-picker { margin-bottom: var(--space-3-5) }
 .snippet + .snippet { margin-top: var(--space-4) }
@@ -625,6 +646,7 @@ p + .textlink { margin-top: var(--space-3) }
 }
 .example code::before { content: "$ "; color: var(--ink-subtle) }
 .example p { margin-top: var(--space-2-5); font-size: var(--text-base); max-width: 68ch; min-height: 3em }
+.example .copy-status { margin-top: 0; min-height: 0; font-size: var(--text-md); color: var(--ok); font-weight: 500 }
 
 /* Docs Directory */
 .docs .intro { padding-bottom: var(--space-7) }
@@ -950,6 +972,12 @@ p + .textlink { margin-top: var(--space-3) }
   margin-bottom: var(--space-2-5);
   border-bottom: 1px solid var(--hairline);
 }
+.try-output-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
 .try-status-pill {
   font: 500 .75rem/1.2 var(--font-mono);
   padding: var(--space-1) var(--space-2);
@@ -1001,6 +1029,7 @@ p + .textlink { margin-top: var(--space-3) }
   nav { grid-column: 1 / -1; grid-row: 2; width: 100% }
   nav ul { flex-wrap: wrap; justify-content: flex-start; gap: 0 var(--space-5); font-size: var(--text-base) }
   nav a { min-width: 2.75rem; min-height: 2.75rem }
+  .copy { min-width: 2.75rem; min-height: 2.75rem }
   .split { grid-template-columns: 1fr; gap: var(--space-7) }
   .workflow-intro { flex-direction: column; align-items: flex-start; gap: var(--space-3) }
   .overview-grid { grid-template-columns: 1fr }
