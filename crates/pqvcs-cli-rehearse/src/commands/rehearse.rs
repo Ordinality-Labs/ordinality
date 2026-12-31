@@ -14,6 +14,7 @@ use super::RunContext;
 use crate::error::CliError;
 use crate::forge::remote::ForgeOverrides;
 use crate::forge::{list_change_requests, ForgeKind, ForgeTarget};
+use crate::json;
 use crate::rehearse::capped::DEFAULT_CAP_BYTES;
 use crate::rehearse::github::{self, PullRequest};
 use crate::rehearse::groups::{DEFAULT_GROUP_SIZE, DEFAULT_MAX_GROUPS};
@@ -531,7 +532,9 @@ fn plan(args: &PlanArgs, ctx: &RunContext) -> Result<(), CliError> {
     let result = plan::rehearse(&repo, &request)?;
     progress.finish();
     if ctx.is_json() {
-        ctx.print_stdout(&plan_render::json(&result))?;
+        json::print_success_stream(ctx, "rehearse plan", |w| {
+            plan_render::write_json(w, &result);
+        })?;
     } else {
         match args.format {
             PlanFormat::Text => ctx.print_human(&plan_render::text(&result))?,
@@ -607,7 +610,9 @@ fn package(args: &PackageArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
         None => {
             if ctx.is_json() {
-                ctx.print_stdout(&package_render::json(&pkg))
+                json::print_success_stream(ctx, "rehearse package", |w| {
+                    package_render::write_json(w, &pkg);
+                })
             } else {
                 ctx.print_human(&package_render::text(&pkg))
             }

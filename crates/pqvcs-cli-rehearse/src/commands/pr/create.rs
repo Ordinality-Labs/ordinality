@@ -37,7 +37,7 @@ use crate::forge::{
     ListChangeRequestFilters, PlannedForgeOp,
 };
 use crate::git::binary::Git;
-use crate::json::{self, Json};
+use crate::json;
 use crate::repo::LockMode;
 
 /// Page size for the batched open-PR lookup in `ord pr create --stack`.
@@ -678,45 +678,47 @@ fn render_create_output(
     as_json: bool,
 ) -> Result<(), CliError> {
     if as_json {
-        let requests = outcomes
-            .iter()
-            .map(|o| {
-                let mut fields = vec![
-                    ("action", Json::text(o.action)),
-                    ("number", Json::Number(o.number)),
-                    ("head_ref", Json::text(&o.head_ref)),
-                    ("base_ref", Json::text(&o.base_ref)),
-                    ("title", Json::text(&o.title)),
-                    ("url", Json::text(&o.url)),
-                    ("draft", Json::Bool(o.draft)),
-                    (
-                        "proof_digest",
-                        o.proof_digest.as_deref().map_or(Json::Null, Json::text),
-                    ),
-                    ("provenance_attached", Json::Bool(o.provenance_attached)),
-                ];
-                if let Some(cmd) = &o.command {
-                    fields.push(("command", Json::Array(cmd.iter().map(Json::text).collect())));
-                }
-                Json::Object(fields)
-            })
-            .collect();
-        let data = Json::Object(vec![
-            ("forge", Json::text(target.kind.as_str())),
-            ("repo", Json::text(target.repo_arg())),
-            ("dry_run", Json::Bool(dry_run)),
-            ("stack", Json::Bool(stack)),
-            (
-                "pushed_branches",
-                Json::Array(pushed.iter().map(Json::text).collect()),
-            ),
-            ("requests", Json::Array(requests)),
-            (
-                "warnings",
-                Json::Array(warnings.iter().map(Json::text).collect()),
-            ),
-        ]);
-        ctx.print_stdout(&json::success("pr create", data))
+        let repo_arg = target.repo_arg();
+        json::print_success_stream(ctx, "pr create", |w| {
+            w.object(|obj| {
+                obj.field_str("forge", target.kind.as_str());
+                obj.field_str("repo", &repo_arg);
+                obj.field_bool("dry_run", dry_run);
+                obj.field_bool("stack", stack);
+                obj.field_array("pushed_branches", |arr| {
+                    for b in pushed {
+                        arr.str(b);
+                    }
+                });
+                obj.field_array("requests", |arr| {
+                    for o in outcomes {
+                        arr.object(|item| {
+                            item.field_str("action", o.action);
+                            item.field_u64("number", o.number);
+                            item.field_str("head_ref", &o.head_ref);
+                            item.field_str("base_ref", &o.base_ref);
+                            item.field_str("title", &o.title);
+                            item.field_str("url", &o.url);
+                            item.field_bool("draft", o.draft);
+                            item.field_opt_str("proof_digest", o.proof_digest.as_deref());
+                            item.field_bool("provenance_attached", o.provenance_attached);
+                            if let Some(cmd) = &o.command {
+                                item.field_array("command", |cmd_arr| {
+                                    for arg in cmd {
+                                        cmd_arr.str(arg);
+                                    }
+                                });
+                            }
+                        });
+                    }
+                });
+                obj.field_array("warnings", |arr| {
+                    for warning in warnings {
+                        arr.str(warning);
+                    }
+                });
+            });
+        })
     } else {
         if !ctx.presentation().is_quiet() {
             for warning in warnings {
