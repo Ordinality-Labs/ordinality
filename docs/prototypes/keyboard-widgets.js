@@ -534,9 +534,34 @@
     toggleDoctorBtn.addEventListener('click', handleDoctorBootstrapClick);
   }
 
+  function matchesAuthorFilter(entry, actor, node, rawFilter) {
+    if (global.OrdCliDrawer && typeof global.OrdCliDrawer.matchesAuthorFilter === 'function') {
+      return global.OrdCliDrawer.matchesAuthorFilter(entry, actor, node, rawFilter);
+    }
+    var filter = String(rawFilter || 'all').toLowerCase();
+    if (filter === 'all') return true;
+    if (filter === 'human' || filter === 'agent' || filter === 'bridge') {
+      return actor === filter;
+    }
+    var authorHaystack = [
+      actor,
+      node,
+      entry.author,
+      entry.signer,
+      entry.cardActorLabel,
+      entry.warrant && entry.warrant.assignee,
+      entry.subtitle
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    return authorHaystack.indexOf(filter) !== -1;
+  }
+
   global.OrdWorkbenchCoreHelpers = {
     writeClipboardText: writeClipboardText,
     flashCopyButton: flashCopyButton,
+    matchesAuthorFilter: matchesAuthorFilter,
     clearChunkLoadError: clearChunkLoadError,
     showChunkLoadError: showChunkLoadError,
     getCliChunkErrorContainer: getCliChunkErrorContainer,

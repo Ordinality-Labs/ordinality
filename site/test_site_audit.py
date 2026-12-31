@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -64,6 +66,68 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any("not found in docs/SUMMARY.md" in e for e in errors), errors)
             self.assertTrue(any("targets missing file docs/does-not-exist.md" in e for e in errors), errors)
 
+    def test_rejects_broken_relative_html_link_inside_linked_docs_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, summary_copy = self._copy_site(tmp)
+            docs_readme = summary_copy.parent / "README.md"
+            docs_readme.write_text(
+                docs_readme.read_text(encoding="utf-8")
+                + "\n- [Broken Local CLI guide](m2/index.html)\n",
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_docs_links(site_copy, summary_copy)
+            self.assertTrue(
+                any("docs/README.md" in e and "m2/index.html" in e for e in errors),
+                errors,
+            )
+
+    def test_build_routes_blob_docs_index_to_readme_and_hosted_docs_to_root(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            repo_copy = site_copy.parent
+
+            def build_and_render(env_override: dict[str, str] | None = None) -> dict[str, str]:
+                env = os.environ.copy()
+                env.pop("DOCS_BASE_URL", None)
+                if env_override:
+                    env.update(env_override)
+                build_proc = subprocess.run(
+                    ["node", str(site_copy / "build.mjs")],
+                    cwd=str(repo_copy),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(
+                    build_proc.returncode,
+                    0,
+                    f"node site/build.mjs failed: {build_proc.stderr or build_proc.stdout}",
+                )
+                pages, render_errors = live_audit.render_worker_routes(
+                    site_copy,
+                    routes=("/docs/", "/try/", "/status/"),
+                )
+                self.assertEqual(render_errors, [])
+                return pages
+
+            default_pages = build_and_render()
+            expected_blob_readme = f"{site_audit.DOCS_URL}/README.md"
+            self.assertEqual(default_pages["/docs/"].count(f'href="{expected_blob_readme}"'), 2)
+            self.assertEqual(default_pages["/try/"].count(f'href="{expected_blob_readme}"'), 2)
+            self.assertEqual(default_pages["/status/"].count(f'href="{expected_blob_readme}"'), 1)
+            for route, html in default_pages.items():
+                self.assertNotIn(f"{site_audit.DOCS_URL}/index.md", html, route)
+
+            hosted_base = "https://docs.ordinality.dev"
+            hosted_pages = build_and_render({"DOCS_BASE_URL": hosted_base})
+            self.assertEqual(hosted_pages["/docs/"].count(f'href="{hosted_base}/"'), 2)
+            self.assertEqual(hosted_pages["/try/"].count(f'href="{hosted_base}/"'), 2)
+            self.assertEqual(hosted_pages["/status/"].count(f'href="{hosted_base}/"'), 1)
+            for route, html in hosted_pages.items():
+                self.assertNotIn(f"{hosted_base}/README.md", html, route)
+                self.assertNotIn(f"{hosted_base}/README.html", html, route)
+
     def test_external_link_check_passes_on_200_and_fails_on_404(self) -> None:
         build_errors = site_audit.audit_build_and_worker(site_audit.SITE_DIR)
         self.assertEqual(build_errors, [])
@@ -80,14 +144,14 @@ class SiteAuditTests(unittest.TestCase):
         self.assertFalse(any("ordinality-labs.github.io" in u for u in seen), seen)
 
         def fail_one_fetcher(url: str, _timeout: float) -> tuple[int | None, str | None]:
-            if url.endswith("/docs/index.md"):
+            if url.endswith("/docs/README.md"):
                 return 404, "HTTP 404"
             return 200, None
 
         fail_errors = site_audit.audit_external_links(site_audit.SITE_DIR, fetcher=fail_one_fetcher)
         self.assertEqual(len(fail_errors), 1, fail_errors)
         self.assertIn("HTTP 404", fail_errors[0])
-        self.assertIn("/docs/index.md", fail_errors[0])
+        self.assertIn("/docs/README.md", fail_errors[0])
 
     def test_rejects_mobile_css_nav_cascade_override(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -161,6 +225,38 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any("narrow th:first-child percentage width" in e for e in errors), errors)
             self.assertTrue(any("stack .availability table rows with display: block" in e for e in errors), errors)
 
+    def test_rejects_unwrapped_switch_control(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site.css"
+            text = css.read_text(encoding="utf-8")
+            updated = text.replace(
+                ".switch {\n  display: inline-flex;\n  flex-wrap: wrap;",
+                ".switch {\n  display: inline-flex;",
+                1,
+            )
+            self.assertNotEqual(text, updated)
+            css.write_text(updated, encoding="utf-8")
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(any(".switch must set flex-wrap: wrap" in e for e in errors), errors)
+
+    def test_rejects_missing_mobile_system_picker_rules(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site.css"
+            text = css.read_text(encoding="utf-8")
+            updated = text.replace(
+                "  .system-picker { display: flex; width: 100%; gap: var(--space-1) }\n"
+                "  .system-picker button { flex: 1 1 auto; padding: var(--space-2) var(--space-2-5); font-size: var(--text-md); min-height: 2.75rem }\n",
+                "",
+                1,
+            )
+            self.assertNotEqual(text, updated)
+            css.write_text(updated, encoding="utf-8")
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(any("missing .system-picker responsive rule" in e for e in errors), errors)
+            self.assertTrue(any("missing .system-picker button responsive rule" in e for e in errors), errors)
+
     def test_rejects_missing_install_paths(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
@@ -171,6 +267,25 @@ class SiteAuditTests(unittest.TestCase):
             )
             errors = site_audit.audit_install_parity(site_copy)
             self.assertTrue(any("POSIX collision-aware installer script" in e for e in errors), errors)
+
+    def test_rejects_missing_ord_mcp_across_try_docs_and_status(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, summary_copy = self._copy_site(tmp)
+            for page in ("try.html", "docs.html", "status.html"):
+                path = site_copy / page
+                path.write_text(
+                    path.read_text(encoding="utf-8")
+                    .replace("sidecars/ord-mcp/README.md", "sidecars/removed/README.md")
+                    .replace("ord-mcp", "ord-removed"),
+                    encoding="utf-8",
+                )
+            try_errors = site_audit.audit_install_parity(site_copy)
+            self.assertTrue(any("ord-mcp" in e for e in try_errors), try_errors)
+            docs_errors = site_audit.audit_docs_links(site_copy, summary_copy)
+            self.assertTrue(any("sidecars/ord-mcp/README.md" in e for e in docs_errors), docs_errors)
+            status_errors = site_audit.audit_status_and_honesty(site_copy)
+            self.assertTrue(any("ord-mcp" in e for e in status_errors), status_errors)
+            self.assertTrue(any("sidecars/ord-mcp/readme.md" in e for e in status_errors), status_errors)
 
     def test_rejects_preview_homebrew_snippet_and_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -252,6 +367,24 @@ class SiteAuditTests(unittest.TestCase):
             errors = site_audit.audit_tablist_aria(site_copy)
             self.assertTrue(any('aria-controls="missing-panel"' in e for e in errors), errors)
             self.assertTrue(any('aria-labelledby="missing-tab"' in e for e in errors), errors)
+
+    def test_rejects_worker_bundle_exceeding_size_budget(self) -> None:
+        errors = site_audit.audit_build_and_worker(site_audit.SITE_DIR, max_bundle_bytes=1024)
+        self.assertTrue(
+            any("exceeds budget ceiling of 1024 bytes" in e for e in errors),
+            errors,
+        )
+
+    def test_worker_bundle_passes_default_budget_and_deduplicates_assets(self) -> None:
+        errors = site_audit.audit_build_and_worker(site_audit.SITE_DIR)
+        self.assertEqual(errors, [])
+        worker_path = site_audit.SITE_DIR / "dist" / "worker.mjs"
+        self.assertLessEqual(worker_path.stat().st_size, site_audit.MAX_WORKER_BUNDLE_BYTES)
+        worker_source = worker_path.read_text(encoding="utf-8")
+        self.assertIn('"/assets/tokens.css":', worker_source)
+        self.assertNotIn('"/workbench/tokens.css":', worker_source)
+        for legacy in ("Home.html", "HowItWorks.html", "TryIt.html"):
+            self.assertNotIn(f'"/workbench/{legacy}":', worker_source)
 
     def test_copy_and_snippets_passes_on_repo(self) -> None:
         errors = site_audit.audit_copy_and_snippets(site_audit.SITE_DIR)
@@ -718,6 +851,27 @@ class SiteAuditTests(unittest.TestCase):
                 "\n".join(errors),
             )
 
+    def test_control_border_contrast_passes_on_repo_and_rejects_low_contrast_history_item(self) -> None:
+        self.assertEqual(site_audit.audit_control_border_contrast_check(site_audit.SITE_DIR), [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site.css"
+            original = css.read_text(encoding="utf-8")
+            target = "  border: 1px solid var(--control-border);\n  border-left: 3px solid transparent;"
+            self.assertIn(target, original)
+            css.write_text(
+                original.replace(
+                    target,
+                    "  border: 1px solid var(--hairline);\n  border-left: 3px solid transparent;",
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_control_border_contrast_check(site_copy)
+            self.assertGreaterEqual(len(errors), 3, errors)
+            self.assertTrue(all(".history-item" in err for err in errors), errors)
+
 
 class LiveSiteAuditTests(unittest.TestCase):
     def test_live_audit_fails_on_stale_december_site(self) -> None:
@@ -768,7 +922,7 @@ class LiveSiteAuditTests(unittest.TestCase):
                 200,
                 "text/html; charset=utf-8",
                 '<!doctype html><p>Early developer preview</p>'
-                '<a href="https://github.com/Ordinality-Labs/ordinality/blob/main/docs/index.md">Docs</a>',
+                '<a href="https://github.com/Ordinality-Labs/ordinality/blob/main/docs/README.md">Docs</a>',
             ),
             "https://ordinality.dev/try/": (
                 200,
@@ -804,7 +958,7 @@ class LiveSiteAuditTests(unittest.TestCase):
             probed,
             [
                 "https://github.com/Ordinality-Labs/ordinality",
-                "https://github.com/Ordinality-Labs/ordinality/blob/main/docs/index.md",
+                "https://github.com/Ordinality-Labs/ordinality/blob/main/docs/README.md",
                 "https://github.com/Ordinality-Labs/ordinality/blob/main/docs/guides/tutorial.md",
             ],
         )
@@ -818,10 +972,10 @@ class LiveSiteAuditTests(unittest.TestCase):
 
         bad_findings = live_audit.audit_rendered_external_links(
             site_audit.SITE_DIR,
-            link_checker=lambda url: (False, "HTTP 404") if url.endswith("/docs/index.md") else (True, "HTTP 200"),
+            link_checker=lambda url: (False, "HTTP 404") if url.endswith("/docs/README.md") else (True, "HTTP 200"),
         )
         self.assertEqual(len(bad_findings), 1, bad_findings)
-        self.assertIn("docs/index.md", bad_findings[0])
+        self.assertIn("docs/README.md", bad_findings[0])
         self.assertIn("HTTP 404", bad_findings[0])
 
 
