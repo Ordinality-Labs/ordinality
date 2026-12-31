@@ -160,7 +160,16 @@ where
             let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
             let view = verify_active_base_with_scan(&repo, &overlay, &idx, &wave.base_rev)?;
             let template = prepare_wave_merge_prompt(&repo, &overlay, &view, &wave)?;
-            (editor::resolve_editor_for_repo(&repo)?, template)
+            (
+                editor::resolve_interactive_editor_for_repo(
+                    &repo,
+                    ctx,
+                    is_terminal,
+                    "ord merge",
+                    "pass '-m <MESSAGE>' or '-F <PATH>' to provide a merge message without launching an editor",
+                )?,
+                template,
+            )
         };
         // `repo` and its read lock are dropped before spawning the editor.
         Some(editor::prompt_message_with(&editor_spec, &template)?)
@@ -333,6 +342,7 @@ fn compute_wave_merge(
 
     let mut cache = TreeCache::new(store);
     cache.load_local_stats(repo);
+    cache.load_commit_graph(repo);
     for parent_id in &parents {
         let change = load_change(store, parent_id)?;
         ensure_no_existing_conflicts(&mut cache, parent_id, &change, active_wc, "merge")?;

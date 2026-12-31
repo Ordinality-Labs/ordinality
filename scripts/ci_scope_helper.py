@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Unified JSON-line helper dispatcher for scripts/ci-scope.sh.
 
-Handles `workflow_diff`, `automation_modules`, and `graph_scope` requests in a
+Handles `workflow_diff`, `lock_diff`, `automation_modules`, and `graph_scope` requests in a
 single live Python process over stdio (`--serve-json`) or a localhost TCP
 socket (`--serve-tcp HOST:PORT`), avoiding repeated cold Python startups.
 """
@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import site
 import socket
 import sys
@@ -22,12 +23,14 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 try:
     from scripts import ci_scope_graph as _graph_mod
     from scripts import ci_scope_graph_cache as _graph_cache_mod
+    from scripts import ci_scope_lock_diff as _lock_diff_mod
     from scripts import ci_scope_workflow_diff as _wf_diff_mod
     from scripts.automation import run_tests as _run_tests_mod
 except ModuleNotFoundError:
     site.addsitedir(str(_REPO_ROOT))
     from scripts import ci_scope_graph as _graph_mod
     from scripts import ci_scope_graph_cache as _graph_cache_mod
+    from scripts import ci_scope_lock_diff as _lock_diff_mod
     from scripts import ci_scope_workflow_diff as _wf_diff_mod
     from scripts.automation import run_tests as _run_tests_mod
 
@@ -107,6 +110,8 @@ class HelperDispatcher:
         op = req.get("op")
         if op == "workflow_diff":
             return self._handle_workflow_diff(req)
+        if op == "lock_diff":
+            return self._handle_lock_diff(req)
         if op == "automation_modules":
             return self._handle_automation_modules(req)
         if op == "graph_scope":
@@ -162,6 +167,68 @@ class HelperDispatcher:
             resp[flag] = True
         return resp
 
+    def _handle_lock_diff(self, req: dict[str, Any]) -> dict[str, Any]:
+        repo_root = req.get("repo_root")
+        lock_path = req.get("lock_path", _lock_diff_mod.DEFAULT_LOCK_PATH)
+        if not isinstance(repo_root, str) or not isinstance(lock_path, str):
+            return {"ok": False, "error": "invalid lock_diff arguments"}
+        cache_file = req.get("graph_cache_file", "")
+        if not isinstance(cache_file, str):
+            cache_file = ""
+        workspace_members: frozenset[str] | None = None
+        try:
+            graph = self._load_graph_cached(Path(repo_root), graph_cache_file=cache_file)
+            workspace_members = frozenset(graph.member_dir_to_pkg.values())
+        except Exception:  # noqa: BLE001
+            workspace_members = None
+        if req.get("staged") is True:
+            git_index_file = req.get("git_index_file", "")
+            if not isinstance(git_index_file, str):
+                return {"ok": False, "error": "invalid git_index_file"}
+            result = _lock_diff_mod.classify_staged_lock_diff(
+                Path(repo_root),
+                lock_path=lock_path,
+                git_index_file=git_index_file,
+                workspace_members=workspace_members,
+            )
+        else:
+            base_sha = req.get("base_sha")
+            head_sha = req.get("head_sha")
+            event_name = req.get("event_name")
+            diff_mode = req.get("diff_mode")
+            if not isinstance(base_sha, str) or not isinstance(head_sha, str):
+                return {"ok": False, "error": "invalid lock_diff arguments"}
+            if diff_mode is not None:
+                if not isinstance(diff_mode, str):
+                    return {"ok": False, "error": "invalid diff_mode"}
+                result = _lock_diff_mod.classify_git_lock_diff(
+                    Path(repo_root),
+                    base_sha,
+                    head_sha,
+                    None,
+                    diff_mode=diff_mode,
+                    lock_path=lock_path,
+                    workspace_members=workspace_members,
+                )
+            elif isinstance(event_name, str):
+                result = _lock_diff_mod.classify_git_lock_diff(
+                    Path(repo_root),
+                    base_sha,
+                    head_sha,
+                    event_name,
+                    lock_path=lock_path,
+                    workspace_members=workspace_members,
+                )
+            else:
+                return {"ok": False, "error": "invalid lock_diff arguments"}
+        if result.fail_closed:
+            return {"ok": True, "fail_closed": True}
+        return {
+            "ok": True,
+            "fail_closed": False,
+            "touched_crates": ",".join(result.touched_crates),
+        }
+
     def _handle_automation_modules(self, req: dict[str, Any]) -> dict[str, Any]:
         paths = self._extract_paths(req)
         if paths is None:
@@ -179,29 +246,71 @@ class HelperDispatcher:
         if paths is None:
             return {"ok": False, "error": "invalid graph_scope paths"}
         scoped = bool(req.get("check_workflow_scoped", False))
+        lock_internal_only = bool(req.get("cargo_lock_internal_only", False))
+        raw_lock_crates = req.get("cargo_lock_crates", ())
+        if isinstance(raw_lock_crates, str):
+            lock_crates = tuple(c.strip() for c in raw_lock_crates.split(",") if c.strip())
+        elif isinstance(raw_lock_crates, list) and all(isinstance(c, str) for c in raw_lock_crates):
+            lock_crates = tuple(c.strip() for c in raw_lock_crates if c.strip())
+        else:
+            return {"ok": False, "error": "invalid cargo_lock_crates"}
         cache_file = req.get("graph_cache_file", "")
         if not isinstance(cache_file, str):
             cache_file = ""
         graph = self._load_graph_cached(Path(repo_root), graph_cache_file=cache_file)
         lanes = _graph_mod.classify_secondary_lanes_for_graph(
-            graph, paths, check_workflow_scoped=scoped
+            graph,
+            paths,
+            check_workflow_scoped=scoped,
+            cargo_lock_internal_only=lock_internal_only,
+            cargo_lock_crates=lock_crates,
         )
         action_lanes = _graph_mod.classify_action_lanes_for_graph(
-            graph, paths, check_workflow_scoped=scoped
+            graph,
+            paths,
+            check_workflow_scoped=scoped,
+            cargo_lock_internal_only=lock_internal_only,
+            cargo_lock_crates=lock_crates,
         )
         visual_tool_lanes = _graph_mod.classify_visual_tool_lanes_for_graph(
-            graph, paths, check_workflow_scoped=scoped
+            graph,
+            paths,
+            check_workflow_scoped=scoped,
+            cargo_lock_internal_only=lock_internal_only,
+            cargo_lock_crates=lock_crates,
         )
         appliance_container = _graph_mod.classify_appliance_container_for_graph(
-            graph, paths, check_workflow_scoped=scoped
+            graph,
+            paths,
+            check_workflow_scoped=scoped,
+            cargo_lock_internal_only=lock_internal_only,
+            cargo_lock_crates=lock_crates,
         )
         static_clippy = _graph_mod.compute_static_clippy_plan_for_graph(
-            graph, paths, check_workflow_scoped=scoped
+            graph,
+            paths,
+            check_workflow_scoped=scoped,
+            cargo_lock_internal_only=lock_internal_only,
+            cargo_lock_crates=lock_crates,
         )
         static_pkgs = (
             "workspace"
             if (static_clippy.fail_closed or not static_clippy.packages)
             else ",".join(static_clippy.packages)
+        )
+        linux_test = _graph_mod.compute_linux_test_plan_for_graph(
+            graph,
+            paths,
+            check_workflow_scoped=scoped,
+            cargo_lock_internal_only=lock_internal_only,
+            cargo_lock_crates=lock_crates,
+            e5_active=bool(lanes["e5"]),
+            weights_path=Path(repo_root) / ".config" / "linux-shard-weights.json",
+        )
+        linux_pkgs = (
+            "workspace"
+            if (linux_test.fail_closed or not linux_test.packages)
+            else ",".join(linux_test.packages)
         )
         return {
             "ok": True,
@@ -211,6 +320,7 @@ class HelperDispatcher:
             "doctest": bool(lanes["doctest"]),
             "sign_action": bool(action_lanes["sign_action"]),
             "verify_proof_action": bool(action_lanes["verify_proof_action"]),
+            "verify_provenance_action": bool(action_lanes["verify_provenance_action"]),
             "ord_tui": bool(visual_tool_lanes["ord_tui"]),
             "ord_mcp": bool(visual_tool_lanes["ord_mcp"]),
             "vscode_extension": bool(visual_tool_lanes["vscode_extension"]),
@@ -221,6 +331,9 @@ class HelperDispatcher:
             "firewall_provenance_clippy": bool(
                 static_clippy.firewall_provenance_clippy
             ),
+            "linux_test_packages": linux_pkgs,
+            "linux_shard_matrix": linux_test.shard_matrix,
+            "linux_shard_count": str(linux_test.shard_count),
         }
 
     @staticmethod
@@ -286,6 +399,7 @@ def serve_tcp(bind_addr: str, *, auth_token: str = "") -> int:
     server.bind((host, port))
     bound_host, bound_port = server.getsockname()
     server.listen(16)
+    server.settimeout(0.2)
     stop_event = threading.Event()
 
     def _watch_stdin() -> None:
@@ -294,6 +408,10 @@ def serve_tcp(bind_addr: str, *, auth_token: str = "") -> int:
         except OSError:
             pass
         stop_event.set()
+        try:
+            server.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
         try:
             server.close()
         except OSError:
@@ -308,9 +426,12 @@ def serve_tcp(bind_addr: str, *, auth_token: str = "") -> int:
         while not stop_event.is_set():
             try:
                 conn, _addr = server.accept()
+            except TimeoutError:
+                continue
             except OSError:
                 break
             try:
+                conn.settimeout(None)
                 conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             except OSError:
                 pass
@@ -337,3 +458,228 @@ def serve_tcp(bind_addr: str, *, auth_token: str = "") -> int:
         except OSError:
             pass
     return 0
+
+
+def format_worker_plan_stdout(
+    repo_root: Path,
+    graph: _WorkspaceGraph,
+    raw_paths: list[str],
+    *,
+    check_workflow_scoped: bool = False,
+    cargo_lock_internal_only: bool = False,
+    cargo_lock_crates: tuple[str, ...] = (),
+) -> str:
+    """Format the exact stdout emitted by `scripts/ci-scope-graph.py --worker-plan`."""
+    kw = {
+        "check_workflow_scoped": check_workflow_scoped,
+        "cargo_lock_internal_only": cargo_lock_internal_only,
+        "cargo_lock_crates": cargo_lock_crates,
+    }
+    lanes = _graph_mod.classify_secondary_lanes_for_graph(graph, raw_paths, **kw)
+    action_lanes = _graph_mod.classify_action_lanes_for_graph(graph, raw_paths, **kw)
+    visual_tool_lanes = _graph_mod.classify_visual_tool_lanes_for_graph(graph, raw_paths, **kw)
+    appliance_container = _graph_mod.classify_appliance_container_for_graph(graph, raw_paths, **kw)
+    lines: list[str] = []
+    for mapping, keys in (
+        (lanes, ("fault", "no_default", "e5", "doctest")),
+        (action_lanes, ("sign_action", "verify_proof_action", "verify_provenance_action")),
+        (visual_tool_lanes, ("ord_tui", "ord_mcp", "vscode_extension")),
+    ):
+        for key in keys:
+            lines.append(f"{key}={'true' if mapping[key] else 'false'}")
+    lines.append(f"appliance_container={'true' if appliance_container else 'false'}")
+    static_clippy = _graph_mod.compute_static_clippy_plan_for_graph(graph, raw_paths, **kw)
+    static_pkgs = (
+        "workspace"
+        if (static_clippy.fail_closed or not static_clippy.packages)
+        else ",".join(static_clippy.packages)
+    )
+    lines.append(f"static_clippy_packages={static_pkgs}")
+    lines.append(f"no_default_clippy={'true' if static_clippy.no_default_clippy else 'false'}")
+    lines.append(f"sign_https_clippy={'true' if static_clippy.sign_https_clippy else 'false'}")
+    lines.append(
+        f"firewall_provenance_clippy={'true' if static_clippy.firewall_provenance_clippy else 'false'}"
+    )
+    linux_test = _graph_mod.compute_linux_test_plan_for_graph(
+        graph,
+        raw_paths,
+        **kw,
+        e5_active=bool(lanes["e5"]),
+        weights_path=repo_root / ".config" / "linux-shard-weights.json",
+    )
+    linux_pkgs = (
+        "workspace"
+        if (linux_test.fail_closed or not linux_test.packages)
+        else ",".join(linux_test.packages)
+    )
+    lines.append(f"linux_test_packages={linux_pkgs}")
+    lines.append(f"linux_shard_matrix={linux_test.shard_matrix}")
+    lines.append(f"linux_shard_count={linux_test.shard_count}")
+    plan = _graph_mod.compute_worker_plan(repo_root, raw_paths, **kw)
+    lines.append(f"FAIL_CLOSED={int(plan.fail_closed)}")
+    if not plan.fail_closed:
+        clippy_lanes = (
+            _graph_mod._classify_lanes_for_graph(
+                graph,
+                list(plan.compile_paths),
+                ("fault", "no_default_clippy"),
+                **kw,
+            )
+            if plan.run_clippy and plan.compile_paths
+            else {"fault": False, "no_default_clippy": False}
+        )
+        lines.append(f"RUN_CLIPPY={int(plan.run_clippy)}")
+        lines.append(f"CLIPPY_FAULT={int(clippy_lanes['fault'])}")
+        lines.append(f"CLIPPY_NO_DEFAULT={int(clippy_lanes['no_default_clippy'])}")
+        for prefix, items in (
+            ("CLIPPY_CRATE", plan.clippy_crates),
+            ("CRATE", plan.crates),
+            ("EXISTING", plan.existing_files),
+            ("WILDCARD", plan.wildcard_files),
+        ):
+            for item in items:
+                lines.append(f"{prefix}={item}")
+    return "\n".join(lines) + "\n"
+
+
+def _parse_worker_plan_cli_args(
+    args: list[str],
+    default_root: Path,
+) -> tuple[Path, bool, bool, tuple[str, ...]] | None:
+    """Parse `scripts/ci-scope-graph.py --repo-root <p> --worker-plan [...]`."""
+    repo_root = default_root
+    worker_plan = False
+    check_workflow_scoped = False
+    cargo_lock_internal_only = False
+    cargo_lock_crates: tuple[str, ...] = ()
+    idx = 0
+    while idx < len(args):
+        arg = args[idx]
+        if arg == "--repo-root":
+            if idx + 1 >= len(args):
+                return None
+            raw_root = args[idx + 1]
+            repo_root = default_root if raw_root == "." else Path(raw_root)
+            idx += 2
+        elif arg == "--worker-plan":
+            worker_plan = True
+            idx += 1
+        elif arg == "--check-workflow-scoped":
+            check_workflow_scoped = True
+            idx += 1
+        elif arg == "--cargo-lock-internal-only":
+            cargo_lock_internal_only = True
+            idx += 1
+        elif arg == "--cargo-lock-crates":
+            if idx + 1 >= len(args):
+                return None
+            cargo_lock_crates = tuple(c.strip() for c in args[idx + 1].split(",") if c.strip())
+            idx += 2
+        elif arg.startswith("--cargo-lock-crates="):
+            raw_crates = arg.split("=", 1)[1]
+            cargo_lock_crates = tuple(c.strip() for c in raw_crates.split(",") if c.strip())
+            idx += 1
+        else:
+            return None
+    if not worker_plan:
+        return None
+    return repo_root, check_workflow_scoped, cargo_lock_internal_only, cargo_lock_crates
+
+
+class WorkerPlanTcpHelper:
+    """In-process localhost TCP server for `ci-scope-graph.py --worker-plan` requests."""
+
+    def __init__(self, graph: _WorkspaceGraph, *, repo_root: Path = _REPO_ROOT) -> None:
+        self._graph = graph
+        self._default_root = repo_root
+        self._resolved_root = repo_root.resolve()
+        self.token = secrets.token_hex(16)
+        self._sentinel = f"__ORD_END_{self.token}__"
+        self._stop = threading.Event()
+        self._server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._server.bind(("127.0.0.1", 0))
+        self._host, self._port = self._server.getsockname()
+        self.addr = f"{self._host}:{self._port}"
+        self._server.listen(16)
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self) -> None:
+        while not self._stop.is_set():
+            try:
+                conn, _ = self._server.accept()
+            except OSError:
+                break
+            if self._stop.is_set():
+                conn.close()
+                break
+            try:
+                conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
+            with conn:
+                self._handle_conn(conn)
+
+    def _handle_conn(self, conn: socket.socket) -> None:
+        rfile = conn.makefile("r", encoding="utf-8", errors="replace")
+        wfile = conn.makefile("w", encoding="utf-8")
+        try:
+            token = rfile.readline().rstrip("\r\n")
+            if token != self.token:
+                return
+            argc_raw = rfile.readline().strip()
+            if not argc_raw.isdigit():
+                return
+            argc = int(argc_raw)
+            argv = [rfile.readline().rstrip("\r\n") for _ in range(argc)]
+            raw_paths: list[str] = []
+            for line in rfile:
+                stripped = line.rstrip("\r\n")
+                if stripped == self._sentinel:
+                    break
+                raw_paths.append(stripped)
+            parsed = _parse_worker_plan_cli_args(argv[1:], self._default_root) if argv else None
+            if parsed is None:
+                wfile.write("FALLBACK\n")
+                wfile.flush()
+                return
+            repo_root, scoped, lock_internal_only, lock_crates = parsed
+            graph = (
+                self._graph
+                if repo_root.resolve() == self._resolved_root
+                else _graph_mod.load_workspace_graph(repo_root)
+            )
+            out = format_worker_plan_stdout(
+                repo_root,
+                graph,
+                raw_paths,
+                check_workflow_scoped=scoped,
+                cargo_lock_internal_only=lock_internal_only,
+                cargo_lock_crates=lock_crates,
+            )
+            wfile.write("0\n")
+            wfile.write(out)
+            wfile.flush()
+        except Exception:  # noqa: BLE001
+            try:
+                wfile.write("FALLBACK\n")
+                wfile.flush()
+            except OSError:
+                pass
+        finally:
+            rfile.close()
+            wfile.close()
+
+    def close(self) -> None:
+        self._stop.set()
+        try:
+            with socket.create_connection((self._host, self._port), timeout=0.5):
+                pass
+        except OSError:
+            pass
+        try:
+            self._server.close()
+        except OSError:
+            pass
+        self._thread.join(timeout=1.0)

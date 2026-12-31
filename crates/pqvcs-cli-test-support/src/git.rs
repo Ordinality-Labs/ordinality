@@ -7,7 +7,6 @@ use std::ffi::OsStr;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::LazyLock;
 
 use pqvcs_cli::commands::{finish, BridgeContext};
 use pqvcs_cli::git::colocate::colocate_with_preflight;
@@ -75,13 +74,7 @@ mod disk_cache;
 mod probe;
 mod remote;
 mod template_cache;
-
-pub use config_cache::{
-    rebase_config_cache, rebase_config_cache_paths, rebase_config_cache_paths_with,
-};
-pub use disk_cache::{colocated_repo, colocated_with_save_repo, DISABLE_TEMPLATE_CACHE_ENV};
-pub use probe::GitProbe;
-pub use template_cache::SharedTemplateCache;
+mod version;
 
 pub use crate::git_in_process::{
     init_default_in_process, isolate_git_env, read_loose_objects_in_process,
@@ -90,11 +83,20 @@ pub use crate::git_in_process::{
     try_save_with_git_shim_in_process, try_status_with_git_shim_in_process, undo_in_process,
     undo_run_in_process,
 };
-pub use remote::{
-    bare_remote_with_seed, colocated_with_bare_origin, colocated_with_bare_remote,
-    colocated_with_remote, colocated_with_three_branch_stack_bare_origin,
-    colocated_with_two_branch_stack_bare_origin, git_in_dir, rewrite_origin_url,
+pub use config_cache::{
+    rebase_config_cache, rebase_config_cache_paths, rebase_config_cache_paths_with,
 };
+pub use disk_cache::{colocated_repo, colocated_with_save_repo, DISABLE_TEMPLATE_CACHE_ENV};
+pub use probe::GitProbe;
+pub use remote::{
+    bare_remote_with_seed, cloned_bare_remote_with_seed, colocated_with_bare_origin,
+    colocated_with_bare_remote, colocated_with_remote,
+    colocated_with_three_branch_stack_bare_origin, colocated_with_two_branch_stack_bare_origin,
+    copy_cached_ssh_signing_fixture, git_in_dir, promisor_sparse_remote, rewrite_origin_url,
+};
+pub use template_cache::SharedTemplateCache;
+pub(crate) use version::git_version_text;
+pub use version::{git_executable, git_version, verify_git_version};
 
 /// Writes a loose Git commit object through [`pqvcs_cli::git::objects::LooseWriter`]
 /// with the standard isolated test identity and returns its lowercase hex OID.
@@ -147,49 +149,6 @@ pub fn git_refs(ord: &OrdHarness) -> BTreeMap<String, String> {
             Some((name.to_owned(), hash.to_owned()))
         })
         .collect()
-}
-
-static RESOLVED_GIT: LazyLock<PathBuf> = LazyLock::new(|| {
-    let path = pqvcs_cli::git::binary::find_on_path().expect("Git executable not found on PATH");
-    if path.is_absolute() {
-        path
-    } else {
-        std::path::absolute(&path).unwrap_or(path)
-    }
-});
-static GIT_VERSION_TEXT: LazyLock<String> = LazyLock::new(|| {
-    let version = Command::new(git_executable())
-        .arg("version")
-        .env("LC_ALL", "C")
-        .output()
-        .expect("run Git version check");
-    assert!(version.status.success(), "{version:?}");
-    let text = String::from_utf8_lossy(&version.stdout).trim().to_owned();
-    let mut parts = text
-        .strip_prefix("git version ")
-        .expect("Git version prefix")
-        .split('.');
-    let major: u32 = parts.next().expect("Git major version").parse().unwrap();
-    let minor: u32 = parts.next().expect("Git minor version").parse().unwrap();
-    assert!((major, minor) >= (2, 34), "Git 2.34 required: {text}");
-    text
-});
-
-/// Resolves the system Git executable on `PATH` once per test binary, reusing
-/// `pqvcs_cli::git::binary::find_on_path` so Windows unwraps `Git\cmd\git.exe`.
-pub fn git_executable() -> &'static Path {
-    RESOLVED_GIT.as_path()
-}
-
-/// Returns the cached trimmed `git version` output after verifying Git >= 2.34.
-pub(crate) fn git_version_text() -> &'static str {
-    GIT_VERSION_TEXT.as_str()
-}
-
-/// Verifies once per test binary that the resolved Git executable is at least
-/// version 2.34.
-pub fn verify_git_version() {
-    let _ = git_version_text();
 }
 
 /// Runs Git in the scratch work tree with isolated config and a fixed identity.
@@ -263,172 +222,10 @@ pub fn init_git(ord: &OrdHarness, autocrlf: &str) {
     append_git_config(ord, &format!("\n[core]\n\tautocrlf = {autocrlf}\n"));
 }
 
-pub(crate) enum TemplateBacking {
-    Local(OrdHarness),
-    Cached {
-        root: PathBuf,
-        work: PathBuf,
-        key_dir: PathBuf,
-        sign_key_dir: PathBuf,
-    },
-}
+mod repo_template;
 
-/// A pre-initialized repository directory kept read-only after creation so
-/// parallel cases within a shard (or across shards in a run via
-/// [`SharedTemplateCache`]) can copy its worktree and share its key
-/// directories instead of spawning per-case initialization subprocesses.
-pub struct RepoTemplate {
-    backing: TemplateBacking,
-}
-
-impl RepoTemplate {
-    pub(crate) fn from_backing(backing: TemplateBacking) -> Self {
-        Self { backing }
-    }
-
-    /// Builds a clean template repository in a fresh isolated environment.
-    pub fn new(name: &str, init: impl FnOnce(&OrdHarness)) -> Self {
-        let ord = OrdHarness::new(name);
-        init(&ord);
-        Self {
-            backing: TemplateBacking::Local(ord),
-        }
-    }
-
-    /// Builds a clean template repository sharing `keys`'s key directories.
-    pub fn sharing_keys(name: &str, keys: &OrdHarness, init: impl FnOnce(&OrdHarness)) -> Self {
-        let ord = OrdHarness::sharing_keys(name, keys);
-        init(&ord);
-        Self {
-            backing: TemplateBacking::Local(ord),
-        }
-    }
-
-    /// Loads or builds a run-scoped shared template repository under `key`.
-    pub fn cached(key: &str, init: impl FnOnce(&OrdHarness)) -> Self {
-        SharedTemplateCache::global().get_or_init(key, init)
-    }
-
-    /// Loads or builds a run-scoped shared template repository under `key`,
-    /// seeding its key directories from `keys` when building.
-    pub fn cached_sharing_keys(
-        key: &str,
-        keys: &RepoTemplate,
-        init: impl FnOnce(&OrdHarness),
-    ) -> Self {
-        SharedTemplateCache::global()
-            .get_or_init_with_metadata(
-                key,
-                Some(keys),
-                |ord| {
-                    init(ord);
-                },
-                |()| Vec::new(),
-                |_| (),
-            )
-            .0
-    }
-
-    /// Loads or builds a run-scoped shared template repository and serialized
-    /// metadata `M` under `key`.
-    pub fn cached_with_metadata<M>(
-        key: &str,
-        init: impl FnOnce(&OrdHarness) -> M,
-        encode: impl FnOnce(&M) -> Vec<u8>,
-        decode: impl FnOnce(&[u8]) -> M,
-    ) -> (Self, M) {
-        SharedTemplateCache::global().get_or_init_with_metadata(key, None, init, encode, decode)
-    }
-
-    /// Loads or builds a run-scoped shared template repository and serialized
-    /// metadata `M` under `key`, seeding its key directories from `keys` when
-    /// building.
-    pub fn cached_with_metadata_sharing_keys<M>(
-        key: &str,
-        keys: &RepoTemplate,
-        init: impl FnOnce(&OrdHarness) -> M,
-        encode: impl FnOnce(&M) -> Vec<u8>,
-        decode: impl FnOnce(&[u8]) -> M,
-    ) -> (Self, M) {
-        SharedTemplateCache::global().get_or_init_with_metadata(
-            key,
-            Some(keys),
-            init,
-            encode,
-            decode,
-        )
-    }
-
-    /// Wraps an already-published persistent template directory on disk.
-    pub(crate) fn from_persistent_dir(path: PathBuf) -> Self {
-        Self {
-            backing: TemplateBacking::Local(OrdHarness::from_persistent_dir(path)),
-        }
-    }
-
-    /// The underlying read-only process-local template environment.
-    ///
-    /// Panics if called on a run-scoped cached template; use [`Self::work`],
-    /// [`Self::dir`], [`Self::key_dir`], or [`Self::sign_key_dir`] instead.
-    pub fn ord(&self) -> &OrdHarness {
-        match &self.backing {
-            TemplateBacking::Local(ord) => ord,
-            TemplateBacking::Cached { .. } => {
-                panic!("RepoTemplate::ord() is only valid for process-local templates")
-            }
-        }
-    }
-
-    /// Root directory (HOME) of the read-only template.
-    pub fn dir(&self) -> &Path {
-        match &self.backing {
-            TemplateBacking::Local(ord) => ord.dir(),
-            TemplateBacking::Cached { root, .. } => root,
-        }
-    }
-
-    /// Worktree directory of the read-only template.
-    pub fn work(&self) -> PathBuf {
-        match &self.backing {
-            TemplateBacking::Local(ord) => ord.work(),
-            TemplateBacking::Cached { work, .. } => work.clone(),
-        }
-    }
-
-    /// Device key directory of the read-only template.
-    pub fn key_dir(&self) -> PathBuf {
-        match &self.backing {
-            TemplateBacking::Local(ord) => ord.key_dir(),
-            TemplateBacking::Cached { key_dir, .. } => key_dir.clone(),
-        }
-    }
-
-    /// Signing key directory of the read-only template.
-    pub fn sign_key_dir(&self) -> PathBuf {
-        match &self.backing {
-            TemplateBacking::Local(ord) => ord.sign_key_dir(),
-            TemplateBacking::Cached { sign_key_dir, .. } => sign_key_dir.clone(),
-        }
-    }
-
-    /// Instantiates a fresh case environment by copying the template worktree
-    /// without rebasing `.ord/git/config-cache`.
-    pub(crate) fn instantiate_raw(&self, name: &str) -> OrdHarness {
-        let ord = OrdHarness::with_key_dirs(name, self.key_dir(), self.sign_key_dir());
-        let src_work = self.work();
-        super::fixture::copy_dir_linking_objects(&src_work, &ord.work());
-        ord
-    }
-
-    /// Instantiates a fresh case environment by copying the template worktree
-    /// (hardlinking immutable object files when supported), rebasing
-    /// `.ord/git/config-cache`, and sharing the template's key directories.
-    pub fn instantiate(&self, name: &str) -> OrdHarness {
-        let ord = self.instantiate_raw(name);
-        rebase_config_cache_paths(&self.work(), &ord.work(), self.dir(), ord.dir());
-        ord
-    }
-}
+pub use self::repo_template::RepoTemplate;
+pub(crate) use self::repo_template::TemplateBacking;
 
 /// Initializes a colocated `.ord` repository inside `ord.work()` in-process,
 /// producing the same on-disk `.ord` and `.git` layout as `init_git(ord, "false")`
@@ -484,84 +281,10 @@ pub fn ord_command(ord: &OrdHarness, args: &[&str]) -> Command {
     command
 }
 
-/// Runs `ord` in-process in `cwd` with the same Git isolation environment as
-/// [`ord_command`] plus any caller-supplied overrides.
-pub fn run_ord_in_process_with_env<I, S>(
-    ord: &OrdHarness,
-    cwd: &Path,
-    args: I,
-    extra_env: &[(&str, Option<&OsStr>)],
-) -> Output
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<OsStr>,
-{
-    let xdg_config = ord.dir().join(".config");
-    let mut env_entries: Vec<(&str, Option<&OsStr>)> = vec![
-        ("HOME", Some(ord.dir().as_os_str())),
-        ("USERPROFILE", Some(ord.dir().as_os_str())),
-        ("XDG_CONFIG_HOME", Some(xdg_config.as_os_str())),
-        ("GIT_CONFIG_NOSYSTEM", Some(OsStr::new("1"))),
-        ("GIT_ATTR_NOSYSTEM", Some(OsStr::new("1"))),
-        ("LC_ALL", Some(OsStr::new("C"))),
-        ("GIT_AUTHOR_NAME", Some(OsStr::new("Ord Test Author"))),
-        ("GIT_AUTHOR_EMAIL", Some(OsStr::new("author@ord.invalid"))),
-        ("GIT_COMMITTER_NAME", Some(OsStr::new("Ord Test Committer"))),
-        (
-            "GIT_COMMITTER_EMAIL",
-            Some(OsStr::new("committer@ord.invalid")),
-        ),
-        ("GIT_DIR", None),
-        ("GIT_WORK_TREE", None),
-        ("GIT_COMMON_DIR", None),
-        ("GIT_INDEX_FILE", None),
-        ("GIT_OBJECT_DIRECTORY", None),
-        ("GIT_ALTERNATE_OBJECT_DIRECTORIES", None),
-        ("GIT_NAMESPACE", None),
-        ("GIT_CEILING_DIRECTORIES", None),
-        ("GIT_DISCOVERY_ACROSS_FILESYSTEM", None),
-        ("GIT_REPLACE_REF_BASE", None),
-        ("GIT_NO_REPLACE_OBJECTS", None),
-        ("GIT_CONFIG", None),
-        ("GIT_CONFIG_COUNT", None),
-        ("GIT_CONFIG_PARAMETERS", None),
-        ("GIT_CONFIG_GLOBAL", None),
-        ("GIT_CONFIG_SYSTEM", None),
-        ("GIT_DEFAULT_HASH", None),
-        ("GIT_DEFAULT_REF_FORMAT", None),
-        ("GIT_TEMPLATE_DIR", None),
-        ("ORD_AGENT_KEY", None),
-        ("ORD_AGENT_RUN", None),
-        ("ORD_TEST_INDEX_RETRY_MS", None),
-        ("ORD_GIT", None),
-    ];
-    env_entries.extend_from_slice(extra_env);
-    ord.run_in_process_with_env(cwd, args, &env_entries)
-}
-
-/// Runs `ord` in-process in `cwd` with the same Git isolation environment as
-/// [`ord_command`].
-pub fn run_ord_in_process_in(ord: &OrdHarness, cwd: &Path, args: &[&str]) -> Output {
-    run_ord_in_process_with_env(ord, cwd, args, &[])
-}
-
-/// Runs `ord` in-process in `cwd` with Git isolation and asserts success.
-pub fn ok_ord_in_process_in(ord: &OrdHarness, cwd: &Path, args: &[&str]) -> Output {
-    let out = run_ord_in_process_in(ord, cwd, args);
-    assert!(out.status.success(), "ord {args:?}: {out:?}");
-    out
-}
-
-/// Runs `ord` in-process in `ord.work()` with the same Git isolation
-/// environment as [`ord_command`].
-pub fn run_ord_in_process(ord: &OrdHarness, args: &[&str]) -> Output {
-    run_ord_in_process_in(ord, &ord.work(), args)
-}
-
-/// Runs `ord` in-process with Git isolation and asserts success.
-pub fn ok_ord_in_process(ord: &OrdHarness, args: &[&str]) -> Output {
-    ok_ord_in_process_in(ord, &ord.work(), args)
-}
+pub use super::git_run::{
+    ok_ord_in_process, ok_ord_in_process_in, run_ord_in_process, run_ord_in_process_in,
+    run_ord_in_process_with_env, run_ord_with_env, run_ord_with_env_plain,
+};
 
 pub fn ok(mut command: Command) -> Output {
     let out = command.output().unwrap();
@@ -734,20 +457,6 @@ where
     }
     let expected: Vec<&str> = requested.iter().map(String::as_str).collect();
     parse_cat_file_batch(&output.stdout, Some(&expected))
-}
-
-/// Fetches every object in the repository in one
-/// `git cat-file --batch-all-objects --batch` subprocess.
-pub fn cat_file_batch_all(ord: &OrdHarness) -> Result<HashMap<String, (String, Vec<u8>)>, String> {
-    let output = git(ord, ["cat-file", "--batch-all-objects", "--batch"]);
-    if !output.status.success() {
-        return Err(format!(
-            "git cat-file --batch-all-objects --batch failed ({:?}): {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr)
-        ));
-    }
-    parse_cat_file_batch(&output.stdout, None)
 }
 
 /// Runs Git in the scratch work tree, asserts success, and returns trimmed UTF-8 stdout.

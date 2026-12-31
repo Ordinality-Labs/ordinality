@@ -3,13 +3,14 @@
 //! Every failed command maps to exit status 1 (Requirement 18.1). Messages
 //! never contain key bytes or Secret_Key_Text (Requirement 7.9).
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStoreError;
 
 pub use crate::diagnostic::CliDiagnostic;
+use format::{containing_dir, format_ambiguous_operation, format_locked, format_not_conflicted};
 
 /// Why a user-supplied repository path was rejected before command execution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,17 +24,6 @@ pub enum InvalidPathReason {
     InvalidTreeEntryName,
     /// A path component is an HFS+ ignorable-codepoint alias for `.ord` or `.git`.
     RepositoryAlias,
-}
-
-impl std::fmt::Display for InvalidPathReason {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::OutsideRepository => "path is outside the repository",
-            Self::InvalidUnicode => "path is not valid Unicode on this platform",
-            Self::InvalidTreeEntryName => "path contains a name a tree cannot hold",
-            Self::RepositoryAlias => "path contains a repository directory alias",
-        })
-    }
 }
 
 /// What happened (or will happen) on disk to out-of-scope paths rejected during an agent run.
@@ -152,6 +142,14 @@ pub enum CliError {
     /// `ord gc` refused to prune because locally-only promised work or active recovery markers exist.
     #[error("{0}")]
     GcBlocked(String),
+    /// `ord op abandon` or `ord op abandon --force` was invoked inside an `ord agent` session.
+    #[error(
+        "refusing 'ord op abandon' inside an agent run; checkpoints require a device key and cannot be signed by an agent key; re-run outside the agent run"
+    )]
+    AgentOpAbandon,
+    /// `ord op abandon` refused to prune because open agent runs, active stashes, or blocking orphans exist.
+    #[error("{0}")]
+    OpAbandonBlocked(String),
     /// A lifecycle hook could not be validated, started, timed out, or exited non-zero.
     #[error(
         "{} hook '{}' failed: {}",
@@ -355,6 +353,19 @@ pub enum CliError {
         crate::display::escape(.0.as_bytes())
     )]
     WorkspaceForgotten(String),
+    /// Another workspace updated an overlapping view entry concurrently.
+    #[error(
+        "concurrent update conflict on {category} '{}': {reason}; inspect the latest state and retry",
+        crate::display::escape(.name)
+    )]
+    ConcurrentViewConflict {
+        /// The conflicting view entry category (`working copy`, `branch`, `tag`, `workspace`, or `view`).
+        category: &'static str,
+        /// The raw conflicting entry name (escaped on display).
+        name: Vec<u8>,
+        /// Short plain-language description of the conflict.
+        reason: String,
+    },
     /// `ord branch` failed.
     #[error("{0}")]
     Branch(String),
@@ -688,6 +699,8 @@ impl CliError {
             Self::AgentGcForce => "agent_gc_force",
             Self::AgentCleanForce => "agent_clean_force",
             Self::GcBlocked(_) => "gc_blocked_by_orphans",
+            Self::AgentOpAbandon => "agent_op_abandon",
+            Self::OpAbandonBlocked(_) => "op_abandon_blocked",
             Self::HookFailed { .. } => "hook_failed",
             Self::Proof(_) => "proof_error",
             Self::WitnessTrustAnchors(_) => "witness_trust_anchors_error",
@@ -728,6 +741,7 @@ impl CliError {
             Self::Workspace(_) => "workspace_error",
             Self::StaleWorkspace { .. } => "stale_workspace",
             Self::WorkspaceForgotten(_) => "workspace_forgotten",
+            Self::ConcurrentViewConflict { .. } => "concurrent_view_conflict",
             Self::Branch(_) => "branch_error",
             Self::Switch(_) => "switch_error",
             Self::Stash(_) => "stash_error",
@@ -773,64 +787,6 @@ impl CliError {
     }
 }
 
-/// The directory that holds `path` (the path itself if it has no parent).
-fn containing_dir(path: &Path) -> &Path {
-    path.parent().unwrap_or(path)
-}
-
-fn format_ambiguous_operation(prefix: &str, candidates: &[String]) -> String {
-    let escaped = crate::display::escape(prefix.as_bytes());
-    if candidates.is_empty() {
-        format!("ambiguous operation {escaped}")
-    } else {
-        format!("ambiguous operation {escaped}: {}", candidates.join(", "))
-    }
-}
-
-fn format_locked(
-    waited: Duration,
-    holder_pid: Option<u32>,
-    holder_command: Option<&str>,
-    holder_timestamp: Option<u64>,
-) -> String {
-    let waited_text = if waited < Duration::from_secs(1) {
-        format!("{}ms", waited.as_millis())
-    } else {
-        format!("{:.1}s", waited.as_secs_f64())
-    };
-    let mut holder_parts = Vec::new();
-    if let Some(pid) = holder_pid {
-        holder_parts.push(format!("pid {pid}"));
-    }
-    if let Some(cmd) = holder_command.filter(|c| !c.is_empty()) {
-        holder_parts.push(format!(
-            "command '{}'",
-            crate::display::escape(cmd.as_bytes())
-        ));
-    }
-    if let Some(ts) = holder_timestamp {
-        holder_parts.push(format!("since unix {ts}"));
-    }
-    if holder_parts.is_empty() {
-        format!("the repository is locked by another ord process (waited {waited_text})")
-    } else {
-        format!(
-            "the repository is locked by another ord process (waited {waited_text}; held by {})",
-            holder_parts.join(", ")
-        )
-    }
-}
-
-fn format_not_conflicted(path: &str, conflicted: &[String]) -> String {
-    if conflicted.is_empty() {
-        format!("{path} is not conflicted (there are no conflicted paths)")
-    } else {
-        format!(
-            "{path} is not conflicted; conflicted paths: {}",
-            conflicted.join(", ")
-        )
-    }
-}
-
+mod format;
 #[cfg(test)]
 mod tests;

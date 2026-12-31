@@ -10,11 +10,15 @@
 //! checked separately against the signed log. Unchanged imports and exports
 //! are never added to the model.
 
+mod helpers;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
+
+use self::helpers::{assert_objects_preserved, commit_working_tree_in_process, object_inventory};
 
 use pqvcs_cli::commands::undo::UndoArgs;
 use pqvcs_cli::git::mapping;
@@ -69,43 +73,6 @@ fn flatten_tree(repo: &Repo, tree_id: &ObjectId, prefix: &[u8], out: &mut FileSt
             }
             other => panic!("the generated trees contain no {other:?} entries"),
         }
-    }
-}
-
-fn object_inventory(root: &Path) -> BTreeMap<String, Vec<u8>> {
-    let objects = root.join(".ord").join("objects");
-    let mut out = BTreeMap::new();
-    if objects.exists() {
-        collect_objects(&objects, &objects, &mut out);
-    }
-    out
-}
-
-fn collect_objects(dir: &Path, root: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
-    for entry in fs::read_dir(dir).unwrap() {
-        let entry = entry.unwrap();
-        let path = entry.path();
-        if entry.file_type().unwrap().is_dir() {
-            collect_objects(&path, root, out);
-        } else {
-            let rel = path
-                .strip_prefix(root)
-                .unwrap()
-                .to_string_lossy()
-                .into_owned();
-            out.insert(rel, fs::read(&path).unwrap());
-        }
-    }
-}
-
-fn assert_objects_preserved(before: &BTreeMap<String, Vec<u8>>, ord: &OrdHarness, context: &str) {
-    let after = object_inventory(&ord.work());
-    for (path, bytes) in before {
-        assert_eq!(
-            after.get(path),
-            Some(bytes),
-            "undo removed or changed object {path} in {context}"
-        );
     }
 }
 
@@ -257,9 +224,8 @@ fn do_git_commit(ord: &OrdHarness, state: &mut CaseState, step: StepContext) {
     );
     let variant = choose_variant(&mut state.rng, current);
     set_work(ord, path, variant);
-    git_ok(ord, &["add", "--", path]);
     let message = step.message();
-    git_ok(ord, &["commit", "-q", "-m", &message]);
+    commit_working_tree_in_process(ord, &PATHS, &message);
     match &mut state.pending {
         Some(pending_import) => {
             pending_import.variant = variant;

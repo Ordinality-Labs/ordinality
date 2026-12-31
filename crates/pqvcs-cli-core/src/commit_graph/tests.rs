@@ -351,3 +351,130 @@ fn ephemeral_overlay_queries_never_mutate_on_disk_cache() {
     let after_bytes = fs::read(dir.path().join(COMMIT_GRAPH_CACHE_FILE)).unwrap();
     assert_eq!(before_bytes, after_bytes);
 }
+
+/// Brute-force reference LCA oracle for verifying `CommitGraphCache::find_lcas`.
+fn reference_find_lcas(store: &dyn ObjectStore, a: &ObjectId, b: &ObjectId) -> Vec<ObjectId> {
+    fn ancestors(store: &dyn ObjectStore, start: &ObjectId) -> HashSet<ObjectId> {
+        let mut seen = HashSet::new();
+        let mut queue = VecDeque::new();
+        seen.insert(start.clone());
+        queue.push_back(start.clone());
+        while let Some(cur) = queue.pop_front() {
+            let change = Change::decode(&store.get(&cur).unwrap()).unwrap();
+            for p in change.parents {
+                if seen.insert(p.clone()) {
+                    queue.push_back(p);
+                }
+            }
+        }
+        seen
+    }
+
+    let anc_a = ancestors(store, a);
+    let anc_b = ancestors(store, b);
+    let common: HashSet<ObjectId> = anc_a.intersection(&anc_b).cloned().collect();
+    let mut non_lca = HashSet::new();
+    for rev in &common {
+        let change = Change::decode(&store.get(rev).unwrap()).unwrap();
+        for p in change.parents {
+            if common.contains(&p) {
+                non_lca.insert(p);
+            }
+        }
+    }
+    let mut lcas: Vec<ObjectId> = common.difference(&non_lca).cloned().collect();
+    lcas.sort_by(|x, y| x.digest().cmp(y.digest()));
+    lcas
+}
+
+#[test]
+fn find_lcas_matches_reference_across_dag_shapes() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let tree = empty_tree(&store);
+
+    // Linear + diamond + asymmetric + criss-cross + disjoint root
+    let r0 = put_change(&store, &tree, vec![], 1);
+    let l1 = put_change(&store, &tree, vec![r0.clone()], 2);
+    let l2 = put_change(&store, &tree, vec![l1.clone()], 3);
+    let l3 = put_change(&store, &tree, vec![l2.clone()], 4);
+    let r1 = put_change(&store, &tree, vec![r0.clone()], 5);
+    let diamond = put_change(&store, &tree, vec![l3.clone(), r1.clone()], 6);
+
+    // Criss-cross above diamond:
+    let cc_a = put_change(&store, &tree, vec![diamond.clone()], 7);
+    let cc_b = put_change(&store, &tree, vec![diamond.clone()], 8);
+    let cc_m1 = put_change(&store, &tree, vec![cc_a.clone(), cc_b.clone()], 9);
+    let cc_m2 = put_change(&store, &tree, vec![cc_b.clone(), cc_a.clone()], 10);
+    let cc_tip1 = put_change(&store, &tree, vec![cc_m1.clone()], 11);
+    let cc_tip2 = put_change(&store, &tree, vec![cc_m2.clone()], 12);
+
+    // Disjoint root history:
+    let d0 = put_change(&store, &tree, vec![], 13);
+    let d1 = put_change(&store, &tree, vec![d0.clone()], 14);
+
+    let all = vec![
+        r0, l1, l2, l3, r1, diamond, cc_a, cc_b, cc_m1, cc_m2, cc_tip1, cc_tip2, d0, d1,
+    ];
+
+    let mut graph = CommitGraphCache::new([5u8; 16], HashAlgorithm::Sha384);
+    for a in &all {
+        for b in &all {
+            let expected = reference_find_lcas(&store, a, b);
+            let actual = graph.find_lcas(&store, a, b, None).unwrap();
+            assert_eq!(actual, expected, "LCA mismatch for ({a:?}, {b:?})");
+        }
+    }
+}
+
+#[test]
+fn find_lcas_identical_is_o1_and_warm_cache_reads_zero_objects() {
+    const DEPTH: usize = 1_000;
+    let store = CountingStore::new(MemoryStore::new(HashAlgorithm::Sha384));
+    let tree = empty_tree(&store);
+
+    let mut prev = put_change(&store, &tree, vec![], 1);
+    let mut chain = vec![prev.clone()];
+    for seq in 2..=(DEPTH as u64) {
+        prev = put_change(&store, &tree, vec![prev], seq);
+        chain.push(prev.clone());
+    }
+    let base = chain.last().unwrap().clone();
+    let mut b1 = base.clone();
+    let mut b2 = base.clone();
+    for i in 1..=10u64 {
+        b1 = put_change(&store, &tree, vec![b1], (DEPTH as u64) + i);
+        b2 = put_change(&store, &tree, vec![b2], (DEPTH as u64) + 100 + i);
+    }
+
+    // Identical revision fast path does 0 store reads even on empty graph.
+    let mut empty_graph = CommitGraphCache::new([6u8; 16], HashAlgorithm::Sha384);
+    store.reset();
+    let same = empty_graph.find_lcas(&store, &b1, &b1, None).unwrap();
+    assert_eq!(same, vec![b1.clone()]);
+    assert_eq!(store.get_count(), 0);
+
+    // Warm graph with full history indexed: 0 store reads for LCA lookup.
+    let mut warm_graph = CommitGraphCache::new([6u8; 16], HashAlgorithm::Sha384);
+    warm_graph
+        .ingest_revisions(&store, [&b1, &b2], None)
+        .unwrap();
+    store.reset();
+    let lcas = warm_graph.find_lcas(&store, &b1, &b2, None).unwrap();
+    assert_eq!(lcas, vec![base.clone()]);
+    assert_eq!(
+        store.get_count(),
+        0,
+        "warm CommitGraphCache::find_lcas must perform 0 store reads"
+    );
+
+    // Unindexed tip on top of warm graph: ingests ONLY the 1 new commit.
+    let new_tip = put_change(&store, &tree, vec![b2.clone()], 99_999);
+    store.reset();
+    let lcas2 = warm_graph.find_lcas(&store, &b1, &new_tip, None).unwrap();
+    assert_eq!(lcas2, vec![base]);
+    assert_eq!(
+        store.get_count(),
+        1,
+        "incremental find_lcas must only read the single unindexed tip"
+    );
+}

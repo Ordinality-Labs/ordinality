@@ -182,7 +182,7 @@ def _append_github_output(output_path: Path | None, values: Mapping[str, str]) -
 def _append_remediation_summary(
     summary_path: Path | None,
     *,
-    manifest: str,
+    manifest: str | Sequence[str],
     branch: str,
     reason: str,
     drift_report: str | None,
@@ -190,13 +190,15 @@ def _append_remediation_summary(
 ) -> None:
     if summary_path is None:
         return
+    manifests = [manifest] if isinstance(manifest, str) else list(manifest)
+    manifest_display = ", ".join(f"`{item}`" for item in manifests)
     summary_path.parent.mkdir(parents=True, exist_ok=True)
     lines = [
         "### Shard Weights PR Publication Skipped (Artifact Fallback)",
         "",
         f"- **Reason:** {reason}",
         f"- **Branch protection:** Skipped pushing `{branch}` so no orphaned remote branch was created.",
-        f"- **Updated manifest:** `{manifest}`",
+        f"- **Updated manifest:** {manifest_display}",
     ]
     if drift_report:
         lines.append(f"- **Drift report:** `{drift_report}`")
@@ -234,7 +236,7 @@ def _run_checked(
 
 def publish_shard_weights_pr(
     *,
-    manifest: str,
+    manifest: str | Sequence[str],
     branch: str,
     commit_message: str,
     pr_title: str,
@@ -251,13 +253,15 @@ def publish_shard_weights_pr(
     runner: CommandRunner = _default_runner,
     base_env: Mapping[str, str] | None = None,
 ) -> str:
-    """Run preflight, push branch, and create or update the shard weights PR.
+    """Run preflight, push branch, and create or update the automated PR.
 
     Returns one of: ``no_diff``, ``artifact_fallback``, ``created``, ``updated``.
     """
-    diff_proc = runner(["git", "diff", "--quiet", "--", manifest], base_env)
+    manifests = [manifest] if isinstance(manifest, str) else list(manifest)
+    manifest_label = ", ".join(manifests)
+    diff_proc = runner(["git", "diff", "--quiet", "--", *manifests], base_env)
     if diff_proc.returncode == 0:
-        print(f"No effective diff in {manifest}; skipping PR.")
+        print(f"No effective diff in {manifest_label}; skipping PR.")
         _append_github_output(
             github_output,
             {
@@ -276,10 +280,12 @@ def publish_shard_weights_pr(
         base_env=base_env,
     )
     if not preflight.can_publish:
-        print(
-            f"Pre-push preflight declined PR publication for {manifest}: "
+        msg = (
+            f"Pre-push preflight declined PR publication for {manifest_label}: "
             f"{preflight.reason} Skipping push to {branch}."
         )
+        print(msg)
+        print(f"::warning title=Shard weights PR publication fallback::{msg}")
         _append_github_output(
             github_output,
             {
@@ -290,7 +296,7 @@ def publish_shard_weights_pr(
         )
         _append_remediation_summary(
             github_step_summary,
-            manifest=manifest,
+            manifest=manifests,
             branch=branch,
             reason=preflight.reason,
             drift_report=drift_report,
@@ -301,15 +307,32 @@ def publish_shard_weights_pr(
     _run_checked(["git", "config", "user.name", BOT_GIT_NAME], runner=runner, env=base_env)
     _run_checked(["git", "config", "user.email", BOT_GIT_EMAIL], runner=runner, env=base_env)
     _run_checked(["git", "checkout", "-B", branch], runner=runner, env=base_env)
-    _run_checked(["git", "add", manifest], runner=runner, env=base_env)
+    _run_checked(["git", "add", *manifests], runner=runner, env=base_env)
     _run_checked(["git", "commit", "-m", commit_message], runner=runner, env=base_env)
 
     push_env = build_git_auth_env(preflight.token, base_env=base_env, server_url=server_url)
-    _run_checked(
-        ["git", "push", "--force-with-lease", "origin", f"HEAD:refs/heads/{branch}"],
+    ls_remote = _run_checked(
+        ["git", "ls-remote", "--heads", "origin", branch],
         runner=runner,
         env=push_env,
     )
+    remote_sha = ""
+    for line in (ls_remote.stdout or "").splitlines():
+        parts = line.split()
+        if parts:
+            remote_sha = parts[0]
+            break
+    if remote_sha:
+        push_cmd = [
+            "git",
+            "push",
+            f"--force-with-lease=refs/heads/{branch}:{remote_sha}",
+            "origin",
+            f"HEAD:refs/heads/{branch}",
+        ]
+    else:
+        push_cmd = ["git", "push", "origin", f"HEAD:refs/heads/{branch}"]
+    _run_checked(push_cmd, runner=runner, env=push_env)
 
     gh_env = build_gh_env(preflight.token, base_env=base_env)
     existing_proc = _run_checked(
@@ -391,7 +414,12 @@ def build_parser() -> argparse.ArgumentParser:
             "automated shard weight refreshes."
         )
     )
-    parser.add_argument("--manifest", required=True, help="Repo-relative path to weights manifest.")
+    parser.add_argument(
+        "--manifest",
+        action="append",
+        required=True,
+        help="Repo-relative path to a manifest/baseline file (repeatable).",
+    )
     parser.add_argument("--branch", required=True, help="Target chore branch name.")
     parser.add_argument("--commit-message", required=True, help="Git commit message.")
     parser.add_argument("--pr-title", required=True, help="Pull request title.")
@@ -429,6 +457,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=os.environ.get("GITHUB_STEP_SUMMARY", ""),
         help="Path to GITHUB_STEP_SUMMARY file.",
     )
+    parser.add_argument(
+        "--fail-on-fallback",
+        action="store_true",
+        help="Exit non-zero if PR publication falls back to artifact upload.",
+    )
     return parser
 
 
@@ -442,9 +475,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     github_output = Path(args.github_output) if args.github_output else None
     github_step_summary = Path(args.github_step_summary) if args.github_step_summary else None
 
+    manifest_arg: str | list[str] = (
+        args.manifest[0] if len(args.manifest) == 1 else list(args.manifest)
+    )
     try:
-        publish_shard_weights_pr(
-            manifest=args.manifest,
+        action = publish_shard_weights_pr(
+            manifest=manifest_arg,
             branch=args.branch,
             commit_message=args.commit_message,
             pr_title=args.pr_title,
@@ -461,6 +497,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     except RuntimeError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    if action == "artifact_fallback" and args.fail_on_fallback:
+        manifest_label = ", ".join(args.manifest)
+        print(
+            f"::error title=Shard weights PR publication fallback::"
+            f"PR publication for {manifest_label} fell back to artifact upload.",
+            file=sys.stderr,
+        )
         return 1
     return 0
 

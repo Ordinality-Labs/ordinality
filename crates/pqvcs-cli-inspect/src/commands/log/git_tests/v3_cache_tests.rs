@@ -238,3 +238,17 @@ fn colocated_text_log_staleness_check_skips_full_mapping_cache_decode() {
     assert!(text.contains("[origin/main]"), "{text}");
     assert_eq!(std::fs::read(&cache_path).unwrap(), cache_before);
 }
+
+#[test]
+fn listing_git_lookups_do_not_hydrate_lazy_opindex() {
+    let mut f = fixture();
+    let wc = init(&mut f);
+    let (ro, _) = pqvcs_cli_core::ops::OpIndex::open_read_only(&f.repo).unwrap();
+    assert!(!ro.is_full_index_loaded());
+
+    let mut listing = Listing::open(&f.repo, &ro, |_| None).unwrap();
+    assert!(listing.git_remote_branches().unwrap().is_empty());
+    assert!(!ro.is_full_index_loaded());
+    assert_eq!(listing.git_for_revision(&wc).unwrap(), None);
+    assert!(!ro.is_full_index_loaded());
+}

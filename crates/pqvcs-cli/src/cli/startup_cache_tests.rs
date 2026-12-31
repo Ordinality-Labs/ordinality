@@ -140,6 +140,8 @@ fn config_set_invalidates_cached_preferences_on_reused_run_context() {
             value: "8".to_owned(),
             global: false,
             local: true,
+            when_path: None,
+            when_remote: None,
         }),
         &ctx,
     )
@@ -151,6 +153,8 @@ fn config_set_invalidates_cached_preferences_on_reused_run_context() {
             key: "diff.context".to_owned(),
             global: false,
             local: false,
+            when_path: None,
+            when_remote: None,
         }),
         &ctx,
     )

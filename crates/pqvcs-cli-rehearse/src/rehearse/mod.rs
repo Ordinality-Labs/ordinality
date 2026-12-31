@@ -12,6 +12,7 @@ pub(crate) mod git_probe;
 pub(crate) mod github;
 pub(crate) mod graph;
 pub(crate) mod groups;
+pub(crate) mod html_export;
 pub(crate) mod inventory;
 pub(crate) mod package;
 pub(crate) mod package_render;

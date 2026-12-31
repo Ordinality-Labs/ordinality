@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="./tokens.css">
   <link rel="stylesheet" href="./control-states.css">
   <link rel="stylesheet" href="./walkthrough-chrome.css">
+  <link rel="stylesheet" href="./walkthrough-header.css">
   <link rel="stylesheet" href="./interactive-readouts.css">
 </head>
 <body class="ord-page">
@@ -39,13 +40,13 @@
         <span class="ord-badge-chip ord-badge-chip--desktop">
           EARLY PREVIEW · APACHE 2.0
         </span>
-        <a class="ord-btn ord-btn-sm" href="https://github.com/Ordinality-Labs/ordinality" aria-label="GitHub repository: Ordinality-Labs/ordinality">
+        <a class="ord-btn ord-btn-sm ord-header-action--desktop" href="https://github.com/Ordinality-Labs/ordinality" aria-label="GitHub repository: Ordinality-Labs/ordinality">
           <span>GitHub</span>
           <svg class="ord-icon ord-icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
             <path d="M5 11L11 5M6 5h5v5"></path>
           </svg>
         </a>
-        <a class="ord-btn ord-btn-primary ord-btn-sm" href="TryIt.html">
+        <a class="ord-btn ord-btn-primary ord-btn-sm ord-header-action--desktop" href="TryIt.html">
           <span>Try Locally</span>
           <svg class="ord-icon ord-icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
             <path d="M3 8h10M9 4l4 4-4 4"></path>
@@ -65,8 +66,21 @@
         <a href="index.html">Unified Shell</a>
         <a href="index.html#action-log">Action Log Inspector</a>
         <a href="TryIt.html">Try It</a>
-        <a href="https://github.com/Ordinality-Labs/ordinality">GitHub Repository</a>
       </nav>
+      <div class="ord-mobile-menu-actions">
+        <a class="ord-btn" href="https://github.com/Ordinality-Labs/ordinality" aria-label="GitHub repository: Ordinality-Labs/ordinality">
+          <span>GitHub</span>
+          <svg class="ord-icon ord-icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+            <path d="M5 11L11 5M6 5h5v5"></path>
+          </svg>
+        </a>
+        <a class="ord-btn ord-btn-primary" href="TryIt.html">
+          <span>Try Locally</span>
+          <svg class="ord-icon ord-icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+            <path d="M3 8h10M9 4l4 4-4 4"></path>
+          </svg>
+        </a>
+      </div>
     </div>
   </header>
 
@@ -89,7 +103,7 @@
         <div class="ord-grid-3">
           <button type="button" data-stage="1" class="stage-card ord-stage-card is-active" aria-pressed="true">
             <span class="ord-row-between">
-              <span class="ord-mono ord-text-cobalt" style="font-size:11px;font-weight:600;">STAGE 01 · CAPTURE</span>
+              <span class="ord-mono ord-text-cobalt" style="font-size:var(--text-xs);font-weight:600;">STAGE 01 · CAPTURE</span>
               <span class="ord-stage-header-right">
                 <span class="stage-active-badge ord-stage-active-badge">ACTIVE</span>
                 <svg class="ord-icon ord-text-cobalt" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
@@ -103,7 +117,7 @@
 
           <button type="button" data-stage="2" class="stage-card ord-stage-card" aria-pressed="false">
             <span class="ord-row-between">
-              <span class="ord-mono ord-text-secondary" style="font-size:11px;font-weight:600;">STAGE 02 · ISOLATE</span>
+              <span class="ord-mono ord-text-secondary" style="font-size:var(--text-xs);font-weight:600;">STAGE 02 · ISOLATE</span>
               <span class="ord-stage-header-right">
                 <span class="stage-active-badge ord-stage-active-badge hidden">ACTIVE</span>
                 <svg class="ord-icon ord-text-secondary" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
@@ -118,7 +132,7 @@
 
           <button type="button" data-stage="3" class="stage-card ord-stage-card" aria-pressed="false">
             <span class="ord-row-between">
-              <span class="ord-mono ord-text-secondary" style="font-size:11px;font-weight:600;">STAGE 03 · VERIFY</span>
+              <span class="ord-mono ord-text-secondary" style="font-size:var(--text-xs);font-weight:600;">STAGE 03 · VERIFY</span>
               <span class="ord-stage-header-right">
                 <span class="stage-active-badge ord-stage-active-badge hidden">ACTIVE</span>
                 <svg class="ord-icon ord-text-secondary" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
@@ -158,7 +172,7 @@
               <svg class="ord-icon ord-icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
                 <path d="M8 1.8l5 2v4.3c0 3.1-2.1 5.4-5 6.3-2.9-.9-5-3.2-5-6.3V3.8l5-2z"></path>
               </svg>
-              <span>ord proof verify</span>
+              <span>ord proof verify --trust-anchors .ord/signers bundle.ocp</span>
             </button>
             <span class="ord-badge-chip">OFFLINE VERIFIED · #4092</span>
           </div>
@@ -172,13 +186,13 @@
         <div class="ord-inspector-grid">
           <aside class="ord-inspector-aside">
             <div class="ord-stack-sm">
-              <div class="ord-mono ord-text-muted" style="font-size:11px;font-weight:600;">FILTER LOG</div>
+              <div class="ord-mono ord-text-muted" style="font-size:var(--text-xs);font-weight:600;">FILTER LOG</div>
               <button class="filter-btn ord-filter-btn is-active" data-filter="all" type="button" aria-pressed="true"><span>All Actions</span><span>3</span></button>
               <button class="filter-btn ord-filter-btn" data-filter="human" type="button" aria-pressed="false"><span>Human Saves</span><span>2</span></button>
               <button class="filter-btn ord-filter-btn" data-filter="agent" type="button" aria-pressed="false"><span>Agent Runs</span><span>1</span></button>
             </div>
             <div class="ord-delegation-tree">
-              <div class="ord-text-muted" style="font-size:11px;font-weight:600;">DELEGATION TREE</div>
+              <div class="ord-text-muted" style="font-size:var(--text-xs);font-weight:600;">DELEGATION TREE</div>
               <button class="delegation-filter-btn ord-tree-btn is-active" data-filter="all" type="button" aria-pressed="true">Repo Root</button>
               <button class="delegation-filter-btn ord-tree-btn ord-tree-lvl1" data-filter="human" type="button" aria-pressed="false">Human: dan</button>
               <button class="delegation-filter-btn ord-tree-btn ord-tree-lvl2" data-filter="agent" type="button" aria-pressed="false">Agent: claude (#8f2a)</button>
@@ -187,7 +201,7 @@
 
           <div class="ord-inspector-feed">
             <article class="action-card ord-action-card" data-type="human" data-action-id="4092">
-              <div class="ord-row-between ord-mono" style="font-size:11px;">
+              <div class="ord-row-between ord-mono" style="font-size:var(--text-xs);">
                 <span class="ord-text-secondary">#4092 · Human · Signed</span>
                 <span class="ord-text-muted">2m ago</span>
               </div>
@@ -203,7 +217,7 @@
             </article>
 
             <article class="action-card ord-action-card ord-action-card--agent" data-type="agent" data-action-id="4091">
-              <div class="ord-row-between ord-mono" style="font-size:11px;">
+              <div class="ord-row-between ord-mono" style="font-size:var(--text-xs);">
                 <span class="ord-text-cobalt" id="hiw-4091-status-label">#4091 · AI Run #8f2a · Quarantined</span>
                 <span class="ord-text-muted">Authorized by dan</span>
               </div>
@@ -223,7 +237,7 @@
                 <a class="ord-btn ord-btn-sm" href="index.html#action-log">Open Full Action Log Inspector</a>
               </div>
               <div class="hiw-inline-detail hidden" id="hiw-dry-run-4091" role="region" aria-label="Inline dry-run undo preview for run 8f2a">
-                <div class="ord-row-between ord-mono" style="font-size:11px;">
+                <div class="ord-row-between ord-mono" style="font-size:var(--text-xs);">
                   <strong id="hiw-dry-run-4091-heading">Dry-run ready · ord undo --run 8f2a</strong>
                   <span class="ord-text-muted">2 files restored, #4092 preserved</span>
                 </div>
@@ -234,13 +248,13 @@
                 </ul>
                 <div class="ord-row-wrap">
                   <button class="ord-btn ord-btn-sm ord-text-cobalt" id="hiw-apply-undo-4091-btn" type="button" aria-pressed="false">Apply Simulated Undo</button>
-                  <span class="ord-mono ord-text-ok" id="hiw-undo-4091-feedback" aria-live="polite" style="font-size:11px;"></span>
+                  <span class="ord-mono ord-text-ok" id="hiw-undo-4091-feedback" aria-live="polite" style="font-size:var(--text-xs);"></span>
                 </div>
               </div>
             </article>
 
             <article class="action-card ord-action-card" data-type="human" data-action-id="4090">
-              <div class="ord-row-between ord-mono" style="font-size:11px;">
+              <div class="ord-row-between ord-mono" style="font-size:var(--text-xs);">
                 <span class="ord-text-cobalt">#4090 · .git Bridge · Synced</span>
                 <span class="ord-text-muted">14m ago</span>
               </div>
@@ -261,7 +275,7 @@
       <!-- Under the Hood -->
       <section class="ord-section-divider ord-split-12">
         <div class="ord-stack-sm">
-          <div class="ord-mono ord-text-secondary" style="font-size:11px;font-weight:600;">UNDER THE HOOD</div>
+          <div class="ord-mono ord-text-secondary" style="font-size:var(--text-xs);font-weight:600;">UNDER THE HOOD</div>
           <h2 class="ord-h2">Post-quantum signatures, verified offline.</h2>
           <p class="ord-body">Composite ML-DSA-87 + ECDSA P-384 signing with SHA-384 object IDs (optional <code class="ord-code">--sha512</code>) and draft proof bundles checked via <code class="ord-code">ord proof verify &lt;bundle&gt; --trust-anchors .ord/signers</code>.</p>
         </div>
@@ -270,7 +284,7 @@
             <button type="button" class="ord-card ord-sig-profile-card is-active" data-sig-profile="hybrid" aria-pressed="true">
               <span class="ord-stack-sm hiw-sig-card-inner">
                 <span class="ord-row-between">
-                  <span class="ord-mono ord-text-cobalt" style="font-size:11px;font-weight:600;">DEFAULT PROFILE</span>
+                  <span class="ord-mono ord-text-cobalt" style="font-size:var(--text-xs);font-weight:600;">DEFAULT PROFILE</span>
                   <span class="ord-badge-chip sig-active-badge">Active</span>
                 </span>
                 <span class="ord-h3 hiw-sig-card-title">Composite Hybrid</span>
@@ -280,7 +294,7 @@
             <button type="button" class="ord-card ord-sig-profile-card" data-sig-profile="strict" aria-pressed="false">
               <span class="ord-stack-sm hiw-sig-card-inner">
                 <span class="ord-row-between">
-                  <span class="ord-mono ord-text-secondary" style="font-size:11px;font-weight:600;">STRICT FLAG</span>
+                  <span class="ord-mono ord-text-secondary" style="font-size:var(--text-xs);font-weight:600;">STRICT FLAG</span>
                   <span class="ord-badge-chip sig-active-badge hidden">Active</span>
                 </span>
                 <span class="ord-h3 hiw-sig-card-title">ML-DSA-87 Strict</span>
@@ -296,10 +310,10 @@
             </div>
             <div class="hiw-sig-grid">
               <div class="hiw-sig-kv"><span class="ord-text-muted">Init command</span><code class="ord-code" id="sig-profile-cmd">ord init</code></div>
-              <div class="hiw-sig-kv"><span class="ord-text-muted">Verify command</span><code class="ord-code" id="sig-profile-verify-cmd">ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json</code></div>
+              <div class="hiw-sig-kv"><span class="ord-text-muted">Verify command</span><code class="ord-code" id="sig-profile-verify-cmd">ord proof verify --trust-anchors .ord/signers --evaluation-time 1797868330 .ord/proofs/pcc_8f2a9c41.ocp --json</code></div>
               <div class="hiw-sig-kv"><span class="ord-text-muted">Key &amp; signature sizes</span><code class="ord-code" id="sig-profile-sizes">ML-DSA-87 (2,592 B pub / 4,627 B sig) + ECDSA P-384 (97 B pub / 96 B sig)</code></div>
             </div>
-            <pre class="hiw-sig-output" id="sig-profile-output" aria-live="polite">{ "profile": "id-MLDSA87-ECDSA-P384-SHA512", "verdict": "accepted", "exitCode": 0, "networkCalls": 0 }</pre>
+            <pre class="hiw-sig-output" id="sig-profile-output" aria-live="polite">{"schema":"ordinality.cli.v1","command":"proof verify","ok":true,"data":{"contract":"pqvcs/read-only-verifier-contract/v1","accepted":true,"status":"accepted","code":"OK","proof_digest":"sha384:4c8b19f2e10a77d4910e22b38c1a5f90","capsule_digest":"sha384:7a91c4e0b82d33e2801f55a91d2c7e04","evidence":{"repository":{"status":"verified"},"proposal":{"status":"verified"},"policy":{"status":"verified"},"warrant":{"status":"verified"},"authorization":{"status":"verified"},"integration":{"status":"verified"},"durability":{"status":"verified"},"publication":{"status":"verified"}},"verifier_status":{"integrity":"verified","authorization":"verified","witness_quorum":"not_required"},"missing_dependencies":[],"resource_budget":{"max_bytes":268435456,"max_framed_items":65536,"max_paths":4096,"max_objects":4096,"max_path_bytes":4096,"max_path_segment_bytes":255,"max_nesting":32,"max_proof_path_nodes":64,"max_proof_work":65536},"evaluation_time":null,"input":{"format":"pqvcs/change-proof/v1","canonical":true,"digest_basis":"pqvcs/change-proof/envelope-transport-digest/v1"}}}</pre>
           </div>
         </div>
       </section>
@@ -332,9 +346,11 @@
   </footer>
 
   <script src="./cli-envelope.js"></script>
+  <script src="./ord-cli-builders.js"></script>
   <script src="./live-announcer.js"></script>
   <script src="./aria-state.js"></script>
   <script>
+    var cliBuilders = window.OrdCliBuilders;
     var ariaState = window.OrdAriaState;
     if (ariaState && typeof ariaState.bindStickyMobileMenu === 'function') {
       ariaState.bindStickyMobileMenu({
@@ -482,6 +498,7 @@
     var status4091Label = document.getElementById('hiw-4091-status-label');
     var dryRun4091Heading = document.getElementById('hiw-dry-run-4091-heading');
     var hiw4091Reverted = false;
+    var hiw4091PendingConfirm = false;
     if (dryRun4091Btn && dryRun4091Panel) {
       if (ariaState) {
         ariaState.syncDisclosure(dryRun4091Btn, dryRun4091Panel, false);
@@ -506,9 +523,28 @@
     }
     if (applyUndo4091Btn) {
       applyUndo4091Btn.addEventListener('click', function () {
+        if (!hiw4091Reverted && !hiw4091PendingConfirm) {
+          var check = cliBuilders
+            ? cliBuilders.evaluateUndoRunInvocation({ runId: '8f2a', yes: false, json: false })
+            : { requiresConfirmation: true, message: 'Confirmation required before applying undo for run 8f2a.' };
+          if (check.requiresConfirmation) {
+            hiw4091PendingConfirm = true;
+            applyUndo4091Btn.textContent = 'Confirm ord undo --run 8f2a --yes';
+            if (undo4091Feedback) undo4091Feedback.textContent = check.message;
+            if (window.OrdLiveAnnouncer) window.OrdLiveAnnouncer.announceStatus(check.message);
+            return;
+          }
+        }
+        hiw4091PendingConfirm = false;
         hiw4091Reverted = !hiw4091Reverted;
         applyUndo4091Btn.setAttribute('aria-pressed', hiw4091Reverted ? 'true' : 'false');
         applyUndo4091Btn.textContent = hiw4091Reverted ? 'Reset Simulated Undo' : 'Apply Simulated Undo';
+        var executedCmd = cliBuilders
+          ? cliBuilders.buildUndoRunCommand({ runId: '8f2a', yes: true })
+          : 'ord undo --run 8f2a --yes';
+        var dryRunCmd = cliBuilders
+          ? cliBuilders.buildUndoRunCommand({ runId: '8f2a', dryRun: true })
+          : 'ord undo --run 8f2a --dry-run';
         if (status4091Label) {
           status4091Label.textContent = hiw4091Reverted
             ? '#4091 · AI Run #8f2a · Reverted (Simulated)'
@@ -516,11 +552,11 @@
         }
         if (dryRun4091Heading) {
           dryRun4091Heading.textContent = hiw4091Reverted
-            ? 'Simulated undo applied · ord undo --run 8f2a'
-            : 'Dry-run ready · ord undo --run 8f2a';
+            ? 'Simulated undo applied · ' + executedCmd
+            : 'Dry-run ready · ' + dryRunCmd;
         }
         var msg = hiw4091Reverted
-          ? 'OK: Simulated ord undo --run 8f2a (2 files restored, #4092 preserved).'
+          ? 'OK: Simulated ' + executedCmd + ' (2 files restored, #4092 preserved).'
           : 'Restored preview state for run #8f2a.';
         if (undo4091Feedback) undo4091Feedback.textContent = msg;
         if (window.OrdLiveAnnouncer) window.OrdLiveAnnouncer.announceStatus(msg);
@@ -528,18 +564,21 @@
     }
 
     // Interactive Under the Hood signature profile selectors
+    var hiwVerifyCmd = cliBuilders
+      ? cliBuilders.buildProofVerifyCommand({ path: '.ord/proofs/pcc_8f2a9c41.ocp', warranted: true, json: true })
+      : 'ord proof verify --trust-anchors .ord/signers --evaluation-time 1797868330 .ord/proofs/pcc_8f2a9c41.ocp --json';
     var sigProfiles = {
       hybrid: {
         title: 'Composite Hybrid (ML-DSA-87 + ECDSA P-384)',
         cmd: 'ord init',
-        verifyCmd: 'ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json',
+        verifyCmd: hiwVerifyCmd,
         sizes: 'ML-DSA-87 (2,592 B pub / 4,627 B sig) + ECDSA P-384 (97 B pub / 96 B sig)',
         alg: 'id-MLDSA87-ECDSA-P384-SHA512'
       },
       strict: {
         title: 'ML-DSA-87 Strict (Post-Quantum Only)',
         cmd: 'ord init --strict',
-        verifyCmd: 'ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json',
+        verifyCmd: hiwVerifyCmd,
         sizes: 'ML-DSA-87 only (2,592 B pub / 4,627 B sig · classical ECDSA disabled)',
         alg: 'ML-DSA-87'
       }
@@ -561,15 +600,21 @@
       if (outEl) {
         var verifyInput = {
           accepted: true,
-          status: 'accepted',
-          code: 'OK',
-          profile: cfg.alg,
-          resource_budget: { max_envelope_bytes: 1048576, network_calls: 0 },
-          input: { version: 'v1', profile: cfg.alg, verified_checks: verified ? sigVerifyCount : 0 }
+          evaluation_time: null
         };
         outEl.textContent = window.OrdCliEnvelope
           ? window.OrdCliEnvelope.buildProofVerify(verifyInput)
-          : JSON.stringify({ schema: 'ordinality.cli.v1', command: 'proof verify', ok: true, data: verifyInput });
+          : JSON.stringify({
+              schema: 'ordinality.cli.v1',
+              command: 'proof verify',
+              ok: true,
+              data: {
+                contract: 'pqvcs/read-only-verifier-contract/v1',
+                accepted: true,
+                status: 'accepted',
+                code: 'OK'
+              }
+            });
       }
     }
     sigProfileCards.forEach(function (card) {

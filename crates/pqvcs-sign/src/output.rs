@@ -10,13 +10,14 @@
 #[cfg(test)]
 use std::ffi::OsString;
 use std::fmt;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal as _, Write};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use crate::error::ToolError;
+use crate::style::{resolve_env_color_policy, ColorChoice, EnvColorPolicy, SignStyle};
 #[cfg(test)]
-use crate::style::resolve_stdio_colors_with_env_and_tty;
-use crate::style::{resolve_stdio_colors, ColorChoice, SignStyle};
+use crate::style::{resolve_stdio_colors_with_env_and_tty, resolve_stream_color_with_env};
 
 /// The path named in errors from writing to standard output.
 pub const STDOUT_PATH: &str = "<standard output>";
@@ -49,42 +50,97 @@ pub enum OutputFormat {
     Quiet,
 }
 
+/// Per-stream ANSI color enablement state for [`OutputMode`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum StreamColor {
+    /// Never emit ANSI styling on this stream.
+    #[default]
+    Disabled,
+    /// Always emit ANSI styling on this stream.
+    Enabled,
+    /// Resolve lazily from the process color environment policy and terminal state.
+    Auto,
+}
+
+impl StreamColor {
+    const fn from_bool(enabled: bool) -> Self {
+        if enabled {
+            Self::Enabled
+        } else {
+            Self::Disabled
+        }
+    }
+
+    const fn from_choice(choice: ColorChoice) -> Self {
+        match choice {
+            ColorChoice::Auto => Self::Auto,
+            ColorChoice::Always => Self::Enabled,
+            ColorChoice::Never => Self::Disabled,
+        }
+    }
+}
+
+static PROCESS_ENV_COLOR_POLICY: OnceLock<EnvColorPolicy> = OnceLock::new();
+static STDOUT_IS_TTY: OnceLock<bool> = OnceLock::new();
+static STDERR_IS_TTY: OnceLock<bool> = OnceLock::new();
+
+fn process_env_color_policy() -> EnvColorPolicy {
+    *PROCESS_ENV_COLOR_POLICY
+        .get_or_init(|| resolve_env_color_policy(|name| std::env::var_os(name)))
+}
+
+fn resolve_auto_stream_color(tty_cache: &OnceLock<bool>, probe: fn() -> bool) -> bool {
+    match process_env_color_policy() {
+        EnvColorPolicy::Always => true,
+        EnvColorPolicy::Never => false,
+        EnvColorPolicy::UseTty => *tty_cache.get_or_init(probe),
+    }
+}
+
+fn stdout_is_terminal() -> bool {
+    io::stdout().is_terminal()
+}
+
+fn stderr_is_terminal() -> bool {
+    io::stderr().is_terminal()
+}
+
 /// Resolved output format and independent stdout/stderr ANSI color state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct OutputMode {
     format: OutputFormat,
-    stdout_color: bool,
-    stderr_color: bool,
+    stdout_color: StreamColor,
+    stderr_color: StreamColor,
 }
 
 impl OutputMode {
     /// Plain human-readable output with color disabled on both streams.
     pub const HUMAN: Self = Self {
         format: OutputFormat::Human,
-        stdout_color: false,
-        stderr_color: false,
+        stdout_color: StreamColor::Disabled,
+        stderr_color: StreamColor::Disabled,
     };
 
     /// Structured JSON output with color disabled on both streams.
     pub const JSON: Self = Self {
         format: OutputFormat::Json,
-        stdout_color: false,
-        stderr_color: false,
+        stdout_color: StreamColor::Disabled,
+        stderr_color: StreamColor::Disabled,
     };
 
     /// Quiet output with color disabled on both streams.
     pub const QUIET: Self = Self {
         format: OutputFormat::Quiet,
-        stdout_color: false,
-        stderr_color: false,
+        stdout_color: StreamColor::Disabled,
+        stderr_color: StreamColor::Disabled,
     };
 
     /// Creates a human-readable [`OutputMode`] with explicit stream color flags.
     pub const fn human(stdout_color: bool, stderr_color: bool) -> Self {
         Self {
             format: OutputFormat::Human,
-            stdout_color,
-            stderr_color,
+            stdout_color: StreamColor::from_bool(stdout_color),
+            stderr_color: StreamColor::from_bool(stderr_color),
         }
     }
 
@@ -92,27 +148,36 @@ impl OutputMode {
     pub const fn quiet(stderr_color: bool) -> Self {
         Self {
             format: OutputFormat::Quiet,
-            stdout_color: false,
-            stderr_color,
+            stdout_color: StreamColor::Disabled,
+            stderr_color: StreamColor::from_bool(stderr_color),
         }
     }
 
-    /// Resolves the output format and independent stdout/stderr color flags
-    /// once per invocation against the process environment and terminal state.
+    /// Resolves the output format and configures per-stream color policy
+    /// without probing process environment variables or terminals up front.
     pub(crate) fn resolve(json: bool, quiet: bool, color: ColorChoice) -> Self {
         if json {
             return Self::JSON;
         }
-        let (stdout_color, stderr_color) = resolve_stdio_colors(color, false);
+        let stream_color = StreamColor::from_choice(color);
         if quiet {
-            Self::quiet(stderr_color)
+            Self {
+                format: OutputFormat::Quiet,
+                stdout_color: StreamColor::Disabled,
+                stderr_color: stream_color,
+            }
         } else {
-            Self::human(stdout_color, stderr_color)
+            Self {
+                format: OutputFormat::Human,
+                stdout_color: stream_color,
+                stderr_color: stream_color,
+            }
         }
     }
 
     /// Resolves the output format and independent stdout/stderr color flags
-    /// using caller-supplied environment and terminal probes.
+    /// using caller-supplied environment and terminal probes, isolated from
+    /// process-wide caches.
     #[cfg(test)]
     pub(crate) fn resolve_with_env_and_tty(
         json: bool,
@@ -125,13 +190,13 @@ impl OutputMode {
         if json {
             return Self::JSON;
         }
+        if quiet {
+            let stderr_color = resolve_stream_color_with_env(color, false, env, stderr_is_tty);
+            return Self::quiet(stderr_color);
+        }
         let (stdout_color, stderr_color) =
             resolve_stdio_colors_with_env_and_tty(color, false, env, stdout_is_tty, stderr_is_tty);
-        if quiet {
-            Self::quiet(stderr_color)
-        } else {
-            Self::human(stdout_color, stderr_color)
-        }
+        Self::human(stdout_color, stderr_color)
     }
 
     /// Returns the active output format (`Human`, `Json`, or `Quiet`).
@@ -150,13 +215,23 @@ impl OutputMode {
     }
 
     /// Returns a [`SignStyle`] configured for standard output.
-    pub(crate) const fn stdout_style(self) -> SignStyle {
-        SignStyle::new(self.stdout_color)
+    pub(crate) fn stdout_style(self) -> SignStyle {
+        let enabled = match self.stdout_color {
+            StreamColor::Disabled => false,
+            StreamColor::Enabled => true,
+            StreamColor::Auto => resolve_auto_stream_color(&STDOUT_IS_TTY, stdout_is_terminal),
+        };
+        SignStyle::new(enabled)
     }
 
     /// Returns a [`SignStyle`] configured for standard error.
-    pub(crate) const fn stderr_style(self) -> SignStyle {
-        SignStyle::new(self.stderr_color)
+    pub(crate) fn stderr_style(self) -> SignStyle {
+        let enabled = match self.stderr_color {
+            StreamColor::Disabled => false,
+            StreamColor::Enabled => true,
+            StreamColor::Auto => resolve_auto_stream_color(&STDERR_IS_TTY, stderr_is_terminal),
+        };
+        SignStyle::new(enabled)
     }
 }
 
@@ -177,12 +252,6 @@ pub fn write_out(args: fmt::Arguments<'_>) -> Result<(), ToolError> {
     let buf = format_line(args).map_err(stdout_error)?;
     let mut out = io::stdout().lock();
     out.write_all(&buf).map_err(stdout_error)
-}
-
-/// Writes pre-formatted text to standard output without appending a newline.
-pub fn write_raw_out(text: &str) -> Result<(), ToolError> {
-    let mut out = io::stdout().lock();
-    out.write_all(text.as_bytes()).map_err(stdout_error)
 }
 
 /// One line to standard error; errors are ignored.
@@ -302,109 +371,4 @@ pub fn is_closed_stdout(e: &ToolError) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::{Arc, Mutex};
-
-    use super::{io, is_closed_stdout, BatchOut, TestWriter, Write, BATCH_FLUSH_THRESHOLD};
-
-    #[derive(Default)]
-    struct RecordingWriter {
-        chunks: Vec<Vec<u8>>,
-        fail_with: Option<io::ErrorKind>,
-    }
-
-    impl RecordingWriter {
-        fn combined(&self) -> String {
-            let bytes: Vec<u8> = self.chunks.iter().flatten().copied().collect();
-            String::from_utf8(bytes).expect("recorded output should be utf-8")
-        }
-    }
-
-    struct SharedWriter(Arc<Mutex<RecordingWriter>>);
-
-    impl Write for SharedWriter {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            let mut guard = self.0.lock().expect("recording writer mutex poisoned");
-            if let Some(kind) = guard.fail_with {
-                return Err(io::Error::new(kind, "simulated write failure"));
-            }
-            guard.chunks.push(buf.to_vec());
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    fn make_batch_out(fail_with: Option<io::ErrorKind>) -> (BatchOut, Arc<Mutex<RecordingWriter>>) {
-        let state = Arc::new(Mutex::new(RecordingWriter {
-            chunks: Vec::new(),
-            fail_with,
-        }));
-        let writer = TestWriter(Arc::new(Mutex::new(Box::new(SharedWriter(Arc::clone(
-            &state,
-        ))))));
-        (BatchOut::with_writer(writer), state)
-    }
-
-    #[test]
-    fn batch_out_coalesces_lines_and_flushes_on_finish() {
-        let (mut out, state) = make_batch_out(None);
-        out.line(format_args!("alpha {}", 1));
-        out.line(format_args!("beta {}", 2));
-        out.line(format_args!("gamma {}", 3));
-
-        // Below 8 KiB threshold, nothing has been written yet.
-        assert!(state.lock().unwrap().chunks.is_empty());
-
-        out.finish().expect("finish should succeed");
-        let guard = state.lock().unwrap();
-        assert_eq!(guard.chunks.len(), 1);
-        assert_eq!(guard.combined(), "alpha 1\nbeta 2\ngamma 3\n");
-    }
-
-    #[test]
-    fn batch_out_flushes_when_reaching_threshold() {
-        let (mut out, state) = make_batch_out(None);
-        let payload = "x".repeat(4096);
-        out.line(format_args!("{payload}"));
-        assert!(state.lock().unwrap().chunks.is_empty());
-
-        out.line(format_args!("{payload}"));
-        // 2 * (4096 + 1) >= 8192 triggers an automatic flush.
-        assert_eq!(state.lock().unwrap().chunks.len(), 1);
-
-        out.line(format_args!("tail"));
-        out.finish().expect("finish should succeed");
-        let guard = state.lock().unwrap();
-        assert_eq!(guard.chunks.len(), 2);
-        assert_eq!(guard.combined(), format!("{payload}\n{payload}\ntail\n"));
-    }
-
-    #[test]
-    fn batch_out_drop_flushes_partial_batch_without_finish() {
-        let (mut out, state) = make_batch_out(None);
-        out.line(format_args!("verified a.bin"));
-        out.line(format_args!("verified b.bin"));
-        assert!(state.lock().unwrap().chunks.is_empty());
-
-        drop(out);
-        let guard = state.lock().unwrap();
-        assert_eq!(guard.chunks.len(), 1);
-        assert_eq!(guard.combined(), "verified a.bin\nverified b.bin\n");
-    }
-
-    #[test]
-    fn batch_out_preserves_broken_pipe_and_stops_writing() {
-        let (mut out, state) = make_batch_out(Some(io::ErrorKind::BrokenPipe));
-        let large = "y".repeat(BATCH_FLUSH_THRESHOLD);
-        out.line(format_args!("{large}"));
-        // Subsequent lines after the first failed flush are ignored.
-        out.line(format_args!("ignored after broken pipe"));
-
-        let err = out.finish().expect_err("expected BrokenPipe error");
-        assert!(is_closed_stdout(&err));
-        assert!(state.lock().unwrap().chunks.is_empty());
-    }
-}
+mod tests;

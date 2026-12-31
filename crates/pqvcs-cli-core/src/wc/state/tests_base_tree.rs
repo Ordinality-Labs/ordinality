@@ -247,6 +247,117 @@ fn base_tree_stats_round_trip_and_journal_replay_and_legacy_decode() {
     assert_eq!(after_rec, loaded2);
     assert_eq!(after_rec.base_tree, Some(tree2));
     assert_eq!(after_rec.base_tree_stats, Some(stats2));
+
+    // Journal Records frame with upper-bound (non-exact max_depth) base_tree_stats.
+    let tree3 = id(33);
+    let stats3 =
+        crate::wc::tree::TreeStats::from_verified_parts_with_exact(124, 2_530, 4, false).unwrap();
+    let mut loaded3 = after_rec;
+    let rec_delta_upper = WcStateDelta::Records {
+        written_ms: 12_000,
+        upserts: Vec::new(),
+        deletes: vec![b"dir/file_0001.txt".to_vec()],
+        base_tree: Some(tree3.clone()),
+        summary_flags: 0,
+        base_tree_stats: Some(stats3),
+    };
+    loaded3.written_ms = 12_000;
+    loaded3.records.remove(b"dir/file_0001.txt".as_slice());
+    loaded3.set_base_tree_with_stats(Some(tree3.clone()), 0, Some(stats3));
+    loaded3
+        .save_with_delta_to(&dir.0, Some(&rec_delta_upper))
+        .unwrap();
+    let after_upper = WcState::load_from(&base_path).unwrap();
+    assert_eq!(after_upper, loaded3);
+    assert_eq!(after_upper.base_tree, Some(tree3));
+    assert_eq!(after_upper.base_tree_stats, Some(stats3));
+    assert!(!after_upper.base_tree_stats.unwrap().max_depth_exact());
+}
+
+#[test]
+fn upper_bound_base_tree_stats_round_trip_and_journal_replay() {
+    let dir = TestDir::new();
+    let base_path = dir.0.join(FILE_NAME);
+    let journal_path = dir.0.join(super::JOURNAL_FILE_NAME);
+    let tree1 = id(31);
+    let tree2 = id(32);
+    let tree3 = id(33);
+    let exact_stats = crate::wc::tree::TreeStats::from_verified_parts(120, 2_400, 3).unwrap();
+    let upper_stats =
+        crate::wc::tree::TreeStats::from_verified_parts_with_exact(118, 2_350, 3, false).unwrap();
+    assert!(!upper_stats.max_depth_exact());
+
+    let mut base = WcState::new(1_000);
+    for i in 0..80usize {
+        base.records.insert(
+            format!("dir/file_{i:04}.txt").into_bytes(),
+            normal_rec((i % 250) as u8, None),
+        );
+    }
+
+    // Direct encode/decode preserves max_depth_exact = false.
+    base.set_base_tree_with_stats(Some(tree1.clone()), 0, Some(upper_stats));
+    let decoded = WcState::decode(&base.encode().unwrap()).unwrap();
+    assert_eq!(decoded, base);
+    assert_eq!(decoded.base_tree_stats, Some(upper_stats));
+    assert!(!decoded.base_tree_stats.unwrap().max_depth_exact());
+
+    // Start from an exact-depth base snapshot, then append a journal Records frame
+    // carrying upper-bound TreeStats (FRAME_KIND_RECORDS_WITH_BASE_STATS_UPPER).
+    base.set_base_tree_with_stats(Some(tree1), 0, Some(exact_stats));
+    base.save_to(&dir.0).unwrap();
+
+    let mut loaded = WcState::load_from(&base_path).unwrap();
+    let deleted = b"dir/file_0000.txt".to_vec();
+    let upper_delta = WcStateDelta::Records {
+        written_ms: 4_000,
+        upserts: Vec::new(),
+        deletes: vec![deleted.clone()],
+        base_tree: Some(tree2.clone()),
+        summary_flags: 0,
+        base_tree_stats: Some(upper_stats),
+    };
+    loaded.written_ms = 4_000;
+    loaded.records.remove(&deleted);
+    loaded.set_base_tree_with_stats(Some(tree2.clone()), 0, Some(upper_stats));
+    loaded
+        .save_with_delta_to(&dir.0, Some(&upper_delta))
+        .unwrap();
+    assert!(
+        journal_path.exists(),
+        "delta must append to wc-state.journal rather than compacting"
+    );
+
+    let after_upper = WcState::load_from(&base_path).unwrap();
+    assert_eq!(after_upper, loaded);
+    assert_eq!(after_upper.base_tree, Some(tree2));
+    assert_eq!(after_upper.base_tree_stats, Some(upper_stats));
+    assert!(!after_upper.base_tree_stats.unwrap().max_depth_exact());
+
+    // A subsequent journal frame can transition back to exact TreeStats.
+    let mut loaded2 = after_upper;
+    let restored = normal_rec(88, None);
+    let exact_delta = WcStateDelta::Records {
+        written_ms: 8_000,
+        upserts: vec![(deleted.clone(), restored.clone())],
+        deletes: Vec::new(),
+        base_tree: Some(tree3.clone()),
+        summary_flags: 0,
+        base_tree_stats: Some(exact_stats),
+    };
+    loaded2.written_ms = 8_000;
+    loaded2.records.insert(deleted, restored);
+    loaded2.set_base_tree_with_stats(Some(tree3.clone()), 0, Some(exact_stats));
+    loaded2
+        .save_with_delta_to(&dir.0, Some(&exact_delta))
+        .unwrap();
+    assert!(journal_path.exists());
+
+    let after_exact = WcState::load_from(&base_path).unwrap();
+    assert_eq!(after_exact, loaded2);
+    assert_eq!(after_exact.base_tree, Some(tree3));
+    assert_eq!(after_exact.base_tree_stats, Some(exact_stats));
+    assert!(after_exact.base_tree_stats.unwrap().max_depth_exact());
 }
 
 #[test]
@@ -374,4 +485,46 @@ fn extended_summary_flags_round_trip_and_legacy_fallback() {
     long_path.set_base_tree(Some(tree), long_flags);
     assert!(long_path.has_extended_summary());
     assert!(long_path.may_have_portability_warnings(Path::new("/a")));
+}
+
+#[test]
+fn journal_replays_upper_bound_base_tree_stats_frame() {
+    use crate::wc::tree::TreeStats;
+
+    let dir = TestDir::new();
+    let base_path = dir.0.join(FILE_NAME);
+    let tree1 = id(11);
+    let tree2 = id(22);
+
+    // Populate enough records so the journal stays below the 10% compaction threshold.
+    let mut base = WcState::new(1_000);
+    for i in 0..80usize {
+        base.records.insert(
+            format!("dir/file_{i:04}.txt").into_bytes(),
+            normal_rec((i % 250) as u8, None),
+        );
+    }
+    base.set_base_tree(Some(tree1), 0);
+    base.save_to(&dir.0).unwrap();
+
+    let upper_stats = TreeStats::from_verified_parts_with_exact(80, 1200, 3, false).unwrap();
+    let mut loaded = WcState::load_from(&base_path).unwrap();
+    let delta = WcStateDelta::Records {
+        written_ms: 2_000,
+        upserts: vec![(b"dir/file_0000.txt".to_vec(), normal_rec(99, None))],
+        deletes: Vec::new(),
+        base_tree: Some(tree2.clone()),
+        summary_flags: 0,
+        base_tree_stats: Some(upper_stats),
+    };
+    loaded.written_ms = 2_000;
+    loaded.set_base_tree_with_stats(Some(tree2.clone()), 0, Some(upper_stats));
+    loaded.save_with_delta_to(&dir.0, Some(&delta)).unwrap();
+
+    assert!(dir.0.join(super::journal::JOURNAL_FILE_NAME).exists());
+    let replayed = WcState::load_from(&base_path).unwrap();
+    assert_eq!(replayed.written_ms, 2_000);
+    assert_eq!(replayed.base_tree, Some(tree2));
+    assert_eq!(replayed.base_tree_stats, Some(upper_stats));
+    assert!(!replayed.base_tree_stats.unwrap().max_depth_exact());
 }

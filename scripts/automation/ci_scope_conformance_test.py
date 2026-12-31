@@ -502,6 +502,13 @@ class CiScopeConformanceMixin:
         conformance_block = self._extract_check_workflow_job_body(workflow_text, "linux_conformance_static")
         self.assertIn("python3 docs/prototypes/prototype_audit.py --json", conformance_block)
         self.assertIn("python3 -m unittest docs/prototypes/test_prototype_audit.py", conformance_block)
+        self.assertIn("docs/prototypes/test_prototype_css_audit.py", conformance_block)
+
+        automation_block = self._extract_check_workflow_job_body(workflow_text, "linux_automation")
+        self.assertIn("python3 -m unittest docs/prototypes/test_prototype_css_audit.py", automation_block)
+
+        docs_static_block = self._extract_check_workflow_job_body(workflow_text, "linux_docs_static")
+        self.assertIn("python3 -m unittest docs/prototypes/test_prototype_css_audit.py", docs_static_block)
 
         browser_block = self._extract_check_workflow_job_body(workflow_text, "linux_prototype_browser")
         self.assertIn(
@@ -547,6 +554,7 @@ class CiScopeConformanceMixin:
             "test_prototype_audit.py",
             "test_prototype_cli_audit.py",
             "test_prototype_audit_parity.py",
+            "test_prototype_css_audit.py",
         ):
             self.assertNotIn(static_audit_mod, discovered)
 

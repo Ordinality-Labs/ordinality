@@ -32,9 +32,11 @@ zeroize.workspace = true
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
 
-# Native Windows Credential Manager (`win_cred`) is always compiled on Windows.
+# Native Windows Credential Manager (`win_cred`) and protected key-file DACLs
+# (`windows_acl`) are always compiled on Windows.
 [target.'cfg(windows)'.dependencies]
 pqvcs-platform-signers = { path = "../pqvcs-platform-signers", default-features = false }
+windows-sys.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

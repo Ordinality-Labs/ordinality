@@ -7,26 +7,32 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::PathBuf;
 
+use pqvcs_cli_core::wc::portable::NameFolding;
+use pqvcs_cli_git::BridgeContextGitExt;
 use pqvcs_kernel::atomic_rename::{atomic_publish_file, AtomicPublishOptions};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
+use pqvcs_kernel::json::{JsonArray, JsonSink, JsonWriter};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use super::refs::{find_tag_conflict, BundleTagKind};
-use super::verify::{signers_to_json, verify_bundle_file, VerifiedBundle};
+use super::refs::{find_ref_conflict, find_tag_conflict, BundleTagKind};
+use super::stage::stage_verified_objects;
+use super::verify::{verify_bundle_file, write_signers_json, VerifiedBundle};
 use super::BundleImportArgs;
-use crate::commands::branch::{find_branch_conflict, validate_branch_name};
+use crate::commands::branch::validate_branch_name;
 use crate::commands::integrate::after_snapshot;
-use crate::commands::save::{id_prefix, print_snapshot_warnings, write_stdout};
-use crate::commands::RunContext;
+use crate::commands::save::print_snapshot_warnings;
+use crate::commands::{BridgeContext, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
+use crate::git::config::{find_and_read, FoundGitConfig};
+use crate::git::refs::txn::files_name_folding;
 use crate::helpers::load_view;
-use crate::json::{self, Json};
+use crate::json;
 use crate::ops::record;
 use crate::repo::{flush_dir, LockMode, Repo};
 
@@ -101,9 +107,8 @@ pub(super) fn import(args: &BundleImportArgs, ctx: &RunContext) -> Result<(), Cl
     let (report, mut bridge) = crate::commands::prepare(&repo, &mut idx, &signer, &signer, &[])?;
     print_snapshot_warnings(ctx, &report);
 
-    // 5. Verify prerequisite bases and validate branch/tag plan BEFORE mutating
-    //    object store or oplog.
-    let (view, plan, mutates_view) = (|| -> Result<_, CliError> {
+    let (plan, stored_objects, op_id_recorded) = (|| -> Result<_, CliError> {
+        // 5. Verify every prerequisite base Change exists in the target FsStore BEFORE writing anything.
         for base_id in &verified.payload.bases {
             if !repo.store().contains(base_id)? {
                 return Err(CliError::Bundle(format!(
@@ -120,6 +125,7 @@ pub(super) fn import(args: &BundleImportArgs, ctx: &RunContext) -> Result<(), Cl
             })?;
         }
 
+        // 6. Validate branch/tag plan (including folded ref conflicts) BEFORE mutating object store or oplog.
         let view_id = idx
             .current_view()
             .cloned()
@@ -127,8 +133,9 @@ pub(super) fn import(args: &BundleImportArgs, ctx: &RunContext) -> Result<(), Cl
                 "bundle import requires the init operation first",
             ))?;
         let view = load_view(repo.store(), &view_id)?;
+        let folding = resolve_ref_folding(&repo, &mut bridge)?;
 
-        let plan = build_import_plan(repo.store(), &view, &verified, args)?;
+        let plan = build_import_plan(repo.store(), &view, &verified, args, folding)?;
         let mutates_view = !plan.branches.is_empty() || !plan.tags.is_empty();
 
         // Resolve signer before staging objects if we will record a local View operation.
@@ -136,215 +143,173 @@ pub(super) fn import(args: &BundleImportArgs, ctx: &RunContext) -> Result<(), Cl
             let _ = signer.resolve()?;
         }
 
-        Ok((view, plan, mutates_view))
+        // 7. Stage the verified object closure atomically via `repo.with_store_batch`.
+        let stored_objects = repo
+            .with_store_batch(|batch| stage_verified_objects(batch, &verified.payload.objects))?;
+
+        // 8. Record one atomic local View update (keeping foreign LocalOperationRecord
+        //    frames completely out of `.ord/oplog`).
+        let mut op_id_recorded: Option<ObjectId> = None;
+        if mutates_view {
+            let mut next_branches = view.branches().to_vec();
+            for pb in &plan.branches {
+                next_branches.retain(|(existing, _)| existing.as_slice() != pb.name.as_slice());
+                next_branches.push((pb.name.clone(), pb.target.clone()));
+            }
+
+            let mut next_tags = view.tags().to_vec();
+            let mut next_tag_objects = view.tag_objects().to_vec();
+            for pt in &plan.tags {
+                next_tags.retain(|(existing, _)| existing.as_slice() != pt.name.as_slice());
+                next_tags.push((pt.name.clone(), pt.target.clone()));
+                next_tag_objects.retain(|(existing, _)| existing.as_slice() != pt.name.as_slice());
+                if let Some(tag_obj_id) = &pt.tag_object {
+                    next_tag_objects.push((pt.name.clone(), tag_obj_id.clone()));
+                }
+            }
+
+            let next_view = View::new_with_tag_objects(
+                view.default_working_copy().clone(),
+                next_branches,
+                next_tags,
+                view.workspaces().to_vec(),
+                next_tag_objects,
+            )?;
+            let op_kind = if !plan.branches.is_empty() {
+                op_type::BRANCH
+            } else {
+                op_type::TAG
+            };
+            let op = record(
+                &repo,
+                &mut idx,
+                signer.resolve()?,
+                op_kind,
+                &next_view,
+                &[],
+                None,
+            )?;
+            op_id_recorded = Some(op);
+        }
+
+        Ok((plan, stored_objects, op_id_recorded))
     })()
     .map_err(|error| after_snapshot(report.op.as_ref(), error))?;
 
-    // 6. Stage the verified object closure atomically via `repo.with_store_batch`.
-    let mut stored_objects: u64 = 0;
-    repo.with_store_batch(|batch| {
-        for (expected_id, raw) in &verified.payload.objects {
-            let written_id = batch.put(raw)?;
-            if written_id != *expected_id {
-                return Err(CliError::Bundle(format!(
-                    "staged object digest mismatch: expected {}, got {}",
-                    expected_id.render(),
-                    written_id.render()
-                )));
-            }
-            stored_objects = stored_objects.saturating_add(1);
-        }
-        Ok(())
-    })
-    .map_err(|error| after_snapshot(report.op.as_ref(), error))?;
-
-    // 7. Record one atomic local View update (keeping foreign LocalOperationRecord
-    //    frames completely out of `.ord/oplog`).
-    let mut op_id_recorded: Option<ObjectId> = None;
-    if mutates_view {
-        let mut next_branches = view.branches().to_vec();
-        for pb in &plan.branches {
-            next_branches.retain(|(existing, _)| existing.as_slice() != pb.name.as_slice());
-            next_branches.push((pb.name.clone(), pb.target.clone()));
-        }
-
-        let mut next_tags = view.tags().to_vec();
-        let mut next_tag_objects = view.tag_objects().to_vec();
-        for pt in &plan.tags {
-            next_tags.retain(|(existing, _)| existing.as_slice() != pt.name.as_slice());
-            next_tags.push((pt.name.clone(), pt.target.clone()));
-            next_tag_objects.retain(|(existing, _)| existing.as_slice() != pt.name.as_slice());
-            if let Some(tag_obj_id) = &pt.tag_object {
-                next_tag_objects.push((pt.name.clone(), tag_obj_id.clone()));
-            }
-        }
-
-        let next_view = View::new_with_tag_objects(
-            view.default_working_copy().clone(),
-            next_branches,
-            next_tags,
-            view.workspaces().to_vec(),
-            next_tag_objects,
-        )?;
-        let op_kind = if !plan.branches.is_empty() {
-            op_type::BRANCH
-        } else {
-            op_type::TAG
-        };
-        let op = record(
-            &repo,
-            &mut idx,
-            signer.resolve()?,
-            op_kind,
-            &next_view,
-            &[],
-            None,
-        )?;
-        op_id_recorded = Some(op);
-    }
-
-    // 8. Store verified bundle provenance receipt, export colocated Git refs,
-    //    and render output. Any failure after an operation was recorded is
-    //    wrapped in `CliError::RecordedThenFailed`.
+    // 9. Store verified bundle provenance receipt, export updated View to colocated Git,
+    //    and emit command output. Wrap any failure with RecordedThenFailed when an op was recorded.
     let recorded_op = op_id_recorded.as_ref().or(report.op.as_ref());
-    let wrap_post_record = |source: CliError| match recorded_op {
-        Some(op) => CliError::RecordedThenFailed {
-            op: id_prefix(op),
-            source: Box::new(source),
-        },
-        None => source,
-    };
+    (|| -> Result<(), CliError> {
+        let receipt_path =
+            write_provenance_receipt(&repo, &verified, &plan, op_id_recorded.as_ref())?;
+        crate::commands::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
 
-    let receipt_path = write_provenance_receipt(&repo, &verified, &plan, op_id_recorded.as_ref())
-        .map_err(wrap_post_record)?;
-
-    // Decode the imported tip's Change_ID when a single tip is defined.
-    let tip_change = match &plan.selected_tip {
-        Some(tip_id) => Some(
-            Change::decode(
-                &repo
-                    .store()
-                    .get(tip_id)
-                    .map_err(CliError::from)
-                    .map_err(wrap_post_record)?,
-            )
-            .map_err(KernelError::from)
-            .map_err(CliError::from)
-            .map_err(wrap_post_record)?,
-        ),
-        None => None,
-    };
-
-    let output = if ctx.is_json() {
-        json::success(
-            "bundle import",
-            Json::Object(vec![
-                ("version", Json::text(verified.version.as_str())),
-                ("digest", Json::text(verified.payload_digest.render())),
-                (
-                    "branch",
-                    plan.single_branch
-                        .as_ref()
-                        .map_or(Json::Null, |(name, _)| Json::text(name.clone())),
-                ),
-                (
-                    "branch_created",
-                    plan.single_branch
-                        .as_ref()
-                        .map_or(Json::Null, |(_, created)| Json::Bool(*created)),
-                ),
-                ("branches", planned_branches_to_json(&plan.branches)),
-                ("tags", planned_tags_to_json(&plan.tags)),
-                (
-                    "tip",
-                    plan.selected_tip
-                        .as_ref()
-                        .map_or(Json::Null, |id| Json::text(id.render())),
-                ),
-                (
-                    "tips",
-                    Json::Array(
-                        verified
-                            .payload
-                            .tips
-                            .iter()
-                            .map(|id| Json::text(id.render()))
-                            .collect(),
-                    ),
-                ),
-                (
-                    "change_id",
-                    tip_change
-                        .as_ref()
-                        .map_or(Json::Null, |ch| Json::text(ch.id.render())),
-                ),
-                (
-                    "revisions",
-                    Json::Number(
-                        u64::try_from(verified.payload.revisions.len()).unwrap_or(u64::MAX),
-                    ),
-                ),
-                ("objects_staged", Json::Number(stored_objects)),
-                (
-                    "op_id",
-                    op_id_recorded
-                        .as_ref()
-                        .map_or(Json::Null, |id| Json::text(id.render())),
-                ),
-                (
-                    "receipt_path",
-                    Json::text(escape(receipt_path.as_os_str().as_encoded_bytes())),
-                ),
-                ("signers", signers_to_json(&verified.signers)),
-            ]),
-        )
-    } else {
-        let style = ctx.presentation().style();
-        if let Some((name, created)) = &plan.single_branch {
-            let verb = if *created { "created" } else { "updated" };
-            let tip_suffix = match (&tip_change, &plan.selected_tip) {
-                (Some(ch), Some(tip)) => format!(" -> {} ({})", ch.id.render(), tip.render()),
-                _ => String::new(),
-            };
-            format!(
-                "{} {} revision(s) ({} object(s)) and {verb} branch {}{tip_suffix}\n",
-                style.ok("imported"),
-                verified.payload.revisions.len(),
-                stored_objects,
-                style.branch_badge(&escape(name.as_bytes())),
-            )
-        } else if !plan.branches.is_empty() || !plan.tags.is_empty() {
-            format!(
-                "{} {} revision(s) ({} object(s), {} branch(es), {} tag(s))\n",
-                style.ok("imported"),
-                verified.payload.revisions.len(),
-                stored_objects,
-                plan.branches.len(),
-                plan.tags.len(),
-            )
-        } else {
-            let tip_suffix = match (&tip_change, &plan.selected_tip) {
-                (Some(ch), Some(tip)) => format!(" -> {} ({})", ch.id.render(), tip.render()),
-                _ => String::new(),
-            };
-            format!(
-                "{} {} revision(s) ({} object(s)){tip_suffix}\n",
-                style.ok("imported"),
-                verified.payload.revisions.len(),
-                stored_objects,
-            )
-        }
-    };
-
-    crate::commands::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
-        .and_then(|()| {
-            if ctx.is_json() {
-                write_stdout(ctx, &output)
-            } else {
-                ctx.print_human(&output)
+        // Decode the imported tip's Change_ID when a single tip is defined.
+        let tip_change = match &plan.selected_tip {
+            Some(tip_id) => {
+                Some(Change::decode(&repo.store().get(tip_id)?).map_err(KernelError::from)?)
             }
-        })
-        .map_err(wrap_post_record)
+            None => None,
+        };
+
+        if ctx.is_json() {
+            let selected_tip_str = plan.selected_tip.as_ref().map(ObjectId::render);
+            let change_id_str = tip_change.as_ref().map(|ch| ch.id.render());
+            let op_id_str = op_id_recorded.as_ref().map(ObjectId::render);
+            json::print_success_stream(ctx, "bundle import", |w| {
+                w.object(|o| {
+                    o.field_str("version", verified.version.as_str());
+                    o.field_str("digest", &verified.payload_digest.render());
+                    o.field_opt_str(
+                        "branch",
+                        plan.single_branch.as_ref().map(|(name, _)| name.as_str()),
+                    );
+                    match &plan.single_branch {
+                        Some((_, created)) => o.field_bool("branch_created", *created),
+                        None => o.field_null("branch_created"),
+                    }
+                    o.field_array("branches", |a| {
+                        write_planned_branches_json(a, &plan.branches)
+                    });
+                    o.field_array("tags", |a| write_planned_tags_json(a, &plan.tags));
+                    o.field_opt_str("tip", selected_tip_str.as_deref());
+                    o.field_array("tips", |a| {
+                        for id in &verified.payload.tips {
+                            a.str(&id.render());
+                        }
+                    });
+                    o.field_opt_str("change_id", change_id_str.as_deref());
+                    o.field_u64(
+                        "revisions",
+                        u64::try_from(verified.payload.revisions.len()).unwrap_or(u64::MAX),
+                    );
+                    o.field_u64("objects_staged", stored_objects);
+                    o.field_opt_str("op_id", op_id_str.as_deref());
+                    o.field_str(
+                        "receipt_path",
+                        &escape(receipt_path.as_os_str().as_encoded_bytes()),
+                    );
+                    o.field_array("signers", |a| write_signers_json(a, &verified.signers));
+                });
+            })
+        } else {
+            let style = ctx.presentation().style();
+            let msg = if let Some((name, created)) = &plan.single_branch {
+                let verb = if *created { "created" } else { "updated" };
+                let tip_suffix = match (&tip_change, &plan.selected_tip) {
+                    (Some(ch), Some(tip)) => format!(" -> {} ({})", ch.id.render(), tip.render()),
+                    _ => String::new(),
+                };
+                format!(
+                    "{} {} revision(s) ({} object(s)) and {verb} branch {}{tip_suffix}\n",
+                    style.ok("imported"),
+                    verified.payload.revisions.len(),
+                    stored_objects,
+                    style.branch_badge(&escape(name.as_bytes())),
+                )
+            } else if !plan.branches.is_empty() || !plan.tags.is_empty() {
+                format!(
+                    "{} {} revision(s) ({} object(s), {} branch(es), {} tag(s))\n",
+                    style.ok("imported"),
+                    verified.payload.revisions.len(),
+                    stored_objects,
+                    plan.branches.len(),
+                    plan.tags.len(),
+                )
+            } else {
+                let tip_suffix = match (&tip_change, &plan.selected_tip) {
+                    (Some(ch), Some(tip)) => format!(" -> {} ({})", ch.id.render(), tip.render()),
+                    _ => String::new(),
+                };
+                format!(
+                    "{} {} revision(s) ({} object(s)){tip_suffix}\n",
+                    style.ok("imported"),
+                    verified.payload.revisions.len(),
+                    stored_objects,
+                )
+            };
+            ctx.print_human(&msg)
+        }
+    })()
+    .map_err(|source| after_snapshot(recorded_op, source))
+}
+
+fn resolve_ref_folding(repo: &Repo, bridge: &mut BridgeContext) -> Result<NameFolding, CliError> {
+    if !bridge.is_colocated(repo) {
+        return Ok(NameFolding::default());
+    }
+    if let Some(cfg) = bridge.config() {
+        return Ok(files_name_folding(cfg));
+    }
+    match find_and_read(repo)? {
+        FoundGitConfig::Ready(git, cfg) => {
+            let folding = files_name_folding(&cfg);
+            bridge.set_git(git);
+            bridge.set_config(*cfg);
+            Ok(folding)
+        }
+        FoundGitConfig::Unavailable(_) => Ok(NameFolding::default()),
+    }
 }
 
 pub(super) fn build_import_plan(
@@ -352,6 +317,7 @@ pub(super) fn build_import_plan(
     view: &View,
     verified: &VerifiedBundle,
     args: &BundleImportArgs,
+    folding: NameFolding,
 ) -> Result<ImportPlan, CliError> {
     let mut ancestry = BundleAncestryChecker::new(store, &verified.payload.objects);
     let has_importable_refs = !verified.payload.branches.is_empty()
@@ -363,7 +329,7 @@ pub(super) fn build_import_plan(
             let selected_tip = select_target_tip(verified, args.revision.as_deref())?;
             validate_branch_name(branch_name)?;
             let name_bytes = branch_name.as_bytes();
-            if let Some(conflict) = find_branch_conflict(view.branches(), name_bytes) {
+            if let Some(conflict) = find_ref_conflict(view.branches(), name_bytes, folding) {
                 return Err(CliError::Branch(format!(
                     "cannot update branch '{}': conflicts with existing branch '{}'",
                     escape(name_bytes),
@@ -383,7 +349,7 @@ pub(super) fn build_import_plan(
                 )));
             }
             let created = previous.is_none();
-            let planned_tags = plan_tags(view, verified, args)?;
+            let planned_tags = plan_tags(view, verified, args, folding)?;
             return Ok(ImportPlan {
                 selected_tip: Some(selected_tip.clone()),
                 single_branch: Some((branch_name.to_owned(), created)),
@@ -434,14 +400,14 @@ pub(super) fn build_import_plan(
             ))
         })?;
         validate_branch_name(dest_str)?;
-        if let Some(conflict) = find_branch_conflict(view.branches(), &dest_name) {
+        if let Some(conflict) = find_ref_conflict(view.branches(), &dest_name, folding) {
             return Err(CliError::Branch(format!(
                 "cannot update branch '{}': conflicts with existing branch '{}'",
                 escape(&dest_name),
                 escape(conflict),
             )));
         }
-        if let Some(conflict) = find_branch_conflict(&planned_branch_pairs, &dest_name) {
+        if let Some(conflict) = find_ref_conflict(&planned_branch_pairs, &dest_name, folding) {
             return Err(CliError::Branch(format!(
                 "cannot import branch '{}': conflicts with imported branch '{}'",
                 escape(&dest_name),
@@ -468,7 +434,7 @@ pub(super) fn build_import_plan(
         });
     }
 
-    let planned_tags = plan_tags(view, verified, args)?;
+    let planned_tags = plan_tags(view, verified, args, folding)?;
 
     let selected_tip = match verified.payload.tips.as_slice() {
         [only] => Some(only.clone()),
@@ -487,15 +453,25 @@ fn plan_tags(
     view: &View,
     verified: &VerifiedBundle,
     args: &BundleImportArgs,
+    folding: NameFolding,
 ) -> Result<Vec<PlannedTag>, CliError> {
     if args.no_tags {
         return Ok(Vec::new());
     }
     let mut planned_tags = Vec::with_capacity(verified.verified_tags.len());
+    let mut planned_tag_pairs: Vec<(Vec<u8>, ObjectId)> =
+        Vec::with_capacity(verified.verified_tags.len());
     for tag in &verified.verified_tags {
-        if let Some(conflict) = find_tag_conflict(view.tags(), &tag.name) {
+        if let Some(conflict) = find_tag_conflict(view.tags(), &tag.name, folding) {
             return Err(CliError::Tag(format!(
                 "cannot import tag '{}': conflicts with existing tag '{}'",
+                escape(&tag.name),
+                escape(conflict),
+            )));
+        }
+        if let Some(conflict) = find_tag_conflict(&planned_tag_pairs, &tag.name, folding) {
+            return Err(CliError::Tag(format!(
+                "cannot import tag '{}': conflicts with imported tag '{}'",
                 escape(&tag.name),
                 escape(conflict),
             )));
@@ -512,6 +488,7 @@ fn plan_tags(
                 )));
             }
         }
+        planned_tag_pairs.push((tag.name.clone(), tag.target.clone()));
         planned_tags.push(PlannedTag {
             name: tag.name.clone(),
             target: tag.target.clone(),
@@ -523,40 +500,30 @@ fn plan_tags(
     Ok(planned_tags)
 }
 
-fn planned_branches_to_json(branches: &[PlannedBranch]) -> Json {
-    Json::Array(
-        branches
-            .iter()
-            .map(|b| {
-                Json::Object(vec![
-                    ("name", Json::text(escape(&b.name))),
-                    ("target", Json::text(b.target.render())),
-                    ("created", Json::Bool(b.created)),
-                ])
-            })
-            .collect(),
-    )
+fn write_planned_branches_json<S: JsonSink>(
+    arr: &mut JsonArray<'_, S>,
+    branches: &[PlannedBranch],
+) {
+    for b in branches {
+        arr.object(|o| {
+            o.field_str("name", &escape(&b.name));
+            o.field_str("target", &b.target.render());
+            o.field_bool("created", b.created);
+        });
+    }
 }
 
-fn planned_tags_to_json(tags: &[PlannedTag]) -> Json {
-    Json::Array(
-        tags.iter()
-            .map(|t| {
-                Json::Object(vec![
-                    ("name", Json::text(escape(&t.name))),
-                    ("target", Json::text(t.target.render())),
-                    ("kind", Json::text(t.kind.as_str())),
-                    (
-                        "tag_object",
-                        t.tag_object
-                            .as_ref()
-                            .map_or(Json::Null, |id| Json::text(id.render())),
-                    ),
-                    ("created", Json::Bool(t.created)),
-                ])
-            })
-            .collect(),
-    )
+fn write_planned_tags_json<S: JsonSink>(arr: &mut JsonArray<'_, S>, tags: &[PlannedTag]) {
+    for t in tags {
+        let tag_obj_str = t.tag_object.as_ref().map(ObjectId::render);
+        arr.object(|o| {
+            o.field_str("name", &escape(&t.name));
+            o.field_str("target", &t.target.render());
+            o.field_str("kind", t.kind.as_str());
+            o.field_opt_str("tag_object", tag_obj_str.as_deref());
+            o.field_bool("created", t.created);
+        });
+    }
 }
 
 fn select_target_tip(
@@ -683,77 +650,51 @@ fn write_provenance_receipt(
     fs::create_dir_all(&dir).map_err(|e| CliError::io(&dir, e))?;
     let digest_hex = hex::encode(verified.payload_digest.digest());
     let receipt_path = dir.join(format!("{digest_hex}.json"));
-    let receipt = Json::Object(vec![
-        ("schema", Json::text("ordinality.bundle-receipt.v1")),
-        ("bundle_version", Json::text(verified.version.as_str())),
-        (
-            "bundle_digest",
-            Json::text(verified.payload_digest.render()),
-        ),
-        (
+    let selected_tip_str = plan.selected_tip.as_ref().map(ObjectId::render);
+    let op_id_str = op_id.map(ObjectId::render);
+    let mut w = JsonWriter::with_capacity(512);
+    w.object(|o| {
+        o.field_str("schema", "ordinality.bundle-receipt.v1");
+        o.field_str("bundle_version", verified.version.as_str());
+        o.field_str("bundle_digest", &verified.payload_digest.render());
+        o.field_str(
             "source_repository",
-            Json::text(hex::encode(verified.payload.source_repo)),
-        ),
-        (
+            &hex::encode(verified.payload.source_repo),
+        );
+        o.field_str(
             "exporter_key_id",
-            Json::text(hex::encode(verified.exporter_key_id.as_bytes())),
-        ),
-        ("signing_time", Json::Number(verified.signing_time)),
-        ("imported_at", Json::Number(SystemClock.now())),
-        (
+            &hex::encode(verified.exporter_key_id.as_bytes()),
+        );
+        o.field_u64("signing_time", verified.signing_time);
+        o.field_u64("imported_at", SystemClock.now());
+        o.field_opt_str(
             "branch",
-            plan.single_branch
-                .as_ref()
-                .map_or(Json::Null, |(name, _)| Json::text(name.clone())),
-        ),
-        ("branches", planned_branches_to_json(&plan.branches)),
-        ("tags", planned_tags_to_json(&plan.tags)),
-        (
-            "tip",
-            plan.selected_tip
-                .as_ref()
-                .map_or(Json::Null, |id| Json::text(id.render())),
-        ),
-        (
-            "tips",
-            Json::Array(
-                verified
-                    .payload
-                    .tips
-                    .iter()
-                    .map(|id| Json::text(id.render()))
-                    .collect(),
-            ),
-        ),
-        (
-            "local_op_id",
-            op_id.map_or(Json::Null, |id| Json::text(id.render())),
-        ),
-        (
-            "bases",
-            Json::Array(
-                verified
-                    .payload
-                    .bases
-                    .iter()
-                    .map(|id| Json::text(id.render()))
-                    .collect(),
-            ),
-        ),
-        (
-            "revisions",
-            Json::Array(
-                verified
-                    .payload
-                    .revisions
-                    .iter()
-                    .map(|id| Json::text(id.render()))
-                    .collect(),
-            ),
-        ),
-        ("signers", signers_to_json(&verified.signers)),
-    ]);
-    let mut rendered = receipt.render();
+            plan.single_branch.as_ref().map(|(name, _)| name.as_str()),
+        );
+        o.field_array("branches", |a| {
+            write_planned_branches_json(a, &plan.branches)
+        });
+        o.field_array("tags", |a| write_planned_tags_json(a, &plan.tags));
+        o.field_opt_str("tip", selected_tip_str.as_deref());
+        o.field_array("tips", |a| {
+            for id in &verified.payload.tips {
+                a.str(&id.render());
+            }
+        });
+        o.field_opt_str("local_op_id", op_id_str.as_deref());
+        o.field_array("bases", |a| {
+            for id in &verified.payload.bases {
+                a.str(&id.render());
+            }
+        });
+        o.field_array("revisions", |a| {
+            for id in &verified.payload.revisions {
+                a.str(&id.render());
+            }
+        });
+        o.field_array("signers", |a| write_signers_json(a, &verified.signers));
+    });
+    let mut rendered = w.into_string();
     rendered.push('\n');
     atomic_publish_file(
         &receipt_path,

@@ -91,6 +91,7 @@ CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
     "git remote": "Remote repository URL management; terminal-first configuration utility.",
     "git setup-signing": "Local Git GPG/SSH config helper; terminal-first setup command.",
     "git submodule": "Nested Git submodule management; filesystem-level CLI utility.",
+    "op abandon": "Checkpointed operation-log prefix compaction utility; terminal-first maintenance command.",
     "op restore": "Low-level operation-log state restore; superseded by ord undo/redo in prototype.",
     "pr close": "PR close mutation; emitted dynamically via action template in PR workbench preview.",
     "pr reopen": "Reopen closed PR; emitted dynamically via action template in PR workbench preview.",
@@ -102,6 +103,7 @@ CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
     "shelve list": "Named shelf listing; reflected inline via Working Copy stash/shelf drawer.",
     "shelve pop": "Named shelf pop alias; superseded by ord stash pop in Working Copy workbench preview.",
     "stash drop": "Individual stash entry deletion; handled dynamically via prefix in Working Copy workbench preview.",
+    "workspace resolve": "Read-only O(1) workspace path, availability, and staleness lookup for CLI and MCP agents; terminal-first inspection utility.",
 }
 
 

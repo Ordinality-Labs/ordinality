@@ -604,3 +604,136 @@ fn build_plan_diffs_handles_merge_in_memory_without_store_writes() {
     );
     assert!(patch.contains("-agent1\n+before1\n"), "{patch}");
 }
+
+#[test]
+fn try_merge_text_entries_batches_roots_handles_duplicates_and_exits_early_on_binary() {
+    use std::cell::RefCell;
+
+    use pqvcs_kernel::hash::HashAlgorithm;
+    use pqvcs_kernel::object::FileManifest;
+    use pqvcs_kernel::store::MemoryStore;
+
+    struct BatchCountingStore<'a> {
+        inner: &'a dyn ObjectStore,
+        single_gets: RefCell<Vec<ObjectId>>,
+        batches: RefCell<Vec<Vec<ObjectId>>>,
+    }
+
+    impl<'a> BatchCountingStore<'a> {
+        fn new(inner: &'a dyn ObjectStore) -> Self {
+            Self {
+                inner,
+                single_gets: RefCell::new(Vec::new()),
+                batches: RefCell::new(Vec::new()),
+            }
+        }
+
+        fn reset(&self) {
+            self.single_gets.borrow_mut().clear();
+            self.batches.borrow_mut().clear();
+        }
+    }
+
+    impl ObjectStore for BatchCountingStore<'_> {
+        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+            self.inner.put(encoded)
+        }
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            self.single_gets.borrow_mut().push(id.clone());
+            self.inner.get(id)
+        }
+        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+            self.inner.contains(id)
+        }
+        fn get_batch(&self, ids: &[&ObjectId]) -> Result<Vec<Vec<u8>>, KernelError> {
+            self.batches
+                .borrow_mut()
+                .push(ids.iter().map(|id| (*id).clone()).collect());
+            self.inner.get_batch(ids)
+        }
+    }
+
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let make_entry = |bytes: &[u8]| Entry {
+        kind: EntryKind::File,
+        target: store_file(
+            &store,
+            HashAlgorithm::Sha384,
+            bytes,
+            &ChunkerParams::default(),
+        )
+        .unwrap(),
+    };
+    let counting = BatchCountingStore::new(&store);
+
+    // 1. Single-blob merge: 1 get_batch of 3 IDs, 0 single gets.
+    let cur = make_entry(b"user1\nkeep\nagent3\n");
+    let aft = make_entry(b"base1\nkeep\nagent3\n");
+    let bef = make_entry(b"base1\nkeep\nbefore3\n");
+    let merged = try_merge_text_entries(&counting, Some(&cur), Some(&aft), Some(&bef))
+        .unwrap()
+        .unwrap();
+    assert_eq!(merged, b"user1\nkeep\nbefore3\n");
+    assert_eq!(counting.batches.borrow().len(), 1);
+    assert_eq!(counting.batches.borrow()[0].len(), 3);
+    assert!(counting.single_gets.borrow().is_empty());
+
+    // 2. Duplicate ObjectId (cur == aft): deduplicated in get_batch, 0 single gets.
+    counting.reset();
+    let merged_dup = try_merge_text_entries(&counting, Some(&aft), Some(&aft), Some(&bef))
+        .unwrap()
+        .unwrap();
+    assert_eq!(merged_dup, b"base1\nkeep\nbefore3\n");
+    assert_eq!(counting.batches.borrow().len(), 1);
+    assert_eq!(counting.batches.borrow()[0].len(), 2);
+    assert!(counting.single_gets.borrow().is_empty());
+
+    // 3. Multi-chunk (> 1 MiB) text merge: 1 root get_batch, exactly one chunk-0 get per side.
+    let pad = "shared line\n".repeat(100_000);
+    let cur_mc = make_entry(format!("CUR\n{pad}aft\n").as_bytes());
+    let aft_mc = make_entry(format!("base\n{pad}aft\n").as_bytes());
+    let bef_mc = make_entry(format!("base\n{pad}BEF\n").as_bytes());
+    let cur_mc_manifest = FileManifest::decode(&store.get(&cur_mc.target).unwrap()).unwrap();
+    let aft_mc_manifest = FileManifest::decode(&store.get(&aft_mc.target).unwrap()).unwrap();
+    let bef_mc_manifest = FileManifest::decode(&store.get(&bef_mc.target).unwrap()).unwrap();
+    assert!(cur_mc_manifest.chunks.len() > 1);
+    counting.reset();
+    let merged_mc = try_merge_text_entries(&counting, Some(&cur_mc), Some(&aft_mc), Some(&bef_mc))
+        .unwrap()
+        .unwrap();
+    assert_eq!(merged_mc, format!("CUR\n{pad}BEF\n").into_bytes());
+    assert_eq!(counting.batches.borrow()[0].len(), 3);
+    assert_eq!(
+        *counting.single_gets.borrow(),
+        vec![
+            cur_mc_manifest.chunks[0].0.clone(),
+            aft_mc_manifest.chunks[0].0.clone(),
+            bef_mc_manifest.chunks[0].0.clone(),
+        ],
+        "expected exactly one chunk-0 store.get per side and zero manifest re-reads"
+    );
+
+    // 4. Multi-chunk early binary exit: 1 root get_batch, only chunk 0 of cur fetched.
+    let mut bin_cur = vec![0u8; 2 << 20];
+    let mut bin_aft = vec![0u8; 2 << 20];
+    let mut bin_bef = vec![0u8; 2 << 20];
+    bin_cur[0] = 1;
+    bin_aft[0] = 2;
+    bin_bef[0] = 3;
+    let e_cur = make_entry(&bin_cur);
+    let e_aft = make_entry(&bin_aft);
+    let e_bef = make_entry(&bin_bef);
+    let cur_manifest = FileManifest::decode(&store.get(&e_cur.target).unwrap()).unwrap();
+    assert!(cur_manifest.chunks.len() > 1);
+    counting.reset();
+    assert!(
+        try_merge_text_entries(&counting, Some(&e_cur), Some(&e_aft), Some(&e_bef))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(counting.batches.borrow().len(), 1);
+    assert_eq!(
+        *counting.single_gets.borrow(),
+        vec![cur_manifest.chunks[0].0.clone()]
+    );
+}

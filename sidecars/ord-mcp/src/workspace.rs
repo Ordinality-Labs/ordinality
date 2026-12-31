@@ -1,4 +1,4 @@
-//! Stateless per-call workspace selector validation and resolution over `ord workspace list --status --json`.
+//! Stateless per-call workspace selector validation and resolution over `ord workspace resolve <NAME> --json`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -83,7 +83,7 @@ pub fn validate_workspace_name(name: &str, command: &str) -> Result<(), ClientEr
 }
 
 /// Resolves a registered workspace name to its validated canonical directory using
-/// `ord workspace list --status --json` against the immutable startup `client`.
+/// `ord workspace resolve <NAME> --json` against the immutable startup `client`.
 pub fn resolve_workspace_dir(
     client: &OrdClient,
     workspace_name: &str,
@@ -107,13 +107,13 @@ pub(crate) fn resolve_workspace_dir_with_options(
 ) -> Result<PathBuf, ClientError> {
     validate_workspace_name(workspace_name, command)?;
 
-    let list_args = vec![
+    let resolve_args = vec![
         "workspace".to_owned(),
-        "list".to_owned(),
-        "--status".to_owned(),
+        "resolve".to_owned(),
+        workspace_name.to_owned(),
     ];
-    let listing = client.call_json_cancellable(&list_args, handle)?;
-    resolve_workspace_from_listing(&listing.data, workspace_name, command, allow_stale)
+    let resolved = client.call_json_cancellable(&resolve_args, handle)?;
+    resolve_workspace_from_resolve_payload(&resolved.data, workspace_name, command, allow_stale)
 }
 
 fn is_stale_unavailable(entry: &Value) -> bool {
@@ -125,8 +125,8 @@ fn is_stale_unavailable(entry: &Value) -> bool {
 }
 
 /// Extracts and validates the canonical directory for `workspace_name` from a parsed
-/// `ord workspace list --status --json` `data` object.
-pub(crate) fn resolve_workspace_from_listing(
+/// `ord workspace resolve <NAME> --json` `data` object.
+pub(crate) fn resolve_workspace_from_resolve_payload(
     data: &Value,
     workspace_name: &str,
     command: &str,
@@ -134,27 +134,20 @@ pub(crate) fn resolve_workspace_from_listing(
 ) -> Result<PathBuf, ClientError> {
     validate_workspace_name(workspace_name, command)?;
 
-    let workspaces = data
-        .get("workspaces")
-        .and_then(Value::as_array)
-        .ok_or_else(|| ClientError::Protocol {
-            command: "workspace list".to_owned(),
-            detail: "workspace list response missing `workspaces` array".to_owned(),
-        })?;
+    let found =
+        data.get("found")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| ClientError::Protocol {
+                command: "workspace resolve".to_owned(),
+                detail: "workspace resolve response missing `found` boolean".to_owned(),
+            })?;
 
-    let mut registered_names: Vec<&str> = Vec::with_capacity(workspaces.len());
-    let mut matched_entry: Option<&Value> = None;
-
-    for entry in workspaces {
-        if let Some(name) = entry.get("name").and_then(Value::as_str) {
-            registered_names.push(name);
-            if name == workspace_name {
-                matched_entry = Some(entry);
-            }
-        }
-    }
-
-    let Some(entry) = matched_entry else {
+    if !found {
+        let registered_names: Vec<&str> = data
+            .get("registered_workspaces")
+            .and_then(Value::as_array)
+            .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
         let hint = if registered_names.is_empty() {
             "run `ord_workspace_list` to inspect workspaces or create one with `ord_workspace_add`"
                 .to_owned()
@@ -170,15 +163,15 @@ pub(crate) fn resolve_workspace_from_listing(
             format!("workspace `{workspace_name}` is not registered"),
             hint,
         ));
-    };
+    }
 
-    let available = entry
+    let available = data
         .get("available")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let stale_unavail = is_stale_unavailable(entry);
+    let stale_unavail = is_stale_unavailable(data);
     if !available && !(allow_stale && stale_unavail) {
-        let reason = entry
+        let reason = data
             .get("unavailable_reason")
             .and_then(Value::as_str)
             .filter(|r| !r.is_empty());
@@ -201,7 +194,7 @@ pub(crate) fn resolve_workspace_from_listing(
         ));
     }
 
-    let path_str = entry
+    let path_str = data
         .get("path")
         .and_then(Value::as_str)
         .filter(|p| !p.is_empty())

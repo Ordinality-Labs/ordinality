@@ -1,0 +1,325 @@
+//! Read-only inspection and repair-packaging MCP tools (`ord range-diff`,
+//! `ord provenance`, `ord rehearse package`).
+
+use serde_json::{json, Map, Value};
+
+use crate::protocol::ToolDefinition;
+
+use super::{
+    opt_bool, opt_str, opt_str_list, opt_u64, read_only_annotations, req_non_empty_str,
+    ToolArgsError,
+};
+
+/// Read-only local inspection and repair-packaging tools.
+pub(super) fn read_only_tools() -> Vec<ToolDefinition> {
+    vec![
+        ToolDefinition {
+            name: "ord_range_diff".to_owned(),
+            description: "Compare two revision ranges or compare a revision against its first predecessor (`ord range-diff --json`).".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "revision": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Compare `<REV>` against its first predecessor (`-r`; mutually exclusive with `specs`)."
+                    },
+                    "specs": {
+                        "type": "array",
+                        "minItems": 2,
+                        "maxItems": 3,
+                        "items": { "type": "string", "minLength": 1 },
+                        "description": "Either `[RANGE1, RANGE2]` or `[BASE, REV1, REV2]` (mutually exclusive with `revision`)."
+                    },
+                    "stat": { "type": "boolean", "description": "Show per-revision file change stats (`--stat`)." },
+                    "no_patch": { "type": "boolean", "description": "Omit unified inter-diff hunks for modified revisions (`--no-patch`)." },
+                    "context": { "type": "integer", "minimum": 0, "description": "Number of unchanged context lines around each hunk (`-U`)." },
+                    "ignore_all_space": { "type": "boolean", "description": "Ignore all whitespace when comparing lines (`--ignore-all-space`)." },
+                    "ignore_space_change": { "type": "boolean", "description": "Ignore changes in the amount of whitespace (`--ignore-space-change`)." },
+                    "ignore_blank_lines": { "type": "boolean", "description": "Ignore changes whose lines are all blank (`--ignore-blank-lines`)." }
+                },
+                "additionalProperties": false
+            }),
+            annotations: read_only_annotations("Range Diff"),
+        },
+        ToolDefinition {
+            name: "ord_provenance".to_owned(),
+            description: "Summarize offline-verified human and agent signer provenance across a revset (`ord provenance --json`).".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["revset"],
+                "properties": {
+                    "revset": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Revision or revset expression to summarize (e.g. `main..@`)."
+                    },
+                    "require_trusted": {
+                        "type": "boolean",
+                        "description": "Fail if any human signer or agent delegator in the revset is untrusted or revoked (`--require-trusted`)."
+                    },
+                    "fail_on_revoked": {
+                        "type": "boolean",
+                        "description": "Fail if any human signer or agent delegator in the revset is revoked (`--fail-on-revoked`)."
+                    },
+                    "local_trust_only": {
+                        "type": "boolean",
+                        "description": "Evaluate only the repository-local trust store (`--local-trust-only`)."
+                    }
+                },
+                "additionalProperties": false
+            }),
+            annotations: read_only_annotations("Revision Provenance"),
+        },
+        ToolDefinition {
+            name: "ord_rehearse_package".to_owned(),
+            description: "Build a read-only local conflict repair package for a conflicted rehearsal candidate (`ord rehearse package --json`).".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["candidate"],
+                "properties": {
+                    "candidate": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Conflicted candidate to emit a repair package for (`--candidate`)."
+                    },
+                    "from_rehearsal": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Path to a saved `ord rehearse plan --json` or `pairs --json` file (`--from-rehearsal`)."
+                    },
+                    "checks": {
+                        "type": "array",
+                        "items": { "type": "string", "minLength": 1 },
+                        "description": "Check commands to include in the repair package (`--check`)."
+                    },
+                    "base": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Base revision candidates are integrated onto (`--base`)."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 1024,
+                        "description": "Maximum number of candidates to rehearse (`--limit`)."
+                    },
+                    "overlay_cap_mib": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 65536,
+                        "description": "Stop with an incomplete result after this many MiB of new objects (`--overlay-cap-mib`)."
+                    },
+                    "group_size": {
+                        "type": "integer",
+                        "minimum": 3,
+                        "maximum": 8,
+                        "description": "Maximum group size for aggregate order simulation (`--group-size`)."
+                    },
+                    "orders": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 64,
+                        "description": "Number of deterministic merge orders per group (`--orders`)."
+                    },
+                    "max_groups": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 10000,
+                        "description": "Stop with an incomplete result after simulating this many groups (`--max-groups`)."
+                    }
+                },
+                "additionalProperties": false
+            }),
+            annotations: read_only_annotations("Rehearse Repair Package"),
+        },
+    ]
+}
+
+pub(super) fn build_range_diff_args(
+    map: &Map<String, Value>,
+) -> Result<Vec<String>, ToolArgsError> {
+    let revision = opt_str(map, "revision")?;
+    if let Some(rev) = revision
+        && rev.is_empty()
+    {
+        return Err(ToolArgsError::InvalidParams(
+            "`revision` must be a non-empty string".to_owned(),
+        ));
+    }
+    let specs = opt_str_list(map, "specs")?;
+    if specs.iter().any(String::is_empty) {
+        return Err(ToolArgsError::InvalidParams(
+            "`specs` elements must be non-empty strings".to_owned(),
+        ));
+    }
+
+    if revision.is_some() && !specs.is_empty() {
+        return Err(ToolArgsError::InvalidParams(
+            "`revision` cannot be combined with `specs`".to_owned(),
+        ));
+    }
+    if revision.is_none() && !matches!(specs.len(), 2 | 3) {
+        return Err(ToolArgsError::InvalidParams(
+            "specify either `revision` or `specs` with 2 or 3 entries".to_owned(),
+        ));
+    }
+
+    let mut out = vec!["range-diff".to_owned()];
+    if let Some(rev) = revision {
+        out.push("-r".to_owned());
+        out.push(rev.to_owned());
+    }
+    if opt_bool(map, "stat")? {
+        out.push("--stat".to_owned());
+    }
+    if opt_bool(map, "no_patch")? {
+        out.push("--no-patch".to_owned());
+    }
+    if let Some(ctx) = opt_u64(map, "context")? {
+        out.push("-U".to_owned());
+        out.push(ctx.to_string());
+    }
+    if opt_bool(map, "ignore_all_space")? {
+        out.push("--ignore-all-space".to_owned());
+    }
+    if opt_bool(map, "ignore_space_change")? {
+        out.push("--ignore-space-change".to_owned());
+    }
+    if opt_bool(map, "ignore_blank_lines")? {
+        out.push("--ignore-blank-lines".to_owned());
+    }
+    if !specs.is_empty() {
+        out.push("--".to_owned());
+        out.extend(specs);
+    }
+    Ok(out)
+}
+
+pub(super) fn build_provenance_args(
+    map: &Map<String, Value>,
+) -> Result<Vec<String>, ToolArgsError> {
+    let revset = req_non_empty_str(map, "revset")?;
+    let mut out = vec!["provenance".to_owned()];
+    if opt_bool(map, "require_trusted")? {
+        out.push("--require-trusted".to_owned());
+    }
+    if opt_bool(map, "fail_on_revoked")? {
+        out.push("--fail-on-revoked".to_owned());
+    }
+    if opt_bool(map, "local_trust_only")? {
+        out.push("--local-trust-only".to_owned());
+    }
+    out.push("--".to_owned());
+    out.push(revset.to_owned());
+    Ok(out)
+}
+
+pub(super) fn build_rehearse_package_args(
+    map: &Map<String, Value>,
+) -> Result<Vec<String>, ToolArgsError> {
+    let candidate = req_non_empty_str(map, "candidate")?;
+    let mut out = vec![
+        "rehearse".to_owned(),
+        "package".to_owned(),
+        "--candidate".to_owned(),
+        candidate.to_owned(),
+    ];
+
+    if let Some(path) = opt_str(map, "from_rehearsal")? {
+        if path.is_empty() {
+            return Err(ToolArgsError::InvalidParams(
+                "`from_rehearsal` must be a non-empty string".to_owned(),
+            ));
+        }
+        out.push("--from-rehearsal".to_owned());
+        out.push(path.to_owned());
+    }
+    for check in opt_str_list(map, "checks")? {
+        if check.is_empty() {
+            return Err(ToolArgsError::InvalidParams(
+                "`checks` elements must be non-empty strings".to_owned(),
+            ));
+        }
+        out.push("--check".to_owned());
+        out.push(check);
+    }
+    if let Some(base) = opt_str(map, "base")? {
+        if base.is_empty() {
+            return Err(ToolArgsError::InvalidParams(
+                "`base` must be a non-empty string".to_owned(),
+            ));
+        }
+        out.push("--base".to_owned());
+        out.push(base.to_owned());
+    }
+    if let Some(limit) = opt_u64(map, "limit")? {
+        if !(1..=1024).contains(&limit) {
+            return Err(ToolArgsError::InvalidParams(
+                "`limit` must be between 1 and 1024".to_owned(),
+            ));
+        }
+        out.push("--limit".to_owned());
+        out.push(limit.to_string());
+    }
+    if let Some(cap) = opt_u64(map, "overlay_cap_mib")? {
+        if !(1..=65536).contains(&cap) {
+            return Err(ToolArgsError::InvalidParams(
+                "`overlay_cap_mib` must be between 1 and 65536".to_owned(),
+            ));
+        }
+        out.push("--overlay-cap-mib".to_owned());
+        out.push(cap.to_string());
+    }
+    if let Some(group_size) = opt_u64(map, "group_size")? {
+        if !(3..=8).contains(&group_size) {
+            return Err(ToolArgsError::InvalidParams(
+                "`group_size` must be between 3 and 8".to_owned(),
+            ));
+        }
+        out.push("--group-size".to_owned());
+        out.push(group_size.to_string());
+    }
+    if let Some(orders) = opt_u64(map, "orders")? {
+        if !(1..=64).contains(&orders) {
+            return Err(ToolArgsError::InvalidParams(
+                "`orders` must be between 1 and 64".to_owned(),
+            ));
+        }
+        out.push("--orders".to_owned());
+        out.push(orders.to_string());
+    }
+    if let Some(max_groups) = opt_u64(map, "max_groups")? {
+        if !(1..=10000).contains(&max_groups) {
+            return Err(ToolArgsError::InvalidParams(
+                "`max_groups` must be between 1 and 10000".to_owned(),
+            ));
+        }
+        out.push("--max-groups".to_owned());
+        out.push(max_groups.to_string());
+    }
+    Ok(out)
+}
+
+pub(super) fn build_verify_args(map: &Map<String, Value>) -> Result<Vec<String>, ToolArgsError> {
+    let mut out = vec!["verify".to_owned()];
+    if opt_bool(map, "trusted_only")? {
+        out.push("--trusted-only".to_owned());
+    }
+    if opt_bool(map, "local_trust_only")? {
+        out.push("--local-trust-only".to_owned());
+    }
+    Ok(out)
+}
+
+pub(super) fn build_proof_show_args(
+    map: &Map<String, Value>,
+) -> Result<Vec<String>, ToolArgsError> {
+    let path = req_non_empty_str(map, "path")?;
+    Ok(vec![
+        "proof".into(),
+        "show".into(),
+        "--".into(),
+        path.into(),
+    ])
+}

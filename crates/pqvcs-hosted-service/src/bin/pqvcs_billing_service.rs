@@ -1,0 +1,78 @@
+//! Standalone isolated billing and ML-DSA-87 license-signing daemon.
+//!
+//! Runs strictly outside the `ordinality.dev` Cloudflare Worker and outside
+//! customer self-hosted appliances. Loads the ML-DSA-87 vendor root signing
+//! key from a KMS/HSM-mounted secret path (`PQVCS_LICENSE_SIGNING_KEY_FILE`).
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+
+use pqvcs_hosted_service::billing::{
+    BillingConfig, BillingHttpServer, BillingService, HttpStripeClient,
+};
+use pqvcs_kernel::crypto::SecretKey;
+
+fn main() {
+    if let Err(err) = run() {
+        eprintln!("error: {err}");
+        std::process::exit(1);
+    }
+}
+
+fn required_env(name: &str) -> Result<String, String> {
+    std::env::var(name)
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .ok_or_else(|| format!("required environment variable `{name}` is not set"))
+}
+
+fn run() -> Result<(), String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!(
+            "pqvcs-billing-service\n\n\
+             Isolated Stripe billing webhook and ML-DSA-87 offline license-signing service.\n\n\
+             Environment variables:\n\
+               PQVCS_BILLING_BIND               Bind address (default: 127.0.0.1:8088)\n\
+               PQVCS_LICENSE_SIGNING_KEY_FILE   Path to KMS/HSM-mounted ML-DSA-87 secret key\n\
+               PQVCS_BILLING_STATE_FILE         Optional path to atomic JSON billing state file\n\
+               STRIPE_SECRET_KEY                Stripe API secret key\n\
+               STRIPE_WEBHOOK_SECRET            Stripe webhook HMAC signing secret\n\
+               STRIPE_TEAM_PRICE_ID             Stripe annual Team per-seat Price ID\n\
+               PQVCS_PORTAL_TOKEN_SECRET        HMAC secret for customer portal bearer tokens\n\
+               PQVCS_BILLING_ALLOWED_ORIGIN     CORS origin (default: https://ordinality.dev)"
+        );
+        return Ok(());
+    }
+
+    let bind: SocketAddr = std::env::var("PQVCS_BILLING_BIND")
+        .unwrap_or_else(|_| "127.0.0.1:8088".to_owned())
+        .parse()
+        .map_err(|_| "invalid PQVCS_BILLING_BIND socket address".to_owned())?;
+    let key_file = PathBuf::from(required_env("PQVCS_LICENSE_SIGNING_KEY_FILE")?);
+    let key_text = std::fs::read_to_string(&key_file)
+        .map_err(|err| format!("read signing key {}: {err}", key_file.display()))?;
+    let (_secret, issuer_key) = SecretKey::from_text_with_key_pair(&key_text)
+        .map_err(|err| format!("parse ML-DSA-87 signing key: {err}"))?;
+
+    let stripe_api_key = required_env("STRIPE_SECRET_KEY")?;
+    let webhook_secret = required_env("STRIPE_WEBHOOK_SECRET")?;
+    let team_price_id = required_env("STRIPE_TEAM_PRICE_ID")?;
+    let portal_secret = required_env("PQVCS_PORTAL_TOKEN_SECRET")?;
+    let allowed_origin = std::env::var("PQVCS_BILLING_ALLOWED_ORIGIN")
+        .unwrap_or_else(|_| "https://ordinality.dev".to_owned());
+
+    let mut cfg = BillingConfig::new(webhook_secret, team_price_id, portal_secret);
+    cfg.public_site_origin = allowed_origin.clone();
+    if let Ok(path) = std::env::var("PQVCS_BILLING_STATE_FILE")
+        && !path.trim().is_empty()
+    {
+        cfg.state_file = Some(PathBuf::from(path));
+    }
+
+    let service = BillingService::new(cfg, issuer_key, HttpStripeClient::new(stripe_api_key))
+        .map_err(|err| err.to_string())?;
+    let server = BillingHttpServer::bind(bind, service, allowed_origin)?;
+    eprintln!("pqvcs-billing-service listening on {bind}");
+    server.serve_forever()
+}

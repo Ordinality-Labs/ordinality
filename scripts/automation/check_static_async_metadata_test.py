@@ -306,6 +306,9 @@ class CheckShCiStaticAsyncMetadataMixin:
             f"cargo deny must not run when metadata fails: {events}",
         )
         self.assertTrue(
-            any(e.get("event") == "python" and e["args"][:1] == ["scripts/naming-guard.py"] for e in events),
+            any(
+                e.get("event") == "python" and e["args"][:2] == ["scripts/naming-guard.py", "--strict-baseline"]
+                for e in events
+            ),
             f"non-metadata checks must still run when metadata fails: {events}",
         )

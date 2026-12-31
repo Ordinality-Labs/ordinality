@@ -28,6 +28,9 @@ cargo run --manifest-path sidecars/ord-mcp/Cargo.toml -- \
 | `-C`, `--repo <PATH>` | `.` | Target Ordinality repository directory passed to `ord -C` |
 | `--ord-bin <PATH>` | `ORD_BIN` or `ord` | Path to the `ord` binary |
 | `--lock-timeout <DURATION>` | `5s` | Lock timeout passed to `ord --lock-timeout` (overrides CLI's 30s default) |
+| `--read-only` | `false` | Expose and allow only read-only tools (`readOnlyHint == true`) |
+| `--local-only` | `false` | Expose and allow only local tools (`openWorldHint == false`) |
+| `--toolset <PROFILE>` | `full` | Composable toolset profile filter (`core`, `inspect`, `mutate`, `agent`, `pr`, `full`); repeatable or comma-separated |
 | `-V`, `--version` | — | Print version information and exit (supports `--json`) |
 
 ## Client Configuration

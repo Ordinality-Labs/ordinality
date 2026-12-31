@@ -65,6 +65,12 @@ path = "src/main.rs"
 test = false
 bench = false
 
+[[bin]]
+name = "pqvcs-billing-service"
+path = "src/bin/pqvcs_billing_service.rs"
+test = false
+bench = false
+
 [[test]]
 name = "integration"
 path = "tests/integration/main.rs"

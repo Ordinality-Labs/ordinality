@@ -337,6 +337,3 @@ impl<S: ObjectStore> ObjectStore for FaultInjectingStore<S> {
         self.inner.get_batch(ids)
     }
 }
-
-#[cfg(test)]
-mod tests;

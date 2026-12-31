@@ -6,7 +6,7 @@ use serde_json::json;
 
 use crate::tools::{build_tool_invocation, catalog, ToolArgsError};
 use crate::workspace::{
-    is_workspace_scoped_tool, resolve_workspace_from_listing, validate_workspace_name,
+    is_workspace_scoped_tool, resolve_workspace_from_resolve_payload, validate_workspace_name,
     REPO_WIDE_WORKSPACE_TOOLS,
 };
 
@@ -26,7 +26,7 @@ fn temp_dir(label: &str) -> PathBuf {
 #[test]
 fn catalog_adds_optional_workspace_to_all_workspace_scoped_tools_only() {
     let tools = catalog();
-    assert_eq!(tools.len(), 53);
+    assert_eq!(tools.len(), 71);
 
     let mut repo_wide_count = 0usize;
     let mut scoped_count = 0usize;
@@ -80,7 +80,7 @@ fn catalog_adds_optional_workspace_to_all_workspace_scoped_tools_only() {
     }
 
     assert_eq!(repo_wide_count, 4);
-    assert_eq!(scoped_count, 49);
+    assert_eq!(scoped_count, 67);
 }
 
 #[test]
@@ -156,7 +156,7 @@ fn validate_workspace_name_accepts_valid_names_and_rejects_paths() {
 }
 
 #[test]
-fn resolve_workspace_from_listing_validates_exact_match_availability_and_canonical_dir() {
+fn resolve_workspace_from_resolve_payload_validates_availability_staleness_and_canonical_dir() {
     let base = temp_dir("resolve");
     let ws_dir = base.join("ws-one");
     fs::create_dir_all(&ws_dir).unwrap();
@@ -165,77 +165,98 @@ fn resolve_workspace_from_listing_validates_exact_match_availability_and_canonic
     fs::write(&not_a_dir, "hello").unwrap();
     let missing_dir = base.join("deleted-ws");
 
-    let listing = json!({
-        "workspaces": [
-            {
-                "name": "default",
-                "path": base.to_string_lossy(),
-                "available": true
-            },
-            {
-                "name": "ws-one",
-                "path": ws_dir.to_string_lossy(),
-                "available": true
-            },
-            {
-                "name": "ws-stale-missing",
-                "path": missing_dir.to_string_lossy(),
-                "available": false,
-                "unavailable_reason": "workspace root does not exist"
-            },
-            {
-                "name": "ws-stale-working-copy",
-                "path": ws_dir.to_string_lossy(),
-                "available": false,
-                "unavailable_reason": "failed to scan workspace: workspace 'ws-stale-working-copy' working copy is stale; run 'ord workspace update-stale' to update it"
-            },
-            {
-                "name": "ws-file",
-                "path": not_a_dir.to_string_lossy(),
-                "available": true
-            },
-            {
-                "name": "ws-relative",
-                "path": "relative/path",
-                "available": true
-            }
-        ]
+    // Exact match with found=true, available=true, and existing directory succeeds.
+    let ok_payload = json!({
+        "name": "ws-one",
+        "found": true,
+        "path": ws_dir.to_string_lossy(),
+        "available": true,
+        "stale": false,
+        "unavailable_reason": null,
+        "registered_workspaces": []
     });
-
-    // Exact match with available=true and existing directory succeeds.
-    let resolved = resolve_workspace_from_listing(&listing, "ws-one", "status", false).unwrap();
+    let resolved =
+        resolve_workspace_from_resolve_payload(&ok_payload, "ws-one", "status", false).unwrap();
     assert_eq!(resolved, canonical_ws);
 
     // Stale workspace is rejected for normal tools with a recovery hint, but allowed for update-stale.
-    let err = resolve_workspace_from_listing(&listing, "ws-stale-working-copy", "status", false)
-        .unwrap_err();
+    let stale_payload = json!({
+        "name": "ws-stale-working-copy",
+        "found": true,
+        "path": ws_dir.to_string_lossy(),
+        "available": false,
+        "stale": true,
+        "unavailable_reason": "working copy is stale; run `ord workspace update-stale`",
+        "registered_workspaces": []
+    });
+    let err = resolve_workspace_from_resolve_payload(
+        &stale_payload,
+        "ws-stale-working-copy",
+        "status",
+        false,
+    )
+    .unwrap_err();
     assert_eq!(err.kind(), "workspace_unavailable");
     assert!(err
         .hint()
         .is_some_and(|h| h.contains("ord_workspace_update_stale")));
-    let recovered =
-        resolve_workspace_from_listing(&listing, "ws-stale-working-copy", "workspace", true)
-            .unwrap();
+    let recovered = resolve_workspace_from_resolve_payload(
+        &stale_payload,
+        "ws-stale-working-copy",
+        "workspace",
+        true,
+    )
+    .unwrap();
     assert_eq!(recovered, canonical_ws);
 
     // Missing directory is still rejected even when allow_stale is true.
-    let err = resolve_workspace_from_listing(&listing, "ws-stale-missing", "workspace", true)
-        .unwrap_err();
+    let missing_payload = json!({
+        "name": "ws-stale-missing",
+        "found": true,
+        "path": missing_dir.to_string_lossy(),
+        "available": false,
+        "stale": false,
+        "unavailable_reason": "workspace root does not exist",
+        "registered_workspaces": []
+    });
+    let err = resolve_workspace_from_resolve_payload(
+        &missing_payload,
+        "ws-stale-missing",
+        "workspace",
+        true,
+    )
+    .unwrap_err();
     assert_eq!(err.kind(), "workspace_unavailable");
 
-    // Partial/prefix name must NOT match.
-    let err = resolve_workspace_from_listing(&listing, "ws", "status", false).unwrap_err();
+    // Unregistered workspace returns workspace_not_found with registered_workspaces hint.
+    let not_found_payload = json!({
+        "name": "ws",
+        "found": false,
+        "path": null,
+        "available": false,
+        "stale": false,
+        "unavailable_reason": null,
+        "registered_workspaces": ["default", "ws-one"]
+    });
+    let err = resolve_workspace_from_resolve_payload(&not_found_payload, "ws", "status", false)
+        .unwrap_err();
     assert_eq!(err.kind(), "workspace_not_found");
     assert!(err.hint().is_some_and(|h| h.contains("ws-one")));
 
     // Path traversal is rejected as invalid_workspace.
-    let err = resolve_workspace_from_listing(&listing, "../other", "status", false).unwrap_err();
+    let err = resolve_workspace_from_resolve_payload(&ok_payload, "../other", "status", false)
+        .unwrap_err();
     assert_eq!(err.kind(), "invalid_workspace");
     assert!(err.hint().is_some());
 
     // Unavailable workspace is rejected with workspace_unavailable and hint.
-    let err =
-        resolve_workspace_from_listing(&listing, "ws-stale-missing", "status", false).unwrap_err();
+    let err = resolve_workspace_from_resolve_payload(
+        &missing_payload,
+        "ws-stale-missing",
+        "status",
+        false,
+    )
+    .unwrap_err();
     assert_eq!(err.kind(), "workspace_unavailable");
     assert!(err.message().contains("workspace root does not exist"));
     assert!(err
@@ -243,14 +264,39 @@ fn resolve_workspace_from_listing_validates_exact_match_availability_and_canonic
         .is_some_and(|h| h.contains("ord_workspace_prune")));
 
     // Registered path that is a file instead of a directory is rejected.
-    let err = resolve_workspace_from_listing(&listing, "ws-file", "status", false).unwrap_err();
+    let file_payload = json!({
+        "name": "ws-file",
+        "found": true,
+        "path": not_a_dir.to_string_lossy(),
+        "available": true,
+        "stale": false,
+        "unavailable_reason": null,
+        "registered_workspaces": []
+    });
+    let err = resolve_workspace_from_resolve_payload(&file_payload, "ws-file", "status", false)
+        .unwrap_err();
     assert_eq!(err.kind(), "workspace_unavailable");
     assert!(err.message().contains("not a directory"));
 
     // Non-absolute registered path is rejected.
-    let err = resolve_workspace_from_listing(&listing, "ws-relative", "status", false).unwrap_err();
+    let rel_payload = json!({
+        "name": "ws-relative",
+        "found": true,
+        "path": "relative/path",
+        "available": true,
+        "stale": false,
+        "unavailable_reason": null,
+        "registered_workspaces": []
+    });
+    let err = resolve_workspace_from_resolve_payload(&rel_payload, "ws-relative", "status", false)
+        .unwrap_err();
     assert_eq!(err.kind(), "workspace_unavailable");
     assert!(err.message().contains("not absolute"));
+
+    // Missing `found` field returns protocol error.
+    let err =
+        resolve_workspace_from_resolve_payload(&json!({}), "ws-one", "status", false).unwrap_err();
+    assert_eq!(err.kind(), "protocol_error");
 
     let _ = fs::remove_dir_all(&base);
 }

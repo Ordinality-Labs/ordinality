@@ -6,6 +6,8 @@
 //! records whose entries the new Tree still shares (Requirements 11.1, 11.2,
 //! 11.3, 9.8 and 9.9).
 
+mod probed;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
@@ -33,6 +35,10 @@ use pqvcs_keystore::KeyStore;
 use proptest::prelude::*;
 use proptest::test_runner::{RngSeed, TestRunner};
 
+use self::probed::{
+    apply_child_commit, decode_probed_children, encode_probed_children, write_child_drop_files,
+    ProbedChild, ProbedChildren,
+};
 use pqvcs_cli_test_support::fixture::copy_dir_linking_objects;
 use pqvcs_cli_test_support::git::{git_executable, rebase_config_cache_paths, RepoTemplate};
 use pqvcs_cli_test_support::{checked, load, TestDir};
@@ -392,22 +398,8 @@ fn scan(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Option<ObjectId> {
     report.op
 }
 
-fn child_drop_bytes(path: &str) -> Vec<u8> {
-    format!("{path} child\n").into_bytes()
-}
-
-fn child_commit(work: &Path, mode: DropMode) {
-    for path in ["drop-u.txt", "drop-p.txt"] {
-        match mode {
-            DropMode::Remove => {
-                let file = work.join(path);
-                if file.exists() {
-                    fs::remove_file(file).unwrap();
-                }
-            }
-            DropMode::Change => write(work, path, &child_drop_bytes(path)),
-        }
-    }
+fn child_commit_git(work: &Path, mode: DropMode) {
+    write_child_drop_files(work, mode);
     git(work, &["add", "-A", "--", "drop-u.txt", "drop-p.txt"]);
     git(work, &["commit", "--quiet", "-m", "move HEAD"]);
 }
@@ -419,50 +411,75 @@ fn child_commit(work: &Path, mode: DropMode) {
 struct FixtureTemplate {
     repo: RepoTemplate,
     signer: Signer,
+    children: ProbedChildren,
 }
 
-fn probe_child_objects(clean: &Path, probe: &Path, home: &Path, signer: &Signer, mode: DropMode) {
+fn probe_child_objects(
+    clean: &Path,
+    probe: &Path,
+    home: &Path,
+    signer: &Signer,
+    mode: DropMode,
+) -> ProbedChild {
     copy_dir_linking_objects(clean, probe);
     rebase_config_cache_paths(clean, probe, home, home);
     let (repo, mut idx) = open_ord(probe);
-    child_commit(probe, mode);
+    child_commit_git(probe, mode);
+    let commit_hex = fs::read_to_string(probe.join(".git/refs/heads/main"))
+        .unwrap()
+        .trim()
+        .to_owned();
+    let index_bytes = fs::read(probe.join(".git/index")).unwrap();
     import::import(&repo, &mut idx, signer).unwrap();
     copy_missing(&probe.join(".ord/objects"), &clean.join(".ord/objects"));
     copy_missing(&probe.join(".git/objects"), &clean.join(".git/objects"));
+    ProbedChild {
+        commit_hex,
+        index_bytes,
+    }
 }
 
 fn make_fixture() -> FixtureTemplate {
-    let repo = RepoTemplate::cached("prop-git-wc", |ord| {
-        let scratch = TestDir::new("git-wc-fixture");
-        let home = ord.dir();
-        let base = scratch.path().join("base");
-        let mut env = EnvGuard::new();
-        isolate_git_env(&mut env, home);
+    let (repo, children) = RepoTemplate::cached_with_metadata(
+        "prop-git-wc",
+        |ord| {
+            let scratch = TestDir::new("git-wc-fixture");
+            let home = ord.dir();
+            let base = scratch.path().join("base");
+            let mut env = EnvGuard::new();
+            isolate_git_env(&mut env, home);
 
-        prepare_git_fixture(&base, &scratch.path().join("link-scratch"));
-        let signer = {
-            let (repo, mut idx, signer) = init_ord(&base, &ord.key_dir());
-            scan(&repo, &mut idx, &signer);
-            let flat = current_flat(&repo, &idx);
-            seed_wc_state(&repo, &flat);
-            signer
-        };
+            prepare_git_fixture(&base, &scratch.path().join("link-scratch"));
+            let signer = {
+                let (repo, mut idx, signer) = init_ord(&base, &ord.key_dir());
+                scan(&repo, &mut idx, &signer);
+                let flat = current_flat(&repo, &idx);
+                seed_wc_state(&repo, &flat);
+                signer
+            };
 
-        let clean = ord.work();
-        copy_dir_linking_objects(&base, &clean);
-        rebase_config_cache_paths(&base, &clean, home, home);
-        // Run both deterministic child shapes once in copies of the clean fixture.
-        // Their constructed ord and Git objects are then copied back into the clean
-        // object stores. The clean oplog and WC_State stay at the pre-import state,
-        // so every case still performs and checks its own real HEAD-moving import;
-        // existing content-addressed objects only remove repeated durable writes.
-        for (name, mode) in [
-            ("probe-remove", DropMode::Remove),
-            ("probe-change", DropMode::Change),
-        ] {
-            probe_child_objects(&clean, &scratch.path().join(name), home, &signer, mode);
-        }
-    });
+            let clean = ord.work();
+            copy_dir_linking_objects(&base, &clean);
+            rebase_config_cache_paths(&base, &clean, home, home);
+            let remove = probe_child_objects(
+                &clean,
+                &scratch.path().join("probe-remove"),
+                home,
+                &signer,
+                DropMode::Remove,
+            );
+            let change = probe_child_objects(
+                &clean,
+                &scratch.path().join("probe-change"),
+                home,
+                &signer,
+                DropMode::Change,
+            );
+            ProbedChildren { remove, change }
+        },
+        encode_probed_children,
+        decode_probed_children,
+    );
 
     let (key, _) = KeyStore::file(repo.key_dir())
         .load_or_create_key_pair(
@@ -473,6 +490,7 @@ fn make_fixture() -> FixtureTemplate {
     FixtureTemplate {
         repo,
         signer: Signer::Device(key),
+        children,
     }
 }
 
@@ -650,7 +668,7 @@ fn run_case(template: &FixtureTemplate, case: &Case) -> Result<(), TestCaseError
     // sequence. Move HEAD on the Git side: the child keeps keep-* entries
     // bit-for-bit and removes or changes drop-*.
     let expected_special = expected_special_paths();
-    child_commit(&work, case.drop_mode);
+    apply_child_commit(&work, &template.children, case.drop_mode);
     import::import(&repo, &mut idx, signer).unwrap();
     let after_import = current_flat(&repo, &idx);
     prop_assert_eq!(

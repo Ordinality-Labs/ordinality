@@ -804,6 +804,13 @@ license = "Apache-2.0"
 features = ["default", "fault-injection", "mldsa-context"]
 
 [[package]]
+name = "pqvcs-cli-assets"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
 name = "pqvcs-cli-bridge-api"
 version = "0.1.0"
 kind = "workspace"
@@ -1043,6 +1050,13 @@ features = []
 
 [[package]]
 name = "pqvcs-server-foundation"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
+name = "pqvcs-server-foundation-test-support"
 version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"

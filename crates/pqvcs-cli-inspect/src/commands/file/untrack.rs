@@ -90,6 +90,7 @@ pub fn untrack(args: &FileUntrackArgs, ctx: &RunContext) -> Result<(), CliError>
     let mut tree_cache = TreeCache::new(&batch);
     tree_cache.load_local_stats(&repo);
     let new_tree = tree_cache.splice_into(&batch, &current.tree, &patches)?;
+    let new_tree_stats = tree_cache.cached_root_stats(&new_tree);
     let dirty_stats = tree_cache.take_dirty_stats();
     drop(tree_cache);
 
@@ -154,10 +155,17 @@ pub fn untrack(args: &FileUntrackArgs, ctx: &RunContext) -> Result<(), CliError>
 
     // Update WcState after the oplog is durable so subsequent scans see the
     // paths as untracked without touching files on disk.
+    let was_synced = wc_state.base_tree.as_ref() == Some(&current.tree);
+    let has_empty_dirs = wc_state.has_empty_dirs();
     for path in &target_paths {
         wc_state.records.remove(path.as_slice());
     }
-    wc_state.base_tree = Some(new_tree);
+    if was_synced {
+        let flags = wc_state.summary_flags_from_records(has_empty_dirs);
+        wc_state.set_base_tree_with_stats(Some(new_tree), flags, new_tree_stats);
+    } else {
+        wc_state.set_base_tree(None, 0);
+    }
     wc_state
         .save(&repo)
         .and_then(|()| {

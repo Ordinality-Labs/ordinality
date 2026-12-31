@@ -98,18 +98,33 @@
         if (compared.length >= 2) {
           var analysis = buildCompareAnalysis(compared);
           var prefixes = compared.map(function (r) { return r.prefix; });
+          var prefixToRunId = {};
+          compared.forEach(function (r) { ensureRunExtensionState(r); prefixToRunId[r.prefix] = r.run_id; });
           ctx.appendCliLog(
             '$ ord agent compare ' + prefixes.join(' ') + ' --stat --patch --json',
-            ctx.cliEnvelope('agent compare', {
+            global.OrdCliEnvelope.buildAgentCompare({
               runs: compared.map(function (r) {
-                return { run_id: r.run_id, prefix: r.prefix, status: r.discarded ? 'discarded' : r.status, files: r.files.length };
+                return Object.assign({}, r, { status: r.discarded ? 'discarded' : r.status, workspace: 'agent-' + r.prefix });
               }),
-              base_aligned: true,
+              base_alignment: { aligned: true, same_base_view: true },
               overlap: {
-                shared: analysis.shared,
-                unique_count: analysis.unique.length
+                shared_paths: analysis.shared.map(function (row) {
+                  return { path: row.path, runs: row.runs.map(function (p) { return prefixToRunId[p] || p; }), outputs_match: false };
+                }),
+                unique_paths: compared.map(function (r) {
+                  return { run_id: r.run_id, paths: analysis.unique.filter(function (row) { return row.runs[0] === r.prefix; }).map(function (row) { return row.path; }) };
+                })
               },
-              pairwise_count: compared.length - 1
+              comparisons: compared.slice(1).map(function (rightRun) {
+                var leftRun = compared[0];
+                return {
+                  left_run_id: leftRun.run_id, right_run_id: rightRun.run_id,
+                  files: (leftRun.files || []).concat(rightRun.files || []).map(function (f) {
+                    var k = f.kind || 'modified';
+                    return { path: f.path, change: k, before_kind: k === 'added' ? null : 'file', after_kind: k === 'deleted' ? null : 'file', binary: false, insertions: f.added || 0, deletions: f.removed || 0, patch: (rightRun.diff || []).map(function (d) { return d.text; }).join('\n') || null };
+                  })
+                };
+              })
             })
           );
           ctx.announceStatus('Comparing ' + prefixes.join(' vs ') + ' (' + analysis.shared.length + ' overlapping paths).');
@@ -279,19 +294,6 @@
     return { rows: rows, shared: shared, unique: unique };
   }
 
-  function bumpWorkspaceRev() {
-    var tag = document.getElementById('synced-workspace-tag');
-    if (!tag) return '#4092';
-    var txt = tag.textContent || '';
-    var m = txt.match(/#(\d+)/);
-    var nextRev = '#' + (m ? parseInt(m[1], 10) + 1 : 4092);
-    if (m) tag.textContent = txt.replace(/#\d+/, nextRev);
-    if (global.OrdAppBridge && typeof global.OrdAppBridge.refreshIndicators === 'function') {
-      global.OrdAppBridge.refreshIndicators();
-    }
-    return nextRev;
-  }
-
   function executePromoteAction(ctx, isDryRun) {
     var st = ctx.getState();
     var compared = getComparedRuns(st);
@@ -328,24 +330,67 @@
         l.discarded = true;
         l.status = 'discarded';
       });
-      newRev = bumpWorkspaceRev();
+      var loserPrefixes = losers.map(function (l) { return l.prefix; });
+      var winnerPaths = (winner.files || []).map(function (f) { return f.path; }).filter(Boolean);
+      var mutation =
+        global.OrdShellBus &&
+        global.OrdShellBus.store &&
+        typeof global.OrdShellBus.store.dispatchWorkspaceMutation === 'function'
+          ? global.OrdShellBus.store.dispatchWorkspaceMutation({
+              sourceView: 'agent-guardrails',
+              sourceLabel: 'Agent Guardrails',
+              bumpRev: true,
+              opType: 'agent_promote',
+              title: 'Agent Winner Promoted',
+              paths: winnerPaths.length > 0 ? winnerPaths : ['src/auth/token.rs'],
+              summary: function (rev) {
+                return (
+                  'Promoted ' +
+                  winner.prefix +
+                  (loserPrefixes.length ? '; discarded ' + loserPrefixes.join(', ') : '') +
+                  ' (' +
+                  rev +
+                  ').'
+                );
+              },
+              summaryHtml: function (rev) {
+                return (
+                  '<span class="actor-human">Agent Guardrails</span> promoted <span class="summary-mono">' +
+                  ctx.escapeHtml(winner.prefix) +
+                  '</span>' +
+                  (loserPrefixes.length
+                    ? ' and discarded <span class="summary-mono">' + ctx.escapeHtml(loserPrefixes.join(', ')) + '</span>'
+                    : '') +
+                  ' (<span class="summary-mono">' +
+                  ctx.escapeHtml(rev) +
+                  '</span>)'
+                );
+              },
+              opDescription:
+                'promote winner ' +
+                winner.prefix +
+                (loserPrefixes.length ? ' (discarded ' + loserPrefixes.join(', ') + ')' : '')
+            })
+          : null;
+      newRev = (mutation && mutation.revId) || '#4092';
     }
 
-    var cleanedWs = keepWs ? [] : losers.map(function (l) { return 'agent-' + l.prefix; });
-    ctx.appendCliLog(
-      cmd,
-      ctx.cliEnvelope('agent promote', {
-        winner_run_id: winner.run_id,
-        winner_prefix: winner.prefix,
-        dry_run: Boolean(isDryRun),
-        saved: Boolean(msgText),
-        message: msgText || null,
-        discarded_runs: losers.map(function (l) { return l.prefix; }),
-        keep_workspaces: keepWs,
-        cleaned_workspaces: cleanedWs,
-        workspace_revision: newRev
-      })
-    );
+    var winnerFiles = Array.isArray(winner.files) ? winner.files : [];
+    var removedWorkspaces = keepWs ? [] : losers.map(function (l) {
+      var ws = { name: 'agent-' + l.prefix, path: '.ord/workspaces/agent-' + l.prefix };
+      return isDryRun ? ws : Object.assign(ws, { removed_directory: true, git_worktree_removed: false, op_id: 'op_rm_ws_' + l.prefix });
+    });
+    var promoteInput = {
+      dry_run: Boolean(isDryRun), run_id: winner.run_id, workspace: 'agent-' + winner.prefix,
+      discarded_runs: losers.map(function (l) { return l.run_id; }), keep_workspaces: keepWs, removed_workspaces: removedWorkspaces,
+      save: Boolean(msgText), save_op_id: msgText ? ('op_save_' + winner.prefix) : null,
+      working_copy_changes: winnerFiles.map(function (f) { return { action: f.kind === 'deleted' ? 'remove' : 'restore', path: f.path }; }),
+      checkout: {
+        written: winnerFiles.filter(function (f) { return f.kind !== 'deleted'; }).length,
+        removed: winnerFiles.filter(function (f) { return f.kind === 'deleted'; }).length
+      }
+    };
+    ctx.appendCliLog(cmd, global.OrdCliEnvelope.buildAgentPromote(promoteInput));
 
     var feedback = isDryRun
       ? 'Dry-run preview: would promote ' + winner.prefix + (losers.length ? ' and discard ' + losers.map(function (l) { return l.prefix; }).join(', ') : '') + ' (0 mutations).'

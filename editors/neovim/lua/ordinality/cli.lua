@@ -92,44 +92,93 @@ function M.parse_envelope(stdout, stderr, code)
   return parsed.data, nil
 end
 
+--- Build the `ord --json` command vector.
+---@param args string[]
+---@param opts { repo_root?: string, env?: table, no_repo?: boolean }|nil
+---@return string[]|nil, string|nil
+local function build_json_cmd(args, opts)
+  opts = opts or {}
+  local cmd = {
+    config.values.executable or "ord",
+  }
+  if not opts.no_repo then
+    local repo_root = opts.repo_root or M.find_repo_root()
+    if not repo_root then
+      return nil, "Not inside an Ordinality (.ord) repository."
+    end
+    table.insert(cmd, "-C")
+    table.insert(cmd, repo_root)
+    table.insert(cmd, "--lock-timeout")
+    table.insert(cmd, config.values.lock_timeout or "5s")
+  end
+  table.insert(cmd, "--no-pager")
+  table.insert(cmd, "--json")
+  for _, a in ipairs(args) do
+    table.insert(cmd, a)
+  end
+  return cmd, nil
+end
+
 --- Execute `ord --json` synchronously via `vim.system`.
 ---@param args string[]
----@param opts { repo_root?: string, env?: table }|nil
+---@param opts { repo_root?: string, env?: table, no_repo?: boolean }|nil
 ---@return table|nil, string|nil
 function M.call_json(args, opts)
+  opts = opts or {}
+  local cmd, cmd_err = build_json_cmd(args, opts)
+  if not cmd then
+    return nil, cmd_err
+  end
+  local ok, res = pcall(function()
+    return vim.system(cmd, { text = true, env = opts.env }):wait()
+  end)
+  if not ok or type(res) ~= "table" then
+    return nil, "ord execution failed: " .. tostring(res)
+  end
+  return M.parse_envelope(res.stdout or "", res.stderr or "", res.code or 1)
+end
+
+--- Execute `ord --json` asynchronously via `vim.system` and `vim.schedule`.
+---@param args string[]
+---@param opts { repo_root?: string, env?: table, no_repo?: boolean }|nil
+---@param callback fun(data: table|nil, err: string|nil)
+---@return table|nil system_obj
+function M.call_json_async(args, opts, callback)
+  opts = opts or {}
+  local cmd, cmd_err = build_json_cmd(args, opts)
+  if not cmd then
+    vim.schedule(function()
+      callback(nil, cmd_err)
+    end)
+    return nil
+  end
+  local ok, obj = pcall(vim.system, cmd, { text = true, env = opts.env }, function(res)
+    local data, err = M.parse_envelope(res.stdout or "", res.stderr or "", res.code or 1)
+    vim.schedule(function()
+      callback(data, err)
+    end)
+  end)
+  if not ok then
+    vim.schedule(function()
+      callback(nil, "ord execution failed: " .. tostring(obj))
+    end)
+    return nil
+  end
+  return obj
+end
+
+--- Build command vector for `ord file show -r <rev> -- <rel_path>`.
+---@param rel_path string
+---@param revision string
+---@param opts { repo_root?: string, env?: table }|nil
+---@return string[]|nil, string|nil
+local function build_file_show_cmd(rel_path, revision, opts)
   opts = opts or {}
   local repo_root = opts.repo_root or M.find_repo_root()
   if not repo_root then
     return nil, "Not inside an Ordinality (.ord) repository."
   end
-  local cmd = {
-    config.values.executable or "ord",
-    "-C",
-    repo_root,
-    "--lock-timeout",
-    config.values.lock_timeout or "5s",
-    "--no-pager",
-    "--json",
-  }
-  for _, a in ipairs(args) do
-    table.insert(cmd, a)
-  end
-  local res = vim.system(cmd, { text = true, env = opts.env }):wait()
-  return M.parse_envelope(res.stdout or "", res.stderr or "", res.code or 1)
-end
-
---- Read file contents at a given revision (`ord file show -r <rev> -- <rel_path>`).
----@param rel_path string
----@param revision string
----@param opts { repo_root?: string, env?: table }|nil
----@return string[], string|nil
-function M.file_show(rel_path, revision, opts)
-  opts = opts or {}
-  local repo_root = opts.repo_root or M.find_repo_root()
-  if not repo_root then
-    return {}, "Not inside an Ordinality (.ord) repository."
-  end
-  local cmd = {
+  return {
     config.values.executable or "ord",
     "-C",
     repo_root,
@@ -142,10 +191,21 @@ function M.file_show(rel_path, revision, opts)
     revision,
     "--",
     rel_path,
-  }
-  local res = vim.system(cmd, { text = true, env = opts.env }):wait()
+  }, nil
+end
+
+---@param res table
+---@return string[]|nil, string|nil
+local function parse_file_show_result(res)
+  if type(res) ~= "table" then
+    return nil, "ord execution failed: " .. tostring(res)
+  end
   if res.code ~= 0 then
-    return {}, nil
+    local detail = vim.trim((res.stderr and res.stderr ~= "" and res.stderr) or (res.stdout or ""))
+    if detail == "" then
+      detail = string.format("ord file show failed (exit %s)", tostring(res.code))
+    end
+    return nil, detail
   end
   local content = res.stdout or ""
   if content == "" then
@@ -158,13 +218,126 @@ function M.file_show(rel_path, revision, opts)
   return lines, nil
 end
 
+--- Read file contents at a given revision (`ord file show -r <rev> -- <rel_path>`).
+---@param rel_path string
+---@param revision string
+---@param opts { repo_root?: string, env?: table }|nil
+---@return string[]|nil, string|nil
+function M.file_show(rel_path, revision, opts)
+  opts = opts or {}
+  local cmd, cmd_err = build_file_show_cmd(rel_path, revision, opts)
+  if not cmd then
+    return nil, cmd_err
+  end
+  local ok, res = pcall(function()
+    return vim.system(cmd, { text = true, env = opts.env }):wait()
+  end)
+  if not ok or type(res) ~= "table" then
+    return nil, "ord execution failed: " .. tostring(res)
+  end
+  return parse_file_show_result(res)
+end
+
+--- Read file contents at a given revision asynchronously via `vim.system` and `vim.schedule`.
+---@param rel_path string
+---@param revision string
+---@param opts { repo_root?: string, env?: table }|nil
+---@param callback fun(lines: string[]|nil, err: string|nil)
+---@return table|nil system_obj
+function M.file_show_async(rel_path, revision, opts, callback)
+  opts = opts or {}
+  local cmd, cmd_err = build_file_show_cmd(rel_path, revision, opts)
+  if not cmd then
+    vim.schedule(function()
+      callback(nil, cmd_err)
+    end)
+    return nil
+  end
+  local ok, obj = pcall(vim.system, cmd, { text = true, env = opts.env }, function(res)
+    local lines, err = parse_file_show_result(res)
+    vim.schedule(function()
+      callback(lines, err)
+    end)
+  end)
+  if not ok then
+    vim.schedule(function()
+      callback(nil, "ord execution failed: " .. tostring(obj))
+    end)
+    return nil
+  end
+  return obj
+end
+
 function M.status(opts)
   return M.call_json({ "status", "--no-snapshot" }, opts)
 end
 
----@param query { limit?: integer, all?: boolean, revision?: string, paths?: string[], follow?: boolean, grep?: string, author?: string }|nil
+function M.status_async(opts, callback)
+  return M.call_json_async({ "status", "--no-snapshot" }, opts, callback)
+end
+
+---@param query { limit?: integer, op_type?: string, author?: string, reverse?: boolean }|nil
+local function build_op_log_args(query)
+  query = query or {}
+  local args = { "op", "log" }
+  local limit = query.limit or config.values.log_limit or 50
+  if limit and limit > 0 then
+    table.insert(args, "-n")
+    table.insert(args, tostring(math.floor(limit)))
+  end
+  if query.op_type and query.op_type ~= "" then
+    table.insert(args, "--op-type")
+    table.insert(args, query.op_type)
+  end
+  if query.author and query.author ~= "" then
+    table.insert(args, "--author")
+    table.insert(args, query.author)
+  end
+  if query.reverse then
+    table.insert(args, "--reverse")
+  end
+  return args
+end
+
+---@param query { limit?: integer, op_type?: string, author?: string, reverse?: boolean }|nil
 ---@param opts { repo_root?: string, env?: table }|nil
-function M.log(query, opts)
+function M.op_log(query, opts)
+  return M.call_json(build_op_log_args(query), opts)
+end
+
+---@param query { limit?: integer, op_type?: string, author?: string, reverse?: boolean }|nil
+---@param opts { repo_root?: string, env?: table }|nil
+---@param callback fun(data: table|nil, err: string|nil)
+function M.op_log_async(query, opts, callback)
+  return M.call_json_async(build_op_log_args(query), opts, callback)
+end
+
+---@param opts { repo_root?: string, env?: table }|nil
+function M.branch_list(opts)
+  return M.call_json({ "branch", "list" }, opts)
+end
+
+---@param opts { repo_root?: string, env?: table }|nil
+---@param callback fun(data: table|nil, err: string|nil)
+function M.branch_list_async(opts, callback)
+  return M.call_json_async({ "branch", "list" }, opts, callback)
+end
+
+---@param opts { env?: table }|nil
+function M.version(opts)
+  local call_opts = vim.tbl_extend("force", opts or {}, { no_repo = true })
+  return M.call_json({ "version" }, call_opts)
+end
+
+---@param opts { env?: table }|nil
+---@param callback fun(data: table|nil, err: string|nil)
+function M.version_async(opts, callback)
+  local call_opts = vim.tbl_extend("force", opts or {}, { no_repo = true })
+  return M.call_json_async({ "version" }, call_opts, callback)
+end
+---@param query { limit?: integer, all?: boolean, revision?: string, paths?: string[], follow?: boolean, name_status?: boolean, grep?: string, author?: string }|nil
+---@return string[]
+local function build_log_args(query)
   query = query or {}
   local args = { "log" }
   local has_rev = type(query.revision) == "string" and query.revision ~= ""
@@ -192,6 +365,9 @@ function M.log(query, opts)
     table.insert(args, "--author")
     table.insert(args, query.author)
   end
+  if query.name_status then
+    table.insert(args, "--name-status")
+  end
   local paths = query.paths or {}
   if query.follow and #paths == 1 then
     table.insert(args, "--follow")
@@ -202,22 +378,13 @@ function M.log(query, opts)
       table.insert(args, p)
     end
   end
-  return M.call_json(args, opts)
+  return args
 end
 
-function M.blame(rel_path, opts)
-  return M.call_json({ "blame", "--", rel_path }, opts)
-end
-
-function M.show(revision, opts)
-  return M.call_json({ "show", "--stat", "-r", revision }, opts)
-end
-
-function M.save(message, opts)
-  return M.call_json({ "save", "-m", message, "--non-interactive" }, opts)
-end
-
-function M.describe(message, revision, opts)
+---@param message string
+---@param revision string|nil
+---@return string[]
+local function build_describe_args(message, revision)
   local args = { "describe" }
   if revision and revision ~= "" then
     table.insert(args, "-r")
@@ -225,10 +392,13 @@ function M.describe(message, revision, opts)
   end
   table.insert(args, "-m")
   table.insert(args, message)
-  return M.call_json(args, opts)
+  return args
 end
 
-function M.switch(target, switch_opts, opts)
+---@param target string
+---@param switch_opts table|nil
+---@return string[]
+local function build_switch_args(target, switch_opts)
   switch_opts = switch_opts or {}
   local args = { "switch" }
   if switch_opts.create then
@@ -242,10 +412,12 @@ function M.switch(target, switch_opts, opts)
   end
   table.insert(args, "--")
   table.insert(args, target)
-  return M.call_json(args, opts)
+  return args
 end
 
-function M.undo(undo_opts, opts)
+---@param undo_opts table|nil
+---@return string[]
+local function build_undo_args(undo_opts)
   undo_opts = undo_opts or {}
   local args = { "undo" }
   if undo_opts.op and undo_opts.op ~= "" then
@@ -255,7 +427,72 @@ function M.undo(undo_opts, opts)
   if undo_opts.dry_run then
     table.insert(args, "--dry-run")
   end
-  return M.call_json(args, opts)
+  return args
+end
+
+---@param query { limit?: integer, all?: boolean, revision?: string, paths?: string[], follow?: boolean, name_status?: boolean, grep?: string, author?: string }|nil
+---@param opts { repo_root?: string, env?: table }|nil
+function M.log(query, opts)
+  return M.call_json(build_log_args(query), opts)
+end
+
+---@param query { limit?: integer, all?: boolean, revision?: string, paths?: string[], follow?: boolean, name_status?: boolean, grep?: string, author?: string }|nil
+---@param opts { repo_root?: string, env?: table }|nil
+---@param callback fun(data: table|nil, err: string|nil)
+function M.log_async(query, opts, callback)
+  return M.call_json_async(build_log_args(query), opts, callback)
+end
+
+function M.blame(rel_path, opts)
+  return M.call_json({ "blame", "--", rel_path }, opts)
+end
+
+function M.blame_async(rel_path, opts, callback)
+  return M.call_json_async({ "blame", "--", rel_path }, opts, callback)
+end
+
+function M.show(revision, opts)
+  return M.call_json({ "show", "--stat", revision }, opts)
+end
+
+function M.show_async(revision, opts, callback)
+  return M.call_json_async({ "show", "--stat", revision }, opts, callback)
+end
+
+local function build_save_args(message)
+  return { "save", "-m", message, "--non-interactive" }
+end
+
+function M.save(message, opts)
+  return M.call_json(build_save_args(message), opts)
+end
+
+function M.save_async(message, opts, callback)
+  return M.call_json_async(build_save_args(message), opts, callback)
+end
+
+function M.describe(message, revision, opts)
+  return M.call_json(build_describe_args(message, revision), opts)
+end
+
+function M.describe_async(message, revision, opts, callback)
+  return M.call_json_async(build_describe_args(message, revision), opts, callback)
+end
+
+function M.switch(target, switch_opts, opts)
+  return M.call_json(build_switch_args(target, switch_opts), opts)
+end
+
+function M.switch_async(target, switch_opts, opts, callback)
+  return M.call_json_async(build_switch_args(target, switch_opts), opts, callback)
+end
+
+function M.undo(undo_opts, opts)
+  return M.call_json(build_undo_args(undo_opts), opts)
+end
+
+function M.undo_async(undo_opts, opts, callback)
+  return M.call_json_async(build_undo_args(undo_opts), opts, callback)
 end
 
 return M

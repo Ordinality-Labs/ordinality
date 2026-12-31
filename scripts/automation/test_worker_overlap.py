@@ -228,7 +228,7 @@ class WorkerOverlapBehaviorTests(unittest.TestCase):
         ok_proc, py_calls, cargo_calls = run_worker({"STUB_REQUIRE_CLIPPY_OVERLAP": "1"})
         self.assertEqual(ok_proc.returncode, 0, ok_proc.stdout + ok_proc.stderr)
         self.assertIn("overlap verified: clippy started concurrently with visibility ratchet", ok_proc.stdout)
-        self.assertTrue(any(c[:1] == ["scripts/naming-guard.py"] for c in py_calls), py_calls)
+        self.assertTrue(any(c[:2] == ["scripts/naming-guard.py", "--strict-baseline"] for c in py_calls), py_calls)
         self.assertTrue(any(c[:1] == ["nextest"] for c in cargo_calls), cargo_calls)
 
         # 2. Static check failure flushes deterministic logs and exits non-zero before nextest.

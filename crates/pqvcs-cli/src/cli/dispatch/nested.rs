@@ -29,7 +29,7 @@ use crate::commands::hosted::{
     EnrollArgs, PolicyImportArgs, PreviewArgs, StatusArgs as HostedStatusArgs, TrustPublisherArgs,
     UnenrollArgs,
 };
-use crate::commands::op::{OpDiffArgs, OpLogArgs, OpRestoreArgs, OpShowArgs};
+use crate::commands::op::{OpAbandonArgs, OpDiffArgs, OpLogArgs, OpRestoreArgs, OpShowArgs};
 use crate::commands::proof_create::{ProofCreateArgs, ProofWarrantArgs};
 use crate::commands::proof_protect::ProofProtectArgs;
 use crate::commands::proof_show::ShowArgs as ProofShowArgs;
@@ -41,7 +41,8 @@ use crate::commands::shelve::{
 use crate::commands::tag::{TagDeleteArgs, TagListArgs, TagSetArgs};
 use crate::commands::workspace::{
     WorkspaceAddArgs, WorkspaceForgetArgs, WorkspaceListArgs, WorkspacePruneArgs,
-    WorkspaceRemoveArgs, WorkspaceRenameArgs, WorkspaceRootArgs, WorkspaceUpdateStaleArgs,
+    WorkspaceRemoveArgs, WorkspaceRenameArgs, WorkspaceResolveArgs, WorkspaceRootArgs,
+    WorkspaceUpdateStaleArgs,
 };
 use pqvcs_cli_agent::commands::agent::{
     AgentCheckpointArgs, AgentCloseArgs, AgentCompareArgs, AgentDiffArgs, AgentListArgs,
@@ -74,6 +75,7 @@ pub(in crate::cli) enum NestedChild {
     OpShow,
     OpDiff,
     OpRestore,
+    OpAbandon,
     ConfigList,
     ConfigGet,
     ConfigSet,
@@ -163,6 +165,7 @@ pub(in crate::cli) enum NestedChild {
     WorkspaceAdd,
     WorkspaceList,
     WorkspaceRoot,
+    WorkspaceResolve,
     WorkspaceRename,
     WorkspaceRemove,
     WorkspaceForget,
@@ -220,6 +223,7 @@ impl NestedChild {
             (TopCommand::Op, "show") => Some(Self::OpShow),
             (TopCommand::Op, "diff") => Some(Self::OpDiff),
             (TopCommand::Op, "restore") => Some(Self::OpRestore),
+            (TopCommand::Op, "abandon") => Some(Self::OpAbandon),
             (TopCommand::Config, "list") => Some(Self::ConfigList),
             (TopCommand::Config, "get") => Some(Self::ConfigGet),
             (TopCommand::Config, "set") => Some(Self::ConfigSet),
@@ -309,6 +313,7 @@ impl NestedChild {
             (TopCommand::Workspace, "add") => Some(Self::WorkspaceAdd),
             (TopCommand::Workspace, "list") => Some(Self::WorkspaceList),
             (TopCommand::Workspace, "root") => Some(Self::WorkspaceRoot),
+            (TopCommand::Workspace, "resolve") => Some(Self::WorkspaceResolve),
             (TopCommand::Workspace, "rename") => Some(Self::WorkspaceRename),
             (TopCommand::Workspace, "remove") => Some(Self::WorkspaceRemove),
             (TopCommand::Workspace, "forget") => Some(Self::WorkspaceForget),
@@ -367,6 +372,7 @@ impl NestedChild {
             Self::OpShow => OpShowArgs::augment_args(ClapCommand::new("show")),
             Self::OpDiff => OpDiffArgs::augment_args(ClapCommand::new("diff")),
             Self::OpRestore => OpRestoreArgs::augment_args(ClapCommand::new("restore")),
+            Self::OpAbandon => OpAbandonArgs::augment_args(ClapCommand::new("abandon")),
             Self::ConfigList => ConfigListArgs::augment_args(ClapCommand::new("list")),
             Self::ConfigGet => ConfigGetArgs::augment_args(ClapCommand::new("get")),
             Self::ConfigSet => ConfigSetArgs::augment_args(ClapCommand::new("set")),
@@ -478,6 +484,9 @@ impl NestedChild {
             Self::WorkspaceAdd => WorkspaceAddArgs::augment_args(ClapCommand::new("add")),
             Self::WorkspaceList => WorkspaceListArgs::augment_args(ClapCommand::new("list")),
             Self::WorkspaceRoot => WorkspaceRootArgs::augment_args(ClapCommand::new("root")),
+            Self::WorkspaceResolve => {
+                WorkspaceResolveArgs::augment_args(ClapCommand::new("resolve"))
+            }
             Self::WorkspaceRename => WorkspaceRenameArgs::augment_args(ClapCommand::new("rename")),
             Self::WorkspaceRemove => WorkspaceRemoveArgs::augment_args(ClapCommand::new("remove")),
             Self::WorkspaceForget => WorkspaceForgetArgs::augment_args(ClapCommand::new("forget")),
@@ -540,6 +549,7 @@ impl NestedChild {
             Self::OpShow => "Show metadata, created revisions, working-copy change, and branch deltas for one operation",
             Self::OpDiff => "Compare repository state between two operations",
             Self::OpRestore => "Restore the repository and working copy to a past operation's output state",
+            Self::OpAbandon => "Compact `.ord/oplog` by abandoning old prefix operations into a signed checkpoint",
             Self::ConfigList => "List configuration keys and values",
             Self::ConfigGet => "Read one configuration or preference key",
             Self::ConfigSet => "Update a mutable configuration or preference key",
@@ -637,6 +647,7 @@ impl NestedChild {
             Self::WorkspaceAdd => "Add a new secondary workspace (and linked Git worktree when colocated)",
             Self::WorkspaceList => "List workspaces tracked in the repository View",
             Self::WorkspaceRoot => "Print the root directory path of the current or named workspace",
+            Self::WorkspaceResolve => "Resolve a single workspace's path, availability, and staleness in O(1) (read-only)",
             Self::WorkspaceRename => "Rename a secondary workspace in the View, local registry, and workspace pointer",
             Self::WorkspaceRemove => "Remove a secondary workspace directory, registry entry, and View entry",
             Self::WorkspaceForget => "Stop tracking a secondary workspace in the repository View",

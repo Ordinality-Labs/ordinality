@@ -324,11 +324,6 @@ def _parse_ignore_rule(raw_pattern: str) -> tuple[bool, Callable[[str], bool]]:
     return negated, _compile_single_pattern(pattern)
 
 
-def _match_single_pattern(rel_path: str, pattern: str) -> bool:
-    normalized_path = rel_path.replace("\\", "/").lstrip("/")
-    return _compile_single_pattern(pattern)(normalized_path)
-
-
 def is_ignored_by_patterns(rel_path: str, patterns: Sequence[str]) -> bool:
     """Evaluate .ignore patterns in order (gitignore/ripgrep last-match-wins semantics)."""
     normalized_path = rel_path.replace("\\", "/").lstrip("/")

@@ -4,26 +4,15 @@
 
 #[cfg(unix)]
 mod unix_pr_sync_diverged_tests {
-    use std::ffi::OsStr;
     use std::fs;
     use std::path::Path;
 
     use pqvcs_cli_test_support::forge::{arg_value, mock_forge_commands, ForgeCommandOutput};
     use pqvcs_cli_test_support::git::{
         colocated_with_two_branch_stack_bare_origin, git_text, ok_ord_in_process,
-        run_ord_in_process_with_env,
+        run_ord_with_env_plain as run_ord_with_env,
     };
-    use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
-
-    fn run_ord_with_env(
-        ord: &OrdHarness,
-        args: &[&str],
-        extra_env: &[(&str, Option<&OsStr>)],
-    ) -> std::process::Output {
-        let mut env = vec![("NO_COLOR", None), ("CLICOLOR_FORCE", None)];
-        env.extend_from_slice(extra_env);
-        run_ord_in_process_with_env(ord, &ord.work(), args, &env)
-    }
+    use pqvcs_cli_test_support::{stderr, stdout};
 
     fn bare_git_text(bare: &Path, args: &[&str]) -> String {
         let out = std::process::Command::new("git")

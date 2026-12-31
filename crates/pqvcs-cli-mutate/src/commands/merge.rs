@@ -182,7 +182,16 @@ fn merge_with_terminal_and_input(
             };
 
             match prepare_merge_prompt(&repo, &overlay, &idx, &view, args)? {
-                Some(template) => Some((editor::resolve_editor_for_repo(&repo)?, template)),
+                Some(template) => Some((
+                    editor::resolve_interactive_editor_for_repo(
+                        &repo,
+                        ctx,
+                        is_terminal,
+                        "ord merge",
+                        "pass '-m <MESSAGE>' or '-F <PATH>' to provide a merge message without launching an editor",
+                    )?,
+                    template,
+                )),
                 None => None,
             }
         };
@@ -507,6 +516,7 @@ fn prepare_merge_prompt(
     let hash_alg = repo.config().hash;
     let mut cache = TreeCache::new(store);
     cache.load_local_stats(repo);
+    cache.load_commit_graph(repo);
 
     let (parents, single_arg_mode) = resolve_merge_parents(store, active_wc, &wc_change, resolved)?;
 
@@ -632,6 +642,7 @@ fn compute_merge(
     let now = SystemClock.now();
     let mut cache = TreeCache::new(store);
     cache.load_local_stats(repo);
+    cache.load_commit_graph(repo);
 
     // Determine the parent list to merge.
     let (parents, single_arg_mode) = resolve_merge_parents(store, active_wc, &wc_change, resolved)?;

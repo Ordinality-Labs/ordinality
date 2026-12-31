@@ -60,16 +60,76 @@ class TestPrototypeCssAudit(unittest.TestCase):
 
     def test_low_contrast_btn_border_fails_border_contrast_audit(self) -> None:
         tokens_text, style_sources = _load_style_sources()
+        target_stylesheet = "workbench-extensions.css"
+        target_decl = "border-color: var(--danger-border);"
+        original_css = style_sources[target_stylesheet]
+        self.assertIn(target_decl, original_css)
+
         regressed = dict(style_sources)
-        regressed["workbench-controls.css"] = regressed["workbench-controls.css"].replace(
-            "border-color: var(--danger-border);",
+        regressed[target_stylesheet] = original_css.replace(
+            target_decl,
             "border-color: #fca5a5;",
             1,
         )
+        self.assertNotEqual(regressed[target_stylesheet], original_css)
+
         errors = audit_control_border_contrast(tokens_text, regressed)
         self.assertGreaterEqual(len(errors), 3, errors)
         self.assertTrue(all(".btn.is-sync-gated" in err for err in errors), errors)
-        self.assertTrue(all("workbench-controls.css" in err for err in errors), errors)
+        self.assertTrue(all(target_stylesheet in err for err in errors), errors)
+
+    def test_low_contrast_interactive_card_row_tree_and_badge_buttons_fail_border_contrast_audit(self) -> None:
+        tokens_text, style_sources = _load_style_sources()
+
+        cases = (
+            (
+                "view-offline-proofs.css",
+                ".proof-check-row",
+                "padding: var(--space-2) var(--space-2-5);\n  background: var(--panel);\n  border: 1px solid var(--control-border);",
+                "padding: var(--space-2) var(--space-2-5);\n  background: var(--panel);\n  border: 1px solid var(--border-strong);",
+            ),
+            (
+                "workbench-views.css",
+                "#view-action-log .tree-node-agent",
+                "#view-action-log .tree-node-agent {\n  padding: var(--space-2);\n  border: 1px solid var(--control-border);",
+                "#view-action-log .tree-node-agent {\n  padding: var(--space-2);\n  border: 1px solid var(--hairline);",
+            ),
+            (
+                "styles.css",
+                "button.badge.badge-ok",
+                "button.badge.badge-ok { border-color: var(--ok-control-border); }",
+                "button.badge.badge-ok { border-color: var(--ok-border); }",
+            ),
+        )
+        for stylesheet, selector, original_decl, regressed_decl in cases:
+            with self.subTest(stylesheet=stylesheet, selector=selector):
+                original_css = style_sources[stylesheet]
+                self.assertIn(original_decl, original_css)
+                regressed = dict(style_sources)
+                regressed[stylesheet] = original_css.replace(original_decl, regressed_decl, 1)
+                self.assertNotEqual(regressed[stylesheet], original_css)
+
+                errors = audit_control_border_contrast(tokens_text, regressed)
+                self.assertGreaterEqual(len(errors), 3, errors)
+                self.assertTrue(any(selector in err for err in errors), errors)
+                self.assertTrue(all(stylesheet in err for err in errors), errors)
+
+    def test_low_contrast_history_item_fails_border_contrast_audit_while_static_badge_passes(self) -> None:
+        tokens_text, _ = _load_style_sources()
+        regressed_site_css = {
+            "site/site.css": (
+                ".history-item { border: 1px solid var(--hairline); background: var(--panel); }\n"
+                ".badge-ok { border-color: var(--ok-border); background: var(--ok-tint); }\n"
+            )
+        }
+        errors = audit_control_border_contrast(
+            tokens_text,
+            regressed_site_css,
+            required_selectors=(".history-item",),
+        )
+        self.assertGreaterEqual(len(errors), 3, errors)
+        self.assertTrue(all(".history-item" in err for err in errors), errors)
+        self.assertFalse(any(".badge-ok" in err for err in errors), errors)
 
     def test_base_rule_overriding_earlier_media_block_fails_cascade_audit(self) -> None:
         bad_css = {

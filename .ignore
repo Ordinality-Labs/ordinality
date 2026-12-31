@@ -24,6 +24,7 @@ artifacts/**/*.schema.json
 supply-chain/approved-graph.toml
 .config/windows-shard-weights.json
 .config/macos-shard-weights.json
+.config/linux-shard-weights.json
 
 # Exclude static offline prototypes and auto-generated vendored agent plugins.
 docs/prototypes/**
@@ -87,11 +88,12 @@ crates/pqvcs-server-proofs-aux/
 crates/pqvcs-server-hosted-types/
 crates/pqvcs-server-concealment/
 crates/pqvcs-sign-assets/
+crates/pqvcs-cli-assets/
 crates/pqvcs-server-ops/
 crates/pqvcs-server-proofs/
 crates/pqvcs-server-hosted/
 
-# Exclude test directories, test-support crates, and standalone test files (pass --no-ignore to search tests).
+# Exclude test directories, test-support crates, benchmark examples, harnesses, fixtures, and standalone test files (pass --no-ignore to search tests).
 crates/*/tests/**
 tests/
 *_tests/

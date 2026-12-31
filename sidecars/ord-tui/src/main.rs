@@ -14,7 +14,7 @@ use serde::Serialize;
 use ord_tui::app::App;
 use ord_tui::cli::Args;
 use ord_tui::client::OrdClient;
-use ord_tui::terminal::{install_panic_hook, TerminalGuard};
+use ord_tui::terminal::{install_panic_hook, write_osc52, TerminalGuard};
 use ord_tui::ui;
 
 const VERSION_SCHEMA: &str = "ordinality.tui.v1";
@@ -80,6 +80,21 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
                     needs_redraw = true;
                 }
                 _ => {}
+            }
+            if let Some(text) = app.take_pending_clipboard()
+                && let Err(err) = write_osc52(&text)
+            {
+                app.record_error(
+                    app.active_tab,
+                    format!("failed to copy to clipboard via OSC 52: {err}"),
+                    None,
+                );
+                app.banner = Some(ord_tui::app::Banner {
+                    is_error: true,
+                    message: format!("failed to copy to clipboard via OSC 52: {err}"),
+                    hint: None,
+                });
+                needs_redraw = true;
             }
             if let Err(err) = guard.set_mouse_capture(app.mouse_capture_enabled()) {
                 app.set_mouse_capture_enabled(guard.mouse_captured());

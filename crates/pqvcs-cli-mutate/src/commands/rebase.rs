@@ -2,17 +2,20 @@
 //! and `ord rebase -i [<BASE> | -s REV]` — conflict-preserving revision
 //! rebasing, linear splicing, and atomic interactive plan execution.
 
+mod args;
 pub(in crate::commands) mod interactive;
 mod interactive_replay;
 mod splice;
 mod stack;
 mod todo;
+#[cfg(test)]
+mod todo_tests;
 
+pub use args::RebaseArgs;
 pub(crate) use stack::execute_stack_rebase;
 
 use std::collections::{HashMap, HashSet};
 
-use clap::{ArgAction, ArgGroup, Args};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
@@ -46,88 +49,6 @@ use pqvcs_cli_wc::wc::resolution_cache::{open_resolution_cache_if_enabled, Resol
 /// Stable schema tag for `ord rebase --json` payloads.
 pub(crate) const REBASE_JSON_SCHEMA: &str = "pqvcs/rebase/v1";
 
-/// Arguments of `ord rebase`.
-#[derive(Debug, Args)]
-#[command(
-    group(
-        ArgGroup::new("selection")
-            .args(["revision", "source", "branch"])
-    ),
-    group(
-        ArgGroup::new("placement")
-            .args(["destination", "insert_after", "insert_before"])
-    ),
-    group(
-        ArgGroup::new("mode")
-            .args([
-                "destination",
-                "insert_after",
-                "insert_before",
-                "interactive",
-                "exec",
-                "continue_rebase",
-                "abort",
-            ])
-            .multiple(true)
-            .required(true)
-    )
-)]
-pub struct RebaseArgs {
-    /// Rebase only this revision; its descendants are rebased onto its parents.
-    #[arg(short = 'r', long = "revision", value_name = "REV")]
-    pub revision: Option<String>,
-    /// Rebase this revision and all of its descendants.
-    #[arg(short = 's', long = "source", value_name = "REV")]
-    pub source: Option<String>,
-    /// Rebase the whole branch containing this revision relative to the destination.
-    #[arg(short = 'b', long = "branch", value_name = "REV")]
-    pub branch: Option<String>,
-    /// Destination revision(s) to rebase onto (may be repeated).
-    #[arg(
-        short = 'd',
-        long = "destination",
-        value_name = "DEST",
-        num_args = 1..,
-        action = ArgAction::Append
-    )]
-    pub destination: Vec<String>,
-    /// Splice moved revision(s) immediately after REV, reparenting REV's children onto the moved tip.
-    #[arg(short = 'A', long = "insert-after", value_name = "REV")]
-    pub insert_after: Option<String>,
-    /// Splice moved revision(s) immediately before REV, reparenting REV onto the moved tip.
-    #[arg(short = 'B', long = "insert-before", value_name = "REV")]
-    pub insert_before: Option<String>,
-    /// Edit a linear stack plan interactively in your configured editor.
-    #[arg(
-        short = 'i',
-        long = "interactive",
-        conflicts_with_all = ["insert_after", "insert_before", "continue_rebase", "abort", "dry_run"]
-    )]
-    pub interactive: bool,
-    /// Base revision for interactive rebase (`ord rebase -i <BASE>`).
-    #[arg(value_name = "BASE", requires = "interactive")]
-    pub base: Option<String>,
-    /// Run a shell command after each rebased commit (may be repeated); pauses on failure.
-    #[arg(long = "exec", value_name = "CMD", action = ArgAction::Append, conflicts_with_all = ["insert_after", "insert_before", "continue_rebase", "abort", "dry_run"])]
-    pub exec: Vec<String>,
-    /// Resume a paused interactive or `--exec` rebase after editing or resolving conflicts.
-    #[arg(long = "continue", conflicts_with_all = ["abort", "destination", "insert_after", "insert_before", "revision", "source", "branch", "dry_run"])]
-    pub continue_rebase: bool,
-    /// Abort a paused interactive or `--exec` rebase and restore the original view.
-    #[arg(long = "abort", conflicts_with_all = ["continue_rebase", "destination", "insert_after", "insert_before", "revision", "source", "branch", "dry_run"])]
-    pub abort: bool,
-    /// Allow rebase during an active Git operation (overrides the Git-operation guard),
-    /// or remove an unreadable `.ord/rebase-state` directly when used with `--abort`.
-    #[arg(short = 'f', long)]
-    pub force: bool,
-    /// Show what rebase would change without modifying the repository or working copy.
-    #[arg(short = 'n', long)]
-    pub dry_run: bool,
-    /// Disable automatic replay of cached conflict resolutions from `.ord/resolution-cache/`.
-    #[arg(long = "no-reuse-resolutions")]
-    pub no_reuse_resolutions: bool,
-}
-
 pub(super) struct RebasePlan {
     old_wc_tree: ObjectId,
     new_wc_tree: ObjectId,
@@ -142,10 +63,16 @@ pub(super) struct RebasePlan {
 /// a linear stack, or executes an atomic interactive rebase plan, preserving
 /// any conflicts as first-class tree entries.
 pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if args.autosquash && args.no_autosquash {
+        return Err(CliError::Integrate(
+            "cannot combine --autosquash and --no-autosquash; repository was left unchanged; pass at most one of --autosquash or --no-autosquash"
+                .to_owned(),
+        ));
+    }
     if args.continue_rebase || args.abort {
         return super::rebase_interactive::run_continue_or_abort(args, ctx);
     }
-    if args.interactive || !args.exec.is_empty() {
+    if args.interactive || !args.exec.is_empty() || args.autosquash {
         return interactive::rebase_interactive(args, ctx);
     }
     if args.dry_run {

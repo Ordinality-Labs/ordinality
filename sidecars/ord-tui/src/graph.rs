@@ -2,8 +2,40 @@
 
 use crate::model::LogRevision;
 
-/// Computes an ASCII/Unicode graph prefix string for each revision row.
-pub fn render_graph_prefixes(revisions: &[LogRevision]) -> Vec<String> {
+/// Semantic kind of a revision node in the TUI log DAG.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodeKind {
+    /// Current working-copy revision (`@`).
+    WorkingCopy,
+    /// Non-working-copy revision with unresolved conflicts (`×`).
+    Conflicted,
+    /// Non-working-copy, non-conflicted revision created by an agent run (`◆`).
+    Agent,
+    /// Regular human/device revision (`○`).
+    Regular,
+}
+
+/// One column cell in a rendered DAG graph prefix row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GraphCell {
+    /// The revision's own node glyph in `lane`.
+    Node {
+        lane: usize,
+        kind: NodeKind,
+        has_conflict: bool,
+    },
+    /// A vertical pass-through lane connector (`│`) in `lane`.
+    PassThrough { lane: usize },
+}
+
+/// Structured per-column graph prefix for a single revision row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphRow {
+    pub cells: Vec<GraphCell>,
+}
+
+/// Computes a structured per-column graph prefix for each revision row.
+pub fn render_graph_prefixes(revisions: &[LogRevision]) -> Vec<GraphRow> {
     let mut active_lanes: Vec<String> = Vec::new();
     let mut prefixes = Vec::with_capacity(revisions.len());
 
@@ -16,24 +48,29 @@ pub fn render_graph_prefixes(revisions: &[LogRevision]) -> Vec<String> {
             }
         };
 
-        let glyph = if rev.working_copy {
-            '@'
+        let kind = if rev.working_copy {
+            NodeKind::WorkingCopy
         } else if rev.has_conflict {
-            'x'
+            NodeKind::Conflicted
+        } else if rev.agent_run.is_some() {
+            NodeKind::Agent
         } else {
-            'o'
+            NodeKind::Regular
         };
 
-        let mut line = String::new();
+        let mut cells = Vec::with_capacity(active_lanes.len());
         for col in 0..active_lanes.len() {
             if col == lane {
-                line.push(glyph);
+                cells.push(GraphCell::Node {
+                    lane: col,
+                    kind,
+                    has_conflict: rev.has_conflict,
+                });
             } else {
-                line.push('│');
+                cells.push(GraphCell::PassThrough { lane: col });
             }
-            line.push(' ');
         }
-        prefixes.push(line);
+        prefixes.push(GraphRow { cells });
 
         let parents = if !rev.effective_parents.is_empty() {
             &rev.effective_parents
@@ -63,45 +100,4 @@ pub fn render_graph_prefixes(revisions: &[LogRevision]) -> Vec<String> {
     }
 
     prefixes
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn rev(id: &str, parents: &[&str], wc: bool, conflict: bool) -> LogRevision {
-        LogRevision {
-            change_id: format!("chg-{id}"),
-            revision: id.to_owned(),
-            parents: parents.iter().map(|s| (*s).to_owned()).collect(),
-            effective_parents: parents.iter().map(|s| (*s).to_owned()).collect(),
-            time: 0,
-            timestamp: String::new(),
-            signer: String::new(),
-            agent_run: None,
-            tag: None,
-            description: String::new(),
-            working_copy: wc,
-            has_conflict: conflict,
-            branches: Vec::new(),
-            remotes: Vec::new(),
-            tags: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn renders_linear_and_branching_graph_prefixes() {
-        let revs = vec![
-            rev("r3", &["r2", "r1"], true, false),
-            rev("r2", &["r0"], false, true),
-            rev("r1", &["r0"], false, false),
-            rev("r0", &[], false, false),
-        ];
-        let prefixes = render_graph_prefixes(&revs);
-        assert_eq!(prefixes.len(), 4);
-        assert!(prefixes[0].starts_with('@'));
-        assert!(prefixes[1].starts_with('x'));
-        assert!(prefixes[2].contains('o'));
-        assert!(prefixes[3].starts_with('o'));
-    }
 }

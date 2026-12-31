@@ -8,6 +8,11 @@
 
 use std::ops::Range;
 
+use pqvcs_kernel::chunk::open_file_from_encoded;
+use pqvcs_kernel::error::KernelError;
+use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::store::ObjectStore;
+
 use crate::wc::conflict::{
     detect_line_ending_bytes, LineEnding, MarkerSet, BASE_MARKER, CURRENT_MARKER, END_MARKER,
     MERGE_MARKERS, REBASE_MARKERS, UNDO_RUN_MARKERS,
@@ -83,6 +88,87 @@ pub fn is_utf8_text_prefix(prefix: &[u8], truncated: bool) -> bool {
         Ok(_) => true,
         Err(err) => truncated && err.error_len().is_none(),
     }
+}
+
+/// Loads three file objects (`ids`) as UTF-8 text in a single batched
+/// object-store pass, sniffing the leading [`MERGE_BINARY_SNIFF_LEN`] bytes of
+/// each file before draining any remaining chunks.
+///
+/// Duplicate [`ObjectId`] values in `ids` are deduplicated before calling
+/// [`ObjectStore::get_batch`] so each distinct root object (and any manifest
+/// chunks) is fetched at most once. Returns `Ok(None)` as soon as any file
+/// fails UTF-8 / binary text checks.
+pub fn load_text_merge_inputs(
+    store: &dyn ObjectStore,
+    ids: [&ObjectId; 3],
+) -> Result<Option<[Vec<u8>; 3]>, KernelError> {
+    let mut unique_ids: Vec<&ObjectId> = Vec::with_capacity(3);
+    let mut slot_to_unique = [0usize; 3];
+    let mut remaining_uses = [0usize; 3];
+    for (slot, id) in ids.into_iter().enumerate() {
+        let unique_idx = if let Some(pos) = unique_ids.iter().position(|&existing| existing == id) {
+            pos
+        } else {
+            let pos = unique_ids.len();
+            unique_ids.push(id);
+            pos
+        };
+        if let Some(target) = slot_to_unique.get_mut(slot) {
+            *target = unique_idx;
+        }
+        if let Some(count) = remaining_uses.get_mut(unique_idx) {
+            *count = count.saturating_add(1);
+        }
+    }
+
+    let encoded_batch = store.get_batch(&unique_ids)?;
+    if encoded_batch.len() != unique_ids.len() {
+        let missing = unique_ids.first().copied().unwrap_or(ids[0]).clone();
+        return Err(KernelError::Integrity(missing));
+    }
+
+    let mut readers = Vec::with_capacity(unique_ids.len());
+    for (&id, encoded) in unique_ids.iter().zip(encoded_batch) {
+        readers.push(open_file_from_encoded(store, id, encoded)?);
+    }
+
+    let mut buffers = Vec::with_capacity(readers.len());
+    for reader in &mut readers {
+        let prefix = reader.read_prefix(MERGE_BINARY_SNIFF_LEN)?;
+        let truncated = u64::try_from(prefix.len()).is_ok_and(|n| n < reader.total_length());
+        if !is_utf8_text_prefix(&prefix, truncated) {
+            return Ok(None);
+        }
+        buffers.push(prefix);
+    }
+
+    for (reader, buf) in readers.iter_mut().zip(&mut buffers) {
+        reader.read_remaining_into(buf)?;
+        if !is_utf8_text(buf) {
+            return Ok(None);
+        }
+    }
+
+    let mut take_slot = |slot: usize| -> Vec<u8> {
+        let unique_idx = slot_to_unique.get(slot).copied().unwrap_or(0);
+        let Some(buf) = buffers.get_mut(unique_idx) else {
+            return Vec::new();
+        };
+        let Some(uses) = remaining_uses.get_mut(unique_idx) else {
+            return buf.clone();
+        };
+        *uses = uses.saturating_sub(1);
+        if *uses == 0 {
+            std::mem::take(buf)
+        } else {
+            buf.clone()
+        }
+    };
+
+    let first = take_slot(0);
+    let second = take_slot(1);
+    let third = take_slot(2);
+    Ok(Some([first, second, third]))
 }
 
 /// Returns `true` when `bytes` appears to contain unresolved diff3 / conflict

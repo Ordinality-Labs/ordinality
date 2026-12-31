@@ -27,6 +27,7 @@ EXPORT_ACTION_JS = ROOT / "actions" / "export-gha-cache-env" / "index.js"
 PRUNE_SCRIPT = ROOT / "scripts" / "prune-gha-target-caches.py"
 CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
 CHECK_SH = ROOT / "scripts" / "check.sh"
+CHECK_PS1 = ROOT / "scripts" / "check.ps1"
 GRAPH_HELPER = ROOT / "scripts" / "ci-scope-graph.py"
 
 
@@ -153,12 +154,7 @@ esac
 
         empty_mode_env, empty_mode_out, _ = self._run_probe(
             '{"effective_cache_mode":"GitHub Actions","stats":{"compile_requests":0}}\n',
-            extra_env={
-                "SCCACHE_GHA_ENABLED": "true",
-                "SCCACHE_GHA_RW_MODE": "",
-                "ACTIONS_RESULTS_URL": "https://results.example.invalid/",
-                "ACTIONS_RUNTIME_TOKEN": "tok",
-            },
+            extra_env={"SCCACHE_GHA_ENABLED": "true", "SCCACHE_GHA_RW_MODE": "", "ACTIONS_RESULTS_URL": "https://results.example.invalid/", "ACTIONS_RUNTIME_TOKEN": "tok"},
         )
         self.assertEqual(empty_mode_out.get("enabled"), "true")
         self.assertEqual(empty_mode_env.get("SCCACHE_GHA_ENABLED"), "true")
@@ -168,10 +164,7 @@ esac
 
         self_hosted_env, self_hosted_out, _ = self._run_probe(
             '{"effective_cache_mode":"Local","stats":{"compile_requests":0}}\n',
-            extra_env={
-                "SCCACHE_GHA_ENABLED": "",
-                "SCCACHE_GHA_RW_MODE": "",
-            },
+            extra_env={"SCCACHE_GHA_ENABLED": "", "SCCACHE_GHA_RW_MODE": ""},
         )
         self.assertEqual(self_hosted_out.get("enabled"), "true")
         self.assertNotIn("SCCACHE_GHA_ENABLED", self_hosted_env)
@@ -184,19 +177,11 @@ esac
         github_env = self.tmp_root / "export_github_env"
         github_env.write_text("", encoding="utf-8")
         env = {
-            "PATH": os.environ.get("PATH", ""),
-            "GITHUB_ENV": str(github_env),
+            "PATH": os.environ.get("PATH", ""), "GITHUB_ENV": str(github_env),
             "ACTIONS_RESULTS_URL": "https://results.example.invalid/",
-            "ACTIONS_CACHE_SERVICE_V2": "true",
-            "ACTIONS_RUNTIME_TOKEN": "secret-runtime-token",
+            "ACTIONS_CACHE_SERVICE_V2": "true", "ACTIONS_RUNTIME_TOKEN": "secret-runtime-token",
         }
-        res = subprocess.run(
-            [shutil.which("node"), str(EXPORT_ACTION_JS)],
-            env=env,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
+        res = subprocess.run([shutil.which("node"), str(EXPORT_ACTION_JS)], env=env, capture_output=True, text=True, check=True)
         self.assertIn("::add-mask::secret-runtime-token", res.stdout)
         exported = parse_kv(github_env.read_text(encoding="utf-8"))
         self.assertEqual(exported.get("ACTIONS_RESULTS_URL"), "https://results.example.invalid/")
@@ -207,14 +192,29 @@ esac
     def test_windows_sccache_probe_fails_open_and_clears_wrapper(self) -> None:
         ps1_text = PROBE_PS1.read_text(encoding="utf-8")
         sh_text = PROBE_SCRIPT.read_text(encoding="utf-8")
-        self.assertIn("RUSTC_WRAPPER=", ps1_text)
-        self.assertIn("CARGO_BUILD_RUSTC_WRAPPER=", ps1_text)
-        self.assertIn("SCCACHE_GHA_ENABLED", ps1_text)
-        self.assertIn("SCCACHE_GHA_RW_MODE=", ps1_text)
-        self.assertIn("ACTIONS_RUNTIME_TOKEN", ps1_text)
+        for token in ("RUSTC_WRAPPER=", "CARGO_BUILD_RUSTC_WRAPPER=", "SCCACHE_GHA_ENABLED", "SCCACHE_GHA_RW_MODE=", "ACTIONS_RUNTIME_TOKEN"):
+            self.assertIn(token, ps1_text)
         for obsolete in ("SCCACHE_GHA_CACHE_FROM", "SCCACHE_GHA_CACHE_TO"):
             self.assertNotIn(obsolete, ps1_text)
             self.assertNotIn(obsolete, sh_text)
+
+    def test_windows_check_ps1_guards_cc_wrapping_under_gha_sccache(self) -> None:
+        ps1_text = CHECK_PS1.read_text(encoding="utf-8")
+        block_match = re.search(
+            r"if \(\$sccacheReady\) \{\n(.*?)\n\s*Write-Host \"==> using sccache\"",
+            ps1_text,
+            flags=re.DOTALL,
+        )
+        self.assertIsNotNone(block_match, "missing $sccacheReady setup block in scripts/check.ps1")
+        assert block_match is not None
+        block = block_match.group(1)
+        guard_line = 'if (($env:SCCACHE_GHA_ENABLED -ne "true") -and (-not $hadCc -or -not $hadAwsLcSysCc)) {'
+        self.assertIn("$env:RUSTC_WRAPPER = $sccacheExe", block)
+        self.assertIn(guard_line, block)
+        self.assertLess(block.index("$env:RUSTC_WRAPPER = $sccacheExe"), block.index(guard_line))
+        guarded = block.split(guard_line, 1)[1]
+        self.assertIn('$env:CC = "$sccacheToken $defaultCc"', guarded)
+        self.assertIn('$env:AWS_LC_SYS_CC = "$sccacheToken $defaultCc"', guarded)
 
 
 class SccacheGhaPruneAndWorkflowContractTest(unittest.TestCase):
@@ -299,7 +299,7 @@ cat "{caches_file.as_posix()}"
         env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
         # With --sccache-max-mib 10: 8004 expires by age, 8001 is evicted to fit 10 MiB (keeping 8002, 8003),
         # 8008 and 8009 are PR sccache/ entries deleted unconditionally, and tool caches 8005-8007 are protected.
-        cmd_base = [sys.executable, str(PRUNE_SCRIPT), "--repo", "Ordinality-Labs/ordinality", "--ref", "refs/heads/main", "--keep", "1", "--now", "2026-12-21T12:00:00Z"]
+        cmd_base = [sys.executable, str(PRUNE_SCRIPT), "--repo", "Ordinality-Labs/ordinality", "--ref", "refs/heads/main", "--keep", "1", "--delete-delay-ms", "0", "--now", "2026-12-21T12:00:00Z"]
         live = subprocess.run([*cmd_base, "--sccache-max-mib", "10"], env=env, capture_output=True, text=True, check=True)
         self.assertEqual(live.returncode, 0, live.stdout + live.stderr)
         deleted_ids = [line.strip() for line in deleted_log.read_text(encoding="utf-8").splitlines() if line.strip()]
@@ -328,12 +328,13 @@ cat "{caches_file.as_posix()}"
         self.assertEqual(text.count(expected_rw_expr), export_count)
         self.assertNotIn("runner.environment != 'github-hosted' && steps.sccache.outputs.enabled", text)
         self.assertEqual(text.count("run: sccache --show-stats"), export_count)
-        self.assertEqual(export_count, 23)
+        self.assertEqual(export_count, 24)
         target_cached_jobs = {
             "linux_build": ("Restore target cache", "target_cache"), "linux_e5": ("Restore target cache", "target_cache"), "linux_cli_smoke": ("Restore target cache", "target_cache"),
             "linux_secondary": ("Restore target cache", "target_cache"),
             "linux_sign_action": ("Restore pqvcs-sign target cache", "sign_target_cache"),
             "linux_verify_proof_action": ("Restore verify-proof target cache", "verify_proof_target_cache"),
+            "linux_verify_provenance_action": ("Restore verify-provenance target cache", "verify_provenance_target_cache"),
             "linux_sentry_sidecar": ("Restore sidecar target cache", "sidecar_target_cache"),
             "linux_ord_tui": ("Restore ord-tui target cache", "ord_tui_target_cache"),
             "linux_ord_mcp": ("Restore ord-mcp target cache", "ord_mcp_target_cache"),
@@ -384,20 +385,11 @@ cat "{caches_file.as_posix()}"
                     f"if: needs.windows_build.result != 'success' && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || steps.ord_cache.outputs.cache-hit != 'true') && "
                     f"(runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == '')"
                 )
-            elif job_name == "linux_verify_proof_action":
-                expected_export_if = (
-                    f"if: needs.scope.outputs.linux_rust != 'true' && "
-                    f"runner.environment == 'github-hosted' && steps.{cache_id}.outputs.cache-matched-key == ''"
-                )
-                expected_sccache_if = (
-                    f"if: needs.scope.outputs.linux_rust != 'true' && "
-                    f"(runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == '')"
-                )
-                self.assertLess(
-                    job_body.index("- name: Configure sccache"),
-                    job_body.index("- name: Restore source mtimes from verify-proof target cache"),
-                    "linux_verify_proof_action must configure sccache before restoring source mtimes",
-                )
+            elif job_name in ("linux_verify_proof_action", "linux_verify_provenance_action"):
+                expected_export_if = f"if: needs.scope.outputs.linux_rust != 'true' && runner.environment == 'github-hosted' && steps.{cache_id}.outputs.cache-matched-key == ''"
+                expected_sccache_if = f"if: needs.scope.outputs.linux_rust != 'true' && (runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == '')"
+                mtime_step = "- name: Restore source mtimes from " + ("verify-proof" if job_name == "linux_verify_proof_action" else "verify-provenance") + " target cache"
+                self.assertLess(job_body.index("- name: Configure sccache"), job_body.index(mtime_step), f"{job_name} must configure sccache before restoring source mtimes")
             elif job_name in ("linux_ord_tui", "linux_ord_mcp", "windows_ord_tui", "macos_ord_tui"):
                 cold_ord_expr = f"({ui_standalone_guards[job_name.split('_', 1)[0]]} && steps.ord_cache.outputs.cache-hit != 'true' && steps.target_cache.outputs.cache-matched-key == '')"
                 expected_export_if = f"if: runner.environment == 'github-hosted' && (steps.{cache_id}.outputs.cache-matched-key == '' || {cold_ord_expr})"
@@ -405,7 +397,7 @@ cat "{caches_file.as_posix()}"
                 self.assertLess(job_body.index("- name: Restore source mtimes from target cache"), job_body.index(f"- name: {restore_name}"), f"{job_name} must restore sidecar target cache after restoring target cache mtimes")
                 self.assertLess(job_body.index("- name: Configure sccache"), job_body.index("- name: Build ord CLI binary"), f"{job_name} must configure sccache before building ord CLI binary")
             elif job_name in ("linux_vscode_extension", "windows_vscode_extension", "macos_vscode_extension", "linux_e5", "linux_cli_smoke"):
-                prefix = ui_standalone_guards[job_name.split("_", 1)[0]] + {"linux_e5": " && needs.scope.outputs.binary_replay == 'true'", "linux_cli_smoke": " && needs.scope.outputs.cli_smoke == 'true'"}.get(job_name, "") + " && steps.ord_cache.outputs.cache-hit != 'true'"
+                prefix = ("((needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.cli_smoke == 'true') || (needs.scope.outputs.linux_rust == 'true' && needs.scope.outputs.linux_test_packages != 'workspace' && !contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-cli,')))" if job_name == "linux_cli_smoke" else ui_standalone_guards[job_name.split("_", 1)[0]] + {"linux_e5": " && needs.scope.outputs.binary_replay == 'true'"}.get(job_name, "")) + " && steps.ord_cache.outputs.cache-hit != 'true'"
                 expected_export_if = f"if: {prefix} && runner.environment == 'github-hosted' && steps.{cache_id}.outputs.cache-matched-key == ''"
                 expected_sccache_if = f"if: {prefix} && (runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == '')"
             else:
@@ -463,7 +455,7 @@ cat "{caches_file.as_posix()}"
         check_sh = CHECK_SH.read_text(encoding="utf-8")
         self.assertNotIn("prune_nextest_archive.py", check_sh)
         self.assertIn(
-            'cargo nextest archive --archive-file "$archive_file" --zstd-level 6 --locked --workspace "${ci_archive_exclude_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}',
+            'cargo nextest archive --archive-file "$archive_file" --zstd-level "$nextest_zstd_level" --locked "${ci_archive_pkg_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}',
             check_sh,
         )
         self.assertIn("ci_archive_target_args=(--tests)", check_sh)
@@ -823,11 +815,11 @@ cat "{caches_file.as_posix()}"
             ),
             (
                 ROOT / ".github" / "workflows" / "codeql.yml",
-                "python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --buildkit-max-mib 0",
+                'python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --expected-head "$EXPECTED_HEAD" --buildkit-max-mib 0',
             ),
             (
                 ROOT / ".github" / "workflows" / "bencher.yml",
-                "python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --buildkit-max-mib 0",
+                'python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --expected-head "$EXPECTED_HEAD" --buildkit-max-mib 0',
             ),
         ):
             self.assertIn(expected_cmd, workflow_path.read_text(encoding="utf-8"))
@@ -836,11 +828,6 @@ cat "{caches_file.as_posix()}"
         graph_mod = _load_ci_scope_graph_module()
         real_hash = graph_mod.compute_binary_closure_hash(ROOT, "pqvcs-cli")
         self.assertRegex(real_hash, r"^[0-9a-f]{64}$")
-        cli_real = subprocess.run(
-            [sys.executable, str(GRAPH_HELPER), "--repo-root", str(ROOT), "--binary-closure-hash", "pqvcs-cli"],
-            capture_output=True, text=True, check=True,
-        )
-        self.assertEqual(cli_real.stdout.strip(), real_hash)
         member_dir_to_pkg, closures = graph_mod.load_workspace_closures(
             ROOT, roots=("pqvcs-cli",), include_root_dev=False
         )
@@ -876,6 +863,11 @@ cat "{caches_file.as_posix()}"
 
             base = graph_mod.compute_binary_closure_hash(ws, "pqvcs-cli")
             self.assertRegex(base, r"^[0-9a-f]{64}$")
+            cli_ws = subprocess.run(
+                [sys.executable, str(GRAPH_HELPER), "--repo-root", str(ws), "--binary-closure-hash", "pqvcs-cli"],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertEqual(cli_ws.stdout.strip(), base)
 
             # Unrelated crate, dev-only dep, and out-of-closure embedded fixture must not change hash.
             (ws / "crates" / "pqvcs-unrelated" / "src" / "lib.rs").write_text("pub fn v() -> u32 { 2 }\n", encoding="utf-8")
@@ -951,22 +943,22 @@ cat "{caches_file.as_posix()}"
             if runs_on and "macos" in runs_on.group(1).lower():
                 macos_jobs[job_name] = job_body
 
+        def _restore_keys(body: str) -> list[str]:
+            step = re.search(r"^      - name: Restore target cache\n(.*?)(?=^      - |\Z)", body, flags=re.M | re.S)
+            return re.findall(r"rust-target-[^\s]+", step.group(1)) if step else []
         self.assertIn("macos_build", macos_jobs)
-        build_keys = re.findall(r"rust-target-[^\s]+", macos_jobs["macos_build"])
-        self.assertEqual(len(build_keys), 7, "macos_build must define primary key + 6 restore-keys")
+        build_keys = _restore_keys(macos_jobs["macos_build"])
+        self.assertEqual(len(build_keys), 9, "macos_build must define primary key + 8 restore-keys")
         self.assertTrue(all(k.startswith("rust-target-macosbuild-") for k in build_keys))
         self.assertIn("- name: Save target cache", macos_jobs["macos_build"])
-
         restore_only_consumers: set[str] = set()
         for job_name, job_body in macos_jobs.items():
-            keys = re.findall(r"rust-target-[^\s]+", job_body)
-            if not keys:
-                continue
+            keys = _restore_keys(job_body)
+            if not keys: continue
             with self.subTest(job=job_name):
                 self.assertFalse(any(k.startswith("rust-target-build-") for k in keys), f"{job_name} uses nonexistent rust-target-build-")
                 if "- name: Save target cache" not in job_body:
-                    restore_only_consumers.add(job_name)
-                    self.assertEqual(keys, build_keys, f"{job_name} keys must match macos_build rust-target-macosbuild- keys")
+                    restore_only_consumers.add(job_name); self.assertEqual(keys, build_keys, f"{job_name} keys must match macos_build rust-target-macosbuild- keys")
         self.assertEqual(restore_only_consumers, {"macos_pr_core_build", "macos_ord_tui", "macos_vscode_extension"})
 
 

@@ -580,3 +580,160 @@ fn many_disjoint_candidates_complete_without_hitting_tight_overlay_cap() {
         .iter()
         .all(|row| row.pair_class == Some(PairClass::CleanDisjoint)));
 }
+
+#[test]
+fn rehearse_never_creates_or_mutates_commit_graph_cache() {
+    use pqvcs_cli_core::commit_graph::CommitGraphCache;
+    use pqvcs_cli_core::keys::Signer;
+    use pqvcs_kernel::crypto::keys::KeyPair;
+    use pqvcs_kernel::history::{Change, ChangeId, View};
+    use pqvcs_kernel::record::op_type;
+
+    let tmp = TempRepo::new("ro-commit-graph");
+    let store = tmp.repo.store();
+    let hash = tmp.repo.config().hash;
+
+    let base_tree = put_tree(
+        store,
+        vec![file_entry(b"base.txt", put_file(store, hash, b"base\n"))],
+    );
+    let base_rev = store
+        .put(
+            &Change {
+                id: ChangeId([1u8; 16]),
+                parents: Vec::new(),
+                predecessors: Vec::new(),
+                tree: base_tree,
+                description: b"base".to_vec(),
+                time: 1,
+            }
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+
+    let a_tree = put_tree(
+        store,
+        vec![
+            file_entry(b"base.txt", put_file(store, hash, b"base\n")),
+            file_entry(b"a.txt", put_file(store, hash, b"a\n")),
+        ],
+    );
+    let a_rev = store
+        .put(
+            &Change {
+                id: ChangeId([2u8; 16]),
+                parents: vec![base_rev.clone()],
+                predecessors: Vec::new(),
+                tree: a_tree,
+                description: b"branch-a".to_vec(),
+                time: 2,
+            }
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+
+    let b_tree = put_tree(
+        store,
+        vec![
+            file_entry(b"base.txt", put_file(store, hash, b"base\n")),
+            file_entry(b"b.txt", put_file(store, hash, b"b\n")),
+        ],
+    );
+    let b_rev = store
+        .put(
+            &Change {
+                id: ChangeId([3u8; 16]),
+                parents: vec![base_rev.clone()],
+                predecessors: Vec::new(),
+                tree: b_tree,
+                description: b"branch-b".to_vec(),
+                time: 3,
+            }
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+
+    let (mut idx, _) = crate::ops::OpIndex::open(&tmp.repo).unwrap();
+    let device = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
+    let init_view = View::new(base_rev.clone(), Vec::new()).unwrap();
+    crate::ops::record(
+        &tmp.repo,
+        &mut idx,
+        &device,
+        op_type::INIT,
+        &init_view,
+        std::slice::from_ref(&base_rev),
+        None,
+    )
+    .unwrap();
+    let view = View::new(
+        base_rev.clone(),
+        vec![
+            (b"main".to_vec(), base_rev.clone()),
+            (b"feat-a".to_vec(), a_rev.clone()),
+            (b"feat-b".to_vec(), b_rev.clone()),
+        ],
+    )
+    .unwrap();
+    crate::ops::record(
+        &tmp.repo,
+        &mut idx,
+        &device,
+        op_type::BRANCH,
+        &view,
+        &[],
+        None,
+    )
+    .unwrap();
+
+    let cache_path = CommitGraphCache::path(&tmp.repo);
+    let _ = fs::remove_file(&cache_path);
+    assert!(!cache_path.exists());
+
+    let req = PairsRequest {
+        candidates: Request {
+            explicit: Vec::new(),
+            github: None,
+            forge_candidates: None,
+            limit: 16,
+        },
+        base: Some("main".to_owned()),
+        cap_bytes: DEFAULT_CAP_BYTES,
+    };
+
+    // 1. When `.ord/commit-graph.cache` is absent, `rehearse` must not create it.
+    let res1 = super::pairs::rehearse(&tmp.repo, &req).unwrap();
+    assert_eq!(res1.completion, Completion::Complete);
+    assert!(!res1.pairs.is_empty());
+    assert!(res1
+        .pairs
+        .iter()
+        .all(|pair| pair.class == PairClass::CleanDisjoint));
+    assert!(
+        !cache_path.exists(),
+        "read-only rehearse must not create .ord/commit-graph.cache"
+    );
+
+    // 2. When `.ord/commit-graph.cache` exists (partial: only base_rev indexed),
+    //    `rehearse` must ingest feat-a/feat-b in memory only and never mutate the file.
+    let mut partial = CommitGraphCache::new(tmp.repo.config().repository, hash);
+    partial.ingest_revisions(store, [&base_rev], None).unwrap();
+    partial.save(&tmp.repo);
+    let before_bytes = fs::read(&cache_path).unwrap();
+
+    let res2 = super::pairs::rehearse(&tmp.repo, &req).unwrap();
+    assert_eq!(res2.completion, Completion::Complete);
+    assert_eq!(res2.pairs.len(), res1.pairs.len());
+    assert!(res2
+        .pairs
+        .iter()
+        .all(|pair| pair.class == PairClass::CleanDisjoint));
+    let after_bytes = fs::read(&cache_path).unwrap();
+    assert_eq!(
+        before_bytes, after_bytes,
+        "read-only rehearse must not mutate .ord/commit-graph.cache"
+    );
+}

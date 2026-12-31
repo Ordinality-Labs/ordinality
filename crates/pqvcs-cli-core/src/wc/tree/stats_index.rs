@@ -560,6 +560,25 @@ impl TreeCache<'_> {
         self.stats.insert(id, merged);
     }
 
+    pub(in crate::wc) fn insert_stats(&mut self, id: ObjectId, stats: Option<TreeStats>) {
+        self.record_computed_stats(id, stats);
+    }
+
+    pub(in crate::wc) fn conflict_summary(
+        &mut self,
+        id: &ObjectId,
+    ) -> Option<SubtreeConflictSummary> {
+        self.conflict_summaries.get(id).copied()
+    }
+
+    pub(in crate::wc) fn insert_conflict_summary(
+        &mut self,
+        id: ObjectId,
+        summary: SubtreeConflictSummary,
+    ) {
+        self.record_conflict_summary(id, summary);
+    }
+
     /// Seeds this cache from `.ord/tree-stats.cache` for `repo`.
     pub fn load_local_stats(&mut self, repo: &Repo) {
         self.seed_stats_from_index(&TreeStatsIndex::load(repo));

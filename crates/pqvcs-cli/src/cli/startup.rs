@@ -157,7 +157,12 @@ impl StartupState {
             StartupPrefsMode::GlobalOnly => attach_global_only_preferences(ctx, None),
             StartupPrefsMode::Repository => {
                 let (ctx, repo_dir) = discover_and_attach(ctx);
-                match LayeredPreferences::load(repo_dir.as_deref()) {
+                let fallback_match_path =
+                    (!ctx.repo_dir().as_os_str().is_empty()).then_some(ctx.repo_dir());
+                match LayeredPreferences::load_with_match_path(
+                    repo_dir.as_deref(),
+                    fallback_match_path,
+                ) {
                     Ok(layered) => {
                         let ui_prefs = UiPreferences::from_layered(&layered);
                         let ctx = ctx.with_layered_preferences(repo_dir, layered);
@@ -199,9 +204,14 @@ fn attach_global_only_preferences(
     ctx: RunContext,
     cached_layered: Option<LayeredPreferences>,
 ) -> StartupUiContext {
+    let match_path = (!ctx.repo_dir().as_os_str().is_empty()).then(|| ctx.repo_dir().to_path_buf());
     if let Some(layered) = cached_layered {
-        let global_only =
-            LayeredPreferences::from_layers(layered.global().clone(), Preferences::new());
+        let global_only = LayeredPreferences::from_layers_with_context(
+            layered.global().clone(),
+            Preferences::new(),
+            match_path.as_deref(),
+            &[],
+        );
         let ui_prefs = UiPreferences::from_layered(&global_only);
         let ctx = if global_preferences_path().is_ok() {
             ctx.with_layered_preferences(None, global_only)
@@ -215,7 +225,12 @@ fn attach_global_only_preferences(
     }
     match global_preferences_path().and_then(|path| read_preferences_if_exists(&path)) {
         Ok(global) => {
-            let layered = LayeredPreferences::from_layers(global, Preferences::new());
+            let layered = LayeredPreferences::from_layers_with_context(
+                global,
+                Preferences::new(),
+                match_path.as_deref(),
+                &[],
+            );
             let ui_prefs = UiPreferences::from_layered(&layered);
             let ctx = ctx.with_layered_preferences(None, layered);
             StartupUiContext {

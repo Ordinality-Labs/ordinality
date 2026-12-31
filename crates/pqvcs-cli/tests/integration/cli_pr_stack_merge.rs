@@ -5,7 +5,6 @@
 #[cfg(unix)]
 mod unix_pr_stack_merge_tests {
     use std::collections::BTreeMap;
-    use std::ffi::OsStr;
     use std::path::Path;
     use std::sync::{Arc, Mutex};
 
@@ -13,18 +12,9 @@ mod unix_pr_stack_merge_tests {
         arg_value, json_escape, mock_forge_commands, ForgeCommandGuard, ForgeCommandOutput,
     };
     use pqvcs_cli_test_support::git::{
-        colocated_with_three_branch_stack_bare_origin, rewrite_origin_url,
-        run_ord_in_process_with_env,
+        colocated_with_three_branch_stack_bare_origin, rewrite_origin_url, run_ord_with_env,
     };
-    use pqvcs_cli_test_support::{stdout, OrdHarness};
-
-    fn run_ord_with_env(
-        ord: &OrdHarness,
-        args: &[&str],
-        extra_env: &[(&str, Option<&OsStr>)],
-    ) -> std::process::Output {
-        run_ord_in_process_with_env(ord, &ord.work(), args, extra_env)
-    }
+    use pqvcs_cli_test_support::stdout;
 
     #[derive(Clone)]
     struct PrState {

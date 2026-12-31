@@ -218,3 +218,143 @@ fn store_file_reader_window_parity_boundaries_non_send_and_non_sync() {
     );
     assert_eq!(read_file(&reader_store, &edit_id).unwrap(), edited);
 }
+
+#[test]
+fn reader_cdc_progressive_buffer_growth_stops_at_eof_for_small_streams() {
+    let params = ChunkerParams::default();
+    let config = CdcConfig::from_params(&params).unwrap();
+
+    // 64 KiB stream must stay at 64 KiB without doubling or allocating 9 MiB.
+    let small = filler(64 << 10);
+    let mut small_cdc = ReaderCdc::new(ShortReader::new(&small, 16 << 10), config);
+    let mut ranges = Vec::with_capacity(MAX_BATCH_CHUNKS);
+    let _ = small_cdc
+        .cut_window_ranges(MAX_BATCH_CHUNKS, WINDOW_MAX_BYTES, &mut ranges)
+        .unwrap();
+    assert!(
+        small_cdc.buffer_len() <= 64 << 10,
+        "64 KiB stream over-allocated buffer to {} bytes",
+        small_cdc.buffer_len()
+    );
+
+    // 1 MiB stream (CHUNK_THRESHOLD) must stay at 1 MiB without allocating 9 MiB.
+    let one_mib = filler(MIB);
+    let mut one_mib_cdc = ReaderCdc::new(ShortReader::new(&one_mib, 64 << 10), config);
+    ranges.clear();
+    let mut total_bytes = 0usize;
+    while let Some(buf) = one_mib_cdc
+        .cut_window_ranges(MAX_BATCH_CHUNKS, WINDOW_MAX_BYTES, &mut ranges)
+        .unwrap()
+    {
+        for &(offset, len) in &ranges {
+            total_bytes += buf[offset..offset + len].len();
+        }
+    }
+    assert_eq!(total_bytes, one_mib.len());
+    assert!(
+        one_mib_cdc.buffer_len() <= MIB,
+        "1 MiB stream over-allocated buffer to {} bytes",
+        one_mib_cdc.buffer_len()
+    );
+}
+
+#[test]
+fn store_file_reader_double_buffered_error_paths_cancel_in_flight_cleanly() {
+    struct FailAfterReader<'a> {
+        data: &'a [u8],
+        pos: usize,
+        fail_at: usize,
+    }
+
+    impl io::Read for FailAfterReader<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.pos >= self.fail_at {
+                return Err(io::Error::other("injected mid-stream read error"));
+            }
+            let remaining = (self.fail_at - self.pos).min(self.data.len() - self.pos);
+            let n = remaining.min(buf.len()).min(64 << 10);
+            buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+
+    struct FailOnFlushStore {
+        inner: MemoryStore,
+        fail_on_batch: usize,
+        batches: Cell<usize>,
+    }
+
+    impl ObjectStore for FailOnFlushStore {
+        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+            self.inner.put(encoded)
+        }
+
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            self.inner.get(id)
+        }
+
+        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+            self.inner.contains(id)
+        }
+
+        fn put_prepared_batch_reclaim(
+            &self,
+            objects: Vec<PreparedObject>,
+        ) -> Result<(Vec<ObjectId>, Vec<Vec<u8>>), KernelError> {
+            let n = self.batches.get() + 1;
+            self.batches.set(n);
+            if n == self.fail_on_batch {
+                return Err(KernelError::Io(io::Error::other(
+                    "injected store batch flush error",
+                )));
+            }
+            self.inner.put_prepared_batch_reclaim(objects)
+        }
+    }
+
+    let params = ChunkerParams::default();
+    // 20 MiB spans 3 windows (> 9 MiB) so an in-flight hashing job is active
+    // both during window 2 reads and during window 1 flush.
+    let data = filler(20 * MIB + 7_777);
+
+    // 1. io::Read error while window 1 is hashing in flight.
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let failing_reader = FailAfterReader {
+        data: &data,
+        pos: 0,
+        fail_at: 11 * MIB,
+    };
+    let err = store_file_reader(&store, HashAlgorithm::Sha384, failing_reader, &params)
+        .expect_err("mid-stream io::Read error must fail store_file_reader");
+    assert!(matches!(err, KernelError::Io(_)));
+
+    // 2. ObjectStore flush error while window 2 is hashing in flight.
+    let failing_store = FailOnFlushStore {
+        inner: MemoryStore::new(HashAlgorithm::Sha384),
+        fail_on_batch: 1,
+        batches: Cell::new(0),
+    };
+    let err = store_file_reader(
+        &failing_store,
+        HashAlgorithm::Sha384,
+        ShortReader::new(&data, 64 << 10),
+        &params,
+    )
+    .expect_err("store batch flush error must fail store_file_reader");
+    assert!(matches!(err, KernelError::Io(_)));
+
+    // 3. Subsequent valid multi-window call succeeds cleanly on the same global pool.
+    let ok_store = MemoryStore::new(HashAlgorithm::Sha384);
+    let ref_store = MemoryStore::new(HashAlgorithm::Sha384);
+    let expected = store_file(&ref_store, HashAlgorithm::Sha384, &data, &params).unwrap();
+    let (actual, len) = store_file_reader(
+        &ok_store,
+        HashAlgorithm::Sha384,
+        ShortReader::new(&data, 64 << 10),
+        &params,
+    )
+    .unwrap();
+    assert_eq!(actual, expected);
+    assert_eq!(len, data.len() as u64);
+}

@@ -60,7 +60,7 @@ pub(super) const DIR_FD_HEADROOM: u64 = 128;
 #[cfg(unix)]
 pub(super) const TARGET_NOFILE_SOFT_LIMIT: u64 = (MAX_DIR_FD_CACHE_CAP as u64) + DIR_FD_HEADROOM;
 
-mod probe;
+pub(super) mod probe;
 
 #[cfg(unix)]
 pub(in crate::wc::checkout) use self::probe::note_dir_fd_eviction;

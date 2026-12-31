@@ -227,8 +227,14 @@
         "title": "Ordinality: Inspect Revision Evolution Log"
       },
       {
+        "command": "ordinality.evologResetTarget",
+        "title": "Ordinality: Reset Evolution Log to Working Copy (@)",
+        "icon": "$(target)"
+      },
+      {
         "command": "ordinality.copyChangeId",
-        "title": "Ordinality: Copy Change ID"
+        "title": "Ordinality: Copy Change ID",
+        "icon": "$(copy)"
       },
       {
         "command": "ordinality.copyRevisionId",
@@ -620,6 +626,16 @@
           "group": "navigation"
         },
         {
+          "command": "ordinality.evologResetTarget",
+          "when": "view == ordinality.evolog",
+          "group": "navigation@1"
+        },
+        {
+          "command": "ordinality.refresh",
+          "when": "view == ordinality.evolog",
+          "group": "navigation@2"
+        },
+        {
           "command": "ordinality.refresh",
           "when": "view == ordinality.oplog",
           "group": "navigation"
@@ -732,6 +748,31 @@
           "group": "3_clipboard@1"
         },
         {
+          "command": "ordinality.switch",
+          "when": "view == ordinality.evolog && viewItem == evologEntry",
+          "group": "inline@1"
+        },
+        {
+          "command": "ordinality.copyRevisionId",
+          "when": "view == ordinality.evolog && viewItem == evologEntry",
+          "group": "inline@2"
+        },
+        {
+          "command": "ordinality.switch",
+          "when": "view == ordinality.evolog && viewItem == evologEntry",
+          "group": "1_navigation@1"
+        },
+        {
+          "command": "ordinality.copyRevisionId",
+          "when": "view == ordinality.evolog && viewItem == evologEntry",
+          "group": "3_clipboard@1"
+        },
+        {
+          "command": "ordinality.copyChangeId",
+          "when": "view == ordinality.evolog && viewItem == evologEntry",
+          "group": "3_clipboard@2"
+        },
+        {
           "command": "ordinality.prCheckout",
           "when": "view == ordinality.prs && (viewItem == prItem || viewItem == prItemDraft)",
           "group": "inline@1"
@@ -780,7 +821,7 @@
     "compile": "tsc -p ./",
     "compile:test": "tsc -p tsconfig.test.json",
     "watch": "tsc -watch -p ./",
-    "test": "npm run compile:test && node --test out-test/test/ordClient.test.js out-test/test/executablePathScope.test.js out-test/test/multiRootScm.test.js out-test/test/extensionRuntime.test.js out-test/test/scmWorkflows.test.js out-test/test/scmToastActions.test.js out-test/test/inlineBlameProvenance.test.js out-test/test/inlineBlameHover.test.js out-test/test/revisionCommands.test.js out-test/test/recoveryAndDialogs.test.js out-test/test/cliContracts.test.js out-test/test/scopedRefresh.test.js out-test/test/gitAndWorkflowParity.test.js out-test/test/remoteAndPr.test.js out-test/test/conflictCodeLens.test.js out-test/test/fileDecorationProvider.test.js out-test/test/logMenusAndPickers.test.js out-test/test/repoOwnershipEvologSwitch.test.js out-test/test/preconditionsAndWelcomeViews.test.js out-test/test/timelineAndHistory.test.js out-test/test/commitGraph.test.js",
+    "test": "npm run compile:test && node --test out-test/test/sharedHelpers.test.js out-test/test/ordClient.test.js out-test/test/executablePathScope.test.js out-test/test/multiRootScm.test.js out-test/test/extensionRuntime.test.js out-test/test/virtualDocumentErrors.test.js out-test/test/scmWorkflows.test.js out-test/test/scmToastActions.test.js out-test/test/inlineBlameProvenance.test.js out-test/test/inlineBlameHover.test.js out-test/test/revisionCommands.test.js out-test/test/recoveryAndDialogs.test.js out-test/test/cliContracts.test.js out-test/test/scopedRefresh.test.js out-test/test/gitAndWorkflowParity.test.js out-test/test/remoteAndPr.test.js out-test/test/conflictCodeLens.test.js out-test/test/multiSidedConflicts.test.js out-test/test/fileDecorationProvider.test.js out-test/test/logMenusAndPickers.test.js out-test/test/repoOwnershipEvologSwitch.test.js out-test/test/preconditionsAndWelcomeViews.test.js out-test/test/timelineAndHistory.test.js out-test/test/commitGraph.test.js out-test/test/commitGraphRefFilter.test.js out-test/test/commitGraphProviderSync.test.js out-test/test/commitGraphWebviewSync.test.js out-test/test/evologExpansionAndMenus.test.js",
     "package": "npm run compile && npx --no-install vsce package"
   },
   "devDependencies": {

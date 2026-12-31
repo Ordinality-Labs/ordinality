@@ -55,6 +55,36 @@ pub fn open_read_only(path: &Path) -> io::Result<File> {
     open(path, false)
 }
 
+/// Opens an existing regular file for reading without following symlinks or
+/// blocking on non-regular files such as FIFOs, returning both the opened
+/// [`File`] and the [`Metadata`] captured from the opened descriptor (`fstat`
+/// on Unix).
+pub fn open_read_only_with_metadata(path: &Path) -> io::Result<(File, Metadata)> {
+    open_with_metadata(path, false)
+}
+
+/// Opens an existing regular file named `name` relative to `dir_fd` for
+/// reading without following symlinks or blocking on non-regular files such as
+/// FIFOs, returning both the opened [`File`] and its post-open `fstat`
+/// [`Metadata`].
+#[cfg(unix)]
+pub fn open_read_only_at_with_metadata(
+    dir_fd: std::os::fd::BorrowedFd<'_>,
+    name: &std::ffi::OsStr,
+) -> io::Result<(File, Metadata)> {
+    use rustix::fs::{openat, Mode, OFlags};
+
+    let file = File::from(openat(
+        dir_fd,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
+    let metadata = file.metadata()?;
+    let is_regular = metadata.is_file();
+    require_regular(file, metadata, is_regular)
+}
+
 /// Reads an existing regular file up to `max_bytes` without following symlinks
 /// or blocking on non-regular files such as FIFOs.
 ///
@@ -93,33 +123,106 @@ pub fn read_bounded_from_file(
 
 #[doc(hidden)]
 pub fn read_bounded_from_reader<R: Read>(
-    reader: R,
+    mut reader: R,
     size_hint: Option<u64>,
     max_bytes: u64,
 ) -> io::Result<Option<Vec<u8>>> {
+    if size_hint.is_some_and(|len| len > max_bytes) {
+        return Ok(None);
+    }
     let mut data = Vec::new();
+    append_bounded_from_reader(
+        &mut reader,
+        &mut data,
+        size_hint,
+        max_bytes.saturating_add(1),
+    )?;
+    if u64::try_from(data.len()).is_ok_and(|len| len <= max_bytes) {
+        Ok(Some(data))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Appends up to `max_bytes` from `file` into `buf`, preallocating capacity
+/// from `size_hint` (plus one byte for the EOF probe) capped at `max_bytes`
+/// via `try_reserve_exact`.
+///
+/// Unlike [`read_bounded_from_file`], this does not reject files whose total
+/// length exceeds `max_bytes`, making it suitable for bounded prefix reads
+/// (e.g. shebang inspection) and staged reads (e.g. format-sniffing before
+/// reading the remainder of a larger file).
+///
+/// When `size_hint` is `None`, queries `file.metadata()` on a best-effort basis
+/// to size the reservation. Returns the number of bytes appended.
+pub fn append_bounded_from_file(
+    file: &mut File,
+    buf: &mut Vec<u8>,
+    size_hint: Option<u64>,
+    max_bytes: u64,
+) -> io::Result<usize> {
+    let hint = size_hint.or_else(|| file.metadata().ok().map(|meta| meta.len()));
+    append_bounded_from_reader(file, buf, hint, max_bytes)
+}
+
+#[doc(hidden)]
+pub fn append_bounded_from_reader<R: Read>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    size_hint: Option<u64>,
+    max_bytes: u64,
+) -> io::Result<usize> {
     if let Some(len) = size_hint {
-        if len > max_bytes {
-            return Ok(None);
-        }
-        let reserve_len = len.saturating_add(1).min(max_bytes.saturating_add(1));
+        let reserve_len = len.saturating_add(1).min(max_bytes);
         let cap = usize::try_from(reserve_len).map_err(|_| {
             io::Error::new(
                 io::ErrorKind::OutOfMemory,
                 "file length exceeds addressable memory",
             )
         })?;
-        data.try_reserve_exact(cap)
+        buf.try_reserve_exact(cap)
             .map_err(|e| io::Error::new(io::ErrorKind::OutOfMemory, e))?;
+        let start = buf.len();
+        let new_len = start.checked_add(cap).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::OutOfMemory,
+                "file length exceeds addressable memory",
+            )
+        })?;
+        buf.resize(new_len, 0);
+
+        let mut filled = 0usize;
+        let mut hit_eof = false;
+        while filled < cap {
+            let Some(dst) = buf.get_mut(start.saturating_add(filled)..new_len) else {
+                break;
+            };
+            match reader.read(dst) {
+                Ok(0) => {
+                    hit_eof = true;
+                    break;
+                }
+                Ok(n) => {
+                    filled = filled.saturating_add(n);
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => {
+                    buf.truncate(start.saturating_add(filled));
+                    return Err(e);
+                }
+            }
+        }
+        buf.truncate(start.saturating_add(filled));
+        let filled_u64 = u64::try_from(filled).unwrap_or(u64::MAX);
+        if hit_eof || filled_u64 >= max_bytes {
+            return Ok(filled);
+        }
+        // The file grew concurrently past `size_hint`: read the remaining budget up to `max_bytes`.
+        let remaining = max_bytes.saturating_sub(filled_u64);
+        let extra = reader.by_ref().take(remaining).read_to_end(buf)?;
+        return Ok(filled.saturating_add(extra));
     }
-    reader
-        .take(max_bytes.saturating_add(1))
-        .read_to_end(&mut data)?;
-    if u64::try_from(data.len()).is_ok_and(|len| len <= max_bytes) {
-        Ok(Some(data))
-    } else {
-        Ok(None)
-    }
+    reader.by_ref().take(max_bytes).read_to_end(buf)
 }
 
 fn read_bounded_inner(

@@ -456,11 +456,8 @@ pub fn diff_planned_entry(
             if content_differs
                 || !matches!(change, DiffChangeKind::Renamed | DiffChangeKind::Copied)
             {
-                let old_label = if before.is_none() {
-                    "/dev/null".to_owned()
-                } else {
-                    format!("a/{escaped_old}")
-                };
+                let old_label =
+                    before.map_or_else(|| "/dev/null".to_owned(), |_| format!("a/{escaped_old}"));
                 let new_label = if after.is_none() {
                     "/dev/null".to_owned()
                 } else {

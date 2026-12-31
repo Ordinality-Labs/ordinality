@@ -17,18 +17,24 @@ import {
   formatSwitchDryRunMessage,
   showMutationToast,
 } from "./dialogFormatting";
+import { showError } from "./errors";
 import { OrdinalityFileDecorationProvider } from "./fileDecorationProvider";
 import { registerWorkflowParityCommands } from "./gitCommands";
 import { registerHistoryUiProviders } from "./historyUiRegistration";
 import { InlineBlameController } from "./inlineBlame";
-import { OrdClient, OrdClientError } from "./ordClient";
+import { OrdClient } from "./ordClient";
 import { pickRevision } from "./pickers";
+import {
+  buildOpenDiffSpec,
+  inferChangeKindFromDecorations,
+} from "./providerHelpers";
 import {
   AgentRunTreeItem,
   AgentsTreeProvider,
   BLAME_SCHEME,
   CONFLICT_SCHEME,
   ConflictsTreeProvider,
+  EvologTreeItem,
   EvologTreeProvider,
   LogTreeItem,
   LogTreeProvider,
@@ -43,7 +49,10 @@ import { registerRecoveryCommands } from "./recoveryCommands";
 import { registerRemoteCommands } from "./remoteCommands";
 import {
   copyChangeId,
+  copyRevisionId,
+  createEvologResetTargetHandler,
   createInspectRevisionHandler,
+  resolveTreeItemSwitchTarget,
 } from "./revisionCommands";
 import { registerScmCommands } from "./scmCommands";
 import { WorkspaceManager } from "./workspaceManager";
@@ -67,16 +76,6 @@ function createClientForDir(repoDir: string): OrdClient | undefined {
   }
   const lockTimeout = config.get<string>("lockTimeout", "5s");
   return new OrdClient({ executablePath, repoDir, lockTimeout });
-}
-
-function showError(err: unknown): void {
-  const message =
-    err instanceof OrdClientError
-      ? err.formatForUser()
-      : err instanceof Error
-        ? err.message
-        : String(err);
-  void vscode.window.showErrorMessage(message);
 }
 
 function notifyMutation(msg: string, repoRoot: string, hasConflicts = false): void {
@@ -160,7 +159,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const contentProvider = new OrdinalityContentProvider(getClient);
   const statusProvider = new StatusTreeProvider(() => getClient(), getActiveRoot);
   const logProvider = new LogTreeProvider(getClient);
-  const evologProvider = new EvologTreeProvider(() => getClient(), getActiveRoot);
+  const evologProvider = new EvologTreeProvider(getClient, getActiveRoot);
   removeRepoEvolog = (repoRoot: string): void => evologProvider.removeRepo(repoRoot);
   const opLogProvider = new OpLogTreeProvider(() => getClient(), getActiveRoot);
   const conflictsProvider = new ConflictsTreeProvider(() => getClient(), getActiveRoot);
@@ -340,9 +339,10 @@ export function activate(context: vscode.ExtensionContext): void {
           relPath = repoRoot
             ? path.relative(repoRoot, absPath).split(path.sep).join("/")
             : path.basename(absPath);
-          if (!changeKind && absPathOrState.decorations?.strikeThrough) {
-            changeKind = "deleted";
-          }
+          changeKind = inferChangeKindFromDecorations(
+            changeKind,
+            absPathOrState.decorations
+          );
         } else {
           void vscode.window.showInformationMessage(
             "Select a changed file in the Ordinality view to open a diff."
@@ -350,27 +350,13 @@ export function activate(context: vscode.ExtensionContext): void {
           return;
         }
 
-        const query = repoRoot
-          ? `rev=@-&repo=${encodeURIComponent(repoRoot)}`
-          : "rev=@-";
-        const baseUri = vscode.Uri.from({
-          scheme: REV_SCHEME,
-          path: `/${relPath}`,
-          query,
-        });
-        const isDeleted = changeKind === "deleted";
-        const workingUri = isDeleted
-          ? vscode.Uri.from({
-              scheme: REV_SCHEME,
-              path: `/${relPath}`,
-              query: repoRoot
-                ? `empty=1&repo=${encodeURIComponent(repoRoot)}`
-                : "empty=1",
-            })
-          : vscode.Uri.file(absPath);
-        const title = isDeleted
-          ? `${relPath} (@- ↔ Deleted)`
-          : `${relPath} (@- ↔ Working Copy)`;
+        const { baseUri, workingUri, title } = buildOpenDiffSpec(
+          REV_SCHEME,
+          absPath,
+          relPath,
+          repoRoot,
+          changeKind
+        );
         await vscode.commands.executeCommand(
           "vscode.diff",
           baseUri,
@@ -385,25 +371,11 @@ export function activate(context: vscode.ExtensionContext): void {
       createInspectRevisionHandler(evologProvider, getActiveRoot)
     ),
     vscode.commands.registerCommand(
-      "ordinality.copyChangeId",
-      copyChangeId
+      "ordinality.evologResetTarget",
+      createEvologResetTargetHandler(evologProvider, getActiveRoot)
     ),
-
-    vscode.commands.registerCommand(
-      "ordinality.copyRevisionId",
-      async (item?: LogTreeItem) => {
-        if (!item?.revision) {
-          void vscode.window.showInformationMessage(
-            "Select a revision in the Ordinality Revision Log to copy its revision ID."
-          );
-          return;
-        }
-        await vscode.env.clipboard.writeText(item.revision.revision);
-        void vscode.window.showInformationMessage(
-          `Copied revision ID ${item.revision.revision.slice(0, 12)} to clipboard.`
-        );
-      }
-    ),
+    vscode.commands.registerCommand("ordinality.copyChangeId", copyChangeId),
+    vscode.commands.registerCommand("ordinality.copyRevisionId", copyRevisionId),
 
     vscode.commands.registerCommand("ordinality.blameActiveFile", async () => {
       if (!vscode.workspace.isTrusted) {
@@ -610,18 +582,22 @@ export function activate(context: vscode.ExtensionContext): void {
 
     vscode.commands.registerCommand(
       "ordinality.switch",
-      async (target?: string | vscode.SourceControl | LogTreeItem) => {
+      async (
+        target?: string | vscode.SourceControl | LogTreeItem | EvologTreeItem
+      ) => {
         const resolved = await resolveRepoClient(target);
         if (!resolved) {
           return;
         }
         const { repoRoot, client } = resolved;
         try {
-          if (target instanceof LogTreeItem) {
-            const branch = target.revision.branches[0];
-            const switchTarget = branch || target.revision.revision;
-            const switched = await performGuardedSwitch(client, repoRoot, switchTarget, {
-              detach: !branch,
+          if (target instanceof LogTreeItem || target instanceof EvologTreeItem) {
+            const switchSpec = resolveTreeItemSwitchTarget(target);
+            if (!switchSpec) {
+              return;
+            }
+            const switched = await performGuardedSwitch(client, repoRoot, switchSpec.target, {
+              detach: switchSpec.detach,
             });
             if (switched) {
               refreshRepositoryMutation(repoRoot);

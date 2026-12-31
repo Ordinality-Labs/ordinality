@@ -47,7 +47,9 @@ use crate::json_util::{count_u64, shape};
 use crate::portable_inventory_guard::{
     check_export_inventory_value_budget, precheck_export_inventory_budget,
 };
-use crate::strict_json::{exact_keys, lowercase_hex_field, parse_strict_json};
+use crate::strict_json::{
+    decode_lowercase_hex, exact_keys, lowercase_hex_field, parse_strict_json,
+};
 use crate::AdapterError;
 
 /// Schema identifier for the portable policy-binding contract.
@@ -243,19 +245,8 @@ fn nullable_hex(value: &Value, path: &str, key: &str) -> Result<Option<Vec<u8>>,
     match value.get(key) {
         Some(Value::Null) => Ok(None),
         Some(Value::String(text)) => {
-            if text.is_empty()
-                || text.len() % 2 != 0
-                || !text
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-            {
-                return Err(shape(
-                    path,
-                    format!("field {key} is not lowercase even hex"),
-                ));
-            }
-            let bytes = hex::decode(text)
-                .map_err(|error| shape(path, format!("invalid hex field {key}: {error}")))?;
+            let bytes = decode_lowercase_hex(text)
+                .ok_or_else(|| shape(path, format!("field {key} is not lowercase even hex")))?;
             if bytes.len() > MAX_IDENTIFIER_BYTES {
                 return Err(shape(
                     path,
@@ -310,17 +301,12 @@ fn digest_list(
         let text = item
             .as_str()
             .ok_or_else(|| shape(&item_path, "expected hex digest string"))?;
-        if text.len() != DIGEST48_HEX_LEN
-            || !text
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        {
+        if text.len() != DIGEST48_HEX_LEN {
             return Err(shape(&item_path, "expected SHA-384 lowercase hex digest"));
         }
-        out.push(array48(
-            hex::decode(text).map_err(|error| shape(&item_path, error))?,
-            &item_path,
-        )?);
+        let bytes = decode_lowercase_hex(text)
+            .ok_or_else(|| shape(&item_path, "expected SHA-384 lowercase hex digest"))?;
+        out.push(array48(bytes, &item_path)?);
     }
     if out.windows(2).any(|pair| pair[0] >= pair[1]) {
         return Err(shape(

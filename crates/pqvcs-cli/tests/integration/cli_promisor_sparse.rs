@@ -7,9 +7,9 @@ use std::path::Path;
 use std::process::Command;
 
 use pqvcs_cli_test_support::git::{
-    disable_git_maintenance_at, git_executable, ok_ord_in_process, run_ord_in_process,
+    git_executable, ok_ord_in_process, promisor_sparse_remote, run_ord_in_process,
 };
-use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
+use pqvcs_cli_test_support::{stderr, stdout};
 
 fn run_git(dir: &Path, args: &[&str]) {
     let out = Command::new(git_executable())
@@ -48,97 +48,28 @@ fn git_blob_missing(repo_dir: &Path, rev: &str, blob_oid: &str) -> bool {
         .any(|line| line.starts_with('?') && line.contains(blob_oid))
 }
 
+fn extract_first_rev(json: &str) -> String {
+    let marker = "\"revision\":\"";
+    let start = json.find(marker).expect("revision field") + marker.len();
+    let end = json[start..].find('"').expect("closing quote");
+    json[start..start + end].to_owned()
+}
+
 #[test]
-fn promisor_switch_keeps_working_copy_clean_and_skips_new_out_of_cone_fetches() {
-    let ord = OrdHarness::shared("promisor-switch-clean");
-    fs::write(
-        ord.dir().join(".gitconfig"),
-        "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[core]\n\tautocrlf = false\n",
-    )
-    .unwrap();
-    let scratch = ord.work().parent().unwrap().to_path_buf();
-    let bare = scratch.join("upstream-switch.git");
-    let seed = scratch.join("seed-switch");
-    let dest = scratch.join("cloned-switch");
-    fs::create_dir_all(&bare).unwrap();
-    fs::create_dir_all(&seed).unwrap();
-
-    run_git(
-        &bare,
-        &["init", "--bare", "--quiet", "--template=", "-b", "main"],
-    );
-    disable_git_maintenance_at(&bare);
-    run_git(&bare, &["config", "uploadpack.allowFilter", "true"]);
-    run_git(&bare, &["config", "uploadpack.allowAnySHA1InWant", "true"]);
-
-    run_git(&seed, &["init", "--quiet", "--template=", "-b", "main"]);
-    disable_git_maintenance_at(&seed);
-    run_git(&seed, &["config", "core.autocrlf", "false"]);
-    run_git(&seed, &["config", "user.name", "Test"]);
-    run_git(&seed, &["config", "user.email", "test@example.com"]);
-
-    fs::write(seed.join("README.md"), b"root\n").unwrap();
-    fs::create_dir_all(seed.join("dir-a")).unwrap();
-    fs::write(seed.join("dir-a/a.txt"), b"alpha-main\n").unwrap();
-    fs::create_dir_all(seed.join("dir-b")).unwrap();
-    fs::write(seed.join("dir-b/b.txt"), b"beta-main\n").unwrap();
-    run_git(&seed, &["add", "."]);
-    run_git(&seed, &["commit", "-q", "-m", "main initial"]);
-    run_git(&seed, &["remote", "add", "origin", bare.to_str().unwrap()]);
-    run_git(&seed, &["push", "-q", "-u", "origin", "main"]);
-
-    // feature-a adds a new in-cone file and a brand-new out-of-cone file.
-    run_git(&seed, &["checkout", "-q", "-b", "feature-a"]);
-    fs::write(seed.join("dir-a/fa.txt"), b"alpha-feature-a\n").unwrap();
-    fs::write(seed.join("dir-b/new-out-a.txt"), b"out-of-cone-a\n").unwrap();
-    run_git(&seed, &["add", "."]);
-    run_git(&seed, &["commit", "-q", "-m", "feature-a commit"]);
-    let out_a_oid = git_stdout(&seed, &["rev-parse", "HEAD:dir-b/new-out-a.txt"])
+fn promisor_switch_hydrates_in_cone_and_falls_back_offline() {
+    let (ord, _bare, seed) = promisor_sparse_remote("promisor-switch-offline");
+    let dest = ord.work();
+    let out_a_oid = git_stdout(&seed, &["rev-parse", "feature-a:dir-b/new-out-a.txt"])
         .trim()
         .to_owned();
-    run_git(&seed, &["push", "-q", "origin", "feature-a"]);
-
-    // feature-b modifies an in-cone file and adds another new out-of-cone file.
-    run_git(&seed, &["checkout", "-q", "-b", "feature-b", "main"]);
-    fs::write(seed.join("dir-a/a.txt"), b"alpha-feature-b\n").unwrap();
-    fs::write(seed.join("dir-b/new-out-b.txt"), b"out-of-cone-b\n").unwrap();
-    run_git(&seed, &["add", "."]);
-    run_git(&seed, &["commit", "-q", "-m", "feature-b commit"]);
-    let out_b_oid = git_stdout(&seed, &["rev-parse", "HEAD:dir-b/new-out-b.txt"])
-        .trim()
-        .to_owned();
-    run_git(&seed, &["push", "-q", "origin", "feature-b"]);
-
-    let remote_url = format!("file://{}", bare.display());
-    ok_ord_in_process(
-        &ord,
-        &[
-            "clone",
-            "--filter=blob:none",
-            "--sparse",
-            &remote_url,
-            dest.to_str().unwrap(),
-        ],
-    );
-    disable_git_maintenance_at(&dest);
-    let dest_str = dest.to_str().unwrap();
-
-    ok_ord_in_process(&ord, &["-C", dest_str, "git", "sparse", "set", "dir-a"]);
-    run_git(&dest, &["branch", "feature-a", "origin/feature-a"]);
-    run_git(&dest, &["branch", "feature-b", "origin/feature-b"]);
-    ok_ord_in_process(&ord, &["-C", dest_str, "git", "sync"]);
 
     let fa_rev_before = stdout(&ok_ord_in_process(
         &ord,
-        &["-C", dest_str, "log", "-r", "feature-a", "--json"],
-    ));
-    let fb_rev_before = stdout(&ok_ord_in_process(
-        &ord,
-        &["-C", dest_str, "log", "-r", "feature-b", "--json"],
+        &["log", "-r", "feature-a", "--json"],
     ));
 
     // Switch to feature-a: hydrates in-cone files, skips new out-of-cone blob.
-    ok_ord_in_process(&ord, &["-C", dest_str, "switch", "feature-a"]);
+    ok_ord_in_process(&ord, &["switch", "feature-a"]);
     assert!(dest.join("dir-a/fa.txt").is_file());
     assert!(!dest.join("dir-b/new-out-a.txt").exists());
     assert!(
@@ -151,31 +82,20 @@ fn promisor_switch_keeps_working_copy_clean_and_skips_new_out_of_cone_fetches() 
     );
 
     // Status, diff --name-only, diff --name-status, and save must all see a clean WC.
-    let status_json = stdout(&ok_ord_in_process(
-        &ord,
-        &["-C", dest_str, "status", "--json"],
-    ));
+    let status_json = stdout(&ok_ord_in_process(&ord, &["status", "--json"]));
     assert!(
         status_json.contains("\"changes\":[]"),
         "expected clean status after switch, got: {status_json}"
     );
     assert_eq!(
-        stdout(&ok_ord_in_process(
-            &ord,
-            &["-C", dest_str, "diff", "--name-only"]
-        ))
-        .trim(),
+        stdout(&ok_ord_in_process(&ord, &["diff", "--name-only"])).trim(),
         ""
     );
     assert_eq!(
-        stdout(&ok_ord_in_process(
-            &ord,
-            &["-C", dest_str, "diff", "--name-status"]
-        ))
-        .trim(),
+        stdout(&ok_ord_in_process(&ord, &["diff", "--name-status"])).trim(),
         ""
     );
-    let save_noop = run_ord_in_process(&ord, &["-C", dest_str, "save", "-m", "noop"]);
+    let save_noop = run_ord_in_process(&ord, &["save", "-m", "noop"]);
     assert!(
         !save_noop.status.success(),
         "save on unedited hydrated WC must return NothingToSave"
@@ -189,7 +109,7 @@ fn promisor_switch_keeps_working_copy_clean_and_skips_new_out_of_cone_fetches() 
     );
 
     // Delete hydration cache AND break remote URL to verify local-only fallback
-    // without any network fetches (Requirement 6).
+    // without any network fetches.
     fs::remove_file(dest.join(".ord/git/promisor-hydration")).unwrap();
     run_git(
         &dest,
@@ -200,28 +120,46 @@ fn promisor_switch_keeps_working_copy_clean_and_skips_new_out_of_cone_fetches() 
             "file:///nonexistent-offline-remote.git",
         ],
     );
-    let status_fallback = stdout(&ok_ord_in_process(
-        &ord,
-        &["-C", dest_str, "status", "--json"],
-    ));
+    let status_fallback = stdout(&ok_ord_in_process(&ord, &["status", "--json"]));
     assert!(
         status_fallback.contains("\"changes\":[]"),
         "expected clean status via local fallback without cache, got: {status_fallback}"
     );
     assert_eq!(
-        stdout(&ok_ord_in_process(
-            &ord,
-            &["-C", dest_str, "diff", "--name-only"]
-        ))
-        .trim(),
+        stdout(&ok_ord_in_process(&ord, &["diff", "--name-only"])).trim(),
         ""
     );
-    let save_fallback = run_ord_in_process(&ord, &["-C", dest_str, "save", "-m", "noop2"]);
+    let save_fallback = run_ord_in_process(&ord, &["save", "-m", "noop2"]);
     assert!(!save_fallback.status.success());
 
-    // Restore remote URL and immediately switch to feature-b without --carry or --discard.
-    run_git(&dest, &["remote", "set-url", "origin", &remote_url]);
-    ok_ord_in_process(&ord, &["-C", dest_str, "switch", "feature-b"]);
+    // Existing commit ObjectIds and mappings remain identical before and after hydration.
+    let fa_rev_after = stdout(&ok_ord_in_process(
+        &ord,
+        &["log", "-r", "feature-a", "--json"],
+    ));
+    assert_eq!(fa_rev_before, fa_rev_after);
+}
+
+#[test]
+fn promisor_switch_between_branches_and_edit_save_keeps_revisions() {
+    let (ord, _bare, seed) = promisor_sparse_remote("promisor-switch-edit-save");
+    let dest = ord.work();
+    let out_b_oid = git_stdout(&seed, &["rev-parse", "feature-b:dir-b/new-out-b.txt"])
+        .trim()
+        .to_owned();
+
+    let fa_rev_before = stdout(&ok_ord_in_process(
+        &ord,
+        &["log", "-r", "feature-a", "--json"],
+    ));
+    let fb_rev_before = stdout(&ok_ord_in_process(
+        &ord,
+        &["log", "-r", "feature-b", "--json"],
+    ));
+
+    // Switch to feature-a and immediately switch to feature-b without --carry or --discard.
+    ok_ord_in_process(&ord, &["switch", "feature-a"]);
+    ok_ord_in_process(&ord, &["switch", "feature-b"]);
     assert_eq!(
         fs::read_to_string(dest.join("dir-a/a.txt")).unwrap(),
         "alpha-feature-b\n"
@@ -235,16 +173,12 @@ fn promisor_switch_keeps_working_copy_clean_and_skips_new_out_of_cone_fetches() 
     // Edit one hydrated file and verify status, diff, and save only report that file.
     fs::write(dest.join("dir-a/a.txt"), b"alpha-feature-b-edited\n").unwrap();
     assert_eq!(
-        stdout(&ok_ord_in_process(
-            &ord,
-            &["-C", dest_str, "diff", "--name-only"]
-        ))
-        .trim(),
+        stdout(&ok_ord_in_process(&ord, &["diff", "--name-only"])).trim(),
         "dir-a/a.txt"
     );
     let save_one = stdout(&ok_ord_in_process(
         &ord,
-        &["-C", dest_str, "save", "-m", "edit one hydrated file"],
+        &["save", "-m", "edit one hydrated file"],
     ));
     assert!(
         save_one.contains("0 added, 1 modified, 0 deleted"),
@@ -254,19 +188,13 @@ fn promisor_switch_keeps_working_copy_clean_and_skips_new_out_of_cone_fetches() 
     // Existing commit ObjectIds and mappings remain identical before and after hydration.
     let fa_rev_after = stdout(&ok_ord_in_process(
         &ord,
-        &["-C", dest_str, "log", "-r", "feature-a", "--json"],
+        &["log", "-r", "feature-a", "--json"],
     ));
     assert_eq!(fa_rev_before, fa_rev_after);
     let fb_parent_after = stdout(&ok_ord_in_process(
         &ord,
-        &["-C", dest_str, "log", "-r", "feature-b-", "--json"],
+        &["log", "-r", "feature-b-", "--json"],
     ));
-    let extract_first_rev = |json: &str| -> String {
-        let marker = "\"revision\":\"";
-        let start = json.find(marker).expect("revision field") + marker.len();
-        let end = json[start..].find('"').expect("closing quote");
-        json[start..start + end].to_owned()
-    };
     assert_eq!(
         extract_first_rev(&fb_rev_before),
         extract_first_rev(&fb_parent_after)
@@ -274,58 +202,9 @@ fn promisor_switch_keeps_working_copy_clean_and_skips_new_out_of_cone_fetches() 
 }
 
 #[test]
-fn promisor_fast_forward_pull_respects_cone_and_non_cone_sparse_rules() {
-    let ord = OrdHarness::shared("promisor-pull-sparse");
-    fs::write(
-        ord.dir().join(".gitconfig"),
-        "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[core]\n\tautocrlf = false\n",
-    )
-    .unwrap();
-    let scratch = ord.work().parent().unwrap().to_path_buf();
-    let bare = scratch.join("upstream-pull.git");
-    let seed = scratch.join("seed-pull");
-    let dest = scratch.join("cloned-pull");
-    fs::create_dir_all(&bare).unwrap();
-    fs::create_dir_all(&seed).unwrap();
-
-    run_git(
-        &bare,
-        &["init", "--bare", "--quiet", "--template=", "-b", "main"],
-    );
-    disable_git_maintenance_at(&bare);
-    run_git(&bare, &["config", "uploadpack.allowFilter", "true"]);
-    run_git(&bare, &["config", "uploadpack.allowAnySHA1InWant", "true"]);
-
-    run_git(&seed, &["init", "--quiet", "--template=", "-b", "main"]);
-    disable_git_maintenance_at(&seed);
-    run_git(&seed, &["config", "core.autocrlf", "false"]);
-    run_git(&seed, &["config", "user.name", "Test"]);
-    run_git(&seed, &["config", "user.email", "test@example.com"]);
-
-    fs::write(seed.join("README.md"), b"root\n").unwrap();
-    fs::create_dir_all(seed.join("dir-a")).unwrap();
-    fs::write(seed.join("dir-a/a.txt"), b"alpha-1\n").unwrap();
-    fs::create_dir_all(seed.join("dir-b")).unwrap();
-    fs::write(seed.join("dir-b/b.txt"), b"beta-1\n").unwrap();
-    run_git(&seed, &["add", "."]);
-    run_git(&seed, &["commit", "-q", "-m", "initial"]);
-    run_git(&seed, &["remote", "add", "origin", bare.to_str().unwrap()]);
-    run_git(&seed, &["push", "-q", "-u", "origin", "main"]);
-
-    let remote_url = format!("file://{}", bare.display());
-    ok_ord_in_process(
-        &ord,
-        &[
-            "clone",
-            "--filter=blob:none",
-            "--sparse",
-            &remote_url,
-            dest.to_str().unwrap(),
-        ],
-    );
-    disable_git_maintenance_at(&dest);
-    let dest_str = dest.to_str().unwrap();
-    ok_ord_in_process(&ord, &["-C", dest_str, "git", "sparse", "set", "dir-a"]);
+fn promisor_fast_forward_pull_respects_cone_sparse_rules() {
+    let (ord, _bare, seed) = promisor_sparse_remote("promisor-pull-cone");
+    let dest = ord.work();
 
     // Upstream commit adds both an in-cone file and a new out-of-cone file.
     fs::write(seed.join("dir-a/in-cone-2.txt"), b"in-cone-2\n").unwrap();
@@ -338,23 +217,26 @@ fn promisor_fast_forward_pull_respects_cone_and_non_cone_sparse_rules() {
     run_git(&seed, &["push", "-q", "origin", "main"]);
 
     // Fast-forward `ord pull` must hydrate in-cone only and keep WC clean.
-    ok_ord_in_process(&ord, &["-C", dest_str, "pull"]);
+    ok_ord_in_process(&ord, &["pull"]);
     assert!(dest.join("dir-a/in-cone-2.txt").is_file());
     assert!(!dest.join("dir-b/out-cone-2.txt").exists());
     assert!(
         git_blob_missing(&dest, "HEAD", &out_cone_oid),
         "new out-of-cone blob {out_cone_oid} must remain unfetched after pull"
     );
-    let status_json = stdout(&ok_ord_in_process(
-        &ord,
-        &["-C", dest_str, "status", "--json"],
-    ));
+    let status_json = stdout(&ok_ord_in_process(&ord, &["status", "--json"]));
     assert!(
         status_json.contains("\"changes\":[]"),
         "expected clean status after fast-forward pull, got: {status_json}"
     );
-    let save_noop = run_ord_in_process(&ord, &["-C", dest_str, "save", "-m", "noop"]);
+    let save_noop = run_ord_in_process(&ord, &["save", "-m", "noop"]);
     assert!(!save_noop.status.success());
+}
+
+#[test]
+fn promisor_fast_forward_pull_respects_non_cone_sparse_rules() {
+    let (ord, _bare, seed) = promisor_sparse_remote("promisor-pull-non-cone");
+    let dest = ord.work();
 
     // Switch to non-cone sparse checkout with an explicit negation inside dir-a.
     run_git(
@@ -368,7 +250,7 @@ fn promisor_fast_forward_pull_respects_cone_and_non_cone_sparse_rules() {
             "!/dir-a/excluded.txt",
         ],
     );
-    ok_ord_in_process(&ord, &["-C", dest_str, "git", "sync"]);
+    ok_ord_in_process(&ord, &["git", "sync"]);
 
     fs::write(seed.join("dir-a/included-nc.txt"), b"included-nc\n").unwrap();
     fs::write(seed.join("dir-a/excluded.txt"), b"excluded-nc\n").unwrap();
@@ -383,7 +265,7 @@ fn promisor_fast_forward_pull_respects_cone_and_non_cone_sparse_rules() {
         .to_owned();
     run_git(&seed, &["push", "-q", "origin", "main"]);
 
-    ok_ord_in_process(&ord, &["-C", dest_str, "pull"]);
+    ok_ord_in_process(&ord, &["pull"]);
     assert!(dest.join("dir-a/included-nc.txt").is_file());
     assert!(!dest.join("dir-a/excluded.txt").exists());
     assert!(!dest.join("dir-b/out-nc.txt").exists());
@@ -395,10 +277,7 @@ fn promisor_fast_forward_pull_respects_cone_and_non_cone_sparse_rules() {
         git_blob_missing(&dest, "HEAD", &out_nc_oid),
         "out-of-cone blob {out_nc_oid} must not be fetched"
     );
-    let status_nc = stdout(&ok_ord_in_process(
-        &ord,
-        &["-C", dest_str, "status", "--json"],
-    ));
+    let status_nc = stdout(&ok_ord_in_process(&ord, &["status", "--json"]));
     assert!(
         status_nc.contains("\"changes\":[]"),
         "expected clean status after non-cone pull, got: {status_nc}"

@@ -11,17 +11,7 @@ use pqvcs_kernel::object::Blob;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel_store::pack::{write_v1_pack, write_v2_pack};
 
-use pqvcs_cli_test_support::OrdHarness;
-
-fn assert_ok(out: &std::process::Output, label: &str) {
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{label} failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
-    );
-}
+use pqvcs_cli_test_support::{assert_ok, OrdHarness};
 
 fn count_pack_pairs(repo_root: &Path) -> (usize, usize) {
     let packs_dir = repo_root.join(".ord/objects/packs");

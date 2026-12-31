@@ -14,12 +14,23 @@ pub const MOUSE_WHEEL_LINES: u16 = 3;
 /// Maximum interval between two left clicks on the same item to count as a double-click.
 pub const DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(400);
 
+/// Frame-cached visual scroll ceiling for a pane, tagged with the view state it was measured for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CachedPaneScrollBound {
+    pub(crate) tab: Tab,
+    pub(crate) wrap_code: bool,
+    pub(crate) logical_lines: usize,
+    pub(crate) max_scroll: u16,
+}
+
 /// Frame-cached screen regions populated during [`crate::ui::draw`] for accurate hit-testing.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct LayoutCache {
     pub(crate) tab_rects: Vec<(Tab, Rect)>,
     pub(crate) left_pane: Option<Rect>,
     pub(crate) right_pane: Option<Rect>,
+    pub(crate) left_pane_max_scroll: Option<CachedPaneScrollBound>,
+    pub(crate) right_pane_max_scroll: Option<CachedPaneScrollBound>,
     pub(crate) list_inner_area: Option<Rect>,
     pub(crate) modal_area: Option<Rect>,
     pub(crate) picker_list_area: Option<Rect>,
@@ -30,6 +41,8 @@ impl LayoutCache {
         self.tab_rects.clear();
         self.left_pane = None;
         self.right_pane = None;
+        self.left_pane_max_scroll = None;
+        self.right_pane_max_scroll = None;
         self.list_inner_area = None;
         self.modal_area = None;
         self.picker_list_area = None;
@@ -122,6 +135,44 @@ impl App {
     /// Returns the cached header tab hit-test rectangles from the last rendered frame.
     pub fn cached_tab_rects(&self) -> Vec<(Tab, Rect)> {
         self.mouse.layout.borrow().tab_rects.clone()
+    }
+
+    pub(crate) fn set_cached_pane_max_scroll(&self, pane: PaneFocus, max_scroll: u16) {
+        let entry = CachedPaneScrollBound {
+            tab: self.active_tab,
+            wrap_code: self.wrap_code,
+            logical_lines: self.detail_content_lines(pane),
+            max_scroll,
+        };
+        let mut layout = self.mouse.layout.borrow_mut();
+        match pane {
+            PaneFocus::Left => layout.left_pane_max_scroll = Some(entry),
+            PaneFocus::Right => layout.right_pane_max_scroll = Some(entry),
+        }
+    }
+
+    pub(crate) fn cached_pane_max_scroll(&self, pane: PaneFocus) -> Option<u16> {
+        let entry = {
+            let layout = self.mouse.layout.borrow();
+            match pane {
+                PaneFocus::Left => layout.left_pane_max_scroll,
+                PaneFocus::Right => layout.right_pane_max_scroll,
+            }
+        }?;
+        if entry.tab == self.active_tab
+            && entry.wrap_code == self.wrap_code
+            && entry.logical_lines == self.detail_content_lines(pane)
+        {
+            Some(entry.max_scroll)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn clear_cached_pane_scroll_bounds(&self) {
+        let mut layout = self.mouse.layout.borrow_mut();
+        layout.left_pane_max_scroll = None;
+        layout.right_pane_max_scroll = None;
     }
 
     /// Handles a single terminal mouse event. Returns `true` if the event was actionable
@@ -296,6 +347,7 @@ impl App {
             && left.contains(pos)
         {
             self.filter_editing = false;
+            self.stop_pane_search_editing();
             if self.active_tab.is_split() {
                 self.focused_pane = PaneFocus::Left;
             }
@@ -334,6 +386,7 @@ impl App {
             && right.contains(pos)
         {
             self.filter_editing = false;
+            self.stop_pane_search_editing();
             if self.active_tab.is_split() {
                 self.focused_pane = PaneFocus::Right;
             }

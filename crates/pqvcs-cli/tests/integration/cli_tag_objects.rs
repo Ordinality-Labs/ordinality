@@ -20,10 +20,10 @@ use pqvcs_kernel::tag::Tag;
 use pqvcs_keystore::KeyStore;
 
 use pqvcs_cli_test_support::git::{
-    append_git_config, git_ok, git_text as git_stdout, ok_ord_in_process, run_ord_in_process,
-    RepoTemplate,
+    append_git_config, copy_cached_ssh_signing_fixture, git_ok, git_text as git_stdout,
+    ok_ord_in_process, run_ord_in_process, RepoTemplate,
 };
-use pqvcs_cli_test_support::{shared_keys, stderr, stdout, OrdHarness};
+use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
 fn run_ord(ord: &OrdHarness, args: &[&str]) -> Output {
     run_ord_in_process(ord, args)
@@ -38,32 +38,28 @@ fn colocated_with_backend(name: &str, ref_format: &str) -> OrdHarness {
         other => panic!("unexpected ref_format: {other}"),
     };
     cell.get_or_init(|| {
-        RepoTemplate::sharing_keys(
-            &format!("cli-tag-objects-{ref_format}-template"),
-            shared_keys(),
-            |ord| {
-                git_ok(
-                    ord,
-                    &[
-                        "init",
-                        "--quiet",
-                        "--template=",
-                        &format!("--ref-format={ref_format}"),
-                        "-b",
-                        "main",
-                    ],
-                );
-                append_git_config(
-                    ord,
-                    "\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[core]\n\tautocrlf = false\n",
-                );
-                fs::write(ord.work().join("app.txt"), b"one\n").unwrap();
-                git_ok(ord, &["add", "app.txt"]);
-                git_ok(ord, &["commit", "-q", "-m", "commit one"]);
-                ok_ord_in_process(ord, &["init"]);
-                ok_ord_in_process(ord, &["git", "sync"]);
-            },
-        )
+        RepoTemplate::cached(&format!("cli-tag-objects-{ref_format}"), |ord| {
+            git_ok(
+                ord,
+                &[
+                    "init",
+                    "--quiet",
+                    "--template=",
+                    &format!("--ref-format={ref_format}"),
+                    "-b",
+                    "main",
+                ],
+            );
+            append_git_config(
+                ord,
+                "\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[core]\n\tautocrlf = false\n",
+            );
+            fs::write(ord.work().join("app.txt"), b"one\n").unwrap();
+            git_ok(ord, &["add", "app.txt"]);
+            git_ok(ord, &["commit", "-q", "-m", "commit one"]);
+            ok_ord_in_process(ord, &["init"]);
+            ok_ord_in_process(ord, &["git", "sync"]);
+        })
     })
     .instantiate(name)
 }
@@ -300,89 +296,97 @@ fn standalone_editor_fallback_for_annotated_tag() {
     assert!(!show_text.contains("ignored comment"), "{show_text}");
 }
 
+fn assert_colocated_setup_signing_honors_tag_gpgsign(backend: &str) {
+    let ord = colocated_with_backend(&format!("tag-sign-{backend}"), backend);
+
+    // Copy cached SSH keypair + allowed_signers into this test's isolated
+    // directory so `ord git setup-signing` skips Ed25519 keygen while still
+    // exercising Git signing config writes.
+    let keys_dir = ord.dir().join("ssh-keys");
+    let (ssh_key, allowed) = copy_cached_ssh_signing_fixture(&keys_dir);
+
+    ok_ord_in_process(
+        &ord,
+        &[
+            "git",
+            "setup-signing",
+            "--format",
+            "ssh",
+            "--ssh-key",
+            ssh_key.to_str().unwrap(),
+            "--allowed-signers",
+            allowed.to_str().unwrap(),
+            "--program",
+            "ssh-keygen",
+            "--principal",
+            "alice@example.test",
+        ],
+    );
+
+    // `ord tag set v2.0.0 -m "Release"` honors `tag.gpgsign = true`.
+    ok_ord_in_process(&ord, &["tag", "set", "v2.0.0", "-m", "Release"]);
+
+    let git_type = git_stdout(&ord, &["cat-file", "-t", "refs/tags/v2.0.0"]);
+    assert_eq!(git_type, "tag", "backend={backend}");
+    let orig_tag_oid = git_stdout(&ord, &["rev-parse", "refs/tags/v2.0.0"]);
+
+    // Both `ord tag verify v2.0.0` and `git tag -v v2.0.0` succeed.
+    let ord_verify = ok_ord_in_process(&ord, &["tag", "verify", "v2.0.0"]);
+    let ord_verify_text = stdout(&ord_verify);
+    assert!(
+        ord_verify_text.contains("verified tag v2.0.0") && ord_verify_text.contains("native PQ"),
+        "backend={backend}: {ord_verify_text}"
+    );
+    assert!(
+        ord_verify_text.contains("Git ssh (verified)"),
+        "backend={backend}: {ord_verify_text}"
+    );
+    git_ok(&ord, &["tag", "-v", "v2.0.0"]);
+
+    // `--no-sign` suppresses `tag.gpgsign` (creates unsigned annotated tag with `-m`).
+    ok_ord_in_process(
+        &ord,
+        &["tag", "set", "v2.0.1", "-m", "Unsigned", "--no-sign"],
+    );
+    let show_unsigned = ok_ord_in_process(&ord, &["tag", "show", "v2.0.1"]);
+    assert!(
+        stdout(&show_unsigned).contains("annotated"),
+        "backend={backend}: {}",
+        stdout(&show_unsigned)
+    );
+    let verify_unsigned = run_ord(&ord, &["tag", "verify", "v2.0.1"]);
+    assert_ne!(verify_unsigned.status.code(), Some(0), "backend={backend}");
+
+    // `--no-sign` without `-a`/`-m`/`-F` creates a lightweight tag.
+    ok_ord_in_process(&ord, &["tag", "set", "v2.0.2", "--no-sign"]);
+    assert_eq!(
+        git_stdout(&ord, &["cat-file", "-t", "refs/tags/v2.0.2"]),
+        "commit",
+        "backend={backend}"
+    );
+
+    // Offline `ord verify` succeeds with lightweight, annotated, and signed tags.
+    ok_ord_in_process(&ord, &["verify"]);
+
+    // Deleting the signed Git tag and running `ord undo` restores the exact tag OID.
+    ok_ord_in_process(&ord, &["tag", "delete", "v2.0.0"]);
+    ok_ord_in_process(&ord, &["undo"]);
+    assert_eq!(
+        git_stdout(&ord, &["rev-parse", "refs/tags/v2.0.0"]),
+        orig_tag_oid,
+        "backend={backend}: undo must restore exact signed Git tag OID"
+    );
+    git_ok(&ord, &["tag", "-v", "v2.0.0"]);
+}
+
 #[test]
-fn colocated_setup_signing_honors_tag_gpgsign_and_verifies_across_backends() {
-    for backend in ["files", "reftable"] {
-        let ord = colocated_with_backend(&format!("tag-sign-{backend}"), backend);
+fn colocated_setup_signing_honors_tag_gpgsign_and_verifies_files() {
+    assert_colocated_setup_signing_honors_tag_gpgsign("files");
+}
 
-        let keys_dir = ord.key_dir().join("ssh-keys");
-        let ssh_key = keys_dir.join("id_ed25519");
-        let allowed = keys_dir.join("allowed_signers");
-
-        ok_ord_in_process(
-            &ord,
-            &[
-                "git",
-                "setup-signing",
-                "--format",
-                "ssh",
-                "--ssh-key",
-                ssh_key.to_str().unwrap(),
-                "--allowed-signers",
-                allowed.to_str().unwrap(),
-                "--program",
-                "ssh-keygen",
-                "--principal",
-                "alice@example.test",
-            ],
-        );
-
-        // `ord tag set v2.0.0 -m "Release"` honors `tag.gpgsign = true`.
-        ok_ord_in_process(&ord, &["tag", "set", "v2.0.0", "-m", "Release"]);
-
-        let git_type = git_stdout(&ord, &["cat-file", "-t", "refs/tags/v2.0.0"]);
-        assert_eq!(git_type, "tag", "backend={backend}");
-        let orig_tag_oid = git_stdout(&ord, &["rev-parse", "refs/tags/v2.0.0"]);
-
-        // Both `ord tag verify v2.0.0` and `git tag -v v2.0.0` succeed.
-        let ord_verify = ok_ord_in_process(&ord, &["tag", "verify", "v2.0.0"]);
-        let ord_verify_text = stdout(&ord_verify);
-        assert!(
-            ord_verify_text.contains("verified tag v2.0.0")
-                && ord_verify_text.contains("native PQ"),
-            "backend={backend}: {ord_verify_text}"
-        );
-        assert!(
-            ord_verify_text.contains("Git ssh (verified)"),
-            "backend={backend}: {ord_verify_text}"
-        );
-        git_ok(&ord, &["tag", "-v", "v2.0.0"]);
-
-        // `--no-sign` suppresses `tag.gpgsign` (creates unsigned annotated tag with `-m`).
-        ok_ord_in_process(
-            &ord,
-            &["tag", "set", "v2.0.1", "-m", "Unsigned", "--no-sign"],
-        );
-        let show_unsigned = ok_ord_in_process(&ord, &["tag", "show", "v2.0.1"]);
-        assert!(
-            stdout(&show_unsigned).contains("annotated"),
-            "backend={backend}: {}",
-            stdout(&show_unsigned)
-        );
-        let verify_unsigned = run_ord(&ord, &["tag", "verify", "v2.0.1"]);
-        assert_ne!(verify_unsigned.status.code(), Some(0), "backend={backend}");
-
-        // `--no-sign` without `-a`/`-m`/`-F` creates a lightweight tag.
-        ok_ord_in_process(&ord, &["tag", "set", "v2.0.2", "--no-sign"]);
-        assert_eq!(
-            git_stdout(&ord, &["cat-file", "-t", "refs/tags/v2.0.2"]),
-            "commit",
-            "backend={backend}"
-        );
-
-        // Offline `ord verify` succeeds with lightweight, annotated, and signed tags.
-        ok_ord_in_process(&ord, &["verify"]);
-
-        // Deleting the signed Git tag and running `ord undo` restores the exact tag OID.
-        ok_ord_in_process(&ord, &["tag", "delete", "v2.0.0"]);
-        ok_ord_in_process(&ord, &["undo"]);
-        assert_eq!(
-            git_stdout(&ord, &["rev-parse", "refs/tags/v2.0.0"]),
-            orig_tag_oid,
-            "backend={backend}: undo must restore exact signed Git tag OID"
-        );
-        git_ok(&ord, &["tag", "-v", "v2.0.0"]);
-    }
+#[test]
+fn colocated_setup_signing_honors_tag_gpgsign_and_verifies_reftable() {
+    assert_colocated_setup_signing_honors_tag_gpgsign("reftable");
 }
 
 #[test]

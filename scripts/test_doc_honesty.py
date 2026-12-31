@@ -31,7 +31,7 @@ import unittest
 from pathlib import Path
 
 try:
-    from scripts import doc_honesty_appliance as _appliance
+    from scripts import doc_honesty_appliance as _appliance, doc_honesty_homebrew as _homebrew
     from scripts.doc_honesty_scanner import (
         APPLE_SILICON_MACOS_RE, BUG_REPORT_TEMPLATE_REL_PATH, CNSA_NEGATION_RE, CNSA_RE,
         FIPS_NEGATION_RE, PREVIEW_RELEASE_WORKFLOW_REL_PATH, PUBLIC_HTML_FILES,
@@ -42,7 +42,7 @@ try:
         scan_spec_paths,
     )
 except ModuleNotFoundError:
-    import doc_honesty_appliance as _appliance  # type: ignore[import-not-found,no-redef]
+    import doc_honesty_appliance as _appliance, doc_honesty_homebrew as _homebrew  # type: ignore[import-not-found,no-redef]
     from doc_honesty_scanner import (  # type: ignore[import-not-found,no-redef]
         APPLE_SILICON_MACOS_RE, BUG_REPORT_TEMPLATE_REL_PATH, CNSA_NEGATION_RE, CNSA_RE,
         FIPS_NEGATION_RE, PREVIEW_RELEASE_WORKFLOW_REL_PATH, PUBLIC_HTML_FILES,
@@ -66,8 +66,8 @@ class DocHonestyRepositoryTests(unittest.TestCase):
             "docs/guides/integration-and-conflicts.md", "docs/guides/proofs-and-hosted.md",
             "docs/prototypes/README.md", "actions/sign/README.md", "actions/verify-proof/README.md",
             "actions/verify-provenance/README.md",
-            "deploy/appliance/README.md", "infra/pulumi/README.md", "sidecars/sentry-telemetry/README.md",
-            "site/README.md",
+            "deploy/appliance/README.md", "infra/pulumi/README.md", "sidecars/ord-mcp/README.md",
+            "sidecars/sentry-telemetry/README.md", "editors/vscode/README.md", "editors/neovim/README.md", "site/README.md",
         ):
             self.assertIn(Path(rel), files)
         for html_rel in (
@@ -110,11 +110,9 @@ class DocHonestyRepositoryTests(unittest.TestCase):
 
         readme_text = (REPO / "README.md").read_text(encoding="utf-8")
         for target in sorted(expected_targets):
-            self.assertIn(
-                target,
-                readme_text,
-                f"README.md must document shipped release target {target}",
-            )
+            self.assertIn(target, readme_text, f"README.md must document shipped release target {target}")
+        self.assertEqual(_appliance.extract_workflow_archive_prefixes(release_text), _appliance.extract_workflow_archive_prefixes(preview_text))
+        self.assertEqual(_appliance.check_release_and_sidecar_doc_parity(REPO), [])
 
     def test_strict_profile_row_has_no_cnsa_label(self) -> None:
         spec = (REPO / "docs/format-spec/03-keys-and-signatures.md").read_text(encoding="utf-8")
@@ -656,30 +654,12 @@ class DocHonestySyntheticTests(unittest.TestCase):
                 encoding="utf-8",
             )
             under_violations = scan_repository(root)
-            self.assertTrue(
-                any(v.startswith("README.md:1:") and "source-only" in v for v in under_violations),
-                under_violations,
-            )
-            self.assertTrue(
-                any(v.startswith("README.md:2:") and "Intel macOS" in v for v in under_violations),
-                under_violations,
-            )
-            self.assertTrue(
-                any(v.startswith("actions/verify-proof/README.md:1:") and "blanket" in v for v in under_violations),
-                under_violations,
-            )
-            self.assertTrue(
-                any(v.startswith("actions/sign/README.md:1:") and "source-only" in v for v in under_violations),
-                under_violations,
-            )
-            self.assertTrue(
-                any(v.startswith("docs/prototypes/TryIt.html:2:") and "source-only" in v for v in under_violations),
-                under_violations,
-            )
-            self.assertTrue(
-                any(v.startswith("docs/prototypes/TryIt.html:6:") and "source-only" in v for v in under_violations),
-                under_violations,
-            )
+            self.assertTrue(any(v.startswith("README.md:1:") and "source-only" in v for v in under_violations), under_violations)
+            self.assertTrue(any(v.startswith("README.md:2:") and "Intel macOS" in v for v in under_violations), under_violations)
+            self.assertTrue(any(v.startswith("actions/verify-proof/README.md:1:") and "blanket" in v for v in under_violations), under_violations)
+            self.assertTrue(any(v.startswith("actions/sign/README.md:1:") and "source-only" in v for v in under_violations), under_violations)
+            self.assertTrue(any(v.startswith("docs/prototypes/TryIt.html:2:") and "source-only" in v for v in under_violations), under_violations)
+            self.assertTrue(any(v.startswith("docs/prototypes/TryIt.html:6:") and "source-only" in v for v in under_violations), under_violations)
 
             # Case 3: Aligned docs pass cleanly when x86_64-apple-darwin and binaries are shipped.
             (root / "README.md").write_text(
@@ -733,31 +713,10 @@ class DocHonestySyntheticTests(unittest.TestCase):
                 encoding="utf-8",
             )
             repo_violations = scan_repository(root)
-            self.assertTrue(
-                any(v.startswith("README.md:1:") and "ord hosted" in v for v in repo_violations),
-                repo_violations,
-            )
-            self.assertTrue(
-                any(
-                    v.startswith("README.md:1:") and "deploy/appliance/README.md" in v
-                    for v in repo_violations
-                ),
-                repo_violations,
-            )
-            self.assertTrue(
-                any(
-                    v.startswith("docs/README.md:1:") and "deploy/appliance/README.md" in v
-                    for v in repo_violations
-                ),
-                repo_violations,
-            )
-            self.assertTrue(
-                any(
-                    v.startswith("docs/prototypes/index.html:1:") and "ord hosted" in v
-                    for v in repo_violations
-                ),
-                repo_violations,
-            )
+            self.assertTrue(any(v.startswith("README.md:1:") and "ord hosted" in v for v in repo_violations), repo_violations)
+            self.assertTrue(any(v.startswith("README.md:1:") and "deploy/appliance/README.md" in v for v in repo_violations), repo_violations)
+            self.assertTrue(any(v.startswith("docs/README.md:1:") and "deploy/appliance/README.md" in v for v in repo_violations), repo_violations)
+            self.assertTrue(any(v.startswith("docs/prototypes/index.html:1:") and "ord hosted" in v for v in repo_violations), repo_violations)
 
     def test_prefilter_matches_unfiltered_scan_across_repo_and_synthetic_inputs(self) -> None:
         sample_files = (
@@ -983,6 +942,38 @@ class DocHonestySyntheticTests(unittest.TestCase):
 
 
 ApplianceAndHostedHonestyTests = _appliance.make_appliance_honesty_test_case(scan_repository)
+HomebrewHonestyTests = _homebrew.make_homebrew_honesty_test_case(scan_markdown_text, scan_repository, scan_paths)
+
+class GuideDriftParityTests(unittest.TestCase):
+    def test_guide_parity_checks_pass_on_repo_and_detect_omissions(self) -> None:
+        try:
+            from scripts import cli_docs_drift as drift, cli_docs_parity as parity
+        except ModuleNotFoundError:
+            import cli_docs_drift as drift, cli_docs_parity as parity  # type: ignore[import-not-found,no-redef]
+        for cmd in ("apply", "verify", "key import"):
+            self.assertIn(cmd, drift.REVERSE_FLAG_PARITY_COMMANDS)
+        prefs_rs, agent_rs = REPO / "crates/pqvcs-cli-core/src/prefs.rs", REPO / "crates/pqvcs-cli-core/src/prefs/agent.rs"
+        mcp_main, mcp_res = REPO / "sidecars/ord-mcp/src/main.rs", REPO / "sidecars/ord-mcp/src/resources.rs"
+        guide_md, idx_md, readme_md = REPO / "docs/guides/agent-workflows.md", REPO / "docs/index.md", REPO / "docs/README.md"
+        self.assertEqual(drift.check_agent_workflows_pref_keys(prefs_rs, agent_rs, guide_md), [])
+        self.assertEqual(drift.check_ord_mcp_guide_parity(mcp_main, mcp_res, guide_md), [])
+        self.assertEqual(drift.check_docs_editor_links_parity(idx_md, readme_md), [])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            g = root / "agent-workflows.md"
+            g.write_text(guide_md.read_text(encoding="utf-8").replace("agent.default_max_bytes", "").replace("--read-only", "").replace("ord://workspace/{workspace}/log/recent", ""), encoding="utf-8")
+            self.assertTrue(any("agent.default_max_bytes" in e for e in drift.check_agent_workflows_pref_keys(prefs_rs, agent_rs, g)))
+            mcp_errs = drift.check_ord_mcp_guide_parity(mcp_main, mcp_res, g)
+            self.assertTrue(any("--read-only" in e for e in mcp_errs) and any("ord://workspace/{workspace}/log/recent" in e for e in mcp_errs))
+            r = root / "README.md"
+            r.write_text(readme_md.read_text(encoding="utf-8").replace("../editors/neovim/README.md", "../editors/other/README.md"), encoding="utf-8")
+            self.assertTrue(any("../editors/neovim/README.md" in e for e in drift.check_docs_editor_links_parity(idx_md, r)))
+        key_spec = parity.CommandFlagsSpec("key", False, {}, {"import": parity.CommandFlagsSpec("import", False, {"--check": False, "--prune": False}, {}, primary_longs=("--check", "--prune"))})
+        errs = drift.check_reverse_primary_flags({"key": ["### `ord key`", "- `ord key import <MANIFEST>`: import."]}, {"key": key_spec}, checked_commands=("key import",))
+        self.assertTrue(any("--check" in e for e in errs) and any("--prune" in e for e in errs))
+        scope = drift.plan_cli_docs_scope(["sidecars/ord-mcp/src/resources.rs"])
+        self.assertTrue(scope.check_guide_detail and scope.load_ord_full)
+        self.assertFalse(scope.check_pqvcs_sign or scope.check_actions)
 
 
 if __name__ == "__main__":

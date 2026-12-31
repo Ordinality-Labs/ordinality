@@ -1,10 +1,7 @@
 //! Single-hunk conflict resolution (`ord resolve --take <side> --hunk <N>`) and
 //! on-disk hunk inspection helpers for `ord resolve --show --json`.
 
-use std::collections::BTreeMap;
-use std::fs;
-use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::history::MultiConflict;
 
@@ -17,10 +14,11 @@ use pqvcs_cli_core::wc::conflict::hunks as conflict_hunks;
 
 use super::super::save::{paths_for_repo, write_stdout};
 use super::super::RunContext;
+use super::tree_lookup::{open_tree_cache, resolve_conflict_path_in_tree};
 use super::{
-    apply_resolution, conflict_entries, disk_path, dry_run, is_conflict_modified_on_disk,
-    json_output, load_conflict, load_target_revision, not_conflicted_error, resolve_conflict_path,
-    ConflictSideArg, Entry, ResolutionMode, ResolveArgs, TargetRevision, PREVIEW_CONTEXT_LINES,
+    apply_resolution, disk_path, dry_run, is_conflict_modified_on_disk, json_output, load_conflict,
+    load_target_revision, read_regular_file_nofollow, write_regular_file_nofollow, ConflictSideArg,
+    Entry, RegularFileRead, ResolutionMode, ResolveArgs, TargetRevision, PREVIEW_CONTEXT_LINES,
 };
 
 pub(super) fn dispatch_take(
@@ -71,6 +69,7 @@ pub(super) fn side_arg_to_hunk_selector(side: ConflictSideArg) -> conflict_hunks
         ConflictSideArg::Before => conflict_hunks::HunkSideSelector::Other,
         ConflictSideArg::AddIndex(idx) => conflict_hunks::HunkSideSelector::AddIndex(idx),
         ConflictSideArg::BaseIndex(idx) => conflict_hunks::HunkSideSelector::BaseIndex(idx),
+        ConflictSideArg::Both => conflict_hunks::HunkSideSelector::Both,
     }
 }
 
@@ -124,11 +123,13 @@ pub(super) fn apply_hunk_resolution(
     };
 
     let target = load_target_revision(&repo, &idx, None)?;
-    let conflicts = conflict_entries(&target.flat);
-    let resolved = resolve_conflict_path(&conflicts, req_path, repo.config().name_folding())?;
-    let entry = conflicts
-        .get(&resolved)
-        .ok_or_else(|| not_conflicted_error(req_path, &conflicts))?;
+    let mut cache = open_tree_cache(&repo, repo.store());
+    let (resolved, entry) = resolve_conflict_path_in_tree(
+        &mut cache,
+        &target.change.tree,
+        req_path,
+        repo.config().name_folding(),
+    )?;
     let conflict = load_conflict(&repo, &entry.target)?;
     let kind = conflict::classify_multi(repo.store(), &conflict)?;
     if !kind.is_text() {
@@ -140,24 +141,16 @@ pub(super) fn apply_hunk_resolution(
     }
 
     let abs = disk_path(repo.root(), &resolved)?;
-    let disk_bytes = read_regular_conflict_file(&abs, &resolved, hunk_index)?;
+    let disk_bytes = read_regular_conflict_file(repo.root(), &abs, &resolved, hunk_index)?;
     let replacement = conflict_hunks::replace_conflict_hunk(
         &disk_bytes,
         hunk_index,
         side_arg_to_hunk_selector(side_arg),
     )
-    .map_err(|err: conflict_hunks::HunkError| {
-        CliError::Resolve(format!(
-            "cannot resolve hunk {hunk_index} of {}: {err}",
-            escape(&resolved)
-        ))
-    })?;
+    .map_err(|err| format_hunk_error(hunk_index, &resolved, err))?;
 
     if !dry_run {
-        fs::write(&abs, &replacement.bytes).map_err(|source| CliError::Io {
-            path: abs.clone(),
-            source,
-        })?;
+        write_regular_file_nofollow(repo.root(), &abs, &replacement.bytes)?;
     }
 
     let side_label = side_arg.label_for_origin(conflict.origin);
@@ -203,41 +196,42 @@ pub(super) fn apply_hunk_resolution(
     write_stdout(ctx, &text)
 }
 
+pub(super) fn format_hunk_error(
+    hunk_index: usize,
+    resolved: &[u8],
+    err: conflict_hunks::HunkError,
+) -> CliError {
+    let escaped = escape(resolved);
+    match err {
+        conflict_hunks::HunkError::HunkOutOfRange {
+            requested,
+            available: 0,
+        } if requested > 0 => CliError::Resolve(format!(
+            "cannot resolve hunk {hunk_index} of {escaped}: hunk {requested} is out of range: no conflict hunks remain on disk; refresh or run 'ord resolve --mark-resolved -- {escaped}'"
+        )),
+        other => CliError::Resolve(format!(
+            "cannot resolve hunk {hunk_index} of {escaped}: {other}"
+        )),
+    }
+}
+
 pub(super) fn read_regular_conflict_file(
-    abs: &std::path::Path,
+    repo_root: &Path,
+    abs: &Path,
     rel_path: &[u8],
     hunk_index: usize,
 ) -> Result<Vec<u8>, CliError> {
-    let meta = match fs::symlink_metadata(abs) {
-        Ok(meta) => meta,
-        Err(err)
-            if matches!(
-                err.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-            ) =>
-        {
-            return Err(CliError::Resolve(format!(
-                "cannot resolve hunk {hunk_index} of {}: file does not exist on disk",
-                escape(rel_path)
-            )));
-        }
-        Err(source) => {
-            return Err(CliError::Io {
-                path: abs.to_path_buf(),
-                source,
-            });
-        }
-    };
-    if !meta.file_type().is_file() {
-        return Err(CliError::Resolve(format!(
+    match read_regular_file_nofollow(repo_root, abs)? {
+        RegularFileRead::Bytes(bytes) => Ok(bytes),
+        RegularFileRead::NotFound => Err(CliError::Resolve(format!(
+            "cannot resolve hunk {hunk_index} of {}: file does not exist on disk",
+            escape(rel_path)
+        ))),
+        RegularFileRead::NotRegular => Err(CliError::Resolve(format!(
             "cannot resolve hunk {hunk_index} of {}: --hunk only supports regular text files on disk",
             escape(rel_path)
-        )));
+        ))),
     }
-    fs::read(abs).map_err(|source| CliError::Io {
-        path: abs.to_path_buf(),
-        source,
-    })
 }
 
 /// Loads authoritative parsed hunks and optional on-disk preview for `ord resolve --show`.
@@ -254,10 +248,7 @@ pub(super) fn load_conflict_hunks_for_show(
     }
     if is_wc {
         let abs = disk_path(repo.root(), path)?;
-        if let Ok(meta) = fs::symlink_metadata(&abs)
-            && meta.file_type().is_file()
-            && let Ok(bytes) = fs::read(&abs)
-        {
+        if let RegularFileRead::Bytes(bytes) = read_regular_file_nofollow(repo.root(), &abs)? {
             let hunks = conflict_hunks::parse_conflict_hunks(&bytes).unwrap_or_default();
             let preview = if modified_on_disk {
                 conflict_hunks::format_bounded_on_disk_preview(&bytes, PREVIEW_CONTEXT_LINES)
@@ -276,19 +267,15 @@ pub(super) fn show_conflicts_json(
     repo: &Repo,
     ctx: &RunContext,
     target: &TargetRevision,
-    conflicts: &BTreeMap<Vec<u8>, Entry>,
-    target_paths: &[Vec<u8>],
+    target_entries: &[(Vec<u8>, Entry)],
 ) -> Result<(), CliError> {
     let wc_state = if target.is_wc {
         Some(WcState::load(repo)?)
     } else {
         None
     };
-    let mut items = Vec::with_capacity(target_paths.len());
-    for path in target_paths {
-        let entry = conflicts
-            .get(path)
-            .ok_or_else(|| not_conflicted_error(path, conflicts))?;
+    let mut items = Vec::with_capacity(target_entries.len());
+    for (path, entry) in target_entries {
         let conflict = load_conflict(repo, &entry.target)?;
         let summary = conflict::summarize_multi(repo.store(), &conflict)?;
         let modified = match &wc_state {

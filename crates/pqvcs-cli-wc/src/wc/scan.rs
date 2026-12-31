@@ -6,14 +6,14 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::chunk::ChunkerParams;
-#[cfg(test)]
-use pqvcs_kernel::chunk::CHUNK_THRESHOLD;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::{Canonical, DomainTag, Encoder};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{Change, EntryKind, View};
+use pqvcs_kernel::history::{Change, EntryKind};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
+#[cfg(test)]
+use pqvcs_kernel::{chunk::CHUNK_THRESHOLD, history::View, record::op_type};
 
 use crate::wc::ignore::{ExcludeSource, IgnoreRules};
 use crate::wc::portable::{is_hfs_repository_alias, portability_warnings_for_added, NameFolding};
@@ -32,11 +32,10 @@ use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::tree::TreeAttrSummary;
 use pqvcs_cli_core::wc::GitWcRules;
-#[cfg(test)]
-use pqvcs_kernel::record::op_type;
 
 mod api;
 mod commit;
+mod dir_fd;
 mod helpers;
 mod meta;
 mod old_tree;
@@ -47,11 +46,11 @@ pub use api::{
     scan_revision_with_store, scan_revision_with_store_against_tree,
     scan_revision_with_store_and_rules, scan_revision_with_store_and_rules_options,
     scan_revision_with_store_at, scan_revision_with_store_for_status,
-    scan_revision_with_store_from_view, scan_revision_with_store_scoped, snapshot,
-    snapshot_preserving_conflicts, snapshot_with, snapshot_with_rules,
-    snapshot_with_rules_and_options,
+    scan_revision_with_store_from_view, scan_revision_with_store_scoped,
+    scan_revision_with_store_scoped_from_view, snapshot, snapshot_preserving_conflicts,
+    snapshot_with, snapshot_with_rules, snapshot_with_rules_and_options,
 };
-use helpers::{build_watch_seen, build_watch_seen_from_state, list_dir};
+use helpers::{build_watch_seen, build_watch_seen_from_state, list_dir, resolve_scan_view};
 #[cfg(any(test, debug_assertions))]
 pub use helpers::{file_open_count, reset_file_open_count};
 #[cfg(test)]
@@ -73,7 +72,7 @@ fn scan_revision_with_store_and_rules_inner(
     path_scope: &[Vec<u8>],
     preserve_conflicts: &[Vec<u8>],
     scan_store: &dyn ObjectStore,
-    change_time: Option<u64>,
+    timestamp: ScanTimestamp,
     git_rules: GitWcRules,
     cached_wc_state: Option<WcState>,
     check_portability: bool,
@@ -83,12 +82,12 @@ fn scan_revision_with_store_and_rules_inner(
     scan_revision_with_store_and_rules_configured(
         repo,
         idx,
-        None,
+        ExplicitView::LoadCurrent,
         include,
         path_scope,
         preserve_conflicts,
         scan_store,
-        change_time,
+        timestamp,
         git_rules,
         cached_wc_state,
         check_portability,
@@ -103,12 +102,12 @@ fn scan_revision_with_store_and_rules_inner(
 fn scan_revision_with_store_and_rules_configured(
     repo: &Repo,
     idx: &OpIndex,
-    explicit_view: Option<(&ObjectId, &View)>,
+    explicit_view: ExplicitView<'_>,
     include: &[Vec<u8>],
     path_scope: &[Vec<u8>],
     preserve_conflicts: &[Vec<u8>],
     scan_store: &dyn ObjectStore,
-    change_time: Option<u64>,
+    timestamp: ScanTimestamp,
     git_rules: GitWcRules,
     cached_wc_state: Option<WcState>,
     check_portability: bool,
@@ -118,29 +117,17 @@ fn scan_revision_with_store_and_rules_configured(
     parallel_min_entries: usize,
 ) -> Result<RevisionScan, CliError> {
     let started = SystemClock.now();
-    let (view_id, view, ws_rev) = match explicit_view {
-        Some((view_id, view)) => {
-            let ws_rev = repo.workspace_working_copy(view)?.clone();
-            (view_id.clone(), view.clone(), ws_rev)
-        }
-        None => {
-            let view_id = idx
-                .current_view()
-                .cloned()
-                .ok_or(KernelError::InvalidParams(
-                    "snapshot needs the init operation first",
-                ))?;
-            let view = View::decode(&scan_store.get(&view_id)?).map_err(KernelError::from)?;
-            let ws_rev = repo.checked_workspace_working_copy(&view)?.clone();
-            (view_id, view, ws_rev)
-        }
-    };
+    let helpers::ResolvedScanView {
+        view_id,
+        view,
+        ws_rev,
+        observed_wc_rev,
+    } = resolve_scan_view(repo, idx, explicit_view, scan_store)?;
     let old_rev = Change::decode(&scan_store.get(&ws_rev)?).map_err(KernelError::from)?;
+    let change_time = timestamp.resolve(old_rev.time);
     let base_tree_id = base_tree.unwrap_or(&old_rev.tree);
-    let old_state_on_disk = match cached_wc_state {
-        Some(state) => Some(state),
-        None => WcState::load_optional(repo)?,
-    };
+    let old_state_on_disk =
+        cached_wc_state.map_or_else(|| WcState::load_optional(repo), |s| Ok(Some(s)))?;
     let state_existed = old_state_on_disk.is_some();
     let mut old_state = old_state_on_disk.unwrap_or_default();
     let old_state_was_synced = state_existed && old_state.base_tree.as_ref() == Some(base_tree_id);
@@ -168,7 +155,7 @@ fn scan_revision_with_store_and_rules_configured(
     let scope_folded: Vec<Vec<u8>> = if folding.any() {
         normalized_scope
             .iter()
-            .map(|p| folded_path_key(folding, p))
+            .map(|p| folding.path_key(p))
             .collect()
     } else {
         Vec::new()
@@ -344,6 +331,7 @@ fn scan_revision_with_store_and_rules_configured(
             report,
             snapshot_tree,
             pending_tree_stats,
+            observed_wc_rev,
         });
     }
 
@@ -354,7 +342,7 @@ fn scan_revision_with_store_and_rules_configured(
         git_rules
             .sparse
             .iter()
-            .map(|p| folded_path_key(folding, p))
+            .map(|p| folding.path_key(p))
             .collect()
     } else {
         BTreeSet::new()
@@ -368,7 +356,7 @@ fn scan_revision_with_store_and_rules_configured(
             kept.push(path.clone());
             skip_paths.insert(path.clone());
             if folding.any() {
-                skip_folded.insert(folded_path_key(folding, path));
+                skip_folded.insert(folding.path_key(path));
             }
         }
     }
@@ -538,6 +526,7 @@ fn scan_revision_with_store_and_rules_configured(
         report,
         snapshot_tree,
         pending_tree_stats,
+        observed_wc_rev,
     })
 }
 
@@ -551,10 +540,8 @@ mod walk;
 use batch::PendingSmallFile;
 #[cfg(test)]
 use batch::SMALL_BATCH_MAX_FILES;
-use input::{ScanInput, ScopeMatch};
-use paths::{
-    ancestors, folded_path_key, has_key_under, keys_under, resolve_include_path, shown_path,
-};
+use input::{ExplicitView, ScanInput, ScanTimestamp, ScopeMatch};
+use paths::{ancestors, has_key_under, keys_under, resolve_include_path, shown_path};
 #[cfg(test)]
 use paths::{iter_under, under};
 

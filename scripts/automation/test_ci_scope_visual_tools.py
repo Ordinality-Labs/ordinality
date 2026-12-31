@@ -598,7 +598,7 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
                 self.assertIn("uses: ./actions/cargo-registry-cache", body)
                 self.assertIn("- name: Restore target cache", body)
                 self.assertIn(f"key: {cache_prefix}", body)
-                self.assertEqual(len(re.findall(rf"^\s{{12}}{re.escape(cache_prefix)}", body, flags=re.MULTILINE)), 6)
+                self.assertEqual(len(re.findall(rf"^\s{{12}}{re.escape(cache_prefix)}", body, flags=re.MULTILINE)), 8)
                 if cache_prefix == "rust-target-macosbuild-":
                     self.assertNotIn("rust-target-build-", body)
                 else:

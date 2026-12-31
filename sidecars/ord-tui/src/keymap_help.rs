@@ -106,9 +106,15 @@ impl Keymap {
                 "Toggle code line wrapping",
             ),
             row(
-                self.label(Action::Filter),
+                format!(
+                    "{} | {} / {} / {}",
+                    self.label(Action::Filter),
+                    self.label(Action::PaneSearch),
+                    self.label(Action::SearchNext),
+                    self.label(Action::SearchPrev),
+                ),
                 &format!(
-                    "Filter active list (Log `{}`: revset `ord log -r`)",
+                    "Filter (`{}`: `ord log -r`) | Right pane search / next / prev",
                     self.label(Action::LogRevset)
                 ),
             ),
@@ -196,8 +202,16 @@ impl Keymap {
                 "Open Error Inspector (full error messages, hints & history)",
             ),
             row(
+                self.bindings_for(Action::CopyIdentifier)
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" / "),
+                "Copy selected identifier to clipboard (OSC 52)",
+            ),
+            row(
                 "Mouse / Alt+m / F2".to_owned(),
-                "Wheel/Click scroll & focus (2x: open) | Alt+m/F2/--no-mouse: toggle mouse",
+                "Click/wheel scroll & focus | Alt+m/F2/--no-mouse: toggle",
             ),
             row(
                 self.join_labels(&[

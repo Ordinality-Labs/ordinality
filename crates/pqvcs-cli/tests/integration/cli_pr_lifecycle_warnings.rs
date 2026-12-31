@@ -4,25 +4,14 @@
 
 #[cfg(unix)]
 mod unix_pr_lifecycle_warning_tests {
-    use std::ffi::OsStr;
     use std::fs;
 
     use pqvcs_cli_test_support::forge::{mock_forge_commands, ForgeCommandOutput};
     use pqvcs_cli_test_support::git::{
         colocated_with_bare_origin, colocated_with_remote, git_ok, ok_ord_in_process,
-        run_ord_in_process_with_env,
+        run_ord_with_env_plain as run_ord_with_env,
     };
     use pqvcs_cli_test_support::{shared_keys, stderr, stdout, OrdHarness, TestDir};
-
-    fn run_ord_with_env(
-        ord: &OrdHarness,
-        args: &[&str],
-        extra_env: &[(&str, Option<&OsStr>)],
-    ) -> std::process::Output {
-        let mut env = vec![("NO_COLOR", None), ("CLICOLOR_FORCE", None)];
-        env.extend_from_slice(extra_env);
-        run_ord_in_process_with_env(ord, &ord.work(), args, &env)
-    }
 
     #[test]
     fn cli_pr_checkout_surfaces_colocated_sync_warnings_and_skips_no_repo() {
@@ -66,6 +55,7 @@ mod unix_pr_lifecycle_warning_tests {
                 "pr",
                 "checkout",
                 "42",
+                "--force",
                 "--forge",
                 "github",
                 "--repo",
@@ -90,6 +80,7 @@ mod unix_pr_lifecycle_warning_tests {
                 "pr",
                 "checkout",
                 "42",
+                "--force",
                 "--forge",
                 "github",
                 "--repo",
@@ -110,6 +101,7 @@ mod unix_pr_lifecycle_warning_tests {
                 "pr",
                 "checkout",
                 "42",
+                "--force",
                 "--forge",
                 "github",
                 "--repo",

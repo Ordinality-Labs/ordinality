@@ -10,6 +10,7 @@ try:
     from scripts.automation.githooks_test_support import (
         ROOT,
         git,
+        posix_arg_log_stub,
         write_executable,
         write_text,
     )
@@ -17,6 +18,7 @@ except ModuleNotFoundError:
     from githooks_test_support import (
         ROOT,
         git,
+        posix_arg_log_stub,
         write_executable,
         write_text,
     )
@@ -65,11 +67,7 @@ class PrePushNamingGuardHookMixin:
             args_log.unlink()
             return lines
 
-        stub = (
-            "import json, os, sys\n"
-            "with open(os.environ['HOOK_TEST_NAMING_ARGS_LOG'], 'a', encoding='utf-8') as f:\n"
-            "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
-        )
+        stub = posix_arg_log_stub("HOOK_TEST_NAMING_ARGS_LOG")
         base_sha = commit("scripts/naming-guard.py", stub, "install arg stub")
         doc_sha = commit("docs/doc-only.md", "clean docs\n", "docs update")
         git(self.repo, "checkout", "-b", "side-docs", base_sha)

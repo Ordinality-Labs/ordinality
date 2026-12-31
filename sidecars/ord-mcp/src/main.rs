@@ -8,7 +8,8 @@ use clap::Parser;
 use serde::Serialize;
 
 use ord_mcp::client::OrdClient;
-use ord_mcp::server::McpServer;
+use ord_mcp::server::{CapabilityPolicy, McpServer};
+use ord_mcp::toolsets::{Toolset, ToolsetMask};
 
 const VERSION_SCHEMA: &str = "ordinality.mcp.v1";
 
@@ -45,6 +46,15 @@ struct Args {
     /// Emit minified JSON output (supported with `--version`).
     #[arg(long = "json")]
     json: bool,
+    /// Expose and allow only read-only tools (`readOnlyHint == true`).
+    #[arg(long = "read-only")]
+    read_only: bool,
+    /// Expose and allow only local tools (`openWorldHint == false`).
+    #[arg(long = "local-only")]
+    local_only: bool,
+    /// Composable toolset profiles to expose (repeatable or comma-separated; defaults to `full`).
+    #[arg(long = "toolset", value_enum, value_delimiter = ',')]
+    toolsets: Vec<Toolset>,
 }
 
 fn main() -> ExitCode {
@@ -81,7 +91,12 @@ fn main() -> ExitCode {
         .unwrap_or_else(|| PathBuf::from("ord"));
 
     let client = OrdClient::from_env(ord_bin, args.repo, args.lock_timeout);
-    let server = McpServer::new(client);
+    let policy = CapabilityPolicy {
+        read_only: args.read_only,
+        local_only: args.local_only,
+        toolsets: ToolsetMask::from_toolsets(&args.toolsets),
+    };
+    let server = McpServer::new(client, policy);
 
     let stdin = io::stdin();
     let stdout = io::stdout();

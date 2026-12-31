@@ -65,6 +65,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from html.parser import HTMLParser
@@ -78,11 +79,14 @@ DOCS_URL = f"{REPO_URL}/blob/main/docs"
 WALKTHROUGH_URL = "/workbench/"
 FORBIDDEN_PAGES_HOST = "ordinality-labs.github.io"
 DEFAULT_EXTERNAL_LINK_TIMEOUT = 15.0
+MAX_WORKER_BUNDLE_BYTES = 350 * 1024
 
 HTML_SOURCE_FILES = (
     "home.html",
     "workflow.html",
     "try.html",
+    "pricing.html",
+    "portal.html",
     "docs.html",
     "status.html",
     "404.html",
@@ -106,12 +110,96 @@ FORBIDDEN_TRY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
+def _expand_docs_links(text: str) -> str:
+    def _replace(match: re.Match[str]) -> str:
+        rel_path = match.group(1)
+        path_match = re.match(r"^([^#?]*)(.*)$", rel_path)
+        assert path_match is not None
+        path_part, suffix = path_match.group(1), path_match.group(2)
+        if not path_part or path_part == "index.md":
+            return f"{DOCS_URL}/README.md{suffix}"
+        return f"{DOCS_URL}/{rel_path}"
+
+    return re.sub(r"\{\{docs\}\}/([^\s\"'<>]*)", _replace, text).replace("{{docs}}", DOCS_URL)
+
+
 def _expand_templates(text: str) -> str:
     return (
-        text.replace("{{repo}}", REPO_URL)
-        .replace("{{docs}}", DOCS_URL)
+        _expand_docs_links(text)
+        .replace("{{repo}}", REPO_URL)
         .replace("{{walkthrough}}", WALKTHROUGH_URL)
     )
+
+
+def _strip_markdown_code(content: str) -> str:
+    """Remove fenced code blocks and inline code spans before scanning Markdown links."""
+    cleaned = re.sub(r"```.*?```", "", content, flags=re.DOTALL)
+    cleaned = re.sub(r"~~~.*?~~~", "", cleaned, flags=re.DOTALL)
+    cleaned = re.sub(r"``[^`]*``|`[^`\n]*`", "", cleaned)
+    return cleaned
+
+
+def _extract_markdown_link_targets(content: str) -> list[str]:
+    """Return raw link targets from Markdown inline links/images and reference definitions."""
+    cleaned = _strip_markdown_code(content)
+    targets: list[str] = []
+    for match in re.finditer(r"!?\[[^\]]*\]\(([^)\n]+)\)", cleaned):
+        raw = match.group(1).strip()
+        if not raw:
+            continue
+        if raw.startswith("<") and ">" in raw:
+            target = raw[1 : raw.index(">")].strip()
+        else:
+            target = raw.split()[0].strip()
+        if target:
+            targets.append(target)
+    for match in re.finditer(r"^\s*\[[^\]]+\]:\s*(\S+)", cleaned, flags=re.MULTILINE):
+        raw = match.group(1).strip()
+        if raw.startswith("<") and raw.endswith(">"):
+            raw = raw[1:-1].strip()
+        if raw:
+            targets.append(raw)
+    return targets
+
+
+def _audit_markdown_relative_links(docs_dir: Path, rel_doc: str) -> list[str]:
+    """Verify every relative link inside docs/<rel_doc> targets an existing path on disk."""
+    errors: list[str] = []
+    docs_root = docs_dir.resolve()
+    repo_root = docs_root.parent
+    repo_tree_present = (repo_root / "Cargo.toml").is_file() or (repo_root / "README.md").is_file()
+    md_path = docs_root / rel_doc
+    if not md_path.is_file():
+        return errors
+
+    content = md_path.read_text(encoding="utf-8")
+    for raw_target in _extract_markdown_link_targets(content):
+        if raw_target.startswith("#") or raw_target.startswith("//"):
+            continue
+        if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", raw_target):
+            continue
+        target_path = urllib.parse.unquote(raw_target.split("#", 1)[0].split("?", 1)[0]).strip()
+        if not target_path or target_path.startswith("/"):
+            continue
+
+        resolved = (md_path.parent / target_path).resolve()
+        if resolved.is_relative_to(docs_root):
+            if not resolved.exists():
+                missing_rel = resolved.relative_to(repo_root).as_posix()
+                errors.append(
+                    f"docs/{rel_doc}: broken relative link {raw_target!r} (missing {missing_rel})"
+                )
+        elif resolved.is_relative_to(repo_root):
+            if repo_tree_present and not resolved.exists():
+                missing_rel = resolved.relative_to(repo_root).as_posix()
+                errors.append(
+                    f"docs/{rel_doc}: broken relative link {raw_target!r} (missing {missing_rel})"
+                )
+        else:
+            errors.append(
+                f"docs/{rel_doc}: relative link {raw_target!r} escapes repository root"
+            )
+    return errors
 
 
 def parse_summary_docs_paths(summary_md: Path) -> set[str]:
@@ -154,6 +242,8 @@ def audit_status_and_honesty(site_dir: Path) -> list[str]:
         ("linux", "Linux platform mention"),
         ("macos", "macOS platform mention"),
         ("windows", "Windows platform mention"),
+        ("ord-mcp", "ord-mcp capability mention"),
+        ("sidecars/ord-mcp/readme.md", "ord-mcp sidecar link"),
     )
     for needle, label in required_status_markers:
         if needle not in status_text:
@@ -184,6 +274,7 @@ def audit_install_parity(site_dir: Path) -> list[str]:
         ("macos", "macOS platform coverage"),
         ("windows", "Windows platform coverage"),
         ("v0.1.0-preview.n", "prebuilt v0.1.0-preview.N archive mention"),
+        ("ord-mcp", "ord-mcp prebuilt archive mention"),
         ("aarch64-apple-darwin", "Apple Silicon macOS target"),
         ("x86_64-apple-darwin", "Intel macOS target"),
         ("ad-hoc signed", "macOS ad-hoc signing disclaimer"),
@@ -214,6 +305,46 @@ def audit_install_parity(site_dir: Path) -> list[str]:
     return errors
 
 
+class _DirectoryLinkParser(HTMLParser):
+    """Find `.directory li a` links that place `<code>` directly inside `<a>`."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._stack: list[tuple[str, frozenset[str], str]] = []
+        self.unwrapped_code_hrefs: list[str] = []
+        self._recorded_anchors: set[int] = set()
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        classes = frozenset(attr_map.get("class", "").split())
+        href = attr_map.get("href", "").strip()
+
+        if tag == "code" and self._stack and self._stack[-1][0] == "a":
+            anchor_depth = len(self._stack) - 1
+            in_li = any(t == "li" for t, _, _ in self._stack[:anchor_depth])
+            in_directory = any("directory" in cls for _, cls, _ in self._stack[:anchor_depth])
+            if in_li and in_directory and anchor_depth not in self._recorded_anchors:
+                self._recorded_anchors.add(anchor_depth)
+                self.unwrapped_code_hrefs.append(self._stack[anchor_depth][2] or "<missing href>")
+
+        if tag not in _HTML_VOID_ELEMENTS:
+            self._stack.append((tag, classes, href))
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.handle_starttag(tag, attrs)
+        if tag not in _HTML_VOID_ELEMENTS and self._stack and self._stack[-1][0] == tag:
+            self._stack.pop()
+
+    def handle_endtag(self, tag: str) -> None:
+        for i in range(len(self._stack) - 1, -1, -1):
+            if self._stack[i][0] == tag:
+                for depth in list(self._recorded_anchors):
+                    if depth >= i:
+                        self._recorded_anchors.discard(depth)
+                del self._stack[i:]
+                break
+
+
 def audit_docs_links(site_dir: Path, summary_md: Path) -> list[str]:
     errors: list[str] = []
     docs_path = site_dir / "docs.html"
@@ -230,7 +361,11 @@ def audit_docs_links(site_dir: Path, summary_md: Path) -> list[str]:
                 )
 
     summary_docs = parse_summary_docs_paths(summary_md)
-    docs_tree_present = (summary_md.parent / "index.md").is_file()
+    allowed_docs = summary_docs | {"README.md"} if summary_docs else set()
+    docs_tree_present = (summary_md.parent / "README.md").is_file() or (
+        summary_md.parent / "index.md"
+    ).is_file()
+    linked_docs_files: set[str] = set()
 
     for page_name in ("docs.html", "status.html", "try.html"):
         page_path = site_dir / page_name
@@ -259,7 +394,7 @@ def audit_docs_links(site_dir: Path, summary_md: Path) -> list[str]:
                     f"site/{page_name}: links to disabled GitHub Pages URL {expanded_href}"
                 )
             elif expanded_href.startswith(DOCS_URL + "/"):
-                rel_path = expanded_href[len(DOCS_URL) + 1 :].split("#", 1)[0]
+                rel_path = expanded_href[len(DOCS_URL) + 1 :].split("#", 1)[0].split("?", 1)[0]
                 if not rel_path:
                     errors.append(
                         f"site/{page_name}: docs link {raw_href} must target a Markdown file in docs/SUMMARY.md"
@@ -267,22 +402,40 @@ def audit_docs_links(site_dir: Path, summary_md: Path) -> list[str]:
                     continue
                 if (
                     (raw_href.startswith("{{docs}}/") or raw_href.startswith(DOCS_URL + "/"))
-                    and summary_docs
-                    and rel_path not in summary_docs
+                    and allowed_docs
+                    and rel_path not in allowed_docs
                 ):
                     errors.append(
                         f"site/{page_name}: repository docs link {expanded_href} not found in docs/SUMMARY.md"
                     )
-                if docs_tree_present and not (summary_md.parent / rel_path).is_file():
-                    errors.append(
-                        f"site/{page_name}: repository docs link {expanded_href} targets missing file docs/{rel_path}"
-                    )
+                if docs_tree_present:
+                    doc_file = summary_md.parent / rel_path
+                    if not doc_file.is_file():
+                        errors.append(
+                            f"site/{page_name}: repository docs link {expanded_href} targets missing file docs/{rel_path}"
+                        )
+                    elif doc_file.suffix.lower() == ".md":
+                        linked_docs_files.add(rel_path)
 
-    docs_expanded = _expand_templates(docs_path.read_text(encoding="utf-8"))
+    if docs_tree_present:
+        for rel_doc in sorted(linked_docs_files):
+            errors.extend(_audit_markdown_relative_links(summary_md.parent, rel_doc))
+
+    docs_raw = docs_path.read_text(encoding="utf-8")
+    docs_expanded = _expand_templates(docs_raw)
     docs_href_set = set(re.findall(r'href="([^"]+)"', docs_expanded))
 
+    dir_parser = _DirectoryLinkParser()
+    dir_parser.feed(docs_raw)
+    dir_parser.close()
+    for bad_href in dir_parser.unwrapped_code_hrefs:
+        errors.append(
+            f"site/docs.html: .directory li a ({bad_href}) contains direct <code> child; "
+            'wrap label text and inline code in <span class="dir-label">'
+        )
+
     required_hrefs = (
-        (f"{DOCS_URL}/index.md", "documentation index"),
+        (f"{DOCS_URL}/README.md", "documentation index"),
         (f"{DOCS_URL}/guides/tutorial.md", "onboarding tutorial"),
         (f"{DOCS_URL}/guides/five-minute-demo.md", "five-minute proof demo"),
         (f"{DOCS_URL}/reference/cli-commands.md", "CLI command reference"),
@@ -290,6 +443,7 @@ def audit_docs_links(site_dir: Path, summary_md: Path) -> list[str]:
         (f"{DOCS_URL}/m3/README.md", "Git colocation guide"),
         (f"{DOCS_URL}/format-spec/README.md", "Core format specification"),
         (f"{REPO_URL}/blob/main/sidecars/ord-tui/README.md", "ord-tui sidecar"),
+        (f"{REPO_URL}/blob/main/sidecars/ord-mcp/README.md", "ord-mcp sidecar"),
         (f"{REPO_URL}/blob/main/editors/vscode/README.md", "ordinality-vscode extension"),
         (WALKTHROUGH_URL, "built-in browser walkthrough"),
     )
@@ -339,11 +493,13 @@ def audit_mobile_css(site_dir: Path) -> list[str]:
     narrow_index: int | None = None
     narrow_nav_ok = False
     mobile_38rem_body: str | None = None
+    mobile_36rem_bodies: list[str] = []
 
     for i, (query, body) in enumerate(blocks):
         if "(max-width: 38rem)" in query:
             mobile_38rem_body = body
         elif "(max-width: 36rem)" in query:
+            mobile_36rem_bodies.append(body)
             nav_match = re.search(r"\bnav\s+ul\s*\{([^}]*)\}", body)
             if nav_match:
                 narrow_index = i
@@ -367,6 +523,24 @@ def audit_mobile_css(site_dir: Path) -> list[str]:
     elif not narrow_nav_ok and not any("36rem" in e for e in errors):
         errors.append("site/site.css: @media (max-width: 36rem) nav ul rule incomplete")
 
+    workflow_h1_match = re.search(r"\.workflow-intro\s+h1\s*\{([^}]*)\}", cleaned)
+    if not workflow_h1_match:
+        errors.append("site/site.css: missing .workflow-intro h1 rule")
+    else:
+        wf_h1_decls = re.sub(r"\s+", " ", workflow_h1_match.group(1)).strip()
+        if not re.search(r"\bfont-size\s*:\s*var\(--text-heading-xl\)", wf_h1_decls):
+            errors.append(
+                "site/site.css: .workflow-intro h1 must use var(--text-heading-xl) to stay strictly larger than h2"
+            )
+
+    for body in mobile_36rem_bodies:
+        for rule_match in re.finditer(r"([^{}]+)\{([^{}]*)\}", body):
+            selectors = [re.sub(r"\s+", " ", s.strip()) for s in rule_match.group(1).split(",")]
+            if any(sel in (".intro h1", ".workflow-intro h1") for sel in selectors):
+                errors.append(
+                    "site/site.css: @media (max-width: 36rem) must scope .intro:not(.workflow-intro) h1 so it does not override .workflow-intro h1"
+                )
+
     try_head_match = re.search(r"\.try-output-head\s*\{([^}]*)\}", cleaned)
     if not try_head_match:
         errors.append("site/site.css: missing .try-output-head rule")
@@ -387,15 +561,104 @@ def audit_mobile_css(site_dir: Path) -> list[str]:
         if not re.search(r"\bmax-width\s*:\s*100%(?:\s*;|\s*$)", pill_decls):
             errors.append("site/site.css: .try-status-pill must set max-width: 100%")
 
+    if re.search(r"\.directory\s+li\s+a\s+span\s*\{", cleaned):
+        errors.append(
+            'site/site.css: .directory li a span must be scoped to .directory li a > span[aria-hidden="true"]'
+        )
+
+    dir_arrow_match = re.search(
+        r"""\.directory\s+li\s+a\s*>\s*span\[aria-hidden=["']true["']\]\s*\{([^}]*)\}""",
+        cleaned,
+    )
+    if not dir_arrow_match:
+        errors.append('site/site.css: missing scoped .directory li a > span[aria-hidden="true"] arrow rule')
+    else:
+        arrow_decls = re.sub(r"\s+", " ", dir_arrow_match.group(1)).strip()
+        if not re.search(r"\bflex-shrink\s*:\s*0(?:\s*;|\s*$)", arrow_decls):
+            errors.append(
+                'site/site.css: .directory li a > span[aria-hidden="true"] must set flex-shrink: 0'
+            )
+
+    dir_label_match = re.search(r"\.directory\s+li\s+a\s+\.dir-label\s*\{([^}]*)\}", cleaned)
+    if not dir_label_match:
+        errors.append("site/site.css: missing .directory li a .dir-label rule")
+    else:
+        label_decls = re.sub(r"\s+", " ", dir_label_match.group(1)).strip()
+        if not re.search(r"\bmin-width\s*:\s*0(?:\s*;|\s*$)", label_decls):
+            errors.append("site/site.css: .directory li a .dir-label must set min-width: 0")
+        if not re.search(r"\boverflow-wrap\s*:\s*break-word(?:\s*;|\s*$)", label_decls):
+            errors.append("site/site.css: .directory li a .dir-label must set overflow-wrap: break-word")
+
+    switch_match = re.search(r"(?:^|[\s}])\.switch\s*\{([^}]*)\}", cleaned)
+    if not switch_match:
+        errors.append("site/site.css: missing .switch rule")
+    else:
+        switch_decls = re.sub(r"\s+", " ", switch_match.group(1)).strip()
+        if not re.search(r"\bflex-wrap\s*:\s*wrap\b", switch_decls):
+            errors.append("site/site.css: .switch must set flex-wrap: wrap to prevent mobile overflow")
+        if not re.search(r"\bmax-width\s*:\s*100%(?:\s*;|\s*$)", switch_decls):
+            errors.append("site/site.css: .switch must set max-width: 100%")
+
     avail_cell_match = re.search(r"\.availability\s+:is\(th,\s*td\)\s*\{([^}]*)\}", cleaned)
     if avail_cell_match:
         avail_decls = re.sub(r"\s+", " ", avail_cell_match.group(1)).strip()
         if re.search(r"\boverflow-wrap\s*:\s*anywhere\b", avail_decls):
             errors.append("site/site.css: .availability :is(th, td) must use overflow-wrap: break-word instead of anywhere")
 
+    avail_link_match = re.search(r"\.availability\s+td\s+a\s*\{([^}]*)\}", cleaned)
+    if not avail_link_match:
+        errors.append("site/site.css: missing .availability td a rule")
+    else:
+        avail_link_decls = re.sub(r"\s+", " ", avail_link_match.group(1)).strip()
+        if not re.search(r"\bcolor\s*:\s*var\(--cobalt\)", avail_link_decls):
+            errors.append("site/site.css: .availability td a must set color: var(--cobalt)")
+        if not re.search(r"\btext-decoration\s*:\s*underline\b", avail_link_decls):
+            errors.append("site/site.css: .availability td a must set text-decoration: underline")
+
+    avail_link_hover_match = re.search(r"\.availability\s+td\s+a:hover\s*\{([^}]*)\}", cleaned)
+    if not avail_link_hover_match:
+        errors.append("site/site.css: missing .availability td a:hover rule")
+    else:
+        avail_hover_decls = re.sub(r"\s+", " ", avail_link_hover_match.group(1)).strip()
+        if not re.search(r"\bcolor\s*:\s*var\(--cobalt-hover\)", avail_hover_decls):
+            errors.append("site/site.css: .availability td a:hover must set color: var(--cobalt-hover)")
+
+    avail_link_code_match = re.search(r"\.availability\s+td\s+a\s+code\s*\{([^}]*)\}", cleaned)
+    if not avail_link_code_match:
+        errors.append("site/site.css: missing .availability td a code rule")
+    else:
+        avail_code_decls = re.sub(r"\s+", " ", avail_link_code_match.group(1)).strip()
+        if not re.search(r"\bcolor\s*:\s*inherit\b", avail_code_decls):
+            errors.append("site/site.css: .availability td a code must set color: inherit")
+
     if mobile_38rem_body is None:
         errors.append("site/site.css: missing @media (max-width: 38rem) block")
     else:
+        picker_match = re.search(r"(?:^|[\s}])\.system-picker\s*\{([^}]*)\}", mobile_38rem_body)
+        if not picker_match:
+            errors.append("site/site.css: @media (max-width: 38rem) missing .system-picker responsive rule")
+        else:
+            picker_decls = re.sub(r"\s+", " ", picker_match.group(1)).strip()
+            if not (
+                re.search(r"\bdisplay\s*:\s*flex\b", picker_decls)
+                and re.search(r"\bwidth\s*:\s*100%(?:\s*;|\s*$)", picker_decls)
+            ):
+                errors.append(
+                    "site/site.css: @media (max-width: 38rem) .system-picker must set display: flex and width: 100%"
+                )
+        picker_btn_match = re.search(r"(?:^|[\s}])\.system-picker\s+button\s*\{([^}]*)\}", mobile_38rem_body)
+        if not picker_btn_match:
+            errors.append("site/site.css: @media (max-width: 38rem) missing .system-picker button responsive rule")
+        else:
+            picker_btn_decls = re.sub(r"\s+", " ", picker_btn_match.group(1)).strip()
+            if not re.search(r"\bflex\s*:\s*1\s+1\s+auto\b", picker_btn_decls):
+                errors.append(
+                    "site/site.css: @media (max-width: 38rem) .system-picker button must set flex: 1 1 auto"
+                )
+            if not re.search(r"\bmin-height\s*:\s*2\.75rem\b", picker_btn_decls):
+                errors.append(
+                    "site/site.css: @media (max-width: 38rem) .system-picker button must preserve min-height: 2.75rem"
+                )
         if re.search(r"\.availability\s+th:first-child\s*\{[^}]*width\s*:\s*\d+%", mobile_38rem_body):
             errors.append(
                 "site/site.css: @media (max-width: 38rem) must stack .availability rows instead of setting a narrow th:first-child percentage width"
@@ -958,10 +1221,13 @@ def audit_try_cli_sandbox(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[s
 
 
 PRIMARY_ROUTES = ("/", "/how-it-works/", "/try/", "/docs/", "/status/")
+INDEXABLE_ROUTES = PRIMARY_ROUTES + ("/workbench/",)
 TITLE_MAX_LEN = 60
 DESCRIPTION_MIN_LEN = 120
 DESCRIPTION_MAX_LEN = 155
 SOCIAL_IMAGE_DIMENSIONS = (1200, 630)
+LOGO_MIN_DIMENSION = 112
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _JPEG_SOF_MARKERS = frozenset({0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF})
 _JPEG_STANDALONE_MARKERS = frozenset({0x01, 0xD0, 0xD1, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7})
 
@@ -998,6 +1264,20 @@ def _read_jpeg_dimensions(path: Path) -> tuple[int, int] | None:
             return (width, height)
         pos += seg_len
     return None
+
+
+def _read_png_dimensions(path: Path) -> tuple[int, int] | None:
+    """Return (width, height) for a PNG file using stdlib binary parsing, or None if invalid."""
+    data = path.read_bytes()
+    if len(data) < 24 or data[:8] != _PNG_SIGNATURE:
+        return None
+    chunk_len = struct.unpack(">I", data[8:12])[0]
+    if chunk_len != 13 or data[12:16] != b"IHDR":
+        return None
+    width, height = struct.unpack(">II", data[16:24])
+    if width <= 0 or height <= 0:
+        return None
+    return (width, height)
 
 
 class _HeadMetadataParser(HTMLParser):
@@ -1055,6 +1335,9 @@ def _build_worker_bundle(site_dir: Path) -> tuple[Path | None, str, list[str]]:
     worker_path = site_dir / "dist" / "worker.mjs"
     if not worker_path.is_file():
         return None, "", ["site/dist/worker.mjs was not generated by site/build.mjs"]
+    public_dir = site_dir / "dist" / "public"
+    if not public_dir.is_dir():
+        return None, "", ["site/dist/public/ was not generated by site/build.mjs"]
     return worker_path, build_proc.stdout, []
 
 
@@ -1074,6 +1357,25 @@ def audit_metadata_and_social(site_dir: Path) -> list[str]:
                 f"got {dims[0]}x{dims[1]}"
             )
 
+    logo_path = site_dir / "ordinality-logo.png"
+    if not logo_path.is_file():
+        errors.append("missing site/ordinality-logo.png")
+    else:
+        logo_dims = _read_png_dimensions(logo_path)
+        if logo_dims is None:
+            errors.append("site/ordinality-logo.png: invalid PNG file")
+        else:
+            width, height = logo_dims
+            if width != height:
+                errors.append(
+                    f"site/ordinality-logo.png: expected square PNG logo, got {width}x{height}"
+                )
+            if width < LOGO_MIN_DIMENSION or height < LOGO_MIN_DIMENSION:
+                errors.append(
+                    f"site/ordinality-logo.png: expected at least {LOGO_MIN_DIMENSION}x{LOGO_MIN_DIMENSION} PNG, "
+                    f"got {width}x{height}"
+                )
+
     worker_path, _, build_errors = _build_worker_bundle(site_dir)
     if build_errors or worker_path is None:
         return errors + build_errors
@@ -1081,17 +1383,27 @@ def audit_metadata_and_social(site_dir: Path) -> list[str]:
     fetch_script = """
 import { pathToFileURL } from 'node:url';
 const workerMod = await import(pathToFileURL(process.argv[1]).href);
+const { createLocalAssetsEnv } = await import(pathToFileURL(process.argv[2]).href);
+const assetsEnv = createLocalAssetsEnv(process.argv[3]);
 const worker = workerMod.default;
-const routes = ['/', '/how-it-works/', '/try/', '/docs/', '/status/', '/definitely-not-a-route'];
+const routes = ['/', '/how-it-works/', '/try/', '/docs/', '/status/', '/workbench/', '/definitely-not-a-route'];
 const pages = {};
 for (const route of routes) {
-  const res = await worker.fetch(new Request('https://ordinality.dev' + route, { method: 'GET' }));
+  const res = await worker.fetch(new Request('https://ordinality.dev' + route, { method: 'GET' }), assetsEnv);
   pages[route] = { status: res.status, html: await res.text() };
 }
 console.log(JSON.stringify(pages));
 """
     proc = subprocess.run(
-        ["node", "--input-type=module", "-e", fetch_script, str(worker_path)],
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            fetch_script,
+            str(worker_path),
+            str(site_dir / "assets_shim.mjs"),
+            str(site_dir / "dist" / "public"),
+        ],
         cwd=str(site_dir.parent),
         capture_output=True,
         text=True,
@@ -1111,7 +1423,7 @@ console.log(JSON.stringify(pages));
     seen_og_alts: dict[str, str] = {}
     seen_twitter_alts: dict[str, str] = {}
 
-    for route in PRIMARY_ROUTES:
+    for route in INDEXABLE_ROUTES:
         entry = rendered.get(route) or {}
         html = str(entry.get("html", ""))
         parser = _HeadMetadataParser()
@@ -1145,7 +1457,7 @@ console.log(JSON.stringify(pages));
             else:
                 seen_descriptions[desc] = route
 
-        expected_og_type = "website" if route == "/" else "article"
+        expected_og_type = "website" if route in ("/", "/workbench/") else "article"
         og_type = parser.meta_by_property.get("og:type", "").strip()
         if og_type != expected_og_type:
             errors.append(f"{route}: expected og:type={expected_og_type!r}, got {og_type!r}")
@@ -1197,11 +1509,22 @@ console.log(JSON.stringify(pages));
     return errors
 
 
-def audit_build_and_worker(site_dir: Path) -> list[str]:
+def audit_build_and_worker(
+    site_dir: Path,
+    *,
+    max_bundle_bytes: int = MAX_WORKER_BUNDLE_BYTES,
+) -> list[str]:
     errors: list[str] = []
     worker_path, build_stdout, build_errors = _build_worker_bundle(site_dir)
     if build_errors or worker_path is None:
         return build_errors
+
+    worker_size = worker_path.stat().st_size
+    if worker_size > max_bundle_bytes:
+        errors.append(
+            f"site/dist/worker.mjs: bundle size {worker_size} bytes exceeds budget ceiling "
+            f"of {max_bundle_bytes} bytes"
+        )
 
     packaged_tokens = build_stdout.strip().split()
     packaged_assets = (
@@ -1209,38 +1532,86 @@ def audit_build_and_worker(site_dir: Path) -> list[str]:
         if packaged_tokens and packaged_tokens[0] == "Packaged"
         else set()
     )
-    worker_text = worker_path.read_text(encoding="utf-8")
+    public_dir = site_dir / "dist" / "public"
+    worker_source = worker_path.read_text(encoding="utf-8")
     for forbidden in (
+        "/workbench/tokens.css",
+        "/workbench/app.js",
         "/workbench/Home.html",
         "/workbench/HowItWorks.html",
         "/workbench/TryIt.html",
     ):
-        if forbidden in packaged_assets or f'"{forbidden}":[' in worker_text:
+        if forbidden in packaged_assets or f'"{forbidden}":' in worker_source:
             errors.append(
-                f"site/build.mjs packaged duplicate prototype HTML asset {forbidden}"
+                f'site/dist/worker.mjs: unexpected packaged asset key "{forbidden}"'
+            )
+        if (public_dir / forbidden.lstrip("/")).exists():
+            errors.append(
+                f'site/dist/public: unexpected static asset file "{forbidden}"'
             )
 
     node_probe = """
+import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+
+let decompressCount = 0;
+const NativeDecompressionStream = globalThis.DecompressionStream;
+globalThis.DecompressionStream = class CountingDecompressionStream extends NativeDecompressionStream {
+  constructor(format) {
+    decompressCount += 1;
+    super(format);
+  }
+};
+
 const workerMod = await import(pathToFileURL(process.argv[1]).href);
 const worker = workerMod.default;
+const expectedSocialBytes = readFileSync(process.argv[2]);
+const { createLocalAssetsEnv } = await import(pathToFileURL(process.argv[3]).href);
+const assetsEnv = createLocalAssetsEnv(process.argv[4]);
 const errors = [];
+const NO_CACHE = 'no-cache';
+const NO_STORE = 'no-store';
+const IMMUTABLE_CACHE = 'public, max-age=31536000, immutable';
+const EXPECTED_RP = 'strict-origin-when-cross-origin';
+const ISO_LASTMOD_RE = /^\\d{4}-\\d{2}-\\d{2}(?:T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2}))?$/;
 let statusFaq = null;
 
 async function check(path, method = 'GET') {
-  const res = await worker.fetch(new Request('https://ordinality.dev' + path, { method }));
-  const text = await res.text();
+  const res = await worker.fetch(new Request('https://ordinality.dev' + path, { method }), assetsEnv);
+  const bytes = Buffer.from(await res.arrayBuffer());
   return {
     status: res.status,
     ct: res.headers.get('content-type') || '',
+    cc: res.headers.get('cache-control') || '',
+    rp: res.headers.get('referrer-policy') || '',
     allow: res.headers.get('allow') || '',
     location: res.headers.get('location') || '',
     xcto: res.headers.get('x-content-type-options') || '',
+    rp: res.headers.get('referrer-policy') || '',
     xRobotsTag: res.headers.get('x-robots-tag') || '',
-    text
+    bytes,
+    text: bytes.toString('utf8')
   };
 }
 
+function checkSecurityHeaders(r, label) {
+  if (r.xcto !== 'nosniff') errors.push(`${label}: expected X-Content-Type-Options nosniff, got ${r.xcto}`);
+  if (r.rp !== EXPECTED_RP) errors.push(`${label}: expected Referrer-Policy ${EXPECTED_RP}, got ${r.rp}`);
+}
+
+let homeHtml = '';
+
+const social = await check('/assets/social.jpg', 'GET');
+if (social.status !== 200 || social.ct !== 'image/jpeg' || social.xcto !== 'nosniff') {
+  errors.push(`GET /assets/social.jpg: unexpected response ${social.status} ${social.ct}`);
+}
+checkSecurityHeaders(social, 'GET /assets/social.jpg');
+if (!social.bytes.equals(expectedSocialBytes)) {
+  errors.push('GET /assets/social.jpg: response bytes do not match site/social.jpg');
+}
+if (decompressCount !== 0) {
+  errors.push(`GET /assets/social.jpg: expected 0 gzip decompressions, got ${decompressCount}`);
+}
 function extractJsonLd(html) {
   return [...html.matchAll(/<script\\b[^>]*type=["']application\\/ld\\+json["'][^>]*>([\\s\\S]*?)<\\/script>/gi)].map(
     m => m[1]
@@ -1248,13 +1619,47 @@ function extractJsonLd(html) {
 }
 
 const expectedJsonLdTypes = {
-  '/': ['Organization', 'WebSite', 'SoftwareApplication'],
+  '/': ['Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
   '/how-it-works/': ['HowTo', 'BreadcrumbList'],
   '/try/': ['HowTo', 'BreadcrumbList'],
-  '/docs/': ['TechArticle', 'BreadcrumbList'],
+  '/docs/': ['TechArticle', 'BreadcrumbList', 'Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
   '/status/': ['FAQPage', 'BreadcrumbList'],
-  '/workbench/': ['WebApplication', 'BreadcrumbList']
+  '/workbench/': ['WebApplication', 'BreadcrumbList', 'Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode']
 };
+
+function nodeTypes(node) {
+  if (!node || typeof node !== 'object') return [];
+  const raw = node['@type'];
+  if (typeof raw === 'string') return [raw];
+  if (Array.isArray(raw)) return raw.filter(t => typeof t === 'string');
+  return [];
+}
+
+function hasType(node, typeName) {
+  return nodeTypes(node).includes(typeName);
+}
+
+function extractLogoUrl(logo) {
+  if (typeof logo === 'string') return logo;
+  if (logo && typeof logo === 'object' && typeof logo.url === 'string') return logo.url;
+  return '';
+}
+
+function collectIdRefs(value, out) {
+  if (Array.isArray(value)) {
+    for (const item of value) collectIdRefs(item, out);
+    return;
+  }
+  if (!value || typeof value !== 'object') return;
+  const keys = Object.keys(value);
+  if (keys.length === 1 && keys[0] === '@id' && typeof value['@id'] === 'string') {
+    out.push(value['@id']);
+    return;
+  }
+  for (const val of Object.values(value)) {
+    collectIdRefs(val, out);
+  }
+}
 
 function validateRouteJsonLd(route, html) {
   const blocks = extractJsonLd(html);
@@ -1279,14 +1684,53 @@ function validateRouteJsonLd(route, html) {
     errors.push(`${route}: JSON-LD @graph must be a non-empty array`);
     return;
   }
-  const types = new Set(doc['@graph'].map(node => node && node['@type']).filter(Boolean));
+  const types = new Set(doc['@graph'].flatMap(node => nodeTypes(node)));
   for (const expectedType of expectedJsonLdTypes[route]) {
     if (!types.has(expectedType)) {
       errors.push(`${route}: JSON-LD @graph missing @type ${expectedType}`);
     }
   }
+  const definedIds = new Set(
+    doc['@graph']
+      .map(node => (node && typeof node['@id'] === 'string' ? node['@id'] : ''))
+      .filter(Boolean)
+  );
+  const idRefs = [];
+  collectIdRefs(doc['@graph'], idRefs);
+  for (const refId of idRefs) {
+    if (!definedIds.has(refId)) {
+      errors.push(`${route}: unresolved JSON-LD @id reference ${refId}`);
+    }
+  }
+  for (const node of doc['@graph']) {
+    if (node && Object.hasOwn(node, 'codeRepository') && !hasType(node, 'SoftwareSourceCode')) {
+      errors.push(`${route}: JSON-LD node with codeRepository must include SoftwareSourceCode in @type`);
+    }
+    if (hasType(node, 'Organization')) {
+      const logoUrl = extractLogoUrl(node.logo);
+      if (!logoUrl) {
+        errors.push(`${route}: Organization missing logo URL`);
+      } else if (/\\.svg(?:$|[?#])/i.test(logoUrl)) {
+        errors.push(`${route}: Organization.logo must not use SVG URL (${logoUrl})`);
+      } else if (!/^https:\\/\\/ordinality\\.dev\\/assets\\/ordinality-logo\\.[0-9a-f]{16}\\.png$/.test(logoUrl)) {
+        errors.push(`${route}: Organization.logo must use fingerprinted PNG URL, got ${logoUrl}`);
+      }
+    }
+    if (hasType(node, 'WebApplication')) {
+      const offers = node.offers;
+      if (
+        !offers ||
+        typeof offers !== 'object' ||
+        offers['@type'] !== 'Offer' ||
+        offers.price === undefined ||
+        !offers.priceCurrency
+      ) {
+        errors.push(`${route}: WebApplication missing valid Offer in offers`);
+      }
+    }
+  }
   if (route === '/') {
-    const sw = doc['@graph'].find(node => node && node['@type'] === 'SoftwareApplication');
+    const sw = doc['@graph'].find(node => hasType(node, 'SoftwareApplication'));
     if (sw) {
       if (sw['@id'] !== 'https://ordinality.dev/#software') {
         errors.push(`/: unexpected SoftwareApplication @id ${sw['@id']}`);
@@ -1306,7 +1750,7 @@ function validateRouteJsonLd(route, html) {
     }
   }
   if (route === '/status/') {
-    const faq = doc['@graph'].find(node => node && node['@type'] === 'FAQPage');
+    const faq = doc['@graph'].find(node => hasType(node, 'FAQPage'));
     if (faq && Array.isArray(faq.mainEntity)) {
       statusFaq = faq.mainEntity.map(item => [
         String(item?.name || ''),
@@ -1321,8 +1765,11 @@ function validateRouteJsonLd(route, html) {
 const expectedSitemapRoutes = Object.keys(expectedJsonLdTypes);
 for (const route of ['/', '/how-it-works/', '/try/', '/docs/', '/status/']) {
   const r = await check(route, 'GET');
+  if (route === '/') homeHtml = r.text;
   if (r.status !== 200) errors.push(`${route}: expected 200, got ${r.status}`);
   if (r.ct !== 'text/html; charset=utf-8') errors.push(`${route}: unexpected content-type ${r.ct}`);
+  if (r.cc !== NO_CACHE) errors.push(`${route}: expected cache-control ${NO_CACHE}, got ${r.cc}`);
+  checkSecurityHeaders(r, `GET ${route}`);
   if (r.xRobotsTag !== '') errors.push(`${route}: unexpected X-Robots-Tag ${r.xRobotsTag}`);
   if (/\\{\\{\\w+\\}\\}/.test(r.text)) errors.push(`${route}: unexpanded template placeholder`);
   if (!r.text.includes(`<link rel="canonical" href="https://ordinality.dev${route}">`)) errors.push(`${route}: missing canonical link`);
@@ -1336,13 +1783,38 @@ for (const route of ['/', '/how-it-works/', '/try/', '/docs/', '/status/']) {
   if (r.text.includes('name="robots" content="noindex"')) {
     errors.push(`${route}: indexable route must not emit noindex`);
   }
+  const inlineStyleMatch = r.text.match(/<style>([\\s\\S]*?)<\\/style>/);
+  if (!inlineStyleMatch || !inlineStyleMatch[1].includes('--control-hover-bg')) {
+    errors.push(`${route}: expected inline <style> block containing shared control-states.css rules`);
+  }
+  if (/href="\\/assets\\/control-states(?:\\.[0-9a-f]{16})?\\.css"/.test(r.text)) {
+    errors.push(`${route}: must inline control-states.css instead of linking /assets/control-states*.css`);
+  }
+}
+
+const siteCssRes = await check('/assets/site.css', 'GET');
+if (siteCssRes.status !== 200) {
+  errors.push(`GET /assets/site.css: expected 200, got ${siteCssRes.status}`);
+} else if (/@import\\s+(?:url\\()?["'][^"']*control-states\\.css["']\\)?/.test(siteCssRes.text)) {
+  errors.push('GET /assets/site.css: must not @import control-states.css');
 }
 
 const wbRoot = await check('/workbench/', 'GET');
 if (wbRoot.status !== 200) errors.push(`GET /workbench/: expected 200, got ${wbRoot.status}`);
 if (wbRoot.ct !== 'text/html; charset=utf-8') errors.push(`GET /workbench/: unexpected content-type ${wbRoot.ct}`);
+if (wbRoot.cc !== NO_CACHE) errors.push(`GET /workbench/: expected cache-control ${NO_CACHE}, got ${wbRoot.cc}`);
+checkSecurityHeaders(wbRoot, 'GET /workbench/');
+if (!/href="\\/assets\\/ordinality-icon(?:\\.[0-9a-f]{16})?\\.svg"/.test(wbRoot.text)) errors.push('GET /workbench/: missing /assets/ordinality-icon.svg favicon');
+if (!wbRoot.text.includes('class="wordmark-icon"')) errors.push('GET /workbench/: missing Ordinality SVG brand mark');
+if (wbRoot.text.includes('<span class="wordmark-mark" aria-hidden="true">Ø</span>')) errors.push('GET /workbench/: still renders raw Ø text glyph instead of SVG mark');
 if (!wbRoot.text.includes('href="/how-it-works/"')) errors.push('GET /workbench/: missing rewritten /how-it-works/ link');
 if (!wbRoot.text.includes('href="/try/"')) errors.push('GET /workbench/: missing rewritten /try/ link');
+if (wbRoot.text.includes('href="HowItWorks.html"') || wbRoot.text.includes('href="TryIt.html"')) {
+  errors.push('GET /workbench/: contains unrewritten HowItWorks.html or TryIt.html link');
+}
+for (const retHref of ['href="/"', 'href="/docs/"', 'href="/status/"']) {
+  if (!wbRoot.text.includes(retHref)) errors.push(`GET /workbench/: missing site return link ${retHref}`);
+}
 validateRouteJsonLd('/workbench/', wbRoot.text);
 if (/<title>[^<]*\\(1280px\\)[^<]*<\\/title>/i.test(wbRoot.text)) {
   errors.push('GET /workbench/: title still includes (1280px)');
@@ -1361,10 +1833,12 @@ if (!wbRoot.text.includes('<link rel="canonical" href="https://ordinality.dev/wo
 }
 for (const tag of [
   '<meta property="og:type" content="website">',
+  '<meta property="og:locale" content="en_US">',
   '<meta property="og:site_name" content="Ordinality">',
   '<meta property="og:url" content="https://ordinality.dev/workbench/">',
   '<meta property="og:title" content="Ordinality Workbench | Interactive browser walkthrough">',
   '<meta property="og:description" content="',
+  '<meta property="og:image:type" content="image/jpeg">',
   '<meta property="og:image:width" content="1200">',
   '<meta property="og:image:height" content="630">',
   '<meta property="og:image:alt" content="Ordinality. Order matters. Verifiable version control for humans and coding agents.">',
@@ -1372,9 +1846,8 @@ for (const tag of [
   '<meta name="twitter:title" content="Ordinality Workbench | Interactive browser walkthrough">',
   '<meta name="twitter:description" content="',
   '<meta name="twitter:image:alt" content="Ordinality. Order matters. Verifiable version control for humans and coding agents.">',
-  'href="/workbench/"',
-  'href="/workbench/#action-log"',
-  'href="/workbench/#working-copy"',
+  'href="#action-log"',
+  'href="#working-copy"',
 ]) {
   if (!wbRoot.text.includes(tag)) {
     errors.push(`GET /workbench/: missing metadata tag ${tag}`);
@@ -1386,49 +1859,47 @@ if (!/<meta property="og:image" content="https:\\/\\/ordinality\\.dev\\/assets\\
 if (!/<meta name="twitter:image" content="https:\\/\\/ordinality\\.dev\\/assets\\/social\\.[0-9a-f]{16}\\.jpg">/.test(wbRoot.text)) {
   errors.push('GET /workbench/: missing fingerprinted twitter:image meta tag');
 }
-if (wbRoot.text.includes('href="index.html"')) errors.push('GET /workbench/: unrewritten href="index.html"');
-if (wbRoot.text.includes('href="index.html#')) errors.push('GET /workbench/: unrewritten href="index.html#');
-
-const wbSlash = await check('/workbench', 'GET');
-if (wbSlash.status !== 308 || wbSlash.location !== '/workbench/') {
-  errors.push(`GET /workbench: expected 308 -> /workbench/, got ${wbSlash.status} -> ${wbSlash.location}`);
+if (/href=["']index\\.html(?:#[^"']*)?["']/.test(wbRoot.text)) {
+  errors.push('GET /workbench/: contains non-canonical index.html link');
 }
 
-const wbIndex = await check('/workbench/index.html', 'GET');
-if (wbIndex.status !== 308 || wbIndex.location !== '/workbench/') {
-  errors.push(`GET /workbench/index.html: expected 308 -> /workbench/, got ${wbIndex.status} -> ${wbIndex.location}`);
-}
+const wbHead = await check('/workbench/', 'HEAD');
+if (wbHead.status !== 200) errors.push(`HEAD /workbench/: expected 200, got ${wbHead.status}`);
+if (wbHead.ct !== 'text/html; charset=utf-8') errors.push(`HEAD /workbench/: unexpected content-type ${wbHead.ct}`);
+if (wbHead.text.length !== 0) errors.push(`HEAD /workbench/: expected empty body, got ${wbHead.text.length} bytes`);
+checkSecurityHeaders(wbHead, 'HEAD /workbench/');
 
-const wbIndexQuery = await check('/workbench/index.html?foo=bar', 'GET');
-if (wbIndexQuery.status !== 308 || wbIndexQuery.location !== '/workbench/?foo=bar') {
-  errors.push(`GET /workbench/index.html?foo=bar: expected 308 -> /workbench/?foo=bar, got ${wbIndexQuery.status} -> ${wbIndexQuery.location}`);
-}
-
-const wbIndexHead = await check('/workbench/index.html', 'HEAD');
-if (wbIndexHead.status !== 308 || wbIndexHead.location !== '/workbench/' || wbIndexHead.text.length !== 0) {
-  errors.push(`HEAD /workbench/index.html: expected 308 -> /workbench/ with empty body, got ${wbIndexHead.status} -> ${wbIndexHead.location} (${wbIndexHead.text.length} bytes)`);
-}
-
-const homeRedirect = await check('/Home.html', 'GET');
-if (homeRedirect.status !== 308 || homeRedirect.location !== '/workbench/#working-copy') {
-  errors.push(`GET /Home.html: expected 308 -> /workbench/#working-copy, got ${homeRedirect.status} -> ${homeRedirect.location}`);
-}
-
-for (const [fromPath, expectedLocation] of [
+const expectedRedirects = [
+  ['/workbench', '/workbench/'],
+  ['/Home.html', '/workbench/#working-copy'],
+  ['/HowItWorks.html', '/how-it-works/'],
+  ['/TryIt.html', '/try/'],
+  ['/workbench/index.html', '/workbench/'],
+  ['/workbench/index.html?ref=audit', '/workbench/?ref=audit'],
+  ['/workbench/index.html?foo=bar', '/workbench/?foo=bar'],
   ['/workbench/Home.html', '/workbench/#working-copy'],
   ['/workbench/Home.html?ref=audit', '/workbench/?ref=audit#working-copy'],
   ['/workbench/HowItWorks.html', '/how-it-works/'],
+  ['/workbench/HowItWorks.html?ref=audit', '/how-it-works/?ref=audit'],
   ['/workbench/TryIt.html', '/try/'],
-]) {
-  const getRedir = await check(fromPath, 'GET');
-  if (getRedir.status !== 308 || getRedir.location !== expectedLocation || getRedir.xcto !== 'nosniff') {
-    errors.push(`GET ${fromPath}: expected 308 -> ${expectedLocation}, got ${getRedir.status} -> ${getRedir.location}`);
-  }
-  const headRedir = await check(fromPath, 'HEAD');
-  if (headRedir.status !== 308 || headRedir.location !== expectedLocation || headRedir.xcto !== 'nosniff' || headRedir.text.length !== 0) {
-    errors.push(`HEAD ${fromPath}: expected 308 -> ${expectedLocation} with empty body, got ${headRedir.status} -> ${headRedir.location} (${headRedir.text.length} bytes)`);
+  ['/workbench/TryIt.html?ref=audit', '/try/?ref=audit']
+];
+
+for (const [fromPath, expectedLocation] of expectedRedirects) {
+  for (const method of ['GET', 'HEAD']) {
+    const r = await check(fromPath, method);
+    if (r.status !== 308 || r.location !== expectedLocation || r.text.length !== 0) {
+      errors.push(`${method} ${fromPath}: expected 308 -> ${expectedLocation} with empty body, got ${r.status} -> ${r.location} (${r.text.length} bytes)`);
+    }
+    checkSecurityHeaders(r, `${method} ${fromPath}`);
   }
 }
+
+const assetsCss = await check('/assets/tokens.css', 'GET');
+if (assetsCss.status !== 200 || assetsCss.ct !== 'text/css; charset=utf-8' || assetsCss.xcto !== 'nosniff') {
+  errors.push(`GET /assets/tokens.css: unexpected response ${assetsCss.status} ${assetsCss.ct}`);
+}
+checkSecurityHeaders(assetsCss, 'GET /assets/tokens.css');
 
 const wbStylesheets = wbRoot.text.match(/<link\\b[^>]*rel="stylesheet"[^>]*>/gi) || [];
 if (wbStylesheets.length !== 1 || !/href="\\/workbench\\/workbench-core\\.[0-9a-f]{16}\\.css"/.test(wbStylesheets[0])) {
@@ -1442,29 +1913,53 @@ if (wbRoot.text.includes('./tokens.css') || wbRoot.text.includes('./app.js')) {
   errors.push('GET /workbench/: must not reference unbundled raw prototype assets');
 }
 
-const wbCss = await check('/workbench/workbench-core.css', 'GET');
-if (wbCss.status !== 200 || wbCss.ct !== 'text/css; charset=utf-8' || wbCss.xcto !== 'nosniff') {
-  errors.push(`GET /workbench/workbench-core.css: unexpected response ${wbCss.status} ${wbCss.ct}`);
-}
-
-const wbJs = await check('/workbench/workbench-core.js', 'GET');
-if (wbJs.status !== 200 || wbJs.ct !== 'text/javascript; charset=utf-8' || wbJs.xcto !== 'nosniff') {
-  errors.push(`GET /workbench/workbench-core.js: unexpected response ${wbJs.status} ${wbJs.ct}`);
-}
-
-for (const chunk of [
-  '/workbench/chunks/pr-workbench.js',
-  '/workbench/chunks/view-agent-ops.js',
-  '/workbench/chunks/view-trust-hosted.js',
-  '/workbench/chunks/cli-drawer.js',
-  '/workbench/chunks/workbench-controls-cmds.js',
-  '/workbench/chunks/repo-fixtures-auth-v2.js',
-  '/workbench/chunks/repo-fixtures-core-sdk.js'
-]) {
-  const c = await check(chunk, 'GET');
-  if (c.status !== 200 || c.ct !== 'text/javascript; charset=utf-8' || c.xcto !== 'nosniff') {
-    errors.push(`GET ${chunk}: unexpected response ${c.status} ${c.ct}`);
+const unhashedAssets = [
+  ['/assets/social.jpg', 'image/jpeg'],
+  ['/assets/site.css', 'text/css; charset=utf-8'],
+  ['/assets/control-states.css', 'text/css; charset=utf-8'],
+  ['/assets/site.js', 'text/javascript; charset=utf-8'],
+  ['/workbench/workbench-core.css', 'text/css; charset=utf-8'],
+  ['/workbench/workbench-core.js', 'text/javascript; charset=utf-8'],
+  ['/workbench/chunks/pr-workbench.js', 'text/javascript; charset=utf-8'],
+  ['/workbench/chunks/view-agent-ops.js', 'text/javascript; charset=utf-8'],
+  ['/workbench/chunks/view-trust-hosted.js', 'text/javascript; charset=utf-8'],
+  ['/workbench/chunks/cli-drawer.js', 'text/javascript; charset=utf-8'],
+  ['/workbench/chunks/workbench-controls-cmds.js', 'text/javascript; charset=utf-8'],
+  ['/workbench/chunks/repo-fixtures-auth-v2.js', 'text/javascript; charset=utf-8'],
+  ['/workbench/chunks/repo-fixtures-core-sdk.js', 'text/javascript; charset=utf-8'],
+];
+let wbJsText = '';
+for (const [assetPath, expectedCt] of unhashedAssets) {
+  const assetRes = await check(assetPath, 'GET');
+  if (assetRes.status !== 200 || assetRes.ct !== expectedCt) {
+    errors.push(`GET ${assetPath}: unexpected response ${assetRes.status} ${assetRes.ct}`);
   }
+  if (assetRes.cc !== NO_CACHE) {
+    errors.push(`GET ${assetPath}: expected cache-control ${NO_CACHE}, got ${assetRes.cc}`);
+  }
+  checkSecurityHeaders(assetRes, `GET ${assetPath}`);
+  if (assetPath === '/workbench/workbench-core.js') {
+    wbJsText = assetRes.text;
+  }
+}
+
+const fingerprintedRefs = new Set([
+  ...[...homeHtml.matchAll(/\\/assets\\/[a-z0-9-]+\\.[0-9a-f]{16}\\.(?:css|js|svg|jpg)/g)].map(m => m[0]),
+  ...[...wbRoot.text.matchAll(/\\/(?:assets|workbench)\\/[a-z0-9-]+\\.[0-9a-f]{16}\\.(?:css|js|svg|jpg)/g)].map(m => m[0]),
+  ...[...wbJsText.matchAll(/\\/workbench\\/chunks\\/[a-z0-9-]+\\.[0-9a-f]{16}\\.js/g)].map(m => m[0]),
+]);
+if (fingerprintedRefs.size === 0) {
+  errors.push('expected fingerprinted static asset references in rendered HTML');
+}
+for (const fpPath of fingerprintedRefs) {
+  const fpRes = await check(fpPath, 'GET');
+  if (fpRes.status !== 200) {
+    errors.push(`GET ${fpPath}: expected 200, got ${fpRes.status}`);
+  }
+  if (fpRes.cc !== IMMUTABLE_CACHE) {
+    errors.push(`GET ${fpPath}: expected cache-control ${IMMUTABLE_CACHE}, got ${fpRes.cc}`);
+  }
+  checkSecurityHeaders(fpRes, `GET ${fpPath}`);
 }
 
 for (const excluded of ['/workbench/tokens.css', '/workbench/app.js']) {
@@ -1472,11 +1967,14 @@ for (const excluded of ['/workbench/tokens.css', '/workbench/app.js']) {
   if (ex.status !== 404) {
     errors.push(`GET ${excluded}: expected 404 (excluded raw prototype asset), got ${ex.status}`);
   }
+  checkSecurityHeaders(ex, `GET ${excluded}`);
 }
 
 const nfGet = await check('/definitely-not-a-route', 'GET');
 if (nfGet.status !== 404) errors.push(`GET 404: expected 404, got ${nfGet.status}`);
 if (nfGet.ct !== 'text/html; charset=utf-8') errors.push(`GET 404: expected text/html; charset=utf-8, got ${nfGet.ct}`);
+if (nfGet.cc !== NO_STORE) errors.push(`GET 404: expected cache-control ${NO_STORE}, got ${nfGet.cc}`);
+checkSecurityHeaders(nfGet, 'GET 404');
 if (nfGet.xRobotsTag !== 'noindex') errors.push(`GET 404: expected X-Robots-Tag: noindex, got ${nfGet.xRobotsTag}`);
 if (!nfGet.text.includes('<!doctype html>')) errors.push('GET 404: response does not use site/layout.html');
 if (/\\{\\{\\w+\\}\\}/.test(nfGet.text)) errors.push('GET 404: unexpanded template placeholder');
@@ -1486,17 +1984,22 @@ if (nfGet.text.includes('og:')) errors.push('GET 404: must not emit og: tags');
 if (nfGet.text.includes('twitter:')) errors.push('GET 404: must not emit twitter: tags');
 if (!nfGet.text.includes('href="/"')) errors.push('GET 404: missing link back to /');
 if (!nfGet.text.includes('href="/docs/"')) errors.push('GET 404: missing link to /docs/');
-if (/\\{\\{\\w+\\}\\}/.test(nfGet.text)) errors.push('GET 404: unexpanded template placeholder');
+if (!nfGet.text.includes('href="/try/"')) errors.push('GET 404: missing link to /try/');
+if (!nfGet.text.includes('href="/workbench/"')) errors.push('GET 404: missing link to /workbench/');
 if (extractJsonLd(nfGet.text).length !== 0) errors.push('GET 404: must not include JSON-LD script tags');
 
 const nfHead = await check('/definitely-not-a-route', 'HEAD');
 if (nfHead.status !== 404) errors.push(`HEAD 404: expected 404, got ${nfHead.status}`);
 if (nfHead.ct !== 'text/html; charset=utf-8') errors.push(`HEAD 404: expected text/html; charset=utf-8, got ${nfHead.ct}`);
+if (nfHead.cc !== NO_STORE) errors.push(`HEAD 404: expected cache-control ${NO_STORE}, got ${nfHead.cc}`);
+checkSecurityHeaders(nfHead, 'HEAD 404');
 if (nfHead.xRobotsTag !== 'noindex') errors.push(`HEAD 404: expected X-Robots-Tag: noindex, got ${nfHead.xRobotsTag}`);
-if (nfHead.text.length !== 0) errors.push(`HEAD 404: expected empty body, got ${nfHead.text.length} bytes`);
+if (nfHead.bytes.length !== 0) errors.push(`HEAD 404: expected empty body, got ${nfHead.bytes.length} bytes`);
 
 const direct404 = await check('/404.html', 'GET');
 if (direct404.status !== 404) errors.push(`GET /404.html: expected 404, got ${direct404.status}`);
+if (direct404.cc !== NO_STORE) errors.push(`GET /404.html: expected cache-control ${NO_STORE}, got ${direct404.cc}`);
+checkSecurityHeaders(direct404, 'GET /404.html');
 if (direct404.xRobotsTag !== 'noindex') errors.push(`GET /404.html: expected X-Robots-Tag: noindex, got ${direct404.xRobotsTag}`);
 if (!direct404.text.includes('<meta name="robots" content="noindex">')) errors.push('GET /404.html: missing noindex robots meta tag');
 if (direct404.text.includes('rel="canonical"')) errors.push('GET /404.html: must not emit rel="canonical"');
@@ -1505,12 +2008,75 @@ if (direct404.text.includes('twitter:')) errors.push('GET /404.html: must not em
 if (/\\{\\{\\w+\\}\\}/.test(direct404.text)) errors.push('GET /404.html: unexpanded template placeholder');
 if (extractJsonLd(direct404.text).length !== 0) errors.push('GET /404.html: must not include JSON-LD script tags');
 
+const robots = await check('/robots.txt', 'GET');
+if (robots.status !== 200 || robots.ct !== 'text/plain; charset=utf-8') {
+  errors.push(`GET /robots.txt: unexpected response ${robots.status} ${robots.ct}`);
+}
+if (robots.cc !== NO_CACHE) errors.push(`GET /robots.txt: expected cache-control ${NO_CACHE}, got ${robots.cc}`);
+checkSecurityHeaders(robots, 'GET /robots.txt');
+
 const sitemap = await check('/sitemap.xml', 'GET');
 if (sitemap.status !== 200) errors.push(`GET /sitemap.xml: expected 200, got ${sitemap.status}`);
+if (sitemap.cc !== NO_CACHE) errors.push(`GET /sitemap.xml: expected cache-control ${NO_CACHE}, got ${sitemap.cc}`);
+checkSecurityHeaders(sitemap, 'GET /sitemap.xml');
 if (sitemap.text.includes('404')) errors.push('GET /sitemap.xml: must not include 404 route');
 for (const route of expectedSitemapRoutes) {
   if (!sitemap.text.includes(`<loc>https://ordinality.dev${route}</loc>`)) {
     errors.push(`GET /sitemap.xml: missing expected route https://ordinality.dev${route}`);
+  }
+}
+const sitemapUrls = [...sitemap.text.matchAll(/<url>([\\s\\S]*?)<\\/url>/g)];
+if (sitemapUrls.length < 6) {
+  errors.push(`GET /sitemap.xml: expected at least 6 <url> entries, got ${sitemapUrls.length}`);
+}
+for (const [, entry] of sitemapUrls) {
+  const lastmod = entry.match(/<lastmod>([^<]+)<\\/lastmod>/);
+  if (!lastmod) {
+    errors.push(`GET /sitemap.xml: missing <lastmod> in ${entry}`);
+  } else if (!ISO_LASTMOD_RE.test(lastmod[1])) {
+    errors.push(`GET /sitemap.xml: invalid <lastmod> ${lastmod[1]}`);
+  }
+}
+
+for (const discoveryPath of ['/llms.txt', '/llms-full.txt']) {
+  const dGet = await check(discoveryPath, 'GET');
+  if (dGet.status !== 200) errors.push(`GET ${discoveryPath}: expected 200, got ${dGet.status}`);
+  if (dGet.ct !== 'text/plain; charset=utf-8') errors.push(`GET ${discoveryPath}: unexpected content-type ${dGet.ct}`);
+  if (dGet.cc !== NO_CACHE) errors.push(`GET ${discoveryPath}: expected cache-control ${NO_CACHE}, got ${dGet.cc}`);
+  checkSecurityHeaders(dGet, `GET ${discoveryPath}`);
+  if (dGet.text.length === 0) errors.push(`GET ${discoveryPath}: expected non-empty body`);
+  if (dGet.text.includes('/404.html')) errors.push(`GET ${discoveryPath}: must not include /404.html`);
+  if (/\\{\\{\\w+\\}\\}/.test(dGet.text)) errors.push(`GET ${discoveryPath}: unexpanded template placeholder`);
+
+  const dHead = await check(discoveryPath, 'HEAD');
+  if (dHead.status !== 200) errors.push(`HEAD ${discoveryPath}: expected 200, got ${dHead.status}`);
+  if (dHead.ct !== 'text/plain; charset=utf-8') errors.push(`HEAD ${discoveryPath}: unexpected content-type ${dHead.ct}`);
+  if (dHead.cc !== NO_CACHE) errors.push(`HEAD ${discoveryPath}: expected cache-control ${NO_CACHE}, got ${dHead.cc}`);
+  checkSecurityHeaders(dHead, `HEAD ${discoveryPath}`);
+  if (dHead.text.length !== 0) errors.push(`HEAD ${discoveryPath}: expected empty body, got ${dHead.text.length} bytes`);
+}
+
+if (!workerMod.routes || typeof workerMod.routes !== 'object') {
+  errors.push('missing packaged routes manifest in site/dist/worker.mjs');
+} else {
+  const sitemapRoutes = new Set(
+    [...sitemap.text.matchAll(/<loc>https:\\/\\/ordinality\\.dev([^<]+)<\\/loc>/g)].map(m => m[1])
+  );
+  const packagedHtmlRoutes = new Set();
+  for (const [route, mime] of Object.entries(workerMod.routes)) {
+    if (!mime.startsWith('text/html')) continue;
+    const r = await check(route, 'GET');
+    if (r.status === 200) {
+      packagedHtmlRoutes.add(route);
+      if (!sitemapRoutes.has(route)) {
+        errors.push(`packaged HTTP 200 HTML route missing from /sitemap.xml: ${route}`);
+      }
+    }
+  }
+  for (const route of sitemapRoutes) {
+    if (!packagedHtmlRoutes.has(route)) {
+      errors.push(`/sitemap.xml route is not a packaged HTTP 200 HTML route: ${route}`);
+    }
   }
 }
 
@@ -1527,11 +2093,26 @@ if (!siteJs.text.includes('"ordinality.cli.v1"')) errors.push('GET /assets/site.
 
 const method405 = await check('/', 'POST');
 if (method405.status !== 405) errors.push(`POST /: expected 405, got ${method405.status}`);
+if (method405.cc !== NO_STORE) errors.push(`POST /: expected cache-control ${NO_STORE}, got ${method405.cc}`);
+checkSecurityHeaders(method405, 'POST /');
+
+if (decompressCount !== 0) {
+  errors.push(`static assets runtime: expected 0 gzip decompressions total, got ${decompressCount}`);
+}
 
 console.log(JSON.stringify({ errors, statusFaq }));
 """
     probe_proc = subprocess.run(
-        ["node", "--input-type=module", "-e", node_probe, str(worker_path)],
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            node_probe,
+            str(worker_path),
+            str(site_dir / "social.jpg"),
+            str(site_dir / "assets_shim.mjs"),
+            str(public_dir),
+        ],
         cwd=str(site_dir.parent),
         capture_output=True,
         text=True,
@@ -1562,6 +2143,83 @@ console.log(JSON.stringify({ errors, statusFaq }));
     return errors
 
 
+def audit_copy_and_snippets(site_dir: Path) -> list[str]:
+    errors: list[str] = []
+    try_path = site_dir / "try.html"
+    docs_path = site_dir / "docs.html"
+    js_path = site_dir / "site.js"
+    for path in (try_path, docs_path, js_path):
+        if not path.is_file():
+            return [f"missing site/{path.name}"]
+
+    try_html = try_path.read_text(encoding="utf-8")
+    docs_html = docs_path.read_text(encoding="utf-8")
+    js_text = js_path.read_text(encoding="utf-8")
+
+    build_match = re.search(r'<section[^>]*\bid="build"[^>]*>.*?</section>', try_html, flags=re.DOTALL)
+    if not build_match or "system-picker" not in build_match.group(0):
+        errors.append("site/try.html: #build missing .system-picker control")
+
+    snippet_re = re.compile(
+        r'<div[^>]*class="[^"]*\bsnippet\b[^"]*"[^>]*>.*?<pre><code[^>]*>(.*?)</code></pre>',
+        flags=re.DOTALL,
+    )
+    for idx, raw_code in enumerate(snippet_re.findall(try_html), start=1):
+        code = html_lib.unescape(raw_code)
+        if "<tag>" in code or "<target>" in code:
+            errors.append(f"site/try.html: snippet #{idx} contains unquoted <tag>/<target> placeholder")
+        if "scripts/install-ord.sh" in code and "scripts/install-ord.ps1" in code:
+            errors.append(f"site/try.html: snippet #{idx} mixes POSIX and PowerShell installer commands")
+        if re.search(r"\bdocker\s+run\b[^\n]*-it\b", code) and len(re.findall(r"\bdocker\s+run\b", code)) > 1:
+            errors.append(f"site/try.html: snippet #{idx} bundles interactive docker run -it with other docker commands")
+        if re.search(r"scripts/(install-ord|m5-demo-contract)\.", code) and "git clone" not in code:
+            errors.append(f"site/try.html: snippet #{idx} invokes repository script without git clone")
+
+    for section_id, posix_var, ps_var in (
+        ("quickstart", "DEMO", "$Demo"),
+        ("verify", "CHECK", "$Check"),
+    ):
+        sec_match = re.search(rf'<section[^>]*\bid="{section_id}"[^>]*>.*?</section>', try_html, flags=re.DOTALL)
+        if not sec_match:
+            errors.append(f"site/try.html: missing #{section_id} section")
+            continue
+        sec_snippets = [html_lib.unescape(c) for c in snippet_re.findall(sec_match.group(0))]
+        if len(sec_snippets) != 3:
+            errors.append(f"site/try.html: #{section_id} expected 3 platform snippets, found {len(sec_snippets)}")
+            continue
+        for code in sec_snippets:
+            if "mktemp -d" in code:
+                if f'echo "${posix_var}"' not in code:
+                    errors.append(f'site/try.html: #{section_id} POSIX snippet missing echo "${posix_var}"')
+                if f"trap 'rm -rf \"${posix_var}\"' EXIT" not in code:
+                    errors.append(f"site/try.html: #{section_id} POSIX snippet missing EXIT cleanup trap")
+            elif "Join-Path $env:TEMP" in code:
+                if f"Write-Output {ps_var}" not in code:
+                    errors.append(f"site/try.html: #{section_id} Windows snippet missing Write-Output {ps_var}")
+                if not re.search(rf"finally\s*\{{[^}}]*Remove-Item[^}}]*{re.escape(ps_var)}", code, flags=re.DOTALL):
+                    errors.append(f"site/try.html: #{section_id} Windows snippet missing Remove-Item cleanup in finally")
+
+    for target_id in ("example", "cmd-diff-output", "cmd-json-output"):
+        if not re.search(rf'class="(?:[^"]*\s)?copy(?:\s[^"]*)?"[^>]*data-copy-target="{target_id}"', try_html):
+            errors.append(f'site/try.html: missing .copy button targeting #{target_id}')
+
+    fig_re = re.compile(r'<figure[^>]*class="[^"]*\breference-example\b[^"]*"[^>]*>(.*?)</figure>', flags=re.DOTALL)
+    for idx, fig_body in enumerate(fig_re.findall(docs_html), start=1):
+        if "<code" not in fig_body:
+            continue
+        if not re.search(r'class="(?:[^"]*\s)?copy(?:\s[^"]*)?"', fig_body):
+            errors.append(f"site/docs.html: .reference-example code block #{idx} missing .copy button")
+        if 'role="status"' not in fig_body:
+            errors.append(f'site/docs.html: .reference-example code block #{idx} missing role="status" element')
+
+    if "dataset.system.split(',')" not in js_text and 'dataset.system.split(",")' not in js_text:
+        errors.append("site/site.js: selectSystem does not support comma-separated data-system values")
+    if "copyTarget" not in js_text:
+        errors.append("site/site.js: clipboard controller missing data-copy-target support")
+
+    return errors
+
+
 def audit_control_states_completeness(site_dir: Path) -> list[str]:
     prototype_dir = site_dir.parent / "docs" / "prototypes"
     if str(prototype_dir) not in sys.path:
@@ -1570,6 +2228,25 @@ def audit_control_states_completeness(site_dir: Path) -> list[str]:
 
     report = audit_control_states(prototype_dir=prototype_dir, site_dir=site_dir)
     return list(report["errors"])
+
+
+def audit_control_border_contrast_check(site_dir: Path) -> list[str]:
+    prototype_dir = site_dir.parent / "docs" / "prototypes"
+    tokens_path = prototype_dir / "tokens.css"
+    site_css_path = site_dir / "site.css"
+    if not tokens_path.exists():
+        return [f"control border contrast check: missing {tokens_path}"]
+    if not site_css_path.exists():
+        return [f"control border contrast check: missing {site_css_path}"]
+    if str(prototype_dir) not in sys.path:
+        sys.path.insert(0, str(prototype_dir))
+    from prototype_border_contrast_audit import audit_control_border_contrast  # type: ignore[import-not-found]
+
+    return audit_control_border_contrast(
+        tokens_path.read_text(encoding="utf-8"),
+        {"site/site.css": site_css_path.read_text(encoding="utf-8")},
+        required_selectors=(".history-item",),
+    )
 
 
 def _glob_matches(path: str, pattern: str) -> bool:
@@ -2045,8 +2722,6 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
             supports_body = _extract_rust_brace_block(meta_text, supports_match.end() - 1) or ""
             if re.search(r"Command::Agent\([^)]*\)\s+if\s+[^=]*subcommand\.is_none\(\)\s*=>\s*false", supports_body):
                 non_json_cmds.add("agent")
-            if re.search(r"Command::Proof\(ProofCommand::Protect\(_\)\)\s*=>\s*false", supports_body):
-                non_json_cmds.add("proof-protect")
             if not non_json_cmds:
                 errors.append(
                     f"{metadata_rs}: could not detect non-JSON commands in `supports_json`"
@@ -2083,19 +2758,44 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
             restore_default = default_match.group(1)
 
     config_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/config.rs"
+    config_dir = repo_root / "crates/pqvcs-cli-inspect/src/commands/config"
+    config_sources: list[Path] = []
+    if config_rs.is_file():
+        config_sources.append(config_rs)
+    if config_dir.is_dir():
+        config_sources.extend(sorted(p for p in config_dir.rglob("*.rs") if p.is_file()))
     valid_config_keys: set[str] = set()
-    if not config_rs.is_file():
+    if not config_sources:
         errors.append(f"{config_rs}: missing Rust CLI config source for fixture 'config'")
     else:
-        config_text = config_rs.read_text(encoding="utf-8")
-        as_str_match = re.search(r"fn\s+as_str\s*\(\s*self\s*\)\s*->\s*&'static\s+str\s*\{", config_text)
-        if not as_str_match:
+        as_str_source: Path | None = None
+        as_str_body: str | None = None
+        as_str_re = re.compile(r"fn\s+as_str\s*\(\s*self\s*\)\s*->\s*&'static\s+str\s*\{")
+        for src_path in config_sources:
+            src_text = src_path.read_text(encoding="utf-8")
+            for impl_match in re.finditer(r"impl\s+ConfigKey\s*\{", src_text):
+                impl_body = _extract_rust_brace_block(src_text, impl_match.end() - 1) or ""
+                as_str_match = as_str_re.search(impl_body)
+                if as_str_match:
+                    as_str_source = src_path
+                    as_str_body = _extract_rust_brace_block(impl_body, as_str_match.end() - 1) or ""
+                    break
+            if as_str_body is not None:
+                break
+        if as_str_body is None:
+            for src_path in config_sources:
+                src_text = src_path.read_text(encoding="utf-8")
+                as_str_match = as_str_re.search(src_text)
+                if as_str_match:
+                    as_str_source = src_path
+                    as_str_body = _extract_rust_brace_block(src_text, as_str_match.end() - 1) or ""
+                    break
+        if as_str_body is None:
             errors.append(f"{config_rs}: could not parse `ConfigKey::as_str` for fixture 'config'")
         else:
-            as_str_body = _extract_rust_brace_block(config_text, as_str_match.end() - 1) or ""
             valid_config_keys = set(re.findall(r'Self::\w+\s*=>\s*"([^"]+)"', as_str_body))
             if not valid_config_keys:
-                errors.append(f"{config_rs}: extracted zero config keys from `ConfigKey::as_str`")
+                errors.append(f"{as_str_source}: extracted zero config keys from `ConfigKey::as_str`")
 
     version_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/version.rs"
     expected_version_fields: set[str] = set()
@@ -2335,17 +3035,27 @@ def extract_worker_external_links(site_dir: Path) -> tuple[dict[str, set[str]], 
     node_probe = """
 import { pathToFileURL } from 'node:url';
 const workerMod = await import(pathToFileURL(process.argv[1]).href);
+const { createLocalAssetsEnv } = await import(pathToFileURL(process.argv[2]).href);
+const assetsEnv = createLocalAssetsEnv(process.argv[3]);
 const worker = workerMod.default;
 const routes = ['/', '/how-it-works/', '/try/', '/docs/', '/status/', '/404.html', '/workbench/'];
 const pages = {};
 for (const route of routes) {
-  const res = await worker.fetch(new Request('https://ordinality.dev' + route, { method: 'GET' }));
+  const res = await worker.fetch(new Request('https://ordinality.dev' + route, { method: 'GET' }), assetsEnv);
   pages[route] = await res.text();
 }
 console.log(JSON.stringify({ pages }));
 """
     probe_proc = subprocess.run(
-        ["node", "--input-type=module", "-e", node_probe, str(worker_path)],
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            node_probe,
+            str(worker_path),
+            str(site_dir / "assets_shim.mjs"),
+            str(site_dir / "dist" / "public"),
+        ],
         cwd=str(site_dir.parent),
         capture_output=True,
         text=True,
@@ -2361,9 +3071,9 @@ console.log(JSON.stringify({ pages }));
         return {}, [f"external link check: worker probe emitted invalid JSON: {exc}"]
 
     url_routes: dict[str, set[str]] = {}
-    for route, html in payload.get("pages", {}).items():
+    for route, page_html in payload.get("pages", {}).items():
         parser = _AnchorHrefParser()
-        parser.feed(html)
+        parser.feed(page_html)
         parser.close()
         for href in parser.hrefs:
             if href.startswith("http://") or href.startswith("https://"):
@@ -2430,11 +3140,53 @@ def audit_external_links(
     return errors
 
 
+def extract_wire_proof_refusal_codes(repo_root: Path = REPO_ROOT) -> tuple[set[str], list[str]]:
+    """Extract canonical wire proof refusal code strings from refusal.rs (`as_str`)."""
+    refusal_rs = repo_root / "crates/pqvcs-wire-proofs/src/change_proof/refusal.rs"
+    if not refusal_rs.is_file():
+        return set(), [f"{refusal_rs}: missing wire proof refusal source"]
+    text = refusal_rs.read_text(encoding="utf-8")
+    as_str_match = re.search(
+        r"pub\s+const\s+fn\s+as_str\s*\(\s*self\s*\)\s*->\s*&'static\s+str\s*\{",
+        text,
+    )
+    if not as_str_match:
+        return set(), [f"{refusal_rs}: could not locate `pub const fn as_str`"]
+    body = _extract_rust_brace_block(text, as_str_match.end() - 1)
+    if not body:
+        return set(), [f"{refusal_rs}: could not extract `as_str` match body"]
+    codes = set(re.findall(r'=>\s*"(ERR_[A-Z0-9_]+)"', body))
+    if not codes:
+        return set(), [f"{refusal_rs}: no ERR_* refusal codes extracted from `as_str`"]
+    return codes, []
+
+
+def audit_proof_refusal_codes(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[str]:
+    """Verify all proof verdict `code: "..."` strings in site/site.js match refusal.rs or OK."""
+    site_js_path = site_dir / "site.js"
+    if not site_js_path.is_file():
+        return ["missing site/site.js"]
+    valid_codes, errors = extract_wire_proof_refusal_codes(repo_root)
+    if errors:
+        return errors
+    allowed = valid_codes | {"OK"}
+    js_text = site_js_path.read_text(encoding="utf-8")
+    seen_codes = re.findall(r"""\bcode:\s*["']([^"']+)["']""", js_text)
+    for code in seen_codes:
+        if code not in allowed:
+            errors.append(
+                f"site/site.js: unknown proof refusal code {code!r} "
+                f"(must be 'OK' or a canonical code from crates/pqvcs-wire-proofs/src/change_proof/refusal.rs)"
+            )
+    return errors
+
+
 def run_audit(
     site_dir: Path = SITE_DIR,
     summary_md: Path | None = None,
     repo_root: Path | None = None,
     *,
+    skip_build: bool = False,
     check_external_links: bool = False,
     external_link_timeout: float = DEFAULT_EXTERNAL_LINK_TIMEOUT,
     external_link_fetcher: Callable[[str, float], tuple[int | None, str | None]] | None = None,
@@ -2452,13 +3204,17 @@ def run_audit(
         "docs_links": audit_docs_links(site_dir, summary_md),
         "mobile_css": audit_mobile_css(site_dir),
         "tablist_aria": audit_tablist_aria(site_dir),
-        "control_states": audit_control_states_completeness(site_dir),
-        "try_cli_sandbox": audit_try_cli_sandbox(site_dir, repo_root),
-        "cli_sandbox_parity": audit_cli_sandbox_parity(site_dir, repo_root),
-        "cli_fixtures_and_scopes": audit_cli_fixtures_and_scopes(site_dir),
-        "build_and_worker": audit_build_and_worker(site_dir),
-        "metadata_and_social": audit_metadata_and_social(site_dir),
     }
+    if not skip_build:
+        checks["copy_and_snippets"] = audit_copy_and_snippets(site_dir)
+        checks["control_states"] = audit_control_states_completeness(site_dir)
+        checks["control_border_contrast"] = audit_control_border_contrast_check(site_dir)
+        checks["try_cli_sandbox"] = audit_try_cli_sandbox(site_dir, repo_root)
+        checks["cli_sandbox_parity"] = audit_cli_sandbox_parity(site_dir, repo_root)
+        checks["cli_fixtures_and_scopes"] = audit_cli_fixtures_and_scopes(site_dir)
+        checks["proof_refusal_codes"] = audit_proof_refusal_codes(site_dir, repo_root)
+        checks["build_and_worker"] = audit_build_and_worker(site_dir)
+        checks["metadata_and_social"] = audit_metadata_and_social(site_dir)
     if check_external_links:
         checks["external_links"] = audit_external_links(
             site_dir,
@@ -2484,6 +3240,11 @@ def run_audit(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Audit site/ parity, CSS cascade, 404, and Worker build.")
     parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON report.")
+    parser.add_argument(
+        "--skip-build",
+        action="store_true",
+        help="Run static parity checks only and skip Node build/Worker runtime probe.",
+    )
     parser.add_argument(
         "--check-external-links",
         action="store_true",
@@ -2513,6 +3274,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     report = run_audit(
+        skip_build=args.skip_build,
         check_external_links=args.check_external_links,
         external_link_timeout=args.external_link_timeout,
         check_links=args.check_links,

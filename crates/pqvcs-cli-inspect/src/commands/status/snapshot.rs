@@ -62,12 +62,19 @@ pub(super) struct ResolvedStatusSnapshot<'a> {
     pub(super) current_entries: LazyCurrentEntries,
 }
 
+pub(crate) struct ReadOnlyScan {
+    pub(crate) view_override: Option<View>,
+    pub(crate) report: scan::SnapshotReport,
+    pub(crate) bridge: BridgeContext,
+    pub(crate) observed_wc_rev: Option<Option<ObjectId>>,
+}
+
 pub(crate) fn scan_read_only(
     repo: &Repo,
     idx: &OpIndex,
     overlay: &dyn ObjectStore,
     bisect: Option<&BisectStatus>,
-) -> Result<(Option<View>, scan::SnapshotReport, BridgeContext), CliError> {
+) -> Result<ReadOnlyScan, CliError> {
     let mut bridge = BridgeContext::default();
     let mut scan = match bisect {
         Some(active) => scan::scan_revision_with_store_against_tree_with_context(
@@ -85,8 +92,14 @@ pub(crate) fn scan_read_only(
         )?,
     };
     let snapshot_tree = scan.take_snapshot_tree();
+    let observed_wc_rev = scan.take_observed_wc_rev();
     attach_read_only_scan(&mut bridge, scan.state, snapshot_tree);
-    Ok((scan.changed.map(|(view, _)| view), scan.report, bridge))
+    Ok(ReadOnlyScan {
+        view_override: scan.changed.map(|(view, _)| view),
+        report: scan.report,
+        bridge,
+        observed_wc_rev,
+    })
 }
 
 pub(super) fn attach_read_only_scan(

@@ -117,6 +117,7 @@ REQUIRED_IGNORE_ENTRIES = (
     "supply-chain/approved-graph.toml",
     ".config/windows-shard-weights.json",
     ".config/macos-shard-weights.json",
+    ".config/linux-shard-weights.json",
     "docs/prototypes/**",
     ".opencode/**",
     ".pi/**",
@@ -359,6 +360,7 @@ class AgentNavigationHygieneTest(
             "infra/pulumi/policy/package-lock.json",
             ".config/windows-shard-weights.json",
             ".config/macos-shard-weights.json",
+            ".config/linux-shard-weights.json",
             "docs/prototypes/app.js",
             ".opencode/plugin/entire.ts",
             ".pi/extensions/entire/index.ts",
@@ -389,15 +391,13 @@ class AgentNavigationHygieneTest(
             "infra/pulumi/policy/index.ts",
             "actions/export-gha-cache-env/index.js",
             ".config/nextest.toml",
-            ".config/linux-shard-weights.json",
             "editors/vscode/package.json",
         )
         for rel_path in expected_searchable_paths:
             with self.subTest(searchable_path=rel_path):
                 self.assertFalse(
                     is_ignored_by_patterns(rel_path, patterns),
-                    f"expected {rel_path!r} to remain searchable by default",
-                )
+                    f"expected {rel_path!r} to remain searchable by default")
 
     def test_ripgrep_scoped_subdir_searches_match_root_ignore_rules(self) -> None:
         rg_bin = shutil.which("rg")

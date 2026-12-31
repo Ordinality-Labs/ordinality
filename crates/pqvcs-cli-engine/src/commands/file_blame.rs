@@ -798,10 +798,8 @@ fn is_cycle_edge(
     false
 }
 
-/// Resolves the nearest ancestor `(revision, path)` pairs where the tracked
-/// file is a regular or executable file, bridging transparently through
-/// `EntryKind::Conflict` ancestors and optionally following renames on demand
-/// when a parent tree lacks the active path.
+/// Resolves nearest ancestor `(revision, path)` pairs for a regular file,
+/// bridging `EntryKind::Conflict` ancestors and optionally following renames.
 #[allow(clippy::too_many_arguments)]
 fn resolve_file_parents(
     store: &dyn ObjectStore,
@@ -850,10 +848,8 @@ fn resolve_file_parents(
             {
                 let renamed_key: BlameKey = (cand_key.0, matched.old_path);
                 if &renamed_key != child_key {
-                    entry_cache.insert(
-                        renamed_key.clone(),
-                        Some((matched.old_entry.kind, matched.old_entry.target)),
-                    );
+                    let old = Some((matched.old_entry.kind, matched.old_entry.target));
+                    entry_cache.insert(renamed_key.clone(), old);
                     if added_parents.insert(renamed_key.clone()) {
                         valid_parents.push(renamed_key);
                     }

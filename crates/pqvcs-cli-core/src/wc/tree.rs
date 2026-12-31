@@ -35,6 +35,7 @@ pub(super) const DEFAULT_CONFLICT_SUMMARY_CACHE_CAPACITY: usize = 65_536;
 
 mod budget;
 pub use budget::{validate_ord_tree_budget_cached, TreeBudget};
+mod merge_base;
 mod prefetch;
 mod stats_index;
 pub use stats_index::{tree_stats_from_sorted_leaf_paths, TreeStatsIndex, TreeStatsRecord};
@@ -292,6 +293,7 @@ pub struct TreeCache<'a> {
     blob_budget: usize,
     max_blob_bytes: usize,
     pub(super) peak_blob_bytes: usize,
+    merge_base: merge_base::MergeBaseCache,
 }
 
 impl std::fmt::Debug for TreeCache<'_> {
@@ -331,6 +333,7 @@ impl<'a> TreeCache<'a> {
             max_blob_bytes: DEFAULT_MAX_CACHED_BLOB_BYTES,
             #[cfg(test)]
             peak_blob_bytes: 0,
+            merge_base: merge_base::MergeBaseCache::default(),
         }
     }
 
@@ -352,23 +355,8 @@ impl<'a> TreeCache<'a> {
             blob_budget,
             max_blob_bytes,
             peak_blob_bytes: 0,
+            merge_base: merge_base::MergeBaseCache::default(),
         }
-    }
-
-    pub(super) fn insert_stats(&mut self, id: ObjectId, stats: Option<TreeStats>) {
-        self.record_computed_stats(id, stats);
-    }
-
-    pub(super) fn conflict_summary(&mut self, id: &ObjectId) -> Option<SubtreeConflictSummary> {
-        self.conflict_summaries.get(id).copied()
-    }
-
-    pub(super) fn insert_conflict_summary(
-        &mut self,
-        id: ObjectId,
-        summary: SubtreeConflictSummary,
-    ) {
-        self.record_conflict_summary(id, summary);
     }
 
     /// Returns a cloned handle to a cached decoded [`Blob`] payload, if present.

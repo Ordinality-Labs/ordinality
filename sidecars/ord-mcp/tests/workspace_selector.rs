@@ -482,3 +482,128 @@ fn cancellation_during_workspace_lookup_kills_and_reaps_subprocess() {
     assert!(status.success());
     let _ = fs::remove_dir_all(&base);
 }
+
+#[cfg(unix)]
+#[test]
+fn workspace_scoped_tool_uses_workspace_resolve_and_never_workspace_list_status() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let base = unique_temp_dir("resolve-regression");
+    let ws2_dir = base.join("ws2");
+    fs::create_dir_all(&ws2_dir).unwrap();
+    let log_file = base.join("invocations.log");
+    let fake_ord = base.join("fake-ord-resolve.sh");
+
+    fs::write(
+        &fake_ord,
+        format!(
+            r#"#!/bin/sh
+echo "$@" >> "$FAKE_ORD_LOG"
+case "$*" in
+  *"workspace list"*"--status"*)
+    echo '{{"schema":"ordinality.cli.v1","command":"workspace list","ok":false,"error":{{"kind":"unexpected_list_status","message":"workspace list --status must not be called"}}}}'
+    exit 1
+    ;;
+  *"workspace resolve ws2"*)
+    echo '{{"schema":"ordinality.cli.v1","command":"workspace resolve","ok":true,"data":{{"name":"ws2","found":true,"path":"{}","available":true,"stale":false,"unavailable_reason":null,"registered_workspaces":[]}}}}'
+    ;;
+  *)
+    echo '{{"schema":"ordinality.cli.v1","command":"status","ok":true,"data":{{"changes":[]}}}}'
+    ;;
+esac
+"#,
+            ws2_dir.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake_ord, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let log_str = log_file.to_string_lossy().into_owned();
+    let mut mcp = McpSession::spawn(&fake_ord, &base, &[("FAKE_ORD_LOG", &log_str)]);
+    let (payload, is_err) =
+        parse_tool_payload(&mcp.call_tool(1, "ord_status", json!({ "workspace": "ws2" })));
+    assert!(
+        !is_err,
+        "expected ord_status with workspace ws2 to succeed: {payload}"
+    );
+    assert_eq!(payload["ok"], true);
+
+    let (status, stderr) = mcp.close_and_wait();
+    assert!(status.success(), "ord-mcp exited abnormally: {stderr}");
+
+    let recorded = fs::read_to_string(&log_file).expect("read invocation log");
+    let lines: Vec<&str> = recorded.lines().collect();
+    assert_eq!(
+        lines.len(),
+        2,
+        "expected exactly 2 ord subprocesses (resolve + status), got: {lines:?}"
+    );
+    assert!(
+        lines[0].contains("workspace resolve ws2"),
+        "expected first invocation to be `workspace resolve ws2`, got: {}",
+        lines[0]
+    );
+    for line in &lines {
+        assert!(
+            !line.contains("workspace list"),
+            "workspace-scoped lookup must never invoke `workspace list --status`: {line}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn workspace_beyond_max_status_scans_64_resolves_and_executes_cleanly() {
+    let ord = ord_binary();
+    let (base, repo, key_dir) = init_repo_and_keys("ws-over-64");
+
+    run_ord(&ord, &repo, &key_dir, &["init", "--no-git"]);
+    fs::write(repo.join("base.txt"), "base\n").unwrap();
+    run_ord(&ord, &repo, &key_dir, &["save", "-m", "initial"]);
+
+    // Create 65 secondary workspaces (so with "default" there are 66 total, well past MAX_STATUS_SCANS = 64).
+    let mut last_ws_dir = base.join("ws-65");
+    for i in 1..=65 {
+        let name = format!("ws-{i:02}");
+        let ws_dir = base.join(&name);
+        run_ord(
+            &ord,
+            &repo,
+            &key_dir,
+            &[
+                "workspace",
+                "add",
+                "--name",
+                &name,
+                ws_dir.to_str().unwrap(),
+            ],
+        );
+        if i == 65 {
+            last_ws_dir = ws_dir;
+        }
+    }
+
+    fs::write(last_ws_dir.join("ws65_marker.txt"), "hello from ws-65\n").unwrap();
+
+    let key_dir_str = key_dir.to_string_lossy().into_owned();
+    let mut mcp = McpSession::spawn(&ord, &repo, &[("PQVCS_KEY_DIR", &key_dir_str)]);
+
+    let (status_payload, is_err) =
+        parse_tool_payload(&mcp.call_tool(1, "ord_status", json!({ "workspace": "ws-65" })));
+    assert!(
+        !is_err,
+        "expected ws-65 (beyond MAX_STATUS_SCANS=64) to resolve and execute cleanly: {status_payload}"
+    );
+    assert_eq!(status_payload["ok"], true);
+    assert!(
+        status_payload["data"]
+            .to_string()
+            .contains("ws65_marker.txt"),
+        "expected ws-65 status to reflect ws65_marker.txt: {status_payload}"
+    );
+
+    let (status, stderr) = mcp.close_and_wait();
+    assert!(status.success(), "ord-mcp exited abnormally: {stderr}");
+    let _ = fs::remove_dir_all(&base);
+}

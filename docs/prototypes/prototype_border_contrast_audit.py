@@ -18,7 +18,18 @@ REQUIRED_CONTROL_BORDER_SELECTORS: tuple[str, ...] = (
 )
 LIGHT_SURFACE_TOKENS: tuple[str, ...] = ("--surface", "--panel", "--canvas")
 _INTERACTIVE_CONTROL_SELECTOR_RE = re.compile(
-    r"(?:^|[\s>+,])\.(?:btn(?:[a-z0-9_-]*)?(?:\.[a-z0-9_-]+)*|[a-z0-9_-]*(?:-input|-popover))(?::[a-z-]+(?:\([^)]*\))?)*$",
+    r"(?:^|[\s>+,])(?:"
+    r"\.(?:"
+    r"btn(?:[a-z0-9_-]*)?"
+    r"|[a-z0-9_-]*(?:-input|-popover)"
+    r"|tab|pill-control|input-control|copy"
+    r"|proof-check-row|tree-node-agent|history-item"
+    r"|pr-list-item|dag-node|tree-card|tree-node|stage-card|ref-card"
+    r"|action-card-select|ord-sig-profile-card|ord-stage-card"
+    r"|proof-sync-banner-link|mobile-nav-toggle"
+    r")"
+    r"|button\.badge(?:[a-z0-9_-]*)?"
+    r")(?:\.[a-z0-9_-]+)*(?:\[[^\]]*\])*(?::[a-z-]+(?:\([^)]*\))?)*$",
     re.IGNORECASE,
 )
 
@@ -109,8 +120,27 @@ def _resolve_color_expr(expr: str, tokens: dict[str, str]) -> str | None:
     return _normalize_hex(expr)
 
 
+def _strip_forced_colors_media(css_text: str) -> str:
+    """Remove @media (forced-colors: active) blocks whose system color keywords are OS-managed."""
+    parts: list[str] = []
+    pos = 0
+    for match in re.finditer(r"@media\s*\(\s*forced-colors\s*:\s*active\s*\)\s*\{", css_text, re.IGNORECASE):
+        parts.append(css_text[pos : match.start()])
+        depth = 1
+        idx = match.end()
+        while idx < len(css_text) and depth > 0:
+            if css_text[idx] == "{":
+                depth += 1
+            elif css_text[idx] == "}":
+                depth -= 1
+            idx += 1
+        pos = idx
+    parts.append(css_text[pos:])
+    return "".join(parts)
+
+
 def _parse_rules(css_text: str) -> dict[str, dict[str, str]]:
-    cleaned = _CSS_COMMENT_RE.sub("", css_text)
+    cleaned = _strip_forced_colors_media(_CSS_COMMENT_RE.sub("", css_text))
     rules: dict[str, dict[str, str]] = {}
     for selector_group, body in _CSS_RULE_BLOCK_RE.findall(cleaned):
         decls: dict[str, str] = {}
@@ -176,8 +206,9 @@ def audit_control_border_contrast(
     tokens_css_text: str,
     css_sources: str | dict[str, str],
     min_contrast: float = 3.0,
+    required_selectors: tuple[str, ...] = REQUIRED_CONTROL_BORDER_SELECTORS,
 ) -> list[str]:
-    """Verify interactive input, popover, and .btn* borders across prototype stylesheets meet WCAG 2.2 SC 1.4.11."""
+    """Verify interactive control borders across prototype and site stylesheets meet WCAG 2.2 SC 1.4.11."""
     errors: list[str] = []
     tokens = _parse_root_tokens(tokens_css_text)
 
@@ -199,7 +230,7 @@ def audit_control_border_contrast(
         if filename == "tokens.css":
             continue
         rules = _parse_rules(css_text)
-        req_here = tuple(sel for sel in REQUIRED_CONTROL_BORDER_SELECTORS if sel in rules)
+        req_here = tuple(sel for sel in required_selectors if sel in rules)
         found_required.update(req_here)
         errors.extend(
             _audit_single_stylesheet(
@@ -212,9 +243,10 @@ def audit_control_border_contrast(
             )
         )
 
-    for missing_sel in REQUIRED_CONTROL_BORDER_SELECTORS:
+    missing_owner = next(iter(sorted(sources.keys())), "workbench-extensions.css") if len(sources) == 1 else "workbench-extensions.css"
+    for missing_sel in required_selectors:
         if missing_sel not in found_required:
-            errors.append(f"workbench-extensions.css: missing required interactive control rule '{missing_sel}'")
+            errors.append(f"{missing_owner}: missing required interactive control rule '{missing_sel}'")
 
     return errors
 

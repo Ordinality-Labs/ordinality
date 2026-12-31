@@ -48,6 +48,17 @@ def run_offline_proofs_e2e(screenshots_dir: Path | None = None) -> dict[str, obj
             assert '"present_unverified"' in json_text, "Missing present_unverified evidence_statuses"
             assert '"sha384:' in json_text, "Missing sha384: digest prefix"
 
+            envelope_check_text = page.locator('.proof-check-row[data-check-key="envelope"]').text_content() or ""
+            assert "268,435,456" in envelope_check_text and "256 MiB" in envelope_check_text, (
+                f"Expected 268,435,456 (256 MiB) envelope limit, got: {envelope_check_text}"
+            )
+            assert "1,048,576" not in envelope_check_text
+
+            detail_cmd = page.locator("#proof-detail-cmd").text_content() or ""
+            assert "--trust-anchors .ord/signers" in detail_cmd and "--evaluation-time" in detail_cmd, (
+                f"Expected --trust-anchors and --evaluation-time in warranted proof cmd: {detail_cmd}"
+            )
+
             if screenshots_dir is not None:
                 screenshots_dir.mkdir(parents=True, exist_ok=True)
                 page.screenshot(path=str(screenshots_dir / "offline-proofs-accepted.png"), full_page=True)
@@ -68,7 +79,10 @@ def run_offline_proofs_e2e(screenshots_dir: Path | None = None) -> dict[str, obj
             assert '"producer_status_claim": "refused"' in json_refused, "producer_status_claim should be refused"
 
             cli_text = page.locator("#cli-log-entries").text_content()
-            assert "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json" in cli_text
+            assert (
+                "ord proof verify --trust-anchors .ord/signers --evaluation-time 1797868330 .ord/proofs/pcc_8f2a9c41.ocp --json"
+                in cli_text
+            ), f"Unexpected CLI log text: {cli_text}"
             assert "REFUSED (exit 1)" in cli_text
 
             if screenshots_dir is not None:
@@ -184,6 +198,27 @@ def run_offline_proofs_e2e(screenshots_dir: Path | None = None) -> dict[str, obj
             assert interactive_counts["metaInteractive"] >= 7, interactive_counts
             assert interactive_counts["checkButtons"] == 5, interactive_counts
             assert interactive_counts["jsonButtons"] >= 8, interactive_counts
+
+            # 9. Verify shared OrdCliBuilders preconditions (missing trust anchors, AcwNotYetValid, undo confirmation/NeedsYes)
+            precondition_checks = page.evaluate(
+                """() => ({
+                    pccMaxBytes: window.OrdCliBuilders.PCC_MAX_BYTES,
+                    missingAnchors: window.OrdCliBuilders.validateProofVerifyInvocation('ord proof verify .ord/proofs/pcc_8f2a9c41.ocp', { acwId: 'acw_4092_8f2a' }),
+                    missingEvalTime: window.OrdCliBuilders.validateProofVerifyInvocation('ord proof verify --trust-anchors .ord/signers .ord/proofs/pcc_8f2a9c41.ocp', { acwId: 'acw_4092_8f2a' }),
+                    undoHuman: window.OrdCliBuilders.evaluateUndoRunInvocation('ord undo --run 8f2a'),
+                    undoJsonNoYes: window.OrdCliBuilders.evaluateUndoRunInvocation('ord undo --run 8f2a --json'),
+                    undoJsonWithYes: window.OrdCliBuilders.evaluateUndoRunInvocation('ord undo --run 8f2a --yes --json'),
+                })"""
+            )
+            assert precondition_checks["pccMaxBytes"] == 268435456, precondition_checks
+            assert precondition_checks["missingAnchors"]["exitCode"] == 1
+            assert "trust anchors are required" in precondition_checks["missingAnchors"]["hint"]
+            assert precondition_checks["missingEvalTime"]["exitCode"] == 1
+            assert precondition_checks["missingEvalTime"]["code"] == "AcwNotYetValid"
+            assert precondition_checks["undoHuman"]["requiresConfirmation"] is True
+            assert precondition_checks["undoJsonNoYes"]["exitCode"] == 1
+            assert precondition_checks["undoJsonNoYes"]["code"] == "NeedsYes"
+            assert precondition_checks["undoJsonWithYes"]["status"] == "execute"
 
             browser.close()
 
