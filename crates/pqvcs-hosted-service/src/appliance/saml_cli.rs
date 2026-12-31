@@ -1,28 +1,22 @@
 //! `pqvcs-appliance saml-configure` subcommand implementation.
 
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::saml::parse_idp_cert_bytes;
 use crate::appliance::{
     configure_saml, remote_configure_saml, OidcGroupBinding, RemoteAdminClientConfig, SamlConfig,
 };
 
-fn current_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
-
-fn next_arg(args: &[String], idx: &mut usize, flag: &str) -> Result<String, String> {
+/// Advances `idx` and returns the next CLI argument value, or an error if missing.
+pub fn next_arg(args: &[String], idx: &mut usize, flag: &str) -> Result<String, String> {
     *idx += 1;
     args.get(*idx)
         .cloned()
         .ok_or_else(|| format!("missing value for {flag}"))
 }
 
-fn parse_group_binding_spec(spec: &str) -> Result<OidcGroupBinding, String> {
+/// Parses a `--group-binding` specification of the form `GROUP=GRANT1,GRANT2[:REPO1,REPO2]`.
+pub fn parse_group_binding_spec(spec: &str) -> Result<OidcGroupBinding, String> {
     let (group, rhs) = spec.split_once('=').ok_or_else(|| {
         format!("invalid --group-binding `{spec}`; expected GROUP=GRANT1,GRANT2[:REPO1,REPO2]")
     })?;
@@ -52,8 +46,9 @@ fn parse_group_binding_spec(spec: &str) -> Result<OidcGroupBinding, String> {
     })
 }
 
+/// Shared CLI flags for targeting a remote appliance admin HTTPS endpoint.
 #[derive(Default)]
-struct RemoteFlags {
+pub struct RemoteFlags {
     admin_endpoint: Option<String>,
     credentials: Option<PathBuf>,
     ca_cert: Option<PathBuf>,
@@ -63,7 +58,8 @@ struct RemoteFlags {
 }
 
 impl RemoteFlags {
-    fn try_parse(&mut self, args: &[String], i: &mut usize) -> Result<bool, String> {
+    /// Attempts to parse a remote-admin flag at `args[*i]`, advancing `*i` when matched.
+    pub fn try_parse(&mut self, args: &[String], i: &mut usize) -> Result<bool, String> {
         match args[*i].as_str() {
             "--admin-endpoint" => {
                 self.admin_endpoint = Some(next_arg(args, i, "--admin-endpoint")?);
@@ -93,7 +89,8 @@ impl RemoteFlags {
         }
     }
 
-    fn into_client_config(self) -> Result<Option<RemoteAdminClientConfig>, String> {
+    /// Converts parsed remote flags into a [`RemoteAdminClientConfig`] if `--admin-endpoint` was set.
+    pub fn into_client_config(self) -> Result<Option<RemoteAdminClientConfig>, String> {
         let Some(admin_endpoint) = self.admin_endpoint else {
             return Ok(None);
         };
@@ -235,7 +232,7 @@ pub fn run_saml_configure_cli(args: &[String]) -> Result<(), String> {
             println!("Configured SAML 2.0 SP on {}", remote_cfg.admin_endpoint);
         }
         (None, Some(dir)) => {
-            configure_saml(&dir, cfg, current_unix_ms())?;
+            configure_saml(&dir, cfg, crate::license::current_time_ms())?;
             println!("Configured SAML 2.0 SP on {}", dir.display());
         }
         (None, None) => {
