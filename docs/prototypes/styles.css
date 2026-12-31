@@ -2161,21 +2161,6 @@ textarea.hunk-card-editor:focus-visible {
   color: var(--ink-muted);
 }
 
-.chunk-load-error {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  margin: var(--space-2);
-  border-color: var(--danger);
-  color: var(--ink);
-}
-
-.chunk-load-error-msg {
-  flex: 1 1 220px;
-}
-
 /* ── Interactive CLI Terminal Drawer ───────────────────────────────────── */
 
 .cli-drawer {
