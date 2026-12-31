@@ -378,3 +378,25 @@ export function minifyJs(source, filename = 'bundle.js') {
   new vm.Script(minified, { filename });
   return minified;
 }
+
+/**
+ * Minify HTML by stripping comments and collapsing safe inter-tag whitespace
+ * while preserving exact whitespace inside <pre>, <script>, <style>, and <textarea>.
+ */
+export function minifyHtml(source) {
+  const preserved = [];
+  const withPlaceholders = source.replace(
+    /<(pre|script|style|textarea)\b[^>]*>[\s\S]*?<\/\1>/gi,
+    match => {
+      const idx = preserved.length;
+      preserved.push(match);
+      return `\u0000ORD_HTML_PRESERVE_${idx}\u0000`;
+    }
+  );
+  const stripped = withPlaceholders
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/>\s+</g, '><')
+    .replace(/\n\s+/g, ' ')
+    .trim();
+  return stripped.replace(/\u0000ORD_HTML_PRESERVE_(\d+)\u0000/g, (_, idx) => preserved[Number(idx)]);
+}
