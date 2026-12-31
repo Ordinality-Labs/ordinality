@@ -10,7 +10,7 @@ use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
 /// Minimal strict RFC 8259 JSON value for validating `ord context --json`.
 #[derive(Debug, Clone, PartialEq)]
-enum JsonVal {
+pub(super) enum JsonVal {
     Null,
     Bool(bool),
     Num(i64),
@@ -20,53 +20,53 @@ enum JsonVal {
 }
 
 impl JsonVal {
-    fn as_obj(&self) -> Option<&BTreeMap<String, JsonVal>> {
+    pub(super) fn as_obj(&self) -> Option<&BTreeMap<String, JsonVal>> {
         match self {
             Self::Obj(m) => Some(m),
             _ => None,
         }
     }
 
-    fn as_arr(&self) -> Option<&[JsonVal]> {
+    pub(super) fn as_arr(&self) -> Option<&[JsonVal]> {
         match self {
             Self::Arr(a) => Some(a),
             _ => None,
         }
     }
 
-    fn as_str(&self) -> Option<&str> {
+    pub(super) fn as_str(&self) -> Option<&str> {
         match self {
             Self::Str(s) => Some(s.as_str()),
             _ => None,
         }
     }
 
-    fn as_i64(&self) -> Option<i64> {
+    pub(super) fn as_i64(&self) -> Option<i64> {
         match self {
             Self::Num(n) => Some(*n),
             _ => None,
         }
     }
 
-    fn as_bool(&self) -> Option<bool> {
+    pub(super) fn as_bool(&self) -> Option<bool> {
         match self {
             Self::Bool(b) => Some(*b),
             _ => None,
         }
     }
 
-    fn get(&self, key: &str) -> Option<&JsonVal> {
+    pub(super) fn get(&self, key: &str) -> Option<&JsonVal> {
         self.as_obj().and_then(|m| m.get(key))
     }
 }
 
-struct JsonParser<'a> {
+pub(super) struct JsonParser<'a> {
     bytes: &'a [u8],
     pos: usize,
 }
 
 impl<'a> JsonParser<'a> {
-    fn parse(input: &'a str) -> Result<JsonVal, String> {
+    pub(super) fn parse(input: &'a str) -> Result<JsonVal, String> {
         let mut p = Self {
             bytes: input.as_bytes(),
             pos: 0,
@@ -605,4 +605,175 @@ fn context_never_exposes_ord_agent_key() {
         active_run.get("run_id").and_then(JsonVal::as_str),
         Some(run_id)
     );
+}
+
+fn current_workspace_entry(parsed: &JsonVal) -> &JsonVal {
+    parsed
+        .get("data")
+        .and_then(|d| d.get("workspaces"))
+        .and_then(|w| w.get("workspaces"))
+        .and_then(JsonVal::as_arr)
+        .and_then(|arr| {
+            arr.iter()
+                .find(|entry| entry.get("current").and_then(JsonVal::as_bool) == Some(true))
+        })
+        .expect("current workspace entry")
+}
+
+#[test]
+fn context_workspaces_clean_dirty_missing_wc_rev_and_no_scan_section() {
+    let ord = OrdHarness::shared("context-workspaces-cached-state");
+    let init = ord.run_in_process(["init", "--no-git"]);
+    assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+
+    fs::write(ord.work().join("file.txt"), b"initial\n").unwrap();
+    let save = ord.run_in_process(["save", "-m", "initial"]);
+    assert_eq!(save.status.code(), Some(0), "{}", stderr(&save));
+
+    // Clean working copy (view_override == None) with scan.
+    let clean_full = ord.run_in_process(["context", "--json"]);
+    assert_eq!(clean_full.status.code(), Some(0), "{}", stderr(&clean_full));
+    let clean_parsed = JsonParser::parse(&stdout(&clean_full)).expect("valid clean json");
+    let clean_ws = current_workspace_entry(&clean_parsed);
+    assert_eq!(
+        clean_ws.get("available").and_then(JsonVal::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        clean_ws.get("stale").and_then(JsonVal::as_bool),
+        Some(false)
+    );
+
+    // Clean working copy with --section workspaces (need_scan == false).
+    let clean_no_scan = ord.run_in_process(["context", "--json", "--section", "workspaces"]);
+    assert_eq!(
+        clean_no_scan.status.code(),
+        Some(0),
+        "{}",
+        stderr(&clean_no_scan)
+    );
+    let clean_no_scan_parsed =
+        JsonParser::parse(&stdout(&clean_no_scan)).expect("valid workspaces json");
+    let no_scan_data = clean_no_scan_parsed.get("data").expect("data");
+    assert!(no_scan_data.get("status").is_none());
+    assert!(no_scan_data.get("diffstat").is_none());
+    let clean_no_scan_ws = current_workspace_entry(&clean_no_scan_parsed);
+    assert_eq!(
+        clean_no_scan_ws.get("available").and_then(JsonVal::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        clean_no_scan_ws.get("stale").and_then(JsonVal::as_bool),
+        Some(false)
+    );
+
+    // Dirty working copy (view_override == Some): stale must still compare against
+    // persisted_view rather than the overlay working-copy revision.
+    fs::write(ord.work().join("file.txt"), b"dirty uncommitted edit\n").unwrap();
+    let dirty_full = ord.run_in_process(["context", "--json"]);
+    assert_eq!(dirty_full.status.code(), Some(0), "{}", stderr(&dirty_full));
+    let dirty_parsed = JsonParser::parse(&stdout(&dirty_full)).expect("valid dirty json");
+    let dirty_ws = current_workspace_entry(&dirty_parsed);
+    assert_eq!(
+        dirty_ws.get("available").and_then(JsonVal::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        dirty_ws.get("stale").and_then(JsonVal::as_bool),
+        Some(false)
+    );
+
+    // Missing .ord/wc-rev must report stale == true both when need_scan is true
+    // (cached Option<ObjectId> == None) and when need_scan is false (fallback read).
+    fs::remove_file(ord.work().join(".ord").join("wc-rev")).unwrap();
+
+    let missing_full = ord.run_in_process(["context", "--json"]);
+    assert_eq!(
+        missing_full.status.code(),
+        Some(0),
+        "{}",
+        stderr(&missing_full)
+    );
+    let missing_full_parsed =
+        JsonParser::parse(&stdout(&missing_full)).expect("valid missing wc-rev json");
+    let missing_full_ws = current_workspace_entry(&missing_full_parsed);
+    assert_eq!(
+        missing_full_ws.get("available").and_then(JsonVal::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        missing_full_ws.get("stale").and_then(JsonVal::as_bool),
+        Some(true)
+    );
+
+    let missing_no_scan = ord.run_in_process(["context", "--json", "--section", "workspaces"]);
+    assert_eq!(
+        missing_no_scan.status.code(),
+        Some(0),
+        "{}",
+        stderr(&missing_no_scan)
+    );
+    let missing_no_scan_parsed =
+        JsonParser::parse(&stdout(&missing_no_scan)).expect("valid missing wc-rev no-scan json");
+    let missing_no_scan_ws = current_workspace_entry(&missing_no_scan_parsed);
+    assert_eq!(
+        missing_no_scan_ws
+            .get("available")
+            .and_then(JsonVal::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        missing_no_scan_ws.get("stale").and_then(JsonVal::as_bool),
+        Some(true)
+    );
+}
+
+#[test]
+fn context_colocated_and_non_colocated_reuse_bridge_state_with_and_without_scan() {
+    for (name, init_args, expected_colocated) in [
+        ("context-non-colocated", vec!["init", "--no-git"], false),
+        ("context-colocated", vec!["init"], true),
+    ] {
+        let ord = OrdHarness::shared(name);
+        let init = ord.run_in_process(init_args);
+        assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+
+        fs::write(ord.work().join("hello.txt"), b"hello\n").unwrap();
+        let save = ord.run_in_process(["save", "-m", "base"]);
+        assert_eq!(save.status.code(), Some(0), "{}", stderr(&save));
+
+        let branch = ord.run_in_process(["branch", "create", "topic"]);
+        assert_eq!(branch.status.code(), Some(0), "{}", stderr(&branch));
+
+        let full = ord.run_in_process(["context", "--json"]);
+        assert_eq!(full.status.code(), Some(0), "{}", stderr(&full));
+        let full_parsed = JsonParser::parse(&stdout(&full)).expect("valid full json");
+        assert_eq!(
+            full_parsed
+                .get("data")
+                .and_then(|d| d.get("identity"))
+                .and_then(|i| i.get("git_colocated"))
+                .and_then(JsonVal::as_bool),
+            Some(expected_colocated),
+            "full context git_colocated mismatch for {name}"
+        );
+
+        let no_scan = ord.run_in_process(["context", "--json", "--section", "branches,agent"]);
+        assert_eq!(no_scan.status.code(), Some(0), "{}", stderr(&no_scan));
+        let no_scan_parsed = JsonParser::parse(&stdout(&no_scan)).expect("valid no-scan json");
+        assert_eq!(
+            no_scan_parsed
+                .get("data")
+                .and_then(|d| d.get("identity"))
+                .and_then(|i| i.get("git_colocated"))
+                .and_then(JsonVal::as_bool),
+            Some(expected_colocated),
+            "no-scan context git_colocated mismatch for {name}"
+        );
+        assert_eq!(
+            full_parsed.get("data").and_then(|d| d.get("branches")),
+            no_scan_parsed.get("data").and_then(|d| d.get("branches")),
+            "branches section differed between full and no-scan for {name}"
+        );
+    }
 }
