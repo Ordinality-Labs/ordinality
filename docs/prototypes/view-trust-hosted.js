@@ -920,9 +920,9 @@
       };
     }
 
+    if (window.OrdTrustHostedCli && typeof window.OrdTrustHostedCli.register === 'function') window.OrdTrustHostedCli.register({ getState: ctx.getState, cliEnvelope: cliEnvelope, computeHostedPreviewDigest: computeHostedPreviewDigest, renderKeyTrustBlame: bind(renderKeyTrustBlame), renderHostedPolicy: bind(renderHostedPolicy) });
     return {
-      renderKeyTrustBlame: bind(renderKeyTrustBlame),
-      renderHostedPolicy: bind(renderHostedPolicy)
+      renderKeyTrustBlame: bind(renderKeyTrustBlame), renderHostedPolicy: bind(renderHostedPolicy)
     };
   }
 

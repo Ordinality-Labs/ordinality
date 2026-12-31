@@ -951,10 +951,9 @@
       };
     }
 
-    return {
-      renderAgentGuardrails: bind(renderAgentGuardrails),
-      renderOpDiffEvolog: bind(renderOpDiffEvolog)
-    };
+    if (window.OrdAgentOpsCli && typeof window.OrdAgentOpsCli.register === 'function') window.OrdAgentOpsCli.register({ getState: ctx.getState, cliEnvelope: cliEnvelope, renderAgentGuardrails: bind(renderAgentGuardrails), renderOpDiffEvolog: bind(renderOpDiffEvolog) });
+    return { renderAgentGuardrails: bind(renderAgentGuardrails),
+      renderOpDiffEvolog: bind(renderOpDiffEvolog) };
   }
 
   window.OrdAgentOpsViews = { create: create };
