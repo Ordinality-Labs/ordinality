@@ -55,7 +55,6 @@ use pqvcs_cli_engine::commands::file_blame::{
     BlameRun, BlameRuns, BlobCache, BLAME_BLOB_CACHE_BUDGET_BYTES,
 };
 
-use clap::{Args, Subcommand};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -83,7 +82,7 @@ use crate::wc::tree::{flatten, EmptyDirs, TreeCache};
 use pqvcs_cli_core::tree_path;
 
 /// Subcommands of `ord file`.
-#[derive(Debug, Subcommand)]
+#[derive(Debug)]
 pub enum FileCommand {
     /// Attribute each line of a file to its originating revision and signer.
     Annotate(FileAnnotateArgs),
@@ -98,115 +97,72 @@ pub enum FileCommand {
     /// Snapshot untracked or oversized files into `@` without running `ord save`.
     Track(FileTrackArgs),
     /// Check which ignore rule matches a path and whether it is tracked (read-only).
-    #[command(name = "check-ignore")]
     CheckIgnore(FileCheckIgnoreArgs),
 }
 
 /// Arguments of `ord file annotate` (and its alias `ord blame`).
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct FileAnnotateArgs {
     /// Revision to inspect (default `@`).
-    #[arg(short = 'r', long = "revision", value_name = "REV")]
     pub revision: Option<String>,
     /// Restrict output to an inclusive 1-based line range `START,END`.
-    #[arg(short = 'L', value_name = "START,END")]
     pub lines: Option<String>,
     /// Ignore all whitespace when comparing lines across revisions.
-    #[arg(short = 'w', long = "ignore-all-space")]
     pub ignore_all_space: bool,
     /// Ignore edits introduced by `<REV>` (repeatable; accepts revsets or Git SHAs).
-    #[arg(long = "ignore-rev", value_name = "REV")]
     pub ignore_revs: Vec<String>,
     /// Read revisions to ignore from `<FILE>` (pass `""` to disable `blame.ignoreRevsFile`).
-    #[arg(long = "ignore-revs-file", value_name = "FILE")]
     pub ignore_revs_file: Option<OsString>,
     /// Do not follow file renames when attributing lines.
-    #[arg(long = "no-follow", conflicts_with = "find_renames")]
     pub no_follow: bool,
     /// Detect renamed files (optional similarity percentage 0..=100, default 50).
-    #[arg(
-        short = 'M',
-        long = "find-renames",
-        value_name = "PERCENT",
-        num_args = 0..=1,
-        default_missing_value = "50",
-        value_parser = clap::value_parser!(u8).range(0..=100)
-    )]
     pub find_renames: Option<u8>,
     /// Path to the file to annotate.
     pub path: PathBuf,
 }
 
 /// Arguments of `ord file show`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct FileShowArgs {
     /// Revision to read from (default `@`).
-    #[arg(short = 'r', long = "revision", value_name = "REV")]
     pub revision: Option<String>,
     /// Maximum number of file bytes to return (capped in `--json` mode).
-    #[arg(long = "max-bytes", value_name = "BYTES")]
     pub max_bytes: Option<usize>,
     /// Path to the file to print.
     pub path: PathBuf,
 }
 
 /// Arguments of `ord file list`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct FileListArgs {
     /// Revision to list (default `@`).
-    #[arg(short = 'r', long = "revision", value_name = "REV")]
     pub revision: Option<String>,
     /// Optional path prefixes to filter listed files.
-    #[arg(value_name = "PATH")]
     pub paths: Vec<PathBuf>,
 }
 
 /// Arguments of `ord file search`.
-#[derive(Debug, Args)]
-#[command(arg(
-    clap::Arg::new("change_dir")
-        .long("ord-internal-shadow-change-dir")
-        .hide(true)
-        .action(clap::ArgAction::Append)
-        .value_parser(clap::value_parser!(PathBuf))
-))]
+#[derive(Debug)]
 pub struct FileSearchArgs {
     /// Revision to search (default `@`).
-    #[arg(short = 'r', long = "revision", value_name = "REV")]
     pub revision: Option<String>,
     /// Interpret `<PATTERN>` as a literal string rather than a regular expression.
-    #[arg(short = 'F', long = "fixed-strings")]
     pub fixed_strings: bool,
     /// Perform case-insensitive matching.
-    #[arg(short = 'i', long = "ignore-case")]
     pub ignore_case: bool,
     /// Print `N` lines of leading and trailing context around each match.
-    #[arg(short = 'C', long = "context", value_name = "N")]
     pub context: Option<usize>,
     /// Print `N` lines of trailing context after each match (overrides `-C`).
-    #[arg(short = 'A', long = "after-context", value_name = "N")]
     pub after_context: Option<usize>,
     /// Print `N` lines of leading context before each match (overrides `-C`).
-    #[arg(short = 'B', long = "before-context", value_name = "N")]
     pub before_context: Option<usize>,
     /// Print only the paths of files with at least one matching line.
-    #[arg(
-        short = 'l',
-        long = "files-with-matches",
-        conflicts_with_all = ["count", "context", "before_context", "after_context"]
-    )]
     pub files_with_matches: bool,
     /// Print only the matching line count for each matching file.
-    #[arg(
-        short = 'c',
-        long = "count",
-        conflicts_with_all = ["files_with_matches", "context", "before_context", "after_context"]
-    )]
     pub count: bool,
     /// Regular expression (or literal string with `-F`) to search for.
     pub pattern: String,
     /// Optional path prefixes to restrict the search.
-    #[arg(value_name = "PATH")]
     pub paths: Vec<PathBuf>,
 }
 
@@ -906,3 +862,5 @@ fn bytes_to_json_str(bytes: &[u8]) -> Cow<'_, str> {
 
 #[cfg(test)]
 mod tests;
+
+mod cli_args;

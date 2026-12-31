@@ -176,7 +176,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "50066ca966813ca8957ee15361752f19424a8ff620dbe9c8993d9f99d99b04b3"
 dependencies = [
  "clap_builder",
- "clap_derive",
 ]
 
 [[package]]
@@ -201,18 +200,6 @@ dependencies = [
  "clap_lex",
  "is_executable",
  "shlex",
-]
-
-[[package]]
-name = "clap_derive"
-version = "4.6.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b4c174f11f949b9ca8c60580925e282b9cbd5454750e506f08648b2038080cd7"
-dependencies = [
- "heck",
- "proc-macro2",
- "quote",
- "syn",
 ]
 
 [[package]]
@@ -486,12 +473,6 @@ dependencies = [
  "r-efi",
  "rand_core",
 ]
-
-[[package]]
-name = "heck"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "hex"
@@ -1726,6 +1707,7 @@ dependencies = [
  "pqvcs-kernel",
  "pqvcs-keystore",
  "pqvcs-platform-signers",
+ "pqvcs-sign-cli-schema",
  "pqvcs-sign-test-support",
  "proptest",
  "rcgen",
@@ -1743,7 +1725,14 @@ dependencies = [
  "clap",
  "clap_complete",
  "clap_mangen",
- "pqvcs-sign",
+ "pqvcs-sign-cli-schema",
+]
+
+[[package]]
+name = "pqvcs-sign-cli-schema"
+version = "0.1.0"
+dependencies = [
+ "clap",
 ]
 
 [[package]]

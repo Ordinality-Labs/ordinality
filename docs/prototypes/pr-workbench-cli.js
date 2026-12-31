@@ -149,7 +149,8 @@
 
       if (head === 'rehearse') {
         var rehearseSub = rest[0] || '';
-        var rehearseArgs = rehearseSub === 'pr' ? rest.slice(1) : rest;
+        var rehearseArgs = rehearseSub === 'pairs' || rehearseSub === 'pr' ? rest.slice(1) : rest;
+        if (rehearseArgs[0] === '--base') rehearseArgs = rehearseArgs.slice(2);
         var resolved = resolveForgeAndPr(rehearseArgs, explicitForge);
         if (!resolved.pr) {
           reportNotFound(fullCmd, resolved.forge, resolved.num);

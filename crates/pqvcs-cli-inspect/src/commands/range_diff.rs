@@ -8,7 +8,6 @@
 
 use std::collections::HashMap;
 
-use clap::Args;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, ChangeId, View};
@@ -49,30 +48,19 @@ mod tests;
 const SIMILARITY_MAX_EDIT_PERCENT: usize = 60;
 
 /// Arguments of `ord range-diff`.
-#[derive(Debug, Default, Args)]
+#[derive(Debug, Default)]
 pub struct RangeDiffArgs {
     /// Compare `<REV>` against its first predecessor in `Change.predecessors`.
-    #[arg(
-        short = 'r',
-        long = "revision",
-        value_name = "REV",
-        conflicts_with = "specs"
-    )]
     pub revision: Option<String>,
     /// Show per-revision file change stats.
-    #[arg(long)]
     pub stat: bool,
     /// Omit unified inter-diff hunks for modified revisions.
-    #[arg(long = "no-patch")]
     pub no_patch: bool,
     /// Number of unchanged context lines around each unified diff hunk (defaults to `diff.context` or 3).
-    #[arg(short = 'U', long = "context", value_name = "N")]
     pub context: Option<usize>,
     /// Whitespace-ignoring diff flags.
-    #[command(flatten)]
     pub(crate) whitespace: DiffWhitespaceArgs,
     /// Either `<RANGE1> <RANGE2>` or `<BASE> <REV1> <REV2>`.
-    #[arg(value_name = "SPEC")]
     pub specs: Vec<String>,
 }
 
@@ -749,3 +737,5 @@ fn build_entries(
     }
     entries
 }
+
+mod cli_args;

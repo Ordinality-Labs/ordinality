@@ -1,5 +1,7 @@
+use pqvcs_kernel::crypto::Profile;
+
 use super::{
-    parse_and_verify_manifest, sign_entry, EntryKind, KeyId, KeyPair, Profile, RevocationEntry,
+    parse_and_verify_manifest, sign_entry, EntryKind, KeyId, KeyPair, RevocationEntry,
     RevocationManifest,
 };
 

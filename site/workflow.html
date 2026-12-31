@@ -119,7 +119,7 @@
     </div>
     <noscript>
       <div class="sandbox-noscript">
-        <p>JavaScript is disabled. Workflow summary: 1) Save dashboard (bar chart), 2) Scoped agent run <code>8f2a</code> (<code>--scope &quot;charts/**&quot;</code>) edits <code>charts/Sales.tsx</code> to a line chart and pairs <code>allowed.acw</code> with <code>change.ocp</code> via <code>ord proof warrant</code> and <code>ord proof create</code>, 3) You add <code>toolbar/Export.tsx</code>, 4) <code>ord undo --run 8f2a --dry-run</code> previews reverting only <code>charts/Sales.tsx</code> while preserving <code>toolbar/Export.tsx</code> (apply with <code>ord undo --run 8f2a --yes</code> or after interactive confirmation).</p>
+        <p>JavaScript is disabled. Workflow summary: 1) Save dashboard (bar chart), 2) Scoped agent run <code>8f2a</code> (<code>--scope &quot;charts/**&quot;</code>) edits <code>charts/Sales.tsx</code> to a line chart and pairs <code>allowed.acw</code> with <code>change.ocp</code> via <code>ord proof warrant --run 8f2a --output allowed.acw</code> and <code>ord proof create --output change.ocp</code>, 3) You add <code>toolbar/Export.tsx</code>, 4) <code>ord undo --run 8f2a --dry-run</code> previews reverting only <code>charts/Sales.tsx</code> while preserving <code>toolbar/Export.tsx</code> (apply with <code>ord undo --run 8f2a --yes</code> or after interactive confirmation).</p>
       </div>
     </noscript>
   </div>
@@ -142,6 +142,10 @@
         <button type="button" class="proof-toggle" id="wf-proof-tamper" data-proof-mode="tamper" aria-pressed="false">Tamper digest</button>
         <button type="button" class="proof-toggle" id="wf-proof-scope" data-proof-mode="scope" aria-pressed="false">Scope mismatch</button>
       </div>
+      <div class="proof-controls proof-profile-group" role="group" aria-label="Signature profile">
+        <button type="button" class="proof-toggle" id="wf-profile-composite" data-proof-profile="composite" aria-pressed="true">Composite Hybrid</button>
+        <button type="button" class="proof-toggle" id="wf-profile-strict" data-proof-profile="strict" aria-pressed="false">ML-DSA-87 Strict</button>
+      </div>
       <button type="button" class="sandbox-btn outline" id="wf-proof-verify">Verify change.ocp</button>
     </div>
     <dl>
@@ -151,5 +155,19 @@
       <div><dt>Signed record</dt><dd id="wf-proof-intact">Pending offline check</dd></div>
     </dl>
     <p id="wf-proof-verdict" aria-live="polite"><b>Pending offline verification</b> Click <code>Verify change.ocp</code> to check signatures and permission scope offline.</p>
+    <pre class="proof-json-preview" tabindex="0" role="region" aria-label="Offline proof verification JSON output"><code id="wf-proof-json">{
+  "schema": "ordinality.cli.v1",
+  "command": "proof verify",
+  "ok": true,
+  "data": {
+    "accepted": true,
+    "code": "OK",
+    "bundle": "change.ocp",
+    "signature_profile": "composite-mldsa87-p384",
+    "run_id": "8f2a",
+    "scope_match": true,
+    "verified_offline": true
+  }
+}</code></pre>
   </figure>
 </section>
