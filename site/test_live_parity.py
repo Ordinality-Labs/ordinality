@@ -3,8 +3,6 @@
 
 from __future__ import annotations
 
-import base64
-import gzip
 import http.server
 import json
 import os
@@ -20,6 +18,7 @@ REPO_ROOT = SITE_DIR.parent
 LIVE_PARITY_SCRIPT = SITE_DIR / "live_parity.mjs"
 BUILD_SCRIPT = SITE_DIR / "build.mjs"
 WORKER_BUNDLE = SITE_DIR / "dist" / "worker.mjs"
+PUBLIC_DIR = SITE_DIR / "dist" / "public"
 DEPLOY_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "site-deploy.yml"
 
 REDIRECTS = {
@@ -33,38 +32,34 @@ REDIRECTS = {
 }
 
 
+def _route_to_public_path(route: str) -> Path:
+    normalized = route.lstrip("/")
+    if not normalized:
+        return PUBLIC_DIR / "index.html"
+    if normalized.endswith("/"):
+        return PUBLIC_DIR / normalized / "index.html"
+    return PUBLIC_DIR / normalized
+
+
 def _load_worker_assets() -> dict[str, tuple[str, bytes]]:
     subprocess.run(["node", str(BUILD_SCRIPT)], cwd=str(REPO_ROOT), check=True, capture_output=True)
-    source = WORKER_BUNDLE.read_text(encoding="utf-8")
-    marker = "\nconst data="
-    start = source.index(marker) + len(marker)
-    end = source.index(";\nexport ", start)
-    raw = json.loads(source[start:end])
-    if isinstance(raw, dict) and "archive" in raw and "text" in raw:
-        archive_bytes = gzip.decompress(base64.b64decode(raw["archive"])) if raw["archive"] else b""
-        assets: dict[str, tuple[str, bytes]] = {
-            route: (entry[0], archive_bytes[entry[1] : entry[1] + entry[2]])
-            for route, entry in raw["text"].items()
-        }
-        binary_blobs = {
-            digest: base64.b64decode(payload)
-            for digest, payload in raw.get("blobs", {}).items()
-        }
-        for route, entry in raw.get("binary", {}).items():
-            assets[route] = (entry[0], binary_blobs[entry[1]])
-        return assets
-    if isinstance(raw, dict) and "blobs" in raw and "routes" in raw:
-        blobs = {
-            digest: gzip.decompress(base64.b64decode(entry[0]))
-            for digest, entry in raw["blobs"].items()
-        }
-        return {
-            route: (entry[0], blobs[entry[1]])
-            for route, entry in raw["routes"].items()
-        }
+    proc = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import { pathToFileURL } from 'node:url'; const m = await import(pathToFileURL(process.argv[1]).href); console.log(JSON.stringify(m.routes));",
+            str(WORKER_BUNDLE),
+        ],
+        cwd=str(REPO_ROOT),
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    routes: dict[str, str] = json.loads(proc.stdout)
     return {
-        route: (mime, gzip.decompress(base64.b64decode(payload)))
-        for route, (mime, payload) in raw.items()
+        route: (mime, _route_to_public_path(route).read_bytes())
+        for route, mime in routes.items()
     }
 
 
@@ -281,14 +276,94 @@ class LiveParityTests(unittest.TestCase):
             "secrets.CLOUDFLARE_ACCOUNT_ID",
             "vars.CLOUDFLARE_WORKER_NAME",
             "wrangler",
+            "site/dist/public",
+            "run_worker_first: true",
+            'html_handling: "none"',
+            'binding: "ASSETS"',
             "node site/live_parity.mjs",
             "GITHUB_STEP_SUMMARY",
+            "dry_run:",
+            "type: boolean",
+            "default: false",
+            "inputs.dry_run",
         ):
             self.assertIn(expected, text, f"missing {expected!r} in site-deploy.yml")
         # Ensure no raw 32-hex Cloudflare account or zone IDs appear in the workflow.
         self.assertIsNone(
             re.search(r"(?:account_id|zone_id)\s*[:=]\s*['\"]?[0-9a-f]{32}", text, re.IGNORECASE)
         )
+
+    def test_deploy_workflow_preflight_reports_specific_missing_secrets_without_leaking_values(self) -> None:
+        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        match = re.search(
+            r"(missing_secrets=\(\).*?exit 1\n\s+fi)",
+            text,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(match, "missing per-secret pre-flight check in site-deploy.yml")
+        preflight_script = "set -euo pipefail\n" + match.group(1)
+
+        cases = [
+            (
+                {"CLOUDFLARE_API_TOKEN": "", "CLOUDFLARE_ACCOUNT_ID": ""},
+                ["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"],
+                [],
+            ),
+            (
+                {"CLOUDFLARE_API_TOKEN": "", "CLOUDFLARE_ACCOUNT_ID": "dummy-account-secret-val"},
+                ["CLOUDFLARE_API_TOKEN"],
+                ["CLOUDFLARE_ACCOUNT_ID", "dummy-account-secret-val"],
+            ),
+            (
+                {"CLOUDFLARE_API_TOKEN": "dummy-token-secret-val", "CLOUDFLARE_ACCOUNT_ID": ""},
+                ["CLOUDFLARE_ACCOUNT_ID"],
+                ["CLOUDFLARE_API_TOKEN", "dummy-token-secret-val"],
+            ),
+        ]
+        for env_overrides, expected_present, expected_absent in cases:
+            proc = subprocess.run(
+                ["bash", "-c", preflight_script],
+                env={"PATH": os.environ.get("PATH", ""), **env_overrides},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 1, f"expected non-zero exit for {env_overrides}")
+            combined = proc.stdout + proc.stderr
+            for token in expected_present:
+                self.assertIn(token, combined)
+            for token in expected_absent:
+                self.assertNotIn(token, combined)
+
+        ok_proc = subprocess.run(
+            ["bash", "-c", preflight_script],
+            env={
+                "PATH": os.environ.get("PATH", ""),
+                "CLOUDFLARE_API_TOKEN": "dummy-token",
+                "CLOUDFLARE_ACCOUNT_ID": "dummy-account",
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(ok_proc.returncode, 0, ok_proc.stderr)
+
+    def test_site_readme_documents_production_environment_and_rotation(self) -> None:
+        readme_text = (SITE_DIR / "README.md").read_text(encoding="utf-8")
+        for expected in (
+            "production-site",
+            "main",
+            "CLOUDFLARE_API_TOKEN",
+            "CLOUDFLARE_ACCOUNT_ID",
+            "CLOUDFLARE_WORKER_NAME",
+            "CLOUDFLARE_ROUTE_PATTERN",
+            "Workers Scripts: Edit",
+            "Zone Routes: Edit",
+            "ordinality.dev",
+            "dry_run",
+            "Revoke",
+        ):
+            self.assertIn(expected, readme_text, f"missing {expected!r} in site/README.md")
 
 
 if __name__ == "__main__":

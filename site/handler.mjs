@@ -1,4 +1,4 @@
-// build.mjs passes { archive, text, blobs, binary } into createHandler(data).
+// build.mjs passes route manifest { [route]: [type, byteLength, hash, immutable] } into createHandler(manifest).
 export const redirects = {
   '/Home.html': '/workbench/#working-copy',
   '/HowItWorks.html': '/how-it-works/',
@@ -7,64 +7,6 @@ export const redirects = {
   '/workbench/HowItWorks.html': '/how-it-works/',
   '/workbench/TryIt.html': '/try/'
 };
-
-let cachedArchiveKey = null;
-let cachedArchiveBytes = null;
-let cachedArchivePromise = null;
-const cachedBinaryAssets = new Map();
-
-function decodeBase64(payload) {
-  const raw = atob(payload);
-  const bytes = new Uint8Array(raw.length);
-  for (let i = 0; i < raw.length; i++) {
-    bytes[i] = raw.charCodeAt(i);
-  }
-  return bytes;
-}
-
-async function getTextArchive(archive) {
-  if (cachedArchiveKey === archive && cachedArchiveBytes !== null) {
-    return cachedArchiveBytes;
-  }
-  if (cachedArchiveKey === archive && cachedArchivePromise !== null) {
-    return cachedArchivePromise;
-  }
-  cachedArchiveKey = archive;
-  cachedArchiveBytes = null;
-  if (!archive) {
-    cachedArchiveBytes = new Uint8Array(0);
-    cachedArchivePromise = null;
-    return cachedArchiveBytes;
-  }
-  const promise = (async () => {
-    const stream = new Response(decodeBase64(archive)).body.pipeThrough(new DecompressionStream('gzip'));
-    const decoded = new Uint8Array(await new Response(stream).arrayBuffer());
-    if (cachedArchiveKey === archive) {
-      cachedArchiveBytes = decoded;
-      cachedArchivePromise = null;
-    }
-    return decoded;
-  })();
-  cachedArchivePromise = promise;
-  try {
-    return await promise;
-  } catch (err) {
-    if (cachedArchivePromise === promise) {
-      cachedArchivePromise = null;
-    }
-    throw err;
-  }
-}
-
-function getBinaryAsset(key, payload) {
-  let cached = cachedBinaryAssets.get(key);
-  if (cached && cached.payload === payload) {
-    return cached.bytes;
-  }
-  const bytes = decodeBase64(payload);
-  cachedBinaryAssets.set(key, { payload, bytes });
-  return bytes;
-}
 
 function withSearch(target, search) {
   if (!search) return target;
@@ -83,16 +25,25 @@ function matchesIfNoneMatch(headerValue, etag) {
   return false;
 }
 
-export function createHandler(data) {
-  const textRoutes = data.text ?? {};
-  const binaryBlobs = data.blobs ?? {};
-  const binaryRoutes = data.binary ?? {};
+async function fetchStaticAsset(env, requestUrl, assetPath) {
+  if (!env || !env.ASSETS || typeof env.ASSETS.fetch !== 'function') {
+    throw new Error('Missing env.ASSETS binding for Cloudflare Workers Static Assets');
+  }
+  const assetRes = await env.ASSETS.fetch(new Request(new URL(assetPath, requestUrl), { method: 'GET' }));
+  if (!assetRes.ok) {
+    throw new Error(`Static asset fetch failed for ${assetPath}: HTTP ${assetRes.status}`);
+  }
+  return assetRes.body;
+}
+
+export function createHandler(manifest) {
+  const routes = manifest ?? {};
   return {
-    async fetch(request) {
+    async fetch(request, env) {
       const { protocol, hostname, pathname, search } = new URL(request.url);
       const headers = new Headers({
         'X-Content-Type-Options': 'nosniff',
-        'Referrer-Policy': 'no-referrer'
+        'Referrer-Policy': 'strict-origin-when-cross-origin'
       });
       if (protocol === 'https:') {
         headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
@@ -113,8 +64,7 @@ export function createHandler(data) {
       const indexTarget = pathname.endsWith('/index.html')
         ? pathname.slice(0, -'index.html'.length)
         : null;
-      const hasRoute = routePath =>
-        Object.hasOwn(textRoutes, routePath) || Object.hasOwn(binaryRoutes, routePath);
+      const hasRoute = routePath => Object.hasOwn(routes, routePath);
       const redirectTarget = Object.hasOwn(redirects, pathname)
         ? redirects[pathname]
         : indexTarget && hasRoute(indexTarget)
@@ -128,33 +78,17 @@ export function createHandler(data) {
         return new Response(null, { status: 308, headers });
       }
       const head = request.method === 'HEAD';
-      const assetKey = pathname;
-      if (assetKey !== '/404.html' && Object.hasOwn(binaryRoutes, assetKey)) {
-        const [type, hash, byteLength, immutable] = binaryRoutes[assetKey];
-        const etag = `"${hash}"`;
-        const cacheControl = immutable ? 'public, max-age=31536000, immutable' : 'no-cache';
-        headers.set('ETag', etag);
-        headers.set('Cache-Control', cacheControl);
-        if (matchesIfNoneMatch(request.headers.get('If-None-Match'), etag)) {
-          return new Response(null, { status: 304, headers });
-        }
-        headers.set('Content-Type', type);
-        headers.set('Content-Length', String(byteLength));
-        const body = head ? null : getBinaryAsset(hash, binaryBlobs[hash]);
-        return new Response(body, { status: 200, headers });
-      }
-
-      const found = assetKey !== '/404.html' && Object.hasOwn(textRoutes, assetKey);
+      const found = pathname !== '/404.html' && hasRoute(pathname);
       if (!found) headers.set('X-Robots-Tag', 'noindex');
       if (!found) {
-        const [type, offset, byteLength] = textRoutes['/404.html'];
+        const [type, byteLength] = routes['/404.html'];
         headers.set('Content-Type', type);
         headers.set('Cache-Control', 'no-store');
         headers.set('Content-Length', String(byteLength));
-        const body = head ? null : (await getTextArchive(data.archive)).subarray(offset, offset + byteLength);
+        const body = head ? null : await fetchStaticAsset(env, request.url, '/404.html');
         return new Response(body, { status: 404, headers });
       }
-      const [type, offset, byteLength, hash, immutable] = textRoutes[assetKey];
+      const [type, byteLength, hash, immutable] = routes[pathname];
       const etag = `"${hash}"`;
       const cacheControl = immutable ? 'public, max-age=31536000, immutable' : 'no-cache';
       headers.set('ETag', etag);
@@ -164,7 +98,8 @@ export function createHandler(data) {
       }
       headers.set('Content-Type', type);
       headers.set('Content-Length', String(byteLength));
-      const body = head ? null : (await getTextArchive(data.archive)).subarray(offset, offset + byteLength);
+      const assetPath = pathname.endsWith('/') ? `${pathname}index.html` : pathname;
+      const body = head ? null : await fetchStaticAsset(env, request.url, assetPath);
       return new Response(body, { status: 200, headers });
     }
   };

@@ -119,11 +119,11 @@ class CiScopeMacosContractsMixin:
             ("scripts/sccache-probe.sh\n", "false"),
             ("scripts/aws-lc-prefix.py\n", "true"),
             (".config/nextest-archive-bins.txt\n", "true"),
-            ("crates/pqvcs-platform-signers/src/lib.rs\n", "true"),
-            ("crates/pqvcs-keystore/src/lib.rs\n", "true"),
-            ("crates/pqvcs-cli-core/src/ops.rs\n", "true"),
-            ("crates/pqvcs-cli-wc/src/lib.rs\n", "true"),
-            ("crates/pqvcs-cli-git/src/lib.rs\n", "true"),
+            ("crates/pqvcs-platform-signers/src/lib.rs\n", "false"),
+            ("crates/pqvcs-keystore/src/lib.rs\n", "false"),
+            ("crates/pqvcs-cli-core/src/ops.rs\n", "false"),
+            ("crates/pqvcs-cli-wc/src/lib.rs\n", "false"),
+            ("crates/pqvcs-cli-git/src/lib.rs\n", "false"),
             (".config/linux-shard-weights.json\n", "false"),
             (".config/macos-shard-weights.json\n", "true"),
             ("crates/pqvcs-cli/src/main.rs\n", "false"),
@@ -284,6 +284,8 @@ class CiScopeMacosContractsMixin:
             "PROPTEST_CASES: 32",
             "name: macos-pr-core-archive",
             "scripts/automation/macos_weighted_shard.py",
+            "--weights-file .config/macos-shard-weights.json",
+            "--ignore-manifest-shard-overhead",
             "--shard-count 2",
             "--runner-concurrency 3",
             "cargo-nextest nextest run",
@@ -294,6 +296,7 @@ class CiScopeMacosContractsMixin:
             "cargo nextest run",
             "rust-target-",
             "./actions/setup-rust-toolchain",
+            "--weights-file .config/linux-shard-weights.json",
         ):
             self.assertNotIn(forbidden, macos_pr_core_shard_body)
         self.assertNotIn("--examples", macos_build_body)
