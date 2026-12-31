@@ -182,7 +182,7 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         self.assertIn('$prCoreTargetArgs = @("--tests")', text)
         self.assertNotIn('$prCoreTargetArgs = @("--lib", "--tests")', text)
         self.assertIn(
-            'Invoke-NextestArchive "cargo nextest archive (Windows PR core crates)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $prCorePackages + $prCoreTargetArgs + $featureArgs)',
+            'Invoke-NextestArchive "cargo nextest archive (Windows PR core crates)" (@("--archive-file", $ArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + $prCorePackages + $prCoreTargetArgs + $featureArgs)',
             text,
         )
         self.assertIn(
@@ -199,7 +199,7 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         )
         self.assertIn('} elseif ($CiLane -eq "E5") {', text)
         self.assertIn(
-            'Invoke-NextestArchive "cargo nextest archive (Windows E5)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $e5Packages + @("--tests") + $featureArgs)',
+            'Invoke-NextestArchive "cargo nextest archive (Windows E5)" (@("--archive-file", $ArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + $e5Packages + @("--tests") + $featureArgs)',
             text,
         )
         e5_archive_match = re.search(
@@ -506,7 +506,7 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         self.assertEqual(len(invocations), 2, invocations)
         self.assertEqual(invocations[0][:2], ["nextest", "archive"])
         self.assertIn("--zstd-level", invocations[0])
-        self.assertEqual(invocations[0][invocations[0].index("--zstd-level") + 1], "6")
+        self.assertEqual(invocations[0][invocations[0].index("--zstd-level") + 1], "1")
         self.assertNotIn("--lib", invocations[0])
         self.assertNotIn("--bin", invocations[0])
         self.assertIn("--tests", invocations[0])

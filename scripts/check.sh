@@ -52,7 +52,7 @@ test_list_json=
 firewall_graph_json=
 evidence_dir=
 active_units_file=
-active_units_file_set=0
+active_units_file_set=0; refusals_archive_file=""
 ci_build_scope_e5="true"; ci_build_scope_e5_set=0
 ci_packages="workspace"; ci_packages_set=0
 ci_static_scope_linux_rust="true"; ci_static_scope_linux_rust_set=0
@@ -126,23 +126,10 @@ else
                 val="${1#--archive-file=}"
                 if [[ -z "$val" ]]; then echo "--archive-file requires a path." >&2; exit 2; fi
                 archive_file="$(resolve_path "$val")"; shift ;;
-            --test-list-json)
-                if [[ $# -lt 2 || -z "${2:-}" ]]; then
-                    echo "--test-list-json requires a path." >&2
-                    exit 2
-                fi
-                test_list_json="$(resolve_path "$2")"
-                shift 2
-                ;;
-            --test-list-json=*)
-                val="${1#--test-list-json=}"
-                if [[ -z "$val" ]]; then
-                    echo "--test-list-json requires a path." >&2
-                    exit 2
-                fi
-                test_list_json="$(resolve_path "$val")"
-                shift
-                ;;
+            --refusals-archive-file) [[ $# -lt 2 || -z "${2:-}" ]] && { echo "--refusals-archive-file requires a path." >&2; exit 2; }; refusals_archive_file="$(resolve_path "$2")"; shift 2 ;;
+            --refusals-archive-file=*) val="${1#--refusals-archive-file=}"; [[ -z "$val" ]] && { echo "--refusals-archive-file requires a path." >&2; exit 2; }; refusals_archive_file="$(resolve_path "$val")"; shift ;;
+            --test-list-json) [[ $# -lt 2 || -z "${2:-}" ]] && { echo "--test-list-json requires a path." >&2; exit 2; }; test_list_json="$(resolve_path "$2")"; shift 2 ;;
+            --test-list-json=*) val="${1#--test-list-json=}"; [[ -z "$val" ]] && { echo "--test-list-json requires a path." >&2; exit 2; }; test_list_json="$(resolve_path "$val")"; shift ;;
             --firewall-graph-json)
                 if [[ $# -lt 2 || -z "${2:-}" ]]; then
                     echo "--firewall-graph-json requires a path." >&2

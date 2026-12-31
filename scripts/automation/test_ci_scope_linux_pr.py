@@ -50,7 +50,7 @@ class LinuxPrScopeGraphTest(unittest.TestCase):
 
         cli_plan = ci_scope_graph.compute_linux_test_plan(ROOT, ["crates/pqvcs-cli/src/lib.rs"], graph=self.graph)
         self.assertFalse(cli_plan.fail_closed)
-        self.assertEqual(cli_plan.packages, ("pqvcs-cli", "pqvcs-cli-test-support"))
+        self.assertEqual(cli_plan.packages, ("pqvcs-cli", "pqvcs-cli-assets", "pqvcs-cli-test-support"))
         self.assertIn("pqvcs-cli", cli_plan.packages)
         expected_cli_shards = compute_linux_shard_count(cli_plan.packages, weights_path=WEIGHTS_PATH)
         self.assertGreaterEqual(expected_cli_shards, 1)
@@ -79,7 +79,7 @@ class LinuxPrScopeGraphTest(unittest.TestCase):
     def test_runtime_fixture_seeds_consumer_reverse_closure(self) -> None:
         plan = ci_scope_graph.compute_linux_test_plan(ROOT, ["docs/m9/schemas/sample.json"], graph=self.graph)
         self.assertFalse(plan.fail_closed)
-        self.assertEqual(plan.packages, ("pqvcs-cli", "pqvcs-cli-test-support"))
+        self.assertEqual(plan.packages, ("pqvcs-cli", "pqvcs-cli-assets", "pqvcs-cli-test-support"))
 
     def test_fail_closed_paths_return_workspace_four_shards(self) -> None:
         cases = (

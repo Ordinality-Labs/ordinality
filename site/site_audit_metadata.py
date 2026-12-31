@@ -24,10 +24,13 @@ HTML_SOURCE_FILES = (
     "404.html",
 )
 PRIMARY_ROUTES = ("/", "/how-it-works/", "/try/", "/docs/", "/status/")
+INDEXABLE_ROUTES = PRIMARY_ROUTES + ("/workbench/",)
 TITLE_MAX_LEN = 60
 DESCRIPTION_MIN_LEN = 120
 DESCRIPTION_MAX_LEN = 155
 SOCIAL_IMAGE_DIMENSIONS = (1200, 630)
+LOGO_MIN_DIMENSION = 112
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _JPEG_SOF_MARKERS = frozenset({0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF})
 _JPEG_STANDALONE_MARKERS = frozenset({0x01, 0xD0, 0xD1, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7})
 
@@ -64,6 +67,20 @@ def _read_jpeg_dimensions(path: Path) -> tuple[int, int] | None:
             return (width, height)
         pos += seg_len
     return None
+
+
+def _read_png_dimensions(path: Path) -> tuple[int, int] | None:
+    """Return (width, height) for a PNG file using stdlib binary parsing, or None if invalid."""
+    data = path.read_bytes()
+    if len(data) < 24 or data[:8] != _PNG_SIGNATURE:
+        return None
+    chunk_len = struct.unpack(">I", data[8:12])[0]
+    if chunk_len != 13 or data[12:16] != b"IHDR":
+        return None
+    width, height = struct.unpack(">II", data[16:24])
+    if width <= 0 or height <= 0:
+        return None
+    return (width, height)
 
 
 class _HeadMetadataParser(HTMLParser):
@@ -118,6 +135,25 @@ def audit_metadata_and_social(site_dir: Path) -> list[str]:
                 f"got {dims[0]}x{dims[1]}"
             )
 
+    logo_path = site_dir / "ordinality-logo.png"
+    if not logo_path.is_file():
+        errors.append("missing site/ordinality-logo.png")
+    else:
+        logo_dims = _read_png_dimensions(logo_path)
+        if logo_dims is None:
+            errors.append("site/ordinality-logo.png: invalid PNG file")
+        else:
+            width, height = logo_dims
+            if width != height:
+                errors.append(
+                    f"site/ordinality-logo.png: expected square PNG logo, got {width}x{height}"
+                )
+            if width < LOGO_MIN_DIMENSION or height < LOGO_MIN_DIMENSION:
+                errors.append(
+                    f"site/ordinality-logo.png: expected at least {LOGO_MIN_DIMENSION}x{LOGO_MIN_DIMENSION} PNG, "
+                    f"got {width}x{height}"
+                )
+
     worker_path, _, build_errors = _build_worker_bundle(site_dir)
     if build_errors or worker_path is None:
         return errors + build_errors
@@ -128,7 +164,7 @@ const workerMod = await import(pathToFileURL(process.argv[1]).href);
 const { createLocalAssetsEnv } = await import(pathToFileURL(process.argv[2]).href);
 const assetsEnv = createLocalAssetsEnv(process.argv[3]);
 const worker = workerMod.default;
-const routes = ['/', '/how-it-works/', '/try/', '/docs/', '/status/', '/definitely-not-a-route'];
+const routes = ['/', '/how-it-works/', '/try/', '/docs/', '/status/', '/workbench/', '/definitely-not-a-route'];
 const pages = {};
 for (const route of routes) {
   const res = await worker.fetch(new Request('https://ordinality.dev' + route, { method: 'GET' }), assetsEnv);
@@ -165,7 +201,7 @@ console.log(JSON.stringify(pages));
     seen_og_alts: dict[str, str] = {}
     seen_twitter_alts: dict[str, str] = {}
 
-    for route in PRIMARY_ROUTES:
+    for route in INDEXABLE_ROUTES:
         entry = rendered.get(route) or {}
         html = str(entry.get("html", ""))
         parser = _HeadMetadataParser()
@@ -199,7 +235,7 @@ console.log(JSON.stringify(pages));
             else:
                 seen_descriptions[desc] = route
 
-        expected_og_type = "website" if route == "/" else "article"
+        expected_og_type = "website" if route in ("/", "/workbench/") else "article"
         og_type = parser.meta_by_property.get("og:type", "").strip()
         if og_type != expected_og_type:
             errors.append(f"{route}: expected og:type={expected_og_type!r}, got {og_type!r}")

@@ -1,5 +1,116 @@
 import vm from 'node:vm';
 
+export const workbenchCoreCssFiles = [
+  'tokens.css',
+  'styles.css',
+  'workbench-layout.css',
+  'workbench-controls.css',
+  'workbench-extensions.css',
+  'cli-drawer-autocomplete.css',
+  'interactive-readouts.css'
+];
+
+export const workbenchLazyCssChunks = {
+  'pr-workbench': ['pr-workbench.css'],
+  'workbench-views': [
+    'view-conflict-resolver.css',
+    'view-bridge-proofs.css',
+    'view-offline-proofs.css',
+    'view-more-secondary.css',
+    'workbench-views.css'
+  ],
+  'workbench-agent-rehearsal': ['workbench-agent-rehearsal.css'],
+  'walkthrough-chrome': ['walkthrough-chrome.css']
+};
+
+export const workbenchCoreJsFiles = [
+  'cli-envelope.js',
+  'ord-cli-builders.js',
+  'live-announcer.js',
+  'focus-manager.js',
+  'aria-state.js',
+  'keyboard-widgets.js',
+  'command-router-help.js',
+  'command-router.js',
+  'home-fixtures.js',
+  'hunk-selection.js',
+  'workbench-branches-history.js',
+  'workbench-controls.js',
+  'home-workbench.js',
+  'fixtures.js',
+  'repo-fixtures.js',
+  'shell-bus.js',
+  'shell-state-cache.js',
+  'app-view-adapters.js',
+  'app.js'
+];
+
+export const workbenchLazyChunks = {
+  'hunk-patch-engine': [
+    'hunk-patch-engine.js'
+  ],
+  'proof-eval': [
+    'fixtures-offline-proofs.js',
+    'view-offline-proofs-eval.js'
+  ],
+  'view-conflict-resolver': [
+    'fixtures-conflict-resolver.js',
+    'resolver-receipt.js',
+    'view-conflict-resolver.js'
+  ],
+  'view-git-bridge': [
+    'fixtures-git-bridge.js',
+    'view-git-bridge.js'
+  ],
+  'view-offline-proofs': [
+    'view-offline-proofs.js'
+  ],
+  'view-action-log': [
+    'fixtures-action-log.js',
+    'action-log-controls.js',
+    'view-action-log.js'
+  ],
+  'view-rehearsal-matrix': [
+    'fixtures-rehearsal.js',
+    'view-rehearsal-matrix.js'
+  ],
+  'workbench-extensions': [
+    'workbench-extensions.js'
+  ],
+  'pr-workbench': [
+    'pr-fixtures.js',
+    'pr-workbench-comments.js',
+    'pr-workbench-cli.js',
+    'pr-workbench.js'
+  ],
+  'view-agent-ops': [
+    'fixtures-agent-ops.js',
+    'view-agent-controls.js',
+    'view-agent-cli.js',
+    'view-agent-ops.js'
+  ],
+  'view-trust-hosted': [
+    'fixtures-trust-hosted.js',
+    'view-trust-hosted-controls.js',
+    'view-trust-hosted-cli.js',
+    'view-trust-hosted.js'
+  ],
+  'cli-drawer': [
+    'cli-drawer-autocomplete.js',
+    'cli-drawer.js'
+  ],
+  'workbench-controls-cmds': [
+    'repo-doctor.js',
+    'workbench-controls-cmds.js'
+  ],
+  'repo-fixtures-auth-v2': [
+    'repo-fixtures-auth-v2.js'
+  ],
+  'repo-fixtures-core-sdk': [
+    'repo-fixtures-core-sdk.js'
+  ]
+};
+
 export function prerenderInitialWorkingCopy({ readProto, escapeHtmlAttr, escapeHtmlText }) {
   const sandbox = { window: null };
   sandbox.window = sandbox;

@@ -74,10 +74,10 @@ from site_audit_links import (
     _extract_status_limitations_pairs,
     _probe_external_url,
     _strip_markdown_code,
-    audit_build_and_worker,
     audit_external_links,
     extract_worker_external_links,
 )
+from site_audit_worker import audit_build_and_worker
 from site_audit_metadata import (
     DESCRIPTION_MAX_LEN,
     DESCRIPTION_MIN_LEN,
@@ -112,7 +112,9 @@ from site_audit_try import (
     _path_matches_scope_glob,
     _validate_cli_v1_envelope,
     audit_copy_and_snippets,
+    audit_proof_refusal_codes,
     audit_try_cli_sandbox,
+    extract_wire_proof_refusal_codes,
 )
 
 SITE_DIR = Path(__file__).resolve().parent
@@ -728,6 +730,7 @@ def run_audit(
         checks["try_cli_sandbox"] = audit_try_cli_sandbox(site_dir, repo_root)
         checks["cli_sandbox_parity"] = audit_cli_sandbox_parity(site_dir, repo_root)
         checks["cli_fixtures_and_scopes"] = audit_cli_fixtures_and_scopes(site_dir)
+        checks["proof_refusal_codes"] = audit_proof_refusal_codes(site_dir, repo_root)
         checks["build_and_worker"] = audit_build_and_worker(site_dir)
         checks["metadata_and_social"] = audit_metadata_and_social(site_dir)
     if check_external_links:

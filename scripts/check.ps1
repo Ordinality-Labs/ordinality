@@ -80,6 +80,7 @@ param(
     [string]$FirewallGraphJson = "",
     [string]$ActiveUnitsFile = "",
     [string]$JunitOutput = "",
+    [string]$ShardPlanJson = "",
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$WorkerArgs = @()
 )
@@ -141,6 +142,8 @@ if ($FirewallGraphJson -ne "" -and -not [IO.Path]::IsPathRooted($FirewallGraphJs
 if ($ActiveUnitsFile -ne "" -and -not [IO.Path]::IsPathRooted($ActiveUnitsFile)) { $ActiveUnitsFile = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $ActiveUnitsFile)) }
 if ($JunitOutput -ne "" -and $CiShard -eq 0) { throw "-JunitOutput requires -CiShard <1-N>." }
 if ($JunitOutput -ne "" -and -not [IO.Path]::IsPathRooted($JunitOutput)) { $JunitOutput = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $JunitOutput)) }
+if ($ShardPlanJson -ne "" -and (-not $CiBuild -or $CiLane -ne "" -or $TestListJson -eq "")) { throw "-ShardPlanJson requires -CiBuild and -TestListJson." }
+if ($ShardPlanJson -ne "" -and -not [IO.Path]::IsPathRooted($ShardPlanJson)) { $ShardPlanJson = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $ShardPlanJson)) }
 
 $workerChangedFilesFile = ""
 if (-not [string]::IsNullOrEmpty($env:ORD_WORKER_CHANGED_FILES_FILE)) {
