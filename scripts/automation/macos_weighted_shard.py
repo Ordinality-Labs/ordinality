@@ -438,18 +438,19 @@ def partition_tests_lpt(
     *,
     runner_concurrency: int = DEFAULT_RUNNER_CONCURRENCY,
     threads_required_rules: Sequence[ThreadsRequiredRule] | None = None,
+    ignore_manifest_shard_overhead: bool = False,
 ) -> PartitionPlan:
     """Partition ``tests`` across ``shard_count`` shards via concurrency-aware LPT.
 
     Each shard is modeled as ``runner_concurrency`` parallel worker slots initialized
     to any configured per-shard serial wall-clock overhead (from
-    ``weights.shard_overhead_ms`` merged with optional ``shard_overhead_ms``
-    overrides). Executable tests are assigned in descending weight order (then
-    descending ``threads-required``, then canonical ``test_id`` ascending) to the
-    shard with the lowest resulting simulated makespan (breaking ties by lowest
-    total slot load, earliest completion time, and lowest shard index). Ignored
-    tests are assigned via deterministic FNV-1a hash so they do not skew active
-    load estimates while keeping 100% of listed tests covered.
+    ``weights.shard_overhead_ms`` unless ``ignore_manifest_shard_overhead`` is set,
+    merged with optional ``shard_overhead_ms`` overrides). Executable tests are
+    assigned in descending weight order (then descending ``threads-required``, then
+    canonical ``test_id`` ascending) to the shard with the lowest resulting simulated
+    makespan (breaking ties by lowest total slot load, earliest completion time, and
+    lowest shard index). Ignored tests are assigned via deterministic FNV-1a hash so
+    they do not skew active load estimates while keeping 100% of listed tests covered.
     """
     if isinstance(shard_count, bool) or not isinstance(shard_count, int) or shard_count < 1:
         raise ShardSelectionError(f"shard_count must be >= 1, got {shard_count}")
@@ -464,7 +465,9 @@ def partition_tests_lpt(
     if not tests:
         raise ShardSelectionError("cannot partition an empty test list")
 
-    effective_overheads: dict[int, int] = dict(weights.shard_overhead_ms)
+    effective_overheads: dict[int, int] = (
+        {} if ignore_manifest_shard_overhead else dict(weights.shard_overhead_ms)
+    )
     if shard_overhead_ms is not None:
         effective_overheads.update(shard_overhead_ms)
 
@@ -713,6 +716,15 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             "(repeatable; e.g. --shard-overhead-secs 4=12.0)."
         ),
     )
+    parser.add_argument(
+        "--ignore-manifest-shard-overhead",
+        action="store_true",
+        default=False,
+        help=(
+            "Ignore shard_overhead_secs entries from the weights manifest "
+            "(useful when partitioning with a different shard count than the manifest)."
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -748,6 +760,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             shard_overhead_ms=cli_overheads or None,
             runner_concurrency=args.runner_concurrency,
             threads_required_rules=threads_required_rules,
+            ignore_manifest_shard_overhead=args.ignore_manifest_shard_overhead,
         )
         assigned = plan.buckets[args.shard - 1]
         write_weighted_nextest_config(
