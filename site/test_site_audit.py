@@ -666,7 +666,7 @@ class SiteAuditTests(unittest.TestCase):
             site_copy, _ = self._copy_site(tmp)
             errors = site_audit.audit_cli_sandbox_parity(site_copy, Path(tmp))
             self.assertTrue(any("proof_create.rs" in e and "proof-warrant" in e for e in errors), errors)
-            self.assertTrue(any("config.rs" in e and "config" in e for e in errors), errors)
+            self.assertTrue(any("storage.rs" in e and "config" in e for e in errors), errors)
 
     def test_rejects_404_missing_noindex_and_leaked_seo_tags(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
