@@ -20,6 +20,9 @@ pub struct Args {
     /// Optional `.ocp` proof bundle to inspect in the Proof/Waves tab.
     #[arg(long = "proof")]
     pub proof: Option<PathBuf>,
+    /// Path to a TOML configuration file (overrides `ORD_TUI_CONFIG` and XDG default).
+    #[arg(long = "config")]
+    pub config: Option<PathBuf>,
     /// Disable terminal mouse capture (allows immediate native terminal text selection).
     #[arg(long = "no-mouse")]
     pub no_mouse: bool,
