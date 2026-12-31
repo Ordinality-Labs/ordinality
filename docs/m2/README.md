@@ -170,7 +170,7 @@ Human-readable output is for people and may change between releases. Machine con
 
 The only commands excluded from `--json` support are:
 
-- `ord file show` (writes raw verified file bytes) and `ord completions` (writes raw shell completion scripts);
+- `ord completions` (writes raw shell completion scripts);
 - `ord agent -- <command>...` (pass-through child process execution; `ord agent <list|show|diff|watch|review|policy|checkpoint|rollback|compare|promote|close>` support `--json`);
 - `ord git lfs` and `ord git submodule` (pass-through Git commands; `ord git <colocate|sync|clone|fetch|pull|push|remote|mapping|setup-signing|sparse>` support `--json`).
 
@@ -188,7 +188,7 @@ When one of these commands invoked with `--json` fails—whether during startup 
 {"schema":"ordinality.cli.v1","command":"verify","ok":false,"error":{"kind":"no_repository","message":"..."}}
 ```
 
-`error.kind` is stable machine-readable data (for example, `invalid_usage` for argument-parsing or `--json`/`--quiet` conflicts, `invalid_config` for malformed preferences or aliases, and `io` for I/O failures). For clap argument-parsing errors and `--json`/`--quiet` conflicts, `invalid_usage` error envelopes also attach `error.clap_kind` (the clap error kind name, such as `"ArgumentConflict"` for `--json` combined with `--quiet`). `message` is a human diagnostic, not a stable field to parse. For pre-parse or parse failures where no known subcommand can be inferred, `command` falls back to `"ord"`. `--help` and `--version` remain non-errors even when combined with `--json`, writing normal text to standard output with exit `0`. When `--json` is active, warnings are included inside `data.warnings` rather than printed to standard error, and commands that do not support JSON output (such as raw-byte `ord file show` or pass-through `ord agent -- <cmd>`) fail with `error.kind = "json_unsupported"` on standard error (exit `1`).
+`error.kind` is stable machine-readable data (for example, `invalid_usage` for argument-parsing or `--json`/`--quiet` conflicts, `invalid_config` for malformed preferences or aliases, and `io` for I/O failures). For clap argument-parsing errors and `--json`/`--quiet` conflicts, `invalid_usage` error envelopes also attach `error.clap_kind` (the clap error kind name, such as `"ArgumentConflict"` for `--json` combined with `--quiet`). `message` is a human diagnostic, not a stable field to parse. For pre-parse or parse failures where no known subcommand can be inferred, `command` falls back to `"ord"`. `--help` and `--version` remain non-errors even when combined with `--json`, writing normal text to standard output with exit `0`. When `--json` is active, warnings are included inside `data.warnings` rather than printed to standard error, and commands that do not support JSON output (such as `ord completions` or pass-through `ord agent -- <cmd>`) fail with `error.kind = "json_unsupported"` on standard error (exit `1`).
 
 ### Proof commands and `ORD_LEGACY_PROOF_JSON`
 
@@ -1001,7 +1001,7 @@ Inspects tracked files at any revision, diagnoses ignore rules, and explicitly t
 Subcommands:
 
 - `ord file annotate [-r <revision>] [-L <start,end>] [--json] <path>`: walks the revision DAG read-only to attribute each line of `<path>` to its originating revision and cryptographic signer or agent run. Use `-r` / `--revision` to choose a revision (default `@`), `-L START,END` for an inclusive 1-based line range, and `--json` for `ordinality.cli.v1` output.
-- `ord file show [-r <revision>] <path>`: writes the verified raw bytes of `<path>` at `<revision>` (default `@`) directly to standard output without escaping, keeping binary files and pipes intact.
+- `ord file show [-r <revision>] [--max-bytes <bytes>] [--json] <path>`: writes the verified raw bytes of `<path>` at `<revision>` (default `@`) directly to standard output without escaping, keeping binary files and pipes intact. With `--json`, emits a bounded `ordinality.cli.v1` envelope (`revision`, `path`, `size`, `returned_bytes`, `truncated`, `encoding`, `content`) using `utf8` for text and `base64` for binary files.
 - `ord file list [-r <revision>] [--json] [<path>...]`: lists tracked files in `<revision>` (default `@`) in sorted repository-relative order, optionally filtered by `<path>...` prefixes. Use `--json` for `ordinality.cli.v1` output.
 - `ord file search [-r <revision>] [-F | --fixed-strings] [-i | --ignore-case] [--json] <pattern> [<path>...]`: searches tracked text files at `<revision>` (default `@`) using a regular expression (or literal string with `-F` / `--fixed-strings`), skipping binary blobs cleanly. Use `-i` / `--ignore-case` for case-insensitive matching, `<path>...` to restrict by path prefixes, and `--json` for `ordinality.cli.v1` output.
 - `ord file untrack [--dry-run | -n] [--json] <path>...`: stops tracking `<path>...` in `@` without deleting files from disk. Each target must be tracked in `@` and matched by an active ignore rule (for example in `.gitignore` or `.git/info/exclude`). Recorded in the operation log so `ord undo` restores tracking cleanly.

@@ -1,4 +1,4 @@
-//! Read-only file inspection MCP tools (`ord file list|search|annotate`).
+//! Read-only file inspection MCP tools (`ord file show|list|search|annotate`).
 
 use serde_json::{json, Map, Value};
 
@@ -12,6 +12,21 @@ use super::{
 /// Read-only file inspection tools.
 pub(super) fn read_only_tools() -> Vec<ToolDefinition> {
     vec![
+        ToolDefinition {
+            name: "ord_file_show".to_owned(),
+            description: "Read bounded contents of a tracked file at any revision without modifying the working copy (`ord file show --json`).".to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["path"],
+                "properties": {
+                    "path": { "type": "string", "minLength": 1, "description": "Repository path to the file to read." },
+                    "revision": { "type": "string", "minLength": 1, "description": "Revision to read from (default `@`)." },
+                    "max_bytes": { "type": "integer", "minimum": 1, "description": "Maximum number of file bytes to return before truncating (`--max-bytes`)." }
+                },
+                "additionalProperties": false
+            }),
+            annotations: read_only_annotations("Show File Contents"),
+        },
         ToolDefinition {
             name: "ord_file_list".to_owned(),
             description: "List tracked files in a revision tree in sorted order (`ord file list --json`).".to_owned(),
@@ -80,6 +95,32 @@ pub(super) fn read_only_tools() -> Vec<ToolDefinition> {
             annotations: read_only_annotations("Annotate File Lines"),
         },
     ]
+}
+
+pub(super) fn build_file_show_args(map: &Map<String, Value>) -> Result<Vec<String>, ToolArgsError> {
+    let path = req_non_empty_str(map, "path")?;
+    let mut out = vec!["file".to_owned(), "show".to_owned()];
+    if let Some(rev) = opt_str(map, "revision")? {
+        if rev.is_empty() {
+            return Err(ToolArgsError::InvalidParams(
+                "`revision` must be a non-empty string".to_owned(),
+            ));
+        }
+        out.push("-r".to_owned());
+        out.push(rev.to_owned());
+    }
+    if let Some(max_bytes) = opt_u64(map, "max_bytes")? {
+        if max_bytes == 0 {
+            return Err(ToolArgsError::InvalidParams(
+                "`max_bytes` must be at least 1".to_owned(),
+            ));
+        }
+        out.push("--max-bytes".to_owned());
+        out.push(max_bytes.to_string());
+    }
+    out.push("--".to_owned());
+    out.push(path.to_owned());
+    Ok(out)
 }
 
 pub(super) fn build_file_list_args(map: &Map<String, Value>) -> Result<Vec<String>, ToolArgsError> {
