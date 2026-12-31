@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
-import { gzipSync } from 'node:zlib';
+import { routeToPublicPath } from './assets_shim.mjs';
 import { minifyCss, minifyHtml, minifyJs } from './minify.mjs';
 
 const file = name => new URL(name, import.meta.url);
@@ -76,13 +78,10 @@ const escapeHtmlText = text =>
   String(text).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 const tryInitOk = initFixture.json?.ok ? 'ok: true' : 'ok: false';
 const tryInitJson = JSON.stringify(initFixture.json, null, 2);
-const textChunks = [];
-const textManifest = {};
-const binaryBlobs = {};
-const binaryManifest = {};
+const manifest = {};
+const publicFiles = new Map();
 const assetUrls = new Map();
 const workbenchAssetUrls = new Map();
-let textOffset = 0;
 
 function escapeHtmlAttr(value) {
   return String(value)
@@ -414,12 +413,16 @@ function fingerprintPath(path, hash) {
 
 function addText(path, type, content, immutable = false) {
   const mime = `${type}; charset=utf-8`;
-  const processed = type === 'text/css' ? minifyCss(content) : content;
+  const processed =
+    type === 'text/css'
+      ? minifyCss(content)
+      : type === 'text/html'
+        ? minifyHtml(content)
+        : content;
   const buf = Buffer.from(processed, 'utf8');
   const hash = hashBuffer(buf);
-  textManifest[path] = [mime, textOffset, buf.byteLength, hash, immutable ? 1 : 0];
-  textChunks.push(buf);
-  textOffset += buf.byteLength;
+  manifest[path] = [mime, buf.byteLength, hash, immutable ? 1 : 0];
+  publicFiles.set(path, buf);
   return { mime, hash, length: buf.byteLength };
 }
 
@@ -428,24 +431,22 @@ function addStaticText(path, type, content, urlMap) {
   const processed = type === 'text/css' ? minifyCss(content) : content;
   const buf = Buffer.from(processed, 'utf8');
   const hash = hashBuffer(buf);
-  const offset = textOffset;
-  textChunks.push(buf);
-  textOffset += buf.byteLength;
   const fingerprinted = fingerprintPath(path, hash);
-  textManifest[fingerprinted] = [mime, offset, buf.byteLength, hash, 1];
-  textManifest[path] = [mime, offset, buf.byteLength, hash, 0];
+  manifest[fingerprinted] = [mime, buf.byteLength, hash, 1];
+  manifest[path] = [mime, buf.byteLength, hash, 0];
+  publicFiles.set(fingerprinted, buf);
+  publicFiles.set(path, buf);
   urlMap.set(path, fingerprinted);
   return fingerprinted;
 }
 
 function addStaticBinary(path, type, content, urlMap) {
   const hash = hashBuffer(content);
-  if (!Object.hasOwn(binaryBlobs, hash)) {
-    binaryBlobs[hash] = content.toString('base64');
-  }
   const fingerprinted = fingerprintPath(path, hash);
-  binaryManifest[fingerprinted] = [type, hash, content.byteLength, 1];
-  binaryManifest[path] = [type, hash, content.byteLength, 0];
+  manifest[fingerprinted] = [type, content.byteLength, hash, 1];
+  manifest[path] = [type, content.byteLength, hash, 0];
+  publicFiles.set(fingerprinted, content);
+  publicFiles.set(path, content);
   urlMap.set(path, fingerprinted);
   return fingerprinted;
 }
@@ -459,7 +460,7 @@ if (!siteJsSource.includes(fixturePlaceholder)) {
   throw new Error('site/site.js missing /*__CLI_FIXTURES__*/ {} placeholder');
 }
 const siteJsBundled = siteJsSource.replace(fixturePlaceholder, JSON.stringify(cliFixtures));
-addStaticText('/assets/site.js', 'text/javascript', siteJsBundled, assetUrls);
+addStaticText('/assets/site.js', 'text/javascript', minifyJs(siteJsBundled, 'site.js'), assetUrls);
 addStaticText('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-icon.svg'), assetUrls);
 addStaticBinary('/assets/ordinality-logo.png', 'image/png', readFileSync(file('ordinality-logo.png')), assetUrls);
 addStaticBinary('/assets/social.jpg', 'image/jpeg', readFileSync(file('social.jpg')), assetUrls);
@@ -841,17 +842,19 @@ if (existsSync(new URL('index.html', protoDir))) {
   addText('/workbench/', 'text/html', bundledHtml);
 }
 
-const data = {
-  archive: gzipSync(Buffer.concat(textChunks), { level: 9 }).toString('base64'),
-  text: textManifest,
-  blobs: binaryBlobs,
-  binary: binaryManifest
-};
-
-// The live Worker serves an explicit asset map, not the workspace directory.
-mkdirSync(file('dist/'), { recursive: true });
+// The live Worker serves an explicit route manifest backed by Cloudflare Workers Static Assets.
+const distDir = fileURLToPath(file('dist/'));
+const publicDir = resolve(distDir, 'public');
+rmSync(publicDir, { recursive: true, force: true });
+mkdirSync(publicDir, { recursive: true });
+for (const [route, buf] of publicFiles) {
+  const outPath = resolve(publicDir, routeToPublicPath(route));
+  mkdirSync(dirname(outPath), { recursive: true });
+  writeFileSync(outPath, buf);
+}
+const handlerSource = minifyJs(read('handler.mjs'), 'handler.mjs', { isModule: true });
 writeFileSync(
   file('dist/worker.mjs'),
-  `${read('handler.mjs')}\nconst data=${JSON.stringify(data)};\nexport const routes=Object.fromEntries([...Object.entries(data.text),...Object.entries(data.binary)].map(([path,[type]])=>[path,type]));\nexport default createHandler(data);\n`
+  `${handlerSource}\nconst manifest=${JSON.stringify(manifest)};\nexport const routes=Object.fromEntries(Object.entries(manifest).map(([path,[type]])=>[path,type]));\nexport default createHandler(manifest);\n`
 );
-console.log('Packaged', [...Object.keys(textManifest), ...Object.keys(binaryManifest)].join(' '));
+console.log('Packaged', Object.keys(manifest).join(' '));
