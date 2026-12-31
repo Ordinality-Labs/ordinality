@@ -14,8 +14,12 @@ mod format;
 #[cfg(test)]
 mod format_tests;
 mod import;
+#[cfg(test)]
+mod import_tests;
 mod list_refs;
 mod refs;
+#[cfg(test)]
+mod vector_tests;
 mod verify;
 
 /// Subcommands of `ord bundle`.

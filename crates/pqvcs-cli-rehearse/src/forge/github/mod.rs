@@ -2,8 +2,6 @@
 
 pub(crate) mod parse;
 
-use std::process::{Command, Stdio};
-
 use self::parse::{
     parse_pr_checks, parse_pr_list, parse_pr_review_threads_json, parse_pr_reviews_view_json,
     parse_pr_status_json, parse_pr_view, parse_pr_view_json,
@@ -34,29 +32,14 @@ pub(crate) struct GitHubAdapter;
 
 impl GitHubAdapter {
     fn run(&self, args: &[String]) -> Result<String, CliError> {
-        let exe = crate::env::var_os(GH_ENV).unwrap_or_else(|| "gh".into());
-        let mut command = Command::new(exe);
-        command
-            .args(args)
-            .env("GH_PROMPT_DISABLED", "1")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        crate::env::apply_to_command(&mut command);
-        let output = command.output().map_err(|error| {
-            CliError::Forge(format!(
-                "gh could not be started: {}",
-                crate::display::escape(error.to_string().as_bytes())
-            ))
-        })?;
-        if !output.status.success() {
-            return Err(crate::forge::format_forge_command_failure(
-                "gh",
-                output.status,
-                &output.stderr,
-            ));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        const SPEC: crate::forge::runner::ForgeCommandSpec<'static> =
+            crate::forge::runner::ForgeCommandSpec {
+                tool: "gh",
+                env_var: GH_ENV,
+                default_exe: "gh",
+                extra_env: &[("GH_PROMPT_DISABLED", "1")],
+            };
+        crate::forge::runner::run_forge_command(&SPEC, args)
     }
 }
 

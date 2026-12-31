@@ -15,6 +15,9 @@ use crate::wc::portable::{fold_key, NameFolding};
 use crate::wc::state::Entry;
 use crate::wc::tree::{join, TreeBudget, TreeCache};
 
+mod submodule;
+use submodule::{entry_contains_submodule, SubmoduleSummary};
+
 /// Which tree side is being traversed or scanned for submodules.
 #[derive(Clone, Copy)]
 enum TreeSide {
@@ -29,9 +32,8 @@ struct PlanCtx<'a> {
     to_budget: TreeBudget,
     from_submodule_budget: TreeBudget,
     to_submodule_budget: TreeBudget,
-    /// Memoized results of whether a directory [`Tree`] contains any
-    /// [`EntryKind::Submodule`] at any depth.
-    submodule_memo: HashMap<ObjectId, bool>,
+    /// Memoized submodule summaries for directory [`Tree`] objects.
+    submodule_memo: HashMap<ObjectId, SubmoduleSummary>,
 }
 
 impl<'a> PlanCtx<'a> {
@@ -208,7 +210,7 @@ fn pick_clash_winner(
     for &idx in rest {
         if let Some(entry) = entries.get(idx)
             && entry.kind == EntryKind::Directory
-            && entry_contains_submodule(ctx, side, entry, prefix, child_depth)?
+            && entry_contains_submodule(ctx, side, entry, prefix.len(), child_depth)?
         {
             later_nested_winner = Some(idx);
             break;
@@ -224,7 +226,7 @@ fn pick_clash_winner(
     // Only inspect `first_entry` if a later candidate actually contains a
     // submodule; if `first_entry` also contains one, byte order keeps it first.
     if first_entry.kind == EntryKind::Directory
-        && entry_contains_submodule(ctx, side, first_entry, prefix, child_depth)?
+        && entry_contains_submodule(ctx, side, first_entry, prefix.len(), child_depth)?
     {
         return Ok(first_idx);
     }
@@ -270,85 +272,6 @@ fn collect_full_tree(
         ));
     }
     Ok(())
-}
-
-/// Returns whether `entry` is a submodule or a directory containing any
-/// [`EntryKind::Submodule`] at any depth, respecting [`TreeBudget`].
-fn entry_contains_submodule(
-    ctx: &mut PlanCtx<'_>,
-    side: TreeSide,
-    entry: &TreeEntry,
-    prefix: &[u8],
-    child_depth: usize,
-) -> Result<bool, CliError> {
-    if entry.kind == EntryKind::Submodule {
-        return Ok(true);
-    }
-    if entry.kind != EntryKind::Directory {
-        return Ok(false);
-    }
-    if let Some(&cached) = ctx.submodule_memo.get(&entry.target) {
-        return Ok(cached);
-    }
-    let path = join(prefix, &entry.name);
-    let Some(sub) = ctx.cache.try_load(&entry.target)? else {
-        ctx.submodule_memo.insert(entry.target.clone(), false);
-        return Ok(false);
-    };
-    let has = tree_contains_submodule(ctx, side, &entry.target, &sub, &path, child_depth)?;
-    Ok(has)
-}
-
-/// Returns whether `tree` contains any [`EntryKind::Submodule`] at any depth,
-/// enforcing [`TreeBudget`] depth and node limits and memoizing by [`ObjectId`].
-fn tree_contains_submodule(
-    ctx: &mut PlanCtx<'_>,
-    side: TreeSide,
-    tree_id: &ObjectId,
-    tree: &Tree,
-    prefix: &[u8],
-    depth: usize,
-) -> Result<bool, CliError> {
-    if let Some(&cached) = ctx.submodule_memo.get(tree_id) {
-        return Ok(cached);
-    }
-    ctx.submodule_budget_mut(side).enter_raw(
-        depth,
-        prefix.len(),
-        tree.entries().iter().map(|entry| entry.name.len()),
-    )?;
-    let child_depth = depth.saturating_add(1);
-    for entry in tree.entries() {
-        if entry.kind == EntryKind::Submodule {
-            ctx.submodule_memo.insert(tree_id.clone(), true);
-            return Ok(true);
-        }
-        if entry.kind == EntryKind::Directory {
-            if let Some(&cached) = ctx.submodule_memo.get(&entry.target) {
-                if cached {
-                    ctx.submodule_memo.insert(tree_id.clone(), true);
-                    return Ok(true);
-                }
-                continue;
-            }
-            if let Some(sub) = ctx.cache.try_load(&entry.target)? {
-                let child_path = join(prefix, &entry.name);
-                if tree_contains_submodule(
-                    ctx,
-                    side,
-                    &entry.target,
-                    &sub,
-                    &child_path,
-                    child_depth,
-                )? {
-                    ctx.submodule_memo.insert(tree_id.clone(), true);
-                    return Ok(true);
-                }
-            }
-        }
-    }
-    ctx.submodule_memo.insert(tree_id.clone(), false);
-    Ok(false)
 }
 
 /// Folded keys of submodules and submodule-containing directories that collide
@@ -411,13 +334,13 @@ fn cross_tree_protected_keys(
             continue;
         }
         for entry in from_entries {
-            if entry_contains_submodule(ctx, TreeSide::From, entry, prefix, child_depth)? {
+            if entry_contains_submodule(ctx, TreeSide::From, entry, prefix.len(), child_depth)? {
                 from_protected.insert(key.clone());
                 break;
             }
         }
         for entry in &to_entries {
-            if entry_contains_submodule(ctx, TreeSide::To, entry, prefix, child_depth)? {
+            if entry_contains_submodule(ctx, TreeSide::To, entry, prefix.len(), child_depth)? {
                 to_protected.insert(key.clone());
                 break;
             }
@@ -441,9 +364,9 @@ fn diff_trees_walk(
     in_from_loser: bool,
     in_to_loser: bool,
     plan: &mut DiffPlan,
-) -> Result<(), CliError> {
+) -> Result<bool, CliError> {
     if in_from_loser && in_to_loser {
-        return Ok(());
+        return Ok(false);
     }
     if let Some(f) = from {
         ctx.from_budget.enter(f, prefix)?;
@@ -497,12 +420,13 @@ fn diff_trees_walk(
         .flat_map(|t| t.entries().iter().enumerate())
         .peekable();
 
+    let mut from_has_submodule = false;
     loop {
         match (from_iter.peek(), to_iter.peek()) {
             (Some(&(fi, from_e)), Some(&(ti, to_e))) => match from_e.name.cmp(&to_e.name) {
                 Ordering::Less => {
                     from_iter.next();
-                    handle_removed_entry(
+                    from_has_submodule |= handle_removed_entry(
                         ctx,
                         from_e,
                         prefix,
@@ -546,7 +470,7 @@ fn diff_trees_walk(
             },
             (Some(&(fi, from_e)), None) => {
                 from_iter.next();
-                handle_removed_entry(
+                from_has_submodule |= handle_removed_entry(
                     ctx,
                     from_e,
                     prefix,
@@ -573,7 +497,7 @@ fn diff_trees_walk(
             (None, None) => break,
         }
     }
-    Ok(())
+    Ok(from_has_submodule)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -697,12 +621,15 @@ fn handle_removed_entry(
     from_is_loser: bool,
     to_protected: &HashSet<Vec<u8>>,
     plan: &mut DiffPlan,
-) -> Result<(), CliError> {
-    if from_e.kind == EntryKind::Submodule || from_is_loser {
-        return Ok(());
+) -> Result<bool, CliError> {
+    if from_e.kind == EntryKind::Submodule {
+        return Ok(true);
+    }
+    if from_is_loser {
+        return Ok(false);
     }
     if !to_protected.is_empty() && to_protected.contains(&folding.key(&from_e.name)) {
-        return Ok(());
+        return Ok(false);
     }
     let path = join(prefix, &from_e.name);
     if from_e.kind == EntryKind::Directory
@@ -721,7 +648,7 @@ fn handle_removed_entry(
         );
     }
     plan.removals.push(path);
-    Ok(())
+    Ok(false)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -806,7 +733,7 @@ fn handle_matched_entry(
         // Demoted from winner to clash loser: remove `from_e` so the new winner can take its place,
         // unless its folded key collides with a submodule in `to`.
         (false, true) => {
-            return handle_removed_entry(
+            handle_removed_entry(
                 ctx,
                 from_e,
                 prefix,
@@ -815,7 +742,8 @@ fn handle_matched_entry(
                 false,
                 to_protected,
                 plan,
-            );
+            )?;
+            return Ok(());
         }
         (false, false) => {}
     }
@@ -837,22 +765,25 @@ fn handle_matched_entry(
     };
 
     match (from_sub, to_sub) {
-        (Some(f_sub), Some(t_sub)) => diff_trees_walk(
-            ctx,
-            Some(&f_sub),
-            Some(&t_sub),
-            &path,
-            child_depth,
-            folding,
-            false,
-            false,
-            plan,
-        ),
+        (Some(f_sub), Some(t_sub)) => {
+            diff_trees_walk(
+                ctx,
+                Some(&f_sub),
+                Some(&t_sub),
+                &path,
+                child_depth,
+                folding,
+                false,
+                false,
+                plan,
+            )?;
+            Ok(())
+        }
         (Some(f_sub), None) => {
             // Directory replaced by non-directory: remove non-submodule leaves
             // of the old directory, and only overwrite `path` if the old
             // directory does not contain a nested submodule checkout.
-            diff_trees_walk(
+            let has_submodule = diff_trees_walk(
                 ctx,
                 Some(&f_sub),
                 None,
@@ -863,14 +794,7 @@ fn handle_matched_entry(
                 true,
                 plan,
             )?;
-            if !tree_contains_submodule(
-                ctx,
-                TreeSide::From,
-                &from_e.target,
-                &f_sub,
-                &path,
-                child_depth,
-            )? {
+            if !has_submodule {
                 plan.writes.push((
                     path,
                     Entry {
@@ -893,7 +817,8 @@ fn handle_matched_entry(
                 true,
                 false,
                 plan,
-            )
+            )?;
+            Ok(())
         }
         (None, None) => {
             plan.writes.push((

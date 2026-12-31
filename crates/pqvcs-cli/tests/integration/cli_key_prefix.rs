@@ -231,21 +231,43 @@ fn unknown_full_96_char_key_id_remains_accepted_and_export_stays_restricted_to_r
     ok(ord.run_in_process(["key", "untrust", &out_of_band_id]));
     ok(ord.run_in_process(["key", "revoke", &out_of_band_id, "--reason", "test"]));
 
-    // Now the key is known in the trust store, so its 12-char prefix resolves,
-    // but `export` and `export-manifest` must still report it is not in `.ord/signers/`.
+    // Now the key is known in the trust store, so its 12-char prefix resolves:
+    // `export` must still report it is not in `.ord/signers/`, while
+    // `export-manifest` succeeds for TrustStore-only keys without inline public_key bytes.
     let prefix12 = &out_of_band_id[..12];
-    for args in [
-        vec!["key", "export", prefix12],
-        vec!["key", "export-manifest", prefix12],
-    ] {
-        let out = ord.run_in_process(args.clone());
-        assert!(!out.status.success(), "expected failure for {args:?}");
-        let err = stderr(&out);
-        assert!(
-            err.contains("not found in repository signers") && err.contains(&out_of_band_id),
-            "unexpected stderr for {args:?}: {err}"
-        );
-    }
+    let export_out = ord.run_in_process(["key", "export", prefix12]);
+    assert!(
+        !export_out.status.success(),
+        "expected failure for key export"
+    );
+    let err = stderr(&export_out);
+    assert!(
+        err.contains("not found in repository signers") && err.contains(&out_of_band_id),
+        "unexpected stderr for key export: {err}"
+    );
+
+    let manifest_out = stdout(&ok(ord.run_in_process([
+        "key",
+        "export-manifest",
+        prefix12,
+    ])));
+    assert!(
+        manifest_out.contains(&format!("key_id = {out_of_band_id}\n")),
+        "{manifest_out}"
+    );
+    assert!(
+        manifest_out.contains("label = external\n"),
+        "{manifest_out}"
+    );
+    assert!(
+        manifest_out.contains("status = revoked\n"),
+        "{manifest_out}"
+    );
+    assert!(manifest_out.contains("reason = test\n"), "{manifest_out}");
+    assert!(
+        !manifest_out.contains("public_key ="),
+        "TrustStore-only key should omit public_key: {manifest_out}"
+    );
 
     // Strict parser remains 96 hex characters only (used for persisted stores, signer files, manifests).
     assert!(parse_key_id(prefix12).is_err());
