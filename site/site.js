@@ -306,9 +306,9 @@ if (byId('workflow-sandbox')) {
       ? '$ ord undo --run 8f2a --yes  # applied as op_94c1a8'
       : step.cmd;
     const [proofCls, proofText] = proofMode === 'tamper'
-      ? ['cli-error', 'Rejected (DIGEST_MISMATCH)']
+      ? ['cli-error', 'Rejected (ERR_PCC_DIGEST_MISMATCH)']
       : proofMode === 'scope'
-        ? ['cli-error', 'Rejected (SCOPE_VIOLATION)']
+        ? ['cli-error', 'Rejected (ERR_ACW_SCOPE)']
         : proofVerified
           ? ['cli-ok', 'Verified']
           : ['cli-pending', 'Pending offline check'];
