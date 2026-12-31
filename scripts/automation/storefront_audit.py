@@ -39,20 +39,23 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from scripts.automation import site_audit, storefront_workflow_runs
+    from scripts.automation import (
+        site_audit,
+        storefront_token_diagnostics,
+        storefront_workflow_runs,
+    )
     from scripts.automation.github_api import (
         github_api_get_paginated as _github_api_get_paginated,
         github_api_request_with_headers,
     )
-    from scripts.automation.github_token import resolve_github_token
 except ModuleNotFoundError:
     import site_audit  # type: ignore[no-redef]
+    import storefront_token_diagnostics  # type: ignore[no-redef]
     import storefront_workflow_runs  # type: ignore[no-redef]
     from github_api import (  # type: ignore[no-redef]
         github_api_get_paginated as _github_api_get_paginated,
         github_api_request_with_headers,
     )
-    from github_token import resolve_github_token  # type: ignore[no-redef]
 
 DEFAULT_REPO = "Ordinality-Labs/ordinality"
 DEFAULT_API_URL = "https://api.github.com"
@@ -150,22 +153,33 @@ class BranchAuditResult:
     manual_review: tuple[tuple[str, str], ...]
 
 
+LAST_TOKEN_SOURCE: str | None = None
+
+
+def resolve_token_with_source(
+    token_env: str | None = None,
+    *,
+    allow_anonymous: bool = False,
+) -> tuple[str | None, str]:
+    """Resolve a read-only GitHub API token and record which source supplied it."""
+    global LAST_TOKEN_SOURCE
+    token, source = storefront_token_diagnostics.resolve_token_with_source(
+        token_env,
+        allow_anonymous=allow_anonymous,
+        error_cls=StorefrontAuditError,
+    )
+    LAST_TOKEN_SOURCE = source
+    return token, source
+
+
 def resolve_token(
     token_env: str | None = None,
     *,
     allow_anonymous: bool = False,
 ) -> str | None:
     """Resolve a read-only GitHub API token from environment or gh CLI."""
-    return resolve_github_token(
-        token_env,
-        fallback_envs=("STOREFRONT_AUDIT_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"),
-        allow_anonymous=allow_anonymous,
-        error_cls=StorefrontAuditError,
-        missing_token_message=(
-            "No GitHub API token found. Set STOREFRONT_AUDIT_TOKEN, GH_TOKEN, or "
-            "GITHUB_TOKEN (or pass --allow-anonymous for unauthenticated read-only checks)."
-        ),
-    )
+    token, _ = resolve_token_with_source(token_env, allow_anonymous=allow_anonymous)
+    return token
 
 
 def github_api_get_json(
@@ -438,6 +452,8 @@ def find_repo_settings_drift(
     walkthrough_url: str | None = None,
     walkthrough_checker: Callable[[str], tuple[bool, str]] | None = None,
     readme_path: Path = DEFAULT_README_PATH,
+    token_source: str | None = None,
+    token_scope_errors: list[str] | None = None,
 ) -> list[str]:
     """Audit repository metadata: topics, description, homepage, Pages, walkthrough, Discussions, auto-delete."""
     resolved_homepage_checker = homepage_checker or check_homepage_url
@@ -482,13 +498,14 @@ def find_repo_settings_drift(
         drift.append(f"has_discussions: expected True, got {has_discussions!r}")
 
     delete_on_merge = repo_data.get("delete_branch_on_merge")
-    if delete_on_merge is not True:
-        hint = (
-            " (disabled or not visible to current token scope)"
-            if delete_on_merge is None
-            else ""
-        )
-        drift.append(f"delete_branch_on_merge: expected True, got {delete_on_merge!r}{hint}")
+    if delete_on_merge is None:
+        scope_msg = storefront_token_diagnostics.format_delete_branch_scope_error(token_source)
+        if token_scope_errors is not None:
+            token_scope_errors.append(scope_msg)
+        else:
+            drift.append(scope_msg)
+    elif delete_on_merge is not True:
+        drift.append(f"delete_branch_on_merge: expected True, got {delete_on_merge!r}")
 
     return drift
 
@@ -660,34 +677,7 @@ def write_branch_report(
     return summary_path
 
 
-def format_audit_report(
-    drift: list[str],
-    *,
-    repo: str,
-    branch_count: int,
-    max_branches: int,
-    open_bot_pr_count: int | None = None,
-    max_open_bot_prs: int | None = None,
-) -> str:
-    """Format a human-readable storefront drift report."""
-    if not drift:
-        extra = ""
-        if open_bot_pr_count is not None and max_open_bot_prs is not None:
-            extra = f", open bot PRs: {open_bot_pr_count}/{max_open_bot_prs}"
-        return (
-            f"Storefront audit passed for {repo}: 0 drift findings "
-            f"(remote branches: {branch_count}/{max_branches}{extra})."
-        )
-    lines = [
-        f"Storefront drift detected in {repo} ({len(drift)} finding(s)):",
-    ]
-    for item in drift:
-        lines.append(f"  - {item}")
-    lines.append("")
-    lines.append(
-        "Remediation runbook: docs/github-storefront-and-branch-hygiene.md"
-    )
-    return "\n".join(lines)
+format_audit_report = storefront_token_diagnostics.format_audit_report
 
 
 def _fetch_pr_ref_sets(
@@ -816,7 +806,8 @@ def main(argv: list[str] | None = None) -> int:
     base = args.api_url.rstrip("/")
 
     try:
-        token = resolve_token(args.token_env, allow_anonymous=args.allow_anonymous)
+        allow_anon = args.allow_anonymous
+        token, token_source = resolve_token_with_source(args.token_env, allow_anonymous=allow_anon)
         repo_data, _ = github_api_get_json(f"{base}/repos/{args.repo}", token=token)
         profile_data, _ = github_api_get_json(
             f"{base}/repos/{args.repo}/community/profile", token=token
@@ -845,7 +836,14 @@ def main(argv: list[str] | None = None) -> int:
     open_bot_pr_count = count_open_bot_prs(open_prs, bot_author=args.bot_pr_author)
 
     drift: list[str] = []
-    drift.extend(find_repo_settings_drift(repo_data))
+    token_scope_errors: list[str] = []
+    drift.extend(
+        find_repo_settings_drift(
+            repo_data,
+            token_source=token_source,
+            token_scope_errors=token_scope_errors,
+        )
+    )
     drift.extend(find_community_health_drift(profile_data))
     drift.extend(find_workflow_badge_drift(workflow_runs))
     drift.extend(find_branch_count_drift(branches, max_branches=args.max_branches))
@@ -891,32 +889,32 @@ def main(argv: list[str] | None = None) -> int:
         max_branches=args.max_branches,
         open_bot_pr_count=open_bot_pr_count,
         max_open_bot_prs=args.max_open_bot_prs,
+        token_source=token_source,
+        token_scope_errors=token_scope_errors,
     )
 
     if args.step_summary is not None:
-        summary_md = [f"## Storefront Drift Audit ({args.repo})", ""]
-        if drift:
-            summary_md.append(f"Found **{len(drift)}** drift finding(s):")
-            summary_md.append("")
-            for item in drift:
-                summary_md.append(f"- {item}")
-        else:
-            summary_md.append(
-                f"Passed with **0** drift findings "
-                f"(remote branches: {len(branches)}/{args.max_branches}, "
-                f"open bot PRs: {open_bot_pr_count}/{args.max_open_bot_prs})."
-            )
-        summary_md.append("")
-        if branch_summary_path is not None:
-            summary_md.append(branch_summary_path.read_text(encoding="utf-8"))
+        summary_text = storefront_token_diagnostics.build_step_summary_markdown(
+            repo=args.repo,
+            drift=drift,
+            token_scope_errors=token_scope_errors,
+            token_source=token_source,
+            branch_count=len(branches),
+            max_branches=args.max_branches,
+            open_bot_pr_count=open_bot_pr_count,
+            max_open_bot_prs=args.max_open_bot_prs,
+            branch_summary_path=branch_summary_path,
+        )
         with args.step_summary.open("a", encoding="utf-8") as fh:
-            fh.write("\n".join(summary_md) + "\n")
+            fh.write(summary_text)
 
     if args.json_report is not None:
         args.json_report.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "repo": args.repo,
-            "passed": not drift,
+            "passed": not drift and not token_scope_errors,
+            "token_source": token_source,
+            "token_scope_errors": token_scope_errors,
             "drift": drift,
             "branch_count": len(branches),
             "max_branches": args.max_branches,
@@ -928,7 +926,7 @@ def main(argv: list[str] | None = None) -> int:
             encoding="utf-8",
         )
 
-    if drift:
+    if drift or token_scope_errors:
         print(report, file=sys.stderr)
         return 1
 
