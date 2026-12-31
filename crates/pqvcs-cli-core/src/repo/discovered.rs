@@ -9,13 +9,13 @@ use std::time::Duration;
 
 #[cfg(unix)]
 use super::require_owner;
+#[cfg(windows)]
+use super::WindowsOwnerChecker;
 use super::{
     check_file_owner, check_oplog_owner, lock, normalize_cwd, open_file_nofollow, probe_repo_dir,
     FileAccess, LockMode, OpenedRepoFiles, OplogCheck, OwnerCheckSubject, Repo,
     DEFAULT_WORKSPACE_NAME, REPO_DIR,
 };
-#[cfg(windows)]
-use super::{probe_config_regular_metadata, WindowsOwnerChecker};
 use crate::error::CliError;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -177,62 +177,34 @@ impl Repo {
                 return Ok(Some((discovered, handoff)));
             }
             let config_path = dir.join("config");
-            #[cfg(windows)]
-            {
-                if let Err(e) = probe_config_regular_metadata(&config_path) {
-                    if e.kind() == io::ErrorKind::NotFound
-                        && fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_none())
-                    {
-                        continue;
+            let (config_file, config_meta) =
+                match open_file_nofollow(&config_path, FileAccess::Read) {
+                    Ok(opened) => opened,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                        if fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_none()) {
+                            continue;
+                        }
+                        check_owner(&dir, &dir_subject)?;
+                        return Err(CliError::io(config_path.as_path(), e));
                     }
-                    check_owner(&dir, &dir_subject)?;
-                    return Err(CliError::io(config_path.as_path(), e));
-                }
-                check_owner(&dir, &dir_subject)?;
-                let discovered = DiscoveredRepo {
-                    root: root.to_path_buf(),
-                    workspace_dir: dir.clone(),
-                    repo_dir: dir,
+                    Err(e) => {
+                        check_owner(&dir, &dir_subject)?;
+                        return Err(CliError::io(config_path.as_path(), e));
+                    }
                 };
-                let handoff = verified_owner.map(|owner| VerifiedRepoDiscovery {
-                    workspace_kind: DiscoveredWorkspaceKind::Primary,
-                    owner,
-                    config_file: None,
-                });
-                return Ok(Some((discovered, handoff)));
-            }
-            #[cfg(not(windows))]
-            {
-                let (config_file, config_meta) =
-                    match open_file_nofollow(&config_path, FileAccess::Read) {
-                        Ok(opened) => opened,
-                        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                            if fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_none())
-                            {
-                                continue;
-                            }
-                            check_owner(&dir, &dir_subject)?;
-                            return Err(CliError::io(config_path.as_path(), e));
-                        }
-                        Err(e) => {
-                            check_owner(&dir, &dir_subject)?;
-                            return Err(CliError::io(config_path.as_path(), e));
-                        }
-                    };
-                check_owner(&dir, &dir_subject)?;
-                check_file_owner(&config_path, &config_file, &config_meta, &mut check_owner)?;
-                let discovered = DiscoveredRepo {
-                    root: root.to_path_buf(),
-                    workspace_dir: dir.clone(),
-                    repo_dir: dir,
-                };
-                let handoff = verified_owner.map(|owner| VerifiedRepoDiscovery {
-                    workspace_kind: DiscoveredWorkspaceKind::Primary,
-                    owner,
-                    config_file: Some(config_file),
-                });
-                return Ok(Some((discovered, handoff)));
-            }
+            check_owner(&dir, &dir_subject)?;
+            check_file_owner(&config_path, &config_file, &config_meta, &mut check_owner)?;
+            let discovered = DiscoveredRepo {
+                root: root.to_path_buf(),
+                workspace_dir: dir.clone(),
+                repo_dir: dir,
+            };
+            let handoff = verified_owner.map(|owner| VerifiedRepoDiscovery {
+                workspace_kind: DiscoveredWorkspaceKind::Primary,
+                owner,
+                config_file: Some(config_file),
+            });
+            return Ok(Some((discovered, handoff)));
         }
         Ok(None)
     }
