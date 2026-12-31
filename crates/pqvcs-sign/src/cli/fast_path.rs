@@ -5,13 +5,14 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use pqvcs_kernel::artifact::ArtifactDigest;
 use pqvcs_kernel::crypto::KeyId;
 
 use super::ColorChoice;
-use crate::git_signer::GitSignerArgs;
+use crate::git_signer::{GitSignFormat, GitSignerArgs};
 use crate::keys::ProfileArg;
 use crate::output::OutputMode;
-use crate::verify::{parse_key_id, InspectArgs, VerifyArgs};
+use crate::verify::{parse_digest, parse_key_id, InspectArgs, VerifyArgs};
 
 /// Per-command maximum CLI token counts (after `argv[0]`) handled by the fast path.
 const MAX_VERSION_FAST_PATH_ARGS: usize = 5;
@@ -57,6 +58,51 @@ fn parse_profile_arg(val: &str) -> Option<ProfileArg> {
         "strict" => Some(ProfileArg::Strict),
         _ => None,
     }
+}
+
+fn parse_git_sign_format(val: &str) -> Option<GitSignFormat> {
+    match val {
+        "pq" => Some(GitSignFormat::Pq),
+        "ssh" => Some(GitSignFormat::Ssh),
+        "dual" => Some(GitSignFormat::Dual),
+        _ => None,
+    }
+}
+
+fn set_once_bool(slot: &mut bool) -> Option<()> {
+    if *slot {
+        return None;
+    }
+    *slot = true;
+    Some(())
+}
+
+fn set_once_path(slot: &mut Option<PathBuf>, val: &str) -> Option<()> {
+    if slot.is_some() {
+        return None;
+    }
+    *slot = Some(PathBuf::from(non_flag_value(val)?));
+    Some(())
+}
+
+fn set_once_string(slot: &mut Option<String>, val: &str) -> Option<()> {
+    if slot.is_some() {
+        return None;
+    }
+    *slot = Some(non_flag_value(val)?.to_owned());
+    Some(())
+}
+
+fn set_once_parsed<T>(
+    slot: &mut Option<T>,
+    val: &str,
+    parse: impl FnOnce(&str) -> Option<T>,
+) -> Option<()> {
+    if slot.is_some() {
+        return None;
+    }
+    *slot = Some(parse(val)?);
+    Some(())
 }
 
 fn non_flag_value(val: &str) -> Option<&str> {
@@ -280,10 +326,19 @@ fn match_verify_rest(
     let mut files: Vec<PathBuf> = Vec::new();
     let mut keys: Vec<KeyId> = Vec::new();
     let mut key_files: Vec<PathBuf> = Vec::new();
+    let mut revocation_file: Option<PathBuf> = None;
+    let mut revocation_authorities: Vec<KeyId> = Vec::new();
     let mut sig: Option<PathBuf> = None;
     let mut sig_dir: Option<PathBuf> = None;
+    let mut bundle: Option<PathBuf> = None;
+    let mut digest: Option<ArtifactDigest> = None;
     let mut profile: Option<ProfileArg> = None;
     let mut offline = false;
+    let mut name: Option<String> = None;
+    let mut repo: Option<String> = None;
+    let mut revision: Option<String> = None;
+    let mut tag: Option<String> = None;
+    let mut run: Option<String> = None;
 
     while let Some(raw) = iter.next() {
         let arg = raw.to_str()?;
@@ -302,26 +357,39 @@ fn match_verify_rest(
                 let val = next_non_flag_value(&mut iter)?;
                 key_files.push(PathBuf::from(val));
             }
+            "--revocation-file" => {
+                let val = iter.next()?.to_str()?;
+                set_once_path(&mut revocation_file, val)?;
+            }
+            "--revocation-authority" => {
+                let val = iter.next()?.to_str()?;
+                revocation_authorities.push(parse_key_id(val).ok()?);
+            }
             "--sig" => {
-                if sig.is_some() || sig_dir.is_some() {
+                if sig.is_some() || sig_dir.is_some() || bundle.is_some() {
                     return None;
                 }
-                let val = next_non_flag_value(&mut iter)?;
-                sig = Some(PathBuf::from(val));
+                sig = Some(PathBuf::from(next_non_flag_value(&mut iter)?));
             }
             "--sig-dir" => {
-                if sig_dir.is_some() || sig.is_some() {
+                if sig_dir.is_some() || sig.is_some() || bundle.is_some() {
                     return None;
                 }
-                let val = next_non_flag_value(&mut iter)?;
-                sig_dir = Some(PathBuf::from(val));
+                sig_dir = Some(PathBuf::from(next_non_flag_value(&mut iter)?));
+            }
+            "--bundle" => {
+                if bundle.is_some() || sig.is_some() || sig_dir.is_some() {
+                    return None;
+                }
+                bundle = Some(PathBuf::from(next_non_flag_value(&mut iter)?));
+            }
+            "--digest" => {
+                let val = iter.next()?.to_str()?;
+                set_once_parsed(&mut digest, val, |v| parse_digest(v).ok())?;
             }
             "--profile" => {
-                if profile.is_some() {
-                    return None;
-                }
                 let val = iter.next()?.to_str()?;
-                profile = Some(parse_profile_arg(val)?);
+                set_once_parsed(&mut profile, val, parse_profile_arg)?;
             }
             "--offline" => {
                 if offline {
@@ -329,30 +397,64 @@ fn match_verify_rest(
                 }
                 offline = true;
             }
-            _ => {
-                if let Some(val) = arg.strip_prefix("--key=") {
-                    keys.push(parse_key_id(val).ok()?);
-                } else if let Some(val) = arg.strip_prefix("--key-file=") {
-                    key_files.push(PathBuf::from(non_flag_value(val)?));
-                } else if let Some(val) = arg.strip_prefix("--sig=") {
-                    if sig.is_some() || sig_dir.is_some() {
-                        return None;
+            "--name" => {
+                let val = iter.next()?.to_str()?;
+                set_once_string(&mut name, val)?;
+            }
+            "--repo" => {
+                let val = iter.next()?.to_str()?;
+                set_once_string(&mut repo, val)?;
+            }
+            "--revision" => {
+                let val = iter.next()?.to_str()?;
+                set_once_string(&mut revision, val)?;
+            }
+            "--tag" => {
+                let val = iter.next()?.to_str()?;
+                set_once_string(&mut tag, val)?;
+            }
+            "--run" => {
+                let val = iter.next()?.to_str()?;
+                set_once_string(&mut run, val)?;
+            }
+            _ if arg.starts_with("--") => {
+                let (flag, val) = arg.split_once('=')?;
+                match flag {
+                    "--key" => keys.push(parse_key_id(val).ok()?),
+                    "--key-file" => key_files.push(PathBuf::from(non_flag_value(val)?)),
+                    "--revocation-file" => set_once_path(&mut revocation_file, val)?,
+                    "--revocation-authority" => {
+                        revocation_authorities.push(parse_key_id(val).ok()?);
                     }
-                    sig = Some(PathBuf::from(non_flag_value(val)?));
-                } else if let Some(val) = arg.strip_prefix("--sig-dir=") {
-                    if sig_dir.is_some() || sig.is_some() {
-                        return None;
+                    "--sig" => {
+                        if sig.is_some() || sig_dir.is_some() || bundle.is_some() {
+                            return None;
+                        }
+                        sig = Some(PathBuf::from(non_flag_value(val)?));
                     }
-                    sig_dir = Some(PathBuf::from(non_flag_value(val)?));
-                } else if let Some(val) = arg.strip_prefix("--profile=") {
-                    if profile.is_some() {
-                        return None;
+                    "--sig-dir" => {
+                        if sig_dir.is_some() || sig.is_some() || bundle.is_some() {
+                            return None;
+                        }
+                        sig_dir = Some(PathBuf::from(non_flag_value(val)?));
                     }
-                    profile = Some(parse_profile_arg(val)?);
-                } else {
-                    files.push(PathBuf::from(non_flag_value(arg)?));
+                    "--bundle" => {
+                        if bundle.is_some() || sig.is_some() || sig_dir.is_some() {
+                            return None;
+                        }
+                        bundle = Some(PathBuf::from(non_flag_value(val)?));
+                    }
+                    "--digest" => set_once_parsed(&mut digest, val, |v| parse_digest(v).ok())?,
+                    "--profile" => set_once_parsed(&mut profile, val, parse_profile_arg)?,
+                    "--name" => set_once_string(&mut name, val)?,
+                    "--repo" => set_once_string(&mut repo, val)?,
+                    "--revision" => set_once_string(&mut revision, val)?,
+                    "--tag" => set_once_string(&mut tag, val)?,
+                    "--run" => set_once_string(&mut run, val)?,
+                    _ => return None,
                 }
             }
+            _ => files.push(PathBuf::from(non_flag_value(arg)?)),
         }
     }
 
@@ -377,18 +479,18 @@ fn match_verify_rest(
             tlog_key: None,
             tlog_root: None,
             tsa_cert: None,
-            revocation_file: None,
-            revocation_authorities: Vec::new(),
+            revocation_file,
+            revocation_authorities,
             sig,
             sig_dir,
-            bundle: None,
-            digest: None,
+            bundle,
+            digest,
             profile,
-            name: None,
-            repo: None,
-            revision: None,
-            tag: None,
-            run: None,
+            name,
+            repo,
+            revision,
+            tag,
+            run,
         }),
     })
 }
@@ -416,6 +518,11 @@ fn match_git_signer_rest(
     let mut yes = false;
     let mut key_file: Option<PathBuf> = None;
     let mut profile: Option<ProfileArg> = None;
+    let mut pins: Vec<KeyId> = Vec::new();
+    let mut pins_file: Option<PathBuf> = None;
+    let mut revocation_file: Option<PathBuf> = None;
+    let mut revocation_authorities: Vec<KeyId> = Vec::new();
+    let mut format: Option<GitSignFormat> = None;
     let mut files: Vec<PathBuf> = Vec::new();
 
     while let Some(raw) = iter.next() {
@@ -432,126 +539,54 @@ fn match_git_signer_rest(
         }
 
         match arg {
-            "--detach-sign" => {
-                if detach_sign {
-                    return None;
-                }
-                detach_sign = true;
-            }
-            "--sign" => {
-                if sign {
-                    return None;
-                }
-                sign = true;
-            }
-            "--armor" => {
-                if armor {
-                    return None;
-                }
-                armor = true;
-            }
-            "--local-user" => {
-                if local_user.is_some() {
-                    return None;
-                }
-                local_user = Some(next_non_flag_value(&mut iter)?.to_owned());
-            }
-            "--verify" => {
-                if verify {
-                    return None;
-                }
-                verify = true;
-            }
+            "--detach-sign" => set_once_bool(&mut detach_sign)?,
+            "--sign" => set_once_bool(&mut sign)?,
+            "--armor" => set_once_bool(&mut armor)?,
+            "--local-user" => set_once_string(&mut local_user, iter.next()?.to_str()?)?,
+            "--verify" => set_once_bool(&mut verify)?,
             "--status-fd" => {
-                if status_fd.is_some() {
-                    return None;
-                }
-                let val = iter.next()?.to_str()?;
-                status_fd = Some(parse_status_fd(val)?);
+                set_once_parsed(&mut status_fd, iter.next()?.to_str()?, parse_status_fd)?;
             }
-            "--keyid-format" => {
-                if keyid_format.is_some() {
-                    return None;
-                }
-                keyid_format = Some(next_non_flag_value(&mut iter)?.to_owned());
-            }
-            "--output" => {
-                if output.is_some() {
-                    return None;
-                }
-                output = Some(PathBuf::from(next_non_flag_value(&mut iter)?));
-            }
-            "--batch" => {
-                if batch {
-                    return None;
-                }
-                batch = true;
-            }
-            "--no-tty" => {
-                if no_tty {
-                    return None;
-                }
-                no_tty = true;
-            }
-            "--verbose" => {
-                if verbose {
-                    return None;
-                }
-                verbose = true;
-            }
-            "--yes" => {
-                if yes {
-                    return None;
-                }
-                yes = true;
-            }
-            "--key-file" => {
-                if key_file.is_some() {
-                    return None;
-                }
-                key_file = Some(PathBuf::from(next_non_flag_value(&mut iter)?));
-            }
+            "--keyid-format" => set_once_string(&mut keyid_format, iter.next()?.to_str()?)?,
+            "--output" => set_once_path(&mut output, iter.next()?.to_str()?)?,
+            "--batch" => set_once_bool(&mut batch)?,
+            "--no-tty" => set_once_bool(&mut no_tty)?,
+            "--verbose" => set_once_bool(&mut verbose)?,
+            "--yes" => set_once_bool(&mut yes)?,
+            "--key-file" => set_once_path(&mut key_file, iter.next()?.to_str()?)?,
             "--profile" => {
-                if profile.is_some() {
-                    return None;
+                set_once_parsed(&mut profile, iter.next()?.to_str()?, parse_profile_arg)?;
+            }
+            "--pin" => pins.push(parse_key_id(iter.next()?.to_str()?).ok()?),
+            "--pins-file" => set_once_path(&mut pins_file, iter.next()?.to_str()?)?,
+            "--revocation-file" => set_once_path(&mut revocation_file, iter.next()?.to_str()?)?,
+            "--revocation-authority" => {
+                revocation_authorities.push(parse_key_id(iter.next()?.to_str()?).ok()?);
+            }
+            "--format" => {
+                set_once_parsed(&mut format, iter.next()?.to_str()?, parse_git_sign_format)?;
+            }
+            _ if arg.starts_with("--") => {
+                let (flag, val) = arg.split_once('=')?;
+                match flag {
+                    "--local-user" => set_once_string(&mut local_user, val)?,
+                    "--status-fd" => set_once_parsed(&mut status_fd, val, parse_status_fd)?,
+                    "--keyid-format" => set_once_string(&mut keyid_format, val)?,
+                    "--output" => set_once_path(&mut output, val)?,
+                    "--key-file" => set_once_path(&mut key_file, val)?,
+                    "--profile" => set_once_parsed(&mut profile, val, parse_profile_arg)?,
+                    "--pin" => pins.push(parse_key_id(val).ok()?),
+                    "--pins-file" => set_once_path(&mut pins_file, val)?,
+                    "--revocation-file" => set_once_path(&mut revocation_file, val)?,
+                    "--revocation-authority" => {
+                        revocation_authorities.push(parse_key_id(val).ok()?);
+                    }
+                    "--format" => set_once_parsed(&mut format, val, parse_git_sign_format)?,
+                    _ => return None,
                 }
-                let val = iter.next()?.to_str()?;
-                profile = Some(parse_profile_arg(val)?);
             }
             _ => {
-                if let Some(val) = arg.strip_prefix("--local-user=") {
-                    if local_user.is_some() {
-                        return None;
-                    }
-                    local_user = Some(non_flag_value(val)?.to_owned());
-                } else if let Some(val) = arg.strip_prefix("--status-fd=") {
-                    if status_fd.is_some() {
-                        return None;
-                    }
-                    status_fd = Some(parse_status_fd(val)?);
-                } else if let Some(val) = arg.strip_prefix("--keyid-format=") {
-                    if keyid_format.is_some() {
-                        return None;
-                    }
-                    keyid_format = Some(non_flag_value(val)?.to_owned());
-                } else if let Some(val) = arg.strip_prefix("--output=") {
-                    if output.is_some() {
-                        return None;
-                    }
-                    output = Some(PathBuf::from(non_flag_value(val)?));
-                } else if let Some(val) = arg.strip_prefix("--key-file=") {
-                    if key_file.is_some() {
-                        return None;
-                    }
-                    key_file = Some(PathBuf::from(non_flag_value(val)?));
-                } else if let Some(val) = arg.strip_prefix("--profile=") {
-                    if profile.is_some() {
-                        return None;
-                    }
-                    profile = Some(parse_profile_arg(val)?);
-                } else if arg.starts_with("--") {
-                    return None;
-                } else if let Some(short_cluster) = arg.strip_prefix('-') {
+                if let Some(short_cluster) = arg.strip_prefix('-') {
                     for (offset, ch) in short_cluster.char_indices() {
                         match ch {
                             'b' => {
@@ -636,11 +671,11 @@ fn match_git_signer_rest(
             key_uri: None,
             ca_bundle: None,
             profile,
-            pins: Vec::new(),
-            pins_file: None,
-            revocation_file: None,
-            revocation_authorities: Vec::new(),
-            format: None,
+            pins,
+            pins_file,
+            revocation_file,
+            revocation_authorities,
+            format,
             ssh_key: None,
             pqsig_dir: None,
             files,

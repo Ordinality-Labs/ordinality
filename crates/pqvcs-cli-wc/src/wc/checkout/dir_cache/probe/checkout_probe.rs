@@ -19,6 +19,8 @@ pub(in crate::wc::checkout) struct Counts {
     pub(in crate::wc::checkout) staged_file_fstats: u64,
     pub(in crate::wc::checkout) windows_set_record_captured_hits: u64,
     pub(in crate::wc::checkout) windows_set_record_path_opens: u64,
+    pub(in crate::wc::checkout) windows_inspect_read_opens: u64,
+    pub(in crate::wc::checkout) windows_inspect_metadata_opens: u64,
 }
 
 thread_local! {
@@ -36,6 +38,8 @@ thread_local! {
     static STAGED_FILE_FSTATS: Cell<u64> = const { Cell::new(0) };
     static WINDOWS_SET_RECORD_CAPTURED_HITS: Cell<u64> = const { Cell::new(0) };
     static WINDOWS_SET_RECORD_PATH_OPENS: Cell<u64> = const { Cell::new(0) };
+    static WINDOWS_INSPECT_READ_OPENS: Cell<u64> = const { Cell::new(0) };
+    static WINDOWS_INSPECT_METADATA_OPENS: Cell<u64> = const { Cell::new(0) };
     static BLOB_BUDGET_OVERRIDE: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
     #[cfg(unix)]
     static DIR_FD_CAP_OVERRIDE: Cell<Option<usize>> = const { Cell::new(None) };
@@ -84,6 +88,8 @@ pub(in crate::wc::checkout) fn reset() {
     STAGED_FILE_FSTATS.with(|c| c.set(0));
     WINDOWS_SET_RECORD_CAPTURED_HITS.with(|c| c.set(0));
     WINDOWS_SET_RECORD_PATH_OPENS.with(|c| c.set(0));
+    WINDOWS_INSPECT_READ_OPENS.with(|c| c.set(0));
+    WINDOWS_INSPECT_METADATA_OPENS.with(|c| c.set(0));
 }
 
 pub(in crate::wc::checkout) fn note_ancestor_lookup() {
@@ -156,6 +162,16 @@ pub(in crate::wc::checkout) fn note_windows_set_record_captured_hit() {
 #[cfg(windows)]
 pub(in crate::wc::checkout) fn note_windows_set_record_path_open() {
     WINDOWS_SET_RECORD_PATH_OPENS.with(|c| c.set(c.get().saturating_add(1)));
+}
+
+#[cfg(windows)]
+pub(in crate::wc::checkout) fn note_windows_inspect_read_open() {
+    WINDOWS_INSPECT_READ_OPENS.with(|c| c.set(c.get().saturating_add(1)));
+}
+
+#[cfg(windows)]
+pub(in crate::wc::checkout) fn note_windows_inspect_metadata_open() {
+    WINDOWS_INSPECT_METADATA_OPENS.with(|c| c.set(c.get().saturating_add(1)));
 }
 
 pub(in crate::wc::checkout) fn set_blob_cache_budget(budget: Option<(usize, usize)>) {
@@ -232,5 +248,7 @@ pub(in crate::wc::checkout) fn counts() -> Counts {
         staged_file_fstats: STAGED_FILE_FSTATS.with(Cell::get),
         windows_set_record_captured_hits: WINDOWS_SET_RECORD_CAPTURED_HITS.with(Cell::get),
         windows_set_record_path_opens: WINDOWS_SET_RECORD_PATH_OPENS.with(Cell::get),
+        windows_inspect_read_opens: WINDOWS_INSPECT_READ_OPENS.with(Cell::get),
+        windows_inspect_metadata_opens: WINDOWS_INSPECT_METADATA_OPENS.with(Cell::get),
     }
 }
