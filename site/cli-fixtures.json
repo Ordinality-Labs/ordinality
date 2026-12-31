@@ -670,7 +670,7 @@
     "status": "read-only · help",
     "diff": "Usage: ord proof protect <PROOF> --descriptor <PATH> --reconciliation <PATH> --evaluation-time <MS> --trust-anchors <PATH> --output <PATH>\nComposes an offline protected v2 proof from local witness evidence.",
     "json": null,
-    "jsonNotice": "Plain-text output only: `ord proof protect` does not support `--json`.\nVerify the resulting bundle with `ord proof verify <bundle> --trust-anchors <path> --json`."
+    "jsonNotice": "Plain-text output only: `ord proof protect --help` prints command usage as plain text.\nRun `ord proof protect <PROOF> ... --output <PATH> --json` with local witness evidence for machine-readable output."
   },
   "init-no-git": {
     "status": "clean · standalone",

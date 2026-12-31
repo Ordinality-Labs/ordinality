@@ -25,7 +25,7 @@ class GenerateCliFixturesTests(unittest.TestCase):
         non_json = generate_cli_fixtures.parse_non_json_commands(
             METADATA_RS.read_text(encoding="utf-8")
         )
-        self.assertEqual(non_json, {"agent", "proof-protect"})
+        self.assertEqual(non_json, {"agent"})
 
         help_cmds = {
             cmd for cmd, example in commands if generate_cli_fixtures.is_help_invocation(example)

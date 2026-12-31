@@ -208,9 +208,9 @@ _FIXTURE_DISPLAY: dict[str, dict[str, str]] = {
             "Composes an offline protected v2 proof from local witness evidence."
         ),
         "jsonNotice": (
-            "Plain-text output only: `ord proof protect` does not support `--json`.\n"
-            "Verify the resulting bundle with "
-            "`ord proof verify <bundle> --trust-anchors <path> --json`."
+            "Plain-text output only: `ord proof protect --help` prints command usage as plain text.\n"
+            "Run `ord proof protect <PROOF> ... --output <PATH> --json` with local witness evidence "
+            "for machine-readable output."
         ),
     },
     "config": {
