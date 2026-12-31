@@ -299,7 +299,7 @@
               <div class="hiw-sig-kv"><span class="ord-text-muted">Verify command</span><code class="ord-code" id="sig-profile-verify-cmd">ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json</code></div>
               <div class="hiw-sig-kv"><span class="ord-text-muted">Key &amp; signature sizes</span><code class="ord-code" id="sig-profile-sizes">ML-DSA-87 (2,592 B pub / 4,627 B sig) + ECDSA P-384 (97 B pub / 96 B sig)</code></div>
             </div>
-            <pre class="hiw-sig-output" id="sig-profile-output" aria-live="polite">{ "profile": "id-MLDSA87-ECDSA-P384-SHA512", "verdict": "accepted", "exitCode": 0, "networkCalls": 0 }</pre>
+            <pre class="hiw-sig-output" id="sig-profile-output" aria-live="polite">{"schema":"ordinality.cli.v1","command":"proof verify","ok":true,"data":{"contract":"pqvcs/read-only-verifier-contract/v1","accepted":true,"status":"accepted","code":"OK","proof_digest":"sha384:4c8b19f2e10a77d4910e22b38c1a5f90","capsule_digest":"sha384:7a91c4e0b82d33e2801f55a91d2c7e04","evidence":{"repository":{"status":"verified"},"proposal":{"status":"verified"},"policy":{"status":"verified"},"warrant":{"status":"verified"},"authorization":{"status":"verified"},"integration":{"status":"verified"},"durability":{"status":"verified"},"publication":{"status":"verified"}},"verifier_status":{"integrity":"verified","authorization":"verified","witness_quorum":"not_required"},"missing_dependencies":[],"resource_budget":{"max_bytes":268435456,"max_framed_items":65536,"max_paths":4096,"max_objects":4096,"max_path_bytes":4096,"max_path_segment_bytes":255,"max_nesting":32,"max_proof_path_nodes":64,"max_proof_work":65536},"evaluation_time":null,"input":{"format":"pqvcs/change-proof/v1","canonical":true,"digest_basis":"pqvcs/change-proof/envelope-transport-digest/v1"}}}</pre>
           </div>
         </div>
       </section>
@@ -561,15 +561,21 @@
       if (outEl) {
         var verifyInput = {
           accepted: true,
-          status: 'accepted',
-          code: 'OK',
-          profile: cfg.alg,
-          resource_budget: { max_envelope_bytes: 1048576, network_calls: 0 },
-          input: { version: 'v1', profile: cfg.alg, verified_checks: verified ? sigVerifyCount : 0 }
+          evaluation_time: null
         };
         outEl.textContent = window.OrdCliEnvelope
           ? window.OrdCliEnvelope.buildProofVerify(verifyInput)
-          : JSON.stringify({ schema: 'ordinality.cli.v1', command: 'proof verify', ok: true, data: verifyInput });
+          : JSON.stringify({
+              schema: 'ordinality.cli.v1',
+              command: 'proof verify',
+              ok: true,
+              data: {
+                contract: 'pqvcs/read-only-verifier-contract/v1',
+                accepted: true,
+                status: 'accepted',
+                code: 'OK'
+              }
+            });
       }
     }
     sigProfileCards.forEach(function (card) {
