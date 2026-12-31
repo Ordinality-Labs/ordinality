@@ -539,15 +539,16 @@ def audit_mobile_css(site_dir: Path) -> list[str]:
         if not re.search(r"\boverflow-wrap\s*:\s*break-word(?:\s*;|\s*$)", label_decls):
             errors.append("site/site.css: .directory li a .dir-label must set overflow-wrap: break-word")
 
-    switch_match = re.search(r"(?:^|[\s}])\.switch\s*\{([^}]*)\}", cleaned)
-    if not switch_match:
-        errors.append("site/site.css: missing .switch rule")
-    else:
-        switch_decls = re.sub(r"\s+", " ", switch_match.group(1)).strip()
-        if not re.search(r"\bflex-wrap\s*:\s*wrap\b", switch_decls):
-            errors.append("site/site.css: .switch must set flex-wrap: wrap to prevent mobile overflow")
-        if not re.search(r"\bmax-width\s*:\s*100%(?:\s*;|\s*$)", switch_decls):
-            errors.append("site/site.css: .switch must set max-width: 100%")
+    for selector in (".switch", ".families"):
+        ctrl_match = re.search(rf"(?:^|[\s}}]){re.escape(selector)}\s*\{{([^}}]*)\}}", cleaned)
+        if not ctrl_match:
+            errors.append(f"site/site.css: missing {selector} rule")
+        else:
+            ctrl_decls = re.sub(r"\s+", " ", ctrl_match.group(1)).strip()
+            if not re.search(r"\bflex-wrap\s*:\s*wrap\b", ctrl_decls):
+                errors.append(f"site/site.css: {selector} must set flex-wrap: wrap to prevent mobile overflow")
+            if not re.search(r"\bmax-width\s*:\s*100%(?:\s*;|\s*$)", ctrl_decls):
+                errors.append(f"site/site.css: {selector} must set max-width: 100%")
 
     avail_cell_match = re.search(r"\.availability\s+:is\(th,\s*td\)\s*\{([^}]*)\}", cleaned)
     if avail_cell_match:
