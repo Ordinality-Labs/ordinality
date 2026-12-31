@@ -1,6 +1,5 @@
 //! Interactive hunk-by-hunk stepping sub-workflow for `ord resolve`.
 
-use std::fs;
 use std::io::{BufRead, Write};
 
 use pqvcs_kernel::hash::ObjectId;
@@ -18,7 +17,8 @@ use super::interactive::{
 };
 use super::tree_lookup::open_tree_cache;
 use super::{
-    disk_path, load_working_copy, render_resolved, ConflictOrigin, ResolutionMode,
+    disk_path, load_working_copy, read_regular_file_nofollow, render_resolved,
+    write_regular_file_nofollow, ConflictOrigin, RegularFileRead, ResolutionMode,
     PREVIEW_CONTEXT_LINES,
 };
 
@@ -70,13 +70,7 @@ fn hunk_prompt(
 pub(super) fn count_disk_hunks(ctx: &RunContext, path: &[u8]) -> Result<usize, CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
     let abs = disk_path(repo.root(), path)?;
-    let Ok(meta) = fs::symlink_metadata(&abs) else {
-        return Ok(0);
-    };
-    if !meta.file_type().is_file() {
-        return Ok(0);
-    }
-    let Ok(bytes) = fs::read(&abs) else {
+    let RegularFileRead::Bytes(bytes) = read_regular_file_nofollow(repo.root(), &abs)? else {
         return Ok(0);
     };
     Ok(conflict_hunks::parse_conflict_hunks(&bytes)
@@ -107,7 +101,7 @@ pub(super) fn run_hunk_stepper(
             let _ =
                 verify_expected_conflict(&mut cache, &wc.change.tree, path, expected_conflict_id)?;
             let abs = disk_path(repo.root(), path)?;
-            let bytes = read_regular_conflict_file(&abs, path, current_hunk)?;
+            let bytes = read_regular_conflict_file(repo.root(), &abs, path, current_hunk)?;
             let hunks = conflict_hunks::parse_conflict_hunks(&bytes).map_err(|err| {
                 CliError::Resolve(format!("cannot inspect hunks of {}: {err}", escape(path)))
             })?;
@@ -237,7 +231,7 @@ fn apply_single_disk_hunk(
     let mut cache = open_tree_cache(&repo, repo.store());
     let _ = verify_expected_conflict(&mut cache, &wc.change.tree, path, expected_conflict_id)?;
     let abs = disk_path(repo.root(), path)?;
-    let disk_bytes = read_regular_conflict_file(&abs, path, hunk_index)?;
+    let disk_bytes = read_regular_conflict_file(repo.root(), &abs, path, hunk_index)?;
     let replacement = conflict_hunks::replace_conflict_hunk(
         &disk_bytes,
         hunk_index,
@@ -249,7 +243,7 @@ fn apply_single_disk_hunk(
             escape(path)
         ))
     })?;
-    fs::write(&abs, &replacement.bytes).map_err(|source| CliError::Io { path: abs, source })?;
+    write_regular_file_nofollow(repo.root(), &abs, &replacement.bytes)?;
     Ok(replacement)
 }
 
