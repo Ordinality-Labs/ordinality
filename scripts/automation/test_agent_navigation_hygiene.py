@@ -543,10 +543,7 @@ class AgentNavigationHygieneTest(
                     )
 
     def test_spannercgignore_mirrors_all_ignore_patterns(self) -> None:
-        self.assertTrue(
-            SPANNERCG_IGNORE_PATH.is_file(),
-            "expected tracked .spannercgignore file at repository root",
-        )
+        self.assertTrue(SPANNERCG_IGNORE_PATH.is_file(), "expected tracked .spannercgignore file at repository root")
         ignore_patterns = parse_ignore_patterns(IGNORE_PATH.read_text(encoding="utf-8"))
         spannercg_patterns = parse_ignore_patterns(
             SPANNERCG_IGNORE_PATH.read_text(encoding="utf-8")
@@ -572,6 +569,9 @@ class AgentNavigationHygieneTest(
             "spannercg.json is missing patterns present in .ignore:\n"
             + "\n".join(f"  {pattern}" for pattern in missing_from_json),
         )
+        self._assert_no_duplicate_ignore_patterns(".ignore", ignore_patterns)
+        self._assert_no_duplicate_ignore_patterns(".spannercgignore", spannercg_patterns)
+        self._assert_no_duplicate_ignore_patterns("spannercg.json", spannercg_json_patterns)
 
     def test_spannercgignore_parity_helper_catches_drift(self) -> None:
         self.assertEqual(
@@ -953,11 +953,11 @@ class AgentNavigationHygieneTest(
 
         conventions_text = CONVENTIONS_MD_PATH.read_text(encoding="utf-8")
         for token in (
-            "action_cold",
-            "scripts/fetch-release-binary.sh",
-            "deploy/helm/*",
-            "helm lint",
-            "docs/prototypes/run_browser_tests.py",
+            "action_cold", "scripts/fetch-release-binary.sh",
+            "deploy/helm/*", "helm lint",
+            "docs/prototypes/run_browser_tests.py", "scripts/build-appliance-binaries.sh",
+            "windows_ord_tui", "macos_ord_tui",
+            "windows_vscode_extension", "macos_vscode_extension",
         ):
             self.assertIn(
                 token,
