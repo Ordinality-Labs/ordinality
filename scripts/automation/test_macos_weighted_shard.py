@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import subprocess
 import sys
@@ -36,6 +38,28 @@ def _tc(ignored: bool = False, status: str = "matches") -> dict[str, object]:
         "ignored": ignored,
         "filter-match": {"status": status},
     }
+
+
+def _run_cli_in_process(argv: list[str]) -> subprocess.CompletedProcess[str]:
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+        try:
+            rc = mws.main(argv)
+        except SystemExit as exc:
+            if exc.code is None:
+                rc = 0
+            elif isinstance(exc.code, int):
+                rc = exc.code
+            else:
+                print(exc.code, file=sys.stderr)
+                rc = 1
+    return subprocess.CompletedProcess(
+        args=[str(CLI_SHIM), *argv],
+        returncode=rc,
+        stdout=stdout.getvalue(),
+        stderr=stderr.getvalue(),
+    )
 
 
 class MacosWeightedShardTest(unittest.TestCase):
@@ -210,27 +234,29 @@ class MacosWeightedShardTest(unittest.TestCase):
             )
             for shard in range(1, 5):
                 out_cfg = tmp_path / f"shard-{shard}.toml"
-                res = subprocess.run(
-                    [
-                        sys.executable,
-                        str(CLI_SHIM),
-                        "--test-list-json",
-                        str(list_path),
-                        "--weights-file",
-                        str(LINUX_WEIGHTS_FILE),
-                        "--shard",
-                        str(shard),
-                        "--shard-count",
-                        "4",
-                        "--base-config",
-                        str(BASE_NEXTEST_CONFIG),
-                        "--output-config",
-                        str(out_cfg),
-                    ],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
+                cli_args = [
+                    "--test-list-json",
+                    str(list_path),
+                    "--weights-file",
+                    str(LINUX_WEIGHTS_FILE),
+                    "--shard",
+                    str(shard),
+                    "--shard-count",
+                    "4",
+                    "--base-config",
+                    str(BASE_NEXTEST_CONFIG),
+                    "--output-config",
+                    str(out_cfg),
+                ]
+                if shard == 1:
+                    res = subprocess.run(
+                        [sys.executable, str(CLI_SHIM), *cli_args],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                else:
+                    res = _run_cli_in_process(cli_args)
                 self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
                 self.assertIn(f"macos weighted shard {shard}/4:", res.stdout)
                 cfg_text = out_cfg.read_text(encoding="utf-8")
@@ -315,10 +341,8 @@ class MacosWeightedShardTest(unittest.TestCase):
                 mws.load_shard_weights(tmp_path / "nonexistent-weights.json")
 
             # 7. CLI fails closed with non-zero exit code on bad shard or missing weights
-            res = subprocess.run(
+            res = _run_cli_in_process(
                 [
-                    sys.executable,
-                    str(CLI_SHIM),
                     "--test-list-json",
                     str(valid_list),
                     "--weights-file",
@@ -331,10 +355,7 @@ class MacosWeightedShardTest(unittest.TestCase):
                     str(BASE_NEXTEST_CONFIG),
                     "--output-config",
                     str(tmp_path / "out.toml"),
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
+                ]
             )
             self.assertNotEqual(res.returncode, 0)
             self.assertIn("error:", res.stderr)
@@ -418,10 +439,8 @@ class MacosWeightedShardTest(unittest.TestCase):
 
             # Valid CLI repeatable --shard-overhead-secs overrides manifest overhead.
             out_cfg = tmp_path / "shard-4.toml"
-            res = subprocess.run(
+            res = _run_cli_in_process(
                 [
-                    sys.executable,
-                    str(CLI_SHIM),
                     "--test-list-json",
                     str(list_path),
                     "--weights-file",
@@ -438,10 +457,7 @@ class MacosWeightedShardTest(unittest.TestCase):
                     str(BASE_NEXTEST_CONFIG),
                     "--output-config",
                     str(out_cfg),
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
+                ]
             )
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             self.assertIn("macos weighted shard 4/4:", res.stdout)
@@ -506,10 +522,8 @@ class MacosWeightedShardTest(unittest.TestCase):
             # Fail-closed CLI --shard-overhead-secs cases (negative, non-finite, malformed, out-of-range).
             for bad_arg in ("4=-1.0", "4=nan", "4=inf", "4=-inf", "0=5.0", "5=5.0", "4", "abc=1.0", "4=abc"):
                 with self.subTest(bad_cli_overhead=bad_arg):
-                    bad_res = subprocess.run(
+                    bad_res = _run_cli_in_process(
                         [
-                            sys.executable,
-                            str(CLI_SHIM),
                             "--test-list-json",
                             str(list_path),
                             "--weights-file",
@@ -524,10 +538,7 @@ class MacosWeightedShardTest(unittest.TestCase):
                             str(BASE_NEXTEST_CONFIG),
                             "--output-config",
                             str(tmp_path / "bad-out.toml"),
-                        ],
-                        capture_output=True,
-                        text=True,
-                        check=False,
+                        ]
                     )
                     self.assertNotEqual(bad_res.returncode, 0, f"expected failure for {bad_arg!r}")
                     self.assertIn("error:", bad_res.stderr)

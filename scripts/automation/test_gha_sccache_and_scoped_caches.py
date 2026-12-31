@@ -299,7 +299,7 @@ cat "{caches_file.as_posix()}"
         env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
         # With --sccache-max-mib 10: 8004 expires by age, 8001 is evicted to fit 10 MiB (keeping 8002, 8003),
         # 8008 and 8009 are PR sccache/ entries deleted unconditionally, and tool caches 8005-8007 are protected.
-        cmd_base = [sys.executable, str(PRUNE_SCRIPT), "--repo", "Ordinality-Labs/ordinality", "--ref", "refs/heads/main", "--keep", "1", "--now", "2026-12-21T12:00:00Z"]
+        cmd_base = [sys.executable, str(PRUNE_SCRIPT), "--repo", "Ordinality-Labs/ordinality", "--ref", "refs/heads/main", "--keep", "1", "--delete-delay-ms", "0", "--now", "2026-12-21T12:00:00Z"]
         live = subprocess.run([*cmd_base, "--sccache-max-mib", "10"], env=env, capture_output=True, text=True, check=True)
         self.assertEqual(live.returncode, 0, live.stdout + live.stderr)
         deleted_ids = [line.strip() for line in deleted_log.read_text(encoding="utf-8").splitlines() if line.strip()]
@@ -328,12 +328,13 @@ cat "{caches_file.as_posix()}"
         self.assertEqual(text.count(expected_rw_expr), export_count)
         self.assertNotIn("runner.environment != 'github-hosted' && steps.sccache.outputs.enabled", text)
         self.assertEqual(text.count("run: sccache --show-stats"), export_count)
-        self.assertEqual(export_count, 23)
+        self.assertEqual(export_count, 24)
         target_cached_jobs = {
             "linux_build": ("Restore target cache", "target_cache"), "linux_e5": ("Restore target cache", "target_cache"), "linux_cli_smoke": ("Restore target cache", "target_cache"),
             "linux_secondary": ("Restore target cache", "target_cache"),
             "linux_sign_action": ("Restore pqvcs-sign target cache", "sign_target_cache"),
             "linux_verify_proof_action": ("Restore verify-proof target cache", "verify_proof_target_cache"),
+            "linux_verify_provenance_action": ("Restore verify-provenance target cache", "verify_provenance_target_cache"),
             "linux_sentry_sidecar": ("Restore sidecar target cache", "sidecar_target_cache"),
             "linux_ord_tui": ("Restore ord-tui target cache", "ord_tui_target_cache"),
             "linux_ord_mcp": ("Restore ord-mcp target cache", "ord_mcp_target_cache"),
@@ -384,20 +385,11 @@ cat "{caches_file.as_posix()}"
                     f"if: needs.windows_build.result != 'success' && "
                     f"(runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == '')"
                 )
-            elif job_name == "linux_verify_proof_action":
-                expected_export_if = (
-                    f"if: needs.scope.outputs.linux_rust != 'true' && "
-                    f"runner.environment == 'github-hosted' && steps.{cache_id}.outputs.cache-matched-key == ''"
-                )
-                expected_sccache_if = (
-                    f"if: needs.scope.outputs.linux_rust != 'true' && "
-                    f"(runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == '')"
-                )
-                self.assertLess(
-                    job_body.index("- name: Configure sccache"),
-                    job_body.index("- name: Restore source mtimes from verify-proof target cache"),
-                    "linux_verify_proof_action must configure sccache before restoring source mtimes",
-                )
+            elif job_name in ("linux_verify_proof_action", "linux_verify_provenance_action"):
+                expected_export_if = f"if: needs.scope.outputs.linux_rust != 'true' && runner.environment == 'github-hosted' && steps.{cache_id}.outputs.cache-matched-key == ''"
+                expected_sccache_if = f"if: needs.scope.outputs.linux_rust != 'true' && (runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == '')"
+                mtime_step = "- name: Restore source mtimes from " + ("verify-proof" if job_name == "linux_verify_proof_action" else "verify-provenance") + " target cache"
+                self.assertLess(job_body.index("- name: Configure sccache"), job_body.index(mtime_step), f"{job_name} must configure sccache before restoring source mtimes")
             elif job_name in ("linux_ord_tui", "linux_ord_mcp", "windows_ord_tui", "macos_ord_tui"):
                 cold_ord_expr = f"({ui_standalone_guards[job_name.split('_', 1)[0]]} && steps.ord_cache.outputs.cache-hit != 'true' && steps.target_cache.outputs.cache-matched-key == '')"
                 expected_export_if = f"if: runner.environment == 'github-hosted' && (steps.{cache_id}.outputs.cache-matched-key == '' || {cold_ord_expr})"
@@ -463,7 +455,7 @@ cat "{caches_file.as_posix()}"
         check_sh = CHECK_SH.read_text(encoding="utf-8")
         self.assertNotIn("prune_nextest_archive.py", check_sh)
         self.assertIn(
-            'cargo nextest archive --archive-file "$archive_file" --zstd-level 6 --locked "${ci_archive_pkg_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}',
+            'cargo nextest archive --archive-file "$archive_file" --zstd-level "$nextest_zstd_level" --locked "${ci_archive_pkg_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}',
             check_sh,
         )
         self.assertIn("ci_archive_target_args=(--tests)", check_sh)
@@ -836,11 +828,6 @@ cat "{caches_file.as_posix()}"
         graph_mod = _load_ci_scope_graph_module()
         real_hash = graph_mod.compute_binary_closure_hash(ROOT, "pqvcs-cli")
         self.assertRegex(real_hash, r"^[0-9a-f]{64}$")
-        cli_real = subprocess.run(
-            [sys.executable, str(GRAPH_HELPER), "--repo-root", str(ROOT), "--binary-closure-hash", "pqvcs-cli"],
-            capture_output=True, text=True, check=True,
-        )
-        self.assertEqual(cli_real.stdout.strip(), real_hash)
         member_dir_to_pkg, closures = graph_mod.load_workspace_closures(
             ROOT, roots=("pqvcs-cli",), include_root_dev=False
         )
@@ -876,6 +863,11 @@ cat "{caches_file.as_posix()}"
 
             base = graph_mod.compute_binary_closure_hash(ws, "pqvcs-cli")
             self.assertRegex(base, r"^[0-9a-f]{64}$")
+            cli_ws = subprocess.run(
+                [sys.executable, str(GRAPH_HELPER), "--repo-root", str(ws), "--binary-closure-hash", "pqvcs-cli"],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertEqual(cli_ws.stdout.strip(), base)
 
             # Unrelated crate, dev-only dep, and out-of-closure embedded fixture must not change hash.
             (ws / "crates" / "pqvcs-unrelated" / "src" / "lib.rs").write_text("pub fn v() -> u32 { 2 }\n", encoding="utf-8")
