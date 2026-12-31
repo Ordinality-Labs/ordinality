@@ -14,8 +14,9 @@ Fails when:
   - any production Rust file contains inline `#[cfg(test)] mod <name> { ... }`
     lines exceeding its recorded `inline_test_allowlist` cap (default 0), or
   - with `--check-slack`, any legacy file grows against its Git comparison
-    commit without an explicit cap edit, or any changed allowance has
-    slack. Without Git history in an exported tree, audit every cap for slack.
+    commit without an explicit cap edit, an allowance no longer matches a file,
+    or any changed allowance has slack. Without Git history in an exported
+    tree, audit every cap for slack.
 
 Tracked source files covered:
   - Production files:
@@ -496,9 +497,12 @@ def check_ratchet(
     """Check production and test files (full workspace or explicit paths) against the ratchet baseline."""
     baseline_max, allowlist, test_allowlist, inline_test_allowlist = load_baseline(baseline_path)
     max_lines = max_lines_override if max_lines_override is not None else baseline_max
-    slack_sections = (allowlist, test_allowlist, inline_test_allowlist)
+    recorded_sections = (allowlist, test_allowlist, inline_test_allowlist)
+    slack_sections = recorded_sections
     if base_ref is not None:
-        slack_sections = _ratchet_caps(root, baseline_path, base_ref, slack_sections)
+        effective_sections = tuple(section.copy() for section in recorded_sections)
+        slack_sections = _ratchet_caps(root, baseline_path, base_ref, effective_sections)
+        allowlist, test_allowlist, inline_test_allowlist = effective_sections
 
     files = iter_source_files(root, paths=paths)
     result = RatchetResult()
@@ -566,16 +570,19 @@ def check_ratchet(
     if check_slack:
         def audit_section(
             section_name: str,
-            section_allowlist: dict[str, int],
+            recorded: dict[str, int],
+            slack_caps: dict[str, int],
             scanned: dict[str, int],
             default_limit: int,
         ) -> None:
-            for rel, cap in sorted(section_allowlist.items()):
+            for rel, cap in sorted(recorded.items()):
                 if rel not in scanned:
                     if paths is None:
                         result.slack_violations.append(
                             f"{rel}: stale {section_name} entry (cap {cap} lines) no longer matches a tracked file on disk"
                         )
+                    continue
+                if rel not in slack_caps:
                     continue
                 lines = scanned[rel]
                 if lines <= default_limit:
@@ -588,10 +595,11 @@ def check_ratchet(
                         f"(slack tolerance {slack_tolerance})"
                     )
 
-        audit_section("allowlist", slack_sections[0], scanned_prod, max_lines)
-        audit_section("test_allowlist", slack_sections[1], scanned_test, max_lines)
+        audit_section("allowlist", recorded_sections[0], slack_sections[0], scanned_prod, max_lines)
+        audit_section("test_allowlist", recorded_sections[1], slack_sections[1], scanned_test, max_lines)
         audit_section(
             "inline_test_allowlist",
+            recorded_sections[2],
             slack_sections[2],
             scanned_inline,
             DEFAULT_MAX_INLINE_TEST_LINES,

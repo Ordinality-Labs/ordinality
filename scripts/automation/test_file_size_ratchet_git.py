@@ -104,6 +104,16 @@ class GitFileSizeRatchetTests(unittest.TestCase):
         self.write(shallow, PROTOTYPE, "".join(self.lines) + "// oversized\n")
         self.assertIn("baseline of 820 lines", self.check(root=shallow, status=1))
 
+    def test_deleted_legacy_file_requires_removing_its_allowance(self) -> None:
+        self.git("rm", str(PROTOTYPE))
+        self.commit("delete prototype without editing baseline")
+        self.assertIn(
+            f"{PROTOTYPE.as_posix()}: stale allowlist entry (cap 820 lines)",
+            self.check("--base-ref", "HEAD^1", status=1),
+        )
+        self.write(self.root, BASELINE, json.dumps({"max_lines": 800, "allowlist": {}}))
+        self.check("--base-ref", "HEAD^1")
+
     def test_trusted_checker_can_scan_an_export_with_its_own_baseline(self) -> None:
         export = self.root.parent / "export"
         self.write(export, PROTOTYPE, "".join(self.lines) + "// oversized\n")
