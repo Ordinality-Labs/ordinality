@@ -1,14 +1,5 @@
-//! M7 hosted transport substrate.
-//!
-//! The crate deliberately uses a small synchronous socket protocol.  The wire
-//! records are length-prefixed, bounded, canonical and independent of HTTP so
-//! the same authenticated exchange can be used by the client and operator
-//! processes.  A service adapter can sit behind [`ServiceListener`] without
-//! taking a dependency on a database or on a runtime.
-//!
-//! This is the frame, challenge, chunk, deadline and cancellation substrate
-//! for qualification. It is not the TLS 1.3 HTTPS reference transport in the
-//! M7 design and must not be presented as a production encrypted endpoint.
+//! M7 hosted transport substrate: length-prefixed, bounded, canonical synchronous socket protocol
+//! (not the TLS 1.3 HTTPS reference transport; must not be presented as a production encrypted endpoint).
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -32,9 +23,8 @@ pub mod tls;
 
 #[cfg(test)]
 pub(crate) use crate::accept_poll::serve_accept_loop;
-pub use crate::accept_poll::CancellationToken;
-pub(crate) use crate::accept_poll::{
-    serve_accept_loop_with_reactor, ParkedSession, WorkItem, WorkerOutcome,
+pub use crate::accept_poll::{
+    serve_accept_loop_with_reactor, CancellationToken, ParkedSession, WorkItem, WorkerOutcome,
 };
 pub(crate) use crate::session::{
     configure_plain_socket, drive_plain_work_item, serve_framed_session, ExchangeStepOutcome,
@@ -91,7 +81,7 @@ pub const DEFAULT_SERVER_MAX_REQUESTS: usize = 256;
 /// Default maximum total lifetime of one persistent server connection.
 pub const DEFAULT_SERVER_MAX_LIFETIME: Duration = Duration::from_secs(60);
 /// Default maximum number of idle keep-alive connections parked in the server reactor.
-pub(crate) const DEFAULT_SERVER_MAX_IDLE_CONNECTIONS: usize = 256;
+pub const DEFAULT_SERVER_MAX_IDLE_CONNECTIONS: usize = 256;
 /// Default maximum number of idle connections retained per client pool.
 pub const DEFAULT_CLIENT_MAX_IDLE: usize = 8;
 /// Default client-side idle TTL for pooled connections (shorter than server idle timeout).
@@ -163,14 +153,17 @@ impl ClientPoolConfig {
     }
 }
 
-pub(crate) struct PooledEntry<T> {
-    pub(crate) conn: T,
+/// A pooled client connection together with its creation and last-use timestamps.
+pub struct PooledEntry<T> {
+    /// Underlying pooled connection.
+    pub conn: T,
     pub(crate) created_at: Instant,
     pub(crate) last_used: Instant,
 }
 
 impl<T> PooledEntry<T> {
-    pub(crate) fn new(conn: T, now: Instant) -> Self {
+    /// Wraps a newly established connection with `now` as both creation and last-use time.
+    pub fn new(conn: T, now: Instant) -> Self {
         Self {
             conn,
             created_at: now,
@@ -184,7 +177,8 @@ impl<T> PooledEntry<T> {
     }
 }
 
-pub(crate) struct ConnectionPool<T> {
+/// Bounded LIFO idle connection pool with idle TTL and max-age eviction.
+pub struct ConnectionPool<T> {
     config: ClientPoolConfig,
     idle: VecDeque<PooledEntry<T>>,
 }
@@ -199,7 +193,8 @@ impl<T> fmt::Debug for ConnectionPool<T> {
 }
 
 impl<T> ConnectionPool<T> {
-    pub(crate) fn new(config: ClientPoolConfig) -> Self {
+    /// Creates a new bounded idle connection pool using `config`.
+    pub fn new(config: ClientPoolConfig) -> Self {
         Self {
             config,
             idle: VecDeque::with_capacity(config.max_idle.min(16)),
@@ -211,7 +206,8 @@ impl<T> ConnectionPool<T> {
         self.idle.retain(|entry| !entry.is_expired(config, now));
     }
 
-    pub(crate) fn checkout(&mut self, now: Instant) -> Option<PooledEntry<T>> {
+    /// Checks out the most recently used non-expired connection, if any.
+    pub fn checkout(&mut self, now: Instant) -> Option<PooledEntry<T>> {
         if self.config.max_idle == 0 {
             self.idle.clear();
             return None;
@@ -221,7 +217,8 @@ impl<T> ConnectionPool<T> {
         self.idle.pop_back()
     }
 
-    pub(crate) fn checkin(&mut self, mut entry: PooledEntry<T>, now: Instant) {
+    /// Returns a reusable connection to the pool unless it has exceeded `max_age`.
+    pub fn checkin(&mut self, mut entry: PooledEntry<T>, now: Instant) {
         if self.config.max_idle == 0 {
             return;
         }

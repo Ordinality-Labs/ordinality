@@ -3,7 +3,72 @@
 
 use std::io::Write;
 
-use super::admin_api::HttpResponse;
+use serde_json::Value;
+
+/// HTTP response tuple `(status_code, reason_phrase, content_type, extra_headers, body_bytes)`.
+pub(super) struct HttpResponse {
+    pub(super) status: u16,
+    pub(super) reason: &'static str,
+    pub(super) content_type: &'static str,
+    pub(super) extra_headers: Vec<(String, String)>,
+    pub(super) body: Vec<u8>,
+}
+
+impl HttpResponse {
+    pub(super) fn json(status: u16, reason: &'static str, payload: &Value) -> Self {
+        let body = serde_json::to_vec(payload).unwrap_or_else(|_| b"{}".to_vec());
+        Self {
+            status,
+            reason,
+            content_type: "application/json",
+            extra_headers: Vec::new(),
+            body,
+        }
+    }
+
+    pub(super) fn scim_json(status: u16, reason: &'static str, payload: &Value) -> Self {
+        let body = serde_json::to_vec(payload).unwrap_or_else(|_| b"{}".to_vec());
+        Self {
+            status,
+            reason,
+            content_type: "application/scim+json",
+            extra_headers: Vec::new(),
+            body,
+        }
+    }
+
+    pub(super) fn xml(content_type: &'static str, xml: String) -> Self {
+        Self {
+            status: 200,
+            reason: "OK",
+            content_type,
+            extra_headers: Vec::new(),
+            body: xml.into_bytes(),
+        }
+    }
+
+    pub(super) fn redirect(location: String, extra_headers: Vec<(String, String)>) -> Self {
+        let mut headers = vec![("Location".to_owned(), location)];
+        headers.extend(extra_headers);
+        Self {
+            status: 302,
+            reason: "Found",
+            content_type: "text/plain; charset=utf-8",
+            extra_headers: headers,
+            body: Vec::new(),
+        }
+    }
+
+    pub(super) fn no_content() -> Self {
+        Self {
+            status: 204,
+            reason: "No Content",
+            content_type: "application/scim+json",
+            extra_headers: Vec::new(),
+            body: Vec::new(),
+        }
+    }
+}
 
 pub(super) const INVALID_RESPONSE_HEADER_BODY: &str =
     "{\"error\":\"invalid HTTP response header\"}";
@@ -84,7 +149,10 @@ fn is_valid_header_value(value: &str) -> bool {
 }
 
 /// Validates all response header fields and formats the HTTP/1.1 response head.
-pub(super) fn format_validated_http_head(resp: &HttpResponse) -> Result<String, String> {
+pub(super) fn format_validated_http_head(
+    resp: &HttpResponse,
+    keep_alive: bool,
+) -> Result<String, String> {
     if !is_valid_header_value(resp.reason) {
         return Err("invalid HTTP response reason phrase".to_owned());
     }
@@ -111,7 +179,8 @@ pub(super) fn format_validated_http_head(resp: &HttpResponse) -> Result<String, 
     for (k, v) in &resp.extra_headers {
         head.push_str(&format!("{k}: {v}\r\n"));
     }
-    head.push_str("Connection: close\r\n\r\n");
+    let connection = if keep_alive { "keep-alive" } else { "close" };
+    head.push_str(&format!("Connection: {connection}\r\n\r\n"));
     Ok(head)
 }
 

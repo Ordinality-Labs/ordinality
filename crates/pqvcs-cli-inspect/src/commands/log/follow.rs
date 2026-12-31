@@ -17,7 +17,7 @@ use pqvcs_kernel::history::{Change, EntryKind};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use super::super::log_export::{ExportFile, MAX_EXPORT_FILES_PER_REV};
+use super::super::log_export::{bound_export_patch, ExportFile, MAX_EXPORT_FILES_PER_REV};
 use super::super::rev_order::ensure_change_cached;
 use super::super::tree_path::{self, TreeEntry};
 use super::format::{format_stat_bar, ExportFilesMap};
@@ -584,6 +584,7 @@ pub(super) fn collect_export_files(
                     path: item.path,
                     status: item.status.code().to_string(),
                     stat,
+                    patch: None,
                 }
             })
             .collect();
@@ -625,10 +626,16 @@ pub(in crate::commands) fn collect_evolog_html_files(
                     } else {
                         None
                     };
+                    let patch = item
+                        .patch
+                        .as_deref()
+                        .filter(|p| !p.is_empty())
+                        .map(bound_export_patch);
                     ExportFile {
                         path: escape(&item.path),
                         status,
                         stat,
+                        patch,
                     }
                 })
                 .collect();
@@ -681,6 +688,7 @@ pub(in crate::commands) fn collect_evolog_html_files(
                     path: escape(&path),
                     status: status.to_owned(),
                     stat: None,
+                    patch: None,
                 });
             }
         }

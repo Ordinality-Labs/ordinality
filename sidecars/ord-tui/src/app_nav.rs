@@ -300,8 +300,12 @@ impl App {
         self.mouse.list_scroll_offsets[tab.index()].set(0);
         match tab {
             Tab::Log => self.log_scroll = 0,
-            Tab::Diff => self.diff_scroll = 0,
+            Tab::Diff => {
+                self.diff_scroll = 0;
+                self.diff_hscroll = 0;
+            }
             Tab::Blame => {
+                self.blame_hscroll = 0;
                 if let Some(path) = self.selected_blame_file().map(str::to_owned) {
                     self.schedule_blame_debounce(path);
                 }
@@ -328,7 +332,11 @@ impl App {
     }
 
     fn focused_scroll_mut(&mut self) -> Option<&mut u16> {
-        match (self.active_tab, self.focused_pane) {
+        self.pane_scroll_mut(self.focused_pane)
+    }
+
+    pub(crate) fn pane_scroll_mut(&mut self, pane: PaneFocus) -> Option<&mut u16> {
+        match (self.active_tab, pane) {
             (Tab::Status, PaneFocus::Right) => Some(&mut self.status_scroll),
             (Tab::Log, PaneFocus::Right) => Some(&mut self.log_scroll),
             (Tab::Diff, PaneFocus::Right) => Some(&mut self.diff_scroll),
@@ -345,26 +353,16 @@ impl App {
     }
 
     fn detail_scroll_mut(&mut self) -> Option<&mut u16> {
-        match self.active_tab {
-            Tab::Status => Some(&mut self.status_scroll),
-            Tab::Log => Some(&mut self.log_scroll),
-            Tab::Diff => Some(&mut self.diff_scroll),
-            Tab::Blame => Some(&mut self.blame_scroll),
-            Tab::Conflicts => Some(&mut self.conflict_scroll),
-            Tab::Agents => Some(&mut self.agent_scroll),
-            Tab::ProofAndWaves => match self.focused_pane {
-                PaneFocus::Left => Some(&mut self.proof_scroll),
-                PaneFocus::Right => Some(&mut self.waves_scroll),
-            },
-            Tab::PullRequests => Some(&mut self.pr_scroll),
-            Tab::Workspaces => Some(&mut self.watch_scroll),
-            Tab::Oplog => Some(&mut self.oplog_scroll),
-            Tab::Evolog => None,
-        }
+        let pane = if self.active_tab == Tab::ProofAndWaves {
+            self.focused_pane
+        } else {
+            PaneFocus::Right
+        };
+        self.pane_scroll_mut(pane)
     }
 
-    fn detail_content_lines(&self) -> usize {
-        match (self.active_tab, self.focused_pane) {
+    fn detail_content_lines(&self, pane: PaneFocus) -> usize {
+        match (self.active_tab, pane) {
             (Tab::Status, _) => {
                 let mut count = 4;
                 if self.status.git.is_some() {
@@ -402,7 +400,7 @@ impl App {
                     } else {
                         entry.preview.lines().count().max(1)
                     };
-                    10 + entry.sides.len().max(1) + preview_lines
+                    crate::ui_conflicts::conflict_preview_header_line_count(entry) + preview_lines
                 }
                 None => 1,
             },
@@ -452,6 +450,38 @@ impl App {
                     }
                 }
             },
+            (Tab::PullRequests, _) => {
+                let mut count = 0usize;
+                if self.pr_status.is_some() {
+                    count += 1;
+                }
+                if let Some(stack) = &self.pr_stack
+                    && !stack.entries.is_empty()
+                {
+                    count += 2 + stack.entries.len();
+                }
+                if let Some(detail) = &self.pr_detail {
+                    count += 3 + usize::from(!detail.url.is_empty());
+                    if !detail.body.trim().is_empty() {
+                        count += 1 + detail.body.lines().take(12).count();
+                    }
+                } else if self.selected_pr().is_some() {
+                    count += 4;
+                }
+                if let Some(checks) = &self.pr_checks {
+                    count += 2 + checks.checks.len().max(1);
+                }
+                if let Some(comments) = &self.pr_comments {
+                    count += 2 + comments.reviews.len() + comments.comments.len();
+                    for thread in &comments.threads {
+                        count += 1 + thread.comments.len();
+                    }
+                }
+                if let Some(report) = &self.pr_check_report {
+                    count += 2 + report.reasons.len() + report.branches.len();
+                }
+                count.max(1)
+            }
             (Tab::Workspaces, _) => {
                 let events = self.visible_watch_events();
                 let mut count = 2usize;
@@ -468,6 +498,16 @@ impl App {
             },
             _ => 0,
         }
+    }
+
+    fn max_detail_scroll(&self) -> u16 {
+        self.max_pane_scroll(self.focused_pane)
+    }
+
+    pub(crate) fn max_pane_scroll(&self, pane: PaneFocus) -> u16 {
+        let total = self.detail_content_lines(pane);
+        let viewport = usize::from(self.viewport_height.get().max(1));
+        u16::try_from(total.saturating_sub(viewport)).unwrap_or(u16::MAX)
     }
 
     fn half_page_step(&self) -> usize {
@@ -522,11 +562,13 @@ impl App {
                 if next != self.diff_selected {
                     self.diff_selected = next;
                     self.diff_scroll = 0;
+                    self.diff_hscroll = 0;
                 }
             }
             Tab::Blame => {
                 if next != self.blame_file_selected {
                     self.blame_file_selected = next;
+                    self.blame_hscroll = 0;
                     if let Some(path) = self.selected_blame_file().map(str::to_owned) {
                         self.schedule_blame_debounce(path);
                     }
@@ -574,8 +616,9 @@ impl App {
 
     pub(crate) fn move_down(&mut self) {
         if self.is_focused_on_detail() {
+            let max_scroll = self.max_detail_scroll();
             if let Some(scroll) = self.focused_scroll_mut() {
-                *scroll = scroll.saturating_add(1);
+                *scroll = scroll.saturating_add(1).min(max_scroll);
             }
         } else {
             self.move_list_by(1);
@@ -607,9 +650,7 @@ impl App {
 
     pub(crate) fn jump_bottom(&mut self) {
         if self.is_focused_on_detail() {
-            let total = self.detail_content_lines();
-            let viewport = usize::from(self.viewport_height.get().max(1));
-            let target = total.saturating_sub(viewport).min(usize::from(u16::MAX)) as u16;
+            let target = self.max_detail_scroll();
             if let Some(scroll) = self.focused_scroll_mut() {
                 *scroll = target;
             }
@@ -624,9 +665,10 @@ impl App {
     pub(crate) fn half_page_down(&mut self) {
         let step = self.half_page_step();
         if self.is_focused_on_detail() {
-            let delta = step.min(usize::from(u16::MAX)) as u16;
+            let delta = u16::try_from(step).unwrap_or(u16::MAX);
+            let max_scroll = self.max_detail_scroll();
             if let Some(scroll) = self.focused_scroll_mut() {
-                *scroll = scroll.saturating_add(delta);
+                *scroll = scroll.saturating_add(delta).min(max_scroll);
             }
         } else {
             self.move_list_by(step as isize);
@@ -646,8 +688,9 @@ impl App {
     }
 
     pub(crate) fn scroll_detail_down(&mut self, lines: u16) {
+        let max_scroll = self.max_detail_scroll();
         if let Some(scroll) = self.detail_scroll_mut() {
-            *scroll = scroll.saturating_add(lines);
+            *scroll = scroll.saturating_add(lines).min(max_scroll);
         }
     }
 

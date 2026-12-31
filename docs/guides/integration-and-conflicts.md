@@ -21,21 +21,31 @@ Every integration command can be undone cleanly with `ord undo`.
 
 ## Command reference
 
-### `ord rebase [-r <rev> | -s <rev> | -b <rev>] -d <dest>... [--no-reuse-resolutions] [--force]`
+### `ord rebase [-r <rev> | -s <rev> | -b <rev>] (-d <dest>... | -A <rev> | -B <rev> | -i [<base>] | --exec <cmd>... | --continue | --abort) [--no-reuse-resolutions] [-n | --dry-run] [-f | --force]`
 
-Rebases revisions onto one or more destination revisions, automatically replaying descendants, reusing matching manual conflict resolutions from `.ord/resolution-cache/` when enabled, and preserving any remaining conflicts as first-class tree entries.
+Rebases revisions onto one or more destination revisions, splices revisions linearly into a stack, or runs an atomic interactive / `--exec` rebase plan, automatically replaying descendants, reusing matching manual conflict resolutions from `.ord/resolution-cache/` when enabled, and preserving any remaining conflicts as first-class tree entries.
 
 Selection flags (mutually exclusive; defaults to rebasing the current working-copy revision):
 
 - `-r <rev>` / `--revision <rev>`: rebase only `<rev>`; its descendants are rebased onto `<rev>`'s original parents.
-- `-s <rev>` / `--source <rev>`: rebase `<rev>` and all of its descendants onto `<dest>...`.
-- `-b <rev>` / `--branch <rev>`: rebase the whole branch containing `<rev>` relative to `<dest>...`.
+- `-s <rev>` / `--source <rev>`: rebase `<rev>` and all of its descendants onto the target placement.
+- `-b <rev>` / `--branch <rev>`: rebase the whole branch containing `<rev>` relative to the destination.
 
-Required and optional flags:
+Placement and mode flags (at least one placement or mode flag is required):
 
-- `-d <dest>...` / `--destination <dest>...`: one or more destination revisions to rebase onto (may be repeated).
+- `-d <dest>...` / `--destination <dest>...`: one or more destination revisions to rebase onto (may be repeated; mutually exclusive with `-A`/`--insert-after` and `-B`/`--insert-before`).
+- `-A <rev>` / `--insert-after <rev>`: splice moved revision(s) immediately after `<rev>`, reparenting `<rev>`'s children onto the moved tip.
+- `-B <rev>` / `--insert-before <rev>`: splice moved revision(s) immediately before `<rev>`, reparenting `<rev>` onto the moved tip.
+- `-i` / `--interactive [<base>]`: edit a linear stack plan interactively in your configured editor (optionally starting from `<base>`). Conflicts with `-A`/`--insert-after`, `-B`/`--insert-before`, `--continue`, `--abort`, and `-n`/`--dry-run`.
+- `--exec <cmd>`: run a shell command after each rebased commit (may be repeated); pauses on non-zero exit so you can inspect or fix the tree and resume with `--continue` or cancel with `--abort`. Conflicts with `-A`/`--insert-after`, `-B`/`--insert-before`, `--continue`, `--abort`, and `-n`/`--dry-run`.
+- `--continue`: resume a paused interactive or `--exec` rebase after editing or resolving conflicts.
+- `--abort`: abort a paused interactive or `--exec` rebase and restore the original view (combine with `-f`/`--force` to remove an unreadable `.ord/rebase-state` directly).
+
+Optional flags:
+
+- `-n` / `--dry-run`: show what `ord rebase` would change under a shared read lock without modifying the repository or working copy.
 - `--no-reuse-resolutions`: disable automatic replay of cached conflict resolutions from `.ord/resolution-cache/` for this invocation (overrides the `merge.reuse_resolutions` preference, which defaults to `true`).
-- `--force`: allow rebasing while a colocated Git operation is in progress.
+- `-f` / `--force`: allow rebasing while a colocated Git operation is in progress, or remove an unreadable `.ord/rebase-state` directly when used with `--abort`.
 
 Example:
 
@@ -45,6 +55,18 @@ ord rebase -s topic -d main
 
 # Rebase a single revision onto main
 ord rebase -r @- -d main
+
+# Splice a revision immediately after main or before topic
+ord rebase -r @- -A main
+ord rebase -r @- -B topic
+
+# Interactively edit a linear stack and run tests after each commit
+ord rebase -i main --exec "cargo test"
+ord rebase --continue
+ord rebase --abort
+
+# Preview a rebase without modifying repository state
+ord rebase -d main -n
 
 # Rebase onto main without replaying cached conflict resolutions
 ord rebase -d main --no-reuse-resolutions
@@ -257,7 +279,7 @@ Flags:
 - `-f` / `--force`: allow editing an immutable/protected revision (`immutable()`) or proceeding during an in-progress colocated Git operation.
 - `--json`: emit machine-readable `ordinality.cli.v1` JSON output.
 
-You can also step through a stack in place with `ord next --edit` / `ord prev --edit`, or jump directly onto the next or previous conflicted revision with `ord next --conflict --edit` / `ord prev --conflict --edit`.
+You can also step through a stack in place with `ord next --edit` / `ord prev --edit`, or jump directly onto the next or previous conflicted revision with `ord next --conflict --edit` / `ord prev --conflict --edit` (see [`ord next` and `ord prev` in the Local CLI user guide](../m2/README.md)).
 
 ---
 
