@@ -84,11 +84,6 @@ impl OrdClient {
         self.call_json_cancellable(&["stash", "list"], handle)
     }
 
-    /// Runs `ord stash list --json`.
-    pub fn stash_list(&self) -> Result<StashListData, ClientError> {
-        self.call_json(&["stash", "list"])
-    }
-
     /// Runs `ord stash push [-m <msg>] [--dry-run] --json` with cancellation support.
     pub(crate) fn stash_push_cancellable(
         &self,
@@ -99,17 +94,6 @@ impl OrdClient {
         let args = build_stash_push_args(message, dry_run);
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         self.call_json_cancellable(&refs, handle)
-    }
-
-    /// Runs `ord stash push [-m <msg>] [--dry-run] --json`.
-    pub fn stash_push(
-        &self,
-        message: Option<&str>,
-        dry_run: bool,
-    ) -> Result<StashPushData, ClientError> {
-        let args = build_stash_push_args(message, dry_run);
-        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        self.call_json(&refs)
     }
 
     /// Runs `ord stash pop [<target>] [--dry-run] --json` with cancellation support.
@@ -136,17 +120,6 @@ impl OrdClient {
         self.call_json_cancellable(&refs, handle)
     }
 
-    /// Runs `ord stash apply [<target>] [--dry-run] --json`.
-    pub fn stash_apply(
-        &self,
-        target: Option<&str>,
-        dry_run: bool,
-    ) -> Result<StashApplyData, ClientError> {
-        let args = build_stash_target_args("apply", target, dry_run);
-        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        self.call_json(&refs)
-    }
-
     /// Runs `ord stash drop [<target>] [--dry-run] --json` with cancellation support.
     pub(crate) fn stash_drop_cancellable(
         &self,
@@ -157,17 +130,6 @@ impl OrdClient {
         let args = build_stash_target_args("drop", target, dry_run);
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         self.call_json_cancellable(&refs, handle)
-    }
-
-    /// Runs `ord stash drop [<target>] [--dry-run] --json`.
-    pub fn stash_drop(
-        &self,
-        target: Option<&str>,
-        dry_run: bool,
-    ) -> Result<StashDropData, ClientError> {
-        let args = build_stash_target_args("drop", target, dry_run);
-        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        self.call_json(&refs)
     }
 }
 
