@@ -212,21 +212,28 @@ class CiScopeMacosContractsMixin:
         ):
             self.assertIn(crate, pr_core_pkgs)
 
-        for job_body, subcmd, targets_flags, suffix in (
-            (macos_build_body, "cargo build", '"${macos_target_args[@]}"', ""),
-            (macos_clippy_body, "cargo clippy", "--lib --bins --tests --examples", " -- -D warnings"),
-        ):
+        for job_body in (macos_build_body, macos_clippy_body):
             self.assertNotIn("--workspace --all-targets", job_body)
             self.assertNotIn("MACOS_TESTED_PACKAGES:", job_body)
             self.assertIn('"$MACOS_TESTED_PACKAGES"', job_body)
-            self.assertIn(
-                f'{subcmd} --locked "${{macos_pkgs[@]}}" {targets_flags} --message-format=json-render-diagnostics{suffix} >> "$CARGO_ACTIVE_UNITS_FILE"',
-                job_body,
+
+        self.assertIn(
+            'cargo clippy --locked "${macos_pkgs[@]}" --lib --bins --tests --examples --message-format=json-render-diagnostics -- -D warnings >> "$CARGO_ACTIVE_UNITS_FILE"',
+            macos_clippy_body,
+        )
+        self.assertIn(
+            'cargo clippy --locked "${macos_pkgs[@]}" --lib --bins --tests --examples -- -D warnings',
+            macos_clippy_body,
+        )
+
+        for build_job_body in (macos_build_body, macos_pr_core_build_body):
+            self.assertNotIn("cargo build", build_job_body)
+            self.assertEqual(
+                build_job_body.count("scripts/check-archive-bin-allowlist.py --print-bins"),
+                1,
             )
-            self.assertIn(
-                f'{subcmd} --locked "${{macos_pkgs[@]}}" {targets_flags}{suffix}',
-                job_body,
-            )
+        self.assertNotIn("Build tested crates on Apple Silicon macOS", macos_build_body)
+        self.assertNotIn("Build macOS PR core crates on Apple Silicon", macos_pr_core_build_body)
 
         macos_pr_core_if = (
             "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true' "
@@ -244,6 +251,10 @@ class CiScopeMacosContractsMixin:
             "rust-target-macosbuild-",
             '"$MACOS_PR_CORE_PACKAGES"',
             'macos_pr_core_bins="$(python3 scripts/check-archive-bin-allowlist.py --print-bins "${macos_pr_core_pkgs[@]}")"',
+            "scripts/cargo-tee-active-units.sh",
+            "ORD_REAL_CARGO",
+            "ORD_ACTIVE_UNITS_FILE",
+            'cargo-nextest nextest archive --archive-file "${RUNNER_TEMP}/macos-pr-core-archive.tar.zst" --zstd-level 6 --locked "${macos_pr_core_pkgs[@]}" "${macos_pr_core_target_args[@]}"',
             'cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-pr-core-archive.tar.zst" --zstd-level 6 --locked "${macos_pr_core_pkgs[@]}" "${macos_pr_core_target_args[@]}"',
             "macos-pr-core-list.json",
             "name: macos-pr-core-archive",
