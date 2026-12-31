@@ -190,9 +190,9 @@ impl RenameDiffCache {
         Self::with_capacity(DEFAULT_RENAME_DIFF_CACHE_CAPACITY)
     }
 
-    fn with_capacity(max_entries: usize) -> Self {
+    pub(crate) fn with_capacity(max_entries: usize) -> Self {
         Self {
-            max_entries: max_entries.max(1),
+            max_entries,
             tick: 0,
             entries: HashMap::new(),
             order: VecDeque::new(),
@@ -378,6 +378,11 @@ pub fn resolve_rename_source_cached(
 ) -> Result<Option<RenameMatch>, CliError> {
     if !is_regular_file(new_entry.kind) || parent_tree == child_tree {
         return Ok(None);
+    }
+
+    if diff_cache.max_entries == 0 {
+        let edge = compute_edge_diff(tree_cache, parent_tree, child_tree)?;
+        return resolve_rename_source_in_edge(store, &edge, new_entry, threshold);
     }
 
     let Some(edge) = diff_cache.get_or_compute(tree_cache, parent_tree, child_tree)? else {

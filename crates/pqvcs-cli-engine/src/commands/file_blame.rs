@@ -422,12 +422,9 @@ pub fn blame_dag_runs_with_options(
             break;
         }
 
-        let Some(mut pending) = active.remove(&key) else {
+        let Some(mut pending) = active.remove(&key).filter(|p| !p.is_empty()) else {
             continue;
         };
-        if pending.is_empty() {
-            continue;
-        }
 
         if !nodes.contains_key(&key) {
             let change = get_or_load_change(store, change_cache, &key.0)?;
@@ -795,9 +792,7 @@ fn is_cycle_edge(
             continue;
         }
         if let Some(node) = nodes.get(curr) {
-            for next in &node.parents {
-                stack.push(next);
-            }
+            stack.extend(&node.parents);
         }
     }
     false

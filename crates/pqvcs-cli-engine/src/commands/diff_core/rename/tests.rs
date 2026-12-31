@@ -23,6 +23,7 @@ struct BlobCountingStore {
     inner: MemoryStore,
     blob_reads: Cell<usize>,
     chunk_reads: Cell<usize>,
+    tree_reads: Cell<usize>,
 }
 
 impl BlobCountingStore {
@@ -31,6 +32,7 @@ impl BlobCountingStore {
             inner: MemoryStore::new(HashAlgorithm::Sha384),
             blob_reads: Cell::new(0),
             chunk_reads: Cell::new(0),
+            tree_reads: Cell::new(0),
         }
     }
 
@@ -54,6 +56,7 @@ impl BlobCountingStore {
     fn reset_counts(&self) {
         self.blob_reads.set(0);
         self.chunk_reads.set(0);
+        self.tree_reads.set(0);
     }
 
     fn put_tree(&self, entries: &[(&[u8], EntryKind, &ObjectId)]) -> ObjectId {
@@ -83,6 +86,8 @@ impl ObjectStore for BlobCountingStore {
         } else if has_tag(&bytes, Chunk::TAG) {
             self.chunk_reads
                 .set(self.chunk_reads.get().saturating_add(1));
+        } else if has_tag(&bytes, Tree::TAG) {
+            self.tree_reads.set(self.tree_reads.get().saturating_add(1));
         }
         Ok(bytes)
     }
@@ -618,6 +623,7 @@ fn resolve_rename_source_cached_reuses_edge_diff_across_exact_and_fuzzy_lookups(
     let mut diff_cache = RenameDiffCache::new();
 
     // Identical parent and child trees fast-return without populating the cache.
+    store.reset_counts();
     let same = resolve_rename_source_cached(
         &store,
         &mut tree_cache,
@@ -629,6 +635,7 @@ fn resolve_rename_source_cached_reuses_edge_diff_across_exact_and_fuzzy_lookups(
     )
     .unwrap();
     assert!(same.is_none());
+    assert_eq!(store.tree_reads.get(), 0);
     assert!(diff_cache.entries.is_empty());
 
     // First lookup populates the cached edge diff and breaks duplicate ties lexicographically.
@@ -742,4 +749,12 @@ fn rename_diff_cache_evicts_least_recently_used_edge_at_capacity() {
         resolve_rename_source_cached(&store, &mut empty_tc, &mut diff_cache, &p2, &c2, &e2, t)
             .is_err()
     );
+
+    // Zero-capacity cache never retains entries and still resolves correctly.
+    let mut zero_cache = RenameDiffCache::with_capacity(0);
+    let m_zero =
+        resolve_rename_source_cached(&store, &mut tree_cache, &mut zero_cache, &p1, &c1, &e1, t)
+            .unwrap();
+    assert_eq!(m_zero.map(|m| m.old_path), Some(b"old1.txt".to_vec()));
+    assert!(zero_cache.entries.is_empty());
 }
