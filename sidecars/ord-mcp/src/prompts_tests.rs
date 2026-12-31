@@ -87,18 +87,22 @@ fn prompts_adapt_to_capability_policy_and_never_reference_blocked_tools() {
         CapabilityPolicy {
             read_only: false,
             local_only: false,
+            ..CapabilityPolicy::default()
         },
         CapabilityPolicy {
             read_only: true,
             local_only: false,
+            ..CapabilityPolicy::default()
         },
         CapabilityPolicy {
             read_only: false,
             local_only: true,
+            ..CapabilityPolicy::default()
         },
         CapabilityPolicy {
             read_only: true,
             local_only: true,
+            ..CapabilityPolicy::default()
         },
     ];
 
@@ -111,7 +115,7 @@ fn prompts_adapt_to_capability_policy_and_never_reference_blocked_tools() {
                     panic!("prompt {} references unknown tool {tool_name}", def.name)
                 });
                 assert!(
-                    policy.allows(&tool.annotations),
+                    policy.allows(&tool.name, &tool.annotations),
                     "prompt {} description references blocked tool {tool_name} under {policy:?}",
                     def.name
                 );
@@ -140,7 +144,7 @@ fn prompts_adapt_to_capability_policy_and_never_reference_blocked_tools() {
                 let tool = find_tool(tool_name)
                     .unwrap_or_else(|| panic!("prompt {name} references unknown tool {tool_name}"));
                 assert!(
-                    policy.allows(&tool.annotations),
+                    policy.allows(&tool.name, &tool.annotations),
                     "prompt {name} references blocked tool `{tool_name}` under {policy:?}:\n{text}"
                 );
             }
@@ -151,6 +155,7 @@ fn prompts_adapt_to_capability_policy_and_never_reference_blocked_tools() {
     let ro = CapabilityPolicy {
         read_only: true,
         local_only: false,
+        ..CapabilityPolicy::default()
     };
     let ro_conflicts = get_prompt("resolve_conflicts", None, ro).unwrap();
     assert!(!ro_conflicts.messages[0]
@@ -169,6 +174,7 @@ fn prompts_adapt_to_capability_policy_and_never_reference_blocked_tools() {
     let local = CapabilityPolicy {
         read_only: false,
         local_only: true,
+        ..CapabilityPolicy::default()
     };
     let local_pr = get_prompt("check_pr_readiness", None, local).unwrap();
     let local_pr_text = &local_pr.messages[0].content.text;
@@ -182,6 +188,7 @@ fn prompts_adapt_to_capability_policy_and_never_reference_blocked_tools() {
     let both = CapabilityPolicy {
         read_only: true,
         local_only: true,
+        ..CapabilityPolicy::default()
     };
     let both_defs = catalog(both);
     assert!(both_defs
