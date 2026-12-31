@@ -77,6 +77,10 @@ const WORKFLOW_SUBPROCESS_ALLOWLIST: &[(&str, &str)] = &[
         "`ord agent -- ...` delegation scope and `--no-verify` refusal checks",
     ),
     (
+        "cli_apply_scoping.rs",
+        "`ord agent -- ...` delegation scope enforcement with `--exclude` filtering",
+    ),
+    (
         "cli_interactive_workflows.rs",
         "`ord rebase -i` `$EDITOR` child invocations and dynamic completion binary checks",
     ),

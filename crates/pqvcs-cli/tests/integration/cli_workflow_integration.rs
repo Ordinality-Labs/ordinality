@@ -9,6 +9,7 @@ mod cli_agent_metadata;
 mod cli_agent_review;
 mod cli_agent_sandbox;
 mod cli_apply;
+mod cli_apply_scoping;
 mod cli_bisect;
 mod cli_bisect_guard_status;
 #[cfg(unix)]
