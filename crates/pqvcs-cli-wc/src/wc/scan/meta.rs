@@ -2,32 +2,41 @@
 //! and deferred child path construction (`LazyPath`) for working-copy scans.
 
 use std::borrow::Cow;
-use std::ffi::OsStr;
-#[cfg(unix)]
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 #[cfg(unix)]
 use std::os::fd::{BorrowedFd, OwnedFd};
 #[cfg(unix)]
 use std::os::unix::ffi::OsStringExt;
-use std::path::Path;
-#[cfg(unix)]
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+#[cfg(all(test, unix))]
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[cfg(unix)]
-use rustix::fs::{open, statat, AtFlags, FileType as UnixFileType, Mode as FsMode, OFlags, Stat};
+use rustix::fs::{
+    open, openat, readlinkat, statat, AtFlags, FileType as UnixFileType, Mode as FsMode, OFlags,
+    Stat,
+};
 #[cfg(unix)]
 use rustix::io::Errno;
 
 #[cfg(windows)]
 use pqvcs_cli_core::helpers::classify_metadata_at;
 use pqvcs_cli_core::helpers::{classify_metadata, os_bytes, FsEntryKind};
+use pqvcs_kernel::chunk::{
+    read_blob_from_reader, read_small_file_blob, SmallFileBlob, CHUNK_THRESHOLD,
+};
 use pqvcs_kernel::history::EntryKind;
+#[cfg(unix)]
+use pqvcs_kernel::regular_file::open_read_only_at_with_metadata;
+use pqvcs_kernel::regular_file::open_read_only_with_metadata;
+use pqvcs_kernel::KernelError;
 
 use crate::wc::file_kind;
 use crate::wc::state::{fingerprint_of_metadata, mtime_ns, WcFingerprint};
 
+use super::dir_fd::DirAnchor;
 #[cfg(not(unix))]
 use super::helpers::symlink_metadata;
 use super::helpers::DirListingEntry;
@@ -71,7 +80,7 @@ impl DirEntryKind {
 pub(super) struct DirListing {
     pub(super) entries: Vec<DirListingEntry>,
     #[cfg(unix)]
-    pub(super) dir_fd: Option<Arc<OwnedFd>>,
+    pub(super) dir_fd: Option<OwnedFd>,
 }
 
 /// Deferred path representation avoiding `dir.join(name)` allocations on Unix
@@ -83,6 +92,10 @@ pub(super) enum LazyPath<'a> {
 }
 
 impl<'a> LazyPath<'a> {
+    pub(super) fn child(dir: &'a Path, name: &'a OsStr) -> Self {
+        Self::Child { dir, name }
+    }
+
     pub(super) fn to_cow(self) -> Cow<'a, Path> {
         match self {
             Self::Full(p) => Cow::Borrowed(p),
@@ -270,7 +283,16 @@ pub(super) fn list_dir_std(dir: &Path) -> io::Result<Vec<DirListingEntry>> {
 #[cfg(all(test, unix))]
 std::thread_local! {
     static NEXT_DIR_OPEN_ERRNO: std::cell::Cell<Option<Errno>> = const { std::cell::Cell::new(None) };
+    static BEFORE_POST_READ_FSTAT_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
 }
+
+#[cfg(all(test, unix))]
+static DIR_OPENAT_COUNT: AtomicUsize = AtomicUsize::new(0);
+#[cfg(all(test, unix))]
+static FILE_OPENAT_COUNT: AtomicUsize = AtomicUsize::new(0);
+#[cfg(all(test, unix))]
+static SYMLINK_READLINKAT_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 #[cfg(all(test, unix))]
 pub(super) fn inject_next_dir_open_errno(errno: Option<Errno>) {
@@ -282,17 +304,128 @@ fn take_next_dir_open_errno() -> Option<Errno> {
     NEXT_DIR_OPEN_ERRNO.with(|c| c.take())
 }
 
+#[cfg(all(test, unix))]
+pub(super) fn reset_at_op_counts() {
+    DIR_OPENAT_COUNT.store(0, Ordering::Relaxed);
+    FILE_OPENAT_COUNT.store(0, Ordering::Relaxed);
+    SYMLINK_READLINKAT_COUNT.store(0, Ordering::Relaxed);
+}
+
+#[cfg(all(test, unix))]
+pub(super) fn at_op_counts() -> (usize, usize, usize) {
+    (
+        DIR_OPENAT_COUNT.load(Ordering::Relaxed),
+        FILE_OPENAT_COUNT.load(Ordering::Relaxed),
+        SYMLINK_READLINKAT_COUNT.load(Ordering::Relaxed),
+    )
+}
+
+#[cfg(all(test, unix))]
+pub(super) fn set_before_post_read_fstat_hook(hook: Option<Box<dyn FnOnce()>>) {
+    BEFORE_POST_READ_FSTAT_HOOK.with(|slot| *slot.borrow_mut() = hook);
+}
+
 #[cfg(unix)]
-fn open_dir_handle(dir: &Path) -> Result<OwnedFd, Errno> {
+fn open_dir_handle(dir: &Path, anchor: DirAnchor<'_>) -> Result<OwnedFd, Errno> {
     #[cfg(test)]
     if let Some(err) = take_next_dir_open_errno() {
         return Err(err);
     }
-    open(
-        dir,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        FsMode::empty(),
-    )
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    if let Some((pfd, name)) = anchor.parts() {
+        #[cfg(test)]
+        DIR_OPENAT_COUNT.fetch_add(1, Ordering::Relaxed);
+        openat(pfd, name, flags, FsMode::empty())
+    } else {
+        open(dir, flags, FsMode::empty())
+    }
+}
+
+/// Opens a regular file read-only without following symlinks, anchoring to
+/// `anchor` via `openat` on Unix when available, and returns both the opened
+/// [`fs::File`] and its post-open `fstat` [`fs::Metadata`].
+pub(super) fn open_regular_file_with_metadata(
+    abs: &LazyPath<'_>,
+    anchor: DirAnchor<'_>,
+) -> io::Result<(fs::File, fs::Metadata)> {
+    #[cfg(unix)]
+    if let Some((fd, name)) = anchor.parts() {
+        #[cfg(test)]
+        FILE_OPENAT_COUNT.fetch_add(1, Ordering::Relaxed);
+        return open_read_only_at_with_metadata(fd, name);
+    }
+    #[cfg(not(unix))]
+    let _ = anchor;
+    let abs_path = abs.to_cow();
+    open_read_only_with_metadata(abs_path.as_ref())
+}
+
+/// Computes the recorded [`WcFingerprint`] from post-open `open_meta`, omitting
+/// it when `size` does not match `open_meta.len()` or a post-read `fstat` check
+/// shows the descriptor's identity, mode, size, or timestamps changed during
+/// reading.
+pub(super) fn post_read_file_fingerprint(
+    file: &fs::File,
+    open_meta: &fs::Metadata,
+    abs: &LazyPath<'_>,
+    size: u64,
+    open_mtime: u64,
+) -> Option<WcFingerprint> {
+    if size != open_meta.len() {
+        return None;
+    }
+    #[cfg(all(test, unix))]
+    if let Some(hook) = BEFORE_POST_READ_FSTAT_HOOK.with(|slot| slot.borrow_mut().take()) {
+        hook();
+    }
+    #[cfg(unix)]
+    {
+        let _ = abs;
+        let post_meta = file.metadata().ok()?;
+        if !post_meta.is_file() || post_meta.len() != size || mtime_ns(&post_meta) != open_mtime {
+            return None;
+        }
+        let open_fp = fingerprint_of_metadata(open_meta)?;
+        let post_fp = fingerprint_of_metadata(&post_meta)?;
+        (open_fp == post_fp).then_some(open_fp)
+    }
+    #[cfg(windows)]
+    {
+        let post_meta = file.metadata().ok()?;
+        if !post_meta.is_file() || post_meta.len() != size || mtime_ns(&post_meta) != open_mtime {
+            return None;
+        }
+        let path = abs.to_cow();
+        pqvcs_cli_core::windows_file_info::regular_file_info_for_path(&path)
+            .ok()
+            .flatten()
+            .filter(|info| info.size == size && info.mtime_ns == open_mtime)
+            .map(|info| info.wc_fingerprint())
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (file, abs, open_mtime);
+        fingerprint_of_metadata(open_meta)
+    }
+}
+
+/// Reads a symlink's target via `readlinkat` relative to `anchor` on Unix when
+/// available, falling back to `fs::read_link` otherwise.
+pub(super) fn read_symlink_target(
+    abs: &LazyPath<'_>,
+    anchor: DirAnchor<'_>,
+) -> io::Result<OsString> {
+    #[cfg(unix)]
+    if let Some((fd, name)) = anchor.parts() {
+        #[cfg(test)]
+        SYMLINK_READLINKAT_COUNT.fetch_add(1, Ordering::Relaxed);
+        let raw = readlinkat(fd, name, Vec::new()).map_err(io::Error::from)?;
+        return Ok(OsString::from_vec(raw.into_bytes()));
+    }
+    #[cfg(not(unix))]
+    let _ = anchor;
+    let abs_path = abs.to_cow();
+    fs::read_link(abs_path.as_ref()).map(PathBuf::into_os_string)
 }
 
 #[cfg(target_os = "linux")]
@@ -353,12 +486,14 @@ fn read_dir_entries_from_fd(dir_fd: &OwnedFd) -> Result<Vec<DirListingEntry>, Er
 }
 
 /// Lists `dir` and, on Unix, retains a scoped `OwnedFd` opened with
-/// `O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC` for `statat` probes.
-/// Falls back cleanly to `fs::read_dir` (with `dir_fd: None`) on `EMFILE`/`ENFILE`.
-pub(super) fn list_dir_with_handle(dir: &Path) -> io::Result<DirListing> {
+/// `O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC` (via `openat` when
+/// `anchor` is present) for `statat`, `openat`, and `readlinkat` operations.
+/// Falls back cleanly to `fs::read_dir` (with `dir_fd: None`) on
+/// `EMFILE`/`ENFILE`.
+pub(super) fn list_dir_with_handle(dir: &Path, anchor: DirAnchor<'_>) -> io::Result<DirListing> {
     #[cfg(unix)]
     {
-        let fd = match open_dir_handle(dir) {
+        let fd = match open_dir_handle(dir, anchor) {
             Ok(fd) => fd,
             Err(Errno::MFILE | Errno::NFILE) => {
                 return Ok(DirListing {
@@ -371,7 +506,7 @@ pub(super) fn list_dir_with_handle(dir: &Path) -> io::Result<DirListing> {
         match read_dir_entries_from_fd(&fd) {
             Ok(entries) => Ok(DirListing {
                 entries,
-                dir_fd: Some(Arc::new(fd)),
+                dir_fd: Some(fd),
             }),
             Err(Errno::MFILE | Errno::NFILE) => {
                 drop(fd);
@@ -385,8 +520,69 @@ pub(super) fn list_dir_with_handle(dir: &Path) -> io::Result<DirListing> {
     }
     #[cfg(not(unix))]
     {
+        let _ = anchor;
         Ok(DirListing {
             entries: list_dir_std(dir)?,
         })
     }
+}
+
+/// Pre-read canonical blob payload and post-open metadata from a worker thread.
+pub(super) struct PreReadBlob {
+    pub(super) encoded: Vec<u8>,
+    pub(super) size: u64,
+    pub(super) mtime: u64,
+    pub(super) fingerprint: Option<WcFingerprint>,
+    pub(super) kind: EntryKind,
+}
+
+/// Outcome of worker-side small-file pre-read in `classify_file`.
+pub(super) enum PreReadOutcome {
+    Blob(PreReadBlob),
+    DeferToCoordinator,
+    IoError(io::Error),
+}
+
+/// Opens a dirty regular file (via `dir_fd` `openat` when available), reads its
+/// canonical small-file blob payload, and computes post-open `mtime_ns`,
+/// `EntryKind`, and post-read `WcFingerprint`.
+pub(super) fn preread_regular_file(
+    abs: &LazyPath<'_>,
+    anchor: DirAnchor<'_>,
+    link: bool,
+    old_kind: Option<EntryKind>,
+) -> PreReadOutcome {
+    let (mut file, open_meta) = match open_regular_file_with_metadata(abs, anchor) {
+        Ok(pair) => pair,
+        Err(e) => return PreReadOutcome::IoError(e),
+    };
+    let open_len = open_meta.len();
+    if !link && open_len >= CHUNK_THRESHOLD {
+        return PreReadOutcome::DeferToCoordinator;
+    }
+    let (encoded, size) = if link {
+        match read_blob_from_reader(&mut file, open_len) {
+            Ok(pair) => pair,
+            Err(KernelError::Io(e)) => return PreReadOutcome::IoError(e),
+            Err(_) => return PreReadOutcome::DeferToCoordinator,
+        }
+    } else {
+        match read_small_file_blob(&mut file, open_len) {
+            Ok(SmallFileBlob::Blob { encoded, len }) => (encoded, len),
+            Ok(SmallFileBlob::ReachedThreshold { .. }) => {
+                return PreReadOutcome::DeferToCoordinator;
+            }
+            Err(e) => return PreReadOutcome::IoError(e),
+        }
+    };
+    let open_mtime = mtime_ns(&open_meta);
+    let open_kind = file_kind::classify_regular_file(&open_meta, old_kind);
+    let fingerprint = post_read_file_fingerprint(&file, &open_meta, abs, size, open_mtime);
+    PreReadOutcome::Blob(PreReadBlob {
+        encoded,
+        size,
+        mtime: open_mtime,
+        fingerprint,
+        kind: open_kind,
+    })
 }
