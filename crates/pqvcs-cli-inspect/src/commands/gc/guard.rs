@@ -75,7 +75,7 @@ pub(super) fn evaluate_guard(
     })
 }
 
-pub(super) fn in_agent_env() -> bool {
+pub(in crate::commands) fn in_agent_env() -> bool {
     [AGENT_RUN_VAR, AGENT_KEY_VAR]
         .iter()
         .any(|name| pqvcs_cli_core::env::var_os(name).is_some_and(|value| !value.is_empty()))
