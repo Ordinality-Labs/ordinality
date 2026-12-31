@@ -113,7 +113,12 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         self.assertNotIn("Build Windows PR core E5 nextest archive", build_body)
         self.assertNotIn("windows-pr-core-e5-archive", build_body)
         self.assertNotIn("windows-pr-core-e5-test-adapter", build_body)
-        self.assertNotIn("target/debug/pqvcs-e5-test-adapter.exe", build_body)
+        self.assertNotIn("pqvcs-e5-test-adapter.exe", build_body)
+        self.assertIn(
+            "      - name: Upload Windows ord binary\n"
+            "        if: needs.scope.outputs.ord_tui == 'true' || needs.scope.outputs.vscode_extension == 'true'\n",
+            build_body,
+        )
         self.assertNotIn("- name: Save target cache", build_body)
 
         shard_body = _job_body(workflow_text, "windows_pr_core_shard")
