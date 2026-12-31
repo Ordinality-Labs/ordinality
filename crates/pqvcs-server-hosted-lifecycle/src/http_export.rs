@@ -48,7 +48,7 @@ use pqvcs_wire::capsule::{decode_manifest, Id, SubjectKind};
 /// with respect to server state.
 pub const HTTP_EXPORT_ROUTE: &[u8] = b"/api/v1/proofs/export";
 /// Required signed method for [`HTTP_EXPORT_ROUTE`].
-pub const HTTP_EXPORT_METHOD: Method = Method::Post;
+pub(crate) const HTTP_EXPORT_METHOD: Method = Method::Post;
 /// Conservative upper bound for the fixed-shape export selector body.
 pub const MAX_HTTP_EXPORT_BODY_BYTES: usize = 512;
 
