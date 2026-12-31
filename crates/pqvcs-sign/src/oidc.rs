@@ -18,7 +18,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use clap::Args;
 use pqvcs_kernel::crypto::jws::{verify_jws_es256, verify_jws_es384, verify_jws_rs256};
 use pqvcs_kernel::crypto::{verify_signature, KeyId, PublicKey, SigAlgorithm, Signature};
 use pqvcs_kernel::encoding::DomainTag;
@@ -67,53 +66,35 @@ pub(crate) const MAX_OIDC_FILE_LEN: usize = 128 * 1024;
 const JWT_TIME_SKEW_SECS: u64 = 300;
 
 /// Flags for `pqvcs-sign key attest-oidc`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct AttestOidcArgs {
     /// Path to write the signed OIDC attestation JSON file.
-    #[arg(long, value_name = "PATH")]
     pub out: PathBuf,
     /// Optional path to a DER-encoded RFC 3161 timestamp response/token to bind.
-    #[arg(long, value_name = "PATH", conflicts_with = "tsa_url")]
     pub timestamp_token: Option<PathBuf>,
     /// Fetch an RFC 3161 timestamp token over HTTPS from this TSA URL (or set PQVCS_TSA_URL).
-    #[arg(
-        long = "tsa-url",
-        value_name = "URL",
-        conflicts_with = "timestamp_token"
-    )]
     pub tsa_url: Option<String>,
     /// Optional trusted RFC 3161 TSA certificate (PEM or DER) to verify the fetched/bound timestamp (or set PQVCS_TSA_CERT_FILE).
-    #[arg(long = "tsa-cert", value_name = "PATH")]
     pub tsa_cert: Option<PathBuf>,
     /// Run an interactive browser OIDC Authorization Code + PKCE (S256) login instead of reading PQVCS_OIDC_TOKEN.
-    #[arg(long)]
     pub interactive: bool,
     /// OIDC issuer URL for interactive PKCE login (or set PQVCS_OIDC_ISSUER).
-    #[arg(long = "oidc-issuer", value_name = "URL")]
     pub oidc_issuer: Option<String>,
     /// OIDC client ID for interactive PKCE login (or set PQVCS_OIDC_CLIENT_ID).
-    #[arg(long = "oidc-client-id", value_name = "ID")]
     pub oidc_client_id: Option<String>,
     /// Localhost callback port for interactive PKCE login (0 selects an ephemeral port).
-    #[arg(long = "oidc-redirect-port", value_name = "PORT", default_value_t = 0)]
     pub oidc_redirect_port: u16,
     /// Print the interactive OIDC login URL instead of automatically launching a browser.
-    #[arg(long = "no-browser")]
     pub no_browser: bool,
     /// Use the ephemeral key in this file instead of PQVCS_SIGNING_KEY.
-    #[arg(long, value_name = "F")]
     pub key_file: Option<PathBuf>,
     /// Pluggable signer backend selection (see [`SIGNER_BACKEND_HELP`]).
-    #[arg(long, value_enum, value_name = "BACKEND", help = SIGNER_BACKEND_HELP)]
     pub signer_backend: Option<SignerBackendArg>,
     /// Key URI for a pluggable signer backend (see [`KEY_URI_HELP`]).
-    #[arg(long, value_name = "URI", help = KEY_URI_HELP)]
     pub key_uri: Option<String>,
     /// Optional PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`, or set `PQVCS_CA_BUNDLE`; requires `--features https-transport`).
-    #[arg(long, value_name = "PATH")]
     pub ca_bundle: Option<PathBuf>,
     /// The profile the ephemeral key must have.
-    #[arg(long, value_enum, value_name = "P")]
     pub profile: Option<ProfileArg>,
 }
 
@@ -904,3 +885,5 @@ pub fn check_witnessed_time_within_oidc_window(
     }
     Ok(())
 }
+
+mod cli_args;

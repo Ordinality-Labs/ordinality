@@ -215,7 +215,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/visibility-ratchet-baseline.json",
     "scripts/check-cli-docs-coverage.py",
     "scripts/check_cli_docs_coverage.py",
-    "scripts/cli_docs_parity.py",
+    "scripts/cli_docs_parity.py", "scripts/clap_manual_parser.py",
     "scripts/cli_docs_drift.py", "scripts/cli_docs_guide_checks.py",
     "scripts/artifact_schema_fixtures.py",
     "scripts/onramp_schema_fixtures.py",

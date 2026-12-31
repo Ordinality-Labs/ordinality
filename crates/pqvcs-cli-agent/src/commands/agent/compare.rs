@@ -9,7 +9,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-use clap::Args;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::store::ObjectStore;
 
@@ -38,19 +37,15 @@ use crate::wc::portable::NameFolding;
 use crate::wc::tree::TreeCache;
 
 /// Arguments of `ord agent compare`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct AgentCompareArgs {
     /// Two or more agent runs to compare (Run_ID hex prefixes).
-    #[arg(value_name = "PREFIX", num_args = 2.., required = true)]
     pub runs: Vec<String>,
     /// Show per-file diffstat between compared runs' output trees.
-    #[arg(long)]
     pub stat: bool,
     /// Show unified patch diffs between compared runs' output trees.
-    #[arg(long)]
     pub patch: bool,
     /// Limit overlap and diff output to these file or directory paths (repeatable).
-    #[arg(long = "path", value_name = "PATH")]
     pub paths: Vec<PathBuf>,
 }
 
@@ -762,3 +757,5 @@ fn render_compare_human(
 
 #[cfg(test)]
 mod tests;
+
+mod cli_args;

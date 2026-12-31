@@ -10,7 +10,6 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-use clap::{Args, ValueEnum};
 use pqvcs_kernel::artifact::{
     verify_artifact, ArtifactDigest, Claims, SignatureFile, VerifyOptions,
 };
@@ -49,7 +48,7 @@ const MAX_GIT_PAYLOAD_LEN: u64 = 4 * 1024 * 1024;
 const MAX_ARMORED_SIG_LEN: u64 = 128 * 1024;
 
 /// Signature format emitted by `pqvcs-sign git-signer`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GitSignFormat {
     /// Post-quantum `.pqsig` armored in a PGP block (`gpg.program` mode).
     Pq,
@@ -60,82 +59,57 @@ pub enum GitSignFormat {
 }
 
 /// Flags for `pqvcs-sign git-signer` (GPG-compatible `gpg.program` interface).
-#[derive(Debug, PartialEq, Eq, Args)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct GitSignerArgs {
     /// Create a detached signature (Git passes `-b` / `-bsau`).
-    #[arg(short = 'b', long = "detach-sign")]
     pub detach_sign: bool,
     /// Make a signature (Git passes `-s` / `-bsau`).
-    #[arg(short = 's', long = "sign")]
     pub sign: bool,
     /// Create ASCII-armored output (Git passes `-a` / `-bsau`).
-    #[arg(short = 'a', long = "armor")]
     pub armor: bool,
     /// Signer user ID or key identifier (Git passes `-u <user>`).
-    #[arg(short = 'u', long = "local-user", value_name = "USER")]
     pub local_user: Option<String>,
     /// Verify a detached signature (`--verify <sig-file> [payload-file|-]`).
-    #[arg(long = "verify")]
     pub verify: bool,
     /// File descriptor number for GPG `[GNUPG:]` status lines (e.g. `1` or `2`).
-    #[arg(long = "status-fd", value_name = "FD")]
     pub status_fd: Option<u32>,
     /// Accepted for GPG compatibility (`--keyid-format=long`).
-    #[arg(long = "keyid-format", value_name = "FMT")]
     pub keyid_format: Option<String>,
     /// Write signature output to this file instead of stdout.
-    #[arg(short = 'o', long = "output", value_name = "FILE")]
     pub output: Option<PathBuf>,
     /// Accepted for GPG compatibility.
-    #[arg(long = "batch")]
     pub batch: bool,
     /// Accepted for GPG compatibility.
-    #[arg(long = "no-tty")]
     pub no_tty: bool,
     /// Accepted for GPG compatibility.
-    #[arg(short = 'v', long = "verbose")]
     pub verbose: bool,
     /// Accepted for GPG compatibility.
-    #[arg(long = "yes")]
     pub yes: bool,
     /// Use the key in this file instead of PQVCS_SIGNING_KEY or the laptop key.
-    #[arg(long = "key-file", value_name = "F")]
     pub key_file: Option<PathBuf>,
     /// Pluggable signer backend selection (see [`SIGNER_BACKEND_HELP`]).
-    #[arg(long = "signer-backend", value_enum, value_name = "BACKEND", help = SIGNER_BACKEND_HELP)]
     pub signer_backend: Option<SignerBackendArg>,
     /// Key URI for a pluggable signer backend (see [`KEY_URI_HELP`]).
-    #[arg(long = "key-uri", value_name = "URI", help = KEY_URI_HELP)]
     pub key_uri: Option<String>,
     /// Trusted PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`; requires `--features https-transport`).
-    #[arg(long = "ca-bundle", value_name = "PATH")]
     pub ca_bundle: Option<PathBuf>,
     /// The profile the signing key must have (`default` or `strict`).
-    #[arg(long = "profile", value_enum, value_name = "P")]
     pub profile: Option<ProfileArg>,
     /// Pinned Key_ID allowed when verifying (repeatable).
-    #[arg(long = "pin", value_name = "KEY_ID", value_parser = parse_key_id)]
     pub pins: Vec<KeyId>,
     /// File containing allowed Key_IDs when verifying.
-    #[arg(long = "pins-file", value_name = "PATH")]
     pub pins_file: Option<PathBuf>,
     /// Signed revocation manifest to check when verifying.
-    #[arg(long = "revocation-file", value_name = "PATH")]
     pub revocation_file: Option<PathBuf>,
     /// Pinned revocation authority Key_ID allowed to sign revocations for other keys (repeatable).
-    #[arg(long = "revocation-authority", value_name = "KEY_ID", value_parser = parse_key_id)]
     pub revocation_authorities: Vec<KeyId>,
     /// Signature format (`pq`, `ssh`, or `dual`; or set PQVCS_GIT_FORMAT).
-    #[arg(long = "format", value_enum, value_name = "FMT")]
     pub format: Option<GitSignFormat>,
     /// OpenSSH Ed25519 private key file for `--format ssh|dual` (or set PQVCS_GIT_SSH_KEY).
-    #[arg(long = "ssh-key", value_name = "PATH")]
     pub ssh_key: Option<PathBuf>,
     /// Directory to store companion `.pqsig` files in `--format dual` mode (or set PQVCS_GIT_PQSIG_DIR).
-    #[arg(long = "pqsig-dir", value_name = "DIR")]
     pub pqsig_dir: Option<PathBuf>,
     /// Positional files (`<sig_file> <payload_file>` for `--verify`, or `[payload_file]` for sign).
-    #[arg(value_name = "FILES")]
     pub files: Vec<PathBuf>,
 }
 
@@ -959,3 +933,5 @@ pub fn git_signer_with_mode(args: &GitSignerArgs, _mode: OutputMode) -> Result<(
 
 #[cfg(test)]
 mod tests;
+
+mod cli_args;
