@@ -24,16 +24,16 @@ Checks:
   7. Tablist ARIA: verifies every role="tablist" has role="tab" elements whose
      aria-controls IDs target role="tabpanel" elements with valid
      aria-labelledby references.
-  8. Try CLI sandbox contract: validates site/cli-fixtures.json envelopes
+  8. Try CLI sandbox contract: validates site/try-fixtures.generated.json envelopes
      (`ordinality.cli.v1` with `schema`, `command`, `ok`, `data`/`error`),
      forbids `schema_version` and top-level `result`, verifies site/try.html
      initial output parity, checks `agent` scope consistency, and validates all
      `ord` commands against Rust Clap definitions via `load_ord_cli_schema`.
-  9. CLI sandbox parity: verifies site/try.html and site/cli-fixtures.json match
+  9. CLI sandbox parity: verifies site/try.html and site/try-fixtures.generated.json match
      the Rust CLI ordinality.cli.v1 envelope, supports_json rules, clap flags,
      config keys, version fields, restore defaults, and refs/ord/parked rules.
  10. CLI fixtures & scopes: verifies interactive CLI fixtures and workflow
-     steps in site/cli-fixtures.json, site/site.js, site/try.html, and
+     steps in site/try-fixtures.generated.json, site/site.js, site/try.html, and
      site/workflow.html match real ord CLI flags, defaults, agent scopes,
      proof provenance, and undo confirmation requirements.
  11. Metadata and social card: verifies primary route <title> (<= 60 chars),
@@ -606,7 +606,7 @@ _PROTO_CLI_AUDIT_CACHE: dict[Path, Any] = {}
 _TRY_INIT_PLACEHOLDERS = {
     "cmd-status-pill": "{{try_init_status}}",
     "cmd-diff-output": "{{try_init_diff}}",
-    "cmd-json-pill": "{{try_init_ok}}",
+    "cmd-json-pill": "{{try_init_json_pill}}",
     "cmd-json-output": "{{try_init_json}}",
 }
 
@@ -759,7 +759,8 @@ def _extract_fixture_diff_commands(diff_text: str) -> list[str]:
             continue
         usage_match = re.match(r"^Usage:\s*(ord\s+.+)$", line, flags=re.IGNORECASE)
         if usage_match:
-            commands.append(usage_match.group(1).strip())
+            usage_cmd = re.sub(r"\s+\[OPTIONS\]", "", usage_match.group(1).strip())
+            commands.append(usage_cmd)
             continue
         if re.match(r"^(?:\$\s*)?ord\s+[a-z-]", line):
             commands.append(re.sub(r"^\$\s*", "", line).strip())
@@ -773,13 +774,13 @@ def _extract_fixture_diff_commands(diff_text: str) -> list[str]:
 
 def audit_try_cli_sandbox(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[str]:
     errors: list[str] = []
-    fixtures_path = site_dir / "cli-fixtures.json"
+    fixtures_path = site_dir / "try-fixtures.generated.json"
     try_path = site_dir / "try.html"
     site_js_path = site_dir / "site.js"
     build_path = site_dir / "build.mjs"
 
     for name, path in (
-        ("cli-fixtures.json", fixtures_path),
+        ("try-fixtures.generated.json", fixtures_path),
         ("try.html", try_path),
         ("site.js", site_js_path),
     ):
@@ -793,7 +794,7 @@ def audit_try_cli_sandbox(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[s
     site_js_text = site_js_path.read_text(encoding="utf-8")
 
     for name, text in (
-        ("cli-fixtures.json", fixtures_text),
+        ("try-fixtures.generated.json", fixtures_text),
         ("try.html", try_text),
         ("site.js", site_js_text),
     ):
@@ -802,16 +803,16 @@ def audit_try_cli_sandbox(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[s
 
     if re.search(r"""(?:"result"|\bresult)\s*:""", site_js_text):
         errors.append("site/site.js: contains forbidden legacy 'result:' fixture key")
-    if "/*__CLI_FIXTURES__*/ {}" not in site_js_text:
-        errors.append("site/site.js: missing /*__CLI_FIXTURES__*/ {} build injection marker")
+    if "/*__TRY_CLI_FIXTURES__*/ {}" not in site_js_text:
+        errors.append("site/site.js: missing /*__TRY_CLI_FIXTURES__*/ {} build injection marker")
 
     try:
         fixtures = json.loads(fixtures_text)
     except json.JSONDecodeError as exc:
-        return errors + [f"site/cli-fixtures.json: invalid JSON ({exc})"]
+        return errors + [f"site/try-fixtures.generated.json: invalid JSON ({exc})"]
 
     if not isinstance(fixtures, dict) or not fixtures:
-        return errors + ["site/cli-fixtures.json: root must be a non-empty JSON object"]
+        return errors + ["site/try-fixtures.generated.json: root must be a non-empty JSON object"]
 
     parser = _TrySandboxParser()
     parser.feed(try_text)
@@ -825,11 +826,11 @@ def audit_try_cli_sandbox(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[s
     extra_fixtures = sorted(fixture_keys - button_cmd_set)
     if missing_fixtures:
         errors.append(
-            f"site/cli-fixtures.json: missing fixture(s) for try.html buttons: {', '.join(missing_fixtures)}"
+            f"site/try-fixtures.generated.json: missing fixture(s) for try.html buttons: {', '.join(missing_fixtures)}"
         )
     if extra_fixtures:
         errors.append(
-            f"site/cli-fixtures.json: unused fixture(s) not referenced in try.html: {', '.join(extra_fixtures)}"
+            f"site/try-fixtures.generated.json: unused fixture(s) not referenced in try.html: {', '.join(extra_fixtures)}"
         )
 
     cli_audit = _load_prototype_cli_audit(repo_root)
@@ -862,7 +863,7 @@ def audit_try_cli_sandbox(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[s
             errors.append(f"site/try.html: #example invalid CLI command: {cmd_err}")
 
     for key, fx in fixtures.items():
-        label = f"site/cli-fixtures.json[{key}]"
+        label = f"site/try-fixtures.generated.json[{key}]"
         if not isinstance(fx, dict):
             errors.append(f"{label}: fixture entry must be an object")
             continue
@@ -871,9 +872,9 @@ def audit_try_cli_sandbox(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[s
                 errors.append(f"{label}: {field!r} must be a non-empty string")
         payload = fx.get("json")
         if payload is None:
-            notice = fx.get("jsonNotice")
+            notice = fx.get("json_text") or fx.get("jsonNotice")
             if not isinstance(notice, str) or not notice.strip():
-                errors.append(f"{label}: json is null without non-empty 'jsonNotice'")
+                errors.append(f"{label}: json is null without non-empty 'json_text' or 'jsonNotice'")
         else:
             errors.extend(_validate_cli_v1_envelope(payload, label))
 
@@ -925,7 +926,8 @@ def audit_try_cli_sandbox(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[s
         expected_literal = {
             "cmd-status-pill": init_fx.get("status", ""),
             "cmd-diff-output": init_fx.get("diff", ""),
-            "cmd-json-pill": "ok: true" if isinstance(init_fx.get("json"), dict) and init_fx["json"].get("ok") else "ok: false",
+            "cmd-json-pill": init_fx.get("json_pill")
+            or ("ok: true" if isinstance(init_fx.get("json"), dict) and init_fx["json"].get("ok") else "ok: false"),
         }
         for elem_id, placeholder in _TRY_INIT_PLACEHOLDERS.items():
             if elem_id not in parser.elements:
@@ -945,14 +947,16 @@ def audit_try_cli_sandbox(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[s
                     errors.extend(_validate_cli_v1_envelope(parsed_initial, "site/try.html#cmd-json-output"))
                     if parsed_initial != init_fx.get("json"):
                         errors.append(
-                            "site/try.html: #cmd-json-output does not match site/cli-fixtures.json[init]"
+                            "site/try.html: #cmd-json-output does not match site/try-fixtures.generated.json[init]"
                         )
             elif actual != expected_literal[elem_id]:
                 errors.append(
-                    f"site/try.html: #{elem_id} does not match site/cli-fixtures.json[init]"
+                    f"site/try.html: #{elem_id} does not match site/try-fixtures.generated.json[init]"
                 )
-        if uses_placeholders and "cli-fixtures.json" not in build_text:
-            errors.append("site/build.mjs: must read cli-fixtures.json to populate try.html placeholders")
+        if uses_placeholders and "try-fixtures.generated.json" not in build_text:
+            errors.append(
+                "site/build.mjs: must read try-fixtures.generated.json to populate try.html placeholders"
+            )
 
     return errors
 
@@ -1522,9 +1526,9 @@ if (!tryPage.text.includes('"schema": "ordinality.cli.v1"')) errors.push('GET /t
 
 const siteJs = await check('/assets/site.js', 'GET');
 if (siteJs.status !== 200) errors.push(`GET /assets/site.js: expected 200, got ${siteJs.status}`);
-if (siteJs.text.includes('__CLI_FIXTURES__')) errors.push('GET /assets/site.js: unexpanded __CLI_FIXTURES__ placeholder');
+if (siteJs.text.includes('__TRY_CLI_FIXTURES__')) errors.push('GET /assets/site.js: unexpanded __TRY_CLI_FIXTURES__ placeholder');
 if (siteJs.text.includes('schema_version')) errors.push('GET /assets/site.js: contains legacy schema_version');
-if (!siteJs.text.includes('"ordinality.cli.v1"')) errors.push('GET /assets/site.js: missing injected cli-fixtures.json payload');
+if (!siteJs.text.includes('"ordinality.cli.v1"')) errors.push('GET /assets/site.js: missing injected try-fixtures.generated.json payload');
 
 const method405 = await check('/', 'POST');
 if (method405.status !== 405) errors.push(`POST /: expected 405, got ${method405.status}`);
@@ -1559,6 +1563,106 @@ console.log(JSON.stringify({ errors, statusFaq }));
         errors.append(
             "worker runtime: /status/ FAQPage entries do not match visible limitations in site/status.html"
         )
+
+    return errors
+
+
+def audit_try_fixtures(site_dir: Path) -> list[str]:
+    """Verify generated /try/ CLI fixtures cover all 23 buttons and use ordinality.cli.v1."""
+    errors: list[str] = []
+    try_html_path = site_dir / "try.html"
+    fixtures_path = site_dir / "try-fixtures.generated.json"
+    if not try_html_path.is_file():
+        return ["missing site/try.html"]
+    if not fixtures_path.is_file():
+        return ["missing site/try-fixtures.generated.json"]
+
+    try_html = try_html_path.read_text(encoding="utf-8")
+    button_cmds = re.findall(r'data-cmd="([^"]+)"', try_html)
+    if not button_cmds:
+        return ["site/try.html: no data-cmd buttons found"]
+
+    try:
+        fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        return [f"site/try-fixtures.generated.json: invalid JSON ({exc})"]
+    if not isinstance(fixtures, dict):
+        return ["site/try-fixtures.generated.json: top-level value must be a JSON object"]
+
+    expected_keys = set(button_cmds)
+    actual_keys = set(fixtures.keys())
+    missing = sorted(expected_keys - actual_keys)
+    extra = sorted(actual_keys - expected_keys)
+    if missing:
+        errors.append(f"site/try-fixtures.generated.json: missing button keys {missing}")
+    if extra:
+        errors.append(f"site/try-fixtures.generated.json: unexpected extra keys {extra}")
+
+    non_json_cmds = {"agent", "restore", "proof-warrant", "proof-protect"}
+
+    def _has_forbidden_key(obj: Any, forbidden: str) -> bool:
+        if isinstance(obj, dict):
+            if forbidden in obj:
+                return True
+            return any(_has_forbidden_key(v, forbidden) for v in obj.values())
+        if isinstance(obj, list):
+            return any(_has_forbidden_key(v, forbidden) for v in obj)
+        return False
+
+    for key in button_cmds:
+        entry = fixtures.get(key)
+        if not isinstance(entry, dict):
+            continue
+        for req_field in ("status", "diff", "json_pill"):
+            if not isinstance(entry.get(req_field), str) or not entry[req_field].strip():
+                errors.append(f"site/try-fixtures.generated.json[{key!r}]: missing non-empty {req_field}")
+        payload = entry.get("json")
+        if key in non_json_cmds:
+            if payload is not None:
+                errors.append(
+                    f"site/try-fixtures.generated.json[{key!r}]: non-JSON command must have json: null"
+                )
+            if "ok: true" in str(entry.get("json_pill", "")).lower():
+                errors.append(
+                    f"site/try-fixtures.generated.json[{key!r}]: non-JSON command must not show 'ok: true' pill"
+                )
+            if not isinstance(entry.get("json_text"), str) or not entry["json_text"].strip():
+                errors.append(
+                    f"site/try-fixtures.generated.json[{key!r}]: non-JSON command missing json_text"
+                )
+        else:
+            if not isinstance(payload, dict):
+                errors.append(
+                    f"site/try-fixtures.generated.json[{key!r}]: expected JSON envelope object"
+                )
+                continue
+            expected_env_keys = {"schema", "command", "ok", "data"}
+            if set(payload.keys()) != expected_env_keys:
+                errors.append(
+                    f"site/try-fixtures.generated.json[{key!r}]: expected envelope keys "
+                    f"{sorted(expected_env_keys)}, got {sorted(payload.keys())}"
+                )
+            if payload.get("schema") != "ordinality.cli.v1":
+                errors.append(
+                    f"site/try-fixtures.generated.json[{key!r}]: expected schema 'ordinality.cli.v1', "
+                    f"got {payload.get('schema')!r}"
+                )
+            if payload.get("ok") is not True:
+                errors.append(
+                    f"site/try-fixtures.generated.json[{key!r}]: expected ok: true"
+                )
+            if not isinstance(payload.get("data"), dict):
+                errors.append(
+                    f"site/try-fixtures.generated.json[{key!r}]: expected data object"
+                )
+            for forbidden in ("schema_version", "result"):
+                if _has_forbidden_key(payload, forbidden):
+                    errors.append(
+                        f"site/try-fixtures.generated.json[{key!r}]: contains forbidden key {forbidden!r}"
+                    )
+
+    if '"schema_version"' in try_html or '"result"' in try_html:
+        errors.append("site/try.html: contains drifted 'schema_version' or 'result' JSON keys")
 
     return errors
 
@@ -1705,13 +1809,6 @@ def _extract_js_object(text: str, key_pattern: str) -> str | None:
     return None
 
 
-def _extract_js_string_list(block: str, field: str) -> list[str]:
-    match = re.search(rf"""(?:['"]?{re.escape(field)}['"]?)\s*:\s*\[([^\]]*)\]""", block)
-    if not match:
-        return []
-    return re.findall(r"""['"]([^'"]+)['"]""", match.group(1))
-
-
 def _extract_scope_globs(cmd: str) -> list[str]:
     globs: list[str] = []
     for match in re.finditer(r"""--scope\s+(?:"([^"]+)"|'([^']+)'|(\S+))""", cmd):
@@ -1741,8 +1838,14 @@ def audit_cli_fixtures_and_scopes(site_dir: Path) -> list[str]:
     js_path = site_dir / "site.js"
     try_path = site_dir / "try.html"
     workflow_path = site_dir / "workflow.html"
+    fixtures_path = site_dir / "try-fixtures.generated.json"
 
-    for name, path in (("site.js", js_path), ("try.html", try_path), ("workflow.html", workflow_path)):
+    for name, path in (
+        ("site.js", js_path),
+        ("try.html", try_path),
+        ("workflow.html", workflow_path),
+        ("try-fixtures.generated.json", fixtures_path),
+    ):
         if not path.is_file():
             errors.append(f"missing site/{name}")
     if errors:
@@ -1752,93 +1855,94 @@ def audit_cli_fixtures_and_scopes(site_dir: Path) -> list[str]:
     try_text = try_path.read_text(encoding="utf-8")
     workflow_text = workflow_path.read_text(encoding="utf-8")
 
-    # 1. Check cliFixtures entries in site/cli-fixtures.json (when injected) or site/site.js.
-    fixtures_json_path = site_dir / "cli-fixtures.json"
-    if "/*__CLI_FIXTURES__*/ {}" in js_text and fixtures_json_path.is_file():
-        fixtures_source = "site/cli-fixtures.json"
-        fixtures_block = fixtures_json_path.read_text(encoding="utf-8")
-    else:
-        fixtures_source = "site/site.js"
-        fixtures_block = _extract_js_object(js_text, r"\bconst\s+cliFixtures\s*=")
-        if fixtures_block is None:
-            return ["site/site.js: missing cliFixtures object"]
+    # 1. Check generated CLI fixture entries in site/try-fixtures.generated.json.
+    try:
+        fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        return [f"site/try-fixtures.generated.json: invalid JSON ({exc})"]
+    if not isinstance(fixtures, dict):
+        return ["site/try-fixtures.generated.json: top-level value must be a JSON object"]
 
-    warrant_block = _extract_js_object(fixtures_block, r"""['"]proof-warrant['"]\s*:""")
-    if warrant_block is None:
-        errors.append(f"{fixtures_source}: missing 'proof-warrant' fixture")
+    warrant_entry = fixtures.get("proof-warrant")
+    if not isinstance(warrant_entry, dict):
+        errors.append("site/try-fixtures.generated.json: missing 'proof-warrant' fixture")
     else:
-        if re.search(r"(?:^|[\s'\"])--allow(?=$|[\s'\"=])", warrant_block):
-            errors.append(f"{fixtures_source}: proof-warrant fixture uses nonexistent --allow flag")
-        if re.search(r"(?:^|[\s'\"])--out(?=$|[\s'\"=])", warrant_block):
-            errors.append(f"{fixtures_source}: proof-warrant fixture uses nonexistent --out flag (use -o/--output)")
+        warrant_text = str(warrant_entry.get("diff", ""))
+        if re.search(r"(?:^|[\s'\"])--allow(?=$|[\s'\"=])", warrant_text):
+            errors.append("site/try-fixtures.generated.json: proof-warrant fixture uses nonexistent --allow flag")
+        if re.search(r"(?:^|[\s'\"])--out(?=$|[\s'\"=])", warrant_text):
+            errors.append(
+                "site/try-fixtures.generated.json: proof-warrant fixture uses nonexistent --out flag (use -o/--output)"
+            )
         for required_flag in ("--run", "--latest", "--output"):
-            if required_flag not in warrant_block:
-                errors.append(f"{fixtures_source}: proof-warrant fixture missing {required_flag}")
+            if required_flag not in warrant_text:
+                errors.append(f"site/try-fixtures.generated.json: proof-warrant fixture missing {required_flag}")
 
-    protect_block = _extract_js_object(fixtures_block, r"""['"]proof-protect['"]\s*:""")
-    if protect_block is None:
-        errors.append(f"{fixtures_source}: missing 'proof-protect' fixture")
+    protect_entry = fixtures.get("proof-protect")
+    if not isinstance(protect_entry, dict):
+        errors.append("site/try-fixtures.generated.json: missing 'proof-protect' fixture")
     else:
-        if re.search(r"(?:^|[\s'\"])--bundle(?=$|[\s'\"=])", protect_block):
-            errors.append(f"{fixtures_source}: proof-protect fixture uses nonexistent --bundle flag")
-        if re.search(r"(?:^|[\s'\"])--out(?=$|[\s'\"=])", protect_block):
-            errors.append(f"{fixtures_source}: proof-protect fixture uses nonexistent --out flag (use -o/--output)")
+        protect_text = str(protect_entry.get("diff", ""))
+        if re.search(r"(?:^|[\s'\"])--bundle(?=$|[\s'\"=])", protect_text):
+            errors.append("site/try-fixtures.generated.json: proof-protect fixture uses nonexistent --bundle flag")
+        if re.search(r"(?:^|[\s'\"])--out(?=$|[\s'\"=])", protect_text):
+            errors.append(
+                "site/try-fixtures.generated.json: proof-protect fixture uses nonexistent --out flag (use -o/--output)"
+            )
         for required_flag in ("--descriptor", "--reconciliation", "--evaluation-time", "--output"):
-            if required_flag not in protect_block:
-                errors.append(f"{fixtures_source}: proof-protect fixture missing {required_flag}")
-        if not re.search(r"<proof>", protect_block, re.IGNORECASE):
-            errors.append(f"{fixtures_source}: proof-protect fixture missing positional <PROOF> argument")
+            if required_flag not in protect_text:
+                errors.append(f"site/try-fixtures.generated.json: proof-protect fixture missing {required_flag}")
+        if not re.search(r"<proof>", protect_text, re.IGNORECASE):
+            errors.append("site/try-fixtures.generated.json: proof-protect fixture missing positional <PROOF> argument")
 
-    restore_block = _extract_js_object(fixtures_block, r"""(?:\brestore|['"]restore['"])\s*:""")
-    if restore_block is None:
-        errors.append(f"{fixtures_source}: missing 'restore' fixture")
+    restore_entry = fixtures.get("restore")
+    if not isinstance(restore_entry, dict):
+        errors.append("site/try-fixtures.generated.json: missing 'restore' fixture")
     else:
-        if re.search(r"""['"]?default_source['"]?\s*:\s*['"]HEAD['"]""", restore_block):
-            errors.append(f"{fixtures_source}: restore fixture sets default_source to 'HEAD' instead of '@-'")
-        if not re.search(r"""['"]?default_source['"]?\s*:\s*['"]@-['"]""", restore_block):
-            errors.append(f"{fixtures_source}: restore fixture missing default_source: '@-'")
-        if re.search(r"(?<!\[)<path>\.\.\.", restore_block, re.IGNORECASE):
-            errors.append(f"{fixtures_source}: restore fixture marks <path>... required instead of optional [<PATH>...]")
-        elif not re.search(r"\[<path>\.\.\.\]", restore_block, re.IGNORECASE):
-            errors.append(f"{fixtures_source}: restore fixture missing optional [<PATH>...] argument")
+        restore_text = str(restore_entry.get("diff", ""))
+        if re.search(r"""default(?:_source)?[\s:=]+[`'"]?HEAD[`'"]?""", restore_text):
+            errors.append("site/try-fixtures.generated.json: restore fixture sets default to 'HEAD' instead of '@-'")
+        if "@-" not in restore_text:
+            errors.append("site/try-fixtures.generated.json: restore fixture missing '@-' default revision")
+        if re.search(r"(?<!\[)<path>\.\.\.", restore_text, re.IGNORECASE):
+            errors.append(
+                "site/try-fixtures.generated.json: restore fixture marks <path>... required instead of optional [<PATH>...]"
+            )
+        elif not re.search(r"\[(?:<path>|paths)\]\.\.\.", restore_text, re.IGNORECASE):
+            errors.append("site/try-fixtures.generated.json: restore fixture missing optional [PATHS]... argument")
 
-    # 2. Check /try/ agent scope consistency between site/try.html and cliFixtures.
-    agent_block = _extract_js_object(fixtures_block, r"""(?:\bagent|['"]agent['"])\s*:""")
+    # 2. Check /try/ agent scope consistency between site/try.html and generated agent-show fixture.
     touched_paths: list[str] = []
-    if agent_block is None:
-        errors.append(f"{fixtures_source}: missing 'agent' fixture")
+    agent_show_entry = fixtures.get("agent-show")
+    if not isinstance(agent_show_entry, dict):
+        errors.append("site/try-fixtures.generated.json: missing 'agent-show' fixture")
     else:
-        touched_paths = _extract_js_string_list(agent_block, "touched_paths")
+        show_data = (agent_show_entry.get("json") or {}).get("data") if isinstance(agent_show_entry.get("json"), dict) else {}
+        if isinstance(show_data, dict):
+            raw_changed = show_data.get("changed_paths")
+            if isinstance(raw_changed, list):
+                touched_paths = [str(p) for p in raw_changed if isinstance(p, str)]
+            raw_scopes = show_data.get("scope")
+            show_scopes = [str(s) for s in raw_scopes if isinstance(s, str)] if isinstance(raw_scopes, list) else []
+        else:
+            show_scopes = []
         if not touched_paths:
-            touched_paths = re.findall(r"(?:^|\\n)\s*[AMDR]\s+([^\s\\'\"]+)", agent_block)
-        if not touched_paths:
-            errors.append(f"{fixtures_source}: agent fixture missing captured paths")
-        fixture_scopes = _extract_js_string_list(agent_block, "scope")
+            errors.append("site/try-fixtures.generated.json: agent-show fixture missing changed_paths")
         for path in touched_paths:
-            if fixture_scopes and not any(_glob_matches(path, glob) for glob in fixture_scopes):
+            if show_scopes and not any(_glob_matches(path, glob) for glob in show_scopes):
                 errors.append(
-                    f"{fixtures_source}: agent fixture touched path {path!r} is outside declared scope {fixture_scopes}"
+                    f"site/try-fixtures.generated.json: agent-show fixture scope {show_scopes} does not match touched path {path!r}"
                 )
-        diff_scope_match = re.search(r"scope:\s*([^\s),'\"]+)", agent_block)
+        diff_scope_match = re.search(r"scope:\s*([^\s),'\"]+)", str(agent_show_entry.get("diff", "")))
         if not diff_scope_match:
-            errors.append(f"{fixtures_source}: agent fixture diff missing scope glob")
+            errors.append("site/try-fixtures.generated.json: agent-show fixture diff missing scope glob")
         else:
             diff_glob = diff_scope_match.group(1)
             for path in touched_paths:
                 if not _glob_matches(path, diff_glob):
                     errors.append(
-                        f"{fixtures_source}: agent fixture diff scope {diff_glob!r} does not match touched path {path!r}"
+                        f"site/try-fixtures.generated.json: agent-show fixture diff scope {diff_glob!r} does not match touched path {path!r}"
                     )
-
-    agent_show_block = _extract_js_object(fixtures_block, r"""['"]agent-show['"]\s*:""")
-    if agent_show_block is not None:
-        show_scopes = _extract_js_string_list(agent_show_block, "scope")
-        for path in touched_paths or ["charts/Sales.tsx"]:
-            if show_scopes and not any(_glob_matches(path, glob) for glob in show_scopes):
-                errors.append(
-                    f"{fixtures_source}: agent-show fixture scope {show_scopes} does not match touched path {path!r}"
-                )
-
     try_parser = _TryCommandsParser()
     try_parser.feed(try_text)
     try_parser.close()
@@ -1922,91 +2026,22 @@ class _CliSandboxParityParser(HTMLParser):
             self.initial_json_parts.append(data)
 
 
-def _extract_cli_fixtures(site_js_path: Path) -> tuple[dict[str, Any] | None, list[str]]:
-    """Load `cliFixtures` from site/cli-fixtures.json when injected, or extract inline from site/site.js."""
-    site_js_text = site_js_path.read_text(encoding="utf-8")
-    fixtures_json_path = site_js_path.parent / "cli-fixtures.json"
-    if "/*__CLI_FIXTURES__*/ {}" in site_js_text and fixtures_json_path.is_file():
-        try:
-            parsed = json.loads(fixtures_json_path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError as exc:
-            return None, [f"site/cli-fixtures.json: invalid JSON ({exc})"]
-        if not isinstance(parsed, dict):
-            return None, ["site/cli-fixtures.json: cliFixtures must be an object"]
-        return parsed, []
-
-    node_extract = """
-import fs from 'node:fs';
-import vm from 'node:vm';
-
-const src = fs.readFileSync(process.argv[1], 'utf8');
-const marker = /const\\s+cliFixtures\\s*=\\s*\\{/.exec(src);
-if (!marker) {
-  console.error('Could not locate `const cliFixtures = {` in ' + process.argv[1]);
-  process.exit(2);
-}
-const start = marker.index + marker[0].length - 1;
-let depth = 0;
-let inSingle = false;
-let inDouble = false;
-let inTemplate = false;
-let escaped = false;
-let end = -1;
-for (let i = start; i < src.length; i++) {
-  const ch = src[i];
-  if (escaped) {
-    escaped = false;
-    continue;
-  }
-  if (ch === '\\\\' && (inSingle || inDouble || inTemplate)) {
-    escaped = true;
-    continue;
-  }
-  if (!inDouble && !inTemplate && ch === "'") {
-    inSingle = !inSingle;
-    continue;
-  }
-  if (!inSingle && !inTemplate && ch === '"') {
-    inDouble = !inDouble;
-    continue;
-  }
-  if (!inSingle && !inDouble && ch === '`') {
-    inTemplate = !inTemplate;
-    continue;
-  }
-  if (inSingle || inDouble || inTemplate) continue;
-  if (ch === '{') depth++;
-  else if (ch === '}') {
-    depth--;
-    if (depth === 0) {
-      end = i + 1;
-      break;
-    }
-  }
-}
-if (end === -1) {
-  console.error('Unterminated cliFixtures object literal in ' + process.argv[1]);
-  process.exit(3);
-}
-const objLiteral = src.slice(start, end);
-const fixtures = vm.runInNewContext('(' + objLiteral + ')');
-console.log(JSON.stringify(fixtures));
-"""
-    proc = subprocess.run(
-        ["node", "--input-type=module", "-e", node_extract, str(site_js_path)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout).strip()
-        return None, [f"site/site.js: failed to parse cliFixtures ({detail})"]
+def _load_try_fixtures(site_dir: Path) -> tuple[dict[str, Any] | None, list[str]]:
+    """Load generated `/try/` CLI fixtures and verify site/site.js injection placeholder."""
+    site_js_path = site_dir / "site.js"
+    fixtures_path = site_dir / "try-fixtures.generated.json"
+    if not site_js_path.is_file():
+        return None, ["missing site/site.js"]
+    if not fixtures_path.is_file():
+        return None, ["missing site/try-fixtures.generated.json"]
+    if "/*__TRY_CLI_FIXTURES__*/" not in site_js_path.read_text(encoding="utf-8"):
+        return None, ["site/site.js: missing /*__TRY_CLI_FIXTURES__*/ build-time injection marker"]
     try:
-        parsed = json.loads(proc.stdout)
+        parsed = json.loads(fixtures_path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
-        return None, [f"site/site.js: extracted cliFixtures is not valid JSON ({exc})"]
+        return None, [f"site/try-fixtures.generated.json: invalid JSON ({exc})"]
     if not isinstance(parsed, dict):
-        return None, ["site/site.js: cliFixtures must be an object"]
+        return None, ["site/try-fixtures.generated.json: top-level value must be an object"]
     return parsed, []
 
 
@@ -2033,28 +2068,43 @@ def _parse_clap_struct_flags(
     if not rust_file.is_file():
         return set(), [f"{rust_file}: missing Rust CLI source for fixture '{fixture_name}'"]
     text = rust_file.read_text(encoding="utf-8")
-    match = re.search(rf"\bpub\s+struct\s+{re.escape(struct_name)}\s*\{{", text)
+    match = re.search(rf"\b(?:pub(?:\([^)]*\))?\s+)?struct\s+{re.escape(struct_name)}\s*\{{", text)
     if not match:
         return set(), [
-            f"{rust_file}: could not find `pub struct {struct_name}` for fixture '{fixture_name}'"
+            f"{rust_file}: could not find `struct {struct_name}` for fixture '{fixture_name}'"
         ]
     body = _extract_rust_brace_block(text, match.end() - 1)
     if body is None:
         return set(), [
-            f"{rust_file}: unterminated `pub struct {struct_name}` for fixture '{fixture_name}'"
+            f"{rust_file}: unterminated `struct {struct_name}` for fixture '{fixture_name}'"
         ]
 
     flags: set[str] = {"--help", "-h"}
     pending_arg_attrs: list[str] = []
+    in_arg_attr = False
+    arg_buf: list[str] = []
     for raw_line in body.splitlines():
         line = raw_line.strip()
         if not line or line.startswith("//"):
             continue
-        arg_match = re.match(r"#\[arg\((.*)\)\]", line)
+        if in_arg_attr:
+            if line.endswith(")]"):
+                arg_buf.append(line[:-2])
+                pending_arg_attrs.append(" ".join(arg_buf))
+                arg_buf = []
+                in_arg_attr = False
+            else:
+                arg_buf.append(line)
+            continue
+        arg_match = re.match(r"#\[arg\((.*)\)\]$", line)
         if arg_match:
             pending_arg_attrs.append(arg_match.group(1))
             continue
-        field_match = re.match(r"pub\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*:", line)
+        if line.startswith("#[arg("):
+            in_arg_attr = True
+            arg_buf = [line[len("#[arg("):]]
+            continue
+        field_match = re.match(r"(?:pub(?:\([^)]*\))?\s+)?([a-zA-Z_][a-zA-Z0-9_]*)\s*:", line)
         if field_match:
             field_name = field_match.group(1)
             combined = ", ".join(pending_arg_attrs)
@@ -2086,14 +2136,11 @@ _LONG_FLAG_RE = re.compile(r"(?<![A-Za-z0-9_-])--[a-z][a-z0-9-]*\b")
 
 
 def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[str]:
-    """Validate site/try.html and site/site.js fixtures against Rust CLI source files."""
+    """Validate site/try.html and generated /try/ fixtures against Rust CLI source files."""
     errors: list[str] = []
     try_path = site_dir / "try.html"
-    site_js_path = site_dir / "site.js"
     if not try_path.is_file():
         return ["missing site/try.html"]
-    if not site_js_path.is_file():
-        return ["missing site/site.js"]
 
     # 1. Parse Rust CLI source metadata.
     json_rs = repo_root / "crates/pqvcs-cli-runtime/src/json.rs"
@@ -2130,6 +2177,13 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
                     f"{metadata_rs}: could not detect non-JSON commands in `supports_json`"
                 )
 
+    global_flags, global_errs = _parse_clap_struct_flags(
+        repo_root / "crates/pqvcs-cli/src/cli.rs",
+        "GlobalArgs",
+        "global",
+    )
+    errors.extend(global_errs)
+
     warrant_flags, warrant_errs = _parse_clap_struct_flags(
         repo_root / "crates/pqvcs-cli-proof/src/commands/proof_create.rs",
         "ProofWarrantArgs",
@@ -2160,7 +2214,12 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
         else:
             restore_default = default_match.group(1)
 
-    config_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/config.rs"
+    config_storage_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/config/storage.rs"
+    config_rs = (
+        config_storage_rs
+        if config_storage_rs.is_file()
+        else repo_root / "crates/pqvcs-cli-inspect/src/commands/config.rs"
+    )
     valid_config_keys: set[str] = set()
     if not config_rs.is_file():
         errors.append(f"{config_rs}: missing Rust CLI config source for fixture 'config'")
@@ -2199,13 +2258,13 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
                 f"{git_path}: expected `refs/ord/parked/` namespace definition for git-* fixtures"
             )
 
-    # 2. Parse site/try.html and site/cli-fixtures.json (or inline site/site.js).
+    # 2. Parse site/try.html and load site/try-fixtures.generated.json.
     try_html_text = try_path.read_text(encoding="utf-8")
     try_parser = _CliSandboxParityParser()
     try_parser.feed(try_html_text)
     try_parser.close()
 
-    fixtures, extract_errs = _extract_cli_fixtures(site_js_path)
+    fixtures, extract_errs = _load_try_fixtures(site_dir)
     errors.extend(extract_errs)
     if fixtures is None:
         return errors
@@ -2213,9 +2272,11 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
     # 3. Verify every data-cmd button has a matching fixture.
     for cmd in try_parser.buttons:
         if cmd not in fixtures:
-            errors.append(f"site/try.html: data-cmd={cmd!r} has no matching fixture in site/cli-fixtures.json")
+            errors.append(
+                f"site/try.html: data-cmd={cmd!r} has no matching fixture in site/try-fixtures.generated.json"
+            )
 
-    # 4. Validate initial JSON block in site/try.html.
+    # 4. Validate initial JSON block in site/try.html (or its build-time placeholder).
     initial_json_text = "".join(try_parser.initial_json_parts).strip()
     if not initial_json_text:
         errors.append("site/try.html: missing initial JSON block inside #cmd-json-output")
@@ -2226,7 +2287,7 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
             if isinstance(init_fx, dict):
                 initial_payload = init_fx.get("json")
             else:
-                errors.append("site/cli-fixtures.json: missing 'init' fixture for {{try_init_json}}")
+                errors.append("site/try.html: #cmd-json-output placeholder requires 'init' fixture")
         else:
             try:
                 initial_payload = json.loads(initial_json_text)
@@ -2251,59 +2312,66 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
                         f"expected {expected_schema!r}"
                     )
 
-    # 5. Validate every fixture in cliFixtures.
+    # 5. Validate every fixture in try-fixtures.generated.json.
     for cmd, fx in fixtures.items():
         if not isinstance(fx, dict):
-            errors.append(f"site/site.js: fixture '{cmd}' must be an object")
+            errors.append(f"site/try-fixtures.generated.json: fixture '{cmd}' must be an object")
             continue
 
         fx_json = fx.get("json")
-        if cmd in non_json_cmds:
+        btn = try_parser.buttons.get(cmd, {})
+        is_help_example = "--help" in btn.get("example", "").split()
+        if cmd in non_json_cmds or is_help_example:
             if fx_json is not None:
+                reason = "supports_json is false" if cmd in non_json_cmds else "example uses --help"
                 errors.append(
-                    f"site/site.js: fixture '{cmd}' must omit JSON envelope because supports_json is false"
+                    f"site/try-fixtures.generated.json: fixture '{cmd}' must omit JSON envelope because {reason}"
                 )
-            notice = fx.get("jsonNotice")
+            notice = fx.get("json_text")
             if not isinstance(notice, str) or not notice.strip():
                 errors.append(
-                    f"site/site.js: non-JSON fixture '{cmd}' missing plain-text jsonNotice"
+                    f"site/try-fixtures.generated.json: non-JSON fixture '{cmd}' missing plain-text json_text"
                 )
         else:
             if not isinstance(fx_json, dict):
-                errors.append(f"site/site.js: fixture '{cmd}' missing JSON envelope object")
+                errors.append(
+                    f"site/try-fixtures.generated.json: fixture '{cmd}' missing JSON envelope object"
+                )
             else:
                 if "schema_version" in fx_json:
                     errors.append(
-                        f"site/site.js: fixture '{cmd}' uses forbidden envelope key 'schema_version'"
+                        f"site/try-fixtures.generated.json: fixture '{cmd}' uses forbidden envelope key 'schema_version'"
                     )
                 if "result" in fx_json:
                     errors.append(
-                        f"site/site.js: fixture '{cmd}' uses forbidden envelope key 'result'"
+                        f"site/try-fixtures.generated.json: fixture '{cmd}' uses forbidden envelope key 'result'"
                     )
                 for required_key in ("schema", "command", "ok", "data"):
                     if required_key not in fx_json:
                         errors.append(
-                            f"site/site.js: fixture '{cmd}' missing required envelope key {required_key!r}"
+                            f"site/try-fixtures.generated.json: fixture '{cmd}' missing required envelope key {required_key!r}"
                         )
                 if expected_schema and fx_json.get("schema") != expected_schema:
                     errors.append(
-                        f"site/site.js: fixture '{cmd}' schema={fx_json.get('schema')!r}, "
+                        f"site/try-fixtures.generated.json: fixture '{cmd}' schema={fx_json.get('schema')!r}, "
                         f"expected {expected_schema!r}"
                     )
                 if not isinstance(fx_json.get("data"), dict):
-                    errors.append(f"site/site.js: fixture '{cmd}' envelope 'data' must be an object")
+                    errors.append(
+                        f"site/try-fixtures.generated.json: fixture '{cmd}' envelope 'data' must be an object"
+                    )
 
         # Validate refs/ord/ tokens in diff and json.
         texts_to_scan = [str(fx.get("diff", ""))]
         if fx_json is not None:
             texts_to_scan.append(json.dumps(fx_json))
-        if isinstance(fx.get("jsonNotice"), str):
-            texts_to_scan.append(fx["jsonNotice"])
+        if isinstance(fx.get("json_text"), str):
+            texts_to_scan.append(fx["json_text"])
         for blob in texts_to_scan:
             for ref in _ORD_REF_TOKEN_RE.findall(blob):
                 if not _VALID_PARKED_REF_RE.match(ref):
                     errors.append(
-                        f"site/site.js: fixture '{cmd}' uses invalid refs/ord/ namespace {ref!r} "
+                        f"site/try-fixtures.generated.json: fixture '{cmd}' uses invalid refs/ord/ namespace {ref!r} "
                         "(only refs/ord/parked/<branch>/<n> is valid)"
                     )
 
@@ -2327,49 +2395,63 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
         fx = fixtures.get(cmd)
         if isinstance(fx, dict):
             diff_text = str(fx.get("diff", ""))
+            valid_flags = allowed_flags | global_flags
             for flag in _LONG_FLAG_RE.findall(diff_text):
-                if flag not in allowed_flags:
+                if flag not in valid_flags:
                     errors.append(
-                        f"site/site.js: fixture '{cmd}' documents unsupported flag {flag!r} "
+                        f"site/try-fixtures.generated.json: fixture '{cmd}' documents unsupported flag {flag!r} "
                         f"(not in {struct_name})"
                     )
         btn = try_parser.buttons.get(cmd)
         if btn:
+            valid_flags = allowed_flags | global_flags
             for flag in _LONG_FLAG_RE.findall(btn.get("example", "")):
-                if flag not in allowed_flags:
+                if flag not in valid_flags:
                     errors.append(
                         f"site/try.html: button '{cmd}' data-example uses unsupported flag {flag!r} "
                         f"(not in {struct_name})"
                     )
 
-    # 7. Validate restore default_source against RestoreArgs.
+    # 7. Validate restore default `--from` revision against RestoreArgs.
     restore_fx = fixtures.get("restore")
-    if restore_default and isinstance(restore_fx, dict) and isinstance(restore_fx.get("json"), dict):
-        restore_data = restore_fx["json"].get("data")
-        if isinstance(restore_data, dict):
-            actual_default = restore_data.get("default_source")
+    if restore_default and isinstance(restore_fx, dict):
+        if isinstance(restore_fx.get("json"), dict) and isinstance(restore_fx["json"].get("data"), dict):
+            actual_default = restore_fx["json"]["data"].get("default_source")
             if actual_default != restore_default:
                 errors.append(
-                    f"site/site.js: fixture 'restore' default_source={actual_default!r}, "
+                    f"site/try-fixtures.generated.json: fixture 'restore' default_source={actual_default!r}, "
                     f"expected {restore_default!r}"
                 )
+        elif restore_default not in str(restore_fx.get("diff", "")):
+            errors.append(
+                f"site/try-fixtures.generated.json: fixture 'restore' diff missing default revision {restore_default!r}"
+            )
 
     # 8. Validate config fixture keys against ConfigKey::as_str.
     config_fx = fixtures.get("config")
+    config_meta_keys = {"entries", "scope"}
     if valid_config_keys and isinstance(config_fx, dict):
         if isinstance(config_fx.get("json"), dict) and isinstance(config_fx["json"].get("data"), dict):
-            for key in config_fx["json"]["data"]:
-                if key not in valid_config_keys:
+            config_data = config_fx["json"]["data"]
+            for key in config_data:
+                if key not in config_meta_keys and key not in valid_config_keys:
                     errors.append(
-                        f"site/site.js: fixture 'config' JSON uses unknown config key {key!r}"
+                        f"site/try-fixtures.generated.json: fixture 'config' JSON uses unknown config key {key!r}"
                     )
+            entries = config_data.get("entries")
+            if isinstance(entries, list):
+                for entry in entries:
+                    if isinstance(entry, dict) and "key" in entry and entry["key"] not in valid_config_keys:
+                        errors.append(
+                            f"site/try-fixtures.generated.json: fixture 'config' entries uses unknown config key {entry['key']!r}"
+                        )
         for line in str(config_fx.get("diff", "")).splitlines():
             kv_match = re.match(r"^\s*([A-Za-z0-9_.-]+)\s*=", line)
             if kv_match:
                 key = kv_match.group(1)
                 if key not in valid_config_keys:
                     errors.append(
-                        f"site/site.js: fixture 'config' diff uses unknown config key {key!r}"
+                        f"site/try-fixtures.generated.json: fixture 'config' diff uses unknown config key {key!r}"
                     )
 
     # 9. Validate version fixture payload fields against version.rs.
@@ -2381,11 +2463,11 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
             extra = sorted(actual_fields - expected_version_fields)
             if missing:
                 errors.append(
-                    f"site/site.js: fixture 'version' missing version.rs fields: {', '.join(missing)}"
+                    f"site/try-fixtures.generated.json: fixture 'version' missing version.rs fields: {', '.join(missing)}"
                 )
             if extra:
                 errors.append(
-                    f"site/site.js: fixture 'version' has fabricated fields not in version.rs: {', '.join(extra)}"
+                    f"site/try-fixtures.generated.json: fixture 'version' has fabricated fields not in version.rs: {', '.join(extra)}"
                 )
 
     return errors
@@ -2530,6 +2612,7 @@ def run_audit(
         "docs_links": audit_docs_links(site_dir, summary_md),
         "mobile_css": audit_mobile_css(site_dir),
         "tablist_aria": audit_tablist_aria(site_dir),
+        "try_fixtures": audit_try_fixtures(site_dir),
         "copy_and_snippets": audit_copy_and_snippets(site_dir),
         "control_states": audit_control_states_completeness(site_dir),
         "try_cli_sandbox": audit_try_cli_sandbox(site_dir, repo_root),
