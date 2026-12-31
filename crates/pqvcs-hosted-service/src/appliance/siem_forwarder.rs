@@ -863,7 +863,7 @@ fn append_dead_letter_record(
     }
     let entry = json!({
         "schema": SIEM_DEAD_LETTER_SCHEMA,
-        "timestamp_ms": current_unix_ms(),
+        "timestamp_ms": crate::license::current_time_ms(),
         "reason": reason,
         "http_status": http_status,
         "attempts": attempts,
@@ -892,7 +892,7 @@ fn emit_stderr_log(
     error: &str,
 ) {
     let entry = json!({
-        "timestamp_ms": current_unix_ms(),
+        "timestamp_ms": crate::license::current_time_ms(),
         "level": level,
         "component": "siem_forwarder",
         "event": event,
@@ -915,13 +915,6 @@ fn resolve_host_label() -> String {
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| DEFAULT_SIEM_HOST.to_owned())
-}
-
-fn current_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
 }
 
 fn current_unix_secs_f64() -> f64 {

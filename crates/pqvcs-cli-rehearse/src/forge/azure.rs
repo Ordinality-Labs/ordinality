@@ -1,5 +1,7 @@
 //! Azure DevOps Repos forge adapter backed by the `az` CLI (`ORD_AZ`).
 
+use std::path::Path;
+
 use crate::error::CliError;
 use crate::forge::azure_api::{
     build_create_thread_args, build_log_content_args, build_logs_list_args, build_policy_list_args,
@@ -32,17 +34,15 @@ pub(crate) struct AzureDevOpsAdapter;
 
 impl AzureDevOpsAdapter {
     fn run(&self, args: &[String]) -> Result<String, CliError> {
-        const SPEC: crate::forge::runner::ForgeCommandSpec<'static> =
-            crate::forge::runner::ForgeCommandSpec {
-                tool: "az",
-                env_var: AZ_ENV,
-                default_exe: "az",
-                extra_env: &[
-                    ("AZURE_CORE_NO_COLOR", "1"),
-                    ("AZURE_CORE_ONLY_SHOW_ERRORS", "true"),
-                ],
-            };
-        crate::forge::runner::run_forge_command(&SPEC, args)
+        self.run_in_dir(args, None)
+    }
+
+    fn run_in_dir(&self, args: &[String], working_dir: Option<&Path>) -> Result<String, CliError> {
+        crate::forge::runner::run_forge_command_in_dir(
+            &crate::forge::runner::AZ_SPEC,
+            args,
+            working_dir,
+        )
     }
 }
 
@@ -132,11 +132,16 @@ impl ForgeAdapter for AzureDevOpsAdapter {
         parse_az_iteration_changes_to_diff(&changes_stdout)
     }
 
-    fn checkout(&self, target: &ForgeTarget, number: u64) -> Result<(), CliError> {
+    fn checkout(
+        &self,
+        target: &ForgeTarget,
+        number: u64,
+        working_dir: Option<&Path>,
+    ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(number)?;
         let args = build_checkout_args(target, number)?;
-        let _ = self.run(&args)?;
+        let _ = self.run_in_dir(&args, working_dir)?;
         Ok(())
     }
 
