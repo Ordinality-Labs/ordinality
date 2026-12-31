@@ -7,6 +7,8 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+mod common;
+
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ord_tui::app::{App, PaneFocus, Tab, TabLoadState};
 use ord_tui::client::OrdClient;
@@ -40,6 +42,9 @@ fn ord_binary() -> PathBuf {
 }
 
 fn run_ord(ord: &Path, dir: &Path, key_dir: &Path, args: &[&str]) {
+    if args.first() == Some(&"agent") {
+        common::ensure_ci_linux_userns_for_agent();
+    }
     let out = Command::new(ord)
         .current_dir(dir)
         .env("ORD_KEY_DIR", key_dir)
@@ -126,23 +131,7 @@ fn workspaces_tab_loads_status_streams_watch_events_and_renders_cleanly() {
     assert!(app.watch_filter_selected);
 
     // Start a real short-lived background agent run in worker-a and restart live watch.
-    #[cfg(target_os = "linux")]
-    if std::env::var_os("CI").is_some()
-        && fs::read_to_string("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
-            .ok()
-            .is_some_and(|v| v.trim() != "0")
-    {
-        let _ = Command::new("sudo")
-            .args([
-                "-n",
-                "sysctl",
-                "-w",
-                "kernel.apparmor_restrict_unprivileged_userns=0",
-            ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
+    common::ensure_ci_linux_userns_for_agent();
     let stop_file = base.join("stop-agent");
     let ready_file = base.join("ready-agent");
     let script = format!(
