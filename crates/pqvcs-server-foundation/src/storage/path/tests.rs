@@ -1,0 +1,267 @@
+use super::StoragePath;
+use crate::storage::{MAX_STORAGE_PATH_BYTES, MAX_STORAGE_SEGMENTS, MAX_STORAGE_SEGMENT_BYTES};
+use pqvcs_server_error::error::{DomainError, RefusalReason};
+use std::cmp::Ordering;
+use std::sync::Arc;
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct ReferenceStoragePath {
+    segments: Vec<Vec<u8>>,
+    encoded_len: usize,
+}
+
+impl ReferenceStoragePath {
+    fn root() -> Self {
+        Self {
+            segments: Vec::new(),
+            encoded_len: 0,
+        }
+    }
+
+    fn parse(bytes: &[u8]) -> Result<Self, DomainError> {
+        if bytes.is_empty() {
+            return Ok(Self::root());
+        }
+        if bytes.len() > MAX_STORAGE_PATH_BYTES {
+            return Err(DomainError::refused(RefusalReason::InvalidStoragePath));
+        }
+        let mut segments = Vec::new();
+        for segment in bytes.split(|byte| *byte == b'/') {
+            if segment.is_empty()
+                || segment == b"."
+                || segment == b".."
+                || segment.len() > MAX_STORAGE_SEGMENT_BYTES
+                || segment
+                    .iter()
+                    .any(|byte| *byte == b'\\' || *byte == 0 || *byte < 0x20)
+            {
+                return Err(DomainError::refused(RefusalReason::InvalidStoragePath));
+            }
+            segments.push(segment.to_vec());
+            if segments.len() > MAX_STORAGE_SEGMENTS {
+                return Err(DomainError::refused(RefusalReason::InvalidStoragePath));
+            }
+        }
+        Ok(Self::from_valid_segments(segments))
+    }
+
+    fn from_valid_segments(segments: Vec<Vec<u8>>) -> Self {
+        let segment_bytes = segments
+            .iter()
+            .fold(0usize, |total, segment| total.saturating_add(segment.len()));
+        let separators = segments.len().saturating_sub(1);
+        Self {
+            segments,
+            encoded_len: segment_bytes.saturating_add(separators),
+        }
+    }
+
+    fn is_root(&self) -> bool {
+        self.segments.is_empty()
+    }
+
+    fn segments(&self) -> Vec<&[u8]> {
+        self.segments.iter().map(Vec::as_slice).collect()
+    }
+
+    fn encoded_len(&self) -> usize {
+        self.encoded_len
+    }
+
+    fn parent(&self) -> Self {
+        let mut segments = self.segments.clone();
+        segments.pop();
+        Self::from_valid_segments(segments)
+    }
+
+    fn starts_with(&self, prefix: &Self) -> bool {
+        self.segments.starts_with(&prefix.segments)
+    }
+
+    fn as_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.encoded_len);
+        for (index, segment) in self.segments.iter().enumerate() {
+            if index != 0 {
+                out.push(b'/');
+            }
+            out.extend_from_slice(segment);
+        }
+        out
+    }
+}
+
+#[test]
+fn storage_path_matches_reference_vec_model_across_operations_and_ordering() {
+    let inputs: &[&[u8]] = &[
+        b"",
+        b"a",
+        b"a ",
+        b"a-",
+        b"a/b",
+        b"a/c",
+        b"a-b",
+        b"a-b/c",
+        b"a /a",
+        b"a/z",
+        b"a/b/c",
+        b"a/b/c/d",
+        b"a/bc",
+        b"aa/b",
+        b"unpublished/ledger",
+        b"unpublished/ledger/0000000000000000",
+        b"unpublished/ledger2/0000000000000000",
+        b"high/\x7f/\x80/\xff",
+    ];
+
+    let mut actual_paths = vec![StoragePath::root()];
+    let mut ref_paths = vec![ReferenceStoragePath::root()];
+
+    for raw in inputs {
+        let actual = StoragePath::parse(raw).unwrap();
+        let expected = ReferenceStoragePath::parse(raw).unwrap();
+        assert_eq!(actual.is_root(), expected.is_root());
+        assert_eq!(actual.encoded_len(), expected.encoded_len());
+        assert_eq!(actual.segments().collect::<Vec<_>>(), expected.segments());
+        assert_eq!(actual.as_bytes(), expected.as_bytes());
+        actual_paths.push(actual.clone());
+        ref_paths.push(expected.clone());
+
+        // Exercise repeated parent() derivation all the way to root.
+        let mut cur_actual = actual;
+        let mut cur_expected = expected;
+        for _ in 0..=4 {
+            cur_actual = cur_actual.parent();
+            cur_expected = cur_expected.parent();
+            assert_eq!(cur_actual.is_root(), cur_expected.is_root());
+            assert_eq!(cur_actual.encoded_len(), cur_expected.encoded_len());
+            assert_eq!(
+                cur_actual.segments().collect::<Vec<_>>(),
+                cur_expected.segments()
+            );
+            assert_eq!(cur_actual.as_bytes(), cur_expected.as_bytes());
+            actual_paths.push(cur_actual.clone());
+            ref_paths.push(cur_expected.clone());
+        }
+    }
+
+    // Verify pairwise Eq, Ord, and starts_with against the reference model,
+    // including parent-derived paths vs freshly parsed paths.
+    for (a_actual, a_ref) in actual_paths.iter().zip(ref_paths.iter()) {
+        for (b_actual, b_ref) in actual_paths.iter().zip(ref_paths.iter()) {
+            assert_eq!(a_actual == b_actual, a_ref == b_ref);
+            assert_eq!(a_actual.cmp(b_actual), a_ref.cmp(b_ref));
+            assert_eq!(a_actual.partial_cmp(b_actual), a_ref.partial_cmp(b_ref));
+            assert_eq!(
+                a_actual.starts_with(b_actual),
+                a_ref.starts_with(b_ref),
+                "starts_with mismatch for {:?} vs {:?}",
+                a_actual.as_bytes(),
+                b_actual.as_bytes()
+            );
+        }
+    }
+
+    // Explicit prefix-collision ordering checks: 0x00 < 0x20 < b'-' (0x2D) < b'/' (0x2F).
+    let a_slash_c = StoragePath::parse(b"a/c").unwrap();
+    let a_dash_b_slash_c = StoragePath::parse(b"a-b/c").unwrap();
+    assert!(a_slash_c < a_dash_b_slash_c);
+
+    let a_slash_z = StoragePath::parse(b"a/z").unwrap();
+    let a_space_slash_a = StoragePath::parse(b"a /a").unwrap();
+    assert!(a_slash_z < a_space_slash_a);
+}
+
+#[test]
+fn storage_path_parent_equality_sharing_and_validation_bounds() {
+    let deep = StoragePath::parse(b"alpha/beta/gamma").unwrap();
+    let parent_derived = deep.parent();
+    let parent_parsed = StoragePath::parse(b"alpha/beta").unwrap();
+
+    // Parent-derived and freshly parsed paths are equal, order identically, and format identically.
+    assert_eq!(parent_derived, parent_parsed);
+    assert_eq!(parent_derived.cmp(&parent_parsed), Ordering::Equal);
+    assert_eq!(
+        format!("{parent_derived:?}"),
+        format!("{parent_parsed:?}"),
+        "Debug output must depend only on active_bytes"
+    );
+    assert!(Arc::ptr_eq(&deep.bytes, &parent_derived.bytes));
+    assert!(Arc::ptr_eq(&deep.bytes, &deep.clone().bytes));
+
+    // Walking parent() to root drops the child buffer and reuses the shared empty root buffer.
+    let single = parent_derived.parent();
+    assert_eq!(single, StoragePath::parse(b"alpha").unwrap());
+    assert!(Arc::ptr_eq(&deep.bytes, &single.bytes));
+    let root_from_parent = single.parent();
+    assert!(root_from_parent.is_root());
+    assert_eq!(root_from_parent, StoragePath::root());
+    assert_eq!(root_from_parent.segments().count(), 0);
+    assert!(Arc::ptr_eq(
+        &root_from_parent.bytes,
+        &StoragePath::root().bytes
+    ));
+
+    // Validation boundaries and rejections match the reference model.
+    let max_seg = vec![b'x'; MAX_STORAGE_SEGMENT_BYTES];
+    assert!(StoragePath::parse(&max_seg).is_ok());
+    let over_seg = vec![b'x'; MAX_STORAGE_SEGMENT_BYTES + 1];
+    assert_eq!(
+        StoragePath::parse(&over_seg),
+        Err(DomainError::refused(RefusalReason::InvalidStoragePath))
+    );
+
+    let max_segs: Vec<u8> = std::iter::repeat_n("a", MAX_STORAGE_SEGMENTS)
+        .collect::<Vec<_>>()
+        .join("/")
+        .into_bytes();
+    assert_eq!(
+        StoragePath::parse(&max_segs).unwrap().segments().count(),
+        MAX_STORAGE_SEGMENTS
+    );
+    let over_segs: Vec<u8> = std::iter::repeat_n("a", MAX_STORAGE_SEGMENTS + 1)
+        .collect::<Vec<_>>()
+        .join("/")
+        .into_bytes();
+    assert_eq!(
+        StoragePath::parse(&over_segs),
+        Err(DomainError::refused(RefusalReason::InvalidStoragePath))
+    );
+
+    // Build a valid path of exact MAX_STORAGE_PATH_BYTES (128 + 7 * 127 + 7 slashes = 1024).
+    let mut exact_max = Vec::with_capacity(MAX_STORAGE_PATH_BYTES);
+    for i in 0..8 {
+        if i > 0 {
+            exact_max.push(b'/');
+        }
+        let seg_len = if i == 0 { 128 } else { 127 };
+        exact_max.extend(std::iter::repeat_n(b'k', seg_len));
+    }
+    assert_eq!(exact_max.len(), MAX_STORAGE_PATH_BYTES);
+    assert_eq!(
+        StoragePath::parse(&exact_max).unwrap().encoded_len(),
+        MAX_STORAGE_PATH_BYTES
+    );
+
+    let mut over_max = exact_max;
+    over_max.push(b'k');
+    assert_eq!(
+        StoragePath::parse(&over_max),
+        Err(DomainError::refused(RefusalReason::InvalidStoragePath))
+    );
+
+    let invalid_inputs: &[&[u8]] = &[
+        b"/", b"/a", b"a/", b"a//b", b".", b"..", b"a/./b", b"a/../b", b"a\\b", b"a\0b", b"a\x1fb",
+        b"\x01",
+    ];
+    for raw in invalid_inputs {
+        assert_eq!(
+            StoragePath::parse(raw),
+            Err(DomainError::refused(RefusalReason::InvalidStoragePath)),
+            "expected invalid input {raw:?} to be rejected"
+        );
+        assert_eq!(
+            ReferenceStoragePath::parse(raw),
+            Err(DomainError::refused(RefusalReason::InvalidStoragePath))
+        );
+    }
+}
