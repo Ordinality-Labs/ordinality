@@ -9,13 +9,58 @@ use super::conditional::{read_repo_remote_urls, repo_root_from_dir};
 use super::fix;
 use super::{
     global_preferences_path, local_preferences_path, read_local_preferences_if_exists,
-    read_preferences_if_exists, ConditionalBlock, FixToolConfig, LayeredPreferences, PrefKey,
-    PrefScope, Preferences, ScopeCondition,
+    read_preferences_if_exists, validate_agent_pref_value, validate_fix_pref_value,
+    validate_raw_value, ConditionalBlock, FixToolConfig, PrefKey, PrefScope, Preferences,
+    ScopeCondition,
 };
 use crate::error::CliError;
 use crate::repo::bad;
 
 impl Preferences {
+    /// An empty preference set.
+    pub fn new() -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            conditionals: Vec::new(),
+        }
+    }
+
+    /// Whether no top-level or conditional preference entries are set.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty() && self.conditionals.is_empty()
+    }
+
+    /// Looks up `key` in the top-level layer.
+    pub fn get(&self, key: &PrefKey) -> Option<&str> {
+        self.entries.get(key).map(String::as_str)
+    }
+
+    /// Inserts or updates `key` with `value` in the top-level layer after raw
+    /// and domain validation.
+    pub fn set(&mut self, key: PrefKey, value: String) -> Result<(), CliError> {
+        let key_str = key.as_key_string();
+        validate_raw_value(&key_str, &value)?;
+        validate_agent_pref_value(&key, &value)?;
+        validate_fix_pref_value(&key, &value)?;
+        self.entries.insert(key, value);
+        Ok(())
+    }
+
+    /// Removes `key` from the top-level layer, returning its previous value if present.
+    pub fn unset(&mut self, key: &PrefKey) -> Option<String> {
+        self.entries.remove(key)
+    }
+
+    /// Iterates over all top-level entries in deterministic sorted order.
+    pub fn iter(&self) -> impl Iterator<Item = (&PrefKey, &str)> {
+        self.entries.iter().map(|(k, v)| (k, v.as_str()))
+    }
+
+    /// Conditional `[when.*]` blocks in file order.
+    pub fn conditionals(&self) -> &[ConditionalBlock] {
+        &self.conditionals
+    }
+
     /// Renders top-level entries in deterministic sorted `key = value\n` format,
     /// followed by any conditional `[when.*]` blocks in file order.
     pub fn render(&self) -> String {
@@ -40,6 +85,52 @@ impl Preferences {
             }
         }
         out
+    }
+
+    /// Strictly parses UTF-8 preference file bytes without panicking.
+    pub fn parse(bytes: &[u8]) -> Result<Self, CliError> {
+        let Ok(text) = std::str::from_utf8(bytes) else {
+            return Err(bad("preferences", "not UTF-8"));
+        };
+        if text.is_empty() {
+            return Ok(Self::new());
+        }
+        let body = text.strip_suffix('\n').unwrap_or(text);
+        let mut entries = BTreeMap::new();
+        let mut conditionals: Vec<ConditionalBlock> = Vec::new();
+        for raw_line in body.split('\n') {
+            let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            if trimmed.starts_with('[') {
+                let condition = ScopeCondition::parse_header(trimmed)?;
+                conditionals.push(ConditionalBlock::new(condition));
+                continue;
+            }
+            let Some((raw_key, value)) = line.split_once(" = ") else {
+                return Err(bad(line, "expected 'key = value'"));
+            };
+            let key = PrefKey::parse(raw_key).map_err(|err| match err {
+                CliError::ConfigUnknownKey(unknown) => bad(&unknown, "unknown preference key"),
+                other => other,
+            })?;
+            validate_raw_value(raw_key, value)?;
+            validate_agent_pref_value(&key, value)?;
+            validate_fix_pref_value(&key, value)?;
+            if let Some(active) = conditionals.last_mut() {
+                if active.insert_parsed(key, value.to_owned()).is_some() {
+                    return Err(bad(raw_key, "duplicate key"));
+                }
+            } else if entries.insert(key, value.to_owned()).is_some() {
+                return Err(bad(raw_key, "duplicate key"));
+            }
+        }
+        Ok(Self {
+            entries,
+            conditionals,
+        })
     }
 
     /// Strictly parses repository-local preferences bytes, rejecting any
@@ -120,6 +211,14 @@ impl Preferences {
             .retain(|b| b.condition() != condition || !b.is_empty());
         removed
     }
+}
+
+/// Merged view of user-global, matching conditional, and repository-local preferences.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LayeredPreferences {
+    pub(super) global: Preferences,
+    pub(super) matching_conditionals: Vec<ConditionalBlock>,
+    pub(super) local: Preferences,
 }
 
 impl LayeredPreferences {
