@@ -247,6 +247,31 @@ fn base_tree_stats_round_trip_and_journal_replay_and_legacy_decode() {
     assert_eq!(after_rec, loaded2);
     assert_eq!(after_rec.base_tree, Some(tree2));
     assert_eq!(after_rec.base_tree_stats, Some(stats2));
+
+    // Journal Records frame with upper-bound (non-exact max_depth) base_tree_stats.
+    let tree3 = id(33);
+    let stats3 =
+        crate::wc::tree::TreeStats::from_verified_parts_with_exact(124, 2_530, 4, false).unwrap();
+    let mut loaded3 = after_rec;
+    let rec_delta_upper = WcStateDelta::Records {
+        written_ms: 12_000,
+        upserts: Vec::new(),
+        deletes: vec![b"dir/file_0001.txt".to_vec()],
+        base_tree: Some(tree3.clone()),
+        summary_flags: 0,
+        base_tree_stats: Some(stats3),
+    };
+    loaded3.written_ms = 12_000;
+    loaded3.records.remove(b"dir/file_0001.txt".as_slice());
+    loaded3.set_base_tree_with_stats(Some(tree3.clone()), 0, Some(stats3));
+    loaded3
+        .save_with_delta_to(&dir.0, Some(&rec_delta_upper))
+        .unwrap();
+    let after_upper = WcState::load_from(&base_path).unwrap();
+    assert_eq!(after_upper, loaded3);
+    assert_eq!(after_upper.base_tree, Some(tree3));
+    assert_eq!(after_upper.base_tree_stats, Some(stats3));
+    assert!(!after_upper.base_tree_stats.unwrap().max_depth_exact());
 }
 
 #[test]

@@ -390,8 +390,8 @@
       "path": "docs/format-spec/01-encoding.md",
       "role": "kernel-contract",
       "required": true,
-      "bytes": 15512,
-      "sha384": "sha384:33f6273cdaef3128bd71212e78a5e8babb8730f79f7f4299a65fd3fee8955c3b170f702ce28ffe54f7f8d78a639e8620",
+      "bytes": 15688,
+      "sha384": "sha384:20df80f912875c4f91559a948cf5857927c06d259c51a9e824cafe6deb6ddb26315c73cc7350f37ed5ea3ac1288a4a48",
       "notes": "canonical encoding and domain-tag rules"
     },
     {
@@ -453,8 +453,8 @@
       "path": "docs/m2/format.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 90561,
-      "sha384": "sha384:ec265f39d7ab8b21ebdbd0716d016693897af434d7ce8edf4d83fc7dc093613795e882b5d48e6531c3f9bf59360b2d6d",
+      "bytes": 99739,
+      "sha384": "sha384:e2c764b2869e0f1ebd17a27a07a22238b3d951de89eceae1b3a8663325608c48e2d99623d283b915ab571b45245af028",
       "notes": "M2 local daily-driver formats"
     },
     {
@@ -462,8 +462,8 @@
       "path": "docs/onramp/format.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 51207,
-      "sha384": "sha384:75867a284e5d5857cae875495f33f2297a4d0a4b859437d01219711aa736c6aa13e3530206229dad95dfa3c393a77595",
+      "bytes": 63136,
+      "sha384": "sha384:677c2f38843db5d4e56b72d6920edc403e53dfd7d27b13cdba5aedd15099aa7e1c416f3a0960505d567a09d4858ea6c0",
       "notes": "signing on-ramp formats"
     },
     {

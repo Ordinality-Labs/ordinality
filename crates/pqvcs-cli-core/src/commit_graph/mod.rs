@@ -15,6 +15,7 @@
 //! [`Change`] objects.
 
 mod codec;
+mod lca;
 mod reachability;
 #[cfg(test)]
 mod reachability_tests;
