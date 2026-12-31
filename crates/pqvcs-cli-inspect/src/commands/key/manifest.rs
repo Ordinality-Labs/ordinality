@@ -10,7 +10,6 @@ use pqvcs_kernel::crypto::{KeyId, PublicKey};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::PublicKeyFile;
 
-use super::manifest_format::{ManifestEntry, ManifestPublicKey, ManifestStatus, TrustManifest};
 use super::{
     list_repo_signer_ids, load_active_device_public_key, resolve_key_id_with, write_stdout_bytes,
 };
@@ -21,6 +20,9 @@ use crate::error::CliError;
 use crate::keys::{ensure_signer_file, read_signer, signer_path};
 use crate::repo::LockMode;
 use crate::trust::{global_store_path, local_store_path, validate_label, ScopeStore, TrustStore};
+use pqvcs_cli_runtime::trust_manifest::{
+    ManifestEntry, ManifestPublicKey, ManifestStatus, TrustManifest,
+};
 
 /// Arguments of `ord key export-manifest`.
 #[derive(Debug, Args)]
