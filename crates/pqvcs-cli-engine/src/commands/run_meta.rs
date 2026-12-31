@@ -1,4 +1,4 @@
-//! Local per-run metadata (`ord/run-meta/v1..v5`) and read-only active-lock
+//! Local per-run metadata (`ord/run-meta/v1..v7`) and read-only active-lock
 //! probing under `.ord/runs/<run_id>/`.
 //!
 //! Stores the optional human-readable task label (`-m` / `--message`), the
@@ -38,6 +38,11 @@ const METADATA_MAGIC_V5: &[u8] = b"ord/run-meta/v5\0";
 /// Magic header and version tag for v6 local run metadata (includes optional blast-radius budget caps).
 const METADATA_MAGIC_V6: &[u8] = b"ord/run-meta/v6\0";
 
+/// Magic header and version tag for v7 local run metadata (includes OS sandbox mode, backend, and network policy).
+const METADATA_MAGIC_V7: &[u8] = b"ord/run-meta/v7\0";
+
+/// Maximum UTF-8 byte length allowed for a sandbox metadata token stored in local run metadata.
+const MAX_SANDBOX_TOKEN_BYTES: usize = 64;
 /// Maximum UTF-8 byte length allowed for `ord agent -m / --message`.
 pub const MAX_RUN_MESSAGE_BYTES: usize = 4_096;
 
@@ -75,6 +80,12 @@ pub struct RunMetadata {
     pub max_lines: Option<u64>,
     /// Configured maximum diff byte-size budget for this run (recorded in v6).
     pub max_bytes: Option<u64>,
+    /// Effective OS sandbox mode (`strict`, `workspace`, or `off`; recorded in v7).
+    pub sandbox_mode: Option<String>,
+    /// Active OS sandbox backend name (e.g. `linux-landlock-userns`, `macos-seatbelt`, `windows-appcontainer`, `none`; recorded in v7).
+    pub sandbox_backend: Option<String>,
+    /// Effective outbound network policy (`off`, `allowlist`, or `host`; recorded in v7).
+    pub network_policy: Option<String>,
 }
 
 /// Path to `.ord/runs/<run_id>/metadata`.
@@ -151,7 +162,7 @@ pub fn read_run_metadata(repo: &Repo, run: &[u8]) -> RunMetadata {
     decode_run_metadata(&bytes).unwrap_or_default()
 }
 
-/// Encodes [`RunMetadata`] into the bounded `ord/run-meta/v1..v5` binary format.
+/// Encodes [`RunMetadata`] into the bounded `ord/run-meta/v1..v7` binary format.
 ///
 /// If a command invocation has very large arguments that would exceed
 /// [`MAX_METADATA_FILE_BYTES`], trailing arguments are truncated cleanly so
@@ -161,9 +172,24 @@ pub fn encode_run_metadata(meta: &RunMetadata) -> Vec<u8> {
         .workspace_name
         .as_deref()
         .map(|ws| truncate_utf8_bytes(ws, MAX_WORKSPACE_NAME_BYTES));
+    let sb_mode = meta
+        .sandbox_mode
+        .as_deref()
+        .map(|s| truncate_utf8_bytes(s, MAX_SANDBOX_TOKEN_BYTES));
+    let sb_backend = meta
+        .sandbox_backend
+        .as_deref()
+        .map(|s| truncate_utf8_bytes(s, MAX_SANDBOX_TOKEN_BYTES));
+    let net_policy = meta
+        .network_policy
+        .as_deref()
+        .map(|s| truncate_utf8_bytes(s, MAX_SANDBOX_TOKEN_BYTES));
+    let has_v7 = sb_mode.is_some() || sb_backend.is_some() || net_policy.is_some();
     let has_budget =
         meta.max_files.is_some() || meta.max_lines.is_some() || meta.max_bytes.is_some();
-    let version: u8 = if has_budget {
+    let version: u8 = if has_v7 {
+        7
+    } else if has_budget {
         6
     } else if meta.ephemeral_workspace {
         5
@@ -179,6 +205,7 @@ pub fn encode_run_metadata(meta: &RunMetadata) -> Vec<u8> {
 
     let mut out = Vec::with_capacity(128);
     out.extend_from_slice(match version {
+        7 => METADATA_MAGIC_V7,
         6 => METADATA_MAGIC_V6,
         5 => METADATA_MAGIC_V5,
         4 => METADATA_MAGIC_V4,
@@ -190,12 +217,25 @@ pub fn encode_run_metadata(meta: &RunMetadata) -> Vec<u8> {
     // Reserve space for trailing exit_code (5 bytes), optional v2 timeout fields
     // (1 + 1 + 8 = 10 bytes), optional v3 workspace_name (1 byte tag + optional 4 + len bytes),
     // optional v4 discarded marker (1 byte), optional v5 ephemeral_workspace flag (1 byte),
-    // and optional v6 blast-radius budget caps (3 * (1 + 8) = 27 bytes max).
+    // optional v6 blast-radius budget caps (3 * (1 + 8) = 27 bytes max),
+    // and optional v7 sandbox fields.
     let ws_reserve = match ws_slice {
         Some(ws) => 1usize.saturating_add(4).saturating_add(ws.len()),
         None => 1,
     };
+    let opt_str_reserve = |s: Option<&str>| match s {
+        Some(v) => 1usize.saturating_add(4).saturating_add(v.len()),
+        None => 1,
+    };
+    let v7_reserve = opt_str_reserve(sb_mode)
+        .saturating_add(opt_str_reserve(sb_backend))
+        .saturating_add(opt_str_reserve(net_policy));
     let trailing_reserve: usize = match version {
+        7 => 15usize
+            .saturating_add(ws_reserve)
+            .saturating_add(2)
+            .saturating_add(27)
+            .saturating_add(v7_reserve),
         6 => 15usize
             .saturating_add(ws_reserve)
             .saturating_add(2)
@@ -303,16 +343,32 @@ pub fn encode_run_metadata(meta: &RunMetadata) -> Vec<u8> {
         }
     }
 
+    if version >= 7 {
+        for field in [sb_mode, sb_backend, net_policy] {
+            match field {
+                Some(val) => {
+                    out.push(1);
+                    let len = u32::try_from(val.len()).unwrap_or(u32::MAX);
+                    out.extend_from_slice(&len.to_be_bytes());
+                    out.extend_from_slice(val.as_bytes());
+                }
+                None => out.push(0),
+            }
+        }
+    }
+
     out
 }
 
-/// Decodes bytes produced by [`encode_run_metadata`] (v1..v6),
+/// Decodes bytes produced by [`encode_run_metadata`] (v1..v7),
 /// rejecting any malformed, truncated, oversized, or trailing-garbage input.
 pub fn decode_run_metadata(bytes: &[u8]) -> Option<RunMetadata> {
     if bytes.len() > MAX_METADATA_FILE_BYTES {
         return None;
     }
-    let (mut rest, version) = if let Some(tail) = bytes.strip_prefix(METADATA_MAGIC_V6) {
+    let (mut rest, version) = if let Some(tail) = bytes.strip_prefix(METADATA_MAGIC_V7) {
+        (tail, 7u8)
+    } else if let Some(tail) = bytes.strip_prefix(METADATA_MAGIC_V6) {
         (tail, 6u8)
     } else if let Some(tail) = bytes.strip_prefix(METADATA_MAGIC_V5) {
         (tail, 5u8)
@@ -434,6 +490,15 @@ pub fn decode_run_metadata(bytes: &[u8]) -> Option<RunMetadata> {
         (None, None, None)
     };
 
+    let (sandbox_mode, sandbox_backend, network_policy) = if version >= 7 {
+        let mode = take_opt_token(&mut rest)?;
+        let backend = take_opt_token(&mut rest)?;
+        let network = take_opt_token(&mut rest)?;
+        (mode, backend, network)
+    } else {
+        (None, None, None)
+    };
+
     if !rest.is_empty() {
         return None;
     }
@@ -450,7 +515,25 @@ pub fn decode_run_metadata(bytes: &[u8]) -> Option<RunMetadata> {
         max_files,
         max_lines,
         max_bytes,
+        sandbox_mode,
+        sandbox_backend,
+        network_policy,
     })
+}
+
+fn take_opt_token(rest: &mut &[u8]) -> Option<Option<String>> {
+    match take_u8(rest)? {
+        0 => Some(None),
+        1 => {
+            let len = usize::try_from(take_u32(rest)?).ok()?;
+            if len > MAX_SANDBOX_TOKEN_BYTES {
+                return None;
+            }
+            let raw = take_bytes(rest, len)?;
+            Some(Some(std::str::from_utf8(raw).ok()?.to_owned()))
+        }
+        _ => None,
+    }
 }
 
 fn take_u8(rest: &mut &[u8]) -> Option<u8> {
