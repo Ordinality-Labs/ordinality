@@ -433,7 +433,7 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
             self.assertIn(needle, text)
         self.assertNotIn("cron: '37 6 * * 1'", text)
         self.assertNotIn("MAX_RUNS: ${{ inputs.max_runs || '8' }}", text)
-        for job_name in ("refresh", "refresh_linux"):
+        for job_name in ("refresh", "refresh_linux", "refresh_macos"):
             self.assertEqual(extract_job_permissions(text, job_name), {"actions: read", "contents: read"})
 
     def test_macos_platform_mode_generates_manifest_and_preserves_shard_overhead(self) -> None:
@@ -554,25 +554,28 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
         self.assertEqual(manifest2["shard_overhead_secs"], {"2": 3.5})
         self.assertNotIn("m7_probe_overhead_secs", manifest2)
 
-    def test_scheduled_refresh_workflow_linux_contract(self) -> None:
+    def _assert_scheduled_refresh_platform_contract(self, platform: str) -> str:
         self.assertTrue(REFRESH_WORKFLOW.is_file(), f"Missing {REFRESH_WORKFLOW}")
         text = REFRESH_WORKFLOW.read_text(encoding="utf-8")
+        display = "macOS" if platform == "macos" else platform.capitalize()
         for needle in (
-            "refresh_linux:",
-            "^linux-shard-junit-[1-4]$",
-            "linux-shard-junit-*",
-            "--platform linux",
-            "--output .config/linux-shard-weights.json",
-            "chore/refresh-linux-shard-weights",
-            "-type f -name '*.xml' -print -quit",
-            "linux-shard-weights-refresh",
-            "Alert and fail on Linux PR publication fallback",
-            "::error title=Linux shard weights PR publication fallback::",
+            f"refresh_{platform}:", f"^{platform}-shard-junit-[1-4]$", f"{platform}-shard-junit-*",
+            f"--platform {platform}", f"--output .config/{platform}-shard-weights.json",
+            f"chore/refresh-{platform}-shard-weights", "-type f -name '*.xml' -print -quit",
+            f"{platform}-shard-weights-refresh",
+            f"Alert and fail on {display} PR publication fallback",
+            f"::error title={display} shard weights PR publication fallback::",
         ):
             self.assertIn(needle, text)
-        self.assertEqual(text.count("actions/create-github-app-token@"), 2)
-        self.assertEqual(text.count("scripts/automation/publish_shard_weights_pr.py"), 2)
-        self.assertEqual(text.count("actions/upload-artifact@"), 2)
+        return text
+
+    def test_scheduled_refresh_workflow_linux_contract(self) -> None:
+        text = self._assert_scheduled_refresh_platform_contract("linux")
+        for needle in ("actions/create-github-app-token@", "scripts/automation/publish_shard_weights_pr.py", "actions/upload-artifact@"):
+            self.assertEqual(text.count(needle), 3)
+
+    def test_scheduled_refresh_workflow_macos_contract(self) -> None:
+        self._assert_scheduled_refresh_platform_contract("macos")
 
     def test_nested_module_prefixes_are_aggregated_without_top_level_dilution(self) -> None:
         mod = _load_update_module()
