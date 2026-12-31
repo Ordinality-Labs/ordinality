@@ -297,31 +297,21 @@ cat "{caches_file.as_posix()}"
 
         env = os.environ.copy()
         env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
-        # With --sccache-max-mib 10: 8004 expires by age, 8001 is LRU-evicted to fit 10 MiB (keeping 8002, 8003),
+        # With --sccache-max-mib 10: 8004 expires by age, 8001 is evicted to fit 10 MiB (keeping 8002, 8003),
         # 8008 and 8009 are PR sccache/ entries deleted unconditionally, and tool caches 8005-8007 are protected.
-        live = subprocess.run(
-            [
-                sys.executable,
-                str(PRUNE_SCRIPT),
-                "--repo",
-                "Ordinality-Labs/ordinality",
-                "--ref",
-                "refs/heads/main",
-                "--keep",
-                "1",
-                "--sccache-max-mib",
-                "10",
-                "--now",
-                "2026-12-21T12:00:00Z",
-            ],
-            env=env,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
+        cmd_base = [sys.executable, str(PRUNE_SCRIPT), "--repo", "Ordinality-Labs/ordinality", "--ref", "refs/heads/main", "--keep", "1", "--now", "2026-12-21T12:00:00Z"]
+        live = subprocess.run([*cmd_base, "--sccache-max-mib", "10"], env=env, capture_output=True, text=True, check=True)
         self.assertEqual(live.returncode, 0, live.stdout + live.stderr)
         deleted_ids = [line.strip() for line in deleted_log.read_text(encoding="utf-8").splitlines() if line.strip()]
         self.assertEqual(set(deleted_ids), {"8001", "8004", "8008", "8009"})
+        # With --sccache-max-entries 1 and --sccache-max-mib 256: reused 8001 (if accessed later) is retained
+        # ahead of never-reused 8002/8003, and tool caches 8005-8007 remain protected.
+        caches[0]["last_accessed_at"] = "2026-12-20T05:00:00Z"
+        caches_file.write_text("\n".join(json.dumps(c) for c in caches) + "\n", encoding="utf-8")
+        deleted_log.write_text("", encoding="utf-8")
+        cap = subprocess.run([*cmd_base, "--sccache-max-entries", "1"], env=env, capture_output=True, text=True, check=True)
+        self.assertEqual(cap.returncode, 0, cap.stdout + cap.stderr)
+        self.assertEqual({line.strip() for line in deleted_log.read_text(encoding="utf-8").splitlines() if line.strip()}, {"8002", "8003", "8004", "8008", "8009"})
 
     def test_check_workflow_enables_gha_sccache_and_single_pass_nextest_archive(self) -> None:
         text = CHECK_WORKFLOW.read_text(encoding="utf-8")
@@ -338,9 +328,9 @@ cat "{caches_file.as_posix()}"
         self.assertEqual(text.count(expected_rw_expr), export_count)
         self.assertNotIn("runner.environment != 'github-hosted' && steps.sccache.outputs.enabled", text)
         self.assertEqual(text.count("run: sccache --show-stats"), export_count)
-        self.assertEqual(export_count, 21)
+        self.assertEqual(export_count, 23)
         target_cached_jobs = {
-            "linux_build": ("Restore target cache", "target_cache"),
+            "linux_build": ("Restore target cache", "target_cache"), "linux_e5": ("Restore target cache", "target_cache"), "linux_cli_smoke": ("Restore target cache", "target_cache"),
             "linux_secondary": ("Restore target cache", "target_cache"),
             "linux_sign_action": ("Restore pqvcs-sign target cache", "sign_target_cache"),
             "linux_verify_proof_action": ("Restore verify-proof target cache", "verify_proof_target_cache"),
@@ -387,11 +377,11 @@ cat "{caches_file.as_posix()}"
             )
             if job_name == "windows_e5":
                 expected_export_if = (
-                    f"if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success' && "
+                    f"if: needs.windows_build.result != 'success' && "
                     f"runner.environment == 'github-hosted' && steps.{cache_id}.outputs.cache-matched-key == ''"
                 )
                 expected_sccache_if = (
-                    f"if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success' && "
+                    f"if: needs.windows_build.result != 'success' && "
                     f"(runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == '')"
                 )
             elif job_name == "linux_verify_proof_action":
@@ -414,8 +404,8 @@ cat "{caches_file.as_posix()}"
                 expected_sccache_if = f"if: runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == '' || {cold_ord_expr}"
                 self.assertLess(job_body.index("- name: Restore source mtimes from target cache"), job_body.index(f"- name: {restore_name}"), f"{job_name} must restore sidecar target cache after restoring target cache mtimes")
                 self.assertLess(job_body.index("- name: Configure sccache"), job_body.index("- name: Build ord CLI binary"), f"{job_name} must configure sccache before building ord CLI binary")
-            elif job_name in ("linux_vscode_extension", "windows_vscode_extension", "macos_vscode_extension"):
-                prefix = f"{ui_standalone_guards[job_name.split('_', 1)[0]]} && steps.ord_cache.outputs.cache-hit != 'true'"
+            elif job_name in ("linux_vscode_extension", "windows_vscode_extension", "macos_vscode_extension", "linux_e5", "linux_cli_smoke"):
+                prefix = ui_standalone_guards[job_name.split("_", 1)[0]] + {"linux_e5": " && needs.scope.outputs.binary_replay == 'true'", "linux_cli_smoke": " && needs.scope.outputs.cli_smoke == 'true'"}.get(job_name, "") + " && steps.ord_cache.outputs.cache-hit != 'true'"
                 expected_export_if = f"if: {prefix} && runner.environment == 'github-hosted' && steps.{cache_id}.outputs.cache-matched-key == ''"
                 expected_sccache_if = f"if: {prefix} && (runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == '')"
             else:
