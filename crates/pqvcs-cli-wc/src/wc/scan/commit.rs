@@ -62,6 +62,7 @@ pub(super) fn record_scan_returning_context_with_batch(
         mut report,
         snapshot_tree,
         pending_tree_stats,
+        observed_wc_rev: _,
     } = scan;
 
     let did_change = changed.is_some();
