@@ -16,32 +16,16 @@ class CiScopeWorkflowDiffGateMixin:
         base_sha = shas["pre_site_base"]
         head_sha = shas["pre_site_head"]
 
-        cli_proc = subprocess.run(
-            [
-                sys.executable,
-                str(ROOT / "scripts" / "ci_scope_workflow_diff.py"),
-                "--repo-root",
-                str(repo),
-                "--base-sha",
-                base_sha,
-                "--head-sha",
-                head_sha,
-                "--diff-mode",
-                "two-dot",
-            ],
-            capture_output=True,
-            text=True,
-            check=True,
+        diff_res = wf_diff.classify_git_workflow_diff(
+            repo,
+            base_sha,
+            head_sha,
+            diff_mode="two-dot",
         )
+        self.assertFalse(diff_res.fail_closed, diff_res.reason)
         self.assertEqual(
-            parse_kv(cli_proc.stdout),
-            {
-                "fail_closed": "false",
-                "actions": "true",
-                "action_pins": "true",
-                "automation": "true",
-                "site": "true",
-            },
+            diff_res.flags,
+            frozenset({"actions", "action_pins", "automation", "site"}),
         )
 
         expected_check_modules = ",".join(sorted(path_maps.EXACT_PATH_MODULES[".github/workflows/check.yml"]))
@@ -236,7 +220,6 @@ class CiScopeWorkflowDiffGateMixin:
     def test_staged_workflow_diff_respects_git_index_file_and_fails_closed_safely(self) -> None:
         import os
         import shutil
-        from ci_scope_test_support import BASH, SCRIPT
 
         # Initial commit without HEAD fails closed.
         empty_repo = self.tmp_root / "initial_no_head"
@@ -290,16 +273,15 @@ class CiScopeWorkflowDiffGateMixin:
         wf_path.write_text("jobs:\n\tlinux_pulumi:\n    runs-on: ubuntu-latest\n", encoding="utf-8")
         git(repo, "add", ".github/workflows/check.yml")
 
-        alt_proc = subprocess.run(
-            [BASH, SCRIPT.as_posix(), "--classify-stdin", "--staged"],
+        alt_out = self.run_classify_stdin(
+            ".github/workflows/check.yml\n",
+            mode="check",
+            include_metadata=True,
+            use_subprocess=True,
             cwd=repo,
-            env=alt_env,
-            input=".github/workflows/check.yml\n",
-            capture_output=True,
-            text=True,
-            check=True,
+            extra_args=("--staged",),
+            env_overrides={"GIT_INDEX_FILE": str(alt_index)},
         )
-        alt_out = parse_kv(alt_proc.stdout)
         self.assertEqual(alt_out["check_workflow_scoped"], "true")
         self.assertEqual(alt_out["macos_rust"], "true")
         self.assertEqual(alt_out["macos_specific"], "true")
@@ -312,15 +294,14 @@ class CiScopeWorkflowDiffGateMixin:
         self.assertEqual(alt_out["pulumi"], "false")
 
         # Default index with malformed YAML fails closed.
-        bad_proc = subprocess.run(
-            [BASH, SCRIPT.as_posix(), "--classify-stdin", "--staged"],
+        bad_out = self.run_classify_stdin(
+            ".github/workflows/check.yml\n",
+            mode="check",
+            include_metadata=True,
+            use_subprocess=True,
             cwd=repo,
-            input=".github/workflows/check.yml\n",
-            capture_output=True,
-            text=True,
-            check=True,
+            extra_args=("--staged",),
         )
-        bad_out = parse_kv(bad_proc.stdout)
         self.assertEqual(bad_out["check_workflow_scoped"], "false")
         self.assertEqual(bad_out["deps"], "true")
         self.assertEqual(bad_out["local_rust"], "true")
