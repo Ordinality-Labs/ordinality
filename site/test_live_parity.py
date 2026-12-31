@@ -237,7 +237,7 @@ class LiveParityTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
             report = json.loads(proc.stdout)
             self.assertTrue(report["passed"])
-            self.assertEqual(report["totalRoutes"], 40)
+            self.assertEqual(report["totalRoutes"], 42)
             self.assertEqual(report["totalRoutes"], len(self.assets) - 1)
             self.assertEqual(report["matchedRoutes"], report["totalRoutes"])
             self.assertEqual(report["conditionalTotal"], report["totalRoutes"])
