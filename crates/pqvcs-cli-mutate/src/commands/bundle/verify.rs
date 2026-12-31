@@ -23,8 +23,7 @@ use super::format::{
     decode_container, object_id_sort_key, BundlePayload, BundleVersion, MAX_BUNDLE_BYTES,
 };
 use super::refs::{
-    render_verified_human, validate_ref_table, validate_tag_objects_subset, verified_bundle_json,
-    verify_packaged_tags, VerifiedBundleTag,
+    render_verified_human, verified_bundle_json, verify_packaged_tags, VerifiedBundleTag,
 };
 use super::BundleVerifyArgs;
 use crate::commands::save::write_stdout;
@@ -246,10 +245,6 @@ pub(super) fn verify_bundle_file(
         }
     }
 
-    validate_ref_table(&payload.branches, "branches", true)?;
-    validate_ref_table(&payload.tags, "tags", false)?;
-    validate_ref_table(&payload.tag_objects, "tag_objects", false)?;
-    validate_tag_objects_subset(&payload.tags, &payload.tag_objects)?;
     for (name, target) in &payload.branches {
         if !rev_set.contains(target) {
             return Err(CliError::Bundle(format!(

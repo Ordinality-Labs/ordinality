@@ -604,6 +604,25 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any("GET 404: must not emit twitter: tags" in e for e in errors), errors)
 
 
+    def test_rejects_incomplete_sitemap(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            proto_dst = Path(tmp) / "docs" / "prototypes"
+            proto_dst.mkdir(parents=True, exist_ok=True)
+            for name in ("index.html", "tokens.css", "app.js"):
+                shutil.copy2(site_audit.REPO_ROOT / "docs" / "prototypes" / name, proto_dst / name)
+            build_mjs = site_copy / "build.mjs"
+            build_mjs.write_text(
+                build_mjs.read_text(encoding="utf-8").replace(", '/workbench/'", ""),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_build_and_worker(site_copy)
+            self.assertIn(
+                "missing expected route https://ordinality.dev/workbench/",
+                "\n".join(errors),
+            )
+
+
 class LiveSiteAuditTests(unittest.TestCase):
     def test_live_audit_fails_on_stale_december_site(self) -> None:
         stale_pages = {
