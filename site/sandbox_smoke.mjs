@@ -411,6 +411,18 @@ export async function runSandboxSmoke(worker, origin) {
     // Repeated clicks must not re-render or increment any counter
     verifyProofBtn.click();
     assert.equal(renderCount, 1, 'Disabled Verify change.ocp must not re-render on repeated clicks');
+
+    // Proof tamper and scope toggles display canonical Rust RefusalCode::as_str values
+    const proofToggles = doc.querySelectorAll('#wf-proof-card .proof-toggle');
+    const tamperToggle = proofToggles.find(b => b.dataset.proofMode === 'tamper');
+    const scopeToggle = proofToggles.find(b => b.dataset.proofMode === 'scope');
+    assert.ok(tamperToggle && scopeToggle, 'Expected tamper and scope proof toggle buttons');
+    tamperToggle.click();
+    assert.match(proofVerdict.textContent, /ERR_PCC_DIGEST_MISMATCH/);
+    assert.match(lensPanel.textContent, /ERR_PCC_DIGEST_MISMATCH/);
+    scopeToggle.click();
+    assert.match(proofVerdict.textContent, /ERR_ACW_SCOPE/);
+    assert.match(lensPanel.textContent, /ERR_ACW_SCOPE/);
   }
 
   // 2. /try/#commands CLI sandbox state machine & flag consistency
