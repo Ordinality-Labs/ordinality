@@ -19,7 +19,7 @@ use crate::error::CliError;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
 use crate::wc::overlay::ScanOverlayStore;
-use crate::wc::scan::scan_revision_with_store_scoped;
+use pqvcs_cli_engine::wc::scan::scan_revision_with_store_scoped;
 
 /// A revision resolved against an ephemeral read-only [`ScanOverlayStore`].
 pub(crate) struct ResolvedReadOnlyRevision<'a> {
