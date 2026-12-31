@@ -3,13 +3,14 @@
 //! Every failed command maps to exit status 1 (Requirement 18.1). Messages
 //! never contain key bytes or Secret_Key_Text (Requirement 7.9).
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStoreError;
 
 pub use crate::diagnostic::CliDiagnostic;
+use format::{containing_dir, format_ambiguous_operation, format_locked, format_not_conflicted};
 
 /// Why a user-supplied repository path was rejected before command execution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,17 +24,6 @@ pub enum InvalidPathReason {
     InvalidTreeEntryName,
     /// A path component is an HFS+ ignorable-codepoint alias for `.ord` or `.git`.
     RepositoryAlias,
-}
-
-impl std::fmt::Display for InvalidPathReason {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::OutsideRepository => "path is outside the repository",
-            Self::InvalidUnicode => "path is not valid Unicode on this platform",
-            Self::InvalidTreeEntryName => "path contains a name a tree cannot hold",
-            Self::RepositoryAlias => "path contains a repository directory alias",
-        })
-    }
 }
 
 /// What happened (or will happen) on disk to out-of-scope paths rejected during an agent run.
@@ -363,6 +353,19 @@ pub enum CliError {
         crate::display::escape(.0.as_bytes())
     )]
     WorkspaceForgotten(String),
+    /// Another workspace updated an overlapping view entry concurrently.
+    #[error(
+        "concurrent update conflict on {category} '{}': {reason}; inspect the latest state and retry",
+        crate::display::escape(.name)
+    )]
+    ConcurrentViewConflict {
+        /// The conflicting view entry category (`working copy`, `branch`, `tag`, `workspace`, or `view`).
+        category: &'static str,
+        /// The raw conflicting entry name (escaped on display).
+        name: Vec<u8>,
+        /// Short plain-language description of the conflict.
+        reason: String,
+    },
     /// `ord branch` failed.
     #[error("{0}")]
     Branch(String),
@@ -738,6 +741,7 @@ impl CliError {
             Self::Workspace(_) => "workspace_error",
             Self::StaleWorkspace { .. } => "stale_workspace",
             Self::WorkspaceForgotten(_) => "workspace_forgotten",
+            Self::ConcurrentViewConflict { .. } => "concurrent_view_conflict",
             Self::Branch(_) => "branch_error",
             Self::Switch(_) => "switch_error",
             Self::Stash(_) => "stash_error",
@@ -783,33 +787,6 @@ impl CliError {
     }
 }
 
-/// The directory that holds `path` (the path itself if it has no parent).
-fn containing_dir(path: &Path) -> &Path {
-    path.parent().unwrap_or(path)
-}
-
-fn format_ambiguous_operation(prefix: &str, candidates: &[String]) -> String {
-    let escaped = crate::display::escape(prefix.as_bytes());
-    if candidates.is_empty() {
-        format!("ambiguous operation {escaped}")
-    } else {
-        format!("ambiguous operation {escaped}: {}", candidates.join(", "))
-    }
-}
-
 mod format;
-use format::format_locked;
-
-fn format_not_conflicted(path: &str, conflicted: &[String]) -> String {
-    if conflicted.is_empty() {
-        format!("{path} is not conflicted (there are no conflicted paths)")
-    } else {
-        format!(
-            "{path} is not conflicted; conflicted paths: {}",
-            conflicted.join(", ")
-        )
-    }
-}
-
 #[cfg(test)]
 mod tests;
