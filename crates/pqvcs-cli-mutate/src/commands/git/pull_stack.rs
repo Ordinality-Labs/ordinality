@@ -251,20 +251,11 @@ pub(super) fn delegate_pull_integration(
     } else {
         rebase::rebase(
             &RebaseArgs {
-                revision: None,
-                source: None,
                 branch: Some(rebase_branch.to_owned()),
                 destination: vec![upstream_ref.to_owned()],
-                insert_after: None,
-                insert_before: None,
-                interactive: false,
-                base: None,
-                exec: Vec::new(),
-                continue_rebase: false,
-                abort: false,
                 force: args.force,
-                dry_run: false,
                 no_reuse_resolutions: args.no_reuse_resolutions,
+                ..RebaseArgs::default()
             },
             &sub_ctx,
         )
