@@ -5,8 +5,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use pqvcs_kernel::artifact::ArtifactDigest;
-use pqvcs_kernel::crypto::KeyId;
+use pqvcs_sign_cli_schema::{parse_digest, parse_key_id, ArtifactDigestArg, KeyIdArg};
 
 use super::fast_path_sign::match_sign_rest;
 use super::ColorChoice;
@@ -14,7 +13,7 @@ use crate::git_signer::{GitSignFormat, GitSignerArgs};
 use crate::keys::ProfileArg;
 use crate::output::OutputMode;
 use crate::sign::SignArgs;
-use crate::verify::{parse_digest, parse_key_id, InspectArgs, VerifyArgs};
+use crate::verify::{InspectArgs, VerifyArgs};
 
 /// Per-command maximum CLI token counts (after `argv[0]`) handled by the fast path.
 const MAX_VERSION_FAST_PATH_ARGS: usize = 5;
@@ -333,14 +332,14 @@ fn match_verify_rest(
         return None;
     }
     let mut files: Vec<PathBuf> = Vec::new();
-    let mut keys: Vec<KeyId> = Vec::new();
+    let mut keys: Vec<KeyIdArg> = Vec::new();
     let mut key_files: Vec<PathBuf> = Vec::new();
     let mut revocation_file: Option<PathBuf> = None;
-    let mut revocation_authorities: Vec<KeyId> = Vec::new();
+    let mut revocation_authorities: Vec<KeyIdArg> = Vec::new();
     let mut sig: Option<PathBuf> = None;
     let mut sig_dir: Option<PathBuf> = None;
     let mut bundle: Option<PathBuf> = None;
-    let mut digest: Option<ArtifactDigest> = None;
+    let mut digest: Option<ArtifactDigestArg> = None;
     let mut profile: Option<ProfileArg> = None;
     let mut offline = false;
     let mut name: Option<String> = None;
@@ -527,10 +526,10 @@ fn match_git_signer_rest(
     let mut yes = false;
     let mut key_file: Option<PathBuf> = None;
     let mut profile: Option<ProfileArg> = None;
-    let mut pins: Vec<KeyId> = Vec::new();
+    let mut pins: Vec<KeyIdArg> = Vec::new();
     let mut pins_file: Option<PathBuf> = None;
     let mut revocation_file: Option<PathBuf> = None;
-    let mut revocation_authorities: Vec<KeyId> = Vec::new();
+    let mut revocation_authorities: Vec<KeyIdArg> = Vec::new();
     let mut format: Option<GitSignFormat> = None;
     let mut files: Vec<PathBuf> = Vec::new();
 

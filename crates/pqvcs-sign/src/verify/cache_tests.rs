@@ -3,8 +3,8 @@ use std::path::PathBuf;
 
 use super::{
     verify_batch_with_workers, verify_one_with_parallelism, verify_tlog_proof_file_cached,
-    BatchVerifyCache, Canonical, CheckpointCacheKey, KeyId, RekorCheckpointCacheKey, VerifyArgs,
-    VerifyContext,
+    BatchVerifyCache, Canonical, CheckpointCacheKey, KeyId, KeyIdArg, RekorCheckpointCacheKey,
+    VerifyArgs, VerifyContext,
 };
 
 mod oidc;
@@ -48,7 +48,7 @@ fn build_pow2_merkle_tree(
 fn test_verify_args(files: Vec<PathBuf>, keys: Vec<KeyId>) -> VerifyArgs {
     VerifyArgs {
         files,
-        keys,
+        keys: keys.into_iter().map(|id| KeyIdArg(id.0)).collect(),
         key_files: Vec::new(),
         oidc_issuer: None,
         oidc_repo: None,
@@ -222,7 +222,7 @@ fn backend_batch_verify_shared_32_leaf_tlog_checkpoint_verifies_once() {
     }
 
     let mut args = test_verify_args(files.clone(), vec![signer.key_id()]);
-    args.tlog_key = Some(log_key.key_id());
+    args.tlog_key = Some(pqvcs_sign_cli_schema::KeyIdArg(log_key.key_id().0));
     args.tlog_root = Some(root_hex.clone());
 
     let ctx = VerifyContext {
@@ -556,7 +556,7 @@ fn run_rekor_batch_checkpoint_case(
     }
 
     let mut args = test_verify_args(files.clone(), vec![signer.key_id()]);
-    args.tlog_key = Some(log_key_id);
+    args.tlog_key = Some(pqvcs_sign_cli_schema::KeyIdArg(log_key_id.0));
     args.tlog_root = Some(root_hex.clone());
 
     let ctx = VerifyContext {
@@ -806,7 +806,7 @@ fn backend_batch_verify_checks_tlog_before_artifact_matching_single_file_order()
     .unwrap();
 
     let mut args = test_verify_args(files.clone(), vec![signer.key_id()]);
-    args.tlog_key = Some(log_key.key_id());
+    args.tlog_key = Some(pqvcs_sign_cli_schema::KeyIdArg(log_key.key_id().0));
     args.tlog_root = Some(root_hex.clone());
     let make_ctx = || VerifyContext {
         pins: vec![signer.key_id()],
