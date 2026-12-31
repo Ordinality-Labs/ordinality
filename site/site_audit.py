@@ -3029,6 +3029,47 @@ def audit_external_links(
     return errors
 
 
+def extract_wire_proof_refusal_codes(repo_root: Path = REPO_ROOT) -> tuple[set[str], list[str]]:
+    """Extract canonical wire proof refusal code strings from refusal.rs (`as_str`)."""
+    refusal_rs = repo_root / "crates/pqvcs-wire-proofs/src/change_proof/refusal.rs"
+    if not refusal_rs.is_file():
+        return set(), [f"{refusal_rs}: missing wire proof refusal source"]
+    text = refusal_rs.read_text(encoding="utf-8")
+    as_str_match = re.search(
+        r"pub\s+const\s+fn\s+as_str\s*\(\s*self\s*\)\s*->\s*&'static\s+str\s*\{",
+        text,
+    )
+    if not as_str_match:
+        return set(), [f"{refusal_rs}: could not locate `pub const fn as_str`"]
+    body = _extract_rust_brace_block(text, as_str_match.end() - 1)
+    if not body:
+        return set(), [f"{refusal_rs}: could not extract `as_str` match body"]
+    codes = set(re.findall(r'=>\s*"(ERR_[A-Z0-9_]+)"', body))
+    if not codes:
+        return set(), [f"{refusal_rs}: no ERR_* refusal codes extracted from `as_str`"]
+    return codes, []
+
+
+def audit_proof_refusal_codes(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[str]:
+    """Verify all proof verdict `code: "..."` strings in site/site.js match refusal.rs or OK."""
+    site_js_path = site_dir / "site.js"
+    if not site_js_path.is_file():
+        return ["missing site/site.js"]
+    valid_codes, errors = extract_wire_proof_refusal_codes(repo_root)
+    if errors:
+        return errors
+    allowed = valid_codes | {"OK"}
+    js_text = site_js_path.read_text(encoding="utf-8")
+    seen_codes = re.findall(r"""\bcode:\s*["']([^"']+)["']""", js_text)
+    for code in seen_codes:
+        if code not in allowed:
+            errors.append(
+                f"site/site.js: unknown proof refusal code {code!r} "
+                f"(must be 'OK' or a canonical code from crates/pqvcs-wire-proofs/src/change_proof/refusal.rs)"
+            )
+    return errors
+
+
 def run_audit(
     site_dir: Path = SITE_DIR,
     summary_md: Path | None = None,
@@ -3060,6 +3101,7 @@ def run_audit(
         checks["try_cli_sandbox"] = audit_try_cli_sandbox(site_dir, repo_root)
         checks["cli_sandbox_parity"] = audit_cli_sandbox_parity(site_dir, repo_root)
         checks["cli_fixtures_and_scopes"] = audit_cli_fixtures_and_scopes(site_dir)
+        checks["proof_refusal_codes"] = audit_proof_refusal_codes(site_dir, repo_root)
         checks["build_and_worker"] = audit_build_and_worker(site_dir)
         checks["metadata_and_social"] = audit_metadata_and_social(site_dir)
     if check_external_links:
