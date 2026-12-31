@@ -1088,7 +1088,7 @@ class PruneTargetCacheTest(PruneTargetCacheMacosMixin, PruneTargetCacheClippyMix
         self.assertTrue(stale_file.exists())
         self.assertFalse((target / ".ci-source-mtimes.json").exists())
 
-    def test_dry_run_exits_nonzero_when_active_units_has_no_valid_units(self) -> None:
+    def test_dry_run_distinguishes_empty_and_invalid_active_units(self) -> None:
         target = self.tmp_root / "target-dry-empty"
         marker = self.tmp_root / "marker-dry-empty.json"
 
@@ -1099,6 +1099,8 @@ class PruneTargetCacheTest(PruneTargetCacheMacosMixin, PruneTargetCacheClippyMix
             json.dumps({"build_start": time.time() - 10.0, "atime_supported": False}),
             encoding="utf-8",
         )
+        old = time.time() - 8 * 86400
+        os.utime(unit_file, (old, old))
 
         missing = self.tmp_root / "missing.jsonl"
         empty = self.tmp_root / "empty.jsonl"
@@ -1108,18 +1110,16 @@ class PruneTargetCacheTest(PruneTargetCacheMacosMixin, PruneTargetCacheClippyMix
 
         for label, path in (("missing", missing), ("empty", empty), ("malformed", malformed)):
             with self.subTest(case=label):
-                proc = self.run_script(
-                    "--target",
-                    str(target),
-                    "--marker",
-                    str(marker),
-                    "--active-units",
-                    str(path),
-                    "--dry-run",
-                )
-                self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                proc = self.run_script("--target", str(target), "--marker", str(marker), "--active-units", str(path), "--dry-run")
+                if label == "empty":
+                    self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                    self.assertIn("warning:", proc.stderr)
+                    self.assertIn("[dry-run] would remove 1 files", proc.stdout)
+                    self.assertIn("mode=mtime>7d", proc.stdout)
+                else:
+                    self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertIn("no active Cargo units loaded", proc.stderr)
-                self.assertTrue(unit_file.exists())
+                self.assertEqual(unit_file.read_bytes(), b"keep-me")
                 self.assertFalse((target / ".ci-source-mtimes.json").exists())
 
     def test_dry_run_rejects_prepare_and_restore_mtimes(self) -> None:
