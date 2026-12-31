@@ -12,6 +12,7 @@ use pqvcs_server_error::error::{
 };
 
 mod bounded_read;
+mod path;
 use bounded_read::read_object_bounded_default;
 #[cfg(test)]
 use bounded_read::{read_bounded_object, read_bounded_object_with_scratch};
@@ -19,6 +20,7 @@ use bounded_read::{read_bounded_object, read_bounded_object_with_scratch};
 pub use bounded_read::{
     verify_bounded_object_equals, BoundedReadError, BoundedReadOptions, OutOfRangePolicy,
 };
+pub use path::StoragePath;
 
 /// Maximum number of path segments accepted by [`StoragePath`].
 pub const MAX_STORAGE_SEGMENTS: usize = 16;
@@ -28,108 +30,6 @@ pub const MAX_STORAGE_SEGMENT_BYTES: usize = 128;
 pub const MAX_STORAGE_PATH_BYTES: usize = 1024;
 /// Default maximum object size accepted by [`BoundedStorageFs`].
 pub const DEFAULT_MAX_OBJECT_BYTES: usize = 16_777_216;
-
-/// A relative storage path made of nonempty non-traversing byte segments.
-///
-/// The empty path is the storage root and is valid for `sync_dir` only. File
-/// operations validate that the path is not root at the adapter boundary.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct StoragePath {
-    segments: Vec<Vec<u8>>,
-    encoded_len: usize,
-}
-
-impl StoragePath {
-    /// The storage root.
-    pub fn root() -> Self {
-        Self {
-            segments: Vec::new(),
-            encoded_len: 0,
-        }
-    }
-
-    /// Parses `/`-separated relative path bytes. Empty input is the root.
-    ///
-    /// Rejects absolute-looking leading separators, empty segments, `.` and
-    /// `..`, backslash, NUL and ASCII control bytes. Validation is byte-wise
-    /// so behavior does not change between Linux and Windows adapters.
-    pub fn parse(bytes: &[u8]) -> Result<Self, DomainError> {
-        if bytes.is_empty() {
-            return Ok(Self::root());
-        }
-        if bytes.len() > MAX_STORAGE_PATH_BYTES {
-            return Err(DomainError::refused(RefusalReason::InvalidStoragePath));
-        }
-        let mut segments = Vec::new();
-        for segment in bytes.split(|byte| *byte == b'/') {
-            if segment.is_empty()
-                || segment == b"."
-                || segment == b".."
-                || segment.len() > MAX_STORAGE_SEGMENT_BYTES
-                || segment
-                    .iter()
-                    .any(|byte| *byte == b'\\' || *byte == 0 || *byte < 0x20)
-            {
-                return Err(DomainError::refused(RefusalReason::InvalidStoragePath));
-            }
-            segments.push(segment.to_vec());
-            if segments.len() > MAX_STORAGE_SEGMENTS {
-                return Err(DomainError::refused(RefusalReason::InvalidStoragePath));
-            }
-        }
-        Ok(Self::from_valid_segments(segments))
-    }
-
-    fn from_valid_segments(segments: Vec<Vec<u8>>) -> Self {
-        let segment_bytes = segments
-            .iter()
-            .fold(0usize, |total, segment| total.saturating_add(segment.len()));
-        let separators = segments.len().saturating_sub(1);
-        Self {
-            segments,
-            encoded_len: segment_bytes.saturating_add(separators),
-        }
-    }
-
-    /// Whether this is the storage root.
-    pub fn is_root(&self) -> bool {
-        self.segments.is_empty()
-    }
-
-    /// Path segments in order.
-    pub fn segments(&self) -> impl Iterator<Item = &[u8]> + '_ {
-        self.segments.iter().map(Vec::as_slice)
-    }
-
-    /// Encoded relative-path length in bytes.
-    pub const fn encoded_len(&self) -> usize {
-        self.encoded_len
-    }
-
-    /// The parent directory, or root when this path has no parent.
-    pub fn parent(&self) -> Self {
-        let mut segments = self.segments.clone();
-        segments.pop();
-        Self::from_valid_segments(segments)
-    }
-
-    /// Whether `self` begins with all segments of `prefix`.
-    pub fn starts_with(&self, prefix: &Self) -> bool {
-        self.segments.starts_with(&prefix.segments)
-    }
-
-    /// Encodes the path with `/` separators. The root encodes as empty bytes.
-    pub fn as_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.encoded_len);
-        for (index, segment) in self.segments.iter().enumerate() {
-            if index != 0 {
-                out.push(b'/');
-            }
-            out.extend_from_slice(segment);
-        }
-        out
-    }
-}
 
 /// A fencing token supplied by the lease or epoch machinery outside the core.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -709,6 +609,23 @@ pub trait HostedArchiveStore: std::fmt::Debug {
         scope: &pqvcs_wire::hosted_enrollment::HostedScope,
         proof_id: &[u8; 48],
     ) -> Result<Vec<u8>, StorageFailure>;
+    /// Independently reads multiple complete published packages in caller order.
+    ///
+    /// Implementations may batch the underlying storage reads on a single
+    /// connection. Returns one entry per requested `proof_id` in the exact
+    /// order provided, including when `proof_ids` is empty or contains
+    /// duplicates.
+    fn read_published_packages(
+        &mut self,
+        scope: &pqvcs_wire::hosted_enrollment::HostedScope,
+        proof_ids: &[[u8; 48]],
+    ) -> Result<Vec<Vec<u8>>, StorageFailure> {
+        let mut out = Vec::with_capacity(proof_ids.len());
+        for proof_id in proof_ids {
+            out.push(self.read_published_package(scope, proof_id)?);
+        }
+        Ok(out)
+    }
     /// Purges the package for an approved expiry deletion job.
     fn delete_package(
         &mut self,

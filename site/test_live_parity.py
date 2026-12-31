@@ -40,6 +40,19 @@ def _load_worker_assets() -> dict[str, tuple[str, bytes]]:
     start = source.index(marker) + len(marker)
     end = source.index(";\nexport ", start)
     raw = json.loads(source[start:end])
+    if isinstance(raw, dict) and "archive" in raw and "text" in raw:
+        archive_bytes = gzip.decompress(base64.b64decode(raw["archive"])) if raw["archive"] else b""
+        assets: dict[str, tuple[str, bytes]] = {
+            route: (entry[0], archive_bytes[entry[1] : entry[1] + entry[2]])
+            for route, entry in raw["text"].items()
+        }
+        binary_blobs = {
+            digest: base64.b64decode(payload)
+            for digest, payload in raw.get("blobs", {}).items()
+        }
+        for route, entry in raw.get("binary", {}).items():
+            assets[route] = (entry[0], binary_blobs[entry[1]])
+        return assets
     if isinstance(raw, dict) and "blobs" in raw and "routes" in raw:
         blobs = {
             digest: gzip.decompress(base64.b64decode(entry[0]))
@@ -170,7 +183,7 @@ class LiveParityTests(unittest.TestCase):
             self.assertTrue(report["passed"])
             self.assertEqual(report["totalRoutes"], len(self.assets) - 1)
             self.assertEqual(report["matchedRoutes"], report["totalRoutes"])
-            self.assertEqual(report["sitemapUrls"], 6)
+            self.assertEqual(report["sitemapUrls"], 8)
             self.assertTrue(report["sitemapOk"])
             self.assertEqual(report["redirectsPassed"], report["redirectsTotal"])
             self.assertTrue(report["notFoundPassed"])
