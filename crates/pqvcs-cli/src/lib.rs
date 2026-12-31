@@ -54,6 +54,12 @@ pub use pqvcs_cli_proof::proof;
 
 pub use cli::{run_binary, run_in_process, run_in_process_with_stdin, InProcessOutput};
 
+/// Builds the full `clap::Command` tree for `ord` so workspace packaging tools
+/// can generate manual pages without linking `clap_mangen` into `pqvcs-cli`.
+pub fn cli_command() -> clap::Command {
+    cli::build_cli_command()
+}
+
 /// Registers the `pqvcs-cli-git` bridge provider and the `pqvcs-cli-agent`
 /// dead-run cleanup callback.
 #[doc(hidden)]
