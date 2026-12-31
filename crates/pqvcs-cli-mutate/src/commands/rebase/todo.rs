@@ -11,7 +11,7 @@ use pqvcs_cli_engine::commands::rebase_state::TodoStep;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::ChangeId;
 
-use super::super::editor::EditorCommand;
+use super::super::editor::InteractiveEditor;
 use super::super::integrate::rev_prefix;
 use crate::error::CliError;
 
@@ -436,9 +436,10 @@ impl Drop for TempTodoDir {
 }
 
 pub(super) fn edit_todo_file(
-    spec: &EditorCommand,
+    spec: &InteractiveEditor,
     initial_template: &str,
 ) -> Result<String, CliError> {
+    let spec = spec.command();
     let base_tmp = std::env::temp_dir();
     let mut dir_path = None;
     for _ in 0..16u8 {
