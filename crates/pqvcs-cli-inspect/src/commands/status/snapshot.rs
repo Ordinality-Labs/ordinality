@@ -64,7 +64,6 @@ pub(super) struct ResolvedStatusSnapshot<'a> {
     pub(super) current_entries: LazyCurrentEntries,
 }
 
-<<<<<<< HEAD
 pub(super) fn load_bisect_status(repo: &Repo) -> Result<Option<BisectStatus>, CliError> {
     Ok(BisectState::load(repo)?
         .as_ref()
