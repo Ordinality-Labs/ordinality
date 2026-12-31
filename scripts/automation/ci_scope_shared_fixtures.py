@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import atexit
 import json
+import multiprocessing.util
 import os
 import secrets
 import shutil
@@ -249,6 +250,7 @@ class _SharedCiScopeFixtures:
         self._reset_path_caches()
         # Strictly process-local subprocess handles and temporary directory.
         self._reset_process_local()
+        multiprocessing.util.Finalize(None, self.cleanup, exitpriority=10)
 
     def _reset_path_caches(self) -> None:
         self._graph_cache_path: Path | None = None
@@ -280,10 +282,13 @@ class _SharedCiScopeFixtures:
             # Forked child process: never reuse or clean up parent's temp dir or pipes.
             # Preserve pure read-only in-memory caches (_workspace_graph, _root_cargo_bytes,
             # _tracked_non_crate_check_scopes) and externally-owned shared-dir paths.
+            if self._tmp is not None:
+                self._tmp._finalizer.detach()
             self._owner_pid = pid
             self._reset_process_local()
             if not self._paths_from_shared_dir:
                 self._reset_path_caches()
+            multiprocessing.util.Finalize(None, self.cleanup, exitpriority=10)
 
     def _get_shared_dir_and_manifest(self) -> tuple[Path, dict[str, Any]] | None:
         env_val = os.environ.get(CI_SCOPE_FIXTURES_ENV_VAR)
