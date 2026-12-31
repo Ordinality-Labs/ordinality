@@ -50,7 +50,7 @@ use self::staged::{
 };
 
 /// Colocated Git hooks bridged by Ordinality.
-pub const BRIDGED_GIT_HOOKS: &[&str] =
+pub(crate) const BRIDGED_GIT_HOOKS: &[&str] =
     &["pre-commit", "prepare-commit-msg", "commit-msg", "pre-push"];
 
 /// Repository-root metadata variable passed to every hook subprocess.
