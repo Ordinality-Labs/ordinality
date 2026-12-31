@@ -28,6 +28,8 @@ mod early_error;
 mod early_error_tests;
 mod fast_path;
 #[cfg(test)]
+mod fast_path_read_tests;
+#[cfg(test)]
 mod fast_path_tests;
 mod help;
 #[cfg(test)]
