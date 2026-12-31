@@ -536,7 +536,7 @@
   gap: var(--space-2);
   padding: var(--space-2) var(--space-2-5);
   background: var(--panel);
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--control-border);
   border-radius: var(--radius-sm);
   margin-bottom: var(--space-1-5);
   color: var(--ink);
@@ -548,7 +548,7 @@
 
 .proof-check-row:hover {
   background: var(--surface-low);
-  border-color: var(--control-border);
+  border-color: var(--control-border-hover);
 }
 
 .proof-check-row.is-selected {
@@ -567,7 +567,7 @@
 
 .proof-check-row.is-incomplete {
   background: var(--warn-tint);
-  border-color: var(--warn-border);
+  border-color: var(--warn);
 }
 
 .proof-check-row.is-incomplete .proof-check-detail {
