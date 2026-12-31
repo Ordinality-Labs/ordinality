@@ -1,0 +1,578 @@
+//! View renderers (Matrix, inline SVG Graph, and Waves) for the unified
+//! offline HTML rehearsal viewer.
+
+pub(super) const JS_VIEWS: &str = r##"
+(function () {
+  "use strict";
+  const CTX = window.__ORD_CTX;
+  if (!CTX) return;
+  const {
+    DATA, CANDIDATES, GRAPH_EDGES, state, waveByCand,
+    escHtml, shortId, getPair, candidateMatchesSearch, pairMatchesFilters,
+    candidateMatchesClassFilter, getSortedCandidateIndices, renderAll, renderDetails
+  } = CTX;
+
+  // =========================================================================
+  // 1. MATRIX VIEW (Compact angled-header <= 32, Virtualized window > 32)
+  // =========================================================================
+  const VIRTUAL_THRESHOLD = 32;
+  const V_CELL = 28;
+  const V_ROW_HDR = 156;
+  const V_COL_HDR = 28;
+  let vScrollBound = false;
+
+  function glyphInfo(pair, isSelf) {
+    if (isSelf) return { ch: "-", cls: "g-self" };
+    if (!pair) return { ch: "?", cls: "g-unattempted" };
+    if (pair.class === "clean-disjoint") return { ch: "·", cls: "g-disjoint" };
+    if (pair.class === "clean-overlap") return { ch: "~", cls: "g-overlap" };
+    if (pair.class === "conflict") return { ch: "×", cls: "g-conflict" };
+    return { ch: "!", cls: "g-error" };
+  }
+
+  function renderCompactMatrix(stage, order) {
+    stage.classList.remove("virtual-mode");
+    const selA = state.selection && state.selection.type === "pair" ? state.selection.a : state.selectedCandidate;
+    const selB = state.selection && state.selection.type === "pair" ? state.selection.b : state.selectedCandidate;
+
+    const card = document.createElement("div");
+    card.className = "matrix-card";
+    card.id = "matrix-card";
+    card.style.transform = "scale(" + (state.zoom / 100) + ")";
+
+    const wrap = document.createElement("div");
+    wrap.className = "matrix-compact-wrap";
+
+    const colHdrs = document.createElement("div");
+    colHdrs.className = "matrix-col-headers";
+    for (const cIdx of order) {
+      const cand = CANDIDATES[cIdx];
+      const hdr = document.createElement("div");
+      hdr.className = "matrix-col-hdr";
+      const lbl = document.createElement("button");
+      lbl.type = "button";
+      lbl.className = "angled-label" +
+        (cIdx === selB ? " highlighted" : "") +
+        (!candidateMatchesSearch(cIdx) ? " dimmed" : "");
+      lbl.textContent = cand.label;
+      lbl.title = cand.label;
+      lbl.addEventListener("click", () => {
+        state.selectedCandidate = cIdx;
+        state.selection = { type: "candidate", idx: cIdx };
+        renderAll();
+      });
+      hdr.appendChild(lbl);
+      colHdrs.appendChild(hdr);
+    }
+    wrap.appendChild(colHdrs);
+
+    const rowsEl = document.createElement("div");
+    rowsEl.className = "matrix-rows";
+    for (const rIdx of order) {
+      const rowCand = CANDIDATES[rIdx];
+      const rowEl = document.createElement("div");
+      rowEl.className = "matrix-row";
+
+      const rowLbl = document.createElement("button");
+      rowLbl.type = "button";
+      rowLbl.className = "matrix-row-label" +
+        (rIdx === selA ? " highlighted" : "") +
+        (!candidateMatchesSearch(rIdx) ? " dimmed" : "");
+      rowLbl.textContent = rowCand.label;
+      rowLbl.title = rowCand.label;
+      rowLbl.addEventListener("click", () => {
+        state.selectedCandidate = rIdx;
+        state.selection = { type: "candidate", idx: rIdx };
+        renderAll();
+      });
+      rowEl.appendChild(rowLbl);
+
+      for (const cIdx of order) {
+        const isSelf = rIdx === cIdx;
+        const pair = getPair(rIdx, cIdx);
+        const g = glyphInfo(pair, isSelf);
+        const isSelected = state.selection && state.selection.type === "pair" && state.selection.a === rIdx && state.selection.b === cIdx;
+        const isCrosshair = !isSelected && (rIdx === selA || cIdx === selB);
+        const dimmed = !isSelf && !pairMatchesFilters(pair, rIdx, cIdx);
+
+        const cell = document.createElement("button");
+        cell.type = "button";
+        cell.disabled = isSelf;
+        cell.className = "m-cell" +
+          (isSelected ? " selected" : isCrosshair ? " crosshair" : "") +
+          (dimmed ? " dimmed" : "");
+        cell.title = isSelf ? rowCand.label : (rowCand.label + " × " + CANDIDATES[cIdx].label + " (" + (pair ? pair.class : "unattempted") + ")");
+        cell.innerHTML = '<span class="' + g.cls + '">' + g.ch + '</span>';
+
+        if (!isSelf) {
+          cell.addEventListener("click", () => {
+            state.selectedCandidate = rIdx;
+            state.selection = { type: "pair", a: rIdx, b: cIdx };
+            renderAll();
+          });
+        }
+        rowEl.appendChild(cell);
+      }
+      rowsEl.appendChild(rowEl);
+    }
+    wrap.appendChild(rowsEl);
+    card.appendChild(wrap);
+    stage.innerHTML = "";
+    stage.appendChild(card);
+  }
+
+  function renderVirtualMatrix(stage, order) {
+    stage.classList.add("virtual-mode");
+    const n = order.length;
+    const totalW = V_ROW_HDR + n * V_CELL;
+    const totalH = V_COL_HDR + n * V_CELL;
+
+    let shell = document.getElementById("vmatrix-shell");
+    if (!shell) {
+      stage.innerHTML = "";
+      shell = document.createElement("div");
+      shell.id = "vmatrix-shell";
+      shell.className = "vmatrix-shell";
+      const spacer = document.createElement("div");
+      spacer.id = "vmatrix-spacer";
+      spacer.className = "vmatrix-spacer";
+      const layer = document.createElement("div");
+      layer.id = "vmatrix-layer";
+      layer.className = "vmatrix-layer";
+      spacer.appendChild(layer);
+      shell.appendChild(spacer);
+      stage.appendChild(shell);
+      vScrollBound = false;
+    }
+
+    const spacer = document.getElementById("vmatrix-spacer");
+    const layer = document.getElementById("vmatrix-layer");
+    spacer.style.width = totalW + "px";
+    spacer.style.height = totalH + "px";
+
+    function paintWindow() {
+      const selA = state.selection && state.selection.type === "pair" ? state.selection.a : state.selectedCandidate;
+      const selB = state.selection && state.selection.type === "pair" ? state.selection.b : state.selectedCandidate;
+      const scrollTop = shell.scrollTop;
+      const scrollLeft = shell.scrollLeft;
+      const viewW = shell.clientWidth || 860;
+      const viewH = shell.clientHeight || 580;
+
+      const rStart = Math.max(0, Math.floor((scrollTop - V_COL_HDR) / V_CELL) - 1);
+      const rEnd = Math.min(n, Math.ceil((scrollTop + viewH - V_COL_HDR) / V_CELL) + 1);
+      const cStart = Math.max(0, Math.floor((scrollLeft - V_ROW_HDR) / V_CELL) - 1);
+      const cEnd = Math.min(n, Math.ceil((scrollLeft + viewW - V_ROW_HDR) / V_CELL) + 1);
+
+      const frag = document.createDocumentFragment();
+
+      // Sticky column headers for visible columns
+      for (let ci = cStart; ci < cEnd; ci++) {
+        const cIdx = order[ci];
+        const colEl = document.createElement("button");
+        colEl.type = "button";
+        colEl.className = "vmatrix-hdr-col" + (cIdx === selB ? " highlighted" : "");
+        colEl.style.left = (V_ROW_HDR + ci * V_CELL) + "px";
+        colEl.style.top = scrollTop + "px";
+        colEl.style.width = V_CELL + "px";
+        colEl.style.height = V_COL_HDR + "px";
+        colEl.textContent = String(cIdx + 1);
+        colEl.title = (cIdx + 1) + ": " + CANDIDATES[cIdx].label;
+        colEl.addEventListener("click", () => {
+          state.selectedCandidate = cIdx;
+          state.selection = { type: "candidate", idx: cIdx };
+          renderDetails();
+          paintWindow();
+        });
+        frag.appendChild(colEl);
+      }
+
+      // Sticky row headers + visible cells
+      for (let ri = rStart; ri < rEnd; ri++) {
+        const rIdx = order[ri];
+        const top = V_COL_HDR + ri * V_CELL;
+        const rowEl = document.createElement("button");
+        rowEl.type = "button";
+        rowEl.className = "vmatrix-hdr-row" + (rIdx === selA ? " highlighted" : "");
+        rowEl.style.left = scrollLeft + "px";
+        rowEl.style.top = top + "px";
+        rowEl.style.width = V_ROW_HDR + "px";
+        rowEl.style.height = V_CELL + "px";
+        rowEl.textContent = (rIdx + 1) + " " + CANDIDATES[rIdx].label;
+        rowEl.title = CANDIDATES[rIdx].label;
+        rowEl.addEventListener("click", () => {
+          state.selectedCandidate = rIdx;
+          state.selection = { type: "candidate", idx: rIdx };
+          renderDetails();
+          paintWindow();
+        });
+        frag.appendChild(rowEl);
+
+        for (let ci = cStart; ci < cEnd; ci++) {
+          const cIdx = order[ci];
+          const isSelf = rIdx === cIdx;
+          const pair = getPair(rIdx, cIdx);
+          const g = glyphInfo(pair, isSelf);
+          const isSelected = state.selection && state.selection.type === "pair" && state.selection.a === rIdx && state.selection.b === cIdx;
+          const isCrosshair = !isSelected && (rIdx === selA || cIdx === selB);
+          const dimmed = !isSelf && !pairMatchesFilters(pair, rIdx, cIdx);
+
+          const cell = document.createElement("button");
+          cell.type = "button";
+          cell.disabled = isSelf;
+          cell.className = "vmatrix-cell" +
+            (isSelected ? " selected" : isCrosshair ? " crosshair" : "") +
+            (dimmed ? " dimmed" : "");
+          cell.style.left = (V_ROW_HDR + ci * V_CELL) + "px";
+          cell.style.top = top + "px";
+          cell.style.width = V_CELL + "px";
+          cell.style.height = V_CELL + "px";
+          cell.innerHTML = '<span class="' + g.cls + '">' + g.ch + '</span>';
+          if (!isSelf) {
+            cell.addEventListener("click", () => {
+              state.selectedCandidate = rIdx;
+              state.selection = { type: "pair", a: rIdx, b: cIdx };
+              renderDetails();
+              paintWindow();
+            });
+          }
+          frag.appendChild(cell);
+        }
+      }
+
+      layer.innerHTML = "";
+      layer.appendChild(frag);
+    }
+
+    if (!vScrollBound) {
+      let raf = 0;
+      shell.addEventListener("scroll", () => {
+        if (raf) return;
+        raf = requestAnimationFrame(() => {
+          raf = 0;
+          paintWindow();
+        });
+      });
+      vScrollBound = true;
+    }
+    paintWindow();
+  }
+
+  window.__ordRenderMatrix = function () {
+    const stage = document.getElementById("matrix-stage");
+    if (!stage) return;
+    if (CANDIDATES.length === 0) {
+      stage.innerHTML = '<div class="empty-state"><h2>No candidates rehearsed</h2><p>Run <code>ord rehearse pairs</code> or <code>ord rehearse plan</code> with at least one candidate to populate the matrix.</p></div>';
+      return;
+    }
+    const order = getSortedCandidateIndices();
+    const infoEl = document.getElementById("matrix-window-info");
+    if (order.length > VIRTUAL_THRESHOLD) {
+      if (infoEl) infoEl.textContent = "Windowed grid (" + order.length + " × " + order.length + ")";
+      renderVirtualMatrix(stage, order);
+    } else {
+      if (infoEl) infoEl.textContent = order.length + " × " + order.length + " symmetric matrix";
+      renderCompactMatrix(stage, order);
+    }
+  };
+
+  // =========================================================================
+  // 2. GRAPH VIEW (Interactive Inline SVG with Pan, Zoom, Neighborhood)
+  // =========================================================================
+  let graphBounds = { minX: 0, minY: 0, width: 800, height: 600 };
+  let graphEventsBound = false;
+
+  function applyGraphTransform() {
+    const g = document.getElementById("graph-world");
+    if (!g) return;
+    g.setAttribute("transform", "translate(" + state.graphPanX + "," + state.graphPanY + ") scale(" + state.graphScale + ")");
+  }
+  window.__ordApplyGraphTransform = applyGraphTransform;
+
+  function fitGraph() {
+    const vp = document.getElementById("graph-viewport");
+    if (!vp) return;
+    const vw = vp.clientWidth || 880;
+    const vh = vp.clientHeight || 600;
+    const pad = 48;
+    const sx = (vw - pad * 2) / Math.max(1, graphBounds.width);
+    const sy = (vh - pad * 2) / Math.max(1, graphBounds.height);
+    const scale = Math.max(0.2, Math.min(1.4, Math.min(sx, sy)));
+    state.graphScale = scale;
+    state.zoom = Math.round(scale * 100);
+    state.graphPanX = (vw - graphBounds.width * scale) / 2 - graphBounds.minX * scale;
+    state.graphPanY = (vh - graphBounds.height * scale) / 2 - graphBounds.minY * scale;
+    const lbl = document.getElementById("zoom-label");
+    if (lbl) lbl.textContent = state.zoom + "%";
+    applyGraphTransform();
+  }
+  window.__ordFitGraph = fitGraph;
+
+  function computeGraphPositions() {
+    const n = CANDIDATES.length;
+    const positions = new Array(n);
+    if (n <= 24) {
+      const radius = Math.max(150, n * 24);
+      const cx = radius + 120;
+      const cy = radius + 80;
+      for (let i = 0; i < n; i++) {
+        const angle = (2 * Math.PI * i) / Math.max(1, n) - Math.PI / 2;
+        positions[i] = { x: cx + radius * Math.cos(angle), y: cy + radius * Math.sin(angle) };
+      }
+      graphBounds = { minX: 0, minY: 0, width: cx * 2, height: cy * 2 };
+    } else {
+      const cols = Math.ceil(Math.sqrt(n));
+      const cellX = 160;
+      const cellY = 78;
+      for (let i = 0; i < n; i++) {
+        const col = i % cols;
+        const row = Math.floor(i / cols);
+        positions[i] = { x: 100 + col * cellX, y: 70 + row * cellY };
+      }
+      const rows = Math.ceil(n / cols);
+      graphBounds = { minX: 0, minY: 0, width: 200 + cols * cellX, height: 140 + rows * cellY };
+    }
+    return positions;
+  }
+
+  window.__ordRenderGraph = function () {
+    const vp = document.getElementById("graph-viewport");
+    if (!vp) return;
+    if (CANDIDATES.length === 0) {
+      vp.innerHTML = '<div class="empty-state"><h2>No graph nodes</h2><p>No candidates are present in this rehearsal.</p></div>';
+      return;
+    }
+
+    const pos = computeGraphPositions();
+    const selNode = (state.selection && state.selection.type === "candidate") ? state.selection.idx : null;
+    const selEdge = (state.selection && state.selection.type === "edge") ? state.selection.edgeIdx : null;
+    const neighbors = new Set();
+    if (selNode != null) {
+      neighbors.add(selNode);
+      for (const e of GRAPH_EDGES) {
+        if (e.a === selNode) neighbors.add(e.b);
+        if (e.b === selNode) neighbors.add(e.a);
+      }
+    } else if (selEdge != null && GRAPH_EDGES[selEdge]) {
+      neighbors.add(GRAPH_EDGES[selEdge].a);
+      neighbors.add(GRAPH_EDGES[selEdge].b);
+    }
+
+    const parts = ['<svg id="rehearsal-svg" role="img" aria-label="Conflict graph"><g id="graph-world">'];
+    // Edges first
+    GRAPH_EDGES.forEach((e, eIdx) => {
+      const pa = pos[e.a];
+      const pb = pos[e.b];
+      if (!pa || !pb) return;
+      const isConflictEdge = e.kind !== "clean-overlap";
+      let matchesFilter = true;
+      if (state.conflictOnly && !state.overlapOnly && !isConflictEdge) matchesFilter = false;
+      if (state.overlapOnly && !state.conflictOnly && isConflictEdge) matchesFilter = false;
+      const matchesSearch = !state.search || candidateMatchesSearch(e.a) || candidateMatchesSearch(e.b);
+      const inNeighborhood = neighbors.size === 0 || (selEdge != null ? eIdx === selEdge : (e.a === selNode || e.b === selNode));
+      const dimmed = !matchesFilter || !matchesSearch || !inNeighborhood;
+      const cls = "g-edge kind-" + escHtml(e.kind) + (eIdx === selEdge ? " selected" : "") + (dimmed ? " dimmed" : "");
+      parts.push('<line class="' + cls + '" data-edge="' + eIdx + '" x1="' + pa.x.toFixed(1) + '" y1="' + pa.y.toFixed(1) + '" x2="' + pb.x.toFixed(1) + '" y2="' + pb.y.toFixed(1) + '"><title>' + escHtml(CANDIDATES[e.a].label + " — " + CANDIDATES[e.b].label + " (" + e.kind + ")") + '</title></line>');
+    });
+
+    // Nodes
+    const nodeR = CANDIDATES.length > 40 ? 11 : 18;
+    CANDIDATES.forEach((c, idx) => {
+      const p = pos[idx];
+      const matches = candidateMatchesSearch(idx) && candidateMatchesClassFilter(idx);
+      const inNeighborhood = neighbors.size === 0 || neighbors.has(idx);
+      const isSelected = idx === selNode;
+      const dimmed = !matches || !inNeighborhood;
+      const cls = "g-node state-" + escHtml(c.state) +
+        (isSelected ? " selected" : (neighbors.has(idx) && neighbors.size > 0 ? " neighbor" : "")) +
+        (dimmed ? " dimmed" : "");
+      const waveInfo = waveByCand.get(idx);
+      const badgeText = waveInfo ? ("W" + waveInfo.wave) : (idx + 1);
+      parts.push('<g class="' + cls + '" data-node="' + idx + '" tabindex="0" role="button" aria-label="' + escHtml(c.label + " (" + c.state + ")") + '">');
+      parts.push('<circle class="g-node-circle" cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="' + nodeR + '"/>');
+      parts.push('<text class="g-node-badge" x="' + p.x.toFixed(1) + '" y="' + (p.y + 3.5).toFixed(1) + '" text-anchor="middle">' + escHtml(badgeText) + '</text>');
+      parts.push('<text class="g-node-label" x="' + p.x.toFixed(1) + '" y="' + (p.y + nodeR + 14).toFixed(1) + '" text-anchor="middle">' + escHtml(c.label.length > 26 ? c.label.slice(0, 25) + "…" : c.label) + '</text>');
+      parts.push('</g>');
+    });
+
+    parts.push('</g></svg>');
+    vp.innerHTML = parts.join("");
+
+    vp.querySelectorAll(".g-node").forEach(el => {
+      el.addEventListener("click", ev => {
+        ev.stopPropagation();
+        const idx = Number(el.getAttribute("data-node"));
+        state.selectedCandidate = idx;
+        state.selection = { type: "candidate", idx: idx };
+        renderAll();
+      });
+    });
+    vp.querySelectorAll(".g-edge").forEach(el => {
+      el.addEventListener("click", ev => {
+        ev.stopPropagation();
+        const eIdx = Number(el.getAttribute("data-edge"));
+        const edge = GRAPH_EDGES[eIdx];
+        if (edge) state.selectedCandidate = edge.a;
+        state.selection = { type: "edge", edgeIdx: eIdx };
+        renderAll();
+      });
+    });
+
+    if (!graphEventsBound) {
+      let dragging = false;
+      let startX = 0;
+      let startY = 0;
+      vp.addEventListener("mousedown", e => {
+        if (e.target && e.target.closest && (e.target.closest(".g-node") || e.target.closest(".g-edge"))) return;
+        dragging = true;
+        startX = e.clientX - state.graphPanX;
+        startY = e.clientY - state.graphPanY;
+        vp.classList.add("dragging");
+      });
+      window.addEventListener("mousemove", e => {
+        if (!dragging) return;
+        state.graphPanX = e.clientX - startX;
+        state.graphPanY = e.clientY - startY;
+        applyGraphTransform();
+      });
+      window.addEventListener("mouseup", () => {
+        if (!dragging) return;
+        dragging = false;
+        vp.classList.remove("dragging");
+      });
+      vp.addEventListener("wheel", e => {
+        if (state.mode !== "graph") return;
+        e.preventDefault();
+        const factor = e.deltaY < 0 ? 1.12 : 0.89;
+        state.graphScale = Math.max(0.2, Math.min(3.0, state.graphScale * factor));
+        state.zoom = Math.round(state.graphScale * 100);
+        const lbl = document.getElementById("zoom-label");
+        if (lbl) lbl.textContent = state.zoom + "%";
+        applyGraphTransform();
+      }, { passive: false });
+      graphEventsBound = true;
+      fitGraph();
+    } else {
+      applyGraphTransform();
+    }
+  };
+
+  // =========================================================================
+  // 3. WAVES VIEW (stage === "plan")
+  // =========================================================================
+  window.__ordRenderWaves = function () {
+    const container = document.getElementById("waves-scroll");
+    if (!container) return;
+    const wp = DATA.waves;
+    if (!wp) {
+      container.innerHTML = '<div class="empty-state"><h2>Waves unavailable</h2><p>Run <code>ord rehearse plan --format html</code> to generate verified waves and group simulations.</p></div>';
+      return;
+    }
+
+    const parts = [];
+    // Summary bar: real-conflict vs file-overlap waves
+    parts.push('<div class="waves-summary-bar"><div class="waves-metrics">');
+    parts.push('<span class="metric-chip">Real-conflict waves: <strong>' + wp.real_conflict_waves + '</strong></span>');
+    parts.push('<span class="metric-chip">File-overlap waves: <strong>' + wp.file_overlap_waves + '</strong></span>');
+    parts.push('<span class="metric-chip">Splits: <strong>' + (wp.splits || []).length + '</strong></span>');
+    parts.push('<span class="metric-chip">Excluded: <strong>' + (wp.excluded || []).length + '</strong></span>');
+    parts.push('</div><p class="waves-note">' + escHtml(wp.rule) + ' &mdash; ' + escHtml(wp.note) + '</p></div>');
+
+    // Wave lanes
+    if (wp.waves && wp.waves.length > 0) {
+      parts.push('<div class="waves-grid">');
+      for (const w of wp.waves) {
+        const badgeCls = w.verified ? "verified" : "overlap";
+        const badgeTxt = w.verified ? ("verified · " + shortId(w.tree)) : "unverified";
+        parts.push('<div class="wave-lane"><div class="wave-lane-hdr"><h3 class="wave-lane-title">Wave ' + w.wave + ' (' + (w.members || []).length + ')</h3><span class="badge ' + badgeCls + '">' + escHtml(badgeTxt) + '</span></div><div class="wave-members">');
+        for (const m of w.members || []) {
+          const cand = CANDIDATES[m.index];
+          const isSel = state.selection && state.selection.type === "candidate" && state.selection.idx === m.index;
+          const matches = candidateMatchesSearch(m.index) && candidateMatchesClassFilter(m.index);
+          parts.push('<button type="button" class="wave-member-btn' + (isSel ? ' selected' : '') + (!matches ? ' dimmed' : '') + '" data-cand="' + m.index + '">');
+          parts.push('<span class="wave-member-name">' + escHtml(cand ? cand.label : ("#" + m.index)) + '</span>');
+          parts.push('<span class="wave-member-exp">' + escHtml(m.explanation) + '</span>');
+          parts.push('</button>');
+        }
+        parts.push('</div></div>');
+      }
+      parts.push('</div>');
+    } else {
+      parts.push('<div class="section-card"><h3>Repair Waves</h3><p class="waves-note">No candidates were placed into repair waves.</p></div>');
+    }
+
+    // Wave Splits
+    if (wp.splits && wp.splits.length > 0) {
+      parts.push('<div class="section-card"><h3>Wave Splits (' + wp.splits.length + ')</h3><div class="callout-list">');
+      for (const sp of wp.splits) {
+        const cand = CANDIDATES[sp.moved_candidate];
+        const paths = (sp.conflicts || []).map(c => c.path + " (" + c.kind + ")").join(", ");
+        parts.push('<button type="button" class="split-callout" data-cand="' + sp.moved_candidate + '">');
+        parts.push('<strong>Wave ' + sp.original_wave + ' &rarr; Wave ' + sp.into_wave + ': ' + escHtml(cand ? cand.label : ("#" + sp.moved_candidate)) + '</strong>');
+        parts.push('<span>' + escHtml(sp.reason) + (paths ? ' · ' + escHtml(paths) : '') + '</span>');
+        parts.push('</button>');
+      }
+      parts.push('</div></div>');
+    }
+
+    // Excluded Candidates
+    if (wp.excluded && wp.excluded.length > 0) {
+      parts.push('<div class="section-card"><h3>Excluded Candidates (' + wp.excluded.length + ')</h3><div class="callout-list">');
+      for (const ex of wp.excluded) {
+        const cand = CANDIDATES[ex.index];
+        parts.push('<button type="button" class="excluded-item" data-cand="' + ex.index + '">');
+        parts.push('<span><strong>' + escHtml(cand ? cand.label : ("#" + ex.index)) + '</strong>' + (ex.reason ? ' &mdash; ' + escHtml(ex.reason) : '') + '</span>');
+        parts.push('<span class="badge ' + escHtml(ex.state) + '">' + escHtml(ex.state) + '</span>');
+        parts.push('</button>');
+      }
+      parts.push('</div></div>');
+    }
+
+    // Group Order Simulations (non-clean groups highlighted)
+    if (DATA.groups && Array.isArray(DATA.groups.simulated) && DATA.groups.simulated.length > 0) {
+      const nonClean = [];
+      DATA.groups.simulated.forEach((g, idx) => {
+        if (g.class !== "clean") nonClean.push({ g, idx });
+      });
+      parts.push('<div class="section-card"><h3>Group Order Simulations (' + nonClean.length + ' non-clean / ' + DATA.groups.simulated.length + ' total)</h3><div class="callout-list">');
+      if (nonClean.length === 0) {
+        parts.push('<p class="waves-note">All ' + DATA.groups.simulated.length + ' simulated groups merged cleanly across every tested order.</p>');
+      } else {
+        for (const item of nonClean) {
+          const g = item.g;
+          const isSel = state.selection && state.selection.type === "group" && state.selection.groupIdx === item.idx;
+          const matches = !state.search || g.key.toLowerCase().includes(state.search) || (g.members || []).some(candidateMatchesSearch);
+          parts.push('<button type="button" class="group-card' + (isSel ? ' selected' : '') + (!matches ? ' dimmed' : '') + '" data-group="' + item.idx + '">');
+          parts.push('<div class="detail-sec-hdr"><span class="wave-member-name">' + escHtml(g.key) + '</span><span class="badge ' + escHtml(g.class) + '">' + escHtml(g.class) + '</span></div>');
+          for (const o of g.orders || []) {
+            parts.push('<div class="order-row"><span>' + escHtml((o.order_keys || []).join(" -> ")) + '</span><span>' + escHtml(o.outcome) + (o.tree ? ' · ' + escHtml(shortId(o.tree)) : '') + '</span></div>');
+          }
+          parts.push('</button>');
+        }
+      }
+      parts.push('</div></div>');
+    }
+
+    container.innerHTML = parts.join("");
+
+    container.querySelectorAll("[data-cand]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.getAttribute("data-cand"));
+        state.selectedCandidate = idx;
+        state.selection = { type: "candidate", idx: idx };
+        renderAll();
+      });
+    });
+    container.querySelectorAll("[data-group]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.getAttribute("data-group"));
+        const g = DATA.groups && DATA.groups.simulated ? DATA.groups.simulated[idx] : null;
+        if (g && g.members && g.members.length > 0) state.selectedCandidate = g.members[0];
+        state.selection = { type: "group", groupIdx: idx };
+        renderAll();
+      });
+    });
+  };
+
+  if (window.__ORD_BOOT) window.__ORD_BOOT();
+})();
+"##;

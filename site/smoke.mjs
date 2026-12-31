@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
-import { gunzipSync } from 'node:zlib';
+import { existsSync, readFileSync } from 'node:fs';
+import { runMinifySmoke } from './minify_smoke.mjs';
 import { runSandboxSmoke } from './sandbox_smoke.mjs';
+
+let decompressCount = 0;
+const NativeDecompressionStream = globalThis.DecompressionStream;
+globalThis.DecompressionStream = class CountingDecompressionStream extends NativeDecompressionStream {
+  constructor(format) {
+    decompressCount += 1;
+    super(format);
+  }
+};
 
 const workerUrl = new URL('./dist/worker.mjs', import.meta.url);
 assert.ok(
@@ -57,7 +66,9 @@ for (const legacyWorkbenchPath of [
 
 const FINGERPRINTED_ASSET_RE = /\.[0-9a-f]{16}\.(?:css|js|svg|jpg)$/;
 const allRoutes = Object.entries(routes).filter(([path]) => path !== '/404.html');
-const unhashedRoutes = allRoutes.filter(([path]) => !FINGERPRINTED_ASSET_RE.test(path));
+const unhashedRoutes = allRoutes
+  .filter(([path]) => !FINGERPRINTED_ASSET_RE.test(path))
+  .sort(([a], [b]) => (a === '/assets/social.jpg' ? -1 : b === '/assets/social.jpg' ? 1 : 0));
 const fingerprintedRoutes = allRoutes.filter(([path]) => FINGERPRINTED_ASSET_RE.test(path));
 const expectedRoutes = [...unhashedRoutes, ...fingerprintedRoutes];
 assert.ok(unhashedRoutes.length > 0, 'Worker routes manifest must include unhashed servable routes.');
@@ -153,11 +164,6 @@ async function assert304Variants(path, etag, expectedCacheControl) {
         expectedCacheControl,
         `${method} ${path} 304: unexpected Cache-Control`
       );
-      assert.equal(
-        res.headers.get('Vary'),
-        'Accept-Encoding',
-        `${method} ${path} 304: expected Vary: Accept-Encoding`
-      );
       const body = new Uint8Array(await res.arrayBuffer());
       assert.equal(body.byteLength, 0, `${method} ${path} 304: expected empty body`);
     }
@@ -177,6 +183,7 @@ let homeHtml = '';
 let workbenchHtml = '';
 const unhashedEtags = new Map();
 const unhashedBodies = new Map();
+const expectedSocialBytes = readFileSync(new URL('./social.jpg', import.meta.url));
 
 for (const [path, expectedType] of expectedRoutes) {
   const isHtml = expectedType.startsWith('text/html');
@@ -198,17 +205,12 @@ for (const [path, expectedType] of expectedRoutes) {
   const etag = getRes.headers.get('ETag');
   assert.match(etag ?? '', STRONG_ETAG_RE, `GET ${path}: expected strong quoted ETag`);
   assert.equal(
-    getRes.headers.get('Vary'),
-    'Accept-Encoding',
-    `GET ${path}: expected Vary: Accept-Encoding`
-  );
-  assert.equal(
     getRes.headers.get('X-Robots-Tag'),
     null,
     `GET ${path}: unexpected X-Robots-Tag header`
   );
 
-  const bytes = new Uint8Array(await getRes.arrayBuffer());
+  const bytes = Buffer.from(await getRes.arrayBuffer());
   assert.ok(bytes.byteLength > 0, `GET ${path}: expected non-empty body`);
   assert.equal(
     getRes.headers.get('Content-Length'),
@@ -230,6 +232,18 @@ for (const [path, expectedType] of expectedRoutes) {
   } else {
     unhashedEtags.set(path, etag);
     unhashedBodies.set(path, bytes);
+  }
+
+  if (path === '/assets/social.jpg') {
+    assert.ok(
+      bytes.equals(expectedSocialBytes),
+      'GET /assets/social.jpg: response bytes must match site/social.jpg'
+    );
+    assert.equal(
+      decompressCount,
+      0,
+      'GET /assets/social.jpg: binary asset must not invoke DecompressionStream'
+    );
   }
 
   if (isHtml) {
@@ -325,11 +339,6 @@ for (const [path, expectedType] of expectedRoutes) {
     String(bytes.byteLength),
     `HEAD ${path}: expected exact Content-Length`
   );
-  assert.equal(
-    headRes.headers.get('Vary'),
-    'Accept-Encoding',
-    `HEAD ${path}: expected Vary: Accept-Encoding`
-  );
   assert.equal(headRes.headers.get('X-Robots-Tag'), null, `HEAD ${path}: unexpected X-Robots-Tag header`);
   const headBytes = new Uint8Array(await headRes.arrayBuffer());
   assert.equal(headBytes.byteLength, 0, `HEAD ${path}: expected empty body`);
@@ -356,96 +365,39 @@ const directoryRoutes = expectedRoutes
   .map(([path]) => path)
   .filter(path => path.endsWith('/'));
 
-// Verify gzip passthrough without DecompressionStream and isolate buffer cache reuse on repeat plain requests.
-const origDecompressionStream = globalThis.DecompressionStream;
+// Verify cold-isolate lazy decompression and repeat request buffer reuse.
 const origAtob = globalThis.atob;
-let decompressionCalls = 0;
 let atobCalls = 0;
-
-globalThis.DecompressionStream = class SpyDecompressionStream extends origDecompressionStream {
-  constructor(format) {
-    decompressionCalls += 1;
-    super(format);
-  }
-};
 globalThis.atob = function spyAtob(input) {
   atobCalls += 1;
   return origAtob(input);
 };
 
 try {
-  const gzipRes = await worker.fetch(new Request(`${origin}/`, {
-    method: 'GET',
-    headers: { 'Accept-Encoding': 'gzip, deflate, br' }
-  }));
-  assert.equal(gzipRes.status, 200, 'GET / (gzip): expected 200');
-  assert.equal(gzipRes.headers.get('Content-Encoding'), 'gzip', 'GET / (gzip): expected Content-Encoding: gzip');
-  assert.equal(gzipRes.headers.get('Vary'), 'Accept-Encoding', 'GET / (gzip): expected Vary: Accept-Encoding');
-  assert.equal(decompressionCalls, 0, 'GET / (gzip): must not invoke DecompressionStream');
-  const gzBytes = new Uint8Array(await gzipRes.arrayBuffer());
-  assert.equal(
-    gzipRes.headers.get('Content-Length'),
-    String(gzBytes.byteLength),
-    'GET / (gzip): expected exact gzip Content-Length'
-  );
-  const inflated = new TextDecoder().decode(gunzipSync(gzBytes));
-  assert.equal(inflated, homeHtml, 'GET / (gzip): gunzipped body must match plain HTML');
-
-  const gzipQ0Res = await worker.fetch(new Request(`${origin}/`, {
-    method: 'GET',
-    headers: { 'Accept-Encoding': 'gzip;q=0' }
-  }));
-  assert.equal(gzipQ0Res.status, 200, 'GET / (gzip;q=0): expected 200');
-  assert.equal(gzipQ0Res.headers.get('Content-Encoding'), null, 'GET / (gzip;q=0): must not set Content-Encoding: gzip');
-  assert.equal(await gzipQ0Res.text(), homeHtml, 'GET / (gzip;q=0): body mismatch');
-
   const cachedPlainRes = await worker.fetch(new Request(`${origin}/`, { method: 'GET' }));
-  assert.equal(cachedPlainRes.status, 200, 'Repeat plain GET /: expected 200');
-  assert.equal(cachedPlainRes.headers.get('Content-Encoding'), null, 'Repeat plain GET /: unexpected Content-Encoding');
-  assert.equal(await cachedPlainRes.text(), homeHtml, 'Repeat plain GET /: body mismatch');
-  assert.equal(atobCalls, 0, 'Repeat plain GET /: must reuse isolate cache without calling atob');
-  assert.equal(decompressionCalls, 0, 'Repeat plain GET /: must reuse isolate cache without calling DecompressionStream');
+  assert.equal(cachedPlainRes.status, 200, 'Repeat GET /: expected 200');
+  assert.equal(await cachedPlainRes.text(), homeHtml, 'Repeat GET /: body mismatch');
+  assert.equal(atobCalls, 0, 'Repeat GET /: must reuse isolate cache without calling atob');
+  assert.equal(decompressCount, 1, 'Repeat GET /: must reuse isolate cache without calling DecompressionStream');
 
   const coldWorker = (await import(`${workerUrl.href}?cold=1`)).default;
-  const coldHeadGzip = await coldWorker.fetch(new Request(`${origin}/how-it-works/`, {
-    method: 'HEAD',
-    headers: { 'Accept-Encoding': 'gzip' }
-  }));
-  assert.equal(coldHeadGzip.status, 200, 'Cold HEAD gzip: expected 200');
-  assert.equal(coldHeadGzip.headers.get('Content-Encoding'), 'gzip', 'Cold HEAD gzip: expected Content-Encoding: gzip');
-  assert.ok(Number(coldHeadGzip.headers.get('Content-Length')) > 0, 'Cold HEAD gzip: expected positive Content-Length');
-  assert.equal((await coldHeadGzip.arrayBuffer()).byteLength, 0, 'Cold HEAD gzip: expected empty body');
-  assert.equal(atobCalls, 0, 'Cold HEAD gzip: must not decode base64 for HEAD');
-  assert.equal(decompressionCalls, 0, 'Cold HEAD gzip: must not invoke DecompressionStream for HEAD');
-
-  const coldGzip = await coldWorker.fetch(new Request(`${origin}/how-it-works/`, {
-    method: 'GET',
-    headers: { 'Accept-Encoding': 'gzip' }
-  }));
-  assert.equal(coldGzip.status, 200, 'Cold gzip GET /how-it-works/: expected 200');
-  assert.equal(coldGzip.headers.get('Content-Encoding'), 'gzip', 'Cold gzip GET: expected Content-Encoding: gzip');
-  assert.equal(decompressionCalls, 0, 'Cold gzip GET: must not invoke DecompressionStream');
-  assert.equal(atobCalls, 1, 'Cold gzip GET: expected single atob decode');
-  const coldGzBytes = new Uint8Array(await coldGzip.arrayBuffer());
-  assert.equal(
-    coldGzip.headers.get('Content-Length'),
-    String(coldGzBytes.byteLength),
-    'Cold gzip GET: expected exact gzip Content-Length'
-  );
-  const coldInflated = new TextDecoder().decode(gunzipSync(coldGzBytes));
-  assert.equal(coldInflated, htmlByRoute.get('/how-it-works/'), 'Cold gzip GET: gunzipped body mismatch');
+  const coldHead = await coldWorker.fetch(new Request(`${origin}/how-it-works/`, { method: 'HEAD' }));
+  assert.equal(coldHead.status, 200, 'Cold HEAD: expected 200');
+  assert.ok(Number(coldHead.headers.get('Content-Length')) > 0, 'Cold HEAD: expected positive Content-Length');
+  assert.equal((await coldHead.arrayBuffer()).byteLength, 0, 'Cold HEAD: expected empty body');
+  assert.equal(atobCalls, 0, 'Cold HEAD: must not decode base64 for HEAD');
+  assert.equal(decompressCount, 1, 'Cold HEAD: must not invoke DecompressionStream for HEAD');
 
   const coldPlain1 = await coldWorker.fetch(new Request(`${origin}/how-it-works/`, { method: 'GET' }));
-  assert.equal(await coldPlain1.text(), htmlByRoute.get('/how-it-works/'), 'Cold plain GET #1: body mismatch');
-  assert.equal(atobCalls, 1, 'Cold plain GET #1: should reuse cached gzip bytes without calling atob again');
-  assert.equal(decompressionCalls, 1, 'Cold plain GET #1: expected single DecompressionStream call');
+  assert.equal(await coldPlain1.text(), htmlByRoute.get('/how-it-works/'), 'Cold GET #1: body mismatch');
+  assert.equal(atobCalls, 1, 'Cold GET #1: expected single atob decode');
+  assert.equal(decompressCount, 2, 'Cold GET #1: expected single DecompressionStream call for cold isolate');
 
   const coldPlain2 = await coldWorker.fetch(new Request(`${origin}/how-it-works/`, { method: 'GET' }));
-  assert.equal(await coldPlain2.text(), htmlByRoute.get('/how-it-works/'), 'Cold plain GET #2: body mismatch');
-  assert.equal(atobCalls, 1, 'Cold plain GET #2: must reuse isolate cache without calling atob');
-  assert.equal(decompressionCalls, 1, 'Cold plain GET #2: must reuse isolate cache without calling DecompressionStream');
+  assert.equal(await coldPlain2.text(), htmlByRoute.get('/how-it-works/'), 'Cold GET #2: body mismatch');
+  assert.equal(atobCalls, 1, 'Cold GET #2: must reuse isolate cache without calling atob');
+  assert.equal(decompressCount, 2, 'Cold GET #2: must reuse isolate cache without calling DecompressionStream');
 } finally {
-  globalThis.DecompressionStream = origDecompressionStream;
   globalThis.atob = origAtob;
 }
 
@@ -647,8 +599,16 @@ for (const localUrl of localDevUrls) {
   assert.equal(res.headers.get('Location'), null, `GET ${localUrl}: expected no redirect`);
 }
 
+const workbenchCoreCss = new TextDecoder().decode(unhashedBodies.get('/workbench/workbench-core.css'));
+runMinifySmoke({ coreCss: workbenchCoreCss, coreJs: workbenchCoreJs });
 await runSandboxSmoke(worker, origin);
 
+assert.equal(
+  decompressCount,
+  2,
+  `Expected shared text archive to decompress once per isolate (2 isolates total), got ${decompressCount}`
+);
+
 console.log(
-  `Verified ${unhashedRoutes.length} routes, ${fingerprintedRoutes.length} fingerprinted immutable assets, ETag/304, gzip passthrough, isolate caching, ${expectedRedirects.length} path redirects (GET/HEAD), ${packagedHtmlRoutes.length}/${sitemapRoutes.length} sitemap-parity HTML routes, ${expectedHttpRedirects.length} HTTP redirects, ${expectedWwwHttpsRedirects.length} HTTPS www redirects, ${localDevUrls.length} local dev hosts, 404/405 responses, link hygiene, security headers, and interactive sandbox state machines.`
+  `Verified ${unhashedRoutes.length} routes, ${fingerprintedRoutes.length} fingerprinted immutable assets, ETag/304, single-pass archive caching, ${expectedRedirects.length} path redirects (GET/HEAD), ${packagedHtmlRoutes.length}/${sitemapRoutes.length} sitemap-parity HTML routes, ${expectedHttpRedirects.length} HTTP redirects, ${expectedWwwHttpsRedirects.length} HTTPS www redirects, ${localDevUrls.length} local dev hosts, 404/405 responses, link hygiene, security headers, and interactive sandbox state machines.`
 );
