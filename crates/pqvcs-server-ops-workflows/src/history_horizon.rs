@@ -34,9 +34,9 @@ pub const REQUIRED_HELD_BACKUP_BYTES: u64 = 50;
 /// Scaled event horizon used by the alarm-ordering probe.
 pub const ALARM_PROBE_EVENT_LIMIT: u64 = 20;
 /// Warning percentage required before admission inhibition or the cap.
-pub const REQUIRED_ALARM_WARNING_PERCENT: u64 = 75;
+pub(crate) const REQUIRED_ALARM_WARNING_PERCENT: u64 = 75;
 /// Ordinary-admission inhibition percentage required before the cap.
-pub const REQUIRED_ALARM_INHIBIT_PERCENT: u64 = 90;
+pub(crate) const REQUIRED_ALARM_INHIBIT_PERCENT: u64 = 90;
 
 /// Canonical direct journal events in the reserve-settlement case.
 pub const SETTLEMENT_DIRECT_EVENTS: u64 = 3;
