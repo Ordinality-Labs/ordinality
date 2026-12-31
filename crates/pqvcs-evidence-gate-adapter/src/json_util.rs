@@ -1,7 +1,6 @@
 //! Shared JSON extraction, validation, and file-loading helpers for adapter modules.
 
 use std::fmt;
-use std::io::Read;
 use std::path::Path;
 
 use pqvcs_server_qualification::contract_vector_checkpoint::{
@@ -178,22 +177,15 @@ fn read_json_file_with_limit(path: &Path, max_bytes: u64) -> Result<Value, Adapt
     if !metadata.is_file() {
         return Err(input(path, "expected a regular file"));
     }
-    if metadata.len() > max_bytes {
-        return Err(input(
-            path,
-            format!("file exceeds maximum size of {max_bytes} bytes"),
-        ));
-    }
-    let mut bytes = Vec::new();
-    file.take(max_bytes.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|error| input(path, error))?;
-    if !u64::try_from(bytes.len()).is_ok_and(|len| len <= max_bytes) {
-        return Err(input(
-            path,
-            format!("file exceeds maximum size of {max_bytes} bytes"),
-        ));
-    }
+    let bytes =
+        pqvcs_kernel::regular_file::read_bounded_from_file(file, Some(metadata.len()), max_bytes)
+            .map_err(|error| input(path, error))?
+            .ok_or_else(|| {
+                input(
+                    path,
+                    format!("file exceeds maximum size of {max_bytes} bytes"),
+                )
+            })?;
     crate::strict_json::parse_strict_json(&bytes, MAX_JSON_PACKET_DEPTH)
         .map_err(|error| input(path, error))
 }

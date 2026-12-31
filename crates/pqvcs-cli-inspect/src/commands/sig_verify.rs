@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{self, Read};
+use std::io;
 use std::path::Path;
 
 use pqvcs_kernel::crypto::{KeyId, PublicKey};
@@ -453,16 +453,12 @@ fn read_signer_key(repo: &Repo, key_id: KeyId) -> Result<PublicKey, String> {
 
 fn read_bounded(path: &Path, max_len: u64) -> io::Result<Vec<u8>> {
     let file = File::open(path)?;
-    let mut out = Vec::new();
-    let limit = max_len.saturating_add(1);
-    file.take(limit).read_to_end(&mut out)?;
-    if (out.len() as u64) > max_len {
-        return Err(io::Error::new(
+    pqvcs_kernel::regular_file::read_bounded_from_file(file, None, max_len)?.ok_or_else(|| {
+        io::Error::new(
             io::ErrorKind::InvalidData,
             "file exceeds maximum allowed size",
-        ));
-    }
-    Ok(out)
+        )
+    })
 }
 
 #[cfg(test)]

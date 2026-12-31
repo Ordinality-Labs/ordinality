@@ -311,3 +311,59 @@ fn load_repo_signers_filters_revoked_and_untrusted_keys() {
     assert!(!ids.contains(&revoked_pair.key_id()));
     assert!(!ids.contains(&untrusted_pair.key_id()));
 }
+
+#[test]
+fn load_trust_anchor_path_accepts_manifest_over_64kib_and_rejects_over_manifest_limit() {
+    let dir = crate::ops::test_support::TestDir::new();
+    let pair = KeyPair::generate(Profile::Default).unwrap();
+    let pk_bytes = PublicKeyFile {
+        key: pair.public().clone(),
+    }
+    .encode()
+    .unwrap();
+
+    let mut manifest = TrustManifest::default();
+    manifest
+        .upsert(ManifestEntry {
+            key_id: pair.key_id(),
+            label: "large-manifest-key".to_owned(),
+            status: ManifestStatus::Active,
+            reason: None,
+            public_key: Some(ManifestPublicKey::Inline(pk_bytes)),
+        })
+        .unwrap();
+
+    let base_path = dir.0.join("base.manifest");
+    manifest.save(&base_path).unwrap();
+    let mut text = fs::read_to_string(&base_path).unwrap();
+    // Pad with comment lines so the plain-text `format = 1` manifest exceeds
+    // MAX_TRUST_ANCHOR_FILE_BYTES (64 KiB) and exercises the two-stage read path.
+    let comment_line = "# padding comment line to exercise staged manifest loading\n";
+    while (text.len() as u64) <= MAX_TRUST_ANCHOR_FILE_BYTES + 4_096 {
+        text.push_str(comment_line);
+    }
+    let large_manifest_path = dir.0.join("large.manifest");
+    fs::write(&large_manifest_path, &text).unwrap();
+
+    let mut loaded = Vec::new();
+    load_trust_anchor_path(&large_manifest_path, &mut loaded).unwrap();
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].key_id(), pair.key_id());
+
+    // A `format = 1` manifest exceeding MAX_MANIFEST_LEN (4 MiB) is rejected as TooLarge.
+    let mut oversized = String::from("format = 1\n");
+    let pad_chunk = "# 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n";
+    while (oversized.len() as u64) <= crate::trust_manifest::MAX_MANIFEST_LEN + 64 {
+        oversized.push_str(pad_chunk);
+    }
+    let oversized_path = dir.0.join("oversized.manifest");
+    fs::write(&oversized_path, &oversized).unwrap();
+    let mut keys = Vec::new();
+    assert!(matches!(
+        load_trust_anchor_path(&oversized_path, &mut keys),
+        Err(TrustAnchorLoadError::TooLarge {
+            resource: "trust-manifest bytes",
+            ..
+        })
+    ));
+}
