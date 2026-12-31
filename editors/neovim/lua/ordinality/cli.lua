@@ -195,10 +195,17 @@ local function build_file_show_cmd(rel_path, revision, opts)
 end
 
 ---@param res table
----@return string[], string|nil
+---@return string[]|nil, string|nil
 local function parse_file_show_result(res)
-  if type(res) ~= "table" or res.code ~= 0 then
-    return {}, nil
+  if type(res) ~= "table" then
+    return nil, "ord execution failed: " .. tostring(res)
+  end
+  if res.code ~= 0 then
+    local detail = vim.trim((res.stderr and res.stderr ~= "" and res.stderr) or (res.stdout or ""))
+    if detail == "" then
+      detail = string.format("ord file show failed (exit %s)", tostring(res.code))
+    end
+    return nil, detail
   end
   local content = res.stdout or ""
   if content == "" then
@@ -215,18 +222,18 @@ end
 ---@param rel_path string
 ---@param revision string
 ---@param opts { repo_root?: string, env?: table }|nil
----@return string[], string|nil
+---@return string[]|nil, string|nil
 function M.file_show(rel_path, revision, opts)
   opts = opts or {}
   local cmd, cmd_err = build_file_show_cmd(rel_path, revision, opts)
   if not cmd then
-    return {}, cmd_err
+    return nil, cmd_err
   end
   local ok, res = pcall(function()
     return vim.system(cmd, { text = true, env = opts.env }):wait()
   end)
   if not ok or type(res) ~= "table" then
-    return {}, "ord execution failed: " .. tostring(res)
+    return nil, "ord execution failed: " .. tostring(res)
   end
   return parse_file_show_result(res)
 end
@@ -235,14 +242,14 @@ end
 ---@param rel_path string
 ---@param revision string
 ---@param opts { repo_root?: string, env?: table }|nil
----@param callback fun(lines: string[], err: string|nil)
+---@param callback fun(lines: string[]|nil, err: string|nil)
 ---@return table|nil system_obj
 function M.file_show_async(rel_path, revision, opts, callback)
   opts = opts or {}
   local cmd, cmd_err = build_file_show_cmd(rel_path, revision, opts)
   if not cmd then
     vim.schedule(function()
-      callback({}, cmd_err)
+      callback(nil, cmd_err)
     end)
     return nil
   end
@@ -254,7 +261,7 @@ function M.file_show_async(rel_path, revision, opts, callback)
   end)
   if not ok then
     vim.schedule(function()
-      callback({}, "ord execution failed: " .. tostring(obj))
+      callback(nil, "ord execution failed: " .. tostring(obj))
     end)
     return nil
   end
@@ -328,7 +335,7 @@ function M.version_async(opts, callback)
   local call_opts = vim.tbl_extend("force", opts or {}, { no_repo = true })
   return M.call_json_async({ "version" }, call_opts, callback)
 end
----@param query { limit?: integer, all?: boolean, revision?: string, paths?: string[], follow?: boolean, grep?: string, author?: string }|nil
+---@param query { limit?: integer, all?: boolean, revision?: string, paths?: string[], follow?: boolean, name_status?: boolean, grep?: string, author?: string }|nil
 ---@return string[]
 local function build_log_args(query)
   query = query or {}
@@ -357,6 +364,9 @@ local function build_log_args(query)
   if query.author and query.author ~= "" then
     table.insert(args, "--author")
     table.insert(args, query.author)
+  end
+  if query.name_status then
+    table.insert(args, "--name-status")
   end
   local paths = query.paths or {}
   if query.follow and #paths == 1 then
@@ -420,13 +430,13 @@ local function build_undo_args(undo_opts)
   return args
 end
 
----@param query { limit?: integer, all?: boolean, revision?: string, paths?: string[], follow?: boolean, grep?: string, author?: string }|nil
+---@param query { limit?: integer, all?: boolean, revision?: string, paths?: string[], follow?: boolean, name_status?: boolean, grep?: string, author?: string }|nil
 ---@param opts { repo_root?: string, env?: table }|nil
 function M.log(query, opts)
   return M.call_json(build_log_args(query), opts)
 end
 
----@param query { limit?: integer, all?: boolean, revision?: string, paths?: string[], follow?: boolean, grep?: string, author?: string }|nil
+---@param query { limit?: integer, all?: boolean, revision?: string, paths?: string[], follow?: boolean, name_status?: boolean, grep?: string, author?: string }|nil
 ---@param opts { repo_root?: string, env?: table }|nil
 ---@param callback fun(data: table|nil, err: string|nil)
 function M.log_async(query, opts, callback)
