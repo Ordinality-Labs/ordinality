@@ -81,12 +81,15 @@ from site_audit_links import (
 from site_audit_metadata import (
     DESCRIPTION_MAX_LEN,
     DESCRIPTION_MIN_LEN,
+    HTML_SOURCE_FILES,
     PRIMARY_ROUTES,
     SOCIAL_IMAGE_DIMENSIONS,
     TITLE_MAX_LEN,
     _HeadMetadataParser,
+    _TablistAriaParser,
     _read_jpeg_dimensions,
     audit_metadata_and_social,
+    audit_tablist_aria,
 )
 from site_audit_sandbox import (
     _CliSandboxParityParser,
@@ -118,17 +121,6 @@ REPO_URL = "https://github.com/Ordinality-Labs/ordinality"
 DOCS_URL = f"{REPO_URL}/blob/main/docs"
 WALKTHROUGH_URL = "/workbench/"
 FORBIDDEN_PAGES_HOST = "ordinality-labs.github.io"
-
-HTML_SOURCE_FILES = (
-    "home.html",
-    "workflow.html",
-    "try.html",
-    "pricing.html",
-    "portal.html",
-    "docs.html",
-    "status.html",
-    "404.html",
-)
 
 FORBIDDEN_STATUS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("false 1.0 format approval claim", re.compile(r"1\.0\s+format\s+approved", re.IGNORECASE)),
@@ -465,6 +457,38 @@ def audit_mobile_css(site_dir: Path) -> list[str]:
         if re.search(r"\boverflow-wrap\s*:\s*anywhere\b", avail_decls):
             errors.append("site/site.css: .availability :is(th, td) must use overflow-wrap: break-word instead of anywhere")
 
+    for sel, pattern, label, reqs in (
+        (
+            ".availability td a",
+            r"\.availability\s+td\s+a\s*\{([^}]*)\}",
+            "site/site.css: .availability td a",
+            (
+                (r"\bcolor\s*:\s*var\(--cobalt\)", "color: var(--cobalt)"),
+                (r"\btext-decoration\s*:\s*underline\b", "text-decoration: underline"),
+            ),
+        ),
+        (
+            ".availability td a:hover",
+            r"\.availability\s+td\s+a:hover\s*\{([^}]*)\}",
+            "site/site.css: .availability td a:hover",
+            ((r"\bcolor\s*:\s*var\(--cobalt-hover\)", "color: var(--cobalt-hover)"),),
+        ),
+        (
+            ".availability td a code",
+            r"\.availability\s+td\s+a\s+code\s*\{([^}]*)\}",
+            "site/site.css: .availability td a code",
+            ((r"\bcolor\s*:\s*inherit\b", "color: inherit"),),
+        ),
+    ):
+        match = re.search(pattern, cleaned)
+        if not match:
+            errors.append(f"site/site.css: missing {sel} rule")
+        else:
+            decls = re.sub(r"\s+", " ", match.group(1)).strip()
+            for req_pat, req_desc in reqs:
+                if not re.search(req_pat, decls):
+                    errors.append(f"{label} must set {req_desc}")
+
     if not mobile_38rem_bodies:
         errors.append("site/site.css: missing @media (max-width: 38rem) block")
     else:
@@ -537,124 +561,6 @@ def audit_mobile_css(site_dir: Path) -> list[str]:
             errors.append(
                 "docs/prototypes/workbench-*.css: @media (max-width: 960px) missing explicit height reservation for .file-tree-panel"
             )
-
-    return errors
-
-
-class _TablistAriaParser(HTMLParser):
-    def __init__(self) -> None:
-        super().__init__(convert_charrefs=True)
-        self.elements_by_id: dict[str, dict[str, str]] = {}
-        self.tablists: list[list[dict[str, str]]] = []
-        self._stack: list[tuple[str, int | None]] = []
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        self._process_start(tag, attrs, is_self_closing=tag in _HTML_VOID_ELEMENTS)
-
-    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        self._process_start(tag, attrs, is_self_closing=True)
-
-    def _process_start(
-        self,
-        tag: str,
-        attrs: list[tuple[str, str | None]],
-        *,
-        is_self_closing: bool,
-    ) -> None:
-        attr_map = {k.lower(): (v or "") for k, v in attrs}
-        elem_id = attr_map.get("id", "").strip()
-        if elem_id:
-            self.elements_by_id[elem_id] = {
-                "tag": tag,
-                "role": attr_map.get("role", "").strip(),
-                "aria-labelledby": attr_map.get("aria-labelledby", "").strip(),
-            }
-
-        role = attr_map.get("role", "").strip()
-        current_tablist_idx = self._current_tablist_idx()
-        if role == "tab" and current_tablist_idx is not None:
-            self.tablists[current_tablist_idx].append(
-                {
-                    "tag": tag,
-                    "id": elem_id,
-                    "aria-controls": attr_map.get("aria-controls", "").strip(),
-                }
-            )
-
-        new_tablist_idx: int | None = None
-        if role == "tablist":
-            new_tablist_idx = len(self.tablists)
-            self.tablists.append([])
-
-        if not is_self_closing:
-            self._stack.append((tag, new_tablist_idx))
-
-    def handle_endtag(self, tag: str) -> None:
-        for i in range(len(self._stack) - 1, -1, -1):
-            if self._stack[i][0] == tag:
-                del self._stack[i:]
-                break
-
-    def _current_tablist_idx(self) -> int | None:
-        for _, tablist_idx in reversed(self._stack):
-            if tablist_idx is not None:
-                return tablist_idx
-        return None
-
-
-def audit_tablist_aria(site_dir: Path) -> list[str]:
-    errors: list[str] = []
-    for name in HTML_SOURCE_FILES:
-        path = site_dir / name
-        if not path.is_file():
-            errors.append(f"missing site/{name}")
-            continue
-
-        parser = _TablistAriaParser()
-        parser.feed(path.read_text(encoding="utf-8"))
-        parser.close()
-
-        for tablist_index, tabs in enumerate(parser.tablists, start=1):
-            if not tabs:
-                errors.append(f'site/{name}: role="tablist" #{tablist_index} has no role="tab" elements')
-                continue
-
-            checked_panels: set[str] = set()
-            for tab_index, tab in enumerate(tabs, start=1):
-                tab_label = f"#{tab['id']}" if tab["id"] else f"tab #{tab_index}"
-                controls_id = tab["aria-controls"]
-                if not controls_id:
-                    errors.append(f'site/{name}: role="tab" ({tab_label}) missing aria-controls')
-                    continue
-
-                panel = parser.elements_by_id.get(controls_id)
-                if panel is None:
-                    errors.append(
-                        f'site/{name}: role="tab" ({tab_label}) aria-controls="{controls_id}" '
-                        "does not match any element id"
-                    )
-                    continue
-
-                if controls_id in checked_panels:
-                    continue
-                checked_panels.add(controls_id)
-
-                if panel["role"] != "tabpanel":
-                    errors.append(
-                        f'site/{name}: element #{controls_id} controlled by {tab_label} missing role="tabpanel"'
-                    )
-
-                labelledby = panel["aria-labelledby"]
-                if not labelledby:
-                    errors.append(f"site/{name}: tabpanel #{controls_id} missing aria-labelledby")
-                    continue
-
-                for ref_id in labelledby.split():
-                    if ref_id not in parser.elements_by_id:
-                        errors.append(
-                            f'site/{name}: tabpanel #{controls_id} aria-labelledby="{ref_id}" '
-                            "does not match any element id"
-                        )
 
     return errors
 

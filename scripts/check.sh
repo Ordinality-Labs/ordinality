@@ -4,11 +4,11 @@
 # in step. Usage (from anywhere):
 #   scripts/check.sh [--with-debuginfo] [--compile-only] [features]
 #   scripts/check.sh [--with-debuginfo] --worker <nextest args...>
-#   scripts/check.sh --ci-build --archive-file <path> [--scope-e5 <true|false>] [--test-list-json <path>] [--firewall-graph-json <path>] [--active-units-file <path>] [features]
+#   scripts/check.sh --ci-build --archive-file <path> [--packages <csv|workspace>] [--scope-e5 <true|false>] [--test-list-json <path>] [--firewall-graph-json <path>] [--active-units-file <path>] [features]
 #   scripts/check.sh --ci-static [--scope-linux-rust <true|false>] [--scope-fault <true|false>] [--scope-no-default <true|false>] [--active-units-file <path>] [features]
 #   scripts/check.sh --ci-doctests [features]
 #   scripts/check.sh --ci-lane <NoDefaultBackend|FaultInjection|ProductionRefusals|E5> [--archive-file <path>] [--test-list-json <path>] [--evidence-dir <dir>] [--active-units-file <path>] [features]
-#   scripts/check.sh --ci-shard <1-N> [--ci-shard-count <N>] [--archive-file <path>] [--test-list-json <path>] [--firewall-graph-json <path>] [--evidence-dir <dir>] [features]
+#   scripts/check.sh --ci-shard <1-N> [--ci-shard-count <N>] [--packages <csv|workspace>] [--archive-file <path>] [--test-list-json <path>] [--firewall-graph-json <path>] [--evidence-dir <dir>] [features]
 #
 #   features         extra Cargo features for pqvcs-kernel (for example "mldsa-context")
 #   --with-debuginfo opt back into line-tables-only debuginfo (overrides CI default debug=0; local runs inherit Cargo.toml)
@@ -54,6 +54,7 @@ evidence_dir=
 active_units_file=
 active_units_file_set=0
 ci_build_scope_e5="true"; ci_build_scope_e5_set=0
+ci_packages="workspace"; ci_packages_set=0
 ci_static_scope_linux_rust="true"; ci_static_scope_linux_rust_set=0
 ci_static_scope_fault="true"; ci_static_scope_fault_set=0
 ci_static_scope_no_default="true"; ci_static_scope_no_default_set=0
@@ -178,6 +179,8 @@ else
                 ;;
             --scope-e5) [[ $# -lt 2 ]] && { echo "--scope-e5 requires a value argument." >&2; exit 2; }; ci_build_scope_e5_set=1; ci_build_scope_e5="${2:-}"; shift 2 ;;
             --scope-e5=*) ci_build_scope_e5_set=1; ci_build_scope_e5="${1#--scope-e5=}"; shift ;;
+            --packages) [[ $# -lt 2 || -z "${2:-}" ]] && { echo "--packages requires a comma-separated crate list or 'workspace'." >&2; exit 2; }; ci_packages_set=1; ci_packages="$2"; shift 2 ;;
+            --packages=*) val="${1#--packages=}"; [[ -z "$val" ]] && { echo "--packages requires a comma-separated crate list or 'workspace'." >&2; exit 2; }; ci_packages_set=1; ci_packages="$val"; shift ;;
             --scope-linux-rust) [[ $# -lt 2 ]] && { echo "--scope-linux-rust requires true or false." >&2; exit 2; }; ci_static_scope_linux_rust_set=1; ci_static_scope_linux_rust="${2:-}"; shift 2 ;;
             --scope-linux-rust=*) ci_static_scope_linux_rust_set=1; ci_static_scope_linux_rust="${1#--scope-linux-rust=}"; shift ;;
             --scope-fault) [[ $# -lt 2 ]] && { echo "--scope-fault requires a value argument." >&2; exit 2; }; ci_static_scope_fault_set=1; ci_static_scope_fault="${2:-}"; shift 2 ;;
@@ -274,6 +277,7 @@ if [[ -n "$ci_build" && -z "$archive_file" ]]; then
     exit 2
 fi
 if [[ "$ci_build_scope_e5_set" -eq 1 && -z "$ci_build" ]]; then echo "--scope-e5 requires --ci-build." >&2; exit 2; fi
+if [[ "$ci_packages_set" -eq 1 && -z "$ci_build" && -z "$ci_shard" ]]; then echo "--packages requires --ci-build or --ci-shard." >&2; exit 2; fi
 if [[ ( "$ci_static_scope_linux_rust_set" -eq 1 || "$ci_static_scope_fault_set" -eq 1 || "$ci_static_scope_no_default_set" -eq 1 || "$ci_static_scope_sign_https_set" -eq 1 || "$ci_static_scope_firewall_provenance_set" -eq 1 || "$ci_static_scope_clippy_packages_set" -eq 1 ) && -z "$ci_static" ]]; then
     echo "--scope-linux-rust, --scope-fault, --scope-no-default, --scope-sign-https, --scope-firewall-provenance, and --scope-clippy-packages require --ci-static." >&2
     exit 2

@@ -231,6 +231,8 @@ function Resolve-WindowsShardPartition([string]$listJson, [int]$shard, [int]$sha
     $shardHasM7Probe = [bool[]]::new($shardCount + 1)
     $shardGlobalSlots = [object[]]::new($shardCount + 1)
     $shardGlobalMakespans = [long[]]::new($shardCount + 1)
+    $shardIdleGapStarts = [object[]]::new($shardCount + 1)
+    $shardIdleGapEnds = [object[]]::new($shardCount + 1)
     $shardGroupSlots = [object[]]::new($shardCount + 1)
     $shardGroupMakespans = [object[]]::new($shardCount + 1)
     $shardGroupWork = [object[]]::new($shardCount + 1)
@@ -243,6 +245,8 @@ function Resolve-WindowsShardPartition([string]$listJson, [int]$shard, [int]$sha
         $shardHasM7Probe[$s] = $false
         $shardGlobalSlots[$s] = [long[]]::new($effectiveRunnerThreads)
         $shardGlobalMakespans[$s] = [long]0
+        $shardIdleGapStarts[$s] = [System.Collections.Generic.List[long]]::new()
+        $shardIdleGapEnds[$s] = [System.Collections.Generic.List[long]]::new()
         $gSlots = [System.Collections.Generic.Dictionary[string, long[]]]::new([System.StringComparer]::Ordinal)
         $gMakespans = [System.Collections.Generic.Dictionary[string, long]]::new([System.StringComparer]::Ordinal)
         $gWork = [System.Collections.Generic.Dictionary[string, long]]::new([System.StringComparer]::Ordinal)
@@ -326,7 +330,10 @@ function Resolve-WindowsShardPartition([string]$listJson, [int]$shard, [int]$sha
         $bestDist = [int]::MaxValue
         $bestGlobalIdx = 0
         $bestGroupIdx = 0
+        $bestStartTime = [long]0
         $bestFinishTime = [long]0
+        $bestMinGlobalVal = [long]0
+        $bestGapIdx = -1
 
         for ($s = 1; $s -le $shardCount; $s++) {
             $gSlotsArr = $shardGlobalSlots[$s]
@@ -337,6 +344,7 @@ function Resolve-WindowsShardPartition([string]$listJson, [int]$shard, [int]$sha
             }
 
             $minGroupIdx = 0
+            $minGroupVal = [long]0
             $candGroupWork = [long]0
             if (-not [string]::IsNullOrEmpty($group)) {
                 $grpArr = $shardGroupSlots[$s][$group]
@@ -348,7 +356,24 @@ function Resolve-WindowsShardPartition([string]$listJson, [int]$shard, [int]$sha
                 $finishTime = $startTime + $w
                 $candGroupWork = $shardGroupWork[$s][$group] + $w
             } else {
+                $startTime = $minGlobalVal
                 $finishTime = $minGlobalVal + $w
+            }
+
+            # Check preserved idle global-slot intervals [$gapStart, $gapEnd) for earlier backfill.
+            $candGapIdx = -1
+            $gapStarts = $shardIdleGapStarts[$s]
+            $gapEnds = $shardIdleGapEnds[$s]
+            for ($gi = 0; $gi -lt $gapStarts.Count; $gi++) {
+                $gapStart = $gapStarts[$gi]
+                $gapEnd = $gapEnds[$gi]
+                $gapCandStart = if (-not [string]::IsNullOrEmpty($group) -and $minGroupVal -gt $gapStart) { $minGroupVal } else { $gapStart }
+                $gapCandFinish = $gapCandStart + $w
+                if ($gapCandFinish -le $gapEnd -and $gapCandFinish -lt $finishTime) {
+                    $startTime = $gapCandStart
+                    $finishTime = $gapCandFinish
+                    $candGapIdx = $gi
+                }
             }
 
             $candGlobalMakespan = if ($shardGlobalMakespans[$s] -gt $finishTime) { $shardGlobalMakespans[$s] } else { $finishTime }
@@ -393,12 +418,33 @@ function Resolve-WindowsShardPartition([string]$listJson, [int]$shard, [int]$sha
                 $bestDist = $candDist
                 $bestGlobalIdx = $minGlobalIdx
                 $bestGroupIdx = $minGroupIdx
+                $bestStartTime = $startTime
                 $bestFinishTime = $finishTime
+                $bestMinGlobalVal = $minGlobalVal
+                $bestGapIdx = $candGapIdx
             }
         }
 
         $shardBuckets[$bestShard].Add($entry)
-        $shardGlobalSlots[$bestShard][$bestGlobalIdx] = $bestFinishTime
+        if ($bestGapIdx -ge 0) {
+            $gapStarts = $shardIdleGapStarts[$bestShard]
+            $gapEnds = $shardIdleGapEnds[$bestShard]
+            $origStart = $gapStarts[$bestGapIdx]
+            $origEnd = $gapEnds[$bestGapIdx]
+            $hasBefore = $bestStartTime -gt $origStart
+            $hasAfter = $bestFinishTime -lt $origEnd
+            if ($hasBefore -and $hasAfter) {
+                $gapEnds[$bestGapIdx] = $bestStartTime; $gapStarts.Insert($bestGapIdx + 1, $bestFinishTime); $gapEnds.Insert($bestGapIdx + 1, $origEnd)
+            } elseif ($hasBefore) { $gapEnds[$bestGapIdx] = $bestStartTime }
+            elseif ($hasAfter) { $gapStarts[$bestGapIdx] = $bestFinishTime }
+            else { $gapStarts.RemoveAt($bestGapIdx); $gapEnds.RemoveAt($bestGapIdx) }
+        } else {
+            if ($bestStartTime -gt $bestMinGlobalVal) {
+                $shardIdleGapStarts[$bestShard].Add($bestMinGlobalVal)
+                $shardIdleGapEnds[$bestShard].Add($bestStartTime)
+            }
+            $shardGlobalSlots[$bestShard][$bestGlobalIdx] = $bestFinishTime
+        }
         if ($bestFinishTime -gt $shardGlobalMakespans[$bestShard]) {
             $shardGlobalMakespans[$bestShard] = $bestFinishTime
         }

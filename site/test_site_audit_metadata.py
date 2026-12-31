@@ -98,14 +98,51 @@ class SiteAuditMetadataTests(unittest.TestCase):
             errors = site_audit.audit_metadata_and_social(site_copy)
             self.assertTrue(any("expected 1200x630 JPEG, got 640x480" in e for e in errors), errors)
 
+    def _copy_site_with_prototypes(self, tmp: str) -> Path:
+        site_copy, _ = self._copy_site(tmp)
+        proto_copy = Path(tmp) / "docs" / "prototypes"
+        shutil.copytree(
+            site_audit.REPO_ROOT / "docs" / "prototypes",
+            proto_copy,
+            dirs_exist_ok=True,
+            ignore=shutil.ignore_patterns("__pycache__", "*.py", "*.pyc"),
+        )
+        return site_copy
+
+    def test_rejects_packaged_html_route_missing_from_sitemap(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy = self._copy_site_with_prototypes(tmp)
+            build_mjs = site_copy / "build.mjs"
+            text = build_mjs.read_text(encoding="utf-8")
+            build_mjs.write_text(
+                text.replace(
+                    "addText('/robots.txt',",
+                    "addText('/unmapped/', 'text/html', '<!doctype html><title>Unmapped</title>');\naddText('/robots.txt',",
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_build_and_worker(site_copy)
+            self.assertTrue(
+                any("packaged HTTP 200 HTML route missing from /sitemap.xml: /unmapped/" in e for e in errors),
+                errors,
+            )
+
+    def test_rejects_missing_workbench_legacy_redirect(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy = self._copy_site_with_prototypes(tmp)
+            handler_mjs = site_copy / "handler.mjs"
+            text = handler_mjs.read_text(encoding="utf-8")
+            handler_mjs.write_text(
+                text.replace("  '/workbench/TryIt.html': '/try/'\n", ""),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_build_and_worker(site_copy)
+            self.assertTrue(any("GET /workbench/TryIt.html: expected 308 -> /try/" in e for e in errors), errors)
+
     def test_rejects_404_missing_noindex_and_leaked_seo_tags(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            site_copy, _ = self._copy_site(tmp)
-            proto_src = site_audit.REPO_ROOT / "docs" / "prototypes"
-            proto_dst = Path(tmp) / "docs" / "prototypes"
-            for asset in proto_src.iterdir():
-                if asset.suffix in {".html", ".css", ".js"}:
-                    shutil.copy2(asset, proto_dst / asset.name)
+            site_copy = self._copy_site_with_prototypes(tmp)
             handler = site_copy / "handler.mjs"
             handler.write_text(
                 handler.read_text(encoding="utf-8").replace(
@@ -167,6 +204,43 @@ class SiteAuditMetadataTests(unittest.TestCase):
             errors = site_audit.audit_control_border_contrast_check(site_copy)
             self.assertGreaterEqual(len(errors), 3, errors)
             self.assertTrue(all(".history-item" in err for err in errors), errors)
+
+    def test_rejects_narrow_availability_table_columns(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site-sandbox.css"
+            text = css.read_text(encoding="utf-8")
+            updated = text.replace(
+                '  .availability :is(tbody, tr, th[scope="row"], td) { display: block; width: 100% }',
+                "  .availability th:first-child { width: 46% }",
+                1,
+            )
+            self.assertNotEqual(text, updated)
+            css.write_text(updated, encoding="utf-8")
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(any("narrow th:first-child percentage width" in e for e in errors), errors)
+            self.assertTrue(any("stack .availability table rows with display: block" in e for e in errors), errors)
+
+    def test_rejects_missing_availability_table_link_styles(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site-sandbox.css"
+            text = css.read_text(encoding="utf-8")
+            updated = (
+                text.replace(
+                    ".availability td a { color: var(--cobalt); text-decoration: underline; text-underline-offset: .2em }\n",
+                    "",
+                    1,
+                )
+                .replace(".availability td a:hover { color: var(--cobalt-hover) }\n", "", 1)
+                .replace(".availability td a code { color: inherit }\n", "", 1)
+            )
+            self.assertNotEqual(text, updated)
+            css.write_text(updated, encoding="utf-8")
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(any("missing .availability td a rule" in e for e in errors), errors)
+            self.assertTrue(any("missing .availability td a:hover rule" in e for e in errors), errors)
+            self.assertTrue(any("missing .availability td a code rule" in e for e in errors), errors)
 
 
 if __name__ == "__main__":

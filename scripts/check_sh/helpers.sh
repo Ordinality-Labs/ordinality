@@ -509,12 +509,18 @@ ci_archive_exclude_args=(
     --exclude pqvcs-feature-qualification-adapter
 )
 ci_archive_target_args=(--tests)
+ci_archive_pkg_args=(--workspace "${ci_archive_exclude_args[@]}")
+if [[ "$ci_packages" != "workspace" && "$ci_packages" =~ ^[a-z0-9][a-z0-9_-]*(,[a-z0-9][a-z0-9_-]*)*$ ]]; then
+    IFS=',' read -r -a _raw_archive_pkgs <<< "$ci_packages"; _scoped_archive_pkg_args=()
+    for _pkg in "${_raw_archive_pkgs[@]}"; do [[ "$_pkg" == "pqvcs-e5-test-adapter" || "$_pkg" == "pqvcs-feature-qualification-adapter" ]] || _scoped_archive_pkg_args+=(-p "$_pkg"); done
+    (( ${#_scoped_archive_pkg_args[@]} > 0 )) && ci_archive_pkg_args=("${_scoped_archive_pkg_args[@]}")
+fi
 
 generate_precomputed_test_list() {
     local out_path="$1"
     local tmp_path="${out_path}.tmp.$$"
     mkdir -p "$(dirname "$out_path")"
-    if cargo nextest list --locked --workspace "${ci_archive_exclude_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"} --run-ignored all -E 'default()' --message-format json > "$tmp_path"; then
+    if cargo nextest list --locked "${ci_archive_pkg_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"} --run-ignored all -E 'default()' --message-format json > "$tmp_path"; then
         mv "$tmp_path" "$out_path"
     else
         rm -f "$tmp_path"
