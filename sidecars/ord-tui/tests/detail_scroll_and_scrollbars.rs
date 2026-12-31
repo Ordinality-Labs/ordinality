@@ -1,58 +1,20 @@
 //! Tests for detail-pane scroll clamping, `Tab::PullRequests` bottom jump,
 //! and vertical Ratatui scrollbars across overflowing and short panes.
 
-use std::path::PathBuf;
+mod common;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::backend::TestBackend;
-use ratatui::buffer::Buffer;
+use crossterm::event::KeyCode;
 use ratatui::style::Color;
-use ratatui::Terminal;
 
+use common::input::{ctrl, key};
+use common::process::dummy_client;
+use common::render::{buffer_to_string, render_buffer};
 use ord_tui::app::{App, PaneFocus, Tab};
-use ord_tui::client::OrdClient;
 use ord_tui::model_remote::{
     PrCheckItem, PrChecksData, PrCommentsData, PrInlineComment, PrInlineThread, PrReadinessBranch,
     PrReadinessData, PrReviewEntry, PrStackEntry, PrStackStatusData, PrStatusData,
     PrTopLevelComment, PrViewData,
 };
-use ord_tui::ui;
-
-fn dummy_client() -> OrdClient {
-    OrdClient::new(
-        PathBuf::from("ord-nonexistent-for-scroll-test"),
-        PathBuf::from("/tmp/ord-tui-scroll"),
-        "5s".to_owned(),
-    )
-}
-
-fn key(code: KeyCode) -> KeyEvent {
-    KeyEvent::new(code, KeyModifiers::NONE)
-}
-
-fn ctrl(c: char) -> KeyEvent {
-    KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
-}
-
-fn draw_buffer(app: &App, width: u16, height: u16) -> Buffer {
-    let backend = TestBackend::new(width, height);
-    let mut terminal = Terminal::new(backend).expect("create test terminal");
-    terminal
-        .draw(|frame| ui::draw(frame, app))
-        .expect("draw frame");
-    terminal.backend().buffer().clone()
-}
-
-fn buffer_to_string(buf: &Buffer) -> String {
-    let mut out = String::new();
-    for y in 0..buf.area.height {
-        for x in 0..buf.area.width {
-            out.push_str(buf[(x, y)].symbol());
-        }
-        out.push('\n');
-    }
-    out
-}
 
 #[test]
 fn detail_downward_scroll_is_clamped_across_move_half_page_and_page_down() {
@@ -217,7 +179,7 @@ fn vertical_scrollbar_renders_on_overflow_hides_on_short_panes_and_clamps_render
     app.focused_pane = PaneFocus::Right;
 
     // Short pane (4 lines in 16-row detail viewport): no scrollbar thumb on right border (x = 99).
-    let short_buf = draw_buffer(&app, 100, 24);
+    let short_buf = render_buffer(&app, 100, 24);
     let short_border: Vec<&str> = (4..20).map(|y| short_buf[(99, y)].symbol()).collect();
     assert!(
         short_border.iter().all(|&s| s == "│"),
@@ -226,7 +188,7 @@ fn vertical_scrollbar_renders_on_overflow_hides_on_short_panes_and_clamps_render
 
     // Overflowing pane: 40 warnings => renders scrollbar thumb styled Cyan when focused.
     app.status.warnings = (0..40).map(|i| format!("warning-item-{i:02}")).collect();
-    let focused_buf = draw_buffer(&app, 100, 24);
+    let focused_buf = render_buffer(&app, 100, 24);
     let focused_thumbs: Vec<_> = (4..20)
         .filter(|&y| focused_buf[(99, y)].symbol() == "█")
         .collect();
@@ -242,7 +204,7 @@ fn vertical_scrollbar_renders_on_overflow_hides_on_short_panes_and_clamps_render
 
     // Unfocused detail pane uses Color::DarkGray for the scrollbar.
     app.focused_pane = PaneFocus::Left;
-    let unfocused_buf = draw_buffer(&app, 100, 24);
+    let unfocused_buf = render_buffer(&app, 100, 24);
     let unfocused_thumbs: Vec<_> = (4..20)
         .filter(|&y| unfocused_buf[(99, y)].symbol() == "█")
         .collect();
@@ -255,12 +217,12 @@ fn vertical_scrollbar_renders_on_overflow_hides_on_short_panes_and_clamps_render
 
     // Render-time clamping: stale oversized scroll still shows final content line, not blank space.
     app.status_scroll = 500;
-    let screen = buffer_to_string(&draw_buffer(&app, 120, 32));
+    let screen = buffer_to_string(&render_buffer(&app, 120, 32));
     assert!(
         screen.contains("warning-item-39"),
         "oversized scroll must be clamped during render so last line remains visible"
     );
 
     // Tiny terminal height must render safely without panicking.
-    let _ = draw_buffer(&app, 40, 8);
+    let _ = render_buffer(&app, 40, 8);
 }

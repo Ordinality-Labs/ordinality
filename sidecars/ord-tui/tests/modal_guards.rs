@@ -1,110 +1,33 @@
 //! Targeted tests for lazy dirty-tab invalidation, SwitchBranch status guard,
 //! describe pre-fill/empty guard, resolve --take confirmation, and scrollable ConfirmModal.
 
+mod common;
+
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::backend::TestBackend;
-use ratatui::Terminal;
+use crossterm::event::KeyCode;
 
+use common::input::{send_key, type_text};
+use common::process::setup_repo_with_initial_commit;
+use common::render::render_at;
 use ord_tui::app::{App, Tab, TabLoadState};
 use ord_tui::client::OrdClient;
 use ord_tui::modal::{ActiveModal, ConfirmAction, ConfirmModal};
-use ord_tui::ui;
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-fn ord_binary() -> PathBuf {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let repo_root = manifest_dir
-        .parent()
-        .and_then(Path::parent)
-        .expect("sidecars/ord-tui is two levels below repo root");
-    let exe_name = if cfg!(windows) { "ord.exe" } else { "ord" };
-    let debug_bin = repo_root.join("target").join("debug").join(exe_name);
-    assert!(
-        debug_bin.is_file(),
-        "expected built ord binary at {} (run `cargo build --locked -p pqvcs-cli --bin ord`)",
-        debug_bin.display()
-    );
-    debug_bin
-}
-
-fn run_ord(ord: &Path, cwd: &Path, key_dir: &Path, args: &[&str]) {
-    let out = Command::new(ord)
-        .current_dir(cwd)
-        .env("PQVCS_KEY_DIR", key_dir)
-        .args(args)
-        .output()
-        .expect("spawn ord");
-    assert!(
-        out.status.success(),
-        "ord {:?} failed:\nstdout: {}\nstderr: {}",
-        args,
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-fn setup_repo(name: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
-    let ord = ord_binary();
-    let base = std::env::temp_dir().join(format!("ord-tui-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&base);
-    let repo = base.join("repo");
-    let key_dir = base.join("keys");
-    fs::create_dir_all(&repo).expect("create repo dir");
-    fs::create_dir_all(&key_dir).expect("create key dir");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&key_dir, fs::Permissions::from_mode(0o700))
-            .expect("chmod 700 key_dir");
-    }
-    run_ord(&ord, &repo, &key_dir, &["init", "--no-git"]);
-    fs::write(repo.join("file.txt"), "base line\n").expect("write file.txt");
-    run_ord(&ord, &repo, &key_dir, &["save", "-m", "initial commit"]);
-    // SAFETY: serialized by ENV_LOCK across tests in this integration binary.
-    unsafe {
-        std::env::set_var("PQVCS_KEY_DIR", &key_dir);
-    }
-    (ord, base, repo, key_dir)
-}
-
-fn send_key(app: &mut App, code: KeyCode) {
-    app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
-}
-
-fn type_text(app: &mut App, text: &str) {
-    for ch in text.chars() {
-        app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
-    }
-}
-
-fn render_at(app: &App, width: u16, height: u16) -> String {
-    let backend = TestBackend::new(width, height);
-    let mut terminal = Terminal::new(backend).expect("create test terminal");
-    terminal
-        .draw(|frame| ui::draw(frame, app))
-        .expect("draw frame");
-    let buffer = terminal.backend().buffer();
-    let mut out = String::new();
-    for y in 0..buffer.area.height {
-        for x in 0..buffer.area.width {
-            out.push_str(buffer[(x, y)].symbol());
-        }
-        out.push('\n');
-    }
-    out
-}
 
 #[test]
 fn mutation_lazily_invalidates_other_tabs_preserves_diff_label_and_syncs_status_on_switch() {
     let _env_guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (ord, base, repo, _key_dir) = setup_repo("lazy-inval");
+    let (ord, base, repo, key_dir) =
+        setup_repo_with_initial_commit("lazy-inval", "file.txt", "base line\n", "initial commit");
+    // SAFETY: serialized by ENV_LOCK across tests in this integration binary.
+    unsafe {
+        std::env::set_var("PQVCS_KEY_DIR", &key_dir);
+    }
     let client = OrdClient::new(ord, repo.clone(), "5s".to_owned());
     let mut app = App::new(client, None);
     assert!(app.wait_for_idle(Duration::from_secs(15)));
@@ -191,7 +114,12 @@ fn mutation_lazily_invalidates_other_tabs_preserves_diff_label_and_syncs_status_
 #[test]
 fn describe_prefills_on_log_and_status_and_rejects_empty_submission() {
     let _env_guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let (ord, base, repo, _key_dir) = setup_repo("desc-guard");
+    let (ord, base, repo, key_dir) =
+        setup_repo_with_initial_commit("desc-guard", "file.txt", "base line\n", "initial commit");
+    // SAFETY: serialized by ENV_LOCK across tests in this integration binary.
+    unsafe {
+        std::env::set_var("PQVCS_KEY_DIR", &key_dir);
+    }
     let client = OrdClient::new(ord, repo.clone(), "5s".to_owned());
     let mut app = App::new(client, None);
     assert!(app.wait_for_idle(Duration::from_secs(15)));
