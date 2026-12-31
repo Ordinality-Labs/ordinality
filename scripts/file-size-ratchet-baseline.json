@@ -542,7 +542,7 @@
     "crates/pqvcs-server-proofs-core/tests/unit/publication_roles/mod.rs": 915,
     "crates/pqvcs-server-proofs-core/tests/unit/suffix_preimages/part_1.rs": 906,
     "crates/pqvcs-server-proofs-custody/tests/unit/intake_fence.rs": 867,
-    "crates/pqvcs-server-proofs-witness/tests/unit/witness_quorum_v2/support.rs": 881,
+    "crates/pqvcs-server-proofs-witness/tests/unit/witness_quorum_v2/support.rs": 814,
     "crates/pqvcs-server-sim/tests/integration/at04_request_auth.rs": 935,
     "crates/pqvcs-server-sim/tests/integration/at06_at18_warm_artifact.rs": 1061,
     "crates/pqvcs-server-sim/tests/integration/at09_at15_atc19_fenced_sealed_install.rs": 2226,
