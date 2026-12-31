@@ -13,7 +13,7 @@ use pqvcs_kernel::history::{Change, ChangeId, ConflictOrigin, View};
 use pqvcs_kernel::store::ObjectStore;
 
 use super::integrate::{
-    dedup_preserving_order, descendants_of, descendants_of_target_cached,
+    dedup_preserving_order, descendants_of, descendants_of_target_in_repo_cached,
     ensure_no_existing_conflicts, load_change, load_change_cached, parents_tree,
     reachable_children_cached, replay_revision_with_cache, resolve_revisions, topo_sort_cached,
 };
@@ -103,7 +103,9 @@ fn compute_abandon(
 
     let all_descendants = if abandoned.len() == 1 {
         match abandoned.iter().next() {
-            Some(only) => descendants_of_target_cached(store, view, only, &mut changes)?,
+            Some(only) => {
+                descendants_of_target_in_repo_cached(repo, store, view, only, &mut changes)?
+            }
             None => HashSet::new(),
         }
     } else {
