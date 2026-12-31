@@ -1,6 +1,8 @@
+use std::borrow::Cow;
+
 use super::super::config::GitConfig;
 use super::super::convert::FilterReusePolicy;
-use super::{Assignment, Attributes, Value};
+use super::{Assignment, Attributes, Rule, Value};
 
 impl Attributes {
     /// Reports whether `self` and `other` were loaded from identical
@@ -58,11 +60,13 @@ impl Attributes {
     /// `working-tree-encoding`) can apply to `dir` or any descendant of `dir`.
     #[doc(hidden)]
     pub fn has_delegated_rules_in_subtree(&self, dir: &[u8]) -> bool {
-        self.has_root_delegated_rules()
-            || self
-                .delegated_file_dirs
-                .iter()
-                .any(|scope| dir_contains(scope, dir) || dir_contains(dir, scope))
+        if self.has_root_delegated_rules() {
+            return true;
+        }
+        let dir = dir_key(dir, self.ignore_case);
+        self.delegated_file_dirs
+            .iter()
+            .any(|scope| dir_contains(scope, &dir) || dir_contains(&dir, scope))
     }
 
     /// Reports whether any delegated rule (`filter`, `ident`, or
@@ -71,11 +75,13 @@ impl Attributes {
     /// global attributes, or root macros).
     #[doc(hidden)]
     pub fn has_delegated_rules_for_dir(&self, dir: &[u8]) -> bool {
-        self.has_root_delegated_rules()
-            || self
-                .delegated_file_dirs
-                .iter()
-                .any(|scope| dir_contains(scope, dir))
+        if self.has_root_delegated_rules() {
+            return true;
+        }
+        let dir = dir_key(dir, self.ignore_case);
+        self.delegated_file_dirs
+            .iter()
+            .any(|scope| dir_contains(scope, &dir))
     }
 
     /// Reports whether any opaque delegated rule for export (a `filter`
@@ -102,8 +108,9 @@ impl Attributes {
         {
             return true;
         }
+        let dir = dir_key(dir, self.ignore_case);
         self.files.iter().any(|(scope, rules)| {
-            (dir_contains(scope, dir) || dir_contains(dir, scope))
+            (dir_contains(scope, &dir) || dir_contains(&dir, scope))
                 && rules
                     .iter()
                     .flat_map(|rule| &rule.assignments)
@@ -114,7 +121,8 @@ impl Attributes {
     /// Reports whether any delegated rule that cannot safely reuse parent
     /// blobs/subtrees under `policy` can apply to `dir` or any descendant of
     /// `dir`.
-    pub(crate) fn has_non_reusable_delegated_rules_in_subtree(
+    #[doc(hidden)]
+    pub fn has_non_reusable_delegated_rules_in_subtree(
         &self,
         dir: &[u8],
         policy: &FilterReusePolicy,
@@ -139,8 +147,9 @@ impl Attributes {
         {
             return true;
         }
+        let dir = dir_key(dir, self.ignore_case);
         self.files.iter().any(|(scope, rules)| {
-            (dir_contains(scope, dir) || dir_contains(dir, scope))
+            (dir_contains(scope, &dir) || dir_contains(&dir, scope))
                 && rules
                     .iter()
                     .flat_map(|rule| &rule.assignments)
@@ -150,7 +159,8 @@ impl Attributes {
 
     /// Reports whether any delegated rule that cannot safely reuse parent
     /// blobs under `policy` can apply to files directly inside `dir`.
-    pub(crate) fn has_non_reusable_delegated_rules_for_dir(
+    #[doc(hidden)]
+    pub fn has_non_reusable_delegated_rules_for_dir(
         &self,
         dir: &[u8],
         policy: &FilterReusePolicy,
@@ -175,21 +185,43 @@ impl Attributes {
         {
             return true;
         }
+        let dir = dir_key(dir, self.ignore_case);
         self.files.iter().any(|(scope, rules)| {
-            dir_contains(scope, dir)
+            dir_contains(scope, &dir)
                 && rules
                     .iter()
                     .flat_map(|rule| &rule.assignments)
                     .any(is_non_reusable)
         })
     }
+    pub(super) fn record_delegated_dir(&mut self, key: &[u8], rules: &[Rule]) {
+        if rules
+            .iter()
+            .flat_map(|rule| &rule.assignments)
+            .any(activates_delegated)
+            && !self
+                .delegated_file_dirs
+                .iter()
+                .any(|existing| existing.as_slice() == key)
+        {
+            self.delegated_file_dirs.push(key.to_vec());
+        }
+    }
 }
 
-pub(super) fn activates_delegated(assignment: &Assignment) -> bool {
+fn activates_delegated(assignment: &Assignment) -> bool {
     matches!(
         assignment.name.as_slice(),
         b"filter" | b"ident" | b"working-tree-encoding"
     ) && matches!(assignment.value, Value::Set | Value::String(_))
+}
+
+pub(super) fn dir_key(dir: &[u8], ignore_case: bool) -> Cow<'_, [u8]> {
+    if ignore_case && dir.iter().any(u8::is_ascii_uppercase) {
+        Cow::Owned(dir.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(dir)
+    }
 }
 
 fn dir_contains(ancestor: &[u8], path: &[u8]) -> bool {
