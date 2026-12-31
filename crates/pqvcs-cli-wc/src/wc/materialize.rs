@@ -193,11 +193,15 @@ fn ancestor_blocked_error(blocker: &[u8]) -> CliError {
     ))
 }
 
-fn is_already_exists_error(err: &CliError) -> bool {
-    matches!(
-        err,
-        CliError::Io { source, .. } if source.kind() == io::ErrorKind::AlreadyExists
-    )
+fn is_existing_target_create_error(err: &CliError) -> bool {
+    match err {
+        CliError::Io { source, .. } if source.kind() == io::ErrorKind::AlreadyExists => true,
+        #[cfg(windows)]
+        CliError::Io { path, source } if source.kind() == io::ErrorKind::PermissionDenied => {
+            fs::symlink_metadata(path).is_ok()
+        }
+        _ => false,
+    }
 }
 
 fn unnameable_error(rel: &[u8]) -> CliError {
@@ -680,6 +684,25 @@ impl<'a> Materializer<'a> {
         self.remove_path_if_exists(rel)
     }
 
+    fn create_or_replace(
+        &mut self,
+        rel: &[u8],
+        mut create: impl FnMut(&mut Self) -> Result<(), CliError>,
+    ) -> Result<(), CliError> {
+        if self.folding.any() {
+            self.prepare_write_target(rel)?;
+            create(self)?;
+        } else if let Err(err) = create(self) {
+            if !is_existing_target_create_error(&err) {
+                return Err(err);
+            }
+            self.prepare_write_target(rel)?;
+            create(self)?;
+        }
+        self.note_created_listing(rel);
+        Ok(())
+    }
+
     fn write_entry(
         &mut self,
         store: &dyn ObjectStore,
@@ -692,37 +715,13 @@ impl<'a> Materializer<'a> {
             EntryKind::File | EntryKind::Executable => {
                 let bytes = Self::read_materialized_bytes(store, &entry.target, prefetched)?;
                 let executable = entry.kind == EntryKind::Executable;
-                if self.folding.any() {
-                    self.prepare_write_target(rel)?;
-                    self.create_regular_file(rel, &bytes, executable)?;
-                } else {
-                    match self.create_regular_file(rel, &bytes, executable) {
-                        Ok(()) => {}
-                        Err(ref err) if is_already_exists_error(err) => {
-                            self.prepare_write_target(rel)?;
-                            self.create_regular_file(rel, &bytes, executable)?;
-                        }
-                        Err(err) => return Err(err),
-                    }
-                }
-                self.note_created_listing(rel);
+                self.create_or_replace(rel, |this| {
+                    this.create_regular_file(rel, &bytes, executable)
+                })?;
             }
             EntryKind::Symlink => {
                 let bytes = Self::read_materialized_bytes(store, &entry.target, prefetched)?;
-                if self.folding.any() {
-                    self.prepare_write_target(rel)?;
-                    self.create_symlink(rel, &bytes)?;
-                } else {
-                    match self.create_symlink(rel, &bytes) {
-                        Ok(()) => {}
-                        Err(ref err) if is_already_exists_error(err) => {
-                            self.prepare_write_target(rel)?;
-                            self.create_symlink(rel, &bytes)?;
-                        }
-                        Err(err) => return Err(err),
-                    }
-                }
-                self.note_created_listing(rel);
+                self.create_or_replace(rel, |this| this.create_symlink(rel, &bytes))?;
             }
             EntryKind::Conflict | EntryKind::Submodule | EntryKind::Directory => {
                 // Historical conflict/submodule/directory entries are not

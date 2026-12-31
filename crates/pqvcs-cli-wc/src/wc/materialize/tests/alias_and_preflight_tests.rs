@@ -510,3 +510,35 @@ fn preflight_deduplicates_shared_absent_and_removed_ancestors() {
         "expected ancestor-blocked error, got: {err}"
     );
 }
+
+#[test]
+fn existing_target_create_error_matches_already_exists_and_windows_dir_permission_denied() {
+    use crate::wc::materialize::is_existing_target_create_error;
+    use std::io;
+
+    let root = make_temp_dir("existing-target-err");
+    let existing_dir = root.path().join("dir");
+    fs::create_dir(&existing_dir).unwrap();
+    let missing = root.path().join("missing");
+
+    assert!(is_existing_target_create_error(&CliError::io(
+        &existing_dir,
+        io::Error::new(io::ErrorKind::AlreadyExists, "exists"),
+    )));
+    assert!(!is_existing_target_create_error(&CliError::io(
+        &missing,
+        io::Error::new(io::ErrorKind::PermissionDenied, "denied"),
+    )));
+    assert!(!is_existing_target_create_error(&CliError::Bisect(
+        "marker".to_owned()
+    )));
+
+    let existing_perm = CliError::io(
+        &existing_dir,
+        io::Error::new(io::ErrorKind::PermissionDenied, "access denied"),
+    );
+    assert_eq!(
+        is_existing_target_create_error(&existing_perm),
+        cfg!(windows)
+    );
+}
