@@ -1,4 +1,4 @@
-//! Local per-run metadata (`ord/run-meta/v1..v5`) and read-only active-lock
+//! Local per-run metadata (`ord/run-meta/v1..v6`) and read-only active-lock
 //! probing under `.ord/runs/<run_id>/`.
 //!
 //! Stores the optional human-readable task label (`-m` / `--message`), the
@@ -151,7 +151,7 @@ pub fn read_run_metadata(repo: &Repo, run: &[u8]) -> RunMetadata {
     decode_run_metadata(&bytes).unwrap_or_default()
 }
 
-/// Encodes [`RunMetadata`] into the bounded `ord/run-meta/v1..v5` binary format.
+/// Encodes [`RunMetadata`] into the bounded `ord/run-meta/v1..v6` binary format.
 ///
 /// If a command invocation has very large arguments that would exceed
 /// [`MAX_METADATA_FILE_BYTES`], trailing arguments are truncated cleanly so
