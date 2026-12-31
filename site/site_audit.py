@@ -78,6 +78,7 @@ DOCS_URL = f"{REPO_URL}/blob/main/docs"
 WALKTHROUGH_URL = "/workbench/"
 FORBIDDEN_PAGES_HOST = "ordinality-labs.github.io"
 DEFAULT_EXTERNAL_LINK_TIMEOUT = 15.0
+MAX_WORKER_BUNDLE_BYTES = 475 * 1024
 
 HTML_SOURCE_FILES = (
     "home.html",
@@ -1197,11 +1198,22 @@ console.log(JSON.stringify(pages));
     return errors
 
 
-def audit_build_and_worker(site_dir: Path) -> list[str]:
+def audit_build_and_worker(
+    site_dir: Path,
+    *,
+    max_bundle_bytes: int = MAX_WORKER_BUNDLE_BYTES,
+) -> list[str]:
     errors: list[str] = []
     worker_path, build_stdout, build_errors = _build_worker_bundle(site_dir)
     if build_errors or worker_path is None:
         return build_errors
+
+    worker_size = worker_path.stat().st_size
+    if worker_size > max_bundle_bytes:
+        errors.append(
+            f"site/dist/worker.mjs: bundle size {worker_size} bytes exceeds budget ceiling "
+            f"of {max_bundle_bytes} bytes"
+        )
 
     packaged_tokens = build_stdout.strip().split()
     packaged_assets = (
@@ -1209,27 +1221,40 @@ def audit_build_and_worker(site_dir: Path) -> list[str]:
         if packaged_tokens and packaged_tokens[0] == "Packaged"
         else set()
     )
-    worker_text = worker_path.read_text(encoding="utf-8")
+    worker_source = worker_path.read_text(encoding="utf-8")
     for forbidden in (
+        "/workbench/tokens.css",
         "/workbench/Home.html",
         "/workbench/HowItWorks.html",
         "/workbench/TryIt.html",
     ):
-        if forbidden in packaged_assets or f'"{forbidden}":[' in worker_text:
+        if forbidden in packaged_assets or f'"{forbidden}":' in worker_source:
             errors.append(
-                f"site/build.mjs packaged duplicate prototype HTML asset {forbidden}"
+                f'site/dist/worker.mjs: unexpected packaged asset key "{forbidden}"'
             )
 
     node_probe = """
+import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+
+let decompressCount = 0;
+const NativeDecompressionStream = globalThis.DecompressionStream;
+globalThis.DecompressionStream = class CountingDecompressionStream extends NativeDecompressionStream {
+  constructor(format) {
+    decompressCount += 1;
+    super(format);
+  }
+};
+
 const workerMod = await import(pathToFileURL(process.argv[1]).href);
 const worker = workerMod.default;
+const expectedSocialBytes = readFileSync(process.argv[2]);
 const errors = [];
 let statusFaq = null;
 
 async function check(path, method = 'GET') {
   const res = await worker.fetch(new Request('https://ordinality.dev' + path, { method }));
-  const text = await res.text();
+  const bytes = Buffer.from(await res.arrayBuffer());
   return {
     status: res.status,
     ct: res.headers.get('content-type') || '',
@@ -1237,8 +1262,20 @@ async function check(path, method = 'GET') {
     location: res.headers.get('location') || '',
     xcto: res.headers.get('x-content-type-options') || '',
     xRobotsTag: res.headers.get('x-robots-tag') || '',
-    text
+    bytes,
+    text: bytes.toString('utf8')
   };
+}
+
+const social = await check('/assets/social.jpg', 'GET');
+if (social.status !== 200 || social.ct !== 'image/jpeg' || social.xcto !== 'nosniff') {
+  errors.push(`GET /assets/social.jpg: unexpected response ${social.status} ${social.ct}`);
+}
+if (!social.bytes.equals(expectedSocialBytes)) {
+  errors.push('GET /assets/social.jpg: response bytes do not match site/social.jpg');
+}
+if (decompressCount !== 0) {
+  errors.push(`GET /assets/social.jpg: expected 0 gzip decompressions, got ${decompressCount}`);
 }
 
 function extractJsonLd(html) {
@@ -1409,9 +1446,20 @@ if (wbIndexHead.status !== 308 || wbIndexHead.location !== '/workbench/' || wbIn
   errors.push(`HEAD /workbench/index.html: expected 308 -> /workbench/ with empty body, got ${wbIndexHead.status} -> ${wbIndexHead.location} (${wbIndexHead.text.length} bytes)`);
 }
 
-const homeRedirect = await check('/Home.html', 'GET');
-if (homeRedirect.status !== 308 || homeRedirect.location !== '/workbench/#working-copy') {
-  errors.push(`GET /Home.html: expected 308 -> /workbench/#working-copy, got ${homeRedirect.status} -> ${homeRedirect.location}`);
+for (const [legacyRoute, expectedLoc] of [
+  ['/Home.html', '/workbench/#working-copy'],
+  ['/HowItWorks.html', '/how-it-works/'],
+  ['/TryIt.html', '/try/'],
+]) {
+  const redir = await check(legacyRoute, 'GET');
+  if (redir.status !== 308 || redir.location !== expectedLoc) {
+    errors.push(`GET ${legacyRoute}: expected 308 -> ${expectedLoc}, got ${redir.status} -> ${redir.location}`);
+  }
+}
+
+const assetsCss = await check('/assets/tokens.css', 'GET');
+if (assetsCss.status !== 200 || assetsCss.ct !== 'text/css; charset=utf-8' || assetsCss.xcto !== 'nosniff') {
+  errors.push(`GET /assets/tokens.css: unexpected response ${assetsCss.status} ${assetsCss.ct}`);
 }
 
 for (const [fromPath, expectedLocation] of [
@@ -1494,7 +1542,7 @@ const nfHead = await check('/definitely-not-a-route', 'HEAD');
 if (nfHead.status !== 404) errors.push(`HEAD 404: expected 404, got ${nfHead.status}`);
 if (nfHead.ct !== 'text/html; charset=utf-8') errors.push(`HEAD 404: expected text/html; charset=utf-8, got ${nfHead.ct}`);
 if (nfHead.xRobotsTag !== 'noindex') errors.push(`HEAD 404: expected X-Robots-Tag: noindex, got ${nfHead.xRobotsTag}`);
-if (nfHead.text.length !== 0) errors.push(`HEAD 404: expected empty body, got ${nfHead.text.length} bytes`);
+if (nfHead.bytes.length !== 0) errors.push(`HEAD 404: expected empty body, got ${nfHead.bytes.length} bytes`);
 
 const direct404 = await check('/404.html', 'GET');
 if (direct404.status !== 404) errors.push(`GET /404.html: expected 404, got ${direct404.status}`);
@@ -1529,10 +1577,14 @@ if (!siteJs.text.includes('"ordinality.cli.v1"')) errors.push('GET /assets/site.
 const method405 = await check('/', 'POST');
 if (method405.status !== 405) errors.push(`POST /: expected 405, got ${method405.status}`);
 
+if (decompressCount !== 1) {
+  errors.push(`warm isolate text cache: expected 1 gzip decompression total, got ${decompressCount}`);
+}
+
 console.log(JSON.stringify({ errors, statusFaq }));
 """
     probe_proc = subprocess.run(
-        ["node", "--input-type=module", "-e", node_probe, str(worker_path)],
+        ["node", "--input-type=module", "-e", node_probe, str(worker_path), str(site_dir / "social.jpg")],
         cwd=str(site_dir.parent),
         capture_output=True,
         text=True,
@@ -2160,7 +2212,10 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
         else:
             restore_default = default_match.group(1)
 
-    config_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/config/storage.rs"
+    config_storage_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/config/storage.rs"
+    config_rs = config_storage_rs if config_storage_rs.is_file() else (
+        repo_root / "crates/pqvcs-cli-inspect/src/commands/config.rs"
+    )
     valid_config_keys: set[str] = set()
     if not config_rs.is_file():
         errors.append(f"{config_rs}: missing Rust CLI config source for fixture 'config'")
