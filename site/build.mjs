@@ -21,25 +21,108 @@ const pages = [
   ['/', 'home', "Ordinality | Verifiable VCS for humans and coding agents",
     "See what you and your coding agent changed, undo a single task cleanly, and share a signed verifiable record of the work with any reviewer.",
     'website',
-    "Ordinality social card: verifiable version control for humans and coding agents."],
+    "Ordinality social card: verifiable version control for humans and coding agents.",
+    true],
   ['/how-it-works/', 'workflow', "How Ordinality works | From snapshot to signed history",
     "Follow a dashboard update through signed saves, an agent run and a selective undo. See how a reviewer checks a change from a single file.",
     'article',
-    "How Ordinality works: trace signed snapshots, coding agent runs, selective undo, and proof verification."],
+    "How Ordinality works: trace signed snapshots, coding agent runs, selective undo, and proof verification.",
+    true],
   ['/try/', 'try', "Try Ordinality | Prebuilt binaries, installers, container",
     "Install Ordinality 0.1.0 preview on macOS, Linux, or Windows via prebuilt binaries, installer scripts, the GHCR container, or Cargo source.",
     'article',
-    "Try Ordinality 0.1.0 early developer preview on macOS, Linux, and Windows."],
+    "Try Ordinality 0.1.0 early developer preview on macOS, Linux, and Windows.",
+    true],
   ['/docs/', 'docs', "Ordinality docs | Guides, Git colocation, and proof tools",
     "Browse repository docs, built-in browser walkthrough, Git colocation and proof guides, ord-tui, editors/vscode, and draft format specs.",
     'article',
-    "Ordinality documentation covering guides, Git colocation, verifiable proofs, and developer tools."],
+    "Ordinality documentation covering guides, Git colocation, verifiable proofs, and developer tools.",
+    false],
   ['/status/', 'status', "Project status | Ordinality",
     "Ordinality 0.1.0 early developer preview status for macOS, Linux, and Windows: Git colocation, ord-tui, VS Code, and draft format limits.",
     'article',
-    "Ordinality 0.1.0 project status for macOS, Linux, Windows, and draft format preview boundaries."]
+    "Ordinality 0.1.0 project status for macOS, Linux, Windows, and draft format preview boundaries.",
+    false]
 ];
 const layout = read('layout.html');
+const tokensCss = read('../docs/prototypes/tokens.css');
+const controlStatesCss = read('../docs/prototypes/control-states.css');
+const siteCss = read('site.css');
+const siteCssInlined = siteCss.replace(/@import\s+["']\.\/control-states\.css["'];\s*/g, '');
+const inlineStyles = `<style>${minifyCss(`${tokensCss}\n${controlStatesCss}\n${siteCssInlined}`)}</style>`;
+
+function compactJs(code) {
+  const lines = code.split('\n');
+  const out = [];
+  const tplStack = [];
+  let inBlockComment = false;
+  for (const line of lines) {
+    const inTemplateText = tplStack.length > 0 && tplStack[tplStack.length - 1] === 0;
+    const trimmed = inTemplateText ? line : line.replace(/^[ \t]+/, '');
+    const isFullLineComment = !inTemplateText && !inBlockComment && trimmed.startsWith('//');
+    if (inTemplateText || (trimmed.length > 0 && !isFullLineComment)) {
+      out.push(trimmed);
+    }
+    if (isFullLineComment) continue;
+    let i = 0;
+    const n = line.length;
+    while (i < n) {
+      const ch = line[i];
+      const next = line[i + 1];
+      if (inBlockComment) {
+        if (ch === '*' && next === '/') { inBlockComment = false; i += 2; continue; }
+        i++;
+        continue;
+      }
+      if (tplStack.length > 0 && tplStack[tplStack.length - 1] === 0) {
+        if (ch === '\\') { i += 2; continue; }
+        if (ch === '$' && next === '{') { tplStack[tplStack.length - 1] = 1; i += 2; continue; }
+        if (ch === '`') { tplStack.pop(); i++; continue; }
+        i++;
+        continue;
+      }
+      if (ch === '/' && next === '/') break;
+      if (ch === '/' && next === '*') { inBlockComment = true; i += 2; continue; }
+      if (ch === '"' || ch === "'") {
+        const q = ch;
+        i++;
+        while (i < n) {
+          if (line[i] === '\\') { i += 2; continue; }
+          if (line[i] === q) { i++; break; }
+          i++;
+        }
+        continue;
+      }
+      if (ch === '`') {
+        tplStack.push(0);
+        i++;
+        continue;
+      }
+      if (tplStack.length > 0 && tplStack[tplStack.length - 1] > 0) {
+        if (ch === '{') tplStack[tplStack.length - 1]++;
+        else if (ch === '}') tplStack[tplStack.length - 1]--;
+      }
+      i++;
+    }
+  }
+  return out.join('\n');
+}
+
+function compactHtml(html) {
+  const preserved = [];
+  const masked = html.replace(/<(pre|textarea|script|style)\b[\s\S]*?<\/\1>/gi, match => {
+    const idx = preserved.push(match) - 1;
+    return `\0H${idx}\0`;
+  });
+  return masked
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/^[ \t]+/gm, '')
+    .replace(/\n{2,}/g, '\n')
+    .trim()
+    .replace(/\0H(\d+)\0/g, (_, idx) => preserved[Number(idx)]);
+}
+const mimes = [];
+const mimeIndex = new Map();
 const cliFixturesRaw = read('cli-fixtures.json');
 const cliFixtures = JSON.parse(cliFixturesRaw);
 const initFixture = cliFixtures.init;
@@ -63,6 +146,16 @@ const blobs = {};
 const routes = {};
 const assetUrls = new Map();
 const workbenchAssetUrls = new Map();
+
+function internMime(type, isString) {
+  const mime = isString ? `${type}; charset=utf-8` : type;
+  let idx = mimeIndex.get(mime);
+  if (idx === undefined) {
+    idx = mimes.push(mime) - 1;
+    mimeIndex.set(mime, idx);
+  }
+  return idx;
+}
 
 function escapeHtmlAttr(value) {
   return String(value)
@@ -331,7 +424,7 @@ function storeBlob(content) {
 }
 
 function add(path, type, content, immutable = false) {
-  const mime = typeof content === 'string' ? `${type}; charset=utf-8` : type;
+  const mime = internMime(type, typeof content === 'string');
   const { hash, length } = storeBlob(content);
   routes[path] = [mime, hash, length, immutable ? 1 : 0];
   return { mime, hash, length };
@@ -343,7 +436,7 @@ function fingerprintPath(path, hash) {
 }
 
 function addStatic(path, type, content, urlMap) {
-  const mime = typeof content === 'string' ? `${type}; charset=utf-8` : type;
+  const mime = internMime(type, typeof content === 'string');
   const { hash, length } = storeBlob(content);
   const fingerprinted = fingerprintPath(path, hash);
   routes[fingerprinted] = [mime, hash, length, 1];
@@ -352,15 +445,15 @@ function addStatic(path, type, content, urlMap) {
   return fingerprinted;
 }
 
-addStatic('/assets/tokens.css', 'text/css', read('../docs/prototypes/tokens.css'), assetUrls);
-addStatic('/assets/control-states.css', 'text/css', read('../docs/prototypes/control-states.css'), assetUrls);
-addStatic('/assets/site.css', 'text/css', read('site.css'), assetUrls);
+addStatic('/assets/tokens.css', 'text/css', minifyCss(tokensCss), assetUrls);
+addStatic('/assets/control-states.css', 'text/css', minifyCss(controlStatesCss), assetUrls);
+addStatic('/assets/site.css', 'text/css', minifyCss(siteCss), assetUrls);
 const siteJsSource = read('site.js');
 const fixturePlaceholder = '/*__CLI_FIXTURES__*/ {}';
 if (!siteJsSource.includes(fixturePlaceholder)) {
   throw new Error('site/site.js missing /*__CLI_FIXTURES__*/ {} placeholder');
 }
-const siteJsBundled = siteJsSource.replace(fixturePlaceholder, JSON.stringify(cliFixtures));
+const siteJsBundled = compactJs(siteJsSource.replace(fixturePlaceholder, JSON.stringify(cliFixtures)));
 addStatic('/assets/site.js', 'text/javascript', siteJsBundled, assetUrls);
 addStatic('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-icon.svg'), assetUrls);
 addStatic('/assets/social.jpg', 'image/jpeg', readFileSync(file('social.jpg')), assetUrls);
@@ -372,8 +465,7 @@ function rewriteAssetRefs(html) {
   }
   return out;
 }
-
-function renderPage(path, id, title, description, ogType = '', ogImageAlt = '') {
+function renderPage(path, id, title, description, ogType = '', ogImageAlt = '', interactive = false) {
   const nav = navItems.map(([href, label]) =>
     `<li><a href="${href}"${path === href ? ' aria-current="page"' : ''}>${label}</a></li>`).join('\n');
   const bodyClass = id === '404' ? 'not-found' : id;
@@ -413,6 +505,7 @@ function renderPage(path, id, title, description, ogType = '', ogImageAlt = '') 
       .replaceAll('{{try_init_json}}', escapeHtmlText(tryInitJson));
   }
   const jsonld = buildRouteJsonLd(path, title, description, mainHtml);
+  const scripts = interactive ? '\n  <script defer src="/assets/site.js"></script>' : '';
   const parts = {
     id: bodyClass,
     nav,
@@ -424,13 +517,15 @@ function renderPage(path, id, title, description, ogType = '', ogImageAlt = '') 
     docs,
     walkthrough,
     seoHead,
+    styles: inlineStyles,
+    scripts,
     jsonld,
     main: mainHtml
   };
-  return rewriteAssetRefs(layout.replace(/\{\{(\w+)\}\}/g, (_, key) => parts[key]));
+  return compactHtml(rewriteAssetRefs(layout.replace(/\{\{(\w+)\}\}/g, (_, key) => parts[key])));
 }
-for (const [path, id, title, description, ogType, ogImageAlt] of pages) {
-  add(path, 'text/html', renderPage(path, id, title, description, ogType, ogImageAlt));
+for (const [path, id, title, description, ogType, ogImageAlt, interactive] of pages) {
+  add(path, 'text/html', renderPage(path, id, title, description, ogType, ogImageAlt, interactive));
 }
 add('/404.html', 'text/html', renderPage(
   '/404.html',
@@ -610,6 +705,6 @@ if (existsSync(protoDir)) {
 mkdirSync(file('dist/'), { recursive: true });
 writeFileSync(
   file('dist/worker.mjs'),
-  `${read('handler.mjs')}\nconst data=${JSON.stringify({ blobs, routes })};\nexport const routes=Object.fromEntries(Object.entries(data.routes).map(([path,[type]])=>[path,type]));\nexport default createHandler(data);\n`
+  `${compactJs(read('handler.mjs'))}\nconst data=${JSON.stringify({ mimes, blobs, routes })};\nexport const routes=Object.fromEntries(Object.entries(data.routes).map(([path,[type]])=>[path,data.mimes[type]]));\nexport default createHandler(data);\n`
 );
 console.log('Packaged', Object.keys(routes).join(' '));

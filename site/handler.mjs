@@ -48,7 +48,7 @@ function decodeBase64(b64) {
 }
 
 export function createHandler(data) {
-  const { blobs, routes } = data;
+  const { mimes, blobs, routes } = data;
   const gzipCache = new Map();
   const decodedCache = new Map();
   const pendingDecodes = new Map();
@@ -125,7 +125,7 @@ export function createHandler(data) {
       const gzip = acceptsGzip(request.headers.get('Accept-Encoding'));
       if (!found) {
         const [type, hash, byteLength] = routes['/404.html'];
-        headers.set('Content-Type', type);
+        headers.set('Content-Type', mimes[type]);
         headers.set('Cache-Control', 'no-store');
         headers.set('Vary', 'Accept-Encoding');
         if (gzip) {
@@ -146,7 +146,7 @@ export function createHandler(data) {
       if (matchesIfNoneMatch(request.headers.get('If-None-Match'), etag)) {
         return new Response(null, { status: 304, headers });
       }
-      headers.set('Content-Type', type);
+      headers.set('Content-Type', mimes[type]);
       if (gzip) {
         headers.set('Content-Encoding', 'gzip');
         headers.set('Content-Length', String(blobs[hash][1]));
