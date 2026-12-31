@@ -812,11 +812,11 @@ fn large_binary_merge_rejects_via_prefix_without_loading_all_chunks() {
     )
     .unwrap();
     assert_eq!(res.conflicts, vec![b"asset.bin".to_vec()]);
-    // 3 tree gets + 1 manifest get + 1 first-chunk get = 5 gets total
-    // (short-circuits on base prefix without loading remaining chunks or ours/theirs).
+    // 3 tree gets + 3 batched manifest gets + 1 first-chunk get = 7 gets total
+    // (short-circuits on base prefix without loading remaining chunks or ours/theirs chunks).
     let total_gets = store.get_count();
     assert!(
-        total_gets <= 6,
+        total_gets <= 7,
         "expected prefix short-circuit, got {total_gets} store.get calls"
     );
 }
