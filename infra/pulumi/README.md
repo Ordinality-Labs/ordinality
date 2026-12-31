@@ -51,7 +51,7 @@ Before merging fail-closed workflow changes (or after running `pulumi up`), run 
 python3 scripts/automation/verify_wif_github_vars.py
 ```
 
-Both `.github/workflows/spannercg-scip-index.yml` and `.github/workflows/stitch-loop-sync.yml` fail closed on `main` pushes when required SpannerCG indexing or status credentials are missing.
+Both `.github/workflows/spannercg-scip-index.yml` and `.github/workflows/stitch-loop-sync.yml` fail closed on `main` pushes when required SpannerCG indexing or status credentials are missing. To detect deleted, malformed, or non-separated repository variables before they break `main`, `.github/workflows/wif-vars-drift.yml` runs `scripts/automation/verify_wif_github_vars.py` on a daily schedule, on `main` pushes touching WIF/Pulumi configuration, and via manual `workflow_dispatch` with read-only permissions.
 
 ## 5. Optional: Enable billing safety budget & ESC secrets
 ```powershell

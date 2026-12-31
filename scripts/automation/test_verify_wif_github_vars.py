@@ -4,11 +4,39 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import re
+import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 from unittest import mock
 
-from scripts.automation import verify_wif_github_vars as mod
+try:
+    from scripts.automation import test_workflow_concurrency as wf_concurrency
+    from scripts.automation import test_workflow_permissions as wf_permissions
+    from scripts.automation import verify_wif_github_vars as mod
+    from scripts.automation.required_checks_support import (
+        extract_trigger_block,
+        extract_trigger_branches,
+        extract_trigger_paths,
+        extract_workflow_job_block,
+        extract_workflow_job_ids,
+    )
+except ModuleNotFoundError:
+    from required_checks_support import (
+        extract_trigger_block,
+        extract_trigger_branches,
+        extract_trigger_paths,
+        extract_workflow_job_block,
+        extract_workflow_job_ids,
+    )
+    import test_workflow_concurrency as wf_concurrency  # type: ignore[no-redef]
+    import test_workflow_permissions as wf_permissions  # type: ignore[no-redef]
+    import verify_wif_github_vars as mod  # type: ignore[no-redef]
+
+ROOT = Path(__file__).resolve().parents[2]
+WIF_VARS_DRIFT_WORKFLOW = ROOT / ".github" / "workflows" / "wif-vars-drift.yml"
 
 VALID_VARS = {
     "GCP_WIF_PROVIDER": (
@@ -136,6 +164,171 @@ class VerifyWifGithubVarsTest(unittest.TestCase):
             rc2 = mod.main(["--repo", "Ordinality-Labs/ordinality"])
         self.assertEqual(rc2, 1)
         self.assertIn("no token", stderr2.getvalue())
+
+    def test_main_from_env_and_json_report_pass_without_api_or_leaking_values(self) -> None:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        env = {**VALID_VARS, "STITCH_API_KEY": "super-secret-value-never-log"}
+        with tempfile.TemporaryDirectory() as tmp:
+            report_path = Path(tmp) / "nested" / "audit-result.json"
+            with (
+                mock.patch.dict(os.environ, env, clear=True),
+                mock.patch.object(mod, "resolve_token", side_effect=AssertionError("must not call API")),
+                mock.patch.object(
+                    mod, "fetch_repo_actions_variables", side_effect=AssertionError("must not call API")
+                ),
+                redirect_stdout(stdout),
+                redirect_stderr(stderr),
+            ):
+                rc = mod.main(
+                    [
+                        "--from-env",
+                        "--repo",
+                        "Ordinality-Labs/ordinality",
+                        "--json-report",
+                        str(report_path),
+                    ]
+                )
+            self.assertEqual(rc, 0, stderr.getvalue())
+            self.assertTrue(report_path.is_file())
+            raw_report = report_path.read_text(encoding="utf-8")
+            self.assertNotIn("super-secret-value-never-log", raw_report)
+            self.assertNotIn(VALID_VARS["GCP_WIF_PROVIDER"], raw_report)
+            self.assertNotIn(VALID_VARS["STITCH_API_URL"], raw_report)
+            payload = json.loads(raw_report)
+            self.assertTrue(payload["ok"])
+            self.assertEqual(payload["repo"], "Ordinality-Labs/ordinality")
+            self.assertEqual(len(payload["variables"]), 4)
+            self.assertTrue(all(v["present"] and v["valid"] for v in payload["variables"]))
+
+    def test_main_from_env_and_json_report_fail_on_missing_or_shared_sa(self) -> None:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        env = {
+            **VALID_VARS,
+            "GCP_WIF_INDEX_SERVICE_ACCOUNT": VALID_VARS["GCP_WIF_SERVICE_ACCOUNT"],
+            "STITCH_API_URL": "",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            report_path = Path(tmp) / "audit-result.json"
+            with (
+                mock.patch.dict(os.environ, env, clear=True),
+                redirect_stdout(stdout),
+                redirect_stderr(stderr),
+            ):
+                rc = mod.main(
+                    [
+                        "--from-env",
+                        "--repo",
+                        "Ordinality-Labs/ordinality",
+                        "--json-report",
+                        str(report_path),
+                    ]
+                )
+            self.assertEqual(rc, 1)
+            self.assertIn("infra/pulumi/README.md", stderr.getvalue())
+            self.assertTrue(report_path.is_file())
+            payload = json.loads(report_path.read_text(encoding="utf-8"))
+            self.assertFalse(payload["ok"])
+            by_name = {entry["name"]: entry for entry in payload["variables"]}
+            self.assertTrue(by_name["GCP_WIF_PROVIDER"]["valid"])
+            self.assertTrue(by_name["GCP_WIF_SERVICE_ACCOUNT"]["valid"])
+            self.assertFalse(by_name["GCP_WIF_INDEX_SERVICE_ACCOUNT"]["valid"])
+            self.assertIn("distinct", by_name["GCP_WIF_INDEX_SERVICE_ACCOUNT"]["reason"] or "")
+            self.assertFalse(by_name["STITCH_API_URL"]["present"])
+            self.assertFalse(by_name["STITCH_API_URL"]["valid"])
+
+    def test_json_report_not_written_on_api_error(self) -> None:
+        stderr = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            report_path = Path(tmp) / "audit-result.json"
+            with (
+                mock.patch.object(mod, "resolve_token", side_effect=mod.VerifyWifVarsError("no token")),
+                redirect_stderr(stderr),
+            ):
+                rc = mod.main(
+                    [
+                        "--repo",
+                        "Ordinality-Labs/ordinality",
+                        "--json-report",
+                        str(report_path),
+                    ]
+                )
+            self.assertEqual(rc, 1)
+            self.assertFalse(report_path.exists())
+
+
+class WifVarsDriftWorkflowContractTest(unittest.TestCase):
+    def test_workflow_triggers_permissions_and_concurrency_are_read_only_and_safe(self) -> None:
+        text = WIF_VARS_DRIFT_WORKFLOW.read_text(encoding="utf-8")
+
+        push_block = extract_trigger_block(text, "push")
+        self.assertEqual(extract_trigger_branches(push_block), ["main"])
+        self.assertEqual(
+            extract_trigger_paths(push_block),
+            [
+                "infra/pulumi/**",
+                "scripts/automation/verify_wif_github_vars.py",
+                ".github/workflows/wif-vars-drift.yml",
+                ".github/workflows/spannercg-scip-index.yml",
+                ".github/workflows/stitch-loop-sync.yml",
+            ],
+        )
+        self.assertIn("schedule:", text)
+        self.assertIn("cron:", text)
+        self.assertIn("workflow_dispatch:", text)
+
+        self.assertEqual(
+            wf_permissions.check_workflow_top_level_permissions("wif-vars-drift.yml", text),
+            [],
+        )
+        self.assertEqual(
+            wf_permissions.check_workflow_no_secrets_in_if("wif-vars-drift.yml", text),
+            [],
+        )
+        self.assertIn("contents: read", text)
+        self.assertIsNone(
+            re.search(r":\s*write\b", text),
+            "wif-vars-drift.yml must remain strictly read-only",
+        )
+        self.assertNotIn("secrets.", text, "wif-vars-drift.yml must never reference repository secrets")
+
+        self.assertEqual(
+            wf_concurrency.check_workflow_main_push_safety("wif-vars-drift.yml", text),
+            [],
+        )
+        configs = [c for c in wf_concurrency.extract_concurrency_configs(text) if c.scope == "workflow"]
+        self.assertEqual(len(configs), 1)
+        for event_name in ("push", "schedule", "workflow_dispatch"):
+            ctx = {
+                "github.event_name": event_name,
+                "github.ref": "refs/heads/main",
+                "github.run_id": "7001",
+            }
+            self.assertFalse(wf_concurrency.eval_cancel_in_progress(configs[0].cancel_in_progress, ctx))
+            self.assertEqual(
+                wf_concurrency.eval_group(configs[0].group, ctx),
+                "wif-vars-drift-refs/heads/main",
+            )
+
+    def test_workflow_invokes_verifier_uploads_report_and_writes_failure_summary(self) -> None:
+        text = WIF_VARS_DRIFT_WORKFLOW.read_text(encoding="utf-8")
+        self.assertEqual(extract_workflow_job_ids(text), ["wif-vars-drift"])
+        job_text = "\n".join(extract_workflow_job_block(text, "wif-vars-drift"))
+
+        self.assertIn("if: github.repository == 'Ordinality-Labs/ordinality'", job_text)
+        self.assertRegex(job_text, r"uses:\s*actions/checkout@[0-9a-f]{40}")
+        self.assertRegex(job_text, r"uses:\s*actions/upload-artifact@[0-9a-f]{40}")
+        for var_name in mod.REQUIRED_VARIABLES:
+            self.assertIn(f"{var_name}: ${{{{ vars.{var_name} }}}}", job_text)
+        self.assertIn("python3 scripts/automation/verify_wif_github_vars.py", job_text)
+        self.assertIn("--from-env", job_text)
+        self.assertIn("--json-report wif-vars-audit-result/audit-result.json", job_text)
+        self.assertIn("if: failure() && steps.verify-wif-vars.outcome == 'failure'", job_text)
+        self.assertIn("GITHUB_STEP_SUMMARY", job_text)
+        self.assertIn("infra/pulumi/README.md", job_text)
+        self.assertIn("GCP_WIF_SERVICE_ACCOUNT", job_text)
+        self.assertIn("GCP_WIF_INDEX_SERVICE_ACCOUNT", job_text)
 
 
 if __name__ == "__main__":
