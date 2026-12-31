@@ -606,7 +606,7 @@
     "scripts/automation/test_githooks_pre_push.py": 962,
     "scripts/automation/test_install_ord.py": 979,
     "scripts/automation/test_naming_guard.py": 833,
-    "scripts/automation/test_preview_release.py": 893,
+    "scripts/automation/test_preview_release.py": 883,
     "scripts/automation/test_prune_gha_target_caches.py": 979,
     "scripts/automation/test_prune_target_cache.py": 1840,
     "scripts/automation/test_release_distribution.py": 977,
