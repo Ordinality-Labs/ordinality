@@ -1,11 +1,13 @@
 use std::io::Read;
 use std::path::Path;
 
-#[cfg(unix)]
-use pqvcs_kernel::regular_file::read_bounded_following_symlinks;
 use pqvcs_kernel::regular_file::{
-    open_read_only, open_with_metadata, read_bounded, read_bounded_from_file,
-    read_bounded_from_reader, BoundedFile,
+    open_read_only, open_read_only_with_metadata, open_with_metadata, read_bounded,
+    read_bounded_from_file, read_bounded_from_reader, BoundedFile,
+};
+#[cfg(unix)]
+use pqvcs_kernel::regular_file::{
+    open_read_only_at_with_metadata, read_bounded_following_symlinks,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -72,6 +74,77 @@ fn open_with_metadata_returns_length_and_rejects_directories() {
     assert_eq!(buf, b"hello world");
 
     assert!(open_with_metadata(dir.path(), false).is_err());
+}
+
+#[test]
+fn open_read_only_with_metadata_returns_matching_file_and_rejects_non_regular() {
+    let dir = TempDir::new();
+    let file = dir.path().join("data");
+    fs::write(&file, b"post-open").unwrap();
+
+    let (mut opened, metadata) = open_read_only_with_metadata(&file).unwrap();
+    assert!(metadata.is_file());
+    assert_eq!(metadata.len(), 9);
+    let mut buf = Vec::new();
+    opened.read_to_end(&mut buf).unwrap();
+    assert_eq!(buf, b"post-open");
+
+    assert!(open_read_only_with_metadata(dir.path()).is_err());
+    let missing = open_read_only_with_metadata(&dir.path().join("missing")).unwrap_err();
+    assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+}
+
+#[cfg(unix)]
+#[test]
+fn open_read_only_at_with_metadata_opens_regular_and_rejects_symlinks_fifos_and_dirs() {
+    use std::ffi::OsStr;
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::{symlink, MetadataExt};
+
+    let dir = TempDir::new();
+    let regular = dir.path().join("regular.txt");
+    fs::write(&regular, b"anchored-content").unwrap();
+    let expected_meta = fs::symlink_metadata(&regular).unwrap();
+
+    let subdir = dir.path().join("subdir");
+    fs::create_dir(&subdir).unwrap();
+    let link = dir.path().join("link.txt");
+    symlink(&regular, &link).unwrap();
+
+    let fifo = dir.path().join("pipe");
+    let status = std::process::Command::new("mkfifo")
+        .args(["-m", "0600"])
+        .arg(&fifo)
+        .status()
+        .expect("invoke mkfifo");
+    assert!(status.success(), "mkfifo failed for {}", fifo.display());
+
+    let dir_file = fs::File::open(dir.path()).unwrap();
+    let (mut opened, meta) =
+        open_read_only_at_with_metadata(dir_file.as_fd(), OsStr::new("regular.txt")).unwrap();
+    assert!(meta.is_file());
+    assert_eq!(meta.len(), 16);
+    assert_eq!(meta.dev(), expected_meta.dev());
+    assert_eq!(meta.ino(), expected_meta.ino());
+    let mut buf = Vec::new();
+    opened.read_to_end(&mut buf).unwrap();
+    assert_eq!(buf, b"anchored-content");
+
+    assert!(
+        open_read_only_at_with_metadata(dir_file.as_fd(), OsStr::new("link.txt")).is_err(),
+        "O_NOFOLLOW must reject symlinks"
+    );
+    assert!(
+        open_read_only_at_with_metadata(dir_file.as_fd(), OsStr::new("pipe")).is_err(),
+        "must reject FIFOs without blocking"
+    );
+    assert!(
+        open_read_only_at_with_metadata(dir_file.as_fd(), OsStr::new("subdir")).is_err(),
+        "must reject directories"
+    );
+    let missing =
+        open_read_only_at_with_metadata(dir_file.as_fd(), OsStr::new("missing.txt")).unwrap_err();
+    assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
 }
 
 #[cfg(unix)]
