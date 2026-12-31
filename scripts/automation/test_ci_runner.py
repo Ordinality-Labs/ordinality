@@ -677,14 +677,14 @@ from scripts import ci_runner_staleness as RS
 
 
 def _utc(year: int, month: int, day: int, hour: int = 0, minute: int = 0, second: int = 0) -> datetime.datetime:
-    return datetime.datetime(year, month, day, hour, minute, second, tzinfo=datetime.timezone.utc)
+    return datetime.datetime(year, month, day, hour, minute, second, tzinfo=datetime.UTC)
 
 
 class RunnerStalenessTest(unittest.TestCase):
     def test_parse_time_utc_and_offset(self) -> None:
         parsed_z = RS.parse_time("2026-04-01T12:30:45Z")
         self.assertEqual(parsed_z, _utc(2026, 4, 1, 12, 30, 45))
-        self.assertEqual(parsed_z.tzinfo, datetime.timezone.utc)
+        self.assertEqual(parsed_z.tzinfo, datetime.UTC)
 
         parsed_offset = RS.parse_time("2026-04-01T14:30:45+02:00")
         self.assertEqual(parsed_offset, _utc(2026, 4, 1, 12, 30, 45))
