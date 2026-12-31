@@ -24,7 +24,7 @@ use crate::json::{self, parse_json};
 use crate::keys::{create_temp, profile_name};
 use crate::output::{BatchOut, OutputFormat, OutputMode};
 use crate::regular_file::open_regular_file;
-use crate::sign::{BatchPlan, Plan, SignArgs};
+use crate::sign::{hash_algorithm_from_arg, BatchPlan, Plan, SignArgs};
 use crate::sign_plan::{build_claims, io_error, report_batch_failure, shell_quote, verify_options};
 use crate::tlog::{submit_statement_to_tlog, TlogSubmissionContext};
 use crate::verify::lpt_order;
@@ -639,9 +639,11 @@ fn sign_and_verify_bundle_input(
         Some(file) => file,
         None => open_regular_file(p.input)?,
     };
-    let (digest, length) =
-        ArtifactDigest::of_reader(args.hash.into(), &mut BufReader::new(&mut input_file))
-            .map_err(|source| io_error(p.input, source))?;
+    let (digest, length) = ArtifactDigest::of_reader(
+        hash_algorithm_from_arg(args.hash),
+        &mut BufReader::new(&mut input_file),
+    )
+    .map_err(|source| io_error(p.input, source))?;
     let rendered_digest = digest.render();
     let claims = build_claims(p, args);
     let sig_bytes = SignatureFile::sign_with(key.public_key(), digest, length, claims, |msg| {
