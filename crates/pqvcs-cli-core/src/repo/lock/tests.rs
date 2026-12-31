@@ -613,19 +613,43 @@ fn lock_oplog_rejects_foreign_owned_oplog_lock_and_fallback_lock() {
         "LockMode::Read fallback must not create .ord/oplog.lock"
     );
 
-    // Secondary workspace `LockMode::Write` recreates missing `.ord/oplog.lock`
-    // and enforces ownership verification on the newly created handle.
-    let err = ws2_repo
-        .lock_oplog_checked(LockMode::Write, reject_path(oplog_lock.clone()))
-        .unwrap_err();
-    assert!(
-        matches!(
-            &err,
-            CliError::Io { path, source }
-                if path == &oplog_lock && source.kind() == std::io::ErrorKind::PermissionDenied
-        ),
-        "expected PermissionDenied when owner check fails after recreating oplog.lock, got {err:?}"
-    );
+    // Secondary workspace `LockMode::Write` recreates missing `.ord/oplog.lock`.
+    // On non-Windows it reopens and runs `check_owner`; on Windows it normalizes
+    // ownership directly on the newly created handle without reopening/rechecking,
+    // and any subsequent open still enforces `check_owner`.
+    #[cfg(not(windows))]
+    {
+        let err = ws2_repo
+            .lock_oplog_checked(LockMode::Write, reject_path(oplog_lock.clone()))
+            .unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                CliError::Io { path, source }
+                    if path == &oplog_lock && source.kind() == std::io::ErrorKind::PermissionDenied
+            ),
+            "expected PermissionDenied when owner check fails after recreating oplog.lock, got {err:?}"
+        );
+    }
+    #[cfg(windows)]
+    {
+        let guard = ws2_repo
+            .lock_oplog_checked(LockMode::Write, reject_path(oplog_lock.clone()))
+            .unwrap();
+        assert!(guard.is_holding_lock());
+        drop(guard);
+        let err = ws2_repo
+            .lock_oplog_checked(LockMode::Write, reject_path(oplog_lock.clone()))
+            .unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                CliError::Io { path, source }
+                    if path == &oplog_lock && source.kind() == std::io::ErrorKind::PermissionDenied
+            ),
+            "expected PermissionDenied when owner check fails on existing oplog.lock, got {err:?}"
+        );
+    }
     assert!(
         oplog_lock.is_file(),
         "LockMode::Write should have recreated missing .ord/oplog.lock"
