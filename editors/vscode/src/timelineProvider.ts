@@ -1,47 +1,10 @@
-import * as path from "node:path";
 import type * as vscode from "vscode";
+import { normalizeTimestampMs, shortId } from "./formatting";
 import { OrdClient } from "./ordClient";
+import { toPosixRepoRelative } from "./paths";
 import { LogRevision } from "./types";
 
 const DEFAULT_TIMELINE_PAGE_SIZE = 25;
-
-function shortId(id: string, len = 8): string {
-  const colonIdx = id.indexOf(":");
-  const body = colonIdx >= 0 ? id.slice(colonIdx + 1) : id;
-  return body.length > len ? body.slice(0, len) : body;
-}
-
-function normalizeTimestampMs(epochTime?: number | null, fallbackIso?: string): number {
-  if (typeof epochTime === "number" && Number.isFinite(epochTime) && epochTime > 0) {
-    return epochTime >= 1_000_000_000 && epochTime < 100_000_000_000
-      ? epochTime * 1000
-      : epochTime;
-  }
-  if (fallbackIso) {
-    const parsed = Date.parse(fallbackIso);
-    if (Number.isFinite(parsed)) {
-      return parsed;
-    }
-  }
-  return 0;
-}
-
-function toPosixRelPath(repoRoot: string, fsPath: string): string | undefined {
-  const rel = path.relative(repoRoot, fsPath);
-  if (!rel || rel === "." || rel.startsWith("..") || path.isAbsolute(rel)) {
-    return undefined;
-  }
-  const posix = rel.split(path.sep).join("/");
-  if (
-    posix === ".ord" ||
-    posix.startsWith(".ord/") ||
-    posix === ".git" ||
-    posix.startsWith(".git/")
-  ) {
-    return undefined;
-  }
-  return posix;
-}
 
 export class OrdinalityTimelineProvider
   implements vscode.TimelineProvider, vscode.Disposable
@@ -89,7 +52,9 @@ export class OrdinalityTimelineProvider
     if (!repoRoot) {
       return { items: [] };
     }
-    const relPath = toPosixRelPath(repoRoot, uri.fsPath);
+    const relPath = toPosixRepoRelative(repoRoot, uri.fsPath, {
+      excludeVcsMetadata: true,
+    });
     if (!relPath) {
       return { items: [] };
     }
