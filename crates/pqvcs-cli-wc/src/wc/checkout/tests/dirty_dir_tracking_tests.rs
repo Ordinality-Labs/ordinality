@@ -1,9 +1,16 @@
+use std::collections::BTreeSet;
+
 use pqvcs_cli_core::ops::PendingOp;
 use pqvcs_kernel::clock::{Clock, SystemClock};
+use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::history::ChangeId;
 use pqvcs_kernel::record::op_type;
+use pqvcs_kernel::store::ObjectStore;
 
-use super::*;
+use super::{
+    current_flat, current_tree, file, root, setup, snap, transaction, tree_of, with, write, Change,
+    Ctx, Marker, MarkerDirty, TreeCache, WcState,
+};
 
 #[test]
 fn compute_upfront_plan_builds_identical_precomputed_plan_without_dirty_dir_probing() {
