@@ -660,7 +660,7 @@ fn clean_conversion_matches_git_add_shard(shard: usize) {
     }
     let filter_process = format_git_filter_command(&test_git_shim("filter_process"));
     let parent_blob_id = git_object_id(ObjectFormat::Sha1, GitObjectType::Blob, PARENT_BLOB);
-    let template = RepoTemplate::new("git-clean-template", |ord| {
+    let template = RepoTemplate::cached("prop-git-clean", |ord| {
         init_git_on_branch(ord, "main");
         let writer = LooseWriter::new(ord.work().join(".git/objects"), ObjectFormat::Sha1);
         let written = writer

@@ -535,6 +535,23 @@ const IGNORE_SHARD_SEEDS: [u64; 8] = [
     0xc06e_9731_d58b_4a12,
 ];
 
+fn init_ignore_template(ord: &OrdHarness, ignorecase: bool) {
+    init_git(ord, "false");
+    append_git_config(ord, &format!("\n[core]\n\tignorecase = {ignorecase}\n"));
+    init_default_in_process(ord);
+    let mark = ord.work().join(".ord").join("git");
+    fs::create_dir_all(&mark).expect("create .ord/git");
+    fs::write(mark.join("config"), MARK_CONFIG).expect("write .ord/git/config");
+}
+
+fn ignorecase_false_template() -> RepoTemplate {
+    // Pin case folding off, so that neither side's answer can depend on the
+    // disk; every generated name is lower case, so this changes no name.
+    RepoTemplate::cached("prop-git-ignore-cs", |ord| {
+        init_ignore_template(ord, false);
+    })
+}
+
 fn ignore_rules_match_git_shard(shard: usize) {
     let count = u32::try_from(
         common::shard_indices_with_offset(
@@ -549,18 +566,7 @@ fn ignore_rules_match_git_shard(shard: usize) {
     if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {
         return;
     }
-    let template = RepoTemplate::new("git-ignore-template", |ord| {
-        init_git(ord, "false");
-        // Pin case folding off, so that neither side's answer can depend on the
-        // disk; every generated name is lower case, so this changes no name.
-        append_git_config(ord, "\n[core]\n\tignorecase = false\n");
-
-        init_default_in_process(ord);
-
-        let mark = ord.work().join(".ord").join("git");
-        fs::create_dir_all(&mark).expect("create .ord/git");
-        fs::write(mark.join("config"), MARK_CONFIG).expect("write .ord/git/config");
-    });
+    let template = ignorecase_false_template();
     let ignored = AtomicUsize::new(0);
     let recorded = AtomicUsize::new(0);
     common::run_property_shard(count, IGNORE_SHARD_SEEDS[shard], case, |case| {
@@ -789,15 +795,9 @@ fn mixed_case() -> impl Strategy<Value = Case> {
 #[test]
 fn ignore_rules_match_git_ignorecase_true() {
     let count = common::cases(24);
-    let template = RepoTemplate::new("git-ignore-ci-template", |ord| {
-        init_git(ord, "false");
-        append_git_config(ord, "\n[core]\n\tignorecase = true\n");
-
-        init_default_in_process(ord);
-
-        let mark = ord.work().join(".ord").join("git");
-        fs::create_dir_all(&mark).expect("create .ord/git");
-        fs::write(mark.join("config"), MARK_CONFIG).expect("write .ord/git/config");
+    let base = ignorecase_false_template();
+    let template = RepoTemplate::cached_sharing_keys("prop-git-ignore-ci", &base, |ord| {
+        init_ignore_template(ord, true);
     });
     let ignored = AtomicUsize::new(0);
     let recorded = AtomicUsize::new(0);
