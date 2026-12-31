@@ -170,7 +170,15 @@ fn detect_pqvcs_sign_program_resolves_from_path() {
 
     let mut env = pqvcs_cli_core::test_env::EnvGuard::new();
     env.set("PATH", &bin_dir);
+    #[cfg(windows)]
+    env.set("PATHEXT", ".COM;.EXE;.BAT;.CMD");
     let resolved = detect_pqvcs_sign_program(Some(Path::new("pqvcs-sign")), &tmp);
+    #[cfg(windows)]
+    assert_eq!(
+        fs::canonicalize(&resolved).unwrap(),
+        fs::canonicalize(&fake_bin).unwrap()
+    );
+    #[cfg(not(windows))]
     assert_eq!(resolved, fake_bin);
 
     let _ = fs::remove_dir_all(&tmp);
