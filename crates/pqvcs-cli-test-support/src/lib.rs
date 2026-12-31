@@ -12,10 +12,10 @@
 compile_error!(
     "pqvcs-cli-test-support is dev-only and must never be compiled into a release build"
 );
-
 pub mod fixture;
 mod fixture_built;
 mod fixture_snapshot;
+pub mod forge;
 pub mod git;
 pub mod git_in_process;
 mod git_run;
