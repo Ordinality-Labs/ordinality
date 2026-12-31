@@ -151,7 +151,7 @@
       "required": ["index", "source", "name", "head", "availability", "state", "reason", "conflicts"],
       "properties": {
         "index": {"type": "integer", "minimum": 0},
-        "source": {"enum": ["explicit", "ord-branch", "ord-workspace", "git-ref", "github-pr", "gitlab-mr", "gitea-pr", "forgejo-pr", "azure-devops-pr"]},
+        "source": {"enum": ["explicit", "ord-branch", "ord-workspace", "git-ref", "github-pr", "gitlab-mr", "gitea-pr", "forgejo-pr", "azure-devops-pr", "bitbucket-pr", "bitbucket-dc-pr"]},
         "name": {"type": "string", "minLength": 1},
         "head": {"type": ["string", "null"]},
         "availability": {
