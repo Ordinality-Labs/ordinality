@@ -176,7 +176,7 @@ fn build_positive_row() -> StoragePerformanceRow {
 
     StoragePerformanceRow {
         provenance: StoragePerformanceProvenance::Df02RealLinuxStorage,
-        os: StorageOs::Linux,
+        os: HostPlatform::Linux,
         medium: StorageMedium::Ssd,
         topology: StorageWorkloadTopology::HotMain,
         group_frames: 1,
@@ -252,19 +252,19 @@ fn simulation_windows_and_non_ssd_rows_never_pass() {
     for (provenance, os, medium, error) in [
         (
             StoragePerformanceProvenance::SimulationOnly,
-            StorageOs::Linux,
+            HostPlatform::Linux,
             StorageMedium::Ssd,
             StoragePerformanceError::WrongEvidenceProvenance,
         ),
         (
             StoragePerformanceProvenance::Df02RealLinuxStorage,
-            StorageOs::Windows,
+            HostPlatform::Windows,
             StorageMedium::Ssd,
             StoragePerformanceError::WrongOperatingSystem,
         ),
         (
             StoragePerformanceProvenance::Df02RealLinuxStorage,
-            StorageOs::Linux,
+            HostPlatform::Linux,
             StorageMedium::VolatileMemory,
             StoragePerformanceError::WrongStorageMedium,
         ),

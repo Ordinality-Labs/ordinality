@@ -23,6 +23,12 @@ pub(super) fn resolve_budget_limit(
         limit = Some(parse_agent_budget_limit(&default_key_str, val, label)?);
         source = PolicySource::Global;
     }
+    for block in layered.matching_conditionals() {
+        if let Some(val) = block.get(default_key) {
+            limit = Some(parse_agent_budget_limit(&default_key_str, val, label)?);
+            source = PolicySource::Conditional(block.condition().label());
+        }
+    }
     if let Some(val) = layered.local().get(default_key) {
         limit = Some(parse_agent_budget_limit(&default_key_str, val, label)?);
         source = PolicySource::Local;
@@ -36,6 +42,15 @@ pub(super) fn resolve_budget_limit(
         if let Some(val) = layered.global().get(&prof_key) {
             limit = Some(parse_agent_budget_limit(&key_str, val, label)?);
             source = PolicySource::GlobalProfile(prof_name.to_owned());
+        }
+        for block in layered.matching_conditionals() {
+            if let Some(val) = block.get(&prof_key) {
+                limit = Some(parse_agent_budget_limit(&key_str, val, label)?);
+                source = PolicySource::ConditionalProfile(
+                    prof_name.to_owned(),
+                    block.condition().label(),
+                );
+            }
         }
         if let Some(val) = layered.local().get(&prof_key) {
             limit = Some(parse_agent_budget_limit(&key_str, val, label)?);

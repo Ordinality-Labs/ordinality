@@ -6,13 +6,13 @@
 //! descendant replay conflicts, and renders the working-copy path diff without
 //! mutating `.ord/` or the working copy.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use pqvcs_cli_core::wc::GitWcRules;
 use pqvcs_cli_wc::wc::scan::scan_revision_with_store_and_rules;
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::history::View;
+use pqvcs_kernel::history::{EntryKind, View};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
@@ -20,15 +20,15 @@ use super::super::dry_run::{compute_wc_diff, render_wc_diff, run_dry_run};
 use super::super::integrate::{format_dry_run_conflicts, rev_prefix};
 use super::super::save::{paths_for_repo, write_stdout};
 use super::super::RunContext;
+use super::tree_lookup::{not_conflicted_error_in_tree, open_tree_cache, resolve_target_conflicts};
 use super::{
-    apply_conflict_side, apply_disk_state, check_disk_markers, conflict_entries, json_output,
-    load_conflict_in, load_revision_by_id_in, load_target_revision_in, not_conflicted_error,
-    resolve_conflict_path, rewrite_and_replay_in, select_side, ResolutionMode,
+    apply_conflict_side, apply_disk_state, check_disk_markers, json_output, load_conflict_in,
+    load_revision_by_id_in, load_target_revision_in, rewrite_and_replay_in, select_side,
+    ResolutionMode,
 };
 use crate::display::escape;
 use crate::error::CliError;
-use crate::wc::state::WcState;
-use crate::wc::tree::build_tree;
+use crate::wc::state::{Entry, WcState};
 
 /// Executes `ord resolve --dry-run` for `--take` or `--mark-resolved`.
 pub(super) fn apply_resolution_dry_run(
@@ -86,40 +86,21 @@ pub(super) fn apply_resolution_dry_run(
             )));
         }
 
-        let pre_conflicts = conflict_entries(&pre_target.flat);
+        let mut cache = open_tree_cache(state.repo, state.overlay);
         let folding = state.repo.config().name_folding();
-        let resolved_paths = if all {
-            if pre_conflicts.is_empty() {
-                return Err(CliError::Resolve(
-                    "there are no conflicted paths to resolve".to_owned(),
-                ));
-            }
-            pre_conflicts.keys().cloned().collect::<Vec<_>>()
-        } else {
-            let mut out = Vec::with_capacity(paths.len());
-            let mut seen = BTreeSet::new();
-            for req in &paths {
-                let resolved = resolve_conflict_path(&pre_conflicts, req, folding)?;
-                if seen.insert(resolved.clone()) {
-                    out.push(resolved);
-                }
-            }
-            out
-        };
+        let pre_resolved =
+            resolve_target_conflicts(&mut cache, &pre_target.change.tree, all, &paths, folding)?;
 
         match mode {
             ResolutionMode::MarkResolved {
                 allow_markers: false,
             } => {
-                for path in &resolved_paths {
+                for (path, _) in &pre_resolved {
                     check_disk_markers(state.repo, path)?;
                 }
             }
             ResolutionMode::Take(side_arg) => {
-                for path in &resolved_paths {
-                    let entry = pre_conflicts
-                        .get(path)
-                        .ok_or_else(|| not_conflicted_error(path, &pre_conflicts))?;
+                for (path, entry) in &pre_resolved {
                     let conflict = load_conflict_in(state.overlay, &entry.target)?;
                     let _ = select_side(&conflict, side_arg, path)?;
                 }
@@ -128,6 +109,8 @@ pub(super) fn apply_resolution_dry_run(
                 allow_markers: true,
             } => {}
         }
+
+        let resolved_paths: Vec<Vec<u8>> = pre_resolved.into_iter().map(|(p, _)| p).collect();
 
         let target = if pre_target.is_wc {
             let scan = scan_revision_with_store_and_rules(
@@ -155,46 +138,56 @@ pub(super) fn apply_resolution_dry_run(
             )?
         };
 
-        let conflicts = conflict_entries(&target.flat);
         let wc_state = match mode {
             ResolutionMode::MarkResolved { .. } => WcState::load(state.repo)?,
             ResolutionMode::Take(_) => WcState::default(),
         };
 
-        let mut target_flat = target.flat;
+        let mut changes: BTreeMap<Vec<u8>, Option<Entry>> = BTreeMap::new();
         let mut resolved_details = Vec::with_capacity(resolved_paths.len());
         for path in &resolved_paths {
-            let entry = conflicts
-                .get(path)
-                .ok_or_else(|| not_conflicted_error(path, &conflicts))?;
-            let how = match mode {
+            let entry = match cache.entry_at(&target.change.tree, path)? {
+                Some(entry) if entry.kind == EntryKind::Conflict => entry,
+                _ => {
+                    return Err(not_conflicted_error_in_tree(
+                        &mut cache,
+                        &target.change.tree,
+                        path,
+                    )?);
+                }
+            };
+            let (resolved_entry, how) = match mode {
                 ResolutionMode::Take(side_arg) => {
                     let conflict = load_conflict_in(state.overlay, &entry.target)?;
                     let side = select_side(&conflict, side_arg, path)?;
-                    apply_conflict_side(state.overlay, &mut target_flat, path, side)?;
-                    format!("took {}", side_arg.label_for_origin(conflict.origin))
+                    let resolved = apply_conflict_side(state.overlay, side)?;
+                    (
+                        resolved,
+                        format!("took {}", side_arg.label_for_origin(conflict.origin)),
+                    )
                 }
                 ResolutionMode::MarkResolved { allow_markers } => {
                     let conflict = load_conflict_in(state.overlay, &entry.target)?;
-                    apply_disk_state(
+                    let resolved = apply_disk_state(
                         state.repo,
                         state.overlay,
-                        &mut target_flat,
                         path,
                         &conflict,
                         &wc_state,
                         allow_markers,
                     )?;
-                    "marked resolved".to_owned()
+                    (resolved, "marked resolved".to_owned())
                 }
             };
+            changes.insert(path.clone(), resolved_entry);
             resolved_details.push((path.clone(), how));
         }
 
-        let target_tree = build_tree(state.overlay, &target_flat)?;
+        let target_tree = cache.patch_tree(state.overlay, &target.change.tree, &changes)?;
         let rewrite = rewrite_and_replay_in(
             state.repo,
             state.overlay,
+            &mut cache,
             &target.view,
             &target.rev_id,
             &target.change,

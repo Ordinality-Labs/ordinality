@@ -253,6 +253,50 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any('aria-controls="missing-panel"' in e for e in errors), errors)
             self.assertTrue(any('aria-labelledby="missing-tab"' in e for e in errors), errors)
 
+    def test_rejects_worker_bundle_exceeding_size_budget(self) -> None:
+        errors = site_audit.audit_build_and_worker(site_audit.SITE_DIR, max_bundle_bytes=1024)
+        self.assertTrue(
+            any("exceeds budget ceiling of 1024 bytes" in e for e in errors),
+            errors,
+        )
+
+    def test_worker_bundle_passes_default_budget_and_deduplicates_assets(self) -> None:
+        errors = site_audit.audit_build_and_worker(site_audit.SITE_DIR)
+        self.assertEqual(errors, [])
+        worker_path = site_audit.SITE_DIR / "dist" / "worker.mjs"
+        self.assertLessEqual(worker_path.stat().st_size, site_audit.MAX_WORKER_BUNDLE_BYTES)
+        worker_source = worker_path.read_text(encoding="utf-8")
+        self.assertIn('"/assets/tokens.css":', worker_source)
+        self.assertNotIn('"/workbench/tokens.css":', worker_source)
+        for legacy in ("Home.html", "HowItWorks.html", "TryIt.html"):
+            self.assertNotIn(f'"/workbench/{legacy}":', worker_source)
+
+    def test_copy_and_snippets_passes_on_repo(self) -> None:
+        errors = site_audit.audit_copy_and_snippets(site_audit.SITE_DIR)
+        self.assertEqual(errors, [])
+
+    def test_rejects_broken_setup_snippets_and_missing_copy_controls(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            try_html = site_copy / "try.html"
+            text = try_html.read_text(encoding="utf-8")
+            mutated = (
+                text.replace('ARCHIVE="ord-${TAG}-${TARGET}.tar.gz"', "ARCHIVE=ord-&lt;tag&gt;-&lt;target&gt;.tar.gz", 1)
+                .replace("trap 'rm -rf \"$CHECK\"' EXIT\n", "", 1)
+                .replace('data-copy-target="cmd-json-output"', "", 1)
+            )
+            try_html.write_text(mutated, encoding="utf-8")
+            docs_html = site_copy / "docs.html"
+            docs_html.write_text(
+                docs_html.read_text(encoding="utf-8").replace('class="copy"', 'class="btn"', 1),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_copy_and_snippets(site_copy)
+            self.assertTrue(any("<tag>/<target>" in e for e in errors), errors)
+            self.assertTrue(any("EXIT cleanup trap" in e for e in errors), errors)
+            self.assertTrue(any("cmd-json-output" in e for e in errors), errors)
+            self.assertTrue(any("site/docs.html" in e and ".copy" in e for e in errors), errors)
+
     def test_metadata_and_social_passes_on_repo(self) -> None:
         errors = site_audit.audit_metadata_and_social(site_audit.SITE_DIR)
         self.assertEqual(errors, [])

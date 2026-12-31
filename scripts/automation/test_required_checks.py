@@ -107,7 +107,7 @@ class RequiredChecksContractTest(unittest.TestCase):
             list(EXPECTED_REQUIRED_CHECKS),
         )
 
-    def test_mergify_routes_core_paths_to_single_pr_batches(self) -> None:
+    def test_mergify_queue_batch_sizes_parallel_checks_and_core_routing(self) -> None:
         assert_mergify_queue_policy(self, MERGIFY_CONFIG.read_text(encoding="utf-8"))
 
     def test_mergify_prioritizes_trunk_repairs(self) -> None:

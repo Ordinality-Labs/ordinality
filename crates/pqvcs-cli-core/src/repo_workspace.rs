@@ -19,12 +19,12 @@ use crate::repo::lock::{
 };
 use crate::repo::nonblocking::probe_lock_file_nonblocking;
 use crate::repo::{
-    check_entry_owner, check_file_owner, check_oplog_owner, claim, create_flushed, exists,
-    flush_dir, io_err, lock_open_file, make_init_dir, not_repo_dir_error, open_file_nofollow,
-    probe_repo_dir, read_config_from_file, resolve_lock_wait, set_metadata_entries_owner,
-    set_metadata_entry_owner, unclaim, validate_repo_owner, write_lock_info, LockMode,
-    LockProbeStatus, OplogCheck, Repo, DEFAULT_WORKSPACE_NAME, FORMAT, LOCK_INFO_FILE,
-    LOCK_WAIT_ENV, REPO_DIR,
+    check_entry_owner, check_file_owner, check_oplog_owner, claim, create_flushed,
+    create_new_file_with_owner, exists, flush_dir, io_err, lock_open_file, make_init_dir,
+    not_repo_dir_error, open_file_nofollow, probe_repo_dir, read_config_from_file,
+    resolve_lock_wait, set_metadata_entries_owner, set_metadata_entry_owner, unclaim,
+    validate_repo_owner, write_lock_info, LockMode, LockProbeStatus, OplogCheck, Repo,
+    DEFAULT_WORKSPACE_NAME, FORMAT, LOCK_INFO_FILE, LOCK_WAIT_ENV, REPO_DIR,
 };
 use crate::temp_name;
 
@@ -538,16 +538,16 @@ impl Repo {
             )?;
             validate_repo_owner(&primary_dir)?;
             let oplog_lock_path = primary_dir.join(OPLOG_LOCK_FILE);
-            match File::create_new(&oplog_lock_path) {
+            match create_new_file_with_owner(&oplog_lock_path) {
                 Ok(created) => {
                     created
                         .sync_all()
                         .map_err(|e| io_err(&oplog_lock_path, e))?;
                     flush_dir(&primary_dir)?;
-                    set_metadata_entries_owner(&primary_dir, &[OPLOG_LOCK_FILE])?;
                 }
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(e) => return Err(io_err(&oplog_lock_path, e)),
+                Err(CliError::Io { ref source, .. })
+                    if source.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
             }
             claim(&target)?;
             match pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &target) {

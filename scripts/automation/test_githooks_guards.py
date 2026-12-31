@@ -658,10 +658,10 @@ class GitHooksGuardsTest(GitHooksTestBase):
         )
 
         prev_sha = base_sha
-        for rel_path, content, expects_automation in (
-            ("scripts/m8_matrix.py", "# m8 matrix update\n", False),
-            (".gitleaks.toml", "# gitleaks config\n", False),
-            (".githooks/pre-commit", (ROOT / ".githooks" / "pre-commit").read_text(encoding="utf-8") + "# note\n", True),
+        for rel_path, content, expected_marker in (
+            ("scripts/m8_matrix.py", "# m8 matrix update\n", "python import hygiene check"),
+            (".gitleaks.toml", "# gitleaks config\n", "skipping remaining checks"),
+            (".githooks/pre-commit", (ROOT / ".githooks" / "pre-commit").read_text(encoding="utf-8") + "# note\n", "automation unit tests"),
         ):
             with self.subTest(path=rel_path):
                 write_text(self.repo / rel_path, content)
@@ -669,10 +669,10 @@ class GitHooksGuardsTest(GitHooksTestBase):
                 pc_res = self.run_hook(".githooks/pre-commit", env)
                 self.assertEqual(pc_res.returncode, 0, pc_res.stdout + pc_res.stderr)
                 self.assertFalse(cargo_log.exists())
-                if expects_automation:
-                    self.assertIn("automation unit tests", pc_res.stdout)
-                else:
+                if expected_marker == "skipping remaining checks":
                     self.assertIn("skipping remaining checks", pc_res.stdout)
+                else:
+                    self.assertIn(expected_marker, pc_res.stdout)
 
                 git(self.repo, "commit", "-m", f"update {rel_path}")
                 new_sha = git(self.repo, "rev-parse", "HEAD")
@@ -685,8 +685,8 @@ class GitHooksGuardsTest(GitHooksTestBase):
                 self.assertEqual(pp_res.returncode, 0, pp_res.stdout + pp_res.stderr)
                 self.assertFalse(cargo_log.exists())
                 self.assertFalse(check_log.exists())
-                if expects_automation:
-                    self.assertIn("automation unit tests", pp_res.stdout)
+                self.assertIn(expected_marker, pp_res.stdout)
+                if expected_marker != "skipping remaining checks":
                     self.assertIn("skipping full check suite", pp_res.stdout)
                 else:
                     self.assertIn("skipping remaining checks", pp_res.stdout)

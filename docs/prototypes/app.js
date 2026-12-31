@@ -267,29 +267,22 @@
 
   function parseHashRoute(rawHash) {
     var cleaned = String(rawHash || '').replace(/^#/, '');
-    if (!cleaned) {
-      return { view: null, repo: null, rev: null };
-    }
+    if (!cleaned) return { view: null, repo: null, rev: null, unknownView: null, search: '' };
     var parts = cleaned.split('?');
-    var view = parts[0] || null;
-    var repo = null;
-    var rev = null;
+    var rawView = parts[0] || null;
+    var unknownView = rawView && ALL_VIEWS.indexOf(rawView) === -1 ? rawView : null;
+    var repo = null, rev = null;
     if (parts[1]) {
       var params = new URLSearchParams(parts[1]);
-      repo = params.get('repo');
-      rev = params.get('rev');
+      repo = params.get('repo'); rev = params.get('rev');
     }
-    return { view: view, repo: repo, rev: rev };
+    return { view: unknownView ? 'working-copy' : rawView, repo: repo, rev: rev, unknownView: unknownView, search: parts[1] || '' };
   }
 
   function serializeHashRoute(viewName) {
     var params = new URLSearchParams();
-    if (state.repoId) {
-      params.set('repo', state.repoId);
-    }
-    if (state.activeRevId) {
-      params.set('rev', state.activeRevId);
-    }
+    if (state.repoId) params.set('repo', state.repoId);
+    if (state.activeRevId) params.set('rev', state.activeRevId);
     var qs = params.toString();
     return '#' + viewName + (qs ? '?' + qs : '');
   }
@@ -521,25 +514,30 @@
     } else { viewSwitchToken += 1; }
     renderViewByName(viewName);
     if (VIEW_TITLES[viewName]) document.title = VIEW_TITLES[viewName];
-    if (updateHash !== false) window.history.replaceState(null, '', serializeHashRoute(viewName));
+    if (updateHash !== false) {
+      var nextHash = serializeHashRoute(viewName);
+      if (prevView !== viewName && window.location.hash !== nextHash) window.history.pushState({ view: viewName }, '', nextHash);
+      else if (window.location.hash !== nextHash) window.history.replaceState({ view: viewName }, '', nextHash);
+    }
     if (shouldRelocateFocus && incomingPanel && window.OrdFocusManager && window.OrdFocusManager.focusContainer) window.OrdFocusManager.focusContainer(incomingPanel, { focusTarget: opts.focusTarget });
     if (prevView !== viewName && !opts.silent && MORE_VIEWS.indexOf(viewName) !== -1) announceStatus('Switched view to ' + (VIEW_LABELS[viewName] || viewName) + '.');
   }
 
   function applyHashRoute(rawHash) {
     var parsed = parseHashRoute(rawHash);
-    if (parsed.repo) {
+    if (parsed.repo && parsed.repo !== state.repoId) {
       applyRepositoryState(parsed.repo, { silent: true, revId: parsed.rev });
-      if (window.OrdWorkingCopy && typeof window.OrdWorkingCopy.setRepo === 'function') {
-        window.OrdWorkingCopy.setRepo(parsed.repo, { silent: true });
-      }
-    } else if (parsed.rev) {
+      if (window.OrdWorkingCopy && typeof window.OrdWorkingCopy.setRepo === 'function') window.OrdWorkingCopy.setRepo(parsed.repo, { silent: true });
+    } else if (parsed.rev && parsed.rev !== state.activeRevId) {
       syncSharedRevisionContext(parsed.rev, {});
       renderActiveView();
     }
-    if (parsed.view) {
-      switchView(parsed.view, false, { silent: true });
-    }
+    if (parsed.unknownView) {
+      window.history.replaceState({ view: 'working-copy' }, '', '#working-copy' + (parsed.search ? '?' + parsed.search : ''));
+      if (state.activeView !== 'working-copy') switchView('working-copy', false, { silent: true });
+      announceStatus('Unknown view "' + parsed.unknownView + '"; showing Working Copy.');
+    } else if (parsed.view) { if (parsed.view !== state.activeView) switchView(parsed.view, false, { silent: true }); }
+    else if (state.activeView !== 'working-copy') switchView('working-copy', false, { silent: true });
   }
 
   /* ── Conflict Resolver Rendering ──────────────────────────────────────── */
@@ -1434,7 +1432,7 @@
         });
     } else {
       filterSlot.innerHTML =
-        '<span class="mono text-muted" style="font-size: 11px;">ord git mapping</span>';
+        '<span class="mono text-muted" style="font-size: var(--text-xs);">ord git mapping</span>';
     }
 
     var tbody = document.getElementById('bridge-revisions-tbody');
@@ -1644,14 +1642,14 @@
             String(isActive) +
             '">' +
             '<span class="file-header-left" style="gap: 6px;">' +
-            '<span class="mono text-accent" style="font-size: 11px; font-weight: 600;">' +
+            '<span class="mono text-accent" style="font-size: var(--text-xs); font-weight: 600;">' +
             escapeHtml(f.status) +
             '</span>' +
             '<span class="mono" style="font-size: 12px;">' +
             escapeHtml(f.path) +
             '</span>' +
             '</span>' +
-            '<span class="mono text-muted" style="font-size: 11px;">' +
+            '<span class="mono text-muted" style="font-size: var(--text-xs);">' +
             escapeHtml(f.delta) +
             '</span>' +
             '</button>'
@@ -3170,7 +3168,7 @@
           '<span class="mono" style="font-size: 12px; font-weight: 600;">' +
           escapeHtml(c0.path) +
           '</span> ' +
-          '<span class="mono text-muted" style="font-size: 11px;">line ' +
+          '<span class="mono text-muted" style="font-size: var(--text-xs);">line ' +
           escapeHtml(c0.line) +
           ' \u2192</span>' +
           '</button>' +
@@ -3469,9 +3467,9 @@
         if (shellBus.clearAllBanners) shellBus.clearAllBanners();
       }
       if (detail.revId) syncSharedRevisionContext(detail.revId, { fromWorkingCopy: true, revIndex: detail.revIndex });
+      if (shellBus.store) shellBus.store.reset(state, { reason: 'workspace-switch', repoId: repoId, workspaceName: nextWs });
       if (shellBus.setRepoWorkspace) shellBus.setRepoWorkspace(repoId, nextWs);
-      renderAll();
-      if (!cached && shellBus.registerAppBaseline) { shellBus.registerAppBaseline(repoId, nextWs, state); shellBus.updateHeaderIndicators(state); }
+      renderAll(); if (!cached && shellBus.registerAppBaseline) { shellBus.registerAppBaseline(repoId, nextWs, state); shellBus.updateHeaderIndicators(state); }
       window.history.replaceState(null, '', serializeHashRoute(state.activeView));
     });
 
@@ -4735,7 +4733,8 @@
       announceStatus('Prototype fixtures reset to initial state.');
     });
 
-    window.addEventListener('hashchange', function () { if (window.location.hash) applyHashRoute(window.location.hash); });
+    var onRouteEvent = function () { applyHashRoute(window.location.hash); };
+    window.addEventListener('hashchange', onRouteEvent); window.addEventListener('popstate', onRouteEvent);
   }
 
   function renderViewByName(viewName) {
@@ -4749,7 +4748,7 @@
     if (shellBus.updateHeaderIndicators) shellBus.updateHeaderIndicators(state);
   }
   function renderAll() { renderActiveView(); }
-  if (shellBus.store) shellBus.store.init(state, { recordActionLogEntry: recordActionLogEntry, renderView: renderViewByName });
+  if (shellBus.store) shellBus.store.init(state, { recordActionLogEntry: recordActionLogEntry, renderView: renderViewByName, syncSharedRevisionContext: syncSharedRevisionContext, updateHeaderIndicators: function () { if (shellBus.updateHeaderIndicators) shellBus.updateHeaderIndicators(state); } });
   window.OrdAppBridge = { appendCliLog: appendCliLog, announceStatus: announceStatus, announceAlert: announceAlert, getRepoId: function () { return state.repoId; }, getState: function () { return state; }, cliEnvelope: cliEnvelope, renderRehearsalMatrix: renderRehearsalMatrix, renderOfflineProofs: renderOfflineProofs, renderGitBridge: renderGitBridge, refreshIndicators: function () { if (shellBus.updateHeaderIndicators) shellBus.updateHeaderIndicators(state); } };
   var mainEl = document.getElementById('main-content');
   if (mainEl) {
@@ -4758,6 +4757,7 @@
   }
   wireEvents();
   if (window.location.hash) applyHashRoute(window.location.hash);
-  else { renderActiveView(); if (VIEW_TITLES[state.activeView]) document.title = VIEW_TITLES[state.activeView]; }
+  else renderActiveView();
+  if (VIEW_TITLES[state.activeView]) document.title = VIEW_TITLES[state.activeView];
   if (shellBus.registerAppBaseline) { shellBus.registerAppBaseline(state.repoId, state.activeWorkspaceName || 'default', state); shellBus.updateHeaderIndicators(state); }
 })();

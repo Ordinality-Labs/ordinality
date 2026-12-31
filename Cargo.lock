@@ -1087,6 +1087,7 @@ dependencies = [
  "pqvcs-kernel-test-support",
  "pqvcs-proof-verifier",
  "pqvcs-wire-proofs",
+ "rustls",
 ]
 
 [[package]]
@@ -1288,6 +1289,7 @@ dependencies = [
  "proptest",
  "rustix",
  "thiserror",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 

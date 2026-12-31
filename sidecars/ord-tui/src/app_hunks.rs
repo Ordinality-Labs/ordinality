@@ -371,6 +371,7 @@ impl App {
             }
             Action::Help => self.open_help_overlay(),
             Action::ErrorInspector => self.open_error_inspector(),
+            Action::CopyIdentifier => self.yank_selected_identifier(),
             Action::CancelOrClear => {
                 if self.cancel_in_flight_remote() {
                     return;
@@ -598,12 +599,14 @@ impl App {
                 if self.active_tab == Tab::Workspaces {
                     self.watch_filter_selected = !self.watch_filter_selected;
                     self.watch_scroll = 0;
+                    self.clear_cached_pane_scroll_bounds();
                 }
             }
             Action::WatchClear => {
                 if self.active_tab == Tab::Workspaces {
                     self.watch_events.clear();
                     self.watch_scroll = 0;
+                    self.clear_cached_pane_scroll_bounds();
                 }
             }
             Action::RemoteFetch => self.request_remote_fetch(),

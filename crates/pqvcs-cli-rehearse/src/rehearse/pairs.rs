@@ -172,6 +172,7 @@ pub fn rehearse_branch_against(
 
     let mut cache = TreeCache::new(&store);
     cache.load_local_stats(repo);
+    cache.load_commit_graph(repo);
     let mut stopped: Option<String> = None;
     let head_probe = inventory::probe_explicit(head_spec, repo, idx, &git);
     let head_id = head_probe.head.clone();
@@ -352,6 +353,7 @@ pub(crate) fn rehearse(repo: &Repo, request: &PairsRequest) -> Result<Rehearsal,
     let store = CappedStore::new(&backing, request.cap_bytes);
     let mut cache = TreeCache::new(&store);
     cache.load_local_stats(repo);
+    cache.load_commit_graph(repo);
     let session = run_pairs_in_session(repo, &idx, &git, &store, &mut cache, request)?;
     Ok(session.rehearsal)
 }

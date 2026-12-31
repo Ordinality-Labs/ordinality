@@ -50,6 +50,8 @@ mod export_batch;
 mod journal;
 #[cfg(feature = "postgres")]
 mod pool;
+#[cfg(feature = "postgres")]
+mod purge_batch;
 #[cfg(any(feature = "postgres", test))]
 mod read_bounded;
 #[cfg(feature = "postgres")]
@@ -642,8 +644,7 @@ impl PgHostedStore {
     }
 
     fn package_path(&self, phase: &str, id: &[u8; 48]) -> Result<StoragePath, StorageFailure> {
-        let p = format!("archive/{phase}/{}", hex::encode(id));
-        StoragePath::parse(p.as_bytes()).map_err(|_| StorageFailure::InvalidPath)
+        purge_batch::archive_package_path(phase, id)
     }
 
     fn ensure_scope(&self, scope: &HostedScope) -> Result<(), StorageFailure> {
@@ -855,16 +856,7 @@ impl HostedArchiveStore for PgHostedStore {
         self.read_package("published", id)
     }
     fn delete_package(&mut self, scope: &HostedScope, id: &[u8; 48]) -> Result<(), StorageFailure> {
-        self.ensure_scope(scope)?;
-        let staged = self.package_path("staged", id)?.as_bytes();
-        let published = self.package_path("published", id)?.as_bytes();
-        let mut client = self.checkout()?;
-        let mut tx = client.begin_durable(self.config.statement_timeout)?;
-        tx.execute(
-            "DELETE FROM pqvcs_hosted_store.objects WHERE scope_key=$1 AND path IN ($2,$3)",
-            &[&&self.scope_key[..], &staged, &published],
-        )?;
-        tx.commit()
+        self.delete_package_impl(scope, id)
     }
     fn publish_export_no_replace(
         &mut self,
@@ -955,16 +947,15 @@ impl HostedArchiveStore for PgHostedStore {
         scope: &HostedScope,
         export_digest: &[u8; 48],
     ) -> Result<(), StorageFailure> {
-        self.ensure_scope(scope)?;
-        let base = self.package_path("export", export_digest)?.as_bytes();
-        let (lower, upper) = prefix_range_bounds(&base);
-        let mut client = self.checkout()?;
-        let mut tx = client.begin_durable(self.config.statement_timeout)?;
-        tx.execute(
-            "DELETE FROM pqvcs_hosted_store.objects WHERE scope_key=$1 AND (path=$2 OR (path>=$3 AND path<$4))",
-            &[&&self.scope_key[..], &base, &lower, &upper],
-        )?;
-        tx.commit()
+        self.delete_export_package_impl(scope, export_digest)
+    }
+    fn purge_archive_batch(
+        &mut self,
+        scope: &HostedScope,
+        proof_ids: &[[u8; 48]],
+        export_digests: &[[u8; 48]],
+    ) -> Result<(), StorageFailure> {
+        self.purge_archive_batch_impl(scope, proof_ids, export_digests)
     }
 }
 

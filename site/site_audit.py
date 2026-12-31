@@ -78,6 +78,7 @@ DOCS_URL = f"{REPO_URL}/blob/main/docs"
 WALKTHROUGH_URL = "/workbench/"
 FORBIDDEN_PAGES_HOST = "ordinality-labs.github.io"
 DEFAULT_EXTERNAL_LINK_TIMEOUT = 15.0
+MAX_WORKER_BUNDLE_BYTES = 475 * 1024
 
 HTML_SOURCE_FILES = (
     "home.html",
@@ -1197,11 +1198,22 @@ console.log(JSON.stringify(pages));
     return errors
 
 
-def audit_build_and_worker(site_dir: Path) -> list[str]:
+def audit_build_and_worker(
+    site_dir: Path,
+    *,
+    max_bundle_bytes: int = MAX_WORKER_BUNDLE_BYTES,
+) -> list[str]:
     errors: list[str] = []
     worker_path, build_stdout, build_errors = _build_worker_bundle(site_dir)
     if build_errors or worker_path is None:
         return build_errors
+
+    worker_size = worker_path.stat().st_size
+    if worker_size > max_bundle_bytes:
+        errors.append(
+            f"site/dist/worker.mjs: bundle size {worker_size} bytes exceeds budget ceiling "
+            f"of {max_bundle_bytes} bytes"
+        )
 
     packaged_tokens = build_stdout.strip().split()
     packaged_assets = (
@@ -1209,27 +1221,40 @@ def audit_build_and_worker(site_dir: Path) -> list[str]:
         if packaged_tokens and packaged_tokens[0] == "Packaged"
         else set()
     )
-    worker_text = worker_path.read_text(encoding="utf-8")
+    worker_source = worker_path.read_text(encoding="utf-8")
     for forbidden in (
+        "/workbench/tokens.css",
         "/workbench/Home.html",
         "/workbench/HowItWorks.html",
         "/workbench/TryIt.html",
     ):
-        if forbidden in packaged_assets or f'"{forbidden}":[' in worker_text:
+        if forbidden in packaged_assets or f'"{forbidden}":' in worker_source:
             errors.append(
-                f"site/build.mjs packaged duplicate prototype HTML asset {forbidden}"
+                f'site/dist/worker.mjs: unexpected packaged asset key "{forbidden}"'
             )
 
     node_probe = """
+import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+
+let decompressCount = 0;
+const NativeDecompressionStream = globalThis.DecompressionStream;
+globalThis.DecompressionStream = class CountingDecompressionStream extends NativeDecompressionStream {
+  constructor(format) {
+    decompressCount += 1;
+    super(format);
+  }
+};
+
 const workerMod = await import(pathToFileURL(process.argv[1]).href);
 const worker = workerMod.default;
+const expectedSocialBytes = readFileSync(process.argv[2]);
 const errors = [];
 let statusFaq = null;
 
 async function check(path, method = 'GET') {
   const res = await worker.fetch(new Request('https://ordinality.dev' + path, { method }));
-  const text = await res.text();
+  const bytes = Buffer.from(await res.arrayBuffer());
   return {
     status: res.status,
     ct: res.headers.get('content-type') || '',
@@ -1237,8 +1262,20 @@ async function check(path, method = 'GET') {
     location: res.headers.get('location') || '',
     xcto: res.headers.get('x-content-type-options') || '',
     xRobotsTag: res.headers.get('x-robots-tag') || '',
-    text
+    bytes,
+    text: bytes.toString('utf8')
   };
+}
+
+const social = await check('/assets/social.jpg', 'GET');
+if (social.status !== 200 || social.ct !== 'image/jpeg' || social.xcto !== 'nosniff') {
+  errors.push(`GET /assets/social.jpg: unexpected response ${social.status} ${social.ct}`);
+}
+if (!social.bytes.equals(expectedSocialBytes)) {
+  errors.push('GET /assets/social.jpg: response bytes do not match site/social.jpg');
+}
+if (decompressCount !== 0) {
+  errors.push(`GET /assets/social.jpg: expected 0 gzip decompressions, got ${decompressCount}`);
 }
 
 function extractJsonLd(html) {
@@ -1372,9 +1409,8 @@ for (const tag of [
   '<meta name="twitter:title" content="Ordinality Workbench | Interactive browser walkthrough">',
   '<meta name="twitter:description" content="',
   '<meta name="twitter:image:alt" content="Ordinality. Order matters. Verifiable version control for humans and coding agents.">',
-  'href="/workbench/"',
-  'href="/workbench/#action-log"',
-  'href="/workbench/#working-copy"',
+  'href="#action-log"',
+  'href="#working-copy"',
 ]) {
   if (!wbRoot.text.includes(tag)) {
     errors.push(`GET /workbench/: missing metadata tag ${tag}`);
@@ -1386,8 +1422,9 @@ if (!/<meta property="og:image" content="https:\\/\\/ordinality\\.dev\\/assets\\
 if (!/<meta name="twitter:image" content="https:\\/\\/ordinality\\.dev\\/assets\\/social\\.[0-9a-f]{16}\\.jpg">/.test(wbRoot.text)) {
   errors.push('GET /workbench/: missing fingerprinted twitter:image meta tag');
 }
-if (wbRoot.text.includes('href="index.html"')) errors.push('GET /workbench/: unrewritten href="index.html"');
-if (wbRoot.text.includes('href="index.html#')) errors.push('GET /workbench/: unrewritten href="index.html#');
+if (/href=["']index\\.html(?:#[^"']*)?["']/.test(wbRoot.text)) {
+  errors.push('GET /workbench/: contains non-canonical index.html link');
+}
 
 const wbSlash = await check('/workbench', 'GET');
 if (wbSlash.status !== 308 || wbSlash.location !== '/workbench/') {
@@ -1409,9 +1446,20 @@ if (wbIndexHead.status !== 308 || wbIndexHead.location !== '/workbench/' || wbIn
   errors.push(`HEAD /workbench/index.html: expected 308 -> /workbench/ with empty body, got ${wbIndexHead.status} -> ${wbIndexHead.location} (${wbIndexHead.text.length} bytes)`);
 }
 
-const homeRedirect = await check('/Home.html', 'GET');
-if (homeRedirect.status !== 308 || homeRedirect.location !== '/workbench/#working-copy') {
-  errors.push(`GET /Home.html: expected 308 -> /workbench/#working-copy, got ${homeRedirect.status} -> ${homeRedirect.location}`);
+for (const [legacyRoute, expectedLoc] of [
+  ['/Home.html', '/workbench/#working-copy'],
+  ['/HowItWorks.html', '/how-it-works/'],
+  ['/TryIt.html', '/try/'],
+]) {
+  const redir = await check(legacyRoute, 'GET');
+  if (redir.status !== 308 || redir.location !== expectedLoc) {
+    errors.push(`GET ${legacyRoute}: expected 308 -> ${expectedLoc}, got ${redir.status} -> ${redir.location}`);
+  }
+}
+
+const assetsCss = await check('/assets/tokens.css', 'GET');
+if (assetsCss.status !== 200 || assetsCss.ct !== 'text/css; charset=utf-8' || assetsCss.xcto !== 'nosniff') {
+  errors.push(`GET /assets/tokens.css: unexpected response ${assetsCss.status} ${assetsCss.ct}`);
 }
 
 for (const [fromPath, expectedLocation] of [
@@ -1486,14 +1534,15 @@ if (nfGet.text.includes('og:')) errors.push('GET 404: must not emit og: tags');
 if (nfGet.text.includes('twitter:')) errors.push('GET 404: must not emit twitter: tags');
 if (!nfGet.text.includes('href="/"')) errors.push('GET 404: missing link back to /');
 if (!nfGet.text.includes('href="/docs/"')) errors.push('GET 404: missing link to /docs/');
-if (/\\{\\{\\w+\\}\\}/.test(nfGet.text)) errors.push('GET 404: unexpanded template placeholder');
+if (!nfGet.text.includes('href="/try/"')) errors.push('GET 404: missing link to /try/');
+if (!nfGet.text.includes('href="/workbench/"')) errors.push('GET 404: missing link to /workbench/');
 if (extractJsonLd(nfGet.text).length !== 0) errors.push('GET 404: must not include JSON-LD script tags');
 
 const nfHead = await check('/definitely-not-a-route', 'HEAD');
 if (nfHead.status !== 404) errors.push(`HEAD 404: expected 404, got ${nfHead.status}`);
 if (nfHead.ct !== 'text/html; charset=utf-8') errors.push(`HEAD 404: expected text/html; charset=utf-8, got ${nfHead.ct}`);
 if (nfHead.xRobotsTag !== 'noindex') errors.push(`HEAD 404: expected X-Robots-Tag: noindex, got ${nfHead.xRobotsTag}`);
-if (nfHead.text.length !== 0) errors.push(`HEAD 404: expected empty body, got ${nfHead.text.length} bytes`);
+if (nfHead.bytes.length !== 0) errors.push(`HEAD 404: expected empty body, got ${nfHead.bytes.length} bytes`);
 
 const direct404 = await check('/404.html', 'GET');
 if (direct404.status !== 404) errors.push(`GET /404.html: expected 404, got ${direct404.status}`);
@@ -1528,10 +1577,14 @@ if (!siteJs.text.includes('"ordinality.cli.v1"')) errors.push('GET /assets/site.
 const method405 = await check('/', 'POST');
 if (method405.status !== 405) errors.push(`POST /: expected 405, got ${method405.status}`);
 
+if (decompressCount !== 1) {
+  errors.push(`warm isolate text cache: expected 1 gzip decompression total, got ${decompressCount}`);
+}
+
 console.log(JSON.stringify({ errors, statusFaq }));
 """
     probe_proc = subprocess.run(
-        ["node", "--input-type=module", "-e", node_probe, str(worker_path)],
+        ["node", "--input-type=module", "-e", node_probe, str(worker_path), str(site_dir / "social.jpg")],
         cwd=str(site_dir.parent),
         capture_output=True,
         text=True,
@@ -1558,6 +1611,83 @@ console.log(JSON.stringify({ errors, statusFaq }));
         errors.append(
             "worker runtime: /status/ FAQPage entries do not match visible limitations in site/status.html"
         )
+
+    return errors
+
+
+def audit_copy_and_snippets(site_dir: Path) -> list[str]:
+    errors: list[str] = []
+    try_path = site_dir / "try.html"
+    docs_path = site_dir / "docs.html"
+    js_path = site_dir / "site.js"
+    for path in (try_path, docs_path, js_path):
+        if not path.is_file():
+            return [f"missing site/{path.name}"]
+
+    try_html = try_path.read_text(encoding="utf-8")
+    docs_html = docs_path.read_text(encoding="utf-8")
+    js_text = js_path.read_text(encoding="utf-8")
+
+    build_match = re.search(r'<section[^>]*\bid="build"[^>]*>.*?</section>', try_html, flags=re.DOTALL)
+    if not build_match or "system-picker" not in build_match.group(0):
+        errors.append("site/try.html: #build missing .system-picker control")
+
+    snippet_re = re.compile(
+        r'<div[^>]*class="[^"]*\bsnippet\b[^"]*"[^>]*>.*?<pre><code[^>]*>(.*?)</code></pre>',
+        flags=re.DOTALL,
+    )
+    for idx, raw_code in enumerate(snippet_re.findall(try_html), start=1):
+        code = html_lib.unescape(raw_code)
+        if "<tag>" in code or "<target>" in code:
+            errors.append(f"site/try.html: snippet #{idx} contains unquoted <tag>/<target> placeholder")
+        if "scripts/install-ord.sh" in code and "scripts/install-ord.ps1" in code:
+            errors.append(f"site/try.html: snippet #{idx} mixes POSIX and PowerShell installer commands")
+        if re.search(r"\bdocker\s+run\b[^\n]*-it\b", code) and len(re.findall(r"\bdocker\s+run\b", code)) > 1:
+            errors.append(f"site/try.html: snippet #{idx} bundles interactive docker run -it with other docker commands")
+        if re.search(r"scripts/(install-ord|m5-demo-contract)\.", code) and "git clone" not in code:
+            errors.append(f"site/try.html: snippet #{idx} invokes repository script without git clone")
+
+    for section_id, posix_var, ps_var in (
+        ("quickstart", "DEMO", "$Demo"),
+        ("verify", "CHECK", "$Check"),
+    ):
+        sec_match = re.search(rf'<section[^>]*\bid="{section_id}"[^>]*>.*?</section>', try_html, flags=re.DOTALL)
+        if not sec_match:
+            errors.append(f"site/try.html: missing #{section_id} section")
+            continue
+        sec_snippets = [html_lib.unescape(c) for c in snippet_re.findall(sec_match.group(0))]
+        if len(sec_snippets) != 3:
+            errors.append(f"site/try.html: #{section_id} expected 3 platform snippets, found {len(sec_snippets)}")
+            continue
+        for code in sec_snippets:
+            if "mktemp -d" in code:
+                if f'echo "${posix_var}"' not in code:
+                    errors.append(f'site/try.html: #{section_id} POSIX snippet missing echo "${posix_var}"')
+                if f"trap 'rm -rf \"${posix_var}\"' EXIT" not in code:
+                    errors.append(f"site/try.html: #{section_id} POSIX snippet missing EXIT cleanup trap")
+            elif "Join-Path $env:TEMP" in code:
+                if f"Write-Output {ps_var}" not in code:
+                    errors.append(f"site/try.html: #{section_id} Windows snippet missing Write-Output {ps_var}")
+                if not re.search(rf"finally\s*\{{[^}}]*Remove-Item[^}}]*{re.escape(ps_var)}", code, flags=re.DOTALL):
+                    errors.append(f"site/try.html: #{section_id} Windows snippet missing Remove-Item cleanup in finally")
+
+    for target_id in ("example", "cmd-diff-output", "cmd-json-output"):
+        if not re.search(rf'class="(?:[^"]*\s)?copy(?:\s[^"]*)?"[^>]*data-copy-target="{target_id}"', try_html):
+            errors.append(f'site/try.html: missing .copy button targeting #{target_id}')
+
+    fig_re = re.compile(r'<figure[^>]*class="[^"]*\breference-example\b[^"]*"[^>]*>(.*?)</figure>', flags=re.DOTALL)
+    for idx, fig_body in enumerate(fig_re.findall(docs_html), start=1):
+        if "<code" not in fig_body:
+            continue
+        if not re.search(r'class="(?:[^"]*\s)?copy(?:\s[^"]*)?"', fig_body):
+            errors.append(f"site/docs.html: .reference-example code block #{idx} missing .copy button")
+        if 'role="status"' not in fig_body:
+            errors.append(f'site/docs.html: .reference-example code block #{idx} missing role="status" element')
+
+    if "dataset.system.split(',')" not in js_text and 'dataset.system.split(",")' not in js_text:
+        errors.append("site/site.js: selectSystem does not support comma-separated data-system values")
+    if "copyTarget" not in js_text:
+        errors.append("site/site.js: clipboard controller missing data-copy-target support")
 
     return errors
 
@@ -2082,7 +2212,10 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
         else:
             restore_default = default_match.group(1)
 
-    config_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/config.rs"
+    config_storage_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/config/storage.rs"
+    config_rs = config_storage_rs if config_storage_rs.is_file() else (
+        repo_root / "crates/pqvcs-cli-inspect/src/commands/config.rs"
+    )
     valid_config_keys: set[str] = set()
     if not config_rs.is_file():
         errors.append(f"{config_rs}: missing Rust CLI config source for fixture 'config'")
@@ -2361,9 +2494,9 @@ console.log(JSON.stringify({ pages }));
         return {}, [f"external link check: worker probe emitted invalid JSON: {exc}"]
 
     url_routes: dict[str, set[str]] = {}
-    for route, html in payload.get("pages", {}).items():
+    for route, page_html in payload.get("pages", {}).items():
         parser = _AnchorHrefParser()
-        parser.feed(html)
+        parser.feed(page_html)
         parser.close()
         for href in parser.hrefs:
             if href.startswith("http://") or href.startswith("https://"):
@@ -2452,6 +2585,7 @@ def run_audit(
         "docs_links": audit_docs_links(site_dir, summary_md),
         "mobile_css": audit_mobile_css(site_dir),
         "tablist_aria": audit_tablist_aria(site_dir),
+        "copy_and_snippets": audit_copy_and_snippets(site_dir),
         "control_states": audit_control_states_completeness(site_dir),
         "try_cli_sandbox": audit_try_cli_sandbox(site_dir, repo_root),
         "cli_sandbox_parity": audit_cli_sandbox_parity(site_dir, repo_root),

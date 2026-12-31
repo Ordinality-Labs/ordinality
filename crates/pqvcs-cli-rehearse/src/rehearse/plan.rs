@@ -54,6 +54,7 @@ pub(super) fn rehearse_with(
     let store = CappedStore::new(&backing, request.pairs.cap_bytes);
     let mut cache = TreeCache::new(&store);
     cache.load_local_stats(repo);
+    cache.load_commit_graph(repo);
 
     let session = pairs::run_pairs_in_session(repo, idx, git, &store, &mut cache, &request.pairs)?;
     let mut rehearsal = session.rehearsal;

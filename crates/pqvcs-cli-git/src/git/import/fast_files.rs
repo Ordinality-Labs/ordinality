@@ -6,6 +6,7 @@ use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 use super::super::colocate::ResolvedGitDirs;
 use super::super::refs::files_name_folding;
 use super::super::MAX_GIT_CONFIG_BYTES;
+use super::stale::tag_objects_match_state;
 use super::{
     config, refs, same_state, CliError, Git, GitConfig, GitState, GitSyncRecord, HeadState,
     Mapping, ObjectFormat, OpIndex, RefStorage, Repo,
@@ -166,9 +167,14 @@ pub(super) fn resolve_fast_state(
     Ok(state)
 }
 
-pub(super) fn state_is_stale(repo: &Repo, state: &GitState, sync: Option<&GitSyncRecord>) -> bool {
+pub(super) fn state_is_stale(
+    repo: &Repo,
+    idx: &OpIndex,
+    state: &GitState,
+    sync: Option<&GitSyncRecord>,
+) -> bool {
     if let Some(sync) = sync {
-        !same_state(repo, state, sync)
+        !same_state(repo, state, sync) || !tag_objects_match_state(repo, idx, state)
     } else {
         !(state.refs.is_empty() && matches!(state.head, HeadState::Unborn(_)))
     }
@@ -269,6 +275,7 @@ pub(super) fn try_fast_import(
         FastFilesRead::State { state, ignorecase } => {
             if state.raw_tag_oids.is_empty()
                 && effective_sync.is_some_and(|sync| same_state(repo, &state, sync))
+                && tag_objects_match_state(repo, idx, &state)
             {
                 if !has_publish {
                     super::ref_state_cache::refresh_after_write(

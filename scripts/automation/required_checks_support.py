@@ -94,9 +94,9 @@ def assert_mergify_queue_policy(test_case: Any, text: str) -> None:
         ],
     )
     batch_size = extract_mergify_block(rules["default"], "batch_size")
-    test_case.assertEqual([line.strip() for line in batch_size], ["min: 1", "max: 3"])
+    test_case.assertEqual([line.strip() for line in batch_size], ["min: 1", "max: 6"])
     test_case.assertRegex(rules["default"], r"(?m)^    batch_max_wait_time: 1 min$")
-    test_case.assertIn("  max_parallel_checks: 3", extract_mergify_block(text, "merge_queue"))
+    test_case.assertIn("  max_parallel_checks: 6", extract_mergify_block(text, "merge_queue"))
     test_case.assertNotRegex(text, r"(?m)^\s*allow_inplace_checks\s*:")
 
 
