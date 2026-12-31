@@ -22,7 +22,10 @@ use crate::keys::{
     AGENT_ON_SCOPE_VIOLATION_VAR, AGENT_RUN_VAR,
 };
 use crate::ops::OpIndex;
-use crate::prefs::ScopeViolationAction;
+use crate::prefs::{
+    BlastRadiusBudget, ScopeViolationAction, AGENT_MAX_BYTES_VAR, AGENT_MAX_FILES_VAR,
+    AGENT_MAX_LINES_VAR,
+};
 use crate::repo::{flush_dir, LockMode, Repo};
 
 #[cfg(test)]
@@ -205,6 +208,7 @@ pub(super) fn spawn_child(
     run: &[u8; 16],
     secret: SecretKey,
     on_scope_violation: ScopeViolationAction,
+    budget: BlastRadiusBudget,
     child_dir: Option<&Path>,
 ) -> Result<Child, CliError> {
     let program = program.as_ref();
@@ -214,6 +218,20 @@ pub(super) fn spawn_child(
         .env(AGENT_RUN_VAR, hex::encode(run))
         .env(AGENT_KEY_VAR, secret.to_text()?.as_str())
         .env(AGENT_ON_SCOPE_VIOLATION_VAR, on_scope_violation.as_str());
+    for (var, limit) in [
+        (AGENT_MAX_FILES_VAR, budget.max_files),
+        (AGENT_MAX_LINES_VAR, budget.max_lines),
+        (AGENT_MAX_BYTES_VAR, budget.max_bytes),
+    ] {
+        match limit {
+            Some(value) => {
+                cmd.env(var, value.to_string());
+            }
+            None => {
+                cmd.env_remove(var);
+            }
+        }
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt as _;
