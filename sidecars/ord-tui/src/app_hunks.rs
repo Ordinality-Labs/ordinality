@@ -376,6 +376,10 @@ impl App {
                 if self.cancel_in_flight_remote() {
                     return;
                 }
+                if self.has_active_pane_search() {
+                    self.clear_pane_search(self.active_tab);
+                    return;
+                }
                 if self.active_tab == Tab::Diff && !self.diff_selected_hunks.is_empty() {
                     self.clear_selected_diff_hunks();
                     return;
@@ -436,8 +440,24 @@ impl App {
             }
             Action::Filter => {
                 if self.active_tab.has_list() {
+                    self.stop_pane_search_editing();
                     self.filter_editing = true;
                     self.focused_pane = PaneFocus::Left;
+                }
+            }
+            Action::PaneSearch => {
+                if self.is_right_pane_focused() {
+                    self.start_pane_search();
+                }
+            }
+            Action::SearchNext => {
+                if self.is_right_pane_focused() && self.has_active_pane_search() {
+                    self.step_pane_search_next();
+                }
+            }
+            Action::SearchPrev => {
+                if self.is_right_pane_focused() && self.has_active_pane_search() {
+                    self.step_pane_search_prev();
                 }
             }
             Action::OpenBlame => self.open_blame_for_selected_status(),
@@ -599,12 +619,16 @@ impl App {
                 if self.active_tab == Tab::Workspaces {
                     self.watch_filter_selected = !self.watch_filter_selected;
                     self.watch_scroll = 0;
+                    self.refresh_pane_search_on_content_change(Tab::Workspaces);
+                    self.clear_cached_pane_scroll_bounds();
                 }
             }
             Action::WatchClear => {
                 if self.active_tab == Tab::Workspaces {
                     self.watch_events.clear();
                     self.watch_scroll = 0;
+                    self.refresh_pane_search_on_content_change(Tab::Workspaces);
+                    self.clear_cached_pane_scroll_bounds();
                 }
             }
             Action::RemoteFetch => self.request_remote_fetch(),

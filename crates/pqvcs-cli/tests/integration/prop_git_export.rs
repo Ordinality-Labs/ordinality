@@ -973,7 +973,7 @@ fn run_case_with_setup(
 fn crlf_only_edit_after_save_and_restore_is_clean() {
     let seed: u64 = 8_475_185_118_070_501_896;
     let seeded = seed.rotate_right(8).is_multiple_of(4);
-    let ord = OrdHarness::new("git-export");
+    let ord = OrdHarness::shared("git-export");
     let (protected, observed) = setup(&ord, seeded, false);
     run_case_with_setup(seed, ord, seeded, protected, observed);
 }
@@ -982,7 +982,7 @@ fn crlf_only_edit_after_save_and_restore_is_clean() {
 /// entry alongside `git fsck --strict`, kept out of the 8 property shards.
 #[test]
 fn chunked_file_manifest_exports_cleanly() {
-    let ord = OrdHarness::new("git-export-chunked");
+    let ord = OrdHarness::shared("git-export-chunked");
     let (protected, observed) = setup(&ord, true, true);
     assert!(observed.is_some());
     let mut oracle = Oracle::new(&ord, true, protected, observed);

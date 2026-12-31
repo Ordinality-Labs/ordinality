@@ -640,3 +640,95 @@ class PruneTargetCacheClippyMixin:
         bad_out = self.run_script("--github-output", str(self.tmp_root / "o.txt"))
         self.assertEqual(bad_out.returncode, 2)
         self.assertIn("--github-output requires --restore-mtimes", bad_out.stderr)
+
+    def test_check_duration_refresh_and_fail_open_handling(self) -> None:
+        from scripts import prune_target_cache as mod
+
+        def _parse_kv(path: Path) -> dict[str, str]:
+            return dict(
+                line.split("=", 1)
+                for line in path.read_text(encoding="utf-8").splitlines()
+                if "=" in line
+            )
+
+        marker = self.tmp_root / "duration-marker.json"
+        now = 1_700_000_100.0
+        marker.write_text(json.dumps({"build_start": now - 30.0, "atime_supported": False}), encoding="utf-8")
+
+        # Below threshold (30s < 45s) -> duration_refresh=false.
+        out_below = self.tmp_root / "dur-below.txt"
+        rc_below = mod.check_duration_refresh(marker, 45.0, github_output=out_below, now=now)
+        self.assertEqual(rc_below, 0)
+        self.assertEqual(_parse_kv(out_below), {"elapsed_seconds": "30.00", "duration_refresh": "false"})
+
+        # Equal to threshold (30s >= 30s) -> duration_refresh=true.
+        out_eq = self.tmp_root / "dur-eq.txt"
+        rc_eq = mod.check_duration_refresh(marker, 30.0, github_output=out_eq, now=now)
+        self.assertEqual(rc_eq, 0)
+        self.assertEqual(_parse_kv(out_eq), {"elapsed_seconds": "30.00", "duration_refresh": "true"})
+
+        # Above threshold via CLI + GITHUB_OUTPUT env var fallback.
+        marker_old = self.tmp_root / "duration-marker-old.json"
+        marker_old.write_text(
+            json.dumps({"build_start": time.time() - 60.0, "atime_supported": False}),
+            encoding="utf-8",
+        )
+        out_env = self.tmp_root / "dur-env.txt"
+        env = dict(os.environ, GITHUB_OUTPUT=str(out_env))
+        proc_env = self.run_script(
+            "--check-duration",
+            "--marker",
+            str(marker_old),
+            "--min-duration-seconds",
+            "45",
+            env=env,
+        )
+        self.assertEqual(proc_env.returncode, 0, proc_env.stdout + proc_env.stderr)
+        parsed_env = _parse_kv(out_env)
+        self.assertEqual(parsed_env["duration_refresh"], "true")
+        self.assertGreaterEqual(float(parsed_env["elapsed_seconds"]), 45.0)
+
+        # Missing marker fails open with exit 0 and duration_refresh=false (even when threshold is 0).
+        out_missing = self.tmp_root / "dur-missing.txt"
+        proc_missing = self.run_script(
+            "--check-duration",
+            "--marker",
+            str(self.tmp_root / "nonexistent-marker.json"),
+            "--min-duration-seconds",
+            "0",
+            "--github-output",
+            str(out_missing),
+        )
+        self.assertEqual(proc_missing.returncode, 0, proc_missing.stdout + proc_missing.stderr)
+        self.assertEqual(_parse_kv(out_missing), {"elapsed_seconds": "0.00", "duration_refresh": "false"})
+
+        # Malformed JSON, boolean build_start, and future build_start (clock skew) all fail open.
+        for label, content in (
+            ("malformed", "{not-json"),
+            ("missing-key", json.dumps({"atime_supported": False})),
+            ("bool-start", json.dumps({"build_start": True})),
+            ("future-start", json.dumps({"build_start": now + 15.0})),
+        ):
+            with self.subTest(case=label):
+                bad_marker = self.tmp_root / f"bad-marker-{label}.json"
+                bad_marker.write_text(content, encoding="utf-8")
+                out_bad = self.tmp_root / f"dur-bad-{label}.txt"
+                rc_bad = mod.check_duration_refresh(bad_marker, 0.0, github_output=out_bad, now=now)
+                self.assertEqual(rc_bad, 0)
+                self.assertEqual(_parse_kv(out_bad), {"elapsed_seconds": "0.00", "duration_refresh": "false"})
+
+    def test_check_duration_cli_validation(self) -> None:
+        marker = str(self.tmp_root / "m.json")
+        for args, expected_err in (
+            (("--check-duration", "--min-duration-seconds", "45"), "--check-duration requires --marker PATH"),
+            (("--check-duration", "--marker", marker), "--check-duration requires --min-duration-seconds SECONDS"),
+            (("--min-duration-seconds", "45"), "--min-duration-seconds requires --check-duration"),
+            (("--check-duration", "--marker", marker, "--min-duration-seconds", "-1"), "--min-duration-seconds must be a finite number >= 0"),
+            (("--check-duration", "--marker", marker, "--min-duration-seconds", "nan"), "--min-duration-seconds must be a finite number >= 0"),
+            (("--check-duration", "--prepare", "--marker", marker, "--min-duration-seconds", "45"), "--check-duration cannot be combined with --prepare or --restore-mtimes"),
+            (("--check-duration", "--dry-run", "--marker", marker, "--min-duration-seconds", "45"), "--dry-run cannot be combined"),
+        ):
+            with self.subTest(args=args):
+                proc = self.run_script(*args)
+                self.assertEqual(proc.returncode, 2)
+                self.assertIn(expected_err, proc.stderr)

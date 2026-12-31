@@ -108,7 +108,9 @@ impl ReferenceWindowModel {
 
 #[test]
 fn delta_window_fifo_eviction_matches_reference_order_and_accounting() {
-    // Part 1: Exact parity with `delta_window_eviction_accounts_for_index_memory_under_cap`.
+    // Part 1: Singleton distinct-bucket inserts skip DeltaIndex construction
+    // (retaining only raw_len bytes), then lookups lazily materialize indexes
+    // and enforce MAX_WINDOW_TOTAL_BYTES eviction.
     let mut window = DeltaWindowProbe::new();
     let mut reference = ReferenceWindowModel::new(MAX_WINDOW_TOTAL_BYTES);
     let raw_len = 65_536usize;
@@ -120,13 +122,14 @@ fn delta_window_fifo_eviction_matches_reference_order_and_accounting() {
         let tag = format!("tag-{i:02}").into_bytes();
         let offset = 1_000 + i * 1_000;
         window.insert(tag.clone(), offset, 0, sample.clone());
-        reference.insert(tag, offset, raw_len, index_bytes);
+        reference.insert(tag, offset, raw_len, 0);
 
         assert!(
             window.total_bytes() <= MAX_WINDOW_TOTAL_BYTES,
             "window exceeded cap at entry {i}: total_bytes={}",
             window.total_bytes()
         );
+        assert_eq!(window.indexed_count(), 0);
         assert_eq!(window.total_bytes(), window.computed_bytes());
         assert_eq!(window.total_bytes(), reference.total_bytes);
         assert_eq!(window.active_bucket_count(), reference.buckets.len());
@@ -136,23 +139,46 @@ fn delta_window_fifo_eviction_matches_reference_order_and_accounting() {
         );
     }
 
+    assert_eq!(window.retained_count(), 64);
+    assert_eq!(window.indexed_count(), 0);
+
+    // Lookups lazily build DeltaIndex tables and trigger FIFO eviction under cap.
+    let mut probe = sample.clone();
+    probe[128] ^= 0x55;
+    for i in 0..64u64 {
+        let tag = format!("tag-{i:02}").into_bytes();
+        let _ = window.lookup_zstd(tag, &probe, 100_000 + i);
+        assert!(
+            window.total_bytes() <= MAX_WINDOW_TOTAL_BYTES,
+            "window exceeded cap after lazy lookup {i}: total_bytes={}",
+            window.total_bytes()
+        );
+        assert_eq!(window.total_bytes(), window.computed_bytes());
+    }
+    assert!(window.indexed_count() > 0);
     assert!(window.retained_count() < 64);
     assert!(window.retained_count() > 0);
 
-    // Oversized entry exceeding tight cap must be skipped cleanly.
+    // Oversized entry exceeding tight cap must not retain an oversized index on lookup,
+    // and raw > cap must be skipped cleanly on insert.
     let tight_cap = raw_len + index_bytes - 1;
     let mut tight_window = DeltaWindowProbe::with_max_total_bytes(tight_cap);
     tight_window.insert(b"oversized".to_vec(), 1_000, 0, sample.clone());
-    assert_eq!(tight_window.total_bytes(), 0);
-    assert!(tight_window.is_empty());
+    assert_eq!(tight_window.total_bytes(), raw_len);
+    assert!(!tight_window.lookup_zstd(b"oversized".to_vec(), &probe, 2_000));
+    assert_eq!(tight_window.indexed_count(), 0);
+
+    let mut raw_oversized = DeltaWindowProbe::with_max_total_bytes(raw_len - 1);
+    raw_oversized.insert(b"oversized".to_vec(), 1_000, 0, sample.clone());
+    assert_eq!(raw_oversized.total_bytes(), 0);
+    assert!(raw_oversized.is_empty());
 
     // Part 2: Per-bucket DELTA_WINDOW_SIZE (16) evictions interleaved with global cap
     // evictions, verifying stale queue entries are skipped in O(1) and empty buckets are removed.
     let small_len = 4_096usize;
     let small_sample = pseudo_random_bytes(0x9999, small_len);
-    let small_idx_bytes = DeltaWindowProbe::delta_index_memory_bytes(&small_sample);
-    let per_entry = small_len + small_idx_bytes;
-    // Cap allows ~20 entries globally while hot bucket overflows DELTA_WINDOW_SIZE (16).
+    let per_entry = small_len;
+    // Cap allows 20 entries globally while hot bucket overflows DELTA_WINDOW_SIZE (16).
     let mixed_cap = per_entry * 20;
     let mut mixed = DeltaWindowProbe::with_max_total_bytes(mixed_cap);
     let mut mixed_ref = ReferenceWindowModel::new(mixed_cap);
@@ -163,7 +189,7 @@ fn delta_window_fifo_eviction_matches_reference_order_and_accounting() {
         let tag = b"hot".to_vec();
         let offset = 10_000 + i * 100;
         mixed.insert(tag.clone(), offset, 0, small_sample.clone());
-        mixed_ref.insert(tag, offset, small_len, small_idx_bytes);
+        mixed_ref.insert(tag, offset, small_len, 0);
         assert_eq!(mixed.total_bytes(), mixed.computed_bytes());
         assert_eq!(mixed.total_bytes(), mixed_ref.total_bytes);
         assert_eq!(
@@ -175,7 +201,7 @@ fn delta_window_fifo_eviction_matches_reference_order_and_accounting() {
         let tag = format!("cold-{i:02}").into_bytes();
         let offset = 50_000 + i * 100;
         mixed.insert(tag.clone(), offset, 0, small_sample.clone());
-        mixed_ref.insert(tag, offset, small_len, small_idx_bytes);
+        mixed_ref.insert(tag, offset, small_len, 0);
         assert_eq!(mixed.total_bytes(), mixed.computed_bytes());
         assert_eq!(mixed.total_bytes(), mixed_ref.total_bytes);
         assert_eq!(mixed.active_bucket_count(), mixed_ref.buckets.len());
@@ -412,4 +438,96 @@ fn auto_write_pack_stream_matches_single_threaded_across_parallel_threshold() {
         fs::read(&sum_auto.idx_path).unwrap(),
         "auto .idx bytes diverged from single-threaded output"
     );
+}
+
+#[test]
+fn small_580kib_pack_and_consolidation_match_single_threaded_deterministically() {
+    use pqvcs_kernel::store::ObjectStore;
+    use pqvcs_kernel_store::FsStore;
+
+    let dir_single = TestDir::new("pack-580k-single");
+    let dir_auto = TestDir::new("pack-580k-auto");
+    let dir_w4 = TestDir::new("pack-580k-w4");
+    let dir_store = TestDir::new("pack-580k-consolidate");
+
+    // 128 objects x ~4.5 KiB (~580 KiB) across 8 distinct buckets with delta-similar variants.
+    let mut ids = Vec::with_capacity(128);
+    let mut payloads: HashMap<ObjectId, Vec<u8>> = HashMap::with_capacity(128);
+    let templates: Vec<Vec<u8>> = (0..8u64)
+        .map(|b| {
+            let mut raw = format!("bucket-{b:02}\0").into_bytes();
+            raw.extend_from_slice(&pseudo_random_bytes(0x5000 + b, 4_600));
+            raw
+        })
+        .collect();
+
+    for i in 0..128usize {
+        let mut raw = templates[i % templates.len()].clone();
+        let edit_off = 64 + (i * 23) % 4_000;
+        let patch = format!("patch-{i:04}");
+        raw[edit_off..edit_off + patch.len()].copy_from_slice(patch.as_bytes());
+        let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &raw);
+        ids.push(id.clone());
+        payloads.insert(id, raw);
+    }
+
+    let sum_single = write_pack_stream_with_workers(
+        &dir_single.path().join("packs"),
+        HashAlgorithm::Sha384,
+        ids.clone(),
+        |id| Ok(payloads.get(id).unwrap().clone()),
+        1,
+    )
+    .unwrap();
+    let sum_w4 = write_pack_stream_with_workers(
+        &dir_w4.path().join("packs"),
+        HashAlgorithm::Sha384,
+        ids.clone(),
+        |id| Ok(payloads.get(id).unwrap().clone()),
+        4,
+    )
+    .unwrap();
+    let sum_auto = write_pack_stream(
+        &dir_auto.path().join("packs"),
+        HashAlgorithm::Sha384,
+        ids.clone(),
+        |id| Ok(payloads.get(id).unwrap().clone()),
+    )
+    .unwrap();
+
+    let single_bytes = fs::read(&sum_single.pack_path).unwrap();
+    assert_eq!(single_bytes, fs::read(&sum_w4.pack_path).unwrap());
+    assert_eq!(single_bytes, fs::read(&sum_auto.pack_path).unwrap());
+    assert_eq!(
+        fs::read(&sum_single.idx_path).unwrap(),
+        fs::read(&sum_auto.idx_path).unwrap()
+    );
+
+    // Also exercise 4-pack consolidation via FsStore::pack_prepared_objects + consolidate_packs.
+    let store = FsStore::new(dir_store.path(), HashAlgorithm::Sha384);
+    let mut store_ids = Vec::with_capacity(128);
+    let mut store_payloads: HashMap<ObjectId, Vec<u8>> = HashMap::with_capacity(128);
+    let base_blob = pseudo_random_bytes(0x7070, 4_600);
+    for i in 0..128usize {
+        let mut content = base_blob.clone();
+        let pos = 128 + (i * 19) % 4_000;
+        content[pos..pos + 8].copy_from_slice(&(i as u64).to_le_bytes());
+        let encoded = Blob { content }.encode().unwrap();
+        let id = store.put(&encoded).unwrap();
+        store_ids.push(id.clone());
+        store_payloads.insert(id, encoded);
+    }
+    for chunk in store_ids.chunks(32) {
+        store.pack_prepared_objects(Vec::new(), chunk).unwrap();
+    }
+    store.remove_loose_objects(&store_ids).unwrap();
+    assert_eq!(store.list_packs().unwrap().len(), 4);
+
+    let consolidated = store.consolidate_packs(Vec::new(), &store_ids).unwrap();
+    assert_eq!(consolidated.packs_removed, 4);
+    assert_eq!(consolidated.pack.object_count, 128);
+    assert_eq!(store.list_packs().unwrap().len(), 1);
+    for (id, expected) in &store_payloads {
+        assert_eq!(store.get(id).unwrap(), *expected);
+    }
 }
