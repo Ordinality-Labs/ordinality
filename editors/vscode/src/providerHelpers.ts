@@ -3,12 +3,6 @@ import * as vscode from "vscode";
 import { OrdClient, OrdClientError } from "./ordClient";
 import { ShowFileEntry } from "./types";
 
-export function shortId(id: string, len = 8): string {
-  const colonIdx = id.indexOf(":");
-  const body = colonIdx >= 0 ? id.slice(colonIdx + 1) : id;
-  return body.length > len ? body.slice(0, len) : body;
-}
-
 export function errorItem(err: unknown): vscode.TreeItem {
   const msg =
     err instanceof OrdClientError
