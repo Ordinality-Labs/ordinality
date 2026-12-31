@@ -317,19 +317,19 @@ function loadPageIntoVm(html, siteJs) {
   return document;
 }
 
-async function fetchText(worker, origin, path) {
-  const res = await worker.fetch(new Request(`${origin}${path}`, { method: 'GET' }));
+async function fetchText(worker, origin, path, env) {
+  const res = await worker.fetch(new Request(`${origin}${path}`, { method: 'GET' }), env);
   assert.equal(res.status, 200, `GET ${path}: expected 200`);
   return res.text();
 }
 
-export async function runSandboxSmoke(worker, origin) {
+export async function runSandboxSmoke(worker, origin, env) {
   const [workflowHtml, tryHtml, docsHtml, statusHtml, siteJs] = await Promise.all([
-    fetchText(worker, origin, '/how-it-works/'),
-    fetchText(worker, origin, '/try/'),
-    fetchText(worker, origin, '/docs/'),
-    fetchText(worker, origin, '/status/'),
-    fetchText(worker, origin, '/assets/site.js')
+    fetchText(worker, origin, '/how-it-works/', env),
+    fetchText(worker, origin, '/try/', env),
+    fetchText(worker, origin, '/docs/', env),
+    fetchText(worker, origin, '/status/', env),
+    fetchText(worker, origin, '/assets/site.js', env)
   ]);
 
   assert.match(workflowHtml, /<noscript>[\s\S]*Workflow summary:/i, '/how-it-works/ must preserve <noscript> fallback');
