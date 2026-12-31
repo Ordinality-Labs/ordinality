@@ -12,7 +12,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Barrier};
 
 use pqvcs_kernel::crypto::{default_composite_algorithm, KeyId, Profile, SigAlgorithm};
-use proptest::prelude::*;
+use proptest::prelude::{
+    any, prop_assert, prop_assert_eq, prop_assert_ne, prop_oneof, proptest, Just, ProptestConfig,
+    Strategy,
+};
 
 #[cfg(unix)]
 use crate::durability_marker_name;
