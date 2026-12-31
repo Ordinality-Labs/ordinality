@@ -215,6 +215,40 @@ pub(crate) struct ListChangeRequestFilters {
     pub search: Option<String>,
 }
 
+/// Behavioral options for client-side [`ChangeRequestSummary`] filtering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SummaryFilterOptions {
+    /// Whether to filter by `base` client-side (skip when already sent as an API query parameter).
+    pub(crate) check_base: bool,
+    /// Whether to strip leading `@` characters from `author` before matching.
+    pub(crate) strip_author_at: bool,
+    /// Whether to search `title` and `body` separately instead of as a combined string.
+    pub(crate) split_search_fields: bool,
+}
+
+impl SummaryFilterOptions {
+    /// Standard client-side filtering used by Bitbucket Cloud, Bitbucket Data Center, and Gitea HTTP.
+    pub(crate) const STANDARD: Self = Self {
+        check_base: true,
+        strip_author_at: false,
+        split_search_fields: false,
+    };
+
+    /// Client-side filtering without a `base` branch check (used by GitHub HTTP).
+    pub(crate) const WITHOUT_BASE: Self = Self {
+        check_base: false,
+        strip_author_at: false,
+        split_search_fields: false,
+    };
+
+    /// Client-side filtering matching the `tea` CLI fallback.
+    pub(crate) const TEA_CLI: Self = Self {
+        check_base: true,
+        strip_author_at: true,
+        split_search_fields: true,
+    };
+}
+
 impl ListChangeRequestFilters {
     /// Validates all filter fields before invoking an external forge CLI.
     pub(crate) fn validate(&self) -> Result<(), CliError> {
@@ -237,6 +271,57 @@ impl ListChangeRequestFilters {
             validate_search_query(search)?;
         }
         Ok(())
+    }
+
+    /// Filters `items` in place according to this filter set and backend-specific `options`.
+    pub(crate) fn apply_to_summaries(
+        &self,
+        items: &mut Vec<ChangeRequestSummary>,
+        options: SummaryFilterOptions,
+    ) {
+        let wanted_author = self.author.as_deref().map(|author| {
+            if options.strip_author_at {
+                author.trim_start_matches('@')
+            } else {
+                author
+            }
+        });
+        let search_needle = self.search.as_deref().map(str::to_ascii_lowercase);
+        items.retain(|item| {
+            if let Some(author) = wanted_author
+                && !item.author.eq_ignore_ascii_case(author)
+            {
+                return false;
+            }
+            if options.check_base
+                && let Some(base) = self.base.as_deref()
+                && item.base_ref != base
+            {
+                return false;
+            }
+            if let Some(head) = self.head.as_deref()
+                && item.head_ref != head
+            {
+                return false;
+            }
+            if let Some(needle) = search_needle.as_deref() {
+                let matched = if options.split_search_fields {
+                    item.title.to_ascii_lowercase().contains(needle)
+                        || item
+                            .body
+                            .as_deref()
+                            .is_some_and(|b| b.to_ascii_lowercase().contains(needle))
+                } else {
+                    format!("{} {}", item.title, item.body.as_deref().unwrap_or(""))
+                        .to_ascii_lowercase()
+                        .contains(needle)
+                };
+                if !matched {
+                    return false;
+                }
+            }
+            true
+        });
     }
 }
 

@@ -1,12 +1,11 @@
-//! JSON response parsing and filtering helpers for Bitbucket Data Center REST API 1.0.
+//! JSON response parsing helpers for Bitbucket Data Center REST API 1.0.
 
 use pqvcs_kernel::json::JsonValue as Value;
 
 use crate::forge::http::JsonExt;
 use crate::forge::{
     derive_decision_from_reviews, ChangeRequestSummary, ChangeRequestView, CheckStatus,
-    InlineComment, InlineThread, ListChangeRequestFilters, ReviewEntry, ReviewFeedback,
-    TopLevelComment,
+    InlineComment, InlineThread, ReviewEntry, ReviewFeedback, TopLevelComment,
 };
 
 pub(super) fn parse_dc_pr_list(val: &Value) -> Vec<ChangeRequestSummary> {
@@ -96,38 +95,6 @@ pub(super) fn parse_dc_pr_view(item: &Value) -> ChangeRequestView {
         body: s.body.unwrap_or_default(),
         is_draft,
     }
-}
-
-pub(super) fn filter_dc_summaries(
-    items: &mut Vec<ChangeRequestSummary>,
-    filters: &ListChangeRequestFilters,
-) {
-    items.retain(|item| {
-        if let Some(author) = filters.author.as_deref()
-            && !item.author.eq_ignore_ascii_case(author)
-        {
-            return false;
-        }
-        if let Some(base) = filters.base.as_deref()
-            && item.base_ref != base
-        {
-            return false;
-        }
-        if let Some(head) = filters.head.as_deref()
-            && item.head_ref != head
-        {
-            return false;
-        }
-        if let Some(search) = filters.search.as_deref() {
-            let needle = search.to_ascii_lowercase();
-            let hay = format!("{} {}", item.title, item.body.as_deref().unwrap_or(""))
-                .to_ascii_lowercase();
-            if !hay.contains(&needle) {
-                return false;
-            }
-        }
-        true
-    });
 }
 
 pub(super) fn parse_dc_statuses(val: &Value) -> Vec<CheckStatus> {
