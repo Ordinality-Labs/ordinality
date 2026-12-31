@@ -7,6 +7,7 @@ use self::parse::{
     parse_pr_status_json, parse_pr_view, parse_pr_view_json,
 };
 use crate::error::CliError;
+use crate::forge::runner::{run_forge_command, run_forge_command_in_dir, GH_SPEC};
 use crate::forge::{
     require_planned_op_capability, validate_branch_name, validate_handle, validate_label_name,
     validate_line_number, validate_list_state, validate_milestone, validate_numeric_id,
@@ -32,14 +33,7 @@ pub(crate) struct GitHubAdapter;
 
 impl GitHubAdapter {
     fn run(&self, args: &[String]) -> Result<String, CliError> {
-        const SPEC: crate::forge::runner::ForgeCommandSpec<'static> =
-            crate::forge::runner::ForgeCommandSpec {
-                tool: "gh",
-                env_var: GH_ENV,
-                default_exe: "gh",
-                extra_env: &[("GH_PROMPT_DISABLED", "1")],
-            };
-        crate::forge::runner::run_forge_command(&SPEC, args)
+        run_forge_command(&GH_SPEC, args)
     }
 }
 
@@ -130,11 +124,16 @@ impl ForgeAdapter for GitHubAdapter {
         self.run(&args)
     }
 
-    fn checkout(&self, target: &ForgeTarget, number: u64) -> Result<(), CliError> {
+    fn checkout(
+        &self,
+        target: &ForgeTarget,
+        number: u64,
+        working_dir: Option<&std::path::Path>,
+    ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(number)?;
-        let args = build_checkout_args(target, number);
-        let _ = self.run(&args)?;
+        let _ =
+            run_forge_command_in_dir(&GH_SPEC, &build_checkout_args(target, number), working_dir)?;
         Ok(())
     }
 
