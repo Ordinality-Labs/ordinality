@@ -45,6 +45,7 @@ pqvcs-proof-verifier = { path = "../pqvcs-proof-verifier", default-features = fa
 pqvcs-wire-proofs.workspace = true
 clap.workspace = true
 hex.workspace = true
+rustls.workspace = true
 
 [dev-dependencies]
 pqvcs-kernel-test-support.workspace = true

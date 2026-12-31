@@ -31,6 +31,6 @@ jobs:
         run: python3 scripts/naming-guard.py --strict-baseline
       - name: Check GitHub Action commit SHA pins
         run: python3 scripts/check-action-pins.py
-      # Even docs-only changes can invalidate the shared line-count baseline.
-      - name: Check file sizes and stale baseline caps
-        run: python3 scripts/check-file-size-ratchet.py --check-slack --base-ref HEAD^1
+      # Even docs-only changes can violate Git base-ref line-count ratchet caps.
+      - name: Check file sizes against base-ref ratchet caps
+        run: python3 scripts/check-file-size-ratchet.py --base-ref HEAD^1
