@@ -33,8 +33,8 @@ pub use args::{
     VerifyAttestationArgs,
 };
 pub use types::{
-    parse_key_id, ArtifactDigestArg, ColorChoice, GitSignFormat, HashArg, KeyIdArg, ProfileArg,
-    SignerBackendArg,
+    parse_digest, parse_key_id, ArtifactDigestArg, ColorChoice, GitSignFormat, HashArg, KeyIdArg,
+    ProfileArg, SignerBackendArg,
 };
 
 /// Short top-level description for `pqvcs-sign`.
