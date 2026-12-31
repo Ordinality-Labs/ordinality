@@ -1044,29 +1044,34 @@ impl HostedArchiveService {
             ));
         }
         let input_digest = export_input_digest(scope, proof_ids)?;
-        let scope_entries = self.entries.get(scope);
-        if let Some(record) = self
+        let retry_record = match self
             .exports
             .get(scope)
             .and_then(|exports| exports.get(request_id.as_bytes()))
         {
-            if record.input_digest != input_digest {
+            Some(record) if record.input_digest != input_digest => {
                 return Ok(HostOutcome::Conflict);
             }
-            for proof_id in proof_ids {
-                if self.marker_expired(scope, proof_id) {
-                    return Ok(HostOutcome::RetentionExpired);
-                }
-                let Some(entry) = scope_entries.and_then(|entries| entries.get(proof_id)) else {
-                    return Ok(HostOutcome::Incomplete);
-                };
-                if Self::entry_expired(entry, now_ms) {
-                    return Ok(HostOutcome::RetentionExpired);
-                }
-                if entry.state == EntryState::Pending {
-                    return Ok(HostOutcome::Indeterminate);
-                }
+            other => other,
+        };
+        let scope_entries = self.entries.get(scope);
+        let mut ordered_entries = Vec::with_capacity(proof_ids.len());
+        for &proof_id in proof_ids {
+            if self.marker_expired(scope, &proof_id) {
+                return Ok(HostOutcome::RetentionExpired);
             }
+            let Some(entry) = scope_entries.and_then(|entries| entries.get(&proof_id)) else {
+                return Ok(HostOutcome::Incomplete);
+            };
+            if Self::entry_expired(entry, now_ms) {
+                return Ok(HostOutcome::RetentionExpired);
+            }
+            if entry.state == EntryState::Pending {
+                return Ok(HostOutcome::Indeterminate);
+            }
+            ordered_entries.push((proof_id, entry));
+        }
+        if let Some(record) = retry_record {
             let Ok(bytes) = store.read_export_package(scope, &record.receipt.export_digest) else {
                 return Ok(HostOutcome::Incomplete);
             };
@@ -1078,26 +1083,18 @@ impl HostedArchiveService {
                 bytes,
             }));
         }
-        let mut sets = Vec::new();
+        let ordered_ids: Vec<[u8; 48]> = ordered_entries.iter().map(|(id, _)| *id).collect();
+        let Ok(packages) = store.read_published_packages(scope, &ordered_ids) else {
+            return Ok(HostOutcome::Incomplete);
+        };
+        if packages.len() != ordered_entries.len() {
+            return Ok(HostOutcome::Incomplete);
+        }
+        let mut sets = Vec::with_capacity(ordered_entries.len());
         let mut aggregate_bytes = 0_u64;
         let mut object_count = 0_usize;
         let mut portable_names = BTreeSet::new();
-        for proof_id in proof_ids {
-            if self.marker_expired(scope, proof_id) {
-                return Ok(HostOutcome::RetentionExpired);
-            }
-            let Some(entry) = scope_entries.and_then(|entries| entries.get(proof_id)) else {
-                return Ok(HostOutcome::Incomplete);
-            };
-            if Self::entry_expired(entry, now_ms) {
-                return Ok(HostOutcome::RetentionExpired);
-            }
-            if entry.state == EntryState::Pending {
-                return Ok(HostOutcome::Indeterminate);
-            }
-            let Ok(package) = store.read_published_package(scope, proof_id) else {
-                return Ok(HostOutcome::Incomplete);
-            };
+        for ((proof_id, entry), package) in ordered_entries.into_iter().zip(packages) {
             if sha384(&package) != entry.package_digest {
                 return Ok(HostOutcome::Incomplete);
             }
@@ -1105,7 +1102,7 @@ impl HostedArchiveService {
                 return Ok(HostOutcome::Incomplete);
             };
             if proof.scope != *scope
-                || proof.proof_id != *proof_id
+                || proof.proof_id != proof_id
                 || proof.inventory_revision != entry.receipt.inventory_revision
                 || proof.expires_at_ms != entry.expires_at_ms
             {
