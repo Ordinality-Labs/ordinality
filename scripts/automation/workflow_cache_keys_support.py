@@ -6,7 +6,12 @@ import unittest
 from pathlib import Path
 
 from scripts.ci_scope_graph import load_workspace_closures
-from scripts.automation.workflow_linker_hash_support import STATIC_DRIFT_REFRESH_JOBS, static_drift_refresh_cache_clause
+from scripts.automation.workflow_linker_hash_support import (
+    STATIC_DRIFT_REFRESH_JOBS,
+    assert_static_drift_refresh_duration_step,
+    static_drift_refresh_cache_clause,
+    static_drift_refresh_prepare_clause,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 EXPECTED_ACTIONS_CACHE_SHA = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
@@ -59,7 +64,7 @@ def assert_mtime_restore_contract(test_case: unittest.TestCase) -> None:
                 expected_mtime_if = (
                     f"if: needs.scope.outputs.linux_rust != 'true'{scope_clause} && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''")
             test_case.assertIn(expected_mtime_if, step_body)
-            refresh_suffix = " --refresh-threshold 40" if job_name in STATIC_DRIFT_REFRESH_JOBS else ""
+            refresh_suffix = " --refresh-threshold 15" if job_name in STATIC_DRIFT_REFRESH_JOBS else ""
             if job_name in STATIC_DRIFT_REFRESH_JOBS:
                 test_case.assertIn("id: restore_mtimes", step_body)
             if job_name in windows_jobs:
@@ -310,34 +315,18 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
                 main_prune_clause = f"github.event_name == 'push' && github.ref == 'refs/heads/main' && {AWS_LC_PREFIX_VALID_GUARD} && {cache_gate}"
                 if job_id in ("linux_static", "windows_static"):
                     main_prune_clause += f" && {static_full_scope_guard}"
+                main_prepare_clause = static_drift_refresh_prepare_clause(job_id, AWS_LC_PREFIX_VALID_GUARD) if job_id in STATIC_DRIFT_REFRESH_JOBS else main_prune_clause
                 pr_prune_clause = (
                     "(github.event_name == 'pull_request' && "
                     "needs.scope.outputs.cache_pruning == 'true')"
                 )
-                for step_name in (
-                    "Prepare target cache pruning",
-                    "Prune stale target artifacts",
-                ):
-                    step_match = re.search(
-                        rf"^      - name: {re.escape(step_name)}\n(.*?)(?=^      - |\Z)",
-                        body,
-                        flags=re.MULTILINE | re.DOTALL,
-                    )
+                for step_name, expected_main_clause in (("Prepare target cache pruning", main_prepare_clause), ("Prune stale target artifacts", main_prune_clause)):
+                    step_match = re.search(rf"^      - name: {re.escape(step_name)}\n(.*?)(?=^      - |\Z)", body, flags=re.MULTILINE | re.DOTALL)
                     test_case.assertIsNotNone(step_match, f"{job_id} missing {step_name}")
                     assert step_match is not None
-                    step_if = next(
-                        (
-                            line.strip()
-                            for line in step_match.group(1).splitlines()
-                            if line.strip().startswith("if:")
-                        ),
-                        "",
-                    )
-                    test_case.assertIn(
-                        f"({main_prune_clause}) || {pr_prune_clause}",
-                        step_if,
-                        f"{job_id} {step_name} must gate main-branch pruning on {AWS_LC_PREFIX_VALID_GUARD} and keep pull_request cache_pruning dry run independent: {step_if}",
-                    )
+                    step_if = next((line.strip() for line in step_match.group(1).splitlines() if line.strip().startswith("if:")), "")
+                    test_case.assertIn(f"({expected_main_clause}) || {pr_prune_clause}", step_if, f"{job_id} {step_name} must gate main-branch pruning on {AWS_LC_PREFIX_VALID_GUARD} and keep pull_request cache_pruning dry run independent: {step_if}")
+                assert_static_drift_refresh_duration_step(test_case, job_id, body)
 
     test_case.assertEqual(found_restore_jobs, expected_restore_jobs)
     test_case.assertEqual(found_save_jobs, expected_save_jobs)
