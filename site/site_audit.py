@@ -36,7 +36,12 @@ Checks:
      steps in site/cli-fixtures.json, site/site.js, site/try.html, and
      site/workflow.html match real ord CLI flags, defaults, agent scopes,
      proof provenance, and undo confirmation requirements.
- 11. External links (opt-in via `--check-external-links`): verifies every
+ 11. Metadata and social card: verifies primary route <title> (<= 60 chars),
+     <meta name="description"> (120-155 chars), uniqueness across routes,
+     route-specific Open Graph / Twitter tags (og:type, og:locale,
+     og:image:type, unique og:image:alt and twitter:image:alt), 404 noindex
+     without leaked social tags, and 1200x630 JPEG dimensions for site/social.jpg.
+ 12. External links (opt-in via `--check-external-links`): verifies every
      external HTTP(S) anchor rendered in `site/dist/worker.mjs` returns HTTP 200.
 
 Usage:
@@ -55,6 +60,7 @@ import importlib.util
 import json
 import re
 import shlex
+import struct
 import subprocess
 import sys
 import time
@@ -342,7 +348,9 @@ def audit_mobile_css(site_dir: Path) -> list[str]:
             if nav_match:
                 narrow_index = i
                 decls = re.sub(r"\s+", " ", nav_match.group(1)).strip()
-                if "justify-content: space-between" in decls and "gap: 0 .25rem" in decls:
+                if "justify-content: space-between" in decls and (
+                    "gap: 0 .25rem" in decls or "gap: 0 var(--space-1)" in decls
+                ):
                     narrow_nav_ok = True
                 else:
                     errors.append(
@@ -949,11 +957,89 @@ def audit_try_cli_sandbox(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[s
     return errors
 
 
-def audit_build_and_worker(site_dir: Path) -> list[str]:
-    errors: list[str] = []
+PRIMARY_ROUTES = ("/", "/how-it-works/", "/try/", "/docs/", "/status/")
+TITLE_MAX_LEN = 60
+DESCRIPTION_MIN_LEN = 120
+DESCRIPTION_MAX_LEN = 155
+SOCIAL_IMAGE_DIMENSIONS = (1200, 630)
+_JPEG_SOF_MARKERS = frozenset({0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF})
+_JPEG_STANDALONE_MARKERS = frozenset({0x01, 0xD0, 0xD1, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7})
+
+
+def _read_jpeg_dimensions(path: Path) -> tuple[int, int] | None:
+    """Return (width, height) for a JPEG file using stdlib binary parsing, or None if invalid."""
+    data = path.read_bytes()
+    if len(data) < 4 or data[:2] != b"\xff\xd8":
+        return None
+    pos = 2
+    length = len(data)
+    while pos < length:
+        while pos < length and data[pos] != 0xFF:
+            pos += 1
+        while pos < length and data[pos] == 0xFF:
+            pos += 1
+        if pos >= length:
+            break
+        marker = data[pos]
+        pos += 1
+        if marker in (0xD9, 0xDA):
+            break
+        if marker in _JPEG_STANDALONE_MARKERS:
+            continue
+        if pos + 2 > length:
+            break
+        seg_len = struct.unpack(">H", data[pos : pos + 2])[0]
+        if seg_len < 2 or pos + seg_len > length:
+            break
+        if marker in _JPEG_SOF_MARKERS:
+            if seg_len < 7:
+                return None
+            height, width = struct.unpack(">HH", data[pos + 3 : pos + 7])
+            return (width, height)
+        pos += seg_len
+    return None
+
+
+class _HeadMetadataParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._in_title = False
+        self._title_parts: list[str] = []
+        self.meta_by_name: dict[str, str] = {}
+        self.meta_by_property: dict[str, str] = {}
+
+    @property
+    def title(self) -> str:
+        return "".join(self._title_parts).strip()
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag_lower = tag.lower()
+        if tag_lower == "title":
+            self._in_title = True
+        elif tag_lower == "meta":
+            attr_map = {k.lower(): (v or "") for k, v in attrs}
+            content = attr_map.get("content", "")
+            if "name" in attr_map:
+                self.meta_by_name[attr_map["name"].strip().lower()] = content
+            if "property" in attr_map:
+                self.meta_by_property[attr_map["property"].strip().lower()] = content
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.handle_starttag(tag, attrs)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() == "title":
+            self._in_title = False
+
+    def handle_data(self, data: str) -> None:
+        if self._in_title:
+            self._title_parts.append(data)
+
+
+def _build_worker_bundle(site_dir: Path) -> tuple[Path | None, str, list[str]]:
     build_script = site_dir / "build.mjs"
     if not build_script.is_file():
-        return ["missing site/build.mjs"]
+        return None, "", ["missing site/build.mjs"]
 
     build_proc = subprocess.run(
         ["node", str(build_script)],
@@ -964,13 +1050,160 @@ def audit_build_and_worker(site_dir: Path) -> list[str]:
     )
     if build_proc.returncode != 0:
         detail = (build_proc.stderr or build_proc.stdout).strip()
-        return [f"node site/build.mjs failed (exit {build_proc.returncode}): {detail}"]
+        return None, "", [f"node site/build.mjs failed (exit {build_proc.returncode}): {detail}"]
 
     worker_path = site_dir / "dist" / "worker.mjs"
     if not worker_path.is_file():
-        return ["site/dist/worker.mjs was not generated by site/build.mjs"]
+        return None, "", ["site/dist/worker.mjs was not generated by site/build.mjs"]
+    return worker_path, build_proc.stdout, []
 
-    packaged_tokens = build_proc.stdout.strip().split()
+
+def audit_metadata_and_social(site_dir: Path) -> list[str]:
+    errors: list[str] = []
+
+    social_path = site_dir / "social.jpg"
+    if not social_path.is_file():
+        errors.append("missing site/social.jpg")
+    else:
+        dims = _read_jpeg_dimensions(social_path)
+        if dims is None:
+            errors.append("site/social.jpg: invalid JPEG file")
+        elif dims != SOCIAL_IMAGE_DIMENSIONS:
+            errors.append(
+                f"site/social.jpg: expected {SOCIAL_IMAGE_DIMENSIONS[0]}x{SOCIAL_IMAGE_DIMENSIONS[1]} JPEG, "
+                f"got {dims[0]}x{dims[1]}"
+            )
+
+    worker_path, _, build_errors = _build_worker_bundle(site_dir)
+    if build_errors or worker_path is None:
+        return errors + build_errors
+
+    fetch_script = """
+import { pathToFileURL } from 'node:url';
+const workerMod = await import(pathToFileURL(process.argv[1]).href);
+const worker = workerMod.default;
+const routes = ['/', '/how-it-works/', '/try/', '/docs/', '/status/', '/definitely-not-a-route'];
+const pages = {};
+for (const route of routes) {
+  const res = await worker.fetch(new Request('https://ordinality.dev' + route, { method: 'GET' }));
+  pages[route] = { status: res.status, html: await res.text() };
+}
+console.log(JSON.stringify(pages));
+"""
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", fetch_script, str(worker_path)],
+        cwd=str(site_dir.parent),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip()
+        return errors + [f"metadata probe failed (exit {proc.returncode}): {detail}"]
+
+    try:
+        rendered: dict[str, dict[str, Any]] = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        return errors + [f"metadata probe emitted invalid JSON: {exc}"]
+
+    seen_titles: dict[str, str] = {}
+    seen_descriptions: dict[str, str] = {}
+    seen_og_alts: dict[str, str] = {}
+    seen_twitter_alts: dict[str, str] = {}
+
+    for route in PRIMARY_ROUTES:
+        entry = rendered.get(route) or {}
+        html = str(entry.get("html", ""))
+        parser = _HeadMetadataParser()
+        parser.feed(html)
+        parser.close()
+
+        title = parser.title
+        if not title:
+            errors.append(f"{route}: missing <title>")
+        else:
+            if len(title) > TITLE_MAX_LEN:
+                errors.append(f"{route}: <title> exceeds {TITLE_MAX_LEN} chars ({len(title)}): {title!r}")
+            if title in seen_titles:
+                errors.append(f"{route}: duplicate <title> also used by {seen_titles[title]}: {title!r}")
+            else:
+                seen_titles[title] = route
+
+        desc = parser.meta_by_name.get("description", "").strip()
+        if not desc:
+            errors.append(f'{route}: missing <meta name="description">')
+        else:
+            if len(desc) < DESCRIPTION_MIN_LEN or len(desc) > DESCRIPTION_MAX_LEN:
+                errors.append(
+                    f'{route}: <meta name="description"> must be {DESCRIPTION_MIN_LEN}-{DESCRIPTION_MAX_LEN} chars '
+                    f"(got {len(desc)})"
+                )
+            if desc in seen_descriptions:
+                errors.append(
+                    f'{route}: duplicate <meta name="description"> also used by {seen_descriptions[desc]}'
+                )
+            else:
+                seen_descriptions[desc] = route
+
+        expected_og_type = "website" if route == "/" else "article"
+        og_type = parser.meta_by_property.get("og:type", "").strip()
+        if og_type != expected_og_type:
+            errors.append(f"{route}: expected og:type={expected_og_type!r}, got {og_type!r}")
+
+        og_locale = parser.meta_by_property.get("og:locale", "").strip()
+        if og_locale != "en_US":
+            errors.append(f"{route}: expected og:locale='en_US', got {og_locale!r}")
+
+        og_image_type = parser.meta_by_property.get("og:image:type", "").strip()
+        if og_image_type != "image/jpeg":
+            errors.append(f"{route}: expected og:image:type='image/jpeg', got {og_image_type!r}")
+
+        og_image_alt = parser.meta_by_property.get("og:image:alt", "").strip()
+        if not og_image_alt:
+            errors.append(f"{route}: missing og:image:alt")
+        elif og_image_alt in seen_og_alts:
+            errors.append(f"{route}: duplicate og:image:alt also used by {seen_og_alts[og_image_alt]}")
+        else:
+            seen_og_alts[og_image_alt] = route
+
+        twitter_image_alt = parser.meta_by_name.get("twitter:image:alt", "").strip()
+        if not twitter_image_alt:
+            errors.append(f"{route}: missing twitter:image:alt")
+        else:
+            if og_image_alt and twitter_image_alt != og_image_alt:
+                errors.append(f"{route}: twitter:image:alt does not match og:image:alt")
+            if twitter_image_alt in seen_twitter_alts:
+                errors.append(
+                    f"{route}: duplicate twitter:image:alt also used by {seen_twitter_alts[twitter_image_alt]}"
+                )
+            else:
+                seen_twitter_alts[twitter_image_alt] = route
+
+    nf_html = str((rendered.get("/definitely-not-a-route") or {}).get("html", ""))
+    if re.search(r"\{\{\w+\}\}", nf_html):
+        errors.append("/404.html: unexpanded template placeholder")
+    nf_parser = _HeadMetadataParser()
+    nf_parser.feed(nf_html)
+    nf_parser.close()
+    if nf_parser.meta_by_name.get("robots", "").strip().lower() != "noindex":
+        errors.append('/404.html: expected <meta name="robots" content="noindex">')
+    leaked_og = sorted(k for k in nf_parser.meta_by_property if k.startswith("og:"))
+    if leaked_og:
+        errors.append(f"/404.html: must not emit og: tags ({', '.join(leaked_og)})")
+    leaked_twitter = sorted(k for k in nf_parser.meta_by_name if k.startswith("twitter:"))
+    if leaked_twitter:
+        errors.append(f"/404.html: must not emit twitter: tags ({', '.join(leaked_twitter)})")
+
+    return errors
+
+
+def audit_build_and_worker(site_dir: Path) -> list[str]:
+    errors: list[str] = []
+    worker_path, build_stdout, build_errors = _build_worker_bundle(site_dir)
+    if build_errors or worker_path is None:
+        return build_errors
+
+    packaged_tokens = build_stdout.strip().split()
     packaged_assets = (
         set(packaged_tokens[1:])
         if packaged_tokens and packaged_tokens[0] == "Packaged"
@@ -2224,6 +2457,7 @@ def run_audit(
         "cli_sandbox_parity": audit_cli_sandbox_parity(site_dir, repo_root),
         "cli_fixtures_and_scopes": audit_cli_fixtures_and_scopes(site_dir),
         "build_and_worker": audit_build_and_worker(site_dir),
+        "metadata_and_social": audit_metadata_and_social(site_dir),
     }
     if check_external_links:
         checks["external_links"] = audit_external_links(
