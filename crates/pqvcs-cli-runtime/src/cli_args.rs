@@ -8,12 +8,9 @@
 //! `clap::value_parser!`.
 
 use std::error::Error as StdError;
-use std::ops::RangeBounds;
 use std::str::FromStr;
 
-use clap::builder::{
-    EnumValueParser, RangedI64ValueParser, RangedU64ValueParser, ValueParser, ValueRange,
-};
+use clap::builder::{EnumValueParser, RangedI64ValueParser, RangedU64ValueParser, ValueParser};
 use clap::error::ErrorKind;
 use clap::{Arg, ArgAction, ArgMatches, ValueEnum};
 
@@ -82,7 +79,7 @@ where
 }
 
 /// Constructs a signed or unsigned integer argument backed by [`RangedI64ValueParser`].
-pub fn ranged_i64<T>(id: &'static str) -> Arg
+fn ranged_i64<T>(id: &'static str) -> Arg
 where
     T: TryFrom<i64> + Clone + Send + Sync + 'static,
     <T as TryFrom<i64>>::Error: StdError + Send + Sync + 'static,
@@ -90,35 +87,13 @@ where
     Arg::new(id).value_parser(RangedI64ValueParser::<T>::new())
 }
 
-/// Constructs a bounded integer argument backed by [`RangedI64ValueParser::range`].
-pub fn ranged_i64_in<T, B>(id: &'static str, range: B) -> Arg
-where
-    T: TryFrom<i64> + Clone + Send + Sync + 'static,
-    <T as TryFrom<i64>>::Error: StdError + Send + Sync + 'static,
-    B: RangeBounds<i64>,
-    ValueRange: From<B>,
-{
-    Arg::new(id).value_parser(RangedI64ValueParser::<T>::new().range(range))
-}
-
 /// Constructs an unsigned integer argument backed by [`RangedU64ValueParser`].
-pub fn ranged_u64<T>(id: &'static str) -> Arg
+fn ranged_u64<T>(id: &'static str) -> Arg
 where
     T: TryFrom<u64> + Clone + Send + Sync + 'static,
     <T as TryFrom<u64>>::Error: StdError + Send + Sync + 'static,
 {
     Arg::new(id).value_parser(RangedU64ValueParser::<T>::new())
-}
-
-/// Constructs a bounded unsigned integer argument backed by [`RangedU64ValueParser::range`].
-pub fn ranged_u64_in<T, B>(id: &'static str, range: B) -> Arg
-where
-    T: TryFrom<u64> + Clone + Send + Sync + 'static,
-    <T as TryFrom<u64>>::Error: StdError + Send + Sync + 'static,
-    B: RangeBounds<u64>,
-    ValueRange: From<B>,
-{
-    Arg::new(id).value_parser(RangedU64ValueParser::<T>::new().range(range))
 }
 
 /// Constructs an argument parsed via [`FromStr`] (e.g., `f64`, `u64`, `usize`).
@@ -130,19 +105,6 @@ where
     Arg::new(id).value_parser(ValueParser::new(|raw: &str| {
         raw.parse::<T>().map_err(Into::into)
     }))
-}
-
-/// Constructs a repeatable argument parsed via [`FromStr`] (`ArgAction::Append`).
-pub fn parsed_many<T>(id: &'static str) -> Arg
-where
-    T: FromStr + Clone + Send + Sync + 'static,
-    <T as FromStr>::Err: Into<Box<dyn StdError + Send + Sync>>,
-{
-    Arg::new(id)
-        .action(ArgAction::Append)
-        .value_parser(ValueParser::new(|raw: &str| {
-            raw.parse::<T>().map_err(Into::into)
-        }))
 }
 
 /// Constructs a single `u8` argument using [`RangedU64ValueParser`].

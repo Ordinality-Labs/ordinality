@@ -103,8 +103,51 @@ class SiteAuditSyntheticTests(unittest.TestCase):
             )
             findings = site_audit.check_site_content(site_dir)
             joined = "\n".join(findings)
-            for expected in ("ord-tui", "editors/vscode", "docs/prototypes/", "repository docs link", "/workbench/ walkthrough link"):
+            for expected in (
+                "ord-tui",
+                "ord-mcp",
+                "sidecars/ord-mcp/README.md",
+                "editors/vscode",
+                "docs/prototypes/",
+                "repository docs link",
+                "/workbench/ walkthrough link",
+            ):
                 self.assertIn(expected, joined)
+
+    def test_rejects_missing_ord_mcp_across_try_docs_and_status(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_dir = _copy_site_tree(Path(tmp))
+            for page in ("try.html", "docs.html", "status.html"):
+                page_path = site_dir / page
+                page_path.write_text(
+                    page_path.read_text(encoding="utf-8")
+                    .replace("sidecars/ord-mcp/README.md", "sidecars/removed/README.md")
+                    .replace("ord-mcp", "ord-removed"),
+                    encoding="utf-8",
+                )
+            findings = site_audit.check_site_content(site_dir)
+            self.assertTrue(any("site/try.html" in f and "ord-mcp" in f for f in findings), findings)
+            self.assertTrue(any("site/docs.html" in f and "ord-mcp" in f for f in findings), findings)
+            self.assertTrue(any("site/docs.html" in f and "sidecars/ord-mcp/README.md" in f for f in findings), findings)
+            self.assertTrue(any("site/status.html" in f and "ord-mcp" in f for f in findings), findings)
+            self.assertTrue(any("site/status.html" in f and "sidecars/ord-mcp/README.md" in f for f in findings), findings)
+
+    def test_rejects_bare_m5_demo_contract_labeled_for_macos_in_try_html(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_dir = _copy_site_tree(Path(tmp))
+            try_path = site_dir / "try.html"
+            try_path.write_text(
+                try_path.read_text(encoding="utf-8")
+                + '\n<div class="snippet"><div class="row"><span class="micro">5-minute demo &middot; Linux &amp; macOS / Bash</span></div>'
+                + "<pre><code>bash scripts/m5-demo-contract.sh</code></pre></div>\n"
+                + "<p>Run <code>bash scripts/m5-demo-contract.sh</code> (Linux / macOS).</p>\n",
+                encoding="utf-8",
+            )
+            findings = site_audit.check_site_content(site_dir)
+            macos_findings = [
+                item for item in findings if "bash scripts/m5-demo-contract.sh" in item and "macOS" in item
+            ]
+            self.assertEqual(len(macos_findings), 2, findings)
 
     def test_rejects_disabled_github_pages_and_missing_doc_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

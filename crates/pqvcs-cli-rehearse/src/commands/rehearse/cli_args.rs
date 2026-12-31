@@ -1,8 +1,9 @@
 //! Manual `clap` trait implementations for `rehearse`.
 
 use super::{
-    ForgeOverrideArgs, InventoryArgs, PackageArgs, PairsArgs, PairsFormat, PlanArgs, PrArgs,
-    RehearseCommand, DEFAULT_CAP_BYTES, DEFAULT_GROUP_SIZE, DEFAULT_LIMIT, DEFAULT_MAX_GROUPS,
+    ForgeOverrideArgs, InventoryArgs, PackageArgs, PairsArgs, PairsFormat, PlanArgs, PlanFormat,
+    PrArgs, RehearseCommand, DEFAULT_CAP_BYTES, DEFAULT_GROUP_SIZE, DEFAULT_LIMIT,
+    DEFAULT_MAX_GROUPS,
 };
 
 impl clap::Subcommand for RehearseCommand {
@@ -183,7 +184,13 @@ impl clap::FromArgMatches for InventoryArgs {
 
 impl clap::ValueEnum for PairsFormat {
     fn value_variants<'a>() -> &'a [Self] {
-        &[Self::Text, Self::Matrix, Self::Dot, Self::Mermaid]
+        &[
+            Self::Text,
+            Self::Matrix,
+            Self::Dot,
+            Self::Mermaid,
+            Self::Html,
+        ]
     }
 
     fn to_possible_value(&self) -> Option<clap::builder::PossibleValue> {
@@ -196,6 +203,23 @@ impl clap::ValueEnum for PairsFormat {
             Self::Mermaid => {
                 clap::builder::PossibleValue::new("mermaid").help("Mermaid flowchart export")
             }
+            Self::Html => clap::builder::PossibleValue::new("html")
+                .help("Interactive self-contained offline HTML viewer"),
+        })
+    }
+}
+
+impl clap::ValueEnum for PlanFormat {
+    fn value_variants<'a>() -> &'a [Self] {
+        &[Self::Text, Self::Html]
+    }
+
+    fn to_possible_value(&self) -> Option<clap::builder::PossibleValue> {
+        Some(match self {
+            Self::Text => clap::builder::PossibleValue::new("text")
+                .help("Human-readable summary, group simulations, and verified waves"),
+            Self::Html => clap::builder::PossibleValue::new("html")
+                .help("Interactive self-contained offline HTML viewer"),
         })
     }
 }
@@ -271,7 +295,7 @@ impl clap::Args for PairsArgs {
                         })
                         .as_str()
                 })
-                .help("Output format (`text`, `matrix`, `dot`, or `mermaid`)"),
+                .help("Output format (`text`, `matrix`, `dot`, `mermaid`, or `html`)"),
         );
         cmd
     }
@@ -380,6 +404,23 @@ impl clap::Args for PlanArgs {
         );
         cmd = cmd.arg(clap::Arg::new("orders").value_parser(clap::builder::TypedValueParser::map(clap::builder::RangedU64ValueParser::<u8>::new().range(1..=64), usize::from)).long("orders").value_name("N").help("Number of deterministic merge orders per group (default: each candidate last once)"));
         cmd = cmd.arg(clap::Arg::new("max_groups").value_parser(clap::builder::TypedValueParser::map(clap::builder::RangedU64ValueParser::<u16>::new().range(1..=10000), usize::from)).long("max-groups").value_name("N").default_value({ static DEFAULT: std::sync::OnceLock<String> = std::sync::OnceLock::new(); DEFAULT.get_or_init(|| (DEFAULT_MAX_GROUPS).to_string()).as_str() }).help("Stop with an incomplete result after simulating this many groups (default 512)"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::value_enum::<PlanFormat>("format")
+                .long("format")
+                .value_name("FORMAT")
+                .conflicts_with("json")
+                .default_value({
+                    static DEFAULT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+                    DEFAULT
+                        .get_or_init(|| {
+                            clap::ValueEnum::to_possible_value(&(PlanFormat::Text))
+                                .map(|v| v.get_name().to_owned())
+                                .unwrap_or_default()
+                        })
+                        .as_str()
+                })
+                .help("Output format (`text` or `html`)"),
+        );
         cmd
     }
 
@@ -406,6 +447,7 @@ impl clap::FromArgMatches for PlanArgs {
             group_size: pqvcs_cli_runtime::cli_args::take_req(matches, "group_size")?,
             orders: pqvcs_cli_runtime::cli_args::take_opt(matches, "orders")?,
             max_groups: pqvcs_cli_runtime::cli_args::take_req(matches, "max_groups")?,
+            format: pqvcs_cli_runtime::cli_args::take_req(matches, "format")?,
         })
     }
 

@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -34,8 +34,6 @@ use crate::verify::parse_key_id;
 pub const REVOCATION_SCHEMA: &str = "ordinality.revocation.v1";
 /// Maximum revocation manifest size in bytes (256 KiB).
 const MAX_MANIFEST_LEN: usize = 256 * 1024;
-/// Read cap for revocation manifests: one byte over [`MAX_MANIFEST_LEN`].
-const MANIFEST_READ_CAP: u64 = 262_145;
 
 /// Flags for `pqvcs-sign key revoke`.
 #[derive(Debug)]
@@ -339,18 +337,15 @@ pub fn load_revocation_manifest(
         path: path.to_path_buf(),
         reason,
     };
-    let mut file = open_regular_file(path).map_err(|e| match e {
+    let file = open_regular_file(path).map_err(|e| match e {
         ToolError::NotRegularFile(_) => err("not a regular file".to_owned()),
         ToolError::Io { source, .. } => err(source.to_string()),
         other => other,
     })?;
-    let mut bytes = Vec::new();
-    Read::take(&mut file, MANIFEST_READ_CAP)
-        .read_to_end(&mut bytes)
-        .map_err(|source| err(source.to_string()))?;
-    if bytes.len() > MAX_MANIFEST_LEN {
-        return Err(err("manifest is larger than 256 KiB".to_owned()));
-    }
+    let max_bytes = u64::try_from(MAX_MANIFEST_LEN).unwrap_or(u64::MAX);
+    let bytes = pqvcs_kernel::regular_file::read_bounded_from_file(file, None, max_bytes)
+        .map_err(|source| err(source.to_string()))?
+        .ok_or_else(|| err("manifest is larger than 256 KiB".to_owned()))?;
     let text =
         std::str::from_utf8(&bytes).map_err(|_| err("manifest is not valid UTF-8".to_owned()))?;
     parse_and_verify_manifest(text, trusted_authorities).map_err(err)

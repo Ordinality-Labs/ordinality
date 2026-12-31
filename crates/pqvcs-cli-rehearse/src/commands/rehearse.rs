@@ -22,7 +22,7 @@ use crate::rehearse::pairs_types::{Completion, PairClass};
 use crate::rehearse::plan::{self, PlanRequest};
 use crate::rehearse::plan_render;
 use crate::rehearse::plan_types::{GroupBudget, GroupClass};
-use crate::rehearse::{pairs_export, pairs_matrix, pairs_render, render};
+use crate::rehearse::{html_export, pairs_export, pairs_matrix, pairs_render, render};
 use crate::repo::LockMode;
 use pqvcs_cli_runtime::term::ProgressReporter;
 
@@ -88,6 +88,18 @@ pub enum PairsFormat {
     Dot,
     /// Mermaid flowchart export.
     Mermaid,
+    /// Interactive self-contained offline HTML viewer.
+    Html,
+}
+
+/// Output format for `ord rehearse plan`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum PlanFormat {
+    /// Human-readable summary, group simulations, and verified waves.
+    #[default]
+    Text,
+    /// Interactive self-contained offline HTML viewer.
+    Html,
 }
 
 /// Arguments of `ord rehearse pairs`.
@@ -111,7 +123,7 @@ pub struct PairsArgs {
     pub base: Option<String>,
     /// Stop with an incomplete result after this many MiB of new objects.
     pub overlay_cap_mib: u64,
-    /// Output format (`text`, `matrix`, `dot`, or `mermaid`).
+    /// Output format (`text`, `matrix`, `dot`, `mermaid`, or `html`).
     pub format: PairsFormat,
 }
 
@@ -142,6 +154,8 @@ pub struct PlanArgs {
     pub orders: Option<usize>,
     /// Stop with an incomplete result after simulating this many groups (default 512).
     pub max_groups: usize,
+    /// Output format (`text` or `html`).
+    pub(crate) format: PlanFormat,
 }
 
 /// Arguments of `ord rehearse package`.
@@ -355,6 +369,10 @@ fn pairs(args: &PairsArgs, ctx: &RunContext) -> Result<(), CliError> {
                 let body = pairs_export::render_mermaid(&result);
                 ctx.print_stdout(&body)?;
             }
+            PairsFormat::Html => {
+                let body = html_export::render_html(&result);
+                ctx.print_stdout(&body)?;
+            }
         }
     }
     rehearsal_exit(&result)
@@ -398,7 +416,10 @@ fn plan(args: &PlanArgs, ctx: &RunContext) -> Result<(), CliError> {
     if ctx.is_json() {
         ctx.print_stdout(&plan_render::json(&result))?;
     } else {
-        ctx.print_human(&plan_render::text(&result))?;
+        match args.format {
+            PlanFormat::Text => ctx.print_human(&plan_render::text(&result))?,
+            PlanFormat::Html => ctx.print_stdout(&html_export::render_html(&result))?,
+        }
     }
     rehearsal_exit(&result)
 }

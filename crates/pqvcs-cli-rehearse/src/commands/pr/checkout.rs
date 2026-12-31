@@ -276,7 +276,7 @@ fn resolve_workspace_target(
     }
 
     Err(CliError::Workspace(format!(
-        "workspace '{base_name}' and all fallback suffixes already exist; remove an unused workspace with 'ord workspace remove' or pass '--workspace <PATH>'"
+        "workspace '{base_name}' and all fallback suffixes already exist; remove an unused workspace with 'ord workspace remove <NAME>' or pass '--workspace <PATH>'"
     )))
 }
 
