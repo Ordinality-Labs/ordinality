@@ -153,7 +153,7 @@ pub(crate) fn probe_backend(
     Err(sandbox_unavailable(
         mode,
         "unprivileged user namespaces and bubblewrap (bwrap) are unavailable on this Linux host",
-        "enable unprivileged user namespaces (sysctl kernel.unprivileged_userns_clone=1), install bubblewrap (bwrap), or pass '--sandbox off' to explicitly run unconfined",
+        "enable unprivileged user namespaces (sysctl kernel.unprivileged_userns_clone=1 or on Ubuntu 24.04+ sysctl -w kernel.apparmor_restrict_unprivileged_userns=0), install bubblewrap (bwrap), or pass '--sandbox off' to explicitly run unconfined",
     ))
 }
 

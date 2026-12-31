@@ -57,7 +57,7 @@ echo "==> 1. Initialize colocated repository"
 "$ORD" init
 
 echo "==> 2. Accepted path-scoped agent edit (src/** minus src/secrets/**)"
-"$ORD" agent --name coder --scope "src/**" --deny-path "src/secrets/**" -m "add helper" -- \
+"$ORD" agent --name coder --scope "src/**" --deny-path "src/secrets/**" --allow-env ORD -m "add helper" -- \
     sh -c 'mkdir -p src && printf "fn add(a: i32, b: i32) -> i32 { a + b }\n" > src/lib.rs && "$ORD" save -m "add helper"'
 
 git_head_before="$(git rev-parse HEAD)"
@@ -65,7 +65,7 @@ ord_log_before="$("$ORD" log)"
 
 echo "==> 3. Refused out-of-scope agent edit (src/secrets/key.txt)"
 set +e
-refusal_out="$("$ORD" agent --name coder --scope "src/**" --deny-path "src/secrets/**" -- \
+refusal_out="$("$ORD" agent --name coder --scope "src/**" --deny-path "src/secrets/**" --allow-env ORD -- \
     sh -c 'mkdir -p src/secrets && printf "top-secret\n" > src/secrets/key.txt && "$ORD" save -m "leak secret"' 2>&1)"
 refusal_rc=$?
 set -e
@@ -179,7 +179,7 @@ for expected in \
     fi
 done
 
-"$ORD" agent --profile backend -m "profile check" -- \
+"$ORD" agent --profile backend --allow-env ORD -m "profile check" -- \
     sh -c 'mkdir -p src && printf "pub fn ok() {}\n" > src/profile_ok.rs && "$ORD" save -m "profile check"'
 
 echo "==> 7. Linked workspace parallel agent workflow"
@@ -194,7 +194,7 @@ fi
 (
     cd ../agent-docs
     "$ORD" workspace update-stale
-    "$ORD" agent --name docs-bot --scope "docs/**" -m "add docs" -- \
+    "$ORD" agent --name docs-bot --scope "docs/**" --allow-env ORD -m "add docs" -- \
         sh -c 'mkdir -p docs && printf "# Notes\n" > docs/notes.md && "$ORD" save -m "add docs"'
 )
 

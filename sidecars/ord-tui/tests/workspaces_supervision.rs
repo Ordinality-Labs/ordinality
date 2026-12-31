@@ -137,7 +137,15 @@ fn workspaces_tab_loads_status_streams_watch_events_and_renders_cleanly() {
     let mut agent_child = Command::new(&ord)
         .current_dir(&ws_a)
         .env("ORD_KEY_DIR", &key_dir)
-        .args(["agent", "--", "sh", "-c", &script])
+        .args([
+            "agent",
+            "--allow-write",
+            base.to_str().unwrap(),
+            "--",
+            "sh",
+            "-c",
+            &script,
+        ])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()

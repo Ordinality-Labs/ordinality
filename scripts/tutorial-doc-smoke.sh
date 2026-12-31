@@ -90,11 +90,11 @@ if [[ -e scratch.txt ]]; then
 fi
 
 echo "==> Step 4: Run a scoped coding agent (ord agent)"
-"$ORD" agent --name coder --scope "src/**" --deny-path "src/secrets/**" -m "add math helper" -- \
+"$ORD" agent --name coder --scope "src/**" --deny-path "src/secrets/**" --allow-env ORD -m "add math helper" -- \
     sh -c 'printf "fn add(a: i32, b: i32) -> i32 { a + b }\n" >> src/lib.rs && "$ORD" save -m "add math helper"'
 
 set +e
-refusal_out="$("$ORD" agent --name coder --scope "src/**" --deny-path "src/secrets/**" -- \
+refusal_out="$("$ORD" agent --name coder --scope "src/**" --deny-path "src/secrets/**" --allow-env ORD -- \
     sh -c 'mkdir -p src/secrets && printf "top-secret\n" > src/secrets/key.txt && "$ORD" save -m "leak secret"' 2>&1)"
 refusal_rc=$?
 set -e
