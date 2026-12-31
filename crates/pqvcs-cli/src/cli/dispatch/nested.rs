@@ -41,7 +41,8 @@ use crate::commands::shelve::{
 use crate::commands::tag::{TagDeleteArgs, TagListArgs, TagSetArgs};
 use crate::commands::workspace::{
     WorkspaceAddArgs, WorkspaceForgetArgs, WorkspaceListArgs, WorkspacePruneArgs,
-    WorkspaceRemoveArgs, WorkspaceRenameArgs, WorkspaceRootArgs, WorkspaceUpdateStaleArgs,
+    WorkspaceRemoveArgs, WorkspaceRenameArgs, WorkspaceResolveArgs, WorkspaceRootArgs,
+    WorkspaceUpdateStaleArgs,
 };
 use pqvcs_cli_agent::commands::agent::{
     AgentCheckpointArgs, AgentCloseArgs, AgentCompareArgs, AgentDiffArgs, AgentListArgs,
@@ -163,6 +164,7 @@ pub(in crate::cli) enum NestedChild {
     WorkspaceAdd,
     WorkspaceList,
     WorkspaceRoot,
+    WorkspaceResolve,
     WorkspaceRename,
     WorkspaceRemove,
     WorkspaceForget,
@@ -309,6 +311,7 @@ impl NestedChild {
             (TopCommand::Workspace, "add") => Some(Self::WorkspaceAdd),
             (TopCommand::Workspace, "list") => Some(Self::WorkspaceList),
             (TopCommand::Workspace, "root") => Some(Self::WorkspaceRoot),
+            (TopCommand::Workspace, "resolve") => Some(Self::WorkspaceResolve),
             (TopCommand::Workspace, "rename") => Some(Self::WorkspaceRename),
             (TopCommand::Workspace, "remove") => Some(Self::WorkspaceRemove),
             (TopCommand::Workspace, "forget") => Some(Self::WorkspaceForget),
@@ -478,6 +481,9 @@ impl NestedChild {
             Self::WorkspaceAdd => WorkspaceAddArgs::augment_args(ClapCommand::new("add")),
             Self::WorkspaceList => WorkspaceListArgs::augment_args(ClapCommand::new("list")),
             Self::WorkspaceRoot => WorkspaceRootArgs::augment_args(ClapCommand::new("root")),
+            Self::WorkspaceResolve => {
+                WorkspaceResolveArgs::augment_args(ClapCommand::new("resolve"))
+            }
             Self::WorkspaceRename => WorkspaceRenameArgs::augment_args(ClapCommand::new("rename")),
             Self::WorkspaceRemove => WorkspaceRemoveArgs::augment_args(ClapCommand::new("remove")),
             Self::WorkspaceForget => WorkspaceForgetArgs::augment_args(ClapCommand::new("forget")),
@@ -637,6 +643,7 @@ impl NestedChild {
             Self::WorkspaceAdd => "Add a new secondary workspace (and linked Git worktree when colocated)",
             Self::WorkspaceList => "List workspaces tracked in the repository View",
             Self::WorkspaceRoot => "Print the root directory path of the current or named workspace",
+            Self::WorkspaceResolve => "Resolve a single workspace's path, availability, and staleness in O(1) (read-only)",
             Self::WorkspaceRename => "Rename a secondary workspace in the View, local registry, and workspace pointer",
             Self::WorkspaceRemove => "Remove a secondary workspace directory, registry entry, and View entry",
             Self::WorkspaceForget => "Stop tracking a secondary workspace in the repository View",

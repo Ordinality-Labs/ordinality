@@ -305,11 +305,28 @@ def publish_shard_weights_pr(
     _run_checked(["git", "commit", "-m", commit_message], runner=runner, env=base_env)
 
     push_env = build_git_auth_env(preflight.token, base_env=base_env, server_url=server_url)
-    _run_checked(
-        ["git", "push", "--force-with-lease", "origin", f"HEAD:refs/heads/{branch}"],
+    ls_remote = _run_checked(
+        ["git", "ls-remote", "--heads", "origin", branch],
         runner=runner,
         env=push_env,
     )
+    remote_sha = ""
+    for line in (ls_remote.stdout or "").splitlines():
+        parts = line.split()
+        if parts:
+            remote_sha = parts[0]
+            break
+    if remote_sha:
+        push_cmd = [
+            "git",
+            "push",
+            f"--force-with-lease=refs/heads/{branch}:{remote_sha}",
+            "origin",
+            f"HEAD:refs/heads/{branch}",
+        ]
+    else:
+        push_cmd = ["git", "push", "origin", f"HEAD:refs/heads/{branch}"]
+    _run_checked(push_cmd, runner=runner, env=push_env)
 
     gh_env = build_gh_env(preflight.token, base_env=base_env)
     existing_proc = _run_checked(
