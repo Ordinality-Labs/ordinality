@@ -4,10 +4,13 @@ M.defaults = {
   executable = "ord",
   lock_timeout = "5s",
   log_limit = 50,
+  status_debounce_ms = 100,
   picker = "auto", -- "auto" | "telescope" | "fzf-lua" | "select"
   blame = {
     highlight = "Comment",
     prefix = "  ",
+    mode = "all", -- "all" | "current_line"
+    relative_time = true,
   },
   keymaps = {
     enabled = false,
