@@ -109,7 +109,7 @@ pub(crate) fn write_json<S: JsonSink>(w: &mut JsonObject<'_, S>, inventory: &Inv
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{text, Candidate, Inventory, State, Style};
     use crate::rehearse::types::{Probe, Source};
     use crate::term::strip_ansi;
 
