@@ -103,6 +103,12 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_storefront_drift_issue",
         "test_workflow_permissions",
     ),
+    ".github/workflows/wif-vars-drift.yml": (
+        "test_check_action_pins",
+        "test_verify_wif_github_vars",
+        "test_workflow_concurrency",
+        "test_workflow_permissions",
+    ),
     ".github/workflows/storefront-sync.yml": (
         "test_check_action_pins",
         "test_storefront_sync",
