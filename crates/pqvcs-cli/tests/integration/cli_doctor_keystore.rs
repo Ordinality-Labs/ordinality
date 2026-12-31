@@ -1,40 +1,10 @@
 //! Integration tests for `ord doctor` keystore diagnostics when the configured
 //! keystore path is not a directory.
 
-use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use pqvcs_cli_test_support::OrdHarness;
-
-fn snapshot_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
-    let mut out = BTreeMap::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        for entry in fs::read_dir(&dir).unwrap() {
-            let entry = entry.unwrap();
-            let path = entry.path();
-            let ft = entry.file_type().unwrap();
-            if ft.is_dir() {
-                stack.push(path);
-            } else if ft.is_file() {
-                let rel = path.strip_prefix(root).unwrap().to_path_buf();
-                out.insert(rel, fs::read(&path).unwrap());
-            }
-        }
-    }
-    out
-}
-
-fn assert_ok(out: &std::process::Output, label: &str) {
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{label} failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
-    );
-}
+use pqvcs_cli_test_support::{assert_ok, snapshot_tree, OrdHarness};
 
 #[test]
 fn doctor_continues_diagnostics_when_keystore_path_is_not_a_directory() {

@@ -101,11 +101,8 @@ pub(crate) fn parse_freeze<'a>(
 }
 
 pub(crate) fn parse_host_platform(value: &Value, path: &str) -> Result<HostPlatform, AdapterError> {
-    match text(value, path, "platform")? {
-        "linux" => Ok(HostPlatform::Linux),
-        "windows" => Ok(HostPlatform::Windows),
-        other => Err(shape(path, format!("unsupported platform {other}"))),
-    }
+    let label = text(value, path, "platform")?;
+    HostPlatform::parse(label).ok_or_else(|| shape(path, format!("unsupported platform {label}")))
 }
 
 pub(crate) fn parse_producer<'a>(

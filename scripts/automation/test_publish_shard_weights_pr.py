@@ -461,6 +461,67 @@ class PublishShardWeightsPrTest(unittest.TestCase):
             mod.publish_shard_weights_pr = original
         self.assertEqual(rc, 0)
 
+    def test_workflow_gates_app_token_via_env_step_output_without_secrets_in_if(self) -> None:
+        workflow_path = (
+            Path(__file__).resolve().parents[2]
+            / ".github"
+            / "workflows"
+            / "refresh-windows-shard-weights.yml"
+        )
+        text = workflow_path.read_text(encoding="utf-8")
+
+        self.assertEqual(text.count("id: app_credentials"), 2)
+        self.assertEqual(
+            text.count("HAS_APP_ID: ${{ secrets.SHARD_WEIGHTS_APP_ID != '' }}"),
+            2,
+        )
+        self.assertEqual(
+            text.count(
+                "HAS_APP_PRIVATE_KEY: ${{ secrets.SHARD_WEIGHTS_APP_PRIVATE_KEY != '' }}"
+            ),
+            2,
+        )
+        self.assertEqual(
+            text.count("steps.app_credentials.outputs.has_app_credentials == 'true'"),
+            2,
+        )
+
+        # Execute the embedded bash gate snippet for all 4 credential combinations.
+        parts = text.split("id: app_credentials")
+        self.assertEqual(len(parts), 3)
+        for job_idx, part in enumerate(parts[1:], start=1):
+            step_block = part.split("- name: Mint GitHub App token", 1)[0]
+            script = step_block.split("run: |\n", 1)[1]
+            # Dedent the 10-space YAML block body.
+            lines = [line[10:] if line.startswith("          ") else line for line in script.splitlines()]
+            bash_script = "\n".join(lines).strip() + "\n"
+
+            for has_id, has_key, expected in (
+                ("true", "true", "has_app_credentials=true"),
+                ("true", "false", "has_app_credentials=false"),
+                ("false", "true", "has_app_credentials=false"),
+                ("false", "false", "has_app_credentials=false"),
+            ):
+                with self.subTest(job=job_idx, has_id=has_id, has_key=has_key):
+                    out_file = self.tmp_root / f"cred_out_{job_idx}_{has_id}_{has_key}.txt"
+                    proc = subprocess.run(
+                        ["bash", "-c", bash_script],
+                        env={
+                            "PATH": "/usr/bin:/bin",
+                            "HAS_APP_ID": has_id,
+                            "HAS_APP_PRIVATE_KEY": has_key,
+                            "GITHUB_OUTPUT": str(out_file),
+                        },
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                    self.assertEqual(
+                        out_file.read_text(encoding="utf-8").strip(),
+                        expected,
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()

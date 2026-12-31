@@ -721,7 +721,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         self.assertIn("must stay read-only", joined)
         self.assertIn(EXPECTED_ACTIONS_CACHE_SHA, joined)
 
-    def test_verify_proof_action_hashes_pqvcs_cli_closure_and_checks_local_stamp(self) -> None:
+    def _assert_ord_cli_action_cache_contract(self, rel_path: str, prefix: str) -> None:
         by_rel = {p.relative_to(ROOT).as_posix(): p for p in iter_workflow_and_action_files()}
         helper_text = (ROOT / "actions" / "resolve-source-build-cache-keys.sh").read_text(encoding="utf-8")
         for token in (
@@ -730,46 +730,41 @@ class WorkflowCacheKeysTest(unittest.TestCase):
             "-path 'crates/*/tests'", "-path 'crates/*/benches'", "-path 'crates/*/examples'", "-prune -o",
         ):
             self.assertIn(token, helper_text)
-        for rel_path, target_dir, key_stem in (
-            ("actions/verify-proof/action.yml", "ord-verify-proof-target", "ord-verify-proof"),
-            ("actions/verify-provenance/action.yml", "ord-verify-provenance-target", "ord-verify-provenance"),
+        target_dir = f"{prefix}-target"
+        text = by_rel[rel_path].read_text(encoding="utf-8")
+        assert_verify_proof_source_hash_closure_and_pruning(self, text, action_label=rel_path)
+        for token in (
+            '"$GITHUB_ACTION_PATH/../resolve-source-build-cache-keys.sh"',
+            f'--target-dir "$RUNNER_TEMP/{target_dir}"', "--binary ord", "--resolve-toolchain",
+            "steps.cache_keys.outputs.local-bin-hit != 'true'", "ord.cache-stamp",
+            f"key: {prefix}-build-${{{{ runner.os }}}}-${{{{ runner.arch }}}}-${{{{ steps.cache_keys.outputs.build-profile }}}}-${{{{ steps.cache_keys.outputs.toolchain-hash }}}}-${{{{ steps.cache_keys.outputs.deps-env-hash }}}}-${{{{ steps.cache_keys.outputs.cargo-lock-hash }}}}-${{{{ steps.cache_keys.outputs.source-hash }}}}",
         ):
-            with self.subTest(action=rel_path):
-                text = by_rel[rel_path].read_text(encoding="utf-8")
-                assert_verify_proof_source_hash_closure_and_pruning(self, text, action_label=rel_path)
-                for token in (
-                    '"$GITHUB_ACTION_PATH/../resolve-source-build-cache-keys.sh"',
-                    f'--target-dir "$RUNNER_TEMP/{target_dir}"', "--binary ord", "--resolve-toolchain",
-                    "steps.cache_keys.outputs.local-bin-hit != 'true'", "ord.cache-stamp",
-                    f"key: {key_stem}-build-${{{{ runner.os }}}}-${{{{ runner.arch }}}}-${{{{ steps.cache_keys.outputs.build-profile }}}}-${{{{ steps.cache_keys.outputs.toolchain-hash }}}}-${{{{ steps.cache_keys.outputs.deps-env-hash }}}}-${{{{ steps.cache_keys.outputs.cargo-lock-hash }}}}-${{{{ steps.cache_keys.outputs.source-hash }}}}",
-                ):
-                    self.assertIn(token, text)
-                expected_bin_path = f"${{{{ runner.temp }}}}/{target_dir}/${{{{ steps.cache_keys.outputs.build-profile }}}}/${{{{ steps.cache_keys.outputs.bin-name }}}}"
-                for forbidden in ("~/.cargo/registry/index", "~/.cargo/registry/cache", "~/.cargo/git/db"):
-                    self.assertNotIn(forbidden, text)
-                restore_step = re.search(r"    - name: Restore pqvcs-cli build cache\n(.*?)(?=    - name:|\Z)", text, flags=re.DOTALL)
-                self.assertIsNotNone(restore_step)
-                assert restore_step is not None
-                self.assertIn(f"path: {expected_bin_path}", restore_step.group(1))
-                self.assertNotIn(f"{target_dir}/release-dist/ord", restore_step.group(1))
-                self.assertNotIn("restore-keys:", restore_step.group(1))
-                assert_action_deps_cache_contract(
-                    self, text,
-                    restore_name="Restore pqvcs-cli dependency cache",
-                    save_name="Save pqvcs-cli dependency cache",
-                    target_dir=target_dir,
-                    key_prefix=f"{key_stem}-deps",
-                    include_deps_env_hash=True,
-                )
-                save_step = re.search(r"    - name: Save pqvcs-cli build cache\n(.*?)(?=    - name:|\Z)", text, flags=re.DOTALL)
-                self.assertIsNotNone(save_step)
-                assert save_step is not None
-                self.assertIn(f"path: {expected_bin_path}", save_step.group(1))
-                self.assertNotIn(f"{target_dir}/release-dist/ord", save_step.group(1))
-                self.assertIn(
-                    "(github.repository != 'Ordinality-Labs/ordinality' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))",
-                    save_step.group(1),
-                )
+            self.assertIn(token, text)
+        expected_bin_path = f"${{{{ runner.temp }}}}/{target_dir}/${{{{ steps.cache_keys.outputs.build-profile }}}}/${{{{ steps.cache_keys.outputs.bin-name }}}}"
+        for forbidden in ("~/.cargo/registry/index", "~/.cargo/registry/cache", "~/.cargo/git/db"):
+            self.assertNotIn(forbidden, text)
+        restore_step = re.search(r"    - name: Restore pqvcs-cli build cache\n(.*?)(?=    - name:|\Z)", text, flags=re.DOTALL)
+        self.assertIsNotNone(restore_step)
+        assert restore_step is not None
+        self.assertIn(f"path: {expected_bin_path}", restore_step.group(1))
+        self.assertNotIn(f"{target_dir}/release-dist/ord", restore_step.group(1))
+        self.assertNotIn("restore-keys:", restore_step.group(1))
+        assert_action_deps_cache_contract(
+            self, text, restore_name="Restore pqvcs-cli dependency cache", save_name="Save pqvcs-cli dependency cache",
+            target_dir=target_dir, key_prefix=f"{prefix}-deps", include_deps_env_hash=True,
+        )
+        save_step = re.search(r"    - name: Save pqvcs-cli build cache\n(.*?)(?=    - name:|\Z)", text, flags=re.DOTALL)
+        self.assertIsNotNone(save_step)
+        assert save_step is not None
+        self.assertIn(f"path: {expected_bin_path}", save_step.group(1))
+        self.assertNotIn(f"{target_dir}/release-dist/ord", save_step.group(1))
+        self.assertIn("(github.repository != 'Ordinality-Labs/ordinality' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))", save_step.group(1))
+
+    def test_verify_proof_action_hashes_pqvcs_cli_closure_and_checks_local_stamp(self) -> None:
+        self._assert_ord_cli_action_cache_contract("actions/verify-proof/action.yml", "ord-verify-proof")
+
+    def test_verify_provenance_action_hashes_pqvcs_cli_closure_and_checks_local_stamp(self) -> None:
+        self._assert_ord_cli_action_cache_contract("actions/verify-provenance/action.yml", "ord-verify-provenance")
 
     def test_sign_action_hashes_pqvcs_sign_closure_and_checks_local_stamp(self) -> None:
         by_rel = {p.relative_to(ROOT).as_posix(): p for p in iter_workflow_and_action_files()}

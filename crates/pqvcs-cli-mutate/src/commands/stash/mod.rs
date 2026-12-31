@@ -1,7 +1,10 @@
 //! `ord stash {push, pop, apply, show, list, drop, clear}`: signed stash trees
 //! tracked in the operation log, with legacy `.ord/shelves/` compatibility.
 
-use std::fmt::Write as _;
+pub(super) mod format;
+#[cfg(test)]
+mod tests;
+
 use std::io::{self, BufRead};
 use std::path::PathBuf;
 
@@ -795,63 +798,13 @@ pub(crate) fn apply_or_pop(
             });
     }
 
-    let verb = if should_drop { "popped" } else { "applied" };
-    let mut out = match &plan.resolved {
-        ResolvedStash::Signed {
-            index,
-            entry,
-            name,
-            message,
-            change,
-            ..
-        } => {
-            let mut s = format!(
-                "{verb} stash@{{{index}}} ({} {})",
-                prefix(&change.id.render(), CHANGE_PREFIX),
-                hex_prefix(entry.revision.digest(), HEX_PREFIX),
-            );
-            if let Some(n) = name {
-                s.push_str(" [");
-                s.push_str(&escape(n.as_bytes()));
-                s.push(']');
-            }
-            if !message.is_empty() {
-                s.push_str(": ");
-                s.push_str(&escape(message.as_bytes()));
-            }
-            s
-        }
-        ResolvedStash::Legacy(m) => {
-            let mut s = format!("{verb} shelf {}", escape(m.name.as_bytes()));
-            if let Some(msg) = &m.message
-                && !msg.is_empty()
-            {
-                s.push_str(": ");
-                s.push_str(&escape(msg.as_bytes()));
-            }
-            s
-        }
-    };
-    out.push('\n');
-    if !plan.conflicts.is_empty() {
-        let _ = writeln!(
-            out,
-            "{} conflicted {}; run 'ord resolve --list' to inspect",
-            plan.conflicts.len(),
-            if plan.conflicts.len() == 1 {
-                "path"
-            } else {
-                "paths"
-            },
-        );
-        if drop_after {
-            let _ = writeln!(
-                out,
-                "kept {} due to conflicts",
-                plan.resolved.display_label()
-            );
-        }
-    }
+    let out = format::format_apply_or_pop(
+        &plan.resolved,
+        should_drop,
+        drop_after,
+        plan.conflicts.len(),
+        ctx.presentation().style(),
+    );
 
     ctx.print_human(&out)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
@@ -907,25 +860,18 @@ fn apply_or_pop_dry_run(
             header.push_str(": ");
             header.push_str(&escape(plan.resolved.message().as_bytes()));
         }
+        let style = ctx.presentation().style();
         let mut out = render_dry_run_preview(
             state.overlay,
             &header,
             &plan.current_wc.tree,
             &plan.merged_tree,
-            ctx.presentation().style(),
+            style,
         )?;
-        if !plan.conflicts.is_empty() {
-            let _ = writeln!(
-                out,
-                "would create {} {}",
-                plan.conflicts.len(),
-                if plan.conflicts.len() == 1 {
-                    "conflict"
-                } else {
-                    "conflicts"
-                },
-            );
-        }
+        out.push_str(&format::format_apply_or_pop_dry_run_conflicts(
+            plan.conflicts.len(),
+            style,
+        ));
         write_stdout(ctx, &out)
     })
 }
