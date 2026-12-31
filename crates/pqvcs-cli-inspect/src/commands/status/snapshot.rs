@@ -64,6 +64,7 @@ pub(super) struct ResolvedStatusSnapshot<'a> {
     pub(super) current_entries: LazyCurrentEntries,
 }
 
+<<<<<<< HEAD
 pub(super) fn load_bisect_status(repo: &Repo) -> Result<Option<BisectStatus>, CliError> {
     Ok(BisectState::load(repo)?
         .as_ref()
@@ -134,27 +135,34 @@ pub(super) fn status_read_only_with_repo(
     let is_json = ctx.is_json();
     let idx = open_index_read_only(repo)?;
     let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
-    let (view_override, report, mut bridge) =
-        scan_read_only(repo, &idx, &overlay, bisect.as_ref())?;
+    let mut scan = scan_read_only(repo, &idx, &overlay, bisect.as_ref())?;
     let mut warnings = Vec::new();
-    emit_scan_warnings(&report, is_json, ctx, &mut warnings);
+    emit_scan_warnings(&scan.report, is_json, ctx, &mut warnings);
     let status_report = collect_status_with_store_and_view(
         repo,
         &overlay,
         &idx,
-        view_override,
+        scan.view_override,
         bisect,
-        &report,
-        &mut bridge,
+        &scan.report,
+        &mut scan.bridge,
         warnings,
     )?;
     emit(&status_report)
+}
+
+pub(crate) struct ReadOnlyScan {
+    pub(crate) view_override: Option<View>,
+    pub(crate) report: scan::SnapshotReport,
+    pub(crate) bridge: BridgeContext,
+    pub(crate) observed_wc_rev: Option<Option<ObjectId>>,
 }
 
 pub(super) struct ReadOnlyStatusScan {
     pub(super) view_override: Option<View>,
     pub(super) report: scan::SnapshotReport,
     pub(super) bridge: BridgeContext,
+    pub(super) observed_wc_rev: Option<Option<ObjectId>>,
     pub(super) save_state: bool,
     pub(super) has_pending: bool,
 }
@@ -189,11 +197,13 @@ pub(super) fn scan_read_only_for_status(
             .iter()
             .any(|(_, record)| matches!(record.state, PathState::Pending { .. }));
     let snapshot_tree = scan.take_snapshot_tree();
+    let observed_wc_rev = scan.take_observed_wc_rev();
     attach_read_only_scan(&mut bridge, scan.state, snapshot_tree);
     Ok(ReadOnlyStatusScan {
         view_override: scan.changed.map(|(view, _)| view),
         report: scan.report,
         bridge,
+        observed_wc_rev,
         save_state,
         has_pending,
     })
@@ -204,9 +214,14 @@ pub(crate) fn scan_read_only(
     idx: &OpIndex,
     overlay: &dyn ObjectStore,
     bisect: Option<&BisectStatus>,
-) -> Result<(Option<View>, scan::SnapshotReport, BridgeContext), CliError> {
+) -> Result<ReadOnlyScan, CliError> {
     let scan = scan_read_only_for_status(repo, idx, overlay, bisect)?;
-    Ok((scan.view_override, scan.report, scan.bridge))
+    Ok(ReadOnlyScan {
+        view_override: scan.view_override,
+        report: scan.report,
+        bridge: scan.bridge,
+        observed_wc_rev: scan.observed_wc_rev,
+    })
 }
 
 pub(super) fn attach_read_only_scan(

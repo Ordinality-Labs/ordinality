@@ -101,11 +101,16 @@ docker compose -f deploy/appliance/docker-compose.yml exec hosted-service \
   pqvcs-appliance license-status \
     --appliance-dir /var/lib/ordinality
 
-# Remote operator HTTPS inspection (Bearer token = hex of secrets/operator.secret):
+# Remote operator HTTPS inspection (Bearer token = hex of secrets/operator.secret;
+# curl requires PEM CA input and a hostname matching the service TLS SAN):
 OPERATOR_TOKEN="$(xxd -p -c 256 /var/lib/ordinality/secrets/operator.secret)"
-curl -sS --cacert /var/lib/ordinality/tls/ca.pem \
+CA_PEM="$(mktemp)"
+openssl x509 -inform DER -in /var/lib/ordinality/tls/ca.der -out "${CA_PEM}"
+curl -sS --cacert "${CA_PEM}" \
+  --resolve appliance.ordinality.local:8448:127.0.0.1 \
   -H "Authorization: Bearer ${OPERATOR_TOKEN}" \
-  https://127.0.0.1:8448/v1/admin/license-status
+  https://appliance.ordinality.local:8448/v1/admin/license-status
+rm -f "${CA_PEM}"
 ```
 
 Add `--json` for machine-readable CLI output. To request an offline Pilot
