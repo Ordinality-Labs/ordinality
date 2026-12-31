@@ -1038,20 +1038,15 @@
 
     if (parsed.verb === 'log') {
       setActiveVerbButton('ord log');
-      return {
-        output: renderAsciiLogGraph(),
-        exitCode: 0,
-        announcement:
-          'ord log exited 0. Showing ' + ws.revisions.length + ' revisions; HEAD at ' + rev.id + ' ' + rev.label + '.',
-        isError: false,
-      };
+      return { output: renderAsciiLogGraph(), exitCode: 0, announcement: 'ord log exited 0. Showing ' + ws.revisions.length + ' revisions; HEAD at ' + rev.id + ' ' + rev.label + '.', isError: false };
     }
 
     if (parsed.verb === 'proof') {
       setActiveVerbButton(getProofVerifyCommand());
-      const proofMsg =
-        'Proof OK (offline): ML-DSA-87 + ECDSA P-384 composite signature + SHA-384 tree digest ' +
-        rev.proofDigest + ' verified for ' + rev.id + ' (' + rev.changeId + ', early-preview draft format).';
+      const proofBuilders = window.OrdCliBuilders;
+      const pre = proofBuilders ? proofBuilders.validateProofVerifyInvocation(cleaned, { warranted: Boolean(rev.warranted) }) : null;
+      if (pre && !pre.ok) { const refMsg = 'REFUSED (exit 1): ' + pre.code + ' (' + pre.field + ') — ' + pre.hint; return { output: refMsg, exitCode: 1, announcement: refMsg, isError: true }; }
+      const proofMsg = 'Proof OK (offline): ML-DSA-87 + ECDSA P-384 composite signature + SHA-384 tree digest ' + rev.proofDigest + ' verified for ' + rev.id + ' (' + rev.changeId + ', early-preview draft format).';
       return { output: proofMsg, exitCode: 0, announcement: 'ord proof verify ' + getActiveProofBundlePath() + ' exited 0. ' + proofMsg, isError: false };
     }
     if (controls && typeof controls.executeControlCommand === 'function') {
