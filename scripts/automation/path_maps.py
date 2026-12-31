@@ -557,6 +557,8 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_stitch_loop_sync_perf",
     ),
     "scripts/automation/stitch_loop_sync_scip_test.py": ("test_stitch_loop_sync_hardening",),
+    "scripts/automation/scip_index_helper.py": ("test_stitch_loop_sync_hardening",),
+    ".github/scip/js/tsconfig.json": ("test_stitch_loop_sync_hardening",),
     "scripts/automation/verify_wif_github_vars.py": ("test_verify_wif_github_vars",),
     "scripts/generate_cli_fixtures.py": ("test_generate_cli_fixtures",),
     "scripts/generate_try_fixtures.py": ("test_site_try_smoke",),

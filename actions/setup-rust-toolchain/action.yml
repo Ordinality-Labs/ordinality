@@ -6,6 +6,10 @@ inputs:
     description: Whether to save the installed Rust toolchain to the GitHub Actions cache on a cache miss.
     required: false
     default: "false"
+  extra_components:
+    description: Optional comma- or whitespace-separated rustup components to install and include in the cache key (e.g. rust-analyzer).
+    required: false
+    default: ""
 
 runs:
   using: composite
@@ -14,6 +18,8 @@ runs:
       id: rust_toolchain
       if: runner.environment == 'github-hosted' && runner.os != 'Windows'
       shell: bash
+      env:
+        EXTRA_COMPONENTS: ${{ inputs.extra_components }}
       run: |
         if [[ "${RUNNER_OS:-}" == "Windows" ]]; then
           rustup_home="${RUSTUP_HOME:-${USERPROFILE:-$HOME}/.rustup}"
@@ -48,11 +54,21 @@ runs:
           fi
           echo "toolchain_dir=${toolchain_dir}" >> "$GITHUB_OUTPUT"
         fi
+        extra_norm=""
+        extra_key=""
+        if [[ -n "${EXTRA_COMPONENTS:-}" ]]; then
+          extra_norm="$(printf '%s\n' "${EXTRA_COMPONENTS}" | tr ', \t\r\n' '\n' | sed '/^$/d' | LC_ALL=C sort -u | paste -sd ',' -)"
+          extra_key="$(printf '%s' "${extra_norm}" | tr ',' '-' | sed -E 's/[^A-Za-z0-9_.-]+/-/g')"
+        fi
+        echo "extra_components=${extra_norm}" >> "$GITHUB_OUTPUT"
+        echo "extra_components_key=${extra_key}" >> "$GITHUB_OUTPUT"
 
     - name: Resolve pinned Rust toolchain cache path (Windows)
       id: rust_toolchain_win
       if: runner.environment == 'github-hosted' && runner.os == 'Windows'
       shell: pwsh
+      env:
+        EXTRA_COMPONENTS: ${{ inputs.extra_components }}
       run: |
         $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
         $channel = ""
@@ -97,12 +113,23 @@ runs:
             Pop-Location
           }
         }
+        $extraNorm = ""
+        $extraKey = ""
+        if ($env:EXTRA_COMPONENTS) {
+          $extraItems = $env:EXTRA_COMPONENTS -split '[,\s]+' | Where-Object { $_ -ne '' } | Sort-Object -Unique
+          if ($extraItems.Count -gt 0) {
+            $extraNorm = ($extraItems -join ",")
+            $extraKey = [regex]::Replace(($extraItems -join "-"), '[^A-Za-z0-9_.-]+', '-')
+          }
+        }
         if ($channel -and $hostTriple) {
           $toolchainDir = Join-Path $rustupHome "toolchains\$channel-$hostTriple"
           "toolchain_dir=$toolchainDir" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "channel=$channel" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "components=$components" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
         }
+        "extra_components=$extraNorm" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+        "extra_components_key=$extraKey" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
     - name: Restore pinned Rust toolchain cache
       id: rust_toolchain_cache
@@ -112,13 +139,14 @@ runs:
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.rust_toolchain_win.outputs.toolchain_dir || steps.rust_toolchain.outputs.toolchain_dir }}
-        key: rust-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+        key: rust-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}${{ inputs.extra_components != '' && format('-{0}', steps.rust_toolchain_win.outputs.extra_components_key || steps.rust_toolchain.outputs.extra_components_key) || '' }}
 
     - name: Install pinned Rust toolchain
       if: runner.os != 'Windows'
       shell: bash
       env:
         CACHE_HIT: ${{ steps.rust_toolchain_cache.outputs.cache-hit }}
+        EXTRA_COMPONENTS: ${{ steps.rust_toolchain.outputs.extra_components || inputs.extra_components }}
       run: |
         if [[ "${CACHE_HIT:-}" == "true" ]] && rustc_version="$(rustc --version 2>/dev/null)" && [[ -n "$rustc_version" ]]; then
           printf '%s\n' "$rustc_version"
@@ -127,6 +155,23 @@ runs:
           rustc --version
         fi
         cargo --version
+        if [[ -n "${EXTRA_COMPONENTS:-}" ]]; then
+          IFS=',' read -r -a extra_comps <<< "${EXTRA_COMPONENTS// /,}"
+          installed_comps=""
+          for comp in "${extra_comps[@]}"; do
+            [[ -z "$comp" ]] && continue
+            if [[ "$comp" == "rust-analyzer" ]] && command -v rust-analyzer >/dev/null 2>&1 && rust-analyzer --version >/dev/null 2>&1; then
+              continue
+            fi
+            if [[ -z "$installed_comps" ]]; then
+              installed_comps="$(rustup component list --installed 2>/dev/null || true)"
+            fi
+            if ! grep -Eq "^${comp}(-|$)" <<< "$installed_comps"; then
+              rustup component add "$comp"
+              installed_comps=""
+            fi
+          done
+        fi
 
     - name: Install pinned Rust toolchain (Windows)
       if: runner.os == 'Windows'
@@ -136,21 +181,28 @@ runs:
         TOOLCHAIN_DIR: ${{ steps.rust_toolchain_win.outputs.toolchain_dir }}
         TOOLCHAIN_CHANNEL: ${{ steps.rust_toolchain_win.outputs.channel }}
         TOOLCHAIN_COMPONENTS: ${{ steps.rust_toolchain_win.outputs.components }}
+        EXTRA_COMPONENTS: ${{ steps.rust_toolchain_win.outputs.extra_components || inputs.extra_components }}
       run: |
         $verified = $false
+        $extraList = @()
+        if ($env:EXTRA_COMPONENTS) {
+          $extraList = @($env:EXTRA_COMPONENTS -split '[,\s]+' | Where-Object { $_ -ne '' })
+        }
         if ($env:CACHE_HIT -eq "true" -and $env:TOOLCHAIN_DIR) {
           $binDir = Join-Path $env:TOOLCHAIN_DIR "bin"
           $requiredBins = @("rustc.exe", "cargo.exe")
           $componentList = @()
           if ($env:TOOLCHAIN_COMPONENTS) {
-            $componentList = $env:TOOLCHAIN_COMPONENTS.Split(",", [System.StringSplitOptions]::RemoveEmptyEntries)
+            $componentList += $env:TOOLCHAIN_COMPONENTS.Split(",", [System.StringSplitOptions]::RemoveEmptyEntries)
           }
+          $componentList += $extraList
           $unknownComponent = $false
           foreach ($comp in $componentList) {
             switch ($comp.Trim()) {
-              "clippy"  { $requiredBins += "clippy-driver.exe" }
-              "rustfmt" { $requiredBins += "rustfmt.exe" }
-              default   { $unknownComponent = $true }
+              "clippy"        { $requiredBins += "clippy-driver.exe" }
+              "rustfmt"       { $requiredBins += "rustfmt.exe" }
+              "rust-analyzer" { $requiredBins += "rust-analyzer.exe" }
+              default         { $unknownComponent = $true }
             }
           }
           if (-not $unknownComponent) {
@@ -170,6 +222,10 @@ runs:
         } else {
           rustup toolchain install
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($comp in $extraList) {
+            rustup component add $comp
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
           rustc --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo --version

@@ -10,7 +10,13 @@ import unittest
 from pathlib import Path
 
 from scripts import stitch_loop_sync as SYNC
+from scripts.automation import scip_index_helper as SCIP_HELPER
 from scripts.automation import stitch_snapshot
+from scripts.automation.agent_navigation_hygiene_support import (
+    is_ignored_by_patterns,
+    parse_ignore_patterns,
+    parse_spannercg_json_excludes,
+)
 from scripts.automation.test_stitch_loop_sync import (
     ROOT,
     _init_mini_git_repo,
@@ -160,8 +166,12 @@ class StitchLoopSyncScipTest(unittest.TestCase):
         for expected in (
             "google-github-actions/auth@",
             "./actions/setup-rust-toolchain",
-            "rustup component add rust-analyzer",
-            "rust-analyzer scip . --output",
+            "extra_components: rust-analyzer",
+            "save: ${{ github.ref == 'refs/heads/main' }}",
+            "scip_index_helper.py prepare-rust-root",
+            "scip_index_helper.py restore-rust-root",
+            "scip_index_helper.py filter-rust-root",
+            'rust-analyzer scip . \\\n                --config-path "$ra_config"',
             "rust-analyzer scip sidecars/ord-mcp --output",
             "rust-analyzer scip sidecars/ord-tui --output",
             "rust-analyzer scip sidecars/sentry-telemetry --output",
@@ -169,8 +179,17 @@ class StitchLoopSyncScipTest(unittest.TestCase):
             "npm --prefix .github/npm-tools ci --ignore-scripts",
             ".github/npm-tools/node_modules/.bin/scip-python index",
             "--target-only scripts",
+            "--target-only docs",
+            "--target-only site/live_audit.py",
             ".github/npm-tools/node_modules/.bin/scip-typescript index",
-            "--cwd editors/vscode",
+            "cwd: editors/vscode",
+            "cwd: infra/pulumi",
+            "cwd: infra/pulumi/policy",
+            "lockfile: editors/vscode/package-lock.json",
+            "lockfile: infra/pulumi/package-lock.json",
+            "lockfile: infra/pulumi/policy/package-lock.json",
+            ".github/scip/js",
+            "scip_index_helper.py verify-and-normalize",
             ".github/npm-tools/node_modules/.bin/spannercg",
             '--scip "$scip_dir"',
             ".spannercgignore",
@@ -181,17 +200,26 @@ class StitchLoopSyncScipTest(unittest.TestCase):
             "SPANNER_DISABLE_BUILTIN_METRICS: 'true'",
         ):
             self.assertIn(expected, wf_text)
+        self.assertNotIn("rustup component add rust-analyzer", wf_text)
         self.assertNotIn("npx --yes", wf_text)
         self.assertLess(
             wf_text.index("npm --prefix .github/npm-tools ci --ignore-scripts"),
             wf_text.index("google-github-actions/auth@"),
         )
         self.assertNotIn("GCP_WIF_SERVICE_ACCOUNT", wf_text)
+        # SCIP-only JavaScript tsconfig exists with allowJs enabled.
+        js_tsconfig_path = ROOT / ".github" / "scip" / "js" / "tsconfig.json"
+        self.assertTrue(js_tsconfig_path.is_file(), "missing .github/scip/js/tsconfig.json")
+        js_tsconfig = json.loads(js_tsconfig_path.read_text(encoding="utf-8"))
+        self.assertTrue(js_tsconfig.get("compilerOptions", {}).get("allowJs"))
         # Root Cargo.toml does not absorb standalone sidecars, and pinned rust-toolchain.toml / .gitignore remain intact.
         root_cargo_toml = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
         for sidecar in ("ord-mcp", "ord-tui", "sentry-telemetry"):
             self.assertNotIn(f"sidecars/{sidecar}", root_cargo_toml)
-        self.assertIn('channel = "1.100.1"', (ROOT / "rust-toolchain.toml").read_text(encoding="utf-8"))
+        toolchain_text = (ROOT / "rust-toolchain.toml").read_text(encoding="utf-8")
+        self.assertIn('channel = "1.100.1"', toolchain_text)
+        self.assertIn('components = ["clippy", "rustfmt"]', toolchain_text)
+        self.assertNotIn("rust-analyzer", toolchain_text)
         self.assertIn("*.scip", (ROOT / ".gitignore").read_text(encoding="utf-8"))
 
     @staticmethod
@@ -323,10 +351,17 @@ class StitchLoopSyncScipTest(unittest.TestCase):
             "'crates/**'",
             "'sidecars/**'",
             "'scripts/**'",
+            "'docs/**/*.py'",
+            "'pyproject.toml'",
             "'editors/vscode/**'",
+            "'infra/pulumi/**'",
+            "'site/**'",
+            "'actions/export-gha-cache-env/**'",
             "'rust-toolchain.toml'",
             "'.spannercgignore'",
             "'spannercg.json'",
+            "'.github/npm-tools/package-lock.json'",
+            "'.github/scip/**'",
             "'.github/workflows/spannercg-scip-index.yml'",
             "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0",
             "scip-cargo-target-${{ matrix.target }}-",
@@ -338,7 +373,7 @@ class StitchLoopSyncScipTest(unittest.TestCase):
             "retention-days: 1",
             "pattern: scip-*",
             "merge-multiple: true",
-            "needs: [gate, index_rust, index_python, index_typescript]",
+            "needs: [gate, index_rust, index_python, index_typescript, index_javascript]",
         ):
             self.assertIn(expected, wf_text)
         for forbidden in ("~/.cache/scip-python-cli", "~/.cache/scip-typescript-cli", "~/.cache/spannercg-cli"):
@@ -347,6 +382,10 @@ class StitchLoopSyncScipTest(unittest.TestCase):
         self.assertLess(
             publish_section.index("npm --prefix .github/npm-tools ci --ignore-scripts"),
             publish_section.index("google-github-actions/auth@"),
+        )
+        self.assertLess(
+            publish_section.index("scip_index_helper.py verify-and-normalize"),
+            publish_section.index('"$spannercg_bin" "$subcommand"'),
         )
         self.assertEqual(wf_text.count("id-token: write"), 1)
 
@@ -366,7 +405,7 @@ class StitchLoopSyncScipTest(unittest.TestCase):
         text = (ROOT / ".github" / "workflows" / "spannercg-scip-index.yml").read_text(encoding="utf-8")
         configs = {c.scope: c for c in extract_concurrency_configs(text)}
         self.assertNotIn("workflow", configs)
-        for job_name in ("index_rust", "index_python", "index_typescript", "publish"):
+        for job_name in ("index_rust", "index_python", "index_typescript", "index_javascript", "publish"):
             self.assertIn(f"job:{job_name}", configs)
 
         push_a = {
@@ -378,7 +417,7 @@ class StitchLoopSyncScipTest(unittest.TestCase):
         push_b = {**push_a, "github.run_id": "6002"}
         push_other_target = {**push_a, "matrix.target": "rust-ord-mcp"}
 
-        for job_name in ("index_rust", "index_python", "index_typescript"):
+        for job_name in ("index_rust", "index_python", "index_typescript", "index_javascript"):
             cfg = configs[f"job:{job_name}"]
             with self.subTest(job=job_name):
                 self.assertTrue(eval_cancel_in_progress(cfg.cancel_in_progress, push_a))
@@ -395,9 +434,152 @@ class StitchLoopSyncScipTest(unittest.TestCase):
             eval_group(rust_cfg.group, push_a),
             eval_group(rust_cfg.group, push_other_target),
         )
+        ts_cfg = configs["job:index_typescript"]
+        self.assertNotEqual(
+            eval_group(ts_cfg.group, {**push_a, "matrix.target": "ts-vscode"}),
+            eval_group(ts_cfg.group, {**push_a, "matrix.target": "ts-pulumi"}),
+        )
 
         pub_cfg = configs["job:publish"]
         for event_name in ("push", "schedule", "workflow_dispatch"):
             ev = {**push_a, "github.event_name": event_name}
             self.assertFalse(eval_cancel_in_progress(pub_cfg.cancel_in_progress, ev))
             self.assertEqual(eval_group(pub_cfg.group, ev), "spannercg-scip-publish-refs/heads/main")
+
+    def test_scip_targets_cover_every_unignored_ts_js_mjs_and_py_file(self) -> None:
+        ignore_pats = parse_ignore_patterns((ROOT / ".ignore").read_text(encoding="utf-8"))
+        spanner_pats = parse_ignore_patterns((ROOT / ".spannercgignore").read_text(encoding="utf-8"))
+        json_pats = parse_spannercg_json_excludes((ROOT / "spannercg.json").read_text(encoding="utf-8"))
+        self.assertEqual(set(ignore_pats), set(spanner_pats))
+        self.assertEqual(set(ignore_pats), set(json_pats))
+
+        tracked = SCIP_HELPER.list_tracked_files(ROOT)
+        unignored_source_files = sorted(
+            rel
+            for rel in tracked
+            if Path(rel).suffix in {".ts", ".js", ".mjs", ".py"}
+            and not is_ignored_by_patterns(rel, ignore_pats)
+        )
+        uncovered: list[str] = []
+        for rel in unignored_source_files:
+            suffix = Path(rel).suffix
+            if suffix == ".py":
+                covered = rel.startswith(("scripts/", "docs/")) or rel == "site/live_audit.py"
+            elif suffix == ".ts":
+                covered = (
+                    rel.startswith("editors/vscode/src/")
+                    or rel in {"infra/pulumi/index.ts", "infra/pulumi/policy/index.ts"}
+                )
+            else:
+                covered = (
+                    (rel.startswith("site/") and rel.count("/") == 1)
+                    or rel in {"editors/vscode/media/commitGraph.js", "actions/export-gha-cache-env/index.js"}
+                )
+            if not covered:
+                uncovered.append(rel)
+        self.assertEqual(uncovered, [], f"uncovered unignored TS/JS/MJS/Python files: {uncovered}")
+
+    def test_scip_helper_rust_root_scoping_and_filtering(self) -> None:
+        members, default_members, excluded = SCIP_HELPER.read_workspace_crate_sets(ROOT)
+        self.assertEqual(len(members), 69)
+        self.assertEqual(len(default_members), 37)
+        self.assertEqual(len(excluded), 32)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            fake_repo = tmp_path / "repo"
+            fake_repo.mkdir()
+            orig_cargo = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
+            (fake_repo / "Cargo.toml").write_text(orig_cargo, encoding="utf-8")
+            ra_cfg_path = tmp_path / "ra.json"
+            backup_path = tmp_path / "Cargo.toml.bak"
+
+            stats = SCIP_HELPER.prepare_rust_root(fake_repo, ra_cfg_path, backup_path)
+            self.assertEqual(stats, {"total_members": 69, "default_members": 37, "excluded_members": 32})
+            scoped_members, scoped_defaults, scoped_excluded = SCIP_HELPER.read_workspace_crate_sets(fake_repo)
+            self.assertEqual(scoped_members, default_members)
+            self.assertEqual(scoped_defaults, default_members)
+            self.assertEqual(scoped_excluded, [])
+            ra_cfg = json.loads(ra_cfg_path.read_text(encoding="utf-8"))
+            self.assertEqual(ra_cfg["cargo"]["allTargets"], False)
+            self.assertEqual(ra_cfg["cfg"]["setTest"], False)
+            self.assertEqual(ra_cfg["files"]["excludeDirs"], excluded)
+
+            SCIP_HELPER.restore_rust_root(fake_repo, backup_path)
+            self.assertEqual((fake_repo / "Cargo.toml").read_text(encoding="utf-8"), orig_cargo)
+            self.assertFalse(backup_path.exists())
+
+            scip_file = tmp_path / "rust-root.scip"
+            scip_file.write_bytes(
+                SCIP_HELPER.build_minimal_scip_index(
+                    [
+                        "crates/pqvcs-kernel/src/lib.rs",
+                        "crates/pqvcs-server-sim/src/lib.rs",
+                        "crates/pqvcs-kernel-test-support/src/lib.rs",
+                    ]
+                )
+            )
+            filter_stats = SCIP_HELPER.filter_rust_root_scip(scip_file, ROOT)
+            self.assertEqual(filter_stats, {"kept": 1, "rewritten": 0, "dropped": 2})
+            self.assertEqual(
+                SCIP_HELPER.inspect_scip_documents(scip_file.read_bytes()),
+                ["crates/pqvcs-kernel/src/lib.rs"],
+            )
+
+    def test_scip_helper_verify_and_normalize_rebases_subdirectory_paths_and_fails_closed(self) -> None:
+        sample_docs = {
+            "rust-root.scip": ["crates/pqvcs-kernel/src/lib.rs"],
+            "rust-ord-mcp.scip": ["src/main.rs"],
+            "rust-ord-tui.scip": ["sidecars/ord-tui/src/main.rs"],
+            "rust-sentry-telemetry.scip": ["src/lib.rs"],
+            "python-scripts.scip": ["scripts/stitch_loop_sync.py"],
+            "python-docs.scip": ["docs/wire_cursor_common.py"],
+            "python-site.scip": ["site/live_audit.py"],
+            "ts-vscode.scip": ["src/extension.ts"],
+            "ts-pulumi.scip": ["index.ts"],
+            "ts-pulumi-policy.scip": ["index.ts"],
+            "js-repo.scip": [
+                "site/build.mjs",
+                "editors/vscode/media/commitGraph.js",
+                "actions/export-gha-cache-env/index.js",
+            ],
+        }
+        tracked = SCIP_HELPER.list_tracked_files(ROOT)
+        with tempfile.TemporaryDirectory() as tmp:
+            scip_dir = Path(tmp) / "scip-indexes"
+            scip_dir.mkdir()
+            for name, docs in sample_docs.items():
+                (scip_dir / name).write_bytes(SCIP_HELPER.build_minimal_scip_index(docs))
+
+            summary = SCIP_HELPER.verify_and_normalize_scip_dir(scip_dir, ROOT, tracked_files=tracked)
+            self.assertEqual(summary["rust-ord-mcp.scip"], {"documents": 1, "rebased": 1})
+            self.assertEqual(summary["rust-ord-tui.scip"], {"documents": 1, "rebased": 0})
+            self.assertEqual(summary["ts-vscode.scip"], {"documents": 1, "rebased": 1})
+            self.assertEqual(summary["ts-pulumi.scip"], {"documents": 1, "rebased": 1})
+            self.assertEqual(summary["ts-pulumi-policy.scip"], {"documents": 1, "rebased": 1})
+            self.assertEqual(
+                SCIP_HELPER.inspect_scip_documents((scip_dir / "rust-ord-mcp.scip").read_bytes()),
+                ["sidecars/ord-mcp/src/main.rs"],
+            )
+            self.assertEqual(
+                SCIP_HELPER.inspect_scip_documents((scip_dir / "ts-pulumi-policy.scip").read_bytes()),
+                ["infra/pulumi/policy/index.ts"],
+            )
+
+            # Excluded crate in rust-root.scip must fail closed.
+            (scip_dir / "rust-root.scip").write_bytes(
+                SCIP_HELPER.build_minimal_scip_index(["crates/pqvcs-server-sim/src/lib.rs"])
+            )
+            with self.assertRaises(ValueError) as ctx:
+                SCIP_HELPER.verify_and_normalize_scip_dir(scip_dir, ROOT, tracked_files=tracked)
+            self.assertIn("excluded non-default crates", str(ctx.exception))
+
+            # Unresolved document path must fail closed.
+            (scip_dir / "rust-root.scip").write_bytes(
+                SCIP_HELPER.build_minimal_scip_index(["crates/pqvcs-kernel/src/lib.rs"])
+            )
+            (scip_dir / "ts-pulumi.scip").write_bytes(
+                SCIP_HELPER.build_minimal_scip_index(["nonexistent/ghost.ts"])
+            )
+            with self.assertRaises(ValueError) as ctx:
+                SCIP_HELPER.verify_and_normalize_scip_dir(scip_dir, ROOT, tracked_files=tracked)
+            self.assertIn("do not resolve to tracked repo-root files", str(ctx.exception))
