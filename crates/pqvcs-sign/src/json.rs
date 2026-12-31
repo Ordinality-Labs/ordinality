@@ -151,11 +151,6 @@ fn write_error_extra<S: JsonSink>(obj: &mut JsonObject<'_, S>, error: &ToolError
     }
 }
 
-/// One success envelope, terminated by a newline.
-pub(crate) fn success(command: &str, data: Json) -> String {
-    pqvcs_kernel::json::success_envelope(SCHEMA, command, data)
-}
-
 /// Streams one minified, newline-terminated success envelope directly into
 /// locked buffered standard output without materializing an intermediate
 /// [`String`] or [`Json`] DOM tree.
@@ -237,25 +232,20 @@ pub fn write_error_stream(command: &str, error: &ToolError) {
 
 #[cfg(test)]
 mod tests {
-    use super::{error, success, Json, PathBuf, ToolError, SCHEMA};
+    use super::{error, PathBuf, ToolError, SCHEMA};
     use pqvcs_kernel::ArtifactError;
 
     #[test]
     fn success_envelope_is_minified_and_newline_terminated() {
-        let dom = success(
-            "version",
-            Json::Object(vec![("product", Json::text("pqvcs-sign"))]),
-        );
-        assert_eq!(
-            dom,
-            "{\"schema\":\"ordinality.sign.v1\",\"command\":\"version\",\"ok\":true,\"data\":{\"product\":\"pqvcs-sign\"}}\n"
-        );
         let streamed = pqvcs_kernel::json::success_envelope_stream(SCHEMA, "version", 128, |w| {
             w.object(|obj| {
                 obj.field_str("product", "pqvcs-sign");
             });
         });
-        assert_eq!(streamed, dom);
+        assert_eq!(
+            streamed,
+            "{\"schema\":\"ordinality.sign.v1\",\"command\":\"version\",\"ok\":true,\"data\":{\"product\":\"pqvcs-sign\"}}\n"
+        );
     }
 
     #[test]

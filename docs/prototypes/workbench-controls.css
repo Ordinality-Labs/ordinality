@@ -114,12 +114,12 @@
 @media (min-width: 961px) {
   .unified-header .mobile-nav-drawer-tools { gap: var(--space-1-5) var(--space-2); }
   .unified-header .repo-selector-wrap { flex-wrap: wrap; flex: 0 1 auto; }
-  .unified-header .repo-selector { min-width: 0; max-width: 100%; }
+  .unified-header .repo-selector { min-width: 0; max-width: 240px; text-overflow: ellipsis; }
   .unified-header .workspace-selector-wrap,
   .unified-header .reset-repo-btn { flex-shrink: 0; }
-  .unified-header .command-palette { flex: 0 1 224px; min-width: 0; max-width: 100%; }
+  .unified-header .command-palette { flex: 0 1 268px; min-width: 0; max-width: 100%; }
   .unified-header .command-palette-wrap { width: 100%; min-width: 0; }
-  .unified-header .command-input { flex: 1 1 140px; width: 170px; min-width: 110px; }
+  .unified-header .command-input { flex: 1 1 200px; width: auto; min-width: 196px; }
   .unified-header .command-run-btn { flex-shrink: 0; }
 }
 

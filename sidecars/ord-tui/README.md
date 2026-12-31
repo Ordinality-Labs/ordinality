@@ -27,10 +27,10 @@ Install `ord` and `ord-tui` together with SHA-256 and GitHub build provenance ve
   # Upgrade an existing install:
   pwsh scripts/install-ord.ps1 -WithTui -Upgrade
   ```
-- **Homebrew (macOS & Linux)**:
+- **Homebrew (macOS & Linux, numbered stable releases only)**:
+  Homebrew installation via `Ordinality-Labs/tap` is reserved for numbered stable releases published by `.github/workflows/release.yml` and is not populated for `v0.1.0-preview.N` prereleases (during the preview, use the installer scripts above, the prebuilt GitHub Release archives, the evaluation container, or Cargo source builds):
   ```bash
-  brew tap Ordinality-Labs/tap
-  brew install ordinality
+  brew tap Ordinality-Labs/tap && brew install ordinality
   ```
 - **Evaluation container**:
   ```bash

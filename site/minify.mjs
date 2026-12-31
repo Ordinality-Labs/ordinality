@@ -164,7 +164,7 @@ function canPrecedeRegex(prevToken) {
  * Minify JavaScript safely using a lexical scanner that preserves strings,
  * template literals, regex literals, and ASI boundaries, then validates syntax via node:vm.
  */
-export function minifyJs(source, filename = 'bundle.js') {
+export function minifyJs(source, filename = 'bundle.js', { isModule = false } = {}) {
   const len = source.length;
   let i = 0;
   const parts = [];
@@ -375,28 +375,184 @@ export function minifyJs(source, filename = 'bundle.js') {
 
   const minified = parts.join('').trim();
   // Validate syntax at build time so minification can never emit broken JS.
-  new vm.Script(minified, { filename });
+  const validationSource = isModule
+    ? minified.replace(
+        /\bexport\s+(?:default\s+|(?=(?:const|let|var|function|async\s+function|class)\b))/g,
+        match => (match.includes('default') ? 'void ' : '')
+      )
+    : minified;
+  new vm.Script(validationSource, { filename });
   return minified;
 }
 
+const RAW_HTML_TAGS = new Set(['pre', 'code', 'script', 'style', 'textarea']);
+const STRUCTURAL_HTML_TAGS = new Set([
+  '!doctype',
+  'html',
+  'head',
+  'body',
+  'meta',
+  'link',
+  'title',
+  'style',
+  'script',
+  'header',
+  'footer',
+  'nav',
+  'main',
+  'section',
+  'article',
+  'aside',
+  'div',
+  'p',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'ul',
+  'ol',
+  'li',
+  'dl',
+  'dt',
+  'dd',
+  'table',
+  'thead',
+  'tbody',
+  'tfoot',
+  'tr',
+  'th',
+  'td',
+  'form',
+  'fieldset',
+  'legend',
+  'figure',
+  'figcaption',
+  'details',
+  'summary',
+  'blockquote',
+  'hr',
+  'br',
+  'svg',
+  'g',
+  'path',
+  'rect',
+  'circle',
+  'line',
+  'polyline',
+  'polygon',
+  'defs',
+  'use',
+  'template',
+  'noscript',
+  'option',
+  'optgroup',
+  'select',
+  'caption',
+  'colgroup',
+  'col'
+]);
+
+function peekTagInfo(source, start) {
+  if (start >= source.length || source[start] !== '<') return null;
+  if (source.startsWith('<!--', start)) return null;
+  const match = source.slice(start, start + 32).match(/^<(\/?)([!a-z][a-z0-9-]*)/i);
+  if (!match) return null;
+  return { isClose: match[1] === '/', name: match[2].toLowerCase() };
+}
+
 /**
- * Minify HTML by stripping comments and collapsing safe inter-tag whitespace
- * while preserving exact whitespace inside <pre>, <script>, <style>, and <textarea>.
+ * Minify HTML safely by stripping comments and collapsing inter-tag / text whitespace
+ * while preserving raw regions (<pre>, <code>, <script>, <style>, <textarea>),
+ * quoted attribute values, and inline element spacing.
  */
 export function minifyHtml(source) {
-  const preserved = [];
-  const withPlaceholders = source.replace(
-    /<(pre|script|style|textarea)\b[^>]*>[\s\S]*?<\/\1>/gi,
-    match => {
-      const idx = preserved.length;
-      preserved.push(match);
-      return `\u0000ORD_HTML_PRESERVE_${idx}\u0000`;
+  const len = source.length;
+  let i = 0;
+  const parts = [];
+  let rawTag = null;
+  let prevTag = null;
+
+  while (i < len) {
+    if (rawTag !== null) {
+      const closeRe = new RegExp(`</${rawTag}\\s*>`, 'ig');
+      closeRe.lastIndex = i;
+      const match = closeRe.exec(source);
+      if (!match) {
+        parts.push(source.slice(i));
+        break;
+      }
+      const end = match.index + match[0].length;
+      parts.push(source.slice(i, end));
+      prevTag = { name: rawTag, isClose: true };
+      rawTag = null;
+      i = end;
+      continue;
     }
-  );
-  const stripped = withPlaceholders
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/>\s+</g, '><')
-    .replace(/\n\s+/g, ' ')
-    .trim();
-  return stripped.replace(/\u0000ORD_HTML_PRESERVE_(\d+)\u0000/g, (_, idx) => preserved[Number(idx)]);
+
+    if (source.startsWith('<!--', i)) {
+      const end = source.indexOf('-->', i + 4);
+      if (end === -1) break;
+      i = end + 3;
+      continue;
+    }
+
+    if (source[i] === '<') {
+      const start = i;
+      i += 1;
+      let quote = null;
+      while (i < len) {
+        const ch = source[i];
+        if (quote) {
+          if (ch === quote) quote = null;
+        } else if (ch === '"' || ch === "'") {
+          quote = ch;
+        } else if (ch === '>') {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      const tagText = source.slice(start, i);
+      parts.push(tagText);
+      const info = peekTagInfo(tagText, 0);
+      if (info) {
+        prevTag = info;
+        const selfClosing = tagText.endsWith('/>');
+        if (!info.isClose && !selfClosing && RAW_HTML_TAGS.has(info.name)) {
+          rawTag = info.name;
+        }
+      }
+      continue;
+    }
+
+    const textStart = i;
+    while (i < len && source[i] !== '<') {
+      i += 1;
+    }
+    const rawText = source.slice(textStart, i);
+    const nextTag = peekTagInfo(source, i);
+    if (/^\s+$/.test(rawText)) {
+      const prevStructural = !prevTag || STRUCTURAL_HTML_TAGS.has(prevTag.name);
+      const nextStructural = !nextTag || STRUCTURAL_HTML_TAGS.has(nextTag.name);
+      if (!prevStructural && !nextStructural) {
+        parts.push(' ');
+      }
+      continue;
+    }
+
+    let collapsed = rawText.replace(/\s+/g, ' ');
+    if (!prevTag || (!prevTag.isClose && STRUCTURAL_HTML_TAGS.has(prevTag.name))) {
+      collapsed = collapsed.replace(/^ /, '');
+    }
+    if (!nextTag || (nextTag.isClose && STRUCTURAL_HTML_TAGS.has(nextTag.name))) {
+      collapsed = collapsed.replace(/ $/, '');
+    }
+    if (collapsed.length > 0) {
+      parts.push(collapsed);
+    }
+  }
+
+  return parts.join('').trim();
 }
