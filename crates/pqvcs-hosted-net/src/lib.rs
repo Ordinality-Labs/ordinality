@@ -7,6 +7,7 @@
 use std::time::Duration;
 
 mod accept_poll;
+pub mod chunked;
 mod client;
 mod framing;
 #[cfg(test)]
