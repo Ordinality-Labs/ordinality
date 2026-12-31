@@ -2,16 +2,12 @@
 
 from __future__ import annotations
 
-import contextlib
-import importlib.util
-import io
 import json
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from types import ModuleType
 
 ROOT = Path(__file__).resolve().parents[2]
 GUARD_SCRIPT = ROOT / "scripts" / "check-archive-bin-allowlist.py"
@@ -21,19 +17,6 @@ CHECK_PS1 = ROOT / "scripts" / "check.ps1"
 CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
 
 
-def _load_guard_module() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("check_archive_bin_allowlist", GUARD_SCRIPT)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"failed to load {GUARD_SCRIPT}")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-GUARD_MODULE = _load_guard_module()
-
-
 class CheckArchiveBinAllowlistTests(unittest.TestCase):
     def _run_guard(self, repo_root: Path, *extra_args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
@@ -41,28 +24,6 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
             capture_output=True,
             text=True,
             check=False,
-        )
-
-    def _run_guard_in_process(self, repo_root: Path, *extra_args: str) -> subprocess.CompletedProcess[str]:
-        argv = ["--repo-root", str(repo_root), *extra_args]
-        stdout = io.StringIO()
-        stderr = io.StringIO()
-        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-            try:
-                rc = GUARD_MODULE.main(argv)
-            except SystemExit as exc:
-                if exc.code is None:
-                    rc = 0
-                elif isinstance(exc.code, int):
-                    rc = exc.code
-                else:
-                    print(exc.code, file=sys.stderr)
-                    rc = 1
-        return subprocess.CompletedProcess(
-            args=[str(GUARD_SCRIPT), *argv],
-            returncode=rc,
-            stdout=stdout.getvalue(),
-            stderr=stderr.getvalue(),
         )
 
     def _make_fake_repo(
@@ -141,7 +102,7 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
                 '#[test]\nfn t() {\n    let _ = env!("CARGO_BIN_EXE_missing-bin");\n}\n',
                 encoding="utf-8",
             )
-            result = self._run_guard_in_process(repo)
+            result = self._run_guard(repo)
             self.assertEqual(result.returncode, 1)
             self.assertIn("CARGO_BIN_EXE_missing-bin", result.stderr)
             self.assertIn("missing-bin", result.stderr)
@@ -155,7 +116,7 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
                 '#[test]\nfn t() {\n    let _ = std::env::var_os("NEXTEST_BIN_EXE_other-bin");\n}\n',
                 encoding="utf-8",
             )
-            result = self._run_guard_in_process(repo)
+            result = self._run_guard(repo)
             self.assertEqual(result.returncode, 1)
             self.assertIn("NEXTEST_BIN_EXE_other-bin", result.stderr)
             self.assertIn("other-bin", result.stderr)
@@ -171,14 +132,14 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
                 'fn kept() { let _ = env!("CARGO_BIN_EXE_kept-bin"); }\n',
                 encoding="utf-8",
             )
-            result = self._run_guard_in_process(repo)
+            result = self._run_guard(repo)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_duplicate_and_unknown_allowlist_entries_fail_closed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
             self._make_fake_repo(repo, ["kept-bin"], ["kept-bin", "kept-bin", "ghost-bin"])
-            result = self._run_guard_in_process(repo)
+            result = self._run_guard(repo)
             self.assertEqual(result.returncode, 1)
             self.assertIn("duplicate allowlist entry `kept-bin`", result.stderr)
             self.assertIn("allowlisted binary `ghost-bin` is not declared", result.stderr)
@@ -192,7 +153,7 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
                 ["kept-bin"],
                 with_integration_test=False,
             )
-            result = self._run_guard_in_process(repo)
+            result = self._run_guard(repo)
             self.assertEqual(result.returncode, 1)
             self.assertIn("kept-bin", result.stderr)
             self.assertIn("no default integration test target", result.stderr)
@@ -206,7 +167,7 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
                 with_integration_test=True,
                 manifest_extra='autotests = false\n\n[[test]]\nname = "gated"\npath = "tests/smoke.rs"\nrequired-features = ["extra"]\n',
             )
-            result = self._run_guard_in_process(repo)
+            result = self._run_guard(repo)
             self.assertEqual(result.returncode, 1)
             self.assertIn("kept-bin", result.stderr)
             self.assertIn("no default integration test target", result.stderr)
@@ -228,13 +189,13 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
         ]
         expected = ["ord", "pqvcs-sign", "race_git", "fake_git", "probe_git", "filter_process"]
         for pkg_args in (macos_pkgs, pr_core_pkgs):
-            result = self._run_guard_in_process(ROOT, "--print-bins", *pkg_args)
+            result = self._run_guard(ROOT, "--print-bins", *pkg_args)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(result.stdout.splitlines(), expected)
             self.assertNotIn("ord-fault", result.stdout.splitlines())
             self.assertNotIn("pqvcs-hosted-service", result.stdout.splitlines())
 
-        bad_pkg = self._run_guard_in_process(ROOT, "--print-bins", "-p", "pqvcs-does-not-exist")
+        bad_pkg = self._run_guard(ROOT, "--print-bins", "-p", "pqvcs-does-not-exist")
         self.assertEqual(bad_pkg.returncode, 1)
         self.assertIn("unknown workspace package `pqvcs-does-not-exist`", bad_pkg.stderr)
 
