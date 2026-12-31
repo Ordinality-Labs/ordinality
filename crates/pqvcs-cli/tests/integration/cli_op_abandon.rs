@@ -277,11 +277,14 @@ fn op_abandon_blocks_active_stash_and_refuses_agent_environment() {
     );
 
     // Inside an agent environment, op abandon (and --force) must be refused.
-    let agent_out = ord
-        .command(["op", "abandon", "--keep", "1", "--force", "--json"])
-        .env("ORD_AGENT_RUN", "0123456789abcdef0123456789abcdef")
-        .output()
-        .unwrap();
+    let agent_out = ord.run_in_process_with_env(
+        &ord.work(),
+        ["op", "abandon", "--keep", "1", "--force", "--json"],
+        &[(
+            "ORD_AGENT_RUN",
+            Some(std::ffi::OsStr::new("0123456789abcdef0123456789abcdef")),
+        )],
+    );
     assert_ne!(agent_out.status.code(), Some(0));
     let combined = format!("{}{}", stdout(&agent_out), stderr(&agent_out));
     assert!(

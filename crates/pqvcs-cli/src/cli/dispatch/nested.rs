@@ -543,7 +543,7 @@ impl NestedChild {
             Self::OpShow => "Show metadata, created revisions, working-copy change, and branch deltas for one operation",
             Self::OpDiff => "Compare repository state between two operations",
             Self::OpRestore => "Restore the repository and working copy to a past operation's output state",
-            Self::OpAbandon => "Compact an old prefix of the operation log into a signed checkpoint",
+            Self::OpAbandon => "Compact `.ord/oplog` by abandoning old prefix operations into a signed checkpoint",
             Self::ConfigList => "List configuration keys and values",
             Self::ConfigGet => "Read one configuration or preference key",
             Self::ConfigSet => "Update a mutable configuration or preference key",

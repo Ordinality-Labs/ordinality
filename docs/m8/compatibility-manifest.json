@@ -418,7 +418,7 @@
       "role": "kernel-contract",
       "required": true,
       "bytes": 37644,
-      "sha384": "sha384:66197c371da2a2282f127879472728cadb7e5706caf296e81b72f8a3bfac8945eb492ec2c71c17194d20a93d70ae3c8b",
+      "sha384": "sha384:9c4adf8a1a15a24c34c82834a7ce84aa15a9aac5bb1baae5f939a519b65c668fc5fcf8475d0603ea1d8e41520335b37b",
       "notes": "v1 signed-record layouts"
     },
     {
@@ -453,8 +453,8 @@
       "path": "docs/m2/format.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 90561,
-      "sha384": "sha384:ec265f39d7ab8b21ebdbd0716d016693897af434d7ce8edf4d83fc7dc093613795e882b5d48e6531c3f9bf59360b2d6d",
+      "bytes": 90643,
+      "sha384": "sha384:a3c8d6262fcffb0cd9115cd3226f76b78b787ea9a5bcdb6270e06f566a76433a6a391565da55eed41c75168caf42d4af",
       "notes": "M2 local daily-driver formats"
     },
     {
