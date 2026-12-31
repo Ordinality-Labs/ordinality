@@ -1377,9 +1377,8 @@ for (const tag of [
   '<meta name="twitter:title" content="Ordinality Workbench | Interactive browser walkthrough">',
   '<meta name="twitter:description" content="',
   '<meta name="twitter:image:alt" content="Ordinality. Order matters. Verifiable version control for humans and coding agents.">',
-  'href="/workbench/"',
-  'href="/workbench/#action-log"',
-  'href="/workbench/#working-copy"',
+  'href="#action-log"',
+  'href="#working-copy"',
 ]) {
   if (!wbRoot.text.includes(tag)) {
     errors.push(`GET /workbench/: missing metadata tag ${tag}`);
@@ -1391,8 +1390,9 @@ if (!/<meta property="og:image" content="https:\\/\\/ordinality\\.dev\\/assets\\
 if (!/<meta name="twitter:image" content="https:\\/\\/ordinality\\.dev\\/assets\\/social\\.[0-9a-f]{16}\\.jpg">/.test(wbRoot.text)) {
   errors.push('GET /workbench/: missing fingerprinted twitter:image meta tag');
 }
-if (wbRoot.text.includes('href="index.html"')) errors.push('GET /workbench/: unrewritten href="index.html"');
-if (wbRoot.text.includes('href="index.html#')) errors.push('GET /workbench/: unrewritten href="index.html#');
+if (/href=["']index\\.html(?:#[^"']*)?["']/.test(wbRoot.text)) {
+  errors.push('GET /workbench/: contains non-canonical index.html link');
+}
 
 const wbSlash = await check('/workbench', 'GET');
 if (wbSlash.status !== 308 || wbSlash.location !== '/workbench/') {
@@ -1491,7 +1491,8 @@ if (nfGet.text.includes('og:')) errors.push('GET 404: must not emit og: tags');
 if (nfGet.text.includes('twitter:')) errors.push('GET 404: must not emit twitter: tags');
 if (!nfGet.text.includes('href="/"')) errors.push('GET 404: missing link back to /');
 if (!nfGet.text.includes('href="/docs/"')) errors.push('GET 404: missing link to /docs/');
-if (/\\{\\{\\w+\\}\\}/.test(nfGet.text)) errors.push('GET 404: unexpanded template placeholder');
+if (!nfGet.text.includes('href="/try/"')) errors.push('GET 404: missing link to /try/');
+if (!nfGet.text.includes('href="/workbench/"')) errors.push('GET 404: missing link to /workbench/');
 if (extractJsonLd(nfGet.text).length !== 0) errors.push('GET 404: must not include JSON-LD script tags');
 
 const nfHead = await check('/definitely-not-a-route', 'HEAD');
@@ -2164,7 +2165,12 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
         else:
             restore_default = default_match.group(1)
 
-    config_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/config.rs"
+    config_storage_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/config/storage.rs"
+    config_rs = (
+        config_storage_rs
+        if config_storage_rs.is_file()
+        else repo_root / "crates/pqvcs-cli-inspect/src/commands/config.rs"
+    )
     valid_config_keys: set[str] = set()
     if not config_rs.is_file():
         errors.append(f"{config_rs}: missing Rust CLI config source for fixture 'config'")

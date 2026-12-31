@@ -44,6 +44,7 @@ pub(crate) use self::reviews::{
 pub use self::runner::test_hook;
 
 use clap::ValueEnum;
+use pqvcs_cli_runtime::RemoteActionApproval;
 use pqvcs_kernel::json::{
     parse_with_options, DuplicateKeyPolicy, JsonValue, LeadingZeroPolicy, NumberMode, ParseOptions,
     SurrogatePolicy,
@@ -479,8 +480,6 @@ pub(crate) enum PlannedForgeOp<'a> {
     Merge(&'a MergeRequestOptions),
 }
 
-use pqvcs_cli_runtime::RemoteActionApproval;
-
 /// Multi-forge adapter trait abstracting pull/merge request operations across
 /// GitHub (`gh`), GitLab (`glab`), Gitea/Forgejo (`tea`), and Azure DevOps (`az`).
 pub(crate) trait ForgeAdapter: std::fmt::Debug + Send + Sync {
@@ -510,8 +509,13 @@ pub(crate) trait ForgeAdapter: std::fmt::Debug + Send + Sync {
     /// Fetches the unified diff for a single change request.
     fn diff(&self, target: &ForgeTarget, number: u64) -> Result<String, CliError>;
 
-    /// Checks out the source branch of a pull/merge request locally.
-    fn checkout(&self, target: &ForgeTarget, number: u64) -> Result<(), CliError>;
+    /// Checks out the source branch of a pull/merge request locally (optionally in `working_dir`).
+    fn checkout(
+        &self,
+        target: &ForgeTarget,
+        number: u64,
+        working_dir: Option<&std::path::Path>,
+    ) -> Result<(), CliError>;
 
     /// Fetches CI check / pipeline statuses for a pull/merge request.
     fn checks(
@@ -648,12 +652,9 @@ pub fn diff_change_request(target: &ForgeTarget, number: u64) -> Result<String, 
 
 /// Validates that a pull/merge request number is strictly positive.
 pub fn validate_pr_number(number: u64) -> Result<(), CliError> {
-    if number == 0 {
-        return Err(CliError::Forge(
-            "request number must be a positive integer".to_owned(),
-        ));
-    }
-    Ok(())
+    (number != 0)
+        .then_some(())
+        .ok_or_else(|| CliError::Forge("request number must be a positive integer".to_owned()))
 }
 
 /// Validates a forge hostname (no leading `-`, no whitespace or slashes).
@@ -889,9 +890,6 @@ pub(crate) fn validate_numeric_id(kind: &str, id: &str) -> Result<(), CliError> 
         )))
     }
 }
-
-/// Maximum number of raw stderr bytes preserved from a failed forge CLI invocation.
-pub(crate) const MAX_FORGE_STDERR_BYTES: usize = 4096;
 
 #[cfg(test)]
 mod tests;
