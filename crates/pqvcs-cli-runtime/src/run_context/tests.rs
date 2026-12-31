@@ -1,4 +1,8 @@
-use super::*;
+use std::fs;
+
+use super::{
+    AgentCredentials, Presentation, RunContext, AGENT_KEY_VAR, AGENT_RUN_VAR, NON_INTERACTIVE_VAR,
+};
 use crate::env::EnvGuard;
 
 #[test]
