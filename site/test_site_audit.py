@@ -239,6 +239,27 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any("narrow th:first-child percentage width" in e for e in errors), errors)
             self.assertTrue(any("stack .availability table rows with display: block" in e for e in errors), errors)
 
+    def test_rejects_missing_availability_table_link_styles(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site.css"
+            text = css.read_text(encoding="utf-8")
+            updated = (
+                text.replace(
+                    ".availability td a { color: var(--cobalt); text-decoration: underline; text-underline-offset: .2em }\n",
+                    "",
+                    1,
+                )
+                .replace(".availability td a:hover { color: var(--cobalt-hover) }\n", "", 1)
+                .replace(".availability td a code { color: inherit }\n", "", 1)
+            )
+            self.assertNotEqual(text, updated)
+            css.write_text(updated, encoding="utf-8")
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(any("missing .availability td a rule" in e for e in errors), errors)
+            self.assertTrue(any("missing .availability td a:hover rule" in e for e in errors), errors)
+            self.assertTrue(any("missing .availability td a code rule" in e for e in errors), errors)
+
     def test_rejects_unwrapped_switch_control(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
@@ -382,24 +403,26 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any('aria-controls="missing-panel"' in e for e in errors), errors)
             self.assertTrue(any('aria-labelledby="missing-tab"' in e for e in errors), errors)
 
-    def _copy_site_with_workbench(self, tmp: str) -> Path:
+    def _copy_site_with_prototypes(self, tmp: str) -> Path:
         site_copy, _ = self._copy_site(tmp)
-        proto_src = site_audit.REPO_ROOT / "docs" / "prototypes"
-        proto_dst = Path(tmp) / "docs" / "prototypes"
-        for asset in proto_src.iterdir():
-            if asset.suffix in {".html", ".css", ".js"}:
-                shutil.copy2(asset, proto_dst / asset.name)
+        proto_copy = Path(tmp) / "docs" / "prototypes"
+        shutil.copytree(
+            site_audit.REPO_ROOT / "docs" / "prototypes",
+            proto_copy,
+            dirs_exist_ok=True,
+            ignore=shutil.ignore_patterns("__pycache__", "*.py", "*.pyc"),
+        )
         return site_copy
 
     def test_build_and_worker_passes_without_git_history(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            site_copy = self._copy_site_with_workbench(tmp)
+            site_copy = self._copy_site_with_prototypes(tmp)
             errors = site_audit.audit_build_and_worker(site_copy)
             self.assertEqual(errors, [])
 
     def test_rejects_legacy_no_referrer_header(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            site_copy = self._copy_site_with_workbench(tmp)
+            site_copy = self._copy_site_with_prototypes(tmp)
             handler = site_copy / "handler.mjs"
             handler.write_text(
                 handler.read_text(encoding="utf-8").replace(
@@ -409,6 +432,37 @@ class SiteAuditTests(unittest.TestCase):
             )
             errors = site_audit.audit_build_and_worker(site_copy)
             self.assertTrue(any("Referrer-Policy" in e for e in errors), errors)
+
+    def test_rejects_packaged_html_route_missing_from_sitemap(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy = self._copy_site_with_prototypes(tmp)
+            build_mjs = site_copy / "build.mjs"
+            text = build_mjs.read_text(encoding="utf-8")
+            build_mjs.write_text(
+                text.replace(
+                    "addText('/robots.txt',",
+                    "addText('/unmapped/', 'text/html', '<!doctype html><title>Unmapped</title>');\naddText('/robots.txt',",
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_build_and_worker(site_copy)
+            self.assertTrue(
+                any("packaged HTTP 200 HTML route missing from /sitemap.xml: /unmapped/" in e for e in errors),
+                errors,
+            )
+
+    def test_rejects_missing_workbench_legacy_redirect(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy = self._copy_site_with_prototypes(tmp)
+            handler_mjs = site_copy / "handler.mjs"
+            text = handler_mjs.read_text(encoding="utf-8")
+            handler_mjs.write_text(
+                text.replace("  '/workbench/TryIt.html': '/try/'\n", ""),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_build_and_worker(site_copy)
+            self.assertTrue(any("GET /workbench/TryIt.html: expected 308 -> /try/" in e for e in errors), errors)
 
     def test_rejects_worker_bundle_exceeding_size_budget(self) -> None:
         errors = site_audit.audit_build_and_worker(site_audit.SITE_DIR, max_bundle_bytes=1024)
@@ -836,16 +890,67 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any("fixture 'version'" in e and "commit" in e for e in errors), errors)
             self.assertTrue(any("fixture 'version'" in e and "formats_frozen" in e for e in errors), errors)
 
+    def test_cli_sandbox_parity_discovers_config_keys_in_config_module_tree(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            fake_repo = Path(tmp) / "repo"
+            for rel in (
+                "crates/pqvcs-cli-runtime/src/json.rs",
+                "crates/pqvcs-cli/src/cli/metadata.rs",
+                "crates/pqvcs-cli-proof/src/commands/proof_create.rs",
+                "crates/pqvcs-cli-proof/src/commands/proof_protect.rs",
+                "crates/pqvcs-cli-mutate/src/commands/restore.rs",
+                "crates/pqvcs-cli-inspect/src/commands/version.rs",
+                "crates/pqvcs-kernel/src/git.rs",
+                "crates/pqvcs-cli-git/src/git/drift.rs",
+            ):
+                dst = fake_repo / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(site_audit.REPO_ROOT / rel, dst)
+
+            # Place a stub config.rs without ConfigKey::as_str and put ConfigKey::as_str
+            # in a nested submodule under crates/pqvcs-cli-inspect/src/commands/config/.
+            config_rs = fake_repo / "crates/pqvcs-cli-inspect/src/commands/config.rs"
+            config_rs.parent.mkdir(parents=True, exist_ok=True)
+            config_rs.write_text("mod nested;\n", encoding="utf-8")
+            nested_rs = fake_repo / "crates/pqvcs-cli-inspect/src/commands/config/nested/storage.rs"
+            nested_rs.parent.mkdir(parents=True, exist_ok=True)
+            nested_rs.write_text(
+                'impl ConfigKey {\n'
+                '    pub(super) fn as_str(self) -> &\'static str {\n'
+                '        match self {\n'
+                '            Self::Format => "format",\n'
+                '            Self::Hash => "hash",\n'
+                '            Self::Profile => "profile",\n'
+                '            Self::GitProvenanceTrailers => "git_provenance_trailers",\n'
+                '        }\n'
+                '    }\n'
+                '}\n',
+                encoding="utf-8",
+            )
+
+            self.assertEqual(site_audit.audit_cli_sandbox_parity(site_copy, fake_repo), [])
+
+            fixtures_path = site_copy / "cli-fixtures.json"
+            fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
+            fixtures["config"]["json"]["data"]["unknown_key"] = True
+            fixtures_path.write_text(json.dumps(fixtures, indent=2), encoding="utf-8")
+            errors = site_audit.audit_cli_sandbox_parity(site_copy, fake_repo)
+            self.assertTrue(
+                any("fixture 'config'" in e and "unknown_key" in e for e in errors),
+                errors,
+            )
+
     def test_cli_sandbox_parity_reports_missing_rust_source_clearly(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
             errors = site_audit.audit_cli_sandbox_parity(site_copy, Path(tmp))
             self.assertTrue(any("proof_create.rs" in e and "proof-warrant" in e for e in errors), errors)
-            self.assertTrue(any("storage.rs" in e and "fixture 'config'" in e for e in errors), errors)
+            self.assertTrue(any("config.rs" in e and "config" in e for e in errors), errors)
 
     def test_rejects_404_missing_noindex_and_leaked_seo_tags(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            site_copy = self._copy_site_with_workbench(tmp)
+            site_copy = self._copy_site_with_prototypes(tmp)
             handler = site_copy / "handler.mjs"
             handler.write_text(
                 handler.read_text(encoding="utf-8").replace(
