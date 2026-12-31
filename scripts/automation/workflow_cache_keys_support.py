@@ -270,8 +270,8 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
                 found_cache_key_prefix_jobs.add(job_id)
                 test_case.assertEqual(
                     prefix_match.group(1),
-                    restore_keys[0],
-                    f"{job_id} CACHE_KEY_PREFIX must match its first restore-key",
+                    restore_keys[1] if job_id in STATIC_DRIFT_REFRESH_JOBS else restore_keys[0],
+                    f"{job_id} CACHE_KEY_PREFIX must match its pruner-scoped restore-key",
                 )
 
             save_match = re.search(
