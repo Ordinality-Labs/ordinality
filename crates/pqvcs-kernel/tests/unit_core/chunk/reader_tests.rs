@@ -183,3 +183,119 @@ fn file_reader_prefetches_bounded_batch_windows_while_prefix_reads_stay_lazy() {
     );
     assert_eq!(store.fetched_total.get(), 1);
 }
+
+#[test]
+fn open_file_from_encoded_prefix_then_drain_preserves_exact_bytes_without_rereads() {
+    struct CountingStore {
+        inner: MemoryStore,
+        single_gets: RefCell<Vec<ObjectId>>,
+        batches: RefCell<Vec<Vec<ObjectId>>>,
+    }
+
+    impl CountingStore {
+        fn new() -> Self {
+            Self {
+                inner: MemoryStore::new(HashAlgorithm::Sha384),
+                single_gets: RefCell::new(Vec::new()),
+                batches: RefCell::new(Vec::new()),
+            }
+        }
+
+        fn reset(&self) {
+            self.single_gets.borrow_mut().clear();
+            self.batches.borrow_mut().clear();
+        }
+    }
+
+    impl ObjectStore for CountingStore {
+        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+            self.inner.put(encoded)
+        }
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            self.single_gets.borrow_mut().push(id.clone());
+            self.inner.get(id)
+        }
+        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+            self.inner.contains(id)
+        }
+        fn get_batch(&self, ids: &[&ObjectId]) -> Result<Vec<Vec<u8>>, KernelError> {
+            self.batches
+                .borrow_mut()
+                .push(ids.iter().map(|id| (*id).clone()).collect());
+            self.inner.get_batch(ids)
+        }
+    }
+
+    let store = CountingStore::new();
+
+    // 1. Single-blob file larger than prefix: zero store reads after opening from encoded.
+    let blob_data = filler(20_000);
+    let blob_id = store_file(
+        &store.inner,
+        HashAlgorithm::Sha384,
+        &blob_data,
+        &ChunkerParams::default(),
+    )
+    .unwrap();
+    let blob_encoded = store.inner.get(&blob_id).unwrap();
+    store.reset();
+    let mut reader =
+        pqvcs_kernel::chunk::open_file_from_encoded(&store, &blob_id, blob_encoded).unwrap();
+    let mut buf = reader.read_prefix(8_192).unwrap();
+    assert_eq!(buf, &blob_data[..8_192]);
+    reader.read_remaining_into(&mut buf).unwrap();
+    assert_eq!(buf, blob_data);
+    assert!(store.single_gets.borrow().is_empty());
+    assert!(store.batches.borrow().is_empty());
+
+    // 2. Multi-chunk file where prefix ends inside chunk 0: chunk 0 is read once and never duplicated.
+    let params = ChunkerParams {
+        min: 16 << 10,
+        avg: 32 << 10,
+        max: 64 << 10,
+        normalization: 1,
+    };
+    let large_data = filler(2 * MIB);
+    let large_id = store_file(&store.inner, HashAlgorithm::Sha384, &large_data, &params).unwrap();
+    let manifest = manifest_of(&store.inner, &large_id);
+    assert!(manifest.chunks.len() > 4);
+    assert!(manifest.chunks[0].1 > 8_192);
+
+    let manifest_encoded = store.inner.get(&large_id).unwrap();
+    store.reset();
+    let mut reader =
+        pqvcs_kernel::chunk::open_file_from_encoded(&store, &large_id, manifest_encoded).unwrap();
+    let mut buf = reader.read_prefix(8_192).unwrap();
+    assert_eq!(buf, &large_data[..8_192]);
+    assert_eq!(store.single_gets.borrow().len(), 1);
+    assert_eq!(store.single_gets.borrow()[0], manifest.chunks[0].0);
+    assert!(store.batches.borrow().is_empty());
+
+    reader.read_remaining_into(&mut buf).unwrap();
+    assert_eq!(buf, large_data);
+    assert_eq!(
+        store.single_gets.borrow().len(),
+        1,
+        "chunk 0 and manifest must not be re-fetched while draining"
+    );
+    let batched_count: usize = store.batches.borrow().iter().map(Vec::len).sum();
+    assert_eq!(batched_count, manifest.chunks.len() - 1);
+
+    // 3. Multi-chunk file where prefix spans into chunk 1: only chunks 0..2 fetched during prefix.
+    let prefix_len = (manifest.chunks[0].1 as usize) + 256;
+    let manifest_encoded = store.inner.get(&large_id).unwrap();
+    store.reset();
+    let mut reader =
+        pqvcs_kernel::chunk::open_file_from_encoded(&store, &large_id, manifest_encoded).unwrap();
+    let mut buf = reader.read_prefix(prefix_len).unwrap();
+    assert_eq!(buf, &large_data[..prefix_len]);
+    assert_eq!(store.single_gets.borrow().len(), 1);
+    assert_eq!(store.batches.borrow().len(), 1);
+    assert_eq!(store.batches.borrow()[0].len(), 1);
+
+    reader.read_remaining_into(&mut buf).unwrap();
+    assert_eq!(buf, large_data);
+    assert_eq!(store.single_gets.borrow().len(), 1);
+    let batched_count: usize = store.batches.borrow().iter().map(Vec::len).sum();
+    assert_eq!(batched_count, manifest.chunks.len() - 1);
+}
