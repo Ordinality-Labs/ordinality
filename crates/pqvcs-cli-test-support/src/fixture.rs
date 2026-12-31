@@ -32,25 +32,23 @@ use pqvcs_kernel::record::{
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::{device_entry_name, KeyStore};
 
+mod deferred;
+pub use deferred::DeferredBatch;
+
 use super::git::RepoTemplate;
 use super::{key_store, shared_keys, OrdHarness};
 
-static HIST_TEMPLATES: [OnceLock<RepoTemplate>; 4] = [
-    OnceLock::new(),
-    OnceLock::new(),
-    OnceLock::new(),
-    OnceLock::new(),
-];
+static HIST_TEMPLATES: [OnceLock<RepoTemplate>; 4] = [const { OnceLock::new() }; 4];
 
 fn hist_template(hash: HashAlgorithm, profile: Profile) -> &'static RepoTemplate {
-    let slot = match (hash, profile) {
-        (HashAlgorithm::Sha384, Profile::Default) => 0,
-        (HashAlgorithm::Sha384, Profile::Strict) => 1,
-        (HashAlgorithm::Sha512, Profile::Default) => 2,
-        (HashAlgorithm::Sha512, Profile::Strict) => 3,
+    let (slot, key) = match (hash, profile) {
+        (HashAlgorithm::Sha384, Profile::Default) => (0, "fixture-hist-sha384-default"),
+        (HashAlgorithm::Sha384, Profile::Strict) => (1, "fixture-hist-sha384-strict"),
+        (HashAlgorithm::Sha512, Profile::Default) => (2, "fixture-hist-sha512-default"),
+        (HashAlgorithm::Sha512, Profile::Strict) => (3, "fixture-hist-sha512-strict"),
     };
     HIST_TEMPLATES[slot].get_or_init(|| {
-        RepoTemplate::new("hist-template", |ord| {
+        RepoTemplate::cached(key, |ord| {
             Repo::init(&ord.work(), hash, profile).unwrap();
         })
     })
@@ -183,7 +181,7 @@ impl Hist {
         device: HistSigner,
     ) -> Self {
         let template = hist_template(hash, profile);
-        copy_dir_linking_objects(&template.ord().work().join(".ord"), &root.join(".ord"));
+        copy_dir_linking_objects(&template.work().join(".ord"), &root.join(".ord"));
         let repo = Repo::open(root, LockMode::Write).unwrap();
         Self::from_repo(root.to_path_buf(), repo, profile, device)
     }
@@ -254,7 +252,7 @@ impl Hist {
         self.repo = None;
     }
 
-    fn put_in(store: &impl ObjectStore, obj: &impl Canonical) -> ObjectId {
+    fn put_in(store: &(impl ObjectStore + ?Sized), obj: &impl Canonical) -> ObjectId {
         store.put(&obj.encode().unwrap()).unwrap()
     }
 
@@ -286,7 +284,7 @@ impl Hist {
         })
     }
 
-    fn tree_in(&self, store: &impl ObjectStore, items: &[(Vec<u8>, Item)]) -> ObjectId {
+    fn tree_in(&self, store: &(impl ObjectStore + ?Sized), items: &[(Vec<u8>, Item)]) -> ObjectId {
         let mut entries = Vec::new();
         for (name, item) in items {
             let (kind, target) = match item {
@@ -398,11 +396,11 @@ impl Hist {
     /// The init Operation, as `ord init` records it: a Change with no
     /// parents, the empty Tree and an empty description.
     pub fn init(&mut self) -> ObjectId {
-        let rev = self
+        let (view, rev) = self
             .repo()
             .with_store_batch(|batch| {
                 let tree = self.tree_in(batch, &[]);
-                Ok(Self::put_in(
+                let rev = Self::put_in(
                     batch,
                     &Change {
                         id: ChangeId::random().unwrap(),
@@ -412,10 +410,12 @@ impl Hist {
                         description: vec![],
                         time: 0,
                     },
-                ))
+                );
+                let view = View::new(rev.clone(), vec![]).unwrap();
+                Self::put_in(batch, &view);
+                Ok((view, rev))
             })
             .unwrap();
-        let view = View::new(rev.clone(), vec![]).unwrap();
         self.record(None, op_type::INIT, &view, &[rev], None)
             .unwrap()
     }
@@ -430,6 +430,35 @@ impl Hist {
         op
     }
 
+    fn save_changes(
+        batch: &(impl ObjectStore + ?Sized),
+        view: &View,
+        current: Change,
+        message: Vec<u8>,
+    ) -> (ObjectId, ObjectId) {
+        let tree = current.tree.clone();
+        let described = Self::put_in(
+            batch,
+            &Change {
+                predecessors: vec![view.working_copy.clone()],
+                description: message,
+                ..current
+            },
+        );
+        let next = Self::put_in(
+            batch,
+            &Change {
+                id: ChangeId::random().unwrap(),
+                parents: vec![described.clone()],
+                predecessors: vec![],
+                tree,
+                description: vec![],
+                time: 0,
+            },
+        );
+        (described, next)
+    }
+
     /// Scans the working copy, records a snapshot if changed, and saves the
     /// current working-copy change with `message`, matching `ord save -m`
     /// in-process (without Git export).
@@ -441,36 +470,19 @@ impl Hist {
         }
         let view = self.view();
         let current: Change = self.get(&view.working_copy);
-        let tree = current.tree.clone();
-        let (described, next) = self
+        let (next_view, described, next) = self
             .repo()
             .with_store_batch(|batch| {
-                let described = Self::put_in(
-                    batch,
-                    &Change {
-                        predecessors: vec![view.working_copy.clone()],
-                        description: message.as_bytes().to_vec(),
-                        ..current
-                    },
-                );
-                let next = Self::put_in(
-                    batch,
-                    &Change {
-                        id: ChangeId::random().unwrap(),
-                        parents: vec![described.clone()],
-                        predecessors: vec![],
-                        tree,
-                        description: vec![],
-                        time: 0,
-                    },
-                );
-                Ok((described, next))
+                let (described, next) =
+                    Self::save_changes(batch, &view, current, message.as_bytes().to_vec());
+                let mut branches = view.branches().to_vec();
+                branches.retain(|(name, _)| name.as_slice() != b"main");
+                branches.push((b"main".to_vec(), described.clone()));
+                let next_view = View::new(next.clone(), branches).unwrap();
+                Self::put_in(batch, &next_view);
+                Ok((next_view, described, next))
             })
             .unwrap();
-        let mut branches = view.branches().to_vec();
-        branches.retain(|(name, _)| name.as_slice() != b"main");
-        branches.push((b"main".to_vec(), described.clone()));
-        let next_view = View::new(next.clone(), branches).unwrap();
         self.record(None, op_type::SAVE, &next_view, &[described, next], None)
             .unwrap()
     }
@@ -479,11 +491,10 @@ impl Hist {
     fn amend(&self, items: &[(Vec<u8>, Item)]) -> (View, ObjectId) {
         let view = self.view();
         let current: Change = self.get(&view.working_copy);
-        let rev = self
-            .repo()
+        self.repo()
             .with_store_batch(|batch| {
                 let tree = self.tree_in(batch, items);
-                Ok(Self::put_in(
+                let rev = Self::put_in(
                     batch,
                     &Change {
                         predecessors: vec![view.working_copy.clone()],
@@ -491,10 +502,12 @@ impl Hist {
                         time: SystemClock.now(),
                         ..current
                     },
-                ))
+                );
+                let next_view = Self::with_wc(&view, rev.clone());
+                Self::put_in(batch, &next_view);
+                Ok((next_view, rev))
             })
-            .unwrap();
-        (Self::with_wc(&view, rev.clone()), rev)
+            .unwrap()
     }
 
     /// A snapshot (or, with `t`, a restore) giving the Tree of `items`.
@@ -516,33 +529,16 @@ impl Hist {
     pub fn save(&mut self, message: &[u8]) -> ObjectId {
         let view = self.view();
         let current: Change = self.get(&view.working_copy);
-        let tree = current.tree.clone();
-        let (described, next) = self
+        let (view, described, next) = self
             .repo()
             .with_store_batch(|batch| {
-                let described = Self::put_in(
-                    batch,
-                    &Change {
-                        predecessors: vec![view.working_copy.clone()],
-                        description: message.to_vec(),
-                        ..current
-                    },
-                );
-                let next = Self::put_in(
-                    batch,
-                    &Change {
-                        id: ChangeId::random().unwrap(),
-                        parents: vec![described.clone()],
-                        predecessors: vec![],
-                        tree,
-                        description: vec![],
-                        time: 0,
-                    },
-                );
-                Ok((described, next))
+                let (described, next) = Self::save_changes(batch, &view, current, message.to_vec());
+                let next_view =
+                    View::new(next.clone(), vec![(b"main".to_vec(), described.clone())]).unwrap();
+                Self::put_in(batch, &next_view);
+                Ok((next_view, described, next))
             })
             .unwrap();
-        let view = View::new(next.clone(), vec![(b"main".to_vec(), described.clone())]).unwrap();
         self.record(None, op_type::SAVE, &view, &[described, next], None)
             .unwrap()
     }
@@ -730,86 +726,10 @@ fn crc32c(bytes: &[u8]) -> u32 {
     !crc
 }
 
-/// Copies a directory tree.
-pub fn copy_dir(from: &Path, to: &Path) {
-    fs::create_dir_all(to).unwrap();
-    for entry in fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let target = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_dir(&entry.path(), &target);
-        } else {
-            fs::copy(entry.path(), &target).unwrap();
-        }
-    }
-}
+mod copy;
 
-/// Copies a directory tree, hardlinking immutable object files inside
-/// `.ord/objects` and `.git/objects` (falling back to `fs::copy` if hardlinking
-/// fails, e.g. across filesystems or link-count limits) while copying all other
-/// files normally.
-pub fn copy_dir_linking_objects(from: &Path, to: &Path) {
-    let parent_is_repo_meta = from
-        .file_name()
-        .is_some_and(|name| name == ".ord" || name == ".git");
-    let link_files = from.file_name().is_some_and(|name| name == "objects")
-        && from
-            .parent()
-            .and_then(Path::file_name)
-            .is_some_and(|name| name == ".ord" || name == ".git");
-    copy_dir_linking_objects_inner(from, to, parent_is_repo_meta, link_files);
-}
-
-fn copy_dir_linking_objects_inner(
-    from: &Path,
-    to: &Path,
-    parent_is_repo_meta: bool,
-    link_files: bool,
-) {
-    fs::create_dir_all(to).unwrap();
-    for entry in fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let name = entry.file_name();
-        let src = entry.path();
-        let target = to.join(&name);
-        if entry.file_type().unwrap().is_dir() {
-            let next_link = link_files || (parent_is_repo_meta && name == "objects");
-            let next_meta = !next_link && (name == ".ord" || name == ".git");
-            copy_dir_linking_objects_inner(&src, &target, next_meta, next_link);
-        } else if link_files {
-            if fs::hard_link(&src, &target).is_err() {
-                fs::copy(&src, &target).unwrap();
-            }
-        } else {
-            fs::copy(&src, &target).unwrap();
-            make_writable(&target);
-        }
-    }
-}
-
-fn make_writable(path: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = fs::metadata(path) {
-            let mode = meta.permissions().mode();
-            if mode & 0o200 == 0 {
-                let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode | 0o200));
-            }
-        }
-    }
-    #[cfg(windows)]
-    {
-        if let Ok(meta) = fs::metadata(path) {
-            let mut perms = meta.permissions();
-            if perms.readonly() {
-                #[allow(clippy::permissions_set_readonly_false)]
-                perms.set_readonly(false);
-                let _ = fs::set_permissions(path, perms);
-            }
-        }
-    }
-}
+pub(crate) use self::copy::copy_dir_linking_objects_writable;
+pub use self::copy::{copy_dir, copy_dir_linking_objects};
 
 pub use crate::fixture_built::{Built, By};
 pub use crate::fixture_snapshot::{

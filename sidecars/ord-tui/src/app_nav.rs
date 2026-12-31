@@ -1,7 +1,5 @@
 //! Filtering, selection navigation, jumping, and pane-scrolling helpers for [`App`].
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-
 use crate::app::{App, PaneFocus, Tab, TabLoadState};
 use crate::model::{
     AgentRunSummary, DiffFile, EvologEntry, LogRevision, OpEntry, ResolveConflict, StatusChange,
@@ -242,66 +240,30 @@ impl App {
     }
 
     pub(crate) fn clamp_selection(&mut self, tab: Tab) {
-        let len = self.active_list_len(tab);
-        let max_idx = len.saturating_sub(1);
-        match tab {
-            Tab::Status => {
-                if self.status_selected > max_idx {
-                    self.status_selected = max_idx;
-                }
-            }
-            Tab::Log => {
-                if self.log_selected > max_idx {
-                    self.log_selected = max_idx;
-                }
-            }
-            Tab::Diff => {
-                if self.diff_selected > max_idx {
-                    self.diff_selected = max_idx;
-                }
-            }
-            Tab::Blame => {
-                if self.blame_file_selected > max_idx {
-                    self.blame_file_selected = max_idx;
-                }
-            }
-            Tab::Evolog => {
-                if self.evolog_selected > max_idx {
-                    self.evolog_selected = max_idx;
-                }
-            }
-            Tab::Conflicts => {
-                if self.conflict_selected > max_idx {
-                    self.conflict_selected = max_idx;
-                }
-            }
-            Tab::Agents => {
-                if self.agent_selected > max_idx {
-                    self.agent_selected = max_idx;
-                }
-            }
-            Tab::ProofAndWaves => {}
-            Tab::PullRequests => {
-                if self.pr_selected > max_idx {
-                    self.pr_selected = max_idx;
-                }
-            }
-            Tab::Workspaces => {
-                if self.workspace_selected > max_idx {
-                    self.workspace_selected = max_idx;
-                }
-            }
-            Tab::Oplog => {
-                if self.oplog_selected > max_idx {
-                    self.oplog_selected = max_idx;
-                }
-            }
+        let max_idx = self.active_list_len(tab).saturating_sub(1);
+        let slot = match tab {
+            Tab::Status => &mut self.status_selected,
+            Tab::Log => &mut self.log_selected,
+            Tab::Diff => &mut self.diff_selected,
+            Tab::Blame => &mut self.blame_file_selected,
+            Tab::Evolog => &mut self.evolog_selected,
+            Tab::Conflicts => &mut self.conflict_selected,
+            Tab::Agents => &mut self.agent_selected,
+            Tab::ProofAndWaves => return,
+            Tab::PullRequests => &mut self.pr_selected,
+            Tab::Workspaces => &mut self.workspace_selected,
+            Tab::Oplog => &mut self.oplog_selected,
+        };
+        if *slot > max_idx {
+            *slot = max_idx;
+            self.clear_cached_pane_scroll_bounds();
         }
     }
 
     pub(crate) fn on_filter_changed(&mut self) {
         let tab = self.active_tab;
         self.clamp_selection(tab);
+        self.clear_cached_pane_scroll_bounds();
         self.mouse.list_scroll_offsets[tab.index()].set(0);
         match tab {
             Tab::Log => self.log_scroll = 0,
@@ -329,6 +291,7 @@ impl App {
             }
             _ => {}
         }
+        self.refresh_pane_search_on_content_change(tab);
     }
 
     fn is_focused_on_detail(&self) -> bool {
@@ -357,16 +320,19 @@ impl App {
         }
     }
 
-    fn detail_scroll_mut(&mut self) -> Option<&mut u16> {
-        let pane = if self.active_tab == Tab::ProofAndWaves {
+    fn detail_pane(&self) -> PaneFocus {
+        if self.active_tab == Tab::ProofAndWaves {
             self.focused_pane
         } else {
             PaneFocus::Right
-        };
-        self.pane_scroll_mut(pane)
+        }
     }
 
-    fn detail_content_lines(&self, pane: PaneFocus) -> usize {
+    fn detail_scroll_mut(&mut self) -> Option<&mut u16> {
+        self.pane_scroll_mut(self.detail_pane())
+    }
+
+    pub(crate) fn detail_content_lines(&self, pane: PaneFocus) -> usize {
         match (self.active_tab, pane) {
             (Tab::Status, _) => {
                 let mut count = 4;
@@ -506,10 +472,13 @@ impl App {
     }
 
     fn max_detail_scroll(&self) -> u16 {
-        self.max_pane_scroll(self.focused_pane)
+        self.max_pane_scroll(self.detail_pane())
     }
 
     pub(crate) fn max_pane_scroll(&self, pane: PaneFocus) -> u16 {
+        if let Some(cached) = self.cached_pane_max_scroll(pane) {
+            return cached;
+        }
         let total = self.detail_content_lines(pane);
         let viewport = usize::from(self.viewport_height.get().max(1));
         u16::try_from(total.saturating_sub(viewport)).unwrap_or(u16::MAX)
@@ -556,11 +525,17 @@ impl App {
         let next = target.min(len - 1);
 
         match tab {
-            Tab::Status => self.status_selected = next,
+            Tab::Status => {
+                if next != self.status_selected {
+                    self.status_selected = next;
+                    self.clear_cached_pane_scroll_bounds();
+                }
+            }
             Tab::Log => {
                 if next != self.log_selected {
                     self.log_selected = next;
                     self.log_scroll = 0;
+                    self.clear_cached_pane_scroll_bounds();
                 }
             }
             Tab::Diff => {
@@ -569,12 +544,14 @@ impl App {
                     self.diff_scroll = 0;
                     self.diff_hscroll = 0;
                     self.diff_focused_hunk = 0;
+                    self.clear_cached_pane_scroll_bounds();
                 }
             }
             Tab::Blame => {
                 if next != self.blame_file_selected {
                     self.blame_file_selected = next;
                     self.blame_hscroll = 0;
+                    self.clear_cached_pane_scroll_bounds();
                     if let Some(path) = self.selected_blame_file().map(str::to_owned) {
                         self.schedule_blame_debounce(path);
                     }
@@ -585,6 +562,7 @@ impl App {
                 if next != self.conflict_selected {
                     self.conflict_selected = next;
                     self.conflict_scroll = 0;
+                    self.clear_cached_pane_scroll_bounds();
                     self.schedule_conflict_preview_debounce();
                 }
             }
@@ -592,6 +570,7 @@ impl App {
                 if next != self.agent_selected {
                     self.agent_selected = next;
                     self.agent_scroll = 0;
+                    self.clear_cached_pane_scroll_bounds();
                     self.schedule_agent_detail_debounce();
                 }
             }
@@ -600,6 +579,7 @@ impl App {
                 if next != self.pr_selected {
                     self.pr_selected = next;
                     self.pr_scroll = 0;
+                    self.clear_cached_pane_scroll_bounds();
                 }
             }
             Tab::Workspaces => {
@@ -607,6 +587,7 @@ impl App {
                     self.workspace_selected = next;
                     if self.watch_filter_selected {
                         self.watch_scroll = 0;
+                        self.clear_cached_pane_scroll_bounds();
                     }
                 }
             }
@@ -614,10 +595,12 @@ impl App {
                 if next != self.oplog_selected {
                     self.oplog_selected = next;
                     self.oplog_scroll = 0;
+                    self.clear_cached_pane_scroll_bounds();
                     self.schedule_oplog_detail_debounce();
                 }
             }
         }
+        self.refresh_pane_search_on_content_change(tab);
     }
 
     pub(crate) fn move_down(&mut self) {
@@ -633,8 +616,10 @@ impl App {
 
     pub(crate) fn move_up(&mut self) {
         if self.is_focused_on_detail() {
+            let cached_max = self.cached_pane_max_scroll(self.focused_pane);
             if let Some(scroll) = self.focused_scroll_mut() {
-                *scroll = scroll.saturating_sub(1);
+                let clamped = cached_max.map_or(*scroll, |max| (*scroll).min(max));
+                *scroll = clamped.saturating_sub(1);
             }
         } else {
             self.move_list_by(-1);
@@ -685,8 +670,10 @@ impl App {
         let step = self.half_page_step();
         if self.is_focused_on_detail() {
             let delta = step.min(usize::from(u16::MAX)) as u16;
+            let cached_max = self.cached_pane_max_scroll(self.focused_pane);
             if let Some(scroll) = self.focused_scroll_mut() {
-                *scroll = scroll.saturating_sub(delta);
+                let clamped = cached_max.map_or(*scroll, |max| (*scroll).min(max));
+                *scroll = clamped.saturating_sub(delta);
             }
         } else {
             self.move_list_by(-(step as isize));
@@ -701,34 +688,10 @@ impl App {
     }
 
     pub(crate) fn scroll_detail_up(&mut self, lines: u16) {
+        let cached_max = self.cached_pane_max_scroll(self.detail_pane());
         if let Some(scroll) = self.detail_scroll_mut() {
-            *scroll = scroll.saturating_sub(lines);
-        }
-    }
-
-    pub(crate) fn handle_filter_key(&mut self, key: KeyEvent) {
-        match key.code {
-            KeyCode::Enter => {
-                self.filter_editing = false;
-            }
-            KeyCode::Esc => {
-                self.tab_filters[self.active_tab.index()].clear();
-                self.filter_editing = false;
-                self.on_filter_changed();
-            }
-            KeyCode::Backspace => {
-                self.tab_filters[self.active_tab.index()].pop();
-                self.on_filter_changed();
-            }
-            KeyCode::Char(c)
-                if !key
-                    .modifiers
-                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-            {
-                self.tab_filters[self.active_tab.index()].push(c);
-                self.on_filter_changed();
-            }
-            _ => {}
+            let clamped = cached_max.map_or(*scroll, |max| (*scroll).min(max));
+            *scroll = clamped.saturating_sub(lines);
         }
     }
 
@@ -740,6 +703,7 @@ impl App {
                     let label = format!("working copy: {path}");
                     self.active_tab = Tab::Diff;
                     self.focused_pane = PaneFocus::Left;
+                    self.clear_cached_pane_scroll_bounds();
                     self.request_diff(None, Some(path), label);
                 }
             }
@@ -749,6 +713,7 @@ impl App {
                     let label = format!("revision {}", crate::model::short_id(&rev_id, 12));
                     self.active_tab = Tab::Diff;
                     self.focused_pane = PaneFocus::Left;
+                    self.clear_cached_pane_scroll_bounds();
                     self.request_diff(Some(rev_id), None, label);
                 }
             }
@@ -767,6 +732,7 @@ impl App {
             let path = change.path.clone();
             self.active_tab = Tab::Blame;
             self.focused_pane = PaneFocus::Left;
+            self.clear_cached_pane_scroll_bounds();
             self.request_blame(&path);
             if matches!(
                 self.tab_states[Tab::Blame.index()],
@@ -793,6 +759,7 @@ impl App {
             let rev_id = rev.revision.clone();
             self.active_tab = Tab::Evolog;
             self.focused_pane = PaneFocus::Left;
+            self.clear_cached_pane_scroll_bounds();
             self.request_evolog(&rev_id);
         }
     }
