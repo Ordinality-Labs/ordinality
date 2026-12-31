@@ -706,3 +706,87 @@ fn from_entries_in_matches_from_tree_with_zero_tree_decodes() {
     assert!(!gets.contains(&sym_tree));
     assert_eq!(gets.len(), 2, "must read only the two .gitattributes blobs");
 }
+
+#[test]
+fn ignorecase_folds_directory_keys_and_delegated_scopes() {
+    use pqvcs_cli_git::git::convert::{snapshot_for_attrs, FilterReusePolicy};
+
+    let cfg = config(AutoCrlf::False, Eol::Native);
+
+    let mut attrs = Attributes::new(true);
+    attrs.add_file(b"Sub", b"*.txt text eol=lf\n*.id ident\n");
+    attrs.add_file(b"SUB", b"*.dat crlf=input\n");
+    attrs.add_file(b"Assets/Deep", b"*.bin filter=custom -text\n");
+    let snapshot = snapshot_for_attrs(&attrs, &BTreeMap::new());
+    let policy = FilterReusePolicy::new(&cfg, &snapshot, None);
+
+    let sub_txt = attrs.for_path(b"sub/file.txt").unwrap();
+    assert_eq!(sub_txt.text, Text::Set);
+    assert_eq!(sub_txt.eol, Some(Eol::Lf));
+    assert_eq!(
+        attrs.for_path(b"SUB/nested/file.txt").unwrap().text,
+        Text::Set
+    );
+    assert_eq!(
+        attrs.for_path(b"sub/file.dat").unwrap().crlf,
+        Some(CrlfAttr::Input)
+    );
+    let bin = attrs.for_path(b"assets/deep/blob.bin").unwrap();
+    assert_eq!(bin.filter.as_deref(), Some(b"custom".as_slice()));
+    assert_eq!(bin.text, Text::Unset);
+    assert_eq!(
+        attrs.for_path(b"other/file.txt").unwrap().text,
+        Text::Unspecified
+    );
+
+    for dir in [b"sub".as_slice(), b"SUB/nested", b"assets", b"ASSETS/DEEP"] {
+        assert!(attrs.has_delegated_rules_in_subtree(dir));
+    }
+    for dir in [b"other".as_slice(), b"sub2", b"assets_extra"] {
+        assert!(!attrs.has_delegated_rules_in_subtree(dir));
+    }
+
+    for dir in [
+        b"sub".as_slice(),
+        b"SUB/nested",
+        b"assets/deep",
+        b"ASSETS/DEEP/x",
+    ] {
+        assert!(attrs.has_delegated_rules_for_dir(dir));
+    }
+    for dir in [b"".as_slice(), b"assets", b"other", b"sub2"] {
+        assert!(!attrs.has_delegated_rules_for_dir(dir));
+    }
+
+    for dir in [b"assets".as_slice(), b"ASSETS/DEEP", b"assets/deep/leaf"] {
+        assert!(attrs.has_opaque_delegated_rules_in_subtree(dir, &cfg));
+        assert!(attrs.has_non_reusable_delegated_rules_in_subtree(dir, &policy));
+    }
+    for dir in [b"sub".as_slice(), b"other", b"assets2"] {
+        assert!(!attrs.has_opaque_delegated_rules_in_subtree(dir, &cfg));
+        assert!(!attrs.has_non_reusable_delegated_rules_in_subtree(dir, &policy));
+    }
+    assert!(attrs.has_non_reusable_delegated_rules_for_dir(b"assets/deep", &policy));
+    assert!(attrs.has_non_reusable_delegated_rules_for_dir(b"ASSETS/DEEP/leaf", &policy));
+    assert!(!attrs.has_non_reusable_delegated_rules_for_dir(b"assets", &policy));
+    assert!(!attrs.has_non_reusable_delegated_rules_for_dir(b"sub", &policy));
+
+    // Case-sensitive mode (ignore_case = false) must stay exact.
+    let mut cs = Attributes::new(false);
+    cs.add_file(b"Sub", b"*.txt text\n*.bin filter=custom\n");
+    assert_eq!(
+        cs.for_path(b"sub/file.txt").unwrap().text,
+        Text::Unspecified
+    );
+    assert_eq!(cs.for_path(b"Sub/file.txt").unwrap().text, Text::Set);
+    assert!(!cs.has_delegated_rules_in_subtree(b"sub"));
+    assert!(cs.has_delegated_rules_in_subtree(b"Sub"));
+    assert!(!cs.has_delegated_rules_for_dir(b"sub"));
+    assert!(cs.has_delegated_rules_for_dir(b"Sub"));
+    assert!(!cs.has_opaque_delegated_rules_in_subtree(b"sub", &cfg));
+    assert!(cs.has_opaque_delegated_rules_in_subtree(b"Sub", &cfg));
+    assert!(!cs.has_non_reusable_delegated_rules_in_subtree(b"sub", &policy));
+    assert!(cs.has_non_reusable_delegated_rules_in_subtree(b"Sub", &policy));
+    assert!(!cs.has_non_reusable_delegated_rules_for_dir(b"sub", &policy));
+    assert!(cs.has_non_reusable_delegated_rules_for_dir(b"Sub", &policy));
+}
