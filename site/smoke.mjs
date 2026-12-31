@@ -46,11 +46,16 @@ assert.ok(redirects && typeof redirects === 'object', 'Worker bundle must export
 const origin = 'https://ordinality.dev';
 const IMMUTABLE_CC = 'public, max-age=31536000, immutable';
 const STRONG_ETAG_RE = /^"[0-9a-f]{16}"$/;
+const ISO_LASTMOD_RE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?$/;
 
 assert.ok(Object.hasOwn(routes, '/'), 'Worker routes manifest must include /.');
 assert.ok(Object.hasOwn(routes, '/workbench/'), 'Worker routes manifest must include /workbench/.');
 assert.ok(Object.hasOwn(routes, '/assets/control-states.css'), 'Worker routes manifest must include /assets/control-states.css.');
 assert.ok(Object.hasOwn(routes, '/404.html'), 'Worker routes manifest must include /404.html.');
+assert.ok(Object.hasOwn(routes, '/robots.txt'), 'Worker routes manifest must include /robots.txt.');
+assert.ok(Object.hasOwn(routes, '/sitemap.xml'), 'Worker routes manifest must include /sitemap.xml.');
+assert.ok(Object.hasOwn(routes, '/llms.txt'), 'Worker routes manifest must include /llms.txt.');
+assert.ok(Object.hasOwn(routes, '/llms-full.txt'), 'Worker routes manifest must include /llms-full.txt.');
 
 for (const bundledWorkbenchPath of [
   '/workbench/workbench-core.css',
@@ -151,8 +156,8 @@ function assertSecurityHeaders(res, label, { expectHsts = true } = {}) {
   );
   assert.equal(
     res.headers.get('Referrer-Policy'),
-    'no-referrer',
-    `${label}: expected Referrer-Policy: no-referrer`
+    'strict-origin-when-cross-origin',
+    `${label}: expected Referrer-Policy: strict-origin-when-cross-origin`
   );
   assert.equal(
     res.headers.get('Strict-Transport-Security'),
@@ -374,6 +379,23 @@ for (const [path, expectedType] of expectedRoutes) {
       );
     }
     assert.ok(!xml.includes('404'), 'GET /sitemap.xml: must not include 404 route');
+    const urls = [...xml.matchAll(/<url>([\s\S]*?)<\/url>/g)];
+    assert.ok(urls.length >= 6, `GET /sitemap.xml: expected at least 6 <url> entries, got ${urls.length}`);
+    for (const [, entry] of urls) {
+      const lastmodMatch = entry.match(/<lastmod>([^<]+)<\/lastmod>/);
+      assert.ok(lastmodMatch, `GET /sitemap.xml: missing <lastmod> in ${entry}`);
+      assert.match(
+        lastmodMatch[1],
+        ISO_LASTMOD_RE,
+        `GET /sitemap.xml: invalid <lastmod> value ${lastmodMatch[1]}`
+      );
+    }
+  } else if (path === '/llms.txt' || path === '/llms-full.txt') {
+    const text = new TextDecoder().decode(bytes);
+    assert.match(text, /^# Ordinality\b/, `GET ${path}: missing # Ordinality heading`);
+    assert.ok(!text.includes('/404.html'), `GET ${path}: must not include /404.html`);
+    assert.ok(!/\{\{\w+\}\}/.test(text), `GET ${path}: unresolved template placeholder found`);
+    assert.ok(text.includes(`${origin}/try/`), `GET ${path}: missing /try/ link`);
   }
 
   const headRes = await worker.fetch(new Request(`${origin}${path}`, { method: 'HEAD' }), assetsEnv);
