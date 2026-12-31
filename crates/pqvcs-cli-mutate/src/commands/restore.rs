@@ -33,6 +33,7 @@ use crate::json;
 use crate::ops::{OpIndex, PendingOp};
 use crate::repo::{LockMode, Repo};
 use crate::revset;
+use crate::term::Style;
 use crate::wc::checkout::{self, CheckoutReport, CheckoutTx};
 use crate::wc::scan::scan_revision_with_store_and_context;
 use crate::wc::tree::{TreeCache, TreeStats, TreeStatsIndex};
@@ -349,7 +350,7 @@ fn restore_with_terminal_and_input(
                 source: Box::new(source),
             });
     }
-    let text = render_restore(&plan.resolved_paths, &report);
+    let text = render_restore(&plan.resolved_paths, &report, ctx.presentation().style());
     write_stdout(ctx, &text)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
@@ -565,37 +566,45 @@ fn plan_restore_hunks(
     })
 }
 
-fn render_restore(paths: &[Vec<u8>], report: &CheckoutReport) -> String {
+fn render_restore(paths: &[Vec<u8>], report: &CheckoutReport, style: Style) -> String {
     let mut out = String::new();
     if paths.is_empty() {
-        out.push_str("restored all paths\n");
+        out.push_str(&format!("{} all paths\n", style.ok("restored")));
     } else {
         for path in paths {
             if path.is_empty() {
-                out.push_str("restored .\n");
+                out.push_str(&format!("{} {}\n", style.ok("restored"), style.path(".")));
             } else {
-                out.push_str("restored ");
-                out.push_str(&escape(path));
-                out.push('\n');
+                out.push_str(&format!(
+                    "{} {}\n",
+                    style.ok("restored"),
+                    style.path(&escape(path)),
+                ));
             }
         }
     }
     for rescue in &report.rescues {
         let change: String = rescue.change.render().chars().take(8).collect();
         out.push_str(&format!(
-            "rescued {} files into {change}\n",
-            rescue.paths.len()
+            "{} {} files into {}\n",
+            style.warning("rescued"),
+            rescue.paths.len(),
+            style.change_id_unique(&change),
         ));
     }
     for path in &report.unmaterialized {
-        out.push_str("unmaterialized ");
-        out.push_str(&escape(path));
-        out.push('\n');
+        out.push_str(&format!(
+            "{} {}\n",
+            style.warning("unmaterialized"),
+            style.path(&escape(path)),
+        ));
     }
     for path in &report.pending {
-        out.push_str("pending ");
-        out.push_str(&escape(path));
-        out.push('\n');
+        out.push_str(&format!(
+            "{} {}\n",
+            style.dim("pending"),
+            style.path(&escape(path)),
+        ));
     }
     out
 }
@@ -663,3 +672,6 @@ impl clap::FromArgMatches for RestoreArgs {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;
