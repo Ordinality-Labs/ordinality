@@ -487,7 +487,9 @@ pub use ancestors::{
 };
 mod date;
 pub use date::{parse_date_spec, DateBound, DateSpec};
+pub use parity::resolve_immutable_heads_with_cached;
 mod stream;
+mod stream_planner;
 pub use stream::{
     make_topo_key, plan_log_stream, LazyRevsetStream, LogStreamPlan, StreamStep, TopoKey,
 };
@@ -626,23 +628,18 @@ pub fn resolve_set_with_cached(
     let mut seen = BTreeSet::new();
     let ast = parse_revset_with_aliases(expr, view, &remotes, &aliases, &mut seen, 0)?;
     let revset_prefs = RevsetPrefs::load_if_needed(repo.dir(), &ast)?;
-    let mut eval = Evaluator {
+    let mut eval = Evaluator::new(
+        repo,
         store,
-        hash: repo.config().hash,
-        folding: repo.config().name_folding(),
-        workspace_name: repo.workspace_name().as_bytes(),
         idx,
         view,
-        remotes: &remotes,
+        &remotes,
         ctx,
-        aliases: &aliases,
+        &aliases,
         revset_prefs,
-        config_depth: 0,
-        all_cache: None,
-        changes: cache,
-        children_cache: None,
-        now_ms: SystemClock.now(),
-    };
+        cache,
+        SystemClock.now(),
+    );
     eval.eval(&ast)
 }
 
@@ -694,23 +691,18 @@ pub fn resolve_log_set_cached(
         other => other,
     };
     let revset_prefs = RevsetPrefs::load_if_needed(repo.dir(), &effective)?;
-    let mut eval = Evaluator {
+    let mut eval = Evaluator::new(
+        repo,
         store,
-        hash: repo.config().hash,
-        folding: repo.config().name_folding(),
-        workspace_name: repo.workspace_name().as_bytes(),
         idx,
-        view: view.as_ref(),
-        remotes: &remotes,
+        view.as_ref(),
+        &remotes,
         ctx,
         aliases,
         revset_prefs,
-        config_depth: 0,
-        all_cache: None,
-        changes: cache,
-        children_cache: None,
-        now_ms: SystemClock.now(),
-    };
+        cache,
+        SystemClock.now(),
+    );
     eval.eval(&effective)
 }
 
@@ -1440,6 +1432,7 @@ fn find_diff_tilde(word: &str) -> Option<usize> {
 }
 
 struct Evaluator<'a, C: RevsetContext> {
+    repo: &'a Repo,
     store: &'a dyn ObjectStore,
     hash: HashAlgorithm,
     folding: crate::wc::portable::NameFolding,
@@ -1454,6 +1447,7 @@ struct Evaluator<'a, C: RevsetContext> {
     all_cache: Option<HashSet<ObjectId>>,
     changes: &'a mut HashMap<ObjectId, Change>,
     children_cache: Option<HashMap<ObjectId, Vec<ObjectId>>>,
+    commit_graph: Option<pqvcs_cli_core::commit_graph::CommitGraphCache>,
     now_ms: u64,
 }
 
@@ -1797,21 +1791,7 @@ impl<C: RevsetContext> Evaluator<'_, C> {
                 Ok(matched)
             }
             RevsetExpr::Range { from, to } => {
-                let upper = match to {
-                    Some(sub) => {
-                        let roots = self.eval(sub)?;
-                        ancestors_of_cached(self.store, roots, self.changes)?
-                    }
-                    None => self.all()?,
-                };
-                let lower = match from {
-                    Some(sub) => {
-                        let roots = self.eval(sub)?;
-                        ancestors_of_cached(self.store, roots, self.changes)?
-                    }
-                    None => HashSet::new(),
-                };
-                Ok(upper.into_iter().filter(|id| !lower.contains(id)).collect())
+                parity::eval_range(self, from.as_deref(), to.as_deref())
             }
             RevsetExpr::DagRange { from, to } => {
                 parity::eval_dag_range(self, from.as_deref(), to.as_deref())
@@ -1856,3 +1836,5 @@ impl<C: RevsetContext> Evaluator<'_, C> {
 mod ancestors_tests;
 #[cfg(test)]
 mod backend_tests;
+#[cfg(test)]
+mod stream_tests;

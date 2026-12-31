@@ -15,6 +15,9 @@
 //! [`Change`] objects.
 
 mod codec;
+mod reachability;
+#[cfg(test)]
+mod reachability_tests;
 #[cfg(test)]
 mod tests;
 
@@ -31,6 +34,7 @@ use crate::error::CliError;
 use crate::repo::Repo;
 
 pub use self::codec::COMMIT_GRAPH_CACHE_FILE;
+pub use self::reachability::AncestorFrontier;
 
 /// Compact node entry in [`CommitGraphCache`].
 #[derive(Debug, Clone, PartialEq, Eq)]
