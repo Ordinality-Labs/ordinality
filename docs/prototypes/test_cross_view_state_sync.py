@@ -125,8 +125,12 @@ def run_cross_view_e2e(screenshots_dir: Path | None = None) -> None:
             assert "REFUSED (EXIT 1)" in summary_sig, f"Expected REFUSED (EXIT 1), got: {summary_sig}"
             assert "SHA384_TREE_HASH_MISMATCH" in summary_sig
 
-            # CLI ord proof verify returns live REFUSED (EXIT 1)
-            proof_cli_out = _run_cli(page, "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp")
+            # CLI ord proof verify refuses without --trust-anchors, refuses warranted without --evaluation-time, and returns live REFUSED (EXIT 1) with flags
+            missing_anchor_out = _run_cli(page, "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp")
+            assert "REFUSED (EXIT 1)" in missing_anchor_out and "trust anchors are required" in missing_anchor_out
+            missing_time_out = _run_cli(page, "ord proof verify --trust-anchors .ord/signers .ord/proofs/pcc_8f2a9c41.ocp")
+            assert "REFUSED (EXIT 1)" in missing_time_out and "AcwNotYetValid" in missing_time_out
+            proof_cli_out = _run_cli(page, "ord proof verify --trust-anchors .ord/signers --evaluation-time 1797868330 .ord/proofs/pcc_8f2a9c41.ocp")
             assert "REFUSED (EXIT 1)" in proof_cli_out, f"Unexpected ord proof output: {proof_cli_out}"
             assert "SHA384_TREE_HASH_MISMATCH" in proof_cli_out
             assert_no_horizontal_overflow(page, "action-log-refused-with-cli", max_overflow_px=1)
@@ -159,14 +163,20 @@ def run_cross_view_e2e(screenshots_dir: Path | None = None) -> None:
                 page.locator("#summary-sig-status").text_content() or ""
             )
 
-            # 3. Targeted CLI undo: ord undo #4092 reverts #4092 only; ord undo --run 8f2a reverts #4091
+            # 3. Targeted CLI undo: ord undo #4092 reverts #4092 only; ord undo --run 8f2a requires confirmation / --yes
             undo_4092_out = _run_cli(page, "ord undo #4092")
             assert "#4092" in undo_4092_out, f"Expected #4092 in undo output: {undo_4092_out}"
             card_4092 = page.locator('#action-cards .action-card[data-id="4092"]')
             assert "(Reverted)" in (card_4092.locator(".card-kind-badge").text_content() or "")
             assert "(Reverted)" not in (page.locator("#card-4091-badge").text_content() or "")
 
-            undo_8f2a_out = _run_cli(page, "ord undo --run 8f2a")
+            undo_json_refusal = _run_cli(page, "ord undo --run 8f2a --json")
+            assert "NeedsYes" in undo_json_refusal, f"Expected NeedsYes refusal: {undo_json_refusal}"
+            undo_prompt_out = _run_cli(page, "ord undo --run 8f2a")
+            assert "Confirmation required" in undo_prompt_out, f"Expected confirmation prompt: {undo_prompt_out}"
+            assert "(Reverted)" not in (page.locator("#card-4091-badge").text_content() or "")
+
+            undo_8f2a_out = _run_cli(page, "ord undo --run 8f2a --yes")
             assert "#4091" in undo_8f2a_out, f"Expected #4091 in undo output: {undo_8f2a_out}"
             assert "(Reverted)" in (page.locator("#card-4091-badge").text_content() or "")
             assert page.locator("#confirm-undo-btn").is_disabled()

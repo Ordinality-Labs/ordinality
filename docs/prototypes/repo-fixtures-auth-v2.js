@@ -33,8 +33,8 @@
       warrantTag: 'Warrant #w-51',
       impactSummary: '2 files restored, #5102 preserved',
       dryRunMessage: 'Dry-run ready: 2 files restored (src/auth/oauth2.rs, src/auth/pkce.rs), #5102 preserved.',
-      confirmMessage: 'Executed: ord undo --run b41c (2 files restored, #5102 preserved)',
-      feedbackMessage: 'OK: Executed ord undo --run b41c (2 files restored, #5102 preserved)',
+      confirmMessage: 'Executed: ' + (global.OrdCliBuilders ? global.OrdCliBuilders.buildUndoRunCommand({ runId: 'b41c', yes: true }) : 'ord undo --run b41c --yes') + ' (2 files restored, #5102 preserved)',
+      feedbackMessage: 'OK: Executed ' + (global.OrdCliBuilders ? global.OrdCliBuilders.buildUndoRunCommand({ runId: 'b41c', yes: true }) : 'ord undo --run b41c --yes') + ' (2 files restored, #5102 preserved)',
       files: [
         { op: 'revert', label: 'src/auth/oauth2.rs', keep: false },
         { op: 'revert', label: 'src/auth/pkce.rs', keep: false },
@@ -60,7 +60,7 @@
           pccHash: 'sha384:5103e8a4...9c2b',
           sigStatus: 'Valid (Local Keyring)',
           verifiedAt: '2026-12-23T16:12:04Z',
-          cliCmd: 'ord proof verify .ord/proofs/5103.ocp --json',
+          cliCmd: global.OrdCliBuilders ? global.OrdCliBuilders.buildProofVerifyCommand({ path: '.ord/proofs/5103.ocp', warranted: true, json: true }) : 'ord proof verify --trust-anchors .ord/signers --evaluation-time 1766332330 .ord/proofs/5103.ocp --json',
           rootHash: '0x5103f0a1b8e24d91c770',
           parent: '#5102 (PKCE Verifier)'
         },
@@ -114,7 +114,7 @@
           pccHash: 'sha384:5102d8b4...1a7e',
           sigStatus: 'Valid (Local Keyring)',
           verifiedAt: '2026-12-23T16:04:19Z',
-          cliCmd: 'ord proof verify .ord/proofs/5102.ocp --json',
+          cliCmd: global.OrdCliBuilders ? global.OrdCliBuilders.buildProofVerifyCommand({ path: '.ord/proofs/5102.ocp', warranted: false, json: true }) : 'ord proof verify --trust-anchors .ord/signers .ord/proofs/5102.ocp --json',
           rootHash: '0x5102d8b4c1f90e33a412',
           parent: '#5101 (Branch Fork)'
         },
@@ -154,7 +154,7 @@
           pccHash: 'sha384:5101a2c9...4f01',
           sigStatus: 'Valid (Local Keyring)',
           verifiedAt: '2026-12-23T15:48:00Z',
-          cliCmd: 'ord proof verify .ord/proofs/5101.ocp --json',
+          cliCmd: global.OrdCliBuilders ? global.OrdCliBuilders.buildProofVerifyCommand({ path: '.ord/proofs/5101.ocp', warranted: false, json: true }) : 'ord proof verify --trust-anchors .ord/signers .ord/proofs/5101.ocp --json',
           rootHash: '0x5101a2c99d04e771b508',
           parent: 'Git HEAD (refs/heads/feat/auth-v2)'
         },
