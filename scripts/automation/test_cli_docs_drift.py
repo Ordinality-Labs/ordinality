@@ -700,6 +700,28 @@ Preferences: `core.editor`, `ui.color`, `agent.profile.<name>.<name|ttl>`, `alia
                     f"Expected missing `{sample_flag}` error for `ord {cmd}`, got: {errs}",
                 )
 
+    def test_plan_cli_docs_scope_routes_editor_and_helm_readmes(self) -> None:
+        expected_new_docs = (
+            "deploy/helm/ordinality-appliance/README.md",
+            "editors/vscode/README.md",
+            "editors/neovim/README.md",
+        )
+        coverage_rel_paths = {
+            p.relative_to(ROOT).as_posix() for p in coverage.EXTRA_CLI_DOCS
+        }
+        self.assertEqual(coverage_rel_paths, set(drift._EXTRA_CLI_DOC_REL_PATHS))
+        for rel in expected_new_docs:
+            with self.subTest(path=rel):
+                self.assertIn(rel, coverage_rel_paths)
+                self.assertIn(rel, drift._EXTRA_CLI_DOC_REL_PATHS)
+                scope = drift.plan_cli_docs_scope([rel])
+                self.assertTrue(scope.load_ord_full)
+                self.assertTrue(scope.load_ord_top_level)
+                self.assertEqual(scope.check_extra_docs, (rel,))
+                self.assertFalse(scope.check_guides)
+                self.assertFalse(scope.check_readme)
+                self.assertFalse(scope.check_pqvcs_sign)
+
 
 if __name__ == "__main__":
     unittest.main()

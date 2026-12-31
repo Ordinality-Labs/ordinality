@@ -753,8 +753,8 @@ _USER_GUIDE_REL_PATHS: frozenset[str] = frozenset({
     "docs/guides/proofs-and-hosted.md",
 })
 _EXTRA_CLI_DOC_REL_PATHS: frozenset[str] = frozenset({
-    "AGENTS.md",
-    "deploy/appliance/README.md",
+    "AGENTS.md", "deploy/appliance/README.md", "deploy/helm/ordinality-appliance/README.md",
+    "editors/vscode/README.md", "editors/neovim/README.md",
 })
 _FULL_SCOPE_SCRIPTS: frozenset[str] = frozenset({
     "scripts/check-cli-docs-coverage.py",
