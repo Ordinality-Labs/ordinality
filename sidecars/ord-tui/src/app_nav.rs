@@ -324,6 +324,7 @@ impl App {
             }
             _ => {}
         }
+        self.refresh_pane_search_on_content_change(tab);
     }
 
     fn is_focused_on_detail(&self) -> bool {
@@ -613,6 +614,7 @@ impl App {
                 }
             }
         }
+        self.refresh_pane_search_on_content_change(tab);
     }
 
     pub(crate) fn move_down(&mut self) {

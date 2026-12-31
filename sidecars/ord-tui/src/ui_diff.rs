@@ -12,6 +12,7 @@ use ratatui::widgets::{Block, ListItem, Paragraph, Wrap};
 use ratatui::Frame;
 
 use crate::app::{App, Tab, TabLoadState};
+use crate::pane_search::{append_search_title, highlight_lines_for_search, PaneSearchState};
 use crate::sanitize::{sanitize_code_line, sanitize_display};
 use crate::theme::Theme;
 use crate::ui::{clamp_scroll_offset, pane_block, render_vertical_scrollbar};
@@ -112,7 +113,8 @@ pub(crate) fn build_code_paragraph<'a>(
     }
 }
 
-/// Renders a scrollable code pane with clamped vertical scroll and a vertical scrollbar.
+/// Renders a scrollable code pane with clamped vertical scroll, optional search
+/// match highlighting, and a vertical scrollbar.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_code_pane<'a>(
     frame: &mut Frame<'_>,
@@ -122,8 +124,11 @@ pub(crate) fn render_code_pane<'a>(
     scroll: (u16, u16),
     wrap_code: bool,
     focused: bool,
+    search: Option<&PaneSearchState>,
     theme: &Theme,
 ) {
+    let lines = highlight_lines_for_search(lines, search, theme);
+    let title = append_search_title(title, search, theme);
     let content_len = lines.len();
     let vscroll = clamp_scroll_offset(scroll.0, content_len, area);
     let widget = build_code_paragraph(

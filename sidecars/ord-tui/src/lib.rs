@@ -32,6 +32,7 @@ pub mod model_ext;
 mod model_oplog;
 pub mod model_remote;
 mod model_workspaces;
+pub mod pane_search;
 pub mod sanitize;
 #[cfg(test)]
 mod sanitize_tests;
@@ -41,6 +42,7 @@ mod toml_parse;
 pub mod ui;
 mod ui_blame;
 mod ui_conflicts;
+mod ui_detail_lines;
 mod ui_diff;
 pub mod ui_modals;
 mod ui_oplog;
