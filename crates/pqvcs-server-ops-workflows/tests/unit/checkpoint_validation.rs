@@ -3,7 +3,7 @@ use std::fmt;
 use pqvcs_server_ops_workflows::checkpoint_validation::{
     collect_cases, fmt_incomplete, incomplete_any, lowercase_hex, push_invalid_fact, push_sha,
     valid_bounded_text, valid_object_id, valid_selector, valid_sha256, CheckpointCase,
-    IncompleteCheckpoint,
+    CheckpointIncomplete,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -23,46 +23,7 @@ impl CheckpointCase for MockCase {
     }
 }
 
-#[derive(Debug, Default)]
-struct MockIncomplete {
-    wrong_schema_version: bool,
-    missing_cases: Vec<&'static str>,
-    duplicate_cases: Vec<&'static str>,
-    mismatched_observations: Vec<&'static str>,
-    invalid_facts: Vec<String>,
-}
-
-impl IncompleteCheckpoint for MockIncomplete {
-    fn wrong_schema_version(&self) -> bool {
-        self.wrong_schema_version
-    }
-
-    fn missing_cases(&self) -> &[&'static str] {
-        &self.missing_cases
-    }
-
-    fn duplicate_cases(&self) -> &[&'static str] {
-        &self.duplicate_cases
-    }
-
-    fn mismatched_observations(&self) -> &[&'static str] {
-        &self.mismatched_observations
-    }
-
-    fn invalid_facts(&self) -> &[String] {
-        &self.invalid_facts
-    }
-
-    fn missing_cases_mut(&mut self) -> &mut Vec<&'static str> {
-        &mut self.missing_cases
-    }
-
-    fn duplicate_cases_mut(&mut self) -> &mut Vec<&'static str> {
-        &mut self.duplicate_cases
-    }
-}
-
-struct MockDisplay<'a>(&'static str, &'a MockIncomplete);
+struct MockDisplay<'a>(&'static str, &'a CheckpointIncomplete);
 
 impl fmt::Display for MockDisplay<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -129,7 +90,7 @@ fn push_sha_records_only_invalid_digests() {
 
 #[test]
 fn incomplete_helpers_track_duplicates_missing_invalid_and_format() {
-    let mut incomplete = MockIncomplete::default();
+    let mut incomplete = CheckpointIncomplete::default();
     assert!(!incomplete_any(&incomplete));
 
     let facts = [

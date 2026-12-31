@@ -12,6 +12,7 @@ use ratatui::widgets::{Block, ListItem, Paragraph, Wrap};
 use ratatui::Frame;
 
 use crate::app::{App, PaneFocus, Tab, TabLoadState};
+use crate::pane_search::{append_search_title, highlight_lines_for_search, PaneSearchState};
 use crate::sanitize::{sanitize_code_line, sanitize_display};
 use crate::theme::Theme;
 use crate::ui::{clamp_scroll_offset, pane_block, pane_max_scroll, render_vertical_scrollbar};
@@ -117,7 +118,8 @@ pub(crate) fn build_code_paragraph<'a>(
     }
 }
 
-/// Renders a scrollable code pane with clamped vertical scroll and a vertical scrollbar.
+/// Renders a scrollable code pane with clamped vertical scroll, optional search
+/// match highlighting, and a vertical scrollbar.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_code_pane<'a>(
     frame: &mut Frame<'_>,
@@ -128,7 +130,12 @@ pub(crate) fn render_code_pane<'a>(
     lines: Vec<Line<'a>>,
     scroll: (u16, u16),
     wrap_code: bool,
+    search: Option<&PaneSearchState>,
 ) {
+    let focused = app.focused_pane == pane;
+    let theme = &app.theme;
+    let lines = highlight_lines_for_search(lines, search, theme);
+    let title = append_search_title(title, search, theme);
     let content_len = if wrap_code {
         let inner_width = area.width.saturating_sub(2).max(1);
         wrapped_lines_rows(&lines, inner_width)
@@ -138,8 +145,6 @@ pub(crate) fn render_code_pane<'a>(
     let max_scroll = pane_max_scroll(content_len, area);
     app.set_cached_pane_max_scroll(pane, max_scroll);
     let vscroll = clamp_scroll_offset(scroll.0, content_len, area);
-    let focused = app.focused_pane == pane;
-    let theme = &app.theme;
     let widget = build_code_paragraph(
         lines,
         pane_block(title, focused, theme),
