@@ -15,6 +15,15 @@ vim.api.nvim_create_user_command("OrdBlame", function()
   ord().toggle_blame()
 end, { desc = "Toggle inline virtual-text blame for the current file" })
 
+vim.api.nvim_create_user_command("OrdBlameHover", function()
+  ord().blame_hover()
+end, { desc = "Show floating blame revision card for the cursor line" })
+
+vim.api.nvim_create_user_command("OrdOps", function(opts)
+  local limit = tonumber(opts.args)
+  ord().ops(limit and { limit = limit } or nil)
+end, { nargs = "?", desc = "Open Ordinality operation log browser (ord op log)" })
+
 vim.api.nvim_create_user_command("OrdHistory", function(opts)
   local path = opts.args ~= "" and opts.args or nil
   ord().file_history(path)
@@ -42,8 +51,12 @@ end, { nargs = "?", desc = "Switch to a branch or revision (ord switch)" })
 
 vim.api.nvim_create_user_command("OrdUndo", function(opts)
   local op = opts.args ~= "" and opts.args or nil
-  ord().undo({ op = op })
-end, { nargs = "?", desc = "Undo the last Ordinality operation (ord undo)" })
+  if op then
+    ord().undo({ op = op })
+  else
+    ord().undo({ interactive = true })
+  end
+end, { nargs = "?", desc = "Preview and undo the last Ordinality operation (ord undo)" })
 
 vim.api.nvim_create_user_command("OrdPick", function()
   ord().pickers.pick_revision(function(rev)
