@@ -663,7 +663,8 @@ def check_revsets_help_paths(help_rs: Path, root: Path) -> list[str]:
 
 
 REVERSE_FLAG_PARITY_COMMANDS: tuple[str, ...] = (
-    "doctor", "merge", "agent", "rebase", "next", "prev", "edit", "push", "apply", "verify", "key import",
+    "doctor", "merge", "agent", "rebase", "next", "prev", "edit", "push",
+    "apply", "verify", "key import", "restore", "squash", "split",
 )
 
 try:
@@ -673,6 +674,8 @@ try:
         check_agent_workflows_pref_keys, check_agent_workflows_shipped_flags,
         check_context_min_max_bytes, check_docs_editor_links_parity,
         check_m3_git_surface_and_push_flags, check_ord_mcp_guide_parity,
+        check_ord_tui_cli_flags, extract_ord_tui_cli_flags,
+        resolve_and_check_ord_tui_cli_flags,
     )
 except ModuleNotFoundError:
     from cli_docs_guide_checks import (  # type: ignore[import-not-found,no-redef]
@@ -681,6 +684,8 @@ except ModuleNotFoundError:
         check_agent_workflows_pref_keys, check_agent_workflows_shipped_flags,
         check_context_min_max_bytes, check_docs_editor_links_parity,
         check_m3_git_surface_and_push_flags, check_ord_mcp_guide_parity,
+        check_ord_tui_cli_flags, extract_ord_tui_cli_flags,
+        resolve_and_check_ord_tui_cli_flags,
     )
 
 
@@ -767,6 +772,7 @@ class CliDocsCheckScope:
     check_pqvcs_sign: bool = True
     check_actions: bool = True
     check_guide_detail: bool = True
+    check_ord_tui: bool = True
 
 
 def plan_cli_docs_scope(changed_files: Sequence[str] | None) -> CliDocsCheckScope:
@@ -774,18 +780,10 @@ def plan_cli_docs_scope(changed_files: Sequence[str] | None) -> CliDocsCheckScop
     if not changed_files:
         return CliDocsCheckScope()
 
-    load_ord_full = False
-    load_ord_top_level = False
-    check_guides = False
-    check_all_extra_docs = False
+    load_ord_full = load_ord_top_level = check_guides = check_all_extra_docs = False
+    check_readme = check_cmd_ref = check_docs_readme = check_pqvcs_sign = False
+    check_actions = check_guide_detail = check_ord_tui = matched_any = False
     extra_docs_set: set[str] = set()
-    check_readme = False
-    check_cmd_ref = False
-    check_docs_readme = False
-    check_pqvcs_sign = False
-    check_actions = False
-    check_guide_detail = False
-    matched_any = False
 
     for raw in changed_files:
         p = raw.strip().replace("\\", "/")
@@ -803,6 +801,9 @@ def plan_cli_docs_scope(changed_files: Sequence[str] | None) -> CliDocsCheckScop
         elif p.startswith("crates/pqvcs-sign/src/") or p == "docs/onramp/README.md":
             matched_any = True
             check_pqvcs_sign = True
+        elif p in ("sidecars/ord-tui/src/cli.rs", "sidecars/ord-tui/README.md"):
+            matched_any = True
+            check_ord_tui = True
         elif p.startswith("actions/") and p.endswith(("/README.md", "/action.yml", "/action.yaml")):
             matched_any = True
             check_actions = True
@@ -839,16 +840,12 @@ def plan_cli_docs_scope(changed_files: Sequence[str] | None) -> CliDocsCheckScop
 
     extra_docs: tuple[str, ...] | None = None if check_all_extra_docs else tuple(sorted(extra_docs_set))
     return CliDocsCheckScope(
-        load_ord_full=load_ord_full,
-        load_ord_top_level=load_ord_top_level,
-        check_guides=check_guides,
-        check_extra_docs=extra_docs,
-        check_readme=check_readme,
-        check_cmd_ref=check_cmd_ref,
-        check_docs_readme=check_docs_readme,
-        check_pqvcs_sign=check_pqvcs_sign,
-        check_actions=check_actions,
-        check_guide_detail=check_guide_detail,
+        load_ord_full=load_ord_full, load_ord_top_level=load_ord_top_level,
+        check_guides=check_guides, check_extra_docs=extra_docs,
+        check_readme=check_readme, check_cmd_ref=check_cmd_ref,
+        check_docs_readme=check_docs_readme, check_pqvcs_sign=check_pqvcs_sign,
+        check_actions=check_actions, check_guide_detail=check_guide_detail,
+        check_ord_tui=check_ord_tui,
     )
 
 
