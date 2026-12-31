@@ -134,7 +134,7 @@
 
 #view-action-log .tree-node-agent {
   padding: var(--space-2);
-  border: 1px solid var(--hairline);
+  border: 1px solid var(--control-border);
   background-color: var(--panel);
   color: var(--ink);
 }
