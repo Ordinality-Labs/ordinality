@@ -14,8 +14,9 @@ This document defines the binary records, signed JSON sidecar formats, and verif
 | Rekor_Key_ID | `pqvcs/rekor-key-id/v1` | No (SHA-384 `Key_ID` input) | No | Hashed with SHA-384 to derive `--tlog-key` for `ordinality.rekor-proof.v1` |
 | OIDC_Binding | `pqvcs/oidc-attestation/v1` | Yes (raw tagged bytes) | No | Signed in `<file>.pqsig.oidc.json` or `oidc-attestation.json` (`binding_signature`) |
 | Revocation_Entry | `pqvcs/revocation/v1` | Yes (raw tagged bytes) | No | Signed in a revocation manifest (`entries[].signature`) |
+| DSSE_PAE | `DSSEv1` PAE prefix | Yes (raw PAE bytes) | No | Signed in `dsse_envelope.signatures[].sig` inside `<file>.intoto.pqbundle` |
 
-JSON sidecar documents:
+JSON sidecar and bundle documents:
 
 | Schema identifier | Default filename / flag | Size cap | JSON Schema |
 | --- | --- | --- | --- |
@@ -23,8 +24,10 @@ JSON sidecar documents:
 | `ordinality.rekor-proof.v1` | `<file>.pqsig.tlog.json` (`--tlog-proof`) | 128 KiB (131,072 bytes) | [rekor-proof-v1.schema.json](schemas/rekor-proof-v1.schema.json) |
 | `ordinality.oidc-attestation.v1` | `<file>.pqsig.oidc.json` or `oidc-attestation.json` (`--oidc-attestation`) | 128 KiB (131,072 bytes) | [oidc-attestation-v1.schema.json](schemas/oidc-attestation-v1.schema.json) |
 | `ordinality.revocation.v1` | `--revocation-file <PATH>` | 256 KiB (262,144 bytes) | [revocation-v1.schema.json](schemas/revocation-v1.schema.json) |
+| `ordinality.bundle.v1` | `<file>.pqbundle` (`sign --bundle`, `verify --bundle`) or `<file>.intoto.pqbundle` (`attest`, `verify-attestation --bundle`) | 1 MiB (1,048,576 bytes) | [bundle-v1.schema.json](schemas/bundle-v1.schema.json) |
+| `application/vnd.in-toto+json` (DSSE v1 envelope) | Embedded as `dsse_envelope` in `<file>.intoto.pqbundle` (`attest`, `verify-attestation --bundle`) | Bounded by enclosing `.pqbundle` (1 MiB); predicate file cap 512 KiB (524,288 bytes) | [dsse-envelope-v1.schema.json](schemas/dsse-envelope-v1.schema.json) |
 
-Sources, highest first: the kernel code (`crates/pqvcs-kernel/src/artifact.rs`, `crates/pqvcs-kernel/src/crypto/secret.rs`), the `pqvcs-sign` sidecar modules (`crates/pqvcs-sign/src/tlog.rs`, `crates/pqvcs-sign/src/rekor.rs`, `crates/pqvcs-sign/src/oidc.rs`, `crates/pqvcs-sign/src/rfc3161.rs`, `crates/pqvcs-sign/src/revocation.rs`, `crates/pqvcs-sign/src/verify.rs`), the JSON Schemas under `docs/onramp/schemas/`, and the golden vectors in `crates/pqvcs-kernel/vectors/onramp/`. Every worked example below is checked against those vector files byte for byte, and live sidecar outputs are validated against the published JSON Schemas, by `crates/pqvcs-sign/tests/integration/format_doc.rs`.
+Sources, highest first: the kernel code (`crates/pqvcs-kernel/src/artifact.rs`, `crates/pqvcs-kernel/src/crypto/secret.rs`), the `pqvcs-sign` sidecar, bundle, and attestation modules (`crates/pqvcs-sign/src/tlog.rs`, `crates/pqvcs-sign/src/rekor.rs`, `crates/pqvcs-sign/src/oidc.rs`, `crates/pqvcs-sign/src/rfc3161.rs`, `crates/pqvcs-sign/src/revocation.rs`, `crates/pqvcs-sign/src/bundle.rs`, `crates/pqvcs-sign/src/dsse.rs`, `crates/pqvcs-sign/src/verify.rs`), the JSON Schemas under `docs/onramp/schemas/`, and the golden vectors in `crates/pqvcs-kernel/vectors/onramp/`. Every worked example below is checked against those vector files byte for byte, and live sidecar, bundle, and DSSE outputs are validated against the published JSON Schemas, by `crates/pqvcs-sign/tests/integration/format_doc.rs`.
 
 ## 1. Conventions
 
@@ -289,6 +292,8 @@ In addition to the core `verify_artifact` failure reasons in italics above, `pqv
 | `key_revoked` | Signer `Key_ID` (or OIDC-attested ephemeral `Key_ID`) is revoked in the verified `--revocation-file`. |
 | `oidc_verification_failed` | OIDC JWKS setup, attestation parsing, binding signature, JWT verification, claim mismatch, RFC 3161 verification, or witnessed-time validity window check failed. |
 | `tlog_verification_failed` | Missing `--tlog-key`/`--tlog-root` anchor, missing or oversized `.tlog.json`, schema mismatch, `statement_id` mismatch, checkpoint signature failure, or RFC 9162 Merkle inclusion failure. |
+| `bundle_error` | Failure reading, parsing, or validating a `.pqbundle` file (exceeds 1 MiB cap, invalid UTF-8 or JSON, unsupported `schema`, missing or mutually exclusive `signature_b64`/`dsse_envelope`, invalid base64, embedded `.pqsig` over 64 KiB, embedded RFC 3161 token over 64 KiB, or passing a DSSE attestation bundle to `verify --bundle`). |
+| `attestation_error` | Failure creating or verifying a DSSE / in-toto attestation (empty `--predicate-type`, missing `--predicate`, missing pins/OIDC flags, passing an artifact signature bundle to `verify-attestation`, malformed DSSE envelope, unsupported `payloadType` or `_type`, unpinned or invalid DSSE signature, `predicateType` mismatch, or subject digest/name mismatch). |
 
 Each failure has exactly one reason. A successful result reports the `Key_ID`, profile, algorithm, `Artifact_Digest`, length, `Statement_ID`, Claims, and any verified OIDC or transparency log metadata; a verifier SHOULD show the Claims as the signer's statements. Text taken from a Signature_File is untrusted: `pqvcs-sign` shows printable ASCII other than `\` as is, `\` as `\\`, and every other byte as `\xHH`.
 
@@ -554,3 +559,98 @@ Vector `revocation-entry.txt`: rotating the RFC 10073 Appendix E strict test key
 0000000a 73757065727365646564             ; 4 enc("superseded")
 000001941f297c00                          ; 5 u64 effective_at_ms: 1735689600000
 ```
+
+## 10. Single-file offline verification bundle (`ordinality.bundle.v1`)
+
+A `.pqbundle` file (`crates/pqvcs-sign/src/bundle.rs`) consolidates either an artifact `.pqsig` payload (`pqvcs-sign sign --bundle`, default filename `<file>.pqbundle`) or a post-quantum DSSE attestation envelope (`pqvcs-sign attest`, default filename `<file>.intoto.pqbundle`) together with optional offline verification material (OIDC attestation, transparency log proof, RFC 3161 timestamp token, and signed revocation manifest snapshot) into one bounded UTF-8 JSON document.
+
+- **Media type:** `application/vnd.ordinality.bundle.v1+json`.
+- **Size caps:**
+  - **Bundle file:** at most 1 MiB (1,048,576 bytes; read cap 1,048,577 bytes), regular UTF-8 file.
+  - **Embedded `.pqsig` (`signature_b64`):** decoded bytes MUST be non-empty and at most 64 KiB (65,536 bytes).
+  - **Embedded RFC 3161 timestamp token (`verification_material.rfc3161_timestamp_b64`):** decoded DER bytes MUST be at most 64 KiB (65,536 bytes; non-empty when loaded from `--timestamp-token`).
+  - **Embedded sidecars when creating a bundle:** OIDC attestation up to 128 KiB (131,072 bytes), transparency log proof up to 128 KiB (131,072 bytes), and revocation manifest up to 256 KiB (262,144 bytes).
+- **JSON Schema:** [docs/onramp/schemas/bundle-v1.schema.json](schemas/bundle-v1.schema.json).
+
+| JSON field | Type | Meaning & verifier checks |
+| --- | --- | --- |
+| `schema` | string | MUST equal `"ordinality.bundle.v1"`. |
+| `media_type` | string | `"application/vnd.ordinality.bundle.v1+json"` (always written by `pqvcs-sign`). |
+| `kind` | string | `"signature"` when carrying `signature_b64`, or `"dsse_attestation"` when carrying `dsse_envelope`. |
+| `signature_b64` | base64 string | Present if and only if `kind` is `"signature"` (mutually exclusive with `dsse_envelope`). Standard base64 of the canonical `.pqsig` bytes (section 4); decoded length MUST be `1..=65,536`. |
+| `dsse_envelope` | object | Present if and only if `kind` is `"dsse_attestation"` (mutually exclusive with `signature_b64`). Post-quantum DSSE v1 envelope object (section 11). |
+| `verification_material` | object | Optional embedded offline verification materials (always emitted as `{...}` by `pqvcs-sign`, even when empty). Unknown properties are rejected by the schema. |
+| `verification_material.oidc_attestation` | object or `null` | Optional embedded `ordinality.oidc-attestation.v1` document (section 8). |
+| `verification_material.tlog_proof` | object or `null` | Optional embedded `ordinality.tlog-proof.v1` (section 7) or `ordinality.rekor-proof.v1` (section 7.3) document. |
+| `verification_material.rfc3161_timestamp_b64` | base64 string or `null` | Optional standard base64 of a DER-encoded RFC 3161 timestamp token/response; decoded length MUST be at most 64 KiB (65,536 bytes). |
+| `verification_material.revocation_manifest` | object or `null` | Optional embedded `ordinality.revocation.v1` manifest (section 9). |
+
+### 10.1 Mutual exclusivity and bundle verification rules
+
+1. **Mutually exclusive payload.** A valid bundle MUST contain either `signature_b64` (`kind: "signature"`) or `dsse_envelope` (`kind: "dsse_attestation"`), never both and never neither. Passing a `dsse_attestation` bundle to `pqvcs-sign verify --bundle` fails with `bundle_error`; passing a `signature` bundle to `pqvcs-sign verify-attestation --bundle` fails with `attestation_error`.
+2. **Signature bundle verification (`verify --bundle`, `crates/pqvcs-sign/src/verify/bundle.rs`).**
+   - In OIDC mode, use explicit `--oidc-attestation` if given; otherwise require and verify `verification_material.oidc_attestation` (plus `--tsa-cert` if supplied).
+   - If `verification_material.tlog_proof` is present, verify it against the decoded `.pqsig` bytes (using `--tlog-key`/`--tlog-root` if pinned, or unpinned cryptographic/Merkle verification otherwise). If `--tlog-key` or `--tlog-root` is set and no embedded proof is present, fail with `tlog_verification_failed`.
+   - If `verification_material.revocation_manifest` is present, verify all entries against `--revocation-authority` pins (failing with `revocation_manifest_error` on invalid manifest) and check the verified signer `Key_ID` against both the embedded manifest and any external `--revocation-file` (`key_revoked`).
+   - Run core `verify_artifact` on the decoded `.pqsig` bytes and target artifact, then run witnessed-time OIDC validity window checks (section 6.2 step 6).
+
+## 11. Post-quantum DSSE envelope and in-toto Statement v1 (`application/vnd.in-toto+json`)
+
+`pqvcs-sign attest` and `pqvcs-sign verify-attestation` (`crates/pqvcs-sign/src/dsse.rs`) wrap an [in-toto Statement v1](https://github.com/in-toto/attestation/blob/main/spec/v1/statement.md) JSON payload inside a [DSSE v1](https://github.com/secure-systems-lab/dsse/blob/master/envelope.md) envelope signed with a `pqvcs-kernel` post-quantum key, packaged inside a `.pqbundle` (`kind: "dsse_attestation"`).
+
+- **Payload type:** `application/vnd.in-toto+json`.
+- **Predicate file size cap:** at most 512 KiB (524,288 bytes), regular UTF-8 JSON object file.
+- **JSON Schema:** [docs/onramp/schemas/dsse-envelope-v1.schema.json](schemas/dsse-envelope-v1.schema.json).
+
+| JSON field | Type | Meaning & verifier checks |
+| --- | --- | --- |
+| `payloadType` | string | MUST equal `"application/vnd.in-toto+json"`. |
+| `payload` | base64 string | Standard base64 of the UTF-8 in-toto Statement v1 JSON bytes. |
+| `signatures` | non-empty array of objects | One or more post-quantum signature entries (`minItems: 1`). At least one entry MUST verify under a pinned (or OIDC-attested) key. |
+| `signatures[].keyid` | 96-hex string | Signer `Key_ID`; MUST equal the `Key_ID` derived from `(algorithm, publicKey)`. |
+| `signatures[].algorithm` | string | Known signature algorithm ID (`id-MLDSA87-ECDSA-P384-SHA512`, `pqvcs-interim-MLDSA87-ECDSA-P384-SHA512`, or `ML-DSA-87`). |
+| `signatures[].publicKey` | hex string | Encoded public key bytes for `signatures[].algorithm`. |
+| `signatures[].sig` | base64 string | Standard base64 of the signature over the raw DSSE v1 PAE bytes (section 11.1), verified directly via `verify_signature` without `SignedHeader`. |
+
+### 11.1 DSSE v1 Pre-Authentication Encoding (PAE)
+
+Each signature in `signatures[]` is computed and verified directly over the standard DSSE v1 Pre-Authentication Encoding (`crates/pqvcs-sign/src/dsse.rs`, `dsse_pae`). **No `SignedHeader` is used**:
+
+```text
+DSSEv1 <len(payloadType)> <payloadType> <len(payload)> <payload>
+```
+
+- `<len(payloadType)>` and `<len(payload)>` are ASCII decimal byte lengths, separated by single ASCII spaces (`0x20`).
+- `<payload>` is the raw decoded payload bytes (before base64 encoding), not the base64 string.
+- For `application/vnd.in-toto+json` (29 bytes), the prefix is `DSSEv1 29 application/vnd.in-toto+json <len(payload)> ` followed immediately by the raw statement JSON bytes.
+
+### 11.2 in-toto Statement v1 payload and predicate shorthands
+
+After base64-decoding `payload`, the bytes MUST be valid UTF-8 encoding a JSON object with:
+
+| JSON field | Type | Meaning & verifier checks |
+| --- | --- | --- |
+| `_type` | string | MUST equal `"https://in-toto.io/Statement/v1"`. |
+| `subject` | non-empty array of objects | List of attested artifacts. Each entry has `name` (string) and `digest` (object mapping hash name `"sha384"` or `"sha512"` to lowercase hex digest). |
+| `predicateType` | string | Predicate type URI; when `--predicate-type` is supplied to `verify-attestation`, MUST equal the resolved expected URI. |
+| `predicate` | object | Predicate JSON object (up to 512 KiB when loaded from `--predicate`). |
+
+**Predicate shorthands (`--predicate-type`, `resolve_predicate_type`):**
+
+| Shorthand | Expanded `predicateType` URI | `--predicate <PATH>` required? |
+| --- | --- | --- |
+| `slsa-provenance` (or `slsa`) | `https://slsa.dev/provenance/v1` | Optional; if omitted, `pqvcs-sign attest` synthesizes a minimal SLSA Provenance v1 predicate with `buildDefinition.buildType = "https://ordinality.dev/buildtypes/pqvcs-sign/v1"`, optional `buildDefinition.externalParameters.{repository,revision}`, and `runDetails.builder.id = "https://ordinality.dev/pqvcs-sign/v1"` with optional `runDetails.metadata.invocationId`. |
+| `spdx` | `https://spdx.dev/Document` | Required. |
+| `cyclonedx` | `https://cyclonedx.org/bom` | Required. |
+| Any other non-empty string | Passed through unchanged as a full URI | Required. |
+
+### 11.3 Attestation verification order (`verify-attestation`)
+
+`pqvcs-sign verify-attestation` MUST execute these checks in order:
+
+1. **Trust policy setup.** Require at least one pinned `Key_ID` (`--key` / `--key-file`) or OIDC mode (`--oidc-issuer`, `--oidc-repo`, or `--oidc-subject`); otherwise fail with `attestation_error`.
+2. **Read and unwrap bundle.** Read `--bundle` enforcing the 1 MiB `.pqbundle` cap (`bundle_error`) and require `kind: "dsse_attestation"` (`attestation_error`).
+3. **OIDC verification (OIDC mode only).** Verify explicit `--oidc-attestation` or embedded `verification_material.oidc_attestation` via JWKS (and `--tsa-cert` if supplied), checking issuer, optional `--oidc-repo`, and optional `--oidc-subject` (`oidc_verification_failed`).
+4. **DSSE signature verification.** Require `payloadType == "application/vnd.in-toto+json"`, decode `payload` from base64, require non-empty `signatures`, compute `dsse_pae(payloadType, payload_bytes)`, and require at least one entry in `signatures` whose `(algorithm, publicKey)` derives `keyid`, satisfies the pin set (and equals the OIDC-attested `Key_ID` in OIDC mode, plus explicit pins if both were supplied), and passes `verify_signature` over the PAE bytes (`attestation_error`).
+5. **Revocation checks.** Verify and check any embedded `verification_material.revocation_manifest` and any external `--revocation-file` against the verified signer `Key_ID` (`revocation_manifest_error` / `key_revoked`).
+6. **Statement and subject verification.** Parse `payload` as UTF-8 JSON object, check `_type == "https://in-toto.io/Statement/v1"`, check `predicateType` against resolved `--predicate-type` if configured, require non-empty `subject`, and require at least one subject entry matching optional `--name` (exact string equality) and matching the target artifact's `sha384` or `sha512` digest (case-insensitive hex) (`attestation_error`).

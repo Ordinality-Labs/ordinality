@@ -1572,7 +1572,7 @@ impl<'a> Ctx<'a> {
             return Ok(Some(store_file(store, alg, &d, &self.params)?));
         }
         dir_cache::note_file_read();
-        let Ok(file) = File::open(abs) else {
+        let Ok(file) = pqvcs_kernel::regular_file::open_read_only(abs) else {
             return Ok(fallback());
         };
         Self::store_regular_file_reader(store, alg, &self.params, &self.old, path, len, mtime, file)

@@ -1,11 +1,14 @@
 use super::*;
 use pqvcs_server_hosted_runtime::hosted_archive::ExportReceipt;
 
+type BatchPurgeCall = (Vec<[u8; 48]>, Vec<[u8; 48]>);
+
 #[derive(Debug, Default)]
 struct RecordingArchiveStore {
     inner: MemArchiveStore,
     deleted_packages: Vec<[u8; 48]>,
     deleted_exports: Vec<[u8; 48]>,
+    batch_calls: Vec<BatchPurgeCall>,
     fail_delete_package: Option<[u8; 48]>,
 }
 
@@ -98,6 +101,23 @@ impl HostedArchiveStore for RecordingArchiveStore {
     ) -> Result<(), StorageFailure> {
         self.deleted_exports.push(*export_digest);
         self.inner.delete_export_package(scope, export_digest)
+    }
+
+    fn purge_archive_batch(
+        &mut self,
+        scope: &HostedScope,
+        proof_ids: &[[u8; 48]],
+        export_digests: &[[u8; 48]],
+    ) -> Result<(), StorageFailure> {
+        self.batch_calls
+            .push((proof_ids.to_vec(), export_digests.to_vec()));
+        for proof_id in proof_ids {
+            self.delete_package(scope, proof_id)?;
+        }
+        for export_digest in export_digests {
+            self.delete_export_package(scope, export_digest)?;
+        }
+        Ok(())
     }
 }
 
@@ -494,22 +514,82 @@ fn store_delete_failure_preserves_remaining_index_entries_for_retry() {
     let p2 = synthetic_proof_id(0x02, 2);
     seed_synthetic_entry(&mut service, &scope, p1, 1, 10_000, false);
     seed_synthetic_entry(&mut service, &scope, p2, 2, 10_000, false);
+    let export_digest = seed_synthetic_export(&mut service, &scope, b"exp-retry-1", vec![p1]);
 
     let mut store = RecordingArchiveStore {
         fail_delete_package: Some(p2),
         ..RecordingArchiveStore::default()
     };
     let err = service.run_deletion_job(&scope, 15_000, &mut store);
-    assert!(err.is_err(), "expected Io failure when deleting p2");
-    assert_eq!(store.deleted_packages, vec![p1]);
+    assert!(err.is_err(), "expected failure when deleting p2 in batch");
+    assert_eq!(store.batch_calls.len(), 1);
+    assert_eq!(store.batch_calls[0], (vec![p1, p2], vec![export_digest]));
+    // In-memory state and secondary indexes must remain untouched until
+    // purge_archive_batch succeeds so a retry purges all expired items idempotently.
+    assert!(!format!("{service:?}").contains("expiry_index: {}"));
+    assert!(!format!("{service:?}").contains("exports_by_proof: {}"));
 
-    // Clearing the injected failure and retrying must purge p2 cleanly.
+    // Clearing the injected failure and retrying must purge p1, p2, and the
+    // invalidated export cleanly in one batch.
     store.fail_delete_package = None;
     let report = service
         .run_deletion_job(&scope, 15_000, &mut store)
         .unwrap();
-    assert_eq!(report.purged_proof_ids, vec![p2]);
+    assert_eq!(report.purged_proof_ids, vec![p1, p2]);
+    assert_eq!(report.purged_exports, 1);
+    assert_eq!(store.batch_calls.len(), 2);
+    assert_eq!(store.batch_calls[1], (vec![p1, p2], vec![export_digest]));
     assert!(format!("{service:?}").contains("expiry_index: {}"));
+    assert!(format!("{service:?}").contains("exports_by_proof: {}"));
+}
+
+#[test]
+fn batch_purge_deduplicates_export_digests_and_skips_empty_sweeps() {
+    let scope = positive_scope();
+    let mut service = HostedArchiveService::new();
+    let p1 = synthetic_proof_id(0x01, 1);
+    let p2 = synthetic_proof_id(0x02, 2);
+    seed_synthetic_entry(&mut service, &scope, p1, 1, 10_000, false);
+    seed_synthetic_entry(&mut service, &scope, p2, 2, 10_000, false);
+
+    // Two distinct export requests referencing expired proofs with the same export_digest.
+    let shared_digest = sha384(b"shared-export-artifact");
+    for (req_id, proof_ids) in [
+        (b"dup-exp-a".as_slice(), vec![p1]),
+        (b"dup-exp-b".as_slice(), vec![p2]),
+    ] {
+        let rev = service.next_revision(&scope);
+        service
+            .apply_delta(&HostedArchiveDelta::CreateExport {
+                scope: scope.clone(),
+                request_id: req_id.to_vec(),
+                input_digest: sha384(&rev.to_be_bytes()),
+                receipt: ExportReceipt {
+                    export_revision: rev,
+                    proof_ids,
+                    aggregate_bytes: 256,
+                    object_count: 1,
+                    export_digest: shared_digest,
+                },
+            })
+            .unwrap();
+    }
+
+    let mut store = RecordingArchiveStore::default();
+    // Empty sweep before expiry must not touch the store at all.
+    let empty_report = service.run_deletion_job(&scope, 5_000, &mut store).unwrap();
+    assert!(empty_report.purged_proof_ids.is_empty());
+    assert_eq!(empty_report.purged_exports, 0);
+    assert!(store.batch_calls.is_empty());
+
+    // Expiry sweep passes deduplicated export_digests to one purge_archive_batch call.
+    let report = service
+        .run_deletion_job(&scope, 15_000, &mut store)
+        .unwrap();
+    assert_eq!(report.purged_proof_ids, vec![p1, p2]);
+    assert_eq!(report.purged_exports, 2);
+    assert_eq!(store.batch_calls.len(), 1);
+    assert_eq!(store.batch_calls[0], (vec![p1, p2], vec![shared_digest]));
 }
 
 #[test]

@@ -322,20 +322,20 @@ class TestPrWorkbenchAndCliCoverage(unittest.TestCase):
                     f"Expected all .pr-diff-sign elements to have aria-hidden='true', missing on {pr_signs_missing_aria_hidden}",
                 )
 
-                # Toggle --draft updates CLI preview
+                # Toggle --draft updates CLI preview and emits ordinality.cli.v1 envelopes
                 page.locator("#pr-opt-draft").check()
                 self.assertIn("--draft", page.locator("#pr-cli-preview").text_content() or "")
                 page.locator("#pr-run-cmd-btn").click()
                 out_text = page.locator("#pr-cli-output-pre").text_content() or ""
-                self.assertIn('"draft": true', out_text)
-
-                # Approve PR #1786
+                self.assertIn('"schema": "ordinality.cli.v1"', out_text); self.assertIn('"draft": true', out_text)
+                # Approve PR #1786 and re-run rehearsal (pr view envelope with rehearsal payload)
                 page.locator("#pr-approve-btn").click()
-                self.assertIn('"review_state": "approved"', page.locator("#pr-cli-output-pre").text_content() or "")
-
-                # Re-run rehearsal
+                approve_out = page.locator("#pr-cli-output-pre").text_content() or ""
+                self.assertIn('"schema": "ordinality.cli.v1"', approve_out); self.assertIn('"review_state": "approved"', approve_out)
                 page.locator("#pr-rehearse-btn").click()
                 self.assertIn("ord pr view 1786", page.locator("#pr-cli-output-cmd").text_content() or "")
+                rehearse_out = page.locator("#pr-cli-output-pre").text_content() or ""
+                self.assertIn('"command": "pr view"', rehearse_out); self.assertIn('"rehearsal":', rehearse_out)
 
                 # Keyboard focus visibility on forge toggle buttons (WCAG 2.2 SC 2.4.7)
                 page.locator("#pr-forge-github-btn").focus()

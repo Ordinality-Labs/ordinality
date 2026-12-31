@@ -16,8 +16,6 @@ import json
 import os
 import sys
 import time
-import urllib.error
-import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,6 +23,7 @@ from typing import Any
 
 try:
     from scripts.automation import storefront_audit
+    from scripts.automation.github_api import github_api_request as _github_api_request
     from scripts.automation.github_token import resolve_github_token
     from scripts.automation.storefront_sync_support import (
         BOT_PR_KEEP_OPEN_LABELS,
@@ -41,6 +40,7 @@ try:
     )
 except ModuleNotFoundError:
     import storefront_audit  # type: ignore[no-redef]
+    from github_api import github_api_request as _github_api_request  # type: ignore[no-redef]
     from github_token import resolve_github_token  # type: ignore[no-redef]
     from storefront_sync_support import (  # type: ignore[no-redef]
         BOT_PR_KEEP_OPEN_LABELS,
@@ -172,42 +172,20 @@ def github_api_request(
     timeout: int = 30,
 ) -> Any:
     """Perform a GitHub REST API request and parse JSON when present."""
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "User-Agent": "ordinality-storefront-sync",
-        "X-GitHub-Api-Version": "2022-11-28",
-    }
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-
-    data: bytes | None = None
-    if payload is not None:
-        headers["Content-Type"] = "application/json"
-        data = json.dumps(payload).encode("utf-8")
-
-    request = urllib.request.Request(url, data=data, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            raw = response.read().decode("utf-8")
-            if not raw.strip():
-                return None
-            return json.loads(raw)
-    except urllib.error.HTTPError as exc:
-        detail = ""
-        try:
-            err_body = exc.read().decode("utf-8", errors="replace")
-            parsed = json.loads(err_body)
-            detail = parsed.get("message") or err_body
-        except Exception:
-            detail = exc.reason if isinstance(exc.reason, str) else str(exc)
-        raise StorefrontSyncError(
-            f"GitHub API {method} {url} failed with HTTP {exc.code}: {detail}",
+    return _github_api_request(
+        method,
+        url,
+        token=token,
+        user_agent="ordinality-storefront-sync",
+        payload=payload,
+        timeout=timeout,
+        empty_response=None,
+        error_cls=StorefrontSyncError,
+        http_error_factory=lambda exc, message: StorefrontSyncError(
+            message,
             status_code=exc.code,
-        ) from exc
-    except urllib.error.URLError as exc:
-        raise StorefrontSyncError(
-            f"GitHub API {method} {url} network error: {exc.reason}"
-        ) from exc
+        ),
+    )
 
 
 def fetch_pages_config(

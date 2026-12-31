@@ -8,6 +8,8 @@ M.defaults = {
   blame = {
     highlight = "Comment",
     prefix = "  ",
+    mode = "all", -- "all" | "current_line"
+    relative_time = true,
   },
   keymaps = {
     enabled = false,

@@ -147,12 +147,12 @@ pub(crate) fn render_status(frame: &mut Frame<'_>, app: &App, area: Rect) {
 
     render_detail_paragraph(
         frame,
+        app,
+        PaneFocus::Right,
         panes[1],
         " Repository Summary ",
         lines,
         app.status_scroll,
-        app.focused_pane == PaneFocus::Right,
-        theme,
     );
 }
 
@@ -278,12 +278,12 @@ pub(crate) fn render_log(frame: &mut Frame<'_>, app: &App, area: Rect) {
 
     render_detail_paragraph(
         frame,
+        app,
+        PaneFocus::Right,
         panes[1],
         " Revision Details ",
         detail_lines,
         app.log_scroll,
-        app.focused_pane == PaneFocus::Right,
-        theme,
     );
 }
 
@@ -324,13 +324,13 @@ pub(crate) fn render_diff(frame: &mut Frame<'_>, app: &App, area: Rect) {
         format!(" Unified Patch{mode}{sel_tag} ({{/}}: hunk, Space: toggle, x/L/S: act) ");
     render_code_pane(
         frame,
+        app,
+        PaneFocus::Right,
         panes[1],
         patch_title,
         patch_lines,
         (app.diff_scroll, app.diff_hscroll),
         app.wrap_code,
-        app.focused_pane == PaneFocus::Right,
-        theme,
     );
 }
 
@@ -384,18 +384,7 @@ pub(crate) fn render_blame(frame: &mut Frame<'_>, app: &App, area: Rect) {
         };
         vec![Line::from(msg)]
     } else {
-        app.blame
-            .lines
-            .iter()
-            .map(|l| {
-                crate::ui_blame::render_blame_line(
-                    l,
-                    short_id(&l.change_id, 8),
-                    short_id(&l.signer, 16),
-                    theme,
-                )
-            })
-            .collect()
+        crate::ui_blame::render_blame_lines(&app.blame, theme)
     };
 
     let blame_loading = if app.is_blame_loading() {
@@ -414,13 +403,13 @@ pub(crate) fn render_blame(frame: &mut Frame<'_>, app: &App, area: Rect) {
     );
     render_code_pane(
         frame,
+        app,
+        PaneFocus::Right,
         panes[1],
         blame_title,
         blame_lines,
         (app.blame_scroll, app.blame_hscroll),
         app.wrap_code,
-        app.focused_pane == PaneFocus::Right,
-        theme,
     );
 }
 
@@ -615,12 +604,12 @@ pub(crate) fn render_agents(frame: &mut Frame<'_>, app: &App, area: Rect) {
     };
     render_detail_paragraph(
         frame,
+        app,
+        PaneFocus::Right,
         panes[1],
         detail_title,
         detail_lines,
         app.agent_scroll,
-        app.focused_pane == PaneFocus::Right,
-        theme,
     );
 }
 
@@ -704,12 +693,12 @@ pub(crate) fn render_proof_and_waves(frame: &mut Frame<'_>, app: &App, area: Rec
 
     render_detail_paragraph(
         frame,
+        app,
+        PaneFocus::Left,
         panes[0],
         " Proof & Offline Verification ",
         verify_lines,
         app.proof_scroll,
-        app.focused_pane == PaneFocus::Left,
-        theme,
     );
 
     let mut wave_lines = Vec::new();
@@ -794,11 +783,11 @@ pub(crate) fn render_proof_and_waves(frame: &mut Frame<'_>, app: &App, area: Rec
 
     render_detail_paragraph(
         frame,
+        app,
+        PaneFocus::Right,
         panes[1],
         " M9a Rehearsal Waves ",
         wave_lines,
         app.waves_scroll,
-        app.focused_pane == PaneFocus::Right,
-        theme,
     );
 }

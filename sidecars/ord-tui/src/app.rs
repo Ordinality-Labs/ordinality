@@ -206,6 +206,7 @@ pub struct App {
     pub filter_editing: bool,
     pub viewport_height: Cell<u16>,
     pub(crate) mouse: MouseState,
+    pub(crate) pending_clipboard: Option<String>,
 
     pub status: StatusData,
     pub status_selected: usize,
@@ -359,6 +360,7 @@ impl App {
             filter_editing: false,
             viewport_height: Cell::new(20),
             mouse: MouseState::new(),
+            pending_clipboard: None,
             status: StatusData::default(),
             status_selected: 0,
             status_scroll: 0,
@@ -521,6 +523,11 @@ impl App {
         self.active_write_mutation.is_some()
     }
 
+    /// Takes any pending sanitized clipboard text queued for OSC 52 emission.
+    pub fn take_pending_clipboard(&mut self) -> Option<String> {
+        self.pending_clipboard.take()
+    }
+
     /// Terminates and reaps all active background child processes cleanly.
     pub fn shutdown(&mut self) {
         self.pending_blame_debounce = None;
@@ -573,6 +580,7 @@ impl App {
         self.active_tab = tab;
         self.focused_pane = PaneFocus::Left;
         self.filter_editing = false;
+        self.clear_cached_pane_scroll_bounds();
         self.ensure_tab_loaded(tab);
     }
 
