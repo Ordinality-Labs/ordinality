@@ -30,7 +30,9 @@ use crate::commands::hosted::{
     EnrollArgs, HostedCommand, PolicyImportArgs, PreviewArgs, StatusArgs as HostedStatusArgs,
     TrustPublisherArgs, UnenrollArgs,
 };
-use crate::commands::op::{OpCommand, OpDiffArgs, OpLogArgs, OpRestoreArgs, OpShowArgs};
+use crate::commands::op::{
+    OpAbandonArgs, OpCommand, OpDiffArgs, OpLogArgs, OpRestoreArgs, OpShowArgs,
+};
 use crate::commands::proof_create::{ProofCreateArgs, ProofWarrantArgs};
 use crate::commands::proof_protect::ProofProtectArgs;
 use crate::commands::proof_show::{ProofCommand, ShowArgs as ProofShowArgs};
@@ -80,6 +82,9 @@ impl NestedChild {
             Self::OpShow => Command::Op(OpCommand::Show(OpShowArgs::from_arg_matches(matches)?)),
             Self::OpDiff => Command::Op(OpCommand::Diff(OpDiffArgs::from_arg_matches(matches)?)),
             Self::OpRestore => Command::Op(OpCommand::Restore(OpRestoreArgs::from_arg_matches(
+                matches,
+            )?)),
+            Self::OpAbandon => Command::Op(OpCommand::Abandon(OpAbandonArgs::from_arg_matches(
                 matches,
             )?)),
             Self::ConfigList => Command::Config(ConfigCommand::List(
