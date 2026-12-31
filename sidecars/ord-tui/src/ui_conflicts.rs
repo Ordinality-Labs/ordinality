@@ -130,6 +130,30 @@ pub(crate) fn render_conflicts(frame: &mut Frame<'_>, app: &App, area: Rect) {
         pane_block(title, app.focused_pane == PaneFocus::Left, theme),
     );
 
+    let preview_lines = build_conflict_preview_lines(app, theme);
+
+    let preview_title = if app.is_conflict_preview_loading() {
+        " Conflict Preview [Loading...] "
+    } else {
+        " Conflict Preview "
+    };
+    render_detail_paragraph(
+        frame,
+        app,
+        PaneFocus::Right,
+        panes[1],
+        preview_title,
+        preview_lines,
+        app.conflict_scroll,
+        Some(app.pane_search(Tab::Conflicts)),
+    );
+}
+
+/// Builds all sanitized lines for the `Tab::Conflicts` right-hand preview pane.
+pub(crate) fn build_conflict_preview_lines<'a>(
+    app: &'a App,
+    theme: &crate::theme::Theme,
+) -> Vec<Line<'a>> {
     let mut preview_lines = Vec::new();
     if let Some(entry) = &app.conflict_preview {
         preview_lines.push(Line::from(format!(
@@ -260,19 +284,5 @@ pub(crate) fn render_conflicts(frame: &mut Frame<'_>, app: &App, area: Rect) {
             "Select a conflict or press Enter to load preview.",
         ));
     }
-
-    let preview_title = if app.is_conflict_preview_loading() {
-        " Conflict Preview [Loading...] "
-    } else {
-        " Conflict Preview "
-    };
-    render_detail_paragraph(
-        frame,
-        app,
-        PaneFocus::Right,
-        panes[1],
-        preview_title,
-        preview_lines,
-        app.conflict_scroll,
-    );
+    preview_lines
 }
