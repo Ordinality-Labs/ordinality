@@ -1038,6 +1038,7 @@ function packageWorkbenchIndex(rawHtml, coreCssUrl, coreJsUrl, ssrInit) {
           '<main id="main-content" tabindex="-1">',
           `<main id="main-content" tabindex="-1">\n      ${subbarHtml}`
         )
+        .replaceAll('src="./ordinality-icon.svg"', 'src="/assets/ordinality-icon.svg"')
         .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
         .replaceAll('href="TryIt.html"', 'href="/try/"')
         .replace(
