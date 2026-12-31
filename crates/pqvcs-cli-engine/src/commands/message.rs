@@ -71,9 +71,12 @@ pub fn compose_message(base: &str, trailers: &[String]) -> String {
 /// colocated Git `commit.template`.
 pub fn resolve_commit_template_for_repo(repo: &Repo) -> Result<Option<String>, CliError> {
     let prefs = LayeredPreferences::load(Some(repo.dir()))?;
-    let pref_path = non_empty_trimmed(prefs.local().get(&PrefKey::CommitTemplate))
-        .or_else(|| non_empty_trimmed(prefs.global().get(&PrefKey::CommitTemplate)))
-        .map(expand_tilde_pref_path);
+    let pref_path = non_empty_trimmed(
+        prefs
+            .configured_get(&PrefKey::CommitTemplate)
+            .map(|(v, _)| v),
+    )
+    .map(expand_tilde_pref_path);
 
     let raw_path = match pref_path {
         Some(path) => path,
@@ -94,11 +97,9 @@ pub fn resolve_commit_template_for_repo(repo: &Repo) -> Result<Option<String>, C
 
 fn resolve_signoff_identity(repo: &Repo) -> Result<(String, String), CliError> {
     let prefs = LayeredPreferences::load(Some(repo.dir()))?;
-    let mut name = non_empty_trimmed(prefs.local().get(&PrefKey::UserName))
-        .or_else(|| non_empty_trimmed(prefs.global().get(&PrefKey::UserName)))
+    let mut name = non_empty_trimmed(prefs.configured_get(&PrefKey::UserName).map(|(v, _)| v))
         .map(str::to_owned);
-    let mut email = non_empty_trimmed(prefs.local().get(&PrefKey::UserEmail))
-        .or_else(|| non_empty_trimmed(prefs.global().get(&PrefKey::UserEmail)))
+    let mut email = non_empty_trimmed(prefs.configured_get(&PrefKey::UserEmail).map(|(v, _)| v))
         .map(str::to_owned);
 
     if (name.is_none() || email.is_none())
