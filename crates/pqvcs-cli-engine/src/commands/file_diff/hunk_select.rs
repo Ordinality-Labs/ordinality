@@ -20,7 +20,7 @@ use crate::commands::apply_core::hunk::apply_hunks_exact;
 use crate::commands::apply_core::parser::{Hunk, HunkLineKind};
 use crate::commands::diff_core::plan_tree_diffs;
 use crate::commands::diff_core::render::render_hunk_styled;
-use crate::commands::editor::EditorCommand;
+use crate::commands::editor::InteractiveEditor;
 use crate::commands::file_diff::{diff_text_hunks, DEFAULT_CONTEXT_LINES};
 use crate::display::escape;
 use crate::error::CliError;
@@ -484,7 +484,7 @@ pub fn prompt_select_hunks<R: BufRead + ?Sized, W: Write>(
     reader: &mut R,
     writer: &mut W,
     style: Style,
-    editor: &Result<EditorCommand, CliError>,
+    editor: &Result<InteractiveEditor, CliError>,
 ) -> Result<HunkSelection, CliError> {
     let mut selected_files = Vec::with_capacity(candidates.len());
     let mut quit = false;
