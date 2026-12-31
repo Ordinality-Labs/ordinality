@@ -1,4 +1,4 @@
-// build.mjs passes { archive, text, blobs, binary } into createHandler(data).
+// build.mjs passes { archive, text, blobs, binary, redirects } into createHandler(data).
 export const redirects = {
   '/Home.html': '/workbench/#working-copy',
   '/HowItWorks.html': '/how-it-works/',
@@ -87,6 +87,7 @@ export function createHandler(data) {
   const textRoutes = data.text ?? {};
   const binaryBlobs = data.blobs ?? {};
   const binaryRoutes = data.binary ?? {};
+  const dataRedirects = data.redirects ?? {};
   return {
     async fetch(request) {
       const { protocol, hostname, pathname, search } = new URL(request.url);
@@ -117,11 +118,13 @@ export function createHandler(data) {
         Object.hasOwn(textRoutes, routePath) || Object.hasOwn(binaryRoutes, routePath);
       const redirectTarget = Object.hasOwn(redirects, pathname)
         ? redirects[pathname]
-        : indexTarget && hasRoute(indexTarget)
-          ? indexTarget
-          : hasRoute(pathname + '/')
-            ? pathname + '/'
-            : null;
+        : Object.hasOwn(dataRedirects, pathname)
+          ? dataRedirects[pathname]
+          : indexTarget && hasRoute(indexTarget)
+            ? indexTarget
+            : hasRoute(pathname + '/')
+              ? pathname + '/'
+              : null;
       if (redirectTarget) {
         headers.set('Location', withSearch(redirectTarget, search));
         headers.set('Cache-Control', 'public, max-age=3600');

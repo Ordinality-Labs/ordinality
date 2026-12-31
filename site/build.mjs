@@ -401,7 +401,6 @@ function addStaticText(path, type, content, urlMap) {
   textOffset += buf.byteLength;
   const fingerprinted = fingerprintPath(path, hash);
   textManifest[fingerprinted] = [mime, offset, buf.byteLength, hash, 1];
-  textManifest[path] = [mime, offset, buf.byteLength, hash, 0];
   urlMap.set(path, fingerprinted);
   return fingerprinted;
 }
@@ -413,7 +412,6 @@ function addStaticBinary(path, type, content, urlMap) {
   }
   const fingerprinted = fingerprintPath(path, hash);
   binaryManifest[fingerprinted] = [type, hash, content.byteLength, 1];
-  binaryManifest[path] = [type, hash, content.byteLength, 0];
   urlMap.set(path, fingerprinted);
   return fingerprinted;
 }
@@ -680,17 +678,19 @@ if (existsSync(new URL('index.html', protoDir))) {
   addText('/workbench/', 'text/html', bundledHtml);
 }
 
+const assetRedirects = Object.fromEntries(assetUrls);
 const data = {
   archive: gzipSync(Buffer.concat(textChunks), { level: 9 }).toString('base64'),
   text: textManifest,
   blobs: binaryBlobs,
-  binary: binaryManifest
+  binary: binaryManifest,
+  redirects: assetRedirects
 };
 
 // The live Worker serves an explicit asset map, not the workspace directory.
 mkdirSync(file('dist/'), { recursive: true });
 writeFileSync(
   file('dist/worker.mjs'),
-  `${read('handler.mjs')}\nconst data=${JSON.stringify(data)};\nexport const routes=Object.fromEntries([...Object.entries(data.text),...Object.entries(data.binary)].map(([path,[type]])=>[path,type]));\nexport default createHandler(data);\n`
+  `${read('handler.mjs')}\nconst data=${JSON.stringify(data)};\nexport const routes=Object.fromEntries([...Object.entries(data.text),...Object.entries(data.binary)].map(([path,[type]])=>[path,type]));\nexport const assetRedirects=data.redirects;\nexport default createHandler(data);\n`
 );
 console.log('Packaged', [...Object.keys(textManifest), ...Object.keys(binaryManifest)].join(' '));

@@ -1365,10 +1365,31 @@ def audit_build_and_worker(
         "/workbench/Home.html",
         "/workbench/HowItWorks.html",
         "/workbench/TryIt.html",
+        "/workbench/workbench-core.css",
+        "/workbench/workbench-core.js",
+        "/workbench/chunks/pr-workbench.js",
+        "/workbench/chunks/view-agent-ops.js",
+        "/workbench/chunks/view-trust-hosted.js",
+        "/workbench/chunks/cli-drawer.js",
+        "/workbench/chunks/workbench-controls-cmds.js",
+        "/workbench/chunks/repo-fixtures-auth-v2.js",
+        "/workbench/chunks/repo-fixtures-core-sdk.js",
     ):
         if forbidden in packaged_assets or f'"{forbidden}":' in worker_source:
             errors.append(
                 f'site/dist/worker.mjs: unexpected packaged asset key "{forbidden}"'
+            )
+    for unhashed_asset in (
+        "/assets/tokens.css",
+        "/assets/control-states.css",
+        "/assets/site.css",
+        "/assets/site.js",
+        "/assets/ordinality-icon.svg",
+        "/assets/social.jpg",
+    ):
+        if unhashed_asset in packaged_assets:
+            errors.append(
+                f'site/dist/worker.mjs: unhashed asset "{unhashed_asset}" must not be packaged as a 200 route'
             )
 
     node_probe = """
@@ -1386,9 +1407,31 @@ globalThis.DecompressionStream = class CountingDecompressionStream extends Nativ
 
 const workerMod = await import(pathToFileURL(process.argv[1]).href);
 const worker = workerMod.default;
+const routes = workerMod.routes || {};
+const assetRedirects = workerMod.assetRedirects || {};
 const expectedSocialBytes = readFileSync(process.argv[2]);
 const errors = [];
 let statusFaq = null;
+const IMMUTABLE_CC = 'public, max-age=31536000, immutable';
+const REDIRECT_CC = 'public, max-age=3600';
+const FINGERPRINTED_RE = /\\.[0-9a-f]{16}\\.(?:css|js|svg|jpg)$/;
+
+function resolveFingerprinted(unhashedPath) {
+  if (Object.hasOwn(assetRedirects, unhashedPath)) {
+    return assetRedirects[unhashedPath];
+  }
+  const dot = unhashedPath.lastIndexOf('.');
+  const prefix = unhashedPath.slice(0, dot).replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');
+  const ext = unhashedPath.slice(dot).replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');
+  const re = new RegExp(`^${prefix}\\.[0-9a-f]{16}${ext}$`);
+  return Object.keys(routes).find(r => re.test(r)) || null;
+}
+
+const routeKeys = Object.keys(routes);
+const fingerprintedRouteKeys = routeKeys.filter(r => FINGERPRINTED_RE.test(r));
+if (routeKeys.length !== 24 || fingerprintedRouteKeys.length !== 15) {
+  errors.push(`routes manifest: expected 24 total routes (15 fingerprinted static), got ${routeKeys.length} total (${fingerprintedRouteKeys.length} fingerprinted)`);
+}
 
 async function check(path, method = 'GET') {
   const res = await worker.fetch(new Request('https://ordinality.dev' + path, { method }));
@@ -1396,6 +1439,7 @@ async function check(path, method = 'GET') {
   return {
     status: res.status,
     ct: res.headers.get('content-type') || '',
+    cc: res.headers.get('cache-control') || '',
     allow: res.headers.get('allow') || '',
     location: res.headers.get('location') || '',
     xcto: res.headers.get('x-content-type-options') || '',
@@ -1405,15 +1449,20 @@ async function check(path, method = 'GET') {
   };
 }
 
-const social = await check('/assets/social.jpg', 'GET');
-if (social.status !== 200 || social.ct !== 'image/jpeg' || social.xcto !== 'nosniff') {
-  errors.push(`GET /assets/social.jpg: unexpected response ${social.status} ${social.ct}`);
-}
-if (!social.bytes.equals(expectedSocialBytes)) {
-  errors.push('GET /assets/social.jpg: response bytes do not match site/social.jpg');
-}
-if (decompressCount !== 0) {
-  errors.push(`GET /assets/social.jpg: expected 0 gzip decompressions, got ${decompressCount}`);
+const socialPath = resolveFingerprinted('/assets/social.jpg');
+if (!socialPath || !Object.hasOwn(routes, socialPath)) {
+  errors.push('missing fingerprinted /assets/social.<hash>.jpg route');
+} else {
+  const social = await check(socialPath, 'GET');
+  if (social.status !== 200 || social.ct !== 'image/jpeg' || social.xcto !== 'nosniff' || social.cc !== IMMUTABLE_CC) {
+    errors.push(`GET ${socialPath}: unexpected response ${social.status} ${social.ct} cc=${social.cc}`);
+  }
+  if (!social.bytes.equals(expectedSocialBytes)) {
+    errors.push(`GET ${socialPath}: response bytes do not match site/social.jpg`);
+  }
+  if (decompressCount !== 0) {
+    errors.push(`GET ${socialPath}: expected 0 gzip decompressions, got ${decompressCount}`);
+  }
 }
 
 function extractJsonLd(html) {
@@ -1609,9 +1658,36 @@ for (const [legacyRoute, expectedLoc] of [
   }
 }
 
-const assetsCss = await check('/assets/tokens.css', 'GET');
-if (assetsCss.status !== 200 || assetsCss.ct !== 'text/css; charset=utf-8' || assetsCss.xcto !== 'nosniff') {
-  errors.push(`GET /assets/tokens.css: unexpected response ${assetsCss.status} ${assetsCss.ct}`);
+const expectedAssetAliases = [
+  '/assets/tokens.css',
+  '/assets/control-states.css',
+  '/assets/site.css',
+  '/assets/site.js',
+  '/assets/ordinality-icon.svg',
+  '/assets/social.jpg',
+];
+for (const assetAlias of expectedAssetAliases) {
+  const fpTarget = assetRedirects[assetAlias];
+  if (!fpTarget || !FINGERPRINTED_RE.test(fpTarget) || !Object.hasOwn(routes, fpTarget)) {
+    errors.push(`assetRedirects[${assetAlias}]: missing or invalid fingerprinted target ${fpTarget}`);
+    continue;
+  }
+  for (const method of ['GET', 'HEAD']) {
+    const redir = await check(assetAlias, method);
+    if (redir.status !== 308 || redir.location !== fpTarget || redir.cc !== REDIRECT_CC || redir.xcto !== 'nosniff' || redir.bytes.length !== 0) {
+      errors.push(`${method} ${assetAlias}: expected 308 -> ${fpTarget} (${REDIRECT_CC}), got ${redir.status} -> ${redir.location} (${redir.cc})`);
+    }
+  }
+  const queryRedir = await check(`${assetAlias}?v=audit`, 'GET');
+  if (queryRedir.status !== 308 || queryRedir.location !== `${fpTarget}?v=audit` || queryRedir.cc !== REDIRECT_CC) {
+    errors.push(`GET ${assetAlias}?v=audit: expected 308 -> ${fpTarget}?v=audit, got ${queryRedir.status} -> ${queryRedir.location}`);
+  }
+}
+
+const tokensCssPath = resolveFingerprinted('/assets/tokens.css');
+const assetsCss = await check(tokensCssPath || '/assets/tokens.css', 'GET');
+if (assetsCss.status !== 200 || assetsCss.ct !== 'text/css; charset=utf-8' || assetsCss.xcto !== 'nosniff' || assetsCss.cc !== IMMUTABLE_CC) {
+  errors.push(`GET ${tokensCssPath}: unexpected response ${assetsCss.status} ${assetsCss.ct} cc=${assetsCss.cc}`);
 }
 
 for (const [fromPath, expectedLocation] of [
@@ -1642,17 +1718,19 @@ if (wbRoot.text.includes('./tokens.css') || wbRoot.text.includes('./app.js')) {
   errors.push('GET /workbench/: must not reference unbundled raw prototype assets');
 }
 
-const wbCss = await check('/workbench/workbench-core.css', 'GET');
-if (wbCss.status !== 200 || wbCss.ct !== 'text/css; charset=utf-8' || wbCss.xcto !== 'nosniff') {
-  errors.push(`GET /workbench/workbench-core.css: unexpected response ${wbCss.status} ${wbCss.ct}`);
+const wbCssPath = resolveFingerprinted('/workbench/workbench-core.css');
+const wbCss = await check(wbCssPath || '/workbench/workbench-core.css', 'GET');
+if (wbCss.status !== 200 || wbCss.ct !== 'text/css; charset=utf-8' || wbCss.xcto !== 'nosniff' || wbCss.cc !== IMMUTABLE_CC) {
+  errors.push(`GET ${wbCssPath}: unexpected response ${wbCss.status} ${wbCss.ct} cc=${wbCss.cc}`);
 }
 
-const wbJs = await check('/workbench/workbench-core.js', 'GET');
-if (wbJs.status !== 200 || wbJs.ct !== 'text/javascript; charset=utf-8' || wbJs.xcto !== 'nosniff') {
-  errors.push(`GET /workbench/workbench-core.js: unexpected response ${wbJs.status} ${wbJs.ct}`);
+const wbJsPath = resolveFingerprinted('/workbench/workbench-core.js');
+const wbJs = await check(wbJsPath || '/workbench/workbench-core.js', 'GET');
+if (wbJs.status !== 200 || wbJs.ct !== 'text/javascript; charset=utf-8' || wbJs.xcto !== 'nosniff' || wbJs.cc !== IMMUTABLE_CC) {
+  errors.push(`GET ${wbJsPath}: unexpected response ${wbJs.status} ${wbJs.ct} cc=${wbJs.cc}`);
 }
 
-for (const chunk of [
+const workbenchChunkAliases = [
   '/workbench/chunks/pr-workbench.js',
   '/workbench/chunks/view-agent-ops.js',
   '/workbench/chunks/view-trust-hosted.js',
@@ -1660,17 +1738,29 @@ for (const chunk of [
   '/workbench/chunks/workbench-controls-cmds.js',
   '/workbench/chunks/repo-fixtures-auth-v2.js',
   '/workbench/chunks/repo-fixtures-core-sdk.js'
-]) {
-  const c = await check(chunk, 'GET');
-  if (c.status !== 200 || c.ct !== 'text/javascript; charset=utf-8' || c.xcto !== 'nosniff') {
-    errors.push(`GET ${chunk}: unexpected response ${c.status} ${c.ct}`);
+];
+for (const chunk of workbenchChunkAliases) {
+  const chunkPath = resolveFingerprinted(chunk);
+  if (!chunkPath) {
+    errors.push(`missing fingerprinted route for ${chunk}`);
+    continue;
+  }
+  const c = await check(chunkPath, 'GET');
+  if (c.status !== 200 || c.ct !== 'text/javascript; charset=utf-8' || c.xcto !== 'nosniff' || c.cc !== IMMUTABLE_CC) {
+    errors.push(`GET ${chunkPath}: unexpected response ${c.status} ${c.ct} cc=${c.cc}`);
   }
 }
 
-for (const excluded of ['/workbench/tokens.css', '/workbench/app.js']) {
+for (const excluded of [
+  '/workbench/tokens.css',
+  '/workbench/app.js',
+  '/workbench/workbench-core.css',
+  '/workbench/workbench-core.js',
+  ...workbenchChunkAliases
+]) {
   const ex = await check(excluded, 'GET');
-  if (ex.status !== 404) {
-    errors.push(`GET ${excluded}: expected 404 (excluded raw prototype asset), got ${ex.status}`);
+  if (ex.status !== 404 || ex.xRobotsTag !== 'noindex' || ex.cc !== 'no-store') {
+    errors.push(`GET ${excluded}: expected 404 (noindex, no-store), got ${ex.status} xRobotsTag=${ex.xRobotsTag} cc=${ex.cc}`);
   }
 }
 
@@ -1720,11 +1810,12 @@ if (tryPage.text.includes('schema_version')) errors.push('GET /try/: contains le
 if (tryPage.text.includes('"result":')) errors.push('GET /try/: contains legacy top-level "result"');
 if (!tryPage.text.includes('"schema": "ordinality.cli.v1"')) errors.push('GET /try/: missing ordinality.cli.v1 initial JSON');
 
-const siteJs = await check('/assets/site.js', 'GET');
-if (siteJs.status !== 200) errors.push(`GET /assets/site.js: expected 200, got ${siteJs.status}`);
-if (siteJs.text.includes('__CLI_FIXTURES__')) errors.push('GET /assets/site.js: unexpanded __CLI_FIXTURES__ placeholder');
-if (siteJs.text.includes('schema_version')) errors.push('GET /assets/site.js: contains legacy schema_version');
-if (!siteJs.text.includes('"ordinality.cli.v1"')) errors.push('GET /assets/site.js: missing injected cli-fixtures.json payload');
+const siteJsPath = resolveFingerprinted('/assets/site.js');
+const siteJs = await check(siteJsPath || '/assets/site.js', 'GET');
+if (siteJs.status !== 200 || siteJs.cc !== IMMUTABLE_CC) errors.push(`GET ${siteJsPath}: expected 200 immutable, got ${siteJs.status} cc=${siteJs.cc}`);
+if (siteJs.text.includes('__CLI_FIXTURES__')) errors.push(`GET ${siteJsPath}: unexpanded __CLI_FIXTURES__ placeholder`);
+if (siteJs.text.includes('schema_version')) errors.push(`GET ${siteJsPath}: contains legacy schema_version`);
+if (!siteJs.text.includes('"ordinality.cli.v1"')) errors.push(`GET ${siteJsPath}: missing injected cli-fixtures.json payload`);
 
 const method405 = await check('/', 'POST');
 if (method405.status !== 405) errors.push(`POST /: expected 405, got ${method405.status}`);
