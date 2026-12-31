@@ -68,9 +68,9 @@ jobs:
               gh api --paginate \
                 "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/artifacts?per_page=100" \
                 --jq '.artifacts[] | select(.expired == false) | .name | select(test("^windows-shard-junit-[1-8]$"))' \
-                2>/dev/null | sort -u | wc -l | tr -d ' '
+                2>/dev/null | sort -u | wc -l | tr -d ' ' || true
             )"
-            if [[ "$complete_shards" -ne 8 ]]; then
+            if [[ "${complete_shards:-0}" -ne 8 ]]; then
               continue
             fi
 
@@ -82,7 +82,7 @@ jobs:
               --dir "$dest" 2>/dev/null; then
               has_all_shards=true
               for shard in 1 2 3 4 5 6 7 8; do
-                if [[ ! -d "${dest}/windows-shard-junit-${shard}" ]] || ! find "${dest}/windows-shard-junit-${shard}" -type f -name '*.xml' | grep -q .; then
+                if [[ ! -d "${dest}/windows-shard-junit-${shard}" ]] || [[ -z "$(find "${dest}/windows-shard-junit-${shard}" -type f -name '*.xml' -print -quit)" ]]; then
                   has_all_shards=false
                   break
                 fi
@@ -196,7 +196,12 @@ jobs:
           git checkout -B "$branch"
           git add .config/windows-shard-weights.json
           git commit -m "chore(ci): refresh windows shard weights from recent main JUnit runs"
-          git push --force-with-lease origin "HEAD:refs/heads/${branch}"
+          remote_sha="$(git ls-remote --heads origin "$branch" | awk '{print $1}')"
+          if [[ -n "$remote_sha" ]]; then
+            git push --force-with-lease="refs/heads/${branch}:${remote_sha}" origin "HEAD:refs/heads/${branch}"
+          else
+            git push origin "HEAD:refs/heads/${branch}"
+          fi
 
           pr_title="chore(ci): refresh Windows shard weights (max drift ${MAX_DELTA}s)"
           pr_body=$(cat <<EOF
@@ -256,9 +261,9 @@ jobs:
               gh api --paginate \
                 "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/artifacts?per_page=100" \
                 --jq '.artifacts[] | select(.expired == false) | .name | select(test("^linux-shard-junit-[1-4]$"))' \
-                2>/dev/null | sort -u | wc -l | tr -d ' '
+                2>/dev/null | sort -u | wc -l | tr -d ' ' || true
             )"
-            if [[ "$complete_shards" -ne 4 ]]; then
+            if [[ "${complete_shards:-0}" -ne 4 ]]; then
               continue
             fi
 
@@ -270,7 +275,7 @@ jobs:
               --dir "$dest" 2>/dev/null; then
               has_all_shards=true
               for shard in 1 2 3 4; do
-                if [[ ! -d "${dest}/linux-shard-junit-${shard}" ]] || ! find "${dest}/linux-shard-junit-${shard}" -type f -name '*.xml' | grep -q .; then
+                if [[ ! -d "${dest}/linux-shard-junit-${shard}" ]] || [[ -z "$(find "${dest}/linux-shard-junit-${shard}" -type f -name '*.xml' -print -quit)" ]]; then
                   has_all_shards=false
                   break
                 fi
@@ -385,7 +390,12 @@ jobs:
           git checkout -B "$branch"
           git add .config/linux-shard-weights.json
           git commit -m "chore(ci): refresh linux shard weights from recent main JUnit runs"
-          git push --force-with-lease origin "HEAD:refs/heads/${branch}"
+          remote_sha="$(git ls-remote --heads origin "$branch" | awk '{print $1}')"
+          if [[ -n "$remote_sha" ]]; then
+            git push --force-with-lease="refs/heads/${branch}:${remote_sha}" origin "HEAD:refs/heads/${branch}"
+          else
+            git push origin "HEAD:refs/heads/${branch}"
+          fi
 
           pr_title="chore(ci): refresh Linux shard weights (max drift ${MAX_DELTA}s)"
           pr_body=$(cat <<EOF

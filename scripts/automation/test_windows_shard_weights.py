@@ -12,6 +12,7 @@ from scripts import update_windows_shard_weights as _update_windows_shard_weight
 ROOT = Path(__file__).resolve().parents[2]
 UPDATE_SCRIPT = ROOT / "scripts" / "update-windows-shard-weights.py"
 WEIGHTS_MANIFEST = ROOT / ".config" / "windows-shard-weights.json"
+LINUX_WEIGHTS_MANIFEST = ROOT / ".config" / "linux-shard-weights.json"
 REFRESH_WORKFLOW = ROOT / ".github" / "workflows" / "refresh-windows-shard-weights.yml"
 
 
@@ -20,36 +21,45 @@ def _load_update_module():
 
 
 class WindowsShardWeightsManifestTest(unittest.TestCase):
-    def test_checked_in_manifest_schema_is_valid(self) -> None:
-        self.assertTrue(WEIGHTS_MANIFEST.is_file(), f"Missing {WEIGHTS_MANIFEST}")
-        data = json.loads(WEIGHTS_MANIFEST.read_text(encoding="utf-8"))
+    def _load_and_validate_manifest(self, manifest_path: Path, max_shard: int) -> dict:
+        self.assertTrue(manifest_path.is_file(), f"Missing {manifest_path}")
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
         self.assertEqual(data.get("schema_version"), 1)
-
         default_weight = data.get("default_weight_secs")
         self.assertIsInstance(default_weight, (int, float))
         self.assertGreater(default_weight, 0.0)
+        overhead = data.get("shard_overhead_secs")
+        self.assertIsInstance(overhead, dict)
+        for shard_key, secs in overhead.items():
+            self.assertTrue(shard_key.isdigit() and 1 <= int(shard_key) <= max_shard, shard_key)
+            self.assertIsInstance(secs, (int, float))
+            self.assertTrue(math.isfinite(secs) and secs >= 0.0)
+        for section in ("module_weights_secs", "test_weights_secs"):
+            entries = data.get(section)
+            self.assertIsInstance(entries, dict)
+            self.assertGreater(len(entries), 0, f"{section} should not be empty")
+            for key, secs in entries.items():
+                self.assertIsInstance(key, str)
+                self.assertIn("::", key)
+                self.assertIsInstance(secs, (int, float))
+                self.assertTrue(math.isfinite(secs) and secs > 0.0)
+        return data
 
+    def test_checked_in_manifest_schema_is_valid(self) -> None:
+        data = self._load_and_validate_manifest(WEIGHTS_MANIFEST, max_shard=8)
         m7_overhead = data.get("m7_probe_overhead_secs")
         self.assertIsInstance(m7_overhead, (int, float))
         self.assertTrue(math.isfinite(m7_overhead) and m7_overhead >= 0.0)
-
-        overhead = data.get("shard_overhead_secs")
-        self.assertIsInstance(overhead, dict)
+        overhead = data["shard_overhead_secs"]
         self.assertIn("1", overhead)
         self.assertEqual(overhead["1"], 0.0)
-        for shard_key, secs in overhead.items():
-            self.assertTrue(shard_key.isdigit() and 1 <= int(shard_key) <= 8, shard_key)
-            self.assertIsInstance(secs, (int, float))
-            self.assertTrue(math.isfinite(secs) and secs >= 0.0)
 
         mod = _load_update_module()
         self.assertEqual(mod.DEFAULT_SHARD_OVERHEAD_SECS, {"1": 0.0})
         self.assertEqual(mod.DEFAULT_M7_PROBE_OVERHEAD_SECS, 8.0)
 
-        module_weights = data.get("module_weights_secs")
-        test_weights = data.get("test_weights_secs")
-        self.assertIsInstance(module_weights, dict)
-        self.assertIsInstance(test_weights, dict)
+        module_weights = data["module_weights_secs"]
+        test_weights = data["test_weights_secs"]
         for key in (
             "pqvcs-server-sim::sim_kernel::m6_export",
             "pqvcs-server-sim::sim_kernel::m6_journey",
@@ -114,21 +124,19 @@ class WindowsShardWeightsManifestTest(unittest.TestCase):
             )
         for key, secs in test_weights.items():
             if key.startswith(f"{bench_prefix}::"):
-                self.assertLess(
-                    secs,
-                    30.0,
-                    f"{key} must not retain phantom >30s weight",
-                )
+                self.assertLess(secs, 30.0, f"{key} must not retain phantom >30s weight")
 
-        for section in ("module_weights_secs", "test_weights_secs"):
-            entries = data.get(section)
-            self.assertIsInstance(entries, dict)
-            self.assertGreater(len(entries), 0, f"{section} should not be empty")
-            for key, secs in entries.items():
-                self.assertIsInstance(key, str)
-                self.assertIn("::", key)
-                self.assertIsInstance(secs, (int, float))
-                self.assertTrue(math.isfinite(secs) and secs > 0.0)
+    def test_checked_in_linux_manifest_schema_is_valid(self) -> None:
+        data = self._load_and_validate_manifest(LINUX_WEIGHTS_MANIFEST, max_shard=4)
+        self.assertNotIn("m7_probe_overhead_secs", data)
+        overhead = data["shard_overhead_secs"]
+        self.assertIn("1", overhead)
+        self.assertGreater(overhead["1"], 0.0)
+        self.assertEqual(_load_update_module().DEFAULT_LINUX_SHARD_OVERHEAD_SECS, {"1": 3.0})
+        self.assertGreater(len(data["module_weights_secs"]), 50)
+        self.assertGreater(len(data["test_weights_secs"]), 100)
+        for prefix in ("pqvcs-cli-git::", "pqvcs-kernel-store::", "pqvcs-server-sim::"):
+            self.assertTrue(any(key.startswith(prefix) for key in data["test_weights_secs"]), prefix)
 
 
 class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
@@ -601,7 +609,7 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
         manifest = json.loads(out_path.read_text(encoding="utf-8"))
         self.assertEqual(manifest["schema_version"], 1)
         self.assertEqual(manifest["default_weight_secs"], 0.05)
-        self.assertEqual(manifest["shard_overhead_secs"], {})
+        self.assertEqual(manifest["shard_overhead_secs"], {"1": 3.0})
         self.assertNotIn("m7_probe_overhead_secs", manifest)
         self.assertEqual(
             manifest["test_weights_secs"][
@@ -650,6 +658,8 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
             "--platform linux",
             "--output .config/linux-shard-weights.json",
             "chore/refresh-linux-shard-weights",
+            'git ls-remote --heads origin "$branch"',
+            '-type f -name \'*.xml\' -print -quit',
         ):
             self.assertIn(needle, text)
 
