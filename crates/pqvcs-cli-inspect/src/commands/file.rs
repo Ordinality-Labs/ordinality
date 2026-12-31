@@ -69,7 +69,7 @@ use super::log::{
     format_time, hex_prefix, prefix, print, print_paged, warn_unreadable_key, Listing,
     CHANGE_PREFIX, HEX_PREFIX,
 };
-use super::wc_overlay::resolve_read_only_revision;
+use super::wc_overlay::resolve_read_only_revision as resolve_ro_rev;
 use super::RunContext;
 use crate::display::{display_width, escape, pad_right_display_width};
 use crate::error::CliError;
@@ -237,10 +237,9 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
         repo.config().name_folding(),
     )?;
     let idx = super::open_index_read_only(&repo)?;
-    super::warn_if_git_stale(ctx, &repo, &idx);
-    let path_scope = [join_names(&names)];
-    let resolved =
-        resolve_read_only_revision(&repo, &idx, ctx, args.revision.as_deref(), &path_scope)?;
+    let bridge = super::warn_if_git_stale(ctx, &repo, &idx);
+    let scope = [join_names(&names)];
+    let resolved = resolve_ro_rev(&repo, &idx, ctx, args.revision.as_deref(), &scope, bridge)?;
     let blame_store =
         super::promisor_hydrate::blame_store(&repo, &resolved.overlay, &resolved.rev_id, &names)?;
     let mut listing = Listing::open_with_store_and_presentation(
@@ -690,9 +689,8 @@ pub fn list(args: &FileListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let folding = repo.config().name_folding();
     let filters = normalize_path_filters(repo.root(), ctx.work_dir(), &args.paths, folding)?;
     let idx = super::open_index_read_only(&repo)?;
-    super::warn_if_git_stale(ctx, &repo, &idx);
-    let resolved =
-        resolve_read_only_revision(&repo, &idx, ctx, args.revision.as_deref(), &filters)?;
+    let bridge = super::warn_if_git_stale(ctx, &repo, &idx);
+    let resolved = resolve_ro_rev(&repo, &idx, ctx, args.revision.as_deref(), &filters, bridge)?;
     let rev_id = resolved.rev_id;
     let change = load_change(&resolved.overlay, &rev_id)?;
     let entries = flatten_revision_tree(&resolved.overlay, &change.tree)?;
