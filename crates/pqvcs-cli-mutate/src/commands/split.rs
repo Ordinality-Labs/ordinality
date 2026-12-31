@@ -20,7 +20,7 @@ use super::file_diff::hunk_select::{
     build_candidates, materialize_selected_tree, prompt_select_hunks, HunkSelection,
 };
 use super::integrate::{
-    dedup_preserving_order, descendants_of_target_cached, ensure_no_existing_conflicts,
+    dedup_preserving_order, descendants_of_target_in_repo_cached, ensure_no_existing_conflicts,
     load_change, load_change_cached, load_current_view, parents_tree, replay_revision_with_cache,
     resolve_single, rev_prefix, topo_sort_cached,
 };
@@ -241,7 +241,8 @@ fn compute_split(
     cache.load_local_stats(repo);
     ensure_no_existing_conflicts(&mut cache, &target_id, &target_change, active_wc, "split")?;
 
-    let descendants = descendants_of_target_cached(store, view, &target_id, &mut changes)?;
+    let descendants =
+        descendants_of_target_in_repo_cached(repo, store, view, &target_id, &mut changes)?;
     let desc_order = topo_sort_cached(store, &descendants, &mut changes)?;
     for desc_id in &desc_order {
         let desc_change = load_change_cached(store, desc_id, &mut changes)?;
