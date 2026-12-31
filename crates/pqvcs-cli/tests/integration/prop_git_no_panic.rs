@@ -330,7 +330,7 @@ fn sync_objects(root: &Path) -> Vec<(ObjectId, Vec<u8>, Vec<ObjectId>)> {
 
 impl Template {
     fn build() -> Self {
-        let ord = OrdHarness::new("git-no-panic-template");
+        let ord = OrdHarness::shared("git-no-panic-template");
         init_git(&ord, "false");
         init_default_in_process(&ord);
         fs::write(ord.work().join("probe.txt"), b"template\n").unwrap();
@@ -633,7 +633,7 @@ fn put_raw_object(repo: &Repo, bytes: &[u8]) -> ObjectId {
 }
 
 fn target_mapping_records(seed: u64, _template: &Template) {
-    let ord = OrdHarness::new(&format!("git-no-panic-mapping-{seed}"));
+    let ord = OrdHarness::shared(&format!("git-no-panic-mapping-{seed}"));
     let repo = Repo::init(&ord.work(), HashAlgorithm::Sha384, Profile::Strict).unwrap();
     let tree_id = repo.store().put(&Tree::empty().encode().unwrap()).unwrap();
     let revision = repo
