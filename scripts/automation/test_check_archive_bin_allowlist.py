@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 
 from scripts import check_archive_bin_allowlist as GUARD_MODULE
+from scripts.automation.harness_helpers import read_check_ps1_text, read_check_sh_text
 
 ROOT = Path(__file__).resolve().parents[2]
 GUARD_SCRIPT = ROOT / "scripts" / "check-archive-bin-allowlist.py"
@@ -31,26 +32,7 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
         )
 
     def _run_guard_in_process(self, repo_root: Path, *extra_args: str) -> subprocess.CompletedProcess[str]:
-        argv = ["--repo-root", str(repo_root), *extra_args]
-        stdout = io.StringIO()
-        stderr = io.StringIO()
-        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-            try:
-                rc = GUARD_MODULE.main(argv)
-            except SystemExit as exc:
-                if exc.code is None:
-                    rc = 0
-                elif isinstance(exc.code, int):
-                    rc = exc.code
-                else:
-                    print(exc.code, file=sys.stderr)
-                    rc = 1
-        return subprocess.CompletedProcess(
-            args=[str(GUARD_SCRIPT), *argv],
-            returncode=rc,
-            stdout=stdout.getvalue(),
-            stderr=stderr.getvalue(),
-        )
+        return self._run_guard(repo_root, *extra_args)
 
     def _make_fake_repo(
         self,
@@ -226,7 +208,7 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
         self.assertIn("unknown workspace package `pqvcs-does-not-exist`", bad_pkg.stderr)
 
     def test_check_scripts_wire_allowlist_and_static_guard(self) -> None:
-        check_sh = CHECK_SH.read_text(encoding="utf-8")
+        check_sh = read_check_sh_text(CHECK_SH)
         self.assertIn("ci_archive_target_args=(--tests)", check_sh)
         self.assertNotIn("load_ci_archive_target_args", check_sh)
         self.assertIn("scripts/check-archive-bin-allowlist.py", check_sh)
@@ -235,7 +217,7 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
             check_sh,
         )
 
-        check_ps1 = CHECK_PS1.read_text(encoding="utf-8")
+        check_ps1 = read_check_ps1_text(CHECK_PS1)
         self.assertIn('$archiveTargetArgs = @("--tests")', check_ps1)
         self.assertNotIn('$archiveTargetArgs = @("--lib", "--tests")', check_ps1)
         self.assertIn("scripts/check-archive-bin-allowlist.py", check_ps1)

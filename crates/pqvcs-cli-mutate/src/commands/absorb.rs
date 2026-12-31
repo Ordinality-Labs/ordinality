@@ -12,7 +12,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use clap::Args;
 use pqvcs_cli_engine::commands::apply_core::hunk::apply_hunks_exact;
 use pqvcs_cli_engine::commands::apply_core::parser::Hunk;
 use pqvcs_cli_engine::revset::current_remote_branches;
@@ -50,22 +49,17 @@ use self::route::{plan_file_hunks, AbsorbHunkRecord, SkippedHunkRecord};
 pub(crate) const ABSORB_JSON_SCHEMA: &str = "pqvcs/absorb/v1";
 
 /// Arguments of `ord absorb`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct AbsorbArgs {
     /// Source revision to absorb changes from (default `@`).
-    #[arg(long, value_name = "REV")]
     pub from: Option<String>,
     /// Override mutable candidate target revisions (default: local ancestors not reachable from remotes).
-    #[arg(long, value_name = "REVSET")]
     pub into: Option<String>,
     /// Show planned hunk routing and skip reasons without modifying the repository or working copy.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Allow absorb during an active Git operation (overrides the Git-operation guard).
-    #[arg(long)]
     pub force: bool,
     /// Absorb only changes under these paths (default: all modified files in the source revision).
-    #[arg(value_name = "PATH")]
     pub paths: Vec<PathBuf>,
 }
 
@@ -475,4 +469,52 @@ fn apply_target_hunks(
         );
     }
     cache.patch_tree(store, base_tree, &patches)
+}
+
+impl clap::Args for AbsorbArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("from")
+                .long("from")
+                .value_name("REV")
+                .help("Source revision to absorb changes from (default `@`)"),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::string("into").long("into").value_name("REVSET").help("Override mutable candidate target revisions (default: local ancestors not reachable from remotes)"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("dry_run").short('n').long("dry-run").help("Show planned hunk routing and skip reasons without modifying the repository or working copy"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("force")
+                .long("force")
+                .help(
+                "Allow absorb during an active Git operation (overrides the Git-operation guard)",
+            ),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::paths("paths").num_args(0..).value_name("PATH").help("Absorb only changes under these paths (default: all modified files in the source revision)"));
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for AbsorbArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            from: pqvcs_cli_runtime::cli_args::take_opt(matches, "from")?,
+            into: pqvcs_cli_runtime::cli_args::take_opt(matches, "into")?,
+            dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
+            force: pqvcs_cli_runtime::cli_args::take_flag(matches, "force"),
+            paths: pqvcs_cli_runtime::cli_args::take_vec(matches, "paths")?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }

@@ -7,7 +7,6 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use clap::Args;
 use pqvcs_cli_core::keys::{device_signer, ensure_signer_file};
 use pqvcs_cli_core::ops::{invalidate_checkpoint_cache, IndexedOp, OpIndex};
 use pqvcs_cli_core::repo::{LockMode, LockProbeStatus, Repo};
@@ -38,22 +37,17 @@ use crate::op_resolve::resolve_op_or_latest;
 use crate::revset::{self, DateBound};
 
 /// Arguments of `ord op abandon`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct OpAbandonArgs {
     /// Operation range to abandon (prefix before `<OP>`, `..<OP>`, or through `..=<OP>`).
-    #[arg(value_name = "RANGE")]
     pub range: Option<String>,
     /// Abandon operations strictly older than this UTC date/time or relative duration (e.g. `2026-12-01`, `30d`).
-    #[arg(long, value_name = "DATE")]
     pub before: Option<String>,
     /// Keep at most the most recent `COUNT` operations, abandoning older ones.
-    #[arg(long, value_name = "COUNT")]
     pub keep: Option<usize>,
     /// Preview which operations would be pruned without acquiring a write lock or modifying `.ord/oplog`.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Override open agent run, active stash, and blocking orphan guards (human-only; refused inside `ord agent` runs).
-    #[arg(long)]
     pub force: bool,
 }
 

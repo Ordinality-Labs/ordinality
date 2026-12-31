@@ -25,7 +25,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-use clap::Args;
 use pqvcs_cli_git::git::mapping::{Mapping, MappingCacheReader};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{default_composite_algorithm, KeyId, Profile, SigAlgorithm};
@@ -90,117 +89,59 @@ pub(crate) use crate::term::{CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
 const MAX_STAT_BLOB_BYTES: usize = 1024 * 1024;
 
 /// Arguments of `ord log`.
-#[derive(Debug, Default, Args)]
-#[command(after_help = LOG_AFTER_HELP)]
+#[derive(Debug, Default)]
 pub struct LogArgs {
     /// Show at most this many entries.
-    #[arg(short = 'n')]
     pub count: Option<u64>,
     /// List Operations instead of Revisions.
-    #[arg(
-        long,
-        conflicts_with_all = ["ignore_all_space", "ignore_space_change", "ignore_blank_lines"]
-    )]
     pub ops: bool,
     /// Revision or revset expression to list (defaults to `@`).
-    #[arg(
-        short = 'r',
-        long = "revision",
-        value_name = "REV",
-        conflicts_with = "ops"
-    )]
     pub revision: Option<String>,
     /// Show revisions reachable from `@`, local branches, tags, and remote branches.
-    #[arg(long, conflicts_with = "ops")]
     pub all: bool,
     /// Print flat revision lines without the DAG graph.
-    #[arg(long = "no-graph", conflicts_with = "ops")]
     pub no_graph: bool,
     /// Graph connector and glyph style (`auto`, `unicode`, or `ascii`).
-    #[arg(
-        long = "graph-style",
-        value_enum,
-        default_value_t = GraphStyleArg::Auto,
-        conflicts_with_all = ["ops", "json"]
-    )]
     pub graph_style: GraphStyleArg,
     /// Output format (`text`, `dot`, `mermaid`, or `html`).
-    #[arg(
-        long = "format",
-        value_enum,
-        default_value_t = LogFormat::Text,
-        conflicts_with = "ops"
-    )]
     pub format: LogFormat,
     /// Show only revisions whose description contains TEXT.
-    #[arg(long, value_name = "TEXT", conflicts_with = "ops")]
     pub grep: Option<String>,
     /// Show only revisions that change the occurrence count of literal TEXT in a changed text file.
-    #[arg(short = 'S', value_name = "TEXT", conflicts_with = "ops")]
     pub pickaxe: Option<String>,
     /// Show only revisions with an inserted or deleted line matching REGEX in a changed text file.
-    #[arg(short = 'G', value_name = "REGEX", conflicts_with = "ops")]
     pub diff_regex: Option<String>,
     /// Show only revisions or operations whose signer (or Git author) contains TEXT.
-    #[arg(long, value_name = "TEXT")]
     pub author: Option<String>,
     /// Format each revision using TEMPLATE (overrides `log.template`).
-    #[arg(
-        short = 'T',
-        long = "template",
-        value_name = "TEMPLATE",
-        conflicts_with_all = ["ops", "json"]
-    )]
     pub template: Option<String>,
     /// With `--ops`, show only operations of this type (e.g. `rebase`, `save`, `run start`).
-    #[arg(long = "op-type", value_name = "TYPE", requires = "ops")]
     pub op_type: Option<String>,
     /// Show only entries at or after this UTC date/time or relative duration (e.g. `2026-12-01`, `7d`).
-    #[arg(long, value_name = "DATE")]
     pub since: Option<String>,
     /// Show only entries at or before this UTC date/time or relative duration.
-    #[arg(long, value_name = "DATE")]
     pub until: Option<String>,
     /// Show per-revision changed-file statistics.
-    #[arg(long, conflicts_with = "ops")]
     pub stat: bool,
     /// Show per-revision changed paths with status codes (A/M/D/C).
-    #[arg(long = "name-status", conflicts_with = "ops")]
     pub name_status: bool,
     /// Show unified diff patches for each listed revision.
-    #[arg(short = 'p', long = "patch", conflicts_with = "ops")]
     pub patch: bool,
     /// Suppress diff patch output (useful with `-L`).
-    #[arg(short = 's', long = "no-patch", conflicts_with_all = ["ops", "patch"])]
     pub no_patch: bool,
     /// Trace the evolution of a line range (`START,END:FILE`, `START,+COUNT:FILE`) or function (`:FUNC:FILE`).
-    #[arg(short = 'L', value_name = "RANGE:FILE", conflicts_with = "ops")]
     pub line_ranges: Vec<String>,
     /// Reverse output order (oldest first).
-    #[arg(long)]
     pub reverse: bool,
     /// Follow file history across renames (requires a single PATH).
-    #[arg(long, conflicts_with = "ops")]
     pub follow: bool,
     /// Detect renamed files (optional similarity percentage 0..=100, default 50).
-    #[arg(
-        short = 'M',
-        long = "find-renames",
-        value_name = "PERCENT",
-        num_args = 0..=1,
-        default_missing_value = "50",
-        value_parser = clap::value_parser!(u8).range(0..=100),
-        conflicts_with = "ops"
-    )]
     pub find_renames: Option<u8>,
     /// Cryptographically verify each revision's creator operation signature and agent delegation chain.
-    #[arg(long = "show-signature", conflicts_with = "ops")]
     pub show_signature: bool,
     /// Whitespace-ignoring diff flags.
-    #[command(flatten)]
     pub(crate) whitespace: DiffWhitespaceArgs,
     /// Show only revisions where at least one of these paths changed.
-    #[arg(value_name = "PATH", conflicts_with = "ops")]
     pub paths: Vec<PathBuf>,
 }
 
@@ -1140,3 +1081,5 @@ mod json_output;
 mod local_trust;
 #[cfg(test)]
 mod tests;
+
+mod cli_args;

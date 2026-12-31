@@ -233,6 +233,7 @@ class CheckShLinuxPrCliTest(unittest.TestCase):
         self.bin_dir.mkdir(parents=True)
         (self.target_dir / "debug").mkdir(parents=True)
         shutil.copy2(CHECK_SH, self.repo / "scripts" / "check.sh")
+        shutil.copytree(CHECK_SH.parent / "check_sh", self.repo / "scripts" / "check_sh")
         shutil.copy2(WEIGHTS_PATH, self.repo / ".config" / "linux-shard-weights.json")
         (self.repo / "scripts" / "cargo-env.sh").write_text("restore_sparse_registry_config() { :; }\n", encoding="utf-8")
         (self.repo / ".config" / "nextest-archive-bins.txt").write_text("ord\n", encoding="utf-8")

@@ -25,22 +25,23 @@ Tracked source files covered:
         `{crates,sidecars}/*/build.rs` excluding dedicated test files
         (`tests.rs`, `*_tests.rs`, or files inside any `tests/` directory).
       * Python files under `scripts/`, `docs/`, `.opencode/`, `editors/`,
-        `infra/`, and `actions/` excluding unit test files (`test_*.py` or
-        `*_test.py`).
+        `infra/`, `actions/`, and `site/` excluding unit test files (`test_*.py`
+        or `*_test.py`).
       * Shell, PowerShell, JavaScript, TypeScript, CSS, and HTML files
         (`.sh`, `.ps1`, `.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.tsx`, `.css`,
         `.html`) under `scripts/`, `docs/`, `.opencode/`, `editors/`, `infra/`,
-        and `actions/` excluding test scripts/files.
+        `actions/`, and `site/` excluding test scripts/files.
   - Test files:
       * Rust files under `crates/*/tests/**/*.rs` and `sidecars/*/tests/**/*.rs`,
         plus `tests.rs`, `*_tests.rs`, and
         `{crates,sidecars}/*/{src,examples,benches}/**/tests/**/*.rs`.
       * Python test files (`test_*.py` or `*_test.py`) under `scripts/`, `docs/`,
-        `.opencode/`, `editors/`, `infra/`, and `actions/`.
-      * Test scripts/files (e.g. `selftest.sh`, `*-test.*`, `*_test.*`,
-        `test_*.*`, `test-*.*`, `*.test.*`, `*.spec.*`, or files under `tests/`)
-        with tracked script/web extensions under `scripts/`, `docs/`,
-        `.opencode/`, `editors/`, `infra/`, and `actions/`.
+        `.opencode/`, `editors/`, `infra/`, `actions/`, and `site/`.
+      * Test scripts/files (e.g. `selftest.sh`, `selftest-*.sh`, `selftest_*.sh`,
+        `*-test.*`, `*_test.*`, `test_*.*`, `test-*.*`, `*.test.*`, `*.spec.*`,
+        or files under `tests/`) with tracked script/web extensions under
+        `scripts/`, `docs/`, `.opencode/`, `editors/`, `infra/`, `actions/`,
+        and `site/`.
 """
 
 from __future__ import annotations
@@ -76,11 +77,11 @@ DEFAULT_BASELINE = ROOT / "scripts" / "file-size-ratchet-baseline.json"
 DEFAULT_MAX_LINES = 800
 DEFAULT_MAX_INLINE_TEST_LINES = 0
 RUST_ROOTS = ("crates", "sidecars")
-SCAN_ROOTS = ("crates", "sidecars", "editors", "infra", "actions", "scripts", "docs", ".opencode")
-SCRIPT_AND_WEB_ROOTS = ("scripts", "docs", ".opencode", "editors", "infra", "actions")
+SCAN_ROOTS = ("crates", "sidecars", "editors", "infra", "actions", "scripts", "docs", ".opencode", "site")
+SCRIPT_AND_WEB_ROOTS = ("scripts", "docs", ".opencode", "editors", "infra", "actions", "site")
 SCRIPT_AND_WEB_EXTENSIONS = (".sh", ".ps1", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".css", ".html")
 TRACKED_EXTENSIONS = (".rs", ".py", *SCRIPT_AND_WEB_EXTENSIONS)
-SKIP_DIRS = frozenset({".git", "target", "__pycache__", ".venv", "venv", "node_modules"})
+SKIP_DIRS = frozenset({".git", "target", "__pycache__", ".venv", "venv", "node_modules", "dist"})
 TEST_CFG_RE = re.compile(r"^cfg\s*\(\s*(?:test\s*\)\s*$|all\s*\((?:[^()]*,\s*)?test(?:\s*,|\s*\)))")
 _INLINE_TEST_CFG_PREFILTER_RE = re.compile(r"cfg[ \t\r\n]*\([^)]*\btest\b")
 # Fast prefilter for inline `mod <ident> {` blocks before invoking the Rust lexer.
@@ -119,7 +120,7 @@ def _is_script_or_web_test(parts: list[str], filename: str) -> bool:
     if "tests" in parts[1:-1]:
         return True
     stem = filename.rsplit(".", 1)[0]
-    if stem == "selftest":
+    if stem == "selftest" or stem.startswith(("selftest-", "selftest_")):
         return True
     if stem.startswith(("test_", "test-")):
         return True

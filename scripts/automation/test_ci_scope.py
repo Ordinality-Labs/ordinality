@@ -634,7 +634,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             (".github/codeql/codeql-config.yml", "false", "false", "true", "false"),
             (".gitleaks.toml", "false", "false", "false", "false"),
             ("sidecars/sentry-telemetry/src/main.rs", "false", "false", "false", "false"),
-            ("sidecars/sentry-telemetry/Cargo.toml", "false", "false", "false", "false"),
+            ("sidecars/sentry-telemetry/Cargo.toml", "false", "false", "true", "false"),
             ("sidecars/sentry-telemetry/Cargo.lock", "false", "false", "false", "false"),
             ("scripts/check-action-pins.py", "false", "true", "true", "false"),
             ("scripts/diff-pe-summary.py", "false", "false", "true", "false"),
@@ -954,7 +954,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
         _, prov_deps = self._workspace_graph.closures["verify_provenance_action"]
         self.assertEqual(
             sign_deps,
-            frozenset({"pqvcs-kernel", "pqvcs-keystore", "pqvcs-path-guard", "pqvcs-platform-signers"}),
+            frozenset({"pqvcs-kernel", "pqvcs-keystore", "pqvcs-path-guard", "pqvcs-platform-signers", "pqvcs-sign-cli-schema"}),
         )
         self.assertGreaterEqual(len(cli_deps), 21)
         self.assertEqual(prov_deps, cli_deps)

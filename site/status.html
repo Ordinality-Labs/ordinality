@@ -68,7 +68,7 @@
       <tr>
         <th scope="row">Agent runs &amp; selective undo</th>
         <td>
-          <div>Scope coding agents with <code>ord agent --scope</code> / <code>--deny-path</code> and roll back a run with <code>ord undo --run</code></div>
+          <div>Scope coding agents with <code>ord agent --scope &lt;glob&gt; -- &lt;cmd&gt;</code> / <code>--deny-path</code> and roll back a run with <code>ord undo --run &lt;run-id&gt; --dry-run</code></div>
           <div class="capability-actions">
             <button type="button" class="pill-control capability-probe" data-probe-cmd="undo" data-probe-cli="ord undo --run 8f2a --dry-run" aria-expanded="false" aria-controls="probe-panel-undo">Try probe</button>
             <a class="inline capability-wb-link" href="/workbench/#action-log">Open Action Log <span aria-hidden="true">&#8599;</span></a>
@@ -92,7 +92,7 @@
       <tr>
         <th scope="row">Offline change proofs</th>
         <td>
-          <div>Create and verify portable <code>.ocp</code> proof bundles offline with <code>ord proof verify</code></div>
+          <div>Create and verify portable <code>.ocp</code> proof bundles offline with <code>ord proof verify &lt;proof.ocp&gt; --trust-anchors &lt;dir&gt;</code></div>
           <div class="capability-actions">
             <button type="button" class="pill-control capability-probe" data-probe-cmd="proof-verify" data-probe-cli="ord proof verify change.ocp --trust-anchors signers" aria-expanded="false" aria-controls="probe-panel-proof">Try probe</button>
             <a class="inline capability-wb-link" href="/workbench/#offline-proofs">Open Offline Proofs <span aria-hidden="true">&#8599;</span></a>

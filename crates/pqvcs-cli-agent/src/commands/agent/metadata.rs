@@ -142,6 +142,36 @@ pub(super) fn write_metadata_lines(
     }
 }
 
+/// Writes formatted `sandbox:` and `network:` lines for `ord agent show`,
+/// omitting absent fields for pre-v6 runs.
+pub(super) fn write_sandbox_metadata_lines(
+    out: &mut String,
+    sandbox_mode: Option<&str>,
+    sandbox_backend: Option<&str>,
+    network_policy: Option<&str>,
+    style: crate::term::Style,
+) {
+    if let Some(mode) = sandbox_mode {
+        let backend_suffix = sandbox_backend.map_or_else(String::new, |b| {
+            format!("  {}", style.dim(&format!("({b})")))
+        });
+        let _ = writeln!(
+            out,
+            "{}    {}{backend_suffix}",
+            style.header("sandbox:"),
+            escape(mode.as_bytes()),
+        );
+    }
+    if let Some(net) = network_policy {
+        let _ = writeln!(
+            out,
+            "{}    {}",
+            style.header("network:"),
+            escape(net.as_bytes()),
+        );
+    }
+}
+
 /// Streams `"description"`, `"command"`, and `"exit_code"` JSON fields to a
 /// serialized [`super::RunSummary`] object.
 pub(super) fn write_metadata_json<S: crate::json::JsonSink>(

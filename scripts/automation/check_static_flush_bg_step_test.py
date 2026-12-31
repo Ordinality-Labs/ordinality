@@ -7,13 +7,14 @@ import re
 import subprocess
 import unittest
 from pathlib import Path
+from scripts.automation.harness_helpers import read_check_sh_text
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECK_SH = ROOT / "scripts" / "check.sh"
 
 
 def _extract_flush_bg_step() -> str:
-    text = CHECK_SH.read_text(encoding="utf-8")
+    text = read_check_sh_text(CHECK_SH)
     match = re.search(r"(?ms)^flush_bg_step\(\)\s*\{.*?^\}", text)
     if match is None:
         raise AssertionError("flush_bg_step() definition not found in scripts/check.sh")

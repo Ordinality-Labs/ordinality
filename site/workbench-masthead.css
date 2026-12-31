@@ -128,9 +128,9 @@ header.masthead .github:hover {
 
 /* Workbench Flat Sub-Bar inside <main> */
 .workbench-subbar.unified-header {
-  position: static;
+  position: relative;
   top: auto;
-  z-index: 20;
+  z-index: 40;
   flex-shrink: 0;
   width: 100%;
   background: var(--panel);
@@ -153,7 +153,16 @@ header.masthead .github:hover {
   }
 }
 
+@media (max-width: 960px) {
+  :root {
+    --doctor-drawer-top: 120px;
+  }
+}
+
 @media (max-width: 54rem) {
+  :root {
+    --doctor-drawer-top: 170px;
+  }
   header.masthead.sticky {
     height: auto;
   }

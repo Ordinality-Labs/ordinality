@@ -18,6 +18,7 @@ use crate::oidc::{
 use crate::revocation::{load_revocation_manifest, parse_and_verify_manifest, RevocationManifest};
 use crate::rfc3161::TrustedTsaKeys;
 use crate::tlog::{verify_tlog_proof_json_for_statement, VerifiedTlogProof};
+use crate::verify::key_ids_from_args;
 
 pub(super) struct PreparedDsseOidc<'a> {
     pub(super) resolver: JwksResolver,
@@ -108,12 +109,13 @@ pub(super) fn verify_embedded_revocation(
 ) -> Result<Option<RevocationManifest>, ToolError> {
     match bundle.revocation_manifest_json() {
         Some(rev_json) => {
-            let rev = parse_and_verify_manifest(&rev_json, &args.revocation_authorities).map_err(
-                |reason| ToolError::RevocationManifest {
+            let authorities = key_ids_from_args(&args.revocation_authorities);
+            let rev = parse_and_verify_manifest(&rev_json, &authorities).map_err(|reason| {
+                ToolError::RevocationManifest {
                     path: args.bundle.clone(),
                     reason,
-                },
-            )?;
+                }
+            })?;
             Ok(Some(rev))
         }
         None => Ok(None),
@@ -124,10 +126,10 @@ pub(super) fn verify_external_revocation(
     args: &VerifyAttestationArgs,
 ) -> Result<Option<RevocationManifest>, ToolError> {
     match &args.revocation_file {
-        Some(rev_path) => Ok(Some(load_revocation_manifest(
-            rev_path,
-            &args.revocation_authorities,
-        )?)),
+        Some(rev_path) => {
+            let authorities = key_ids_from_args(&args.revocation_authorities);
+            Ok(Some(load_revocation_manifest(rev_path, &authorities)?))
+        }
         None => Ok(None),
     }
 }

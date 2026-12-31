@@ -5,7 +5,6 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use clap::Args;
 use pqvcs_cli_core::keys::{device_signer_for_profile, VerifiedKeyStore};
 use pqvcs_cli_git::BridgeContextGitExt;
 use pqvcs_kernel::atomic_rename::rename_with_retry;
@@ -42,22 +41,17 @@ const KEY_PREFIX_CHARS: usize = 12;
 pub(crate) const INIT_JSON_SCHEMA: &str = "pqvcs/init/v1";
 
 /// Arguments of `ord init`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct InitArgs {
     /// Enable Git colocation (the default).
-    #[arg(long, conflicts_with = "no_git")]
     pub git: bool,
     /// Opt out of Git colocation.
-    #[arg(long)]
     pub no_git: bool,
     /// Use the Strict_Profile (ML-DSA-87 only) instead of the default composite profile.
-    #[arg(long)]
     pub strict: bool,
     /// Use SHA-512 instead of SHA-384 for object IDs.
-    #[arg(long)]
     pub sha512: bool,
     /// Directory to initialize (defaults to the current directory).
-    #[arg(value_name = "DIRECTORY")]
     pub directory: Option<PathBuf>,
 }
 
@@ -433,6 +427,67 @@ fn exists(path: &Path) -> Result<bool, CliError> {
         Err(source) => Err(CliError::io(path, source)),
     }
 }
+
+impl clap::Args for InitArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("git")
+                .long("git")
+                .conflicts_with("no_git")
+                .help("Enable Git colocation (the default)"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("no_git")
+                .long("no-git")
+                .help("Opt out of Git colocation"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("strict")
+                .long("strict")
+                .help(
+                "Use the Strict_Profile (ML-DSA-87 only) instead of the default composite profile",
+            ),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("sha512")
+                .long("sha512")
+                .help("Use SHA-512 instead of SHA-384 for object IDs"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::path("directory")
+                .value_name("DIRECTORY")
+                .help("Directory to initialize (defaults to the current directory)"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for InitArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            git: pqvcs_cli_runtime::cli_args::take_flag(matches, "git"),
+            no_git: pqvcs_cli_runtime::cli_args::take_flag(matches, "no_git"),
+            strict: pqvcs_cli_runtime::cli_args::take_flag(matches, "strict"),
+            sha512: pqvcs_cli_runtime::cli_args::take_flag(matches, "sha512"),
+            directory: pqvcs_cli_runtime::cli_args::take_opt(matches, "directory")?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{format_init_summary, Path, Style};

@@ -107,6 +107,8 @@
     "**/harness_helpers.py",
     "scripts/*-smoke.sh",
     "scripts/site_try_smoke.py",
+    "site/smoke.mjs",
+    "site/sandbox_smoke.mjs",
     "**/*.test.ts",
     "**/*.spec.ts",
     "site/dist/**",
@@ -119,6 +121,7 @@
     "site/**/*.pdf",
     "site/**/*.woff",
     "site/**/*.woff2",
-    "site/ordinality-icon.svg"
+    "site/ordinality-icon.svg",
+    "site/cli-fixtures.json"
   ]
 }
