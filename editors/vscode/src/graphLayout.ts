@@ -54,9 +54,55 @@ export function isFilterActive(filter?: CommitGraphFilter): boolean {
   );
 }
 
+function revisionHasRef(rev: LogRevision, refName: string): boolean {
+  return (
+    (rev.branches || []).includes(refName) ||
+    (rev.remotes || []).includes(refName) ||
+    (rev.tags || []).includes(refName)
+  );
+}
+
+function collectReachableRevisionsForRef(
+  allRevisions: readonly LogRevision[],
+  byRev: ReadonlyMap<string, LogRevision>,
+  selectedRef: string
+): Set<string> {
+  const reachable = new Set<string>();
+  const queue: string[] = [];
+
+  for (const rev of allRevisions) {
+    if (revisionHasRef(rev, selectedRef) && !reachable.has(rev.revision)) {
+      reachable.add(rev.revision);
+      queue.push(rev.revision);
+    }
+  }
+
+  let head = 0;
+  while (head < queue.length) {
+    const revId = queue[head++];
+    const rev = byRev.get(revId);
+    if (!rev) {
+      continue;
+    }
+    const nextParents =
+      rev.parents && rev.parents.length > 0
+        ? rev.parents
+        : rev.effective_parents ?? [];
+    for (const parentId of nextParents) {
+      if (!reachable.has(parentId) && byRev.has(parentId)) {
+        reachable.add(parentId);
+        queue.push(parentId);
+      }
+    }
+  }
+
+  return reachable;
+}
+
 export function matchesCommitGraphFilter(
   rev: LogRevision,
-  filter?: CommitGraphFilter
+  filter?: CommitGraphFilter,
+  reachableRefRevisions?: ReadonlySet<string>
 ): boolean {
   if (!filter) {
     return true;
@@ -65,12 +111,11 @@ export function matchesCommitGraphFilter(
     return false;
   }
   if (filter.selectedRef) {
-    const allRefs = [
-      ...(rev.branches || []),
-      ...(rev.remotes || []),
-      ...(rev.tags || []),
-    ];
-    if (!allRefs.includes(filter.selectedRef)) {
+    if (reachableRefRevisions !== undefined) {
+      if (!reachableRefRevisions.has(rev.revision)) {
+        return false;
+      }
+    } else if (!revisionHasRef(rev, filter.selectedRef)) {
       return false;
     }
   }
@@ -107,17 +152,21 @@ export function filterRevisionsForLayout(
     return [...allRevisions];
   }
 
+  const byRev = new Map<string, LogRevision>(
+    allRevisions.map((r) => [r.revision, r])
+  );
+  const reachableRefRevisions = filter?.selectedRef
+    ? collectReachableRevisionsForRef(allRevisions, byRev, filter.selectedRef)
+    : undefined;
+
   const matched = allRevisions.filter((rev) =>
-    matchesCommitGraphFilter(rev, filter)
+    matchesCommitGraphFilter(rev, filter, reachableRefRevisions)
   );
   if (matched.length === 0) {
     return [];
   }
 
   const matchedSet = new Set(matched.map((r) => r.revision));
-  const byRev = new Map<string, LogRevision>(
-    allRevisions.map((r) => [r.revision, r])
-  );
 
   const findNearestVisibleAncestors = (startParents: readonly string[]): string[] => {
     const result: string[] = [];
@@ -125,8 +174,9 @@ export function filterRevisionsForLayout(
     const visited = new Set<string>();
     const queue: string[] = [...startParents];
 
-    while (queue.length > 0) {
-      const candidate = queue.shift()!;
+    let head = 0;
+    while (head < queue.length) {
+      const candidate = queue[head++];
       if (visited.has(candidate)) {
         continue;
       }
@@ -159,12 +209,15 @@ export function filterRevisionsForLayout(
 
   return matched.map((rev) => {
     const directParents = rev.parents ?? [];
-    const allDirectVisible = directParents.every((p) => matchedSet.has(p));
+    const seedParents =
+      directParents.length > 0 ? directParents : rev.effective_parents ?? [];
+    const allDirectVisible =
+      directParents.length > 0
+        ? directParents.every((p) => matchedSet.has(p))
+        : seedParents.every((p) => matchedSet.has(p));
     if (allDirectVisible) {
       return rev;
     }
-    const seedParents =
-      directParents.length > 0 ? directParents : rev.effective_parents ?? [];
     const effective = findNearestVisibleAncestors(seedParents);
     return {
       ...rev,
