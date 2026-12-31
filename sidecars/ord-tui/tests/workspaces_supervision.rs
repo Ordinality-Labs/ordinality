@@ -72,7 +72,7 @@ fn workspaces_tab_loads_status_streams_watch_events_and_renders_cleanly() {
     assert!(app.watch_filter_selected);
 
     // Start a real short-lived background agent run in worker-a and restart live watch.
-    common::ensure_ci_linux_userns_for_agent();
+    common::process::ensure_ci_linux_userns_for_agent();
     let stop_file = base.join("stop-agent");
     let ready_file = base.join("ready-agent");
     let script = format!(
