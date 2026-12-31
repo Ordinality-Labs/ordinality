@@ -9,6 +9,18 @@ use super::super::binary::Git;
 use super::super::colocate::ResolvedGitDirs;
 use super::{config_cache_path, env_bytes, read_cache, stat_key, Cache, FileKey, GitConfig};
 
+/// Write policy for `.ord/git/config-cache` on a cache miss.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CacheWritePolicy {
+    /// Persist the refreshed cache and propagate any write error.
+    Required,
+    /// Attempt an atomic cache refresh and ignore any I/O error (e.g. on a
+    /// read-only `.ord/` mount), returning the probed configuration.
+    BestEffort,
+    /// Never create or modify `.ord/git/config-cache`.
+    Never,
+}
+
 /// Cached Git binary metadata paired with a read-only config lookup so callers
 /// can lazily construct [`Git`] only when a subprocess is actually needed.
 #[derive(Debug)]
@@ -59,31 +71,52 @@ pub(crate) fn read_cached_config_after_dot_git_check(
     Ok(Some((cache.config, hint)))
 }
 
+/// Result of validating `.ord/git/config-cache` on a warm-cache lookup.
+#[derive(Debug)]
+pub(super) enum WarmCacheLookup {
+    /// Both the cached Git executable and configuration inputs are still valid.
+    Hit(Git, Box<GitConfig>),
+    /// The executable-selection environment and cached Git binary metadata still
+    /// match disk, but configuration inputs changed and must be re-probed.
+    BinaryOnly {
+        binary: FileKey,
+        version: (u32, u32, u32),
+    },
+    /// The cache is missing, corrupt, or the cached executable is no longer valid.
+    Miss,
+}
+
+impl WarmCacheLookup {
+    pub(super) fn into_hit(self) -> Option<(Git, GitConfig)> {
+        match self {
+            Self::Hit(git, config) => Some((git, *config)),
+            Self::BinaryOnly { .. } | Self::Miss => None,
+        }
+    }
+}
+
 /// Validates a warm `config-cache` directly against `cache.binary.path` and
 /// the recorded executable-selection environment without calling
 /// `binary::selected_executable()` on the verbatim fast path. When only `PATH`
 /// or `PATHEXT` differs while `ORD_GIT` and `MSYSTEM` match, resolves the
 /// active executable via `binary::selected_executable()` and accepts the cache
-/// if its [`FileKey`] still matches `cache.binary`. On a hit, seeds both
-/// `VERIFIED_VERSIONS` and `SELECTED_EXECUTABLES` and returns `(Git, GitConfig)`.
+/// if its [`FileKey`] still matches `cache.binary`.
+///
+/// On a full hit, seeds both `VERIFIED_VERSIONS` and `SELECTED_EXECUTABLES`
+/// and returns [`WarmCacheLookup::Hit`]. When the cached binary is still valid
+/// but configuration inputs changed, returns [`WarmCacheLookup::BinaryOnly`] so
+/// callers can reuse `cache.version` without spawning `git version`.
 pub(super) fn validate_warm_cache(
     root: &Path,
     cache_path: &Path,
     check_git_dir: bool,
     dirs: Option<&ResolvedGitDirs>,
-) -> Result<Option<(Git, GitConfig)>, CliError> {
+) -> Result<WarmCacheLookup, CliError> {
     let Some(cache) = read_cache(cache_path) else {
-        return Ok(None);
+        return Ok(WarmCacheLookup::Miss);
     };
-    let binary = if executable_env_matches(&cache) {
-        let Ok(binary) = stat_key(&cache.binary.path) else {
-            return Ok(None);
-        };
-        binary
-    } else if let Some(binary) = resolved_executable_matches_cache(&cache) {
-        binary
-    } else {
-        return Ok(None);
+    let Some(binary) = validate_cached_binary(&cache) else {
+        return Ok(WarmCacheLookup::Miss);
     };
     let resolved_dirs;
     let git_dir = match dirs {
@@ -93,8 +126,11 @@ pub(super) fn validate_warm_cache(
             resolved_dirs.0.as_path()
         }
     };
-    if !config_inputs_match(&cache, &binary, git_dir) {
-        return Ok(None);
+    if !config_env_and_files_match(&cache, git_dir) {
+        return Ok(WarmCacheLookup::BinaryOnly {
+            binary,
+            version: cache.version,
+        });
     }
     let Some(git) = (match dirs {
         Some(dirs) => Git::from_cached_version_with_dirs(
@@ -107,14 +143,14 @@ pub(super) fn validate_warm_cache(
             Git::from_cached_version(root.to_path_buf(), cache.binary.path.clone(), cache.version)
         }
     }) else {
-        return Ok(None);
+        return Ok(WarmCacheLookup::Miss);
     };
     super::super::binary::cache_selected_executable(cache.binary.path);
     if check_git_dir {
         super::super::colocate::validate_git_dir(git.git_dir())?;
     }
     super::super::colocate::validate_supported_layout(&cache.config)?;
-    Ok(Some((git, cache.config)))
+    Ok(WarmCacheLookup::Hit(git, Box::new(cache.config)))
 }
 
 /// Reads the last cached [`GitConfig`] when Git is currently unavailable
@@ -200,10 +236,78 @@ fn config_inputs_match(cache: &Cache, binary: &FileKey, git_dir: &Path) -> bool 
     cache.binary == *binary && config_env_and_files_match(cache, git_dir)
 }
 
+/// Validates the executable-selection environment and checks that the cached
+/// Git binary metadata still matches disk, returning its [`FileKey`] on match.
+fn validate_cached_binary(cache: &Cache) -> Option<FileKey> {
+    if executable_env_matches(cache) {
+        let binary = stat_key(&cache.binary.path).ok()?;
+        (binary == cache.binary).then_some(binary)
+    } else {
+        resolved_executable_matches_cache(cache)
+    }
+}
+
+/// Whether the executable-selection environment and recorded binary metadata
+/// still match `cache` for `binary`, without checking configuration inputs.
+pub(super) fn binary_cache_key_matches(cache: &Cache, binary: &FileKey) -> bool {
+    let env_ok =
+        executable_env_matches(cache) || resolved_executable_matches_cache(cache).is_some();
+    env_ok && cache.binary == *binary
+}
+
+/// The version in a configuration cache for `root` and `exe`, without starting
+/// Git. Accepts `cache.version` whenever the executable-selection environment
+/// and recorded binary metadata still match `exe`, even if Git configuration
+/// files changed.
+pub(crate) fn cached_version(root: &Path, exe: &Path) -> Option<(u32, u32, u32)> {
+    let cache_path = root.join(".ord").join("git").join("config-cache");
+    let cache = read_cache(&cache_path)?;
+    let binary = stat_key(exe).ok()?;
+    binary_cache_key_matches(&cache, &binary).then_some(cache.version)
+}
+
+/// Reads a still-valid cached Git handle and configuration without starting
+/// Git or scanning `$PATH`. The cache ties its version and executable path to
+/// the recorded executable-selection environment and binary file key, so an
+/// unchanged environment, binary, and configuration inputs validate both the
+/// binary and its configuration in one pass. Returns `Ok(None)` when anything
+/// does not match; the caller can then fall back to [`super::find_and_read`] or
+/// [`super::read`]. Fails closed if `.git` is invalid or the cached configuration
+/// describes an unsupported layout.
+#[doc(hidden)]
+pub fn read_cache_valid(repo: &Repo) -> Result<Option<(Git, GitConfig)>, CliError> {
+    let dirs = super::super::colocate::resolve_git_dirs(repo.root())?;
+    read_cache_valid_after_dot_git_check(repo, &dirs)
+}
+
+/// Like [`read_cache_valid`], but validates `.ord/git/config-cache` directly
+/// from `repo_root` without requiring an open [`Repo`] handle. Strictly
+/// read-only: never writes or mutates `.ord/git/config-cache`.
+#[doc(hidden)]
+pub fn read_cache_valid_at(repo_root: &Path) -> Result<Option<(Git, GitConfig)>, CliError> {
+    let dirs = super::super::colocate::resolve_git_dirs(repo_root)?;
+    let Ok(root) = std::path::absolute(repo_root) else {
+        return Ok(None);
+    };
+    let cache_path = root.join(".ord").join("git").join("config-cache");
+    Ok(validate_warm_cache(&root, &cache_path, false, Some(&dirs))?.into_hit())
+}
+
+/// Like [`read_cache_valid`], for callers that already validated `.git` via
+/// [`crate::BridgeContext`].
+pub(crate) fn read_cache_valid_after_dot_git_check(
+    repo: &Repo,
+    dirs: &ResolvedGitDirs,
+) -> Result<Option<(Git, GitConfig)>, CliError> {
+    let Ok(root) = std::path::absolute(repo.root()) else {
+        return Ok(None);
+    };
+    let cache_path = config_cache_path(repo);
+    Ok(validate_warm_cache(&root, &cache_path, false, Some(dirs))?.into_hit())
+}
+
 /// Whether the non-version parts of a cache key still match the filesystem
 /// and the environment that chooses Git's executable and configuration files.
 pub(super) fn cache_key_matches(cache: &Cache, binary: &FileKey, git_dir: &Path) -> bool {
-    let env_ok =
-        executable_env_matches(cache) || resolved_executable_matches_cache(cache).is_some();
-    env_ok && config_inputs_match(cache, binary, git_dir)
+    binary_cache_key_matches(cache, binary) && config_env_and_files_match(cache, git_dir)
 }

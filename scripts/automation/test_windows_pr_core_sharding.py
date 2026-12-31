@@ -110,17 +110,10 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         self.assertIn("${{ runner.temp }}/cargo-nextest.exe", build_body)
         self.assertIn("retention-days: 1", build_body)
         self.assertIn("compression-level: 0", build_body)
-        self.assertIn(
-            "      - name: Build Windows PR core E5 nextest archive\n"
-            "        if: needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true'\n"
-            "        shell: pwsh\n"
-            '        run: ./scripts/check.ps1 -CiLane E5 -CiBuild -ArchiveFile "$env:RUNNER_TEMP\\windows-pr-core-e5-archive.tar.zst" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"',
-            build_body,
-        )
-        self.assertIn("name: windows-pr-core-e5-archive", build_body)
-        self.assertIn("${{ runner.temp }}/windows-pr-core-e5-archive.tar.zst", build_body)
-        self.assertIn("name: windows-pr-core-e5-test-adapter", build_body)
-        self.assertIn("path: target/debug/pqvcs-e5-test-adapter.exe", build_body)
+        self.assertNotIn("Build Windows PR core E5 nextest archive", build_body)
+        self.assertNotIn("windows-pr-core-e5-archive", build_body)
+        self.assertNotIn("windows-pr-core-e5-test-adapter", build_body)
+        self.assertNotIn("target/debug/pqvcs-e5-test-adapter.exe", build_body)
         self.assertNotIn("- name: Save target cache", build_body)
 
         shard_body = _job_body(workflow_text, "windows_pr_core_shard")
