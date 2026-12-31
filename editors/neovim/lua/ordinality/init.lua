@@ -2,6 +2,7 @@ local blame = require("ordinality.blame")
 local cli = require("ordinality.cli")
 local config = require("ordinality.config")
 local health = require("ordinality.health")
+local highlights = require("ordinality.highlights")
 local pickers = require("ordinality.pickers")
 local ui = require("ordinality.ui")
 
@@ -9,6 +10,7 @@ local M = {}
 
 M.cli = cli
 M.blame = blame
+M.highlights = highlights
 M.ui = ui
 M.pickers = pickers
 M.config = config
@@ -198,9 +200,16 @@ end
 ---@param opts table|nil
 function M.setup(opts)
   config.setup(opts)
+  highlights.setup()
   register_default_keymaps()
 
   local group = vim.api.nvim_create_augroup("OrdinalityNvim", { clear = true })
+  vim.api.nvim_create_autocmd("ColorScheme", {
+    group = group,
+    callback = function()
+      highlights.setup()
+    end,
+  })
   vim.api.nvim_create_autocmd("BufEnter", {
     group = group,
     callback = function(ev)
