@@ -3,8 +3,6 @@
 
 from __future__ import annotations
 
-import base64
-import gzip
 import http.server
 import json
 import os
@@ -21,6 +19,7 @@ REPO_ROOT = SITE_DIR.parent
 LIVE_PARITY_SCRIPT = SITE_DIR / "live_parity.mjs"
 BUILD_SCRIPT = SITE_DIR / "build.mjs"
 WORKER_BUNDLE = SITE_DIR / "dist" / "worker.mjs"
+PUBLIC_DIR = SITE_DIR / "dist" / "public"
 DEPLOY_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "site-deploy.yml"
 
 REDIRECTS = {
@@ -36,7 +35,6 @@ IMMUTABLE_CC = "public, max-age=31536000, immutable"
 REVALIDATED_CC = "no-cache"
 REDIRECT_CC = "public, max-age=3600"
 NOT_FOUND_CC = "no-store"
-
 
 @dataclass(frozen=True)
 class _AssetEntry:
@@ -59,66 +57,35 @@ def _matches_if_none_match(header_value: str | None, etag: str) -> bool:
     return False
 
 
+def _route_to_public_path(route: str) -> Path:
+    normalized = route.lstrip("/")
+    if not normalized:
+        return PUBLIC_DIR / "index.html"
+    if normalized.endswith("/"):
+        return PUBLIC_DIR / normalized / "index.html"
+    return PUBLIC_DIR / normalized
+
+
 def _load_worker_assets() -> dict[str, _AssetEntry]:
     subprocess.run(["node", str(BUILD_SCRIPT)], cwd=str(REPO_ROOT), check=True, capture_output=True)
     source = WORKER_BUNDLE.read_text(encoding="utf-8")
-    marker = "\nconst data="
+    marker = "\nconst manifest="
     start = source.index(marker) + len(marker)
     end = source.index(";\nexport ", start)
-    raw = json.loads(source[start:end])
-    if isinstance(raw, dict) and "archive" in raw and "text" in raw:
-        archive_bytes = gzip.decompress(base64.b64decode(raw["archive"])) if raw["archive"] else b""
-        assets: dict[str, _AssetEntry] = {}
-        for route, entry in raw["text"].items():
-            mime = entry[0]
-            body = archive_bytes[entry[1] : entry[1] + entry[2]]
-            digest = entry[3] if len(entry) > 3 else ""
-            immutable = bool(entry[4]) if len(entry) > 4 else False
-            cache_control = NOT_FOUND_CC if route == "/404.html" else (IMMUTABLE_CC if immutable else REVALIDATED_CC)
-            assets[route] = _AssetEntry(
-                mime=mime,
-                body=body,
-                etag=f'"{digest}"' if digest else "",
-                cache_control=cache_control,
-            )
-        binary_blobs = {
-            digest: base64.b64decode(payload)
-            for digest, payload in raw.get("blobs", {}).items()
-        }
-        for route, entry in raw.get("binary", {}).items():
-            mime = entry[0]
-            digest = entry[1]
-            immutable = bool(entry[3]) if len(entry) > 3 else False
-            assets[route] = _AssetEntry(
-                mime=mime,
-                body=binary_blobs[digest],
-                etag=f'"{digest}"',
-                cache_control=IMMUTABLE_CC if immutable else REVALIDATED_CC,
-            )
-        return assets
-    if isinstance(raw, dict) and "blobs" in raw and "routes" in raw:
-        blobs = {
-            digest: gzip.decompress(base64.b64decode(entry[0]))
-            for digest, entry in raw["blobs"].items()
-        }
-        return {
-            route: _AssetEntry(
-                mime=entry[0],
-                body=blobs[entry[1]],
-                etag=f'"{entry[1]}"',
-                cache_control=NOT_FOUND_CC if route == "/404.html" else REVALIDATED_CC,
-            )
-            for route, entry in raw["routes"].items()
-        }
-    return {
-        route: _AssetEntry(
+    raw_manifest: dict[str, list[object]] = json.loads(source[start:end])
+    assets: dict[str, _AssetEntry] = {}
+    for route, entry in raw_manifest.items():
+        mime = str(entry[0])
+        digest = str(entry[2]) if len(entry) > 2 else ""
+        immutable = bool(entry[3]) if len(entry) > 3 else False
+        cache_control = NOT_FOUND_CC if route == "/404.html" else (IMMUTABLE_CC if immutable else REVALIDATED_CC)
+        assets[route] = _AssetEntry(
             mime=mime,
-            body=gzip.decompress(base64.b64decode(payload)),
-            etag="",
-            cache_control=NOT_FOUND_CC if route == "/404.html" else REVALIDATED_CC,
+            body=_route_to_public_path(route).read_bytes(),
+            etag=f'"{digest}"' if digest else "",
+            cache_control=cache_control,
         )
-        for route, (mime, payload) in raw.items()
-    }
+    return assets
 
 
 class _LocalWorkerServer:
@@ -557,6 +524,10 @@ class LiveParityTests(unittest.TestCase):
             "secrets.CLOUDFLARE_ACCOUNT_ID",
             "vars.CLOUDFLARE_WORKER_NAME",
             "wrangler",
+            "site/dist/public",
+            "run_worker_first: true",
+            'html_handling: "none"',
+            'binding: "ASSETS"',
             "node site/live_parity.mjs",
             "GITHUB_STEP_SUMMARY",
         ):

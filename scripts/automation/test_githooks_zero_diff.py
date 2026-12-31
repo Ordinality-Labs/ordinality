@@ -11,6 +11,7 @@ from pathlib import Path
 try:
     from scripts.automation.githooks_test_support import (
         BAD_EMAIL,
+        NOOP_STUB_MARKER,
         GitHooksTestBase,
         ZERO_OID,
         git,
@@ -21,6 +22,7 @@ try:
 except ModuleNotFoundError:
     from githooks_test_support import (
         BAD_EMAIL,
+        NOOP_STUB_MARKER,
         GitHooksTestBase,
         ZERO_OID,
         git,
@@ -104,6 +106,7 @@ class PrePushZeroDiffTest(GitHooksTestBase):
         self.assertNotEqual(res_bad.returncode, 0)
         self.assertIn("FAILED [pre-push]: privacy and hygiene guard", res_bad.stderr)
         self.assertIn(BAD_EMAIL, res_bad.stderr)
+        write_text(self.repo / "scripts" / "privacy-guard.py", f"{NOOP_STUB_MARKER}\n")
         # Multi-ref push with zero-diff tag + Rust branch stays targeted (no --workspace fail-open).
         git(self.repo, "checkout", "-b", "rust-branch", base_sha)
         write_text(self.repo / "crates" / "pqvcs-server-ops" / "src" / "lib.rs", "pub fn base() -> u32 { 2 }\n")
