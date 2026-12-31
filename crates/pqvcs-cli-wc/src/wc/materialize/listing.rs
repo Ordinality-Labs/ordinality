@@ -4,7 +4,7 @@ use crate::wc::portable::NameFolding;
 
 /// Cached per-directory on-disk entry names indexed by [`NameFolding::key`]
 /// so exact-spelling and folded-sibling lookups run in O(1) expected time.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(super) struct FoldedListing {
     buckets: HashMap<Vec<u8>, Vec<Vec<u8>>>,
 }
