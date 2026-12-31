@@ -805,6 +805,7 @@ const readProto = name => readFileSync(new URL(name, protoDir), 'utf8');
 
 const workbenchCoreCssFiles = [
   'tokens.css',
+  'control-states.css',
   'styles.css',
   'workbench-layout.css',
   'workbench-controls.css',
