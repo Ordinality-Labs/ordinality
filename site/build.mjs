@@ -584,6 +584,7 @@ if (existsSync(protoDir)) {
     rawIndexHtml
       .replace(/<title>[^<]*<\/title>/, workbenchHead)
       .replace('</head>', `${buildWorkbenchJsonLd()}</head>`)
+      .replaceAll('src="./ordinality-icon.svg"', 'src="/assets/ordinality-icon.svg"')
       .replaceAll('href="index.html"', 'href="/workbench/"')
       .replaceAll('href="index.html#', 'href="/workbench/#')
       .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
