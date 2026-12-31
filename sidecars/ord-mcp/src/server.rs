@@ -11,10 +11,9 @@ use crate::client::{ClientError, OrdClient, OrdSuccess, ProcessHandle};
 use crate::prompts::{self, PromptError};
 use crate::protocol::{
     negotiate_protocol_version, supports_structured_content, IncomingMessage, JsonRpcResponse,
-    RequestId, ResourceContents, ResourceDefinition, ResourceReadResult, ResourceTemplate,
-    ToolAnnotations, ToolCallResult, DEFAULT_PROTOCOL_VERSION, DOMAIN_ERROR, INTERNAL_ERROR,
-    INVALID_PARAMS, INVALID_REQUEST, JSONRPC_VERSION, METHOD_NOT_FOUND, PARSE_ERROR,
-    RESOURCE_NOT_FOUND,
+    RequestId, ResourceContents, ResourceReadResult, ToolAnnotations, ToolCallResult,
+    DEFAULT_PROTOCOL_VERSION, DOMAIN_ERROR, INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST,
+    JSONRPC_VERSION, METHOD_NOT_FOUND, PARSE_ERROR, RESOURCE_NOT_FOUND,
 };
 use crate::resources;
 use crate::tools::{build_tool_invocation, catalog, find_tool, ToolArgsError};
@@ -23,16 +22,6 @@ use crate::workspace;
 
 /// Read-only MCP resource URI backed by `ord context --json`.
 pub const CONTEXT_RESOURCE_URI: &str = resources::URI_CONTEXT;
-
-/// Returns the catalog of read-only MCP resources exposed by `ord-mcp`.
-pub fn resource_catalog() -> Vec<ResourceDefinition> {
-    resources::catalog()
-}
-
-/// Returns the catalog of workspace-scoped MCP resource templates exposed by `ord-mcp`.
-pub fn resource_template_catalog() -> Vec<ResourceTemplate> {
-    resources::template_catalog()
-}
 
 /// Server-level tool capability filter enforced across `tools/list` and `tools/call`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

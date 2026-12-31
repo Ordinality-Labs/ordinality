@@ -13,7 +13,7 @@ where = ["."]
 include = ["scripts*", "docs*"]
 
 [tool.pyright]
-include = ["scripts", "docs", "site/live_audit.py"]
+include = ["scripts", "docs", "site/deploy_alert_issue.py"]
 extraPaths = ["."]
 
 [tool.mypy]

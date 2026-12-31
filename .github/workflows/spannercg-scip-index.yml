@@ -282,7 +282,7 @@ jobs:
 
           .github/npm-tools/node_modules/.bin/scip-python index \
             --project-name ordinality-site \
-            --target-only site/live_audit.py \
+            --target-only site/deploy_alert_issue.py \
             --output "${scip_dir}/python-site.scip"
 
       - name: Upload Python SCIP artifacts

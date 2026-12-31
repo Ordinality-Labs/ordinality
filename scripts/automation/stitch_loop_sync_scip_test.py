@@ -180,7 +180,7 @@ class StitchLoopSyncScipTest(unittest.TestCase):
             ".github/npm-tools/node_modules/.bin/scip-python index",
             "--target-only scripts",
             "--target-only docs",
-            "--target-only site/live_audit.py",
+            "--target-only site/deploy_alert_issue.py",
             ".github/npm-tools/node_modules/.bin/scip-typescript index",
             "cwd: editors/vscode",
             "cwd: infra/pulumi",
@@ -464,7 +464,7 @@ class StitchLoopSyncScipTest(unittest.TestCase):
         for rel in unignored_source_files:
             suffix = Path(rel).suffix
             if suffix == ".py":
-                covered = rel.startswith(("scripts/", "docs/")) or rel == "site/live_audit.py"
+                covered = rel.startswith(("scripts/", "docs/")) or rel == "site/deploy_alert_issue.py"
             elif suffix == ".ts":
                 covered = (
                     rel.startswith("editors/vscode/src/")
@@ -533,7 +533,7 @@ class StitchLoopSyncScipTest(unittest.TestCase):
             "rust-sentry-telemetry.scip": ["src/lib.rs"],
             "python-scripts.scip": ["scripts/stitch_loop_sync.py"],
             "python-docs.scip": ["docs/wire_cursor_common.py"],
-            "python-site.scip": ["site/live_audit.py"],
+            "python-site.scip": ["site/deploy_alert_issue.py"],
             "ts-vscode.scip": ["src/extension.ts"],
             "ts-pulumi.scip": ["index.ts"],
             "ts-pulumi-policy.scip": ["index.ts"],

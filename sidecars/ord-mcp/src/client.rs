@@ -339,11 +339,6 @@ impl OrdClient {
         &self.repo_dir
     }
 
-    /// Runs an `ord` command with `--json` and parses the `ordinality.cli.v1` envelope.
-    pub fn call_json(&self, args: &[String]) -> Result<OrdSuccess, ClientError> {
-        self.call_json_with_handle(args, None)
-    }
-
     /// Runs an `ord` command with `--json`, binding the spawned subprocess to `handle`
     /// so it can be cancelled or terminated cleanly.
     pub fn call_json_cancellable(
@@ -351,16 +346,8 @@ impl OrdClient {
         args: &[String],
         handle: &Arc<ProcessHandle>,
     ) -> Result<OrdSuccess, ClientError> {
-        self.call_json_with_handle(args, Some(handle))
-    }
-
-    fn call_json_with_handle(
-        &self,
-        args: &[String],
-        handle: Option<&Arc<ProcessHandle>>,
-    ) -> Result<OrdSuccess, ClientError> {
         let label = args.first().map(String::as_str).unwrap_or("ord");
-        if handle.is_some_and(|h| h.is_cancelled()) {
+        if handle.is_cancelled() {
             return Err(ClientError::Cancelled {
                 command: label.to_owned(),
             });
@@ -394,16 +381,11 @@ impl OrdClient {
         let stdout_pipe = child.stdout.take();
         let stderr_pipe = child.stderr.take();
 
-        let mut local_child = if let Some(h) = handle {
-            if !h.attach(child) {
-                return Err(ClientError::Cancelled {
-                    command: label.to_owned(),
-                });
-            }
-            None
-        } else {
-            Some(child)
-        };
+        if !handle.attach(child) {
+            return Err(ClientError::Cancelled {
+                command: label.to_owned(),
+            });
+        }
 
         let stderr_thread =
             stderr_pipe.map(|pipe| thread::spawn(move || read_bounded(pipe, MAX_STDERR_BYTES)));
@@ -416,18 +398,10 @@ impl OrdClient {
         };
 
         if stdout_truncated {
-            if let Some(h) = handle {
-                h.kill_child();
-            } else if let Some(c) = local_child.as_mut() {
-                let _ = c.kill();
-            }
+            handle.kill_child();
         }
 
-        let status = if let Some(h) = handle {
-            h.reap().and_then(Result::ok)
-        } else {
-            local_child.as_mut().and_then(|c| c.wait().ok())
-        };
+        let status = handle.reap().and_then(Result::ok);
 
         let (stderr_bytes, _stderr_truncated) = match stderr_thread {
             Some(t) => t
@@ -438,7 +412,7 @@ impl OrdClient {
             None => (Vec::new(), false),
         };
 
-        if handle.is_some_and(|h| h.is_cancelled()) && !stdout_truncated {
+        if handle.is_cancelled() && !stdout_truncated {
             return Err(ClientError::Cancelled {
                 command: label.to_owned(),
             });

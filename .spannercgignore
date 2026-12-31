@@ -118,6 +118,10 @@ crates/*-test-support/**
 **/*_test_support.py
 scripts/automation/workflow_cache_keys_support.py
 scripts/automation/workflow_linker_hash_support.py
+scripts/automation/action_cache_keys_contract_support.py
+scripts/automation/required_checks_support.py
+scripts/automation/workflow_npm_pins_support.py
+scripts/automation/workflow_ui_parity_support.py
 scripts/automation/harness_helpers.py
 docs/harness_common.py
 **/harness_helpers.py
@@ -125,9 +129,9 @@ scripts/*-smoke.sh
 scripts/site_try_smoke.py
 site/smoke.mjs
 site/sandbox_smoke.mjs
-site/minify_smoke.mjs
-site/smoke_redirects.mjs
 site/live_parity.mjs
+site/smoke_redirects.mjs
+site/minify_smoke.mjs
 **/*.test.ts
 **/*.spec.ts
 
@@ -149,6 +153,8 @@ site/try-fixtures.generated.json
 # Generated license notice, static audit/guard/ratchet/honesty/check scripts, and embedded HTML export assets (mirrored from .ignore).
 NOTICE
 site/site_audit*.py
+site/live_audit.py
+scripts/automation/site_audit.py
 crates/pqvcs-cli-inspect/src/commands/log_export_html/assets.rs
 crates/pqvcs-cli-rehearse/src/rehearse/html_export/script_core.rs
 crates/pqvcs-cli-rehearse/src/rehearse/html_export/script_views.rs
