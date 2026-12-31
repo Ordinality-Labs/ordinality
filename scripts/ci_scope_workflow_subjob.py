@@ -46,6 +46,7 @@ _GATE_FAIL_ECHO_RE = re.compile(
 _GATE_LANE_VAR_OVERRIDES: dict[str, tuple[str, ...]] = {
     "sign_action": ("sign_action", "action_cold"),
     "verify_proof_action": ("verify_proof_action", "action_cold"),
+    "verify_provenance_action": ("verify_provenance_action", "action_cold"),
     "windows_secondary_fault": ("windows_fault",),
     "windows_secondary_no_default": ("windows_no_default",),
 }

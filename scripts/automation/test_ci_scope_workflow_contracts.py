@@ -373,7 +373,7 @@ class CiScopeWorkflowContractsTest(
                 parse_kv(graph_ok.stdout),
                 {
                     "fault": "false", "no_default": "false", "e5": "false", "doctest": "false",
-                    "sign_action": "false", "verify_proof_action": "false",
+                    "sign_action": "false", "verify_proof_action": "false", "verify_provenance_action": "false",
                     "ord_tui": "false", "ord_mcp": "false", "vscode_extension": "false", "appliance_container": "false",
                     "static_clippy_packages": "pqvcs-bench", "no_default_clippy": "false", "sign_https_clippy": "false", "firewall_provenance_clippy": "false",
                     "windows_pr_core": "false", "macos_pr_core": "false", "macos_clippy": "false", "cli_smoke": "false", "linux_test_packages": "pqvcs-bench", "linux_shard_matrix": "[1]", "linux_shard_count": "1",
@@ -681,8 +681,8 @@ class CiScopeWorkflowContractsTest(
             "scripts/sccache-probe.ps1",
             "scripts/aws-lc-prefix.py",
             "scripts/aws_lc_prefix.py",
-            "scripts/generate-firewall-graph.py",
-            "scripts/generate_firewall_graph.py",
+            "scripts/generate-firewall-graph.py", "scripts/generate_firewall_graph.py",
+            "scripts/partition-nextest-archive.py", "scripts/partition_nextest_archive.py",
             "actions/cargo-registry-cache/*",
             "actions/export-gha-cache-env/*",
             "actions/restore-aws-lc-prefix/*",
@@ -710,7 +710,7 @@ class CiScopeWorkflowContractsTest(
                 out_check = self.run_classify_stdin(f"{lint_cfg_path}\n", mode="check", include_metadata=True)
                 self.assertEqual({k: out_check[k] for k in ("rust", "linux_rust", "linux_rust_static", "windows_rust", "macos_rust", "deps")}, {"rust": "false", "linux_rust": "false", "linux_rust_static": "true", "windows_rust": "false", "macos_rust": "false", "deps": "false"})
                 self.assertEqual(self.run_classify_stdin(f"{lint_cfg_path}\n", mode="codeql", include_metadata=True)["rust"], "false")
-                self.assertEqual(graph.classify_action_lanes_for_graph(self._workspace_graph, [lint_cfg_path]), {"sign_action": False, "verify_proof_action": False})
+                self.assertEqual(graph.classify_action_lanes_for_graph(self._workspace_graph, [lint_cfg_path]), {"sign_action": False, "verify_proof_action": False, "verify_provenance_action": False})
                 self.assertTrue(graph.compute_worker_plan(ROOT, [lint_cfg_path]).fail_closed)
 
         for script_path, target_flag in (("scripts/sccache-probe.sh", "automation"), ("scripts/onramp-action-test.sh", "sign_action")):
@@ -733,7 +733,7 @@ class CiScopeWorkflowContractsTest(
                 )
                 self.assertEqual(
                     graph.classify_action_lanes_for_graph(self._workspace_graph, [helper_path]),
-                    {"sign_action": False, "verify_proof_action": False},
+                    {"sign_action": False, "verify_proof_action": False, "verify_provenance_action": False},
                 )
 
         self.assertEqual(
@@ -784,8 +784,8 @@ class CiScopeWorkflowContractsTest(
             "actions/setup-rust-toolchain/action.yml",
             "docs/m4/operations-guide.md",
             "rust-toolchain.toml",
-            "scripts/generate-firewall-graph.py",
-            "scripts/generate_firewall_graph.py",
+            "scripts/generate-firewall-graph.py", "scripts/generate_firewall_graph.py",
+            "scripts/partition-nextest-archive.py", "scripts/partition_nextest_archive.py",
         }
         actual_all_os_fallthrough: set[str] = set()
         for path, scoped in tracked_scopes.items():

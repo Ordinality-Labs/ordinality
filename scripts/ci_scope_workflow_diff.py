@@ -40,11 +40,7 @@ except ModuleNotFoundError:
 
 DEFAULT_WORKFLOW_PATH = ".github/workflows/check.yml"
 
-ALWAYS_ENABLED_FLAGS: tuple[str, ...] = (
-    "actions",
-    "action_pins",
-    "automation",
-)
+ALWAYS_ENABLED_FLAGS: tuple[str, ...] = ("actions", "action_pins", "automation")
 
 VALID_SCOPE_FLAGS: frozenset[str] = frozenset(
     {
@@ -58,13 +54,13 @@ VALID_SCOPE_FLAGS: frozenset[str] = frozenset(
         "e5", "doctest",
         "prototype_browser", "pulumi", "site", "appliance_container",
         "sentry_sidecar", "ord_tui", "ord_mcp", "vscode_extension",
-        "sign_action", "verify_proof_action", "action_cold",
+        "sign_action", "verify_proof_action", "verify_provenance_action", "action_cold",
         "static_scripts", "conformance_static", "docs_static",
         "m8_lab", "cache_pruning", "deps",
     }
 )
 
-# Explicit mapping for all 48 top-level job IDs in `.github/workflows/check.yml`.
+# Explicit mapping for all 50 top-level job IDs in `.github/workflows/check.yml`.
 # `None` denotes a fail-closed job (the `scope` router or a required gate job).
 CHECK_WORKFLOW_JOB_SCOPE_MAP: dict[str, tuple[str, ...] | None] = {
     "scope": None,
@@ -85,6 +81,8 @@ CHECK_WORKFLOW_JOB_SCOPE_MAP: dict[str, tuple[str, ...] | None] = {
     "linux_sign_action_cold": ("sign_action", "action_cold"),
     "linux_verify_proof_action": ("verify_proof_action",),
     "linux_verify_proof_action_cold": ("verify_proof_action", "action_cold"),
+    "linux_verify_provenance_action": ("verify_provenance_action",),
+    "linux_verify_provenance_action_cold": ("verify_provenance_action", "action_cold"),
     "linux_sentry_sidecar": ("sentry_sidecar",),
     "linux_ord_tui": ("ord_tui",),
     "linux_ord_mcp": ("ord_mcp",),

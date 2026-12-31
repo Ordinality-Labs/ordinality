@@ -16,12 +16,16 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 LIVE_SITE_ORIGIN = "https://ordinality.dev"
-LIVE_ROUTES: tuple[str, ...] = (
+LIVE_HTML_ROUTES: tuple[str, ...] = (
     "/",
+    "/how-it-works/",
     "/status/",
     "/try/",
     "/docs/",
     "/workbench/",
+)
+LIVE_ROUTES: tuple[str, ...] = (
+    *LIVE_HTML_ROUTES,
     "/security/",
 )
 PREDEPLOY_LINK_ROUTES: tuple[str, ...] = ("/docs/", "/status/", "/try/")
@@ -140,12 +144,14 @@ def render_worker_routes(
     node_script = """
 import { pathToFileURL } from 'node:url';
 const workerMod = await import(pathToFileURL(process.argv[1]).href);
+const { createLocalAssetsEnv } = await import(pathToFileURL(process.argv[2]).href);
+const assetsEnv = createLocalAssetsEnv(process.argv[3]);
 const worker = workerMod.default;
-const routes = JSON.parse(process.argv[2]);
+const routes = JSON.parse(process.argv[4]);
 const pages = {};
 const errors = [];
 for (const route of routes) {
-  const res = await worker.fetch(new Request('https://ordinality.dev' + route, { method: 'GET' }));
+  const res = await worker.fetch(new Request('https://ordinality.dev' + route, { method: 'GET' }), assetsEnv);
   if (res.status !== 200) {
     errors.push(`rendered route ${route} returned HTTP ${res.status}`);
     continue;
@@ -155,7 +161,16 @@ for (const route of routes) {
 console.log(JSON.stringify({ pages, errors }));
 """
     proc = subprocess.run(
-        ["node", "--input-type=module", "-e", node_script, str(worker_path), json.dumps(list(routes))],
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            node_script,
+            str(worker_path),
+            str(site_dir / "assets_shim.mjs"),
+            str(site_dir / "dist" / "public"),
+            json.dumps(list(routes)),
+        ],
         cwd=str(site_dir.parent),
         capture_output=True,
         text=True,
@@ -216,7 +231,7 @@ def audit_live_site(
         fetched[route] = fetcher(f"{base}{route}", "GET", timeout)
 
     # 1. Check HTTP 200 HTML routes.
-    for route in ("/", "/status/", "/try/", "/docs/", "/workbench/"):
+    for route in LIVE_HTML_ROUTES:
         status, ct, body = fetched[route]
         if status != 200:
             detail = f" ({body})" if status == 0 and body else ""
