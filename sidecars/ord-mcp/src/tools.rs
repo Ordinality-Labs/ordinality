@@ -1,7 +1,7 @@
 //! Typed MCP tool catalog and CLI argument builders for JSON-capable `ord` workflows.
 //!
-//! Commands that reject `--json` in `crates/pqvcs-cli/src/cli/metadata.rs` (`split`,
-//! `file show`, `completions`, bare `agent`, `git lfs`, `git submodule`, `proof protect`,
+//! Commands that reject `--json` in `crates/pqvcs-cli/src/cli/metadata.rs` (`split --patch`,
+//! `completions`, bare `agent`, `git lfs`, `git submodule`, `proof protect`,
 //! non-JSON `hosted` subcommands, and non-list `key` subcommands) are intentionally excluded.
 
 use serde_json::{json, Map, Value};
@@ -399,6 +399,7 @@ pub fn build_tool_invocation(
         "ord_pr_checks" => workspace_pr::build_pr_checks_args(args),
         "ord_pr_list" => workspace_pr::build_pr_list_args(args),
         "ord_pr_create" => workspace_pr::build_pr_create_args(args),
+        "ord_file_show" => file::build_file_show_args(args),
         "ord_file_list" => file::build_file_list_args(args),
         "ord_file_search" => file::build_file_search_args(args),
         "ord_file_annotate" => file::build_file_annotate_args(args),

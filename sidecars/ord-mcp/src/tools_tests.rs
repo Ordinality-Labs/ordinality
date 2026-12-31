@@ -19,7 +19,7 @@ const OPEN_WORLD_TOOLS: &[&str] = &[
 #[test]
 fn catalog_contains_expected_read_and_write_tools_with_valid_schemas() {
     let tools = catalog();
-    assert_eq!(tools.len(), 68);
+    assert_eq!(tools.len(), 69);
 
     let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
     let unique: HashSet<&str> = names.iter().copied().collect();
@@ -70,6 +70,7 @@ fn catalog_contains_expected_read_and_write_tools_with_valid_schemas() {
         "ord_pr_checks",
         "ord_pr_list",
         "ord_pr_create",
+        "ord_file_show",
         "ord_file_list",
         "ord_file_search",
         "ord_file_annotate",
@@ -101,7 +102,6 @@ fn catalog_contains_expected_read_and_write_tools_with_valid_schemas() {
     // Commands excluded from --json support must never be exposed.
     for forbidden in [
         "ord_split",
-        "ord_file_show",
         "ord_completions",
         "ord_agent",
         "ord_git_lfs",

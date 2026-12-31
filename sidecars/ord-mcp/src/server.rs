@@ -10,13 +10,15 @@ use serde_json::{json, Value};
 use crate::client::{ClientError, OrdClient, OrdSuccess, ProcessHandle};
 use crate::prompts::{self, PromptError};
 use crate::protocol::{
-    negotiate_protocol_version, IncomingMessage, JsonRpcResponse, RequestId, ResourceContents,
-    ResourceDefinition, ResourceReadResult, ResourceTemplate, ToolAnnotations, ToolCallResult,
-    INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, JSONRPC_VERSION, METHOD_NOT_FOUND,
-    PARSE_ERROR, RESOURCE_NOT_FOUND,
+    negotiate_protocol_version, supports_structured_content, IncomingMessage, JsonRpcResponse,
+    RequestId, ResourceContents, ResourceDefinition, ResourceReadResult, ResourceTemplate,
+    ToolAnnotations, ToolCallResult, DEFAULT_PROTOCOL_VERSION, DOMAIN_ERROR, INTERNAL_ERROR,
+    INVALID_PARAMS, INVALID_REQUEST, JSONRPC_VERSION, METHOD_NOT_FOUND, PARSE_ERROR,
+    RESOURCE_NOT_FOUND,
 };
 use crate::resources;
 use crate::tools::{build_tool_invocation, catalog, find_tool, ToolArgsError};
+use crate::toolsets::ToolsetMask;
 use crate::workspace;
 
 /// Read-only MCP resource URI backed by `ord context --json`.
@@ -39,11 +41,14 @@ pub struct CapabilityPolicy {
     pub read_only: bool,
     /// When `true`, only tools with `open_world_hint == false` are exposed and allowed.
     pub local_only: bool,
+    /// Active composable toolset profiles (defaults to [`ToolsetMask::FULL`]).
+    pub toolsets: ToolsetMask,
 }
 
 impl CapabilityPolicy {
-    pub(crate) fn allows(self, annotations: &ToolAnnotations) -> bool {
-        (!self.read_only || annotations.read_only_hint)
+    pub(crate) fn allows(self, tool_name: &str, annotations: &ToolAnnotations) -> bool {
+        self.toolsets.allows_tool(tool_name)
+            && (!self.read_only || annotations.read_only_hint)
             && (!self.local_only || !annotations.open_world_hint)
     }
 
@@ -52,20 +57,26 @@ impl CapabilityPolicy {
         tool_name: &str,
         annotations: &ToolAnnotations,
     ) -> Option<String> {
+        let blocked_toolset = !self.toolsets.allows_tool(tool_name);
         let blocked_mutation = self.read_only && !annotations.read_only_hint;
         let blocked_open_world = self.local_only && annotations.open_world_hint;
-        match (blocked_mutation, blocked_open_world) {
-            (true, true) => Some(format!(
-                "tool `{tool_name}` is blocked by active server mode (`--read-only --local-only`)"
-            )),
-            (true, false) => Some(format!(
-                "tool `{tool_name}` is blocked by active server mode (`--read-only`)"
-            )),
-            (false, true) => Some(format!(
-                "tool `{tool_name}` is blocked by active server mode (`--local-only`)"
-            )),
-            (false, false) => None,
+        if !blocked_toolset && !blocked_mutation && !blocked_open_world {
+            return None;
         }
+        let mut flags = Vec::new();
+        if blocked_toolset {
+            flags.push(format!("--toolset {}", self.toolsets.describe()));
+        }
+        if blocked_mutation {
+            flags.push("--read-only".to_owned());
+        }
+        if blocked_open_world {
+            flags.push("--local-only".to_owned());
+        }
+        Some(format!(
+            "tool `{tool_name}` is blocked by active server mode (`{}`)",
+            flags.join(" ")
+        ))
     }
 }
 
@@ -94,6 +105,7 @@ impl McpServer {
         let active: Arc<Mutex<HashMap<RequestId, Arc<ProcessHandle>>>> =
             Arc::new(Mutex::new(HashMap::new()));
         let mut workers: Vec<JoinHandle<()>> = Vec::new();
+        let mut negotiated_version: &'static str = DEFAULT_PROTOCOL_VERSION;
 
         let mut line = String::new();
         loop {
@@ -150,6 +162,7 @@ impl McpServer {
                             .and_then(|p| p.get("protocolVersion"))
                             .and_then(Value::as_str);
                         let version = negotiate_protocol_version(requested);
+                        negotiated_version = version;
                         let result = json!({
                             "protocolVersion": version,
                             "capabilities": {
@@ -187,7 +200,7 @@ impl McpServer {
                     if let Some(id) = msg.id {
                         let tools: Vec<_> = catalog()
                             .into_iter()
-                            .filter(|tool| self.policy.allows(&tool.annotations))
+                            .filter(|tool| self.policy.allows(&tool.name, &tool.annotations))
                             .collect();
                         let result = json!({ "tools": tools });
                         write_response(&writer, &JsonRpcResponse::ok(id, result))?;
@@ -197,9 +210,14 @@ impl McpServer {
                     let Some(id) = msg.id else {
                         continue;
                     };
-                    if let Some(worker) =
-                        self.dispatch_tool_call(id, msg.params.as_ref(), &active, &writer)?
-                    {
+                    let include_structured = supports_structured_content(negotiated_version);
+                    if let Some(worker) = self.dispatch_tool_call(
+                        id,
+                        msg.params.as_ref(),
+                        include_structured,
+                        &active,
+                        &writer,
+                    )? {
                         workers.push(worker);
                     }
                     // Reap completed worker thread handles opportunistically.
@@ -270,6 +288,7 @@ impl McpServer {
         &self,
         id: RequestId,
         params: Option<&Value>,
+        include_structured: bool,
         active: &Arc<Mutex<HashMap<RequestId, Arc<ProcessHandle>>>>,
         writer: &Arc<Mutex<W>>,
     ) -> io::Result<Option<JoinHandle<()>>>
@@ -351,8 +370,12 @@ impl McpServer {
             }
 
             let tool_result = match outcome {
-                Ok(success) => ToolCallResult::from_success(&success),
-                Err(err) => ToolCallResult::from_client_error(&err),
+                Ok(success) => {
+                    ToolCallResult::from_success_with_structured(&success, include_structured)
+                }
+                Err(err) => {
+                    ToolCallResult::from_client_error_with_structured(&err, include_structured)
+                }
             };
 
             let resp = match serde_json::to_value(&tool_result) {
@@ -460,6 +483,7 @@ impl McpServer {
                     }
                 }
                 Err(err) => {
+                    let code = classify_resource_read_error(&err);
                     let mut data = serde_json::Map::new();
                     data.insert("kind".to_owned(), Value::String(err.kind().to_owned()));
                     data.insert(
@@ -471,7 +495,7 @@ impl McpServer {
                     }
                     JsonRpcResponse::err_with_data(
                         Some(id),
-                        INTERNAL_ERROR,
+                        code,
                         err.message(),
                         Some(Value::Object(data)),
                     )
@@ -531,6 +555,27 @@ impl McpServer {
             }
         };
         write_response(writer, &resp)
+    }
+}
+
+/// Maps a [`ClientError`] raised during `resources/read` to a specific JSON-RPC error code.
+pub(crate) fn classify_resource_read_error(err: &ClientError) -> i64 {
+    match err {
+        ClientError::Envelope { error, .. } => match error.kind.as_str() {
+            "workspace_not_found"
+            | "workspace_unavailable"
+            | "no_repository"
+            | "path_not_found"
+            | "unknown_revision" => RESOURCE_NOT_FOUND,
+            "invalid_workspace" | "invalid_path" | "invalid_revset" | "invalid_usage" => {
+                INVALID_PARAMS
+            }
+            _ => DOMAIN_ERROR,
+        },
+        ClientError::BudgetExceeded { .. } => DOMAIN_ERROR,
+        ClientError::Spawn { .. }
+        | ClientError::Protocol { .. }
+        | ClientError::Cancelled { .. } => INTERNAL_ERROR,
     }
 }
 
