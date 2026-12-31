@@ -28,6 +28,7 @@ fn open_show_file_reads_local_blob_and_manifest_in_single_pass() {
     let mut reader = open_show_file(
         &f.repo,
         &overlay,
+        &blob_id,
         &[b"hello.txt".to_vec()],
         EntryKind::File,
         &blob_id,
@@ -42,6 +43,7 @@ fn open_show_file_reads_local_blob_and_manifest_in_single_pass() {
         open_show_file(
             &f.repo,
             &overlay,
+            &blob_id,
             &[b"dir".to_vec()],
             EntryKind::Directory,
             &blob_id,
@@ -52,6 +54,7 @@ fn open_show_file_reads_local_blob_and_manifest_in_single_pass() {
         open_show_file(
             &f.repo,
             &overlay,
+            &blob_id,
             &[b"conflict.txt".to_vec()],
             EntryKind::Conflict,
             &blob_id,
@@ -79,6 +82,7 @@ fn open_show_file_detects_promisor_ref_and_attempts_hydration() {
     let err = match open_show_file(
         &f.repo,
         &overlay,
+        &promisor_id,
         &[b"deferred.bin".to_vec()],
         EntryKind::File,
         &promisor_id,

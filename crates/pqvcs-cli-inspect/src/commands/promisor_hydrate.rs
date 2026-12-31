@@ -7,6 +7,7 @@ use pqvcs_cli_engine::commands::diff_core::PlannedDiffEntry;
 use pqvcs_cli_git::git::config::{find_and_read_read_only, FoundGitConfig};
 use pqvcs_cli_git::git::promisor::{
     hydrate_promisor_entries, try_decode_promisor_ref, try_load_promisor_ref, PromisorEntry,
+    PromisorKey,
 };
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -63,14 +64,15 @@ impl<S: ObjectStore> ObjectStore for RemappingStore<'_, S> {
 fn hydrate_entries_read_only(
     repo: &Repo,
     overlay: &ScanOverlayStore<'_>,
+    tree_id: Option<&ObjectId>,
     entries: &[PromisorEntry],
-) -> Result<HashMap<ObjectId, ObjectId>, CliError> {
+) -> Result<HashMap<PromisorKey, ObjectId>, CliError> {
     if entries.is_empty() {
         return Ok(HashMap::new());
     }
     match find_and_read_read_only(repo)? {
         FoundGitConfig::Ready(git, cfg) => {
-            hydrate_promisor_entries(repo, overlay, &git, &cfg, None, entries)
+            hydrate_promisor_entries(repo, overlay, &git, &cfg, tree_id, entries)
         }
         FoundGitConfig::Unavailable(reason) => Err(CliError::Git {
             command: "fetch".to_owned(),
@@ -85,61 +87,113 @@ fn hydrate_entries_read_only(
 }
 
 /// Batch-hydrates any deferred [`GitPromisorRef`] targets referenced by
-/// `planned` into `overlay` and rewrites the entries in place to point to the
-/// hydrated blob/manifest IDs.
+/// `planned` into `overlay` against their owning revision trees (`from_tree`
+/// for `before` entries, `to_tree` for `after` entries) and rewrites the
+/// entries in place to point to the hydrated blob/manifest IDs.
 pub(crate) fn hydrate_planned_diffs(
     repo: &Repo,
     overlay: &ScanOverlayStore<'_>,
+    from_tree: Option<&ObjectId>,
+    to_tree: &ObjectId,
     planned: &mut [PlannedDiffEntry],
 ) -> Result<(), CliError> {
-    let mut entries = Vec::new();
-    let mut seen = HashSet::new();
+    let mut before_entries = Vec::new();
+    let mut after_entries = Vec::new();
+    let mut seen_before: HashSet<PromisorKey> = HashSet::new();
+    let mut seen_after: HashSet<PromisorKey> = HashSet::new();
+
     for item in planned.iter() {
-        for side in [&item.before, &item.after] {
-            let Some(entry) = side else {
-                continue;
-            };
-            if !matches!(
-                entry.kind,
+        if let Some(before) = &item.before
+            && matches!(
+                before.kind,
                 EntryKind::File | EntryKind::Executable | EntryKind::Symlink
-            ) {
-                continue;
+            )
+        {
+            let before_path = item.old_path.as_deref().unwrap_or(&item.path);
+            let key = PromisorKey {
+                path: before_path.to_vec(),
+                kind: before.kind,
+                target: before.target.clone(),
+            };
+            if seen_before.insert(key)
+                && let Some(promisor) = try_load_promisor_ref(overlay, &before.target)?
+            {
+                before_entries.push(PromisorEntry {
+                    path: before_path.to_vec(),
+                    kind: before.kind,
+                    target: before.target.clone(),
+                    promisor,
+                });
             }
-            if !seen.insert(entry.target.clone()) {
-                continue;
-            }
-            if let Some(promisor) = try_load_promisor_ref(overlay, &entry.target)? {
-                entries.push(PromisorEntry {
+        }
+        if let Some(after) = &item.after
+            && matches!(
+                after.kind,
+                EntryKind::File | EntryKind::Executable | EntryKind::Symlink
+            )
+        {
+            let key = PromisorKey {
+                path: item.path.clone(),
+                kind: after.kind,
+                target: after.target.clone(),
+            };
+            if seen_after.insert(key)
+                && let Some(promisor) = try_load_promisor_ref(overlay, &after.target)?
+            {
+                after_entries.push(PromisorEntry {
                     path: item.path.clone(),
-                    kind: entry.kind,
-                    target: entry.target.clone(),
+                    kind: after.kind,
+                    target: after.target.clone(),
                     promisor,
                 });
             }
         }
     }
-    if entries.is_empty() {
+
+    if before_entries.is_empty() && after_entries.is_empty() {
         return Ok(());
     }
-    let hydrated = hydrate_entries_read_only(repo, overlay, &entries)?;
+
+    let hydrated_before = if before_entries.is_empty() {
+        HashMap::new()
+    } else {
+        hydrate_entries_read_only(repo, overlay, from_tree, &before_entries)?
+    };
+    let hydrated_after = if after_entries.is_empty() {
+        HashMap::new()
+    } else {
+        hydrate_entries_read_only(repo, overlay, Some(to_tree), &after_entries)?
+    };
+
     for item in planned.iter_mut() {
-        if let Some(before) = &mut item.before
-            && let Some(new_id) = hydrated.get(&before.target)
-        {
-            before.target = new_id.clone();
+        if let Some(before) = &mut item.before {
+            let before_path = item.old_path.as_deref().unwrap_or(&item.path);
+            let key = PromisorKey {
+                path: before_path.to_vec(),
+                kind: before.kind,
+                target: before.target.clone(),
+            };
+            if let Some(new_id) = hydrated_before.get(&key) {
+                before.target = new_id.clone();
+            }
         }
-        if let Some(after) = &mut item.after
-            && let Some(new_id) = hydrated.get(&after.target)
-        {
-            after.target = new_id.clone();
+        if let Some(after) = &mut item.after {
+            let key = PromisorKey {
+                path: item.path.clone(),
+                kind: after.kind,
+                target: after.target.clone(),
+            };
+            if let Some(new_id) = hydrated_after.get(&key) {
+                after.target = new_id.clone();
+            }
         }
     }
     Ok(())
 }
 
 /// Walks the revision history of `names` from `rev_id` and batch-hydrates any
-/// deferred [`GitPromisorRef`] targets into `overlay`, returning a remap table
-/// suitable for [`RemappingStore`].
+/// deferred [`GitPromisorRef`] targets into `overlay` against each revision's
+/// owning tree, returning a remap table suitable for [`RemappingStore`].
 pub(crate) fn hydrate_blame_history(
     repo: &Repo,
     overlay: &ScanOverlayStore<'_>,
@@ -154,7 +208,8 @@ pub(crate) fn hydrate_blame_history(
     visited_revs.insert(rev_id.clone());
 
     let mut seen_targets: HashSet<ObjectId> = HashSet::new();
-    let mut entries: Vec<PromisorEntry> = Vec::new();
+    let mut by_tree: HashMap<ObjectId, Vec<PromisorEntry>> = HashMap::new();
+    let mut tree_order: Vec<ObjectId> = Vec::new();
     let path_bytes = join_path_names(names);
 
     while let Some(cur_id) = queue.pop_front() {
@@ -170,12 +225,17 @@ pub(crate) fn hydrate_blame_history(
             && seen_targets.insert(target.clone())
             && let Some(promisor) = try_load_promisor_ref(overlay, &target)?
         {
-            entries.push(PromisorEntry {
+            let entry = PromisorEntry {
                 path: path_bytes.clone(),
                 kind,
                 target,
                 promisor,
+            };
+            let bucket = by_tree.entry(change.tree.clone()).or_insert_with(|| {
+                tree_order.push(change.tree.clone());
+                Vec::new()
             });
+            bucket.push(entry);
         }
         for parent in &change.parents {
             if visited_revs.insert(parent.clone()) {
@@ -184,7 +244,17 @@ pub(crate) fn hydrate_blame_history(
         }
     }
 
-    hydrate_entries_read_only(repo, overlay, &entries)
+    let mut remap: HashMap<ObjectId, ObjectId> = HashMap::new();
+    for tree_id in tree_order {
+        let Some(entries) = by_tree.remove(&tree_id) else {
+            continue;
+        };
+        let hydrated = hydrate_entries_read_only(repo, overlay, Some(&tree_id), &entries)?;
+        for (key, new_id) in hydrated {
+            remap.entry(key.target).or_insert(new_id);
+        }
+    }
+    Ok(remap)
 }
 
 /// Walks the revision history of `names` from `rev_id`, batch-hydrates any
@@ -205,6 +275,7 @@ pub(crate) fn blame_store<'a, 'b>(
 pub(crate) fn open_show_file<'a>(
     repo: &Repo,
     overlay: &'a ScanOverlayStore<'_>,
+    tree_id: &ObjectId,
     names: &[Vec<u8>],
     kind: EntryKind,
     target: &ObjectId,
@@ -227,9 +298,11 @@ pub(crate) fn open_show_file<'a>(
             target: target.clone(),
             promisor,
         };
-        let hydrated = hydrate_entries_read_only(repo, overlay, std::slice::from_ref(&entry))?;
+        let key = entry.key();
+        let hydrated =
+            hydrate_entries_read_only(repo, overlay, Some(tree_id), std::slice::from_ref(&entry))?;
         let hydrated_id = hydrated
-            .get(target)
+            .get(&key)
             .cloned()
             .unwrap_or_else(|| target.clone());
         return Ok(pqvcs_kernel::chunk::open_file(overlay, &hydrated_id)?);
