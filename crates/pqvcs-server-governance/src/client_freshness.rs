@@ -49,9 +49,9 @@ use pqvcs_server_identity::verify::FreshnessStatus;
 /// Exact local state tag, including its terminal NUL.
 pub const TAG: &[u8] = b"pqvcs/client-freshness/v1\0";
 /// Maximum encoded state bytes. The record is fixed-shape and far below this bound.
-pub const MAX_STATE_BYTES: usize = MAX_RECORD_BYTES;
+pub(crate) const MAX_STATE_BYTES: usize = MAX_RECORD_BYTES;
 /// Maximum bytes in a pinned C2SP origin.
-pub const MAX_ORIGIN_BYTES: usize = 1_024;
+pub(crate) const MAX_ORIGIN_BYTES: usize = 1_024;
 /// Suggested next step when write freshness is not affirmatively fresh.
 pub const MONITOR_CHECK_NEXT_STEP: &str = "ord monitor check";
 

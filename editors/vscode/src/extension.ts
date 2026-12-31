@@ -57,7 +57,7 @@ import {
 import { registerScmCommands } from "./scmCommands";
 import { WorkspaceManager } from "./workspaceManager";
 
-export * from "./commandPreconditions";
+export { DEFAULT_EXECUTABLE_PATH, MANAGE_WORKSPACE_TRUST_ACTION, notifyCommandPreconditionFailure, resolveCommandPrecondition, resolveExecutablePath, type CommandPreconditionResult, type CommandTargetHint, type ExecutablePathResolution, type RepoClientResolver } from "./commandPreconditions";
 
 let warnedWorkspaceExecutablePath = false;
 
