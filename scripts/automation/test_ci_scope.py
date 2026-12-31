@@ -634,7 +634,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             (".github/codeql/codeql-config.yml", "false", "false", "true", "false"),
             (".gitleaks.toml", "false", "false", "false", "false"),
             ("sidecars/sentry-telemetry/src/main.rs", "false", "false", "false", "false"),
-            ("sidecars/sentry-telemetry/Cargo.toml", "false", "false", "false", "false"),
+            ("sidecars/sentry-telemetry/Cargo.toml", "false", "false", "true", "false"),
             ("sidecars/sentry-telemetry/Cargo.lock", "false", "false", "false", "false"),
             ("scripts/check-action-pins.py", "false", "true", "true", "false"),
             ("scripts/diff-pe-summary.py", "false", "false", "true", "false"),
