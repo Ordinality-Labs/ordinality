@@ -61,7 +61,7 @@ CODEQL_TARGET_KEY_RE = re.compile(r"^(codeql-rust-target-[^-]+-[^-]+)-")
 SCIP_CARGO_TARGET_KEY_RE = re.compile(r"^(scip-cargo-target-[^-]+(?:-[^-]+)*-(?:Linux|Windows|macOS)-[^-]+)-.+$", re.IGNORECASE)
 SCIP_CLI_KEY_RE = re.compile(r"^((?:scip-python-cli|scip-typescript-cli|spannercg-cli)-(?:Linux|Windows|macOS)-[^-]+)-.+$", re.IGNORECASE)
 ACTION_BUILD_KEY_RE = re.compile(
-    r"^((?:ord-verify-proof-build|ord-verify-proof-deps|ord-verify-proof-target|ord-verify-provenance-build|ord-verify-provenance-deps|pqvcs-sign-build|pqvcs-sign-deps|pqvcs-sign-target|pqvcs-build-firewall)-[^-]+-[^-]+)-"
+    r"^((?:ord-verify-proof-build|ord-verify-proof-deps|ord-verify-proof-target|ord-verify-provenance-build|ord-verify-provenance-deps|ord-verify-provenance-target|pqvcs-sign-build|pqvcs-sign-deps|pqvcs-sign-target|pqvcs-build-firewall)-[^-]+-[^-]+)-"
 )
 ADVISORY_DB_KEY_RE = re.compile(r"^(cargo-deny-advisory-db-[^-]+-[^-]+)-")
 SENTRY_SIDECAR_KEY_RE = re.compile(r"^(sentry-sidecar-(?:target|cargo-registry-packed|cargo-registry)-(?:Linux|Windows|macOS)-[^-]+)-", re.IGNORECASE)
@@ -169,6 +169,7 @@ def classify_cache_key(cache_key: str) -> tuple[str, str] | None:
         (
             *PR_ACTION_BUILD_PURGE_PREFIXES,
             "ord-verify-proof-target-",
+            "ord-verify-provenance-target-",
             "pqvcs-sign-target-",
             "pqvcs-build-firewall-",
         )
@@ -613,13 +614,12 @@ def select_deletions_for_run(
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         description=(
-            "Delete superseded or stale rust-target-*, v0-rust-*, cargo-registry-packed-*, "
-            "codeql-rust-target-*, scip-cargo-target-*, scip-python-cli-*, "
-            "scip-typescript-cli-*, spannercg-cli-*, ord-verify-proof-build-*, "
-            "pqvcs-sign-build-*, pqvcs-build-firewall-*, cargo-deny-advisory-db-*, "
-            "sentry-sidecar-target-*, sentry-sidecar-cargo-registry-*, ord-tui-target-*, "
-            "aws-lc-prefix-*, aws-lc-primitive-boundary-*, sccache-gha-*, index-<scope>-*, "
-            "and buildkit-* GitHub Actions caches on main, plus all caches on stale PR refs."
+            "Delete superseded or stale rust-target-*, v0-rust-*, cargo-registry-packed-*, codeql-rust-target-*, "
+            "scip-cargo-target-*, scip-python-cli-*, scip-typescript-cli-*, spannercg-cli-*, ord-verify-proof-build-*, "
+            "ord-verify-provenance-build-*, pqvcs-sign-build-*, pqvcs-build-firewall-*, cargo-deny-advisory-db-*, "
+            "sentry-sidecar-target-*, sentry-sidecar-cargo-registry-*, ord-tui-target-*, aws-lc-prefix-*, "
+            "aws-lc-primitive-boundary-*, sccache-gha-*, index-<scope>-*, and buildkit-* "
+            "GitHub Actions caches on main, plus all caches on stale PR refs."
         )
     )
     parser.add_argument("--repo", default=os.environ.get("GH_REPO") or os.environ.get("GITHUB_REPOSITORY") or "", help="GitHub repository in OWNER/REPO format (defaults to GH_REPO or GITHUB_REPOSITORY).")
