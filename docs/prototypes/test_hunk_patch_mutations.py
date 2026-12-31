@@ -17,10 +17,12 @@ except ModuleNotFoundError:
     from home_workbench_live_regions import wait_for_live_text
 
 
-def _extract_json_payload(output_text: str) -> dict:
-    start = output_text.find("{")
-    assert start != -1, f"Expected JSON payload in command output, got: {output_text!r}"
-    return json.loads(output_text[start:])
+def _parse_pure_cli_envelope(output_text: str) -> dict:
+    stripped = output_text.strip()
+    assert stripped.startswith("{"), f"Expected pure JSON envelope, got: {output_text!r}"
+    env = json.loads(stripped)
+    assert env.get("schema") == "ordinality.cli.v1", f"Expected ordinality.cli.v1 schema, got: {env!r}"
+    return env
 
 
 def run_verification(screenshots_dir: Path | None = None) -> None:
@@ -78,10 +80,8 @@ def run_verification(screenshots_dir: Path | None = None) -> None:
             assert not metrics["overflow"], "Horizontal overflow detected after ord save -p at 1280x800"
 
             save_out = page.locator("#command-output-pre").text_content() or ""
-            save_json = _extract_json_payload(save_out)
-            assert save_json["command"] == "ord save -p"
-            assert save_json["new_revision"] == "#4093"
-            assert save_json["remaining_hunks"] == 1
+            assert "Saved 1 selected hunk into #4093 Partial Save (-p)" in save_out
+            assert "{" not in save_out, f"Interactive ord save -p should emit plain text, got: {save_out!r}"
             wait_for_live_text(page, "#ord-live-status", "ord save -p exited 0.")
 
             if screenshots_dir is not None:
@@ -101,6 +101,9 @@ def run_verification(screenshots_dir: Path | None = None) -> None:
             assert "1/2 hunks selected for -p" in (page.locator("#hunk-selection-summary").text_content() or "")
             assert page.locator("#btn-undo-patch").is_hidden()
             assert "#4091" in (page.locator("#synced-workspace-tag").text_content() or "")
+            undo_out = page.locator("#command-output-pre").text_content() or ""
+            assert "Undid ord save -p: restored working copy to #4091" in undo_out
+            assert "{" not in undo_out, f"Plain ord undo should emit human text, got: {undo_out!r}"
             wait_for_live_text(page, "#ord-live-status", "ord undo exited 0.")
             focus_after_undo = page.evaluate(
                 "() => Boolean(document.activeElement && document.activeElement.closest('#hunk-patch-bar'))"
@@ -115,8 +118,9 @@ def run_verification(screenshots_dir: Path | None = None) -> None:
             assert page.locator(".file-row[data-file='src/auth/session.rs'] .file-badge").text_content() == "CLEAN"
             assert page.locator(".file-row[data-file='src/auth/token.rs'] .file-badge").text_content() == "M"
             assert "#4094" in (page.locator("#synced-workspace-tag").text_content() or "")
-            split_json = _extract_json_payload(page.locator("#command-output-pre").text_content() or "")
-            assert split_json["split_revisions"] == ["#4093", "#4094"]
+            split_out = page.locator("#command-output-pre").text_content() or ""
+            assert "Split 1 selected hunk into #4093 and #4094 via ord split -p" in split_out
+            assert "{" not in split_out, f"Interactive ord split -p should emit plain text, got: {split_out!r}"
             wait_for_live_text(page, "#ord-live-status", "ord split -p exited 0.")
 
             # Clicking #4093 shows Part 1 (only session.rs modified)
@@ -124,13 +128,22 @@ def run_verification(screenshots_dir: Path | None = None) -> None:
             assert page.locator(".file-row[data-file='src/auth/session.rs'] .file-badge").text_content() == "M"
             assert page.locator(".file-row[data-file='src/auth/token.rs'] .file-badge").text_content() == "CLEAN"
 
-            # Undo via CLI command palette `ord undo` restores 4 DAG nodes and #4091
-            page.locator("#command-palette-input").fill("ord undo")
+            # Undo via CLI command palette `ord undo --json` restores 4 DAG nodes and emits pqvcs/undo/v1 envelope
+            page.locator("#command-palette-input").fill("ord undo --json")
             page.locator("#command-run-btn").click()
+            assert page.locator("#cmd-status-code").text_content() == "exit 0"
             assert page.locator(".dag-node").count() == 4
             assert page.locator("#wc-head-label").text_content() == "HEAD: #4091"
             assert page.locator("#wc-change-counter").text_content() == "2 modified"
             assert "1/2 hunks selected for -p" in (page.locator("#hunk-selection-summary").text_content() or "")
+            undo_env = _parse_pure_cli_envelope(page.locator("#command-output-pre").text_content() or "")
+            assert undo_env["command"] == "undo"
+            assert undo_env["ok"] is True
+            assert undo_env["data"]["schema"] == "pqvcs/undo/v1"
+            assert undo_env["data"]["mode"] == "op"
+            assert undo_env["data"]["dry_run"] is False
+            assert undo_env["data"]["target_op_type"] == "split"
+            assert isinstance(undo_env["data"]["checkout"]["written"], int)
 
             # 3. Scenario: ord squash -p merges selected hunk into parent #4090 without adding a DAG node
             page.locator(".btn-patch-cmd[data-patch-cmd='ord squash -p']").click()
@@ -139,9 +152,27 @@ def run_verification(screenshots_dir: Path | None = None) -> None:
             assert page.locator(".file-row[data-file='src/auth/session.rs'] .file-badge").text_content() == "CLEAN"
             assert page.locator(".file-row[data-file='src/auth/token.rs'] .file-badge").text_content() == "M"
             assert "1/1 hunk selected for -p" in (page.locator("#hunk-selection-summary").text_content() or "")
-            squash_json = _extract_json_payload(page.locator("#command-output-pre").text_content() or "")
-            assert squash_json["target_parent_revision"] == "#4090"
+            squash_out = page.locator("#command-output-pre").text_content() or ""
+            assert "Squashed 1 selected hunk into #4090" in squash_out
+            assert "{" not in squash_out, f"Interactive ord squash -p should emit plain text, got: {squash_out!r}"
             wait_for_live_text(page, "#ord-live-status", "ord squash -p exited 0.")
+
+            # 3b. Explicit --json invocations on interactive -p verbs fail with ordinality.cli.v1 error envelopes and do not mutate
+            for cmd, expected_cmd, expected_kind in [
+                ("ord split -p --json", "split -p", "json_unsupported"),
+                ("ord split --patch --json", "split -p", "json_unsupported"),
+                ("ord save -p --json", "save", "editor_error"),
+                ("ord squash -p --json", "squash", "interactive_required"),
+            ]:
+                page.locator("#command-palette-input").fill(cmd)
+                page.locator("#command-run-btn").click()
+                assert page.locator("#cmd-status-code").text_content() == "exit 1", f"{cmd} must exit 1"
+                err_env = _parse_pure_cli_envelope(page.locator("#command-output-pre").text_content() or "")
+                assert err_env["command"] == expected_cmd, f"{cmd}: unexpected command {err_env!r}"
+                assert err_env["ok"] is False, f"{cmd}: expected ok=false"
+                assert err_env["error"]["kind"] == expected_kind, f"{cmd}: unexpected error kind {err_env!r}"
+                assert page.locator(".dag-node").count() == 4, f"{cmd} must not mutate DAG"
+                assert page.locator("#btn-undo-patch").is_visible(), f"{cmd} must not alter undo stack"
 
             # Parent #4090 now has 2 hunks on src/auth/session.rs
             page.locator(".dag-node[data-id='#4090']").click()
