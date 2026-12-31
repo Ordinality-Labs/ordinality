@@ -94,9 +94,9 @@ class PrototypeSiteAuditTest(unittest.TestCase):
             layout = site_copy / "layout.html"
             layout.write_text(
                 layout.read_text(encoding="utf-8").replace(
-                    '<link rel="stylesheet" href="/assets/tokens.css">',
+                    "{{styles}}",
                     '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter">\n'
-                    '  <link rel="stylesheet" href="/assets/tokens.css">',
+                    "  {{styles}}",
                 ),
                 encoding="utf-8",
             )
@@ -111,10 +111,7 @@ class PrototypeSiteAuditTest(unittest.TestCase):
             site_copy = self._copy_site(tmp)
             layout = site_copy / "layout.html"
             layout.write_text(
-                layout.read_text(encoding="utf-8").replace(
-                    '  <link rel="stylesheet" href="/assets/tokens.css">\n',
-                    "",
-                ),
+                layout.read_text(encoding="utf-8").replace("{{styles}}", ""),
                 encoding="utf-8",
             )
             css = site_copy / "site.css"
@@ -126,6 +123,52 @@ class PrototypeSiteAuditTest(unittest.TestCase):
             self.assertFalse(report["passed"])
             self.assertTrue(any("tokens.css" in err for err in report["errors"]))
             self.assertTrue(any("duplicates canonical" in err for err in report["errors"]))
+
+    def test_cli_site_only_flag_passes_and_emits_json(self) -> None:
+        import json
+        import subprocess
+        import sys
+
+        script = PROTOTYPE_DIR / "prototype_audit.py"
+        res = subprocess.run(
+            [sys.executable, str(script), "--site-only"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("SITE AUDIT:", res.stdout)
+
+        json_res = subprocess.run(
+            [sys.executable, str(script), "--site-only", "--json"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(json_res.returncode, 0, json_res.stdout + json_res.stderr)
+        payload = json.loads(json_res.stdout)
+        self.assertTrue(payload["passed"])
+        self.assertEqual(payload["error_count"], 0)
+        self.assertGreater(payload["files_checked"], 0)
+
+    def test_main_site_only_fails_when_audit_site_assets_reports_error(self) -> None:
+        from unittest import mock
+
+        try:
+            import docs.prototypes.prototype_audit as pa
+        except ModuleNotFoundError:
+            import prototype_audit as pa  # type: ignore[import-not-found,no-redef]
+
+        failing_report = {
+            "passed": False,
+            "files_checked": 1,
+            "error_count": 1,
+            "errors": ["site/site.css:1: site_css_gradient"],
+            "hits": [],
+        }
+        with mock.patch.object(pa, "audit_site_assets", return_value=failing_report):
+            self.assertEqual(pa.main(["--site-only"]), 1)
+            self.assertEqual(pa.main(["--site-only", "--json"]), 1)
 
     def test_core_suite_audit_requires_action_log_mobile_grid_collapse(self) -> None:
         from docs.prototypes.prototype_audit import (

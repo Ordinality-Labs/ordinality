@@ -244,13 +244,13 @@ if (byId('workflow-sandbox')) {
       if (proofChanged) proofChanged.textContent = 'charts/Sales.tsx';
       if (proofIntact) proofIntact.textContent = '✗ Tampered (SHA-384 MISMATCH)';
       if (proofVerdict) {
-        proofVerdict.innerHTML = '<b>&#10007; Rejected (<code>accepted: false</code>, <code>code: "DIGEST_MISMATCH"</code>)</b> The recorded tree digest does not match the signed proof bundle.';
+        proofVerdict.innerHTML = '<b>&#10007; Rejected (<code>accepted: false</code>, <code>code: "ERR_PCC_DIGEST_MISMATCH"</code>)</b> The recorded tree digest does not match the signed proof bundle.';
       }
     } else if (proofMode === 'scope') {
       if (proofChanged) proofChanged.textContent = 'charts/Sales.tsx, toolbar/Export.tsx';
       if (proofIntact) proofIntact.textContent = '✗ Scope violation (toolbar/Export.tsx outside warrant)';
       if (proofVerdict) {
-        proofVerdict.innerHTML = '<b>&#10007; Rejected (<code>accepted: false</code>, <code>code: "SCOPE_VIOLATION"</code>)</b> The recorded edit touched a file outside the granted permission.';
+        proofVerdict.innerHTML = '<b>&#10007; Rejected (<code>accepted: false</code>, <code>code: "ERR_ACW_SCOPE"</code>)</b> The recorded edit touched a file outside the granted permission.';
       }
     } else {
       if (proofChanged) proofChanged.textContent = 'charts/Sales.tsx';
@@ -306,9 +306,9 @@ if (byId('workflow-sandbox')) {
       ? '$ ord undo --run 8f2a --yes  # applied as op_94c1a8'
       : step.cmd;
     const [proofCls, proofText] = proofMode === 'tamper'
-      ? ['cli-error', 'Rejected (DIGEST_MISMATCH)']
+      ? ['cli-error', 'Rejected (ERR_PCC_DIGEST_MISMATCH)']
       : proofMode === 'scope'
-        ? ['cli-error', 'Rejected (SCOPE_VIOLATION)']
+        ? ['cli-error', 'Rejected (ERR_ACW_SCOPE)']
         : proofVerified
           ? ['cli-ok', 'Verified']
           : ['cli-pending', 'Pending offline check'];
@@ -367,9 +367,9 @@ if (byId('workflow-sandbox')) {
           ? 'Signature:     ML-DSA-87 + ECDSA P-384 · pending offline check'
           : 'Signature:     ML-DSA-87 + ECDSA P-384 · SHA-384 tree PASS';
       const verdictLine = proofMode === 'tamper'
-        ? 'Verdict:       accepted: false · code: "DIGEST_MISMATCH"'
+        ? 'Verdict:       accepted: false · code: "ERR_PCC_DIGEST_MISMATCH"'
         : proofMode === 'scope'
-          ? 'Verdict:       accepted: false · code: "SCOPE_VIOLATION"'
+          ? 'Verdict:       accepted: false · code: "ERR_ACW_SCOPE"'
           : proofVerified
             ? 'Verdict:       accepted: true · code: "OK" (Verified)'
             : 'Verdict:       pending — click "Verify change.ocp" to run offline check';
@@ -476,6 +476,21 @@ if (byId('commands')) {
     button.addEventListener('click', () => selectSystem(button.value));
   }
 
+  const setupTabs = document.querySelector('#build .setup-tabs');
+  const buildSystemPicker = document.querySelector('#build .system-picker');
+  function syncBuildSystemPicker(activeTab) {
+    if (!buildSystemPicker || !activeTab) return;
+    const panelId = activeTab.getAttribute('aria-controls');
+    const activePanel = panelId ? byId(panelId) : null;
+    const hasSystemSnippets = Boolean(activePanel && activePanel.querySelector('[data-system]'));
+    buildSystemPicker.hidden = activeTab.id === 'tab-source' || !hasSystemSnippets;
+  }
+  if (setupTabs && buildSystemPicker) {
+    setupTabs.addEventListener('tabchange', event => {
+      syncBuildSystemPicker(event.detail?.tab);
+    });
+    syncBuildSystemPicker(setupTabs.querySelector('[role="tab"][aria-selected="true"]'));
+  }
   const groups = document.querySelectorAll('.commands > div');
   const commands = [...document.querySelectorAll('.commands button')];
   const outputContainer = byId('try-sandbox-output');
@@ -483,8 +498,13 @@ if (byId('commands')) {
   const jsonOutput = byId('cmd-json-output');
   const statusPill = byId('cmd-status-pill');
   const jsonPill = byId('cmd-json-pill');
+  const runStatus = byId('cmd-run-status');
   const familyLink = byId('family-workbench-link');
   const runCmdBtn = byId('run-cmd-btn');
+  const outputCopyBtns = [
+    document.querySelector('.copy[data-copy-target="cmd-diff-output"]'),
+    document.querySelector('.copy[data-copy-target="cmd-json-output"]')
+  ].filter(Boolean);
   let activeButton = commands[0];
   const commandState = new Map();
 
@@ -496,6 +516,9 @@ if (byId('commands')) {
     byId('example').textContent = button.dataset.example;
     byId('note').textContent = button.dataset.note;
     if (outputContainer) outputContainer.classList.toggle('is-ready', !hasRun);
+    for (const copyBtn of outputCopyBtns) {
+      copyBtn.disabled = !hasRun;
+    }
     if (!hasRun) {
       if (statusPill) {
         statusPill.textContent = 'ready · not run';
@@ -511,6 +534,7 @@ if (byId('commands')) {
         jsonPill.textContent = 'ready';
         jsonPill.classList.remove('is-ok');
       }
+      if (runStatus) runStatus.textContent = '';
       if (runCmdBtn) runCmdBtn.textContent = 'Run command';
       return;
     }
@@ -532,6 +556,8 @@ if (byId('commands')) {
         jsonPill.classList.remove('is-ok');
       }
     }
+    const runs = state.runs || 1;
+    if (runStatus) runStatus.textContent = `Ran ${button.dataset.example} · run #${runs}`;
     if (runCmdBtn) runCmdBtn.textContent = 'Run again';
   }
 
@@ -549,7 +575,9 @@ if (byId('commands')) {
   if (runCmdBtn) {
     runCmdBtn.addEventListener('click', () => {
       const cmdId = activeButton.dataset.cmd;
-      commandState.set(cmdId, { executed: true });
+      const prev = commandState.get(cmdId);
+      const runs = (prev?.runs || 0) + 1;
+      commandState.set(cmdId, { executed: true, runs });
       renderCommand(activeButton);
     });
   }
@@ -828,21 +856,31 @@ for (const button of document.querySelectorAll('.copy')) {
   button.hidden = false;
   let timer;
   button.addEventListener('click', async () => {
+    if (button.disabled) return;
     clearTimeout(timer);
     try {
       await navigator.clipboard.writeText(code.textContent);
       button.textContent = 'Copied';
-      if (note) note.textContent = 'Copied to clipboard.';
+      if (note) {
+        note.classList.remove('is-error');
+        note.textContent = 'Copied to clipboard.';
+      }
     } catch {
       window.getSelection()?.selectAllChildren(code);
       button.textContent = 'Selected';
-      if (note) note.textContent = 'Clipboard unavailable. Copy the selected text manually.';
+      if (note) {
+        note.classList.add('is-error');
+        note.textContent = 'Clipboard unavailable. Copy the selected text manually.';
+      }
     }
     button.setAttribute('aria-label', label.replace('Copy', button.textContent));
     timer = setTimeout(() => {
       button.textContent = 'Copy';
       button.setAttribute('aria-label', label);
-      if (note) note.textContent = '';
+      if (note) {
+        note.classList.remove('is-error');
+        note.textContent = '';
+      }
     }, 4000);
   });
 }
