@@ -104,7 +104,44 @@ def build_rekor_proof() -> dict[str, Any]:
     }
 
 
+def build_dsse_envelope() -> dict[str, Any]:
+    return {
+        "payloadType": "application/vnd.in-toto+json",
+        "payload": "e30=",
+        "signatures": [
+            {
+                "keyid": "a" * 96,
+                "algorithm": "id-MLDSA87-ECDSA-P384-SHA512",
+                "publicKey": "0123456789abcdef" * 8,
+                "sig": "AAAAAAAAAAAAAAAA",
+            }
+        ],
+    }
+
+
+def build_bundle_signature() -> dict[str, Any]:
+    return {
+        "schema": "ordinality.bundle.v1",
+        "media_type": "application/vnd.ordinality.bundle.v1+json",
+        "kind": "signature",
+        "signature_b64": "AAAAAAAAAAAAAAAA",
+        "verification_material": {},
+    }
+
+
+def build_bundle_dsse() -> dict[str, Any]:
+    return {
+        "schema": "ordinality.bundle.v1",
+        "media_type": "application/vnd.ordinality.bundle.v1+json",
+        "kind": "dsse_attestation",
+        "dsse_envelope": build_dsse_envelope(),
+        "verification_material": {},
+    }
+
+
 ONRAMP_SCHEMA_BUILDERS = {
+    "docs/onramp/schemas/bundle-v1.schema.json": build_bundle_signature,
+    "docs/onramp/schemas/dsse-envelope-v1.schema.json": build_dsse_envelope,
     "docs/onramp/schemas/oidc-attestation-v1.schema.json": build_oidc_attestation,
     "docs/onramp/schemas/rekor-proof-v1.schema.json": build_rekor_proof,
     "docs/onramp/schemas/revocation-v1.schema.json": build_revocation_manifest,
@@ -117,6 +154,42 @@ def build_onramp_positive_cases() -> list[tuple[str, str, dict[str, Any]]]:
         (rel_path, "default", builder())
         for rel_path, builder in ONRAMP_SCHEMA_BUILDERS.items()
     ]
+    bundle_dsse = build_bundle_dsse()
+    cases.append(
+        ("docs/onramp/schemas/bundle-v1.schema.json", "dsse-attestation", bundle_dsse)
+    )
+    bundle_full_vm = build_bundle_signature()
+    bundle_full_vm["verification_material"] = {
+        "oidc_attestation": build_oidc_attestation(),
+        "tlog_proof": build_tlog_proof(),
+        "rfc3161_timestamp_b64": "AAAAAAAAAAAAAAAA",
+        "revocation_manifest": build_revocation_manifest(),
+    }
+    cases.append(
+        ("docs/onramp/schemas/bundle-v1.schema.json", "full-verification-material", bundle_full_vm)
+    )
+    bundle_null_vm = build_bundle_dsse()
+    bundle_null_vm["verification_material"] = {
+        "oidc_attestation": None,
+        "tlog_proof": build_rekor_proof(),
+        "rfc3161_timestamp_b64": None,
+        "revocation_manifest": None,
+    }
+    cases.append(
+        ("docs/onramp/schemas/bundle-v1.schema.json", "rekor-and-null-vm", bundle_null_vm)
+    )
+    dsse_multi = build_dsse_envelope()
+    dsse_multi["signatures"].append(
+        {
+            "keyid": "b" * 96,
+            "algorithm": "ML-DSA-87",
+            "publicKey": "fedcba9876543210" * 8,
+            "sig": "BBBBBBBBBBBBBBBB",
+        }
+    )
+    cases.append(
+        ("docs/onramp/schemas/dsse-envelope-v1.schema.json", "multi-signature", dsse_multi)
+    )
     oidc_nullable = build_oidc_attestation()
     oidc_nullable["claims"]["email"] = None
     oidc_nullable["rfc3161_timestamp_token"] = None
@@ -137,6 +210,34 @@ def build_onramp_positive_cases() -> list[tuple[str, str, dict[str, Any]]]:
 
 
 def build_onramp_negative_cases() -> list[tuple[str, str, dict[str, Any]]]:
+    bundle_bad_schema = build_bundle_signature()
+    bundle_bad_schema["schema"] = "ordinality.bundle.v2"
+    bundle_bad_media_type = build_bundle_signature()
+    bundle_bad_media_type["media_type"] = "application/json"
+    bundle_both_payloads = build_bundle_signature()
+    bundle_both_payloads["dsse_envelope"] = build_dsse_envelope()
+    bundle_neither_payload = build_bundle_signature()
+    del bundle_neither_payload["signature_b64"]
+    bundle_kind_mismatch_sig = build_bundle_signature()
+    bundle_kind_mismatch_sig["kind"] = "dsse_attestation"
+    bundle_kind_mismatch_dsse = build_bundle_dsse()
+    bundle_kind_mismatch_dsse["kind"] = "signature"
+    bundle_extra_vm = build_bundle_signature()
+    bundle_extra_vm["verification_material"]["unexpected"] = True
+    bundle_bad_vm_tlog = build_bundle_signature()
+    bundle_bad_vm_tlog["verification_material"]["tlog_proof"] = {
+        "schema": "ordinality.unknown.v1"
+    }
+    dsse_bad_payload_type = build_dsse_envelope()
+    dsse_bad_payload_type["payloadType"] = "application/json"
+    dsse_empty_sigs = build_dsse_envelope()
+    dsse_empty_sigs["signatures"] = []
+    dsse_bad_keyid = build_dsse_envelope()
+    dsse_bad_keyid["signatures"][0]["keyid"] = "short"
+    dsse_bad_alg = build_dsse_envelope()
+    dsse_bad_alg["signatures"][0]["algorithm"] = "ed25519"
+    dsse_extra_sig_key = build_dsse_envelope()
+    dsse_extra_sig_key["signatures"][0]["extra"] = "nope"
     oidc_bad_schema = build_oidc_attestation()
     oidc_bad_schema["schema"] = "ordinality.oidc-attestation.v2"
     oidc_bad_email = build_oidc_attestation()
@@ -156,6 +257,19 @@ def build_onramp_negative_cases() -> list[tuple[str, str, dict[str, Any]]]:
     tlog_bad_tree_size = build_tlog_proof()
     tlog_bad_tree_size["checkpoint"]["tree_size"] = 0
     return [
+        ("docs/onramp/schemas/bundle-v1.schema.json", "bad-schema-const", bundle_bad_schema),
+        ("docs/onramp/schemas/bundle-v1.schema.json", "bad-media-type", bundle_bad_media_type),
+        ("docs/onramp/schemas/bundle-v1.schema.json", "both-sig-and-dsse", bundle_both_payloads),
+        ("docs/onramp/schemas/bundle-v1.schema.json", "missing-payload", bundle_neither_payload),
+        ("docs/onramp/schemas/bundle-v1.schema.json", "kind-mismatch-sig", bundle_kind_mismatch_sig),
+        ("docs/onramp/schemas/bundle-v1.schema.json", "kind-mismatch-dsse", bundle_kind_mismatch_dsse),
+        ("docs/onramp/schemas/bundle-v1.schema.json", "extra-vm-key", bundle_extra_vm),
+        ("docs/onramp/schemas/bundle-v1.schema.json", "bad-vm-tlog-schema", bundle_bad_vm_tlog),
+        ("docs/onramp/schemas/dsse-envelope-v1.schema.json", "bad-payload-type", dsse_bad_payload_type),
+        ("docs/onramp/schemas/dsse-envelope-v1.schema.json", "empty-signatures", dsse_empty_sigs),
+        ("docs/onramp/schemas/dsse-envelope-v1.schema.json", "bad-keyid", dsse_bad_keyid),
+        ("docs/onramp/schemas/dsse-envelope-v1.schema.json", "bad-algorithm", dsse_bad_alg),
+        ("docs/onramp/schemas/dsse-envelope-v1.schema.json", "extra-sig-key", dsse_extra_sig_key),
         ("docs/onramp/schemas/oidc-attestation-v1.schema.json", "bad-const", oidc_bad_schema),
         ("docs/onramp/schemas/oidc-attestation-v1.schema.json", "bad-email-type", oidc_bad_email),
         ("docs/onramp/schemas/oidc-attestation-v1.schema.json", "extra-claim-key", oidc_extra),
