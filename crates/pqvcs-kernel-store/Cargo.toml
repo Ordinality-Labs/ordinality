@@ -52,9 +52,5 @@ libc.workspace = true
 name = "unit"
 path = "tests/unit/main.rs"
 
-[[test]]
-name = "integration"
-path = "tests/integration/main.rs"
-
 [lints]
 workspace = true

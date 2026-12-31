@@ -304,6 +304,7 @@ class RequiredChecksContractTest(unittest.TestCase):
             has_cache_miss_save_gate = any(
                 "steps.target_cache.outputs.cache-hit != 'true'" in line
                 or "steps.restore_mtimes.outputs.needs_refresh == 'true'" in line
+                or "steps.static_checks.outputs.duration_refresh == 'true'" in line
                 for line in job_block
             )
             if not primary_keys or not has_cache_miss_save_gate:
@@ -331,7 +332,7 @@ class RequiredChecksContractTest(unittest.TestCase):
 
             self.assertTrue(restore_entries, f"{CHECK_WORKFLOW.name} job {job_id!r} must define rust-target-* restore-keys")
             self.assertIn(pruner_hash, restore_entries[0], f"{CHECK_WORKFLOW.name} job {job_id!r} first restore-key must hash both pruner scripts: {restore_entries[0]}")
-            if job_id in {"linux_static", "windows_static", "macos_clippy"}:
+            if job_id in {"linux_build", "linux_static", "windows_build", "windows_static", "macos_build", "macos_clippy"}:
                 self.assertTrue(
                     restore_entries[0].endswith(f"${{{{ {manifest_hash} }}}}-{bucket_expr}-"),
                     f"{CHECK_WORKFLOW.name} job {job_id!r} first restore-key must end with manifest hash and cache bucket: {restore_entries[0]}",
@@ -345,7 +346,7 @@ class RequiredChecksContractTest(unittest.TestCase):
                 with self.subTest(job_id=job_id):
                     self.assertNotIn("'crates/**/*.rs'", key_value, f"{CHECK_WORKFLOW.name} job {job_id!r} must not hash 'crates/**/*.rs' in its primary key: {key_value}")
                     self.assertIn(bucket_expr, key_value, f"{CHECK_WORKFLOW.name} job {job_id!r} must include the shared UTC cache bucket in its primary key: {key_value}")
-                    if job_id in {"linux_static", "windows_static", "macos_clippy"}:
+                    if job_id in {"linux_build", "linux_static", "windows_build", "windows_static", "macos_build", "macos_clippy"}:
                         self.assertTrue(
                             key_value.endswith(f"{bucket_expr}-r${{{{ github.run_id }}}}-${{{{ github.run_attempt }}}}"),
                             f"{CHECK_WORKFLOW.name} job {job_id!r} primary key must append -r<run_id>-<run_attempt> after cache_bucket: {key_value}",
