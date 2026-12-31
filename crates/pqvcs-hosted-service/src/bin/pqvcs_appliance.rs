@@ -2,13 +2,11 @@
 //!
 //! Subcommands:
 //! - `bootstrap`: Provision TLS certificates, peer credentials, PQ keys,
-//!   signed admission inputs, daemon configs, signed enrollment bundle, and
-//!   PostgreSQL schema.
+//!   signed admission inputs, daemon configs, enrollment bundle, and PostgreSQL schema.
 //! - `policy-publish`: Sign and publish a `HostedPolicyRelease` over mTLS.
 //! - `witness-record`: Submit a witness challenge to `witness_operator` over mTLS.
 //! - `export`: Export archived `.ocp` proofs and audit manifest for offline use.
-//! - `license-status`: Inspect offline ML-DSA-87 license status, expiry, active
-//!   entitlements, and renewal instructions.
+//! - `license-status` / `license-install`: Inspect or hot-reload offline ML-DSA-87 licenses.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -18,9 +16,9 @@ use pqvcs_hosted_service::appliance::{
     bootstrap_appliance, configure_oidc, export_audit_jsonl, export_evidence, next_arg,
     parse_group_binding_spec, publish_policy, record_witness, register_repository,
     remote_configure_oidc, remote_export_audit, remote_register_repository, remote_revoke_user,
-    revoke_user_credential, run_saml_configure_cli, AdminAuthConfig, BootstrapOptions,
-    BootstrapOutput, JwkKey, OidcConfig, OidcExchangeServer, OidcGroupBinding, RegisterRepoOptions,
-    RemoteFlags, SiemPayloadFormat, SiemPushConfig,
+    revoke_user_credential, run_license_install_cli, run_saml_configure_cli, AdminAuthConfig,
+    BootstrapOptions, BootstrapOutput, JwkKey, OidcConfig, OidcExchangeServer, OidcGroupBinding,
+    RegisterRepoOptions, RemoteFlags, SiemPayloadFormat, SiemPushConfig,
 };
 use pqvcs_hosted_service::license::{
     current_time_ms, inspect_license_file_with_usage, DeploymentMode,
@@ -47,7 +45,8 @@ Subcommands:\n\
   policy-publish   Sign and publish a HostedPolicyRelease to the appliance over mTLS\n\
   witness-record   Submit a witness challenge to a witness_operator daemon over mTLS\n\
   export           Export archived .ocp proofs and audit manifest for offline verification\n\
-  license-status   Inspect offline ML-DSA-87 license status, expiry, entitlements, and renewal instructions"
+  license-status   Inspect offline ML-DSA-87 license status, expiry, entitlements, and renewal instructions\n\
+  license-install  Validate and install/hot-reload an offline ML-DSA-87 license locally or remotely"
     );
 }
 
@@ -77,6 +76,7 @@ fn run() -> Result<(), String> {
         "witness-record" => run_witness_record(&args[1..]),
         "export" => run_export(&args[1..]),
         "license-status" => run_license_status(&args[1..]),
+        "license-install" => run_license_install_cli(&args[1..]),
         other => Err(format!("unknown subcommand `{other}` (use --help)")),
     }
 }
