@@ -176,8 +176,7 @@ pub(crate) fn parse_strict_json(bytes: &[u8], max_depth: usize) -> Result<Value,
     Ok(value)
 }
 
-#[inline]
-fn lowercase_hex_nibble(byte: u8) -> Option<u8> {
+const fn hex_nibble(byte: u8) -> Option<u8> {
     match byte {
         b'0'..=b'9' => Some(byte - b'0'),
         b'a'..=b'f' => Some(byte - b'a' + 10),
@@ -193,9 +192,9 @@ pub(crate) fn decode_lowercase_hex(text: &str) -> Option<Vec<u8>> {
         return None;
     }
     let mut out = Vec::with_capacity(pairs.len());
-    for &[hi, lo] in pairs {
-        let hi = lowercase_hex_nibble(hi)?;
-        let lo = lowercase_hex_nibble(lo)?;
+    for &[hi_byte, lo_byte] in pairs {
+        let hi = hex_nibble(hi_byte)?;
+        let lo = hex_nibble(lo_byte)?;
         out.push((hi << 4) | lo);
     }
     Some(out)
