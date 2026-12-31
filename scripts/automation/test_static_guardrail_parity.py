@@ -162,9 +162,10 @@ class StaticGuardrailParityTest(unittest.TestCase):
                         f"CONTRIBUTING.md is missing `{test_target}`",
                     )
 
-        # Windows -CiStatic must enforce third-party NOTICE freshness gated by Test-StepEnabled.
-        self.assertIn('Test-StepEnabled "ThirdPartyNotice"', ps1_ci_static)
-        self.assertIn("scripts/update-third-party-notice.py --check", ps1_ci_static)
+        # Third-party NOTICE freshness is OS-independent and owned by linux_static;
+        # Windows -CiStatic omits it while local check.ps1 still enforces it above.
+        self.assertNotIn('Test-StepEnabled "ThirdPartyNotice"', ps1_ci_static)
+        self.assertNotIn("scripts/update-third-party-notice.py --check", ps1_ci_static)
 
         # Conventions and CONTRIBUTING docs must list the notice, artifact schema, and format-helper checks.
         for required_cmd in (
