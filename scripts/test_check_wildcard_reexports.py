@@ -511,6 +511,43 @@ class CheckWildcardReexportsTests(unittest.TestCase):
                 rc_other_ok = CHECKER.main(["--root", str(root), str(other)])
             self.assertEqual(rc_other_ok, 0)
 
+    def test_rejects_ts_js_wildcard_reexports_and_ignores_comments_and_strings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bad_ts = root / "editors" / "vscode" / "src" / "types.ts"
+            bad_ts.parent.mkdir(parents=True)
+            bad_ts.write_text(
+                '// export * from "./ignored";\n'
+                'const msg = "export * from ./ignored";\n'
+                'export * from "./remoteTypes";\n'
+                'export type * from "./otherTypes";\n'
+                'export * as ns from "./nsTypes";\n',
+                encoding="utf-8",
+            )
+            violations = CHECKER.scan_ts_js_file(bad_ts, root=root)
+            self.assertEqual(len(violations), 3)
+            self.assertIn(":3:", violations[0])
+            self.assertIn(":4:", violations[1])
+            self.assertIn(":5:", violations[2])
+
+            good_ts = root / "editors" / "vscode" / "src" / "good.ts"
+            good_ts.write_text('export type { Foo } from "./remoteTypes";\n', encoding="utf-8")
+            self.assertEqual(CHECKER.scan_ts_js_file(good_ts, root=root), [])
+
+            # main() fails when a searchable TS file has `export *`.
+            baseline = root / "scripts" / "wildcard-ratchet-baseline.json"
+            baseline.parent.mkdir(parents=True)
+            baseline.write_text('{"schema_version": 1, "files": {}}\n', encoding="utf-8")
+            stderr_buf = io.StringIO()
+            with contextlib.redirect_stderr(stderr_buf):
+                rc = CHECKER.main(["--root", str(root), "--check-slack"])
+            self.assertEqual(rc, 1)
+            self.assertIn("wildcard re-export `export *`", stderr_buf.getvalue())
+
+            bad_ts.unlink()
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(CHECKER.main(["--root", str(root), "--check-slack"]), 0)
+
     @staticmethod
     def _git(root: Path, *args: str) -> str:
         import subprocess
