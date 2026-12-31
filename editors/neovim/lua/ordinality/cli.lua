@@ -167,18 +167,18 @@ function M.call_json_async(args, opts, callback)
   return obj
 end
 
---- Read file contents at a given revision (`ord file show -r <rev> -- <rel_path>`).
+--- Build command vector for `ord file show -r <rev> -- <rel_path>`.
 ---@param rel_path string
 ---@param revision string
 ---@param opts { repo_root?: string, env?: table }|nil
 ---@return string[]|nil, string|nil
-function M.file_show(rel_path, revision, opts)
+local function build_file_show_cmd(rel_path, revision, opts)
   opts = opts or {}
   local repo_root = opts.repo_root or M.find_repo_root()
   if not repo_root then
     return nil, "Not inside an Ordinality (.ord) repository."
   end
-  local cmd = {
+  return {
     config.values.executable or "ord",
     "-C",
     repo_root,
@@ -191,11 +191,13 @@ function M.file_show(rel_path, revision, opts)
     revision,
     "--",
     rel_path,
-  }
-  local ok, res = pcall(function()
-    return vim.system(cmd, { text = true, env = opts.env }):wait()
-  end)
-  if not ok or type(res) ~= "table" then
+  }, nil
+end
+
+---@param res table
+---@return string[]|nil, string|nil
+local function parse_file_show_result(res)
+  if type(res) ~= "table" then
     return nil, "ord execution failed: " .. tostring(res)
   end
   if res.code ~= 0 then
@@ -214,6 +216,56 @@ function M.file_show(rel_path, revision, opts)
     table.remove(lines, #lines)
   end
   return lines, nil
+end
+
+--- Read file contents at a given revision (`ord file show -r <rev> -- <rel_path>`).
+---@param rel_path string
+---@param revision string
+---@param opts { repo_root?: string, env?: table }|nil
+---@return string[]|nil, string|nil
+function M.file_show(rel_path, revision, opts)
+  opts = opts or {}
+  local cmd, cmd_err = build_file_show_cmd(rel_path, revision, opts)
+  if not cmd then
+    return nil, cmd_err
+  end
+  local ok, res = pcall(function()
+    return vim.system(cmd, { text = true, env = opts.env }):wait()
+  end)
+  if not ok or type(res) ~= "table" then
+    return nil, "ord execution failed: " .. tostring(res)
+  end
+  return parse_file_show_result(res)
+end
+
+--- Read file contents at a given revision asynchronously via `vim.system` and `vim.schedule`.
+---@param rel_path string
+---@param revision string
+---@param opts { repo_root?: string, env?: table }|nil
+---@param callback fun(lines: string[]|nil, err: string|nil)
+---@return table|nil system_obj
+function M.file_show_async(rel_path, revision, opts, callback)
+  opts = opts or {}
+  local cmd, cmd_err = build_file_show_cmd(rel_path, revision, opts)
+  if not cmd then
+    vim.schedule(function()
+      callback(nil, cmd_err)
+    end)
+    return nil
+  end
+  local ok, obj = pcall(vim.system, cmd, { text = true, env = opts.env }, function(res)
+    local lines, err = parse_file_show_result(res)
+    vim.schedule(function()
+      callback(lines, err)
+    end)
+  end)
+  if not ok then
+    vim.schedule(function()
+      callback(nil, "ord execution failed: " .. tostring(obj))
+    end)
+    return nil
+  end
+  return obj
 end
 
 function M.status(opts)
@@ -384,6 +436,9 @@ function M.log(query, opts)
   return M.call_json(build_log_args(query), opts)
 end
 
+---@param query { limit?: integer, all?: boolean, revision?: string, paths?: string[], follow?: boolean, name_status?: boolean, grep?: string, author?: string }|nil
+---@param opts { repo_root?: string, env?: table }|nil
+---@param callback fun(data: table|nil, err: string|nil)
 function M.log_async(query, opts, callback)
   return M.call_json_async(build_log_args(query), opts, callback)
 end
@@ -404,12 +459,16 @@ function M.show_async(revision, opts, callback)
   return M.call_json_async({ "show", "--stat", revision }, opts, callback)
 end
 
+local function build_save_args(message)
+  return { "save", "-m", message, "--non-interactive" }
+end
+
 function M.save(message, opts)
-  return M.call_json({ "save", "-m", message, "--non-interactive" }, opts)
+  return M.call_json(build_save_args(message), opts)
 end
 
 function M.save_async(message, opts, callback)
-  return M.call_json_async({ "save", "-m", message, "--non-interactive" }, opts, callback)
+  return M.call_json_async(build_save_args(message), opts, callback)
 end
 
 function M.describe(message, revision, opts)
