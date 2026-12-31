@@ -246,13 +246,26 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             "          PQVCS_E5_TEST_ADAPTER_BIN: ${{ runner.temp }}\\adapter\\pqvcs-e5-test-adapter.exe\n"
             "          ORD_M8_REPLAY_BIN: ${{ runner.temp }}\\ord-bin\\ord.exe\n"
             '        run: ./scripts/check.ps1 -CiLane E5 -ArchiveFile "$env:RUNNER_TEMP\\windows-e5-nextest-archive.tar.zst"',
+            "key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_cache_key.outputs.hash }}",
+            "- name: Stage cached ord binary (standalone)",
+            "ORD_M8_REPLAY_BIN=$replayBin",
             "key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-",
             "      - name: Run Windows E5 checks (standalone)\n"
-            "        if: needs.windows_build.result != 'success'\n"
+            "        if: needs.windows_build.result != 'success' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true'\n"
             "        shell: pwsh\n"
             '        run: ./scripts/check.ps1 -CiLane E5 -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"',
+            "- name: Build ord binary (standalone binary replay)",
+            "run: cargo build --locked -q -p pqvcs-cli --bin ord",
+            "- name: Save ord binary cache (standalone binary replay)",
+            "- name: Run Windows E5 binary replay (standalone)",
+            "python -m unittest docs/m8/test_qualification_cases.py",
         ):
             self.assertIn(expected, windows_e5)
+        self.assertLess(
+            windows_e5.index("- name: Stage cached ord binary (standalone)"),
+            windows_e5.index("- name: Restore target cache"),
+            "windows_e5 must stage cached ord.exe before Restore target cache",
+        )
         for forbidden in (
             "windows_pr_core_build",
             "windows-pr-core-e5-archive",
