@@ -378,11 +378,11 @@ cat "{caches_file.as_posix()}"
             )
             if job_name == "windows_e5":
                 expected_export_if = (
-                    f"if: needs.windows_build.result != 'success' && "
+                    f"if: needs.windows_build.result != 'success' && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || steps.ord_cache.outputs.cache-hit != 'true') && "
                     f"runner.environment == 'github-hosted' && steps.{cache_id}.outputs.cache-matched-key == ''"
                 )
                 expected_sccache_if = (
-                    f"if: needs.windows_build.result != 'success' && "
+                    f"if: needs.windows_build.result != 'success' && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || steps.ord_cache.outputs.cache-hit != 'true') && "
                     f"(runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == '')"
                 )
             elif job_name in ("linux_verify_proof_action", "linux_verify_provenance_action"):
@@ -901,10 +901,10 @@ cat "{caches_file.as_posix()}"
         text = CHECK_WORKFLOW.read_text(encoding="utf-8")
         cache_sha = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
         main_guard = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
-        self.assertEqual(text.count("scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli"), 12)
+        self.assertEqual(text.count("scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli"), 13)
         for job_name in (
             "linux_build", "linux_e5", "linux_cli_smoke", "linux_ord_tui", "linux_ord_mcp", "linux_vscode_extension",
-            "windows_build", "windows_ord_tui", "windows_vscode_extension",
+            "windows_build", "windows_e5", "windows_ord_tui", "windows_vscode_extension",
             "macos_build", "macos_ord_tui", "macos_vscode_extension",
         ):
             with self.subTest(job=job_name):
