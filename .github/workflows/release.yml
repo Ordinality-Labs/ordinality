@@ -314,6 +314,8 @@ jobs:
               printf '%s\n' "$dyn" >&2
               exit 1
             fi
+          done
+          for bin in "${bins[@]}" "sidecars/ord-tui/target/${TARGET}/release/ord-tui" "sidecars/ord-mcp/target/${TARGET}/release/ord-mcp"; do
             secs="$(readelf -SW "$bin")"
             if grep -Eq '[[:space:]]\.symtab[[:space:]]' <<< "$secs" || grep -Eq '[[:space:]]\.strtab[[:space:]]' <<< "$secs"; then
               echo "::error::Unstripped .symtab/.strtab section present in ${bin}" >&2
