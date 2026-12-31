@@ -47,8 +47,30 @@
     return args.indexOf(flag) !== -1;
   }
 
+  var GITHUB_REPLY_THREAD_MUTATION = 'mutation($threadId:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$threadId,body:$body}){comment{id}}}';
+  var GITHUB_RESOLVE_THREAD_MUTATION = 'mutation($threadId:ID!){resolveReviewThread(input:{threadId:$threadId}){thread{id isResolved}}}';
+  var GITHUB_UNRESOLVE_THREAD_MUTATION = 'mutation($threadId:ID!){unresolveReviewThread(input:{threadId:$threadId}){thread{id isResolved}}}';
+
+  function buildThreadCommand(forge, prNumber, action, opts) {
+    var o = opts || {};
+    var threadId = String(o.threadId || '');
+    if (forge && forge.id === 'gitlab') {
+      var projectPath = encodeURIComponent(String(forge.repo || ''));
+      var base = 'projects/' + projectPath + '/merge_requests/' + prNumber + '/discussions/' + encodeURIComponent(threadId);
+      if (action === 'reply') {
+        return ['glab', 'api', base + '/notes', '--method', 'POST', '-f', 'body=' + String(o.body || '')];
+      }
+      return ['glab', 'api', base, '--method', 'PUT', '-F', 'resolved=' + (o.resolved ? 'true' : 'false')];
+    }
+    if (action === 'reply') {
+      return ['gh', 'api', 'graphql', '-f', 'query=' + GITHUB_REPLY_THREAD_MUTATION, '-f', 'threadId=' + threadId, '-f', 'body=' + String(o.body || '')];
+    }
+    var mutation = o.resolved ? GITHUB_RESOLVE_THREAD_MUTATION : GITHUB_UNRESOLVE_THREAD_MUTATION;
+    return ['gh', 'api', 'graphql', '-f', 'query=' + mutation, '-f', 'threadId=' + threadId];
+  }
+
   function extractPrNumber(args) {
-    var valueFlags = { '--forge': true, '--proof': true, '--body': true, '-b': true, '--path': true, '--line': true, '--title': true, '--thread': true };
+    var valueFlags = { '--forge': true, '--proof': true, '--body': true, '-b': true, '--path': true, '--line': true, '--title': true, '--thread': true, '--state': true };
     for (var i = 0; i < args.length; i += 1) {
       var tok = args[i];
       if (valueFlags[tok]) {
@@ -167,6 +189,7 @@
           forge: forge.id,
           cli: forge.cli,
           repo: forge.repo,
+          state: readFlagValue(args, '--state') || 'open',
           count: forge.items.length,
           requests: forge.items.map(function (it) {
             return { number: it.number, branch: it.branch, base: it.base, stack: it.stackLabel, proof_verified: it.proofVerified };
@@ -343,16 +366,17 @@
         if (!Array.isArray(replyTarget.replies)) replyTarget.replies = [];
         var trimmedBody = String(replyBody).trim();
         replyTarget.replies.push({ author: 'local-reviewer', body: trimmedBody, timestamp: 'just now' });
-        emitPr(fullCmd, 'reply', {
+        var replyPayload = {
           forge: forge.id,
           repo: forge.repo,
           number: pr.number,
           thread_id: replyTarget.id,
-          body: trimmedBody,
-          dry_run: dryRunReply,
-          status: 'ok',
-          replies_count: replyTarget.replies.length
-        });
+          dry_run: dryRunReply
+        };
+        if (dryRunReply) {
+          replyPayload.command = buildThreadCommand(forge, pr.number, 'reply', { threadId: replyTarget.id, body: trimmedBody });
+        }
+        emitPr(fullCmd, 'reply', replyPayload);
         ctx.renderAllPr();
         ctx.announce('Replied to thread ' + replyTarget.id + ' on ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + '.');
         return;
@@ -379,15 +403,18 @@
           return;
         }
         resTarget.resolved = !undoResolve;
-        emitPr(fullCmd, 'resolve-thread', {
+        var resolvePayload = {
           forge: forge.id,
           repo: forge.repo,
           number: pr.number,
           thread_id: resTarget.id,
           resolved: resTarget.resolved,
-          dry_run: dryRunResolve,
-          status: 'ok'
-        });
+          dry_run: dryRunResolve
+        };
+        if (dryRunResolve) {
+          resolvePayload.command = buildThreadCommand(forge, pr.number, 'resolve-thread', { threadId: resTarget.id, resolved: resTarget.resolved });
+        }
+        emitPr(fullCmd, 'resolve-thread', resolvePayload);
         ctx.renderAllPr();
         ctx.announce((resTarget.resolved ? 'Resolved' : 'Reopened') + ' thread ' + resTarget.id + ' on ' + forge.itemTerm + ' ' + forge.itemPrefix + pr.number + '.');
         return;
@@ -696,6 +723,7 @@
   global.OrdPrWorkbenchCli = {
     create: create,
     bindOutputToolbar: bindOutputToolbar,
+    buildThreadCommand: buildThreadCommand,
     evaluatePrProofTrust: evaluatePrProofTrust,
     syncPrProofTrustUi: syncPrProofTrustUi
   };
