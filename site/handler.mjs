@@ -14,6 +14,11 @@ function withSearch(target, search) {
   return hash === -1 ? target + search : target.slice(0, hash) + search + target.slice(hash);
 }
 
+const STRICT_TRANSPORT_SECURITY = 'max-age=31536000; includeSubDomains';
+const PERMISSIONS_POLICY = 'camera=(), microphone=(), geolocation=(), payment=(), usb=()';
+const DEFAULT_CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
+const WORKBENCH_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
+
 function matchesIfNoneMatch(headerValue, etag) {
   if (!headerValue) return false;
   const trimmed = headerValue.trim();
@@ -84,12 +89,16 @@ export function createHandler(data) {
   return {
     async fetch(request) {
       const { protocol, hostname, pathname, search } = new URL(request.url);
+      const isWorkbench = pathname === '/workbench' || pathname.startsWith('/workbench/');
       const headers = new Headers({
+        'Content-Security-Policy': isWorkbench ? WORKBENCH_CSP : DEFAULT_CSP,
+        'Permissions-Policy': PERMISSIONS_POLICY,
+        'X-Frame-Options': 'DENY',
         'X-Content-Type-Options': 'nosniff',
         'Referrer-Policy': 'no-referrer'
       });
       if (protocol === 'https:') {
-        headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+        headers.set('Strict-Transport-Security', STRICT_TRANSPORT_SECURITY);
       }
       if (request.method !== 'GET' && request.method !== 'HEAD') {
         headers.set('Allow', 'GET, HEAD');
