@@ -102,6 +102,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".github/workflows/storefront-sync.yml": (
         "test_check_action_pins",
         "test_storefront_sync",
+        "test_storefront_sync_homepage",
         "test_workflow_concurrency",
         "test_workflow_permissions",
     ),
@@ -116,8 +117,8 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/postprocess_book_seo.py": ("test_check_book_links", "test_postprocess_book_seo"),
     "scripts/automation/check_pages_enabled.py": ("test_storefront_sync",),
     "scripts/automation/storefront_drift_issue.py": ("test_storefront_drift_issue",),
-    "scripts/automation/storefront_sync.py": ("test_storefront_sync",),
-    "scripts/automation/storefront_sync_support.py": ("test_storefront_sync",),
+    "scripts/automation/storefront_sync.py": ("test_storefront_sync", "test_storefront_sync_homepage"),
+    "scripts/automation/storefront_sync_support.py": ("test_storefront_sync", "test_storefront_sync_homepage"),
     ".github/workflows/refresh-windows-shard-weights.yml": (
         "test_check_action_pins",
         "test_publish_shard_weights_pr",
