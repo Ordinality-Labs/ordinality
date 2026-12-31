@@ -1429,8 +1429,8 @@ function resolveFingerprinted(unhashedPath) {
 
 const routeKeys = Object.keys(routes);
 const fingerprintedRouteKeys = routeKeys.filter(r => FINGERPRINTED_RE.test(r));
-if (routeKeys.length !== 24 || fingerprintedRouteKeys.length !== 15) {
-  errors.push(`routes manifest: expected 24 total routes (15 fingerprinted static), got ${routeKeys.length} total (${fingerprintedRouteKeys.length} fingerprinted)`);
+if (routeKeys.length !== 38 || fingerprintedRouteKeys.length !== 27) {
+  errors.push(`routes manifest: expected 38 total routes (27 fingerprinted static), got ${routeKeys.length} total (${fingerprintedRouteKeys.length} fingerprinted)`);
 }
 
 async function check(path, method = 'GET') {
@@ -1569,11 +1569,12 @@ for (const route of ['/', '/how-it-works/', '/try/', '/docs/', '/status/']) {
   }
 }
 
-const siteCssRes = await check('/assets/site.css', 'GET');
+const siteCssPath = resolveFingerprinted('/assets/site.css');
+const siteCssRes = await check(siteCssPath || '/assets/site.css', 'GET');
 if (siteCssRes.status !== 200) {
-  errors.push(`GET /assets/site.css: expected 200, got ${siteCssRes.status}`);
+  errors.push(`GET ${siteCssPath || '/assets/site.css'}: expected 200, got ${siteCssRes.status}`);
 } else if (/@import\\s+(?:url\\()?["'][^"']*control-states\\.css["']\\)?/.test(siteCssRes.text)) {
-  errors.push('GET /assets/site.css: must not @import control-states.css');
+  errors.push(`GET ${siteCssPath || '/assets/site.css'}: must not @import control-states.css`);
 }
 
 const wbRoot = await check('/workbench/', 'GET');

@@ -74,7 +74,7 @@ const removedWorkbenchAliases = [
   '/workbench/chunks/repo-fixtures-core-sdk.js',
 ];
 
-assert.equal(Object.keys(routes).length, 24, 'Worker routes manifest must contain 24 routes (9 non-static + 15 fingerprinted static).');
+assert.equal(Object.keys(routes).length, 38, 'Worker routes manifest must contain 38 routes (11 non-static + 27 fingerprinted static).');
 assert.ok(Object.hasOwn(routes, '/'), 'Worker routes manifest must include /.');
 assert.ok(Object.hasOwn(routes, '/workbench/'), 'Worker routes manifest must include /workbench/.');
 assert.ok(Object.hasOwn(routes, '/404.html'), 'Worker routes manifest must include /404.html.');
@@ -142,8 +142,8 @@ const fingerprintedRoutes = allRoutes
   .filter(([path]) => FINGERPRINTED_ASSET_RE.test(path))
   .sort(([a], [b]) => (a === socialFingerprintedPath ? -1 : b === socialFingerprintedPath ? 1 : 0));
 const expectedRoutes = [...fingerprintedRoutes, ...nonStaticRoutes];
-assert.equal(nonStaticRoutes.length, 8, 'Worker routes manifest must include 8 non-404 non-static routes.');
-assert.equal(fingerprintedRoutes.length, 15, 'Worker routes manifest must include 15 fingerprinted static routes.');
+assert.equal(nonStaticRoutes.length, 10, 'Worker routes manifest must include 10 non-404 non-static routes.');
+assert.equal(fingerprintedRoutes.length, 27, 'Worker routes manifest must include 27 fingerprinted static routes.');
 for (const [path] of nonStaticRoutes) {
   assert.ok(
     !path.startsWith('/assets/') && !path.startsWith('/workbench/workbench-core') && !path.startsWith('/workbench/chunks/'),
