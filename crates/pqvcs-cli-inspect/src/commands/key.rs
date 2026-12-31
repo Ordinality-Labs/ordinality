@@ -20,7 +20,6 @@ use pqvcs_keystore::{device_entry_name, KeyStore, RotatedKey};
 
 mod json_out;
 mod manifest;
-mod manifest_format;
 
 pub use manifest::{KeyExportManifestArgs, KeyImportArgs};
 
@@ -741,7 +740,7 @@ fn rotate(args: &KeyRotateArgs, ctx: &RunContext) -> Result<(), CliError> {
 fn revoke(args: &KeyRevokeArgs, ctx: &RunContext) -> Result<(), CliError> {
     let id = resolve_key_id(&args.key_id, ctx)?;
     if let Some(reason) = &args.reason {
-        manifest_format::validate_reason(reason)?;
+        pqvcs_cli_runtime::trust_manifest::validate_reason(reason)?;
     }
     let scope_name = if args.local {
         let repo = ctx.open_repo(LockMode::Write)?;

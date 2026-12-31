@@ -5,10 +5,10 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
+use pqvcs_cli_runtime::trust_manifest::TrustManifest;
 use pqvcs_keystore::RotatedKey;
 
 use super::manifest::PlannedImportEntry;
-use super::manifest_format::TrustManifest;
 use crate::commands::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
