@@ -611,9 +611,9 @@ def resolve_lane_name(lane: str) -> str:
 def collect_lane_cache_inputs(repo_root: Path, lane: str) -> list[Path]:
     """Return sorted repo-relative Cargo manifest/config inputs in `lane`'s transitive closure."""
     canonical = resolve_lane_name(lane)
-    member_dir_to_pkg, closures = load_workspace_closures(repo_root)
+    member_dir_to_pkg, closures = load_workspace_closures(repo_root, roots={"fault": FAULT_ROOTS, "no_default": NO_DEFAULT_ROOTS, "e5": E5_STATIC_ROOTS}[canonical])
     pkg_to_member_dir = {pkg: member_dir for member_dir, pkg in member_dir_to_pkg.items()}
-    roots, non_root_deps = closures[canonical]
+    roots, non_root_deps = closures["custom"]
 
     inputs: set[Path] = {Path(r) for r in ("Cargo.toml", "Cargo.lock", ".cargo/config.toml") if (repo_root / r).is_file()}
     for pkg in sorted(roots | non_root_deps):
