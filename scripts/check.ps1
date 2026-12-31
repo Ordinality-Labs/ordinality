@@ -498,7 +498,7 @@ try {
             }
             if ($sccacheReady) {
                 $env:RUSTC_WRAPPER = $sccacheExe
-                if (-not $hadCc -or -not $hadAwsLcSysCc) {
+                if (($env:SCCACHE_GHA_ENABLED -ne "true") -and (-not $hadCc -or -not $hadAwsLcSysCc)) {
                     $sccacheToken = if ($sccacheExe -match '\s') {
                         if (Get-Command sccache -CommandType Application -ErrorAction SilentlyContinue) { "sccache" } else { $null }
                     } else { $sccacheExe }
@@ -1897,7 +1897,7 @@ try {
                     $workerOrderedSteps.Add(@{ Name = "legacy naming guard"; Prefix = $prefix; Skipped = $true })
                 } else {
                     $workerOrderedSteps.Add(@{ Name = "legacy naming guard"; Prefix = $prefix; Skipped = $false })
-                    $workerExecSpecs.Add(@{ Weight = 4; Prefix = $prefix; Exe = $pythonCommand; Args = (@("scripts/naming-guard.py") + $existingArgs) })
+                    $workerExecSpecs.Add(@{ Weight = 4; Prefix = $prefix; Exe = $pythonCommand; Args = (@("scripts/naming-guard.py", "--strict-baseline") + $existingArgs) })
                 }
 
                 $prefix = Join-Path $staticTmpDir "no_path_attrs"
@@ -2166,7 +2166,7 @@ try {
         if ($runLegacyNames) {
             $prefix = Join-Path $localPreClippyTmpDir "legacy_names"
             $localPreClippyOrderedSteps.Add(@{ Name = "legacy naming guard"; Prefix = $prefix })
-            $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 4; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/naming-guard.py") })
+            $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 4; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/naming-guard.py", "--strict-baseline") })
         }
         if ($runNoPathAttrs) {
             $prefix = Join-Path $localPreClippyTmpDir "no_path_attrs"

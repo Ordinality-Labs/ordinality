@@ -127,7 +127,43 @@ function loadPackagedAssets(skipBuild) {
 
   const rawData = JSON.parse(source.slice(jsonStart, endIdx));
   const assets = new Map();
-  if (rawData && typeof rawData === 'object' && rawData.blobs && rawData.routes) {
+  if (rawData && typeof rawData === 'object' && 'archive' in rawData && rawData.text) {
+    const archiveBuf = rawData.archive
+      ? gunzipSync(Buffer.from(rawData.archive, 'base64'))
+      : Buffer.alloc(0);
+    for (const [route, entry] of Object.entries(rawData.text)) {
+      const [mime, offset, byteLength] = entry;
+      const body = archiveBuf.subarray(offset, offset + byteLength);
+      assets.set(route, {
+        route,
+        mime,
+        bytes: body.byteLength,
+        sha256: sha256Hex(body),
+        body,
+      });
+    }
+    const decodedBlobs = new Map();
+    const binaryBlobs = rawData.blobs ?? {};
+    for (const [route, entry] of Object.entries(rawData.binary ?? {})) {
+      const [mime, hash] = entry;
+      let body = decodedBlobs.get(hash);
+      if (!body) {
+        const rawB64 = binaryBlobs[hash];
+        if (typeof rawB64 !== 'string') {
+          throw new Error(`Missing binary blob ${hash} referenced by route ${route}`);
+        }
+        body = Buffer.from(rawB64, 'base64');
+        decodedBlobs.set(hash, body);
+      }
+      assets.set(route, {
+        route,
+        mime,
+        bytes: body.byteLength,
+        sha256: sha256Hex(body),
+        body,
+      });
+    }
+  } else if (rawData && typeof rawData === 'object' && rawData.blobs && rawData.routes) {
     const decodedBlobs = new Map();
     for (const [route, entry] of Object.entries(rawData.routes)) {
       const [mime, hash] = entry;

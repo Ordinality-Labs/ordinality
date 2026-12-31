@@ -43,8 +43,11 @@ use crate::keys::{
 use crate::output::{BatchOut, OutputFormat, OutputMode};
 use crate::regular_file::{open_regular_file, read_signature_regular_file};
 pub(crate) use crate::sign_plan::name_bytes;
+#[cfg(test)]
+use crate::sign_plan::plan;
 use crate::sign_plan::{
-    build_claims, io_error, plan, report_batch_failure, shell_quote, verify_options,
+    build_claims, inspect_sign_inputs, io_error, plan_with_symlinks, report_batch_failure,
+    shell_quote, verify_options,
 };
 use crate::tlog::TlogSubmissionContext;
 
@@ -81,7 +84,7 @@ impl From<HashArg> for HashAlgorithm {
 }
 
 /// Flags for `pqvcs-sign sign`.
-#[derive(Debug, Args)]
+#[derive(Debug, PartialEq, Eq, Args)]
 pub struct SignArgs {
     /// The files to sign.
     #[arg(required = true, value_name = "FILES")]
@@ -238,17 +241,17 @@ fn sign_with_backend(
     tlog_url: Option<&str>,
     mode: OutputMode,
 ) -> Result<(), ToolError> {
-    let mut input_sizes: Vec<u64> = Vec::with_capacity(args.files.len());
-    for input in &args.files {
-        let meta = fs::metadata(input).map_err(|source| io_error(input, source))?;
-        if !meta.is_file() {
-            return Err(ToolError::NotRegularFile(input.clone()));
-        }
-        input_sizes.push(meta.len());
-    }
-    let plans = plan(args, &input_sizes)?;
+    let mut inspected = inspect_sign_inputs(&args.files)?;
+    let plans = plan_with_symlinks(args, &inspected.sizes, &inspected.is_symlink)?;
     if args.bundle {
-        return self::bundle::sign_bundles(&plans, key, args, tlog_url, mode);
+        return self::bundle::sign_bundles(
+            &plans,
+            inspected.single_file,
+            key,
+            args,
+            tlog_url,
+            mode,
+        );
     }
 
     let mut signed: Vec<&Path> = Vec::new();
@@ -263,7 +266,8 @@ fn sign_with_backend(
         let mut uncertain: Vec<&Path> = Vec::new();
         for (i, bp) in plans.iter().enumerate() {
             let p = &bp.plan;
-            match sign_one_with_bytes(p, key, args, retain_sig_bytes) {
+            match sign_one_with_bytes(p, inspected.single_file.take(), key, args, retain_sig_bytes)
+            {
                 Ok((digest, sig_bytes)) => {
                     emit_signed(mode, &mut out, &mut json_files, p, &digest, &key_id_hex);
                     signed.push(p.input);
@@ -637,18 +641,22 @@ fn sign_batch<'a>(
 /// Signs one input; returns its rendered Artifact_Digest.
 #[cfg(test)]
 fn sign_one(p: &Plan<'_>, key: &dyn SignerBackend, args: &SignArgs) -> Result<String, ToolError> {
-    sign_one_with_bytes(p, key, args, false).map(|(digest, _)| digest)
+    sign_one_with_bytes(p, None, key, args, false).map(|(digest, _)| digest)
 }
 
 /// Signs one input; returns its rendered Artifact_Digest and, when
 /// `retain_sig_bytes` is true, the verified `.pqsig` bytes as written to disk.
 fn sign_one_with_bytes(
     p: &Plan<'_>,
+    preopened_input: Option<File>,
     key: &dyn SignerBackend,
     args: &SignArgs,
     retain_sig_bytes: bool,
 ) -> Result<(String, Option<Vec<u8>>), ToolError> {
-    let mut input_file = open_regular_file(p.input)?;
+    let mut input_file = match preopened_input {
+        Some(file) => file,
+        None => open_regular_file(p.input)?,
+    };
     let (digest, length) =
         ArtifactDigest::of_reader(args.hash.into(), &mut BufReader::new(&mut input_file))
             .map_err(|source| io_error(p.input, source))?;
@@ -665,7 +673,7 @@ fn sign_one_with_bytes(
     let (tmp, file) = create_temp(&p.dir, &prefix, |path| {
         OpenOptions::new().write(true).create_new(true).open(path)
     });
-    // Only a file this call created is ever removed below.
+    // Only a file this call created is ever removed by `write_and_place`.
     let file = file.map_err(|source| io_error(&tmp, source))?;
     let result = write_and_place(
         p,
@@ -677,9 +685,20 @@ fn sign_one_with_bytes(
         &mut input_file,
         retain_sig_bytes,
     );
-    // Gone after a hard link or a rename; removes what a failure left.
-    let _ = fs::remove_file(&tmp);
     result.map(|retained| (rendered, retained))
+}
+
+struct TempFileGuard<'a> {
+    path: &'a Path,
+    armed: bool,
+}
+
+impl Drop for TempFileGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_file(self.path);
+        }
+    }
 }
 
 /// Writes `bytes` to `file`, the new temporary file `tmp`, verifies them,
@@ -695,6 +714,10 @@ fn write_and_place(
     input: &mut File,
     retain_sig_bytes: bool,
 ) -> Result<Option<Vec<u8>>, ToolError> {
+    let mut tmp_guard = TempFileGuard {
+        path: tmp,
+        armed: true,
+    };
     file.write_all(bytes)
         .and_then(|()| file.sync_all())
         .map_err(|source| io_error(tmp, source))?;
@@ -710,9 +733,14 @@ fn write_and_place(
     if args.force {
         pqvcs_kernel::atomic_rename::rename_with_retry(tmp, &p.out)
             .map_err(|source| io_error(&p.out, source))?;
+        // Rename atomically moved `tmp` to `p.out`; avoid a guaranteed ENOENT unlink.
+        tmp_guard.armed = false;
     } else {
         match fs::hard_link(tmp, &p.out) {
-            Ok(()) => {}
+            Ok(()) => {
+                let _ = fs::remove_file(tmp);
+                tmp_guard.armed = false;
+            }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 return Err(ToolError::OutputExists(p.out.clone()))
             }
