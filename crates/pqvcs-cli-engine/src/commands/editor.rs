@@ -235,6 +235,31 @@ pub fn resolve_interactive_editor_for_repo(
     Ok(InteractiveEditor { command })
 }
 
+/// Resolves a guard-validated editor for workflows that support scripted
+/// `$VISUAL`/`$EDITOR`/`core.editor` automation under `--json` (such as
+/// `ord rebase -i --json`), enforcing
+/// [`RunContext::require_scripted_or_interactive_editor`].
+pub fn resolve_scripted_or_interactive_editor_for_repo(
+    repo: &Repo,
+    ctx: &RunContext,
+    stdin_is_terminal: bool,
+    command: &str,
+    hint: &str,
+) -> Result<InteractiveEditor, CliError> {
+    let explicit = if ctx.is_non_interactive_enforced() || (!ctx.is_json() && stdin_is_terminal) {
+        false
+    } else {
+        has_explicit_editor(repo)?
+    };
+    if let Err(err) =
+        ctx.require_scripted_or_interactive_editor(stdin_is_terminal, explicit, command)
+    {
+        return Err(CliError::interactive_required(err.to_string(), hint));
+    }
+    let command = resolve_editor_for_repo(repo)?;
+    Ok(InteractiveEditor { command })
+}
+
 /// Resolves the interactive editor without a repository context (`$VISUAL`,
 /// `$EDITOR`, global `core.editor`, then OS `PATH` fallbacks).
 #[cfg(test)]

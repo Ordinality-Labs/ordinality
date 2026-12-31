@@ -119,7 +119,7 @@ pub(in crate::commands) fn rebase_interactive_with_terminal(
         refuse_git_in_progress(&repo, args.force)?;
 
         let editor_spec = if args.interactive {
-            Some(editor::resolve_interactive_editor_for_repo(
+            Some(editor::resolve_scripted_or_interactive_editor_for_repo(
                 &repo,
                 ctx,
                 is_terminal,

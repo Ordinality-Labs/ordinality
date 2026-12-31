@@ -179,4 +179,36 @@ impl RunContext {
         }
         Ok(())
     }
+
+    /// Requires interactive mode or an explicitly configured scripted editor
+    /// for editor-driven JSON automation workflows (such as `ord rebase -i --json`).
+    ///
+    /// Always blocks launches whenever `--non-interactive`,
+    /// `ORD_NON_INTERACTIVE`, or an active agent run is set, even if an
+    /// explicit editor is configured. When `--json` is active, requires an
+    /// explicitly configured editor (`$VISUAL`, `$EDITOR`, or `core.editor`)
+    /// so JSON pipelines never spawn a fallback interactive editor on a TTY.
+    pub fn require_scripted_or_interactive_editor(
+        &self,
+        is_terminal: bool,
+        has_explicit_editor: bool,
+        action: &str,
+    ) -> Result<(), CliError> {
+        if !self.is_interactive(true) {
+            return Err(CliError::Editor(format!(
+                "{action} cannot launch an editor in non-interactive mode"
+            )));
+        }
+        if self.is_json() && !has_explicit_editor {
+            return Err(CliError::Editor(format!(
+                "{action} with --json requires an explicitly configured editor ($VISUAL, $EDITOR, or core.editor)"
+            )));
+        }
+        if !self.is_interactive(is_terminal || has_explicit_editor) {
+            return Err(CliError::Editor(format!(
+                "{action} requires an interactive terminal or an explicitly configured editor ($VISUAL, $EDITOR, or core.editor)"
+            )));
+        }
+        Ok(())
+    }
 }
