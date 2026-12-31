@@ -18,21 +18,39 @@ assert.ok(
   'Missing site/dist/worker.mjs; run `node site/build.mjs` first.'
 );
 
-const { default: worker, routes, redirects } = await import(workerUrl.href);
+const { default: worker, routes, redirects, assetRedirects } = await import(workerUrl.href);
 assert.equal(typeof worker?.fetch, 'function', 'Worker bundle must export default { fetch }.');
 assert.ok(routes && typeof routes === 'object', 'Worker bundle must export routes manifest.');
 assert.ok(redirects && typeof redirects === 'object', 'Worker bundle must export redirects map.');
+assert.ok(assetRedirects && typeof assetRedirects === 'object', 'Worker bundle must export assetRedirects map.');
 
 const origin = 'https://ordinality.dev';
 const IMMUTABLE_CC = 'public, max-age=31536000, immutable';
 const STRONG_ETAG_RE = /^"[0-9a-f]{16}"$/;
+const FINGERPRINTED_ASSET_RE = /\.[0-9a-f]{16}\.(?:css|js|svg|jpg)$/;
 
-assert.ok(Object.hasOwn(routes, '/'), 'Worker routes manifest must include /.');
-assert.ok(Object.hasOwn(routes, '/workbench/'), 'Worker routes manifest must include /workbench/.');
-assert.ok(Object.hasOwn(routes, '/assets/control-states.css'), 'Worker routes manifest must include /assets/control-states.css.');
-assert.ok(Object.hasOwn(routes, '/404.html'), 'Worker routes manifest must include /404.html.');
+function escapeRegex(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
-for (const bundledWorkbenchPath of [
+function findFingerprintedRoute(unhashedPath) {
+  const dot = unhashedPath.lastIndexOf('.');
+  const prefix = escapeRegex(unhashedPath.slice(0, dot));
+  const ext = escapeRegex(unhashedPath.slice(dot));
+  const pattern = new RegExp(`^${prefix}\\.[0-9a-f]{16}${ext}$`);
+  return Object.keys(routes).find(route => pattern.test(route)) ?? null;
+}
+
+const expectedAssetAliases = [
+  '/assets/tokens.css',
+  '/assets/control-states.css',
+  '/assets/site.css',
+  '/assets/site.js',
+  '/assets/ordinality-icon.svg',
+  '/assets/social.jpg',
+];
+
+const removedWorkbenchAliases = [
   '/workbench/workbench-core.css',
   '/workbench/workbench-core.js',
   '/workbench/chunks/pr-workbench.css',
@@ -54,11 +72,52 @@ for (const bundledWorkbenchPath of [
   '/workbench/chunks/workbench-controls-cmds.js',
   '/workbench/chunks/repo-fixtures-auth-v2.js',
   '/workbench/chunks/repo-fixtures-core-sdk.js',
-]) {
+];
+
+assert.equal(Object.keys(routes).length, 24, 'Worker routes manifest must contain 24 routes (9 non-static + 15 fingerprinted static).');
+assert.ok(Object.hasOwn(routes, '/'), 'Worker routes manifest must include /.');
+assert.ok(Object.hasOwn(routes, '/workbench/'), 'Worker routes manifest must include /workbench/.');
+assert.ok(Object.hasOwn(routes, '/404.html'), 'Worker routes manifest must include /404.html.');
+
+assert.equal(
+  Object.keys(assetRedirects).length,
+  expectedAssetAliases.length,
+  `Worker assetRedirects must contain exactly ${expectedAssetAliases.length} /assets/* entries.`
+);
+for (const assetAlias of expectedAssetAliases) {
   assert.ok(
-    Object.hasOwn(routes, bundledWorkbenchPath),
-    `Worker routes manifest must include bundled workbench asset: ${bundledWorkbenchPath}`
+    !Object.hasOwn(routes, assetAlias),
+    `Unhashed asset alias must not be registered in routes manifest: ${assetAlias}`
   );
+  const target = assetRedirects[assetAlias];
+  assert.equal(
+    typeof target,
+    'string',
+    `Worker assetRedirects must map ${assetAlias} to a fingerprinted path.`
+  );
+  assert.match(target, FINGERPRINTED_ASSET_RE, `assetRedirects[${assetAlias}] must be fingerprinted: ${target}`);
+  assert.ok(
+    Object.hasOwn(routes, target),
+    `assetRedirects[${assetAlias}] target missing from routes manifest: ${target}`
+  );
+}
+
+const workbenchRouteByAlias = new Map();
+for (const bundledWorkbenchPath of removedWorkbenchAliases) {
+  assert.ok(
+    !Object.hasOwn(routes, bundledWorkbenchPath),
+    `Unhashed workbench alias must not be registered in routes manifest: ${bundledWorkbenchPath}`
+  );
+  assert.ok(
+    !Object.hasOwn(redirects, bundledWorkbenchPath) && !Object.hasOwn(assetRedirects, bundledWorkbenchPath),
+    `Removed workbench alias must not be present in redirects: ${bundledWorkbenchPath}`
+  );
+  const fingerprintedPath = findFingerprintedRoute(bundledWorkbenchPath);
+  assert.ok(
+    fingerprintedPath,
+    `Worker routes manifest must include fingerprinted workbench asset for: ${bundledWorkbenchPath}`
+  );
+  workbenchRouteByAlias.set(bundledWorkbenchPath, fingerprintedPath);
 }
 
 for (const legacyWorkbenchPath of [
@@ -76,15 +135,21 @@ for (const legacyWorkbenchPath of [
   );
 }
 
-const FINGERPRINTED_ASSET_RE = /\.[0-9a-f]{16}\.(?:css|js|svg|jpg)$/;
+const socialFingerprintedPath = assetRedirects['/assets/social.jpg'];
 const allRoutes = Object.entries(routes).filter(([path]) => path !== '/404.html');
-const unhashedRoutes = allRoutes
-  .filter(([path]) => !FINGERPRINTED_ASSET_RE.test(path))
-  .sort(([a], [b]) => (a === '/assets/social.jpg' ? -1 : b === '/assets/social.jpg' ? 1 : 0));
-const fingerprintedRoutes = allRoutes.filter(([path]) => FINGERPRINTED_ASSET_RE.test(path));
-const expectedRoutes = [...unhashedRoutes, ...fingerprintedRoutes];
-assert.ok(unhashedRoutes.length > 0, 'Worker routes manifest must include unhashed servable routes.');
-assert.ok(fingerprintedRoutes.length > 0, 'Worker routes manifest must include fingerprinted static routes.');
+const nonStaticRoutes = allRoutes.filter(([path]) => !FINGERPRINTED_ASSET_RE.test(path));
+const fingerprintedRoutes = allRoutes
+  .filter(([path]) => FINGERPRINTED_ASSET_RE.test(path))
+  .sort(([a], [b]) => (a === socialFingerprintedPath ? -1 : b === socialFingerprintedPath ? 1 : 0));
+const expectedRoutes = [...fingerprintedRoutes, ...nonStaticRoutes];
+assert.equal(nonStaticRoutes.length, 8, 'Worker routes manifest must include 8 non-404 non-static routes.');
+assert.equal(fingerprintedRoutes.length, 15, 'Worker routes manifest must include 15 fingerprinted static routes.');
+for (const [path] of nonStaticRoutes) {
+  assert.ok(
+    !path.startsWith('/assets/') && !path.startsWith('/workbench/workbench-core') && !path.startsWith('/workbench/chunks/'),
+    `Unexpected unhashed static route in routes manifest: ${path}`
+  );
+}
 
 const expectedJsonLdTypes = {
   '/': ['Organization', 'WebSite', 'SoftwareApplication'],
@@ -193,10 +258,9 @@ async function assert304Variants(path, etag, expectedCacheControl) {
 }
 
 const htmlByRoute = new Map();
+const bodiesByRoute = new Map();
 let homeHtml = '';
 let workbenchHtml = '';
-const unhashedEtags = new Map();
-const unhashedBodies = new Map();
 const expectedSocialBytes = readFileSync(new URL('./social.jpg', import.meta.url));
 
 for (const [path, expectedType] of expectedRoutes) {
@@ -231,6 +295,7 @@ for (const [path, expectedType] of expectedRoutes) {
     String(bytes.byteLength),
     `GET ${path}: expected exact Content-Length`
   );
+  bodiesByRoute.set(path, bytes);
   if (isFingerprinted) {
     if (path.startsWith('/workbench/workbench-core.') && path.endsWith('.css')) {
       const cssText = new TextDecoder().decode(bytes);
@@ -239,24 +304,17 @@ for (const [path, expectedType] of expectedRoutes) {
         `GET ${path}: unexpected @import "./tokens.css" in bundled core CSS`
       );
     }
-    const unhashedPath = path.replace(/\.[0-9a-f]{16}(\.[^.]+)$/, '$1');
-    assert.ok(unhashedEtags.has(unhashedPath), `${path}: missing unhashed counterpart ${unhashedPath}`);
-    assert.equal(etag, unhashedEtags.get(unhashedPath), `${path}: ETag should match ${unhashedPath}`);
-    assert.deepEqual(bytes, unhashedBodies.get(unhashedPath), `${path}: body should match ${unhashedPath}`);
-  } else {
-    unhashedEtags.set(path, etag);
-    unhashedBodies.set(path, bytes);
   }
 
-  if (path === '/assets/social.jpg') {
+  if (path === socialFingerprintedPath) {
     assert.ok(
       bytes.equals(expectedSocialBytes),
-      'GET /assets/social.jpg: response bytes must match site/social.jpg'
+      `GET ${path}: response bytes must match site/social.jpg`
     );
     assert.equal(
       decompressCount,
       0,
-      'GET /assets/social.jpg: binary asset must not invoke DecompressionStream'
+      `GET ${path}: binary asset must not invoke DecompressionStream`
     );
   }
 
@@ -360,7 +418,9 @@ for (const [path, expectedType] of expectedRoutes) {
   await assert304Variants(path, etag, expectedCacheControl);
 }
 
-const workbenchCoreJs = new TextDecoder().decode(unhashedBodies.get('/workbench/workbench-core.js'));
+const workbenchCoreJsPath = workbenchRouteByAlias.get('/workbench/workbench-core.js');
+const workbenchCoreCssPath = workbenchRouteByAlias.get('/workbench/workbench-core.css');
+const workbenchCoreJs = new TextDecoder().decode(bodiesByRoute.get(workbenchCoreJsPath));
 const fingerprintedRefs = new Set([
   ...[...homeHtml.matchAll(/\/assets\/[a-z0-9-]+\.[0-9a-f]{16}\.(?:css|js|svg|jpg)/g)].map(m => m[0]),
   ...[...workbenchHtml.matchAll(/\/(?:assets|workbench)\/[a-z0-9-]+\.[0-9a-f]{16}\.(?:css|js|svg|jpg)/g)].map(m => m[0]),
@@ -421,6 +481,11 @@ const expectedRedirects = [
     `${fromPath}?ref=smoke`,
     withExpectedSearch(toPath, '?ref=smoke'),
   ]),
+  ...Object.entries(assetRedirects),
+  ...Object.entries(assetRedirects).map(([fromPath, toPath]) => [
+    `${fromPath}?ref=smoke`,
+    withExpectedSearch(toPath, '?ref=smoke'),
+  ]),
   ...directoryRoutes
     .filter(path => path !== '/')
     .flatMap(path => [
@@ -473,10 +538,20 @@ assert.ok(
   'GET /workbench/: must not reference raw prototype files'
 );
 
-for (const excludedPath of ['/workbench/tokens.css', '/workbench/app.js']) {
+for (const excludedPath of ['/workbench/tokens.css', '/workbench/app.js', ...removedWorkbenchAliases]) {
   const excludedRes = await worker.fetch(new Request(`${origin}${excludedPath}`, { method: 'GET' }));
   assert.equal(excludedRes.status, 404, `GET ${excludedPath}: expected 404 (excluded from Worker asset map)`);
   assertSecurityHeaders(excludedRes, `GET ${excludedPath}`);
+  assert.equal(
+    excludedRes.headers.get('Cache-Control'),
+    'no-store',
+    `GET ${excludedPath}: expected Cache-Control: no-store`
+  );
+  assert.equal(
+    excludedRes.headers.get('X-Robots-Tag'),
+    'noindex',
+    `GET ${excludedPath}: expected X-Robots-Tag: noindex`
+  );
 }
 
 for (const notFoundPath of ['/no-such-route', '/404.html', '/missing/index.html']) {
@@ -591,9 +666,9 @@ for (const localUrl of localDevUrls) {
   assert.equal(res.headers.get('Location'), null, `GET ${localUrl}: expected no redirect`);
 }
 
-const workbenchCoreCss = new TextDecoder().decode(unhashedBodies.get('/workbench/workbench-core.css'));
+const workbenchCoreCss = new TextDecoder().decode(bodiesByRoute.get(workbenchCoreCssPath));
 runMinifySmoke({ coreCss: workbenchCoreCss, coreJs: workbenchCoreJs });
-await runSandboxSmoke(worker, origin);
+await runSandboxSmoke(worker, origin, routes);
 
 assert.equal(
   decompressCount,
@@ -602,5 +677,5 @@ assert.equal(
 );
 
 console.log(
-  `Verified ${unhashedRoutes.length} routes, ${fingerprintedRoutes.length} fingerprinted immutable assets, ETag/304, single-pass archive caching, ${expectedRedirects.length} path redirects, ${expectedHttpRedirects.length} HTTP redirects, ${expectedWwwHttpsRedirects.length} HTTPS www redirects, ${localDevUrls.length} local dev hosts, 404/405 responses, link hygiene, security headers, and interactive sandbox state machines.`
+  `Verified ${nonStaticRoutes.length} non-static routes, ${fingerprintedRoutes.length} fingerprinted immutable assets, ETag/304, single-pass archive caching, ${expectedRedirects.length} path redirects, ${expectedHttpRedirects.length} HTTP redirects, ${expectedWwwHttpsRedirects.length} HTTPS www redirects, ${localDevUrls.length} local dev hosts, 404/405 responses, link hygiene, security headers, and interactive sandbox state machines.`
 );
