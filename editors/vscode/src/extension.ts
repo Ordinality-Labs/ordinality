@@ -17,11 +17,12 @@ import {
   formatSwitchDryRunMessage,
   showMutationToast,
 } from "./dialogFormatting";
+import { showError } from "./errors";
 import { OrdinalityFileDecorationProvider } from "./fileDecorationProvider";
 import { registerWorkflowParityCommands } from "./gitCommands";
 import { registerHistoryUiProviders } from "./historyUiRegistration";
 import { InlineBlameController } from "./inlineBlame";
-import { OrdClient, OrdClientError } from "./ordClient";
+import { OrdClient } from "./ordClient";
 import { pickRevision } from "./pickers";
 import {
   AgentRunTreeItem,
@@ -71,16 +72,6 @@ function createClientForDir(repoDir: string): OrdClient | undefined {
   }
   const lockTimeout = config.get<string>("lockTimeout", "5s");
   return new OrdClient({ executablePath, repoDir, lockTimeout });
-}
-
-function showError(err: unknown): void {
-  const message =
-    err instanceof OrdClientError
-      ? err.formatForUser()
-      : err instanceof Error
-        ? err.message
-        : String(err);
-  void vscode.window.showErrorMessage(message);
 }
 
 function notifyMutation(msg: string, repoRoot: string, hasConflicts = false): void {
