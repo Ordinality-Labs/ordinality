@@ -16,14 +16,14 @@ mod tests {
     use pqvcs_cli_test_support::git::{
         git_text as git_ok, init_git, init_git_on_branch, RepoTemplate,
     };
-    use pqvcs_cli_test_support::{shared_keys, stderr, stdout, OrdHarness};
+    use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
     static MIXED_GIT_HISTORY: OnceLock<RepoTemplate> = OnceLock::new();
 
     fn mixed_git_history(name: &str) -> OrdHarness {
         MIXED_GIT_HISTORY
             .get_or_init(|| {
-                RepoTemplate::sharing_keys("git-verify-mixed-template", shared_keys(), |ord| {
+                RepoTemplate::cached("cli-git-verify-mixed", |ord| {
                     init_git(ord, "false");
                     pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["init"]);
                     fs::write(ord.work().join("exported.txt"), b"exported\n").unwrap();
