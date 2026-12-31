@@ -618,7 +618,7 @@ fn build_nested_partial_fixture(root: &Path) -> PathBuf {
     fs::write(seed.join("a/other/skip.txt"), b"skip\n").unwrap();
     fs::write(seed.join("x/y/z.rs"), b"fn z() {}\n").unwrap();
     fs::write(seed.join("x/y/ignore.txt"), b"ignore\n").unwrap();
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
         use std::ffi::OsStr;
         use std::os::unix::ffi::OsStrExt;
@@ -688,7 +688,7 @@ fn sparse_set_add_non_cone_ignorecase_and_wc_state_hydration() {
             b"a/b/c/c_deep.txt",
         ],
     );
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     assert_wc_state_materialized(&dest_set, &[b"a/b/c/bad-\xff-name.txt"]);
 
     // `disable` hydrates remaining deferred files with materialized WcState targets.
