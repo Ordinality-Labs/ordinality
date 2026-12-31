@@ -82,6 +82,25 @@ class PrototypeJsonEnvelopeAuditTest(unittest.TestCase):
             self.assertFalse(report["passed"])
             self.assertTrue(any("index.html must load cli-envelope.js" in e["error"] for e in report["errors"]))
 
+    def test_flags_inline_agent_compare_promote_and_merge_payloads(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            shutil.copy(PROTOTYPE_DIR / "cli-envelope.js", tmp_dir / "cli-envelope.js")
+            (tmp_dir / "index.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
+            (tmp_dir / "HowItWorks.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
+            (tmp_dir / "bad.js").write_text(
+                "ctx.cliEnvelope('agent compare', { base_aligned: true });\n"
+                "ctx.cliEnvelope('agent promote', { winner_run_id: 'r1' });\n"
+                "b.cliEnvelope('merge', { from_rehearsal: '.ord/plan.json', conflicts: 0 });\n",
+                encoding="utf-8",
+            )
+            report = audit_json_envelopes(tmp_dir)
+            self.assertFalse(report["passed"])
+            rules = {err.get("rule") for err in report["errors"]}
+            self.assertIn("inline_agent_compare_payload", rules)
+            self.assertIn("inline_agent_promote_payload", rules)
+            self.assertIn("inline_merge_payload", rules)
+
     def test_flags_unwrapped_set_output_calls(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
