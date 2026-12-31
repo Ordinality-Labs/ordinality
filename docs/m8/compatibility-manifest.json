@@ -390,8 +390,8 @@
       "path": "docs/format-spec/01-encoding.md",
       "role": "kernel-contract",
       "required": true,
-      "bytes": 15512,
-      "sha384": "sha384:33f6273cdaef3128bd71212e78a5e8babb8730f79f7f4299a65fd3fee8955c3b170f702ce28ffe54f7f8d78a639e8620",
+      "bytes": 15688,
+      "sha384": "sha384:20df80f912875c4f91559a948cf5857927c06d259c51a9e824cafe6deb6ddb26315c73cc7350f37ed5ea3ac1288a4a48",
       "notes": "canonical encoding and domain-tag rules"
     },
     {
@@ -508,7 +508,7 @@
       "role": "legacy-fixture",
       "required": true,
       "bytes": 4536,
-      "sha384": "sha384:4a6c553c23f2ee893d2777245fd6795c34c99ba596101bdf70f8f9d48eb0d7f39ab76dc79038c4a1be72f81a1830a10d",
+      "sha384": "sha384:cdbbb365a9558903dd94ceecb5cea9899a3b36fb1c86b68d1354e67670cd849bf4339519be45366f07ddb4faa34efc68",
       "notes": "M4 standalone-format replay input"
     },
     {

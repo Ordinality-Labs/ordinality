@@ -16,6 +16,8 @@ use crate::OrdHarness;
 
 static COLOCATED_WITH_README_REPO: OnceLock<RepoTemplate> = OnceLock::new();
 static COLOCATED_WITH_BARE_ORIGIN: OnceLock<RepoTemplate> = OnceLock::new();
+static COLOCATED_WITH_TWO_BRANCH_STACK_BARE_ORIGIN: OnceLock<RepoTemplate> = OnceLock::new();
+static COLOCATED_WITH_THREE_BRANCH_STACK_BARE_ORIGIN: OnceLock<RepoTemplate> = OnceLock::new();
 static COLOCATED_WITH_BARE_REMOTE: OnceLock<RepoTemplate> = OnceLock::new();
 static BARE_REMOTE_WITH_SEED: OnceLock<RepoTemplate> = OnceLock::new();
 static CLONED_BARE_REMOTE_WITH_SEED: OnceLock<RepoTemplate> = OnceLock::new();
@@ -168,6 +170,89 @@ pub fn colocated_with_bare_origin(name: &str) -> (OrdHarness, PathBuf) {
     rewrite_origin_url(&ord.work(), &bare);
     rebase_config_cache(template.ord(), &ord);
     (ord, bare)
+}
+
+fn instantiate_bare_origin_template(template: &RepoTemplate, name: &str) -> (OrdHarness, PathBuf) {
+    let ord = template.instantiate_raw(name);
+    let bare = ord.dir().join("origin.git");
+    copy_dir_linking_objects(&template.ord().dir().join("origin.git"), &bare);
+    rewrite_origin_url(&ord.work(), &bare);
+    rebase_config_cache(template.ord(), &ord);
+    (ord, bare)
+}
+
+/// Instantiates a fresh colocated repository with a 2-branch pushed stack
+/// (`main -> feat/base -> feat/top`, `base.txt = "base v1\n"`, `top.txt = "top v1\n"`,
+/// checked out on `feat/top`) paired with an isolated bare `origin.git` remote,
+/// copied from a process-wide [`RepoTemplate`].
+///
+/// Automatic Git maintenance and GC are disabled on both repositories, and
+/// `remote.origin.url` is rewritten to the per-test `origin.git` path.
+pub fn colocated_with_two_branch_stack_bare_origin(name: &str) -> (OrdHarness, PathBuf) {
+    let template = COLOCATED_WITH_TWO_BRANCH_STACK_BARE_ORIGIN.get_or_init(|| {
+        cached_repo_template("shared-colocated-two-branch-stack-bare-origin", |ord| {
+            init_colocated_in_process(ord);
+            fs::write(ord.work().join("README.md"), "hello\n").unwrap();
+            ok_ord_in_process(ord, &["save", "-m", "initial"]);
+
+            let bare = ord.dir().join("origin.git");
+            init_bare_remote_at(&bare, ord);
+            git_ok(ord, &["remote", "add", "origin", bare.to_str().unwrap()]);
+            git_ok(ord, &["push", "-q", "-u", "origin", "main"]);
+
+            ok_ord_in_process(ord, &["switch", "-c", "feat/base"]);
+            fs::write(ord.work().join("base.txt"), "base v1\n").unwrap();
+            ok_ord_in_process(ord, &["save", "-m", "Add base"]);
+
+            ok_ord_in_process(ord, &["switch", "-c", "feat/top"]);
+            fs::write(ord.work().join("top.txt"), "top v1\n").unwrap();
+            ok_ord_in_process(ord, &["save", "-m", "Add top"]);
+
+            git_ok(ord, &["push", "-q", "origin", "feat/base", "feat/top"]);
+            ok_ord_in_process(ord, &["git", "sync"]);
+        })
+    });
+    instantiate_bare_origin_template(template, name)
+}
+
+/// Instantiates a fresh colocated repository with a 3-branch pushed stack
+/// (`main -> feat/s1 -> feat/s2 -> feat/s3`, `s1.txt`/`s2.txt`/`s3.txt`,
+/// commit messages `"Layer N\n\nBody N"`, checked out on `feat/s3`) paired
+/// with an isolated bare `origin.git` remote, copied from a process-wide
+/// [`RepoTemplate`].
+///
+/// Automatic Git maintenance and GC are disabled on both repositories, and
+/// `remote.origin.url` is rewritten to the per-test `origin.git` path.
+pub fn colocated_with_three_branch_stack_bare_origin(name: &str) -> (OrdHarness, PathBuf) {
+    let template = COLOCATED_WITH_THREE_BRANCH_STACK_BARE_ORIGIN.get_or_init(|| {
+        cached_repo_template("shared-colocated-three-branch-stack-bare-origin", |ord| {
+            init_colocated_in_process(ord);
+            fs::write(ord.work().join("README.md"), "hello\n").unwrap();
+            ok_ord_in_process(ord, &["save", "-m", "initial"]);
+
+            let bare = ord.dir().join("origin.git");
+            init_bare_remote_at(&bare, ord);
+            git_ok(ord, &["remote", "add", "origin", bare.to_str().unwrap()]);
+            git_ok(ord, &["push", "-q", "-u", "origin", "main"]);
+
+            for (branch, file, msg) in [
+                ("feat/s1", "s1.txt", "Layer 1\n\nBody 1"),
+                ("feat/s2", "s2.txt", "Layer 2\n\nBody 2"),
+                ("feat/s3", "s3.txt", "Layer 3\n\nBody 3"),
+            ] {
+                ok_ord_in_process(ord, &["switch", "-c", branch]);
+                fs::write(ord.work().join(file), format!("{branch}\n")).unwrap();
+                ok_ord_in_process(ord, &["save", "-m", msg]);
+            }
+
+            git_ok(
+                ord,
+                &["push", "-q", "origin", "feat/s1", "feat/s2", "feat/s3"],
+            );
+            ok_ord_in_process(ord, &["git", "sync"]);
+        })
+    });
+    instantiate_bare_origin_template(template, name)
 }
 
 /// Instantiates a fresh colocated repository (with one baseline `ord save`
