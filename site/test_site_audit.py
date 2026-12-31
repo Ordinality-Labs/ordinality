@@ -500,7 +500,7 @@ class SiteAuditTests(unittest.TestCase):
                 + "\nconst driftedCliFixtures = {\n"
                 + "  badFlag: { cmd: 'ord proof warrant --allow --json', out: '{\"schema_version\":\"ordinality.cli.v1\",\"command\":\"proof.warrant\",\"result\":{}}' },\n"
                 + "  badBundle: { cmd: 'ord proof protect --bundle out.ocp --json', out: '{\"schema\":\"ordinality.cli.v1\",\"command\":\"proof protect\",\"ok\":true,\"data\":{}}' },\n"
-                + "  badJsonCmd: { cmd: 'ord file show README.md --json', out: '{\"schema\":\"ordinality.cli.v1\",\"command\":\"file show\",\"ok\":true,\"data\":{}}' },\n"
+                + "  badJsonCmd: { cmd: 'ord completions bash --json', out: '{\"schema\":\"ordinality.cli.v1\",\"command\":\"completions\",\"ok\":true,\"data\":{}}' },\n"
                 + "  bareVerify: { cmd: 'ord proof verify', out: '' },\n"
                 + "};\n",
                 encoding="utf-8",
@@ -510,7 +510,7 @@ class SiteAuditTests(unittest.TestCase):
             self.assertIn("--allow", joined)
             self.assertIn("--bundle", joined)
             self.assertIn("schema_version", joined)
-            self.assertIn("file show", joined)
+            self.assertIn("completions", joined)
             self.assertIn("ord proof verify", joined)
 
     def _copy_site_with_prototypes(self, tmp: str) -> Path:

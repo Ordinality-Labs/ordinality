@@ -368,7 +368,7 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
                 # Class 5: JSON envelope drift, unsupported --json command, draft inner proof schema, wrong wire constant
                 "const badEnv = '{\"schema_version\":\"ordinality.cli.v1\",\"command\":\"status\",\"result\":{}}';\n"
                 "const missingOkEnv = '{\"schema\":\"ordinality.cli.v1\",\"command\":\"status\",\"data\":{}}';\n"
-                "const unsupportedJsonEnv = '{\"schema\":\"ordinality.cli.v1\",\"command\":\"file show\",\"ok\":true,\"data\":{}}';\n"
+                "const unsupportedJsonEnv = '{\"schema\":\"ordinality.cli.v1\",\"command\":\"completions\",\"ok\":true,\"data\":{}}';\n"
                 "const draftProofSchema = 'ord/proof-show/v1-draft';\n"
                 "const wrongWireLimit = bundle.envelopeBytes <= 1048576;\n"
                 # Class 6: Runtime constraints & hidden commands
@@ -390,7 +390,7 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
             self.assertIn("imperative handler checks unknown flag `--node`", err_text)
             self.assertIn("schema_version", err_text)
             self.assertIn('missing `"ok"`', err_text)
-            self.assertIn("file show", err_text)
+            self.assertIn("completions", err_text)
             self.assertIn("ord/proof-show/v1-draft", err_text)
             self.assertIn("1,048,576", err_text)
             self.assertIn("requires `--trust-anchors <PATH>` or `--repo <PATH>`", err_text)
@@ -406,7 +406,9 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
         self.assertIsNone(contract.key_json_allowed_subcommands)
         self.assertTrue(command_supports_json(("key", "list"), set(), contract))
         self.assertTrue(command_supports_json(("key", "trust"), set(), contract))
-        self.assertFalse(command_supports_json(("file", "show"), set(), contract))
+        self.assertTrue(command_supports_json(("file", "show"), set(), contract))
+        self.assertFalse(command_supports_json(("completions",), set(), contract))
+        self.assertFalse(command_supports_json(("git", "lfs"), set(), contract))
 
         restricted = JsonContract(
             envelope_schema=contract.envelope_schema,
