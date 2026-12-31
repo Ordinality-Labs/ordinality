@@ -23,7 +23,7 @@ use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::git::binary::Git;
-use crate::json::{self, Json};
+use crate::json;
 use crate::ops::record;
 use crate::repo::{LockMode, Repo};
 
@@ -100,14 +100,12 @@ pub(super) fn root(args: &WorkspaceRootArgs, ctx: &RunContext) -> Result<(), Cli
     let target_path = workspace_registry::normalize_workspace_root(&target_path)?;
 
     if ctx.is_json() {
-        let out = json::success(
-            "workspace root",
-            Json::Object(vec![
-                ("name", Json::text(target_name)),
-                ("path", Json::text(target_path.display().to_string())),
-            ]),
-        );
-        return ctx.write_stdout(&out);
+        return json::print_success_stream(ctx, "workspace root", |w| {
+            w.object(|o| {
+                o.field_str("name", &target_name);
+                o.field_str("path", &target_path.display().to_string());
+            });
+        });
     }
     ctx.write_stdout(&format!("{}\n", target_path.display()))
 }
@@ -194,32 +192,27 @@ pub(super) fn rename(args: &WorkspaceRenameArgs, ctx: &RunContext) -> Result<(),
         if let Some(ws_ord_dir) = pointer_ws_dir {
             Repo::write_workspace_pointer(&ws_ord_dir, &args.new_name, repo.dir())?;
         }
-        let output = if ctx.is_json() {
-            let path_json = updated_root
+        if ctx.is_json() {
+            let path_str = updated_root
                 .as_deref()
                 .or(recorded_root.as_deref())
-                .map_or(Json::Null, |p| Json::text(p.display().to_string()));
-            json::success(
-                "workspace rename",
-                Json::Object(vec![
-                    ("old_name", Json::text(args.old_name.clone())),
-                    ("new_name", Json::text(args.new_name.clone())),
-                    ("path", path_json),
-                    ("operation", Json::text(format_object_id(&op))),
-                ]),
-            )
+                .map(|p| p.display().to_string());
+            json::print_success_stream(ctx, "workspace rename", |w| {
+                w.object(|o| {
+                    o.field_str("old_name", &args.old_name);
+                    o.field_str("new_name", &args.new_name);
+                    o.field_opt_str("path", path_str.as_deref());
+                    o.field_str("operation", &format_object_id(&op));
+                });
+            })?;
         } else {
             let style = ctx.presentation().style();
-            format!(
+            let output = format!(
                 "{} workspace {} to {}\n",
                 style.ok("renamed"),
                 style.branch_badge(&escape(args.old_name.as_bytes())),
                 style.branch_badge(&escape(args.new_name.as_bytes())),
-            )
-        };
-        if ctx.is_json() {
-            ctx.write_stdout(&output)?;
-        } else {
+            );
             ctx.print_human(&output)?;
         }
         if repo.workspace_name() == args.old_name {
@@ -279,35 +272,24 @@ pub(super) fn remove(args: &WorkspaceRemoveArgs, ctx: &RunContext) -> Result<(),
         {
             ctx.write_warning(warning);
         }
-        let output = if ctx.is_json() {
-            let path_json = removed
-                .path
-                .as_deref()
-                .map_or(Json::Null, |p| Json::text(p.display().to_string()));
-            json::success(
-                "workspace remove",
-                Json::Object(vec![
-                    ("name", Json::text(removed.name)),
-                    ("path", path_json),
-                    ("removed_directory", Json::Bool(removed.removed_directory)),
-                    (
-                        "git_worktree_removed",
-                        Json::Bool(removed.git_worktree_removed),
-                    ),
-                    ("operation", Json::text(format_object_id(&op))),
-                ]),
-            )
+        if ctx.is_json() {
+            let path_str = removed.path.as_deref().map(|p| p.display().to_string());
+            json::print_success_stream(ctx, "workspace remove", |w| {
+                w.object(|o| {
+                    o.field_str("name", &removed.name);
+                    o.field_opt_str("path", path_str.as_deref());
+                    o.field_bool("removed_directory", removed.removed_directory);
+                    o.field_bool("git_worktree_removed", removed.git_worktree_removed);
+                    o.field_str("operation", &format_object_id(&op));
+                });
+            })?;
         } else {
             let style = ctx.presentation().style();
-            format!(
+            let output = format!(
                 "{} workspace {}\n",
                 style.ok("removed"),
                 style.branch_badge(&escape(removed.name.as_bytes())),
-            )
-        };
-        if ctx.is_json() {
-            ctx.write_stdout(&output)?;
-        } else {
+            );
             ctx.print_human(&output)?;
         }
         super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
@@ -460,26 +442,22 @@ fn emit_prune_output(
     op: Option<&ObjectId>,
 ) -> Result<(), CliError> {
     if ctx.is_json() {
-        let items = candidates
-            .iter()
-            .map(|c| {
-                Json::Object(vec![
-                    ("name", Json::text(c.name.clone())),
-                    ("path", Json::text(c.root.display().to_string())),
-                    ("in_view", Json::Bool(c.in_view)),
-                ])
-            })
-            .collect();
-        let op_json = op.map_or(Json::Null, |id| Json::text(format_object_id(id)));
-        let out = json::success(
-            "workspace prune",
-            Json::Object(vec![
-                ("dry_run", Json::Bool(dry_run)),
-                ("pruned", Json::Array(items)),
-                ("operation", op_json),
-            ]),
-        );
-        return ctx.write_stdout(&out);
+        let op_str = op.map(format_object_id);
+        return json::print_success_stream(ctx, "workspace prune", |w| {
+            w.object(|o| {
+                o.field_bool("dry_run", dry_run);
+                o.field_array("pruned", |a| {
+                    for c in candidates {
+                        a.object(|item| {
+                            item.field_str("name", &c.name);
+                            item.field_str("path", &c.root.display().to_string());
+                            item.field_bool("in_view", c.in_view);
+                        });
+                    }
+                });
+                o.field_opt_str("operation", op_str.as_deref());
+            });
+        });
     }
 
     let style = ctx.presentation().style();
