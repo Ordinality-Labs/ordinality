@@ -341,6 +341,8 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
             manifest_content=None,
             needs_deps=None,
             check_workflow_scoped=None,
+            cargo_lock_internal_only=None,
+            cargo_lock_crates=None,
             missing_manifest=False,
             stub_static=True,
             stub_visibility_ratchet=True,
@@ -376,6 +378,8 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
             env.pop("ORD_WORKER_CHANGED_FILES_FILE", None)
             env.pop("ORD_WORKER_NEEDS_DEPS", None)
             env.pop("ORD_WORKER_CHECK_WORKFLOW_SCOPED", None)
+            env.pop("ORD_WORKER_CARGO_LOCK_INTERNAL_ONLY", None)
+            env.pop("ORD_WORKER_CARGO_LOCK_CRATES", None)
             env.pop("ORD_WORKER_SKIP_NAMING_GUARD", None)
             if missing_manifest:
                 env["ORD_WORKER_CHANGED_FILES_FILE"] = str(self.tmp_root / "does-not-exist.txt")
@@ -387,6 +391,10 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
                 env["ORD_WORKER_NEEDS_DEPS"] = needs_deps
             if check_workflow_scoped is not None:
                 env["ORD_WORKER_CHECK_WORKFLOW_SCOPED"] = check_workflow_scoped
+            if cargo_lock_internal_only is not None:
+                env["ORD_WORKER_CARGO_LOCK_INTERNAL_ONLY"] = cargo_lock_internal_only
+            if cargo_lock_crates is not None:
+                env["ORD_WORKER_CARGO_LOCK_CRATES"] = cargo_lock_crates
             proc = subprocess.run(
                 [shutil.which("bash"), str(ROOT / "scripts" / "check.sh"), "--worker", "-p", "pqvcs-server-ops"],
                 cwd=ROOT,
@@ -584,6 +592,52 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
                     mixed_manifest,
                     needs_deps="0",
                     check_workflow_scoped=wf_val,
+                    stub_static=True,
+                )
+                self._assert_fail_closed_worker_run(fc_proc, fc_calls, fc_static)
+
+    @unittest.skipIf(sys.platform == "win32", "check.sh worker execution test targets POSIX bash")
+    def test_check_sh_worker_propagates_ord_worker_cargo_lock_scope(self):
+        run_worker = self._make_check_sh_worker_runner()
+        lock_manifest = "Cargo.lock\ncrates/pqvcs-server-sim/src/lib.rs\n"
+
+        # 1. With both env vars set, Cargo.lock scopes Clippy to pqvcs-server-sim and skips
+        #    unrelated secondary feature Clippy passes.
+        proc, calls, static_calls = run_worker(
+            lock_manifest,
+            needs_deps="0",
+            cargo_lock_internal_only="1",
+            cargo_lock_crates="pqvcs-server-sim",
+            stub_static=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn(
+            ("scripts/check-visibility-ratchet.py", "crates/pqvcs-server-sim/src/lib.rs"),
+            static_calls,
+        )
+        self.assertFalse(any("pqvcs-build-firewall" in c for c in calls), calls)
+        self.assertIn(
+            "clippy --locked -p pqvcs-server-sim --lib --bins --tests --examples -- -D warnings",
+            calls,
+        )
+        self.assertFalse(any("--features fault-injection" in c for c in calls), calls)
+        self.assertFalse(any("--no-default-features" in c for c in calls), calls)
+        self.assertFalse(any("--features https-transport" in c for c in calls), calls)
+
+        # 2. When either env var is unset, 0, empty, or invalid, Cargo.lock fails closed.
+        for lock_flag, lock_crates in (
+            (None, None),
+            ("0", "pqvcs-server-sim"),
+            ("1", None),
+            ("1", ""),
+            ("1", "nonexistent-crate"),
+        ):
+            with self.subTest(lock_flag=lock_flag, lock_crates=lock_crates):
+                fc_proc, fc_calls, fc_static = run_worker(
+                    lock_manifest,
+                    needs_deps="0",
+                    cargo_lock_internal_only=lock_flag,
+                    cargo_lock_crates=lock_crates,
                     stub_static=True,
                 )
                 self._assert_fail_closed_worker_run(fc_proc, fc_calls, fc_static)

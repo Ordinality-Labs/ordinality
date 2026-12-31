@@ -17,13 +17,53 @@
     if (!window.OrdCommandRouter || typeof window.OrdCommandRouter.registerAdapter !== 'function') return;
 
     var getState = ctx.getState;
-    var getSelectedConflict = ctx.getSelectedConflict;
-    var syncHunkLineSelectionsFromChoice = ctx.syncHunkLineSelectionsFromChoice;
+    var getSelectedConflict = ctx.getSelectedConflict || function () {
+      var st = getState();
+      var conflicts = (st.data && st.data.conflicts) || [];
+      return conflicts.find(function (c) { return c.id === st.selectedConflictId; }) || conflicts[0] || null;
+    };
+    var syncHunkLineSelectionsFromChoice = ctx.syncHunkLineSelectionsFromChoice || function (hunk, choice) {
+      var selected = { ours: {}, theirs: {} };
+      if (choice === 'ours' || choice === 'both') {
+        (hunk.oursLines || []).forEach(function (line, idx) {
+          if (line.diff) selected.ours[idx] = true;
+        });
+      }
+      if (choice === 'theirs' || choice === 'both') {
+        (hunk.theirsLines || []).forEach(function (line, idx) {
+          if (line.diff) selected.theirs[idx] = true;
+        });
+      }
+      hunk.selectedLines = selected;
+    };
     var renderConflictResolver = ctx.renderConflictResolver;
-    var getSelectedBridgeRevision = ctx.getSelectedBridgeRevision;
+    var getSelectedBridgeRevision = ctx.getSelectedBridgeRevision || function () {
+      var st = getState();
+      var revs = (st.data && st.data.bridgeRevisions) || [];
+      var visible = !st.selectedBridgeRefFilter
+        ? revs
+        : revs.filter(function (r) { return r.ordRef === st.selectedBridgeRefFilter; });
+      var match = visible.find(function (r) { return r.changeId === st.selectedBridgeId; });
+      if (match) return match;
+      if (visible.length > 0) {
+        st.selectedBridgeId = visible[0].changeId;
+        return visible[0];
+      }
+      return revs.find(function (r) { return r.changeId === st.selectedBridgeId; }) || revs[0] || null;
+    };
     var renderGitBridge = ctx.renderGitBridge;
     var renderConflictQueue = ctx.renderConflictQueue;
-    var formatMappingJsonOutput = ctx.formatMappingJsonOutput;
+    var formatMappingJsonOutput = ctx.formatMappingJsonOutput || function () {
+      var st = getState();
+      var entries = ((st.data && st.data.bridgeRevisions) || [])
+        .filter(function (r) {
+          return !st.selectedBridgeRefFilter || r.ordRef === st.selectedBridgeRefFilter;
+        })
+        .map(function (r) {
+          return { git: r.gitSha, revision: r.changeId, ref: r.ordRef };
+        });
+      return window.OrdCliEnvelope.buildGitMapping({ entries: entries });
+    };
     var getParkedCount = ctx.getParkedCount;
 
     window.OrdCommandRouter.registerAdapter('conflict-resolver', {
