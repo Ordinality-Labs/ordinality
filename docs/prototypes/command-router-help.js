@@ -58,11 +58,13 @@
       var adapter = adapters[name];
       if (!adapter) return;
       var label = adapter.label || name;
+      var metaFallback = name === 'working-copy' ? WORKING_COPY_META : name === 'pr-workbench' ? PR_WORKBENCH_META : null;
+      var helpSource = adapter.help || (metaFallback && metaFallback.help);
       var helpLines = [];
-      if (typeof adapter.help === 'function') {
-        helpLines = adapter.help(ctx) || [];
-      } else if (Array.isArray(adapter.help)) {
-        helpLines = adapter.help;
+      if (typeof helpSource === 'function') {
+        helpLines = helpSource(ctx) || [];
+      } else if (Array.isArray(helpSource)) {
+        helpLines = helpSource;
       } else if (Array.isArray(adapter.verbs) && adapter.verbs.length > 0) {
         helpLines = [adapter.verbs.map(function (v) { return 'ord ' + v; }).join(' | ')];
       }
@@ -123,11 +125,13 @@
       if (!adapter) return;
       var label = adapter.label || name;
       var view = adapter.view || name;
+      var metaFallback = name === 'working-copy' ? WORKING_COPY_META : name === 'pr-workbench' ? PR_WORKBENCH_META : null;
+      var suggestionSource = adapter.suggestions || (metaFallback && metaFallback.suggestions);
       var rawSuggestions =
-        typeof adapter.suggestions === 'function'
-          ? adapter.suggestions(ctx)
-          : Array.isArray(adapter.suggestions)
-            ? adapter.suggestions
+        typeof suggestionSource === 'function'
+          ? suggestionSource(ctx)
+          : Array.isArray(suggestionSource)
+            ? suggestionSource
             : [];
       rawSuggestions.forEach(function (item) {
         var cmd = typeof item === 'string' ? item : item && item.cmd ? item.cmd : '';

@@ -4,7 +4,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use clap::Args;
 use pqvcs_kernel::regular_file::{self, BoundedFile};
 use pqvcs_wire_proofs::change_proof::{
     evaluate_verified_with_objects, missing_dependencies, IncompleteProof, MissingDependency,
@@ -28,24 +27,19 @@ use crate::error::CliError;
 use crate::repo::Config;
 
 /// Arguments for the proof verifier.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct ProofVerifyArgs {
     /// Canonical `.ocp` proof bundle.
     pub path: PathBuf,
     /// Optional read-only repository path whose `.ord/signers` directory supplies trust anchors.
-    #[arg(long = "repo")]
     pub repo: Option<PathBuf>,
     /// Explicit trusted signer public key file or directory (such as `.ord/signers`); repeatable.
-    #[arg(long = "trust-anchors", value_name = "PATH")]
     pub trust_anchors: Vec<PathBuf>,
     /// Explicit read-only content-addressed object root.
-    #[arg(long = "object-root", value_name = "PATH")]
     pub object_roots: Vec<PathBuf>,
     /// Pinned witness trust anchors file (`pqvcs/witness-trust-anchors/v1`).
-    #[arg(long = "witness-trust-anchors", value_name = "PATH")]
     pub witness_trust_anchors: Option<PathBuf>,
     /// Logical evaluation time for warrant predicates.
-    #[arg(long)]
     pub evaluation_time: Option<u64>,
 }
 
@@ -640,6 +634,68 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
             3,
             ctx.is_json(),
         )),
+    }
+}
+
+impl clap::Args for ProofVerifyArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::path("path")
+                .required(true)
+                .value_name("PATH")
+                .help("Canonical `.ocp` proof bundle"),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::path("repo").long("repo").value_name("REPO").help("Optional read-only repository path whose `.ord/signers` directory supplies trust anchors"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::paths("trust_anchors").long("trust-anchors").value_name("PATH").help("Explicit trusted signer public key file or directory (such as `.ord/signers`); repeatable"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::paths("object_roots")
+                .long("object-root")
+                .value_name("PATH")
+                .help("Explicit read-only content-addressed object root"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::path("witness_trust_anchors")
+                .long("witness-trust-anchors")
+                .value_name("PATH")
+                .help("Pinned witness trust anchors file (`pqvcs/witness-trust-anchors/v1`)"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::u64_arg("evaluation_time")
+                .long("evaluation-time")
+                .value_name("EVALUATION_TIME")
+                .help("Logical evaluation time for warrant predicates"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for ProofVerifyArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            path: pqvcs_cli_runtime::cli_args::take_req(matches, "path")?,
+            repo: pqvcs_cli_runtime::cli_args::take_opt(matches, "repo")?,
+            trust_anchors: pqvcs_cli_runtime::cli_args::take_vec(matches, "trust_anchors")?,
+            object_roots: pqvcs_cli_runtime::cli_args::take_vec(matches, "object_roots")?,
+            witness_trust_anchors: pqvcs_cli_runtime::cli_args::take_opt(
+                matches,
+                "witness_trust_anchors",
+            )?,
+            evaluation_time: pqvcs_cli_runtime::cli_args::take_opt(matches, "evaluation_time")?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
     }
 }
 

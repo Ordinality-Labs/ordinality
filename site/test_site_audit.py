@@ -594,7 +594,7 @@ class SiteAuditTests(unittest.TestCase):
         tokens_target = asset_redirects["/assets/tokens.css"]
         self.assertIn(tokens_target, manifest)
         self.assertNotIn("/assets/tokens.css", manifest)
-        self.assertEqual(len(manifest), 41)
+        self.assertEqual(len(manifest), 43)
         self.assertNotIn('"/workbench/tokens.css":', worker_source)
         for legacy in ("Home.html", "HowItWorks.html", "TryIt.html"):
             self.assertNotIn(f'"/workbench/{legacy}":', worker_source)
@@ -1055,6 +1055,7 @@ class SiteAuditTests(unittest.TestCase):
                 "crates/pqvcs-cli-runtime/src/json.rs",
                 "crates/pqvcs-cli/src/cli/metadata.rs",
                 "crates/pqvcs-cli-proof/src/commands/proof_create.rs",
+                "crates/pqvcs-cli-proof/src/commands/proof_create/cli_args.rs",
                 "crates/pqvcs-cli-proof/src/commands/proof_protect.rs",
                 "crates/pqvcs-cli-mutate/src/commands/restore.rs",
                 "crates/pqvcs-cli-inspect/src/commands/version.rs",
