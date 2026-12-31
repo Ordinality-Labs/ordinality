@@ -52,7 +52,7 @@ def assert_mtime_restore_contract(test_case: unittest.TestCase) -> None:
                 )
             elif job_name == "windows_e5":
                 expected_mtime_if = (
-                    "if: needs.windows_build.result != 'success' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''"
+                    "if: needs.windows_build.result != 'success' && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || steps.ord_cache.outputs.cache-hit != 'true') && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''"
                 )
             elif job_name in ("linux_ord_tui", "linux_ord_mcp", "linux_vscode_extension", "linux_e5", "linux_cli_smoke"):
                 scope_clause = {"linux_e5": " && needs.scope.outputs.binary_replay == 'true'", "linux_cli_smoke": " && needs.scope.outputs.cli_smoke == 'true'"}.get(job_name, "")
@@ -112,7 +112,7 @@ def assert_secondary_jobs_restore_cargo_nextest_cache(
             if job_name == "windows_e5":
                 expected_job_step = (
                     "      - name: Setup CI tools\n"
-                    "        if: needs.windows_build.result != 'success'\n"
+                    "        if: needs.windows_build.result != 'success' && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || steps.ord_cache.outputs.cache-hit != 'true')\n"
                     "        uses: ./actions/setup-ci-tools\n"
                 )
             test_case.assertIn(expected_job_step, body)
