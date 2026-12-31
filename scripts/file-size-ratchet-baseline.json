@@ -299,7 +299,7 @@
     "scripts/automation/ci_scope_test_support.py": 910,
     "scripts/automation/githooks_test_support.py": 808,
     "scripts/automation/release_workflow_test_support.py": 992,
-    "scripts/automation/storefront_audit.py": 940,
+    "scripts/automation/storefront_audit.py": 938,
     "scripts/automation/workflow_cache_keys_support.py": 964,
     "scripts/aws_lc_prefix.py": 829,
     "scripts/check.ps1": 2972,
