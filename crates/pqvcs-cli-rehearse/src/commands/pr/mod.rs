@@ -1,11 +1,9 @@
-//! Top-level `ord pr` command: multi-forge pull request and merge request
-//! workflows (`check`, `list`, `view`, `comments`, `create`, `sync`, `checkout`,
-//! `checks`, `edit`, `close`, `reopen`, `ready`, `diff`, `status`, `review`, `merge`).
-//!
-//! All network transport and authentication are delegated to `gh` (`ORD_GH`)
-//! and `glab` (`ORD_GLAB`) subprocesses through [`crate::forge::ForgeAdapter`].
-//! Repository locks are always released before invoking external forge CLIs.
+//! Top-level `ord pr` command: multi-forge pull/merge request workflows.
+//! Network transport and authentication are delegated to external forge CLIs
+//! (`gh`, `glab`, `tea`, `az`) through [`crate::forge::ForgeAdapter`], always
+//! releasing repository locks before invoking subprocesses.
 
+mod checkout;
 pub(crate) mod checks;
 #[cfg(test)]
 mod checks_watch;
@@ -44,10 +42,11 @@ use std::path::PathBuf;
 use clap::builder::TypedValueParser as _;
 use clap::{Args, Subcommand};
 
+pub use self::checkout::PrCheckoutArgs;
 pub use self::checks::PrChecksArgs;
 pub use self::comments::PrCommentsArgs;
 pub use self::lifecycle::{
-    PrCheckoutArgs, PrCloseArgs, PrDiffArgs, PrEditArgs, PrReadyArgs, PrReopenArgs, PrStatusArgs,
+    PrCloseArgs, PrDiffArgs, PrEditArgs, PrReadyArgs, PrReopenArgs, PrStatusArgs,
 };
 pub use self::proof::{check_proof_for_branch, ProofCheckOutcome};
 pub use self::provenance::{create_with_provenance, sync_with_provenance, ProvenanceRenderer};
@@ -437,7 +436,7 @@ pub fn pr(command: &PrCommand, ctx: &RunContext) -> Result<(), CliError> {
         PrCommand::Comments(args) => comments::comments(args, ctx),
         PrCommand::Create(args) => create::create(args, ctx, None),
         PrCommand::Sync(args) => sync::sync(args, ctx, None),
-        PrCommand::Checkout(args) => lifecycle::checkout(args, ctx),
+        PrCommand::Checkout(args) => checkout::checkout(args, ctx),
         PrCommand::Checks(args) => checks::checks(args, ctx),
         PrCommand::Edit(args) => lifecycle::edit(args, ctx),
         PrCommand::Close(args) => lifecycle::close(args, ctx),
@@ -555,16 +554,17 @@ pub(super) fn view_with_command_name(
     let adapter = adapter_for(target.kind);
     let number = resolve_pr_number(args.number, ctx, adapter.as_ref(), &target)?;
     let item = adapter.view(&target, number)?;
+    let caps = adapter.capabilities(&target);
     let diff = if args.no_diff {
         None
-    } else if adapter.capabilities().diff {
+    } else if caps.diff {
         Some(adapter.diff(&target, number)?)
     } else {
         None
     };
     let mut warnings: Vec<String> = Vec::new();
     let reviews = if args.comments {
-        if adapter.capabilities().reviews {
+        if caps.reviews {
             Some(adapter.reviews(&target, number)?)
         } else {
             warnings.push(format!(
@@ -771,19 +771,12 @@ fn review(args: &PrReviewArgs, ctx: &RunContext) -> Result<(), CliError> {
     let overrides = args.overrides.to_overrides();
     let (target, _) = resolve_target_releasing_lock(ctx, &overrides)?;
     let adapter = adapter_for(target.kind);
+    let caps = adapter.capabilities(&target);
     if is_inline {
-        require_capability(
-            target.kind,
-            adapter.capabilities().inline_comments,
-            "inline review comments",
-        )?;
+        require_capability(target.kind, caps.inline_comments, "inline review comments")?;
     }
     if is_thread_action {
-        require_capability(
-            target.kind,
-            adapter.capabilities().thread_actions,
-            "review thread actions",
-        )?;
+        require_capability(target.kind, caps.thread_actions, "review thread actions")?;
     }
     let number = resolve_pr_number(args.number, ctx, adapter.as_ref(), &target)?;
     let request = ReviewRequest {
@@ -897,7 +890,7 @@ fn merge(args: &PrMergeArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.queue {
         require_capability(
             target.kind,
-            adapter.capabilities().merge_queue,
+            adapter.capabilities(&target).merge_queue,
             "merge queue",
         )?;
     }

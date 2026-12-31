@@ -9,6 +9,7 @@ mod cli_verify_batch;
 mod cli_verify_scope;
 mod m8_evidence;
 mod m8_protected;
+mod m8_protected_json;
 mod proof_trust_unified;
 mod proof_verify;
 mod proof_verify_anchor_config;

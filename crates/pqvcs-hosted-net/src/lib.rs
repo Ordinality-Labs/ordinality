@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod accept_poll;
+pub mod chunked;
 mod framing;
 #[cfg(test)]
 mod hello_v2_tests;
@@ -2169,6 +2170,5 @@ impl<'a> Reader<'a> {
         }
     }
 }
-
 #[cfg(test)]
 mod tests;
