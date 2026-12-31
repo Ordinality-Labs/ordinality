@@ -12,8 +12,6 @@
 //! `alias.<name>`, `revset-alias.<name>`) live in separate user-global and
 //! repository-local preference files written atomically.
 
-use clap::{Args, Subcommand};
-
 use crate::commands::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
@@ -38,7 +36,7 @@ use storage::{write_storage_entry, write_storage_fields, ConfigKey, ALL_STORAGE_
 use validate::validate_pref_value;
 
 /// Subcommands of `ord config`.
-#[derive(Debug, Subcommand)]
+#[derive(Debug)]
 pub enum ConfigCommand {
     /// List configuration keys and values.
     List(ConfigListArgs),
@@ -89,90 +87,71 @@ impl ConfigScope {
 }
 
 /// Arguments of `ord config list`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct ConfigListArgs {
     /// Operate on user-global preferences (works outside a repository).
-    #[arg(long, conflicts_with = "local")]
     pub global: bool,
     /// Operate on repository-local configuration and preferences.
-    #[arg(long, conflicts_with_all = ["global", "when_path", "when_remote"])]
     pub local: bool,
     /// Operate on a `[when.path "<PREFIX>"]` conditional block in user-global preferences.
-    #[arg(long = "when-path", value_name = "PREFIX", conflicts_with_all = ["local", "when_remote"])]
     pub when_path: Option<String>,
     /// Operate on a `[when.remote "<PATTERN>"]` conditional block in user-global preferences.
-    #[arg(long = "when-remote", value_name = "PATTERN", conflicts_with_all = ["local", "when_path"])]
     pub when_remote: Option<String>,
 }
 
 /// Arguments of `ord config get`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct ConfigGetArgs {
     /// Configuration or preference key to read.
     pub key: String,
     /// Operate on user-global preferences (works outside a repository).
-    #[arg(long, conflicts_with = "local")]
     pub global: bool,
     /// Operate on repository-local configuration and preferences.
-    #[arg(long, conflicts_with_all = ["global", "when_path", "when_remote"])]
     pub local: bool,
     /// Operate on a `[when.path "<PREFIX>"]` conditional block in user-global preferences.
-    #[arg(long = "when-path", value_name = "PREFIX", conflicts_with_all = ["local", "when_remote"])]
     pub when_path: Option<String>,
     /// Operate on a `[when.remote "<PATTERN>"]` conditional block in user-global preferences.
-    #[arg(long = "when-remote", value_name = "PATTERN", conflicts_with_all = ["local", "when_path"])]
     pub when_remote: Option<String>,
 }
 
 /// Arguments of `ord config set`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct ConfigSetArgs {
     /// Configuration or preference key to update.
     pub key: String,
     /// New value for the key.
-    #[arg(allow_hyphen_values = true)]
     pub value: String,
     /// Write to user-global preferences (works outside a repository).
-    #[arg(long, conflicts_with = "local")]
     pub global: bool,
     /// Write to repository-local configuration or preferences.
-    #[arg(long, conflicts_with_all = ["global", "when_path", "when_remote"])]
     pub local: bool,
     /// Write to a `[when.path "<PREFIX>"]` conditional block in user-global preferences.
-    #[arg(long = "when-path", value_name = "PREFIX", conflicts_with_all = ["local", "when_remote"])]
     pub when_path: Option<String>,
     /// Write to a `[when.remote "<PATTERN>"]` conditional block in user-global preferences.
-    #[arg(long = "when-remote", value_name = "PATTERN", conflicts_with_all = ["local", "when_path"])]
     pub when_remote: Option<String>,
 }
 
 /// Arguments of `ord config unset`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct ConfigUnsetArgs {
     /// Configuration key to reset or preference key to remove.
     pub key: String,
     /// Remove from user-global preferences (works outside a repository).
-    #[arg(long, conflicts_with = "local")]
     pub global: bool,
     /// Remove from repository-local configuration or preferences.
-    #[arg(long, conflicts_with_all = ["global", "when_path", "when_remote"])]
     pub local: bool,
     /// Remove from a `[when.path "<PREFIX>"]` conditional block in user-global preferences.
-    #[arg(long = "when-path", value_name = "PREFIX", conflicts_with_all = ["local", "when_remote"])]
     pub when_path: Option<String>,
     /// Remove from a `[when.remote "<PATTERN>"]` conditional block in user-global preferences.
-    #[arg(long = "when-remote", value_name = "PATTERN", conflicts_with_all = ["local", "when_path"])]
     pub when_remote: Option<String>,
 }
 
 /// Arguments of `ord config path`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct ConfigPathArgs {
     /// Print the user-global preferences file path (works outside a repository).
-    #[arg(long, conflicts_with = "local")]
     pub global: bool,
     /// Print the repository-local preferences file path.
-    #[arg(long, conflicts_with = "global")]
     pub local: bool,
 }
 
@@ -888,3 +867,5 @@ fn path(args: &ConfigPathArgs, ctx: &RunContext) -> Result<(), CliError> {
 
 #[cfg(test)]
 mod tests;
+
+mod cli_args;

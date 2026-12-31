@@ -6,7 +6,6 @@ mod manage;
 use std::collections::{hash_map::Entry, HashMap};
 use std::fmt::Write as _;
 
-use clap::{Args, Subcommand};
 use pqvcs_cli_git::git::remotes::{
     has_configured_branch_upstream, observe_all_upstreams, set_and_record_branch_upstream,
     BranchUpstream,
@@ -36,15 +35,14 @@ use crate::revset;
 use crate::term::{format_timestamp, shortest_unique_prefixes, Style, MIN_UNIQUE_PREFIX};
 
 /// Top-level arguments of `ord branch` (and `ord bookmark`).
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct BranchArgs {
     /// Branch subcommand (defaults to `list` when omitted).
-    #[command(subcommand)]
     pub subcommand: Option<BranchCommand>,
 }
 
 /// Subcommands of `ord branch`.
-#[derive(Debug, Subcommand)]
+#[derive(Debug)]
 pub enum BranchCommand {
     /// List local branches in the current view.
     List(BranchListArgs),
@@ -63,55 +61,47 @@ pub enum BranchCommand {
 }
 
 /// Arguments of `ord branch list`.
-#[derive(Debug, Default, Args)]
+#[derive(Debug, Default)]
 pub struct BranchListArgs {
     /// Show upstream tracking branch, ahead/behind counts, and `[gone]` status.
-    #[arg(short = 'v', long)]
     pub verbose: bool,
 }
 
 /// Arguments of `ord branch create`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct BranchCreateArgs {
     /// Branch name (must be a valid Git branch ref name).
     pub name: String,
     /// Target revision (defaults to `@-`).
-    #[arg(short = 'r', long = "revision", value_name = "REV")]
     pub revision: Option<String>,
     /// Configure upstream tracking for the new branch (e.g. `origin/main`).
-    #[arg(long, value_name = "UPSTREAM")]
     pub track: Option<String>,
 }
 
 /// Arguments of `ord branch set`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct BranchSetArgs {
     /// Branch name (must be a valid Git branch ref name).
     pub name: String,
     /// Target revision (defaults to `@-`).
-    #[arg(short = 'r', long = "revision", value_name = "REV")]
     pub revision: Option<String>,
     /// Move an existing branch with the same name.
-    #[arg(short = 'f', long)]
     pub force: bool,
 }
 
 /// Arguments of `ord branch rename`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct BranchRenameArgs {
     /// Existing branch name to rename (omit to rename the currently active branch), or new branch name when only one argument is given.
-    #[arg(value_name = "OLD_OR_NEW")]
     pub first: String,
     /// New branch name (when renaming a named branch).
-    #[arg(value_name = "NEW")]
     pub second: Option<String>,
     /// Overwrite an existing target branch or rename a branch checked out in another workspace.
-    #[arg(short = 'f', long)]
     pub force: bool,
 }
 
 /// Arguments of `ord branch track`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct BranchTrackArgs {
     /// Upstream ref to track (e.g. `origin/main` or `refs/remotes/origin/main`).
     pub upstream: String,
@@ -120,19 +110,18 @@ pub struct BranchTrackArgs {
 }
 
 /// Arguments of `ord branch untrack`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct BranchUntrackArgs {
     /// Local branch whose upstream tracking to clear (defaults to the currently active branch).
     pub branch: Option<String>,
 }
 
 /// Arguments of `ord branch delete`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct BranchDeleteArgs {
     /// Name of the branch to delete.
     pub name: String,
     /// Allow deleting the currently active branch (detaches local HEAD).
-    #[arg(short = 'f', long)]
     pub force: bool,
 }
 
@@ -692,3 +681,5 @@ fn load_change_cached<'c, 'k>(
 fn format_object_id(id: &ObjectId) -> String {
     format!("{}:{}", id.alg().name(), hex::encode(id.digest()))
 }
+
+mod cli_args;

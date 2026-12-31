@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="./workbench-views.css">
   <link rel="stylesheet" href="./workbench-layout.css">
   <link rel="stylesheet" href="./walkthrough-chrome.css">
-  <link rel="stylesheet" href="./pr-workbench.css"><link rel="stylesheet" href="./workbench-controls.css"><link rel="stylesheet" href="./workbench-extensions.css"><link rel="stylesheet" href="./cli-drawer-autocomplete.css"><link rel="stylesheet" href="./workbench-agent-rehearsal.css"><link rel="stylesheet" href="./interactive-readouts.css">
+  <link rel="stylesheet" href="./pr-workbench.css"><link rel="stylesheet" href="./pr-workbench-readouts.css"><link rel="stylesheet" href="./workbench-controls.css"><link rel="stylesheet" href="./workbench-extensions.css"><link rel="stylesheet" href="./cli-drawer.css"><link rel="stylesheet" href="./cli-drawer-autocomplete.css"><link rel="stylesheet" href="./workbench-agent-rehearsal.css"><link rel="stylesheet" href="./workbench-secondary-views.css"><link rel="stylesheet" href="./interactive-readouts.css">
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -19,7 +19,7 @@
       <!-- Row 1: Wordmark, Tools & Compact Action Controls -->
       <div class="header-row-1">
         <div class="header-row-1-left wb-topbar-group">
-          <a class="wordmark brand" href="#working-copy"><svg class="wordmark-icon" aria-hidden="true" viewBox="0 0 120 120" width="22" height="22" fill="currentColor"><g transform="rotate(-6 60 60)"><path d="M22 92C7 72 12 43 30 26C42 15 57 12 70 15C45 20 19 43 27 74C45 58 64 36 81 18L101 13Z"></path><g transform="rotate(180 60 60)"><path d="M22 92C7 72 12 43 30 26C42 15 57 12 70 15C45 20 19 43 27 74C45 58 64 36 81 18L101 13Z"></path></g></g></svg><span>Ordinality</span></a>
+          <a class="wordmark brand" href="/"><img class="wordmark-icon" src="./ordinality-icon.svg" width="22" height="22" alt=""><span>Ordinality</span></a>
         </div>
         <div class="mobile-nav-drawer-tools">
           <div class="repo-selector-wrap">
@@ -279,12 +279,12 @@
                 <button type="button" class="hunk-nav-btn" id="next-hunk-btn" title="Next hunk">Next</button>
                 <span class="header-divider" aria-hidden="true"></span>
                 <button type="button" class="header-toggle-btn is-active" id="diff-sync-scroll-btn" aria-pressed="true" title="Synchronize horizontal scroll across all three diff columns">Sync Scroll</button>
-                <button type="button" class="header-toggle-btn" id="diff-wrap-btn" aria-pressed="false" title="Toggle soft line wrap in 3-way diff columns">Wrap</button>
+                <button type="button" class="header-toggle-btn is-active" id="diff-wrap-btn" aria-pressed="true" title="Toggle soft line wrap in 3-way diff columns">Wrap</button>
                 <button type="button" class="header-toggle-btn" id="expand-proof-rail-btn" aria-controls="resolver-proof-rail" aria-expanded="true" hidden title="Show Offline Proof &amp; Receipt rail">Proof</button>
               </div>
             </div>
             <!-- 3-Way Code Comparison Grid -->
-            <div class="diff-grid wb-grid" id="resolver-diff-grid"></div>
+            <div class="diff-grid wb-grid is-wrapped" id="resolver-diff-grid"></div>
             <!-- Per-Hunk Direct Manipulation Toolbar -->
             <div class="hunk-toolbar">
               <h2 class="section-label" id="hunk-toolbar-label">Hunk 1 Resolution:</h2>
@@ -1309,13 +1309,13 @@
   </div>
   <script src="./cli-envelope.js"></script><script src="./ord-cli-builders.js"></script><script src="./live-announcer.js"></script><script src="./focus-manager.js"></script><script src="./aria-state.js"></script>
   <script src="./keyboard-widgets.js"></script><script src="./command-router-help.js"></script><script src="./command-router.js"></script>
-  <script src="./home-fixtures.js"></script>
+  <script src="./home-fixtures.js"></script><script src="./home-fixtures-auth-v2.js"></script><script src="./home-fixtures-core-sdk.js"></script>
   <script src="./hunk-patch-engine.js"></script><script src="./hunk-selection.js"></script><script src="./repo-doctor.js"></script><script src="./workbench-branches-history.js"></script><script src="./workbench-controls-cmds.js"></script><script src="./workbench-controls.js"></script>
   <script src="./home-workbench.js"></script>
   <script src="./pr-fixtures.js"></script>
   <script src="./fixtures.js"></script>
   <script src="./repo-fixtures.js"></script><script src="./fixtures-conflict-resolver.js"></script><script src="./fixtures-git-bridge.js"></script><script src="./fixtures-offline-proofs.js"></script><script src="./fixtures-action-log.js"></script><script src="./fixtures-rehearsal.js"></script><script src="./fixtures-agent-ops.js"></script><script src="./fixtures-trust-hosted.js"></script><script src="./repo-fixtures-auth-v2.js"></script><script src="./repo-fixtures-core-sdk.js"></script><script src="./shell-bus.js"></script><script src="./shell-state-cache.js"></script>
-  <script src="./view-agent-controls.js"></script><script src="./view-agent-cli.js"></script><script src="./view-agent-ops.js"></script><script src="./view-trust-hosted-controls.js"></script><script src="./view-trust-hosted-cli.js"></script><script src="./view-trust-hosted.js"></script><script src="./view-offline-proofs-eval.js"></script><script src="./view-offline-proofs.js"></script><script src="./view-conflict-resolver.js"></script><script src="./view-git-bridge.js"></script><script src="./view-action-log.js"></script><script src="./view-rehearsal-matrix.js"></script>
+  <script src="./view-agent-controls.js"></script><script src="./view-agent-cli.js"></script><script src="./view-agent-events.js"></script><script src="./view-agent-ops.js"></script><script src="./view-trust-hosted-controls.js"></script><script src="./view-trust-hosted-cli.js"></script><script src="./view-trust-hosted-events.js"></script><script src="./view-trust-hosted.js"></script><script src="./view-offline-proofs-eval.js"></script><script src="./view-offline-proofs.js"></script><script src="./view-conflict-resolver.js"></script><script src="./view-git-bridge.js"></script><script src="./view-action-log.js"></script><script src="./view-rehearsal-matrix.js"></script>
   <script src="./cli-drawer-autocomplete.js"></script><script src="./cli-drawer.js"></script><script src="./resolver-receipt.js"></script><script src="./action-log-controls.js"></script><script src="./app-view-adapters.js"></script><script src="./app.js"></script>
   <script src="./pr-workbench-comments.js"></script><script src="./pr-workbench-cli.js"></script><script src="./pr-workbench.js"></script><script src="./workbench-extensions.js"></script>
 </body>

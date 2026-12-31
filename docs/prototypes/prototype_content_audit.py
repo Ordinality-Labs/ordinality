@@ -23,6 +23,10 @@ WIRE_CHANGE_PROOF_RS = REPO_ROOT / "crates" / "pqvcs-wire-proofs" / "src" / "cha
 ORD_CLI_BUILDERS_JS = PROTOTYPE_DIR / "ord-cli-builders.js"
 
 try:
+    from docs.prototypes.prototype_clap_manual import (
+        collect_manual_clap_impls as _collect_manual_clap_impls, extract_brace_block as _extract_brace_block,
+        sibling_cli_args_path as _sibling_cli_args_path, strip_rust_comments as _strip_rust_comments,
+    )
     from docs.prototypes.prototype_docs_audit import (
         CLI_SCAN_EXTENSIONS, PROTOTYPE_TEXT_EXTENSIONS, audit_distribution_honesty,
         audit_readme_anchors, collect_prototype_files, github_heading_slugs,
@@ -33,6 +37,10 @@ try:
         extract_tryit_quickstart_sequences,
     )
 except ModuleNotFoundError:
+    from prototype_clap_manual import (  # type: ignore[import-not-found,no-redef]
+        collect_manual_clap_impls as _collect_manual_clap_impls, extract_brace_block as _extract_brace_block,
+        sibling_cli_args_path as _sibling_cli_args_path, strip_rust_comments as _strip_rust_comments,
+    )
     from prototype_docs_audit import (  # type: ignore[import-not-found,no-redef]
         CLI_SCAN_EXTENSIONS, PROTOTYPE_TEXT_EXTENSIONS, audit_distribution_honesty,
         audit_readme_anchors, collect_prototype_files, github_heading_slugs,
@@ -103,25 +111,6 @@ _DYNAMIC_SUBCMD_PARENTS = frozenset({
     "agent", "branch", "config", "file", "git", "hosted", "key", "op", "pr",
     "proof", "rehearse", "shelve", "stash", "tag", "workspace",
 })
-
-
-def _strip_rust_comments(text: str) -> str:
-    text = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
-    text = re.sub(r"//[^\n]*", "", text)
-    return text
-
-
-def _extract_brace_block(text: str, start_brace_idx: int) -> str:
-    depth = 0
-    for idx in range(start_brace_idx, len(text)):
-        ch = text[idx]
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                return text[start_brace_idx + 1 : idx]
-    return ""
 
 
 def _pascal_to_kebab(name: str) -> str:
@@ -268,11 +257,16 @@ def _parse_rust_structs_and_enums(
     """Parse clap Parser/Args structs and Subcommand enums from the CLI crates."""
     dirs = (commands_dir,) if isinstance(commands_dir, Path) else tuple(commands_dir)
     rust_files = [cli_rs]
+    sib = _sibling_cli_args_path(cli_rs)
+    if sib is not None:
+        rust_files.append(sib)
     for directory in dirs:
         if directory.is_dir():
             rust_files.extend(sorted(directory.rglob("*.rs")))
     structs: dict[str, _StructSpec] = {}
     enums: dict[str, dict[str, tuple[str | None, bool, bool]]] = {}
+    manual_structs: dict[str, object] = {}
+    manual_enums: dict[str, dict[str, tuple[str | None, bool, bool]]] = {}
 
     for rs_path in rust_files:
         if not rs_path.exists():
@@ -491,6 +485,10 @@ def _parse_rust_structs_and_enums(
             if variants:
                 enums[enum_name] = variants
 
+        _collect_manual_clap_impls(text, _StructSpec, manual_structs, manual_enums)
+
+    structs.update(manual_structs)  # type: ignore[arg-type]
+    enums.update(manual_enums)
     return structs, enums
 
 
@@ -617,7 +615,7 @@ def extract_ord_commands_from_text(path: Path, text: str) -> list[tuple[int, str
                 continue
             if re.search(r"\bexited\s+\d+\b", seg):
                 continue
-            if second.startswith("<") or second.startswith("..."):
+            if second.startswith("<") or second.startswith("...") or re.match(r"^v?\d+\.\d+", second):
                 continue
             key = (line_no, seg)
             if key not in seen:

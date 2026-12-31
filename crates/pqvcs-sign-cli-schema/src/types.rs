@@ -1,8 +1,6 @@
 //! Pure-std `ValueEnum` types, value parsers, and shared help constants for
 //! `pqvcs-sign`.
 
-use clap::ValueEnum;
-
 /// Shared `--signer-backend` CLI help text across `pqvcs-sign` subcommands.
 pub const SIGNER_BACKEND_HELP: &str = "Select a signer backend (`software`, native `os-keychain` on macOS Keychain / Linux Secret Service / Windows Credential Manager, native `pkcs11` via `cryptoki` (requires `--features pkcs11`) or optional `PQVCS_PKCS11_HELPER`, or native HTTPS / proxy / helper `cloud-kms`; native HTTPS cloud KMS and `PQVCS_KMS_ENDPOINT` require `--features https-transport`).";
 
@@ -10,7 +8,7 @@ pub const SIGNER_BACKEND_HELP: &str = "Select a signer backend (`software`, nati
 pub const KEY_URI_HELP: &str = "Key URI for a pluggable signer backend (`keychain://...`, `pkcs11:...`, `awskms://...`, `gcpkms://...`, `azurekms://...`, `kms://...`).";
 
 /// Global `--color` flag value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ColorChoice {
     /// Enable ANSI color automatically on interactive terminals unless disabled by environment.
     #[default]
@@ -21,8 +19,22 @@ pub enum ColorChoice {
     Never,
 }
 
+impl clap::ValueEnum for ColorChoice {
+    fn value_variants<'a>() -> &'a [Self] {
+        &[Self::Auto, Self::Always, Self::Never]
+    }
+
+    fn to_possible_value(&self) -> Option<clap::builder::PossibleValue> {
+        Some(match self {
+            Self::Auto => clap::builder::PossibleValue::new("auto").help("Enable ANSI color automatically on interactive terminals unless disabled by environment"),
+            Self::Always => clap::builder::PossibleValue::new("always").help("Always emit ANSI color for human-readable output (still forced off for JSON output)"),
+            Self::Never => clap::builder::PossibleValue::new("never").help("Never emit ANSI color"),
+        })
+    }
+}
+
 /// A `--hash` value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HashArg {
     /// SHA-384.
     Sha384,
@@ -30,23 +42,54 @@ pub enum HashArg {
     Sha512,
 }
 
+impl clap::ValueEnum for HashArg {
+    fn value_variants<'a>() -> &'a [Self] {
+        &[Self::Sha384, Self::Sha512]
+    }
+
+    fn to_possible_value(&self) -> Option<clap::builder::PossibleValue> {
+        Some(match self {
+            Self::Sha384 => clap::builder::PossibleValue::new("sha384").help("SHA-384"),
+            Self::Sha512 => clap::builder::PossibleValue::new("sha512").help("SHA-512"),
+        })
+    }
+}
+
 /// A `--signer-backend` value selecting which signing backend to use.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignerBackendArg {
     /// Local software key (`--key-file`, `PQVCS_SIGNING_KEY`, or laptop key).
     Software,
     /// Native OS keychain lookup (`keychain://...` on macOS Keychain, Linux Secret Service, and Windows Credential Manager).
-    #[value(name = "os-keychain")]
     OsKeychain,
     /// Native PKCS#11 module loading (`pkcs11:...` via `cryptoki`, requires `--features pkcs11`) or optional external helper bridge (`PQVCS_PKCS11_HELPER`).
     Pkcs11,
     /// Native HTTPS cloud KMS signers (`awskms://...`, `gcpkms://...`, `azurekms://...`, `kms://...`; AWS KMS SigV4, GCP KMS, Azure Key Vault) or custom proxy/helper bridges (`PQVCS_KMS_ENDPOINT` / `PQVCS_KMS_HELPER`; native HTTPS and `PQVCS_KMS_ENDPOINT` require `--features https-transport`).
-    #[value(name = "cloud-kms")]
     CloudKms,
 }
 
+impl clap::ValueEnum for SignerBackendArg {
+    fn value_variants<'a>() -> &'a [Self] {
+        &[
+            Self::Software,
+            Self::OsKeychain,
+            Self::Pkcs11,
+            Self::CloudKms,
+        ]
+    }
+
+    fn to_possible_value(&self) -> Option<clap::builder::PossibleValue> {
+        Some(match self {
+            Self::Software => clap::builder::PossibleValue::new("software").help("Local software key (`--key-file`, `PQVCS_SIGNING_KEY`, or laptop key)"),
+            Self::OsKeychain => clap::builder::PossibleValue::new("os-keychain").help("Native OS keychain lookup (`keychain://...` on macOS Keychain, Linux Secret Service, and Windows Credential Manager)"),
+            Self::Pkcs11 => clap::builder::PossibleValue::new("pkcs11").help("Native PKCS#11 module loading (`pkcs11:...` via `cryptoki`, requires `--features pkcs11`) or optional external helper bridge (`PQVCS_PKCS11_HELPER`)"),
+            Self::CloudKms => clap::builder::PossibleValue::new("cloud-kms").help("Native HTTPS cloud KMS signers (`awskms://...`, `gcpkms://...`, `azurekms://...`, `kms://...`; AWS KMS SigV4, GCP KMS, Azure Key Vault) or custom proxy/helper bridges (`PQVCS_KMS_ENDPOINT` / `PQVCS_KMS_HELPER`; native HTTPS and `PQVCS_KMS_ENDPOINT` require `--features https-transport`)"),
+        })
+    }
+}
+
 /// A `--profile` value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProfileArg {
     /// Composite ML-DSA-87 + ECDSA P-384.
     Default,
@@ -54,8 +97,22 @@ pub enum ProfileArg {
     Strict,
 }
 
+impl clap::ValueEnum for ProfileArg {
+    fn value_variants<'a>() -> &'a [Self] {
+        &[Self::Default, Self::Strict]
+    }
+
+    fn to_possible_value(&self) -> Option<clap::builder::PossibleValue> {
+        Some(match self {
+            Self::Default => clap::builder::PossibleValue::new("default")
+                .help("Composite ML-DSA-87 + ECDSA P-384"),
+            Self::Strict => clap::builder::PossibleValue::new("strict").help("ML-DSA-87 only"),
+        })
+    }
+}
+
 /// Signature format emitted by `pqvcs-sign git-signer`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GitSignFormat {
     /// Post-quantum `.pqsig` armored in a PGP block (`gpg.program` mode).
     Pq,
@@ -63,6 +120,20 @@ pub enum GitSignFormat {
     Ssh,
     /// Dual mode: emit OpenSSH `SSHSIG` v1 for Git/forge verification plus a companion `.pqsig` file.
     Dual,
+}
+
+impl clap::ValueEnum for GitSignFormat {
+    fn value_variants<'a>() -> &'a [Self] {
+        &[Self::Pq, Self::Ssh, Self::Dual]
+    }
+
+    fn to_possible_value(&self) -> Option<clap::builder::PossibleValue> {
+        Some(match self {
+            Self::Pq => clap::builder::PossibleValue::new("pq").help("Post-quantum `.pqsig` armored in a PGP block (`gpg.program` mode)"),
+            Self::Ssh => clap::builder::PossibleValue::new("ssh").help("Forge-compatible OpenSSH `SSHSIG` v1 (`gpg.ssh.program` mode)"),
+            Self::Dual => clap::builder::PossibleValue::new("dual").help("Dual mode: emit OpenSSH `SSHSIG` v1 for Git/forge verification plus a companion `.pqsig` file"),
+        })
+    }
 }
 
 /// Parsed 48-byte `Key_ID` value from a 96-character hexadecimal CLI argument.

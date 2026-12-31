@@ -556,57 +556,14 @@ def extract_pqvcs_sign_surface(sign_src_dir: Path) -> tuple[list[str], list[str]
     if cli_rs is None:
         raise ValueError(f"could not locate pqvcs-sign CLI source under {sign_src_dir.as_posix()}")
 
-    stripped_sources: list[str] = [strip_rust_comments(cli_rs.read_text(encoding="utf-8"))]
-    for rs_file in sorted(sign_src_dir.glob("*.rs")):
-        if rs_file.resolve() != cli_rs.resolve():
-            stripped_sources.append(strip_rust_comments(rs_file.read_text(encoding="utf-8")))
-    try:
-        top_variants = extract_enum_variants(stripped_sources[0], "Command", already_stripped=True)
-    except ValueError:
+    _, commands, global_longs, global_shorts = load_clap_cli_schema_details(
+        (cli_rs,), (sign_src_dir,)
+    )
+    if not commands:
         schema_dir = sign_src_dir.parent.parent / "pqvcs-sign-cli-schema" / "src"
         if schema_dir.is_dir() and schema_dir.resolve() != sign_src_dir.resolve():
             return extract_pqvcs_sign_surface(schema_dir)
-        raise
-
-    struct_index: dict[str, list[tuple[str, int]]] = {}
-    enum_index: dict[str, tuple[str, int]] = {}
-    for stripped in stripped_sources:
-        for match in STRUCT_DECL_RE.finditer(stripped):
-            struct_index.setdefault(match.group(1), []).append((stripped, match.end()))
-        for match in ENUM_DECL_RE.finditer(stripped):
-            enum_index.setdefault(match.group(1), (stripped, match.end()))
-
-    global_longs: list[str] = []
-    global_shorts: list[str] = []
-    for struct_name in ("GlobalArgs", "Cli"):
-        lflags, sflags, _ = _extract_clap_struct_flags(struct_index, struct_name)
-        global_longs.extend(f for f in lflags if f not in global_longs)
-        global_shorts.extend(f for f in sflags if f not in global_shorts)
-
-    command_flags: dict[str, tuple[list[str], list[str]]] = {}
-    for variant in top_variants:
-        if variant.hidden:
-            continue
-        lflags: list[str] = []
-        sflags: list[str] = []
-        sub_enum: str | None = None
-        if variant.payload_type:
-            lflags, sflags, sub_enum = _extract_clap_struct_flags(
-                struct_index, variant.payload_type
-            )
-        command_flags[variant.name] = (lflags, sflags)
-        if sub_enum is not None:
-            sub_variants = _extract_enum_from_sources(enum_index, sub_enum) or []
-            for sv in sub_variants:
-                if sv.hidden:
-                    continue
-                sub_l: list[str] = []
-                sub_s: list[str] = []
-                if sv.payload_type:
-                    sub_l, sub_s, _ = _extract_clap_struct_flags(struct_index, sv.payload_type)
-                command_flags[f"{variant.name} {sv.name}"] = (sub_l, sub_s)
-
-    return global_longs, global_shorts, command_flags
+    return build_sign_surface(commands, global_longs, global_shorts)
 
 
 def extract_onramp_documented_surface(

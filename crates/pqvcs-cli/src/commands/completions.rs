@@ -6,7 +6,6 @@
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use clap::{Args, ValueEnum};
 use clap_complete::env::{Bash, EnvCompleter, Fish, Powershell, Zsh};
 use clap_complete::{generate, Shell};
 use pqvcs_kernel::KernelError;
@@ -15,7 +14,7 @@ use super::RunContext;
 use crate::error::CliError;
 
 /// Shells supported by `ord completions`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompletionShell {
     /// GNU Bash completion script.
     Bash,
@@ -59,20 +58,17 @@ impl CompletionShell {
 }
 
 /// Arguments of `ord completions`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct CompletionsArgs {
     /// Target shell to generate completions for.
-    #[arg(value_enum, value_name = "SHELL")]
     pub shell: CompletionShell,
     /// Executable name to embed in generated completion scripts
     /// (defaults to the invoked binary name, e.g. `ord` or `ordinality`).
-    #[arg(long = "command-name", value_name = "NAME")]
     pub command_name: Option<String>,
     /// Emit a static-only completion script without dynamic repository queries.
-    #[arg(long = "static", conflicts_with = "dynamic")]
     pub static_script: bool,
     /// Emit a dynamic completion registration script that queries `ord` at tab-completion time (default).
-    #[arg(long, conflicts_with = "static_script")]
+    #[allow(dead_code)]
     pub dynamic: bool,
 }
 
@@ -135,5 +131,84 @@ pub fn completions(args: &CompletionsArgs, ctx: &RunContext) -> Result<(), CliEr
             source: e,
         }),
         _ => Ok(()),
+    }
+}
+impl clap::ValueEnum for CompletionShell {
+    fn value_variants<'a>() -> &'a [Self] {
+        &[Self::Bash, Self::Zsh, Self::Fish, Self::Powershell]
+    }
+
+    fn to_possible_value(&self) -> Option<clap::builder::PossibleValue> {
+        Some(match self {
+            Self::Bash => {
+                clap::builder::PossibleValue::new("bash").help("GNU Bash completion script")
+            }
+            Self::Zsh => clap::builder::PossibleValue::new("zsh").help("Zsh completion script"),
+            Self::Fish => {
+                clap::builder::PossibleValue::new("fish").help("Fish shell completion script")
+            }
+            Self::Powershell => {
+                clap::builder::PossibleValue::new("powershell").help("PowerShell completion script")
+            }
+        })
+    }
+}
+
+impl clap::Args for CompletionsArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::value_enum::<CompletionShell>("shell")
+                .value_name("SHELL")
+                .required(true)
+                .help("Target shell to generate completions for"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("command_name")
+                .long("command-name")
+                .value_name("NAME")
+                .help(
+                    "Executable name to embed in generated completion scripts (defaults to the invoked binary name, e.g. `ord` or `ordinality`)",
+                ),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("static_script")
+                .long("static")
+                .conflicts_with("dynamic")
+                .help("Emit a static-only completion script without dynamic repository queries"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("dynamic")
+                .long("dynamic")
+                .conflicts_with("static_script")
+                .help(
+                    "Emit a dynamic completion registration script that queries `ord` at tab-completion time (default)",
+                ),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for CompletionsArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            shell: pqvcs_cli_runtime::cli_args::take_req(matches, "shell")?,
+            command_name: pqvcs_cli_runtime::cli_args::take_opt(matches, "command_name")?,
+            static_script: pqvcs_cli_runtime::cli_args::take_flag(matches, "static_script"),
+            dynamic: pqvcs_cli_runtime::cli_args::take_flag(matches, "dynamic"),
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
     }
 }

@@ -178,6 +178,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_ci_scope_workflow_contracts",
         "test_preview_release",
         "test_release_distribution",
+        "test_sidecar_profiles",
         "test_workflow_cache_keys",
         "test_workflow_defender_shell",
     ),
@@ -187,6 +188,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_ci_scope_workflow_contracts",
         "test_preview_release",
         "test_release_distribution",
+        "test_sidecar_profiles",
         "test_workflow_cache_keys",
     ),
     "scripts/automation/github_api.py": (
@@ -343,6 +345,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/check-cli-docs-coverage.py": ("test_cli_docs_coverage",),
     "scripts/check_cli_docs_coverage.py": ("test_cli_docs_coverage",),
     "scripts/cli_docs_parity.py": ("test_cli_docs_coverage",),
+    "scripts/clap_manual_parser.py": ("test_cli_docs_coverage",),
     "scripts/cli_docs_drift.py": ("test_cli_docs_coverage", "test_cli_docs_drift", "test_cli_docs_guide_checks"),
     "scripts/cli_docs_guide_checks.py": ("test_cli_docs_coverage", "test_cli_docs_drift", "test_cli_docs_guide_checks"),
     "crates/pqvcs-cli/src/cli.rs": ("test_cli_docs_coverage", "test_cli_docs_drift"),
@@ -460,6 +463,9 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_stitch_snapshot",
         "test_windows_secondary_sharding",
     ),
+    "sidecars/ord-mcp/Cargo.toml": ("test_sidecar_profiles",),
+    "sidecars/ord-tui/Cargo.toml": ("test_sidecar_profiles",),
+    "sidecars/sentry-telemetry/Cargo.toml": ("test_sidecar_profiles",),
     "AGENTS.md": ("test_agent_navigation_hygiene", "test_stitch_snapshot"),
     "docs/agent-context/conventions.md": (
         "test_agent_navigation_hygiene",

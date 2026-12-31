@@ -58,11 +58,13 @@ import argparse
 import html as html_lib
 import importlib.util
 import json
+import os
 import re
 import shlex
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -1155,10 +1157,10 @@ def audit_try_cli_sandbox(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[s
                 if not isinstance(data.get("entries"), list):
                     errors.append(f"{label}: ord git mapping must emit data.entries list")
             elif key == "restore":
-                default_source = data.get("default_source")
-                if default_source is not None and default_source != "@-":
+                restore_from = data.get("from")
+                if restore_from is not None and restore_from != "@-":
                     errors.append(
-                        f"{label}: restore default_source must be '@-', got {default_source!r}"
+                        f"{label}: restore from must be '@-', got {restore_from!r}"
                     )
             elif key == "agent":
                 scopes = data.get("scope")
@@ -1321,9 +1323,12 @@ def _build_worker_bundle(site_dir: Path) -> tuple[Path | None, str, list[str]]:
     if not build_script.is_file():
         return None, "", ["missing site/build.mjs"]
 
+    env = dict(os.environ)
+    env["ORD_SKIP_STANDALONE_WRITE"] = "1"
     build_proc = subprocess.run(
         ["node", str(build_script)],
         cwd=str(site_dir.parent),
+        env=env,
         capture_output=True,
         text=True,
         check=False,
@@ -1540,6 +1545,15 @@ def audit_build_and_worker(
         "/workbench/Home.html",
         "/workbench/HowItWorks.html",
         "/workbench/TryIt.html",
+        "/workbench/workbench-core.css",
+        "/workbench/workbench-core.js",
+        "/workbench/chunks/pr-workbench.js",
+        "/workbench/chunks/view-agent-ops.js",
+        "/workbench/chunks/view-trust-hosted.js",
+        "/workbench/chunks/cli-drawer.js",
+        "/workbench/chunks/workbench-controls-cmds.js",
+        "/workbench/chunks/repo-fixtures-auth-v2.js",
+        "/workbench/chunks/repo-fixtures-core-sdk.js",
     ):
         if forbidden in packaged_assets or f'"{forbidden}":' in worker_source:
             errors.append(
@@ -1548,6 +1562,23 @@ def audit_build_and_worker(
         if (public_dir / forbidden.lstrip("/")).exists():
             errors.append(
                 f'site/dist/public: unexpected static asset file "{forbidden}"'
+            )
+    for unhashed_asset in (
+        "/assets/tokens.css",
+        "/assets/control-states.css",
+        "/assets/site.css",
+        "/assets/site.js",
+        "/assets/ordinality-icon.svg",
+        "/assets/ordinality-logo.png",
+        "/assets/social.jpg",
+    ):
+        if unhashed_asset in packaged_assets:
+            errors.append(
+                f'site/dist/worker.mjs: unhashed asset "{unhashed_asset}" must not be packaged as a 200 route'
+            )
+        if (public_dir / unhashed_asset.lstrip("/")).exists():
+            errors.append(
+                f'site/dist/public: unhashed asset "{unhashed_asset}" must not be emitted as a static file'
             )
 
     node_probe = """
@@ -1565,6 +1596,8 @@ globalThis.DecompressionStream = class CountingDecompressionStream extends Nativ
 
 const workerMod = await import(pathToFileURL(process.argv[1]).href);
 const worker = workerMod.default;
+const routes = workerMod.routes || {};
+const assetRedirects = workerMod.assetRedirects || {};
 const expectedSocialBytes = readFileSync(process.argv[2]);
 const { createLocalAssetsEnv } = await import(pathToFileURL(process.argv[3]).href);
 const assetsEnv = createLocalAssetsEnv(process.argv[4]);
@@ -1575,6 +1608,26 @@ const IMMUTABLE_CACHE = 'public, max-age=31536000, immutable';
 const EXPECTED_RP = 'strict-origin-when-cross-origin';
 const ISO_LASTMOD_RE = /^\\d{4}-\\d{2}-\\d{2}(?:T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2}))?$/;
 let statusFaq = null;
+const IMMUTABLE_CC = 'public, max-age=31536000, immutable';
+const REDIRECT_CC = 'public, max-age=3600';
+const FINGERPRINTED_RE = /\\.[0-9a-f]{16}\\.(?:css|js|svg|jpg|png)$/;
+
+function resolveFingerprinted(unhashedPath) {
+  if (Object.hasOwn(assetRedirects, unhashedPath)) {
+    return assetRedirects[unhashedPath];
+  }
+  const dot = unhashedPath.lastIndexOf('.');
+  const prefix = unhashedPath.slice(0, dot).replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');
+  const ext = unhashedPath.slice(dot).replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&');
+  const re = new RegExp(`^${prefix}\\.[0-9a-f]{16}${ext}$`);
+  return Object.keys(routes).find(r => re.test(r)) || null;
+}
+
+const routeKeys = Object.keys(routes);
+const fingerprintedRouteKeys = routeKeys.filter(r => FINGERPRINTED_RE.test(r));
+if (routeKeys.length !== 43 || fingerprintedRouteKeys.length !== 30) {
+  errors.push(`routes manifest: expected 43 total routes (30 fingerprinted static), got ${routeKeys.length} total (${fingerprintedRouteKeys.length} fingerprinted)`);
+}
 
 const EXPECTED_HSTS = 'max-age=31536000; includeSubDomains';
 const EXPECTED_PERMISSIONS_POLICY = 'camera=(), microphone=(), geolocation=(), payment=(), usb=()';
@@ -1596,7 +1649,6 @@ async function check(path, method = 'GET') {
     status: res.status,
     ct: res.headers.get('content-type') || '',
     cc: res.headers.get('cache-control') || '',
-    rp: res.headers.get('referrer-policy') || '',
     allow: res.headers.get('allow') || '',
     location: res.headers.get('location') || '',
     hsts: res.headers.get('strict-transport-security') || '',
@@ -1628,22 +1680,28 @@ function checkSecurityHeaders(r, label, isWorkbench = false) {
   if (r.xcto !== 'nosniff') {
     errors.push(`${label}: expected X-Content-Type-Options nosniff, got ${r.xcto}`);
   }
-  if (r.rp !== EXPECTED_RP) {
-    errors.push(`${label}: expected Referrer-Policy ${EXPECTED_RP}, got ${r.rp}`);
+  if (r.referrerPolicy !== EXPECTED_RP) {
+    errors.push(`${label}: expected Referrer-Policy ${EXPECTED_RP}, got ${r.referrerPolicy}`);
   }
 }
 
 let homeHtml = '';
-const social = await check('/assets/social.jpg', 'GET');
-if (social.status !== 200 || social.ct !== 'image/jpeg' || social.xcto !== 'nosniff') {
-  errors.push(`GET /assets/social.jpg: unexpected response ${social.status} ${social.ct}`);
-}
-checkSecurityHeaders(social, 'GET /assets/social.jpg', false);
-if (!social.bytes.equals(expectedSocialBytes)) {
-  errors.push('GET /assets/social.jpg: response bytes do not match site/social.jpg');
-}
-if (decompressCount !== 0) {
-  errors.push(`GET /assets/social.jpg: expected 0 gzip decompressions, got ${decompressCount}`);
+
+const socialPath = resolveFingerprinted('/assets/social.jpg');
+if (!socialPath || !Object.hasOwn(routes, socialPath)) {
+  errors.push('missing fingerprinted /assets/social.<hash>.jpg route');
+} else {
+  const social = await check(socialPath, 'GET');
+  if (social.status !== 200 || social.ct !== 'image/jpeg' || social.cc !== IMMUTABLE_CC) {
+    errors.push(`GET ${socialPath}: unexpected response ${social.status} ${social.ct} cc=${social.cc}`);
+  }
+  checkSecurityHeaders(social, `GET ${socialPath}`, false);
+  if (!social.bytes.equals(expectedSocialBytes)) {
+    errors.push(`GET ${socialPath}: response bytes do not match site/social.jpg`);
+  }
+  if (decompressCount !== 0) {
+    errors.push(`GET ${socialPath}: expected 0 gzip decompressions, got ${decompressCount}`);
+  }
 }
 function extractJsonLd(html) {
   return [...html.matchAll(/<script\\b[^>]*type=["']application\\/ld\\+json["'][^>]*>([\\s\\S]*?)<\\/script>/gi)].map(
@@ -1829,11 +1887,12 @@ for (const route of ['/', '/how-it-works/', '/try/', '/docs/', '/status/']) {
   }
 }
 
-const siteCssRes = await check('/assets/site.css', 'GET');
+const siteCssPath = resolveFingerprinted('/assets/site.css');
+const siteCssRes = await check(siteCssPath || '/assets/site.css', 'GET');
 if (siteCssRes.status !== 200) {
-  errors.push(`GET /assets/site.css: expected 200, got ${siteCssRes.status}`);
+  errors.push(`GET ${siteCssPath || '/assets/site.css'}: expected 200, got ${siteCssRes.status}`);
 } else if (/@import\\s+(?:url\\()?["'][^"']*control-states\\.css["']\\)?/.test(siteCssRes.text)) {
-  errors.push('GET /assets/site.css: must not @import control-states.css');
+  errors.push(`GET ${siteCssPath || '/assets/site.css'}: must not @import control-states.css`);
 }
 
 const wbRoot = await check('/workbench/', 'GET');
@@ -1941,9 +2000,37 @@ for (const [fromPath, expectedLocation] of expectedRedirects) {
   }
 }
 
-const assetsCss = await check('/assets/tokens.css', 'GET');
-if (assetsCss.status !== 200 || assetsCss.ct !== 'text/css; charset=utf-8' || assetsCss.xcto !== 'nosniff') {
-  errors.push(`GET /assets/tokens.css: unexpected response ${assetsCss.status} ${assetsCss.ct}`);
+const expectedAssetAliases = [
+  '/assets/tokens.css',
+  '/assets/control-states.css',
+  '/assets/site.css',
+  '/assets/site.js',
+  '/assets/ordinality-icon.svg',
+  '/assets/ordinality-logo.png',
+  '/assets/social.jpg',
+];
+for (const assetAlias of expectedAssetAliases) {
+  const fpTarget = assetRedirects[assetAlias];
+  if (!fpTarget || !FINGERPRINTED_RE.test(fpTarget) || !Object.hasOwn(routes, fpTarget)) {
+    errors.push(`assetRedirects[${assetAlias}]: missing or invalid fingerprinted target ${fpTarget}`);
+    continue;
+  }
+  for (const method of ['GET', 'HEAD']) {
+    const redir = await check(assetAlias, method);
+    if (redir.status !== 308 || redir.location !== fpTarget || redir.cc !== REDIRECT_CC || redir.xcto !== 'nosniff' || redir.bytes.length !== 0) {
+      errors.push(`${method} ${assetAlias}: expected 308 -> ${fpTarget} (${REDIRECT_CC}), got ${redir.status} -> ${redir.location} (${redir.cc})`);
+    }
+  }
+  const queryRedir = await check(`${assetAlias}?v=audit`, 'GET');
+  if (queryRedir.status !== 308 || queryRedir.location !== `${fpTarget}?v=audit` || queryRedir.cc !== REDIRECT_CC) {
+    errors.push(`GET ${assetAlias}?v=audit: expected 308 -> ${fpTarget}?v=audit, got ${queryRedir.status} -> ${queryRedir.location}`);
+  }
+}
+
+const tokensCssPath = resolveFingerprinted('/assets/tokens.css');
+const assetsCss = await check(tokensCssPath || '/assets/tokens.css', 'GET');
+if (assetsCss.status !== 200 || assetsCss.ct !== 'text/css; charset=utf-8' || assetsCss.xcto !== 'nosniff' || assetsCss.cc !== IMMUTABLE_CC) {
+  errors.push(`GET ${tokensCssPath}: unexpected response ${assetsCss.status} ${assetsCss.ct} cc=${assetsCss.cc}`);
 }
 checkSecurityHeaders(assetsCss, 'GET /assets/tokens.css', false);
 const wbStylesheets = wbRoot.text.match(/<link\\b[^>]*rel="stylesheet"[^>]*>/gi) || [];
@@ -1958,34 +2045,41 @@ if (wbRoot.text.includes('./tokens.css') || wbRoot.text.includes('./app.js')) {
   errors.push('GET /workbench/: must not reference unbundled raw prototype assets');
 }
 
-const unhashedAssets = [
-  ['/assets/social.jpg', 'image/jpeg'],
-  ['/assets/site.css', 'text/css; charset=utf-8'],
-  ['/assets/control-states.css', 'text/css; charset=utf-8'],
-  ['/assets/site.js', 'text/javascript; charset=utf-8'],
-  ['/workbench/workbench-core.css', 'text/css; charset=utf-8'],
-  ['/workbench/workbench-core.js', 'text/javascript; charset=utf-8'],
-  ['/workbench/chunks/pr-workbench.js', 'text/javascript; charset=utf-8'],
-  ['/workbench/chunks/view-agent-ops.js', 'text/javascript; charset=utf-8'],
-  ['/workbench/chunks/view-trust-hosted.js', 'text/javascript; charset=utf-8'],
-  ['/workbench/chunks/cli-drawer.js', 'text/javascript; charset=utf-8'],
-  ['/workbench/chunks/workbench-controls-cmds.js', 'text/javascript; charset=utf-8'],
-  ['/workbench/chunks/repo-fixtures-auth-v2.js', 'text/javascript; charset=utf-8'],
-  ['/workbench/chunks/repo-fixtures-core-sdk.js', 'text/javascript; charset=utf-8'],
+const wbCssPath = resolveFingerprinted('/workbench/workbench-core.css');
+const wbCss = await check(wbCssPath || '/workbench/workbench-core.css', 'GET');
+if (wbCss.status !== 200 || wbCss.ct !== 'text/css; charset=utf-8' || wbCss.cc !== IMMUTABLE_CC) {
+  errors.push(`GET ${wbCssPath}: unexpected response ${wbCss.status} ${wbCss.ct} cc=${wbCss.cc}`);
+}
+checkSecurityHeaders(wbCss, `GET ${wbCssPath}`, true);
+
+const wbJsPath = resolveFingerprinted('/workbench/workbench-core.js');
+const wbJs = await check(wbJsPath || '/workbench/workbench-core.js', 'GET');
+if (wbJs.status !== 200 || wbJs.ct !== 'text/javascript; charset=utf-8' || wbJs.cc !== IMMUTABLE_CC) {
+  errors.push(`GET ${wbJsPath}: unexpected response ${wbJs.status} ${wbJs.ct} cc=${wbJs.cc}`);
+}
+checkSecurityHeaders(wbJs, `GET ${wbJsPath}`, true);
+const wbJsText = wbJs.text;
+
+const workbenchChunkAliases = [
+  '/workbench/chunks/pr-workbench.js',
+  '/workbench/chunks/view-agent-ops.js',
+  '/workbench/chunks/view-trust-hosted.js',
+  '/workbench/chunks/cli-drawer.js',
+  '/workbench/chunks/workbench-controls-cmds.js',
+  '/workbench/chunks/repo-fixtures-auth-v2.js',
+  '/workbench/chunks/repo-fixtures-core-sdk.js'
 ];
-let wbJsText = '';
-for (const [assetPath, expectedCt] of unhashedAssets) {
-  const assetRes = await check(assetPath, 'GET');
-  if (assetRes.status !== 200 || assetRes.ct !== expectedCt) {
-    errors.push(`GET ${assetPath}: unexpected response ${assetRes.status} ${assetRes.ct}`);
+for (const chunk of workbenchChunkAliases) {
+  const chunkPath = resolveFingerprinted(chunk);
+  if (!chunkPath) {
+    errors.push(`missing fingerprinted route for ${chunk}`);
+    continue;
   }
-  if (assetRes.cc !== NO_CACHE) {
-    errors.push(`GET ${assetPath}: expected cache-control ${NO_CACHE}, got ${assetRes.cc}`);
+  const c = await check(chunkPath, 'GET');
+  if (c.status !== 200 || c.ct !== 'text/javascript; charset=utf-8' || c.cc !== IMMUTABLE_CC) {
+    errors.push(`GET ${chunkPath}: unexpected response ${c.status} ${c.ct} cc=${c.cc}`);
   }
-  checkSecurityHeaders(assetRes, `GET ${assetPath}`, isWorkbenchPath(assetPath));
-  if (assetPath === '/workbench/workbench-core.js') {
-    wbJsText = assetRes.text;
-  }
+  checkSecurityHeaders(c, `GET ${chunkPath}`, true);
 }
 
 const fingerprintedRefs = new Set([
@@ -2007,10 +2101,16 @@ for (const fpPath of fingerprintedRefs) {
   checkSecurityHeaders(fpRes, `GET ${fpPath}`, isWorkbenchPath(fpPath));
 }
 
-for (const excluded of ['/workbench/tokens.css', '/workbench/app.js']) {
+for (const excluded of [
+  '/workbench/tokens.css',
+  '/workbench/app.js',
+  '/workbench/workbench-core.css',
+  '/workbench/workbench-core.js',
+  ...workbenchChunkAliases
+]) {
   const ex = await check(excluded, 'GET');
-  if (ex.status !== 404) {
-    errors.push(`GET ${excluded}: expected 404 (excluded raw prototype asset), got ${ex.status}`);
+  if (ex.status !== 404 || ex.xRobotsTag !== 'noindex' || ex.cc !== 'no-store') {
+    errors.push(`GET ${excluded}: expected 404 (noindex, no-store), got ${ex.status} xRobotsTag=${ex.xRobotsTag} cc=${ex.cc}`);
   }
   checkSecurityHeaders(ex, `GET ${excluded}`, true);
 }
@@ -2130,11 +2230,12 @@ if (tryPage.text.includes('schema_version')) errors.push('GET /try/: contains le
 if (tryPage.text.includes('"result":')) errors.push('GET /try/: contains legacy top-level "result"');
 if (!tryPage.text.includes('"schema": "ordinality.cli.v1"')) errors.push('GET /try/: missing ordinality.cli.v1 initial JSON');
 
-const siteJs = await check('/assets/site.js', 'GET');
-if (siteJs.status !== 200) errors.push(`GET /assets/site.js: expected 200, got ${siteJs.status}`);
-if (siteJs.text.includes('__CLI_FIXTURES__')) errors.push('GET /assets/site.js: unexpanded __CLI_FIXTURES__ placeholder');
-if (siteJs.text.includes('schema_version')) errors.push('GET /assets/site.js: contains legacy schema_version');
-if (!siteJs.text.includes('"ordinality.cli.v1"')) errors.push('GET /assets/site.js: missing injected cli-fixtures.json payload');
+const siteJsPath = resolveFingerprinted('/assets/site.js');
+const siteJs = await check(siteJsPath || '/assets/site.js', 'GET');
+if (siteJs.status !== 200 || siteJs.cc !== IMMUTABLE_CC) errors.push(`GET ${siteJsPath}: expected 200 immutable, got ${siteJs.status} cc=${siteJs.cc}`);
+if (siteJs.text.includes('__CLI_FIXTURES__')) errors.push(`GET ${siteJsPath}: unexpanded __CLI_FIXTURES__ placeholder`);
+if (siteJs.text.includes('schema_version')) errors.push(`GET ${siteJsPath}: contains legacy schema_version`);
+if (!siteJs.text.includes('"ordinality.cli.v1"')) errors.push(`GET ${siteJsPath}: missing injected cli-fixtures.json payload`);
 
 const method405 = await check('/', 'POST');
 if (method405.status !== 405) errors.push(`POST /: expected 405, got ${method405.status}`);
@@ -2437,10 +2538,10 @@ def audit_cli_fixtures_and_scopes(site_dir: Path) -> list[str]:
     if restore_block is None:
         errors.append(f"{fixtures_source}: missing 'restore' fixture")
     else:
-        if re.search(r"""['"]?default_source['"]?\s*:\s*['"]HEAD['"]""", restore_block):
-            errors.append(f"{fixtures_source}: restore fixture sets default_source to 'HEAD' instead of '@-'")
-        if not re.search(r"""['"]?default_source['"]?\s*:\s*['"]@-['"]""", restore_block):
-            errors.append(f"{fixtures_source}: restore fixture missing default_source: '@-'")
+        if re.search(r"""['"]?from['"]?\s*:\s*['"]HEAD['"]""", restore_block):
+            errors.append(f"{fixtures_source}: restore fixture sets from to 'HEAD' instead of '@-'")
+        if not re.search(r"""['"]?from['"]?\s*:\s*['"]@-['"]""", restore_block):
+            errors.append(f"{fixtures_source}: restore fixture missing from: '@-'")
         if re.search(r"(?<!\[)<path>\.\.\.", restore_block, re.IGNORECASE):
             errors.append(f"{fixtures_source}: restore fixture marks <path>... required instead of optional [<PATH>...]")
         elif not re.search(r"\[<path>\.\.\.\]", restore_block, re.IGNORECASE):
@@ -2673,7 +2774,7 @@ def _extract_rust_brace_block(text: str, start_idx: int) -> str | None:
 def _parse_clap_struct_flags(
     rust_file: Path, struct_name: str, fixture_name: str
 ) -> tuple[set[str], list[str]]:
-    """Extract allowed CLI long/short flags from a clap `#[derive(..., Args)]` struct."""
+    """Extract allowed CLI long/short flags from a clap Args struct or manual `impl clap::Args`."""
     if not rust_file.is_file():
         return set(), [f"{rust_file}: missing Rust CLI source for fixture '{fixture_name}'"]
     text = rust_file.read_text(encoding="utf-8")
@@ -2716,6 +2817,33 @@ def _parse_clap_struct_flags(
                     flags.add(f"-{field_name[0]}")
 
     if len(flags) <= 2:
+        candidate_texts = [text]
+        sibling_cli_args = (
+            rust_file.parent / "cli_args.rs"
+            if rust_file.name == "mod.rs"
+            else rust_file.parent / rust_file.stem / "cli_args.rs"
+        )
+        if sibling_cli_args.is_file():
+            candidate_texts.append(sibling_cli_args.read_text(encoding="utf-8"))
+        impl_re = re.compile(rf"\bimpl\s+(?:clap::)?Args\s+for\s+{re.escape(struct_name)}\s*\{{")
+        for cand_text in candidate_texts:
+            impl_match = impl_re.search(cand_text)
+            if not impl_match:
+                continue
+            impl_body = _extract_rust_brace_block(cand_text, impl_match.end() - 1) or ""
+            for lm in re.finditer(r'\.long\s*\(\s*"([^"]+)"\s*\)', impl_body):
+                flags.add(f"--{lm.group(1)}")
+            for am in re.finditer(r'\.(?:visible_)?alias\s*\(\s*"([^"]+)"\s*\)', impl_body):
+                alias = am.group(1)
+                flags.add(alias if alias.startswith("-") else f"--{alias}")
+            for sm in re.finditer(r"\.short\s*\(\s*'([^'])'\s*\)", impl_body):
+                flags.add(f"-{sm.group(1)}")
+            for sam in re.finditer(r"\.(?:visible_)?short_alias\s*\(\s*'([^'])'\s*\)", impl_body):
+                flags.add(f"-{sam.group(1)}")
+            if len(flags) > 2:
+                break
+
+    if len(flags) <= 2:
         return set(), [
             f"{rust_file}: failed to parse clap flags from `{struct_name}` for fixture '{fixture_name}'"
         ]
@@ -2727,6 +2855,287 @@ _VALID_PARKED_REF_RE = re.compile(
 )
 _ORD_REF_TOKEN_RE = re.compile(r"refs/ord/[^\s'\",)\]]+")
 _LONG_FLAG_RE = re.compile(r"(?<![A-Za-z0-9_-])--[a-z][a-z0-9-]*\b")
+_SITE_JS_PROOF_CODE_RE = re.compile(r"""\bcode:\s*(?:"([^"]+)"|'([^']+)')""")
+
+
+def _extract_json_object_fields(
+    rust_block: str,
+    receiver: str = "obj",
+    *,
+    include_helper_calls: bool = False,
+) -> set[str]:
+    """Extract top-level JSON field names written on a specific JsonObject receiver."""
+    fields = set(
+        re.findall(
+            rf"\b{re.escape(receiver)}\.field_[a-z0-9_]+\(\s*\"([^\"]+)\"",
+            rust_block,
+        )
+    )
+    if include_helper_calls:
+        fields.update(
+            re.findall(
+                rf"\bwrite_[a-z0-9_]+_field\(\s*{re.escape(receiver)}\s*,\s*\"([^\"]+)\"",
+                rust_block,
+            )
+        )
+    return fields
+
+
+def _extract_rust_emitter_fields(
+    repo_root: Path,
+    fixture_name: str,
+    sources: tuple[tuple[str, str, str, bool, bool], ...],
+) -> tuple[set[str], list[str]]:
+    """Parse allowed top-level JSON `data` fields from Rust emitter functions.
+
+    Each source tuple is `(rel_path, start_pattern, receiver, include_helpers, match_all)`.
+    """
+    fields: set[str] = set()
+    errors: list[str] = []
+    for rel_path, start_pattern, receiver, include_helpers, match_all in sources:
+        rust_path = repo_root / rel_path
+        if not rust_path.is_file():
+            errors.append(f"{rust_path}: missing Rust CLI JSON emitter source for fixture '{fixture_name}'")
+            continue
+        text = rust_path.read_text(encoding="utf-8")
+        matches = list(re.finditer(start_pattern, text))
+        if not matches:
+            errors.append(
+                f"{rust_path}: could not locate JSON emitter block for fixture '{fixture_name}'"
+            )
+            continue
+        selected = matches if match_all else matches[:1]
+        extracted_here: set[str] = set()
+        for match in selected:
+            body = _extract_rust_brace_block(text, match.end() - 1)
+            if body is None:
+                errors.append(
+                    f"{rust_path}: unterminated JSON emitter block for fixture '{fixture_name}'"
+                )
+                continue
+            extracted_here.update(
+                _extract_json_object_fields(
+                    body,
+                    receiver=receiver,
+                    include_helper_calls=include_helpers,
+                )
+            )
+        if not extracted_here:
+            errors.append(
+                f"{rust_path}: extracted zero JSON fields for fixture '{fixture_name}'"
+            )
+        fields.update(extracted_here)
+    return fields, errors
+
+
+_FIXTURE_RUST_FIELD_SPECS: dict[str, tuple[tuple[str, str, str, bool, bool], ...]] = {
+    "init": (
+        (
+            "crates/pqvcs-cli-mutate/src/commands/init.rs",
+            r'json::success_stream\(\s*"init"[^{]*\{',
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "init-no-git": (
+        (
+            "crates/pqvcs-cli-mutate/src/commands/init.rs",
+            r'json::success_stream\(\s*"init"[^{]*\{',
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "status": (
+        (
+            "crates/pqvcs-cli-inspect/src/commands/status/status_json.rs",
+            r"fn\s+write_status_data\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "save": (
+        (
+            "crates/pqvcs-cli-proof/src/commands/save/format.rs",
+            r"fn\s+format_save_json\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "restore": (
+        (
+            "crates/pqvcs-cli-mutate/src/commands/restore.rs",
+            r'json::success_stream\(\s*"restore"[^{]*\{',
+            "obj",
+            False,
+            True,
+        ),
+        (
+            "crates/pqvcs-cli-engine/src/commands/dry_run.rs",
+            r"fn\s+write_wc_diff_fields\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "log": (
+        (
+            "crates/pqvcs-cli-inspect/src/commands/log/json_output.rs",
+            r"fn\s+render_revisions_json\b[^{]*\{",
+            "data",
+            False,
+            False,
+        ),
+    ),
+    "who": (
+        (
+            "crates/pqvcs-cli-inspect/src/commands/who.rs",
+            r"fn\s+path_report_json\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "verify": (
+        (
+            "crates/pqvcs-cli-inspect/src/commands/verify_output.rs",
+            r"fn\s+write_summary_fields\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "agent-list": (
+        (
+            "crates/pqvcs-cli-agent/src/commands/agent.rs",
+            r'json::print_success_stream\(\s*ctx\s*,\s*"agent list"[^{]*\{',
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "agent-show": (
+        (
+            "crates/pqvcs-cli-agent/src/commands/agent.rs",
+            r'json::print_success_stream\(\s*ctx\s*,\s*"agent show"[^{]*\{',
+            "obj",
+            False,
+            False,
+        ),
+        (
+            "crates/pqvcs-cli-agent/src/commands/agent.rs",
+            r"fn\s+write_run_summary_fields\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+        (
+            "crates/pqvcs-cli-agent/src/commands/agent/metadata.rs",
+            r"fn\s+write_metadata_json\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+        (
+            "crates/pqvcs-cli-engine/src/commands/agent_scope.rs",
+            r"fn\s+write_scope_json\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+        (
+            "crates/pqvcs-cli-agent/src/commands/agent/checkpoint.rs",
+            r"fn\s+write_checkpoints_json\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "undo": (
+        (
+            "crates/pqvcs-cli-engine/src/commands/undo_engine.rs",
+            r"fn\s+render_plan_json\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "resolve": (
+        (
+            "crates/pqvcs-cli-mutate/src/commands/resolve/json_output.rs",
+            r"fn\s+format_list_json\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "proof-warrant": (
+        (
+            "crates/pqvcs-cli-proof/src/commands/proof_output/mod.rs",
+            r"fn\s+format_warrant_created\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "proof-create": (
+        (
+            "crates/pqvcs-cli-proof/src/commands/proof_output/mod.rs",
+            r"fn\s+format_create_accepted\b[\s\S]*?let\s+write_fields\s*=\s*\|obj[^|]*\|\s*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "proof-verify": (
+        (
+            "crates/pqvcs-cli-proof/src/commands/proof_output/mod.rs",
+            r"fn\s+format_verify_accepted_styled\b[\s\S]*?let\s+write_fields\s*=\s*\|obj[^|]*\|\s*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "proof-show": (
+        (
+            "crates/pqvcs-cli-proof/src/commands/proof_show.rs",
+            r"fn\s+write_projection_json\b[^{]*\{",
+            "w",
+            True,
+            False,
+        ),
+    ),
+    "git-colocate": (
+        (
+            "crates/pqvcs-cli-mutate/src/commands/git/json_output.rs",
+            r"fn\s+format_colocate_json\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "git-sync": (
+        (
+            "crates/pqvcs-cli-mutate/src/commands/git/json_output.rs",
+            r"fn\s+format_sync_json\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "git-mapping": (
+        (
+            "crates/pqvcs-cli-mutate/src/commands/git/json_output.rs",
+            r"fn\s+print_mapping_json\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
+}
 
 
 def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[str]:
@@ -2841,6 +3250,31 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
             valid_config_keys = set(re.findall(r'Self::\w+\s*=>\s*"([^"]+)"', as_str_body))
             if not valid_config_keys:
                 errors.append(f"{as_str_source}: extracted zero config keys from `ConfigKey::as_str`")
+
+    refusal_rs = repo_root / "crates/pqvcs-wire-proofs/src/change_proof/refusal.rs"
+    valid_refusal_codes: set[str] = set()
+    if not refusal_rs.is_file():
+        errors.append(f"{refusal_rs}: missing Rust proof refusal source for site/site.js")
+    else:
+        refusal_text = refusal_rs.read_text(encoding="utf-8")
+        refusal_match = re.search(
+            r"pub\s+const\s+fn\s+as_str\s*\(\s*self\s*\)\s*->\s*&'static\s+str\s*\{",
+            refusal_text,
+        )
+        if not refusal_match:
+            errors.append(f"{refusal_rs}: could not parse `RefusalCode::as_str` for site/site.js")
+        else:
+            refusal_body = _extract_rust_brace_block(refusal_text, refusal_match.end() - 1) or ""
+            valid_refusal_codes = set(re.findall(r'Self::\w+\s*=>\s*"([^"]+)"', refusal_body))
+            if not valid_refusal_codes:
+                errors.append(f"{refusal_rs}: extracted zero refusal codes from `RefusalCode::as_str`")
+
+    expected_fixture_fields: dict[str, set[str]] = {}
+    for fx_name, fx_sources in _FIXTURE_RUST_FIELD_SPECS.items():
+        fx_fields, fx_errs = _extract_rust_emitter_fields(repo_root, fx_name, fx_sources)
+        errors.extend(fx_errs)
+        if fx_fields:
+            expected_fixture_fields[fx_name] = fx_fields
 
     version_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/version.rs"
     expected_version_fields: set[str] = set()
@@ -3009,15 +3443,15 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
                         f"(not in {struct_name})"
                     )
 
-    # 7. Validate restore default_source against RestoreArgs.
+    # 7. Validate restore `from` against RestoreArgs.
     restore_fx = fixtures.get("restore")
     if restore_default and isinstance(restore_fx, dict) and isinstance(restore_fx.get("json"), dict):
         restore_data = restore_fx["json"].get("data")
         if isinstance(restore_data, dict):
-            actual_default = restore_data.get("default_source")
-            if actual_default != restore_default:
+            actual_from = restore_data.get("from")
+            if actual_from != restore_default:
                 errors.append(
-                    f"site/site.js: fixture 'restore' default_source={actual_default!r}, "
+                    f"site/site.js: fixture 'restore' from={actual_from!r}, "
                     f"expected {restore_default!r}"
                 )
 
@@ -3053,6 +3487,33 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
             if extra:
                 errors.append(
                     f"site/site.js: fixture 'version' has fabricated fields not in version.rs: {', '.join(extra)}"
+                )
+
+    # 10. Validate fixture `data` keys against Rust CLI `--json` emitters.
+    for cmd, allowed_fields in expected_fixture_fields.items():
+        fx = fixtures.get(cmd)
+        if not isinstance(fx, dict):
+            continue
+        fx_json = fx.get("json")
+        if not isinstance(fx_json, dict) or not isinstance(fx_json.get("data"), dict):
+            continue
+        for key in fx_json["data"]:
+            if key not in allowed_fields:
+                errors.append(
+                    f"site/cli-fixtures.json: fixture '{cmd}' data key {key!r} "
+                    "not emitted by Rust CLI --json handler"
+                )
+
+    # 11. Validate proof refusal codes in site/site.js against RefusalCode::as_str.
+    if valid_refusal_codes:
+        allowed_codes = valid_refusal_codes | {"OK"}
+        site_js_text = site_js_path.read_text(encoding="utf-8")
+        for match in _SITE_JS_PROOF_CODE_RE.finditer(site_js_text):
+            code = match.group(1) or match.group(2)
+            if code not in allowed_codes:
+                errors.append(
+                    f"site/site.js: unknown proof refusal code {code!r} "
+                    "(not in RefusalCode::as_str or 'OK')"
                 )
 
     return errors
@@ -3185,6 +3646,124 @@ def audit_external_links(
     return errors
 
 
+def _extract_element_text_by_id(html_text: str, element_id: str) -> str | None:
+    pattern = re.compile(
+        rf'<(?P<tag>[a-z0-9-]+)\b[^>]*\bid=["\']{re.escape(element_id)}["\'][^>]*>(?P<body>[\s\S]*?)</(?P=tag)>',
+        re.IGNORECASE,
+    )
+    match = pattern.search(html_text)
+    if not match:
+        return None
+    return html_lib.unescape(re.sub(r"<[^>]+>", "", match.group("body"))).strip()
+
+
+def audit_standalone_prototypes(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[str]:
+    errors: list[str] = []
+    proto_dir = site_dir.parent / "docs" / "prototypes"
+    if not proto_dir.is_dir():
+        if site_dir.resolve() == SITE_DIR.resolve():
+            return ["missing docs/prototypes directory for standalone prototype audit"]
+        return []
+
+    build_script = site_dir / "build.mjs"
+    if not build_script.is_file():
+        return ["missing site/build.mjs"]
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_out = Path(tmpdir)
+        env = dict(os.environ)
+        env["ORD_STANDALONE_OUT_DIR"] = str(tmp_out)
+        env["ORD_SKIP_WORKER_WRITE"] = "1"
+        proc = subprocess.run(
+            ["node", str(build_script)],
+            cwd=str(site_dir.parent),
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout).strip()
+            return [f"standalone prototype build failed (exit {proc.returncode}): {detail}"]
+
+        for file_name in ("HowItWorks.html", "TryIt.html"):
+            expected_path = tmp_out / file_name
+            committed_path = proto_dir / file_name
+            if not expected_path.is_file():
+                errors.append(f"site/build.mjs did not generate standalone {file_name}")
+                continue
+            if not committed_path.is_file():
+                errors.append(f"missing committed docs/prototypes/{file_name}")
+                continue
+            expected_text = expected_path.read_text(encoding="utf-8")
+            committed_text = committed_path.read_text(encoding="utf-8")
+            if committed_text != expected_text:
+                errors.append(
+                    f"docs/prototypes/{file_name}: out of sync with site/build.mjs standalone output (run `node site/build.mjs`)"
+                )
+
+            for bad_ref in ('href="/assets/', 'src="/assets/', 'href="/workbench/'):
+                if bad_ref in committed_text:
+                    errors.append(
+                        f"docs/prototypes/{file_name}: contains non-relative worker path {bad_ref!r}"
+                    )
+
+            if file_name == "TryIt.html":
+                lower = committed_text.lower()
+                for label, pattern in FORBIDDEN_TRY_PATTERNS:
+                    if pattern.search(committed_text):
+                        errors.append(f"docs/prototypes/TryIt.html: {label}")
+                if "homebrew" in lower and "numbered stable releases" not in lower:
+                    errors.append(
+                        "docs/prototypes/TryIt.html: Homebrew mention must be scoped to numbered stable releases"
+                    )
+                if "ghcr.io/ordinality-labs/ordinality:preview" not in lower:
+                    errors.append(
+                        "docs/prototypes/TryIt.html: missing GHCR evaluation container command"
+                    )
+                init_json_raw = _extract_element_text_by_id(committed_text, "cmd-json-output")
+                if not init_json_raw:
+                    errors.append("docs/prototypes/TryIt.html: missing initial #cmd-json-output payload")
+                else:
+                    try:
+                        init_payload = json.loads(init_json_raw)
+                    except json.JSONDecodeError as exc:
+                        errors.append(f"docs/prototypes/TryIt.html: invalid JSON in #cmd-json-output: {exc}")
+                    else:
+                        errors.extend(
+                            _validate_cli_v1_envelope(init_payload, "docs/prototypes/TryIt.html#cmd-json-output")
+                        )
+            elif file_name == "HowItWorks.html":
+                for required_marker in (
+                    "charts/Sales.tsx",
+                    "Tamper digest",
+                    "Scope mismatch",
+                    "Composite Hybrid",
+                    "ML-DSA-87 Strict",
+                ):
+                    if required_marker not in committed_text:
+                        errors.append(
+                            f"docs/prototypes/HowItWorks.html: missing required workflow control {required_marker!r}"
+                        )
+                proof_json_raw = _extract_element_text_by_id(committed_text, "wf-proof-json")
+                if not proof_json_raw:
+                    errors.append("docs/prototypes/HowItWorks.html: missing initial #wf-proof-json payload")
+                else:
+                    try:
+                        proof_payload = json.loads(proof_json_raw)
+                    except json.JSONDecodeError as exc:
+                        errors.append(
+                            f"docs/prototypes/HowItWorks.html: invalid JSON in #wf-proof-json: {exc}"
+                        )
+                    else:
+                        errors.extend(
+                            _validate_cli_v1_envelope(
+                                proof_payload, "docs/prototypes/HowItWorks.html#wf-proof-json"
+                            )
+                        )
+    return errors
+
+
 def extract_wire_proof_refusal_codes(repo_root: Path = REPO_ROOT) -> tuple[set[str], list[str]]:
     """Extract canonical wire proof refusal code strings from refusal.rs (`as_str`)."""
     refusal_rs = repo_root / "crates/pqvcs-wire-proofs/src/change_proof/refusal.rs"
@@ -3257,6 +3836,7 @@ def run_audit(
         checks["try_cli_sandbox"] = audit_try_cli_sandbox(site_dir, repo_root)
         checks["cli_sandbox_parity"] = audit_cli_sandbox_parity(site_dir, repo_root)
         checks["cli_fixtures_and_scopes"] = audit_cli_fixtures_and_scopes(site_dir)
+        checks["standalone_prototypes"] = audit_standalone_prototypes(site_dir, repo_root)
         checks["proof_refusal_codes"] = audit_proof_refusal_codes(site_dir, repo_root)
         checks["build_and_worker"] = audit_build_and_worker(site_dir)
         checks["metadata_and_social"] = audit_metadata_and_social(site_dir)

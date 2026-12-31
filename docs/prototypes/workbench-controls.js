@@ -618,13 +618,9 @@
     }
 
     function renderAll() {
-      renderWorkspaceSelector();
-      renderSparseStrip();
-      renderPatchShelf();
-      renderBisectBar();
-      if (global.OrdBranchesHistory && typeof global.OrdBranchesHistory.mountWorkingCopyControls === 'function') {
-        global.OrdBranchesHistory.mountWorkingCopyControls(host);
-      }
+      renderWorkspaceSelector(); renderSparseStrip(); renderPatchShelf(); renderBisectBar();
+      if (global.HOME_WORKBENCH_FIXTURES && typeof global.HOME_WORKBENCH_FIXTURES.mountLazyBranchesHistoryShell === 'function') global.HOME_WORKBENCH_FIXTURES.mountLazyBranchesHistoryShell(host);
+      else if (global.OrdBranchesHistory && typeof global.OrdBranchesHistory.mountWorkingCopyControls === 'function') global.OrdBranchesHistory.mountWorkingCopyControls(host);
     }
 
     function executeControlCommand(cleaned) {

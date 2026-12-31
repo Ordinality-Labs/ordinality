@@ -1,5 +1,6 @@
 //! Benchmark suite selection for `pqvcs-bench --suites`.
 
+use clap::builder::PossibleValue;
 use clap::ValueEnum;
 
 /// An individual benchmark suite supported by `pqvcs-bench`.
@@ -70,29 +71,56 @@ impl Suite {
 }
 
 /// CLI argument values accepted by `--suites`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SuiteArg {
     /// ActionLog signing, append, checkpoint, and full-log verification suite.
-    #[value(name = "action-log")]
     ActionLog,
     /// Large-file FastCDC chunking suite.
-    #[value(name = "chunking")]
     Chunking,
     /// Object-store read suite.
-    #[value(name = "read")]
     Read,
     /// Packfile creation and consolidation suite.
-    #[value(name = "packfile")]
     Packfile,
     /// Small-object `FsStoreBatch` suite.
-    #[value(name = "fs-batch")]
     FsBatch,
     /// Standalone CRC32C throughput and `FileLogStorage::open` scan suite.
-    #[value(name = "crc32c")]
     Crc32c,
     /// Run all six suites.
-    #[value(name = "all")]
     All,
+}
+
+impl ValueEnum for SuiteArg {
+    fn value_variants<'a>() -> &'a [Self] {
+        &[
+            Self::ActionLog,
+            Self::Chunking,
+            Self::Read,
+            Self::Packfile,
+            Self::FsBatch,
+            Self::Crc32c,
+            Self::All,
+        ]
+    }
+
+    fn to_possible_value(&self) -> Option<PossibleValue> {
+        Some(match self {
+            Self::ActionLog => PossibleValue::new("action-log")
+                .help("ActionLog signing, append, checkpoint, and full-log verification suite"),
+            Self::Chunking => {
+                PossibleValue::new("chunking").help("Large-file FastCDC chunking suite")
+            }
+            Self::Read => PossibleValue::new("read").help("Object-store read suite"),
+            Self::Packfile => {
+                PossibleValue::new("packfile").help("Packfile creation and consolidation suite")
+            }
+            Self::FsBatch => {
+                PossibleValue::new("fs-batch").help("Small-object `FsStoreBatch` suite")
+            }
+            Self::Crc32c => PossibleValue::new("crc32c")
+                .help("Standalone CRC32C throughput and `FileLogStorage::open` scan suite"),
+            Self::All => PossibleValue::new("all").help("Run all six suites"),
+        })
+    }
 }
 
 #[cfg(test)]

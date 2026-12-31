@@ -6,24 +6,83 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{Command as ClapCommand, Parser};
+use clap::builder::ValueParser;
+use clap::error::ErrorKind;
+use clap::{
+    Arg, ArgMatches, Args as ClapArgs, Command as ClapCommand, CommandFactory, FromArgMatches,
+    Parser,
+};
 use clap_complete::{generate, Shell};
 use clap_mangen::Man;
 
 const BIN_NAME: &str = "pqvcs-sign";
 
-#[derive(Debug, Parser)]
-#[command(
-    name = "pqvcs-sign-assets",
-    about = "Generate static shell completions and recursive man1 pages for pqvcs-sign"
-)]
+#[derive(Debug)]
 struct Args {
     /// Directory to write static shell completion scripts into.
-    #[arg(long = "completions-dir", value_name = "DIR")]
     completions_dir: Option<PathBuf>,
     /// Directory to write recursive Unix manual pages (`*.1`) into.
-    #[arg(long = "man-dir", value_name = "DIR")]
     man_dir: Option<PathBuf>,
+}
+
+impl CommandFactory for Args {
+    fn command() -> ClapCommand {
+        <Self as ClapArgs>::augment_args(
+            ClapCommand::new("pqvcs-sign-assets")
+                .about("Generate static shell completions and recursive man1 pages for pqvcs-sign"),
+        )
+    }
+
+    fn command_for_update() -> ClapCommand {
+        Self::command()
+    }
+}
+
+impl Parser for Args {}
+
+impl ClapArgs for Args {
+    fn augment_args(cmd: ClapCommand) -> ClapCommand {
+        cmd.arg(
+            Arg::new("completions_dir")
+                .long("completions-dir")
+                .value_name("DIR")
+                .value_parser(ValueParser::path_buf())
+                .help("Directory to write static shell completion scripts into"),
+        )
+        .arg(
+            Arg::new("man_dir")
+                .long("man-dir")
+                .value_name("DIR")
+                .value_parser(ValueParser::path_buf())
+                .help("Directory to write recursive Unix manual pages (`*.1`) into"),
+        )
+    }
+
+    fn augment_args_for_update(cmd: ClapCommand) -> ClapCommand {
+        Self::augment_args(cmd)
+    }
+}
+
+impl FromArgMatches for Args {
+    fn from_arg_matches(matches: &ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            completions_dir: matches
+                .try_remove_one::<PathBuf>("completions_dir")
+                .map_err(|err| clap::Error::raw(ErrorKind::ValueValidation, err.to_string()))?,
+            man_dir: matches
+                .try_remove_one::<PathBuf>("man_dir")
+                .map_err(|err| clap::Error::raw(ErrorKind::ValueValidation, err.to_string()))?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }
 
 fn generate_completions(out_dir: &Path) -> io::Result<()> {
