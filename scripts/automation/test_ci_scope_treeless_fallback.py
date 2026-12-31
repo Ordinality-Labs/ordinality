@@ -280,15 +280,19 @@ class CiScopeTreelessFallbackTest(CiScopeTestBase):
         from ci_scope_test_support import ROOT
         from scripts import ci_scope_graph, ci_scope_graph_cache
 
-        # 1. Sparse treeless clone of the real workspace matches full checkout fingerprint and graph outputs.
+        # 1. Sparse checkout of the real workspace matches full checkout fingerprint and graph outputs.
+        # Omit --filter=blob:none on the local ROOT clone because CI jobs like linux_automation run
+        # inside a shallow checkout without uploadpack.allowFilter, where --filter=blob:none hangs.
+        # True treeless (--filter=blob:none --no-local) behavior is exercised below against a remote
+        # with uploadpack.allowFilter=true.
         sparse_real = self.tmp_root / "sparse_real_workspace"
-        git(self.tmp_root, "clone", "--no-checkout", "--filter=blob:none", str(ROOT), str(sparse_real))
+        git(self.tmp_root, "clone", "--no-checkout", str(ROOT), str(sparse_real))
         git(sparse_real, "sparse-checkout", "init", "--no-cone")
         git(
             sparse_real, "sparse-checkout", "set", "--no-cone",
             "scripts/", "Cargo.toml", "crates/*/Cargo.toml", "crates/*/src/lib.rs", ".github/workflows/check.yml",
         )
-        git(sparse_real, "checkout")
+        git(sparse_real, "checkout", "HEAD")
 
         full_graph = ci_scope_graph.load_workspace_graph(ROOT)
         sparse_graph = ci_scope_graph.load_workspace_graph(sparse_real)
