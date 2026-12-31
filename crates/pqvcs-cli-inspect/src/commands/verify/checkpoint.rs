@@ -17,6 +17,18 @@ use crate::git::mapping::Mapping;
 use crate::git::validate;
 use crate::repo::Repo;
 
+/// Returns the verification error message when an operation violates the
+/// position-0 rule for `INIT` and `CHECKPOINT`.
+pub(super) fn root_position_error(t: u64, position: usize) -> &'static str {
+    if position != 0 && t == op_type::INIT {
+        "init must be the first operation, and only the first"
+    } else if position != 0 && t == op_type::CHECKPOINT {
+        "checkpoint must be the first operation, and only the first"
+    } else {
+        "init or checkpoint must be the first operation, and only the first"
+    }
+}
+
 /// Loads and validates the [`OpCheckpointState`] referenced by `ops[0]` when
 /// the operation log starts with `op_type::CHECKPOINT`.
 ///

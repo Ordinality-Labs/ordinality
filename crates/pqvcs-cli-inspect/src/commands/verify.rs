@@ -1107,7 +1107,7 @@ fn shape(op: &Op, position: usize) -> Result<(), String> {
         _ => return Err(format!("unknown operation type {t}")),
     };
     if (position == 0) != matches!(t, op_type::INIT | op_type::CHECKPOINT) {
-        return Err("init or checkpoint must be the first operation, and only the first".into());
+        return Err(checkpoint::root_position_error(t, position).into());
     }
     if rec.inputs.len() != inputs {
         return Err(format!("operation type {t} has the wrong number of inputs"));
