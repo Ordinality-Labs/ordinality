@@ -317,3 +317,78 @@ fn run_batch_with_scratch_panic_unwinds_cleanly_drops_initialized_slots_and_keep
         assert_eq!(follow_up, expected);
     }
 }
+
+#[test]
+fn lazy_worker_pool_spawns_on_demand_up_to_batch_len_minus_one_and_joins_on_drop() {
+    let kp = KeyPair::generate(Profile::Default).unwrap();
+    let alg = kp.alg();
+    let pk = ParsedVerifyKey::from_public_key(kp.public());
+
+    let payloads: Vec<Vec<u8>> = (0..6)
+        .map(|i| format!("lazy-spawn-payload-{i}").into_bytes())
+        .collect();
+    let sigs: Vec<Vec<u8>> = payloads
+        .iter()
+        .map(|p| kp.sign(p).unwrap().bytes().to_vec())
+        .collect();
+    let tasks: Vec<VerifyTask<'_>> = payloads
+        .iter()
+        .zip(sigs.iter())
+        .map(|(p, s)| VerifyTask::new(&pk, p, alg, s))
+        .collect();
+
+    // Verify lazy ramp-up via verify_batch: 0 on construction, 0 for <= 1 task,
+    // then at most (batch.len - 1).min(max_bg_workers) as batch size grows.
+    {
+        let pool = VerifyWorkerPool::new(4);
+        let max_bg = pool.worker_count().saturating_sub(1);
+        assert_eq!(
+            pool.spawned_worker_count(),
+            0,
+            "new pool must not eagerly spawn background threads"
+        );
+
+        assert!(pool.verify_batch(&[]).is_empty());
+        assert_eq!(pool.spawned_worker_count(), 0);
+
+        assert_eq!(pool.verify_batch(&tasks[..1]), vec![Ok(())]);
+        assert_eq!(pool.spawned_worker_count(), 0);
+
+        assert_eq!(pool.verify_batch(&tasks[..2]), vec![Ok(()), Ok(())]);
+        assert_eq!(
+            pool.spawned_worker_count(),
+            1usize.min(max_bg),
+            "2-item batch must spawn at most 1 background worker"
+        );
+
+        assert_eq!(pool.verify_batch(&tasks[..3]), vec![Ok(()), Ok(()), Ok(())]);
+        assert_eq!(
+            pool.spawned_worker_count(),
+            2usize.min(max_bg),
+            "3-item batch must spawn at most 2 background workers"
+        );
+
+        let all_res = pool.verify_batch(&tasks);
+        assert_eq!(all_res, vec![Ok(()); tasks.len()]);
+        assert_eq!(
+            pool.spawned_worker_count(),
+            (tasks.len() - 1).min(max_bg),
+            "large batch must cap spawned workers at max_bg_workers"
+        );
+        // `pool` drops here and must cleanly shut down and join all spawned threads.
+    }
+
+    // Also confirm run_batch_with_scratch spawns lazily up to (batch.len - 1).min(max_bg).
+    {
+        let pool = VerifyWorkerPool::new(4);
+        let max_bg = pool.worker_count().saturating_sub(1);
+        assert_eq!(pool.spawned_worker_count(), 0);
+
+        let out = pool.run_batch_with_scratch(&[10usize, 20usize], |&v, scratch| {
+            assert!(scratch.is_ok());
+            v * 2
+        });
+        assert_eq!(out, vec![20, 40]);
+        assert_eq!(pool.spawned_worker_count(), 1usize.min(max_bg));
+    }
+}
