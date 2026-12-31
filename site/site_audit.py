@@ -394,6 +394,32 @@ def audit_mobile_css(site_dir: Path) -> list[str]:
         if re.search(r"\boverflow-wrap\s*:\s*anywhere\b", avail_decls):
             errors.append("site/site.css: .availability :is(th, td) must use overflow-wrap: break-word instead of anywhere")
 
+    avail_link_match = re.search(r"\.availability\s+td\s+a\s*\{([^}]*)\}", cleaned)
+    if not avail_link_match:
+        errors.append("site/site.css: missing .availability td a rule")
+    else:
+        avail_link_decls = re.sub(r"\s+", " ", avail_link_match.group(1)).strip()
+        if not re.search(r"\bcolor\s*:\s*var\(--cobalt\)", avail_link_decls):
+            errors.append("site/site.css: .availability td a must set color: var(--cobalt)")
+        if not re.search(r"\btext-decoration\s*:\s*underline\b", avail_link_decls):
+            errors.append("site/site.css: .availability td a must set text-decoration: underline")
+
+    avail_link_hover_match = re.search(r"\.availability\s+td\s+a:hover\s*\{([^}]*)\}", cleaned)
+    if not avail_link_hover_match:
+        errors.append("site/site.css: missing .availability td a:hover rule")
+    else:
+        avail_hover_decls = re.sub(r"\s+", " ", avail_link_hover_match.group(1)).strip()
+        if not re.search(r"\bcolor\s*:\s*var\(--cobalt-hover\)", avail_hover_decls):
+            errors.append("site/site.css: .availability td a:hover must set color: var(--cobalt-hover)")
+
+    avail_link_code_match = re.search(r"\.availability\s+td\s+a\s+code\s*\{([^}]*)\}", cleaned)
+    if not avail_link_code_match:
+        errors.append("site/site.css: missing .availability td a code rule")
+    else:
+        avail_code_decls = re.sub(r"\s+", " ", avail_link_code_match.group(1)).strip()
+        if not re.search(r"\bcolor\s*:\s*inherit\b", avail_code_decls):
+            errors.append("site/site.css: .availability td a code must set color: inherit")
+
     if mobile_38rem_body is None:
         errors.append("site/site.css: missing @media (max-width: 38rem) block")
     else:
