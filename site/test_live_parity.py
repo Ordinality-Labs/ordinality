@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import threading
 import unittest
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -19,10 +20,15 @@ import deploy_alert_issue
 SITE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SITE_DIR.parent
 LIVE_PARITY_SCRIPT = SITE_DIR / "live_parity.mjs"
+HANDLER_SCRIPT = SITE_DIR / "handler.mjs"
+ASSETS_SHIM_SCRIPT = SITE_DIR / "assets_shim.mjs"
 BUILD_SCRIPT = SITE_DIR / "build.mjs"
 WORKER_BUNDLE = SITE_DIR / "dist" / "worker.mjs"
 PUBLIC_DIR = SITE_DIR / "dist" / "public"
 DEPLOY_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "site-deploy.yml"
+
+EXPECTED_REFERRER_POLICY = "strict-origin-when-cross-origin"
+EXPECTED_CONTENT_TYPE_OPTIONS = "nosniff"
 
 REDIRECTS = {
     "/Home.html": "/workbench/#working-copy",
@@ -68,6 +74,25 @@ def _route_to_public_path(route: str) -> Path:
     return PUBLIC_DIR / normalized
 
 
+def _load_security_headers() -> dict[str, str]:
+    proc = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            "import { pathToFileURL } from 'node:url'; "
+            "const { SECURITY_HEADERS } = await import(pathToFileURL(process.argv[1]).href); "
+            "console.log(JSON.stringify(SECURITY_HEADERS));",
+            str(HANDLER_SCRIPT),
+        ],
+        cwd=str(REPO_ROOT),
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return json.loads(proc.stdout)
+
+
 def _load_worker_assets() -> tuple[dict[str, _AssetEntry], dict[str, str]]:
     subprocess.run(["node", str(BUILD_SCRIPT)], cwd=str(REPO_ROOT), check=True, capture_output=True)
     source = WORKER_BUNDLE.read_text(encoding="utf-8")
@@ -102,10 +127,14 @@ class _LocalWorkerServer:
         assets: dict[str, _AssetEntry],
         overrides: dict | None = None,
         asset_redirects: dict[str, str] | None = None,
+        security_headers: dict[str, str] | None = None,
     ) -> None:
         self.assets = assets
         self.overrides = overrides or {}
         self.redirects = {**REDIRECTS, **(asset_redirects or {})}
+        sec = security_headers or _load_security_headers()
+        self.x_content_type_options = sec["xContentTypeOptions"]
+        self.referrer_policy = sec["referrerPolicy"]
         self.request_counts: dict[str, int] = {}
         self._lock = threading.Lock()
         server_ref = self
@@ -149,8 +178,8 @@ class _LocalWorkerServer:
                     self.send_response(308)
                     self.send_header("Location", redirect_target)
                     self.send_header("Cache-Control", REDIRECT_CC)
-                    self.send_header("X-Content-Type-Options", "nosniff")
-                    self.send_header("Referrer-Policy", "no-referrer")
+                    self.send_header("X-Content-Type-Options", server_ref.x_content_type_options)
+                    self.send_header("Referrer-Policy", server_ref.referrer_policy)
                     self.end_headers()
                     return
 
@@ -160,16 +189,16 @@ class _LocalWorkerServer:
                         self.send_response(304)
                         self.send_header("ETag", asset.etag)
                         self.send_header("Cache-Control", asset.cache_control)
-                        self.send_header("X-Content-Type-Options", "nosniff")
-                        self.send_header("Referrer-Policy", "no-referrer")
+                        self.send_header("X-Content-Type-Options", server_ref.x_content_type_options)
+                        self.send_header("Referrer-Policy", server_ref.referrer_policy)
                         self.end_headers()
                         return
                     self.send_response(200)
                     self.send_header("Content-Type", asset.mime)
                     self.send_header("ETag", asset.etag)
                     self.send_header("Cache-Control", asset.cache_control)
-                    self.send_header("X-Content-Type-Options", "nosniff")
-                    self.send_header("Referrer-Policy", "no-referrer")
+                    self.send_header("X-Content-Type-Options", server_ref.x_content_type_options)
+                    self.send_header("Referrer-Policy", server_ref.referrer_policy)
                     self.end_headers()
                     self.wfile.write(asset.body)
                     return
@@ -179,8 +208,8 @@ class _LocalWorkerServer:
                 self.send_header("Content-Type", not_found.mime)
                 self.send_header("Cache-Control", NOT_FOUND_CC)
                 self.send_header("X-Robots-Tag", "noindex")
-                self.send_header("X-Content-Type-Options", "nosniff")
-                self.send_header("Referrer-Policy", "no-referrer")
+                self.send_header("X-Content-Type-Options", server_ref.x_content_type_options)
+                self.send_header("Referrer-Policy", server_ref.referrer_policy)
                 self.end_headers()
                 self.wfile.write(not_found.body)
 
@@ -198,10 +227,70 @@ class _LocalWorkerServer:
         self._thread.join(timeout=5)
 
 
+class _RealWorkerHttpServer:
+    """Local HTTP server backed by the real built site/dist/worker.mjs and site/assets_shim.mjs."""
+
+    _SERVER_SCRIPT = (
+        "import http from 'node:http'; import { pathToFileURL } from 'node:url';\n"
+        "const worker = (await import(pathToFileURL(process.argv[1]).href)).default;\n"
+        "const { createLocalAssetsEnv } = await import(pathToFileURL(process.argv[2]).href);\n"
+        "const assetsEnv = createLocalAssetsEnv(process.argv[3]);\n"
+        "const server = http.createServer(async (req, res) => {\n"
+        "  try {\n"
+        "    const url = `http://127.0.0.1:${server.address().port}${req.url || '/'}`;\n"
+        "    const headers = new Headers();\n"
+        "    for (const [k, v] of Object.entries(req.headers)) if (v !== undefined) headers.set(k, Array.isArray(v) ? v.join(', ') : v);\n"
+        "    const workerRes = await worker.fetch(new Request(url, { method: req.method || 'GET', headers }), assetsEnv);\n"
+        "    res.writeHead(workerRes.status, Object.fromEntries(workerRes.headers.entries()));\n"
+        "    res.end(req.method === 'HEAD' ? undefined : Buffer.from(await workerRes.arrayBuffer()));\n"
+        "  } catch (err) { res.writeHead(500); res.end(String(err)); }\n"
+        "});\n"
+        "server.listen(0, '127.0.0.1', () => process.stdout.write(`http://127.0.0.1:${server.address().port}\\n`));\n"
+    )
+
+    def __init__(self) -> None:
+        self._proc: subprocess.Popen[str] | None = None
+        self.origin = ""
+
+    def __enter__(self) -> _RealWorkerHttpServer:
+        self._proc = subprocess.Popen(
+            ["node", "--input-type=module", "-e", self._SERVER_SCRIPT, str(WORKER_BUNDLE), str(ASSETS_SHIM_SCRIPT), str(PUBLIC_DIR)],
+            cwd=str(REPO_ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        assert self._proc.stdout is not None
+        line = self._proc.stdout.readline().strip()
+        if not line.startswith("http://127.0.0.1:"):
+            stderr = self._proc.stderr.read() if self._proc.stderr else ""
+            self._proc.kill()
+            raise RuntimeError(f"Failed to start real worker HTTP server: stdout={line!r}, stderr={stderr!r}")
+        self.origin = line
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        if self._proc is not None:
+            self._proc.terminate()
+            try:
+                self._proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self._proc.kill()
+                self._proc.wait(timeout=5)
+            for stream in (self._proc.stdout, self._proc.stderr):
+                if stream:
+                    stream.close()
+            self._proc = None
+
+
 class LiveParityTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.assets, cls.asset_redirects = _load_worker_assets()
+        cls.security_headers = _load_security_headers()
+
+    def _default_security_headers(self) -> dict[str, str]:
+        return {
+            "X-Content-Type-Options": self.security_headers["xContentTypeOptions"],
+            "Referrer-Policy": self.security_headers["referrerPolicy"],
+        }
 
     def _run_parity(
         self,
@@ -230,6 +319,55 @@ class LiveParityTests(unittest.TestCase):
             cmd.extend(extra_args)
         env = {k: v for k, v in os.environ.items() if k != "GITHUB_STEP_SUMMARY"}
         return subprocess.run(cmd, cwd=str(REPO_ROOT), capture_output=True, text=True, env=env, check=False)
+
+    def test_full_parity_passes_against_real_built_worker(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            summary_path = Path(tmp) / "summary.md"
+            with _RealWorkerHttpServer() as server:
+                with urllib.request.urlopen(f"{server.origin}/", timeout=5) as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertEqual(resp.headers.get("Referrer-Policy"), EXPECTED_REFERRER_POLICY)
+                    self.assertEqual(resp.headers.get("X-Content-Type-Options"), EXPECTED_CONTENT_TYPE_OPTIONS)
+                proc = self._run_parity(server.origin, summary_path=summary_path)
+            self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
+            report = json.loads(proc.stdout)
+            self.assertTrue(report["passed"], report["failures"])
+            self.assertEqual(report["totalRoutes"], len(self.assets) - 1)
+            self.assertEqual(report["matchedRoutes"], report["totalRoutes"])
+            self.assertEqual(report["conditionalTotal"], report["totalRoutes"])
+            self.assertEqual(report["conditionalPassed"], report["totalRoutes"])
+            self.assertEqual(report["sitemapUrls"], 8)
+            self.assertEqual(report["expectedSitemapUrls"], 8)
+            self.assertTrue(report["sitemapOk"])
+            self.assertEqual(report["redirectsTotal"], 28)
+            self.assertEqual(report["redirectsPassed"], 28)
+            self.assertEqual(report["originRedirectsTotal"], 0)
+            self.assertTrue(report["headersOk"])
+            self.assertTrue(report["notFoundPassed"])
+            summary = summary_path.read_text(encoding="utf-8")
+            self.assertIn("Live Site Route Parity (PASS)", summary)
+
+    def test_www_origin_probing_gated_on_dns_and_flag(self) -> None:
+        node_script = (
+            "import assert from 'node:assert/strict'; import { pathToFileURL } from 'node:url';\n"
+            "const { parseArgs, resolveNonCanonicalOrigins } = await import(pathToFileURL(process.argv[1]).href);\n"
+            "assert.equal(parseArgs([]).checkWww, false); assert.equal(parseArgs(['--check-www']).checkWww, true);\n"
+            "const enotfound = async () => { const e = new Error('ENOTFOUND'); e.code = 'ENOTFOUND'; throw e; };\n"
+            "const resolved = async () => ({ address: '203.0.113.10', family: 4 });\n"
+            "const allOrigins = ['http://ordinality.dev', 'http://www.ordinality.dev', 'https://www.ordinality.dev'];\n"
+            "const skipped = await resolveNonCanonicalOrigins({ checkWww: false, lookup: enotfound });\n"
+            "assert.deepEqual(skipped.origins, ['http://ordinality.dev']);\n"
+            "assert.equal(skipped.warnings.length, 1); assert.match(skipped.warnings[0], /www\\.ordinality\\.dev.*ENOTFOUND.*--check-www/);\n"
+            "const forced = await resolveNonCanonicalOrigins({ checkWww: true, lookup: enotfound });\n"
+            "assert.deepEqual(forced.origins, allOrigins); assert.deepEqual(forced.warnings, []);\n"
+            "const auto = await resolveNonCanonicalOrigins({ checkWww: false, lookup: resolved });\n"
+            "assert.deepEqual(auto.origins, allOrigins); assert.deepEqual(auto.warnings, []);\n"
+        )
+        proc = subprocess.run(
+            ["node", "--input-type=module", "-e", node_script, str(LIVE_PARITY_SCRIPT)],
+            cwd=str(REPO_ROOT), capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
 
     def test_full_parity_passes_against_local_worker_mirror(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -350,8 +488,7 @@ class LiveParityTests(unittest.TestCase):
                     "Content-Type": immutable_asset.mime,
                     "ETag": immutable_asset.etag,
                     "Cache-Control": REVALIDATED_CC,
-                    "X-Content-Type-Options": "nosniff",
-                    "Referrer-Policy": "no-referrer",
+                    **self._default_security_headers(),
                 },
                 immutable_asset.body,
             ),
@@ -361,8 +498,7 @@ class LiveParityTests(unittest.TestCase):
                     "Content-Type": revalidated_asset.mime,
                     "ETag": revalidated_asset.etag,
                     "Cache-Control": "public, max-age=60",
-                    "X-Content-Type-Options": "nosniff",
-                    "Referrer-Policy": "no-referrer",
+                    **self._default_security_headers(),
                 },
                 revalidated_asset.body,
             ),
@@ -390,8 +526,7 @@ class LiveParityTests(unittest.TestCase):
                     "Content-Type": asset.mime,
                     "ETag": asset.etag,
                     "Cache-Control": asset.cache_control,
-                    "X-Content-Type-Options": "nosniff",
-                    "Referrer-Policy": "no-referrer",
+                    **self._default_security_headers(),
                 },
                 asset.body,
             )
@@ -417,8 +552,7 @@ class LiveParityTests(unittest.TestCase):
                 {
                     "Content-Type": not_found.mime,
                     "Cache-Control": "no-cache",
-                    "X-Content-Type-Options": "nosniff",
-                    "Referrer-Policy": "no-referrer",
+                    **self._default_security_headers(),
                 },
                 not_found.body,
             ),
@@ -442,8 +576,7 @@ class LiveParityTests(unittest.TestCase):
                 {
                     "Location": "/workbench/",
                     "Cache-Control": REDIRECT_CC,
-                    "X-Content-Type-Options": "nosniff",
-                    "Referrer-Policy": "no-referrer",
+                    **self._default_security_headers(),
                 },
                 b"",
             ),
@@ -452,8 +585,7 @@ class LiveParityTests(unittest.TestCase):
                 {
                     "Location": "/docs/",
                     "Cache-Control": "no-cache",
-                    "X-Content-Type-Options": "nosniff",
-                    "Referrer-Policy": "no-referrer",
+                    **self._default_security_headers(),
                 },
                 b"",
             ),
@@ -483,8 +615,7 @@ class LiveParityTests(unittest.TestCase):
                     {
                         "ETag": weak_etag,
                         "Cache-Control": asset.cache_control,
-                        "X-Content-Type-Options": "nosniff",
-                        "Referrer-Policy": "no-referrer",
+                        **self._default_security_headers(),
                     },
                     b"",
                 )
@@ -494,8 +625,7 @@ class LiveParityTests(unittest.TestCase):
                     "Content-Type": asset.mime,
                     "ETag": weak_etag,
                     "Cache-Control": asset.cache_control,
-                    "X-Content-Type-Options": "nosniff",
-                    "Referrer-Policy": "no-referrer",
+                    **self._default_security_headers(),
                 },
                 asset.body,
             )
