@@ -144,7 +144,6 @@ pqvcs-wire.workspace = true
 pqvcs-wire-proofs.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
-clap_mangen.workspace = true
 hex.workspace = true
 thiserror.workspace = true
 
