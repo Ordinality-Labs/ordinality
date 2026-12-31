@@ -15,7 +15,6 @@
 //!
 //! File formats in Ordinality are early preview drafts.
 use std::collections::BTreeMap;
-use std::path::Path;
 
 use crate::error::CliError;
 use crate::repo::bad;
@@ -26,18 +25,19 @@ mod diff;
 mod fix;
 mod io;
 mod layered;
+#[cfg(test)]
+mod rebase_tests;
 mod template;
 mod template_preset;
-use agent::{
-    merge_additive_deny, DEFAULT_AGENT_ON_SCOPE_VIOLATION_STR, DEFAULT_AGENT_REMOTE_ACTIONS_STR,
-    DEFAULT_AGENT_TTL_STR,
-};
 pub use agent::{
     normalize_scope_pattern, parse_agent_budget_limit, parse_agent_hours, parse_agent_pattern_list,
     validate_agent_name, validate_agent_pref_value, validate_agent_profile_name, AgentDuration,
     AgentProfileField, BlastRadiusBudget, RemoteActionsPolicy, ScopeViolationAction,
     AGENT_FINALIZATION_RESERVE_ENV, AGENT_MAX_BYTES_VAR, AGENT_MAX_FILES_VAR, AGENT_MAX_LINES_VAR,
     AGENT_MIN_DURATION_ENV, DEFAULT_AGENT_HOURS_STR, DEFAULT_AGENT_NAME, DEFAULT_AGENT_SCOPE,
+};
+use agent::{
+    DEFAULT_AGENT_ON_SCOPE_VIOLATION_STR, DEFAULT_AGENT_REMOTE_ACTIONS_STR, DEFAULT_AGENT_TTL_STR,
 };
 pub use diff::{
     parse_diff_context, parse_diff_layout, parse_diff_side_by_side_overflow, parse_diff_syntax,
@@ -234,6 +234,8 @@ pub enum PrefKey {
     MergeToolCmd,
     /// Whether automatic replay of cached conflict resolutions is enabled (`merge.reuse_resolutions`).
     MergeReuseResolutions,
+    /// Whether interactive rebase automatically reorders `fixup!`/`squash!` commits (`rebase.auto_squash`).
+    RebaseAutoSquash,
     /// Opt-in automatic `git lfs pull` after `ord switch` and `ord pull` (`git.auto_sync_lfs`).
     GitAutoSyncLfs,
     /// Opt-in automatic `git submodule update --init --recursive` after `ord switch` and `ord pull` (`git.auto_sync_submodules`).
@@ -358,6 +360,10 @@ impl PrefKey {
             "preference: automatically reuse cached conflict resolutions",
         ),
         (
+            "rebase.auto_squash",
+            "preference: automatically reorder fixup!/squash! commits in interactive rebase",
+        ),
+        (
             "git.auto_sync_lfs",
             "preference: opt-in automatic git lfs pull after switch/pull",
         ),
@@ -451,6 +457,7 @@ impl PrefKey {
             "merge.tool" => Ok(Self::MergeTool),
             "merge.tool_cmd" => Ok(Self::MergeToolCmd),
             "merge.reuse_resolutions" => Ok(Self::MergeReuseResolutions),
+            "rebase.auto_squash" => Ok(Self::RebaseAutoSquash),
             "git.auto_sync_lfs" => Ok(Self::GitAutoSyncLfs),
             "git.auto_sync_submodules" => Ok(Self::GitAutoSyncSubmodules),
             "log.default_revset" => Ok(Self::LogDefaultRevset),
@@ -531,6 +538,7 @@ impl PrefKey {
             Self::MergeTool => "merge.tool".to_owned(),
             Self::MergeToolCmd => "merge.tool_cmd".to_owned(),
             Self::MergeReuseResolutions => "merge.reuse_resolutions".to_owned(),
+            Self::RebaseAutoSquash => "rebase.auto_squash".to_owned(),
             Self::GitAutoSyncLfs => "git.auto_sync_lfs".to_owned(),
             Self::GitAutoSyncSubmodules => "git.auto_sync_submodules".to_owned(),
             Self::LogDefaultRevset => "log.default_revset".to_owned(),
@@ -573,7 +581,9 @@ impl PrefKey {
             Self::DiffSideBySideOverflow => Some(DEFAULT_DIFF_SIDE_BY_SIDE_OVERFLOW_STR),
             Self::DiffSyntax => Some(DEFAULT_DIFF_SYNTAX_STR),
             Self::MergeReuseResolutions => Some(DEFAULT_MERGE_REUSE_RESOLUTIONS_STR),
-            Self::GitAutoSyncLfs | Self::GitAutoSyncSubmodules => Some("false"),
+            Self::RebaseAutoSquash | Self::GitAutoSyncLfs | Self::GitAutoSyncSubmodules => {
+                Some("false")
+            }
             Self::LogDefaultRevset => Some(DEFAULT_LOG_REVSET),
             Self::AgentDefaultName => Some(DEFAULT_AGENT_NAME),
             Self::AgentDefaultHours => Some(DEFAULT_AGENT_HOURS_STR),
@@ -763,75 +773,6 @@ impl Preferences {
 pub struct LayeredPreferences {
     global: Preferences,
     local: Preferences,
-}
-
-impl LayeredPreferences {
-    /// Builds a layered view from preloaded global and local preferences.
-    pub fn from_layers(global: Preferences, local: Preferences) -> Self {
-        Self { global, local }
-    }
-
-    /// Loads global preferences and, if `repo_dir` is `Some`, repository-local
-    /// preferences from `<repo_dir>/preferences`. Missing files load as empty.
-    pub fn load(repo_dir: Option<&Path>) -> Result<Self, CliError> {
-        let global = match global_preferences_path() {
-            Ok(path) => read_preferences_if_exists(&path)?,
-            Err(_) => Preferences::new(),
-        };
-        let local = match repo_dir {
-            Some(dir) => read_preferences_if_exists(&local_preferences_path(dir))?,
-            None => Preferences::new(),
-        };
-        Ok(Self { global, local })
-    }
-
-    /// The user-global layer.
-    pub fn global(&self) -> &Preferences {
-        &self.global
-    }
-
-    /// The repository-local layer.
-    pub fn local(&self) -> &Preferences {
-        &self.local
-    }
-
-    /// Resolves `key` with precedence: Local > Global > Built-in Default.
-    ///
-    /// Additive deny-path keys (`agent.deny_paths` and
-    /// `agent.profile.<name>.deny_paths`) merge global and local values
-    /// additively with [`PrefScope::Merged`] when both layers define the key.
-    pub fn effective_get(&self, key: &PrefKey) -> Option<(String, PrefScope)> {
-        if key.is_additive_deny() {
-            return match (self.global.get(key), self.local.get(key)) {
-                (Some(global), Some(local)) => {
-                    Some((merge_additive_deny(key, global, local), PrefScope::Merged))
-                }
-                (None, Some(local)) => Some((local.to_owned(), PrefScope::Local)),
-                (Some(global), None) => Some((global.to_owned(), PrefScope::Global)),
-                (None, None) => None,
-            };
-        }
-        if let Some(value) = self.local.get(key) {
-            return Some((value.to_owned(), PrefScope::Local));
-        }
-        if let Some(value) = self.global.get(key) {
-            return Some((value.to_owned(), PrefScope::Global));
-        }
-        key.builtin_default()
-            .map(|default| (default.to_owned(), PrefScope::Default))
-    }
-
-    /// Resolves `key` from explicit layers only (Local > Global), ignoring
-    /// built-in defaults.
-    pub fn configured_get(&self, key: &PrefKey) -> Option<(&str, PrefScope)> {
-        if let Some(value) = self.local.get(key) {
-            return Some((value, PrefScope::Local));
-        }
-        if let Some(value) = self.global.get(key) {
-            return Some((value, PrefScope::Global));
-        }
-        None
-    }
 }
 
 /// Splits a command alias value into `ord` argument tokens without invoking a
