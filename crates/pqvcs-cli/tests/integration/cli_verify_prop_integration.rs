@@ -33,5 +33,6 @@ mod unit_repo;
 mod unit_wc_checkout;
 mod unit_wc_portable;
 mod unit_wc_scan;
+mod unit_wc_scan_scoped;
 #[cfg(windows)]
 mod wc_windows;
