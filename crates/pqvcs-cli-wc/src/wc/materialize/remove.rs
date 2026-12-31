@@ -7,7 +7,7 @@
 
 use std::collections::HashSet;
 #[cfg(unix)]
-use std::ffi::OsStr;
+use std::ffi::{CStr, OsStr};
 #[cfg(any(not(unix), not(target_os = "linux"), test))]
 use std::fs;
 use std::io;
@@ -51,6 +51,27 @@ fn repo_marker_error(display: &Path) -> CliError {
     ))
 }
 
+#[cfg(unix)]
+fn is_dir_via_statat(
+    dir_fd: BorrowedFd<'_>,
+    entry_name: &CStr,
+    display: &Path,
+    raw: &[u8],
+) -> Result<Option<bool>, CliError> {
+    match statat(dir_fd, entry_name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(st) => {
+            #[allow(clippy::unnecessary_cast)]
+            let ft = FileType::from_raw_mode(st.st_mode as _);
+            Ok(Some(ft == FileType::Directory))
+        }
+        Err(Errno::NOENT) => Ok(None),
+        Err(e) => {
+            let child_display = display.join(OsStr::from_bytes(raw));
+            Err(CliError::io(child_display.as_path(), io::Error::from(e)))
+        }
+    }
+}
+
 /// Checks whether the directory tree rooted at `(parent_fd, name)` contains
 /// any `.git` or `.ord` marker file or directory without following symlinks.
 #[cfg(unix)]
@@ -81,24 +102,21 @@ fn dir_tree_contains_repo_marker_unix(
         if is_repo_marker_name(raw) {
             return Ok(true);
         }
-        let child_display = display.join(OsStr::from_bytes(raw));
-        match statat(&child_fd, entry_name, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(st) => {
-                #[allow(clippy::unnecessary_cast)]
-                let ft = FileType::from_raw_mode(st.st_mode as _);
-                if ft == FileType::Directory
-                    && dir_tree_contains_repo_marker_unix(
-                        child_fd.as_fd(),
-                        OsStr::from_bytes(raw),
-                        &child_display,
-                    )?
-                {
-                    return Ok(true);
-                }
+        let is_dir = match entry.file_type() {
+            FileType::Directory => true,
+            FileType::Unknown => {
+                is_dir_via_statat(child_fd.as_fd(), entry_name, display, raw)?.unwrap_or(false)
             }
-            Err(Errno::NOENT) => {}
-            Err(e) => {
-                return Err(CliError::io(child_display.as_path(), io::Error::from(e)));
+            _ => false,
+        };
+        if is_dir {
+            let child_display = display.join(OsStr::from_bytes(raw));
+            if dir_tree_contains_repo_marker_unix(
+                child_fd.as_fd(),
+                OsStr::from_bytes(raw),
+                &child_display,
+            )? {
+                return Ok(true);
             }
         }
     }
@@ -197,32 +215,49 @@ fn remove_dir_tree_unix_unchecked(
             if is_repo_marker_name(raw) {
                 return Err(repo_marker_error(display));
             }
-            let child_display = display.join(OsStr::from_bytes(raw));
-            match statat(&child_fd, entry_name, AtFlags::SYMLINK_NOFOLLOW) {
-                Ok(st) => {
-                    #[allow(clippy::unnecessary_cast)]
-                    let ft = FileType::from_raw_mode(st.st_mode as _);
-                    if ft == FileType::Directory {
-                        remove_dir_tree_unix_unchecked(
-                            child_fd.as_fd(),
-                            OsStr::from_bytes(raw),
-                            &child_display,
-                        )?;
-                    } else {
-                        match unlinkat(&child_fd, entry_name, AtFlags::empty()) {
-                            Ok(()) | Err(Errno::NOENT) => {}
-                            Err(e) => {
+            let entry_is_dir = match entry.file_type() {
+                FileType::Directory => true,
+                FileType::Unknown => {
+                    match is_dir_via_statat(child_fd.as_fd(), entry_name, display, raw)? {
+                        Some(is_dir) => is_dir,
+                        None => continue,
+                    }
+                }
+                _ => match unlinkat(&child_fd, entry_name, AtFlags::empty()) {
+                    Ok(()) | Err(Errno::NOENT) => continue,
+                    Err(e @ (Errno::ISDIR | Errno::PERM)) => {
+                        match is_dir_via_statat(child_fd.as_fd(), entry_name, display, raw)? {
+                            Some(true) => true,
+                            Some(false) => {
+                                let child_display = display.join(OsStr::from_bytes(raw));
                                 return Err(CliError::io(
                                     child_display.as_path(),
                                     io::Error::from(e),
                                 ));
                             }
+                            None => continue,
                         }
                     }
-                }
-                Err(Errno::NOENT) => {}
-                Err(e) => {
-                    return Err(CliError::io(child_display.as_path(), io::Error::from(e)));
+                    Err(e) => {
+                        let child_display = display.join(OsStr::from_bytes(raw));
+                        return Err(CliError::io(child_display.as_path(), io::Error::from(e)));
+                    }
+                },
+            };
+            if entry_is_dir {
+                let child_display = display.join(OsStr::from_bytes(raw));
+                remove_dir_tree_unix_unchecked(
+                    child_fd.as_fd(),
+                    OsStr::from_bytes(raw),
+                    &child_display,
+                )?;
+            } else {
+                match unlinkat(&child_fd, entry_name, AtFlags::empty()) {
+                    Ok(()) | Err(Errno::NOENT) => {}
+                    Err(e) => {
+                        let child_display = display.join(OsStr::from_bytes(raw));
+                        return Err(CliError::io(child_display.as_path(), io::Error::from(e)));
+                    }
                 }
             }
         }
