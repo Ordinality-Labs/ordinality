@@ -406,6 +406,8 @@ fail_open_all() {
     rust_workspace=true
     rust_fail_open=true
     all_check_workflows_scoped=false
+    all_cargo_locks_internal_only=false
+    cargo_lock_crates=""
 }
 
 is_windows_host() {
@@ -437,6 +439,7 @@ classify_diff() {
     parsed_docs_static=""; parsed_binary_replay=""; parsed_sentry_sidecar=""
     parsed_ord_tui=""; parsed_vscode_extension=""; parsed_pulumi=""; parsed_site=""
     parsed_affected_crates=""; parsed_check_workflow_scoped=""
+    parsed_cargo_lock_internal_only=""; parsed_cargo_lock_crates=""
     for line in $scope_out; do
         case "$line" in
             rust=true|rust=false) parsed_rust="${line#rust=}" ;;
@@ -458,6 +461,8 @@ classify_diff() {
             site=true|site=false) parsed_site="${line#site=}" ;;
             affected_crates=*) parsed_affected_crates="${line#affected_crates=}" ;;
             check_workflow_scoped=true|check_workflow_scoped=false) parsed_check_workflow_scoped="${line#check_workflow_scoped=}" ;;
+            cargo_lock_internal_only=true|cargo_lock_internal_only=false) parsed_cargo_lock_internal_only="${line#cargo_lock_internal_only=}" ;;
+            cargo_lock_crates=*) parsed_cargo_lock_crates="${line#cargo_lock_crates=}" ;;
         esac
     done
     if [ -z "$parsed_rust" ] || [ -z "$parsed_deps" ] || [ -z "$parsed_action_pins" ] || [ -z "$parsed_automation" ] || [ -z "$parsed_m8_lab" ] || [ -z "$parsed_docs_static" ] || [ -z "$parsed_binary_replay" ]; then
@@ -521,6 +526,20 @@ ${diff_output}
             fi
             ;;
     esac
+    case "
+${diff_output}
+" in
+        *"
+Cargo.lock
+"*)
+            saw_cargo_lock=true
+            if [ "$parsed_cargo_lock_internal_only" != "true" ] || [ -z "$parsed_cargo_lock_crates" ] || [ "${parsed_local_rust_workspace:-${parsed_rust_workspace:-true}}" = "true" ]; then
+                all_cargo_locks_internal_only=false
+            else
+                cargo_lock_crates="${cargo_lock_crates:+${cargo_lock_crates},}${parsed_cargo_lock_crates}"
+            fi
+            ;;
+    esac
     if [ -n "$parsed_affected_crates" ]; then
         affected_crates="${affected_crates:+${affected_crates},}${parsed_affected_crates}"
     fi
@@ -581,6 +600,9 @@ rust_workspace=false
 rust_fail_open=false
 saw_check_workflow=false
 all_check_workflows_scoped=true
+saw_cargo_lock=false
+all_cargo_locks_internal_only=true
+cargo_lock_crates=""
 needs_rust=false
 needs_deps=false
 needs_action_pins=false
@@ -1535,10 +1557,30 @@ if [ "$rust_fail_open" = "false" ]; then
     else
         export ORD_WORKER_CHECK_WORKFLOW_SCOPED=0
     fi
+    worker_cargo_lock_crates=""
+    if [ "$rust_workspace" = "false" ] && [ "$saw_cargo_lock" = "true" ] && [ "$all_cargo_locks_internal_only" = "true" ] && [ -n "$cargo_lock_crates" ]; then
+        sorted_cargo_lock_crates="$(printf '%s\n' "$cargo_lock_crates" | tr ',' '\n' | while IFS= read -r crate; do
+            if [ -n "$crate" ]; then
+                printf '%s\n' "$crate"
+            fi
+        done | LC_ALL=C sort -u)"
+        for crate in $sorted_cargo_lock_crates; do
+            worker_cargo_lock_crates="${worker_cargo_lock_crates:+${worker_cargo_lock_crates},}${crate}"
+        done
+    fi
+    if [ "$rust_workspace" = "false" ] && [ "$saw_cargo_lock" = "true" ] && [ "$all_cargo_locks_internal_only" = "true" ] && [ -n "$worker_cargo_lock_crates" ]; then
+        export ORD_WORKER_CARGO_LOCK_INTERNAL_ONLY=1
+        export ORD_WORKER_CARGO_LOCK_CRATES="$worker_cargo_lock_crates"
+    else
+        export ORD_WORKER_CARGO_LOCK_INTERNAL_ONLY=0
+        export ORD_WORKER_CARGO_LOCK_CRATES=""
+    fi
 else
     unset ORD_WORKER_CHANGED_FILES_FILE
     export ORD_WORKER_NEEDS_DEPS=1
     export ORD_WORKER_CHECK_WORKFLOW_SCOPED=0
+    export ORD_WORKER_CARGO_LOCK_INTERNAL_ONLY=0
+    export ORD_WORKER_CARGO_LOCK_CRATES=""
 fi
 
 export PROPTEST_CASES="${PROPTEST_CASES:-16}"
