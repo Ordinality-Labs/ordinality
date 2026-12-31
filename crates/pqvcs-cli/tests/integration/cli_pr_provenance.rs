@@ -26,7 +26,6 @@ fn rehearse_cargo_toml_has_no_inspect_or_keystore_dependency() {
 #[cfg(unix)]
 mod unix_pr_provenance_tests {
     use std::collections::BTreeMap;
-    use std::ffi::OsStr;
     use std::fs;
     use std::sync::{Arc, Mutex};
 
@@ -34,22 +33,12 @@ mod unix_pr_provenance_tests {
     use pqvcs_cli_test_support::forge::{arg_value, mock_forge_commands, ForgeCommandOutput};
     use pqvcs_cli_test_support::git::{
         colocated_with_bare_origin, colocated_with_remote, git_ok, run_ord_in_process,
-        run_ord_in_process_with_env,
+        run_ord_with_env_plain as run_ord_with_env,
     };
     use pqvcs_cli_test_support::{stdout, OrdHarness};
 
     fn run_ord(ord: &OrdHarness, args: &[&str]) -> std::process::Output {
         run_ord_in_process(ord, args)
-    }
-
-    fn run_ord_with_env(
-        ord: &OrdHarness,
-        args: &[&str],
-        extra_env: &[(&str, Option<&OsStr>)],
-    ) -> std::process::Output {
-        let mut env = vec![("NO_COLOR", None), ("CLICOLOR_FORCE", None)];
-        env.extend_from_slice(extra_env);
-        run_ord_in_process_with_env(ord, &ord.work(), args, &env)
     }
 
     #[test]
