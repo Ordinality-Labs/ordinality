@@ -10,6 +10,7 @@ use std::path::{Component, Path, PathBuf};
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 
 use crate::error::CliError;
+use crate::git_config_parse::{logical_lines, split_key_value, strip_comment, unquote};
 use crate::repo::bad;
 use crate::wc::MAX_GIT_CONFIG_BYTES;
 
@@ -401,12 +402,12 @@ pub(super) fn parse_git_remote_urls(contents: &[u8]) -> Vec<String> {
         if !in_remote_section {
             continue;
         }
-        let (key, value) = split_git_key_value(trimmed);
+        let (key, value) = split_key_value(trimmed);
         if !key.eq_ignore_ascii_case("url") {
             continue;
         }
         if let Some(raw_val) = value {
-            let unquoted = unquote_git_value(strip_git_comment(raw_val).trim());
+            let unquoted = unquote(strip_comment(raw_val).trim());
             if !unquoted.is_empty() && !urls.contains(&unquoted) {
                 urls.push(unquoted);
             }
@@ -429,78 +430,4 @@ fn is_remote_section_header(after_open_bracket: &str) -> bool {
     }
     let sub = rest.trim();
     sub.starts_with('"') && sub.ends_with('"') && sub.len() >= 2
-}
-
-fn logical_lines(text: &str) -> Vec<String> {
-    let mut lines = Vec::new();
-    let mut joined = String::new();
-    for raw in text.lines() {
-        let line = raw.trim_end();
-        match line.strip_suffix('\\') {
-            Some(head) => joined.push_str(head),
-            None => {
-                joined.push_str(line);
-                lines.push(std::mem::take(&mut joined));
-            }
-        }
-    }
-    if !joined.is_empty() {
-        lines.push(joined);
-    }
-    lines
-}
-
-fn split_git_key_value(line: &str) -> (&str, Option<&str>) {
-    if let Some(i) = line.find('=') {
-        let key = line.get(..i).unwrap_or_default().trim_end();
-        let value = line.get(i.saturating_add(1)..).unwrap_or_default();
-        return (key, Some(value));
-    }
-    match line.split_once(char::is_whitespace) {
-        Some((key, value)) => (key, Some(value)),
-        None => (line, None),
-    }
-}
-
-fn strip_git_comment(value: &str) -> &str {
-    let mut quoted = false;
-    let mut escaped = false;
-    let mut after_space = true;
-    for (i, c) in value.char_indices() {
-        if escaped {
-            escaped = false;
-        } else if quoted && c == '\\' {
-            escaped = true;
-        } else if c == '"' {
-            quoted = !quoted;
-        } else if !quoted && after_space && (c == '#' || c == ';') {
-            return value.get(..i).unwrap_or(value);
-        }
-        after_space = c.is_whitespace();
-    }
-    value
-}
-
-fn unquote_git_value(value: &str) -> String {
-    let Some(inner) = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')) else {
-        return value.to_owned();
-    };
-    let mut out = String::with_capacity(inner.len());
-    let mut escaped = false;
-    for c in inner.chars() {
-        if escaped {
-            out.push(match c {
-                'n' => '\n',
-                't' => '\t',
-                'b' => '\u{8}',
-                other => other,
-            });
-            escaped = false;
-        } else if c == '\\' {
-            escaped = true;
-        } else {
-            out.push(c);
-        }
-    }
-    out
 }
