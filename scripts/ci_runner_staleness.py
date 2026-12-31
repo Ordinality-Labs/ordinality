@@ -87,7 +87,7 @@ def main(argv):
         return 2
     version, repo = argv[1], argv[2]
     try:
-        state, details = check(version, repo, datetime.datetime.now(datetime.timezone.utc))
+        state, details = check(version, repo, datetime.datetime.now(datetime.UTC))
     except (KeyError, TypeError, ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as err:
         print(f"actions-runner {version}: staleness check failed: {err}", file=sys.stderr)
         return 1

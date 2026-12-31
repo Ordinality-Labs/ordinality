@@ -179,3 +179,71 @@ fn plan_tree_diff_batches_differing_dirs_and_skips_identical_and_submodules() {
         "directory matched against submodule must never be prefetched"
     );
 }
+
+#[test]
+fn plan_tree_full_and_diff_handle_depth_256_on_small_stack() {
+    let handle = std::thread::Builder::new()
+        .name("deep-materialize-plan-256".into())
+        .stack_size(256 * 1024)
+        .spawn(|| {
+            let store = MemoryStore::new(HashAlgorithm::Sha384);
+            let wrap = |entries: Vec<TreeEntry>, depth: usize| -> ObjectId {
+                let mut cur = put_tree(&store, entries);
+                for _ in 0..depth {
+                    cur = put_tree(&store, vec![dir_entry(b"d", cur)]);
+                }
+                cur
+            };
+
+            let b1 = put_blob(&store, b"v1\n");
+            let b2 = put_blob(&store, b"v2\n");
+            let deep_from = wrap(vec![file_entry(b"leaf.txt", b1.clone())], 255);
+            let deep_to = wrap(vec![file_entry(b"leaf.txt", b2.clone())], 255);
+
+            // 1. plan_tree_full at depth 256.
+            let full = plan_tree_full(&store, &deep_to, NameFolding::default()).unwrap();
+            assert_eq!(full.len(), 1);
+            assert_eq!(full[0].1.target, b2);
+
+            // 2. plan_tree_diff modifying leaf at depth 256.
+            let diff =
+                plan_tree_diff(&store, &deep_from, &deep_to, NameFolding::default()).unwrap();
+            assert!(diff.removals.is_empty());
+            assert_eq!(diff.writes.len(), 1);
+            assert_eq!(diff.writes[0].1.target, b2);
+
+            // 3. Directory replaced by file at depth 256 WITHOUT nested submodule:
+            //    old leaf is removed and replacement file write IS emitted.
+            let file_root = put_tree(&store, vec![file_entry(b"d", b2.clone())]);
+            let replace_clean =
+                plan_tree_diff(&store, &deep_from, &file_root, NameFolding::default()).unwrap();
+            assert_eq!(replace_clean.removals.len(), 1);
+            assert_eq!(replace_clean.writes.len(), 1);
+            assert_eq!(replace_clean.writes[0].0, b"d");
+
+            // 4. Directory replaced by file at depth 256 WITH nested submodule:
+            //    non-submodule leaf is removed, but replacement file write is SKIPPED
+            //    because `from_has_submodule` propagates up 255 frames.
+            let submod_id = ObjectId::of_encoded(HashAlgorithm::Sha384, b"deep-submod");
+            let deep_with_sub = wrap(
+                vec![
+                    file_entry(b"leaf.txt", b1),
+                    TreeEntry {
+                        name: b"sub".to_vec(),
+                        kind: EntryKind::Submodule,
+                        target: submod_id,
+                    },
+                ],
+                255,
+            );
+            let replace_sub =
+                plan_tree_diff(&store, &deep_with_sub, &file_root, NameFolding::default()).unwrap();
+            assert_eq!(replace_sub.removals.len(), 1);
+            assert!(
+                replace_sub.writes.is_empty(),
+                "directory containing deep nested submodule must block file replacement write"
+            );
+        })
+        .unwrap();
+    handle.join().unwrap();
+}
