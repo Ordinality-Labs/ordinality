@@ -9,13 +9,11 @@ use pqvcs_kernel::chunk::ChunkerParams;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::{Canonical, DomainTag, Encoder};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-#[cfg(test)]
-use pqvcs_kernel::history::View;
 use pqvcs_kernel::history::{Change, EntryKind};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 #[cfg(test)]
-use pqvcs_kernel::{chunk::CHUNK_THRESHOLD, record::op_type};
+use pqvcs_kernel::{chunk::CHUNK_THRESHOLD, history::View, record::op_type};
 
 use crate::wc::ignore::{ExcludeSource, IgnoreRules};
 use crate::wc::portable::{is_hfs_repository_alias, portability_warnings_for_added, NameFolding};
@@ -128,10 +126,8 @@ fn scan_revision_with_store_and_rules_configured(
     let old_rev = Change::decode(&scan_store.get(&ws_rev)?).map_err(KernelError::from)?;
     let change_time = timestamp.resolve(old_rev.time);
     let base_tree_id = base_tree.unwrap_or(&old_rev.tree);
-    let old_state_on_disk = match cached_wc_state {
-        Some(state) => Some(state),
-        None => WcState::load_optional(repo)?,
-    };
+    let old_state_on_disk =
+        cached_wc_state.map_or_else(|| WcState::load_optional(repo), |s| Ok(Some(s)))?;
     let state_existed = old_state_on_disk.is_some();
     let mut old_state = old_state_on_disk.unwrap_or_default();
     let old_state_was_synced = state_existed && old_state.base_tree.as_ref() == Some(base_tree_id);
