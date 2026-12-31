@@ -2160,20 +2160,51 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
         else:
             restore_default = default_match.group(1)
 
+    config_storage_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/config/storage.rs"
+    config_dir = repo_root / "crates/pqvcs-cli-inspect/src/commands/config"
     config_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/config.rs"
+    config_candidates: list[Path] = []
+    if config_storage_rs.is_file():
+        config_candidates.append(config_storage_rs)
+    if config_dir.is_dir():
+        for path in sorted(config_dir.glob("*.rs")):
+            if path != config_storage_rs and path.is_file():
+                config_candidates.append(path)
+    if config_rs.is_file():
+        config_candidates.append(config_rs)
+
     valid_config_keys: set[str] = set()
-    if not config_rs.is_file():
-        errors.append(f"{config_rs}: missing Rust CLI config source for fixture 'config'")
+    if not config_candidates:
+        errors.append(f"{config_storage_rs}: missing Rust CLI config source for fixture 'config'")
     else:
-        config_text = config_rs.read_text(encoding="utf-8")
-        as_str_match = re.search(r"fn\s+as_str\s*\(\s*self\s*\)\s*->\s*&'static\s+str\s*\{", config_text)
-        if not as_str_match:
-            errors.append(f"{config_rs}: could not parse `ConfigKey::as_str` for fixture 'config'")
+        matched_source: Path | None = None
+        as_str_body = ""
+        for candidate in config_candidates:
+            candidate_text = candidate.read_text(encoding="utf-8")
+            impl_match = re.search(r"impl\s+ConfigKey\s*\{", candidate_text)
+            search_scope = (
+                _extract_rust_brace_block(candidate_text, impl_match.end() - 1) or ""
+                if impl_match
+                else ""
+            )
+            as_str_match = re.search(
+                r"fn\s+as_str\s*\(\s*self\s*\)\s*->\s*&'static\s+str\s*\{",
+                search_scope,
+            )
+            if as_str_match:
+                matched_source = candidate
+                as_str_body = _extract_rust_brace_block(search_scope, as_str_match.end() - 1) or ""
+                break
+        if matched_source is None:
+            errors.append(
+                f"{config_candidates[0]}: could not parse `ConfigKey::as_str` for fixture 'config'"
+            )
         else:
-            as_str_body = _extract_rust_brace_block(config_text, as_str_match.end() - 1) or ""
             valid_config_keys = set(re.findall(r'Self::\w+\s*=>\s*"([^"]+)"', as_str_body))
             if not valid_config_keys:
-                errors.append(f"{config_rs}: extracted zero config keys from `ConfigKey::as_str`")
+                errors.append(
+                    f"{matched_source}: extracted zero config keys from `ConfigKey::as_str`"
+                )
 
     version_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/version.rs"
     expected_version_fields: set[str] = set()
