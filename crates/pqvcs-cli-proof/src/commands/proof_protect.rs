@@ -142,10 +142,24 @@ pub fn protect(args: &ProofProtectArgs, ctx: &RunContext) -> Result<(), CliError
             source,
         })?;
     output.sync_all().map_err(|source| CliError::Io {
-        path: output_path,
+        path: output_path.clone(),
         source,
     })?;
-    ctx.print_human("protected proof written\n")?;
+    if ctx.is_json() {
+        crate::json::print_success_stream(ctx, "proof protect", |w| {
+            w.object(|obj| {
+                obj.field_str("output_path", &output_path.to_string_lossy());
+                obj.field_u64(
+                    "bytes_written",
+                    u64::try_from(protected.len()).unwrap_or(u64::MAX),
+                );
+                obj.field_u64("evaluation_time", args.evaluation_time);
+                obj.field_bool("strict_witness", !args.non_strict_witness);
+            });
+        })?;
+    } else {
+        ctx.print_human("protected proof written\n")?;
+    }
     Ok(())
 }
 

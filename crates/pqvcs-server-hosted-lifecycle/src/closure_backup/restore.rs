@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use pqvcs_server_error::error::{BackendError, BackendErrorKind, StorageFailure};
 use pqvcs_server_foundation::rec_codec::TypedId;
-use pqvcs_server_foundation::storage::{StorageFs, StoragePath};
+use pqvcs_server_foundation::storage::{CreateExclusiveOutcome, StorageFs, StoragePath};
 use pqvcs_server_proofs_core::proof_preimage::PreimageForm;
 
 use super::{invalid_input, ClosureBackupError, ClosureBackupStore, VerifiedBackup};
@@ -42,7 +42,9 @@ impl<S: StorageFs> ClosureBackupStore<S> {
         verified: &VerifiedBackup,
     ) -> Result<(), ClosureBackupError> {
         let materialized = self.encode_materialized_items(bundle, verified)?;
-        if !materialized.is_empty() {
+        let outcomes = if materialized.is_empty() {
+            Vec::new()
+        } else {
             let batch: Vec<_> = materialized
                 .iter()
                 .map(|(path, bytes)| (path, bytes.as_slice()))
@@ -55,7 +57,8 @@ impl<S: StorageFs> ClosureBackupStore<S> {
                 let err = BackendError::new(BackendErrorKind::ProtocolViolation);
                 return Err(ClosureBackupError::Storage(StorageFailure::Backend(err)));
             }
-        }
+            outcomes
+        };
         let mut dirs: BTreeSet<_> = materialized.iter().map(|(p, _)| p.parent()).collect();
         dirs.insert(self.paths.object_directory.clone());
         dirs.insert(self.paths.receipt_directory.clone());
@@ -63,8 +66,10 @@ impl<S: StorageFs> ClosureBackupStore<S> {
         self.storage
             .sync_dirs(&sync_paths)
             .map_err(ClosureBackupError::Storage)?;
-        for (path, encoded) in &materialized {
-            self.verify_exact_object(path, encoded)?;
+        for ((path, encoded), outcome) in materialized.iter().zip(outcomes) {
+            if outcome == CreateExclusiveOutcome::AlreadyExists {
+                self.verify_exact_object(path, encoded)?;
+            }
         }
         Ok(())
     }

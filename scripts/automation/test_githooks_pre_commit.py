@@ -13,12 +13,12 @@ from pathlib import Path
 try:
     from scripts.automation.githooks_binary_replay_test import PreCommitBinaryReplayHooksMixin
     from scripts.automation.githooks_parallel_test import ParallelPreCommitHooksMixin
+    from scripts.automation.githooks_python_imports_test import PreCommitPythonImportsHooksMixin
     from scripts.automation.githooks_rustfmt_test import RustfmtPreCommitHooksMixin
     from scripts.automation.githooks_visual_tools_test import PreCommitVisualToolsHooksMixin
     from scripts.automation.githooks_workflow_diff_test import PreCommitWorkflowDiffHooksMixin
     from scripts.automation.githooks_test_support import (
-        GitHooksTestBase,
-        NOREPLY_EMAIL,
+        GitHooksTestBase, NOREPLY_EMAIL,
         PINNED_SHA,
         ROOT,
         assert_shared_deps_metadata,
@@ -37,12 +37,12 @@ try:
 except ModuleNotFoundError:
     from githooks_binary_replay_test import PreCommitBinaryReplayHooksMixin
     from githooks_parallel_test import ParallelPreCommitHooksMixin
+    from githooks_python_imports_test import PreCommitPythonImportsHooksMixin
     from githooks_rustfmt_test import RustfmtPreCommitHooksMixin
     from githooks_visual_tools_test import PreCommitVisualToolsHooksMixin
     from githooks_workflow_diff_test import PreCommitWorkflowDiffHooksMixin
     from githooks_test_support import (
-        GitHooksTestBase,
-        NOREPLY_EMAIL,
+        GitHooksTestBase, NOREPLY_EMAIL,
         PINNED_SHA,
         ROOT,
         assert_shared_deps_metadata,
@@ -65,7 +65,7 @@ class PreCommitHooksTest(
     ParallelPreCommitHooksMixin,
     RustfmtPreCommitHooksMixin,
     PreCommitVisualToolsHooksMixin,
-    PreCommitWorkflowDiffHooksMixin,
+    PreCommitPythonImportsHooksMixin, PreCommitWorkflowDiffHooksMixin,
     GitHooksTestBase,
 ):
     def test_pre_commit_classifies_the_source_path_of_a_staged_rename(self):

@@ -17,7 +17,7 @@ use crate::repo::{LockMode, Repo};
 use crate::term::{format_timestamp, Presentation, Style};
 use crate::wc::file_kind::ConflictSideKinds;
 use crate::wc::state::Entry;
-use crate::wc::tree::{build_tree, flatten, join, EmptyDirs};
+use crate::wc::tree::{flatten, join, EmptyDirs};
 
 use super::super::save::write_stdout;
 use super::super::RunContext;
@@ -31,35 +31,13 @@ pub(super) struct PendingCacheEntry {
     pub(super) resolution: CachedResolution,
 }
 
-/// Derives the [`CachedResolution`] for `path` from the updated `target_flat`
-/// map after `--take` or `--mark-resolved` has been applied.
-pub(super) fn extract_cached_resolution(
-    store: &dyn ObjectStore,
-    target_flat: &BTreeMap<Vec<u8>, Entry>,
-    path: &[u8],
-) -> Result<CachedResolution, CliError> {
-    if let Some(entry) = target_flat.get(path) {
-        return Ok(CachedResolution::Entry(entry.clone()));
+/// Derives the [`CachedResolution`] for a resolved `Option<&Entry>` in O(1)
+/// after `--take` or `--mark-resolved` has been applied.
+pub(super) fn extract_cached_resolution(entry: Option<&Entry>) -> CachedResolution {
+    match entry {
+        Some(entry) => CachedResolution::Entry(entry.clone()),
+        None => CachedResolution::Absent,
     }
-    let mut prefix = Vec::with_capacity(path.len().saturating_add(1));
-    prefix.extend_from_slice(path);
-    prefix.push(b'/');
-    let mut sub_flat = BTreeMap::new();
-    for (candidate, entry) in target_flat {
-        if let Some(rel) = candidate.strip_prefix(prefix.as_slice())
-            && !rel.is_empty()
-        {
-            sub_flat.insert(rel.to_vec(), entry.clone());
-        }
-    }
-    if !sub_flat.is_empty() {
-        let dir_id = build_tree(store, &sub_flat)?;
-        return Ok(CachedResolution::Entry(Entry {
-            kind: EntryKind::Directory,
-            target: dir_id,
-        }));
-    }
-    Ok(CachedResolution::Absent)
 }
 
 /// Best-effort recording of committed resolutions into `.ord/resolution-cache/`.

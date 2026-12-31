@@ -26,7 +26,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use crate::evidence_gate::FreezeTree;
+use crate::evidence_gate::{FreezeTree, HostPlatform};
 use crate::validation;
 
 /// Schema/version identifier for a complete verifier/admission checkpoint packet.
@@ -79,27 +79,6 @@ impl CheckpointCapability {
             Self::PolicyHoldRecovery,
             Self::ProofRoleComposition,
         ]
-    }
-}
-
-/// Host that produced one immutable execution artifact.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum EvidencePlatform {
-    /// Linux runner evidence.  Checkpoint rows are required to carry Linux
-    /// execution because the checkpoint itself is not Windows-only.
-    Linux,
-    /// Windows runner evidence.  Windows output is represented in the paired
-    /// cross-platform comparison rather than substituting for Linux evidence.
-    Windows,
-}
-
-impl EvidencePlatform {
-    /// Stable machine-readable platform identifier.
-    pub const fn id(self) -> &'static str {
-        match self {
-            Self::Linux => "linux",
-            Self::Windows => "windows",
-        }
     }
 }
 
@@ -399,7 +378,7 @@ pub struct PositiveEvidence<'a> {
     /// Exact test or execution selector archived by the runner.
     pub selector: &'a str,
     /// Host on which the execution evidence was produced.
-    pub platform: EvidencePlatform,
+    pub platform: HostPlatform,
     /// Runner comparator result; must be exactly `exact-pass`.
     pub comparison: &'a str,
     /// Number of executed positive assertions; zero is hollow evidence.
@@ -416,7 +395,7 @@ pub struct MutantEvidence<'a> {
     /// Exact test or execution selector archived by the runner.
     pub selector: &'a str,
     /// Host on which the execution evidence was produced.
-    pub platform: EvidencePlatform,
+    pub platform: HostPlatform,
     /// Whether the intended mutant was detected by the expected refusal/failure.
     pub detected: bool,
     /// Expected exact error token or stable error encoding.
@@ -738,7 +717,7 @@ fn validate_positive(
     case_id: &str,
     positive: PositiveEvidence<'_>,
 ) {
-    if positive.platform != EvidencePlatform::Linux {
+    if positive.platform != HostPlatform::Linux {
         report.wrong_platform.push(prefixed(
             case_id,
             "positive-platform",
@@ -770,7 +749,7 @@ fn validate_mutant(
     mutant: &MutantEvidence<'_>,
 ) {
     let id = prefixed(case_id, "mutant", mutant.mutant_id);
-    if mutant.platform != EvidencePlatform::Linux {
+    if mutant.platform != HostPlatform::Linux {
         report
             .wrong_platform
             .push(prefixed(case_id, "mutant-platform", mutant.platform.id()));

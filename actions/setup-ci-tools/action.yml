@@ -88,7 +88,7 @@ runs:
         steps.check_unix.outputs.sccache != 'true' &&
         steps.check_windows.outputs.sccache != 'true'
       continue-on-error: true
-      uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2
+      uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2
       with:
         tool: sccache@0.21.0
 
@@ -96,7 +96,7 @@ runs:
       if: >-
         steps.check_unix.outputs.nextest != 'true' &&
         steps.check_windows.outputs.nextest != 'true'
-      uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2
+      uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2
       with:
         tool: nextest@0.9.152
 
@@ -105,7 +105,7 @@ runs:
         runner.os == 'Linux' &&
         runner.environment == 'github-hosted' &&
         steps.check_unix.outputs.mold != 'true'
-      uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2
+      uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2
       with:
         tool: mold@3.0.0
 
@@ -113,7 +113,7 @@ runs:
       if: >-
         runner.os == 'Linux' &&
         steps.check_unix.outputs.deny != 'true'
-      uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2
+      uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2
       with:
         tool: cargo-deny@0.22.3
 

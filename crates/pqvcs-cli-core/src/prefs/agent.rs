@@ -568,6 +568,7 @@ pub fn validate_agent_pref_value(key: &PrefKey, value: &str) -> Result<(), CliEr
         | PrefKey::CommitTemplate
         | PrefKey::UserName
         | PrefKey::UserEmail
+        | PrefKey::KeyDir
         | PrefKey::UiColor
         | PrefKey::UiPager
         | PrefKey::UiTime
@@ -580,6 +581,7 @@ pub fn validate_agent_pref_value(key: &PrefKey, value: &str) -> Result<(), CliEr
         | PrefKey::MergeTool
         | PrefKey::MergeToolCmd
         | PrefKey::MergeReuseResolutions
+        | PrefKey::RebaseAutoSquash
         | PrefKey::GitAutoSyncLfs
         | PrefKey::GitAutoSyncSubmodules
         | PrefKey::LogDefaultRevset

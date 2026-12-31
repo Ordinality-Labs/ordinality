@@ -548,9 +548,7 @@ pub(crate) fn parse_az_pr_list_json(stdout: &str) -> Result<Vec<ChangeRequestSum
         return Ok(Vec::new());
     }
     let value = parse_forge_json(trimmed)?;
-    let items = value
-        .as_array()
-        .ok_or_else(|| CliError::Forge("az repos pr list JSON was not an array".to_owned()))?;
+    let items = extract_array_items(&value, "repos pr list")?;
     let mut out = Vec::with_capacity(items.len());
     for item in items {
         let obj = item

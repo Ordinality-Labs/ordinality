@@ -10,6 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use crate::evidence_gate::HostPlatform;
 use crate::validation;
 
 /// Stable schema identifier for M4 Experiment 2 evidence records.
@@ -45,28 +46,8 @@ pub const TIER1_PASS_BAR_BASIS_POINTS: u32 = 1_000;
 /// One second expressed in milliseconds.
 pub const MEDIAN_LAND_PASS_BAR_MS: u64 = 1_000;
 
-/// Operating-system lane for one evidence row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum ExperimentPlatform {
-    /// Linux evidence.
-    Linux,
-    /// Windows evidence.
-    Windows,
-}
-
-impl ExperimentPlatform {
-    /// Stable machine-readable platform label.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Linux => "linux",
-            Self::Windows => "windows",
-        }
-    }
-
-    /// Whether this lane uses Windows case-insensitive path comparison.
-    pub const fn case_insensitive_paths(self) -> bool {
-        matches!(self, Self::Windows)
-    }
+const fn case_insensitive_paths(platform: HostPlatform) -> bool {
+    matches!(platform, HostPlatform::Windows)
 }
 
 /// IDE lane open during the colocated experiment.
@@ -464,8 +445,8 @@ fn normalized_components(path: &[u8], case_insensitive: bool) -> Vec<Vec<u8>> {
 }
 
 /// Classifies a repo-relative path under platform-specific separator/case rules.
-pub fn classify_repository_path(platform: ExperimentPlatform, path: &[u8]) -> RepositoryArea {
-    let components = normalized_components(path, platform.case_insensitive_paths());
+pub fn classify_repository_path(platform: HostPlatform, path: &[u8]) -> RepositoryArea {
+    let components = normalized_components(path, case_insensitive_paths(platform));
     let mut in_ord = false;
     let mut ord_child: Option<Vec<u8>> = None;
     let mut in_git = false;
@@ -534,7 +515,7 @@ pub struct Experiment2Row {
     /// Experiment provenance. Must be M4 concurrent server land.
     pub provenance: ExperimentProvenance,
     /// Platform lane.
-    pub platform: ExperimentPlatform,
+    pub platform: HostPlatform,
     /// Open IDE lane.
     pub ide: IdeKind,
     /// Concurrent topology.
@@ -942,7 +923,7 @@ pub struct Experiment2RowReport {
     /// Stable schema identifier.
     pub schema: &'static str,
     /// Platform lane.
-    pub platform: ExperimentPlatform,
+    pub platform: HostPlatform,
     /// IDE lane.
     pub ide: IdeKind,
     /// Topology lane.
@@ -984,7 +965,7 @@ pub fn check_experiment2_row(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct MatrixExpectation {
     /// Required platform.
-    pub platform: ExperimentPlatform,
+    pub platform: HostPlatform,
     /// Required open IDE lane.
     pub ide: IdeKind,
     /// Required topology.
@@ -994,7 +975,7 @@ pub struct MatrixExpectation {
 /// Returns the required platform/IDE/topology matrix rows.
 pub fn required_matrix_expectations() -> Vec<MatrixExpectation> {
     let mut rows = Vec::new();
-    for platform in [ExperimentPlatform::Linux, ExperimentPlatform::Windows] {
+    for platform in HostPlatform::all() {
         for ide in [IdeKind::VsCode, IdeKind::JetBrains] {
             for topology in [
                 ExperimentTopology::SingleMainDisjointPaths,

@@ -5,6 +5,7 @@
 //! [`CliError::Bisect`] if any `.git` or `.ord` marker file or directory is
 //! present.
 
+use std::collections::HashSet;
 #[cfg(unix)]
 use std::ffi::{CStr, OsStr};
 #[cfg(any(not(unix), not(target_os = "linux"), test))]
@@ -26,7 +27,16 @@ use rustix::fs::{openat, statat, unlinkat, AtFlags, Dir, FileType, Mode as FsMod
 #[cfg(unix)]
 use rustix::io::Errno;
 
+#[cfg(not(target_os = "linux"))]
+use crate::wc::checkout::abs_path;
+#[cfg(unix)]
+use crate::wc::checkout::dir_cache::{abs_path_or_root, DirLookup};
+#[cfg(unix)]
+use crate::wc::checkout::os_name;
+use crate::wc::checkout::{ancestors, split_last};
 use crate::wc::portable::is_any_repository_alias;
+
+use super::{ancestor_blocked_error, unnameable_error, Materializer};
 
 /// Returns whether a directory entry name is a `.git` or `.ord` repository or
 /// submodule marker under any supported filesystem alias rule.
@@ -296,9 +306,273 @@ fn remove_path_verified_fallback_unchecked(abs: &Path) -> Result<(), CliError> {
 }
 
 #[cfg(not(unix))]
-pub(super) fn remove_dir_tree_non_unix(dir: &Path) -> Result<(), CliError> {
+fn remove_dir_tree_non_unix(dir: &Path) -> Result<(), CliError> {
     if dir_tree_contains_repo_marker_path(dir)? {
         return Err(repo_marker_error(dir));
     }
     pqvcs_cli_core::helpers::remove_dir_tree_no_follow(dir).map(|_| ())
+}
+
+impl<'a> Materializer<'a> {
+    /// Removes a path deleted by a tree diff without pruning empty parent
+    /// directories, returning `true` when removal was attempted (not skipped
+    /// due to a folded-spelling mismatch).
+    pub(super) fn remove_removed_path_without_pruning(
+        &mut self,
+        rel: &[u8],
+    ) -> Result<bool, CliError> {
+        if self.folding.any() && !self.exact_spelling_exists(rel)? {
+            return Ok(false);
+        }
+        self.remove_path_if_exists(rel)?;
+        Ok(true)
+    }
+
+    /// Removes a path deleted by a tree diff and immediately prunes empty
+    /// parent directories, verifying exact on-disk spelling when
+    /// `self.folding.any()` is true.
+    #[cfg(test)]
+    pub(super) fn remove_removed_path(&mut self, rel: &[u8]) -> Result<(), CliError> {
+        if self.remove_removed_path_without_pruning(rel)? {
+            self.prune_empty_parents(rel)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn remove_path_if_exists(&mut self, rel: &[u8]) -> Result<(), CliError> {
+        #[cfg(unix)]
+        {
+            let (parent, leaf) = split_last(rel);
+            let leaf_os = os_name(leaf).ok_or_else(|| unnameable_error(rel))?;
+            let is_dir = match self.dir_cache.resolve(self.root, parent)? {
+                DirLookup::Absent => return Ok(()),
+                DirLookup::Blocked(blocker) => return Err(ancestor_blocked_error(&blocker)),
+                DirLookup::Unnameable => return Err(unnameable_error(parent)),
+                DirLookup::Dir(parent_fd) => match unlinkat(parent_fd, leaf_os, AtFlags::empty()) {
+                    Ok(()) | Err(Errno::NOENT) => {
+                        self.note_removed_listing(rel, false);
+                        return Ok(());
+                    }
+                    Err(Errno::ISDIR) => true,
+                    Err(Errno::PERM) => match statat(parent_fd, leaf_os, AtFlags::SYMLINK_NOFOLLOW)
+                    {
+                        Ok(st) => {
+                            #[allow(clippy::unnecessary_cast)]
+                            let ft = FileType::from_raw_mode(st.st_mode as _);
+                            if ft == FileType::Directory {
+                                true
+                            } else {
+                                return Err(CliError::io(
+                                    abs_path_or_root(self.root, rel),
+                                    io::Error::from(Errno::PERM),
+                                ));
+                            }
+                        }
+                        Err(Errno::NOENT) => {
+                            self.note_removed_listing(rel, false);
+                            return Ok(());
+                        }
+                        Err(_) => {
+                            return Err(CliError::io(
+                                abs_path_or_root(self.root, rel),
+                                io::Error::from(Errno::PERM),
+                            ));
+                        }
+                    },
+                    Err(e) => {
+                        return Err(CliError::io(
+                            abs_path_or_root(self.root, rel),
+                            io::Error::from(e),
+                        ));
+                    }
+                },
+                #[cfg(not(target_os = "linux"))]
+                DirLookup::SearchOnly => {
+                    let abs = abs_path(self.root, rel).ok_or_else(|| unnameable_error(rel))?;
+                    return remove_path_verified_fallback(&abs);
+                }
+            };
+
+            if is_dir {
+                self.dir_cache.invalidate(rel, self.folding);
+                let display = abs_path_or_root(self.root, rel);
+                match self.dir_cache.resolve(self.root, parent)? {
+                    DirLookup::Dir(parent_fd) => {
+                        remove_dir_tree_unix(parent_fd, leaf_os, &display)?;
+                    }
+                    DirLookup::Absent => {}
+                    DirLookup::Blocked(blocker) => return Err(ancestor_blocked_error(&blocker)),
+                    DirLookup::Unnameable => return Err(unnameable_error(parent)),
+                    #[cfg(not(target_os = "linux"))]
+                    DirLookup::SearchOnly => {
+                        let abs = abs_path(self.root, rel).ok_or_else(|| unnameable_error(rel))?;
+                        remove_path_verified_fallback(&abs)?;
+                    }
+                }
+                self.note_removed_listing(rel, true);
+            }
+            Ok(())
+        }
+        #[cfg(not(unix))]
+        {
+            // Verify every ancestor is a real directory before touching the leaf.
+            let (parent, _) = split_last(rel);
+            if !self.verify_non_unix_dir(parent)? {
+                return Ok(());
+            }
+
+            let abs = abs_path(self.root, rel).ok_or_else(|| unnameable_error(rel))?;
+            match fs::symlink_metadata(&abs) {
+                Ok(m) if is_real_dir_metadata(&m) => {
+                    self.dir_cache.invalidate(rel, self.folding);
+                    remove_dir_tree_non_unix(&abs)?;
+                    self.note_removed_listing(rel, true);
+                    Ok(())
+                }
+                Ok(_) => {
+                    pqvcs_cli_core::helpers::remove_non_dir_no_follow(&abs)?;
+                    self.note_removed_listing(rel, false);
+                    Ok(())
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(CliError::io(abs.as_path(), e)),
+            }
+        }
+    }
+
+    pub(super) fn prune_candidate_dirs(&mut self, dirs: &[&[u8]]) -> Result<(), CliError> {
+        let mut non_empty_ancestors: HashSet<&[u8]> = HashSet::new();
+        for &dir in dirs {
+            if non_empty_ancestors.contains(dir) {
+                continue;
+            }
+            if !self.prune_one_empty_dir(dir)? {
+                for anc in ancestors(dir) {
+                    non_empty_ancestors.insert(anc);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) fn prune_empty_parents(&mut self, rel: &[u8]) -> Result<(), CliError> {
+        let ancs: Vec<&[u8]> = ancestors(rel).collect();
+        for dir in ancs.into_iter().rev() {
+            if !self.prune_one_empty_dir(dir)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn prune_one_empty_dir(&mut self, dir: &[u8]) -> Result<bool, CliError> {
+        #[cfg(unix)]
+        {
+            let (gp, comp) = split_last(dir);
+            let Some(comp_os) = os_name(comp) else {
+                return Ok(false);
+            };
+            let outcome = match self.dir_cache.resolve(self.root, gp)? {
+                DirLookup::Dir(gp_fd) => unlinkat(gp_fd, comp_os, AtFlags::REMOVEDIR),
+                DirLookup::Blocked(blocker) => return Err(ancestor_blocked_error(&blocker)),
+                DirLookup::Absent | DirLookup::Unnameable => return Ok(false),
+                #[cfg(not(target_os = "linux"))]
+                DirLookup::SearchOnly => {
+                    let Some(dir_abs) = abs_path(self.root, dir) else {
+                        return Ok(false);
+                    };
+                    return match fs::symlink_metadata(&dir_abs) {
+                        Ok(m) if is_real_dir_metadata(&m) => match fs::remove_dir(&dir_abs) {
+                            Ok(()) => {
+                                self.dir_cache.invalidate(dir, self.folding);
+                                self.note_removed_listing(dir, true);
+                                Ok(true)
+                            }
+                            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                                self.dir_cache.invalidate(dir, self.folding);
+                                self.note_removed_listing(dir, true);
+                                Ok(true)
+                            }
+                            Err(_) => Ok(false),
+                        },
+                        _ => Ok(false),
+                    };
+                }
+            };
+            match outcome {
+                Ok(()) | Err(Errno::NOENT) => {
+                    self.dir_cache.invalidate(dir, self.folding);
+                    self.note_removed_listing(dir, true);
+                    Ok(true)
+                }
+                Err(Errno::BUSY) => {
+                    self.dir_cache.invalidate(dir, self.folding);
+                    let retry = match self.dir_cache.resolve(self.root, gp)? {
+                        DirLookup::Dir(gp_fd) => unlinkat(gp_fd, comp_os, AtFlags::REMOVEDIR),
+                        DirLookup::Blocked(blocker) => {
+                            return Err(ancestor_blocked_error(&blocker));
+                        }
+                        DirLookup::Absent | DirLookup::Unnameable => return Ok(false),
+                        #[cfg(not(target_os = "linux"))]
+                        DirLookup::SearchOnly => return Ok(false),
+                    };
+                    match retry {
+                        Ok(()) | Err(Errno::NOENT) => {
+                            self.note_removed_listing(dir, true);
+                            Ok(true)
+                        }
+                        Err(_) => Ok(false),
+                    }
+                }
+                Err(_) => Ok(false),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            // Verify every proper ancestor of `dir` is a real directory, and
+            // that `dir` itself is a real directory (never a junction/symlink).
+            let verified = self.dir_cache.is_verified(dir);
+            if !verified {
+                let (gp, _) = split_last(dir);
+                if !self.dir_cache.is_verified(gp) {
+                    for a in ancestors(dir) {
+                        if self.dir_cache.is_verified(a) {
+                            continue;
+                        }
+                        let anc_abs = abs_path(self.root, a).ok_or_else(|| unnameable_error(a))?;
+                        match fs::symlink_metadata(&anc_abs) {
+                            Ok(m) if is_real_dir_metadata(&m) => {
+                                self.dir_cache.mark_verified(a);
+                            }
+                            Ok(_) => return Err(ancestor_blocked_error(a)),
+                            Err(_) => return Ok(false),
+                        }
+                    }
+                }
+            }
+            let Some(dir_abs) = abs_path(self.root, dir) else {
+                return Ok(false);
+            };
+            if !verified {
+                match fs::symlink_metadata(&dir_abs) {
+                    Ok(m) if is_real_dir_metadata(&m) => {}
+                    _ => return Ok(false),
+                }
+            }
+            match pqvcs_cli_core::helpers::remove_empty_dir_no_follow(&dir_abs) {
+                Ok(()) => {
+                    self.dir_cache.invalidate(dir, self.folding);
+                    self.note_removed_listing(dir, true);
+                    Ok(true)
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    self.dir_cache.invalidate(dir, self.folding);
+                    self.note_removed_listing(dir, true);
+                    Ok(true)
+                }
+                Err(_) => Ok(false),
+            }
+        }
+    }
 }
