@@ -301,7 +301,7 @@ mod tests {
     use clap::{Args, Command, FromArgMatches};
 
     use super::ToolError;
-    use crate::cli::args_helper;
+    use crate::cli::GlobalArgs;
     use crate::setup_ci::SetupCiArgs;
 
     #[test]
@@ -311,11 +311,7 @@ mod tests {
             msg.contains("pqvcs-sign setup-ci --repo <owner/name>"),
             "{msg}"
         );
-        let cmd = SetupCiArgs::augment_args(
-            Command::new("setup-ci")
-                .arg(args_helper::flag("json").long("json"))
-                .arg(args_helper::flag("quiet").short('q').long("quiet")),
-        );
+        let cmd = SetupCiArgs::augment_args(GlobalArgs::augment_args(Command::new("setup-ci")));
         let matches = cmd
             .try_get_matches_from(["setup-ci", "--repo", "owner/name"])
             .expect("printed setup-ci hint should parse cleanly with clap");

@@ -1,8 +1,5 @@
 //! Internal zero-derive `clap` builder and `ArgMatches` extraction helpers for
-//! `pqvcs-sign`.
-//!
-//! Kept internal to `pqvcs-sign` so the signing tool remains decoupled from
-//! `pqvcs-cli-runtime` and its transitive dependency graph.
+//! `pqvcs-sign-cli-schema`.
 
 #![allow(dead_code)]
 
