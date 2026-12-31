@@ -105,7 +105,7 @@ fn encode_v3_and_v5_bound_oversized_args_and_preserve_trailing_fields() {
 
     let meta_v5 = RunMetadata {
         description: Some("big v5 cmd".to_owned()),
-        command: Some(vec!["sh".to_owned(), "-c".to_owned(), huge]),
+        command: Some(vec!["sh".to_owned(), "-c".to_owned(), huge.clone()]),
         exit_code: Some(7),
         workspace_name: Some("agent-12345678".to_owned()),
         discarded: true,
@@ -120,4 +120,31 @@ fn encode_v3_and_v5_bound_oversized_args_and_preserve_trailing_fields() {
     assert_eq!(decoded_v5.exit_code, Some(7));
     assert!(decoded_v5.discarded);
     assert!(decoded_v5.ephemeral_workspace);
+
+    let meta_v6 = RunMetadata {
+        description: Some("big v6 cmd".to_owned()),
+        command: Some(vec!["sh".to_owned(), "-c".to_owned(), huge]),
+        exit_code: Some(9),
+        timed_out: true,
+        timeout_ms: Some(30_000),
+        workspace_name: Some("agent-99999999".to_owned()),
+        discarded: true,
+        ephemeral_workspace: true,
+        max_files: Some(25),
+        max_lines: Some(1_000),
+        max_bytes: Some(131_072),
+    };
+    let encoded_v6 = encode_run_metadata(&meta_v6);
+    assert!(encoded_v6.starts_with(METADATA_MAGIC_V6));
+    assert!(encoded_v6.len() <= MAX_METADATA_FILE_BYTES);
+    let decoded_v6 = decode_run_metadata(&encoded_v6).expect("bounded v6 metadata must decode");
+    assert_eq!(decoded_v6.exit_code, Some(9));
+    assert!(decoded_v6.timed_out);
+    assert_eq!(decoded_v6.timeout_ms, Some(30_000));
+    assert_eq!(decoded_v6.workspace_name.as_deref(), Some("agent-99999999"));
+    assert!(decoded_v6.discarded);
+    assert!(decoded_v6.ephemeral_workspace);
+    assert_eq!(decoded_v6.max_files, Some(25));
+    assert_eq!(decoded_v6.max_lines, Some(1_000));
+    assert_eq!(decoded_v6.max_bytes, Some(131_072));
 }
