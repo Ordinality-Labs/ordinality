@@ -47,7 +47,8 @@ use crate::commands::shelve::{
 use crate::commands::tag::{TagCommand, TagDeleteArgs, TagListArgs, TagSetArgs};
 use crate::commands::workspace::{
     WorkspaceAddArgs, WorkspaceCommand, WorkspaceForgetArgs, WorkspaceListArgs, WorkspacePruneArgs,
-    WorkspaceRemoveArgs, WorkspaceRenameArgs, WorkspaceRootArgs, WorkspaceUpdateStaleArgs,
+    WorkspaceRemoveArgs, WorkspaceRenameArgs, WorkspaceResolveArgs, WorkspaceRootArgs,
+    WorkspaceUpdateStaleArgs,
 };
 use pqvcs_cli_agent::commands::agent::{
     AgentArgs, AgentCheckpointArgs, AgentCloseArgs, AgentCommand, AgentCompareArgs, AgentDiffArgs,
@@ -316,6 +317,9 @@ impl NestedChild {
             )),
             Self::WorkspaceRoot => Command::Workspace(WorkspaceCommand::Root(
                 WorkspaceRootArgs::from_arg_matches(matches)?,
+            )),
+            Self::WorkspaceResolve => Command::Workspace(WorkspaceCommand::Resolve(
+                WorkspaceResolveArgs::from_arg_matches(matches)?,
             )),
             Self::WorkspaceRename => Command::Workspace(WorkspaceCommand::Rename(
                 WorkspaceRenameArgs::from_arg_matches(matches)?,
