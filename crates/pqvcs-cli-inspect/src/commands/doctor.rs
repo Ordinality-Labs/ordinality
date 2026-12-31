@@ -29,7 +29,7 @@ use crate::error::CliError;
 use crate::git::binary::Git;
 use crate::json::{self, JsonObject, JsonSink};
 use crate::keys::ensure_key_store_outside_repo;
-use crate::prefs::{global_preferences_path, LayeredPreferences, PrefKey};
+use crate::prefs::{global_preferences_path, PrefKey};
 use crate::repo::{LockProbeStatus, Repo};
 use crate::term::Style;
 use pqvcs_cli_runtime::term::ProgressReporter;
@@ -179,7 +179,7 @@ pub(crate) fn collect_diagnostics(
     if let Some(p) = progress.as_deref_mut() {
         p.phase("opening repository...");
     }
-    match Repo::open_read_only_nonblocking(work_dir) {
+    match ctx.open_repo_read_only_nonblocking() {
         Err(CliError::NoRepository) => {
             checks.push(DoctorCheck {
                 name: "repository",
@@ -380,7 +380,7 @@ pub(crate) fn collect_diagnostics(
     if let Some(p) = progress.as_deref_mut() {
         p.phase("loading preferences...");
     }
-    match LayeredPreferences::load(discovered_repo_dir.as_deref()) {
+    match ctx.layered_preferences(discovered_repo_dir.as_deref()) {
         Ok(layered) => {
             let count = layered.effective_entries().len();
             let has_name = layered.configured_get(&PrefKey::UserName).is_some();
