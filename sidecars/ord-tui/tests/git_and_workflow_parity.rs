@@ -1,95 +1,24 @@
 //! End-to-end integration tests for Git sync worker dispatch + cancellation,
 //! `merge`/`split`/`revert`/`clean` dry-run confirmations, `Tab::OpLog`, and Stash workflows.
 
+mod common;
+
 use std::fs;
-use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::backend::TestBackend;
-use ratatui::Terminal;
+use crossterm::event::KeyCode;
 
+use common::input::{ctrl, key};
+use common::process::{run_ord, setup_repo};
+use common::render::render_at;
 use ord_tui::app::{App, Tab};
 use ord_tui::client::OrdClient;
 use ord_tui::client_ext::SplitOptions;
 use ord_tui::modal::{ActiveModal, ConfirmAction, PickerAction};
-use ord_tui::ui;
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-fn ord_binary() -> PathBuf {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let repo_root = manifest_dir
-        .parent()
-        .and_then(Path::parent)
-        .expect("sidecars/ord-tui is two levels below repo root");
-    let exe_name = if cfg!(windows) { "ord.exe" } else { "ord" };
-    let debug_bin = repo_root.join("target").join("debug").join(exe_name);
-    assert!(
-        debug_bin.is_file(),
-        "expected built ord binary at {} (run `cargo build --locked -p pqvcs-cli --bin ord`)",
-        debug_bin.display()
-    );
-    debug_bin
-}
-
-fn run_ord(ord: &Path, cwd: &Path, key_dir: &Path, args: &[&str]) {
-    let out = Command::new(ord)
-        .current_dir(cwd)
-        .env("PQVCS_KEY_DIR", key_dir)
-        .args(args)
-        .output()
-        .expect("spawn ord");
-    assert!(
-        out.status.success(),
-        "ord {:?} failed:\nstdout: {}\nstderr: {}",
-        args,
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-fn setup_repo(name: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
-    let ord = ord_binary();
-    let base = std::env::temp_dir().join(format!("ord-tui-parity-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&base);
-    let repo = base.join("repo");
-    let key_dir = base.join("keys");
-    fs::create_dir_all(&repo).expect("create repo dir");
-    fs::create_dir_all(&key_dir).expect("create key dir");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&key_dir, fs::Permissions::from_mode(0o700)).expect("chmod keys");
-    }
-    run_ord(&ord, &repo, &key_dir, &["init", "--no-git"]);
-    (ord, base, repo, key_dir)
-}
-
-fn key(code: KeyCode) -> KeyEvent {
-    KeyEvent::new(code, KeyModifiers::NONE)
-}
-
-fn ctrl_key(c: char) -> KeyEvent {
-    KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
-}
-
-fn render_to_string(app: &App, width: u16, height: u16) -> String {
-    let backend = TestBackend::new(width, height);
-    let mut terminal = Terminal::new(backend).expect("create test terminal");
-    terminal.draw(|frame| ui::draw(frame, app)).expect("draw");
-    let buf = terminal.backend().buffer();
-    let mut out = String::new();
-    for y in 0..height {
-        for x in 0..width {
-            out.push_str(buf[(x, y)].symbol());
-        }
-        out.push('\n');
-    }
-    out
-}
 
 #[test]
 fn op_log_tab_renders_9_tabs_at_80_cols_and_supports_dry_run_restore() {
@@ -117,7 +46,7 @@ fn op_log_tab_renders_9_tabs_at_80_cols_and_supports_dry_run_restore() {
     assert!(app.oplog_detail.is_some());
 
     // Verify all 11 compact tab titles fit on an 80x24 terminal.
-    let screen = render_to_string(&app, 80, 24);
+    let screen = render_at(&app, 80, 24);
     for compact in [
         "1:Status", "2:Log", "3:Diff", "4:Blame", "5:Evo", "6:Conf", "7:Agents", "8:Proof",
         "9:PRs", "0:Ws", "-:Ops",
@@ -634,7 +563,7 @@ fn git_remote_commands_dispatch_on_worker_pool_and_support_cancellation() {
 
     // Ctrl+x cancellation feedback when a Git request is dispatched via unified remote slot
     app.request_git_sync();
-    app.handle_key(ctrl_key('x'));
+    app.handle_key(ctrl('x'));
     assert!(!app.has_in_flight_remote());
     assert!(
         app.banner
