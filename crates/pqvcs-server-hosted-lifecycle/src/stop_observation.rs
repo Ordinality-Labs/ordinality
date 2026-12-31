@@ -36,17 +36,17 @@ use pqvcs_server_proofs_custody::intake_fence::{
 use pqvcs_wire::signer_roster::Roster;
 
 /// Largest stop payload admitted by this monitor (1 MiB).
-pub const MAX_OBSERVED_STOP_PAYLOAD_BYTES: usize = 1_048_576;
+pub(crate) const MAX_OBSERVED_STOP_PAYLOAD_BYTES: usize = 1_048_576;
 /// Largest signed ticket object retained by this monitor (1 MiB).
-pub const MAX_OBSERVED_TICKET_BYTES: usize = 1_048_576;
+pub(crate) const MAX_OBSERVED_TICKET_BYTES: usize = 1_048_576;
 /// Default maximum outstanding tickets for one account tree.
-pub const DEFAULT_MAX_OUTSTANDING_PER_ACCOUNT: usize = 64;
+pub(crate) const DEFAULT_MAX_OUTSTANDING_PER_ACCOUNT: usize = 64;
 /// Default maximum outstanding tickets across the domain.
-pub const DEFAULT_MAX_OUTSTANDING_PER_DOMAIN: usize = 1_024;
+pub(crate) const DEFAULT_MAX_OUTSTANDING_PER_DOMAIN: usize = 1_024;
 /// Maximum live nonce entries retained before a fresh response is refused.
-pub const MAX_LIVE_NONCES: usize = 16;
+pub(crate) const MAX_LIVE_NONCES: usize = 16;
 /// Maximum number of signed stop packages retained with one payload.
-pub const MAX_OBSERVED_STOP_PACKAGES: usize = 64;
+pub(crate) const MAX_OBSERVED_STOP_PACKAGES: usize = 64;
 
 const STATE_TAG: &[u8] = b"pqvcs/stop-observation/state/v1\0";
 const PREIMAGE_TAG: &[u8] = b"pqvcs/stop-observation/preimage/v1\0";

@@ -42,7 +42,7 @@ pub const MAX_LEDGER_EVENTS: u64 = 65_536;
 /// while still allowing a full 65,536-item SHA-512 closure measurement and
 /// retention list. Larger structured groups must be split before admission by
 /// their own type-specific limits.
-pub const MAX_LEDGER_EVENT_BYTES: usize = 16_777_216;
+pub(crate) const MAX_LEDGER_EVENT_BYTES: usize = 16_777_216;
 
 /// Universal encoded-object ceiling from Requirement 2.7 (256 MiB).
 pub const MAX_ENCODED_OBJECT_BYTES: u64 = 268_435_456;
