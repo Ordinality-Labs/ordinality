@@ -463,7 +463,8 @@ if (byId('commands')) {
     button.addEventListener('click', () => selectSystem(button.value));
   }
 
-  const cliFixtures = /*__CLI_FIXTURES__*/ {};
+  // Populated at build time by site/build.mjs from site/try-fixtures.generated.json.
+  const cliFixtures = /*__TRY_CLI_FIXTURES__*/ {};
 
   const groups = document.querySelectorAll('.commands > div');
   const commands = [...document.querySelectorAll('.commands button')];
@@ -503,23 +504,20 @@ if (byId('commands')) {
       if (runCmdBtn) runCmdBtn.textContent = 'Run command';
       return;
     }
-    const fx = cliFixtures[cmdId] || cliFixtures.status;
+    const fx = cliFixtures[cmdId] || cliFixtures.init || cliFixtures.status;
     if (!fx) return;
     if (statusPill) statusPill.textContent = fx.status;
     if (diffOutput) diffOutput.textContent = fx.diff;
-    if (fx.json != null) {
-      if (jsonOutput) jsonOutput.textContent = JSON.stringify(fx.json, null, 2);
-      if (jsonPill) {
-        const ok = Boolean(fx.json?.ok);
-        jsonPill.textContent = ok ? 'ok: true' : 'ok: false';
-        jsonPill.classList.toggle('is-ok', ok);
-      }
-    } else {
-      if (jsonOutput) jsonOutput.textContent = fx.jsonNotice || 'Plain-text output only: `--json` is not supported for this command.';
-      if (jsonPill) {
-        jsonPill.textContent = 'no --json';
-        jsonPill.classList.remove('is-ok');
-      }
+    const hasJson = fx.json !== null && fx.json !== undefined;
+    if (jsonOutput) {
+      jsonOutput.textContent = hasJson
+        ? JSON.stringify(fx.json, null, 2)
+        : (fx.json_text || fx.jsonNotice || 'Plain-text output (no JSON envelope).');
+    }
+    if (jsonPill) {
+      const ok = hasJson && Boolean(fx.json?.ok);
+      jsonPill.textContent = fx.json_pill || (hasJson ? (ok ? 'ok: true' : 'ok: false') : 'plain text');
+      jsonPill.classList.toggle('is-ok', ok);
     }
     if (runCmdBtn) runCmdBtn.textContent = 'Run again';
   }

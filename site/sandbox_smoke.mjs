@@ -440,7 +440,7 @@ export async function runSandboxSmoke(worker, origin) {
     assert.equal(jsonPill.textContent, 'ok: true');
     assert.ok(jsonPill.classList.contains('is-ok'));
     assert.ok(!outputContainer.classList.contains('is-ready'));
-    assert.match(diffOutput.textContent, /Initialized Git-colocated repository/);
+    assert.match(diffOutput.textContent, /initialized ord repository[\s\S]*git colocation: active/);
     assert.match(jsonOutput.textContent, /"command": "init"/);
 
     // Switch to Agents family -> agent and undo must be unrun without run #1 leak
@@ -459,7 +459,7 @@ export async function runSandboxSmoke(worker, origin) {
     // Run undo -> reveals undo output while agent remains unrun
     runCmdBtn.click();
     assert.equal(statusPill.textContent, 'dry-run · 1 revert');
-    assert.match(diffOutput.textContent, /Selective undo plan for run 8f2a/);
+    assert.match(diffOutput.textContent, /revert charts\/Sales\.tsx/);
     assert.match(jsonOutput.textContent, /"command": "undo"/);
 
     byCmd('agent').click();
@@ -480,12 +480,13 @@ export async function runSandboxSmoke(worker, origin) {
       assert.match(diffOutput.textContent, /--output\s+/, `${cmdName} fixture must print --output`);
       assert.ok(!/--out\s+/.test(diffOutput.textContent), `${cmdName} fixture must not print --out`);
       if (cmdName === 'proof-protect') {
-        assert.equal(jsonPill.textContent, 'no --json', 'proof-protect must display no --json pill');
+        assert.equal(jsonPill.textContent, '--json unsupported', 'proof-protect must display --json unsupported pill');
         assert.ok(!jsonPill.classList.contains('is-ok'), 'proof-protect pill must not have is-ok');
-        assert.match(jsonOutput.textContent, /Plain-text output only/, 'proof-protect must display plain-text notice');
+        assert.match(jsonOutput.textContent, /does not support --json output/, 'proof-protect must display unsupported --json notice');
       } else {
-        assert.equal(jsonPill.textContent, 'ok: true', `${cmdName} must display ok: true pill`);
-        assert.ok(jsonPill.classList.contains('is-ok'), `${cmdName} pill must have is-ok`);
+        assert.equal(jsonPill.textContent, 'plain text', `${cmdName} (--help) must display plain text pill`);
+        assert.ok(!jsonPill.classList.contains('is-ok'), `${cmdName} (--help) pill must not have is-ok`);
+        assert.match(jsonOutput.textContent, /Plain-text usage output/, `${cmdName} (--help) must display plain-text usage notice`);
       }
     }
     assert.match(byCmd('proof-warrant').dataset.note, /--output/, 'proof-warrant note must reference --output');
