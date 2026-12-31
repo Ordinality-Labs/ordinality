@@ -30,14 +30,14 @@ use crate::bridge_context::DesiredHead;
 use crate::display::escape;
 use crate::git::binary::Git;
 use crate::git::drift::ref_for_branch;
-use crate::head::{self, LocalHead};
+use crate::head::{self, HeadTransition, LocalHead};
 use crate::helpers::load_view;
 use crate::keys::LazySigner;
-use crate::ops::record;
+use crate::ops::{record, PendingOp};
 use crate::repo::{LockMode, Repo};
 use crate::revset;
 use crate::term::Style;
-use crate::wc::checkout;
+use crate::wc::checkout::{self, CheckoutTx};
 use crate::CliError;
 use pqvcs_cli_engine::commands::integrate::discover_stack_branches;
 
@@ -251,20 +251,11 @@ pub(super) fn delegate_pull_integration(
     } else {
         rebase::rebase(
             &RebaseArgs {
-                revision: None,
-                source: None,
                 branch: Some(rebase_branch.to_owned()),
                 destination: vec![upstream_ref.to_owned()],
-                insert_after: None,
-                insert_before: None,
-                interactive: false,
-                base: None,
-                exec: Vec::new(),
-                continue_rebase: false,
-                abort: false,
                 force: args.force,
-                dry_run: false,
                 no_reuse_resolutions: args.no_reuse_resolutions,
+                ..RebaseArgs::default()
             },
             &sub_ctx,
         )
@@ -648,35 +639,43 @@ pub(super) fn pull_detached(
             time: now,
         };
         let before_head = head::read(repo)?;
-        let (new_wc_rev, next_view) = repo.with_store_batch(|batch| {
-            let new_wc_rev = batch.put(&new_wc_change.encode()?)?;
-            let next_view = repo.with_workspace_revision(view, new_wc_rev.clone())?;
-            Ok((new_wc_rev, next_view))
-        })?;
+        let batch = repo.store().batch();
+        let new_wc_rev = batch.put(&new_wc_change.encode()?)?;
+        let next_view = repo.with_workspace_revision(view, new_wc_rev.clone())?;
+        let _ = batch.put(&next_view.encode()?)?;
 
-        let needs_checkout = current_wc.tree != upstream_change.tree;
-        if needs_checkout {
-            checkout::begin(repo, &current_wc.tree, &upstream_change.tree)?;
-        }
-        let op = record(
+        let skip_checkout = current_wc.tree == upstream_change.tree;
+        let tx_res = checkout::execute_transaction(
             repo,
             idx,
-            signer.resolve()?,
-            op_type::SWITCH,
-            &next_view,
-            std::slice::from_ref(&new_wc_rev),
-            None,
+            signer,
+            CheckoutTx {
+                from: &current_wc.tree,
+                to: &upstream_change.tree,
+                ops: &[PendingOp {
+                    op_type: op_type::SWITCH,
+                    view: &next_view,
+                    created: std::slice::from_ref(&new_wc_rev),
+                    second_input: None,
+                }],
+                batch: Some(batch),
+                wc_state: bridge.take_wc_state(),
+                cached_trees: bridge.take_cached_trees(),
+                head_transition: Some(HeadTransition {
+                    before: before_head,
+                    next: LocalHead::Detached,
+                }),
+                skip_checkout,
+            },
         )?;
-        head::write_transition(repo, &op, before_head, &LocalHead::Detached)?;
-        bridge.set_desired_head(DesiredHead::Detached);
-
-        if needs_checkout {
-            checkout::checkout(repo, idx, signer, &current_wc.tree, &upstream_change.tree)
-                .map_err(|source| CliError::RecordedThenFailed {
-                    op: id_prefix(&op),
-                    source: Box::new(source),
-                })?;
+        if let Some(wc_state) = tx_res.wc_state {
+            bridge.set_wc_state(wc_state);
         }
+        if let Some(cached_trees) = tx_res.cached_trees {
+            bridge.set_cached_trees(cached_trees);
+        }
+        let op = tx_res.op;
+        bridge.set_desired_head(DesiredHead::Detached);
         super::super::finish_with_context(repo, idx, signer, Some(bridge)).map_err(|source| {
             CliError::RecordedThenFailed {
                 op: id_prefix(&op),

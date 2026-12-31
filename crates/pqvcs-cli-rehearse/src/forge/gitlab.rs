@@ -1,45 +1,52 @@
-//! GitLab forge adapter backed by the `glab` CLI (`ORD_GLAB`).
+//! GitLab forge adapter with native HTTPS REST v4 transport and `glab` CLI (`ORD_GLAB`) fallback.
 
 use crate::error::CliError;
+use crate::forge::auth::{resolve_auth, ForgeAuth};
 use crate::forge::github::extract_trailing_number;
+pub(crate) use crate::forge::gitlab_args::build_list_args;
+use crate::forge::gitlab_args::{
+    build_checkout_args, build_close_args, build_create_args, build_edit_args,
+    build_inline_discussion_args, build_merge_args, build_ready_args, build_reopen_args,
+    build_review_action_args, build_review_args,
+};
+use crate::forge::gitlab_http;
 use crate::forge::gitlab_parse::{parse_mr_checks_json, parse_mr_list_json, parse_mr_view_json};
 use crate::forge::gitlab_reviews::{
     build_approvals_api_args, build_discussion_reply_args, build_discussion_resolve_args,
     build_discussions_api_args, build_job_trace_args, build_note_args, build_reply_thread_args,
     build_resolve_thread_args, parse_gitlab_reviews,
 };
+use crate::forge::runner::{run_forge_command, run_forge_command_in_dir, GLAB_SPEC};
 use crate::forge::{
     require_planned_op_capability, validate_branch_name, validate_handle, validate_label_name,
     validate_line_number, validate_list_state, validate_milestone, validate_numeric_id,
     validate_pr_number, validate_review_path, validate_thread_id, ChangeRequestSummary,
     ChangeRequestView, CheckStatus, CloseChangeRequest, CreateChangeRequest, EditChangeRequest,
     ForgeAdapter, ForgeCapabilities, ForgeKind, ForgeStatus, ForgeTarget, ListChangeRequestFilters,
-    MergeMethod, MergeRequestOptions, PlannedForgeOp, ReadyChangeRequest, ReopenChangeRequest,
+    MergeRequestOptions, PlannedForgeOp, ReadyChangeRequest, ReopenChangeRequest,
     ResolveThreadRequest, ReviewAction, ReviewFeedback, ReviewRequest, ThreadReplyRequest,
 };
 
 /// Environment variable overriding the `glab` executable (used in tests and custom installs).
 pub(crate) const GLAB_ENV: &str = "ORD_GLAB";
 
-/// GitLab adapter delegating to `glab` with interactive prompts disabled.
+/// GitLab adapter using native HTTPS REST v4 when credentials are available,
+/// falling back to the `glab` CLI with interactive prompts disabled.
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct GitLabAdapter;
 
 impl GitLabAdapter {
+    fn native_auth(target: &ForgeTarget) -> Option<ForgeAuth> {
+        resolve_auth(ForgeKind::GitLab, gitlab_http::host_for(target))
+    }
+
     fn run(&self, args: &[String]) -> Result<String, CliError> {
-        const SPEC: crate::forge::runner::ForgeCommandSpec<'static> =
-            crate::forge::runner::ForgeCommandSpec {
-                tool: "glab",
-                env_var: GLAB_ENV,
-                default_exe: "glab",
-                extra_env: &[("GLAB_NO_PROMPT", "1"), ("NO_PROMPT", "1")],
-            };
-        crate::forge::runner::run_forge_command(&SPEC, args)
+        run_forge_command(&GLAB_SPEC, args)
     }
 }
 
 impl ForgeAdapter for GitLabAdapter {
-    fn capabilities(&self) -> ForgeCapabilities {
+    fn capabilities(&self, _target: &ForgeTarget) -> ForgeCapabilities {
         ForgeCapabilities::full()
     }
 
@@ -53,6 +60,9 @@ impl ForgeAdapter for GitLabAdapter {
         target.validate()?;
         validate_list_state(state)?;
         filters.validate()?;
+        if let Some(auth) = Self::native_auth(target) {
+            return gitlab_http::list(target, &auth, state, limit, filters);
+        }
         let args = build_list_args(target, state, limit, filters);
         let stdout = self.run(&args)?;
         parse_mr_list_json(&stdout)
@@ -67,6 +77,17 @@ impl ForgeAdapter for GitLabAdapter {
         target.validate()?;
         validate_branch_name(head_ref)?;
         validate_list_state(state)?;
+        if let Some(auth) = Self::native_auth(target) {
+            let filters = ListChangeRequestFilters {
+                head: Some(head_ref.to_owned()),
+                ..Default::default()
+            };
+            let items = gitlab_http::list(target, &auth, state, 100, &filters)?;
+            return Ok(items
+                .into_iter()
+                .filter(|item| item.head_ref == head_ref)
+                .collect());
+        }
         let mut args = vec![
             "mr".to_owned(),
             "list".to_owned(),
@@ -96,6 +117,9 @@ impl ForgeAdapter for GitLabAdapter {
     fn view(&self, target: &ForgeTarget, number: u64) -> Result<ChangeRequestView, CliError> {
         target.validate()?;
         validate_pr_number(number)?;
+        if let Some(auth) = Self::native_auth(target) {
+            return gitlab_http::view(target, &auth, number);
+        }
         let args = vec![
             "mr".to_owned(),
             "view".to_owned(),
@@ -112,6 +136,9 @@ impl ForgeAdapter for GitLabAdapter {
     fn diff(&self, target: &ForgeTarget, number: u64) -> Result<String, CliError> {
         target.validate()?;
         validate_pr_number(number)?;
+        if let Some(auth) = Self::native_auth(target) {
+            return gitlab_http::diff(target, &auth, number);
+        }
         let args = vec![
             "mr".to_owned(),
             "diff".to_owned(),
@@ -122,11 +149,19 @@ impl ForgeAdapter for GitLabAdapter {
         self.run(&args)
     }
 
-    fn checkout(&self, target: &ForgeTarget, number: u64) -> Result<(), CliError> {
+    fn checkout(
+        &self,
+        target: &ForgeTarget,
+        number: u64,
+        working_dir: Option<&std::path::Path>,
+    ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(number)?;
+        if let Some(auth) = Self::native_auth(target) {
+            return gitlab_http::checkout(target, &auth, number, working_dir);
+        }
         let args = build_checkout_args(target, number);
-        let _ = self.run(&args)?;
+        let _ = run_forge_command_in_dir(&GLAB_SPEC, &args, working_dir)?;
         Ok(())
     }
 
@@ -138,6 +173,9 @@ impl ForgeAdapter for GitLabAdapter {
     ) -> Result<Vec<CheckStatus>, CliError> {
         target.validate()?;
         validate_pr_number(number)?;
+        if let Some(auth) = Self::native_auth(target) {
+            return gitlab_http::checks(target, &auth, number, required_only);
+        }
         let args = vec![
             "mr".to_owned(),
             "view".to_owned(),
@@ -159,7 +197,7 @@ impl ForgeAdapter for GitLabAdapter {
         &self,
         target: &ForgeTarget,
         request: &CreateChangeRequest,
-        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+        approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<ChangeRequestView, CliError> {
         target.validate()?;
         validate_branch_name(&request.base_ref)?;
@@ -175,6 +213,9 @@ impl ForgeAdapter for GitLabAdapter {
         }
         if let Some(m) = request.milestone.as_deref() {
             validate_milestone(m)?;
+        }
+        if let Some(auth) = Self::native_auth(target) {
+            return gitlab_http::create(target, &auth, request, approval);
         }
         let args = build_create_args(target, request);
         let stdout = self.run(&args)?;
@@ -216,7 +257,7 @@ impl ForgeAdapter for GitLabAdapter {
         &self,
         target: &ForgeTarget,
         request: &EditChangeRequest,
-        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+        approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<ChangeRequestView, CliError> {
         target.validate()?;
         validate_pr_number(request.number)?;
@@ -242,6 +283,9 @@ impl ForgeAdapter for GitLabAdapter {
         }
         if let Some(m) = request.milestone.as_deref() {
             validate_milestone(m)?;
+        }
+        if let Some(auth) = Self::native_auth(target) {
+            return gitlab_http::edit(target, &auth, request, approval);
         }
         let args = build_edit_args(target, request);
         let stdout = self.run(&args)?;
@@ -277,10 +321,13 @@ impl ForgeAdapter for GitLabAdapter {
         &self,
         target: &ForgeTarget,
         request: &CloseChangeRequest,
-        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+        approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(request.number)?;
+        if let Some(auth) = Self::native_auth(target) {
+            return gitlab_http::close(target, &auth, request, approval);
+        }
         if let Some(comment) = request.comment.as_deref().filter(|c| !c.is_empty()) {
             let note_args = build_note_args(target, request.number, comment);
             let _ = self.run(&note_args)?;
@@ -294,10 +341,13 @@ impl ForgeAdapter for GitLabAdapter {
         &self,
         target: &ForgeTarget,
         request: &ReopenChangeRequest,
-        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+        approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(request.number)?;
+        if let Some(auth) = Self::native_auth(target) {
+            return gitlab_http::reopen(target, &auth, request, approval);
+        }
         let args = build_reopen_args(target, request);
         let _ = self.run(&args)?;
         if let Some(comment) = request.comment.as_deref().filter(|c| !c.is_empty()) {
@@ -311,10 +361,13 @@ impl ForgeAdapter for GitLabAdapter {
         &self,
         target: &ForgeTarget,
         request: &ReadyChangeRequest,
-        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+        approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(request.number)?;
+        if let Some(auth) = Self::native_auth(target) {
+            return gitlab_http::ready(target, &auth, request, approval);
+        }
         let args = build_ready_args(target, request);
         let _ = self.run(&args)?;
         Ok(())
@@ -328,6 +381,9 @@ impl ForgeAdapter for GitLabAdapter {
         target.validate()?;
         if let Some(branch) = current_branch {
             validate_branch_name(branch)?;
+        }
+        if let Some(auth) = Self::native_auth(target) {
+            return gitlab_http::status(target, &auth, current_branch);
         }
         let author_args = vec![
             "mr".to_owned(),
@@ -376,7 +432,7 @@ impl ForgeAdapter for GitLabAdapter {
         &self,
         target: &ForgeTarget,
         request: &ReviewRequest,
-        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+        approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(request.number)?;
@@ -394,6 +450,9 @@ impl ForgeAdapter for GitLabAdapter {
         }
         if let Some(id) = request.unresolve.as_deref() {
             validate_thread_id(id)?;
+        }
+        if let Some(auth) = Self::native_auth(target) {
+            return gitlab_http::review(target, &auth, request, approval);
         }
         if request.reply_to.is_some() || request.resolve.is_some() || request.unresolve.is_some() {
             if let Some(id) = request.reply_to.as_deref() {
@@ -449,6 +508,9 @@ impl ForgeAdapter for GitLabAdapter {
     fn reviews(&self, target: &ForgeTarget, number: u64) -> Result<ReviewFeedback, CliError> {
         target.validate()?;
         validate_pr_number(number)?;
+        if let Some(auth) = Self::native_auth(target) {
+            return gitlab_http::reviews(target, &auth, number);
+        }
         let approvals_args = build_approvals_api_args(target, number);
         let approvals_stdout = self.run(&approvals_args)?;
         let discussions_args = build_discussions_api_args(target, number);
@@ -460,7 +522,7 @@ impl ForgeAdapter for GitLabAdapter {
         &self,
         target: &ForgeTarget,
         request: &ThreadReplyRequest,
-        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+        approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(request.number)?;
@@ -470,6 +532,9 @@ impl ForgeAdapter for GitLabAdapter {
                 "reply requires a non-empty --body <TEXT>".to_owned(),
             ));
         }
+        if let Some(auth) = Self::native_auth(target) {
+            return gitlab_http::reply_thread(target, &auth, request, approval);
+        }
         let _ = self.run(&build_reply_thread_args(target, request))?;
         Ok(())
     }
@@ -478,17 +543,23 @@ impl ForgeAdapter for GitLabAdapter {
         &self,
         target: &ForgeTarget,
         request: &ResolveThreadRequest,
-        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+        approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(request.number)?;
         validate_thread_id(&request.thread_id)?;
+        if let Some(auth) = Self::native_auth(target) {
+            return gitlab_http::set_thread_resolved(target, &auth, request, approval);
+        }
         let _ = self.run(&build_resolve_thread_args(target, request))?;
         Ok(())
     }
 
     fn check_logs(&self, target: &ForgeTarget, check: &CheckStatus) -> Result<String, CliError> {
         target.validate()?;
+        if let Some(auth) = Self::native_auth(target) {
+            return gitlab_http::check_logs(target, &auth, check);
+        }
         let job_id = check.job_id.as_deref().ok_or_else(|| {
             CliError::Forge(format!(
                 "cannot fetch failed logs for check '{}': no GitLab job id found",
@@ -503,10 +574,13 @@ impl ForgeAdapter for GitLabAdapter {
         &self,
         target: &ForgeTarget,
         options: &MergeRequestOptions,
-        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+        approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(options.number)?;
+        if let Some(auth) = Self::native_auth(target) {
+            return gitlab_http::merge(target, &auth, options, approval);
+        }
         let args = build_merge_args(target, options);
         let _ = self.run(&args)?;
         Ok(())
@@ -517,7 +591,7 @@ impl ForgeAdapter for GitLabAdapter {
         target: &ForgeTarget,
         op: PlannedForgeOp<'_>,
     ) -> Result<Vec<String>, CliError> {
-        require_planned_op_capability(ForgeKind::GitLab, self.capabilities(), &op)?;
+        require_planned_op_capability(ForgeKind::GitLab, self.capabilities(target), &op)?;
         let mut argv = vec!["glab".to_owned()];
         argv.extend(match op {
             PlannedForgeOp::Create(req) => build_create_args(target, req),
@@ -533,306 +607,4 @@ impl ForgeAdapter for GitLabAdapter {
         });
         Ok(argv)
     }
-}
-
-pub(crate) fn build_list_args(
-    target: &ForgeTarget,
-    state: &str,
-    limit: usize,
-    filters: &ListChangeRequestFilters,
-) -> Vec<String> {
-    let mut args = vec![
-        "mr".to_owned(),
-        "list".to_owned(),
-        "--repo".to_owned(),
-        target.repo_arg(),
-        "--per-page".to_owned(),
-        limit.to_string(),
-        "--output".to_owned(),
-        "json".to_owned(),
-    ];
-    match state {
-        "closed" => args.push("--closed".to_owned()),
-        "merged" => args.push("--merged".to_owned()),
-        "all" => args.push("--all".to_owned()),
-        _ => {}
-    }
-    if let Some(author) = filters.author.as_deref() {
-        args.push("--author".to_owned());
-        args.push(author.to_owned());
-    }
-    if let Some(assignee) = filters.assignee.as_deref() {
-        args.push("--assignee".to_owned());
-        args.push(assignee.to_owned());
-    }
-    for label in &filters.labels {
-        args.push("--label".to_owned());
-        args.push(label.clone());
-    }
-    if let Some(base) = filters.base.as_deref() {
-        args.push("--target-branch".to_owned());
-        args.push(base.to_owned());
-    }
-    if let Some(head) = filters.head.as_deref() {
-        args.push("--source-branch".to_owned());
-        args.push(head.to_owned());
-    }
-    if filters.draft {
-        args.push("--draft".to_owned());
-    }
-    if let Some(search) = filters.search.as_deref() {
-        args.push("--search".to_owned());
-        args.push(search.to_owned());
-    }
-    args
-}
-
-fn build_create_args(target: &ForgeTarget, request: &CreateChangeRequest) -> Vec<String> {
-    let mut args = vec![
-        "mr".to_owned(),
-        "create".to_owned(),
-        "--repo".to_owned(),
-        target.repo_arg(),
-        "--source-branch".to_owned(),
-        request.head_ref.clone(),
-        "--target-branch".to_owned(),
-        request.base_ref.clone(),
-        "--title".to_owned(),
-        request.title.clone(),
-        "--description".to_owned(),
-        request.body.clone(),
-        "--yes".to_owned(),
-    ];
-    if request.draft {
-        args.push("--draft".to_owned());
-    }
-    for reviewer in &request.reviewers {
-        args.push("--reviewer".to_owned());
-        args.push(reviewer.clone());
-    }
-    for assignee in &request.assignees {
-        args.push("--assignee".to_owned());
-        args.push(assignee.clone());
-    }
-    for label in &request.labels {
-        args.push("--label".to_owned());
-        args.push(label.clone());
-    }
-    if let Some(milestone) = request.milestone.as_deref() {
-        args.push("--milestone".to_owned());
-        args.push(milestone.to_owned());
-    }
-    if request.fill {
-        args.push("--fill".to_owned());
-    }
-    if request.web {
-        args.push("--web".to_owned());
-    }
-    args
-}
-
-fn build_edit_args(target: &ForgeTarget, request: &EditChangeRequest) -> Vec<String> {
-    let mut args = vec![
-        "mr".to_owned(),
-        "update".to_owned(),
-        request.number.to_string(),
-        "--repo".to_owned(),
-        target.repo_arg(),
-    ];
-    if let Some(base) = request.base_ref.as_deref() {
-        args.push("--target-branch".to_owned());
-        args.push(base.to_owned());
-    }
-    if let Some(title) = request.title.as_deref() {
-        args.push("--title".to_owned());
-        args.push(title.to_owned());
-    }
-    if let Some(body) = request.body.as_deref() {
-        args.push("--description".to_owned());
-        args.push(body.to_owned());
-    }
-    for label in &request.add_labels {
-        args.push("--label".to_owned());
-        args.push(label.clone());
-    }
-    for label in &request.remove_labels {
-        args.push("--unlabel".to_owned());
-        args.push(label.clone());
-    }
-    for reviewer in &request.add_reviewers {
-        args.push("--reviewer".to_owned());
-        args.push(reviewer.clone());
-    }
-    for reviewer in &request.remove_reviewers {
-        args.push("--reviewer".to_owned());
-        args.push(format!("-{reviewer}"));
-    }
-    for assignee in &request.add_assignees {
-        args.push("--assignee".to_owned());
-        args.push(assignee.clone());
-    }
-    for assignee in &request.remove_assignees {
-        args.push("--assignee".to_owned());
-        args.push(format!("-{assignee}"));
-    }
-    if let Some(milestone) = request.milestone.as_deref() {
-        args.push("--milestone".to_owned());
-        args.push(milestone.to_owned());
-    }
-    if request.web {
-        args.push("--web".to_owned());
-    }
-    args
-}
-
-fn build_checkout_args(target: &ForgeTarget, number: u64) -> Vec<String> {
-    vec![
-        "mr".to_owned(),
-        "checkout".to_owned(),
-        number.to_string(),
-        "--repo".to_owned(),
-        target.repo_arg(),
-    ]
-}
-
-fn build_close_args(target: &ForgeTarget, request: &CloseChangeRequest) -> Vec<String> {
-    vec![
-        "mr".to_owned(),
-        "close".to_owned(),
-        request.number.to_string(),
-        "--repo".to_owned(),
-        target.repo_arg(),
-    ]
-}
-
-fn build_reopen_args(target: &ForgeTarget, request: &ReopenChangeRequest) -> Vec<String> {
-    vec![
-        "mr".to_owned(),
-        "reopen".to_owned(),
-        request.number.to_string(),
-        "--repo".to_owned(),
-        target.repo_arg(),
-    ]
-}
-
-fn build_ready_args(target: &ForgeTarget, request: &ReadyChangeRequest) -> Vec<String> {
-    vec![
-        "mr".to_owned(),
-        "update".to_owned(),
-        request.number.to_string(),
-        "--repo".to_owned(),
-        target.repo_arg(),
-        if request.undo {
-            "--draft".to_owned()
-        } else {
-            "--ready".to_owned()
-        },
-    ]
-}
-
-fn build_review_action_args(
-    target: &ForgeTarget,
-    number: u64,
-    action: ReviewAction,
-) -> Vec<String> {
-    let subcmd = match action {
-        ReviewAction::Approve => "approve",
-        ReviewAction::RequestChanges => "revoke",
-        ReviewAction::Comment => "note",
-    };
-    vec![
-        "mr".to_owned(),
-        subcmd.to_owned(),
-        number.to_string(),
-        "--repo".to_owned(),
-        target.repo_arg(),
-    ]
-}
-
-fn build_inline_discussion_args(
-    target: &ForgeTarget,
-    number: u64,
-    path: &str,
-    line: u64,
-    body: &str,
-) -> Vec<String> {
-    let mut args = vec!["api".to_owned()];
-    if let Some(host) = target.host.as_deref() {
-        args.push("--hostname".to_owned());
-        args.push(host.to_owned());
-    }
-    let encoded_repo = target.repo.replace('/', "%2F");
-    args.extend([
-        format!("projects/{encoded_repo}/merge_requests/{number}/discussions"),
-        "--method".to_owned(),
-        "POST".to_owned(),
-        "-f".to_owned(),
-        format!("body={body}"),
-        "-f".to_owned(),
-        "position[position_type]=text".to_owned(),
-        "-f".to_owned(),
-        format!("position[new_path]={path}"),
-        "-F".to_owned(),
-        format!("position[new_line]={line}"),
-    ]);
-    args
-}
-
-fn build_review_args(target: &ForgeTarget, request: &ReviewRequest) -> Vec<String> {
-    if let Some(id) = request.reply_to.as_deref() {
-        return build_discussion_reply_args(
-            target,
-            request.number,
-            id,
-            request.body.as_deref().unwrap_or_default(),
-        );
-    }
-    if let Some(id) = request.resolve.as_deref() {
-        return build_discussion_resolve_args(target, request.number, id, true);
-    }
-    if let Some(id) = request.unresolve.as_deref() {
-        return build_discussion_resolve_args(target, request.number, id, false);
-    }
-    if let (Some(path), Some(line)) = (request.path.as_deref(), request.line) {
-        return build_inline_discussion_args(
-            target,
-            request.number,
-            path,
-            line,
-            request.body.as_deref().unwrap_or_default(),
-        );
-    }
-    match request.action {
-        ReviewAction::Approve | ReviewAction::RequestChanges => {
-            build_review_action_args(target, request.number, request.action)
-        }
-        ReviewAction::Comment => build_note_args(
-            target,
-            request.number,
-            request.body.as_deref().unwrap_or_default(),
-        ),
-    }
-}
-
-fn build_merge_args(target: &ForgeTarget, options: &MergeRequestOptions) -> Vec<String> {
-    let mut args = vec![
-        "mr".to_owned(),
-        "merge".to_owned(),
-        options.number.to_string(),
-        "--repo".to_owned(),
-        target.repo_arg(),
-        "--yes".to_owned(),
-    ];
-    match options.method {
-        MergeMethod::Merge => {}
-        MergeMethod::Squash => args.push("--squash".to_owned()),
-        MergeMethod::Rebase => args.push("--rebase".to_owned()),
-    }
-    if options.delete_branch {
-        args.push("--remove-source-branch".to_owned());
-    }
-    if options.auto || options.queue {
-        args.push("--auto-merge".to_owned());
-    }
-    args
 }
