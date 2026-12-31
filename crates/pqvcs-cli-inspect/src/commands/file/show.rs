@@ -51,7 +51,14 @@ pub(super) fn run(args: &FileShowArgs, ctx: &RunContext) -> Result<(), CliError>
     else {
         return Err(CliError::PathNotFound(joined_path));
     };
-    let mut reader = open_show_file(&repo, &resolved.overlay, &names, kind, &target_id)?;
+    let mut reader = open_show_file(
+        &repo,
+        &resolved.overlay,
+        &change.tree,
+        &names,
+        kind,
+        &target_id,
+    )?;
 
     if ctx.is_json() {
         let limit = args
