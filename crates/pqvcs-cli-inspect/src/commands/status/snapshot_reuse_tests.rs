@@ -649,7 +649,7 @@ fn status_read_only_with_repo_reuses_bridge_context_on_stale_config_cache() {
 
     let run_status = |repo: &Repo| -> (String, String) {
         let mut rendered = None;
-        status_read_only_with_repo(repo, &ctx, |report| {
+        status_read_only_with_repo(repo, &ctx, None, |report| {
             rendered = Some((
                 status_render::render_status_text(report, Style::plain()),
                 render_status_json(report),

@@ -9,16 +9,18 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::bisect::BisectStatus;
-use super::RescueItem;
+use super::{collect_status_with_store_and_view, emit_scan_warnings, RescueItem, StatusReport};
+use crate::commands::bisect::BisectState;
 use crate::commands::integrate::load_change;
 use crate::commands::log::prefix;
-use crate::commands::BridgeContext;
+use crate::commands::{open_index_read_only, BridgeContext, RunContext};
 use crate::error::CliError;
 use crate::helpers::load_view;
 use crate::ops::OpIndex;
-use crate::repo::Repo;
+use crate::repo::{LockMode, Repo};
 use crate::term::CHANGE_PREFIX;
-use crate::wc::state::{FlatEntries, WcState};
+use crate::wc::overlay::ScanOverlayStore;
+use crate::wc::state::{FlatEntries, PathState, WcState};
 use crate::wc::tree::{EmptyDirs, SnapshotTreeState, TreeCache};
 use pqvcs_cli_engine::wc::scan;
 
@@ -62,12 +64,107 @@ pub(super) struct ResolvedStatusSnapshot<'a> {
     pub(super) current_entries: LazyCurrentEntries,
 }
 
-pub(crate) fn scan_read_only(
+pub(super) fn load_bisect_status(repo: &Repo) -> Result<Option<BisectStatus>, CliError> {
+    Ok(BisectState::load(repo)?
+        .as_ref()
+        .map(BisectStatus::from_state))
+}
+
+fn has_open_agent_run(idx: &OpIndex) -> bool {
+    idx.ops()
+        .iter()
+        .any(|op| op.op_type == op_type::RUN_START && idx.run_is_open(&op.op_id))
+}
+
+fn has_checkout_marker(repo: &Repo) -> bool {
+    std::fs::symlink_metadata(pqvcs_cli_wc::wc::checkout::marker_path(repo)).is_ok()
+}
+
+pub(super) fn try_read_only_fast_path(
+    repo: &Repo,
+    ctx: &RunContext,
+    emit: &mut impl FnMut(&StatusReport) -> Result<(), CliError>,
+) -> Result<bool, CliError> {
+    let (idx, read_report) = OpIndex::open_read_only(repo)?;
+    if read_report.unrecovered_tail_bytes != 0
+        || idx.has_uncheckpointed_ops()
+        || has_open_agent_run(&idx)
+        || has_checkout_marker(repo)
+        || crate::git::colocate::is_colocated(repo)
+    {
+        return Ok(false);
+    }
+    let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
+    let mut scan = scan_read_only_for_status(repo, &idx, &overlay, None)?;
+    if scan.view_override.is_some() || scan.save_state || scan.has_pending {
+        return Ok(false);
+    }
+    let mut warnings = Vec::new();
+    emit_scan_warnings(&scan.report, ctx.is_json(), ctx, &mut warnings);
+    let status_report = collect_status_with_store_and_view(
+        repo,
+        &overlay,
+        &idx,
+        None,
+        None,
+        &scan.report,
+        &mut scan.bridge,
+        warnings,
+    )?;
+    emit(&status_report)?;
+    Ok(true)
+}
+
+/// Inspects the working copy read-only without recording a snapshot, touching keys, or writing `.ord/`/`.git/`.
+pub(super) fn status_read_only(
+    ctx: &RunContext,
+    emit: impl FnMut(&StatusReport) -> Result<(), CliError>,
+) -> Result<(), CliError> {
+    let repo = ctx.open_repo(LockMode::Read)?;
+    let bisect = load_bisect_status(&repo)?;
+    status_read_only_with_repo(&repo, ctx, bisect, emit)
+}
+
+pub(super) fn status_read_only_with_repo(
+    repo: &Repo,
+    ctx: &RunContext,
+    bisect: Option<BisectStatus>,
+    mut emit: impl FnMut(&StatusReport) -> Result<(), CliError>,
+) -> Result<(), CliError> {
+    let is_json = ctx.is_json();
+    let idx = open_index_read_only(repo)?;
+    let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
+    let (view_override, report, mut bridge) =
+        scan_read_only(repo, &idx, &overlay, bisect.as_ref())?;
+    let mut warnings = Vec::new();
+    emit_scan_warnings(&report, is_json, ctx, &mut warnings);
+    let status_report = collect_status_with_store_and_view(
+        repo,
+        &overlay,
+        &idx,
+        view_override,
+        bisect,
+        &report,
+        &mut bridge,
+        warnings,
+    )?;
+    emit(&status_report)
+}
+
+pub(super) struct ReadOnlyStatusScan {
+    pub(super) view_override: Option<View>,
+    pub(super) report: scan::SnapshotReport,
+    pub(super) bridge: BridgeContext,
+    pub(super) save_state: bool,
+    pub(super) has_pending: bool,
+}
+
+pub(super) fn scan_read_only_for_status(
     repo: &Repo,
     idx: &OpIndex,
     overlay: &dyn ObjectStore,
     bisect: Option<&BisectStatus>,
-) -> Result<(Option<View>, scan::SnapshotReport, BridgeContext), CliError> {
+) -> Result<ReadOnlyStatusScan, CliError> {
     let mut bridge = BridgeContext::default();
     let mut scan = match bisect {
         Some(active) => scan::scan_revision_with_store_against_tree_with_context(
@@ -84,9 +181,32 @@ pub(crate) fn scan_read_only(
             Some(&mut bridge),
         )?,
     };
+    let save_state = scan.save_state();
+    let has_pending = scan.state.has_pending()
+        && scan
+            .state
+            .records
+            .iter()
+            .any(|(_, record)| matches!(record.state, PathState::Pending { .. }));
     let snapshot_tree = scan.take_snapshot_tree();
     attach_read_only_scan(&mut bridge, scan.state, snapshot_tree);
-    Ok((scan.changed.map(|(view, _)| view), scan.report, bridge))
+    Ok(ReadOnlyStatusScan {
+        view_override: scan.changed.map(|(view, _)| view),
+        report: scan.report,
+        bridge,
+        save_state,
+        has_pending,
+    })
+}
+
+pub(crate) fn scan_read_only(
+    repo: &Repo,
+    idx: &OpIndex,
+    overlay: &dyn ObjectStore,
+    bisect: Option<&BisectStatus>,
+) -> Result<(Option<View>, scan::SnapshotReport, BridgeContext), CliError> {
+    let scan = scan_read_only_for_status(repo, idx, overlay, bisect)?;
+    Ok((scan.view_override, scan.report, scan.bridge))
 }
 
 pub(super) fn attach_read_only_scan(
