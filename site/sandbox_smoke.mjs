@@ -528,6 +528,16 @@ export async function runSandboxSmoke(worker, origin) {
     tabPrebuilt.click();
     assert.equal(buildPicker.hidden, false, '#build .system-picker must restore on #tab-prebuilt');
 
+    // Agent family -> top-level `ord agent` does not support --json
+    familyBtns[1].click();
+    const agentBtn = byCmd('agent');
+    assert.ok(agentBtn, 'Missing command button for agent');
+    agentBtn.click();
+    runCmdBtn.click();
+    assert.equal(jsonPill.textContent, 'no --json', 'agent must display no --json pill');
+    assert.ok(!jsonPill.classList.contains('is-ok'), 'agent pill must not have is-ok');
+    assert.match(jsonOutput.textContent, /Plain-text output only/, 'agent must display plain-text notice');
+
     // Proofs family -> proof-warrant and proof-protect use --output, never --out
     familyBtns[2].click();
     for (const cmdName of ['proof-warrant', 'proof-protect']) {
@@ -537,14 +547,8 @@ export async function runSandboxSmoke(worker, origin) {
       runCmdBtn.click();
       assert.match(diffOutput.textContent, /--output\s+/, `${cmdName} fixture must print --output`);
       assert.ok(!/--out\s+/.test(diffOutput.textContent), `${cmdName} fixture must not print --out`);
-      if (cmdName === 'proof-protect') {
-        assert.equal(jsonPill.textContent, 'no --json', 'proof-protect must display no --json pill');
-        assert.ok(!jsonPill.classList.contains('is-ok'), 'proof-protect pill must not have is-ok');
-        assert.match(jsonOutput.textContent, /Plain-text output only/, 'proof-protect must display plain-text notice');
-      } else {
-        assert.equal(jsonPill.textContent, 'ok: true', `${cmdName} must display ok: true pill`);
-        assert.ok(jsonPill.classList.contains('is-ok'), `${cmdName} pill must have is-ok`);
-      }
+      assert.equal(jsonPill.textContent, 'ok: true', `${cmdName} must display ok: true pill`);
+      assert.ok(jsonPill.classList.contains('is-ok'), `${cmdName} pill must have is-ok`);
     }
     assert.match(byCmd('proof-warrant').dataset.note, /--output/, 'proof-warrant note must reference --output');
   }
