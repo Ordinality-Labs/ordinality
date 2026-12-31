@@ -610,7 +610,7 @@ export async function runSandboxSmoke(worker, origin, env) {
     assert.ok(!jsonPill.classList.contains('is-ok'), 'agent pill must not have is-ok');
     assert.match(jsonOutput.textContent, /Plain-text output only/, 'agent must display plain-text notice');
 
-    // Proofs family -> proof-warrant and proof-protect use --output, never --out
+    // Proofs family -> proof-warrant and proof-protect use --output, never --out, and emit plain-text help only
     familyBtns[2].click();
     for (const cmdName of ['proof-warrant', 'proof-protect']) {
       const btn = byCmd(cmdName);
@@ -619,8 +619,9 @@ export async function runSandboxSmoke(worker, origin, env) {
       runCmdBtn.click();
       assert.match(diffOutput.textContent, /--output\s+/, `${cmdName} fixture must print --output`);
       assert.ok(!/--out\s+/.test(diffOutput.textContent), `${cmdName} fixture must not print --out`);
-      assert.equal(jsonPill.textContent, 'ok: true', `${cmdName} must display ok: true pill`);
-      assert.ok(jsonPill.classList.contains('is-ok'), `${cmdName} pill must have is-ok`);
+      assert.equal(jsonPill.textContent, 'no --json', `${cmdName} must display no --json pill`);
+      assert.ok(!jsonPill.classList.contains('is-ok'), `${cmdName} pill must not have is-ok`);
+      assert.match(jsonOutput.textContent, /Plain-text output only/, `${cmdName} must display plain-text notice`);
     }
     assert.match(byCmd('proof-warrant').dataset.note, /--output/, 'proof-warrant note must reference --output');
   }
