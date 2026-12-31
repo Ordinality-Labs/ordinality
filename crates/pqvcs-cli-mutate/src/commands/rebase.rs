@@ -736,3 +736,5 @@ fn format_rebase_dry_run_summary(
 
 #[cfg(test)]
 mod tests;
+
+mod cli_args;

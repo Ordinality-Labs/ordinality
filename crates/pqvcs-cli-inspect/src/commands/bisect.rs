@@ -15,7 +15,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-use clap::{ArgAction, Args, Subcommand};
+use clap::ArgAction;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
 
@@ -38,7 +38,7 @@ use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
 
 /// Subcommands of `ord bisect`.
-#[derive(Debug, Subcommand)]
+#[derive(Debug)]
 pub enum BisectCommand {
     /// Start a bisect session between known good and bad revisions.
     Start(BisectStartArgs),
@@ -57,64 +57,49 @@ pub enum BisectCommand {
 }
 
 /// Arguments of `ord bisect start`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct BisectStartArgs {
     /// Known-bad revision (default: `@`).
-    #[arg(long, value_name = "REV")]
     pub bad: Option<String>,
     /// Known-good revision (may be repeated).
-    #[arg(long, value_name = "REV", required = true, action = ArgAction::Append)]
     pub good: Vec<String>,
     /// Do not materialize the first candidate into the working copy (useful before `ord bisect run --isolated`).
-    #[arg(long)]
     pub no_checkout: bool,
     /// Optional paths to restrict bisection to revisions touching them (pass after `--`).
-    #[arg(value_name = "PATH", last = true)]
     pub paths: Vec<PathBuf>,
 }
 
 /// Arguments of `ord bisect good` and `ord bisect bad`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct BisectMarkArgs {
     /// Revision to mark (defaults to the current bisect candidate).
-    #[arg(value_name = "REV")]
     pub revision: Option<String>,
 }
 
 /// Arguments of `ord bisect skip`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct BisectSkipArgs {
     /// Revision(s) to skip (defaults to the current bisect candidate).
-    #[arg(value_name = "REV")]
     pub revisions: Vec<String>,
 }
 
 /// Arguments of `ord bisect run`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct BisectRunArgs {
     /// Materialize each candidate tree in a temporary directory without touching the active working copy.
-    #[arg(long)]
     pub isolated: bool,
     /// Command and arguments to run for each candidate (pass after `--`).
-    #[arg(
-        value_name = "COMMAND",
-        required = true,
-        num_args = 1..,
-        trailing_var_arg = true,
-        allow_hyphen_values = true
-    )]
     pub command: Vec<OsString>,
 }
 
 /// Arguments of `ord bisect status`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct BisectStatusArgs {}
 
 /// Arguments of `ord bisect reset`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct BisectResetArgs {
     /// Remove an unreadable `.ord/bisect-state.json` file directly without restoring the pre-bisect working copy.
-    #[arg(long)]
     pub force: bool,
 }
 
@@ -760,3 +745,5 @@ fn split_canonical_paths(paths: &[String]) -> Vec<Vec<Vec<u8>>> {
 
 #[cfg(test)]
 mod tests;
+
+mod cli_args;

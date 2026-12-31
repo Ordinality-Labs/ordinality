@@ -11,7 +11,6 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use clap::Args;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{
     verify_signature, KeyId, KeyPair, ParsedVerifyKey, Profile, PublicKey, SigAlgorithm, Signature,
@@ -37,63 +36,46 @@ pub const REVOCATION_SCHEMA: &str = "ordinality.revocation.v1";
 const MAX_MANIFEST_LEN: usize = 256 * 1024;
 
 /// Flags for `pqvcs-sign key revoke`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct KeyRevokeArgs {
     /// Path to write or update the signed revocation manifest.
-    #[arg(long, value_name = "PATH")]
     pub out: PathBuf,
     /// Key_ID to revoke (96 hex chars; defaults to the signing key's own Key_ID).
-    #[arg(long, value_name = "KEY_ID", value_parser = parse_key_id)]
     pub target_key: Option<KeyId>,
     /// Optional replacement Key_ID (96 hex chars).
-    #[arg(long, value_name = "KEY_ID", value_parser = parse_key_id)]
     pub replacement_key: Option<KeyId>,
     /// Human-readable revocation reason.
-    #[arg(long, value_name = "REASON", default_value = "key_compromise")]
     pub reason: String,
     /// Use the key in this file instead of PQVCS_SIGNING_KEY or the laptop key.
-    #[arg(long, value_name = "F")]
     pub key_file: Option<PathBuf>,
     /// Pluggable signer backend selection (see [`SIGNER_BACKEND_HELP`]).
-    #[arg(long = "signer-backend", value_enum, value_name = "BACKEND", help = SIGNER_BACKEND_HELP)]
     pub signer_backend: Option<SignerBackendArg>,
     /// Key URI for a pluggable signer backend (see [`KEY_URI_HELP`]).
-    #[arg(long = "key-uri", value_name = "URI", help = KEY_URI_HELP)]
     pub key_uri: Option<String>,
     /// Trusted PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`; requires `--features https-transport`).
-    #[arg(long = "ca-bundle", value_name = "PATH")]
     pub ca_bundle: Option<PathBuf>,
     /// The profile the signing key must have.
-    #[arg(long, value_enum, value_name = "P")]
     pub profile: Option<ProfileArg>,
 }
 
 /// Flags for `pqvcs-sign key rotate`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct KeyRotateArgs {
     /// Path to write the newly generated replacement key (must not exist).
-    #[arg(long, value_name = "PATH")]
     pub new_key_out: PathBuf,
     /// Path to write or update the signed rotation/revocation manifest.
-    #[arg(long, value_name = "PATH")]
     pub manifest_out: PathBuf,
     /// Human-readable rotation reason.
-    #[arg(long, value_name = "REASON", default_value = "superseded")]
     pub reason: String,
     /// Existing key file to rotate instead of PQVCS_SIGNING_KEY or the laptop key.
-    #[arg(long, value_name = "F")]
     pub key_file: Option<PathBuf>,
     /// Pluggable signer backend selection (see [`SIGNER_BACKEND_HELP`]).
-    #[arg(long = "signer-backend", value_enum, value_name = "BACKEND", help = SIGNER_BACKEND_HELP)]
     pub signer_backend: Option<SignerBackendArg>,
     /// Key URI for a pluggable signer backend (see [`KEY_URI_HELP`]).
-    #[arg(long = "key-uri", value_name = "URI", help = KEY_URI_HELP)]
     pub key_uri: Option<String>,
     /// Trusted PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`; requires `--features https-transport`).
-    #[arg(long = "ca-bundle", value_name = "PATH")]
     pub ca_bundle: Option<PathBuf>,
     /// Profile for the new replacement key (defaults to the existing key's profile).
-    #[arg(long, value_enum, value_name = "P")]
     pub profile: Option<ProfileArg>,
 }
 
@@ -790,3 +772,5 @@ pub fn key_rotate_with_mode(args: &KeyRotateArgs, mode: OutputMode) -> Result<()
 
 #[cfg(test)]
 mod tests;
+
+mod cli_args;

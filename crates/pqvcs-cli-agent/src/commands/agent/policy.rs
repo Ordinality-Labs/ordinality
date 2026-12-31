@@ -3,8 +3,6 @@
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use clap::Args;
-
 use crate::commands::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
@@ -31,13 +29,11 @@ use active::{
 use budget::{resolve_budget_limit, write_budget_text};
 
 /// Arguments of `ord agent policy`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct AgentPolicyArgs {
     /// Resolve guardrails with this named profile active.
-    #[arg(long = "profile", value_name = "NAME")]
     pub profile: Option<String>,
     /// Check whether one or more candidate repository-relative paths are permitted by the effective policy (read-only).
-    #[arg(long = "check-path", value_name = "PATH")]
     pub check_path: Vec<String>,
 }
 
@@ -764,3 +760,5 @@ pub(super) fn agent_policy(args: &AgentPolicyArgs, ctx: &RunContext) -> Result<(
     write_path_checks_text(&mut out, &path_checks, style);
     crate::commands::log::print(&out, ctx)
 }
+
+mod cli_args;

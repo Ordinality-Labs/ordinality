@@ -7,10 +7,8 @@
 
 use std::ffi::OsString;
 
-use clap::ValueEnum;
-
 /// Global `--color` flag value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum ColorChoice {
     /// Enable ANSI color automatically on interactive terminals unless disabled by environment.
     #[default]
@@ -213,3 +211,17 @@ pub(crate) fn strip_ansi(s: &str) -> String {
 
 #[cfg(test)]
 mod tests;
+
+impl clap::ValueEnum for ColorChoice {
+    fn value_variants<'a>() -> &'a [Self] {
+        &[Self::Auto, Self::Always, Self::Never]
+    }
+
+    fn to_possible_value(&self) -> Option<clap::builder::PossibleValue> {
+        Some(match self {
+            Self::Auto => clap::builder::PossibleValue::new("auto").help("Enable ANSI color automatically on interactive terminals unless disabled by environment"),
+            Self::Always => clap::builder::PossibleValue::new("always").help("Always emit ANSI color for human-readable output (still forced off for JSON output)"),
+            Self::Never => clap::builder::PossibleValue::new("never").help("Never emit ANSI color"),
+        })
+    }
+}

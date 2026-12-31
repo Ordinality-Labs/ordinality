@@ -652,3 +652,5 @@ pub(in crate::cli) fn assert_prerendered_top_level_help_parity() {
         );
     }
 }
+
+mod forge_parity;

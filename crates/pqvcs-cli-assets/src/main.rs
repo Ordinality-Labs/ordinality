@@ -6,23 +6,100 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{Command as ClapCommand, Parser};
+use clap::builder::ValueParser;
+use clap::error::ErrorKind;
+use clap::{
+    Arg, ArgMatches, Args as ClapArgs, Command as ClapCommand, CommandFactory, FromArgMatches,
+    Parser,
+};
 use clap_mangen::Man;
 
 const DEFAULT_COMMAND_NAME: &str = "ord";
 
-#[derive(Debug, Parser)]
-#[command(
-    name = "pqvcs-cli-assets",
-    about = "Generate recursive man1 pages for ord and ordinality"
-)]
+#[derive(Debug)]
 struct Args {
     /// Executable name to embed in generated man pages (e.g. `ord` or `ordinality`).
-    #[arg(long = "command-name", value_name = "NAME", default_value = DEFAULT_COMMAND_NAME)]
     command_name: String,
     /// Directory to write recursive Unix manual pages (`*.1`) into.
-    #[arg(long = "man-dir", value_name = "DIR")]
     man_dir: PathBuf,
+}
+
+impl CommandFactory for Args {
+    fn command() -> ClapCommand {
+        <Self as ClapArgs>::augment_args(
+            ClapCommand::new("pqvcs-cli-assets")
+                .about("Generate recursive man1 pages for ord and ordinality"),
+        )
+    }
+
+    fn command_for_update() -> ClapCommand {
+        Self::command()
+    }
+}
+
+impl Parser for Args {}
+
+impl ClapArgs for Args {
+    fn augment_args(cmd: ClapCommand) -> ClapCommand {
+        cmd.arg(
+            Arg::new("command_name")
+                .long("command-name")
+                .value_name("NAME")
+                .default_value(DEFAULT_COMMAND_NAME)
+                .value_parser(ValueParser::string())
+                .help(
+                    "Executable name to embed in generated man pages (e.g. `ord` or `ordinality`)",
+                ),
+        )
+        .arg(
+            Arg::new("man_dir")
+                .long("man-dir")
+                .value_name("DIR")
+                .required(true)
+                .value_parser(ValueParser::path_buf())
+                .help("Directory to write recursive Unix manual pages (`*.1`) into"),
+        )
+    }
+
+    fn augment_args_for_update(cmd: ClapCommand) -> ClapCommand {
+        Self::augment_args(cmd)
+    }
+}
+
+impl FromArgMatches for Args {
+    fn from_arg_matches(matches: &ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut ArgMatches) -> Result<Self, clap::Error> {
+        let command_name = matches
+            .try_remove_one::<String>("command_name")
+            .map_err(|err| clap::Error::raw(ErrorKind::ValueValidation, err.to_string()))?
+            .ok_or_else(|| {
+                clap::Error::raw(
+                    ErrorKind::MissingRequiredArgument,
+                    "the following required argument was not provided: command_name",
+                )
+            })?;
+        let man_dir = matches
+            .try_remove_one::<PathBuf>("man_dir")
+            .map_err(|err| clap::Error::raw(ErrorKind::ValueValidation, err.to_string()))?
+            .ok_or_else(|| {
+                clap::Error::raw(
+                    ErrorKind::MissingRequiredArgument,
+                    "the following required argument was not provided: man_dir",
+                )
+            })?;
+        Ok(Self {
+            command_name,
+            man_dir,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }
 
 fn validate_command_name(name: &str) -> io::Result<()> {

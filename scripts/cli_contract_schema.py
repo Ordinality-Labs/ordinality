@@ -9,6 +9,23 @@ from functools import lru_cache
 from pathlib import Path
 import re
 
+try:
+    from scripts.clap_manual_parser import (
+        extract_brace_block,
+        extract_manual_trait_impls,
+        iter_method_call_args,
+        sibling_cli_args_path,
+        strip_rust_comments,
+    )
+except ModuleNotFoundError:
+    from clap_manual_parser import (  # type: ignore[import-not-found,no-redef]
+        extract_brace_block,
+        extract_manual_trait_impls,
+        iter_method_call_args,
+        sibling_cli_args_path,
+        strip_rust_comments,
+    )
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CLI_RS = REPO_ROOT / "crates" / "pqvcs-cli" / "src" / "cli.rs"
 CLI_COMMAND_DIRS: tuple[Path, ...] = (
@@ -75,25 +92,145 @@ _ARG_COND_REQ_RE = re.compile(r"\brequired_(?:unless|if)_")
 _ARG_REQUIRED_TRUE_RE = re.compile(r"\brequired\s*=\s*true\b")
 _ARG_REQUIRED_FALSE_RE = re.compile(r"\brequired\s*=\s*false\b")
 _VARIANT_DECL_RE = re.compile(r"^([A-Z][A-Za-z0-9_]*)\s*(?:\(([^)]*)\)|\{(.*)\})?$", re.DOTALL)
+_AUGMENT_FLATTEN_RE = re.compile(
+    r"(?:<\s*(?:[a-zA-Z0-9_]+::)*([A-Z][A-Za-z0-9_]*)\s+as\s+(?:clap::)?Args\s*>|"
+    r"(?:[a-zA-Z0-9_]+::)*([A-Z][A-Za-z0-9_]*))\s*::\s*augment_args\s*\("
+)
+_AUGMENT_SUBCMD_DELEGATE_RE = re.compile(
+    r"(?:<\s*(?:[a-zA-Z0-9_]+::)*([A-Z][A-Za-z0-9_]*)\s+as\s+(?:clap::)?Subcommand\s*>|"
+    r"(?:[a-zA-Z0-9_]+::)*([A-Z][A-Za-z0-9_]*))\s*::\s*augment_subcommands\s*\("
+)
+_MANUAL_BOOL_CTOR_RE = re.compile(r"^(?:[a-zA-Z0-9_]+::)*(?:flag|count)\s*\(")
+_MANUAL_LONG_RE = re.compile(r'\.long\s*\(\s*"([^"]+)"\s*\)')
+_MANUAL_SHORT_RE = re.compile(r"\.short\s*\(\s*'([^'])'\s*\)")
+_MANUAL_ALIAS_RE = re.compile(r'\.(?:visible_)?alias\s*\(\s*"([^"]+)"\s*\)')
+_MANUAL_SHORT_ALIAS_RE = re.compile(r"\.(?:visible_)?short_alias\s*\(\s*'([^'])'\s*\)")
+_MANUAL_CMD_NEW_RE = re.compile(r'(?:clap::)?Command::new\s*\(\s*"([^"]+)"\s*\)')
+_MANUAL_HIDE_TRUE_RE = re.compile(r"\.hide\s*\(\s*true\s*\)")
+_MANUAL_REQUIRED_TRUE_RE = re.compile(r"\.required\s*\(\s*true\s*\)")
+_MANUAL_REQUIRED_FALSE_RE = re.compile(r"\.required\s*\(\s*false\s*\)")
+_MANUAL_DEFAULT_RE = re.compile(r"\.default_value(?:s)?(?:_os)?\s*\(")
+_MANUAL_COND_REQ_RE = re.compile(r"\.required_(?:unless|if)_")
+_MANUAL_REQUIRES_RE = re.compile(r'\.requires\s*\(\s*"([^"]+)"\s*\)')
+_BARE_IDENT_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
 
 
-def strip_rust_comments(text: str) -> str:
-    text = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
-    text = re.sub(r"//[^\n]*", "", text)
-    return text
+def _parse_manual_augment_args(body: str) -> _StructSpec:
+    flags: dict[str, bool] = {}
+    has_positional = False
+    positional_requires: str | None = None
+    subcommand_enum: str | None = None
+    flattened: list[str] = []
+    required_flags: list[frozenset[str]] = []
+    requires_positional = False
+
+    for m in _AUGMENT_FLATTEN_RE.finditer(body):
+        target = m.group(1) or m.group(2)
+        if target and target != "Self" and target not in flattened:
+            flattened.append(target)
+
+    for m in _AUGMENT_SUBCMD_DELEGATE_RE.finditer(body):
+        target = m.group(1) or m.group(2)
+        if target and target != "Self" and subcommand_enum is None:
+            subcommand_enum = target
+
+    for _, _, arg_expr in iter_method_call_args(body, "arg"):
+        stripped_expr = arg_expr.lstrip()
+        is_bool_action = bool(
+            _MANUAL_BOOL_CTOR_RE.match(stripped_expr)
+            or _ARG_BOOL_ACTION_RE.search(stripped_expr)
+        )
+        takes_value = not is_bool_action
+        longs: set[str] = set()
+        shorts: set[str] = set()
+
+        for lm in _MANUAL_LONG_RE.finditer(stripped_expr):
+            longs.add("--" + lm.group(1))
+        for am in _MANUAL_ALIAS_RE.finditer(stripped_expr):
+            alias = am.group(1)
+            longs.add("--" + alias if not alias.startswith("-") else alias)
+        for shm in _MANUAL_SHORT_RE.finditer(stripped_expr):
+            shorts.add("-" + shm.group(1))
+        for sham in _MANUAL_SHORT_ALIAS_RE.finditer(stripped_expr):
+            shorts.add("-" + sham.group(1))
+
+        is_req = (
+            bool(_MANUAL_REQUIRED_TRUE_RE.search(stripped_expr))
+            and not _MANUAL_DEFAULT_RE.search(stripped_expr)
+            and not _MANUAL_COND_REQ_RE.search(stripped_expr)
+            and not _MANUAL_REQUIRED_FALSE_RE.search(stripped_expr)
+        )
+
+        if longs or shorts:
+            flag_group = longs | shorts
+            for flag in flag_group:
+                flags[flag] = takes_value
+            if is_req:
+                required_flags.append(frozenset(flag_group))
+        else:
+            has_positional = True
+            if is_req:
+                requires_positional = True
+            req_match = _MANUAL_REQUIRES_RE.search(stripped_expr)
+            if req_match:
+                positional_requires = "--" + req_match.group(1).replace("_", "-")
+
+    return _StructSpec(
+        flags=flags,
+        has_positional=has_positional,
+        positional_requires=positional_requires,
+        subcommand_enum=subcommand_enum,
+        flattened_structs=flattened,
+        required_flags=tuple(required_flags),
+        requires_positional=requires_positional,
+    )
 
 
-def extract_brace_block(text: str, start_brace_idx: int) -> str:
-    depth = 0
-    for idx in range(start_brace_idx, len(text)):
-        ch = text[idx]
-        if ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                return text[start_brace_idx + 1 : idx]
-    return ""
+def _collect_manual_clap_impls(
+    text: str,
+    manual_structs: dict[str, _StructSpec],
+    manual_enums: dict[str, dict[str, tuple[str | None, bool, bool]]],
+) -> None:
+    args_impls, subcommand_impls = extract_manual_trait_impls(text)
+    for struct_name, fn_body in args_impls:
+        manual_structs[struct_name] = _parse_manual_augment_args(fn_body)
+
+    for enum_name, fn_body in subcommand_impls:
+        mvariants: dict[str, tuple[str | None, bool, bool]] = {}
+        prev_end = 0
+        for call_start, call_end, sub_expr in iter_method_call_args(fn_body, "subcommand"):
+            chunk = sub_expr
+            if _BARE_IDENT_RE.match(sub_expr.strip()):
+                chunk = fn_body[prev_end:call_start]
+            prev_end = call_end
+
+            nm = _MANUAL_CMD_NEW_RE.search(chunk)
+            if not nm:
+                continue
+            cmd_name = nm.group(1)
+            is_hidden = bool(_MANUAL_HIDE_TRUE_RE.search(chunk)) and (
+                'not(feature = "hosted-client")' not in chunk
+            )
+
+            payload_type: str | None = None
+            is_subcmd = False
+            sub_m = _AUGMENT_SUBCMD_DELEGATE_RE.search(chunk)
+            args_m = _AUGMENT_FLATTEN_RE.search(chunk)
+            if sub_m:
+                payload_type = sub_m.group(1) or sub_m.group(2)
+                is_subcmd = True
+            elif args_m:
+                payload_type = args_m.group(1) or args_m.group(2)
+            elif ".arg(" in chunk:
+                payload_type = f"{enum_name}::{cmd_name}"
+                manual_structs[payload_type] = _parse_manual_augment_args(chunk)
+
+            mvariants[cmd_name] = (payload_type, is_subcmd, is_hidden)
+            if "alias(" in chunk:
+                for am in _MANUAL_ALIAS_RE.finditer(chunk):
+                    mvariants[am.group(1)] = (payload_type, is_subcmd, is_hidden)
+        if mvariants:
+            manual_enums[enum_name] = mvariants
 
 
 def pascal_to_kebab(name: str) -> str:
@@ -108,11 +245,16 @@ def parse_rust_structs_and_enums(
     """Parse clap Parser/Args structs and Subcommand enums from the CLI crates."""
     dirs = (commands_dir,) if isinstance(commands_dir, Path) else tuple(commands_dir)
     rust_files = [cli_rs]
+    sib = sibling_cli_args_path(cli_rs)
+    if sib is not None:
+        rust_files.append(sib)
     for directory in dirs:
         if directory.is_dir():
             rust_files.extend(sorted(directory.rglob("*.rs")))
     structs: dict[str, _StructSpec] = {}
     enums: dict[str, dict[str, tuple[str | None, bool, bool]]] = {}
+    manual_structs: dict[str, _StructSpec] = {}
+    manual_enums: dict[str, dict[str, tuple[str | None, bool, bool]]] = {}
 
     for rs_path in rust_files:
         if not rs_path.exists():
@@ -329,6 +471,10 @@ def parse_rust_structs_and_enums(
             if variants:
                 enums[enum_name] = variants
 
+        _collect_manual_clap_impls(text, manual_structs, manual_enums)
+
+    structs.update(manual_structs)
+    enums.update(manual_enums)
     return structs, enums
 
 

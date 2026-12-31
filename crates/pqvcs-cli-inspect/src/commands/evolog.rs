@@ -8,7 +8,6 @@ use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 
-use clap::Args;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::Change;
 use pqvcs_kernel::record::op_type;
@@ -46,37 +45,21 @@ fn revision_tag(t: u64) -> &'static str {
 }
 
 /// Arguments of `ord evolog`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct EvologArgs {
     /// Revision whose evolution history to show (defaults to `@`).
-    #[arg(short = 'r', long = "revision", value_name = "REV")]
     pub revision: Option<String>,
     /// Show at most this many predecessor revisions.
-    #[arg(short = 'n', value_name = "COUNT")]
     pub count: Option<u64>,
     /// Print flat revision lines without the DAG graph.
-    #[arg(long = "no-graph")]
     pub no_graph: bool,
     /// Graph connector and glyph style (`auto`, `unicode`, or `ascii`).
-    #[arg(
-        long = "graph-style",
-        value_enum,
-        default_value_t = GraphStyleArg::Auto,
-    )]
     pub graph_style: GraphStyleArg,
     /// Output format (`text`, `dot`, `mermaid`, or `html`).
-    #[arg(
-        long = "format",
-        value_enum,
-        default_value_t = LogFormat::Text,
-        conflicts_with = "json"
-    )]
     pub format: LogFormat,
     /// Show paths changed between each revision and its first predecessor.
-    #[arg(long)]
     pub stat: bool,
     /// Show unified diff patches between each revision and its first predecessor.
-    #[arg(short = 'p', long = "patch")]
     pub patch: bool,
 }
 
@@ -717,3 +700,5 @@ mod tests {
         assert_eq!(ordered, vec![id_a, id_b]);
     }
 }
+
+mod cli_args;

@@ -7,7 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use clap::{ArgGroup, Args};
+use clap::ArgGroup;
 use pqvcs_cli_core::helpers::{classify_metadata, classify_metadata_at, os_bytes, FsEntryKind};
 use pqvcs_kernel::chunk::{read_file, store_file, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -121,82 +121,51 @@ const PREVIEW_CONTEXT_LINES: usize = 3;
 pub(crate) const RESOLVE_JSON_SCHEMA: &str = "pqvcs/resolve/v1";
 
 /// Arguments of `ord resolve`.
-#[derive(Debug, Args)]
-#[command(group(
-    ArgGroup::new("mode")
-        .required(false)
-        .args(["list", "show", "extract", "take", "mark_resolved", "tool", "cache_list", "cache_clear"])
-))]
+#[derive(Debug)]
 pub struct ResolveArgs {
     /// Target revision to inspect or resolve (defaults to the working copy `@`).
-    #[arg(short = 'r', long, value_name = "REV")]
     pub revision: Option<String>,
 
     /// List all conflicted paths with their conflict kind, hunk counts, and sides.
-    #[arg(long, conflicts_with_all = ["show", "extract", "side", "take", "mark_resolved", "tool", "all", "paths", "cache_list", "cache_clear"])]
     pub list: bool,
 
     /// Show bounded inline diff3 conflict hunks (or non-text summaries) for conflicted paths.
-    #[arg(long, conflicts_with_all = ["list", "extract", "side", "take", "mark_resolved", "tool", "cache_list", "cache_clear"])]
     pub show: bool,
 
     /// Write one side of a conflicted path to this destination without changing repository state.
-    #[arg(
-        long,
-        value_name = "DEST",
-        requires = "side",
-        conflicts_with_all = ["list", "show", "take", "mark_resolved", "tool", "all", "cache_list", "cache_clear"]
-    )]
     pub extract: Option<PathBuf>,
 
     /// Which conflict side to extract (used with --extract): current/ours, after/base, before/theirs, side-<N>, or base-<N>.
-    #[arg(long, value_name = "SIDE", requires = "extract")]
     pub side: Option<ConflictSideArg>,
 
     /// Resolve the given conflicted paths by taking this side (current/ours, after/base, before/theirs, side-<N>, or base-<N>).
-    #[arg(long, value_name = "SIDE", conflicts_with_all = ["list", "show", "extract", "side", "mark_resolved", "tool", "cache_list", "cache_clear"])]
     pub take: Option<ConflictSideArg>,
 
     /// Resolve only the Nth conflict hunk (1-based) in a working-copy text conflict (requires --take).
-    #[arg(long, value_name = "N", requires = "take", conflicts_with_all = ["list", "show", "extract", "side", "mark_resolved", "tool", "cache_list", "cache_clear"])]
     pub hunk: Option<usize>,
 
     /// Resolve the given conflicted paths using their current on-disk state.
-    #[arg(long, conflicts_with_all = ["list", "show", "extract", "side", "take", "tool", "cache_list", "cache_clear"])]
     pub mark_resolved: bool,
 
     /// Allow --mark-resolved when a text file still contains Ordinality conflict markers.
-    #[arg(long, requires = "mark_resolved")]
     pub allow_markers: bool,
 
     /// Launch an external 3-way merge tool (defaults to configured mergetool, $ORD_MERGETOOL, or installed preset in PATH).
-    #[arg(
-        long,
-        value_name = "TOOL",
-        num_args = 0..=1,
-        default_missing_value = "",
-        conflicts_with_all = ["list", "show", "extract", "side", "take", "mark_resolved", "json", "cache_list", "cache_clear"]
-    )]
     pub tool: Option<String>,
 
     /// List locally cached conflict resolutions stored under `.ord/resolution-cache/`.
-    #[arg(long, conflicts_with_all = ["revision", "list", "show", "extract", "side", "take", "mark_resolved", "tool", "all", "paths", "dry_run", "cache_clear"])]
     pub cache_list: bool,
 
     /// Clear all locally cached conflict resolutions under `.ord/resolution-cache/`.
-    #[arg(long, conflicts_with_all = ["revision", "list", "show", "extract", "side", "take", "mark_resolved", "tool", "all", "paths", "dry_run", "cache_list"])]
     pub cache_clear: bool,
 
     /// Target all conflicted paths in the targeted revision.
-    #[arg(long, conflicts_with_all = ["list", "extract", "side", "paths"])]
     pub all: bool,
 
     /// Allow resolve during an active Git operation (overrides the Git-operation guard).
-    #[arg(short = 'f', long)]
     pub force: bool,
 
     /// Preview conflict resolution and descendant replays without mutating `.ord/` or the working copy.
-    #[arg(long, conflicts_with_all = ["list", "show", "extract", "side", "tool"])]
     pub dry_run: bool,
 
     /// Conflicted paths to inspect or resolve.
@@ -1612,3 +1581,5 @@ use tool_mode::{
 #[cfg(test)]
 mod tests;
 mod tree_lookup;
+
+mod cli_args;
