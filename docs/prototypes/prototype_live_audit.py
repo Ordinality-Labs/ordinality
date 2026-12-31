@@ -311,10 +311,16 @@ def audit_live_prototype_execution(
             inst_home.mkdir()
 
             cmd_to_run = _TARGET_ORD_RE.sub(lambda _: quoted_bin, raw_cmd)
-            prefix_flag = "" if "--prefix" in cmd_to_run else f" --prefix {shlex.quote(str(prefix_dir))}"
+            installer_segment = re.split(r"(?:&&|\|\||[;|])", cmd_to_run, maxsplit=1)[0]
+            injected_flags: list[str] = []
+            if not re.search(r"(?:^|\s)--prefix(?:=|\s|$)", installer_segment):
+                injected_flags.append(f"--prefix {shlex.quote(str(prefix_dir))}")
+            if not re.search(r"(?:^|\s)--(?:bin|from-source|version)(?:=|\s|$)", installer_segment):
+                injected_flags.append(f"--bin {quoted_bin}")
+            injected = f" {' '.join(injected_flags)}" if injected_flags else ""
             cmd_to_run = cmd_to_run.replace(
                 "scripts/install-ord.sh",
-                f"{quoted_installer}{prefix_flag}",
+                f"{quoted_installer}{injected}",
                 1,
             )
 
