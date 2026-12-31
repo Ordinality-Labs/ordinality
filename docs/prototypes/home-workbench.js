@@ -1050,9 +1050,7 @@
       }
     }
     if (global.OrdWorkbenchLoader && (!global.OrdWorkbenchControlCmds || !global.OrdRepoDoctor)) {
-      const doctorTasks = [global.OrdWorkbenchLoader.loadChunk('workbench-controls-cmds')];
-      if (typeof global.OrdWorkbenchLoader.loadStyle === 'function') doctorTasks.push(global.OrdWorkbenchLoader.loadStyle('pr-workbench'));
-      Promise.all(doctorTasks).then(function () { executeCommand(cleaned); });
+      if (global.OrdWorkbenchCoreHelpers) global.OrdWorkbenchCoreHelpers.loadChunkWithRecovery('workbench-controls-cmds', { styles: ['pr-workbench'], label: 'command module', onLoaded: function () { executeCommand(cleaned); }, onError: function () { setCommandOutput('Failed to load command module (workbench-controls-cmds). Check your connection and retry.', 1, false); }, onRetry: function () { executeCommand(cleaned); }, announceAlert: announceAlert });
       return { output: 'Loading command module...', exitCode: 0, announcement: false, isError: false, skipCliLog: true };
     }
     return null;
@@ -1110,9 +1108,9 @@
   if (controls) controls.renderAll();
   captureWcBaseline(); syncProofVerifyVerbButton(); setActiveVerbButton('ord status'); setCommandOutput(formatStatusJson(), 0, false);
   if (global.OrdCommandRouter && typeof global.OrdCommandRouter.registerAdapter === 'function') {
-    global.OrdCommandRouter.registerAdapter('working-copy', {
-      execute: executeWorkingCopyAdapter, executeUndo: executeWorkingCopyUndo, syncOutput: syncWorkingCopyOutput,
-    });
+    global.OrdCommandRouter.registerAdapter('working-copy', Object.assign({}, global.OrdCommandRouterHelp && global.OrdCommandRouterHelp.WORKING_COPY_META, {
+      execute: executeWorkingCopyAdapter, executeUndo: executeWorkingCopyUndo, syncOutput: syncWorkingCopyOutput
+    }));
   }
   global.OrdWorkingCopy = {
     getState: function () { const ws = getActiveWorkspace(); const rev = getCurrentRevision(); return { repoId: state.repoId, revId: rev.id.replace(/^#/, ''), revIndex: ws.selectedRevIndex, workspaceName: ws.activeWorkspaceName || 'default' }; },

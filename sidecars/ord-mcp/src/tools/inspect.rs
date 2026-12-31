@@ -300,3 +300,26 @@ pub(super) fn build_rehearse_package_args(
     }
     Ok(out)
 }
+
+pub(super) fn build_verify_args(map: &Map<String, Value>) -> Result<Vec<String>, ToolArgsError> {
+    let mut out = vec!["verify".to_owned()];
+    if opt_bool(map, "trusted_only")? {
+        out.push("--trusted-only".to_owned());
+    }
+    if opt_bool(map, "local_trust_only")? {
+        out.push("--local-trust-only".to_owned());
+    }
+    Ok(out)
+}
+
+pub(super) fn build_proof_show_args(
+    map: &Map<String, Value>,
+) -> Result<Vec<String>, ToolArgsError> {
+    let path = req_non_empty_str(map, "path")?;
+    Ok(vec![
+        "proof".into(),
+        "show".into(),
+        "--".into(),
+        path.into(),
+    ])
+}
