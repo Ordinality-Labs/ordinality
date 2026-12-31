@@ -13,14 +13,14 @@ use pqvcs_kernel::KernelError;
 use super::super::local_metadata::{LocalMetadataReport, WcStateIssue};
 use super::super::log::print as print_stdout;
 use super::super::verify::{verify_repo_with_progress, Summary, VerifyArgs};
-use super::super::verify_output::{render_styled, summary_json};
+use super::super::verify_output::{render_styled, write_summary_fields};
 use super::super::{open_index_read_only, RunContext};
 use super::{backup_dot_ord, run_repair_confirmation, RepairBackupScope};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::git::sync as git_sync;
 use crate::helpers::{load_view, remove_dir_tree_no_follow};
-use crate::json::{self, Json};
+use crate::json;
 use crate::repo::{flush_dir, Repo};
 use crate::wc::checkout;
 use crate::wc::overlay::ScanOverlayStore;
@@ -36,26 +36,20 @@ pub(super) fn report_local_metadata_dry_run(
 ) -> Result<(), CliError> {
     let items = issues.describe_items();
     if ctx.is_json() {
-        return print_stdout(
-            &json::success(
-                "verify",
-                Json::Object(vec![
-                    ("status", Json::text("repairable_local_metadata")),
-                    ("dry_run", Json::Bool(true)),
-                    ("salvageable", Json::Bool(true)),
-                    (
-                        "local_metadata_issues",
-                        Json::Array(items.iter().map(Json::text).collect()),
-                    ),
-                    (
-                        "rebuilds_wc_state",
-                        Json::Bool(issues.rebuilds_wc_state_from_scratch()),
-                    ),
-                    ("summary", summary_json(summary)),
-                ]),
-            ),
-            ctx,
-        );
+        return json::print_success_stream(ctx, "verify", |w| {
+            w.object(|obj| {
+                obj.field_str("status", "repairable_local_metadata");
+                obj.field_bool("dry_run", true);
+                obj.field_bool("salvageable", true);
+                obj.field_array("local_metadata_issues", |arr| {
+                    for item in &items {
+                        arr.str(item);
+                    }
+                });
+                obj.field_bool("rebuilds_wc_state", issues.rebuilds_wc_state_from_scratch());
+                obj.field_object("summary", |s| write_summary_fields(s, summary));
+            });
+        });
     }
     let mut out = String::from(
         "oplog and object store are valid, but local working-copy metadata is damaged:\n",
@@ -412,22 +406,19 @@ pub(super) fn apply_local_metadata_repair(
     })?;
     progress.finish();
     if ctx.is_json() {
-        return print_stdout(
-            &json::success(
-                "verify",
-                Json::Object(vec![
-                    ("status", Json::text("repaired")),
-                    ("repaired", Json::Bool(true)),
-                    (
-                        "repaired_items",
-                        Json::Array(repaired_items.iter().map(Json::text).collect()),
-                    ),
-                    ("backup_path", Json::text(&backup_display)),
-                    ("summary", summary_json(&verified)),
-                ]),
-            ),
-            ctx,
-        );
+        return json::print_success_stream(ctx, "verify", |w| {
+            w.object(|obj| {
+                obj.field_str("status", "repaired");
+                obj.field_bool("repaired", true);
+                obj.field_array("repaired_items", |arr| {
+                    for item in &repaired_items {
+                        arr.str(item);
+                    }
+                });
+                obj.field_str("backup_path", &backup_display);
+                obj.field_object("summary", |s| write_summary_fields(s, &verified));
+            });
+        });
     }
 
     let mut out = format!(

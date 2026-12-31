@@ -865,10 +865,13 @@ fn file_json_streaming_matches_dom_for_utf8_and_non_utf8_inputs() {
 
     let ord = b.finish();
 
+    let dom_success =
+        |command: &str, data: Json| json::success_stream(command, 256, |w| w.value(&data));
+
     // 1. `ord file list --json` matches exact DOM output for UTF-8 and non-UTF-8 paths.
     let list_out = ord.run_in_process(["file", "list", "-r", &r, "--json"]);
     assert_eq!(list_out.status.code(), Some(0), "{}", stderr(&list_out));
-    let expected_list = json::success(
+    let expected_list = dom_success(
         "file list",
         Json::Object(vec![
             ("revision", Json::text(&rev_hex)),
@@ -919,7 +922,8 @@ fn file_json_streaming_matches_dom_for_utf8_and_non_utf8_inputs() {
     // 2. `ord file annotate --json` on UTF-8 file with quotes, escapes, control chars, and multi-byte UTF-8.
     let ann_utf8 = ord.run_in_process(["file", "annotate", "-r", &r, "--json", "utf8.txt"]);
     assert_eq!(ann_utf8.status.code(), Some(0), "{}", stderr(&ann_utf8));
-    let expected_ann_utf8 = json::success(
+    let utf8_line = "match \"quoted\" \\path\t\x1b[31m☃日本語";
+    let expected_ann_utf8 = dom_success(
         "file annotate",
         Json::Object(vec![
             ("revision", Json::text(&rev_hex)),
@@ -927,7 +931,7 @@ fn file_json_streaming_matches_dom_for_utf8_and_non_utf8_inputs() {
             (
                 "lines",
                 Json::Array(vec![
-                    ann_line(1, "match \"quoted\" \\path\t\x1b[31m☃日本語".to_owned()),
+                    ann_line(1, utf8_line.to_owned()),
                     ann_line(2, "second line".to_owned()),
                 ]),
             ),
@@ -938,15 +942,13 @@ fn file_json_streaming_matches_dom_for_utf8_and_non_utf8_inputs() {
     // 3. `ord file annotate --json` on non-UTF-8 content.
     let ann_raw = ord.run_in_process(["file", "annotate", "-r", &r, "--json", "non_utf8.txt"]);
     assert_eq!(ann_raw.status.code(), Some(0), "{}", stderr(&ann_raw));
-    let expected_ann_raw = json::success(
+    let raw_line = escape(b"match \xff\xfe invalid");
+    let expected_ann_raw = dom_success(
         "file annotate",
         Json::Object(vec![
             ("revision", Json::text(&rev_hex)),
             ("path", Json::text("non_utf8.txt")),
-            (
-                "lines",
-                Json::Array(vec![ann_line(1, escape(b"match \xff\xfe invalid"))]),
-            ),
+            ("lines", Json::Array(vec![ann_line(1, raw_line.clone())])),
         ]),
     );
     assert_eq!(stdout(&ann_raw), expected_ann_raw);
@@ -954,7 +956,14 @@ fn file_json_streaming_matches_dom_for_utf8_and_non_utf8_inputs() {
     // 4. `ord file search --json` on both UTF-8 and non-UTF-8 paths and lines.
     let search_out = ord.run_in_process(["file", "search", "-r", &r, "-F", "--json", "match"]);
     assert_eq!(search_out.status.code(), Some(0), "{}", stderr(&search_out));
-    let expected_search = json::success(
+    let match_row = |path: String, line: &str| {
+        Json::Object(vec![
+            ("path", Json::text(path)),
+            ("line_number", Json::Number(1)),
+            ("line", Json::text(line)),
+        ])
+    };
+    let expected_search = dom_success(
         "file search",
         Json::Object(vec![
             ("revision", Json::text(&rev_hex)),
@@ -962,24 +971,9 @@ fn file_json_streaming_matches_dom_for_utf8_and_non_utf8_inputs() {
             (
                 "matches",
                 Json::Array(vec![
-                    Json::Object(vec![
-                        ("path", Json::text(escape(b"bad-\xff.txt"))),
-                        ("line_number", Json::Number(1)),
-                        ("line", Json::text(escape(b"match \xff\xfe invalid"))),
-                    ]),
-                    Json::Object(vec![
-                        ("path", Json::text("non_utf8.txt")),
-                        ("line_number", Json::Number(1)),
-                        ("line", Json::text(escape(b"match \xff\xfe invalid"))),
-                    ]),
-                    Json::Object(vec![
-                        ("path", Json::text("utf8.txt")),
-                        ("line_number", Json::Number(1)),
-                        (
-                            "line",
-                            Json::text("match \"quoted\" \\path\t\x1b[31m☃日本語"),
-                        ),
-                    ]),
+                    match_row(escape(b"bad-\xff.txt"), &raw_line),
+                    match_row("non_utf8.txt".to_owned(), &raw_line),
+                    match_row("utf8.txt".to_owned(), utf8_line),
                 ]),
             ),
             ("skipped_conflicted", Json::Array(vec![])),

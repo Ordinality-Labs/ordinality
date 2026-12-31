@@ -38,7 +38,7 @@ use crate::error::CliError;
 use crate::git::colocate::{self, BridgeConfig};
 use crate::git::index::lock as git_index_lock;
 use crate::helpers::load_view;
-use crate::json::Json;
+use crate::json::{JsonObject, JsonSink};
 use crate::ops::OpIndex;
 use crate::repo::{LockProbeStatus, Repo};
 
@@ -169,12 +169,12 @@ impl PlannedRepair {
         }
     }
 
-    fn to_json(&self) -> Json {
-        Json::Object(vec![
-            ("id", Json::text(self.id())),
-            ("kind", Json::text(self.kind())),
-            ("action", Json::text(self.action())),
-        ])
+    fn write_json<S: JsonSink>(&self, obj: &mut JsonObject<'_, S>) {
+        let id = self.id();
+        let action = self.action();
+        obj.field_str("id", &id);
+        obj.field_str("kind", self.kind());
+        obj.field_str("action", &action);
     }
 }
 
@@ -186,12 +186,10 @@ pub(super) struct SkippedItem {
 }
 
 impl SkippedItem {
-    fn to_json(&self) -> Json {
-        Json::Object(vec![
-            ("id", Json::text(&self.id)),
-            ("reason", Json::text(&self.reason)),
-            ("next", Json::text(&self.next)),
-        ])
+    fn write_json<S: JsonSink>(&self, obj: &mut JsonObject<'_, S>) {
+        obj.field_str("id", &self.id);
+        obj.field_str("reason", &self.reason);
+        obj.field_str("next", &self.next);
     }
 }
 
@@ -203,12 +201,10 @@ pub(super) struct AppliedItem {
 }
 
 impl AppliedItem {
-    fn to_json(&self) -> Json {
-        Json::Object(vec![
-            ("id", Json::text(&self.id)),
-            ("kind", Json::text(self.kind)),
-            ("action", Json::text(&self.action)),
-        ])
+    fn write_json<S: JsonSink>(&self, obj: &mut JsonObject<'_, S>) {
+        obj.field_str("id", &self.id);
+        obj.field_str("kind", self.kind);
+        obj.field_str("action", &self.action);
     }
 }
 
@@ -234,23 +230,24 @@ impl RepairSummary {
         self.repaired.len()
     }
 
-    pub(super) fn to_json(&self) -> Json {
-        Json::Object(vec![
-            ("dry_run", Json::Bool(self.dry_run)),
-            ("cancelled", Json::Bool(self.cancelled)),
-            (
-                "planned",
-                Json::Array(self.planned.iter().map(PlannedRepair::to_json).collect()),
-            ),
-            (
-                "repaired",
-                Json::Array(self.repaired.iter().map(AppliedItem::to_json).collect()),
-            ),
-            (
-                "skipped",
-                Json::Array(self.skipped.iter().map(SkippedItem::to_json).collect()),
-            ),
-        ])
+    pub(super) fn write_json<S: JsonSink>(&self, obj: &mut JsonObject<'_, S>) {
+        obj.field_bool("dry_run", self.dry_run);
+        obj.field_bool("cancelled", self.cancelled);
+        obj.field_array("planned", |arr| {
+            for item in &self.planned {
+                arr.object(|o| item.write_json(o));
+            }
+        });
+        obj.field_array("repaired", |arr| {
+            for item in &self.repaired {
+                arr.object(|o| item.write_json(o));
+            }
+        });
+        obj.field_array("skipped", |arr| {
+            for item in &self.skipped {
+                arr.object(|o| item.write_json(o));
+            }
+        });
     }
 
     pub(super) fn render_human(&self) -> String {

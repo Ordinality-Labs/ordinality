@@ -11,7 +11,7 @@ use pqvcs_kernel::clock::{Clock, SystemClock};
 
 use super::render::{escape_command, style_pr_id, style_refs_left, style_state_badge};
 use super::resolve::{detect_status_branch, resolve_pr_number};
-use super::{resolve_target_releasing_lock, summary_to_json, ForgeOverrideArgs, RunContext};
+use super::{resolve_target_releasing_lock, write_summary_json, ForgeOverrideArgs, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::forge::{
@@ -19,7 +19,7 @@ use crate::forge::{
     validate_milestone, validate_pr_number, CloseChangeRequest, EditChangeRequest, PlannedForgeOp,
     ReadyChangeRequest, ReopenChangeRequest,
 };
-use crate::json::{self, Json};
+use crate::json;
 use crate::repo::LockMode;
 
 /// Arguments of `ord pr checkout`.
@@ -189,24 +189,28 @@ pub(super) fn checkout(args: &PrCheckoutArgs, ctx: &RunContext) -> Result<(), Cl
     }
 
     if ctx.is_json() {
-        let mut fields = vec![
-            ("forge", Json::text(target.kind.as_str())),
-            ("repo", Json::text(target.repo_arg())),
-            ("number", Json::Number(args.number)),
-            ("dry_run", Json::Bool(args.dry_run)),
-            ("colocated_synced", Json::Bool(colocated_synced)),
-            (
-                "warnings",
-                Json::Array(warnings.iter().map(Json::text).collect()),
-            ),
-        ];
-        if args.dry_run {
-            fields.push((
-                "command",
-                Json::Array(planned_cmd.iter().map(Json::text).collect()),
-            ));
-        }
-        ctx.print_stdout(&json::success("pr checkout", Json::Object(fields)))
+        let repo_arg = target.repo_arg();
+        json::print_success_stream(ctx, "pr checkout", |w| {
+            w.object(|obj| {
+                obj.field_str("forge", target.kind.as_str());
+                obj.field_str("repo", &repo_arg);
+                obj.field_u64("number", args.number);
+                obj.field_bool("dry_run", args.dry_run);
+                obj.field_bool("colocated_synced", colocated_synced);
+                obj.field_array("warnings", |arr| {
+                    for warning in &warnings {
+                        arr.str(warning);
+                    }
+                });
+                if args.dry_run {
+                    obj.field_array("command", |arr| {
+                        for arg in &planned_cmd {
+                            arr.str(arg);
+                        }
+                    });
+                }
+            });
+        })
     } else if args.dry_run {
         let style = ctx.presentation().style();
         let mut out = String::new();
@@ -337,20 +341,23 @@ pub(super) fn edit(args: &PrEditArgs, ctx: &RunContext) -> Result<(), CliError> 
     };
 
     if ctx.is_json() {
-        let mut fields = vec![
-            ("forge", Json::text(target.kind.as_str())),
-            ("repo", Json::text(target.repo_arg())),
-            ("number", Json::Number(number)),
-            ("dry_run", Json::Bool(args.dry_run)),
-            ("url", Json::text(&url)),
-        ];
-        if args.dry_run {
-            fields.push((
-                "command",
-                Json::Array(planned_cmd.iter().map(Json::text).collect()),
-            ));
-        }
-        ctx.print_stdout(&json::success("pr edit", Json::Object(fields)))
+        let repo_arg = target.repo_arg();
+        json::print_success_stream(ctx, "pr edit", |w| {
+            w.object(|obj| {
+                obj.field_str("forge", target.kind.as_str());
+                obj.field_str("repo", &repo_arg);
+                obj.field_u64("number", number);
+                obj.field_bool("dry_run", args.dry_run);
+                obj.field_str("url", &url);
+                if args.dry_run {
+                    obj.field_array("command", |arr| {
+                        for arg in &planned_cmd {
+                            arr.str(arg);
+                        }
+                    });
+                }
+            });
+        })
     } else if args.dry_run {
         let style = ctx.presentation().style();
         let mut out = String::new();
@@ -410,20 +417,23 @@ pub(super) fn close(args: &PrCloseArgs, ctx: &RunContext) -> Result<(), CliError
     }
 
     if ctx.is_json() {
-        let mut fields = vec![
-            ("forge", Json::text(target.kind.as_str())),
-            ("repo", Json::text(target.repo_arg())),
-            ("number", Json::Number(number)),
-            ("delete_branch", Json::Bool(args.delete_branch)),
-            ("dry_run", Json::Bool(args.dry_run)),
-        ];
-        if args.dry_run {
-            fields.push((
-                "command",
-                Json::Array(planned_cmd.iter().map(Json::text).collect()),
-            ));
-        }
-        ctx.print_stdout(&json::success("pr close", Json::Object(fields)))
+        let repo_arg = target.repo_arg();
+        json::print_success_stream(ctx, "pr close", |w| {
+            w.object(|obj| {
+                obj.field_str("forge", target.kind.as_str());
+                obj.field_str("repo", &repo_arg);
+                obj.field_u64("number", number);
+                obj.field_bool("delete_branch", args.delete_branch);
+                obj.field_bool("dry_run", args.dry_run);
+                if args.dry_run {
+                    obj.field_array("command", |arr| {
+                        for arg in &planned_cmd {
+                            arr.str(arg);
+                        }
+                    });
+                }
+            });
+        })
     } else if args.dry_run {
         let style = ctx.presentation().style();
         let mut out = String::new();
@@ -477,19 +487,22 @@ pub(super) fn reopen(args: &PrReopenArgs, ctx: &RunContext) -> Result<(), CliErr
     }
 
     if ctx.is_json() {
-        let mut fields = vec![
-            ("forge", Json::text(target.kind.as_str())),
-            ("repo", Json::text(target.repo_arg())),
-            ("number", Json::Number(number)),
-            ("dry_run", Json::Bool(args.dry_run)),
-        ];
-        if args.dry_run {
-            fields.push((
-                "command",
-                Json::Array(planned_cmd.iter().map(Json::text).collect()),
-            ));
-        }
-        ctx.print_stdout(&json::success("pr reopen", Json::Object(fields)))
+        let repo_arg = target.repo_arg();
+        json::print_success_stream(ctx, "pr reopen", |w| {
+            w.object(|obj| {
+                obj.field_str("forge", target.kind.as_str());
+                obj.field_str("repo", &repo_arg);
+                obj.field_u64("number", number);
+                obj.field_bool("dry_run", args.dry_run);
+                if args.dry_run {
+                    obj.field_array("command", |arr| {
+                        for arg in &planned_cmd {
+                            arr.str(arg);
+                        }
+                    });
+                }
+            });
+        })
     } else if args.dry_run {
         let style = ctx.presentation().style();
         let mut out = String::new();
@@ -545,20 +558,23 @@ pub(super) fn ready(args: &PrReadyArgs, ctx: &RunContext) -> Result<(), CliError
 
     let state_label = if args.undo { "draft" } else { "ready" };
     if ctx.is_json() {
-        let mut fields = vec![
-            ("forge", Json::text(target.kind.as_str())),
-            ("repo", Json::text(target.repo_arg())),
-            ("number", Json::Number(number)),
-            ("draft", Json::Bool(args.undo)),
-            ("dry_run", Json::Bool(args.dry_run)),
-        ];
-        if args.dry_run {
-            fields.push((
-                "command",
-                Json::Array(planned_cmd.iter().map(Json::text).collect()),
-            ));
-        }
-        ctx.print_stdout(&json::success("pr ready", Json::Object(fields)))
+        let repo_arg = target.repo_arg();
+        json::print_success_stream(ctx, "pr ready", |w| {
+            w.object(|obj| {
+                obj.field_str("forge", target.kind.as_str());
+                obj.field_str("repo", &repo_arg);
+                obj.field_u64("number", number);
+                obj.field_bool("draft", args.undo);
+                obj.field_bool("dry_run", args.dry_run);
+                if args.dry_run {
+                    obj.field_array("command", |arr| {
+                        for arg in &planned_cmd {
+                            arr.str(arg);
+                        }
+                    });
+                }
+            });
+        })
     } else if args.dry_run {
         let style = ctx.presentation().style();
         let state_styled = if args.undo {
@@ -604,13 +620,15 @@ pub(super) fn diff(args: &PrDiffArgs, ctx: &RunContext) -> Result<(), CliError> 
     let patch = adapter.diff(&target, number)?;
 
     if ctx.is_json() {
-        let data = Json::Object(vec![
-            ("forge", Json::text(target.kind.as_str())),
-            ("repo", Json::text(target.repo_arg())),
-            ("number", Json::Number(number)),
-            ("diff", Json::text(&patch)),
-        ]);
-        ctx.print_stdout(&json::success("pr diff", data))
+        let repo_arg = target.repo_arg();
+        json::print_success_stream(ctx, "pr diff", |w| {
+            w.object(|obj| {
+                obj.field_str("forge", target.kind.as_str());
+                obj.field_str("repo", &repo_arg);
+                obj.field_u64("number", number);
+                obj.field_str("diff", &patch);
+            });
+        })
     } else {
         let style = ctx.presentation().style();
         let mode = PatchRenderMode::from_context(ctx);
@@ -638,46 +656,35 @@ pub(super) fn status(args: &PrStatusArgs, ctx: &RunContext) -> Result<(), CliErr
     let forge_status = adapter.status(&target, current_branch.as_deref())?;
 
     if ctx.is_json() {
-        let data = Json::Object(vec![
-            ("forge", Json::text(target.kind.as_str())),
-            ("repo", Json::text(target.repo_arg())),
-            (
-                "branch",
-                current_branch.as_deref().map_or(Json::Null, Json::text),
-            ),
-            (
-                "current_branch",
-                forge_status
-                    .current_branch
-                    .as_ref()
-                    .map_or(Json::Null, summary_to_json),
-            ),
-            (
-                "created_by_you",
-                Json::Array(
-                    forge_status
-                        .created_by_you
-                        .iter()
-                        .map(summary_to_json)
-                        .collect(),
-                ),
-            ),
-            (
-                "review_requested",
-                Json::Array(
-                    forge_status
-                        .review_requested
-                        .iter()
-                        .map(summary_to_json)
-                        .collect(),
-                ),
-            ),
-            (
-                "warnings",
-                Json::Array(warnings.iter().map(Json::text).collect()),
-            ),
-        ]);
-        ctx.print_stdout(&json::success("pr status", data))
+        let repo_arg = target.repo_arg();
+        json::print_success_stream(ctx, "pr status", |w| {
+            w.object(|obj| {
+                obj.field_str("forge", target.kind.as_str());
+                obj.field_str("repo", &repo_arg);
+                obj.field_opt_str("branch", current_branch.as_deref());
+                match &forge_status.current_branch {
+                    Some(item) => obj.field_object("current_branch", |o| {
+                        write_summary_json(o, item);
+                    }),
+                    None => obj.field_null("current_branch"),
+                }
+                obj.field_array("created_by_you", |arr| {
+                    for item in &forge_status.created_by_you {
+                        arr.object(|o| write_summary_json(o, item));
+                    }
+                });
+                obj.field_array("review_requested", |arr| {
+                    for item in &forge_status.review_requested {
+                        arr.object(|o| write_summary_json(o, item));
+                    }
+                });
+                obj.field_array("warnings", |arr| {
+                    for warning in &warnings {
+                        arr.str(warning);
+                    }
+                });
+            });
+        })
     } else {
         if !ctx.presentation().is_quiet() {
             for warning in &warnings {

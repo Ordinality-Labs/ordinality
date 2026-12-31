@@ -8,6 +8,7 @@ use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, ChangeId, ConflictOrigin, Tree, View};
+use pqvcs_kernel::json::{JsonObject, JsonSink};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
@@ -28,7 +29,7 @@ use crate::git::drift::ref_for_branch;
 use crate::git::sync::{try_stage_save_export, StagedSaveExportOutcome};
 use crate::head::{self, HeadTransition, LocalHead};
 use crate::helpers::load_view;
-use crate::json::{self, Json};
+use crate::json;
 use crate::ops::{OpIndex, PendingOp};
 use crate::repo::{LockMode, Repo};
 use crate::revset;
@@ -427,36 +428,30 @@ where
         if ctx.is_json() {
             let mut cache = TreeCache::new(state.overlay);
             let diff = cache.diff_trees(&plan.current.tree, &plan.next_tree)?;
-            let mut changes = Vec::with_capacity(diff.len());
-            for (path, entry) in &diff {
-                let action = match (&entry.old, &entry.new) {
-                    (Some(_), Some(_)) => "revert",
-                    (Some(_), None) => "remove",
-                    (None, Some(_)) => "restore",
-                    (None, None) => continue,
-                };
-                changes.push(Json::Object(vec![
-                    ("path", Json::text(escape(path))),
-                    ("action", Json::text(action)),
-                ]));
-            }
-            let mut fields = vec![
-                ("dry_run", Json::Bool(true)),
-                ("head", head_json(&plan.next_head)),
-                ("created_branch", Json::Bool(plan.created_branch)),
-                ("revision", Json::text(format_object_id(&plan.target_rev))),
-                ("change_id", Json::text(plan.target_change.id.render())),
-                ("carried_edits", Json::Bool(plan.carried_edits)),
-                ("orphaned_change_id", orphaned_change_id_json(&plan)),
-                ("orphaned_revision", orphaned_revision_json(&plan)),
-                ("conflicts", conflicts_json(&plan.conflicts)),
-                ("paths", Json::Array(changes)),
-            ];
-            if let Some(upstream) = &plan.upstream {
-                fields.push(("upstream", Json::text(upstream.display.clone())));
-            }
-            let body = json::success(cmd_name, Json::Object(fields));
-            return write_stdout(ctx, &body);
+            return json::print_success_stream(ctx, cmd_name, |w| {
+                w.object(|o| {
+                    o.field_bool("dry_run", true);
+                    write_switch_target_json(o, &plan);
+                    write_switch_edits_json(o, &plan);
+                    o.field_array("paths", |a| {
+                        for (path, entry) in &diff {
+                            let action = match (&entry.old, &entry.new) {
+                                (Some(_), Some(_)) => "revert",
+                                (Some(_), None) => "remove",
+                                (None, Some(_)) => "restore",
+                                (None, None) => continue,
+                            };
+                            a.object(|p| {
+                                p.field_str("path", &escape(path));
+                                p.field_str("action", action);
+                            });
+                        }
+                    });
+                    if let Some(upstream) = &plan.upstream {
+                        o.field_str("upstream", &upstream.display);
+                    }
+                });
+            });
         }
 
         let header = format_dry_run_header(&plan);
@@ -775,35 +770,40 @@ fn finish_switch_plan(
     })
 }
 
-fn head_json(head: &LocalHead) -> Json {
+fn write_head_json<S: JsonSink>(obj: &mut JsonObject<'_, S>, head: &LocalHead) {
     match head {
-        LocalHead::Attached(name) => Json::Object(vec![
-            ("state", Json::text("attached")),
-            ("branch", Json::text(escape(name))),
-        ]),
-        LocalHead::Detached => Json::Object(vec![
-            ("state", Json::text("detached")),
-            ("branch", Json::Null),
-        ]),
+        LocalHead::Attached(name) => {
+            obj.field_str("state", "attached");
+            obj.field_str("branch", &escape(name));
+        }
+        LocalHead::Detached => {
+            obj.field_str("state", "detached");
+            obj.field_null("branch");
+        }
     }
 }
 
-fn orphaned_change_id_json(plan: &SwitchPlan) -> Json {
-    match &plan.orphaned {
-        Some(orphaned) => Json::text(orphaned.change_id.render()),
-        None => Json::Null,
-    }
+fn write_switch_target_json<S: JsonSink>(obj: &mut JsonObject<'_, S>, plan: &SwitchPlan) {
+    obj.field_object("head", |h| write_head_json(h, &plan.next_head));
+    obj.field_bool("created_branch", plan.created_branch);
+    obj.field_str("revision", &format_object_id(&plan.target_rev));
+    obj.field_str("change_id", &plan.target_change.id.render());
 }
 
-fn orphaned_revision_json(plan: &SwitchPlan) -> Json {
-    match &plan.orphaned {
-        Some(orphaned) => Json::text(format_object_id(&orphaned.revision)),
-        None => Json::Null,
-    }
-}
-
-fn conflicts_json(conflicts: &[Vec<u8>]) -> Json {
-    Json::Array(conflicts.iter().map(|p| Json::text(escape(p))).collect())
+fn write_switch_edits_json<S: JsonSink>(obj: &mut JsonObject<'_, S>, plan: &SwitchPlan) {
+    let orphan_cid = plan.orphaned.as_ref().map(|o| o.change_id.render());
+    let orphan_rev = plan
+        .orphaned
+        .as_ref()
+        .map(|o| format_object_id(&o.revision));
+    obj.field_bool("carried_edits", plan.carried_edits);
+    obj.field_opt_str("orphaned_change_id", orphan_cid.as_deref());
+    obj.field_opt_str("orphaned_revision", orphan_rev.as_deref());
+    obj.field_array("conflicts", |a| {
+        for p in &plan.conflicts {
+            a.str(&escape(p));
+        }
+    });
 }
 
 fn format_dry_run_header(plan: &SwitchPlan) -> String {
@@ -840,30 +840,25 @@ fn render_switch_output(
     as_json: bool,
 ) -> String {
     if as_json {
-        let mut fields = vec![
-            ("dry_run", Json::Bool(false)),
-            ("head", head_json(&plan.next_head)),
-            ("created_branch", Json::Bool(plan.created_branch)),
-            ("revision", Json::text(format_object_id(&plan.target_rev))),
-            ("change_id", Json::text(plan.target_change.id.render())),
-            ("op_id", Json::text(format_object_id(op))),
-            (
-                "updated",
-                Json::Number(u64::try_from(checkout_report.written.len()).unwrap_or(u64::MAX)),
-            ),
-            (
-                "removed",
-                Json::Number(u64::try_from(checkout_report.removed.len()).unwrap_or(u64::MAX)),
-            ),
-            ("carried_edits", Json::Bool(plan.carried_edits)),
-            ("orphaned_change_id", orphaned_change_id_json(plan)),
-            ("orphaned_revision", orphaned_revision_json(plan)),
-            ("conflicts", conflicts_json(&plan.conflicts)),
-        ];
-        if let Some(upstream) = &plan.upstream {
-            fields.push(("upstream", Json::text(upstream.display.clone())));
-        }
-        return json::success(cmd_name, Json::Object(fields));
+        return json::success_stream(cmd_name, 256, |w| {
+            w.object(|o| {
+                o.field_bool("dry_run", false);
+                write_switch_target_json(o, plan);
+                o.field_str("op_id", &format_object_id(op));
+                o.field_u64(
+                    "updated",
+                    u64::try_from(checkout_report.written.len()).unwrap_or(u64::MAX),
+                );
+                o.field_u64(
+                    "removed",
+                    u64::try_from(checkout_report.removed.len()).unwrap_or(u64::MAX),
+                );
+                write_switch_edits_json(o, plan);
+                if let Some(upstream) = &plan.upstream {
+                    o.field_str("upstream", &upstream.display);
+                }
+            });
+        });
     }
 
     let change_id = plan.target_change.id.render();

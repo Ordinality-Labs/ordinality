@@ -25,7 +25,7 @@ use super::hosted::{
 };
 use super::RunContext;
 use crate::error::CliError;
-use crate::json::{self, Json};
+use crate::json;
 use crate::repo::Repo;
 use pqvcs_cli_runtime::term::ProgressReporter;
 
@@ -401,16 +401,17 @@ pub(crate) fn proof_push(
     }
     let receipt_digest = change_proof::sha384(&response.result);
     if ctx.is_json() {
-        ctx.print_stdout(&json::success(
-            "hosted proof-push",
-            Json::Object(vec![
-                ("schema", Json::text("ordinality.hosted-proof-push.v1")),
-                ("outcome", Json::text(&response.outcome)),
-                ("proof_name", Json::text(&name)),
-                ("proof_id", Json::text(hex::encode(proof_id))),
-                ("receipt_digest", Json::text(hex::encode(receipt_digest))),
-            ]),
-        ))?;
+        let proof_id_hex = hex::encode(proof_id);
+        let receipt_digest_hex = hex::encode(receipt_digest);
+        json::print_success_stream(ctx, "hosted proof-push", |w| {
+            w.object(|obj| {
+                obj.field_str("schema", "ordinality.hosted-proof-push.v1");
+                obj.field_str("outcome", &response.outcome);
+                obj.field_str("proof_name", &name);
+                obj.field_str("proof_id", &proof_id_hex);
+                obj.field_str("receipt_digest", &receipt_digest_hex);
+            });
+        })?;
     } else {
         ctx.print_human(&proof_push_text(
             &name,
@@ -487,27 +488,20 @@ pub(crate) fn sync_status(
     };
 
     if ctx.is_json() {
-        ctx.print_stdout(&json::success(
-            "hosted sync-status",
-            Json::Object(vec![
-                ("schema", Json::text("ordinality.hosted-sync-status.v1")),
-                ("sync_enabled", Json::Bool(pin.sync_enabled)),
-                ("remote_reachable", Json::Bool(true)),
-                ("remote_outcome", Json::text(&response.outcome)),
-                ("policy_sync", Json::text(policy_sync_state)),
-                (
-                    "local_policy_epoch",
-                    pin.active_policy
-                        .map_or(Json::Null, |p| Json::Number(p.epoch)),
-                ),
-                (
+        json::print_success_stream(ctx, "hosted sync-status", |w| {
+            w.object(|obj| {
+                obj.field_str("schema", "ordinality.hosted-sync-status.v1");
+                obj.field_bool("sync_enabled", pin.sync_enabled);
+                obj.field_bool("remote_reachable", true);
+                obj.field_str("remote_outcome", &response.outcome);
+                obj.field_str("policy_sync", policy_sync_state);
+                obj.field_opt_u64("local_policy_epoch", pin.active_policy.map(|p| p.epoch));
+                obj.field_opt_u64(
                     "remote_policy_epoch",
-                    remote_policy
-                        .as_ref()
-                        .map_or(Json::Null, |(epoch, _)| Json::Number(*epoch)),
-                ),
-            ]),
-        ))?;
+                    remote_policy.as_ref().map(|(epoch, _)| *epoch),
+                );
+            });
+        })?;
     } else {
         ctx.print_human(&sync_status_text(
             pin.sync_enabled,
@@ -596,17 +590,16 @@ pub(crate) fn login(repo: &Repo, args: &LoginArgs, ctx: &RunContext) -> Result<(
         .map_err(|err| hosted_error(&format!("cannot update hosted transport profile: {err}")))?;
 
     if ctx.is_json() {
-        ctx.print_stdout(&json::success(
-            "hosted login",
-            Json::Object(vec![
-                ("schema", Json::text("ordinality.hosted-login.v1")),
-                ("identity", Json::text(&identity)),
-                ("subject", Json::text(&subject)),
-                ("expires_at_ms", Json::Number(expires_at_ms)),
-                ("credentials_path", Json::text(&creds_path_str)),
-                ("exchange_endpoint", Json::text(&exchange_url)),
-            ]),
-        ))?;
+        json::print_success_stream(ctx, "hosted login", |w| {
+            w.object(|obj| {
+                obj.field_str("schema", "ordinality.hosted-login.v1");
+                obj.field_str("identity", &identity);
+                obj.field_str("subject", &subject);
+                obj.field_u64("expires_at_ms", expires_at_ms);
+                obj.field_str("credentials_path", &creds_path_str);
+                obj.field_str("exchange_endpoint", &exchange_url);
+            });
+        })?;
     } else {
         ctx.print_human(&format!(
             "hosted login succeeded\nidentity = {identity}\nsubject = {subject}\nexpires_at_ms = {expires_at_ms}\ncredentials = {creds_path_str}\n"

@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use super::pairs_types::ConflictInfo;
 use super::plan_types::{ConflictingCandidate, HeadDigest, RepairPackage};
-use crate::json::{self, Json};
+use crate::json::{self, JsonObject, JsonSink, JsonWriter};
 
 /// The payload `schema` field of the JSON output.
 pub(crate) const SCHEMA: &str = "pqvcs/repair-package/v1";
@@ -98,129 +98,87 @@ pub(crate) fn text(pkg: &RepairPackage) -> String {
     out
 }
 
-fn conflict_json(conflict: &ConflictInfo) -> Json {
-    Json::Object(vec![
-        ("path", Json::text(conflict.path.clone())),
-        ("kind", Json::text(conflict.kind)),
-    ])
+fn write_conflict<S: JsonSink>(obj: &mut JsonObject<'_, S>, conflict: &ConflictInfo) {
+    obj.field_str("path", &conflict.path);
+    obj.field_str("kind", conflict.kind);
 }
 
-fn conflicting_candidate_json(other: &ConflictingCandidate) -> Json {
-    Json::Object(vec![
-        ("source", Json::text(other.source.label())),
-        ("name", Json::text(other.name.clone())),
-        ("head", Json::text(other.head.clone())),
-        (
-            "wave",
-            other.wave.map_or(Json::Null, |w| Json::Number(to_u64(w))),
-        ),
-        (
-            "paths",
-            Json::Array(other.paths.iter().cloned().map(Json::text).collect()),
-        ),
-        ("reason", Json::text(other.reason.clone())),
-    ])
+fn write_conflicting_candidate<S: JsonSink>(
+    obj: &mut JsonObject<'_, S>,
+    other: &ConflictingCandidate,
+) {
+    obj.field_str("source", other.source.label());
+    obj.field_str("name", &other.name);
+    obj.field_str("head", &other.head);
+    obj.field_opt_u64("wave", other.wave.map(to_u64));
+    obj.field_array("paths", |arr| {
+        for p in &other.paths {
+            arr.str(p);
+        }
+    });
+    obj.field_str("reason", &other.reason);
 }
 
-fn head_digest_json(hd: &HeadDigest) -> Json {
-    Json::Object(vec![
-        ("name", Json::text(hd.name.clone())),
-        ("head", Json::text(hd.head.clone())),
-        ("digest", Json::text(hd.digest.clone())),
-    ])
+fn write_head_digest<S: JsonSink>(obj: &mut JsonObject<'_, S>, hd: &HeadDigest) {
+    obj.field_str("name", &hd.name);
+    obj.field_str("head", &hd.head);
+    obj.field_str("digest", &hd.digest);
+}
+
+/// Streams the `pqvcs/repair-package/v1` payload into a [`JsonWriter`].
+pub(crate) fn write_json<S: JsonSink>(w: &mut JsonWriter<S>, pkg: &RepairPackage) {
+    w.object(|obj| {
+        obj.field_str("schema", SCHEMA);
+        obj.field_bool("advisory", true);
+        obj.field_object("base", |b| {
+            b.field_str("head", &pkg.base_head);
+            b.field_str("tree", &pkg.base_tree);
+            b.field_str("hash_algorithm", &pkg.base_hash_algorithm);
+        });
+        obj.field_object("candidate", |c| {
+            c.field_str("source", pkg.candidate_source.label());
+            c.field_str("name", &pkg.candidate_name);
+            c.field_str("head", &pkg.candidate_head);
+            c.field_str("state", pkg.candidate_state.label());
+        });
+        obj.field_array("conflicting_candidates", |arr| {
+            for other in &pkg.conflicting_candidates {
+                arr.object(|o| write_conflicting_candidate(o, other));
+            }
+        });
+        obj.field_array("conflicts", |arr| {
+            for c in &pkg.conflicts {
+                arr.object(|o| write_conflict(o, c));
+            }
+        });
+        obj.field_opt_u64("wave", pkg.wave.map(to_u64));
+        obj.field_opt_str("wave_explanation", pkg.wave_explanation.as_deref());
+        obj.field_array("suggested_order", |arr| {
+            for s in &pkg.suggested_order {
+                arr.str(s);
+            }
+        });
+        obj.field_array("checks", |arr| {
+            for c in &pkg.checks {
+                arr.str(c);
+            }
+        });
+        obj.field_object("digests", |d| {
+            d.field_str("hash_algorithm", &pkg.digests.hash_algorithm);
+            d.field_str("base_head", &pkg.digests.base_head);
+            d.field_str("base_tree", &pkg.digests.base_tree);
+            d.field_str("candidate_head", &pkg.digests.candidate_head);
+            d.field_array("conflicting_heads", |arr| {
+                for hd in &pkg.digests.conflicting_heads {
+                    arr.object(|o| write_head_digest(o, hd));
+                }
+            });
+            d.field_opt_str("rehearsal_sha384", pkg.digests.rehearsal_sha384.as_deref());
+        });
+    });
 }
 
 /// The `ordinality.cli.v1` envelope around `pqvcs/repair-package/v1`.
 pub(crate) fn json(pkg: &RepairPackage) -> String {
-    json::success(
-        "rehearse package",
-        Json::Object(vec![
-            ("schema", Json::text(SCHEMA)),
-            ("advisory", Json::Bool(true)),
-            (
-                "base",
-                Json::Object(vec![
-                    ("head", Json::text(pkg.base_head.clone())),
-                    ("tree", Json::text(pkg.base_tree.clone())),
-                    (
-                        "hash_algorithm",
-                        Json::text(pkg.base_hash_algorithm.clone()),
-                    ),
-                ]),
-            ),
-            (
-                "candidate",
-                Json::Object(vec![
-                    ("source", Json::text(pkg.candidate_source.label())),
-                    ("name", Json::text(pkg.candidate_name.clone())),
-                    ("head", Json::text(pkg.candidate_head.clone())),
-                    ("state", Json::text(pkg.candidate_state.label())),
-                ]),
-            ),
-            (
-                "conflicting_candidates",
-                Json::Array(
-                    pkg.conflicting_candidates
-                        .iter()
-                        .map(conflicting_candidate_json)
-                        .collect(),
-                ),
-            ),
-            (
-                "conflicts",
-                Json::Array(pkg.conflicts.iter().map(conflict_json).collect()),
-            ),
-            (
-                "wave",
-                pkg.wave.map_or(Json::Null, |w| Json::Number(to_u64(w))),
-            ),
-            (
-                "wave_explanation",
-                Json::opt_text(pkg.wave_explanation.clone()),
-            ),
-            (
-                "suggested_order",
-                Json::Array(
-                    pkg.suggested_order
-                        .iter()
-                        .cloned()
-                        .map(Json::text)
-                        .collect(),
-                ),
-            ),
-            (
-                "checks",
-                Json::Array(pkg.checks.iter().cloned().map(Json::text).collect()),
-            ),
-            (
-                "digests",
-                Json::Object(vec![
-                    (
-                        "hash_algorithm",
-                        Json::text(pkg.digests.hash_algorithm.clone()),
-                    ),
-                    ("base_head", Json::text(pkg.digests.base_head.clone())),
-                    ("base_tree", Json::text(pkg.digests.base_tree.clone())),
-                    (
-                        "candidate_head",
-                        Json::text(pkg.digests.candidate_head.clone()),
-                    ),
-                    (
-                        "conflicting_heads",
-                        Json::Array(
-                            pkg.digests
-                                .conflicting_heads
-                                .iter()
-                                .map(head_digest_json)
-                                .collect(),
-                        ),
-                    ),
-                    (
-                        "rehearsal_sha384",
-                        Json::opt_text(pkg.digests.rehearsal_sha384.clone()),
-                    ),
-                ]),
-            ),
-        ]),
-    )
+    json::success_stream("rehearse package", 512, |w| write_json(w, pkg))
 }

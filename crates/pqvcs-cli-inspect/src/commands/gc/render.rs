@@ -3,6 +3,7 @@
 use std::fmt::Write as _;
 
 use super::GcSummary;
+#[cfg(test)]
 use crate::commands::orphan::OrphanItem;
 use crate::display::escape;
 use crate::json::{self, Json};
@@ -169,20 +170,7 @@ pub(crate) fn write_summary_json<S: json::JsonSink>(
         obj.field_bool("guard_blocked", summary.guard_blocked);
         obj.field_array("blocking_orphans", |arr| {
             for item in &summary.blocking_orphans {
-                arr.object(|o| {
-                    o.field_str("class", item.class.as_str());
-                    o.field_str("id", &item.id);
-                    o.field_str("summary", &item.summary);
-                    o.field_bool("reachable_elsewhere", item.reachable_elsewhere);
-                    o.field_array("reachability_locations", |locs| {
-                        for loc in &item.reachability_locations {
-                            locs.str(loc);
-                        }
-                    });
-                    o.field_opt_str("recovery_command", item.recovery.command.as_deref());
-                    o.field_str("recovery_guidance", &item.recovery.guidance);
-                    o.field_bool("blocks_gc", item.blocks_gc);
-                });
+                arr.object(|o| item.write_json(o));
             }
         });
         obj.field_opt_str("rescued_revision", summary.rescued_revision.as_deref());
@@ -264,7 +252,29 @@ pub fn summary_json(summary: &GcSummary) -> Json {
                 summary
                     .blocking_orphans
                     .iter()
-                    .map(OrphanItem::to_json)
+                    .map(|item| {
+                        Json::Object(vec![
+                            ("class", Json::text(item.class.as_str())),
+                            ("id", Json::text(&item.id)),
+                            ("summary", Json::text(&item.summary)),
+                            ("reachable_elsewhere", Json::Bool(item.reachable_elsewhere)),
+                            (
+                                "reachability_locations",
+                                Json::Array(
+                                    item.reachability_locations
+                                        .iter()
+                                        .map(|loc| Json::text(loc.as_str()))
+                                        .collect(),
+                                ),
+                            ),
+                            (
+                                "recovery_command",
+                                Json::opt_text(item.recovery.command.as_deref()),
+                            ),
+                            ("recovery_guidance", Json::text(&item.recovery.guidance)),
+                            ("blocks_gc", Json::Bool(item.blocks_gc)),
+                        ])
+                    })
                     .collect(),
             ),
         ),

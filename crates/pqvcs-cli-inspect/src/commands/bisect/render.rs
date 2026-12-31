@@ -16,7 +16,7 @@ use super::state::{self, BisectState};
 use super::{BisectOutput, CandidateSummary, CulpritReport};
 use crate::display::escape;
 use crate::error::CliError;
-use crate::json::{self, Json};
+use crate::json::{self, JsonSink, JsonWriter};
 use crate::ops::OpIndex;
 use crate::repo::Repo;
 use crate::term::Style;
@@ -162,11 +162,12 @@ fn lookup_workload(
 }
 
 pub(super) fn emit_output(output: &BisectOutput, ctx: &RunContext) -> Result<(), CliError> {
-    let rendered = if ctx.is_json() {
-        render_json(output)
-    } else {
-        render_text(output, ctx.presentation().style())
-    };
+    if ctx.is_json() {
+        return json::print_success_stream(ctx, output.command_name, |w| {
+            write_bisect_json(w, output);
+        });
+    }
+    let rendered = render_text(output, ctx.presentation().style());
     print(&rendered, ctx)
 }
 
@@ -366,94 +367,82 @@ fn short_rev_id(rendered: &str) -> String {
     prefix(hex_part, HEX_PREFIX).to_owned()
 }
 
-fn render_json(out: &BisectOutput) -> String {
-    let current_json = match &out.current {
-        Some(c) => Json::Object(vec![
-            ("revision", Json::text(&c.revision)),
-            ("revision_prefix", Json::text(&c.revision_prefix)),
-            ("change_id", Json::text(&c.change_id)),
-            ("change_id_prefix", Json::text(&c.change_id_prefix)),
-            ("description", Json::text(&c.description)),
-        ]),
-        None => Json::Null,
-    };
-
-    let culprit_json = match &out.culprit {
-        Some(c) => Json::Object(vec![
-            ("revision", Json::text(&c.revision)),
-            ("revision_prefix", Json::text(&c.revision_prefix)),
-            ("change_id", Json::text(&c.change_id)),
-            ("change_id_prefix", Json::text(&c.change_id_prefix)),
-            ("description", Json::text(&c.description)),
-            ("signer_key_id", Json::opt_text(c.signer_key_id.as_deref())),
-            (
-                "signer_key_prefix",
-                Json::opt_text(c.signer_key_prefix.as_deref()),
-            ),
-            ("run_id", Json::opt_text(c.run_id.as_deref())),
-            ("run_id_prefix", Json::opt_text(c.run_id_prefix.as_deref())),
-            ("workload", Json::opt_text(c.workload.as_deref())),
-            ("verified", Json::Bool(c.verified)),
-            ("undo_hint", Json::opt_text(c.undo_hint.as_deref())),
-        ]),
-        None => Json::Null,
-    };
-
-    let steps_json: Vec<Json> = out
-        .steps
-        .iter()
-        .map(|step| {
-            Json::Object(vec![
-                ("revision", Json::text(step.revision.render())),
-                ("verdict", Json::text(step.verdict.as_str())),
-                (
-                    "exit_code",
-                    match step.exit_code {
-                        Some(code) => Json::Signed(code),
-                        None => Json::Null,
-                    },
-                ),
-            ])
-        })
-        .collect();
-
-    let payload = Json::Object(vec![
-        ("schema", Json::text(BISECT_JSON_SCHEMA)),
-        ("action", Json::text(out.action)),
-        ("active", Json::Bool(out.active)),
-        ("state", Json::text(out.state_label)),
-        (
-            "original_revision",
-            Json::opt_text(out.original_revision.as_deref()),
-        ),
-        ("bad", Json::opt_text(out.bad.as_deref())),
-        (
-            "good",
-            Json::Array(out.good.iter().map(Json::text).collect()),
-        ),
-        (
-            "skipped",
-            Json::Array(out.skipped.iter().map(Json::text).collect()),
-        ),
-        (
-            "paths",
-            Json::Array(out.paths.iter().map(Json::text).collect()),
-        ),
-        ("current", current_json),
-        (
+fn write_bisect_json<S: JsonSink>(w: &mut JsonWriter<S>, out: &BisectOutput) {
+    w.object(|obj| {
+        obj.field_str("schema", BISECT_JSON_SCHEMA);
+        obj.field_str("action", out.action);
+        obj.field_bool("active", out.active);
+        obj.field_str("state", out.state_label);
+        obj.field_opt_str("original_revision", out.original_revision.as_deref());
+        obj.field_opt_str("bad", out.bad.as_deref());
+        obj.field_array("good", |arr| {
+            for g in &out.good {
+                arr.str(g);
+            }
+        });
+        obj.field_array("skipped", |arr| {
+            for s in &out.skipped {
+                arr.str(s);
+            }
+        });
+        obj.field_array("paths", |arr| {
+            for p in &out.paths {
+                arr.str(p);
+            }
+        });
+        match &out.current {
+            Some(c) => obj.field_object("current", |cur| {
+                cur.field_str("revision", &c.revision);
+                cur.field_str("revision_prefix", &c.revision_prefix);
+                cur.field_str("change_id", &c.change_id);
+                cur.field_str("change_id_prefix", &c.change_id_prefix);
+                cur.field_str("description", &c.description);
+            }),
+            None => obj.field_null("current"),
+        }
+        obj.field_u64(
             "remaining_candidates",
-            Json::Number(u64::try_from(out.remaining_candidates).unwrap_or(u64::MAX)),
-        ),
-        ("estimated_steps", Json::Number(out.estimated_steps)),
-        ("steps", Json::Array(steps_json)),
-        ("culprit", culprit_json),
-        (
-            "ambiguous_candidates",
-            Json::Array(out.ambiguous_candidates.iter().map(Json::text).collect()),
-        ),
-    ]);
+            u64::try_from(out.remaining_candidates).unwrap_or(u64::MAX),
+        );
+        obj.field_u64("estimated_steps", out.estimated_steps);
+        obj.field_array("steps", |arr| {
+            for step in &out.steps {
+                let rev = step.revision.render();
+                arr.object(|s| {
+                    s.field_str("revision", &rev);
+                    s.field_str("verdict", step.verdict.as_str());
+                    s.field_opt_i64("exit_code", step.exit_code);
+                });
+            }
+        });
+        match &out.culprit {
+            Some(c) => obj.field_object("culprit", |cul| {
+                cul.field_str("revision", &c.revision);
+                cul.field_str("revision_prefix", &c.revision_prefix);
+                cul.field_str("change_id", &c.change_id);
+                cul.field_str("change_id_prefix", &c.change_id_prefix);
+                cul.field_str("description", &c.description);
+                cul.field_opt_str("signer_key_id", c.signer_key_id.as_deref());
+                cul.field_opt_str("signer_key_prefix", c.signer_key_prefix.as_deref());
+                cul.field_opt_str("run_id", c.run_id.as_deref());
+                cul.field_opt_str("run_id_prefix", c.run_id_prefix.as_deref());
+                cul.field_opt_str("workload", c.workload.as_deref());
+                cul.field_bool("verified", c.verified);
+                cul.field_opt_str("undo_hint", c.undo_hint.as_deref());
+            }),
+            None => obj.field_null("culprit"),
+        }
+        obj.field_array("ambiguous_candidates", |arr| {
+            for cand in &out.ambiguous_candidates {
+                arr.str(cand);
+            }
+        });
+    });
+}
 
-    json::success(out.command_name, payload)
+#[cfg(test)]
+fn render_json(out: &BisectOutput) -> String {
+    json::success_stream(out.command_name, 512, |w| write_bisect_json(w, out))
 }
 
 #[cfg(test)]
