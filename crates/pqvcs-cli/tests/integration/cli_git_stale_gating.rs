@@ -1,6 +1,5 @@
 use std::fmt::Write as _;
 use std::fs;
-use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
@@ -9,25 +8,7 @@ use crate::git_commands::run_ord;
 use pqvcs_cli_test_support::git::{
     colocated_with_bare_origin, colocated_with_save_repo, git_stdin,
 };
-
-fn snapshot_tree(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
-    fn walk(base: &Path, dir: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
-        let mut entries: Vec<_> = fs::read_dir(dir).unwrap().map(Result::unwrap).collect();
-        entries.sort_by_key(|entry| entry.file_name());
-        for entry in entries {
-            let path = entry.path();
-            let rel = path.strip_prefix(base).unwrap().to_path_buf();
-            if entry.file_type().unwrap().is_dir() {
-                walk(base, &path, out);
-            } else {
-                out.push((rel, fs::read(&path).unwrap()));
-            }
-        }
-    }
-    let mut out = Vec::new();
-    walk(root, root, &mut out);
-    out
-}
+use pqvcs_cli_test_support::snapshot_tree;
 
 #[test]
 fn gated_readonly_commands_emit_empty_stderr_when_git_has_drifted_and_interactive_commands_warn() {
