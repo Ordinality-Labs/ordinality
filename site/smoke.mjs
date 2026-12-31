@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -38,27 +39,54 @@ const assetsEnv = {
   }
 };
 
-const { default: worker, routes, redirects } = await import(workerUrl.href);
+const { default: worker, routes, redirects, assetRedirects, cspHashes } = await import(workerUrl.href);
 assert.equal(typeof worker?.fetch, 'function', 'Worker bundle must export default { fetch }.');
 assert.ok(routes && typeof routes === 'object', 'Worker bundle must export routes manifest.');
 assert.ok(redirects && typeof redirects === 'object', 'Worker bundle must export redirects map.');
+assert.ok(assetRedirects && typeof assetRedirects === 'object', 'Worker bundle must export assetRedirects map.');
+assert.ok(cspHashes && typeof cspHashes === 'object', 'Worker bundle must export cspHashes.');
+assert.match(cspHashes.styleHash ?? '', /^'sha256-[A-Za-z0-9+/=]+'$/, 'Expected valid CSP styleHash.');
+assert.match(cspHashes.scriptHash ?? '', /^'sha256-[A-Za-z0-9+/=]+'$/, 'Expected valid CSP scriptHash.');
 
 const origin = 'https://ordinality.dev';
 const IMMUTABLE_CC = 'public, max-age=31536000, immutable';
 const STRONG_ETAG_RE = /^"[0-9a-f]{16}"$/;
+const FINGERPRINTED_ASSET_RE = /\.[0-9a-f]{16}\.(?:css|js|svg|jpg|png)$/;
 const ISO_LASTMOD_RE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?$/;
 
-assert.ok(Object.hasOwn(routes, '/'), 'Worker routes manifest must include /.');
-assert.ok(Object.hasOwn(routes, '/workbench/'), 'Worker routes manifest must include /workbench/.');
-assert.ok(Object.hasOwn(routes, '/assets/control-states.css'), 'Worker routes manifest must include /assets/control-states.css.');
-assert.ok(Object.hasOwn(routes, '/assets/ordinality-logo.png'), 'Worker routes manifest must include /assets/ordinality-logo.png.');
-assert.ok(Object.hasOwn(routes, '/404.html'), 'Worker routes manifest must include /404.html.');
-assert.ok(Object.hasOwn(routes, '/robots.txt'), 'Worker routes manifest must include /robots.txt.');
-assert.ok(Object.hasOwn(routes, '/sitemap.xml'), 'Worker routes manifest must include /sitemap.xml.');
-assert.ok(Object.hasOwn(routes, '/llms.txt'), 'Worker routes manifest must include /llms.txt.');
-assert.ok(Object.hasOwn(routes, '/llms-full.txt'), 'Worker routes manifest must include /llms-full.txt.');
+const EXPECTED_HSTS = 'max-age=31536000; includeSubDomains';
+const EXPECTED_PERMISSIONS_POLICY = 'camera=(), microphone=(), geolocation=(), payment=(), usb=()';
+const DEFAULT_CSP = `default-src 'self'; script-src 'self' ${cspHashes.scriptHash}; style-src 'self' ${cspHashes.styleHash}; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`;
+const WORKBENCH_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
 
-for (const bundledWorkbenchPath of [
+function isWorkbenchPath(rawPath) {
+  const pathname = rawPath.split('?', 1)[0];
+  return pathname === '/workbench' || pathname.startsWith('/workbench/');
+}
+
+function escapeRegex(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function findFingerprintedRoute(unhashedPath) {
+  const dot = unhashedPath.lastIndexOf('.');
+  const prefix = escapeRegex(unhashedPath.slice(0, dot));
+  const ext = escapeRegex(unhashedPath.slice(dot));
+  const pattern = new RegExp(`^${prefix}\\.[0-9a-f]{16}${ext}$`);
+  return Object.keys(routes).find(route => pattern.test(route)) ?? null;
+}
+
+const expectedAssetAliases = [
+  '/assets/tokens.css',
+  '/assets/control-states.css',
+  '/assets/site.css',
+  '/assets/site.js',
+  '/assets/ordinality-icon.svg',
+  '/assets/ordinality-logo.png',
+  '/assets/social.jpg',
+];
+
+const removedWorkbenchAliases = [
   '/workbench/workbench-core.css',
   '/workbench/workbench-core.js',
   '/workbench/chunks/pr-workbench.css',
@@ -80,11 +108,56 @@ for (const bundledWorkbenchPath of [
   '/workbench/chunks/workbench-controls-cmds.js',
   '/workbench/chunks/repo-fixtures-auth-v2.js',
   '/workbench/chunks/repo-fixtures-core-sdk.js',
-]) {
+];
+
+assert.equal(Object.keys(routes).length, 41, 'Worker routes manifest must contain 41 routes (13 non-static + 28 fingerprinted static).');
+assert.ok(Object.hasOwn(routes, '/'), 'Worker routes manifest must include /.');
+assert.ok(Object.hasOwn(routes, '/workbench/'), 'Worker routes manifest must include /workbench/.');
+assert.ok(Object.hasOwn(routes, '/404.html'), 'Worker routes manifest must include /404.html.');
+assert.ok(Object.hasOwn(routes, '/robots.txt'), 'Worker routes manifest must include /robots.txt.');
+assert.ok(Object.hasOwn(routes, '/sitemap.xml'), 'Worker routes manifest must include /sitemap.xml.');
+assert.ok(Object.hasOwn(routes, '/llms.txt'), 'Worker routes manifest must include /llms.txt.');
+assert.ok(Object.hasOwn(routes, '/llms-full.txt'), 'Worker routes manifest must include /llms-full.txt.');
+
+assert.equal(
+  Object.keys(assetRedirects).length,
+  expectedAssetAliases.length,
+  `Worker assetRedirects must contain exactly ${expectedAssetAliases.length} /assets/* entries.`
+);
+for (const assetAlias of expectedAssetAliases) {
   assert.ok(
-    Object.hasOwn(routes, bundledWorkbenchPath),
-    `Worker routes manifest must include bundled workbench asset: ${bundledWorkbenchPath}`
+    !Object.hasOwn(routes, assetAlias),
+    `Unhashed asset alias must not be registered in routes manifest: ${assetAlias}`
   );
+  const target = assetRedirects[assetAlias];
+  assert.equal(
+    typeof target,
+    'string',
+    `Worker assetRedirects must map ${assetAlias} to a fingerprinted path.`
+  );
+  assert.match(target, FINGERPRINTED_ASSET_RE, `assetRedirects[${assetAlias}] must be fingerprinted: ${target}`);
+  assert.ok(
+    Object.hasOwn(routes, target),
+    `assetRedirects[${assetAlias}] target missing from routes manifest: ${target}`
+  );
+}
+
+const workbenchRouteByAlias = new Map();
+for (const bundledWorkbenchPath of removedWorkbenchAliases) {
+  assert.ok(
+    !Object.hasOwn(routes, bundledWorkbenchPath),
+    `Unhashed workbench alias must not be registered in routes manifest: ${bundledWorkbenchPath}`
+  );
+  assert.ok(
+    !Object.hasOwn(redirects, bundledWorkbenchPath) && !Object.hasOwn(assetRedirects, bundledWorkbenchPath),
+    `Removed workbench alias must not be present in redirects: ${bundledWorkbenchPath}`
+  );
+  const fingerprintedPath = findFingerprintedRoute(bundledWorkbenchPath);
+  assert.ok(
+    fingerprintedPath,
+    `Worker routes manifest must include fingerprinted workbench asset for: ${bundledWorkbenchPath}`
+  );
+  workbenchRouteByAlias.set(bundledWorkbenchPath, fingerprintedPath);
 }
 
 for (const legacyWorkbenchPath of [
@@ -106,10 +179,11 @@ for (const legacyWorkbenchPath of [
   );
 }
 
-for (const excludedRawPath of ['/workbench/tokens.css', '/workbench/app.js']) {
+const socialFingerprintedPath = assetRedirects['/assets/social.jpg'];
+for (const excludedRawPath of ['/workbench/tokens.css', '/workbench/app.js', ...expectedAssetAliases, ...removedWorkbenchAliases]) {
   assert.ok(
     !existsSync(resolve(publicDir, routeToPublicPath(excludedRawPath))),
-    `Excluded raw prototype file must not be emitted to site/dist/public/: ${excludedRawPath}`
+    `Excluded or unhashed static file must not be emitted to site/dist/public/: ${excludedRawPath}`
   );
 }
 
@@ -117,16 +191,20 @@ for (const routePath of Object.keys(routes)) {
   const diskPath = resolve(publicDir, routeToPublicPath(routePath));
   assert.ok(existsSync(diskPath), `Missing static asset in site/dist/public/ for route ${routePath}`);
 }
-
-const FINGERPRINTED_ASSET_RE = /\.[0-9a-f]{16}\.(?:css|js|svg|jpg|png)$/;
 const allRoutes = Object.entries(routes).filter(([path]) => path !== '/404.html');
-const unhashedRoutes = allRoutes
-  .filter(([path]) => !FINGERPRINTED_ASSET_RE.test(path))
-  .sort(([a], [b]) => (a === '/assets/social.jpg' ? -1 : b === '/assets/social.jpg' ? 1 : 0));
-const fingerprintedRoutes = allRoutes.filter(([path]) => FINGERPRINTED_ASSET_RE.test(path));
-const expectedRoutes = [...unhashedRoutes, ...fingerprintedRoutes];
-assert.ok(unhashedRoutes.length > 0, 'Worker routes manifest must include unhashed servable routes.');
-assert.ok(fingerprintedRoutes.length > 0, 'Worker routes manifest must include fingerprinted static routes.');
+const nonStaticRoutes = allRoutes.filter(([path]) => !FINGERPRINTED_ASSET_RE.test(path));
+const fingerprintedRoutes = allRoutes
+  .filter(([path]) => FINGERPRINTED_ASSET_RE.test(path))
+  .sort(([a], [b]) => (a === socialFingerprintedPath ? -1 : b === socialFingerprintedPath ? 1 : 0));
+const expectedRoutes = [...fingerprintedRoutes, ...nonStaticRoutes];
+assert.equal(nonStaticRoutes.length, 12, 'Worker routes manifest must include 12 non-404 non-static routes.');
+assert.equal(fingerprintedRoutes.length, 28, 'Worker routes manifest must include 28 fingerprinted static routes.');
+for (const [path] of nonStaticRoutes) {
+  assert.ok(
+    !path.startsWith('/assets/') && !path.startsWith('/workbench/workbench-core') && !path.startsWith('/workbench/chunks/'),
+    `Unexpected unhashed static route in routes manifest: ${path}`
+  );
+}
 
 const interactiveMarketingRoutes = new Set([
   '/',
@@ -191,9 +269,42 @@ function extractJsonLdBlocks(html) {
   );
 }
 
-const expectedHsts = 'max-age=31536000; includeSubDomains';
+function assertSecurityHeaders(res, label, { workbench = false, expectHsts = true } = {}) {
+  const hsts = res.headers.get('Strict-Transport-Security');
+  assert.equal(
+    hsts,
+    expectHsts ? EXPECTED_HSTS : null,
+    expectHsts
+      ? `${label}: expected Strict-Transport-Security: ${EXPECTED_HSTS}`
+      : `${label}: expected no Strict-Transport-Security header over HTTP`
+  );
+  if (expectHsts) {
+    assert.ok(!hsts.includes('preload'), `${label}: Strict-Transport-Security must not include preload`);
+  }
 
-function assertSecurityHeaders(res, label, { expectHsts = true } = {}) {
+  const csp = res.headers.get('Content-Security-Policy');
+  const expectedCsp = workbench ? WORKBENCH_CSP : DEFAULT_CSP;
+  assert.equal(
+    csp,
+    expectedCsp,
+    `${label}: expected Content-Security-Policy: ${expectedCsp}`
+  );
+  assert.ok(csp.includes("script-src 'self'"), `${label}: CSP must enforce script-src 'self'`);
+  assert.ok(!csp.includes("'unsafe-eval'"), `${label}: CSP must not allow 'unsafe-eval'`);
+  if (!workbench) {
+    assert.ok(!csp.includes("'unsafe-inline'"), `${label}: non-workbench CSP must not allow 'unsafe-inline'`);
+  }
+
+  assert.equal(
+    res.headers.get('Permissions-Policy'),
+    EXPECTED_PERMISSIONS_POLICY,
+    `${label}: expected Permissions-Policy: ${EXPECTED_PERMISSIONS_POLICY}`
+  );
+  assert.equal(
+    res.headers.get('X-Frame-Options'),
+    'DENY',
+    `${label}: expected X-Frame-Options: DENY`
+  );
   assert.equal(
     res.headers.get('X-Content-Type-Options'),
     'nosniff',
@@ -203,13 +314,6 @@ function assertSecurityHeaders(res, label, { expectHsts = true } = {}) {
     res.headers.get('Referrer-Policy'),
     'strict-origin-when-cross-origin',
     `${label}: expected Referrer-Policy: strict-origin-when-cross-origin`
-  );
-  assert.equal(
-    res.headers.get('Strict-Transport-Security'),
-    expectHsts ? expectedHsts : null,
-    expectHsts
-      ? `${label}: expected Strict-Transport-Security: ${expectedHsts}`
-      : `${label}: expected no Strict-Transport-Security header over HTTP`
   );
 }
 
@@ -241,7 +345,7 @@ function withExpectedSearch(target, search) {
   return hash === -1 ? target + search : target.slice(0, hash) + search + target.slice(hash);
 }
 
-async function assert304Variants(path, etag, expectedCacheControl) {
+async function assert304Variants(path, etag, expectedCacheControl, isWorkbench = false) {
   const variants = [
     etag,
     `W/${etag}`,
@@ -258,7 +362,7 @@ async function assert304Variants(path, etag, expectedCacheControl) {
         assetsEnv
       );
       assert.equal(res.status, 304, `${method} ${path} (If-None-Match: ${ifNoneMatch}): expected 304`);
-      assertSecurityHeaders(res, `${method} ${path} 304`);
+      assertSecurityHeaders(res, `${method} ${path} 304`, { workbench: isWorkbench });
       assert.equal(res.headers.get('ETag'), etag, `${method} ${path} 304: expected matching ETag`);
       assert.equal(
         res.headers.get('Cache-Control'),
@@ -281,20 +385,21 @@ async function assert304Variants(path, etag, expectedCacheControl) {
 }
 
 const htmlByRoute = new Map();
+const bodiesByRoute = new Map();
+const etagsByRoute = new Map();
 let homeHtml = '';
 let workbenchHtml = '';
-const unhashedEtags = new Map();
-const unhashedBodies = new Map();
 const expectedSocialBytes = readFileSync(new URL('./social.jpg', import.meta.url));
 
 for (const [path, expectedType] of expectedRoutes) {
   const isHtml = expectedType.startsWith('text/html');
+  const isWorkbench = isWorkbenchPath(path);
   const hasSiteJs = interactiveMarketingRoutes.has(path);
   const isFingerprinted = FINGERPRINTED_ASSET_RE.test(path);
   const expectedCacheControl = isFingerprinted ? IMMUTABLE_CC : 'no-cache';
   const getRes = await worker.fetch(new Request(`${origin}${path}`, { method: 'GET' }), assetsEnv);
   assert.equal(getRes.status, 200, `GET ${path}: expected 200`);
-  assertSecurityHeaders(getRes, `GET ${path}`);
+  assertSecurityHeaders(getRes, `GET ${path}`, { workbench: isWorkbench });
   assert.equal(
     getRes.headers.get('Content-Type'),
     expectedType,
@@ -307,6 +412,7 @@ for (const [path, expectedType] of expectedRoutes) {
   );
   const etag = getRes.headers.get('ETag');
   assert.match(etag ?? '', STRONG_ETAG_RE, `GET ${path}: expected strong quoted ETag`);
+  etagsByRoute.set(path, etag);
   assert.equal(
     getRes.headers.get('X-Robots-Tag'),
     null,
@@ -320,32 +426,34 @@ for (const [path, expectedType] of expectedRoutes) {
     String(bytes.byteLength),
     `GET ${path}: expected exact Content-Length`
   );
+  bodiesByRoute.set(path, bytes);
   if (isFingerprinted) {
     if (path.startsWith('/workbench/workbench-core.') && path.endsWith('.css')) {
       const cssText = new TextDecoder().decode(bytes);
       assert.ok(
-        !cssText.includes('@import "./tokens.css"'),
-        `GET ${path}: unexpected @import "./tokens.css" in bundled core CSS`
+        !/@import\b/i.test(cssText),
+        `GET ${path}: unexpected @import rule in bundled core CSS`
+      );
+      assert.ok(
+        cssText.includes('cursor:not-allowed'),
+        `GET ${path}: missing disabled cursor:not-allowed rule from control-states.css`
+      );
+      assert.ok(
+        cssText.includes('var(--control-disabled-bg)'),
+        `GET ${path}: missing --control-disabled-bg rule from control-states.css`
       );
     }
-    const unhashedPath = path.replace(/\.[0-9a-f]{16}(\.[^.]+)$/, '$1');
-    assert.ok(unhashedEtags.has(unhashedPath), `${path}: missing unhashed counterpart ${unhashedPath}`);
-    assert.equal(etag, unhashedEtags.get(unhashedPath), `${path}: ETag should match ${unhashedPath}`);
-    assert.deepEqual(bytes, unhashedBodies.get(unhashedPath), `${path}: body should match ${unhashedPath}`);
-  } else {
-    unhashedEtags.set(path, etag);
-    unhashedBodies.set(path, bytes);
   }
 
-  if (path === '/assets/social.jpg') {
+  if (path === socialFingerprintedPath) {
     assert.ok(
       bytes.equals(expectedSocialBytes),
-      'GET /assets/social.jpg: response bytes must match site/social.jpg'
+      `GET ${path}: response bytes must match site/social.jpg`
     );
     assert.equal(
       decompressCount,
       0,
-      'GET /assets/social.jpg: binary asset must not invoke DecompressionStream'
+      `GET ${path}: binary asset must not invoke DecompressionStream`
     );
   }
 
@@ -462,7 +570,20 @@ for (const [path, expectedType] of expectedRoutes) {
       assert.ok(!html.includes('href="index.html"'), 'GET /workbench/: unrewritten href="index.html" found');
       assert.ok(!html.includes('href="index.html#'), 'GET /workbench/: unrewritten href="index.html# found');
     } else {
-      assert.match(html, /<style>[\s\S]+<\/style>/, `GET ${path}: missing inline <style> block`);
+      const inlineStyleMatch = html.match(/<style>([\s\S]+?)<\/style>/);
+      assert.ok(inlineStyleMatch, `GET ${path}: missing inline <style> block`);
+      assert.equal(
+        `'sha256-${createHash('sha256').update(inlineStyleMatch[1]).digest('base64')}'`,
+        cspHashes.styleHash,
+        `GET ${path}: inline <style> SHA-256 hash must match CSP styleHash`
+      );
+      const inlineScriptMatch = html.match(/<script>([\s\S]+?)<\/script>/);
+      assert.ok(inlineScriptMatch, `GET ${path}: missing inline <script> block`);
+      assert.equal(
+        `'sha256-${createHash('sha256').update(inlineScriptMatch[1]).digest('base64')}'`,
+        cspHashes.scriptHash,
+        `GET ${path}: inline <script> SHA-256 hash must match CSP scriptHash`
+      );
       assert.ok(
         !/href="\/assets\/(?:tokens|control-states|site)(?:\.[0-9a-f]{16})?\.css"/.test(html),
         `GET ${path}: unexpected external stylesheet link`
@@ -514,7 +635,7 @@ for (const [path, expectedType] of expectedRoutes) {
 
   const headRes = await worker.fetch(new Request(`${origin}${path}`, { method: 'HEAD' }), assetsEnv);
   assert.equal(headRes.status, 200, `HEAD ${path}: expected 200`);
-  assertSecurityHeaders(headRes, `HEAD ${path}`);
+  assertSecurityHeaders(headRes, `HEAD ${path}`, { workbench: isWorkbench });
   assert.equal(headRes.headers.get('Content-Type'), expectedType, `HEAD ${path}: unexpected Content-Type`);
   assert.equal(
     headRes.headers.get('Cache-Control'),
@@ -531,10 +652,12 @@ for (const [path, expectedType] of expectedRoutes) {
   const headBytes = new Uint8Array(await headRes.arrayBuffer());
   assert.equal(headBytes.byteLength, 0, `HEAD ${path}: expected empty body`);
 
-  await assert304Variants(path, etag, expectedCacheControl);
+  await assert304Variants(path, etag, expectedCacheControl, isWorkbench);
 }
 
-const workbenchCoreJs = new TextDecoder().decode(unhashedBodies.get('/workbench/workbench-core.js'));
+const workbenchCoreJsPath = workbenchRouteByAlias.get('/workbench/workbench-core.js');
+const workbenchCoreCssPath = workbenchRouteByAlias.get('/workbench/workbench-core.css');
+const workbenchCoreJs = new TextDecoder().decode(bodiesByRoute.get(workbenchCoreJsPath));
 const fingerprintedRefs = new Set([
   ...[...homeHtml.matchAll(/\/assets\/[a-z0-9-]+\.[0-9a-f]{16}\.(?:css|js|svg|jpg|png)/g)].map(m => m[0]),
   ...[...workbenchHtml.matchAll(/\/(?:assets|workbench)\/[a-z0-9-]+\.[0-9a-f]{16}\.(?:css|js|svg|jpg|png)/g)].map(m => m[0]),
@@ -570,7 +693,7 @@ try {
   assert.equal((await headOnlyRes.arrayBuffer()).byteLength, 0, 'HEAD: expected empty body');
   assert.equal(assetFetchCount, fetchesBeforeHead, 'HEAD must be answered from manifest without calling env.ASSETS.fetch');
 
-  const homeEtag = unhashedEtags.get('/');
+  const homeEtag = etagsByRoute.get('/');
   const notModRes = await worker.fetch(
     new Request(`${origin}/`, { method: 'GET', headers: { 'If-None-Match': homeEtag } }),
     assetsEnv
@@ -594,6 +717,11 @@ const expectedRedirects = [
     `${fromPath}?ref=smoke`,
     withExpectedSearch(toPath, '?ref=smoke'),
   ]),
+  ...Object.entries(assetRedirects),
+  ...Object.entries(assetRedirects).map(([fromPath, toPath]) => [
+    `${fromPath}?ref=smoke`,
+    withExpectedSearch(toPath, '?ref=smoke'),
+  ]),
   ...directoryRoutes
     .filter(path => path !== '/')
     .flatMap(path => [
@@ -607,10 +735,11 @@ const expectedRedirects = [
 ];
 
 for (const [fromPath, expectedLocation] of expectedRedirects) {
+  const isWorkbench = isWorkbenchPath(fromPath);
   for (const method of ['GET', 'HEAD']) {
     const res = await worker.fetch(new Request(`${origin}${fromPath}`, { method }), assetsEnv);
     assert.equal(res.status, 308, `${method} ${fromPath}: expected 308 redirect`);
-    assertSecurityHeaders(res, `${method} ${fromPath}`);
+    assertSecurityHeaders(res, `${method} ${fromPath}`, { workbench: isWorkbench });
     assert.equal(
       res.headers.get('Location'),
       expectedLocation,
@@ -668,10 +797,20 @@ assert.ok(
   'GET /workbench/: must not reference raw prototype files'
 );
 
-for (const excludedPath of ['/workbench/tokens.css', '/workbench/app.js']) {
+for (const excludedPath of ['/workbench/tokens.css', '/workbench/app.js', ...removedWorkbenchAliases]) {
   const excludedRes = await worker.fetch(new Request(`${origin}${excludedPath}`, { method: 'GET' }), assetsEnv);
   assert.equal(excludedRes.status, 404, `GET ${excludedPath}: expected 404 (excluded from Worker asset map)`);
-  assertSecurityHeaders(excludedRes, `GET ${excludedPath}`);
+  assertSecurityHeaders(excludedRes, `GET ${excludedPath}`, { workbench: isWorkbenchPath(excludedPath) });
+  assert.equal(
+    excludedRes.headers.get('Cache-Control'),
+    'no-store',
+    `GET ${excludedPath}: expected Cache-Control: no-store`
+  );
+  assert.equal(
+    excludedRes.headers.get('X-Robots-Tag'),
+    'noindex',
+    `GET ${excludedPath}: expected X-Robots-Tag: noindex`
+  );
 }
 
 for (const notFoundPath of ['/no-such-route', '/404.html', '/missing/index.html']) {
@@ -751,6 +890,10 @@ for (const notFoundPath of ['/no-such-route', '/404.html', '/missing/index.html'
   assert.equal(notFoundHeadBytes.byteLength, 0, `HEAD ${notFoundPath}: expected empty body`);
 }
 
+const prefixLookalikeRes = await worker.fetch(new Request(`${origin}/workbench-not-a-route`, { method: 'GET' }), assetsEnv);
+assert.equal(prefixLookalikeRes.status, 404, 'GET /workbench-not-a-route: expected 404');
+assertSecurityHeaders(prefixLookalikeRes, 'GET /workbench-not-a-route', { workbench: false });
+
 const methodNotAllowedRes = await worker.fetch(new Request(`${origin}/`, { method: 'POST' }), assetsEnv);
 assert.equal(methodNotAllowedRes.status, 405, 'POST /: expected 405');
 assertSecurityHeaders(methodNotAllowedRes, 'POST /');
@@ -808,10 +951,11 @@ const nonCanonicalOrigins = [
 ];
 const basePathRedirects = [
   ...Object.entries(redirects),
+  ...Object.entries(assetRedirects),
   ...directoryRoutes.filter(path => path !== '/').map(path => [path.slice(0, -1), path]),
   ...directoryRoutes.map(path => [`${path}index.html`, path]),
 ];
-assert.equal(basePathRedirects.length, 21, `Expected 21 non-canonical path redirects, got ${basePathRedirects.length}`);
+assert.equal(basePathRedirects.length, 28, `Expected 28 non-canonical path redirects, got ${basePathRedirects.length}`);
 
 let collapsedOriginPathRedirects = 0;
 for (const nonCanonicalOrigin of nonCanonicalOrigins) {
@@ -822,7 +966,7 @@ for (const nonCanonicalOrigin of nonCanonicalOrigins) {
       const expectedLocation = `${origin}${withExpectedSearch(toPath, search)}`;
       const res = await worker.fetch(new Request(fromUrl, { method: 'GET' }), assetsEnv);
       assert.equal(res.status, 308, `GET ${fromUrl}: expected single-hop 308 redirect`);
-      assertSecurityHeaders(res, `GET ${fromUrl}`, { expectHsts });
+      assertSecurityHeaders(res, `GET ${fromUrl}`, { workbench: isWorkbenchPath(fromPath), expectHsts });
       assert.equal(
         res.headers.get('Cache-Control'),
         'public, max-age=3600',
@@ -841,8 +985,8 @@ for (const nonCanonicalOrigin of nonCanonicalOrigins) {
 }
 assert.equal(
   collapsedOriginPathRedirects,
-  63,
-  `Expected 63 non-canonical origin+path combinations, verified ${collapsedOriginPathRedirects}`
+  84,
+  `Expected 84 non-canonical origin+path combinations, verified ${collapsedOriginPathRedirects}`
 );
 
 const localDevUrls = ['http://localhost/', 'http://127.0.0.1/'];
@@ -854,9 +998,9 @@ for (const localUrl of localDevUrls) {
   assert.equal(res.headers.get('Location'), null, `GET ${localUrl}: expected no redirect`);
 }
 
-const workbenchCoreCss = new TextDecoder().decode(unhashedBodies.get('/workbench/workbench-core.css'));
+const workbenchCoreCss = new TextDecoder().decode(bodiesByRoute.get(workbenchCoreCssPath));
 runMinifySmoke({ coreCss: workbenchCoreCss, coreJs: workbenchCoreJs });
-await runSandboxSmoke(worker, origin, assetsEnv);
+await runSandboxSmoke(worker, origin, assetsEnv, routes);
 
 assert.equal(
   decompressCount,
@@ -865,5 +1009,5 @@ assert.equal(
 );
 
 console.log(
-  `Verified ${unhashedRoutes.length} routes, ${fingerprintedRoutes.length} fingerprinted immutable assets, ETag/304, Static Assets env.ASSETS binding, ${expectedRedirects.length} path redirects (GET/HEAD), ${packagedHtmlRoutes.length}/${sitemapRoutes.length} sitemap-parity HTML routes, ${expectedHttpRedirects.length} HTTP redirects, ${expectedWwwHttpsRedirects.length} HTTPS www redirects, ${collapsedOriginPathRedirects} single-hop origin+path redirects, ${localDevUrls.length} local dev hosts, 404/405 responses, link hygiene, security headers, and interactive sandbox state machines.`
+  `Verified ${nonStaticRoutes.length} non-static routes, ${fingerprintedRoutes.length} fingerprinted immutable assets, ETag/304, Static Assets env.ASSETS binding, ${expectedRedirects.length} path redirects (GET/HEAD), ${packagedHtmlRoutes.length}/${sitemapRoutes.length} sitemap-parity HTML routes, ${expectedHttpRedirects.length} HTTP redirects, ${expectedWwwHttpsRedirects.length} HTTPS www redirects, ${collapsedOriginPathRedirects} single-hop origin+path redirects, ${localDevUrls.length} local dev hosts, 404/405 responses, link hygiene, security headers, and interactive sandbox state machines.`
 );

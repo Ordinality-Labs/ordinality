@@ -502,6 +502,7 @@ if (byId('commands')) {
   const runStatus = byId('cmd-run-status');
   const familyLink = byId('family-workbench-link');
   const runCmdBtn = byId('run-cmd-btn');
+  const resetSandboxBtn = byId('reset-sandbox-btn');
   const outputCopyBtns = [
     document.querySelector('.copy[data-copy-target="cmd-diff-output"]'),
     document.querySelector('.copy[data-copy-target="cmd-json-output"]')
@@ -509,11 +510,16 @@ if (byId('commands')) {
   let activeButton = commands[0];
   const commandState = new Map();
 
-  function renderCommand(button) {
+  function renderCommand(button, execute = false) {
     activeButton = button;
     const cmdId = button.dataset.cmd;
-    const state = commandState.get(cmdId);
-    const hasRun = Boolean(state && state.executed);
+    if (execute) {
+      const prev = commandState.get(cmdId);
+      const runs = (prev?.runs || 0) + 1;
+      commandState.set(cmdId, { executed: true, runs });
+    }
+    const entry = commandState.get(cmdId);
+    const hasRun = Boolean(entry && entry.executed);
     byId('example').textContent = button.dataset.example;
     byId('note').textContent = button.dataset.note;
     if (outputContainer) outputContainer.classList.toggle('is-ready', !hasRun);
@@ -554,13 +560,13 @@ if (byId('commands')) {
       jsonPill.textContent = fx.json_pill || (hasJson ? (ok ? 'ok: true' : 'ok: false') : 'plain text');
       jsonPill.classList.toggle('is-ok', ok);
     }
-    const runs = state.runs || 1;
+    const runs = entry.runs || 1;
     if (runStatus) runStatus.textContent = `Ran ${button.dataset.example} · run #${runs}`;
     if (runCmdBtn) runCmdBtn.textContent = 'Run again';
   }
 
   const choose = selector('.commands', (_, button) => {
-    renderCommand(button);
+    renderCommand(button, false);
   });
   selector('.families', (index, button, initial) => {
     groups.forEach((group, i) => group.hidden = i !== index);
@@ -570,13 +576,16 @@ if (byId('commands')) {
     }
     if (!initial) choose(commands.indexOf(groups[index].querySelector('button')));
   });
+
   if (runCmdBtn) {
     runCmdBtn.addEventListener('click', () => {
-      const cmdId = activeButton.dataset.cmd;
-      const prev = commandState.get(cmdId);
-      const runs = (prev?.runs || 0) + 1;
-      commandState.set(cmdId, { executed: true, runs });
-      renderCommand(activeButton);
+      renderCommand(activeButton, true);
+    });
+  }
+  if (resetSandboxBtn) {
+    resetSandboxBtn.addEventListener('click', () => {
+      commandState.clear();
+      renderCommand(activeButton, false);
     });
   }
 }
