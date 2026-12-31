@@ -24,7 +24,7 @@ import sys
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 try:
@@ -243,8 +243,8 @@ def parse_iso_timestamp(raw: Any) -> datetime | None:
     except ValueError:
         return None
     if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
 
 
 def _entry_sort_key(entry: dict[str, Any]) -> tuple[str, str, int]:
@@ -256,7 +256,7 @@ def _entry_sort_key(entry: dict[str, Any]) -> tuple[str, str, int]:
 
 
 def _lru_sort_key(entry: dict[str, Any]) -> tuple[datetime, datetime, int]:
-    epoch_min = datetime.min.replace(tzinfo=timezone.utc)
+    epoch_min = datetime.min.replace(tzinfo=UTC)
     created = parse_iso_timestamp(entry.get("created_at")) or epoch_min
     last_activity = parse_iso_timestamp(entry.get("last_accessed_at")) or created
     return (last_activity, created, int(entry.get("id") or 0))
@@ -264,7 +264,7 @@ def _lru_sort_key(entry: dict[str, Any]) -> tuple[datetime, datetime, int]:
 
 def _sccache_eviction_sort_key(entry: dict[str, Any]) -> tuple[int, datetime, datetime, int]:
     """Order never-reused entries oldest-first before reused entries ordered by LRU."""
-    epoch_min = datetime.min.replace(tzinfo=timezone.utc)
+    epoch_min = datetime.min.replace(tzinfo=UTC)
     created = parse_iso_timestamp(entry.get("created_at"))
     last_accessed = parse_iso_timestamp(entry.get("last_accessed_at"))
     created_dt = created or epoch_min
@@ -313,9 +313,9 @@ def plan_cache_pruning(
     now: datetime | None = None,
 ) -> PrunePlan:
     """Partition managed caches on `target_ref` and all caches on stale PR refs into a plan."""
-    current_time = now if now is not None else datetime.now(timezone.utc)
+    current_time = now if now is not None else datetime.now(UTC)
     if current_time.tzinfo is None:
-        current_time = current_time.replace(tzinfo=timezone.utc)
+        current_time = current_time.replace(tzinfo=UTC)
     main_max_age = timedelta(days=main_max_age_days) if main_max_age_days > 0 else None
     max_age = timedelta(days=pr_max_age_days)
     states = pr_states or {}
