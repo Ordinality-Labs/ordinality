@@ -6,22 +6,12 @@ use std::fs;
 use std::path::Path;
 
 use pqvcs_cli::repo::{LockMode, Repo};
-use pqvcs_cli_test_support::OrdHarness;
+use pqvcs_cli_test_support::{assert_ok, OrdHarness};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::object::Blob;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel_store::pack::write_pack;
-
-fn assert_ok(out: &std::process::Output, label: &str) {
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{label} failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
-    );
-}
 
 fn json_u64(json: &str, field: &str) -> u64 {
     let needle = format!("\"{field}\":");
