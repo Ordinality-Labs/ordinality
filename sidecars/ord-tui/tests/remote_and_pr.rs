@@ -3,27 +3,20 @@
 
 #![cfg(unix)]
 
+mod common;
+
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::backend::TestBackend;
-use ratatui::Terminal;
+use crossterm::event::KeyCode;
 
+use common::input::{ctrl, key};
+use common::process::write_executable;
+use common::render::render_at;
 use ord_tui::app::{App, Tab, TabLoadState};
 use ord_tui::client::OrdClient;
 use ord_tui::modal::{ActiveModal, ConfirmAction, PickerAction};
-use ord_tui::ui;
-
-fn key(code: KeyCode) -> KeyEvent {
-    KeyEvent::new(code, KeyModifiers::NONE)
-}
-
-fn ctrl_key(c: char) -> KeyEvent {
-    KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
-}
 
 fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -40,28 +33,8 @@ fn temp_dir(name: &str) -> PathBuf {
 
 fn write_fake_ord_script(dir: &Path, body: &str) -> PathBuf {
     let script = dir.join("fake-ord.sh");
-    fs::write(&script, format!("#!/bin/sh\nset -eu\n{body}\n")).expect("write fake ord");
-    let mut perms = fs::metadata(&script).expect("stat").permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(&script, perms).expect("chmod");
+    write_executable(&script, &format!("#!/bin/sh\nset -eu\n{body}\n"));
     script
-}
-
-fn render_at(app: &App, width: u16, height: u16) -> String {
-    let backend = TestBackend::new(width, height);
-    let mut terminal = Terminal::new(backend).expect("terminal");
-    terminal
-        .draw(|frame| ui::draw(frame, app))
-        .expect("draw screen");
-    let buf = terminal.backend().buffer();
-    let mut out = String::new();
-    for y in 0..height {
-        for x in 0..width {
-            out.push_str(buf[(x, y)].symbol());
-        }
-        out.push('\n');
-    }
-    out
 }
 
 fn full_mock_ord_body(log_file: &Path) -> String {
@@ -500,7 +473,7 @@ esac
     // Start via direct `F`, cancel via `Ctrl+x`.
     cancel_app.handle_key(key(KeyCode::Char('F')));
     assert!(cancel_app.has_in_flight_remote());
-    cancel_app.handle_key(ctrl_key('x'));
+    cancel_app.handle_key(ctrl('x'));
     assert!(!cancel_app.has_in_flight_remote());
     assert!(cancel_app
         .banner
