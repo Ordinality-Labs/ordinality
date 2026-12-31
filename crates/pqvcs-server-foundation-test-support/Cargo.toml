@@ -1,0 +1,19 @@
+[package]
+name = "pqvcs-server-foundation-test-support"
+description = "Dev-only in-memory FloorStorageFs and StorageFs test double for server foundation consumers"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+test = true
+bench = false
+doctest = false
+
+[dependencies]
+pqvcs-server-error.workspace = true
+pqvcs-server-foundation.workspace = true
+
+[lints]
+workspace = true
