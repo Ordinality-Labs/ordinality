@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import type { EvologTreeProvider, LogTreeItem } from "./providers";
+import type { EvologTreeItem, EvologTreeProvider, LogTreeItem } from "./providers";
 
 export function createInspectRevisionHandler(
   evologProvider: Pick<EvologTreeProvider, "setTarget">,
@@ -23,8 +23,18 @@ export function createInspectRevisionHandler(
   };
 }
 
-export async function copyChangeId(changeId?: string): Promise<void> {
-  const normalized = typeof changeId === "string" ? changeId.trim() : "";
+export async function copyChangeId(
+  target?: string | EvologTreeItem | LogTreeItem
+): Promise<void> {
+  const raw =
+    typeof target === "string"
+      ? target
+      : target && "entry" in target
+        ? target.entry?.change_id
+        : target && "revision" in target
+          ? target.revision?.change_id
+          : undefined;
+  const normalized = typeof raw === "string" ? raw.trim() : "";
   if (!normalized) {
     void vscode.window.showInformationMessage("No Change ID was provided to copy.");
     return;

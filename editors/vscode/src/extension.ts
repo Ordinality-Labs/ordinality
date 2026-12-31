@@ -29,6 +29,7 @@ import {
   BLAME_SCHEME,
   CONFLICT_SCHEME,
   ConflictsTreeProvider,
+  EvologTreeItem,
   EvologTreeProvider,
   LogTreeItem,
   LogTreeProvider,
@@ -160,7 +161,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const contentProvider = new OrdinalityContentProvider(getClient);
   const statusProvider = new StatusTreeProvider(() => getClient(), getActiveRoot);
   const logProvider = new LogTreeProvider(getClient);
-  const evologProvider = new EvologTreeProvider(() => getClient(), getActiveRoot);
+  const evologProvider = new EvologTreeProvider(getClient, getActiveRoot);
   removeRepoEvolog = (repoRoot: string): void => evologProvider.removeRepo(repoRoot);
   const opLogProvider = new OpLogTreeProvider(() => getClient(), getActiveRoot);
   const conflictsProvider = new ConflictsTreeProvider(() => getClient(), getActiveRoot);
@@ -384,6 +385,9 @@ export function activate(context: vscode.ExtensionContext): void {
       "ordinality.inspectRevision",
       createInspectRevisionHandler(evologProvider, getActiveRoot)
     ),
+    vscode.commands.registerCommand("ordinality.evologResetTarget", () => {
+      evologProvider.setTarget("@", getActiveRoot());
+    }),
     vscode.commands.registerCommand(
       "ordinality.copyChangeId",
       copyChangeId
@@ -391,16 +395,20 @@ export function activate(context: vscode.ExtensionContext): void {
 
     vscode.commands.registerCommand(
       "ordinality.copyRevisionId",
-      async (item?: LogTreeItem) => {
-        if (!item?.revision) {
+      async (item?: LogTreeItem | EvologTreeItem) => {
+        const revisionId =
+          item instanceof EvologTreeItem
+            ? item.entry?.revision?.trim()
+            : item?.revision?.revision?.trim();
+        if (!revisionId) {
           void vscode.window.showInformationMessage(
-            "Select a revision in the Ordinality Revision Log to copy its revision ID."
+            "Select a revision in the Ordinality Revision Log or Evolution Log to copy its revision ID."
           );
           return;
         }
-        await vscode.env.clipboard.writeText(item.revision.revision);
+        await vscode.env.clipboard.writeText(revisionId);
         void vscode.window.showInformationMessage(
-          `Copied revision ID ${item.revision.revision.slice(0, 12)} to clipboard.`
+          `Copied revision ID ${revisionId.slice(0, 12)} to clipboard.`
         );
       }
     ),
@@ -610,7 +618,9 @@ export function activate(context: vscode.ExtensionContext): void {
 
     vscode.commands.registerCommand(
       "ordinality.switch",
-      async (target?: string | vscode.SourceControl | LogTreeItem) => {
+      async (
+        target?: string | vscode.SourceControl | LogTreeItem | EvologTreeItem
+      ) => {
         const resolved = await resolveRepoClient(target);
         if (!resolved) {
           return;
@@ -622,6 +632,19 @@ export function activate(context: vscode.ExtensionContext): void {
             const switchTarget = branch || target.revision.revision;
             const switched = await performGuardedSwitch(client, repoRoot, switchTarget, {
               detach: !branch,
+            });
+            if (switched) {
+              refreshRepositoryMutation(repoRoot);
+            }
+            return;
+          }
+          if (target instanceof EvologTreeItem) {
+            const switchTarget = target.entry?.revision?.trim();
+            if (!switchTarget) {
+              return;
+            }
+            const switched = await performGuardedSwitch(client, repoRoot, switchTarget, {
+              detach: true,
             });
             if (switched) {
               refreshRepositoryMutation(repoRoot);
