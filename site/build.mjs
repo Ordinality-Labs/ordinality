@@ -1,5 +1,6 @@
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
@@ -7,6 +8,7 @@ import { routeToPublicPath } from './assets_shim.mjs';
 import { minifyCss, minifyHtml, minifyJs } from './minify.mjs';
 
 const file = name => new URL(name, import.meta.url);
+const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 const read = name => readFileSync(file(name), 'utf8');
 const origin = 'https://ordinality.dev';
 const repo = 'https://github.com/Ordinality-Labs/ordinality';
@@ -50,6 +52,17 @@ const pages = [
     "Ordinality 0.1.0 early developer preview status for macOS, Linux, and Windows: Git colocation, ord-tui, VS Code, and draft format limits.",
     'article',
     "Ordinality 0.1.0 project status for macOS, Linux, Windows, and draft format preview boundaries."]
+];
+const repoDocEntries = [
+  ['Repository documentation index', `${docs}/index.md`, 'Repository documentation covering tutorials, CLI reference, Git colocation, proofs, and draft file formats.'],
+  ['Five-minute onboarding tutorial', `${docs}/guides/tutorial.md`, 'Step-by-step guide to initializing a repository and recording signed changes.'],
+  ['Five-minute proof demo', `${docs}/guides/five-minute-demo.md`, 'End-to-end demonstration of creating and verifying portable .ocp proof bundles offline.'],
+  ['CLI command reference', `${docs}/reference/cli-commands.md`, 'Reference for ord commands, flags, and ordinality.cli.v1 JSON envelopes.'],
+  ['Local CLI guide', `${docs}/m2/README.md`, 'Local history, agent runs, and selective undo guide.'],
+  ['Git colocation guide', `${docs}/m3/README.md`, 'Using ord init beside .git with ord git sync and ord git mapping.'],
+  ['Core format specification (DRAFT)', `${docs}/format-spec/README.md`, 'Unfrozen draft file format specification.'],
+  ['Interactive browser walkthrough', `${origin}${walkthrough}`, 'Zero-install client-side walkthrough built from docs/prototypes/.'],
+  ['GitHub repository', repo, 'Source code, releases, ord-tui sidecar, and editors/vscode extension.']
 ];
 const layout = read('layout.html');
 const cliFixturesRaw = read('cli-fixtures.json');
@@ -441,6 +454,210 @@ function rewriteAssetRefs(html) {
   return out;
 }
 
+function formatUtcDate(ms) {
+  return new Date(ms).toISOString().slice(0, 10);
+}
+function lastModDate(relPaths) {
+  const existing = relPaths.filter(rel => existsSync(new URL(rel, `file://${repoRoot}`)));
+  const candidates = existing.length > 0 ? existing : relPaths;
+  try {
+    const raw = execFileSync(
+      'git',
+      ['log', '-1', '--format=%ct', '--', ...candidates],
+      { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
+    ).trim();
+    if (/^\d+$/.test(raw)) {
+      return formatUtcDate(Number(raw) * 1000);
+    }
+  } catch {
+    // Fall through to SOURCE_DATE_EPOCH or source file mtime when Git history is unavailable.
+  }
+  const sourceDateEpoch = process.env.SOURCE_DATE_EPOCH?.trim();
+  if (sourceDateEpoch && /^\d+$/.test(sourceDateEpoch)) {
+    return formatUtcDate(Number(sourceDateEpoch) * 1000);
+  }
+  let latestMs = 0;
+  for (const rel of existing) {
+    const mtimeMs = statSync(new URL(rel, `file://${repoRoot}`)).mtimeMs;
+    if (mtimeMs > latestMs) latestMs = mtimeMs;
+  }
+  return formatUtcDate(latestMs || Date.now());
+}
+const htmlEntities = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  nbsp: ' ',
+  middot: '·',
+  mdash: '—',
+  ndash: '–',
+  rsquo: '’',
+  lsquo: '‘',
+  rdquo: '”',
+  ldquo: '“',
+  rarr: '→'
+};
+function decodeEntities(text) {
+  return text.replace(/&(?:#(\d+)|#x([0-9a-fA-F]+)|([a-zA-Z]+));/g, (match, dec, hex, named) => {
+    if (dec) return String.fromCodePoint(Number(dec));
+    if (hex) return String.fromCodePoint(Number.parseInt(hex, 16));
+    return Object.hasOwn(htmlEntities, named) ? htmlEntities[named] : match;
+  });
+}
+function resolveUrl(href) {
+  if (href.startsWith('/')) return `${origin}${href}`;
+  return href;
+}
+function htmlToMarkdown(html) {
+  const codeBlocks = [];
+  let text = html
+    .replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, '')
+    .replace(/<button\b[^>]*class="[^"]*\bcopy\b[^"]*"[^>]*>[\s\S]*?<\/button>/gi, '')
+    .replace(/<span\b[^>]*aria-hidden="true"[^>]*>[\s\S]*?<\/span>/gi, '')
+    .replace(/<pre\b[^>]*>\s*<code\b[^>]*>([\s\S]*?)<\/code>\s*<\/pre>/gi, (_, code) => {
+      const idx = codeBlocks.push(decodeEntities(code).replace(/\r\n/g, '\n').trimEnd()) - 1;
+      return `\n\n@@CODEBLOCK_${idx}@@\n\n`;
+    });
+
+  // Convert HTML tables to Markdown tables.
+  text = text.replace(/<table\b[^>]*>([\s\S]*?)<\/table>/gi, (_, tableHtml) => {
+    const captionMatch = tableHtml.match(/<caption\b[^>]*>([\s\S]*?)<\/caption>/i);
+    const rows = [];
+    for (const rowMatch of tableHtml.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)) {
+      const cells = [];
+      for (const cellMatch of rowMatch[1].matchAll(/<(?:th|td)\b[^>]*>([\s\S]*?)<\/(?:th|td)>/gi)) {
+        cells.push(inlineHtmlToMarkdown(cellMatch[1]).replace(/\|/g, '\\|'));
+      }
+      if (cells.length > 0) rows.push(cells);
+    }
+    const out = [];
+    if (captionMatch) {
+      const caption = inlineHtmlToMarkdown(captionMatch[1]);
+      if (caption) out.push(`**${caption}**`, '');
+    }
+    if (rows.length > 0) {
+      out.push(`| ${rows[0].join(' | ')} |`);
+      out.push(`| ${rows[0].map(() => '---').join(' | ')} |`);
+      for (const row of rows.slice(1)) {
+        out.push(`| ${row.join(' | ')} |`);
+      }
+    }
+    return `\n\n${out.join('\n')}\n\n`;
+  });
+
+  // Convert definition list pairs (<dt>/<dd>) to Markdown bullets.
+  text = text.replace(
+    /<dt\b[^>]*>([\s\S]*?)<\/dt>\s*<dd\b[^>]*>([\s\S]*?)<\/dd>/gi,
+    (_, dt, dd) => `\n- **${inlineHtmlToMarkdown(dt)}**: ${inlineHtmlToMarkdown(dd)}\n`
+  );
+
+  // Convert headings (shifted by 2 levels inside each page section).
+  text = text.replace(/<h([1-4])\b[^>]*>([\s\S]*?)<\/h\1>/gi, (_, level, inner) => {
+    const hashes = '#'.repeat(Math.min(6, Number(level) + 2));
+    return `\n\n${hashes} ${inlineHtmlToMarkdown(inner)}\n\n`;
+  });
+
+  // Convert list items.
+  text = text.replace(/<li\b[^>]*>([\s\S]*?)<\/li>/gi, (_, inner) => {
+    const item = inlineHtmlToMarkdown(inner);
+    return item ? `\n- ${item}` : '';
+  });
+
+  // Convert paragraphs and figure captions.
+  text = text.replace(/<(?:p|figcaption)\b[^>]*>([\s\S]*?)<\/(?:p|figcaption)>/gi, (_, inner) => {
+    const body = inlineHtmlToMarkdown(inner);
+    return body ? `\n\n${body}\n\n` : '';
+  });
+
+  // Convert remaining inline elements and strip residual block tags.
+  text = text
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:div|section|article|aside|figure|ul|ol|dl|noscript|button)>/gi, '\n')
+    .replace(/<a\b[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi, (_, href, label) => {
+      const cleanLabel = inlineHtmlToMarkdown(label);
+      return cleanLabel ? `[${cleanLabel}](${resolveUrl(href)})` : resolveUrl(href);
+    })
+    .replace(/<code\b[^>]*>([\s\S]*?)<\/code>/gi, (_, code) => `\`${decodeEntities(code).trim()}\``)
+    .replace(/<(?:strong|b)\b[^>]*>([\s\S]*?)<\/(?:strong|b)>/gi, (_, inner) => `**${inlineHtmlToMarkdown(inner)}**`)
+    .replace(/<em\b[^>]*>([\s\S]*?)<\/em>/gi, (_, inner) => `*${inlineHtmlToMarkdown(inner)}*`)
+    .replace(/<[^>]+>/g, ' ');
+
+  text = decodeEntities(text)
+    .split('\n')
+    .map(line => line.replace(/[ \t]+/g, ' ').trim())
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  return text.replace(/@@CODEBLOCK_(\d+)@@/g, (_, idx) => `\`\`\`\n${codeBlocks[Number(idx)]}\n\`\`\``);
+}
+function inlineHtmlToMarkdown(html) {
+  return decodeEntities(
+    html
+      .replace(/<a\b[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi, (_, href, label) => {
+        const cleanLabel = inlineHtmlToMarkdown(label);
+        return cleanLabel ? `[${cleanLabel}](${resolveUrl(href)})` : resolveUrl(href);
+      })
+      .replace(/<code\b[^>]*>([\s\S]*?)<\/code>/gi, (_, code) => `\`${decodeEntities(code).trim()}\``)
+      .replace(/<(?:strong|b)\b[^>]*>([\s\S]*?)<\/(?:strong|b)>/gi, (_, inner) => `**${inlineHtmlToMarkdown(inner)}**`)
+      .replace(/<em\b[^>]*>([\s\S]*?)<\/em>/gi, (_, inner) => `*${inlineHtmlToMarkdown(inner)}*`)
+      .replace(/<[^>]+>/g, ' ')
+  ).replace(/\s+/g, ' ').trim();
+}
+function buildLlmsTxt() {
+  const pageLinks = [
+    ...pages.map(([path, , title, description]) => `- [${title}](${origin}${path}): ${description}`),
+    `- [Ordinality Workbench](${origin}/workbench/): Interactive 12-view browser workbench running on local static fixtures modeled on ord CLI output.`
+  ];
+  const resourceLinks = [
+    ...repoDocEntries.map(([title, url, description]) => `- [${title}](${resolveUrl(url)}): ${description}`),
+    `- [Full site content](${origin}/llms-full.txt): Complete plain-text Markdown rendering of all public pages on ordinality.dev.`
+  ];
+  return [
+    '# Ordinality',
+    '',
+    `> ${pages[0][3]}`,
+    '',
+    '## Pages',
+    '',
+    ...pageLinks,
+    '',
+    '## Documentation & Resources',
+    '',
+    ...resourceLinks,
+    ''
+  ].join('\n');
+}
+function buildLlmsFullTxt(renderedPages) {
+  const sections = renderedPages.map(({ path, title, description, html }) => {
+    const mainMatch = html.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i);
+    const mainMarkdown = htmlToMarkdown(mainMatch ? mainMatch[1] : '');
+    return [
+      `## ${title}`,
+      '',
+      `URL: ${origin}${path}`,
+      '',
+      description,
+      '',
+      mainMarkdown
+    ].join('\n');
+  });
+  return [
+    '# Ordinality',
+    '',
+    `> ${pages[0][3]}`,
+    '',
+    `Site: ${origin}/`,
+    `Repository: ${repo}`,
+    `Documentation: ${docs}/index.md`,
+    `Walkthrough: ${resolveUrl(walkthrough)}`,
+    '',
+    sections.join('\n\n---\n\n'),
+    ''
+  ].join('\n');
+}
 function renderPage(path, id, title, description, ogType = '', ogImageAlt = '') {
   const nav = navItems.map(([href, label]) =>
     `<li><a href="${href}"${path === href ? ' aria-current="page"' : ''}>${label}</a></li>`).join('\n');
@@ -497,8 +714,11 @@ function renderPage(path, id, title, description, ogType = '', ogImageAlt = '') 
   };
   return rewriteAssetRefs(layout.replace(/\{\{(\w+)\}\}/g, (_, key) => parts[key]));
 }
+const renderedPages = [];
 for (const [path, id, title, description, ogType, ogImageAlt] of pages) {
-  addText(path, 'text/html', renderPage(path, id, title, description, ogType, ogImageAlt));
+  const html = renderPage(path, id, title, description, ogType, ogImageAlt);
+  addText(path, 'text/html', html);
+  renderedPages.push({ path, id, title, description, html });
 }
 addText('/404.html', 'text/html', renderPage(
   '/404.html',
@@ -507,10 +727,8 @@ addText('/404.html', 'text/html', renderPage(
   'The requested page could not be found on ordinality.dev.'
 ));
 addText('/robots.txt', 'text/plain', `User-agent: *\nAllow: /\nSitemap: ${origin}/sitemap.xml\n`);
-addText('/sitemap.xml', 'application/xml', `<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-${[...pages.map(([path]) => path), '/workbench/'].map(path => `  <url><loc>${origin}${path}</loc></url>`).join('\n')}
-</urlset>`);
+addText('/llms.txt', 'text/plain', buildLlmsTxt());
+addText('/llms-full.txt', 'text/plain', buildLlmsFullTxt(renderedPages));
 
 // Bundle runtime /workbench/ core CSS, deferred core JS, and lazy view/fixture chunks
 // with content-hashed immutable URLs. Legacy standalone prototype HTML files
@@ -525,6 +743,7 @@ const workbenchCoreCssFiles = [
   'workbench-layout.css',
   'workbench-controls.css',
   'workbench-extensions.css',
+  'cli-drawer-autocomplete.css',
   'interactive-readouts.css'
 ];
 
@@ -548,6 +767,7 @@ const workbenchCoreJsFiles = [
   'focus-manager.js',
   'aria-state.js',
   'keyboard-widgets.js',
+  'command-router-help.js',
   'command-router.js',
   'home-fixtures.js',
   'hunk-selection.js',
@@ -558,6 +778,7 @@ const workbenchCoreJsFiles = [
   'repo-fixtures.js',
   'shell-bus.js',
   'shell-state-cache.js',
+  'app-view-adapters.js',
   'app.js'
 ];
 
@@ -602,14 +823,17 @@ const workbenchLazyChunks = {
   'view-agent-ops': [
     'fixtures-agent-ops.js',
     'view-agent-controls.js',
+    'view-agent-cli.js',
     'view-agent-ops.js'
   ],
   'view-trust-hosted': [
     'fixtures-trust-hosted.js',
     'view-trust-hosted-controls.js',
+    'view-trust-hosted-cli.js',
     'view-trust-hosted.js'
   ],
   'cli-drawer': [
+    'cli-drawer-autocomplete.js',
     'cli-drawer.js'
   ],
   'workbench-controls-cmds': [
@@ -807,6 +1031,22 @@ if (existsSync(new URL('index.html', protoDir))) {
   }
   addText('/workbench/', 'text/html', bundledHtml);
 }
+
+const workbenchSourcePaths = [
+  'docs/prototypes/index.html',
+  ...workbenchCoreCssFiles.map(name => `docs/prototypes/${name}`),
+  ...Object.values(workbenchLazyCssChunks).flat().map(name => `docs/prototypes/${name}`),
+  ...workbenchCoreJsFiles.map(name => `docs/prototypes/${name}`),
+  ...Object.values(workbenchLazyChunks).flat().map(name => `docs/prototypes/${name}`)
+];
+const sitemapRoutes = [
+  ...pages.map(([path, id]) => [path, [`site/${id}.html`, 'site/layout.html']]),
+  ['/workbench/', workbenchSourcePaths]
+];
+addText('/sitemap.xml', 'application/xml', `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+${sitemapRoutes.map(([path, sources]) => `  <url><loc>${origin}${path}</loc><lastmod>${lastModDate(sources)}</lastmod></url>`).join('\n')}
+</urlset>`);
 
 // The live Worker serves an explicit route manifest backed by Cloudflare Workers Static Assets.
 const distDir = fileURLToPath(file('dist/'));
