@@ -1,10 +1,18 @@
+#![forbid(unsafe_code)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::panic
+)]
+
 use std::io;
 
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::store::{MemoryStore, ObjectStore};
 use pqvcs_kernel::KernelError;
-
-use super::{
+use pqvcs_kernel_test_support::sim::{
     FaultInjectingStore, FaultKind, FaultPlan, FaultPoint, SimConfig, SimRng, SimScheduler,
 };
 
