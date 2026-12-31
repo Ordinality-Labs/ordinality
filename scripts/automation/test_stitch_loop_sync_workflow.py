@@ -10,6 +10,7 @@ from pathlib import Path
 
 from scripts import stitch_loop_sync as SYNC
 from scripts.automation import test_workflow_concurrency as wf_concurrency
+from scripts.automation import workflow_npm_pins_support as npm_pins
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_PATH = ROOT / "scripts" / "stitch_loop_sync.py"
@@ -78,7 +79,8 @@ class StitchLoopSyncWorkflowTest(unittest.TestCase):
         wf_text = WORKFLOW_PATH.read_text(encoding="utf-8")
         self.assertIn("google-github-actions/auth@", wf_text)
         self.assertIn("actions/cache@", wf_text)
-        self.assertIn("@google-cloud/spannercg@", wf_text)
+        self.assertIn("hashFiles('.github/npm-tools/package-lock.json')", wf_text)
+        self.assertIn("npm --prefix .github/npm-tools ci --ignore-scripts", wf_text)
         self.assertIn('status_source="cli"', wf_text)
         self.assertIn("vars.GCP_WIF_INDEX_SERVICE_ACCOUNT", wf_text)
         self.assertIn("vars.GCP_WIF_SERVICE_ACCOUNT", wf_text)
@@ -91,16 +93,50 @@ class StitchLoopSyncWorkflowTest(unittest.TestCase):
         self.assertIn("spannercg.json", wf_text)
         self.assertIn("SPANNER_DISABLE_BUILTIN_METRICS: 'true'", wf_text)
         self.assertIn("steps.spannercg_cli_cache.outputs.cache-hit != 'true'", wf_text)
-        self.assertIn("~/.cache/spannercg-cli/node_modules/.bin/spannercg", wf_text)
-        self.assertNotIn("npx --yes @google-cloud/spannercg@", wf_text)
+        self.assertIn(".github/npm-tools/node_modules/.bin/spannercg", wf_text)
+        self.assertNotIn("npx --yes", wf_text)
+        self.assertNotIn("npm install", wf_text)
         install_pos = wf_text.find("Install SpannerCG CLI")
+        auth_pos = wf_text.find("google-github-actions/auth@")
         index_pos = wf_text.find("Incrementally index repository in SpannerCG")
         status_pos = wf_text.find("Query SpannerCG status via CLI")
         self.assertNotEqual(install_pos, -1)
+        self.assertNotEqual(auth_pos, -1)
         self.assertNotEqual(index_pos, -1)
         self.assertNotEqual(status_pos, -1)
-        self.assertLess(install_pos, index_pos)
+        self.assertLess(install_pos, auth_pos)
+        self.assertLess(auth_pos, index_pos)
         self.assertLess(index_pos, status_pos)
+
+    def test_all_workflows_forbid_unpinned_npm_cli_installs(self) -> None:
+        npm_pins.assert_workflows_forbid_unpinned_npm_installs(
+            self, ROOT / ".github" / "workflows"
+        )
+        npm_pins.assert_npm_tools_lockfile_pins(self, ROOT)
+        # Verify the contract guard catches regressions and permits locked invocations.
+        self.assertTrue(
+            npm_pins.find_unpinned_workflow_npm_violations(
+                "regression.yml", "          npx --yes ovsx@0.10.10 publish\n"
+            )
+        )
+        self.assertTrue(
+            npm_pins.find_unpinned_workflow_npm_violations(
+                "regression.yml", "          npx -y @google-cloud/spannercg@0.1.19 status\n"
+            )
+        )
+        self.assertTrue(
+            npm_pins.find_unpinned_workflow_npm_violations(
+                "regression.yml", "          npm install --prefix ~/.cache/cli foo@1.0.0\n"
+            )
+        )
+        self.assertEqual(
+            npm_pins.find_unpinned_workflow_npm_violations(
+                "ok.yml",
+                "          npm --prefix .github/npm-tools ci --ignore-scripts\n"
+                "          npx --no-install ovsx publish\n",
+            ),
+            [],
+        )
 
     @staticmethod
     def _extract_gate_bash_script() -> str:
