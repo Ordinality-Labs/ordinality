@@ -58,7 +58,7 @@ PUBLIC_DOC_DIRS = tuple(
     Path(p) for p in (
         "docs/format-spec", "docs/onramp", "docs/guides", "docs/reference", "docs/prototypes",
         "docs/m2", "docs/m3", "docs/m4", "docs/m5", "docs/m6", "docs/m7",
-        "docs/m8", "docs/m9", "actions", "deploy", "examples", "infra", "sidecars", "site",
+        "docs/m8", "docs/m9", "actions", "deploy", "editors", "examples", "infra", "sidecars", "site",
     )
 )
 RUST_CLI_DOC_DIRS = (
