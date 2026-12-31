@@ -17,14 +17,14 @@ use serde_json::{json, Value};
 
 use super::appliance::{random_bytes, tls13_http_request};
 
-fn now_ms() -> u64 {
+pub(super) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
 }
 
-fn load_p256_cert_and_key_from_creds(path: &Path) -> (Vec<u8>, Vec<u8>) {
+pub(super) fn load_p256_cert_and_key_from_creds(path: &Path) -> (Vec<u8>, Vec<u8>) {
     let text = fs::read_to_string(path).expect("read credentials");
     let mut map = BTreeMap::new();
     for line in text.lines() {
@@ -38,7 +38,7 @@ fn load_p256_cert_and_key_from_creds(path: &Path) -> (Vec<u8>, Vec<u8>) {
     (pkcs8_der, cert_der)
 }
 
-fn tls13_raw_http_request(
+pub(super) fn tls13_raw_http_request(
     addr: SocketAddr,
     ca_der: &[u8],
     server_name: &str,
@@ -86,7 +86,11 @@ fn url_encode_form(input: &str) -> String {
     out
 }
 
-fn post_saml_acs_form(addr: SocketAddr, ca_der: &[u8], saml_response_b64: &str) -> (u16, String) {
+pub(super) fn post_saml_acs_form(
+    addr: SocketAddr,
+    ca_der: &[u8],
+    saml_response_b64: &str,
+) -> (u16, String) {
     let body = format!("SAMLResponse={}", url_encode_form(saml_response_b64));
     let req = format!(
         "POST /v1/saml/acs HTTP/1.1\r\nHost: appliance.ordinality.local\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",

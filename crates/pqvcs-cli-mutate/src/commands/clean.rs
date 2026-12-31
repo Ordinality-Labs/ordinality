@@ -3,18 +3,17 @@
 //! without ever deleting tracked files, `.ord/`, `.git/`, or `WcState`
 //! unmaterialized/pending paths.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
-use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::helpers::{
-    classify_metadata, classify_metadata_at, load_view, remove_dir_tree_no_follow,
-    remove_non_dir_no_follow, FsEntryKind,
+    classify_metadata, classify_metadata_at, dir_usage_no_follow, load_view,
+    remove_dir_tree_no_follow, remove_non_dir_no_follow, FsEntryKind,
 };
 use pqvcs_cli_core::repo::{LockMode, Repo};
 use pqvcs_cli_core::tree_path;
@@ -29,7 +28,9 @@ use pqvcs_kernel::KernelError;
 
 use super::integrate::load_change;
 use super::RunContext;
+use crate::display::escape;
 use crate::json;
+use crate::term::{format_bytes, Style};
 
 /// Arguments of `ord clean`.
 #[derive(Debug, Args)]
@@ -192,9 +193,13 @@ pub fn clean(args: &CleanArgs, ctx: &RunContext) -> Result<(), CliError> {
         filters,
         folding,
         max_new: repo.config().max_new_file_size,
+        dry_run,
         include_ignored,
         include_too_large,
         candidates: Vec::new(),
+        nested_repo_cache: HashMap::new(),
+        #[cfg(test)]
+        nested_repo_read_counts: HashMap::new(),
     };
     walker.walk_dir(repo.root(), b"", false)?;
     walker
@@ -202,9 +207,9 @@ pub fn clean(args: &CleanArgs, ctx: &RunContext) -> Result<(), CliError> {
         .sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
 
     if !dry_run {
-        for cand in &walker.candidates {
+        for cand in &mut walker.candidates {
             if cand.is_dir {
-                remove_dir_tree_no_follow(&cand.disk_path)?;
+                cand.bytes = remove_dir_tree_no_follow(&cand.disk_path)?;
             } else {
                 remove_non_dir_no_follow(&cand.disk_path)?;
             }
@@ -220,9 +225,13 @@ struct CleanWalker {
     filters: Vec<Vec<u8>>,
     folding: NameFolding,
     max_new: u64,
+    dry_run: bool,
     include_ignored: bool,
     include_too_large: bool,
     candidates: Vec<CleanCandidate>,
+    nested_repo_cache: HashMap<PathBuf, bool>,
+    #[cfg(test)]
+    nested_repo_read_counts: HashMap<PathBuf, usize>,
 }
 
 impl CleanWalker {
@@ -308,14 +317,25 @@ impl CleanWalker {
                         && self.include_ignored
                         && filter_state == FilterState::InScope
                         && !self.protected.any_under(&child_rel)
-                        && !contains_nested_repo(&child_abs)
+                        && !self.contains_nested_repo(&child_abs)
                     {
+                        let bytes = if self.dry_run {
+                            match dir_usage_no_follow(&child_abs) {
+                                Ok((bytes, _)) => bytes,
+                                Err(e) => {
+                                    result = Err(e);
+                                    break;
+                                }
+                            }
+                        } else {
+                            0
+                        };
                         self.candidates.push(CleanCandidate {
                             rel_path: child_rel,
                             disk_path: child_abs,
                             is_dir: true,
                             reason: CleanReason::Ignored,
-                            bytes: 0,
+                            bytes,
                         });
                         continue;
                     }
@@ -385,6 +405,51 @@ impl CleanWalker {
             FilterState::Outside
         }
     }
+    fn contains_nested_repo(&mut self, dir: &Path) -> bool {
+        if let Some(&cached) = self.nested_repo_cache.get(dir) {
+            return cached;
+        }
+        #[cfg(test)]
+        {
+            *self
+                .nested_repo_read_counts
+                .entry(dir.to_path_buf())
+                .or_insert(0) += 1;
+        }
+        let Ok(rd) = fs::read_dir(dir) else {
+            self.nested_repo_cache.insert(dir.to_path_buf(), true);
+            return true; // fail closed if unreadable
+        };
+        let mut found = false;
+        for entry in rd.flatten() {
+            if is_any_repository_alias(entry.file_name().as_encoded_bytes()) {
+                found = true;
+                break;
+            }
+            let is_real_dir = match entry.file_type() {
+                Ok(ft) if ft.is_symlink() || !ft.is_dir() => false,
+                Ok(_) => {
+                    #[cfg(windows)]
+                    {
+                        fs::symlink_metadata(entry.path())
+                            .is_ok_and(|meta| classify_metadata(&meta) == FsEntryKind::RealDir)
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        true
+                    }
+                }
+                Err(_) => fs::symlink_metadata(entry.path())
+                    .is_ok_and(|meta| classify_metadata(&meta) == FsEntryKind::RealDir),
+            };
+            if is_real_dir && self.contains_nested_repo(&entry.path()) {
+                found = true;
+                break;
+            }
+        }
+        self.nested_repo_cache.insert(dir.to_path_buf(), found);
+        found
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -448,37 +513,6 @@ fn load_protected_paths(
     Ok(protected)
 }
 
-fn contains_nested_repo(dir: &Path) -> bool {
-    let Ok(rd) = fs::read_dir(dir) else {
-        return true; // fail closed if unreadable
-    };
-    for entry in rd.flatten() {
-        if is_any_repository_alias(entry.file_name().as_encoded_bytes()) {
-            return true;
-        }
-        let is_real_dir = match entry.file_type() {
-            Ok(ft) if ft.is_symlink() || !ft.is_dir() => false,
-            Ok(_) => {
-                #[cfg(windows)]
-                {
-                    fs::symlink_metadata(entry.path())
-                        .is_ok_and(|meta| classify_metadata(&meta) == FsEntryKind::RealDir)
-                }
-                #[cfg(not(windows))]
-                {
-                    true
-                }
-            }
-            Err(_) => fs::symlink_metadata(entry.path())
-                .is_ok_and(|meta| classify_metadata(&meta) == FsEntryKind::RealDir),
-        };
-        if is_real_dir && contains_nested_repo(&entry.path()) {
-            return true;
-        }
-    }
-    false
-}
-
 fn fold_path(folding: NameFolding, path: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(path.len());
     for (i, comp) in path.split(|&b| b == b'/').enumerate() {
@@ -524,12 +558,68 @@ fn join_names(names: &[Vec<u8>]) -> Vec<u8> {
     out
 }
 
+fn total_candidate_bytes(candidates: &[CleanCandidate]) -> u64 {
+    candidates
+        .iter()
+        .fold(0u64, |acc, cand| acc.saturating_add(cand.bytes))
+}
+
+fn render_clean_human(dry_run: bool, candidates: &[CleanCandidate], style: Style) -> String {
+    let mut out = String::new();
+    if candidates.is_empty() {
+        let _ = writeln!(out, "{}", style.dim("nothing to clean"));
+        return out;
+    }
+    let verb = if dry_run {
+        style.warning("would remove")
+    } else {
+        style.deleted("removed")
+    };
+    for cand in candidates {
+        let escaped_path = escape(&cand.rel_path);
+        let display_path = if cand.is_dir {
+            format!("{escaped_path}/")
+        } else {
+            escaped_path
+        };
+        let meta = format!("({}) {}", cand.reason.as_str(), format_bytes(cand.bytes));
+        let _ = writeln!(
+            out,
+            "{verb} {} {}",
+            style.path(&display_path),
+            style.dim(&meta),
+        );
+    }
+    let total_bytes = total_candidate_bytes(candidates);
+    let count = candidates.len();
+    let noun = if count == 1 { "path" } else { "paths" };
+    let summary_label = if dry_run {
+        style.header("reclaimable:")
+    } else {
+        style.ok("reclaimed:")
+    };
+    let _ = writeln!(
+        out,
+        "{summary_label} {} ({count} {noun})",
+        format_bytes(total_bytes),
+    );
+    if dry_run {
+        let _ = writeln!(
+            out,
+            "{} re-run with --force to delete these paths",
+            style.hint("hint:"),
+        );
+    }
+    out
+}
+
 fn emit_clean_output(
     ctx: &RunContext,
     dry_run: bool,
     candidates: &[CleanCandidate],
 ) -> Result<(), CliError> {
     if ctx.is_json() {
+        let total_bytes = total_candidate_bytes(candidates);
         return json::print_success_stream(ctx, "clean", |w| {
             w.object(|data| {
                 data.field_bool("dry_run", dry_run);
@@ -541,6 +631,7 @@ fn emit_clean_output(
                         u64::try_from(candidates.len()).unwrap_or(0)
                     },
                 );
+                data.field_u64("total_bytes", total_bytes);
                 data.field_array("paths", |arr| {
                     for cand in candidates {
                         arr.object(|item| {
@@ -559,23 +650,9 @@ fn emit_clean_output(
         });
     }
 
-    let mut out = String::new();
-    if candidates.is_empty() {
-        let _ = writeln!(out, "nothing to clean");
-        return ctx.print_human(&out);
-    }
-    let verb = if dry_run { "would remove" } else { "removed" };
-    for cand in candidates {
-        let suffix = if cand.is_dir { "/" } else { "" };
-        let _ = writeln!(
-            out,
-            "{verb} {}{suffix} ({})",
-            escape(&cand.rel_path),
-            cand.reason.as_str()
-        );
-    }
-    if dry_run {
-        let _ = writeln!(out, "hint: re-run with --force to delete these paths");
-    }
+    let out = render_clean_human(dry_run, candidates, ctx.presentation().style());
     ctx.print_human(&out)
 }
+
+#[cfg(test)]
+mod tests;

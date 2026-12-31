@@ -207,3 +207,216 @@ class StitchSnapshotCompactTest(unittest.TestCase):
                     stitch_snapshot.build_snapshot(
                         repo, spannercg=_sample_spannercg(), require_clean=True, compact=True
                     )
+
+    def test_build_snapshot_reads_each_context_doc_once_and_handles_non_utf8_fallback(self) -> None:
+        import builtins
+        import os
+
+        crates = ["pqvcs-kernel", "pqvcs-wire"]
+        clean_git = {
+            "branch": "main",
+            "head": "2290fcf0",
+            "head_full": "2" * 40,
+            "dirty_count": 0,
+            "dirty_sample": [],
+            "recent_commits": ["2290fcf0 test commit"],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _create_mini_repo(Path(tmp), crates)
+            (repo / "CLAUDE.md").write_text("Follow [AGENTS.md](AGENTS.md).\n", encoding="utf-8")
+            (repo / "docs" / "agent-context" / "conventions.md").write_text(
+                "# Conventions\n\nSee `crates/pqvcs-kernel/`.\n", encoding="utf-8"
+            )
+            tracked_paths = {
+                os.path.realpath(repo / "AGENTS.md"): "AGENTS.md",
+                os.path.realpath(repo / "docs" / "agent-context" / "architecture.md"): "architecture.md",
+                os.path.realpath(repo / "docs" / "agent-context" / "conventions.md"): "conventions.md",
+            }
+            open_counts: dict[str, int] = {name: 0 for name in tracked_paths.values()}
+            real_open = builtins.open
+
+            def counting_open(file: object, *args: object, **kwargs: object) -> object:
+                if isinstance(file, (str, os.PathLike)):
+                    resolved = os.path.realpath(os.fspath(file))
+                    if resolved in tracked_paths:
+                        open_counts[tracked_paths[resolved]] += 1
+                return real_open(file, *args, **kwargs)  # type: ignore[arg-type]
+
+            with (
+                mock.patch.object(stitch_snapshot, "collect_git_state", return_value=clean_git),
+                mock.patch.object(stitch_snapshot, "collect_ord_cli", return_value=_sample_ord_cli()),
+                mock.patch("builtins.open", side_effect=counting_open),
+            ):
+                stitch_snapshot.build_snapshot(repo, spannercg=_sample_spannercg(), compact=True)
+
+            self.assertEqual(open_counts, {"AGENTS.md": 1, "architecture.md": 1, "conventions.md": 1})
+
+            # Non-UTF-8 markdown file is hashed safely and omitted from doc_texts_out.
+            (repo / "docs" / "agent-context" / "bad.md").write_bytes(b"\xff\xfeinvalid")
+            texts: dict[str, str] = {}
+            hashes = stitch_snapshot.collect_doc_hashes(repo, doc_texts_out=texts)
+            self.assertIn("docs/agent-context/bad.md", hashes)
+            self.assertNotIn("docs/agent-context/bad.md", texts)
+            self.assertIn("docs/agent-context/architecture.md", texts)
+
+            # Preloaded text skips disk reads in parse_architecture_doc_{crates,sidecars}.
+            missing_path = repo / "does-not-exist.md"
+            sample_arch = "## Crates\n- `crates/pqvcs-kernel/`\n\n## Sidecars\n- `sidecars/ord-tui/`\n"
+            self.assertEqual(
+                stitch_snapshot.parse_architecture_doc_crates(missing_path, text=sample_arch),
+                ["pqvcs-kernel"],
+            )
+            self.assertEqual(
+                stitch_snapshot.parse_architecture_doc_sidecars(missing_path, text=sample_arch),
+                ["ord-tui"],
+            )
+
+    def test_wildcard_path_and_crate_matching_parity_and_lazy_imports(self) -> None:
+        import subprocess
+        import sys
+
+        crates = ["pqvcs-kernel", "pqvcs-server-ops", "pqvcs-server-proofs", "pqvcs-cli-core"]
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _create_mini_repo(Path(tmp), crates)
+            (repo / "crates" / "pqvcs-server-ops" / "src").mkdir(parents=True, exist_ok=True)
+            (repo / "crates" / "pqvcs-server-ops" / "src" / "lib.rs").write_text("// lib\n", encoding="utf-8")
+            (repo / "crates" / "pqvcs-cli-core" / "README.md").write_text("# cli\n", encoding="utf-8")
+            (repo / "actions" / "sign").mkdir(parents=True, exist_ok=True)
+            (repo / "actions" / "sign" / "guide.md").write_text("# sign\n", encoding="utf-8")
+            (repo / "actions" / "sign" / ".hidden.md").write_text("# hidden\n", encoding="utf-8")
+            (repo / "docs" / "nested" / "deep").mkdir(parents=True, exist_ok=True)
+            (repo / "docs" / "nested" / "deep" / "note.md").write_text("# note\n", encoding="utf-8")
+            (repo / "scripts" / "only-hidden").mkdir(parents=True, exist_ok=True)
+            (repo / "scripts" / "only-hidden" / ".secret.txt").write_text("hidden\n", encoding="utf-8")
+
+            conventions = repo / "docs" / "agent-context" / "conventions.md"
+            conventions.write_text(
+                "# Conventions\n\n"
+                "Paths: `crates/pqvcs-server-*/src/lib.rs`, `actions/sign/*.md`, "
+                "`crates/pqvcs-cli-*/*`, `crates/pqvcs-server-*/`, `actions/sign/.hid*`.\n"
+                "Crates: `pqvcs-server-*`, `pqvcs-*-core`.\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(stitch_snapshot.check_context_doc_drift(repo), [])
+
+            # Fresh process: *-only patterns must not import glob or fnmatch.
+            probe = (
+                "import sys, scripts.automation.stitch_snapshot as s; "
+                f"errs = s.check_context_doc_drift({str(repo)!r}); "
+                "assert errs == [], errs; "
+                "print(','.join(m for m in ('glob', 'fnmatch') if m in sys.modules))"
+            )
+            proc = subprocess.run(
+                [sys.executable, "-B", "-c", probe],
+                cwd=str(Path(__file__).resolve().parents[2]),
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            self.assertEqual(proc.stdout.strip(), "")
+
+            # Dotfile skipping and trailing-slash dir-only parity with glob.iglob.
+            conventions.write_text(
+                "# Conventions\n\n"
+                "Broken: `scripts/only-hidden/*`, `crates/pqvcs-server-*/src/lib.rs/`, `pqvcs-missing-*`.\n",
+                encoding="utf-8",
+            )
+            broken = stitch_snapshot.check_context_doc_drift(repo)
+            self.assertEqual(len(broken), 3, broken)
+            self.assertTrue(any("scripts/only-hidden/*" in err for err in broken), broken)
+            self.assertTrue(any("crates/pqvcs-server-*/src/lib.rs/" in err for err in broken), broken)
+            self.assertTrue(any("pqvcs-missing-*" in err for err in broken), broken)
+
+            # Fallback patterns (**, ?, [) match via glob/fnmatch.
+            conventions.write_text(
+                "# Conventions\n\n"
+                "Valid fallbacks: `docs/**/note.md`, `crates/pqvcs-server-op?/src/lib.rs`, "
+                "`crates/pqvcs-server-[op]*/src/lib.rs`, `pqvcs-server-op?`.\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(stitch_snapshot.check_context_doc_drift(repo), [])
+
+            conventions.write_text(
+                "# Conventions\n\n"
+                "Broken fallbacks: `docs/**/missing.md`, `pqvcs-server-zz?`.\n",
+                encoding="utf-8",
+            )
+            fallback_errs = stitch_snapshot.check_context_doc_drift(repo)
+            self.assertEqual(len(fallback_errs), 2, fallback_errs)
+            self.assertTrue(any("docs/**/missing.md" in err for err in fallback_errs), fallback_errs)
+            self.assertTrue(any("pqvcs-server-zz?" in err for err in fallback_errs), fallback_errs)
+
+    def test_cli_build_skip_doc_drift_check_parsing_and_forwarding(self) -> None:
+        import io
+        import json
+        from contextlib import redirect_stderr, redirect_stdout
+
+        fast_default = stitch_snapshot._fast_parse_args(["build"])
+        self.assertIsNotNone(fast_default)
+        assert fast_default is not None
+        self.assertFalse(fast_default.skip_doc_drift_check)
+
+        fast_skip = stitch_snapshot._fast_parse_args(["build", "--skip-doc-drift-check"])
+        self.assertIsNotNone(fast_skip)
+        assert fast_skip is not None
+        self.assertTrue(fast_skip.skip_doc_drift_check)
+
+        ap_default = stitch_snapshot._parse_args_argparse(["build"])
+        self.assertFalse(ap_default.skip_doc_drift_check)
+        ap_skip = stitch_snapshot._parse_args_argparse(["build", "--skip-doc-drift-check"])
+        self.assertTrue(ap_skip.skip_doc_drift_check)
+
+        clean_git = {
+            "branch": "main",
+            "head": "2290fcf0",
+            "head_full": "2" * 40,
+            "dirty_count": 0,
+            "dirty_sample": [],
+            "recent_commits": ["2290fcf0 test commit"],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            repo = _create_mini_repo(tmp_path / "repo", ["pqvcs-kernel"])
+            # Introduce doc drift to verify default fails while --skip-doc-drift-check skips it.
+            (repo / "docs" / "agent-context" / "architecture.md").write_text(
+                "# Workspace architecture\n\n## Crates\n\n## Entry points\n",
+                encoding="utf-8",
+            )
+            cg_file = tmp_path / "cg.json"
+            cg_file.write_text(json.dumps(_sample_spannercg()), encoding="utf-8")
+
+            with (
+                mock.patch.object(stitch_snapshot, "collect_git_state", return_value=clean_git),
+                mock.patch.object(stitch_snapshot, "collect_ord_cli", return_value=_sample_ord_cli()),
+            ):
+                err_buf = io.StringIO()
+                with redirect_stderr(err_buf):
+                    rc_default = stitch_snapshot.main(
+                        ["build", "--repo-root", str(repo), "--spannercg-json", str(cg_file), "--compact"]
+                    )
+                self.assertEqual(rc_default, 1)
+                self.assertIn("missing workspace crates", err_buf.getvalue())
+
+                out_buf = io.StringIO()
+                with (
+                    mock.patch.object(
+                        stitch_snapshot,
+                        "check_context_doc_drift",
+                        side_effect=AssertionError("check_context_doc_drift should be skipped"),
+                    ),
+                    redirect_stdout(out_buf),
+                ):
+                    rc_skip = stitch_snapshot.main(
+                        [
+                            "build",
+                            "--repo-root",
+                            str(repo),
+                            "--spannercg-json",
+                            str(cg_file),
+                            "--compact",
+                            "--skip-doc-drift-check",
+                        ]
+                    )
+                self.assertEqual(rc_skip, 0)
+                self.assertEqual(json.loads(out_buf.getvalue())["schema"], stitch_snapshot.SNAPSHOT_SCHEMA)

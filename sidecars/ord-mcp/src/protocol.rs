@@ -185,6 +185,16 @@ pub struct ResourceDefinition {
     pub mime_type: String,
 }
 
+/// MCP resource template definition returned by `resources/templates/list`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ResourceTemplate {
+    pub uri_template: String,
+    pub name: String,
+    pub description: String,
+    pub mime_type: String,
+}
+
 /// One text content item in an MCP `resources/read` response.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -210,4 +220,35 @@ pub fn negotiate_protocol_version(requested: Option<&str>) -> &'static str {
         }
     }
     DEFAULT_PROTOCOL_VERSION
+}
+
+/// Argument descriptor for an MCP prompt returned by `prompts/list`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PromptArgument {
+    pub name: String,
+    pub description: String,
+    pub required: bool,
+}
+
+/// MCP prompt descriptor returned by `prompts/list`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PromptDefinition {
+    pub name: String,
+    pub description: String,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub arguments: Vec<PromptArgument>,
+}
+
+/// Single prompt message returned by `prompts/get`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PromptMessage {
+    pub role: &'static str,
+    pub content: TextContent,
+}
+
+/// MCP `prompts/get` result payload.
+#[derive(Debug, Clone, Serialize)]
+pub struct GetPromptResult {
+    pub description: String,
+    pub messages: Vec<PromptMessage>,
 }
