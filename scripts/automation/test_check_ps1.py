@@ -100,15 +100,15 @@ class CheckPs1ActiveUnitsTest(
 
     def test_check_ps1_clippy_bypasses_rustc_wrapper_while_preserving_build_wrapper(self) -> None:
         text = CHECK_PS1.read_text(encoding="utf-8")
-        self.assertIn('$clippyWrapperArgs = @("--config", "build.rustc-wrapper=\'\'")', text)
-        self.assertIn("function Invoke-WithoutRustcWrapper([scriptblock]$cmd)", text)
+        self.assertIn('$clippyWrapperArgs = @("--config", "build.rustc-wrapper=\'\'")', text); self.assertIn("function Invoke-WithoutRustcWrapper([scriptblock]$cmd)", text)
         clippy_lines = [line for line in text.splitlines() if "cargo clippy " in line and "Write-Host" not in line and not line.lstrip().startswith("#")]
         self.assertGreaterEqual(len(clippy_lines), 10, clippy_lines)
         for line in clippy_lines:
-            self.assertIn("Invoke-WithoutRustcWrapper", line)
-            self.assertIn("cargo clippy @clippyWrapperArgs", line)
-            self.assertNotIn("@cargoWrapperArgs", line)
-        self.assertIn("cargo test @cargoWrapperArgs --locked -p pqvcs-e5-test-adapter", text)
+            self.assertIn("Invoke-WithoutRustcWrapper", line); self.assertIn("cargo clippy @clippyWrapperArgs", line); self.assertNotIn("@cargoWrapperArgs", line)
+        self.assertIn("cargo test @cargoWrapperArgs --locked @adapterPkgArgs --lib", text)
+        self.assertIn('function Invoke-AdapterLibTests([switch]$NoExit, [string[]]$Packages = @("pqvcs-e5-test-adapter", "pqvcs-feature-qualification-adapter"))', text)
+        self.assertIn("if ($adapterTestExes.Count -lt $adapterPackages.Count)", text)
+        self.assertIn('if ($ciStaticAdapterPackages.Count -gt 0) { Invoke-AdapterLibTests -Packages $ciStaticAdapterPackages } else { Write-Host "==> cargo test (adapter crates) (skipped; outside clippy closure)" -ForegroundColor Cyan }', text)
         self.assertIn("cargo build @cargoWrapperArgs --locked", text)
 
     def test_check_ps1_ci_build_uses_zstd_level_6_for_nextest_archives(self) -> None:

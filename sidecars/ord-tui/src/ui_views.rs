@@ -1,23 +1,26 @@
 //! Per-tab pane renderers for `ord-tui`.
+//!
+//! Each split-pane renderer clamps its detail scroll offset against the active
+//! viewport and draws a vertical scrollbar whenever pane content overflows.
 
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{ListItem, Paragraph, Wrap};
+use ratatui::widgets::ListItem;
 use ratatui::Frame;
 
 use crate::app::{App, PaneFocus, Tab, TabLoadState};
 use crate::model::short_id;
-use crate::sanitize::{sanitize_code_line, sanitize_display};
-use crate::ui::{format_list_title, pane_block, record_split_panes, render_tab_list};
+use crate::sanitize::sanitize_display;
+use crate::ui::{
+    format_list_title, pane_block, record_split_panes, render_detail_paragraph, render_tab_list,
+    split_horizontal,
+};
+use crate::ui_diff::{code_view_mode_indicator, render_code_pane, style_patch_lines};
 pub(crate) use crate::ui_oplog::render_oplog;
 
 pub(crate) fn render_status(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let panes = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(45), Constraint::Percentage(55)])
-        .split(area);
-    record_split_panes(app, panes[0], Some(panes[1]));
+    let panes = split_horizontal(app, area, 45, 55);
 
     let filtered = app.filtered_status_indices();
     let filter = app.filter_for(Tab::Status);
@@ -139,22 +142,18 @@ pub(crate) fn render_status(frame: &mut Frame<'_>, app: &App, area: Rect) {
         }
     }
 
-    let detail = Paragraph::new(lines)
-        .block(pane_block(
-            " Repository Summary ",
-            app.focused_pane == PaneFocus::Right,
-        ))
-        .wrap(Wrap { trim: false })
-        .scroll((app.status_scroll, 0));
-    frame.render_widget(detail, panes[1]);
+    render_detail_paragraph(
+        frame,
+        panes[1],
+        " Repository Summary ",
+        lines,
+        app.status_scroll,
+        app.focused_pane == PaneFocus::Right,
+    );
 }
 
 pub(crate) fn render_log(frame: &mut Frame<'_>, app: &App, area: Rect) {
-    let panes = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(60), Constraint::Percentage(40)])
-        .split(area);
-    record_split_panes(app, panes[0], Some(panes[1]));
+    let panes = split_horizontal(app, area, 60, 40);
 
     let filtered = app.filtered_log_indices();
     let filter = app.filter_for(Tab::Log);
@@ -270,14 +269,14 @@ pub(crate) fn render_log(frame: &mut Frame<'_>, app: &App, area: Rect) {
         detail_lines.push(Line::from("No revisions found."));
     }
 
-    let detail = Paragraph::new(detail_lines)
-        .block(pane_block(
-            " Revision Details ",
-            app.focused_pane == PaneFocus::Right,
-        ))
-        .wrap(Wrap { trim: false })
-        .scroll((app.log_scroll, 0));
-    frame.render_widget(detail, panes[1]);
+    render_detail_paragraph(
+        frame,
+        panes[1],
+        " Revision Details ",
+        detail_lines,
+        app.log_scroll,
+        app.focused_pane == PaneFocus::Right,
+    );
 }
 
 pub(crate) fn render_diff(frame: &mut Frame<'_>, app: &App, area: Rect) {
@@ -340,21 +339,7 @@ pub(crate) fn render_diff(frame: &mut Frame<'_>, app: &App, area: Rect) {
 
     let patch_lines: Vec<Line<'_>> = match app.selected_diff_file() {
         Some(file) => match &file.patch {
-            Some(patch) => patch
-                .lines()
-                .map(|line| {
-                    let style = if line.starts_with("@@") {
-                        Style::default().fg(Color::Cyan)
-                    } else if line.starts_with('+') && !line.starts_with("+++") {
-                        Style::default().fg(Color::Green)
-                    } else if line.starts_with('-') && !line.starts_with("---") {
-                        Style::default().fg(Color::Red)
-                    } else {
-                        Style::default()
-                    };
-                    Line::from(Span::styled(sanitize_code_line(line), style))
-                })
-                .collect(),
+            Some(patch) => style_patch_lines(patch),
             None => vec![Line::from(if file.binary {
                 "Binary file changed"
             } else {
@@ -364,13 +349,17 @@ pub(crate) fn render_diff(frame: &mut Frame<'_>, app: &App, area: Rect) {
         None => vec![Line::from("No diff selected.")],
     };
 
-    let patch = Paragraph::new(patch_lines)
-        .block(pane_block(
-            " Unified Patch (Tab: focus, PgUp/PgDn: scroll) ",
-            app.focused_pane == PaneFocus::Right,
-        ))
-        .scroll((app.diff_scroll, 0));
-    frame.render_widget(patch, panes[1]);
+    let mode = code_view_mode_indicator(app.wrap_code, app.diff_hscroll);
+    let patch_title = format!(" Unified Patch{mode} (Tab: focus, {{/}}: hunk, h/l: pan, W: wrap) ");
+    render_code_pane(
+        frame,
+        panes[1],
+        patch_title,
+        patch_lines,
+        (app.diff_scroll, app.diff_hscroll),
+        app.wrap_code,
+        app.focused_pane == PaneFocus::Right,
+    );
 }
 
 pub(crate) fn render_blame(frame: &mut Frame<'_>, app: &App, area: Rect) {
@@ -440,21 +429,24 @@ pub(crate) fn render_blame(frame: &mut Frame<'_>, app: &App, area: Rect) {
     } else {
         ""
     };
+    let blame_mode = code_view_mode_indicator(app.wrap_code, app.blame_hscroll);
     let blame_title = format!(
-        " Blame: {}{blame_loading} (Tab: focus, PgUp/PgDn: scroll) ",
+        " Blame: {}{blame_loading}{blame_mode} (h/l: pan, W: wrap) ",
         if app.blame.path.is_empty() {
             std::borrow::Cow::Borrowed("-")
         } else {
             sanitize_display(&app.blame.path)
         }
     );
-    let blame_view = Paragraph::new(blame_lines)
-        .block(pane_block(
-            blame_title,
-            app.focused_pane == PaneFocus::Right,
-        ))
-        .scroll((app.blame_scroll, 0));
-    frame.render_widget(blame_view, panes[1]);
+    render_code_pane(
+        frame,
+        panes[1],
+        blame_title,
+        blame_lines,
+        (app.blame_scroll, app.blame_hscroll),
+        app.wrap_code,
+        app.focused_pane == PaneFocus::Right,
+    );
 }
 
 pub(crate) fn render_evolog(frame: &mut Frame<'_>, app: &App, area: Rect) {
@@ -644,14 +636,14 @@ pub(crate) fn render_agents(frame: &mut Frame<'_>, app: &App, area: Rect) {
     } else {
         " Agent Run Details "
     };
-    let detail = Paragraph::new(detail_lines)
-        .block(pane_block(
-            detail_title,
-            app.focused_pane == PaneFocus::Right,
-        ))
-        .wrap(Wrap { trim: false })
-        .scroll((app.agent_scroll, 0));
-    frame.render_widget(detail, panes[1]);
+    render_detail_paragraph(
+        frame,
+        panes[1],
+        detail_title,
+        detail_lines,
+        app.agent_scroll,
+        app.focused_pane == PaneFocus::Right,
+    );
 }
 
 pub(crate) fn render_proof_and_waves(frame: &mut Frame<'_>, app: &App, area: Rect) {
@@ -731,14 +723,14 @@ pub(crate) fn render_proof_and_waves(frame: &mut Frame<'_>, app: &App, area: Rec
         verify_lines.push(Line::from("Inspecting proof bundle..."));
     }
 
-    let proof_widget = Paragraph::new(verify_lines)
-        .block(pane_block(
-            " Proof & Offline Verification ",
-            app.focused_pane == PaneFocus::Left,
-        ))
-        .wrap(Wrap { trim: false })
-        .scroll((app.proof_scroll, 0));
-    frame.render_widget(proof_widget, panes[0]);
+    render_detail_paragraph(
+        frame,
+        panes[0],
+        " Proof & Offline Verification ",
+        verify_lines,
+        app.proof_scroll,
+        app.focused_pane == PaneFocus::Left,
+    );
 
     let mut wave_lines = Vec::new();
     if let Some(plan) = &app.rehearse {
@@ -820,12 +812,12 @@ pub(crate) fn render_proof_and_waves(frame: &mut Frame<'_>, app: &App, area: Rec
         wave_lines.push(Line::from("No M9a rehearsal waves loaded."));
     }
 
-    let waves_widget = Paragraph::new(wave_lines)
-        .block(pane_block(
-            " M9a Rehearsal Waves ",
-            app.focused_pane == PaneFocus::Right,
-        ))
-        .wrap(Wrap { trim: false })
-        .scroll((app.waves_scroll, 0));
-    frame.render_widget(waves_widget, panes[1]);
+    render_detail_paragraph(
+        frame,
+        panes[1],
+        " M9a Rehearsal Waves ",
+        wave_lines,
+        app.waves_scroll,
+        app.focused_pane == PaneFocus::Right,
+    );
 }
