@@ -955,15 +955,7 @@ mod tests {
         let key_store = KeyStore::file(ord.key_dir());
         let args = SaveArgs {
             message: Default::default(),
-            include: Vec::new(),
-            allow_empty: false,
-            no_verify: false,
-            amend: false,
-            no_rebase: false,
-            verbose: false,
-            patch: false,
-            dry_run: false,
-            paths: Vec::new(),
+            ..Default::default()
         };
         let run_save = || {
             let mut env = EnvGuard::new();

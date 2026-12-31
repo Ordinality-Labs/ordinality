@@ -455,15 +455,7 @@ fn run_race(
     let race = RaceGit::new(&prepared.ord, &template.race_git);
     let save_args = SaveArgs {
         message: (Some(prepared.subject.clone())).into(),
-        include: Vec::new(),
-        allow_empty: false,
-        amend: false,
-        no_rebase: false,
-        no_verify: false,
-        verbose: false,
-        patch: false,
-        dry_run: false,
-        paths: Vec::new(),
+        ..Default::default()
     };
     let race_env = RaceEnv {
         ord: &prepared.ord,
