@@ -271,11 +271,11 @@ h3.section-label { font-size: var(--text-h3); line-height: 16px; font-weight: 50
   color: var(--warn);
 }
 
-.badge-ok {
-  background: var(--ok-tint);
-  border-color: var(--ok-border);
-  color: var(--ok);
-}
+/* Interactive badge buttons meet WCAG 2.2 SC 1.4.11 >= 3:1 while static .badge spans keep tint borders */
+.badge-ok { background: var(--ok-tint); border-color: var(--ok-border); color: var(--ok); }
+button.badge { border-color: var(--control-border); }
+button.badge.badge-ok { border-color: var(--ok-control-border); }
+button.badge.badge-danger { border-color: var(--danger-border); }
 
 .badge-refused {
   background: var(--del-bg);
@@ -2034,7 +2034,7 @@ textarea.hunk-card-editor:focus-visible {
   gap: var(--space-2);
   padding: var(--space-2) var(--space-2-5);
   background: var(--panel);
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--control-border);
   border-radius: var(--radius-sm);
   margin-bottom: var(--space-1-5);
   color: var(--ink);
@@ -2046,7 +2046,7 @@ textarea.hunk-card-editor:focus-visible {
 
 .proof-check-row:hover {
   background: var(--surface-low);
-  border-color: var(--control-border);
+  border-color: var(--control-border-hover);
 }
 
 .proof-check-row.is-selected {
@@ -2065,7 +2065,7 @@ textarea.hunk-card-editor:focus-visible {
 
 .proof-check-row.is-incomplete {
   background: var(--warn-tint);
-  border-color: var(--warn-border);
+  border-color: var(--warn);
 }
 
 .proof-check-row.is-incomplete .proof-check-detail {
