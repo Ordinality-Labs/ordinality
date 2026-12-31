@@ -338,12 +338,19 @@ export async function runSandboxSmoke(worker, origin) {
     const step4Badge = doc.getElementById('wf-step4-badge');
     const applyUndoBtn = doc.getElementById('wf-apply-undo');
     const verifyProofBtn = doc.getElementById('wf-verify-proof');
+    const proofCardVerifyBtn = doc.getElementById('wf-proof-verify');
+    const barsGroup = doc.getElementById('wf-chart-bars');
+    const lineGroup = doc.getElementById('wf-chart-line');
+    const salesSvg = doc.getElementById('wf-sales-svg');
+    const exportBtn = doc.getElementById('wf-export-btn');
     const proofTab = doc.getElementById('wf-tab-op');
     const lensPanel = doc.getElementById('wf-lens-panel');
     const cliOutput = doc.getElementById('wf-cli-output');
     const proofCard = doc.getElementById('wf-proof-card');
     const proofIntact = doc.getElementById('wf-proof-intact');
     const proofVerdict = doc.getElementById('wf-proof-verdict');
+    const proofTamperBtn = doc.getElementById('wf-proof-tamper');
+    const proofScopeBtn = doc.getElementById('wf-proof-scope');
 
     assert.equal(historyBtns.length, 4, 'workflow sandbox should have 4 history steps');
     assert.equal(step4Title.textContent, '4. Undo run 8f2a (dry-run)');
@@ -351,20 +358,35 @@ export async function runSandboxSmoke(worker, origin) {
     assert.ok(step4Badge.classList.contains('is-selected'));
     assert.ok(!step4Badge.classList.contains('is-applied'));
 
-    // Proof starts pending, not pre-verified
+    // Initial Step 4 dry-run renders line chart with Export CSV visible
+    assert.equal(lineGroup.hidden, false, 'Initial dry-run must show line chart');
+    assert.equal(barsGroup.hidden, true, 'Initial dry-run must hide bar chart');
+    assert.match(salesSvg.getAttribute('aria-label'), /line chart$/);
+    assert.equal(exportBtn.hidden, false, 'Initial dry-run must keep Export CSV visible');
+
+    // Proof starts pending, not pre-verified; both verify buttons enabled
+    assert.ok(proofCardVerifyBtn, '#wf-proof-card must include inline Verify change.ocp button');
     assert.equal(verifyProofBtn.disabled, false, 'Verify change.ocp must start enabled');
+    assert.equal(proofCardVerifyBtn.disabled, false, 'Card Verify change.ocp must start enabled');
+    assert.equal(verifyProofBtn.textContent, 'Verify change.ocp');
+    assert.equal(proofCardVerifyBtn.textContent, 'Verify change.ocp');
     assert.match(proofIntact.textContent, /Pending offline check/);
     assert.match(proofVerdict.textContent, /Pending offline verification/);
     assert.ok(proofCard.classList.contains('is-pending'));
     assert.match(cliOutput.textContent, /Proof change\.ocp: Pending offline check/);
+    assert.ok(cliOutput.querySelector('.cli-pending'), 'Initial Action Log proof status must use .cli-pending');
 
-    // Apply selective undo -> updates Step 4 title & badge
+    // Apply selective undo -> updates Step 4 title, badge, and switches SVG to bar chart
     applyUndoBtn.click();
     assert.equal(step4Title.textContent, '4. Undo run 8f2a (applied)');
     assert.equal(step4Badge.textContent, 'Applied');
     assert.ok(step4Badge.classList.contains('is-selected'));
     assert.ok(!step4Badge.classList.contains('is-applied'));
     assert.equal(applyUndoBtn.textContent, 'Reset Undo Preview');
+    assert.equal(barsGroup.hidden, false, 'Apply Selective Undo must reveal bar chart');
+    assert.equal(lineGroup.hidden, true, 'Apply Selective Undo must hide line chart');
+    assert.match(salesSvg.getAttribute('aria-label'), /bar chart$/);
+    assert.equal(exportBtn.hidden, false, 'Apply Selective Undo must keep Export CSV visible');
 
     // Selecting Steps 1, 2, 3 while undo is applied keeps single is-selected highlight
     for (const idx of [0, 1, 2]) {
@@ -379,12 +401,16 @@ export async function runSandboxSmoke(worker, origin) {
       assert.ok(step4Badge.classList.contains('is-applied'), `Step ${idx + 1}: #wf-step4-badge should show muted is-applied`);
     }
 
-    // Resetting undo returns Step 4 to dry-run
+    // Resetting undo returns Step 4 to dry-run and restores line chart
     applyUndoBtn.click();
     assert.equal(step4Title.textContent, '4. Undo run 8f2a (dry-run)');
     assert.equal(step4Badge.textContent, 'Selected');
     assert.ok(step4Badge.classList.contains('is-selected'));
     assert.ok(!step4Badge.classList.contains('is-applied'));
+    assert.equal(lineGroup.hidden, false, 'Reset Undo Preview must restore line chart');
+    assert.equal(barsGroup.hidden, true, 'Reset Undo Preview must hide bar chart');
+    assert.match(salesSvg.getAttribute('aria-label'), /line chart$/);
+    assert.equal(exportBtn.hidden, false, 'Reset Undo Preview must keep Export CSV visible');
 
     // Verify change.ocp transitions pending -> verified with a single renderWorkflow() call
     let renderCount = 0;
@@ -403,14 +429,54 @@ export async function runSandboxSmoke(worker, origin) {
     assert.equal(lensPanel.hidden, false, 'Offline Proofs lens panel should be visible');
     assert.match(lensPanel.textContent, /accepted: true/);
     assert.match(lensPanel.textContent, /code: "OK"/);
+    assert.match(cliOutput.textContent, /Proof change\.ocp: Verified/);
+    assert.ok(cliOutput.querySelector('.cli-ok'), 'Verified Action Log proof status must use .cli-ok');
     assert.equal(proofIntact.textContent, '✓ Intact (SHA-384 PASS)');
     assert.match(proofVerdict.textContent, /Verified/);
     assert.ok(!proofCard.classList.contains('is-pending'));
     assert.equal(verifyProofBtn.disabled, true, 'Verify change.ocp must be disabled after verification');
+    assert.equal(proofCardVerifyBtn.disabled, true, 'Card Verify change.ocp must be disabled after verification');
+    assert.equal(verifyProofBtn.textContent, 'change.ocp Verified ✓');
+    assert.equal(proofCardVerifyBtn.textContent, 'change.ocp Verified ✓');
 
-    // Repeated clicks must not re-render or increment any counter
+    // Repeated clicks on either verify button must not re-render
     verifyProofBtn.click();
-    assert.equal(renderCount, 1, 'Disabled Verify change.ocp must not re-render on repeated clicks');
+    proofCardVerifyBtn.click();
+    assert.equal(renderCount, 1, 'Disabled Verify change.ocp buttons must not re-render on repeated clicks');
+
+    // Tamper digest updates Action Log, Offline Proofs, and proof card to Rejected (DIGEST_MISMATCH)
+    proofTamperBtn.click();
+    assert.match(cliOutput.textContent, /Proof change\.ocp: Rejected \(DIGEST_MISMATCH\)/);
+    assert.ok(cliOutput.querySelector('.cli-error'), 'Tamper Action Log proof status must use .cli-error');
+    assert.match(lensPanel.textContent, /code: "DIGEST_MISMATCH"/);
+    assert.match(proofVerdict.textContent, /DIGEST_MISMATCH/);
+    assert.equal(verifyProofBtn.disabled, false, 'Verify button must re-enable in tamper mode');
+    assert.equal(proofCardVerifyBtn.disabled, false, 'Card verify button must re-enable in tamper mode');
+    assert.equal(verifyProofBtn.textContent, 'Verify change.ocp');
+    assert.equal(proofCardVerifyBtn.textContent, 'Verify change.ocp');
+
+    // Scope mismatch updates Action Log, Offline Proofs, and proof card to Rejected (SCOPE_VIOLATION)
+    proofScopeBtn.click();
+    assert.match(cliOutput.textContent, /Proof change\.ocp: Rejected \(SCOPE_VIOLATION\)/);
+    assert.ok(cliOutput.querySelector('.cli-error'), 'Scope Action Log proof status must use .cli-error');
+    assert.match(lensPanel.textContent, /code: "SCOPE_VIOLATION"/);
+    assert.match(proofVerdict.textContent, /SCOPE_VIOLATION/);
+    assert.equal(verifyProofBtn.disabled, false);
+    assert.equal(proofCardVerifyBtn.disabled, false);
+
+    // Clicking the inline #wf-proof-verify button re-verifies in a single renderWorkflow() pass
+    const beforeCardVerifyCount = renderCount;
+    proofCardVerifyBtn.click();
+    assert.equal(renderCount, beforeCardVerifyCount + 1, 'Card Verify change.ocp must trigger renderWorkflow() exactly once');
+    assert.match(cliOutput.textContent, /Proof change\.ocp: Verified/);
+    assert.ok(cliOutput.querySelector('.cli-ok'));
+    assert.match(lensPanel.textContent, /code: "OK"/);
+    assert.equal(proofIntact.textContent, '✓ Intact (SHA-384 PASS)');
+    assert.match(proofVerdict.textContent, /Verified/);
+    assert.equal(verifyProofBtn.disabled, true);
+    assert.equal(proofCardVerifyBtn.disabled, true);
+    assert.equal(verifyProofBtn.textContent, 'change.ocp Verified ✓');
+    assert.equal(proofCardVerifyBtn.textContent, 'change.ocp Verified ✓');
   }
 
   // 2. /try/#commands CLI sandbox state machine & flag consistency
@@ -464,6 +530,10 @@ export async function runSandboxSmoke(worker, origin) {
 
     byCmd('agent').click();
     assert.equal(statusPill.textContent, 'ready · not run', 'Unrun agent must remain in ready state after running undo');
+    runCmdBtn.click();
+    assert.equal(jsonPill.textContent, 'no --json', 'agent must display no --json pill');
+    assert.ok(!jsonPill.classList.contains('is-ok'), 'agent pill must not have is-ok');
+    assert.match(jsonOutput.textContent, /Plain-text output only/, 'agent must display plain-text notice');
 
     // Switch back to History -> init preserves its executed output
     familyBtns[0].click();
