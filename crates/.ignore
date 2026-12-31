@@ -1,0 +1,7 @@
+# Mirror crates/-scoped embedded HTML export asset exclusions from root .ignore so
+# scoped `rg --files crates` searches apply the same rules as repository-root searches.
+# These files remain tracked in Git; pass --no-ignore or read them directly when needed.
+pqvcs-cli-inspect/src/commands/log_export_html/assets.rs
+pqvcs-cli-rehearse/src/rehearse/html_export/script_core.rs
+pqvcs-cli-rehearse/src/rehearse/html_export/script_views.rs
+pqvcs-cli-rehearse/src/rehearse/html_export/styles.rs
