@@ -13,6 +13,8 @@ from playwright.sync_api import Page, sync_playwright
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKER_MJS = REPO_ROOT / "site" / "dist" / "worker.mjs"
+PUBLIC_DIR = REPO_ROOT / "site" / "dist" / "public"
+ASSETS_SHIM_MJS = REPO_ROOT / "site" / "assets_shim.mjs"
 BUILD_MJS = REPO_ROOT / "site" / "build.mjs"
 
 NODE_WORKER_SERVER = r"""
@@ -20,7 +22,11 @@ import http from 'node:http';
 import { pathToFileURL } from 'node:url';
 
 const workerPath = process.argv[1];
+const assetsShimPath = process.argv[2];
+const publicDir = process.argv[3];
 const { default: worker } = await import(pathToFileURL(workerPath).href);
+const { createLocalAssetsEnv } = await import(pathToFileURL(assetsShimPath).href);
+const assetsEnv = createLocalAssetsEnv(publicDir);
 
 const server = http.createServer(async (req, res) => {
   try {
@@ -34,7 +40,7 @@ const server = http.createServer(async (req, res) => {
       }
     }
     const request = new Request(url, { method: req.method || 'GET', headers });
-    const response = await worker.fetch(request);
+    const response = await worker.fetch(request, assetsEnv);
     const outHeaders = {};
     response.headers.forEach((value, key) => {
       outHeaders[key] = value;
@@ -57,11 +63,19 @@ server.listen(0, '127.0.0.1', () => {
 @contextmanager
 def serve_built_worker() -> Iterator[int]:
     """Ensure site/dist/worker.mjs is built and serve it on an ephemeral localhost port."""
-    if not WORKER_MJS.exists():
+    if not WORKER_MJS.exists() or not PUBLIC_DIR.exists():
         subprocess.run(["node", str(BUILD_MJS)], cwd=REPO_ROOT, check=True)
 
     proc = subprocess.Popen(
-        ["node", "--input-type=module", "-e", NODE_WORKER_SERVER, str(WORKER_MJS)],
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            NODE_WORKER_SERVER,
+            str(WORKER_MJS),
+            str(ASSETS_SHIM_MJS),
+            str(PUBLIC_DIR),
+        ],
         cwd=REPO_ROOT,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
