@@ -17,10 +17,17 @@ from unittest import mock
 AUTOMATION_DIR = Path(__file__).resolve().parent
 
 try:
-    from scripts.automation import githooks_test_support, run_tests
+    from scripts.automation import run_tests
+    from scripts.automation.run_tests_template_cache_test import (
+        GitHooksTemplateCacheTest,
+        PruneTargetCacheTemplateCacheTest,
+    )
 except ModuleNotFoundError:
-    import githooks_test_support
     import run_tests
+    from run_tests_template_cache_test import (
+        GitHooksTemplateCacheTest,
+        PruneTargetCacheTemplateCacheTest,
+    )
 
 
 def _extract_imported_stems(source: str, filename: str, all_stems: set[str]) -> set[str]:
@@ -162,6 +169,7 @@ class WeightedLptBatchingTest(unittest.TestCase):
             "test_naming_guard.NamingTest.test_d",
             "test_check_static_workers.StaticWorkersTest.test_a",
             "test_check_static_workers.StaticWorkersTest.test_b",
+            "test_prune_target_cache.PruneTargetCacheTest.test_cargo_workspace_reuses_cache_after_checkout_touch_and_selective_pr_edit",
             "test_cargo_env_windows_linker.CargoEnvTest.test_cargo_linker",
         ]
 
@@ -172,7 +180,7 @@ class WeightedLptBatchingTest(unittest.TestCase):
         self.assertEqual(len(flattened), len(test_ids))
         self.assertEqual(set(flattened), set(test_ids))
 
-        # Slow methods and cargo tests are isolated as singletons at the front.
+        # Slow methods (including explicit real-Cargo tests) are isolated as singletons at the front.
         expected_front_singletons = [
             ["test_githooks_worker.CheckShWorkerHooksTest.test_check_sh_worker_scopes_static_firewall_and_clippy_for_changed_crates"],
             ["test_githooks_worker.CheckShWorkerHooksTest.test_check_sh_worker_fail_closed_on_root_manifest"],
@@ -184,9 +192,17 @@ class WeightedLptBatchingTest(unittest.TestCase):
             ["test_check_cli_mldsa_cfg.CheckCliMldsaCfgTest.test_clean_workspace_passes"],
             ["test_githooks_zero_diff.PrePushZeroDiffTest.test_pre_push_fast_paths_zero_diff_empty_commit_multi_ref_and_fail_open"],
             ["test_naming_guard.PrePushNamingGuardHookTest.test_pre_push_scopes_naming_guard_to_rev_range_and_falls_back_when_required"],
-            ["test_cargo_env_windows_linker.CargoEnvTest.test_cargo_linker"],
+            ["test_prune_target_cache.PruneTargetCacheTest.test_cargo_workspace_reuses_cache_after_checkout_touch_and_selective_pr_edit"],
         ]
         self.assertEqual(batches[: len(expected_front_singletons)], expected_front_singletons)
+
+        # Pure unit tests containing "cargo" are not treated as singletons.
+        for non_singleton in (
+            "test_cargo_env_windows_linker.CargoEnvTest.test_cargo_linker",
+            "scripts.automation.test_prune_target_cache.PruneTargetCacheTest.test_cargo_units_fails_open_on_missing_empty_or_malformed_manifest",
+            "scripts.automation.test_githooks_pre_commit.PreCommitHooksTest.test_pre_commit_automation_only_passes_and_fails_without_cargo",
+        ):
+            self.assertFalse(run_tests._is_singleton_test(non_singleton), non_singleton)
 
         # Legacy fast-now methods are no longer treated as slow singletons.
         self.assertFalse(
@@ -205,9 +221,7 @@ class WeightedLptBatchingTest(unittest.TestCase):
         self.assertEqual(priorities, sorted(priorities))
 
         # Every heavy module batch precedes fast and unknown modules.
-        heavy_modules = set(run_tests._MODULE_TEST_WEIGHTS) | {
-            "test_cargo_env_windows_linker",
-        }
+        heavy_modules = set(run_tests._MODULE_TEST_WEIGHTS)
         fast_indices = [
             idx
             for idx, batch in enumerate(batches)
@@ -277,17 +291,34 @@ class WeightedLptBatchingTest(unittest.TestCase):
         small_batches = run_tests._build_batches(small_fast_ids, workers=8)
         self.assertEqual(small_batches, [sorted(small_fast_ids)])
 
-    def test_single_worker_preserves_all_ids(self) -> None:
+    def test_single_worker_groups_each_class_into_one_batch(self) -> None:
         test_ids = [
             "test_githooks_worker.CheckShWorkerHooksTest.test_check_sh_worker_scopes_static_firewall_and_clippy_for_changed_crates",
             "test_githooks_worker.CheckShWorkerHooksTest.test_fast",
+            "test_prune_target_cache.PruneTargetCacheTest.test_cargo_workspace_reuses_cache_after_checkout_touch_and_selective_pr_edit",
+            "test_prune_target_cache.PruneTargetCacheTest.test_missing_target_dir_exits_zero",
             "test_alpha.AlphaTest.test_1",
             "test_alpha.AlphaTest.test_2",
         ]
         batches = run_tests._build_batches(test_ids, workers=1)
-        flattened = [tid for batch in batches for tid in batch]
-        self.assertEqual(set(flattened), set(test_ids))
-        self.assertEqual(len(flattened), len(test_ids))
+        self.assertEqual(len(batches), 3)
+        self.assertEqual(
+            batches,
+            [
+                [
+                    "test_githooks_worker.CheckShWorkerHooksTest.test_check_sh_worker_scopes_static_firewall_and_clippy_for_changed_crates",
+                    "test_githooks_worker.CheckShWorkerHooksTest.test_fast",
+                ],
+                [
+                    "test_prune_target_cache.PruneTargetCacheTest.test_cargo_workspace_reuses_cache_after_checkout_touch_and_selective_pr_edit",
+                    "test_prune_target_cache.PruneTargetCacheTest.test_missing_target_dir_exits_zero",
+                ],
+                [
+                    "test_alpha.AlphaTest.test_1",
+                    "test_alpha.AlphaTest.test_2",
+                ],
+            ],
+        )
 
     def test_module_name_extracts_leaf_segment_for_prefixed_bare_and_short_ids(self) -> None:
         self.assertEqual(
@@ -799,91 +830,11 @@ class WeightedLptBatchingTest(unittest.TestCase):
             self.assertEqual(orphans, ["orphan_helper.py"])
 
 
-@unittest.skipUnless(
-    shutil.which("git") and shutil.which("sh") and shutil.which("bash"),
-    "hook template cache tests need git, sh, and bash",
-)
-class GitHooksTemplateCacheTest(unittest.TestCase):
-    def test_template_cache_reused_across_setupclass_and_remains_unmodified(self) -> None:
-        githooks_test_support.GitHooksTestBase.setUpClass()
-        first_rename = githooks_test_support.GitHooksTestBase._template_rename_repo
-        first_hook = githooks_test_support.GitHooksTestBase._template_hook_repo
-        self.assertTrue(first_rename.is_dir())
-        self.assertTrue(first_hook.is_dir())
-
-        # Second setUpClass in the same worker process reuses the exact same template dirs.
-        githooks_test_support.GitHooksTestBase.tearDownClass()
-        githooks_test_support.GitHooksTestBase.setUpClass()
-        self.assertEqual(githooks_test_support.GitHooksTestBase._template_rename_repo, first_rename)
-        self.assertEqual(githooks_test_support.GitHooksTestBase._template_hook_repo, first_hook)
-
-        # Copying into a per-test directory and mutating it never touches the template repos.
-        case = githooks_test_support.GitHooksTestBase("setUp")
-        case.setUp()
-        try:
-            case.init_rename_repo()
-            (case.repo / "mutated.txt").write_text("mutation\n", encoding="utf-8")
-            self.assertFalse((first_rename / "mutated.txt").exists())
-            case.init_hook_repo()
-            (case.repo / "hook_mutated.txt").write_text("mutation\n", encoding="utf-8")
-            self.assertFalse((first_hook / "hook_mutated.txt").exists())
-        finally:
-            case.doCleanups()
-
-    def test_cleanup_template_cache_tolerates_missing_directory(self) -> None:
-        fixture = githooks_test_support.get_default_template_fixture()
-        tmp_dir = Path(fixture[0].name)
-        self.assertTrue(tmp_dir.exists())
-
-        # Simulate directory already removed before atexit cleanup runs.
-        shutil.rmtree(tmp_dir)
-        self.assertFalse(tmp_dir.exists())
-        githooks_test_support.cleanup_template_cache()
-        self.assertIsNone(githooks_test_support._TEMPLATE_CACHE)
-
-        # Subsequent call re-initializes cleanly.
-        rebuilt = githooks_test_support.get_default_template_fixture()
-        self.assertTrue(rebuilt[1].exists())
-        self.assertTrue(rebuilt[3].exists())
-
-    @unittest.skipIf(os.name == "nt", "POSIX python3 no-op shim targets POSIX sh")
-    def test_python3_noop_shim_short_circuits_stubs_and_forwards_real_invocations(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_root = Path(tmp)
-            shim = tmp_root / "python3"
-            githooks_test_support.write_executable(
-                shim, githooks_test_support.python3_noop_shim_script()
-            )
-            stub = tmp_root / "stub.py"
-            stub.write_text("# no-op test stub\n", encoding="utf-8")
-            real = tmp_root / "real.py"
-            real.write_text("import sys; print('real:' + ','.join(sys.argv[1:]))\n", encoding="utf-8")
-            stub_with_code = tmp_root / "stub_with_code.py"
-            stub_with_code.write_text("# no-op test stub\nprint('not-noop')\n", encoding="utf-8")
-
-            res_stub = subprocess.run([str(shim), str(stub), "--staged"], capture_output=True, text=True, check=False)
-            self.assertEqual(res_stub.returncode, 0, res_stub.stderr)
-            self.assertEqual(res_stub.stdout, "")
-
-            res_real = subprocess.run([str(shim), str(real), "a", "b"], capture_output=True, text=True, check=False)
-            self.assertEqual(res_real.returncode, 0, res_real.stderr)
-            self.assertEqual(res_real.stdout.strip(), "real:a,b")
-
-            res_code = subprocess.run([str(shim), str(stub_with_code)], capture_output=True, text=True, check=False)
-            self.assertEqual(res_code.returncode, 0, res_code.stderr)
-            self.assertEqual(res_code.stdout.strip(), "not-noop")
-
-            res_c = subprocess.run([str(shim), "-c", "print('from-c')"], capture_output=True, text=True, check=False)
-            self.assertEqual(res_c.returncode, 0, res_c.stderr)
-            self.assertEqual(res_c.stdout.strip(), "from-c")
-
-            res_m = subprocess.run([str(shim), "-m", "json.tool"], input='{"a":1}\n', capture_output=True, text=True, check=False)
-            self.assertEqual(res_m.returncode, 0, res_m.stderr)
-            self.assertIn('"a": 1', res_m.stdout)
-
-            res_stdin = subprocess.run([str(shim), "-"], input="print('from-stdin')\n", capture_output=True, text=True, check=False)
-            self.assertEqual(res_stdin.returncode, 0, res_stdin.stderr)
-            self.assertEqual(res_stdin.stdout.strip(), "from-stdin")
+__all__ = [
+    "GitHooksTemplateCacheTest",
+    "PruneTargetCacheTemplateCacheTest",
+    "WeightedLptBatchingTest",
+]
 
 
 if __name__ == "__main__":
