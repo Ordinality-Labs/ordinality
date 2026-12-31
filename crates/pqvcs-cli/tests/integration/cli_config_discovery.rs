@@ -175,3 +175,160 @@ fn read_only_config_commands_skip_oplog_while_log_rejects_symlinked_oplog() {
         "ord log must reject a symlinked .ord/oplog"
     );
 }
+
+#[test]
+fn read_only_config_commands_succeed_with_missing_or_locked_repo_lock() {
+    let ord = OrdHarness::shared("config-lock-free");
+    let init = ord.run_in_process(["init", "--no-git"]);
+    assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+
+    // Missing `.ord/lock`: read-only config queries must succeed without recreating `.ord/lock`.
+    let lock_path = ord.work().join(".ord/lock");
+    fs::remove_file(&lock_path).unwrap();
+    assert!(!lock_path.exists());
+
+    for args in [
+        &["config", "get", "format", "--json"][..],
+        &["config", "list", "--local", "--json"],
+        &["config", "list", "--json"],
+    ] {
+        let out = ord.run_in_process(args);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "args={args:?}, {}",
+            stderr(&out)
+        );
+    }
+    assert!(
+        !lock_path.exists(),
+        "read-only config commands must not recreate .ord/lock"
+    );
+
+    // Exclusive write lock held on `.ord/lock`: read-only config queries must not block,
+    // while write commands (`config set`) must still fail with `locked`.
+    let held = pqvcs_cli::repo::Repo::open_with_options(
+        &ord.work(),
+        pqvcs_cli::repo::LockMode::Write,
+        Some(std::time::Duration::from_secs(1)),
+        Some("writer"),
+    )
+    .unwrap();
+
+    let get_out = ord.run_in_process([
+        "--lock-timeout",
+        "30ms",
+        "config",
+        "get",
+        "format",
+        "--json",
+    ]);
+    assert_eq!(get_out.status.code(), Some(0), "{}", stderr(&get_out));
+    assert!(
+        stdout(&get_out).contains("\"value\":1"),
+        "{}",
+        stdout(&get_out)
+    );
+
+    let list_local = ord.run_in_process([
+        "--lock-timeout",
+        "30ms",
+        "config",
+        "list",
+        "--local",
+        "--json",
+    ]);
+    assert_eq!(list_local.status.code(), Some(0), "{}", stderr(&list_local));
+    assert!(
+        stdout(&list_local).contains("\"format\":1"),
+        "{}",
+        stdout(&list_local)
+    );
+
+    let list_auto = ord.run_in_process(["--lock-timeout", "30ms", "config", "list", "--json"]);
+    assert_eq!(list_auto.status.code(), Some(0), "{}", stderr(&list_auto));
+    assert!(
+        stdout(&list_auto).contains("\"format\":1"),
+        "{}",
+        stdout(&list_auto)
+    );
+
+    let set_out = ord.run_in_process([
+        "--lock-timeout",
+        "30ms",
+        "config",
+        "set",
+        "lock_timeout_ms",
+        "1000",
+        "--json",
+    ]);
+    assert_eq!(
+        set_out.status.code(),
+        Some(1),
+        "config set must still block on .ord/lock"
+    );
+    assert!(
+        stderr(&set_out).contains("\"kind\":\"locked\""),
+        "{}",
+        stderr(&set_out)
+    );
+
+    drop(held);
+}
+
+#[test]
+fn read_only_config_commands_succeed_in_locked_secondary_workspace() {
+    let ord = OrdHarness::shared("config-lock-free-secondary");
+    let init = ord.run_in_process(["init", "--no-git"]);
+    assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+
+    let ws_dir = TestDir::new("config-lock-free-ws");
+    let ws_root = ws_dir.path().join("secondary");
+    let add_ws = ord.run_in_process([
+        "workspace",
+        "add",
+        ws_root.to_str().unwrap(),
+        "--name",
+        "cfg-secondary",
+    ]);
+    assert_eq!(add_ws.status.code(), Some(0), "{}", stderr(&add_ws));
+
+    let held = pqvcs_cli::repo::Repo::open_with_options(
+        &ws_root,
+        pqvcs_cli::repo::LockMode::Write,
+        Some(std::time::Duration::from_secs(1)),
+        Some("ws-writer"),
+    )
+    .unwrap();
+
+    let get_out = ord.run_in_process_in(
+        &ws_root,
+        [
+            "--lock-timeout",
+            "30ms",
+            "config",
+            "get",
+            "format",
+            "--json",
+        ],
+    );
+    assert_eq!(get_out.status.code(), Some(0), "{}", stderr(&get_out));
+    assert!(
+        stdout(&get_out).contains("\"value\":1"),
+        "{}",
+        stdout(&get_out)
+    );
+
+    let list_out = ord.run_in_process_in(
+        &ws_root,
+        ["--lock-timeout", "30ms", "config", "list", "--json"],
+    );
+    assert_eq!(list_out.status.code(), Some(0), "{}", stderr(&list_out));
+    assert!(
+        stdout(&list_out).contains("\"format\":1"),
+        "{}",
+        stdout(&list_out)
+    );
+
+    drop(held);
+}
