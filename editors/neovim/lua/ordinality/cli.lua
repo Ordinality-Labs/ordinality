@@ -328,8 +328,8 @@ function M.version_async(opts, callback)
   local call_opts = vim.tbl_extend("force", opts or {}, { no_repo = true })
   return M.call_json_async({ "version" }, call_opts, callback)
 end
-
 ---@param query { limit?: integer, all?: boolean, revision?: string, paths?: string[], follow?: boolean, grep?: string, author?: string }|nil
+---@return string[]
 local function build_log_args(query)
   query = query or {}
   local args = { "log" }
@@ -367,6 +367,55 @@ local function build_log_args(query)
     for _, p in ipairs(paths) do
       table.insert(args, p)
     end
+  end
+  return args
+end
+
+---@param message string
+---@param revision string|nil
+---@return string[]
+local function build_describe_args(message, revision)
+  local args = { "describe" }
+  if revision and revision ~= "" then
+    table.insert(args, "-r")
+    table.insert(args, revision)
+  end
+  table.insert(args, "-m")
+  table.insert(args, message)
+  return args
+end
+
+---@param target string
+---@param switch_opts table|nil
+---@return string[]
+local function build_switch_args(target, switch_opts)
+  switch_opts = switch_opts or {}
+  local args = { "switch" }
+  if switch_opts.create then
+    table.insert(args, "-c")
+  end
+  if switch_opts.detach then
+    table.insert(args, "--detach")
+  end
+  if switch_opts.carry then
+    table.insert(args, "--carry")
+  end
+  table.insert(args, "--")
+  table.insert(args, target)
+  return args
+end
+
+---@param undo_opts table|nil
+---@return string[]
+local function build_undo_args(undo_opts)
+  undo_opts = undo_opts or {}
+  local args = { "undo" }
+  if undo_opts.op and undo_opts.op ~= "" then
+    table.insert(args, "--op")
+    table.insert(args, undo_opts.op)
+  end
+  if undo_opts.dry_run then
+    table.insert(args, "--dry-run")
   end
   return args
 end
@@ -412,17 +461,6 @@ function M.save_async(message, opts, callback)
   return M.call_json_async(build_save_args(message), opts, callback)
 end
 
-local function build_describe_args(message, revision)
-  local args = { "describe" }
-  if revision and revision ~= "" then
-    table.insert(args, "-r")
-    table.insert(args, revision)
-  end
-  table.insert(args, "-m")
-  table.insert(args, message)
-  return args
-end
-
 function M.describe(message, revision, opts)
   return M.call_json(build_describe_args(message, revision), opts)
 end
@@ -431,42 +469,12 @@ function M.describe_async(message, revision, opts, callback)
   return M.call_json_async(build_describe_args(message, revision), opts, callback)
 end
 
-local function build_switch_args(target, switch_opts)
-  switch_opts = switch_opts or {}
-  local args = { "switch" }
-  if switch_opts.create then
-    table.insert(args, "-c")
-  end
-  if switch_opts.detach then
-    table.insert(args, "--detach")
-  end
-  if switch_opts.carry then
-    table.insert(args, "--carry")
-  end
-  table.insert(args, "--")
-  table.insert(args, target)
-  return args
-end
-
 function M.switch(target, switch_opts, opts)
   return M.call_json(build_switch_args(target, switch_opts), opts)
 end
 
 function M.switch_async(target, switch_opts, opts, callback)
   return M.call_json_async(build_switch_args(target, switch_opts), opts, callback)
-end
-
-local function build_undo_args(undo_opts)
-  undo_opts = undo_opts or {}
-  local args = { "undo" }
-  if undo_opts.op and undo_opts.op ~= "" then
-    table.insert(args, "--op")
-    table.insert(args, undo_opts.op)
-  end
-  if undo_opts.dry_run then
-    table.insert(args, "--dry-run")
-  end
-  return args
 end
 
 function M.undo(undo_opts, opts)
