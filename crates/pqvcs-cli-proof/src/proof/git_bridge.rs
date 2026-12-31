@@ -15,6 +15,24 @@ use crate::repo::Repo;
 use crate::wc::scan::RevisionScan;
 use crate::CliError;
 
+pub(crate) fn scan_strict(
+    repo: &Repo,
+    idx: &OpIndex,
+    include: &[Vec<u8>],
+    overlay: &dyn ObjectStore,
+    change_time: Option<u64>,
+) -> Result<RevisionScan, CliError> {
+    let rules = pqvcs_cli_git::git_wc_rules_strict_read_only(repo, None)?;
+    pqvcs_cli_wc::wc::scan::scan_revision_with_store_at(
+        repo,
+        idx,
+        include,
+        overlay,
+        change_time,
+        rules,
+    )
+}
+
 pub(super) fn scan_ephemeral_with_context(
     repo: &Repo,
     idx: &OpIndex,
@@ -23,13 +41,14 @@ pub(super) fn scan_ephemeral_with_context(
     change_time: Option<u64>,
 ) -> Result<(RevisionScan, BridgeContext), CliError> {
     let mut bridge = BridgeContext::default();
-    let scan = crate::wc::scan::scan_revision_with_store_at_with_context(
+    let rules = pqvcs_cli_git::git_wc_rules_strict_read_only(repo, Some(&mut bridge))?;
+    let scan = pqvcs_cli_wc::wc::scan::scan_revision_with_store_at(
         repo,
         idx,
         include,
         overlay,
         change_time,
-        Some(&mut bridge),
+        rules,
     )?;
     Ok((scan, bridge))
 }
