@@ -32,7 +32,6 @@ use pqvcs_kernel::record::{
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::{device_entry_name, KeyStore};
 
-#[path = "fixture_deferred.rs"]
 mod deferred;
 pub use deferred::DeferredBatch;
 
