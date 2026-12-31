@@ -134,27 +134,52 @@ publish.workspace = true
             self.assertIn("alpha", result.violations[0])
             self.assertEqual(MOD.main(["--root", str(root), "--baseline", str(baseline)]), 1)
 
-    def test_own_test_only_pub_does_not_block_build(self) -> None:
+    def test_own_test_only_pub_exceeding_cap_fails_ratchet_and_slack_tightens(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = self._make_workspace(Path(td))
             baseline = root / "scripts" / "visibility-ratchet-baseline.json"
             self.assertEqual(MOD.write_baseline(root, baseline), 0)
 
-            # Adding a pub fn referenced by alpha/tests/ does not increase unreferenced_pub.
+            # Adding a pub fn referenced only by alpha/tests/ must fail the own_test_only_pub cap.
             lib_rs = root / "crates/alpha/src/lib.rs"
+            original_lib = lib_rs.read_text(encoding="utf-8")
             lib_rs.write_text(
-                lib_rs.read_text(encoding="utf-8") + "\npub fn another_test_helper() {}\n",
+                original_lib + "\npub fn another_test_helper() {}\n",
                 encoding="utf-8",
             )
             test_rs = root / "crates/alpha/tests/integration.rs"
+            original_test = test_rs.read_text(encoding="utf-8")
             test_rs.write_text(
-                test_rs.read_text(encoding="utf-8")
+                original_test
                 + "\n#[test]\nfn uses_another() { alpha::another_test_helper(); }\n",
                 encoding="utf-8",
             )
             result = MOD.check_ratchet(root, baseline)
-            self.assertEqual(result.violations, [])
+            self.assertEqual(len(result.violations), 1)
+            self.assertIn("own-test-only `pub` item(s) exceeds baseline cap of 3", result.violations[0])
             self.assertEqual(result.audits["alpha"].own_test_only_pub, 4)
+
+            # Narrowing own_test_helper triggers own_test_only_pub slack until tightened.
+            lib_rs.write_text(
+                original_lib.replace("pub fn own_test_helper() {}", "pub(crate) fn own_test_helper() {}"),
+                encoding="utf-8",
+            )
+            test_rs.write_text(
+                original_test.replace("    alpha::own_test_helper();\n", ""),
+                encoding="utf-8",
+            )
+            slack_res = MOD.check_ratchet(root, baseline, check_slack=True, slack_tolerance=0)
+            self.assertEqual(slack_res.violations, [])
+            self.assertEqual(len(slack_res.slack_violations), 1)
+            self.assertIn("own-test-only `pub`", slack_res.slack_violations[0])
+
+            self.assertEqual(MOD.tighten_baseline(root, baseline), 0)
+            data = json.loads(baseline.read_text(encoding="utf-8"))
+            self.assertEqual(data["crates"]["alpha"]["own_test_only_pub"], 2)
+            self.assertEqual(
+                MOD.check_ratchet(root, baseline, check_slack=True, slack_tolerance=0).all_violations,
+                [],
+            )
 
     def test_tighten_baseline_lowers_caps_and_check_slack_detects_slack(self) -> None:
         with tempfile.TemporaryDirectory() as td:

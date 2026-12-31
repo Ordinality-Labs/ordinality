@@ -331,7 +331,7 @@ pub(crate) fn parse_cargo_lock(input: &str) -> Result<CargoLock, QualificationRe
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{parse_cargo_lock, QualificationRefusal};
 
     #[test]
     fn parses_package_pins_edges_and_multiline_arrays() {
