@@ -96,12 +96,12 @@ AGE_ONLY_FAMILIES = frozenset({"sccache-gha", "buildkit-gha"})
 
 # PR cache key prefixes that are always purged on `refs/pull/*/merge` regardless
 # of whether the pull request is open or closed.
-PR_IMMEDIATE_PURGE_PREFIXES = (
-    "sccache/", "ord-replay-",
+PR_ACTION_BUILD_PURGE_PREFIXES = (
     "ord-verify-proof-build-", "ord-verify-proof-deps-",
     "ord-verify-provenance-build-", "ord-verify-provenance-deps-",
     "pqvcs-sign-build-", "pqvcs-sign-deps-",
 )
+PR_IMMEDIATE_PURGE_PREFIXES = ("sccache/", "ord-replay-", *PR_ACTION_BUILD_PURGE_PREFIXES)
 
 
 def _is_immediate_pr_purge_key(key: Any) -> bool:
@@ -152,7 +152,10 @@ class PrunePlan:
 def classify_cache_key(cache_key: str) -> tuple[str, str] | None:
     """Classify a managed cache key into `(family, group_key)` or `None`.
 
-    Returns `None` for unmanaged keys such as pinned tool/toolchain caches (`ord-verify-{proof,provenance}-toolchain-*`, `rust-toolchain-*`, `mold-*`, `cargo-deny-*`, `gitleaks-cache-*`, `cargo-nextest-*`).
+    Returns `None` for unmanaged keys such as pinned tool/toolchain caches
+    (`ord-verify-proof-toolchain-*`, `ord-verify-provenance-toolchain-*`,
+    `rust-toolchain-*`, `mold-*`, `cargo-deny-*`, `gitleaks-cache-*`,
+    `cargo-nextest-*`).
     """
     if cache_key.startswith("rust-target-"):
         match = LANE_KEY_RE.match(cache_key)
@@ -166,11 +169,15 @@ def classify_cache_key(cache_key: str) -> tuple[str, str] | None:
     if cache_key.startswith("codeql-rust-target-"):
         match = CODEQL_TARGET_KEY_RE.match(cache_key)
         return ("codeql-rust-target", match.group(1)) if match else None
-    if cache_key.startswith((
-        "ord-verify-proof-build-", "ord-verify-proof-deps-", "ord-verify-proof-target-",
-        "ord-verify-provenance-build-", "ord-verify-provenance-deps-", "ord-verify-provenance-target-",
-        "pqvcs-sign-build-", "pqvcs-sign-deps-", "pqvcs-sign-target-", "pqvcs-build-firewall-",
-    )):
+    if cache_key.startswith(
+        (
+            *PR_ACTION_BUILD_PURGE_PREFIXES,
+            "ord-verify-proof-target-",
+            "ord-verify-provenance-target-",
+            "pqvcs-sign-target-",
+            "pqvcs-build-firewall-",
+        )
+    ):
         match = ACTION_BUILD_KEY_RE.match(cache_key)
         return ("action-build", match.group(1)) if match else None
     if cache_key.startswith("cargo-deny-advisory-db-"):
@@ -439,16 +446,7 @@ def plan_cache_pruning(
                 reason = f"PR sccache entry on PR #{pr_number}"
             elif isinstance(key, str) and key.startswith("ord-replay-"):
                 reason = f"PR ord-replay entry on PR #{pr_number}"
-            elif isinstance(key, str) and key.startswith(
-                (
-                    "ord-verify-proof-build-",
-                    "ord-verify-proof-deps-",
-                    "ord-verify-provenance-build-",
-                    "ord-verify-provenance-deps-",
-                    "pqvcs-sign-build-",
-                    "pqvcs-sign-deps-",
-                )
-            ):
+            elif isinstance(key, str) and key.startswith(PR_ACTION_BUILD_PURGE_PREFIXES):
                 reason = f"PR action-build entry on PR #{pr_number}"
             elif state == "closed":
                 reason = f"closed PR #{pr_number}"
