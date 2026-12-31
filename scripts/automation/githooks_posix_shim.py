@@ -1,13 +1,13 @@
-"""POSIX sh fast-path shim and marker-backed test stubs for githooks tests."""
+"""POSIX sh python3 shim and marker-backed test stub builders for githooks tests."""
 
 from __future__ import annotations
 
+import re
 import sys
-from pathlib import Path
 
 NOOP_STUB_MARKER = "# no-op test stub"
-POSIX_STUB_MARKER = "# posix-test-stub"
-POSIX_STUB_END_MARKER = "# @end-posix-stub"
+NOOP_UNITTEST_FAIL_STUB_MARKER = "# no-op test stub fail"
+POSIX_SHIM_STUB_MARKER = "# posix-shim-stub"
 
 NOOP_UNITTEST_STUB = (
     f"{NOOP_STUB_MARKER}\n"
@@ -16,233 +16,132 @@ NOOP_UNITTEST_STUB = (
     "    def test_ok(self):\n"
     "        self.assertTrue(True)\n"
 )
+NOOP_UNITTEST_FAIL_STUB = (
+    f"{NOOP_UNITTEST_FAIL_STUB_MARKER}\n"
+    "import unittest\n"
+    "class NoopStubFailTest(unittest.TestCase):\n"
+    "    def test_fail(self):\n"
+    "        self.assertTrue(False)\n"
+)
+
+_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_SLEEP_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)?$")
 
 
-def _shell_path(path: Path | str) -> str:
-    return str(path).replace("\\", "/")
+def _validate_ident(name: str, label: str) -> str:
+    if not _IDENT_RE.match(name):
+        raise ValueError(f"invalid {label} identifier: {name!r}")
+    return name
 
 
-def _header_lines(directives: list[tuple[str, str]]) -> list[str]:
-    lines = [POSIX_STUB_MARKER]
-    for key, value in directives:
-        if "\n" in value or "\r" in value:
-            raise ValueError(f"POSIX stub directive {key!r} cannot contain newlines")
-        lines.append(f"# @{key}={value}")
-    lines.append(POSIX_STUB_END_MARKER)
-    return lines
+def _validate_sleep(seconds: str) -> str:
+    if not _SLEEP_RE.match(seconds):
+        raise ValueError(f"invalid sleep_seconds: {seconds!r}")
+    return seconds
 
 
-def posix_arg_log_stub(log_env: str) -> str:
-    """Return a marker-backed arg-logging stub that runs in POSIX sh or CPython."""
-    lines = _header_lines([("log_args_env", log_env)])
-    lines.extend(
-        [
-            "import json, os, sys",
-            f"with open(os.environ[{log_env!r}], 'a', encoding='utf-8') as f:",
-            "    f.write(json.dumps(sys.argv[1:]) + '\\n')",
-        ]
-    )
-    return "\n".join(lines) + "\n"
+def _validate_single_line(text: str, label: str) -> str:
+    if "\n" in text or "\r" in text:
+        raise ValueError(f"{label} must be single-line: {text!r}")
+    return text
 
 
-def posix_guard_stub(
+def posix_exit_stub(
     *,
-    rc: int = 0,
-    rc_env: str = "",
+    exit_code: int = 0,
+    exit_env: str | None = None,
     stdout: str = "",
-    stderr_on_fail: str = "",
-    sleep_s: str = "",
-    log_index_env: str = "",
-    log_index_prefix: str = "",
-    log_env: str = "",
-    log_line: str = "",
-    log_json_line: str = "",
-    json_stdout: str = "",
-    fail_env: str = "",
-    fail_value: str = "",
-    fail_json_value: str = "",
-    fail_rc: int = 1,
+    stderr: str = "",
+    log_env: str | None = None,
+    sleep_seconds: str | None = None,
+    log_env_var: tuple[str, str, str] | None = None,
 ) -> str:
-    """Return a marker-backed guard/runner stub that runs in POSIX sh or CPython."""
-    directives: list[tuple[str, str]] = []
-    if sleep_s:
-        directives.append(("sleep", sleep_s))
-    if log_index_env:
-        directives.append(("log_index_env", log_index_env))
-        directives.append(("log_index_prefix", log_index_prefix))
-    if log_env:
-        directives.append(("log_env", log_env))
-    if log_line:
-        directives.append(("log_line", log_line))
-    if log_json_line:
-        directives.append(("log_json_line", log_json_line))
+    """Return a marked stub script short-circuited in POSIX sh and runnable by Python on Windows."""
+    if exit_code < 0:
+        raise ValueError(f"exit_code must be non-negative, got {exit_code}")
+    header = [POSIX_SHIM_STUB_MARKER]
+    if sleep_seconds is not None:
+        header.append(f"# sleep: {_validate_sleep(sleep_seconds)}")
+    if log_env is not None:
+        header.append(f"# log-env: {_validate_ident(log_env, 'log_env')}")
+    if log_env_var is not None:
+        lv_log, lv_prefix, lv_var = log_env_var
+        header.append(
+            f"# log-var: {_validate_ident(lv_log, 'log_env_var[0]')} "
+            f"{_validate_ident(lv_prefix, 'log_env_var[1]')} "
+            f"{_validate_ident(lv_var, 'log_env_var[2]')}"
+        )
+    if exit_code != 0:
+        header.append(f"# exit-code: {exit_code}")
+    if exit_env is not None:
+        header.append(f"# exit-env: {_validate_ident(exit_env, 'exit_env')}")
     if stdout:
-        directives.append(("stdout", stdout))
-    if json_stdout:
-        directives.append(("json_stdout", json_stdout))
-    if rc != 0:
-        directives.append(("rc", str(rc)))
-    if rc_env:
-        directives.append(("rc_env", rc_env))
-    if fail_env:
-        directives.append(("fail_env", fail_env))
-        if fail_value:
-            directives.append(("fail_value", fail_value))
-        if fail_json_value:
-            directives.append(("fail_json_value", fail_json_value))
-        if fail_rc != 1:
-            directives.append(("fail_rc", str(fail_rc)))
-    if stderr_on_fail:
-        directives.append(("stderr_on_fail", stderr_on_fail))
+        header.append(f"# stdout: {_validate_single_line(stdout, 'stdout')}")
+    if stderr:
+        header.append(f"# stderr: {_validate_single_line(stderr, 'stderr')}")
 
-    lines = _header_lines(directives)
-    lines.append("import os, sys, time")
-    if sleep_s:
-        lines.append(f"time.sleep({float(sleep_s)!r})")
-    if log_index_env:
-        lines.extend(
+    body = ["import json, os, sys, time"]
+    if sleep_seconds is not None:
+        body.append(f"time.sleep({float(sleep_seconds)!r})")
+    if log_env is not None:
+        body.extend(
             [
-                f"if os.environ.get({log_index_env!r}):",
-                f"    with open(os.environ[{log_index_env!r}], 'a', encoding='utf-8') as h:",
-                f"        h.write({log_index_prefix!r} + os.environ.get('GIT_INDEX_FILE', '') + '\\n')",
+                f"_p = os.environ.get({log_env!r}, '')",
+                "if _p:",
+                "    with open(_p, 'a', encoding='utf-8') as _f:",
+                "        _f.write(json.dumps(sys.argv[1:]) + '\\n')",
             ]
         )
-    if log_env or fail_json_value or json_stdout:
-        lines.append("has_json = '--json' in sys.argv[1:]")
-    if log_env:
-        lines.extend(
+    if log_env_var is not None:
+        lv_log, lv_prefix, lv_var = log_env_var
+        body.extend(
             [
-                f"log_text = {log_json_line!r} if (has_json and {log_json_line!r}) else {log_line!r}",
-                f"with open(os.environ[{log_env!r}], 'a', encoding='utf-8') as h:",
-                "    h.write(log_text + '\\n')",
+                f"_vp = os.environ.get({lv_log!r}, '')",
+                "if _vp:",
+                "    with open(_vp, 'a', encoding='utf-8') as _f:",
+                f"        _f.write({lv_prefix + ':'!r} + os.environ.get({lv_var!r}, '') + '\\n')",
             ]
         )
     if stdout:
-        lines.append(f"print({stdout!r})")
-    lines.append(f"rc = {int(rc)}")
-    if rc_env:
-        lines.append(f"rc = int(os.environ.get({rc_env!r}, str(rc)) or str(rc))")
-    if fail_env:
-        lines.extend(
+        body.append(f"print({stdout!r})")
+    if stderr:
+        body.append(f"print({stderr!r}, file=sys.stderr)")
+    body.append(f"_rc = {exit_code}")
+    if exit_env is not None:
+        body.extend(
             [
-                f"fail_key = {fail_json_value!r} if (has_json and {fail_json_value!r}) else {fail_value!r}",
-                f"if fail_key and os.environ.get({fail_env!r}) == fail_key:",
-                f"    rc = {int(fail_rc)}",
+                f"_env_rc = os.environ.get({exit_env!r}, '')",
+                "if _env_rc:",
+                "    _rc = int(_env_rc)",
             ]
         )
-    if stderr_on_fail:
-        lines.extend(
-            [
-                "if rc != 0:",
-                f"    print({stderr_on_fail!r}, file=sys.stderr)",
-            ]
-        )
-    if json_stdout:
-        lines.extend(
-            [
-                "if rc == 0 and has_json:",
-                f"    print({json_stdout!r})",
-            ]
-        )
-    lines.append("sys.exit(rc)")
-    return "\n".join(lines) + "\n"
+    body.append("raise SystemExit(_rc)")
+    return "\n".join([*header, *body]) + "\n"
 
 
-def posix_unittest_stub(
+def posix_arg_log_stub(
+    log_env: str,
     *,
-    rc: int = 0,
-    rc_env: str = "",
-    sleep_s: str = "",
-    log_env: str = "",
-    log_line: str = "",
-    fail_env: str = "",
-    fail_value: str = "",
-    fail_message: str = "simulated unittest failure",
+    exit_code: int = 0,
+    exit_env: str | None = None,
+    stdout: str = "",
+    stderr: str = "",
 ) -> str:
-    """Return a marker-backed unittest stub that runs in POSIX sh or CPython unittest."""
-    directives: list[tuple[str, str]] = []
-    if sleep_s:
-        directives.append(("sleep", sleep_s))
-    if log_env:
-        directives.append(("log_env", log_env))
-    if log_line:
-        directives.append(("log_line", log_line))
-    if rc != 0:
-        directives.append(("rc", str(rc)))
-    if rc_env:
-        directives.append(("rc_env", rc_env))
-    if fail_env:
-        directives.append(("fail_env", fail_env))
-        if fail_value:
-            directives.append(("fail_value", fail_value))
-    if fail_message:
-        directives.append(("stderr_on_fail", fail_message))
-
-    lines = _header_lines(directives)
-    lines.extend(
-        [
-            "import os, time, unittest",
-            "",
-            "class PosixStubTest(unittest.TestCase):",
-            "    def test_ok(self):",
-        ]
+    """Return a marked arg-logging stub short-circuited in POSIX sh and runnable by Python on Windows."""
+    return posix_exit_stub(
+        exit_code=exit_code,
+        exit_env=exit_env,
+        stdout=stdout,
+        stderr=stderr,
+        log_env=log_env,
     )
-    if sleep_s:
-        lines.append(f"        time.sleep({float(sleep_s)!r})")
-    if log_env:
-        lines.extend(
-            [
-                f"        with open(os.environ[{log_env!r}], 'a', encoding='utf-8') as h:",
-                f"            h.write({log_line!r} + '\\n')",
-            ]
-        )
-    lines.append(f"        rc = {int(rc)}")
-    if rc_env:
-        lines.append(f"        rc = int(os.environ.get({rc_env!r}, str(rc)) or str(rc))")
-    if fail_env:
-        lines.extend(
-            [
-                f"        if os.environ.get({fail_env!r}) == {fail_value!r}:",
-                "            rc = 1",
-            ]
-        )
-    lines.extend(
-        [
-            "        if rc != 0:",
-            f"            self.fail({fail_message!r})",
-            "        self.assertTrue(True)",
-        ]
-    )
-    return "\n".join(lines) + "\n"
 
 
 def python3_noop_shim_script() -> str:
-    """Return a POSIX sh wrapper that short-circuits marked test stubs and discovery."""
+    """Return a POSIX sh wrapper that short-circuits marked test stubs and stub discovery."""
+    py_exec = str(sys.executable).replace("\\", "/")
     return (
         "#!/bin/sh\n"
-        "_is_valid_ident() {\n"
-        '  case "$1" in\n'
-        '    ""|[0-9]*|*[!A-Za-z0-9_]*) return 1 ;;\n'
-        "  esac\n"
-        "  return 0\n"
-        "}\n"
-        "_is_uint() {\n"
-        '  case "$1" in\n'
-        '    ""|*[!0-9]*) return 1 ;;\n'
-        "  esac\n"
-        "  return 0\n"
-        "}\n"
-        "_is_sleep_val() {\n"
-        '  case "$1" in\n'
-        '    ""|.|*[!0-9.]*|*.*.*) return 1 ;;\n'
-        "  esac\n"
-        "  return 0\n"
-        "}\n"
-        "_get_env() {\n"
-        '  _is_valid_ident "$1" || return 1\n'
-        '  eval "_env_val=\\${$1-}"\n'
-        "  return 0\n"
-        "}\n"
         "_is_noop_stub_file() {\n"
         '  [ -f "$1" ] || return 1\n'
         '  _line=""\n'
@@ -276,133 +175,156 @@ def python3_noop_shim_script() -> str:
         '  } < "$1" 2>/dev/null || return 1\n'
         "  return 0\n"
         "}\n"
-        "_parse_posix_stub_file() {\n"
-        '  [ -f "$1" ] && [ -r "$1" ] || return 1\n'
-        '  _p_log_args_env="" _p_log_index_env="" _p_log_index_prefix=""\n'
-        '  _p_log_env="" _p_log_line="" _p_log_json_line=""\n'
-        '  _p_stdout="" _p_json_stdout="" _p_stderr_on_fail=""\n'
-        '  _p_sleep="" _p_rc="0" _p_rc_env=""\n'
-        '  _p_fail_env="" _p_fail_value="" _p_fail_json_value="" _p_fail_rc="1"\n'
-        '  _found_end=0\n'
-        '  _line=""\n'
-        '  exec 3< "$1" || return 1\n'
-        "  if ! IFS= read -r _line <&3; then\n"
-        "    exec 3<&-\n"
-        "    return 1\n"
-        "  fi\n"
-        f'  if [ "$_line" != "{POSIX_STUB_MARKER}" ]; then\n'
-        "    exec 3<&-\n"
-        "    return 1\n"
-        "  fi\n"
-        "  while IFS= read -r _line <&3; do\n"
-        f'    if [ "$_line" = "{POSIX_STUB_END_MARKER}" ]; then\n'
-        "      _found_end=1\n"
-        "      break\n"
-        "    fi\n"
-        '    case "$_line" in\n'
-        '      "# @log_args_env="*) _p_log_args_env=${_line#"# @log_args_env="}; _is_valid_ident "$_p_log_args_env" || { exec 3<&-; return 1; } ;;\n'
-        '      "# @log_index_env="*) _p_log_index_env=${_line#"# @log_index_env="}; _is_valid_ident "$_p_log_index_env" || { exec 3<&-; return 1; } ;;\n'
-        '      "# @log_index_prefix="*) _p_log_index_prefix=${_line#"# @log_index_prefix="} ;;\n'
-        '      "# @log_env="*) _p_log_env=${_line#"# @log_env="}; _is_valid_ident "$_p_log_env" || { exec 3<&-; return 1; } ;;\n'
-        '      "# @log_line="*) _p_log_line=${_line#"# @log_line="} ;;\n'
-        '      "# @log_json_line="*) _p_log_json_line=${_line#"# @log_json_line="} ;;\n'
-        '      "# @stdout="*) _p_stdout=${_line#"# @stdout="} ;;\n'
-        '      "# @json_stdout="*) _p_json_stdout=${_line#"# @json_stdout="} ;;\n'
-        '      "# @stderr_on_fail="*) _p_stderr_on_fail=${_line#"# @stderr_on_fail="} ;;\n'
-        '      "# @sleep="*) _p_sleep=${_line#"# @sleep="}; _is_sleep_val "$_p_sleep" || { exec 3<&-; return 1; } ;;\n'
-        '      "# @rc="*) _p_rc=${_line#"# @rc="}; _is_uint "$_p_rc" || { exec 3<&-; return 1; } ;;\n'
-        '      "# @rc_env="*) _p_rc_env=${_line#"# @rc_env="}; _is_valid_ident "$_p_rc_env" || { exec 3<&-; return 1; } ;;\n'
-        '      "# @fail_env="*) _p_fail_env=${_line#"# @fail_env="}; _is_valid_ident "$_p_fail_env" || { exec 3<&-; return 1; } ;;\n'
-        '      "# @fail_value="*) _p_fail_value=${_line#"# @fail_value="} ;;\n'
-        '      "# @fail_json_value="*) _p_fail_json_value=${_line#"# @fail_json_value="} ;;\n'
-        '      "# @fail_rc="*) _p_fail_rc=${_line#"# @fail_rc="}; _is_uint "$_p_fail_rc" || { exec 3<&-; return 1; } ;;\n'
-        "      *) exec 3<&-; return 1 ;;\n"
-        "    esac\n"
-        "  done\n"
-        "  exec 3<&-\n"
-        '  [ "$_found_end" -eq 1 ] || return 1\n'
+        "_is_noop_unittest_fail_stub_file() {\n"
+        '  [ -f "$1" ] || return 1\n'
+        '  _l1="" _l2="" _l3="" _l4="" _l5="" _extra=""\n'
+        "  {\n"
+        "    IFS= read -r _l1 || return 1\n"
+        f'    [ "$_l1" = "{NOOP_UNITTEST_FAIL_STUB_MARKER}" ] || return 1\n'
+        "    IFS= read -r _l2 || return 1\n"
+        '    [ "$_l2" = "import unittest" ] || return 1\n'
+        "    IFS= read -r _l3 || return 1\n"
+        '    [ "$_l3" = "class NoopStubFailTest(unittest.TestCase):" ] || return 1\n'
+        "    IFS= read -r _l4 || return 1\n"
+        '    [ "$_l4" = "    def test_fail(self):" ] || return 1\n'
+        "    IFS= read -r _l5 || return 1\n"
+        '    [ "$_l5" = "        self.assertTrue(False)" ] || return 1\n'
+        '    while IFS= read -r _extra || [ -n "$_extra" ]; do\n'
+        '      [ -z "$_extra" ] || return 1\n'
+        "    done\n"
+        '  } < "$1" 2>/dev/null || return 1\n'
         "  return 0\n"
         "}\n"
-        "_run_posix_stub_file() {\n"
-        '  _stub_file="$1"\n'
-        "  shift\n"
-        '  _parse_posix_stub_file "$_stub_file" || return 1\n'
-        "  _has_json=0\n"
-        '  for _arg in "$@"; do\n'
-        '    [ "$_arg" = "--json" ] && _has_json=1\n'
-        "  done\n"
-        '  if [ -n "$_p_log_args_env" ]; then\n'
-        '    _get_env "$_p_log_args_env" || return 1\n'
-        '    [ -n "$_env_val" ] || return 1\n'
-        '    _args_log_path="$_env_val"\n'
-        '    _json_out="["\n'
-        "    _first=1\n"
-        '    for _arg in "$@"; do\n'
-        '      case "$_arg" in\n'
-        '        *\\"*|*\\\\*|*"\n"*) return 1 ;;\n'
-        "      esac\n"
-        '      if [ "$_first" -eq 1 ]; then\n'
-        '        _json_out="${_json_out}\\"${_arg}\\""\n'
-        "        _first=0\n"
-        "      else\n"
-        '        _json_out="${_json_out}, \\"${_arg}\\""\n'
-        "      fi\n"
-        "    done\n"
-        '    _json_out="${_json_out}]"\n'
-        '    printf \'%s\\n\' "$_json_out" >> "$_args_log_path"\n'
-        "  fi\n"
-        '  if [ -n "$_p_sleep" ]; then\n'
-        '    sleep "$_p_sleep"\n'
-        "  fi\n"
-        '  if [ -n "$_p_log_index_env" ]; then\n'
-        '    _get_env "$_p_log_index_env" || return 1\n'
-        '    if [ -n "$_env_val" ]; then\n'
-        '      printf \'%s%s\\n\' "$_p_log_index_prefix" "${GIT_INDEX_FILE:-}" >> "$_env_val"\n'
-        "    fi\n"
-        "  fi\n"
-        '  if [ -n "$_p_log_env" ]; then\n'
-        '    _get_env "$_p_log_env" || return 1\n'
-        '    [ -n "$_env_val" ] || return 1\n'
-        '    _log_text="$_p_log_line"\n'
-        '    if [ "$_has_json" -eq 1 ] && [ -n "$_p_log_json_line" ]; then\n'
-        '      _log_text="$_p_log_json_line"\n'
-        "    fi\n"
-        '    printf \'%s\\n\' "$_log_text" >> "$_env_val"\n'
-        "  fi\n"
-        '  if [ -n "$_p_stdout" ]; then\n'
-        '    printf \'%s\\n\' "$_p_stdout"\n'
-        "  fi\n"
-        '  _posix_stub_rc="$_p_rc"\n'
-        '  if [ -n "$_p_rc_env" ]; then\n'
-        '    _get_env "$_p_rc_env" || return 1\n'
-        '    if [ -n "$_env_val" ]; then\n'
-        '      _is_uint "$_env_val" || return 1\n'
-        '      _posix_stub_rc="$_env_val"\n'
-        "    fi\n"
-        "  fi\n"
-        '  if [ -n "$_p_fail_env" ]; then\n'
-        '    _get_env "$_p_fail_env" || return 1\n'
-        '    _fail_key="$_p_fail_value"\n'
-        '    if [ "$_has_json" -eq 1 ] && [ -n "$_p_fail_json_value" ]; then\n'
-        '      _fail_key="$_p_fail_json_value"\n'
-        "    fi\n"
-        '    if [ -n "$_fail_key" ] && [ "$_env_val" = "$_fail_key" ]; then\n'
-        '      _posix_stub_rc="$_p_fail_rc"\n'
-        "    fi\n"
-        "  fi\n"
-        '  if [ "$_posix_stub_rc" -ne 0 ]; then\n'
-        '    if [ -n "$_p_stderr_on_fail" ]; then\n'
-        '      printf \'%s\\n\' "$_p_stderr_on_fail" >&2\n'
-        "    fi\n"
-        '  elif [ "$_has_json" -eq 1 ] && [ -n "$_p_json_stdout" ]; then\n'
-        '    printf \'%s\\n\' "$_p_json_stdout"\n'
-        "  fi\n"
+        "_is_valid_ident() {\n"
+        '  case "$1" in\n'
+        '    ""|[0-9]*|*[!A-Za-z0-9_]*) return 1 ;;\n'
+        "  esac\n"
         "  return 0\n"
+        "}\n"
+        "_is_uint() {\n"
+        '  case "$1" in\n'
+        '    ""|*[!0-9]*) return 1 ;;\n'
+        "  esac\n"
+        "  return 0\n"
+        "}\n"
+        "_is_sleep_num() {\n"
+        '  case "$1" in\n'
+        '    ""|.*|*.|*.*.*|*[!0-9.]*) return 1 ;;\n'
+        "  esac\n"
+        "  return 0\n"
+        "}\n"
+        "_json_array_line() {\n"
+        '  _out="["\n'
+        "  _first=1\n"
+        '  for _arg in "$@"; do\n'
+        '    if [ "$_first" -eq 1 ]; then\n'
+        "      _first=0\n"
+        "    else\n"
+        '      _out="${_out}, "\n'
+        "    fi\n"
+        '    case "$_arg" in\n'
+        '      *\\\\*|*\\"*)\n'
+        '        _esc="$(printf \'%s\' "$_arg" | sed \'s/\\\\/\\\\\\\\/g; s/"/\\\\"/g\')"\n'
+        "        ;;\n"
+        "      *)\n"
+        '        _esc="$_arg"\n'
+        "        ;;\n"
+        "    esac\n"
+        '    _out="${_out}\\"${_esc}\\""\n'
+        "  done\n"
+        "  printf '%s]\\n' \"$_out\"\n"
+        "}\n"
+        "_maybe_run_posix_shim_stub() {\n"
+        '  _script="$1"\n'
+        '  [ -f "$_script" ] || return 1\n'
+        "  shift\n"
+        '  _log_env="" _exit_code="0" _exit_env="" _stdout="" _stderr="" _sleep="" _lv_log="" _lv_prefix="" _lv_var="" _ok=0\n'
+        '  while IFS= read -r _line || [ -n "$_line" ]; do\n'
+        '    if [ "$_ok" -eq 0 ]; then\n'
+        f'      [ "$_line" = "{POSIX_SHIM_STUB_MARKER}" ] || return 1\n'
+        "      _ok=1\n"
+        "      continue\n"
+        "    fi\n"
+        '    case "$_line" in\n'
+        '      "# sleep: "*)\n'
+        '        _sleep="${_line#\\# sleep: }"\n'
+        '        _is_sleep_num "$_sleep" || return 1\n'
+        "        ;;\n"
+        '      "# log-env: "*)\n'
+        '        _log_env="${_line#\\# log-env: }"\n'
+        '        _is_valid_ident "$_log_env" || return 1\n'
+        "        ;;\n"
+        '      "# log-var: "*)\n'
+        '        _lv_rest="${_line#\\# log-var: }"\n'
+        '        _lv_log="${_lv_rest%% *}"\n'
+        '        _lv_tail="${_lv_rest#*"$_lv_log"}"\n'
+        '        case "$_lv_tail" in " "*) _lv_tail="${_lv_tail# }" ;; *) return 1 ;; esac\n'
+        '        _lv_prefix="${_lv_tail%% *}"\n'
+        '        _lv_var="${_lv_tail#*"$_lv_prefix"}"\n'
+        '        case "$_lv_var" in " "*) _lv_var="${_lv_var# }" ;; *) return 1 ;; esac\n'
+        '        case "$_lv_var" in *" "*) return 1 ;; esac\n'
+        '        _is_valid_ident "$_lv_log" && _is_valid_ident "$_lv_prefix" && _is_valid_ident "$_lv_var" || return 1\n'
+        "        ;;\n"
+        '      "# exit-code: "*)\n'
+        '        _exit_code="${_line#\\# exit-code: }"\n'
+        '        _is_uint "$_exit_code" || return 1\n'
+        "        ;;\n"
+        '      "# exit-env: "*)\n'
+        '        _exit_env="${_line#\\# exit-env: }"\n'
+        '        _is_valid_ident "$_exit_env" || return 1\n'
+        "        ;;\n"
+        '      "# stdout: "*)\n'
+        '        _stdout="${_line#\\# stdout: }"\n'
+        "        ;;\n"
+        '      "# stderr: "*)\n'
+        '        _stderr="${_line#\\# stderr: }"\n'
+        "        ;;\n"
+        '      "# "*)\n'
+        "        return 1\n"
+        "        ;;\n"
+        "      *)\n"
+        "        break\n"
+        "        ;;\n"
+        "    esac\n"
+        '  done < "$_script" 2>/dev/null || return 1\n'
+        '  [ "$_ok" -eq 1 ] || return 1\n'
+        '  _rc="$_exit_code"\n'
+        '  if [ -n "$_exit_env" ]; then\n'
+        '    eval "_env_rc=\\"\\${${_exit_env}:-}\\""\n'
+        '    if [ -n "$_env_rc" ]; then\n'
+        '      _is_uint "$_env_rc" || return 1\n'
+        '      _rc="$_env_rc"\n'
+        "    fi\n"
+        "  fi\n"
+        '  if [ -n "$_sleep" ]; then\n'
+        '    sleep "$_sleep"\n'
+        "  fi\n"
+        '  if [ -n "$_log_env" ]; then\n'
+        '    eval "_log_path=\\"\\${${_log_env}:-}\\""\n'
+        '    if [ -n "$_log_path" ]; then\n'
+        '      _json_array_line "$@" >> "$_log_path"\n'
+        "    fi\n"
+        "  fi\n"
+        '  if [ -n "$_lv_log" ]; then\n'
+        '    eval "_lv_path=\\"\\${${_lv_log}:-}\\""\n'
+        '    if [ -n "$_lv_path" ]; then\n'
+        '      eval "_lv_val=\\"\\${${_lv_var}:-}\\""\n'
+        "      printf '%s:%s\\n' \"$_lv_prefix\" \"$_lv_val\" >> \"$_lv_path\"\n"
+        "    fi\n"
+        "  fi\n"
+        '  if [ -n "$_stdout" ]; then\n'
+        "    printf '%s\\n' \"$_stdout\"\n"
+        "  fi\n"
+        '  if [ -n "$_stderr" ]; then\n'
+        "    printf '%s\\n' \"$_stderr\" >&2\n"
+        "  fi\n"
+        '  exit "$_rc"\n'
         "}\n"
         "_maybe_noop_discover() {\n"
         "  shift 3\n"
         '  _dir=""\n'
         '  _pattern="test*.py"\n'
+        "  _discover_rc=0\n"
         '  while [ "$#" -gt 0 ]; do\n'
         '    case "$1" in\n'
         "      -s)\n"
@@ -436,37 +358,25 @@ def python3_noop_shim_script() -> str:
         '    case "$_base" in\n'
         "      $_pattern)\n"
         "        _matched=1\n"
-        '        if ! _is_noop_unittest_stub_file "$_entry" && ! _parse_posix_stub_file "$_entry"; then\n'
+        '        if _is_noop_unittest_stub_file "$_entry"; then\n'
+        "          :\n"
+        '        elif _is_noop_unittest_fail_stub_file "$_entry"; then\n'
+        "          _discover_rc=1\n"
+        "        else\n"
         "          return 1\n"
         "        fi\n"
         "        ;;\n"
         "    esac\n"
         "  done\n"
         '  [ "$_matched" -eq 1 ] || return 1\n'
-        "  _discover_rc=0\n"
-        '  for _entry in "$_dir"/*; do\n'
-        '    [ -e "$_entry" ] || continue\n'
-        '    _base="${_entry##*/}"\n'
-        '    case "$_base" in\n'
-        "      $_pattern)\n"
-        '        if _parse_posix_stub_file "$_entry"; then\n'
-        '          _run_posix_stub_file "$_entry" || return 1\n'
-        '          if [ "$_posix_stub_rc" -ne 0 ]; then\n'
-        '            _discover_rc="$_posix_stub_rc"\n'
-        "          fi\n"
-        "        fi\n"
-        "        ;;\n"
-        "    esac\n"
-        "  done\n"
         "  return 0\n"
         "}\n"
         'if [ "${1:-}" = "-m" ] && [ "${2:-}" = "unittest" ] && [ "${3:-}" = "discover" ]; then\n'
         '  if _maybe_noop_discover "$@"; then\n'
+        '    if [ "$_discover_rc" -ne 0 ]; then\n'
+        "      printf 'FAIL: test_fail (NoopStubFailTest)\\n' >&2\n"
+        "    fi\n"
         '    exit "$_discover_rc"\n'
-        "  fi\n"
-        'elif [ "$#" -eq 3 ] && [ "${1:-}" = "-m" ] && [ "${2:-}" = "unittest" ]; then\n'
-        '  if _run_posix_stub_file "$3"; then\n'
-        '    exit "$_posix_stub_rc"\n'
         "  fi\n"
         "else\n"
         '  case "${1:-}" in\n'
@@ -475,11 +385,9 @@ def python3_noop_shim_script() -> str:
         '      if _is_noop_stub_file "$1"; then\n'
         "        exit 0\n"
         "      fi\n"
-        '      if _run_posix_stub_file "$@"; then\n'
-        '        exit "$_posix_stub_rc"\n'
-        "      fi\n"
+        '      _maybe_run_posix_shim_stub "$@"\n'
         "      ;;\n"
         "  esac\n"
         "fi\n"
-        f'exec "{_shell_path(sys.executable)}" "$@"\n'
+        f'exec "{py_exec}" "$@"\n'
     )

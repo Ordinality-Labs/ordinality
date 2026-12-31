@@ -911,7 +911,6 @@ if [ "$run_ord_tui" = "true" ] && [ -f "sidecars/ord-tui/Cargo.toml" ]; then
 fi
 
 run_staged_rustfmt() {
-    [ -f "$repo_root/scripts/staged_rustfmt.py" ] || return 2
     "$1" "$repo_root/scripts/staged_rustfmt.py"
 }
 

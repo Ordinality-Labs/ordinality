@@ -13,9 +13,10 @@ try:
         _wait_for_pids_dead,
     )
     from scripts.automation.githooks_test_support import (
+        NOOP_UNITTEST_FAIL_STUB,
+        NOOP_UNITTEST_STUB,
         git,
-        posix_guard_stub,
-        posix_unittest_stub,
+        posix_exit_stub,
         shell_path,
         write_executable,
         write_text,
@@ -29,9 +30,10 @@ except ModuleNotFoundError:
         _wait_for_pids_dead,
     )
     from githooks_test_support import (
+        NOOP_UNITTEST_FAIL_STUB,
+        NOOP_UNITTEST_STUB,
         git,
-        posix_guard_stub,
-        posix_unittest_stub,
+        posix_exit_stub,
         shell_path,
         write_executable,
         write_text,
@@ -74,11 +76,11 @@ class ParallelPreCommitHooksMixin:
         # exact exit code propagation, and temp-dir cleanup.
         write_text(
             self.repo / "scripts" / "privacy-guard.py",
-            posix_guard_stub(sleep_s="0.05", log_index_env="HOOK_TEST_INDEX_LOG", log_index_prefix="privacy:", stdout="privacy-stdout", rc_env="HOOK_TEST_PRIVACY_RC", stderr_on_fail="privacy-stderr-fail"),
+            posix_exit_stub(exit_env="HOOK_TEST_PRIVACY_RC", stdout="privacy-stdout", stderr="privacy-stderr-fail", sleep_seconds="0.05", log_env_var=("HOOK_TEST_INDEX_LOG", "privacy", "GIT_INDEX_FILE")),
         )
         write_text(
             self.repo / "scripts" / "naming-guard.py",
-            posix_guard_stub(log_index_env="HOOK_TEST_INDEX_LOG", log_index_prefix="naming:", stdout="naming-stdout", rc_env="HOOK_TEST_NAMING_RC", stderr_on_fail="naming-stderr-fail"),
+            posix_exit_stub(exit_env="HOOK_TEST_NAMING_RC", stdout="naming-stdout", stderr="naming-stderr-fail", log_env_var=("HOOK_TEST_INDEX_LOG", "naming", "GIT_INDEX_FILE")),
         )
 
         alt_index = self.tmp_root / "concurrent.index"
@@ -165,19 +167,19 @@ class ParallelPreCommitHooksMixin:
             f"name: sample-multi\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{PINNED_SHA}\n",
         )
         write_text(
-            self.repo / "scripts" / "automation" / "test_sample.py",
-            "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(2 + 2, 4)\n",
+            self.repo / "scripts" / "automation" / "test_parallel_sample.py",
+            NOOP_UNITTEST_STUB,
         )
         write_text(
-            self.repo / "scripts" / "m8_lab" / "test_sample.py",
-            posix_unittest_stub(rc_env="HOOK_TEST_M8_LAB_RC", fail_message="m8 lab stub broken"),
+            self.repo / "scripts" / "m8_lab" / "test_parallel_sample.py",
+            NOOP_UNITTEST_STUB,
         )
         git(
             self.repo,
             "add",
             ".github/workflows/sample.yml",
-            "scripts/automation/test_sample.py",
-            "scripts/m8_lab/test_sample.py",
+            "scripts/automation/test_parallel_sample.py",
+            "scripts/m8_lab/test_parallel_sample.py",
         )
 
         passed = self.run_hook(".githooks/pre-commit", env)
@@ -191,7 +193,12 @@ class ParallelPreCommitHooksMixin:
         self.assertFalse(cargo_log.exists())
 
         # Break m8_lab while action_pins and automation remain green -> fails reliably.
-        failed = self.run_hook(".githooks/pre-commit", {**env, "HOOK_TEST_M8_LAB_RC": "1"})
+        write_text(
+            self.repo / "scripts" / "m8_lab" / "test_parallel_sample.py",
+            NOOP_UNITTEST_FAIL_STUB,
+        )
+        git(self.repo, "add", "scripts/m8_lab/test_parallel_sample.py")
+        failed = self.run_hook(".githooks/pre-commit", env)
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn("==> [pre-commit] GitHub Actions SHA pinning", failed.stdout)
         self.assertIn("==> [pre-commit] automation unit tests", failed.stdout)
@@ -250,7 +257,7 @@ class ParallelPreCommitHooksMixin:
 
         write_text(
             self.repo / "scripts" / "privacy-guard.py",
-            posix_guard_stub(rc=11, stderr_on_fail="privacy-hygiene-violation"),
+            posix_exit_stub(exit_code=11, stderr="privacy-hygiene-violation"),
         )
         write_text(self.repo / "scripts" / "automation" / "run_tests.py", SLOW_CHILD_AUTOMATION_STUB)
         write_text(
@@ -379,11 +386,11 @@ class ParallelPrePushHooksMixin:
 
         write_text(
             self.repo / "scripts" / "privacy-guard.py",
-            posix_guard_stub(sleep_s="0.05", stdout="privacy-push-stdout", rc_env="HOOK_TEST_PRIVACY_RC", stderr_on_fail="privacy-push-stderr-fail"),
+            posix_exit_stub(exit_env="HOOK_TEST_PRIVACY_RC", stdout="privacy-push-stdout", stderr="privacy-push-stderr-fail", sleep_seconds="0.05"),
         )
         write_text(
             self.repo / "scripts" / "naming-guard.py",
-            posix_guard_stub(stdout="naming-push-stdout", rc_env="HOOK_TEST_NAMING_RC", stderr_on_fail="naming-push-stderr-fail"),
+            posix_exit_stub(exit_env="HOOK_TEST_NAMING_RC", stdout="naming-push-stdout", stderr="naming-push-stderr-fail"),
         )
         git(self.repo, "add", "scripts/privacy-guard.py", "scripts/naming-guard.py")
         git(self.repo, "commit", "-m", "stub hygiene guards for pre-push")
@@ -458,15 +465,20 @@ class ParallelPrePushHooksMixin:
         # Stub the 3 docs_static checks so we can verify deterministic flush order and failure propagation.
         write_text(
             self.repo / "scripts" / "test_doc_honesty.py",
-            posix_unittest_stub(sleep_s="0.05", fail_env="HOOK_FAIL_STEP", fail_value="doc_honesty", fail_message="synthetic doc honesty failure"),
+            NOOP_UNITTEST_STUB,
         )
         write_text(
             self.repo / "scripts" / "check-cli-docs-coverage.py",
-            posix_guard_stub(stdout="cli-docs-ok", fail_env="HOOK_FAIL_STEP", fail_value="cli_docs", fail_rc=3, stderr_on_fail="synthetic cli docs failure"),
+            posix_exit_stub(
+                exit_code=0,
+                exit_env="HOOK_FAIL_CLI_DOCS_RC",
+                stdout="cli-docs-ok",
+                stderr="synthetic cli docs failure",
+            ),
         )
         write_text(
             self.repo / "docs" / "prototypes" / "prototype_audit.py",
-            posix_guard_stub(stdout="prototype-audit-ok", fail_env="HOOK_FAIL_STEP", fail_value="prototype_audit", fail_rc=4, stderr_on_fail="synthetic prototype audit failure"),
+            posix_exit_stub(exit_code=0, stdout="prototype-audit-ok"),
         )
         git(
             self.repo,
@@ -521,7 +533,7 @@ class ParallelPrePushHooksMixin:
 
         # Fail one docs_static check -> exact exit code propagated, all steps flushed, temp cleaned.
         fail_env = env.copy()
-        fail_env["HOOK_FAIL_STEP"] = "cli_docs"
+        fail_env["HOOK_FAIL_CLI_DOCS_RC"] = "3"
         failed = self.run_hook(".githooks/pre-push", fail_env, stdin_text, "origin")
         self.assertEqual(failed.returncode, 3, failed.stdout + failed.stderr)
         for h in headers:
@@ -693,7 +705,7 @@ class ParallelPrePushHooksMixin:
 
         write_text(
             self.repo / "scripts" / "privacy-guard.py",
-            posix_guard_stub(rc=12, stderr_on_fail="privacy-push-hygiene-violation"),
+            posix_exit_stub(exit_code=12, stderr="privacy-push-hygiene-violation"),
         )
         write_text(self.repo / "scripts" / "automation" / "run_tests.py", SLOW_CHILD_AUTOMATION_STUB)
         git(self.repo, "add", "scripts/privacy-guard.py", "scripts/automation/run_tests.py")

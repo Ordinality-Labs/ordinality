@@ -66,7 +66,7 @@ class GitHooksGuardsTest(GitHooksTestBase):
         old_sha = git(self.repo, "rev-parse", "HEAD")
         (self.repo / "docs").mkdir()
         git(self.repo, "mv", "crates/pqvcs-kernel/src/lib.rs", "docs/lib.md")
-        self.copy_hook_support()
+        self.copy_hook_support(real_staged_rustfmt=True)
 
         bin_dir = self.make_cargo_stubs()
         cargo_log = self.tmp_root / "cargo.log"
@@ -513,7 +513,7 @@ class GitHooksGuardsTest(GitHooksTestBase):
                 self.assertFalse(check_log.exists())
 
     def test_pre_commit_scopes_empty_diffs_and_detached_head_docs(self):
-        self.init_hook_repo(cargo_env_fails=True, real_privacy_guard=True)
+        self.init_hook_repo(cargo_env_fails=True)
         bin_dir = self.make_cargo_stubs()
         cargo_log = self.tmp_root / "cargo.log"
         env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log)
@@ -549,6 +549,7 @@ class GitHooksGuardsTest(GitHooksTestBase):
         assert_scoped_commit("-m", "detached docs update")
 
         # Privacy violations in detached HEAD docs edits are still blocked before early exit.
+        self.install_real_privacy_guard()
         write_text(self.repo / "docs" / "guide.md", f"detached leak: {BAD_LINUX_HOME}\n")
         git(self.repo, "add", "docs/guide.md")
         detached_bad = self.run_hook(".githooks/pre-commit", env)

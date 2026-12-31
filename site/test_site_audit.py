@@ -66,6 +66,60 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any("not found in docs/SUMMARY.md" in e for e in errors), errors)
             self.assertTrue(any("targets missing file docs/does-not-exist.md" in e for e in errors), errors)
 
+    def test_accepts_wrapped_dir_label_and_rejects_unwrapped_inline_code_in_docs_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, summary_copy = self._copy_site(tmp)
+            self.assertEqual(site_audit.audit_docs_links(site_copy, summary_copy), [])
+
+            docs_html = site_copy / "docs.html"
+            text = docs_html.read_text(encoding="utf-8")
+            unwrapped = text.replace(
+                '<span class="dir-label">Interactive TUI (<code>ord-tui</code>)</span>',
+                "Interactive TUI (<code>ord-tui</code>)",
+                1,
+            )
+            self.assertNotEqual(text, unwrapped)
+            docs_html.write_text(unwrapped, encoding="utf-8")
+
+            errors = site_audit.audit_docs_links(site_copy, summary_copy)
+            self.assertTrue(any("contains direct <code> child" in e for e in errors), errors)
+
+    def test_rejects_directory_arrow_missing_flex_shrink_and_unscoped_span(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site.css"
+            text = css.read_text(encoding="utf-8")
+
+            missing_shrink = text.replace(
+                '.directory li a > span[aria-hidden="true"] { color: var(--cobalt); font-size: var(--text-xl); flex-shrink: 0 }',
+                '.directory li a > span[aria-hidden="true"] { color: var(--cobalt); font-size: var(--text-xl) }',
+                1,
+            )
+            self.assertNotEqual(text, missing_shrink)
+            css.write_text(missing_shrink, encoding="utf-8")
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(
+                any('.directory li a > span[aria-hidden="true"] must set flex-shrink: 0' in e for e in errors),
+                errors,
+            )
+
+            unscoped = text.replace(
+                '.directory li a > span[aria-hidden="true"] { color: var(--cobalt); font-size: var(--text-xl); flex-shrink: 0 }',
+                ".directory li a span { color: var(--cobalt); font-size: var(--text-xl) }",
+                1,
+            )
+            self.assertNotEqual(text, unscoped)
+            css.write_text(unscoped, encoding="utf-8")
+            unscoped_errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(
+                any("must be scoped to .directory li a > span" in e for e in unscoped_errors),
+                unscoped_errors,
+            )
+            self.assertTrue(
+                any('missing scoped .directory li a > span[aria-hidden="true"]' in e for e in unscoped_errors),
+                unscoped_errors,
+            )
+
     def test_rejects_broken_relative_html_link_inside_linked_docs_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, summary_copy = self._copy_site(tmp)
@@ -239,6 +293,27 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any("narrow th:first-child percentage width" in e for e in errors), errors)
             self.assertTrue(any("stack .availability table rows with display: block" in e for e in errors), errors)
 
+    def test_rejects_missing_availability_table_link_styles(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site.css"
+            text = css.read_text(encoding="utf-8")
+            updated = (
+                text.replace(
+                    ".availability td a { color: var(--cobalt); text-decoration: underline; text-underline-offset: .2em }\n",
+                    "",
+                    1,
+                )
+                .replace(".availability td a:hover { color: var(--cobalt-hover) }\n", "", 1)
+                .replace(".availability td a code { color: inherit }\n", "", 1)
+            )
+            self.assertNotEqual(text, updated)
+            css.write_text(updated, encoding="utf-8")
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(any("missing .availability td a rule" in e for e in errors), errors)
+            self.assertTrue(any("missing .availability td a:hover rule" in e for e in errors), errors)
+            self.assertTrue(any("missing .availability td a code rule" in e for e in errors), errors)
+
     def test_rejects_unwrapped_switch_control(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
@@ -381,6 +456,48 @@ class SiteAuditTests(unittest.TestCase):
             errors = site_audit.audit_tablist_aria(site_copy)
             self.assertTrue(any('aria-controls="missing-panel"' in e for e in errors), errors)
             self.assertTrue(any('aria-labelledby="missing-tab"' in e for e in errors), errors)
+
+    def _copy_site_with_prototypes(self, tmp: str) -> Path:
+        site_copy, _ = self._copy_site(tmp)
+        proto_copy = Path(tmp) / "docs" / "prototypes"
+        shutil.copytree(
+            site_audit.REPO_ROOT / "docs" / "prototypes",
+            proto_copy,
+            dirs_exist_ok=True,
+            ignore=shutil.ignore_patterns("__pycache__", "*.py", "*.pyc"),
+        )
+        return site_copy
+
+    def test_rejects_packaged_html_route_missing_from_sitemap(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy = self._copy_site_with_prototypes(tmp)
+            build_mjs = site_copy / "build.mjs"
+            text = build_mjs.read_text(encoding="utf-8")
+            build_mjs.write_text(
+                text.replace(
+                    "addText('/robots.txt',",
+                    "addText('/unmapped/', 'text/html', '<!doctype html><title>Unmapped</title>');\naddText('/robots.txt',",
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_build_and_worker(site_copy)
+            self.assertTrue(
+                any("packaged HTTP 200 HTML route missing from /sitemap.xml: /unmapped/" in e for e in errors),
+                errors,
+            )
+
+    def test_rejects_missing_workbench_legacy_redirect(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy = self._copy_site_with_prototypes(tmp)
+            handler_mjs = site_copy / "handler.mjs"
+            text = handler_mjs.read_text(encoding="utf-8")
+            handler_mjs.write_text(
+                text.replace("  '/workbench/TryIt.html': '/try/'\n", ""),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_build_and_worker(site_copy)
+            self.assertTrue(any("GET /workbench/TryIt.html: expected 308 -> /try/" in e for e in errors), errors)
 
     def test_rejects_worker_bundle_exceeding_size_budget(self) -> None:
         errors = site_audit.audit_build_and_worker(site_audit.SITE_DIR, max_bundle_bytes=1024)
@@ -868,12 +985,7 @@ class SiteAuditTests(unittest.TestCase):
 
     def test_rejects_404_missing_noindex_and_leaked_seo_tags(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            site_copy, _ = self._copy_site(tmp)
-            proto_src = site_audit.REPO_ROOT / "docs" / "prototypes"
-            proto_dst = Path(tmp) / "docs" / "prototypes"
-            for asset in proto_src.iterdir():
-                if asset.suffix in {".html", ".css", ".js"}:
-                    shutil.copy2(asset, proto_dst / asset.name)
+            site_copy = self._copy_site_with_prototypes(tmp)
             handler = site_copy / "handler.mjs"
             handler.write_text(
                 handler.read_text(encoding="utf-8").replace(

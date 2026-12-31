@@ -14,12 +14,12 @@ from pathlib import Path
 try:
     from scripts.automation.githooks_posix_shim import (
         NOOP_STUB_MARKER,
+        NOOP_UNITTEST_FAIL_STUB,
+        NOOP_UNITTEST_FAIL_STUB_MARKER,
         NOOP_UNITTEST_STUB,
-        POSIX_STUB_END_MARKER,
-        POSIX_STUB_MARKER,
+        POSIX_SHIM_STUB_MARKER,
         posix_arg_log_stub,
-        posix_guard_stub,
-        posix_unittest_stub,
+        posix_exit_stub,
         python3_noop_shim_script,
     )
     from scripts.automation.harness_helpers import (
@@ -30,12 +30,12 @@ try:
 except ModuleNotFoundError:
     from githooks_posix_shim import (
         NOOP_STUB_MARKER,
+        NOOP_UNITTEST_FAIL_STUB,
+        NOOP_UNITTEST_FAIL_STUB_MARKER,
         NOOP_UNITTEST_STUB,
-        POSIX_STUB_END_MARKER,
-        POSIX_STUB_MARKER,
+        POSIX_SHIM_STUB_MARKER,
         posix_arg_log_stub,
-        posix_guard_stub,
-        posix_unittest_stub,
+        posix_exit_stub,
         python3_noop_shim_script,
     )
     from harness_helpers import (
@@ -182,6 +182,7 @@ def copy_hook_support_into(
     real_action_pins: bool = False,
     real_automation_runner: bool = False,
     real_m8_lab: bool = False,
+    real_staged_rustfmt: bool = False,
 ) -> None:
     for relative in (
         ".githooks/pre-commit",
@@ -189,7 +190,6 @@ def copy_hook_support_into(
         "scripts/ci-scope.sh", "scripts/ci_scope_lock_diff.py",
         "scripts/ci_scope_workflow_diff.py", "scripts/ci_scope_workflow_subjob.py",
         "scripts/cargo-env.sh",
-        "scripts/staged_rustfmt.py",
     ):
         source = ROOT / relative
         target = repo / relative
@@ -206,7 +206,9 @@ def copy_hook_support_into(
         ("scripts/naming-guard.py", real_naming_guard),
         ("scripts/check-action-pins.py", real_action_pins),
         ("scripts/automation/run_tests.py", real_automation_runner),
-        ("scripts/check-cli-docs-coverage.py", False), ("scripts/check-python-imports.py", False),
+        ("scripts/staged_rustfmt.py", real_staged_rustfmt),
+        ("scripts/check-cli-docs-coverage.py", False),
+        ("scripts/check-python-imports.py", False),
         ("docs/prototypes/prototype_audit.py", False),
     ):
         target = repo / relative
@@ -418,6 +420,7 @@ class GitHooksTestBase(unittest.TestCase):
         real_action_pins=False,
         real_automation_runner=False,
         real_m8_lab=False,
+        real_staged_rustfmt=False,
     ):
         self._copy_hook_support_into(
             self.repo,
@@ -426,6 +429,7 @@ class GitHooksTestBase(unittest.TestCase):
             real_action_pins=real_action_pins,
             real_automation_runner=real_automation_runner,
             real_m8_lab=real_m8_lab,
+            real_staged_rustfmt=real_staged_rustfmt,
         )
 
     def make_cargo_stubs(self, include_rustfmt=True):
@@ -562,6 +566,7 @@ class GitHooksTestBase(unittest.TestCase):
         real_action_pins=False,
         real_automation_runner=False,
         real_m8_lab=False,
+        real_staged_rustfmt=False,
     ):
         shutil.copytree(self._template_hook_repo, self.repo, dirs_exist_ok=True)
         if real_privacy_guard or real_naming_guard:
@@ -571,6 +576,7 @@ class GitHooksTestBase(unittest.TestCase):
             (("scripts/naming-guard.py", "scripts/naming_guard.py"), real_naming_guard),
             (("scripts/check-action-pins.py", "scripts/check_action_pins.py"), real_action_pins),
             (("scripts/automation/run_tests.py", "scripts/automation/path_maps.py", "scripts/automation/run_tests_batching.py"), real_automation_runner),
+            (("scripts/staged_rustfmt.py",), real_staged_rustfmt),
         ):
             for relative in rels if use_real else ():
                 shutil.copy2(ROOT / relative, self.repo / relative)

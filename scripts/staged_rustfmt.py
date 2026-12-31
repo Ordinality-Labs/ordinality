@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Check formatting of staged Rust files for .githooks/pre-commit.
+"""Staged Rust file rustfmt --check runner invoked by .githooks/pre-commit.
 
 Exit codes:
-  0: All staged .rs files are properly formatted (or no .rs files are staged).
-  1: One or more staged .rs files failed `rustfmt --check`.
-  2: Fast path cannot be used safely; caller should fall back to full `cargo fmt --check`.
+  0: All staged .rs files are formatted (or no staged .rs files exist).
+  1: One or more staged .rs files failed rustfmt --check.
+  2: Fast-path preconditions were not met; caller should fall back to full
+     cargo fmt --check.
 """
+
+from __future__ import annotations
 
 import concurrent.futures
 import os
@@ -95,9 +98,10 @@ def remap_tmp_paths(text, prefixes):
     return text
 
 
-def resolve_rustfmt_binary():
-    rustfmt_in_path = shutil.which("rustfmt")
-    rustup_in_path = shutil.which("rustup")
+def resolve_rustfmt_binary(env=None):
+    search_path = env.get("PATH") if env is not None else None
+    rustfmt_in_path = shutil.which("rustfmt", path=search_path)
+    rustup_in_path = shutil.which("rustup", path=search_path)
     if rustfmt_in_path and rustup_in_path:
         try:
             if os.path.dirname(os.path.realpath(rustfmt_in_path)) == os.path.dirname(
@@ -105,6 +109,7 @@ def resolve_rustfmt_binary():
             ):
                 proc = subprocess.run(
                     [rustup_in_path, "which", "rustfmt"],
+                    env=env,
                     capture_output=True,
                     text=True,
                     encoding="utf-8",
@@ -117,11 +122,12 @@ def resolve_rustfmt_binary():
                         return candidate
         except OSError:
             pass
-    return rustfmt_in_path or "rustfmt"
+    return rustfmt_in_path
 
 
-def resolve_worker_count():
-    override = os.environ.get("ORD_PRE_COMMIT_RUSTFMT_WORKERS", "").strip()
+def resolve_worker_count(env=None):
+    source = os.environ if env is None else env
+    override = source.get("ORD_PRE_COMMIT_RUSTFMT_WORKERS", "").strip()
     if override:
         try:
             parsed = int(override)
@@ -239,7 +245,11 @@ def check_manifest_bytes(raw, is_root):
     return True, editions, inherits_ws, ws_edition
 
 
-def main():
+def main(cwd=None, env=None, stdout=None, stderr=None):
+    out_stream = sys.stdout if stdout is None else stdout
+    err_stream = sys.stderr if stderr is None else stderr
+    base_dir = "." if cwd is None else os.fspath(cwd)
+
     diff_res = subprocess.run(
         [
             "git",
@@ -250,6 +260,8 @@ def main():
             "--no-renames",
             "--diff-filter=ACMRD",
         ],
+        cwd=cwd,
+        env=env,
         capture_output=True,
     )
     if diff_res.returncode != 0:
@@ -286,7 +298,7 @@ def main():
             staged_rs.append(rel_path)
 
     if not staged_rs:
-        print("==> [pre-commit] no staged .rs files; skipping rustfmt", flush=True)
+        print("==> [pre-commit] no staged .rs files; skipping rustfmt", file=out_stream, flush=True)
         return 0
 
     ls_res = subprocess.run(
@@ -305,6 +317,8 @@ def main():
             ".rustfmt.toml",
             "*/.rustfmt.toml",
         ],
+        cwd=cwd,
+        env=env,
         capture_output=True,
     )
     if ls_res.returncode != 0:
@@ -341,6 +355,8 @@ def main():
         root_rustfmt_cfg = next(iter(root_rustfmt_configs))
         stage_res = subprocess.run(
             ["git", "ls-files", "--stage", "-z", "--", root_rustfmt_cfg],
+            cwd=cwd,
+            env=env,
             capture_output=True,
         )
         if stage_res.returncode != 0:
@@ -357,6 +373,8 @@ def main():
             return 2
         show_cfg = subprocess.run(
             ["git", "show", f":{root_rustfmt_cfg}"],
+            cwd=cwd,
+            env=env,
             capture_output=True,
         )
         if show_cfg.returncode != 0 or not validate_rustfmt_config_bytes(show_cfg.stdout):
@@ -386,13 +404,18 @@ def main():
     # Check root Cargo.toml first (worktree and staged) so workspace edition is known.
     if "Cargo.toml" in worktree_manifests:
         try:
-            with open("Cargo.toml", "rb") as handle:
+            with open(os.path.join(base_dir, "Cargo.toml"), "rb") as handle:
                 if not inspect_manifest("Cargo.toml", handle.read()):
                     return 2
         except OSError:
             return 2
     if "Cargo.toml" in staged_manifests:
-        show_res = subprocess.run(["git", "show", ":Cargo.toml"], capture_output=True)
+        show_res = subprocess.run(
+            ["git", "show", ":Cargo.toml"],
+            cwd=cwd,
+            env=env,
+            capture_output=True,
+        )
         if show_res.returncode != 0 or not inspect_manifest("Cargo.toml", show_res.stdout):
             return 2
 
@@ -400,7 +423,7 @@ def main():
         if rel_path == "Cargo.toml":
             continue
         try:
-            with open(rel_path, "rb") as handle:
+            with open(os.path.join(base_dir, rel_path), "rb") as handle:
                 if not inspect_manifest(rel_path, handle.read()):
                     return 2
         except OSError:
@@ -409,7 +432,12 @@ def main():
     for rel_path in sorted(staged_manifests):
         if rel_path == "Cargo.toml":
             continue
-        show_res = subprocess.run(["git", "show", f":{rel_path}"], capture_output=True)
+        show_res = subprocess.run(
+            ["git", "show", f":{rel_path}"],
+            cwd=cwd,
+            env=env,
+            capture_output=True,
+        )
         if show_res.returncode != 0 or not inspect_manifest(rel_path, show_res.stdout):
             return 2
 
@@ -433,19 +461,21 @@ def main():
     cat_res = subprocess.run(
         ["git", "cat-file", "--batch"],
         input=batch_input,
+        cwd=cwd,
+        env=env,
         capture_output=True,
     )
     if cat_res.returncode != 0:
         return 2
 
-    stdout = cat_res.stdout
+    cat_stdout = cat_res.stdout
     pos = 0
     extracted = []
     for rel_path in staged_rs:
-        nl = stdout.find(b"\n", pos)
+        nl = cat_stdout.find(b"\n", pos)
         if nl == -1:
             return 2
-        header = stdout[pos:nl].decode("utf-8", errors="replace").split()
+        header = cat_stdout[pos:nl].decode("utf-8", errors="replace").split()
         pos = nl + 1
         if len(header) != 3 or header[1] != "blob":
             return 2
@@ -453,18 +483,20 @@ def main():
             size = int(header[2])
         except ValueError:
             return 2
-        if size < 0 or pos + size > len(stdout):
+        if size < 0 or pos + size > len(cat_stdout):
             return 2
-        blob = stdout[pos : pos + size]
+        blob = cat_stdout[pos : pos + size]
         pos += size
-        if pos >= len(stdout) or stdout[pos : pos + 1] != b"\n":
+        if pos >= len(cat_stdout) or cat_stdout[pos : pos + 1] != b"\n":
             return 2
         pos += 1
         extracted.append((rel_path, blob))
-    if pos != len(stdout):
+    if pos != len(cat_stdout):
         return 2
 
-    rustfmt_bin = resolve_rustfmt_binary()
+    rustfmt_bin = resolve_rustfmt_binary(env=env)
+    if not rustfmt_bin:
+        return 2
     base_cmd = [
         rustfmt_bin,
         "--edition",
@@ -475,9 +507,9 @@ def main():
     ]
     if root_rustfmt_cfg is not None:
         base_cmd.extend(["--config-path", root_rustfmt_cfg])
-    workers = resolve_worker_count()
+    workers = resolve_worker_count(env=env)
 
-    print("==> [pre-commit] rustfmt --check (staged .rs)", flush=True)
+    print("==> [pre-commit] rustfmt --check (staged .rs)", file=out_stream, flush=True)
     with tempfile.TemporaryDirectory(prefix="ord-pre-commit-fmt-") as tmp_dir:
         if root_rustfmt_cfg is not None and root_rustfmt_blob is not None:
             try:
@@ -510,6 +542,7 @@ def main():
             proc = subprocess.run(
                 command,
                 cwd=tmp_dir,
+                env=env,
                 capture_output=True,
             )
             return index, proc.returncode, proc.stdout, proc.stderr
@@ -529,16 +562,16 @@ def main():
             if rc != 0 or out:
                 failed = True
                 if out:
-                    sys.stdout.write(
+                    out_stream.write(
                         remap_tmp_paths(out.decode("utf-8", errors="replace"), prefixes)
                     )
                 if err:
-                    sys.stderr.write(
+                    err_stream.write(
                         remap_tmp_paths(err.decode("utf-8", errors="replace"), prefixes)
                     )
 
     if failed:
-        print("FAILED [pre-commit]: rustfmt --check (staged .rs)", file=sys.stderr)
+        print("FAILED [pre-commit]: rustfmt --check (staged .rs)", file=err_stream)
         return 1
     return 0
 
