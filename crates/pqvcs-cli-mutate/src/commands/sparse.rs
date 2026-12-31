@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs;
+use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
 use pqvcs_cli_git::git::binary::Git;
@@ -15,6 +16,7 @@ use pqvcs_cli_git::git::index::sparse_paths;
 use pqvcs_cli_git::git::promisor::{
     collect_promisor_entries_in_tree, fetch_promisor_oids, hydrate_promisor_entries, PromisorEntry,
 };
+use pqvcs_cli_git::git::sparse_match::SparseCheckoutMatcher;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::store::ObjectStore;
@@ -293,38 +295,18 @@ fn current_wc_tree(repo: &Repo) -> Result<Option<pqvcs_kernel::hash::ObjectId>, 
     Ok(Some(change.tree))
 }
 
-fn path_matches_cone_dirs(path: &[u8], dirs: &[String], include_root_files: bool) -> bool {
-    if include_root_files && !path.contains(&b'/') {
-        return true;
-    }
-    for raw in dirs {
-        let trimmed = raw.trim_matches('/');
-        if trimmed.is_empty() {
-            return true;
-        }
-        let prefix = trimmed.as_bytes();
-        if path == prefix || (path.starts_with(prefix) && path.get(prefix.len()) == Some(&b'/')) {
-            return true;
-        }
-    }
-    false
+#[cfg(unix)]
+fn tree_rel_path(path: &[u8]) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+
+    Some(PathBuf::from(OsStr::from_bytes(path)))
 }
 
-fn dir_may_match_cone_dirs(dir: &[u8], dirs: &[String]) -> bool {
-    for raw in dirs {
-        let trimmed = raw.trim_matches('/');
-        if trimmed.is_empty() {
-            return true;
-        }
-        let prefix = trimmed.as_bytes();
-        if dir == prefix
-            || (dir.starts_with(prefix) && dir.get(prefix.len()) == Some(&b'/'))
-            || (prefix.starts_with(dir) && prefix.get(dir.len()) == Some(&b'/'))
-        {
-            return true;
-        }
-    }
-    false
+#[cfg(not(unix))]
+fn tree_rel_path(path: &[u8]) -> Option<PathBuf> {
+    std::str::from_utf8(path)
+        .ok()
+        .map(|s| PathBuf::from(s.replace('/', std::path::MAIN_SEPARATOR_STR)))
 }
 
 fn prefetch_promisor_for_sparse(
@@ -373,22 +355,25 @@ fn hydrate_in_cone_promisor_entries(
     if entries.is_empty() {
         return Ok(());
     }
-    let _replacements = repo.with_store_batch(|batch| {
+    let replacements = repo.with_store_batch(|batch| {
         hydrate_promisor_entries(repo, batch, git, cfg, Some(tree_id), &entries)
     })?;
 
     let mut wc_state = WcState::load(repo)?;
     let mut updated = false;
     for entry in &entries {
-        let rel = String::from_utf8_lossy(&entry.path);
-        let disk_path = repo
-            .root()
-            .join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let Some(materialized_id) = replacements.get(&entry.key()) else {
+            continue;
+        };
+        let Some(rel_path) = tree_rel_path(&entry.path) else {
+            continue;
+        };
+        let disk_path = repo.root().join(rel_path);
         if let Ok(meta) = fs::symlink_metadata(&disk_path) {
             let record = WcRecord {
                 state: PathState::Normal(Entry {
                     kind: entry.kind,
-                    target: entry.target.clone(),
+                    target: materialized_id.clone(),
                 }),
                 size: meta.len(),
                 mtime_ns: mtime_ns(&meta),
@@ -439,25 +424,19 @@ fn sparse_with_prefix(
             validate_sparse_paths(&args.paths)?;
             let (repo, git, cfg) = open_colocated_git(ctx, LockMode::Write)?;
             ensure_worktree_config_isolation(&repo, &git)?;
-            let tree_id = prefetch_promisor_for_sparse(
-                &repo,
-                &git,
-                &cfg,
-                |path| {
-                    if args.no_cone {
-                        true
-                    } else {
-                        path_matches_cone_dirs(path, &args.paths, true)
-                    }
-                },
-                |dir| {
-                    if args.no_cone {
-                        true
-                    } else {
-                        dir_may_match_cone_dirs(dir, &args.paths)
-                    }
-                },
-            )?;
+            let tree_id = if cfg.is_partial_clone() {
+                let matcher =
+                    SparseCheckoutMatcher::project_set(&git, &cfg, args.no_cone, &args.paths)?;
+                prefetch_promisor_for_sparse(
+                    &repo,
+                    &git,
+                    &cfg,
+                    |path| matcher.matches(path),
+                    |dir| matcher.may_match_dir(dir),
+                )?
+            } else {
+                None
+            };
             let mut git_args: Vec<&OsStr> = vec![OsStr::new("sparse-checkout"), OsStr::new("set")];
             if args.no_cone {
                 git_args.push(OsStr::new("--no-cone"));
@@ -469,19 +448,14 @@ fn sparse_with_prefix(
             run_git_sparse(&git, &cfg, &git_args)?;
             let updated_cfg = read_git_config(&git, &repo)?;
             let skipped_bytes = sparse_paths(&git, &updated_cfg)?;
+            let updated_matcher = SparseCheckoutMatcher::load(&git, &updated_cfg)?;
             hydrate_in_cone_promisor_entries(
                 &repo,
                 &git,
                 &updated_cfg,
                 tree_id.as_ref(),
                 &skipped_bytes,
-                |dir| {
-                    if args.no_cone {
-                        true
-                    } else {
-                        dir_may_match_cone_dirs(dir, &args.paths)
-                    }
-                },
+                |dir| updated_matcher.may_match_dir(dir),
             )?;
             let (enabled, patterns, skipped) =
                 read_sparse_state(&git, &updated_cfg, Some(&skipped_bytes))?;
@@ -492,13 +466,18 @@ fn sparse_with_prefix(
             validate_sparse_paths(&args.paths)?;
             let (repo, git, cfg) = open_colocated_git(ctx, LockMode::Write)?;
             ensure_worktree_config_isolation(&repo, &git)?;
-            let tree_id = prefetch_promisor_for_sparse(
-                &repo,
-                &git,
-                &cfg,
-                |path| path_matches_cone_dirs(path, &args.paths, false),
-                |dir| dir_may_match_cone_dirs(dir, &args.paths),
-            )?;
+            let tree_id = if cfg.is_partial_clone() {
+                let matcher = SparseCheckoutMatcher::project_add(&git, &cfg, &args.paths)?;
+                prefetch_promisor_for_sparse(
+                    &repo,
+                    &git,
+                    &cfg,
+                    |path| matcher.matches(path),
+                    |dir| matcher.may_match_dir(dir),
+                )?
+            } else {
+                None
+            };
             let mut git_args: Vec<&OsStr> = vec![
                 OsStr::new("sparse-checkout"),
                 OsStr::new("add"),
@@ -510,13 +489,14 @@ fn sparse_with_prefix(
             run_git_sparse(&git, &cfg, &git_args)?;
             let updated_cfg = read_git_config(&git, &repo)?;
             let skipped_bytes = sparse_paths(&git, &updated_cfg)?;
+            let updated_matcher = SparseCheckoutMatcher::load(&git, &updated_cfg)?;
             hydrate_in_cone_promisor_entries(
                 &repo,
                 &git,
                 &updated_cfg,
                 tree_id.as_ref(),
                 &skipped_bytes,
-                |_| true,
+                |dir| updated_matcher.may_match_dir(dir),
             )?;
             let (enabled, patterns, skipped) =
                 read_sparse_state(&git, &updated_cfg, Some(&skipped_bytes))?;
@@ -540,13 +520,14 @@ fn sparse_with_prefix(
             )?;
             let updated_cfg = read_git_config(&git, &repo)?;
             let skipped_bytes = sparse_paths(&git, &updated_cfg)?;
+            let updated_matcher = SparseCheckoutMatcher::load(&git, &updated_cfg)?;
             hydrate_in_cone_promisor_entries(
                 &repo,
                 &git,
                 &updated_cfg,
                 tree_id.as_ref(),
                 &skipped_bytes,
-                |_| true,
+                |dir| updated_matcher.may_match_dir(dir),
             )?;
             let (enabled, patterns, skipped) =
                 read_sparse_state(&git, &updated_cfg, Some(&skipped_bytes))?;
