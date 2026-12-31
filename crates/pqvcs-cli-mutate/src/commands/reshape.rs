@@ -656,7 +656,7 @@ pub(crate) fn squash_editor_template(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{ReshapeSummary, Style};
     use crate::term::strip_ansi;
 
     fn assert_parity(summary: &ReshapeSummary, expected_plain: &str) {

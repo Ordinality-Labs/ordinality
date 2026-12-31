@@ -308,7 +308,7 @@ pub fn compare_builds(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{compare_builds, BuildRecord, ReproRefusal};
 
     const DIGEST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const OTHER: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";

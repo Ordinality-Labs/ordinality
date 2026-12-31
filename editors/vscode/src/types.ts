@@ -619,7 +619,39 @@ export interface OpRestoreData {
   branches: BranchDelta[];
 }
 
-export * from "./remoteTypes";
+export type {
+  GitFetchData,
+  GitPushData,
+  GitSyncData,
+  GitSyncRefUpdate,
+  PrCheckBuckets,
+  PrCheckItem,
+  PrCheckoutData,
+  PrChecksData,
+  PrCommentsData,
+  PrCreateData,
+  PrCreateOutcome,
+  PrInlineComment,
+  PrInlineThread,
+  PrListData,
+  PrReadinessBranch,
+  PrReadinessData,
+  PrReadinessVerification,
+  PrReadyData,
+  PrReviewEntry,
+  PrStackEntry,
+  PrStackPrInfo,
+  PrStackStatusData,
+  PrStatusData,
+  PrSummary,
+  PrSyncData,
+  PrSyncRefresh,
+  PrSyncRetarget,
+  PrSyncStackBranch,
+  PrTopLevelComment,
+  PrViewData,
+  PullData,
+} from "./remoteTypes";
 import type { PullData } from "./remoteTypes";
 
 export type GitPullData = PullData;
