@@ -24,8 +24,8 @@ fn save_and_doctor_detect_mid_file_oplog_corruption_while_status_and_log_use_cac
     let cache_path = ord_dir.join("opindex.cache");
     let cache_before = fs::read(&cache_path).unwrap();
     assert!(
-        cache_before.starts_with(b"ORDIDX\x00\x04"),
-        "expected v4 opindex.cache"
+        cache_before.starts_with(b"ORDIDX\x00\x05"),
+        "expected v5 opindex.cache"
     );
 
     // Flip 64 bytes inside frame 1 while keeping the final frame intact.
