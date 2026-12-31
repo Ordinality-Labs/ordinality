@@ -14,6 +14,69 @@ use crate::wc::tree_merge;
 
 pub(super) type RevisionConflicts = (ObjectId, Vec<Vec<u8>>);
 
+pub(super) fn format_forced_abort_json(warning: &str) -> String {
+    json::success_stream("rebase", 256, |w| {
+        w.object(|obj| {
+            obj.field_str("schema", REBASE_JSON_SCHEMA);
+            obj.field_bool("aborted", true);
+            obj.field_bool("forced", true);
+            obj.field_bool("working_copy_unchanged", true);
+            obj.field_str("warning", warning);
+        });
+    })
+}
+
+pub(super) fn format_aborted_rebase_json(op: &ObjectId, original_wc_rev: &ObjectId) -> String {
+    json::success_stream("rebase", 256, |w| {
+        w.object(|obj| {
+            obj.field_str("schema", REBASE_JSON_SCHEMA);
+            obj.field_bool("dry_run", false);
+            obj.field_bool("noop", false);
+            obj.field_bool("aborted", true);
+            obj.field_str("state", "aborted");
+            obj.field_str("op_id", &op.render());
+            obj.field_u64("rebased_count", 0);
+            obj.field_str("working_copy", &original_wc_rev.render());
+            obj.field_array("created_revisions", |_| {});
+            obj.field_array("conflicts", |_| {});
+        });
+    })
+}
+
+pub(super) fn format_paused_edit_json(
+    op: &ObjectId,
+    rebased_count: usize,
+    working_copy: &ObjectId,
+    remaining_steps: usize,
+    created: &[ObjectId],
+    auto_resolved_paths: &[Vec<u8>],
+) -> String {
+    json::success_stream("rebase", 384, |w| {
+        w.object(|obj| {
+            obj.field_str("schema", REBASE_JSON_SCHEMA);
+            obj.field_bool("dry_run", false);
+            obj.field_bool("noop", false);
+            obj.field_bool("paused", true);
+            obj.field_str("state", "paused");
+            obj.field_str("op_id", &op.render());
+            obj.field_u64("rebased_count", rebased_count as u64);
+            obj.field_str("working_copy", &working_copy.render());
+            obj.field_u64("remaining_steps", remaining_steps as u64);
+            obj.field_array("created_revisions", |arr| {
+                for rev in created {
+                    arr.str(&rev.render());
+                }
+            });
+            obj.field_array("conflicts", |_| {});
+            obj.field_array("auto_resolved", |arr| {
+                for p in auto_resolved_paths {
+                    arr.str(&String::from_utf8_lossy(p));
+                }
+            });
+        });
+    })
+}
+
 pub(super) fn format_finished_rebase_json(
     op: &ObjectId,
     rebased_count: usize,
