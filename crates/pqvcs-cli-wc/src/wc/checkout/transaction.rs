@@ -10,12 +10,11 @@
 //! non-Linux platforms.
 
 use std::collections::{BTreeSet, HashMap};
-use std::fs;
 #[cfg(target_os = "linux")]
 use std::{
-    fs::File,
+    fs::{self, File},
     io::Write,
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
 
 use pqvcs_cli_core::error::CliError;
@@ -32,15 +31,16 @@ use pqvcs_kernel_store::FsStoreBatch;
 
 use super::dir_cache;
 use super::fault::{self, Point};
+#[cfg(target_os = "linux")]
+use super::is_real_dir;
 use super::plan::{plan_and_diff_trees, Plan};
 use super::staging::PreparedWrite;
 use super::{
-    abs_path, ancestors, depth, dirs_of, is_real_dir, random_hex, run_with_coalesced, split_last,
-    write_marker, CheckoutReport, Marker, MarkerDirty, Mode,
+    ancestors, depth, random_hex, run_with_coalesced, write_marker, CheckoutReport, Marker,
+    MarkerDirty, Mode,
 };
 #[cfg(target_os = "linux")]
 use super::{format_marker, marker_path, Staged};
-use crate::wc::portable::is_hfs_repository_alias;
 use crate::wc::state::{Entry, PathState, WcState};
 use crate::wc::tree::{CachedBlobs, CachedTrees, TreeCache};
 
@@ -50,9 +50,15 @@ mod hooks;
 mod hooks_tests;
 #[cfg(target_os = "linux")]
 mod prestage;
-pub(super) use self::finalize::{
-    finalize_coalesced, note_resume_dirty_dirs, write_entries_with_prestaged,
-};
+#[cfg(any(unix, test))]
+pub(super) use self::finalize::note_resume_dirty_dirs;
+pub(super) use self::finalize::{finalize_coalesced, write_entries_with_prestaged};
+
+/// Whether dirty working-copy directory planning, tracking, and flushing are
+/// active. Non-Unix production builds have no portable directory fsync and skip
+/// all dirty-directory probing, while `#[cfg(test)]` keeps it enabled so
+/// cross-platform `dir_flush_log` assertions run everywhere.
+pub(super) const TRACK_DIRTY_DIRS: bool = cfg!(any(unix, test));
 use self::hooks::NoopCheckoutTxHooks;
 pub use self::hooks::{CheckoutTxHooks, ExtraPendingOp};
 #[cfg(target_os = "linux")]
@@ -278,29 +284,13 @@ fn repo_and_wc_same_dev(repo: &Repo) -> Option<u64> {
     (dir_dev == ws_dev && dir_dev == root_dev).then_some(dir_dev)
 }
 
-#[cfg(target_os = "linux")]
-fn probe_real_dir(root: &Path, rel: &[u8]) -> Option<u64> {
-    use std::os::unix::fs::MetadataExt;
-    fs::symlink_metadata(abs_path(root, rel)?)
-        .ok()
-        .filter(is_real_dir)
-        .map(|m| m.dev())
-}
-
-#[cfg(not(target_os = "linux"))]
-fn probe_real_dir(root: &std::path::Path, rel: &[u8]) -> Option<()> {
-    fs::symlink_metadata(abs_path(root, rel)?)
-        .ok()
-        .filter(is_real_dir)
-        .map(|_| ())
-}
-
 /// Precomputed checkout diff used to populate `dirty = planned` in the initial
 /// `.ord/checkout-pending` marker, identify writes eligible for pre-staging,
 /// and reuse the computed [`Plan`] in [`run_with_coalesced`].
-struct UpfrontPlan {
-    planned_dirs: BTreeSet<Vec<u8>>,
-    precomputed: PrecomputedPlan,
+pub(super) struct UpfrontPlan {
+    #[cfg_attr(all(not(unix), not(test)), allow(dead_code))]
+    pub(super) planned_dirs: BTreeSet<Vec<u8>>,
+    pub(super) precomputed: PrecomputedPlan,
     /// Verified real-directory write ancestors mapped to their `st_dev`.
     #[cfg(target_os = "linux")]
     verified_dir_devs: HashMap<Vec<u8>, u64>,
@@ -387,6 +377,26 @@ fn compute_upfront_plan(
     old: &WcState,
     cached_trees: Option<CachedTrees>,
 ) -> Result<(UpfrontPlan, CachedTrees, CachedBlobs), CliError> {
+    compute_upfront_plan_with_dirty_tracking(
+        repo,
+        store,
+        from,
+        to,
+        old,
+        cached_trees,
+        TRACK_DIRTY_DIRS,
+    )
+}
+
+pub(super) fn compute_upfront_plan_with_dirty_tracking(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    from: &ObjectId,
+    to: &ObjectId,
+    old: &WcState,
+    cached_trees: Option<CachedTrees>,
+    track_dirty_dirs: bool,
+) -> Result<(UpfrontPlan, CachedTrees, CachedBlobs), CliError> {
     let (blob_budget, max_blob_bytes) = dir_cache::configured_blob_cache_budget();
     let mut cache = super::plan::warm_tree_cache(
         store,
@@ -399,53 +409,21 @@ fn compute_upfront_plan(
     );
     let precomputed = build_precomputed_plan(repo, &mut cache, from, to, old)?;
 
+    #[cfg_attr(all(not(unix), not(test)), allow(unused_mut))]
     let mut planned_dirs = BTreeSet::new();
-    for path in &precomputed.removals {
-        planned_dirs.insert(split_last(path).0.to_vec());
-    }
-    let mut checked = HashMap::new();
-    for dir in dirs_of(precomputed.removals.iter()) {
-        let info = probe_real_dir(repo.root(), &dir);
-        if info.is_some() {
-            planned_dirs.insert(split_last(&dir).0.to_vec());
-        }
-        checked.insert(dir, info);
-    }
     #[cfg(target_os = "linux")]
     let mut verified_dir_devs: HashMap<Vec<u8>, u64> = HashMap::new();
-    for (path, _) in &precomputed.writes {
-        if path.split(|&b| b == b'/').any(is_hfs_repository_alias) {
-            continue;
-        }
-        planned_dirs.insert(split_last(path).0.to_vec());
-        let mut ancestor_missing = false;
-        for anc in ancestors(path) {
-            if ancestor_missing {
-                planned_dirs.insert(split_last(anc).0.to_vec());
-                continue;
-            }
-            let info = if let Some(&cached) = checked.get(anc) {
-                cached
-            } else {
-                let probed = probe_real_dir(repo.root(), anc);
-                checked.insert(anc.to_vec(), probed);
-                probed
-            };
+    #[cfg(all(not(unix), not(test)))]
+    let _ = track_dirty_dirs;
+    #[cfg(any(unix, test))]
+    if track_dirty_dirs {
+        finalize::collect_upfront_planned_dirs(
+            repo.root(),
+            &precomputed,
+            &mut planned_dirs,
             #[cfg(target_os = "linux")]
-            if let Some(dev) = info {
-                if !verified_dir_devs.contains_key(anc) {
-                    verified_dir_devs.insert(anc.to_vec(), dev);
-                }
-            } else {
-                ancestor_missing = true;
-                planned_dirs.insert(split_last(anc).0.to_vec());
-            }
-            #[cfg(not(target_os = "linux"))]
-            if info.is_none() {
-                ancestor_missing = true;
-                planned_dirs.insert(split_last(anc).0.to_vec());
-            }
-        }
+            &mut verified_dir_devs,
+        );
     }
 
     let (exported_trees, exported_blobs) = cache.into_cached_trees_and_blobs();
@@ -515,7 +493,10 @@ pub fn execute_transaction_with_hooks(
     let (upfront, marker_dirty, cached_trees, cached_blobs) =
         match compute_upfront_plan(repo, &batch, tx.from, tx.to, &wc_state, tx.cached_trees) {
             Ok((plan, trees, blobs)) => {
+                #[cfg(any(unix, test))]
                 let dirty = MarkerDirty::Planned(plan.planned_dirs.clone());
+                #[cfg(all(not(unix), not(test)))]
+                let dirty = MarkerDirty::Pending;
                 (Some(plan), dirty, Some(trees), Some(blobs))
             }
             Err(_) => (None, MarkerDirty::Pending, None, None),
