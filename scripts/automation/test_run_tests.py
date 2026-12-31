@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import ast
 import contextlib
 import io
+import json
+import multiprocessing
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -17,107 +17,25 @@ from unittest import mock
 AUTOMATION_DIR = Path(__file__).resolve().parent
 
 try:
-    from scripts.automation import githooks_test_support, run_tests
+    from scripts.automation import ci_scope_shared_fixtures, run_tests
+    from scripts.automation.run_tests_cargo_metadata_test import (
+        CargoMetadataPrecomputeMixin,
+        _discover_cargo_metadata_consumers,
+    )
+    from scripts.automation.run_tests_githooks_cache_test import GitHooksTemplateCacheTest
+    from scripts.automation.run_tests_template_cache_test import PruneTargetCacheTemplateCacheTest
 except ModuleNotFoundError:
-    import githooks_test_support
+    import ci_scope_shared_fixtures
     import run_tests
+    from run_tests_cargo_metadata_test import (
+        CargoMetadataPrecomputeMixin,
+        _discover_cargo_metadata_consumers,
+    )
+    from run_tests_githooks_cache_test import GitHooksTemplateCacheTest
+    from run_tests_template_cache_test import PruneTargetCacheTemplateCacheTest
 
 
-def _extract_imported_stems(source: str, filename: str, all_stems: set[str]) -> set[str]:
-    tree = ast.parse(source, filename=filename)
-    imported_stems: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                leaf = alias.name.rsplit(".", 1)[-1]
-                if leaf in all_stems:
-                    imported_stems.add(leaf)
-        elif isinstance(node, ast.ImportFrom):
-            if node.module:
-                leaf = node.module.rsplit(".", 1)[-1]
-                if leaf in all_stems:
-                    imported_stems.add(leaf)
-            for alias in node.names:
-                if alias.name in all_stems:
-                    imported_stems.add(alias.name)
-    return imported_stems
-
-
-def _discover_cargo_metadata_consumers(
-    automation_dir: Path,
-    markers: tuple[str, ...],
-    excluded_test_modules: frozenset[str] = frozenset({"test_run_tests"}),
-) -> tuple[set[str], list[str]]:
-    py_files = sorted(automation_dir.glob("*.py"))
-    paths_by_stem: dict[str, Path] = {}
-    sources_by_stem: dict[str, str] = {}
-    for path in py_files:
-        stem = path.stem
-        paths_by_stem[stem] = path
-        sources_by_stem[stem] = path.read_text(encoding="utf-8")
-
-    all_stems = set(sources_by_stem)
-    discovered_consumers: set[str] = set()
-    seed_helpers: list[str] = []
-    for stem, source in sources_by_stem.items():
-        if stem == "run_tests" or stem in excluded_test_modules:
-            continue
-        if not any(marker in source for marker in markers):
-            continue
-        if stem.startswith("test_"):
-            discovered_consumers.add(stem)
-        else:
-            seed_helpers.append(stem)
-
-    imported_stems_cache: dict[str, set[str]] = {}
-
-    def get_imported_stems(stem: str) -> set[str]:
-        cached = imported_stems_cache.get(stem)
-        if cached is not None:
-            return cached
-        extracted = _extract_imported_stems(
-            sources_by_stem[stem],
-            str(paths_by_stem[stem]),
-            all_stems,
-        )
-        imported_stems_cache[stem] = extracted
-        return extracted
-
-    orphan_helpers: list[str] = []
-    for helper_stem in seed_helpers:
-        stack = [helper_stem]
-        visited: set[str] = set()
-        helper_test_consumers: set[str] = set()
-        while stack:
-            current = stack.pop()
-            if current in visited:
-                continue
-            visited.add(current)
-            for candidate_stem, candidate_source in sources_by_stem.items():
-                if (
-                    candidate_stem == "run_tests"
-                    or candidate_stem in excluded_test_modules
-                    or candidate_stem in visited
-                    or candidate_stem in helper_test_consumers
-                ):
-                    continue
-                if current not in candidate_source:
-                    continue
-                if current not in get_imported_stems(candidate_stem):
-                    continue
-                if candidate_stem.startswith("test_"):
-                    helper_test_consumers.add(candidate_stem)
-                else:
-                    stack.append(candidate_stem)
-        if not helper_test_consumers:
-            orphan_helpers.append(paths_by_stem[helper_stem].name)
-        else:
-            discovered_consumers.update(helper_test_consumers)
-
-    return discovered_consumers, orphan_helpers
-
-
-class WeightedLptBatchingTest(unittest.TestCase):
+class WeightedLptBatchingTest(CargoMetadataPrecomputeMixin, unittest.TestCase):
     def test_build_batches_schedules_heavy_modules_and_singletons_first(self) -> None:
         test_ids = [
             "test_fast_alpha.FastAlphaTest.test_a",
@@ -162,6 +80,7 @@ class WeightedLptBatchingTest(unittest.TestCase):
             "test_naming_guard.NamingTest.test_d",
             "test_check_static_workers.StaticWorkersTest.test_a",
             "test_check_static_workers.StaticWorkersTest.test_b",
+            "test_prune_target_cache.PruneTargetCacheTest.test_cargo_workspace_reuses_cache_after_checkout_touch_and_selective_pr_edit",
             "test_cargo_env_windows_linker.CargoEnvTest.test_cargo_linker",
         ]
 
@@ -172,7 +91,7 @@ class WeightedLptBatchingTest(unittest.TestCase):
         self.assertEqual(len(flattened), len(test_ids))
         self.assertEqual(set(flattened), set(test_ids))
 
-        # Slow methods and cargo tests are isolated as singletons at the front.
+        # Slow methods (including explicit real-Cargo tests) are isolated as singletons at the front.
         expected_front_singletons = [
             ["test_githooks_worker.CheckShWorkerHooksTest.test_check_sh_worker_scopes_static_firewall_and_clippy_for_changed_crates"],
             ["test_githooks_worker.CheckShWorkerHooksTest.test_check_sh_worker_fail_closed_on_root_manifest"],
@@ -184,9 +103,17 @@ class WeightedLptBatchingTest(unittest.TestCase):
             ["test_check_cli_mldsa_cfg.CheckCliMldsaCfgTest.test_clean_workspace_passes"],
             ["test_githooks_zero_diff.PrePushZeroDiffTest.test_pre_push_fast_paths_zero_diff_empty_commit_multi_ref_and_fail_open"],
             ["test_naming_guard.PrePushNamingGuardHookTest.test_pre_push_scopes_naming_guard_to_rev_range_and_falls_back_when_required"],
-            ["test_cargo_env_windows_linker.CargoEnvTest.test_cargo_linker"],
+            ["test_prune_target_cache.PruneTargetCacheTest.test_cargo_workspace_reuses_cache_after_checkout_touch_and_selective_pr_edit"],
         ]
         self.assertEqual(batches[: len(expected_front_singletons)], expected_front_singletons)
+
+        # Pure unit tests containing "cargo" are not treated as singletons.
+        for non_singleton in (
+            "test_cargo_env_windows_linker.CargoEnvTest.test_cargo_linker",
+            "scripts.automation.test_prune_target_cache.PruneTargetCacheTest.test_cargo_units_fails_open_on_missing_empty_or_malformed_manifest",
+            "scripts.automation.test_githooks_pre_commit.PreCommitHooksTest.test_pre_commit_automation_only_passes_and_fails_without_cargo",
+        ):
+            self.assertFalse(run_tests._is_singleton_test(non_singleton), non_singleton)
 
         # Legacy fast-now methods are no longer treated as slow singletons.
         self.assertFalse(
@@ -205,9 +132,7 @@ class WeightedLptBatchingTest(unittest.TestCase):
         self.assertEqual(priorities, sorted(priorities))
 
         # Every heavy module batch precedes fast and unknown modules.
-        heavy_modules = set(run_tests._MODULE_TEST_WEIGHTS) | {
-            "test_cargo_env_windows_linker",
-        }
+        heavy_modules = set(run_tests._MODULE_TEST_WEIGHTS)
         fast_indices = [
             idx
             for idx, batch in enumerate(batches)
@@ -277,17 +202,34 @@ class WeightedLptBatchingTest(unittest.TestCase):
         small_batches = run_tests._build_batches(small_fast_ids, workers=8)
         self.assertEqual(small_batches, [sorted(small_fast_ids)])
 
-    def test_single_worker_preserves_all_ids(self) -> None:
+    def test_single_worker_groups_each_class_into_one_batch(self) -> None:
         test_ids = [
             "test_githooks_worker.CheckShWorkerHooksTest.test_check_sh_worker_scopes_static_firewall_and_clippy_for_changed_crates",
             "test_githooks_worker.CheckShWorkerHooksTest.test_fast",
+            "test_prune_target_cache.PruneTargetCacheTest.test_cargo_workspace_reuses_cache_after_checkout_touch_and_selective_pr_edit",
+            "test_prune_target_cache.PruneTargetCacheTest.test_missing_target_dir_exits_zero",
             "test_alpha.AlphaTest.test_1",
             "test_alpha.AlphaTest.test_2",
         ]
         batches = run_tests._build_batches(test_ids, workers=1)
-        flattened = [tid for batch in batches for tid in batch]
-        self.assertEqual(set(flattened), set(test_ids))
-        self.assertEqual(len(flattened), len(test_ids))
+        self.assertEqual(len(batches), 3)
+        self.assertEqual(
+            batches,
+            [
+                [
+                    "test_githooks_worker.CheckShWorkerHooksTest.test_check_sh_worker_scopes_static_firewall_and_clippy_for_changed_crates",
+                    "test_githooks_worker.CheckShWorkerHooksTest.test_fast",
+                ],
+                [
+                    "test_prune_target_cache.PruneTargetCacheTest.test_cargo_workspace_reuses_cache_after_checkout_touch_and_selective_pr_edit",
+                    "test_prune_target_cache.PruneTargetCacheTest.test_missing_target_dir_exits_zero",
+                ],
+                [
+                    "test_alpha.AlphaTest.test_1",
+                    "test_alpha.AlphaTest.test_2",
+                ],
+            ],
+        )
 
     def test_module_name_extracts_leaf_segment_for_prefixed_bare_and_short_ids(self) -> None:
         self.assertEqual(
@@ -477,413 +419,250 @@ class WeightedLptBatchingTest(unittest.TestCase):
         self.assertTrue(heavy_indices and fast_indices)
         self.assertLess(max(heavy_indices), min(fast_indices))
 
-    def test_precompute_cargo_metadata_offline_first_fallback_and_failure_tolerance(self) -> None:
+
+def _write_fake_shared_ci_scope_fixtures_dir(fixtures_dir: Path) -> None:
+    fixtures_dir.mkdir(parents=True, exist_ok=True)
+    for repo_name in ("repo", "workspace_repo", "check_workflow_repo", "workspace_docs_repo"):
+        (fixtures_dir / repo_name / ".git").mkdir(parents=True, exist_ok=True)
+    (fixtures_dir / "workspace_graph_cache.json").write_text('{"version":1}\n', encoding="utf-8")
+    (fixtures_dir / "tracked_non_crate_check_scopes.json").write_text(
+        json.dumps({"README.md": {"rust": "false", "tier": "0"}}), encoding="utf-8"
+    )
+    manifest = {
+        "version": ci_scope_shared_fixtures.SHARED_FIXTURES_MANIFEST_VERSION,
+        "template_head_sha": "1" * 40,
+        "workspace_base_sha": "2" * 40,
+        "workspace_pr_shas": {"sim_tests_only": "3" * 40},
+        "check_workflow_base_sha": "4" * 40,
+        "check_workflow_text": "name: check\n",
+        "check_workflow_pr_shas": {"pulumi": "5" * 40},
+        "workspace_docs_failed_sha": "6" * 40,
+        "workspace_docs_head_sha": "7" * 40,
+    }
+    (fixtures_dir / ci_scope_shared_fixtures.SHARED_FIXTURES_MANIFEST_FILENAME).write_text(
+        json.dumps(manifest), encoding="utf-8"
+    )
+
+
+def _worker_probe_shared_fixtures(expected_dir: str) -> dict[str, object]:
+    fixtures = ci_scope_shared_fixtures._SharedCiScopeFixtures()
+    try:
+        tpl_repo, tpl_sha = fixtures.get_template_repo()
+        ws_repo, ws_sha = fixtures.get_workspace_template_repo()
+        ws_pr = fixtures.get_workspace_pr_shas()
+        wf_repo, wf_sha, wf_text = fixtures.get_check_workflow_template_repo()
+        wf_pr = fixtures.get_check_workflow_pr_shas()
+        docs_repo, docs_failed, docs_head = fixtures.get_workspace_docs_template_repo()
+        graph_cache = fixtures.get_graph_cache_path()
+        tracked = fixtures.get_tracked_non_crate_check_scopes()
+        return {
+            "env": os.environ.get(ci_scope_shared_fixtures.CI_SCOPE_FIXTURES_ENV_VAR),
+            "expected_dir": expected_dir,
+            "tmp_is_none": fixtures._tmp is None,
+            "tpl_repo": str(tpl_repo),
+            "tpl_sha": tpl_sha,
+            "ws_repo": str(ws_repo),
+            "ws_sha": ws_sha,
+            "ws_pr": ws_pr,
+            "wf_repo": str(wf_repo),
+            "wf_sha": wf_sha,
+            "wf_text": wf_text,
+            "wf_pr": wf_pr,
+            "docs_repo": str(docs_repo),
+            "docs_failed": docs_failed,
+            "docs_head": docs_head,
+            "graph_cache": str(graph_cache),
+            "tracked": tracked,
+        }
+    finally:
+        fixtures.cleanup()
+
+
+class CiScopeSharedFixturesTest(unittest.TestCase):
+    def test_needs_ci_scope_fixtures_handles_bare_prefixed_and_empty_batches(self) -> None:
+        self.assertFalse(run_tests._needs_ci_scope_fixtures([]))
+        self.assertFalse(run_tests._needs_ci_scope_fixtures([[]]))
+        self.assertFalse(
+            run_tests._needs_ci_scope_fixtures([["scripts.automation.test_run_tests.T.test_a"]])
+        )
+        for consumer in ("test_ci_scope", "test_ci_scope_workflow_contracts", "test_ci_scope_push_doctest"):
+            self.assertTrue(run_tests._needs_ci_scope_fixtures([[f"{consumer}.Suite.test_a"]]))
+            self.assertTrue(
+                run_tests._needs_ci_scope_fixtures([[f"scripts.automation.{consumer}.Suite.test_a"]])
+            )
+
+    def test_ensure_pid_preserves_read_only_caches_and_resets_process_local_state(self) -> None:
+        fixtures = ci_scope_shared_fixtures._SharedCiScopeFixtures()
+        fixtures._workspace_graph = {"graph": True}
+        fixtures._root_cargo_bytes = b"[workspace]\n"
+        fixtures._tracked_non_crate_check_scopes = {"README.md": {"rust": "false"}}
+        fixtures._tmp = mock.MagicMock()
+        fixtures._classify_worker = mock.MagicMock()
+        fixtures._helper_worker = mock.MagicMock()
+        fixtures._helper_addr = "127.0.0.1:9999"
+        fixtures._helper_token = "tok"
+        fixtures._owner_pid = os.getpid() + 1
+
+        fixtures._ensure_pid()
+
+        self.assertEqual(fixtures._owner_pid, os.getpid())
+        self.assertEqual(fixtures._workspace_graph, {"graph": True})
+        self.assertEqual(fixtures._root_cargo_bytes, b"[workspace]\n")
+        self.assertEqual(fixtures._tracked_non_crate_check_scopes, {"README.md": {"rust": "false"}})
+        self.assertIsNone(fixtures._tmp)
+        self.assertIsNone(fixtures._classify_worker)
+        self.assertIsNone(fixtures._helper_worker)
+        self.assertIsNone(fixtures._helper_addr)
+        self.assertIsNone(fixtures._helper_token)
+
+    def test_workers_reuse_parent_shared_dir_under_fork_and_spawn_without_deleting_it(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ci_scope_shared_") as tmp:
+            shared_dir = Path(tmp)
+            _write_fake_shared_ci_scope_fixtures_dir(shared_dir)
+            methods = [m for m in ("fork", "spawn") if m in multiprocessing.get_all_start_methods()]
+            with mock.patch.dict(
+                os.environ, {ci_scope_shared_fixtures.CI_SCOPE_FIXTURES_ENV_VAR: str(shared_dir)}
+            ):
+                for method in methods:
+                    with self.subTest(start_method=method):
+                        ctx = multiprocessing.get_context(method)
+                        with ctx.Pool(processes=1) as pool:
+                            probe = pool.apply(_worker_probe_shared_fixtures, (str(shared_dir),))
+                        self.assertEqual(probe["env"], str(shared_dir))
+                        self.assertTrue(probe["tmp_is_none"])
+                        self.assertEqual(probe["tpl_repo"], str(shared_dir / "repo"))
+                        self.assertEqual(probe["tpl_sha"], "1" * 40)
+                        self.assertEqual(probe["ws_repo"], str(shared_dir / "workspace_repo"))
+                        self.assertEqual(probe["ws_sha"], "2" * 40)
+                        self.assertEqual(probe["ws_pr"], {"sim_tests_only": "3" * 40})
+                        self.assertEqual(probe["wf_repo"], str(shared_dir / "check_workflow_repo"))
+                        self.assertEqual(probe["wf_sha"], "4" * 40)
+                        self.assertEqual(probe["wf_text"], "name: check\n")
+                        self.assertEqual(probe["wf_pr"], {"pulumi": "5" * 40})
+                        self.assertEqual(probe["docs_repo"], str(shared_dir / "workspace_docs_repo"))
+                        self.assertEqual(probe["docs_failed"], "6" * 40)
+                        self.assertEqual(probe["docs_head"], "7" * 40)
+                        self.assertEqual(
+                            probe["graph_cache"], str(shared_dir / "workspace_graph_cache.json")
+                        )
+                        self.assertEqual(probe["tracked"], {"README.md": {"rust": "false", "tier": "0"}})
+                        self.assertTrue(shared_dir.is_dir())
+                        self.assertTrue((shared_dir / "manifest.json").is_file())
+
+    def test_shared_fixtures_fallback_when_env_absent_or_invalid(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            fake_root = Path(tmp)
-            (fake_root / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
+            bad_dir = Path(tmp) / "corrupt_shared"
+            bad_dir.mkdir()
+            (bad_dir / "manifest.json").write_text("{not-json", encoding="utf-8")
+            missing_dir = Path(tmp) / "does_not_exist"
 
-            # 1. Offline succeeds on first attempt with pinned preinstalled toolchain.
-            offline_ok = subprocess.CompletedProcess(
-                args=[], returncode=0, stdout='{"packages":[]}\n', stderr=""
-            )
-            with (
-                mock.patch.object(run_tests.shutil, "which", return_value="/usr/bin/cargo"),
-                mock.patch.object(
-                    run_tests,
-                    "_resolve_preinstalled_rustup_toolchain",
-                    return_value="stable-mock",
-                ),
-                mock.patch.object(run_tests.subprocess, "run", return_value=offline_ok) as run_mock,
-                mock.patch.dict(os.environ, {}, clear=False),
-            ):
-                os.environ.pop("RUSTUP_TOOLCHAIN", None)
-                meta_path = run_tests._precompute_cargo_metadata(fake_root)
-                self.assertIsNotNone(meta_path)
-                try:
-                    self.assertTrue(meta_path.is_file())
-                    self.assertEqual(meta_path.read_text(encoding="utf-8"), '{"packages":[]}\n')
-                    self.assertEqual(run_mock.call_count, 1)
-                    called_cmd = run_mock.call_args.args[0]
-                    self.assertIn("--offline", called_cmd)
-                    self.assertEqual(run_mock.call_args.kwargs["env"]["RUSTUP_TOOLCHAIN"], "stable-mock")
-                finally:
-                    meta_path.unlink(missing_ok=True)
+            for env_val in (None, str(missing_dir), str(bad_dir)):
+                with self.subTest(env_val=env_val):
+                    fixtures = ci_scope_shared_fixtures._SharedCiScopeFixtures()
+                    try:
+                        with mock.patch.dict(os.environ, {}, clear=False):
+                            if env_val is None:
+                                os.environ.pop(ci_scope_shared_fixtures.CI_SCOPE_FIXTURES_ENV_VAR, None)
+                            else:
+                                os.environ[ci_scope_shared_fixtures.CI_SCOPE_FIXTURES_ENV_VAR] = env_val
+                            cache_path = fixtures.get_graph_cache_path()
+                            self.assertIsNotNone(fixtures._tmp)
+                            self.assertEqual(cache_path.parent, Path(fixtures._tmp.name))
+                            self.assertTrue(cache_path.is_file())
+                    finally:
+                        fixtures.cleanup()
 
-            # 2. Offline fails -> falls back to online invocation without --offline.
-            offline_fail = subprocess.CompletedProcess(args=[], returncode=101, stdout="", stderr="offline")
-            online_ok = subprocess.CompletedProcess(
-                args=[], returncode=0, stdout='{"packages":["online"]}\n', stderr=""
-            )
-            with (
-                mock.patch.object(run_tests.shutil, "which", return_value="/usr/bin/cargo"),
-                mock.patch.object(
-                    run_tests,
-                    "_resolve_preinstalled_rustup_toolchain",
-                    return_value="stable-mock",
-                ),
-                mock.patch.object(
-                    run_tests.subprocess, "run", side_effect=[offline_fail, online_ok]
-                ) as run_mock,
-            ):
-                meta_path = run_tests._precompute_cargo_metadata(fake_root)
-                self.assertIsNotNone(meta_path)
-                try:
-                    self.assertEqual(
-                        meta_path.read_text(encoding="utf-8"), '{"packages":["online"]}\n'
-                    )
-                    self.assertEqual(run_mock.call_count, 2)
-                    self.assertIn("--offline", run_mock.call_args_list[0].args[0])
-                    self.assertNotIn("--offline", run_mock.call_args_list[1].args[0])
-                finally:
-                    meta_path.unlink(missing_ok=True)
-
-            # 3. Missing cargo or failed metadata returns None without raising.
-            with mock.patch.object(run_tests.shutil, "which", return_value=None):
-                self.assertIsNone(run_tests._precompute_cargo_metadata(fake_root))
-            with (
-                mock.patch.object(run_tests.shutil, "which", return_value="/usr/bin/cargo"),
-                mock.patch.object(
-                    run_tests,
-                    "_resolve_preinstalled_rustup_toolchain",
-                    return_value=None,
-                ),
-                mock.patch.object(
-                    run_tests.subprocess, "run", side_effect=[offline_fail, offline_fail]
-                ),
-            ):
-                self.assertIsNone(run_tests._precompute_cargo_metadata(fake_root))
-
-    def test_main_exports_and_cleans_up_shared_cargo_metadata_on_pass_and_fail(self) -> None:
+    def test_main_gates_exports_and_cleans_up_shared_ci_scope_fixtures(self) -> None:
         for should_fail in (False, True):
             with self.subTest(should_fail=should_fail):
                 with tempfile.TemporaryDirectory() as tmp:
                     suite_dir = Path(tmp)
                     observed_file = suite_dir / "observed.txt"
-                    created_meta = suite_dir / "precomputed-meta.json"
-                    created_meta.write_text('{"packages":[]}\n', encoding="utf-8")
+                    created_dir = Path(tempfile.mkdtemp(prefix="ci_scope_shared_"))
+                    _write_fake_shared_ci_scope_fixtures_dir(created_dir)
 
                     assertion = "self.assertEqual(1, 2)" if should_fail else "self.assertTrue(True)"
-                    mod_name = "test_meta_check_fail" if should_fail else "test_meta_check_pass"
+                    mod_name = "test_ci_scope_fail_stub" if should_fail else "test_ci_scope_pass_stub"
                     (suite_dir / f"{mod_name}.py").write_text(
-                        "import os\n"
-                        "import unittest\n"
-                        "from pathlib import Path\n\n\n"
-                        "class MetaCheckTest(unittest.TestCase):\n"
+                        "import os\nimport unittest\nfrom pathlib import Path\n\n\n"
+                        "class StubTest(unittest.TestCase):\n"
                         "    def test_env_visible(self):\n"
-                        f"        path = os.environ.get({run_tests.CARGO_METADATA_ENV_VAR!r}, '')\n"
-                        "        self.assertTrue(path and Path(path).is_file(), path)\n"
-                        f"        Path({str(observed_file)!r}).write_text(path, encoding='utf-8')\n"
+                        f"        val = os.environ.get({run_tests.CI_SCOPE_FIXTURES_ENV_VAR!r}, '')\n"
+                        "        self.assertTrue(val and Path(val).is_dir(), val)\n"
+                        f"        Path({str(observed_file)!r}).write_text(val, encoding='utf-8')\n"
                         f"        {assertion}\n",
                         encoding="utf-8",
                     )
 
-                    prev_env = os.environ.pop(run_tests.CARGO_METADATA_ENV_VAR, None)
+                    prev_env = os.environ.pop(run_tests.CI_SCOPE_FIXTURES_ENV_VAR, None)
                     try:
+                        # Non-consumer module skips parent precomputation even with -j 2.
                         with (
                             mock.patch.object(
-                                run_tests,
-                                "CARGO_METADATA_MODULES",
-                                run_tests.CARGO_METADATA_MODULES | {mod_name},
-                            ),
-                            mock.patch.object(
-                                run_tests, "_precompute_cargo_metadata", return_value=created_meta
-                            ) as precompute_mock,
+                                run_tests, "_precompute_ci_scope_fixtures", return_value=created_dir
+                            ) as pre_mock,
                             contextlib.redirect_stderr(io.StringIO()),
                         ):
-                            rc = run_tests.main(["-s", str(suite_dir), "-j", "1"])
+                            run_tests.main(["-s", str(suite_dir), "-j", "2"])
+                        pre_mock.assert_not_called()
+
+                        # Single worker (-j 1) skips parent precomputation.
+                        with (
+                            mock.patch.object(
+                                run_tests, "CI_SCOPE_FIXTURE_MODULES", run_tests.CI_SCOPE_FIXTURE_MODULES | {mod_name}
+                            ),
+                            mock.patch.object(
+                                run_tests, "_precompute_ci_scope_fixtures", return_value=created_dir
+                            ) as pre_mock,
+                            contextlib.redirect_stderr(io.StringIO()),
+                        ):
+                            run_tests.main(["-s", str(suite_dir), "-j", "1"])
+                        pre_mock.assert_not_called()
+
+                        # Pre-populated valid shared dir bypasses precomputation and is not deleted.
+                        os.environ[run_tests.CI_SCOPE_FIXTURES_ENV_VAR] = str(created_dir)
+                        with (
+                            mock.patch.object(
+                                run_tests, "CI_SCOPE_FIXTURE_MODULES", run_tests.CI_SCOPE_FIXTURE_MODULES | {mod_name}
+                            ),
+                            mock.patch.object(
+                                run_tests, "_precompute_ci_scope_fixtures", return_value=created_dir
+                            ) as pre_mock,
+                            contextlib.redirect_stderr(io.StringIO()),
+                        ):
+                            run_tests.main(["-s", str(suite_dir), "-j", "2"])
+                        pre_mock.assert_not_called()
+                        self.assertTrue(created_dir.is_dir())
+                        os.environ.pop(run_tests.CI_SCOPE_FIXTURES_ENV_VAR, None)
+
+                        # Multi-worker (-j 2) precomputes, exports, and cleans up even on failure.
+                        with (
+                            mock.patch.object(
+                                run_tests, "CI_SCOPE_FIXTURE_MODULES", run_tests.CI_SCOPE_FIXTURE_MODULES | {mod_name}
+                            ),
+                            mock.patch.object(
+                                run_tests, "_precompute_ci_scope_fixtures", return_value=created_dir
+                            ) as pre_mock,
+                            contextlib.redirect_stderr(io.StringIO()),
+                        ):
+                            rc = run_tests.main(["-s", str(suite_dir), "-j", "2"])
                         self.assertEqual(rc, 1 if should_fail else 0)
-                        precompute_mock.assert_called_once()
-                        self.assertEqual(
-                            observed_file.read_text(encoding="utf-8"), str(created_meta)
-                        )
-                        self.assertFalse(created_meta.exists())
-                        self.assertNotIn(run_tests.CARGO_METADATA_ENV_VAR, os.environ)
+                        pre_mock.assert_called_once()
+                        self.assertEqual(observed_file.read_text(encoding="utf-8"), str(created_dir))
+                        self.assertFalse(created_dir.exists())
+                        self.assertNotIn(run_tests.CI_SCOPE_FIXTURES_ENV_VAR, os.environ)
                     finally:
                         sys.modules.pop(mod_name, None)
+                        shutil.rmtree(created_dir, ignore_errors=True)
                         if prev_env is not None:
-                            os.environ[run_tests.CARGO_METADATA_ENV_VAR] = prev_env
-
-    def test_needs_cargo_metadata_handles_bare_prefixed_and_empty_batches(self) -> None:
-        self.assertFalse(run_tests._needs_cargo_metadata([]))
-        self.assertFalse(run_tests._needs_cargo_metadata([[]]))
-        self.assertFalse(
-            run_tests._needs_cargo_metadata(
-                [
-                    ["test_fast_alpha.FastAlphaTest.test_a"],
-                    ["scripts.automation.test_run_tests.WeightedLptBatchingTest.test_a"],
-                ]
-            )
-        )
-        for consumer in sorted(run_tests.CARGO_METADATA_MODULES):
-            with self.subTest(consumer=consumer):
-                self.assertTrue(
-                    run_tests._needs_cargo_metadata([[f"{consumer}.SomeTest.test_case"]])
-                )
-                self.assertTrue(
-                    run_tests._needs_cargo_metadata(
-                        [
-                            ["scripts.automation.test_fast_alpha.FastAlphaTest.test_a"],
-                            [f"scripts.automation.{consumer}.SomeTest.test_case"],
-                        ]
-                    )
-                )
-
-    def test_main_gates_cargo_metadata_precomputation_by_selected_modules(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            suite_dir = Path(tmp)
-            (suite_dir / "test_non_consumer_mod.py").write_text(
-                "import os\n"
-                "import unittest\n\n\n"
-                "class NonConsumerTest(unittest.TestCase):\n"
-                "    def test_ok(self):\n"
-                f"        self.assertNotIn({run_tests.CARGO_METADATA_ENV_VAR!r}, os.environ)\n",
-                encoding="utf-8",
-            )
-            (suite_dir / "test_consumer_mod.py").write_text(
-                "import unittest\n\n\n"
-                "class ConsumerTest(unittest.TestCase):\n"
-                "    def test_ok(self):\n"
-                "        self.assertTrue(True)\n",
-                encoding="utf-8",
-            )
-            existing_meta = suite_dir / "existing-meta.json"
-            existing_meta.write_text('{"packages":[]}\n', encoding="utf-8")
-
-            prev_env = os.environ.pop(run_tests.CARGO_METADATA_ENV_VAR, None)
-            try:
-                # 1. Non-consumer module skips _precompute_cargo_metadata.
-                with (
-                    mock.patch.object(
-                        run_tests, "_precompute_cargo_metadata", return_value=None
-                    ) as precompute_mock,
-                    contextlib.redirect_stderr(io.StringIO()),
-                ):
-                    rc = run_tests.main(
-                        ["-s", str(suite_dir), "-p", "test_non_consumer_mod.py", "-j", "1"]
-                    )
-                self.assertEqual(rc, 0)
-                precompute_mock.assert_not_called()
-
-                # 2. Registered consumer module invokes _precompute_cargo_metadata.
-                with (
-                    mock.patch.object(
-                        run_tests,
-                        "CARGO_METADATA_MODULES",
-                        run_tests.CARGO_METADATA_MODULES | {"test_consumer_mod"},
-                    ),
-                    mock.patch.object(
-                        run_tests, "_precompute_cargo_metadata", return_value=None
-                    ) as precompute_mock,
-                    contextlib.redirect_stderr(io.StringIO()),
-                ):
-                    rc = run_tests.main(
-                        ["-s", str(suite_dir), "-p", "test_consumer_mod.py", "-j", "1"]
-                    )
-                self.assertEqual(rc, 0)
-                precompute_mock.assert_called_once()
-
-                # 3. Pre-populated readable metadata file still bypasses precomputation.
-                os.environ[run_tests.CARGO_METADATA_ENV_VAR] = str(existing_meta)
-                with (
-                    mock.patch.object(
-                        run_tests,
-                        "CARGO_METADATA_MODULES",
-                        run_tests.CARGO_METADATA_MODULES | {"test_consumer_mod"},
-                    ),
-                    mock.patch.object(
-                        run_tests, "_precompute_cargo_metadata", return_value=None
-                    ) as precompute_mock,
-                    contextlib.redirect_stderr(io.StringIO()),
-                ):
-                    rc = run_tests.main(
-                        ["-s", str(suite_dir), "-p", "test_consumer_mod.py", "-j", "1"]
-                    )
-                self.assertEqual(rc, 0)
-                precompute_mock.assert_not_called()
-            finally:
-                sys.modules.pop("test_non_consumer_mod", None)
-                sys.modules.pop("test_consumer_mod", None)
-                if prev_env is None:
-                    os.environ.pop(run_tests.CARGO_METADATA_ENV_VAR, None)
-                else:
-                    os.environ[run_tests.CARGO_METADATA_ENV_VAR] = prev_env
-
-    def test_cargo_metadata_modules_registry_matches_automation_consumers(self) -> None:
-        markers = (run_tests.CARGO_METADATA_ENV_VAR, "CARGO_METADATA_ENV_VAR")
-        discovered_consumers, orphan_helpers = _discover_cargo_metadata_consumers(
-            AUTOMATION_DIR,
-            markers,
-        )
-        for helper_name in orphan_helpers:
-            self.fail(
-                f"Helper {helper_name} references cargo metadata env var but no test_*.py imports it"
-            )
-        self.assertEqual(discovered_consumers, set(run_tests.CARGO_METADATA_MODULES))
-
-    def test_discover_cargo_metadata_consumers_prefilter_and_ast_parity(self) -> None:
-        markers = (run_tests.CARGO_METADATA_ENV_VAR, "CARGO_METADATA_ENV_VAR")
-        with tempfile.TemporaryDirectory() as tmp:
-            suite_dir = Path(tmp)
-            # Direct test consumer (no helper traversal needed).
-            (suite_dir / "test_direct.py").write_text(
-                "import os\nVAL = os.environ.get('CARGO_METADATA_ENV_VAR')\n",
-                encoding="utf-8",
-            )
-            # Leaf helper referencing the marker.
-            (suite_dir / "leaf_helper.py").write_text(
-                f"MARKER = {run_tests.CARGO_METADATA_ENV_VAR!r}\n",
-                encoding="utf-8",
-            )
-            # Intermediate helper importing leaf_helper via multiline parenthesized relative import.
-            (suite_dir / "mid_helper.py").write_text(
-                "from . import (\n    leaf_helper as _leaf,\n)\n",
-                encoding="utf-8",
-            )
-            # Transitive consumer importing mid_helper inside a nested function.
-            (suite_dir / "test_transitive_nested.py").write_text(
-                "def load():\n    import scripts.automation.mid_helper as mh\n    return mh\n",
-                encoding="utf-8",
-            )
-            # Direct helper consumer using multiline from-import.
-            (suite_dir / "test_multiline_import.py").write_text(
-                "from scripts.automation.leaf_helper import (\n    MARKER,\n)\n",
-                encoding="utf-8",
-            )
-            # False-positive text matches in comments and string literals only.
-            (suite_dir / "test_false_positive_text.py").write_text(
-                "# mentions leaf_helper and mid_helper in a comment\n"
-                "DOC = 'leaf_helper mid_helper'\n",
-                encoding="utf-8",
-            )
-            # Unrelated file that never mentions any helper stem (must be skipped by prefilter).
-            (suite_dir / "test_unrelated.py").write_text(
-                "import unittest\nclass T(unittest.TestCase):\n    pass\n",
-                encoding="utf-8",
-            )
-
-            parsed_files: list[str] = []
-            real_parse = ast.parse
-
-            def tracking_parse(source: str, filename: str = "<unknown>", *args, **kwargs):
-                parsed_files.append(Path(filename).name)
-                return real_parse(source, filename=filename, *args, **kwargs)
-
-            with mock.patch.object(ast, "parse", side_effect=tracking_parse):
-                consumers, orphans = _discover_cargo_metadata_consumers(suite_dir, markers)
-
-            self.assertEqual(orphans, [])
-            self.assertEqual(
-                consumers,
-                {"test_direct", "test_transitive_nested", "test_multiline_import"},
-            )
-            # Unrelated and direct-only files were never AST-parsed.
-            self.assertNotIn("test_unrelated.py", parsed_files)
-            self.assertNotIn("test_direct.py", parsed_files)
-            # False-positive candidate matched both helper stems in text, but was parsed only once.
-            self.assertEqual(parsed_files.count("test_false_positive_text.py"), 1)
-
-    def test_discover_cargo_metadata_consumers_reports_orphan_helper(self) -> None:
-        markers = (run_tests.CARGO_METADATA_ENV_VAR, "CARGO_METADATA_ENV_VAR")
-        with tempfile.TemporaryDirectory() as tmp:
-            suite_dir = Path(tmp)
-            (suite_dir / "orphan_helper.py").write_text(
-                "X = 'CARGO_METADATA_ENV_VAR'\n",
-                encoding="utf-8",
-            )
-            (suite_dir / "test_comment_only.py").write_text(
-                "# orphan_helper is only mentioned in a comment\n",
-                encoding="utf-8",
-            )
-            consumers, orphans = _discover_cargo_metadata_consumers(suite_dir, markers)
-            self.assertEqual(consumers, set())
-            self.assertEqual(orphans, ["orphan_helper.py"])
+                            os.environ[run_tests.CI_SCOPE_FIXTURES_ENV_VAR] = prev_env
 
 
-@unittest.skipUnless(
-    shutil.which("git") and shutil.which("sh") and shutil.which("bash"),
-    "hook template cache tests need git, sh, and bash",
-)
-class GitHooksTemplateCacheTest(unittest.TestCase):
-    def test_template_cache_reused_across_setupclass_and_remains_unmodified(self) -> None:
-        githooks_test_support.GitHooksTestBase.setUpClass()
-        first_rename = githooks_test_support.GitHooksTestBase._template_rename_repo
-        first_hook = githooks_test_support.GitHooksTestBase._template_hook_repo
-        self.assertTrue(first_rename.is_dir())
-        self.assertTrue(first_hook.is_dir())
-
-        # Second setUpClass in the same worker process reuses the exact same template dirs.
-        githooks_test_support.GitHooksTestBase.tearDownClass()
-        githooks_test_support.GitHooksTestBase.setUpClass()
-        self.assertEqual(githooks_test_support.GitHooksTestBase._template_rename_repo, first_rename)
-        self.assertEqual(githooks_test_support.GitHooksTestBase._template_hook_repo, first_hook)
-
-        # Copying into a per-test directory and mutating it never touches the template repos.
-        case = githooks_test_support.GitHooksTestBase("setUp")
-        case.setUp()
-        try:
-            case.init_rename_repo()
-            (case.repo / "mutated.txt").write_text("mutation\n", encoding="utf-8")
-            self.assertFalse((first_rename / "mutated.txt").exists())
-            case.init_hook_repo()
-            (case.repo / "hook_mutated.txt").write_text("mutation\n", encoding="utf-8")
-            self.assertFalse((first_hook / "hook_mutated.txt").exists())
-        finally:
-            case.doCleanups()
-
-    def test_cleanup_template_cache_tolerates_missing_directory(self) -> None:
-        fixture = githooks_test_support.get_default_template_fixture()
-        tmp_dir = Path(fixture[0].name)
-        self.assertTrue(tmp_dir.exists())
-
-        # Simulate directory already removed before atexit cleanup runs.
-        shutil.rmtree(tmp_dir)
-        self.assertFalse(tmp_dir.exists())
-        githooks_test_support.cleanup_template_cache()
-        self.assertIsNone(githooks_test_support._TEMPLATE_CACHE)
-
-        # Subsequent call re-initializes cleanly.
-        rebuilt = githooks_test_support.get_default_template_fixture()
-        self.assertTrue(rebuilt[1].exists())
-        self.assertTrue(rebuilt[3].exists())
-
-    @unittest.skipIf(os.name == "nt", "POSIX python3 no-op shim targets POSIX sh")
-    def test_python3_noop_shim_short_circuits_stubs_and_forwards_real_invocations(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_root = Path(tmp)
-            shim = tmp_root / "python3"
-            githooks_test_support.write_executable(
-                shim, githooks_test_support.python3_noop_shim_script()
-            )
-            stub = tmp_root / "stub.py"
-            stub.write_text("# no-op test stub\n", encoding="utf-8")
-            real = tmp_root / "real.py"
-            real.write_text("import sys; print('real:' + ','.join(sys.argv[1:]))\n", encoding="utf-8")
-            stub_with_code = tmp_root / "stub_with_code.py"
-            stub_with_code.write_text("# no-op test stub\nprint('not-noop')\n", encoding="utf-8")
-
-            res_stub = subprocess.run([str(shim), str(stub), "--staged"], capture_output=True, text=True, check=False)
-            self.assertEqual(res_stub.returncode, 0, res_stub.stderr)
-            self.assertEqual(res_stub.stdout, "")
-
-            res_real = subprocess.run([str(shim), str(real), "a", "b"], capture_output=True, text=True, check=False)
-            self.assertEqual(res_real.returncode, 0, res_real.stderr)
-            self.assertEqual(res_real.stdout.strip(), "real:a,b")
-
-            res_code = subprocess.run([str(shim), str(stub_with_code)], capture_output=True, text=True, check=False)
-            self.assertEqual(res_code.returncode, 0, res_code.stderr)
-            self.assertEqual(res_code.stdout.strip(), "not-noop")
-
-            res_c = subprocess.run([str(shim), "-c", "print('from-c')"], capture_output=True, text=True, check=False)
-            self.assertEqual(res_c.returncode, 0, res_c.stderr)
-            self.assertEqual(res_c.stdout.strip(), "from-c")
-
-            res_m = subprocess.run([str(shim), "-m", "json.tool"], input='{"a":1}\n', capture_output=True, text=True, check=False)
-            self.assertEqual(res_m.returncode, 0, res_m.stderr)
-            self.assertIn('"a": 1', res_m.stdout)
-
-            res_stdin = subprocess.run([str(shim), "-"], input="print('from-stdin')\n", capture_output=True, text=True, check=False)
-            self.assertEqual(res_stdin.returncode, 0, res_stdin.stderr)
-            self.assertEqual(res_stdin.stdout.strip(), "from-stdin")
+__all__ = [
+    "GitHooksTemplateCacheTest",
+    "PruneTargetCacheTemplateCacheTest",
+    "WeightedLptBatchingTest",
+]
 
 
 if __name__ == "__main__":

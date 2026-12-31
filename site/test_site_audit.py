@@ -66,6 +66,60 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any("not found in docs/SUMMARY.md" in e for e in errors), errors)
             self.assertTrue(any("targets missing file docs/does-not-exist.md" in e for e in errors), errors)
 
+    def test_accepts_wrapped_dir_label_and_rejects_unwrapped_inline_code_in_docs_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, summary_copy = self._copy_site(tmp)
+            self.assertEqual(site_audit.audit_docs_links(site_copy, summary_copy), [])
+
+            docs_html = site_copy / "docs.html"
+            text = docs_html.read_text(encoding="utf-8")
+            unwrapped = text.replace(
+                '<span class="dir-label">Interactive TUI (<code>ord-tui</code>)</span>',
+                "Interactive TUI (<code>ord-tui</code>)",
+                1,
+            )
+            self.assertNotEqual(text, unwrapped)
+            docs_html.write_text(unwrapped, encoding="utf-8")
+
+            errors = site_audit.audit_docs_links(site_copy, summary_copy)
+            self.assertTrue(any("contains direct <code> child" in e for e in errors), errors)
+
+    def test_rejects_directory_arrow_missing_flex_shrink_and_unscoped_span(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site.css"
+            text = css.read_text(encoding="utf-8")
+
+            missing_shrink = text.replace(
+                '.directory li a > span[aria-hidden="true"] { color: var(--cobalt); font-size: var(--text-xl); flex-shrink: 0 }',
+                '.directory li a > span[aria-hidden="true"] { color: var(--cobalt); font-size: var(--text-xl) }',
+                1,
+            )
+            self.assertNotEqual(text, missing_shrink)
+            css.write_text(missing_shrink, encoding="utf-8")
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(
+                any('.directory li a > span[aria-hidden="true"] must set flex-shrink: 0' in e for e in errors),
+                errors,
+            )
+
+            unscoped = text.replace(
+                '.directory li a > span[aria-hidden="true"] { color: var(--cobalt); font-size: var(--text-xl); flex-shrink: 0 }',
+                ".directory li a span { color: var(--cobalt); font-size: var(--text-xl) }",
+                1,
+            )
+            self.assertNotEqual(text, unscoped)
+            css.write_text(unscoped, encoding="utf-8")
+            unscoped_errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(
+                any("must be scoped to .directory li a > span" in e for e in unscoped_errors),
+                unscoped_errors,
+            )
+            self.assertTrue(
+                any('missing scoped .directory li a > span[aria-hidden="true"]' in e for e in unscoped_errors),
+                unscoped_errors,
+            )
+
     def test_rejects_broken_relative_html_link_inside_linked_docs_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, summary_copy = self._copy_site(tmp)
@@ -165,6 +219,20 @@ class SiteAuditTests(unittest.TestCase):
             errors = site_audit.audit_mobile_css(site_copy)
             self.assertTrue(any("overriding narrow mobile navigation" in e for e in errors))
 
+    def test_rejects_duplicate_control_states_import_in_site_css(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site.css"
+            css.write_text(
+                '@import "./control-states.css";\n' + css.read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_control_states_completeness(site_copy)
+            self.assertTrue(
+                any("site/site.css" in e and "must not @import control-states.css" in e for e in errors),
+                errors,
+            )
+
     def test_rejects_workbench_mobile_css_missing_file_tree_height_reservation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
@@ -225,6 +293,59 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any("narrow th:first-child percentage width" in e for e in errors), errors)
             self.assertTrue(any("stack .availability table rows with display: block" in e for e in errors), errors)
 
+    def test_rejects_missing_availability_table_link_styles(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site.css"
+            text = css.read_text(encoding="utf-8")
+            updated = (
+                text.replace(
+                    ".availability td a { color: var(--cobalt); text-decoration: underline; text-underline-offset: .2em }\n",
+                    "",
+                    1,
+                )
+                .replace(".availability td a:hover { color: var(--cobalt-hover) }\n", "", 1)
+                .replace(".availability td a code { color: inherit }\n", "", 1)
+            )
+            self.assertNotEqual(text, updated)
+            css.write_text(updated, encoding="utf-8")
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(any("missing .availability td a rule" in e for e in errors), errors)
+            self.assertTrue(any("missing .availability td a:hover rule" in e for e in errors), errors)
+            self.assertTrue(any("missing .availability td a code rule" in e for e in errors), errors)
+
+    def test_rejects_unwrapped_switch_control(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site.css"
+            text = css.read_text(encoding="utf-8")
+            updated = text.replace(
+                ".switch {\n  display: inline-flex;\n  flex-wrap: wrap;",
+                ".switch {\n  display: inline-flex;",
+                1,
+            )
+            self.assertNotEqual(text, updated)
+            css.write_text(updated, encoding="utf-8")
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(any(".switch must set flex-wrap: wrap" in e for e in errors), errors)
+
+    def test_rejects_missing_mobile_system_picker_rules(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site.css"
+            text = css.read_text(encoding="utf-8")
+            updated = text.replace(
+                "  .system-picker { display: flex; width: 100%; gap: var(--space-1) }\n"
+                "  .system-picker button { flex: 1 1 auto; padding: var(--space-2) var(--space-2-5); font-size: var(--text-md); min-height: 2.75rem }\n",
+                "",
+                1,
+            )
+            self.assertNotEqual(text, updated)
+            css.write_text(updated, encoding="utf-8")
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(any("missing .system-picker responsive rule" in e for e in errors), errors)
+            self.assertTrue(any("missing .system-picker button responsive rule" in e for e in errors), errors)
+
     def test_rejects_missing_install_paths(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
@@ -235,6 +356,25 @@ class SiteAuditTests(unittest.TestCase):
             )
             errors = site_audit.audit_install_parity(site_copy)
             self.assertTrue(any("POSIX collision-aware installer script" in e for e in errors), errors)
+
+    def test_rejects_missing_ord_mcp_across_try_docs_and_status(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, summary_copy = self._copy_site(tmp)
+            for page in ("try.html", "docs.html", "status.html"):
+                path = site_copy / page
+                path.write_text(
+                    path.read_text(encoding="utf-8")
+                    .replace("sidecars/ord-mcp/README.md", "sidecars/removed/README.md")
+                    .replace("ord-mcp", "ord-removed"),
+                    encoding="utf-8",
+                )
+            try_errors = site_audit.audit_install_parity(site_copy)
+            self.assertTrue(any("ord-mcp" in e for e in try_errors), try_errors)
+            docs_errors = site_audit.audit_docs_links(site_copy, summary_copy)
+            self.assertTrue(any("sidecars/ord-mcp/README.md" in e for e in docs_errors), docs_errors)
+            status_errors = site_audit.audit_status_and_honesty(site_copy)
+            self.assertTrue(any("ord-mcp" in e for e in status_errors), status_errors)
+            self.assertTrue(any("sidecars/ord-mcp/readme.md" in e for e in status_errors), status_errors)
 
     def test_rejects_preview_homebrew_snippet_and_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -317,13 +457,15 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any('aria-controls="missing-panel"' in e for e in errors), errors)
             self.assertTrue(any('aria-labelledby="missing-tab"' in e for e in errors), errors)
 
-    def _copy_site_with_workbench(self, tmp: str) -> Path:
+    def _copy_site_with_prototypes(self, tmp: str) -> Path:
         site_copy, _ = self._copy_site(tmp)
-        proto_src = site_audit.REPO_ROOT / "docs" / "prototypes"
-        proto_dst = site_copy.parent / "docs" / "prototypes"
-        for asset in proto_src.iterdir():
-            if asset.suffix in {".html", ".css", ".js"}:
-                shutil.copy2(asset, proto_dst / asset.name)
+        proto_copy = Path(tmp) / "docs" / "prototypes"
+        shutil.copytree(
+            site_audit.REPO_ROOT / "docs" / "prototypes",
+            proto_copy,
+            dirs_exist_ok=True,
+            ignore=shutil.ignore_patterns("__pycache__", "*.py", "*.pyc"),
+        )
         return site_copy
 
     def test_rejects_missing_security_headers_in_handler(self) -> None:
@@ -337,7 +479,7 @@ class SiteAuditTests(unittest.TestCase):
         ]
         for snippet, expected_header in header_cases:
             with self.subTest(missing=expected_header), tempfile.TemporaryDirectory() as tmp:
-                site_copy = self._copy_site_with_workbench(tmp)
+                site_copy = self._copy_site_with_prototypes(tmp)
                 handler = site_copy / "handler.mjs"
                 original = handler.read_text(encoding="utf-8")
                 self.assertIn(snippet, original)
@@ -347,6 +489,37 @@ class SiteAuditTests(unittest.TestCase):
                     any(expected_header in e for e in errors),
                     f"Expected missing {expected_header} error, got: {errors}",
                 )
+
+    def test_rejects_packaged_html_route_missing_from_sitemap(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy = self._copy_site_with_prototypes(tmp)
+            build_mjs = site_copy / "build.mjs"
+            text = build_mjs.read_text(encoding="utf-8")
+            build_mjs.write_text(
+                text.replace(
+                    "addText('/robots.txt',",
+                    "addText('/unmapped/', 'text/html', '<!doctype html><title>Unmapped</title>');\naddText('/robots.txt',",
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_build_and_worker(site_copy)
+            self.assertTrue(
+                any("packaged HTTP 200 HTML route missing from /sitemap.xml: /unmapped/" in e for e in errors),
+                errors,
+            )
+
+    def test_rejects_missing_workbench_legacy_redirect(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy = self._copy_site_with_prototypes(tmp)
+            handler_mjs = site_copy / "handler.mjs"
+            text = handler_mjs.read_text(encoding="utf-8")
+            handler_mjs.write_text(
+                text.replace("  '/workbench/TryIt.html': '/try/'\n", ""),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_build_and_worker(site_copy)
+            self.assertTrue(any("GET /workbench/TryIt.html: expected 308 -> /try/" in e for e in errors), errors)
 
     def test_rejects_worker_bundle_exceeding_size_budget(self) -> None:
         errors = site_audit.audit_build_and_worker(site_audit.SITE_DIR, max_bundle_bytes=1024)
@@ -774,6 +947,57 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any("fixture 'version'" in e and "commit" in e for e in errors), errors)
             self.assertTrue(any("fixture 'version'" in e and "formats_frozen" in e for e in errors), errors)
 
+    def test_cli_sandbox_parity_discovers_config_keys_in_config_module_tree(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            fake_repo = Path(tmp) / "repo"
+            for rel in (
+                "crates/pqvcs-cli-runtime/src/json.rs",
+                "crates/pqvcs-cli/src/cli/metadata.rs",
+                "crates/pqvcs-cli-proof/src/commands/proof_create.rs",
+                "crates/pqvcs-cli-proof/src/commands/proof_protect.rs",
+                "crates/pqvcs-cli-mutate/src/commands/restore.rs",
+                "crates/pqvcs-cli-inspect/src/commands/version.rs",
+                "crates/pqvcs-kernel/src/git.rs",
+                "crates/pqvcs-cli-git/src/git/drift.rs",
+            ):
+                dst = fake_repo / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(site_audit.REPO_ROOT / rel, dst)
+
+            # Place a stub config.rs without ConfigKey::as_str and put ConfigKey::as_str
+            # in a nested submodule under crates/pqvcs-cli-inspect/src/commands/config/.
+            config_rs = fake_repo / "crates/pqvcs-cli-inspect/src/commands/config.rs"
+            config_rs.parent.mkdir(parents=True, exist_ok=True)
+            config_rs.write_text("mod nested;\n", encoding="utf-8")
+            nested_rs = fake_repo / "crates/pqvcs-cli-inspect/src/commands/config/nested/storage.rs"
+            nested_rs.parent.mkdir(parents=True, exist_ok=True)
+            nested_rs.write_text(
+                'impl ConfigKey {\n'
+                '    pub(super) fn as_str(self) -> &\'static str {\n'
+                '        match self {\n'
+                '            Self::Format => "format",\n'
+                '            Self::Hash => "hash",\n'
+                '            Self::Profile => "profile",\n'
+                '            Self::GitProvenanceTrailers => "git_provenance_trailers",\n'
+                '        }\n'
+                '    }\n'
+                '}\n',
+                encoding="utf-8",
+            )
+
+            self.assertEqual(site_audit.audit_cli_sandbox_parity(site_copy, fake_repo), [])
+
+            fixtures_path = site_copy / "cli-fixtures.json"
+            fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
+            fixtures["config"]["json"]["data"]["unknown_key"] = True
+            fixtures_path.write_text(json.dumps(fixtures, indent=2), encoding="utf-8")
+            errors = site_audit.audit_cli_sandbox_parity(site_copy, fake_repo)
+            self.assertTrue(
+                any("fixture 'config'" in e and "unknown_key" in e for e in errors),
+                errors,
+            )
+
     def test_cli_sandbox_parity_reports_missing_rust_source_clearly(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
@@ -783,7 +1007,7 @@ class SiteAuditTests(unittest.TestCase):
 
     def test_rejects_404_missing_noindex_and_leaked_seo_tags(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            site_copy = self._copy_site_with_workbench(tmp)
+            site_copy = self._copy_site_with_prototypes(tmp)
             handler = site_copy / "handler.mjs"
             handler.write_text(
                 handler.read_text(encoding="utf-8").replace(

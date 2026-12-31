@@ -24,7 +24,7 @@ use super::{resolve_target_releasing_lock, ForgeOverrideArgs, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::forge::{adapter_for, validate_pr_number, PlannedForgeOp};
-use crate::json::{self, Json};
+use crate::json;
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
 use crate::wc::overlay::ScanOverlayStore;
@@ -120,37 +120,37 @@ pub(super) fn checkout(args: &PrCheckoutArgs, ctx: &RunContext) -> Result<(), Cl
     }
 
     if ctx.is_json() {
-        let mut fields = vec![
-            ("forge", Json::text(target.kind.as_str())),
-            ("repo", Json::text(target.repo_arg())),
-            ("number", Json::Number(args.number)),
-            ("dry_run", Json::Bool(args.dry_run)),
-            ("isolated", Json::Bool(is_isolated)),
-            (
-                "workspace",
-                workspace_target
-                    .as_ref()
-                    .map_or(Json::Null, |ws| Json::text(&ws.name)),
-            ),
-            (
-                "workspace_path",
-                workspace_target
-                    .as_ref()
-                    .map_or(Json::Null, |ws| Json::text(ws.root.display().to_string())),
-            ),
-            ("colocated_synced", Json::Bool(colocated_synced)),
-            (
-                "warnings",
-                Json::Array(warnings.iter().map(Json::text).collect()),
-            ),
-        ];
-        if args.dry_run {
-            fields.push((
-                "command",
-                Json::Array(planned_cmd.iter().map(Json::text).collect()),
-            ));
-        }
-        ctx.print_stdout(&json::success("pr checkout", Json::Object(fields)))
+        let repo_arg = target.repo_arg();
+        let workspace_path = workspace_target
+            .as_ref()
+            .map(|ws| ws.root.display().to_string());
+        json::print_success_stream(ctx, "pr checkout", |w| {
+            w.object(|obj| {
+                obj.field_str("forge", target.kind.as_str());
+                obj.field_str("repo", &repo_arg);
+                obj.field_u64("number", args.number);
+                obj.field_bool("dry_run", args.dry_run);
+                obj.field_bool("isolated", is_isolated);
+                obj.field_opt_str(
+                    "workspace",
+                    workspace_target.as_ref().map(|ws| ws.name.as_str()),
+                );
+                obj.field_opt_str("workspace_path", workspace_path.as_deref());
+                obj.field_bool("colocated_synced", colocated_synced);
+                obj.field_array("warnings", |arr| {
+                    for warning in &warnings {
+                        arr.str(warning);
+                    }
+                });
+                if args.dry_run {
+                    obj.field_array("command", |arr| {
+                        for arg in &planned_cmd {
+                            arr.str(arg);
+                        }
+                    });
+                }
+            });
+        })
     } else if args.dry_run {
         let style = ctx.presentation().style();
         let mut out = String::new();
@@ -283,7 +283,7 @@ fn resolve_workspace_target(
     }
 
     Err(CliError::Workspace(format!(
-        "workspace '{base_name}' and all fallback suffixes already exist; remove an unused workspace with 'ord workspace remove' or pass '--workspace <PATH>'"
+        "workspace '{base_name}' and all fallback suffixes already exist; remove an unused workspace with 'ord workspace remove <NAME>' or pass '--workspace <PATH>'"
     )))
 }
 
