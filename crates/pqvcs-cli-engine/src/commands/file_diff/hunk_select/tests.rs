@@ -10,7 +10,7 @@ fn dummy_entry() -> Entry {
     }
 }
 
-fn no_editor() -> Result<EditorCommand, CliError> {
+fn no_editor() -> Result<InteractiveEditor, CliError> {
     Err(CliError::Editor("no editor configured".to_owned()))
 }
 
