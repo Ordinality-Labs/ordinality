@@ -139,7 +139,7 @@ fn agent_timeout_terminates_child_records_run_end_persists_metadata_and_verifies
         .collect();
     assert_eq!(types.last(), Some(&op_type::RUN_END), "{types:?}");
 
-    let list = ord.run(["agent", "list"]);
+    let list = ord.run_in_process(["agent", "list"]);
     assert_eq!(list.status.code(), Some(0));
     let list_stdout = String::from_utf8_lossy(&list.stdout);
     let statuses = agent_list_statuses(&list_stdout);
@@ -163,7 +163,7 @@ fn agent_timeout_terminates_child_records_run_end_persists_metadata_and_verifies
     assert_eq!(meta.timeout_ms, Some(200));
     assert_eq!(meta.workspace_name.as_deref(), Some("default"));
 
-    let verify = ord.run(["verify"]);
+    let verify = ord.run_in_process(["verify"]);
     assert_eq!(
         verify.status.code(),
         Some(0),
@@ -192,7 +192,7 @@ fn agent_ttl_sub_hour_issues_exact_millisecond_delegation_expiry_and_verifies() 
     let d = &delegations[0];
     assert_eq!(d.expiry.saturating_sub(d.not_before), 300_000);
 
-    let verify = ord.run(["verify"]);
+    let verify = ord.run_in_process(["verify"]);
     assert_eq!(
         verify.status.code(),
         Some(0),
@@ -239,7 +239,7 @@ fn agent_ttl_short_budget_terminates_before_delegation_expiry_and_records_run_en
         .collect();
     assert_eq!(types.last(), Some(&op_type::RUN_END), "{types:?}");
 
-    let list = ord.run(["agent", "list"]);
+    let list = ord.run_in_process(["agent", "list"]);
     assert_eq!(list.status.code(), Some(0));
     let list_stdout = String::from_utf8_lossy(&list.stdout);
     let statuses = agent_list_statuses(&list_stdout);
@@ -251,7 +251,7 @@ fn agent_ttl_short_budget_terminates_before_delegation_expiry_and_records_run_en
         "unexpected run statuses {statuses:?}:\n{list_stdout}"
     );
 
-    let verify = ord.run(["verify"]);
+    let verify = ord.run_in_process(["verify"]);
     assert_eq!(
         verify.status.code(),
         Some(0),
@@ -268,7 +268,10 @@ fn agent_scope_violation_auto_reverts_only_rejected_paths_and_prevents_device_le
     fs::write(ord.work().join("allowed/ok.txt"), b"base\n").unwrap();
     fs::write(ord.work().join("tracked.txt"), b"keep me\n").unwrap();
     fs::write(ord.work().join("denied.txt"), b"original\n").unwrap();
-    assert_eq!(ord.run(["save", "-m", "baseline"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["save", "-m", "baseline"]).status.code(),
+        Some(0)
+    );
 
     // 1. Out-of-scope-only edits are automatically reverted; unrelated tracked files stay intact.
     let out = child_command(
@@ -299,14 +302,14 @@ fn agent_scope_violation_auto_reverts_only_rejected_paths_and_prevents_device_le
     assert!(!types.contains(&op_type::RUN_CLOSED), "{types:?}");
     assert_eq!(types.last(), Some(&op_type::RUN_END), "{types:?}");
 
-    let status = ord.run(["status"]);
+    let status = ord.run_in_process(["status"]);
     assert_eq!(status.status.code(), Some(0));
     let status_out = String::from_utf8_lossy(&status.stdout);
     assert!(!status_out.contains("denied.txt"), "{status_out}");
     assert!(!status_out.contains("extra_denied.txt"), "{status_out}");
 
     // A subsequent `ord save` must report nothing to save (no out-of-scope leak under Device_Key).
-    let save = ord.run(["save", "-m", "after-rejected"]);
+    let save = ord.run_in_process(["save", "-m", "after-rejected"]);
     assert_ne!(save.status.code(), Some(0));
     let save_err = String::from_utf8_lossy(&save.stderr);
     assert!(save_err.contains("nothing to save"), "{save_err}");
@@ -338,7 +341,7 @@ fn agent_scope_violation_auto_reverts_only_rejected_paths_and_prevents_device_le
         b"keep me\n"
     );
 
-    let verify = ord.run(["verify"]);
+    let verify = ord.run_in_process(["verify"]);
     assert_eq!(
         verify.status.code(),
         Some(0),
@@ -352,7 +355,10 @@ fn agent_scope_violation_keep_preserves_rejected_paths_and_prints_restore_hint()
     let ord = ord_with_private_key_dir("agent-keep-scope-violation");
     init_repository(&ord);
     fs::write(ord.work().join("denied.txt"), b"original\n").unwrap();
-    assert_eq!(ord.run(["save", "-m", "baseline"]).status.code(), Some(0));
+    assert_eq!(
+        ord.run_in_process(["save", "-m", "baseline"]).status.code(),
+        Some(0)
+    );
 
     let out = child_command(
         &ord,
@@ -382,7 +388,7 @@ fn agent_scope_violation_keep_preserves_rejected_paths_and_prints_restore_hint()
         b"untracked leak\n"
     );
 
-    let verify = ord.run(["verify"]);
+    let verify = ord.run_in_process(["verify"]);
     assert_eq!(
         verify.status.code(),
         Some(0),
@@ -397,7 +403,7 @@ fn agent_policy_reports_layered_ttl_timeout_and_on_scope_violation() {
     init_repository(&ord);
 
     // Default layer.
-    let def = ord.run(["agent", "policy", "--json"]);
+    let def = ord.run_in_process(["agent", "policy", "--json"]);
     assert_eq!(
         def.status.code(),
         Some(0),
@@ -438,7 +444,7 @@ fn agent_policy_reports_layered_ttl_timeout_and_on_scope_violation() {
             "keep",
         ],
     ] {
-        let r = ord.run(args);
+        let r = ord.run_in_process(args);
         assert_eq!(
             r.status.code(),
             Some(0),
@@ -446,7 +452,7 @@ fn agent_policy_reports_layered_ttl_timeout_and_on_scope_violation() {
             String::from_utf8_lossy(&r.stderr)
         );
     }
-    let glob = ord.run(["agent", "policy", "--json"]);
+    let glob = ord.run_in_process(["agent", "policy", "--json"]);
     assert_eq!(glob.status.code(), Some(0));
     let glob_json = String::from_utf8_lossy(&glob.stdout);
     assert!(glob_json.contains("\"ttl\":\"30m\""), "{glob_json}");
@@ -482,7 +488,7 @@ fn agent_policy_reports_layered_ttl_timeout_and_on_scope_violation() {
             "revert",
         ],
     ] {
-        let r = ord.run(args);
+        let r = ord.run_in_process(args);
         assert_eq!(
             r.status.code(),
             Some(0),
@@ -490,7 +496,7 @@ fn agent_policy_reports_layered_ttl_timeout_and_on_scope_violation() {
             String::from_utf8_lossy(&r.stderr)
         );
     }
-    let local = ord.run(["agent", "policy", "--json"]);
+    let local = ord.run_in_process(["agent", "policy", "--json"]);
     assert_eq!(local.status.code(), Some(0));
     let local_json = String::from_utf8_lossy(&local.stdout);
     assert!(local_json.contains("\"ttl\":\"15m\""), "{local_json}");
@@ -504,7 +510,7 @@ fn agent_policy_reports_layered_ttl_timeout_and_on_scope_violation() {
         "{local_json}"
     );
 
-    let prof = ord.run(["agent", "policy", "--profile", "ci", "--json"]);
+    let prof = ord.run_in_process(["agent", "policy", "--profile", "ci", "--json"]);
     assert_eq!(prof.status.code(), Some(0));
     let prof_json = String::from_utf8_lossy(&prof.stdout);
     assert!(prof_json.contains("\"ttl\":\"5m\""), "{prof_json}");
@@ -529,7 +535,7 @@ fn agent_policy_reports_layered_ttl_timeout_and_on_scope_violation() {
     );
 
     // Text policy output includes the new fields.
-    let text = ord.run(["agent", "policy", "--profile", "ci"]);
+    let text = ord.run_in_process(["agent", "policy", "--profile", "ci"]);
     assert_eq!(text.status.code(), Some(0));
     let text_out = String::from_utf8_lossy(&text.stdout);
     assert!(
@@ -601,7 +607,7 @@ fn agent_nested_save_scope_violation_reverts_and_emits_revert_notice_without_kep
         .collect();
     assert_eq!(types.last(), Some(&op_type::RUN_END), "{types:?}");
 
-    let verify = ord.run(["verify"]);
+    let verify = ord.run_in_process(["verify"]);
     assert_eq!(
         verify.status.code(),
         Some(0),
@@ -652,7 +658,7 @@ fn agent_nested_save_scope_violation_keep_preserves_file_and_prints_restore_hint
         b"top-secret\n"
     );
 
-    let verify = ord.run(["verify"]);
+    let verify = ord.run_in_process(["verify"]);
     assert_eq!(
         verify.status.code(),
         Some(0),
