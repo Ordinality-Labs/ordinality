@@ -1,7 +1,10 @@
 //! `ord stash {push, pop, apply, show, list, drop, clear}`: signed stash trees
 //! tracked in the operation log, with legacy `.ord/shelves/` compatibility.
 
-use std::fmt::Write as _;
+pub(super) mod format;
+#[cfg(test)]
+mod tests;
+
 use std::io::{self, BufRead};
 use std::path::PathBuf;
 
@@ -16,7 +19,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::dry_run::{render_dry_run_preview, run_dry_run};
-use super::editor::resolve_editor_for_repo;
+use super::editor::resolve_interactive_editor_for_repo;
 use super::file_diff::hunk_select::{
     build_candidates, materialize_remaining_tree, materialize_selected_tree, prompt_select_hunks,
     HunkSelection,
@@ -272,23 +275,15 @@ fn push_with_terminal_and_input(
             }
             let paths = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
             let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
-            let simulated_view = if idx.current_view().is_some() {
-                let scan = crate::wc::scan::scan_revision_with_store(&repo, &idx, &[], &overlay)?;
-                scan.changed.map(|(view, _)| view)
+            let view_id = idx.current_view().ok_or(KernelError::InvalidParams(
+                "stash requires the init operation first",
+            ))?;
+            let view = if let Some((v, _)) =
+                crate::wc::scan::scan_revision_with_store(&repo, &idx, &[], &overlay)?.changed
+            {
+                v
             } else {
-                None
-            };
-            let view = match simulated_view {
-                Some(v) => v,
-                None => {
-                    let view_id = idx
-                        .current_view()
-                        .cloned()
-                        .ok_or(KernelError::InvalidParams(
-                            "stash requires the init operation first",
-                        ))?;
-                    load_view(&overlay, &view_id)?
-                }
+                load_view(&overlay, view_id)?
             };
             let current = load_change(&overlay, repo.workspace_working_copy(&view)?)?;
             let empty_tree = ObjectId::of_encoded(repo.config().hash, &Tree::empty().encode()?);
@@ -306,7 +301,13 @@ fn push_with_terminal_and_input(
             if candidates.is_empty() {
                 return Err(CliError::Stash("no local changes to stash".to_owned()));
             }
-            let editor = resolve_editor_for_repo(&repo);
+            let editor = resolve_interactive_editor_for_repo(
+                &repo,
+                ctx,
+                is_terminal,
+                "ord stash push -p/--patch",
+                "omit '-p'/'--patch' or pass explicit file paths to stash non-interactively",
+            );
             (candidates, current.tree, editor)
         };
         // `repo` and its read lock are dropped before interactive hunk prompting.
@@ -795,63 +796,13 @@ pub(crate) fn apply_or_pop(
             });
     }
 
-    let verb = if should_drop { "popped" } else { "applied" };
-    let mut out = match &plan.resolved {
-        ResolvedStash::Signed {
-            index,
-            entry,
-            name,
-            message,
-            change,
-            ..
-        } => {
-            let mut s = format!(
-                "{verb} stash@{{{index}}} ({} {})",
-                prefix(&change.id.render(), CHANGE_PREFIX),
-                hex_prefix(entry.revision.digest(), HEX_PREFIX),
-            );
-            if let Some(n) = name {
-                s.push_str(" [");
-                s.push_str(&escape(n.as_bytes()));
-                s.push(']');
-            }
-            if !message.is_empty() {
-                s.push_str(": ");
-                s.push_str(&escape(message.as_bytes()));
-            }
-            s
-        }
-        ResolvedStash::Legacy(m) => {
-            let mut s = format!("{verb} shelf {}", escape(m.name.as_bytes()));
-            if let Some(msg) = &m.message
-                && !msg.is_empty()
-            {
-                s.push_str(": ");
-                s.push_str(&escape(msg.as_bytes()));
-            }
-            s
-        }
-    };
-    out.push('\n');
-    if !plan.conflicts.is_empty() {
-        let _ = writeln!(
-            out,
-            "{} conflicted {}; run 'ord resolve --list' to inspect",
-            plan.conflicts.len(),
-            if plan.conflicts.len() == 1 {
-                "path"
-            } else {
-                "paths"
-            },
-        );
-        if drop_after {
-            let _ = writeln!(
-                out,
-                "kept {} due to conflicts",
-                plan.resolved.display_label()
-            );
-        }
-    }
+    let out = format::format_apply_or_pop(
+        &plan.resolved,
+        should_drop,
+        drop_after,
+        plan.conflicts.len(),
+        ctx.presentation().style(),
+    );
 
     ctx.print_human(&out)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
@@ -907,25 +858,18 @@ fn apply_or_pop_dry_run(
             header.push_str(": ");
             header.push_str(&escape(plan.resolved.message().as_bytes()));
         }
+        let style = ctx.presentation().style();
         let mut out = render_dry_run_preview(
             state.overlay,
             &header,
             &plan.current_wc.tree,
             &plan.merged_tree,
-            ctx.presentation().style(),
+            style,
         )?;
-        if !plan.conflicts.is_empty() {
-            let _ = writeln!(
-                out,
-                "would create {} {}",
-                plan.conflicts.len(),
-                if plan.conflicts.len() == 1 {
-                    "conflict"
-                } else {
-                    "conflicts"
-                },
-            );
-        }
+        out.push_str(&format::format_apply_or_pop_dry_run_conflicts(
+            plan.conflicts.len(),
+            style,
+        ));
         write_stdout(ctx, &out)
     })
 }

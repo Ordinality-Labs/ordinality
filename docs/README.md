@@ -75,9 +75,20 @@ quickstart commands, and preview limitations.
 - [Interactive TUI (`ord-tui`)](../sidecars/ord-tui/README.md) —
   opt-in standalone Ratatui terminal UI backed by `ord --json`, with release
   download, `SHA256SUMS` verification, and quickstart instructions.
+- [MCP stdio server (`ord-mcp`)](../sidecars/ord-mcp/README.md) —
+  opt-in standalone local-first Model Context Protocol (MCP) JSON-RPC 2.0
+  server over `stdio` backed by `ord --json` (see
+  [agent workflows](guides/agent-workflows.md) for client configuration).
 - [VS Code extension (`ordinality-vscode`)](../editors/vscode/README.md) —
-  native multi-root VS Code Source Control provider, inline gutter diffs, and
-  everyday `ord --json` write commands distributed as a release `.vsix`.
+  native multi-root VS Code Source Control provider, per-file Timeline
+  (`ord log --follow --json`), Source Control Graph, interactive Commit Graph
+  webview, inline gutter diffs, and everyday `ord --json` write commands
+  distributed as a release `.vsix`.
+- [Neovim plugin (`ordinality.nvim`)](../editors/neovim/README.md) —
+  dependency-light Neovim 0.10+ Lua plugin over `ord --json` (`vim.system`,
+  `vim.json`) for working-copy status, inline virtual-text blame, rename-following
+  file history with diffs, revision log viewing, optional Telescope/fzf-lua
+  pickers, and core write commands (`save`, `describe`, `switch`, `undo`).
 - [Isolated Sentry telemetry sidecar](../sidecars/sentry-telemetry/README.md) —
   optional standalone outer-process wrapper for capturing CLI traces.
 
