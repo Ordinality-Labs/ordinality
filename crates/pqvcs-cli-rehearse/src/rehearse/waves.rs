@@ -204,7 +204,7 @@ fn format_explanation(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{assign, CandidateRow, CandidateState, PairRow, GREEDY_RULE};
     use crate::rehearse::graph;
     use crate::rehearse::pairs_types::{ConflictInfo, PairClass};
     use crate::rehearse::plan_types::{GroupBudget, GroupReport};

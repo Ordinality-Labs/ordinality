@@ -12,7 +12,7 @@ use crate::error::KernelError;
 use crate::record::ActionRecord;
 
 #[doc(hidden)]
-pub struct VerifiedAppend {
+pub(crate) struct VerifiedAppend {
     pub(super) payload: Vec<u8>,
     pub(super) signature: Signature,
     pub(super) entry_id: Vec<u8>,
@@ -24,7 +24,7 @@ pub struct VerifiedAppend {
 }
 
 #[doc(hidden)]
-pub type CompletedAppend = (Option<FollowerHandle>, Result<ServerEnvelope, KernelError>);
+pub(crate) type CompletedAppend = (Option<FollowerHandle>, Result<ServerEnvelope, KernelError>);
 
 enum WaiterState {
     Waiting,
@@ -34,14 +34,14 @@ enum WaiterState {
 }
 
 #[doc(hidden)]
-pub enum WaiterOutcome {
+pub(crate) enum WaiterOutcome {
     PromoteToLeader,
     Completed(Result<ServerEnvelope, KernelError>),
     Poisoned,
 }
 
 #[doc(hidden)]
-pub struct Waiter {
+pub(crate) struct Waiter {
     state: Mutex<WaiterState>,
     cv: Condvar,
 }
@@ -111,7 +111,7 @@ impl Waiter {
 /// example due to a panic or poisoned log lock), it poisons the follower's
 /// waiter so the follower never hangs.
 #[doc(hidden)]
-pub struct FollowerHandle(Option<Arc<Waiter>>);
+pub(crate) struct FollowerHandle(Option<Arc<Waiter>>);
 
 impl FollowerHandle {
     pub(super) fn new(waiter: Arc<Waiter>) -> Self {
@@ -140,7 +140,7 @@ enum ExclusiveState {
 }
 
 #[doc(hidden)]
-pub enum ExclusiveOutcome {
+pub(crate) enum ExclusiveOutcome {
     Granted,
     Poisoned,
 }
@@ -202,14 +202,14 @@ impl ExclusiveWaiter {
 }
 
 #[doc(hidden)]
-pub enum NextLeader {
+pub(crate) enum NextLeader {
     None,
     Batch(Arc<Waiter>),
     Exclusive(Arc<ExclusiveWaiter>),
 }
 
 #[doc(hidden)]
-pub fn notify_next_leader(next: NextLeader) {
+pub(crate) fn notify_next_leader(next: NextLeader) {
     match next {
         NextLeader::None => {}
         NextLeader::Batch(waiter) => waiter.promote(),
@@ -257,7 +257,7 @@ impl QueueState {
 }
 
 #[doc(hidden)]
-pub struct LeaderGuard<'a> {
+pub(crate) struct LeaderGuard<'a> {
     queue: &'a Mutex<QueueState>,
     active: bool,
 }
