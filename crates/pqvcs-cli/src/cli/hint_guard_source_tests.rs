@@ -472,6 +472,10 @@ const ALLOWED_PROSE_COMMAND_REFERENCES: &[(&str, &str)] = &[
         "ord git sparse",
     ),
     (
+        "crates/pqvcs-cli-rehearse/src/commands/pr/checkout.rs",
+        "ord pr checkout",
+    ),
+    (
         "crates/pqvcs-cli-rehearse/src/commands/rehearse.rs",
         "ord rehearse pr",
     ),
