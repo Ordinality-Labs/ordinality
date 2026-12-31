@@ -19,17 +19,17 @@ use super::{
 use crate::error::CliError;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum DiscoveredWorkspaceKind {
+pub(super) enum DiscoveredWorkspaceKind {
     Primary,
     Secondary { name: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct VerifiedOwner {
+pub(super) struct VerifiedOwner {
     #[cfg(unix)]
-    uid: u32,
+    pub(super) uid: u32,
     #[cfg(windows)]
-    checker: WindowsOwnerChecker,
+    pub(super) checker: WindowsOwnerChecker,
 }
 
 /// One-shot verified discovery handoff captured by
@@ -48,6 +48,12 @@ pub struct VerifiedRepoDiscovery {
     workspace_kind: DiscoveredWorkspaceKind,
     owner: VerifiedOwner,
     config_file: Option<File>,
+}
+
+impl VerifiedRepoDiscovery {
+    pub(super) fn into_parts(self) -> (DiscoveredWorkspaceKind, VerifiedOwner, Option<File>) {
+        (self.workspace_kind, self.owner, self.config_file)
+    }
 }
 
 /// Metadata for a discovered `.ord` repository, preserving both the local

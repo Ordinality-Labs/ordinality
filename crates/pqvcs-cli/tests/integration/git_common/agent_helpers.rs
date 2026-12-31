@@ -1,0 +1,50 @@
+//! Shared helper builders for running Git-bridge integration tests inside the
+//! default OS sandboxed `ord agent` environment.
+
+use std::ffi::OsString;
+
+pub(crate) fn agent_git_allow_env(extra: &[&str]) -> Vec<String> {
+    [
+        "GIT_CONFIG_NOSYSTEM",
+        "GIT_ATTR_NOSYSTEM",
+        "GIT_AUTHOR_NAME",
+        "GIT_AUTHOR_EMAIL",
+        "GIT_COMMITTER_NAME",
+        "GIT_COMMITTER_EMAIL",
+        "CARGO_BIN_EXE_ord",
+        "NEXTEST_BIN_EXE_ord",
+    ]
+    .into_iter()
+    .chain(extra.iter().copied())
+    .map(str::to_owned)
+    .collect()
+}
+
+pub(crate) fn agent_git_prefix_args(name: &str, extra_envs: &[&str]) -> Vec<OsString> {
+    let mut args = vec![
+        OsString::from("agent"),
+        OsString::from("--name"),
+        OsString::from(name),
+        OsString::from("--hours"),
+        OsString::from("1"),
+    ];
+    for var in agent_git_allow_env(extra_envs) {
+        args.push(OsString::from(format!("--allow-env={var}")));
+    }
+    args.push(OsString::from("--"));
+    args
+}
+
+pub(crate) fn agent_git_helper_command(
+    ord: &pqvcs_cli_test_support::OrdHarness,
+    name: &str,
+    helper: &str,
+    extra_envs: &[&str],
+) -> std::process::Command {
+    let mut command = pqvcs_cli_test_support::git::ord_command(ord, &[]);
+    command
+        .args(agent_git_prefix_args(name, extra_envs))
+        .arg(std::env::current_exe().unwrap())
+        .args([helper, "--exact", "--ignored", "--nocapture"]);
+    command
+}

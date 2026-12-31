@@ -88,11 +88,12 @@ crates/pqvcs-server-proofs-aux/
 crates/pqvcs-server-hosted-types/
 crates/pqvcs-server-concealment/
 crates/pqvcs-sign-assets/
+crates/pqvcs-cli-assets/
 crates/pqvcs-server-ops/
 crates/pqvcs-server-proofs/
 crates/pqvcs-server-hosted/
 
-# Exclude test directories, test-support crates, and standalone test files (pass --no-ignore to search tests).
+# Exclude test directories, test-support crates, benchmark examples, harnesses, fixtures, and standalone test files (pass --no-ignore to search tests).
 crates/*/tests/**
 tests/
 *_tests/
@@ -120,6 +121,8 @@ docs/harness_common.py
 **/harness_helpers.py
 scripts/*-smoke.sh
 scripts/site_try_smoke.py
+site/smoke.mjs
+site/sandbox_smoke.mjs
 **/*.test.ts
 **/*.spec.ts
 
@@ -135,3 +138,4 @@ site/**/*.pdf
 site/**/*.woff
 site/**/*.woff2
 site/ordinality-icon.svg
+site/cli-fixtures.json

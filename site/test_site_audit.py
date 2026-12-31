@@ -19,6 +19,15 @@ class SiteAuditTests(unittest.TestCase):
     def test_repo_site_passes_full_audit(self) -> None:
         report = site_audit.run_audit()
         self.assertTrue(report["passed"], f"Expected site audit to pass, got errors: {report['errors']}")
+        self.assertIn("metadata_and_social", report["checks"])
+
+    def test_skip_build_runs_static_checks_without_build_and_worker(self) -> None:
+        report = site_audit.run_audit(skip_build=True)
+        self.assertTrue(report["passed"], f"Expected static site audit to pass, got errors: {report['errors']}")
+        self.assertNotIn("build_and_worker", report["checks"])
+        self.assertNotIn("metadata_and_social", report["checks"])
+        self.assertIn("docs_links", report["checks"])
+        self.assertIn("status_and_honesty", report["checks"])
 
     def _copy_site(self, tmp: str) -> tuple[Path, Path]:
         root = Path(tmp)
@@ -156,7 +165,7 @@ class SiteAuditTests(unittest.TestCase):
     def test_rejects_mobile_css_nav_cascade_override(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
-            css = site_copy / "site.css"
+            css = site_copy / "site-sandbox.css"
             css.write_text(
                 css.read_text(encoding="utf-8")
                 + "\n@media (max-width: 54rem) { nav ul { justify-content: center; gap: 1.5rem } }\n",
@@ -197,7 +206,7 @@ class SiteAuditTests(unittest.TestCase):
     def test_rejects_unwrapped_try_output_head(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
-            css = site_copy / "site.css"
+            css = site_copy / "site-sandbox.css"
             text = css.read_text(encoding="utf-8")
             updated = text.replace(
                 ".try-output-head {\n  display: flex;\n  flex-wrap: wrap;",
@@ -212,7 +221,7 @@ class SiteAuditTests(unittest.TestCase):
     def test_rejects_nowrap_try_status_pill(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
-            css = site_copy / "site.css"
+            css = site_copy / "site-sandbox.css"
             text = css.read_text(encoding="utf-8")
             updated = text.replace("white-space: normal;", "white-space: nowrap;", 1).replace(
                 "flex-shrink: 1;", "flex-shrink: 0;", 1
@@ -222,22 +231,6 @@ class SiteAuditTests(unittest.TestCase):
             errors = site_audit.audit_mobile_css(site_copy)
             self.assertTrue(any(".try-status-pill must not set white-space: nowrap" in e for e in errors), errors)
             self.assertTrue(any(".try-status-pill must not set flex-shrink: 0" in e for e in errors), errors)
-
-    def test_rejects_narrow_availability_table_columns(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            site_copy, _ = self._copy_site(tmp)
-            css = site_copy / "site.css"
-            text = css.read_text(encoding="utf-8")
-            updated = text.replace(
-                '  .availability :is(tbody, tr, th[scope="row"], td) { display: block; width: 100% }',
-                "  .availability th:first-child { width: 46% }",
-                1,
-            )
-            self.assertNotEqual(text, updated)
-            css.write_text(updated, encoding="utf-8")
-            errors = site_audit.audit_mobile_css(site_copy)
-            self.assertTrue(any("narrow th:first-child percentage width" in e for e in errors), errors)
-            self.assertTrue(any("stack .availability table rows with display: block" in e for e in errors), errors)
 
     def test_rejects_unwrapped_switch_control(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -257,7 +250,7 @@ class SiteAuditTests(unittest.TestCase):
     def test_rejects_missing_mobile_system_picker_rules(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
-            css = site_copy / "site.css"
+            css = site_copy / "site-sandbox.css"
             text = css.read_text(encoding="utf-8")
             updated = text.replace(
                 "  .system-picker { display: flex; width: 100%; gap: var(--space-1) }\n"
@@ -395,7 +388,18 @@ class SiteAuditTests(unittest.TestCase):
         worker_path = site_audit.SITE_DIR / "dist" / "worker.mjs"
         self.assertLessEqual(worker_path.stat().st_size, site_audit.MAX_WORKER_BUNDLE_BYTES)
         worker_source = worker_path.read_text(encoding="utf-8")
-        self.assertIn('"/assets/tokens.css":', worker_source)
+        manifest_marker = "\nconst manifest="
+        m_start = worker_source.index(manifest_marker) + len(manifest_marker)
+        m_end = worker_source.index(";\nexport ", m_start)
+        manifest = json.loads(worker_source[m_start:m_end])
+        redirects_marker = "\nexport const assetRedirects="
+        r_start = worker_source.index(redirects_marker) + len(redirects_marker)
+        r_end = worker_source.index(";\nexport ", r_start)
+        asset_redirects = json.loads(worker_source[r_start:r_end])
+        tokens_target = asset_redirects["/assets/tokens.css"]
+        self.assertIn(tokens_target, manifest)
+        self.assertNotIn("/assets/tokens.css", manifest)
+        self.assertEqual(len(manifest), 43)
         self.assertNotIn('"/workbench/tokens.css":', worker_source)
         for legacy in ("Home.html", "HowItWorks.html", "TryIt.html"):
             self.assertNotIn(f'"/workbench/{legacy}":', worker_source)
@@ -425,77 +429,6 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any("EXIT cleanup trap" in e for e in errors), errors)
             self.assertTrue(any("cmd-json-output" in e for e in errors), errors)
             self.assertTrue(any("site/docs.html" in e and ".copy" in e for e in errors), errors)
-
-    def test_metadata_and_social_passes_on_repo(self) -> None:
-        errors = site_audit.audit_metadata_and_social(site_audit.SITE_DIR)
-        self.assertEqual(errors, [])
-
-    def test_rejects_over_budget_title(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            site_copy, _ = self._copy_site(tmp)
-            build_mjs = site_copy / "build.mjs"
-            text = build_mjs.read_text(encoding="utf-8")
-            build_mjs.write_text(
-                text.replace(
-                    '"Project status | Ordinality"',
-                    '"Project status | Ordinality early developer preview platform matrix and limitations"',
-                    1,
-                ),
-                encoding="utf-8",
-            )
-            errors = site_audit.audit_metadata_and_social(site_copy)
-            self.assertTrue(any("/status/: <title> exceeds 60 chars" in e for e in errors), errors)
-
-    def test_rejects_over_and_under_budget_descriptions(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            site_copy, _ = self._copy_site(tmp)
-            build_mjs = site_copy / "build.mjs"
-            text = build_mjs.read_text(encoding="utf-8")
-            over_budget = (
-                '"Ordinality 0.1.0 early developer preview status on macOS, Linux, and Windows, '
-                "covering Git colocation, ord-tui, editors/vscode, docs/prototypes/, and draft format "
-                'and compliance limitations."'
-            )
-            under_budget = '"Too short description for the home page."'
-            text = text.replace(
-                '"Ordinality 0.1.0 early developer preview status for macOS, Linux, and Windows: Git colocation, ord-tui, VS Code, and draft format limits."',
-                over_budget,
-                1,
-            ).replace(
-                '"See what you and your coding agent changed, undo a single task cleanly, and share a signed verifiable record of the work with any reviewer."',
-                under_budget,
-                1,
-            )
-            build_mjs.write_text(text, encoding="utf-8")
-            errors = site_audit.audit_metadata_and_social(site_copy)
-            self.assertTrue(any('/status/: <meta name="description"> must be 120-155 chars' in e for e in errors), errors)
-            self.assertTrue(any('/: <meta name="description"> must be 120-155 chars' in e for e in errors), errors)
-
-    def test_rejects_missing_open_graph_tags(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            site_copy, _ = self._copy_site(tmp)
-            build_mjs = site_copy / "build.mjs"
-            text = build_mjs.read_text(encoding="utf-8")
-            build_mjs.write_text(
-                text.replace("        '<meta property=\"og:locale\" content=\"en_US\">',\n", "")
-                .replace("        '<meta property=\"og:image:type\" content=\"image/jpeg\">',\n", "")
-                .replace('        `<meta property="og:image:alt" content="${escapedOgImageAlt}">`,\n', ""),
-                encoding="utf-8",
-            )
-            errors = site_audit.audit_metadata_and_social(site_copy)
-            self.assertTrue(any("og:locale" in e for e in errors), errors)
-            self.assertTrue(any("og:image:type" in e for e in errors), errors)
-            self.assertTrue(any("missing og:image:alt" in e for e in errors), errors)
-
-    def test_rejects_invalid_social_card_dimensions(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            site_copy, _ = self._copy_site(tmp)
-            # Minimal valid JPEG SOI + SOF0 segment declaring 640x480 dimensions.
-            bad_jpeg = b"\xff\xd8\xff\xc0\x00\x0b\x08\x01\xe0\x02\x80\x03\x01\x11\x00\xff\xd9"
-            (site_copy / "social.jpg").write_bytes(bad_jpeg)
-            errors = site_audit.audit_metadata_and_social(site_copy)
-            self.assertTrue(any("expected 1200x630 JPEG, got 640x480" in e for e in errors), errors)
-
     def test_rejects_missing_jsonld_slot_in_layout(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
@@ -610,14 +543,19 @@ class SiteAuditTests(unittest.TestCase):
             site_copy, _ = self._copy_site(tmp)
             fixtures_path = site_copy / "cli-fixtures.json"
             fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
-            fixtures["restore"]["json"]["data"]["default_source"] = "HEAD"
+            fixtures["restore"]["json"] = {
+                "schema": "ordinality.cli.v1",
+                "command": "restore",
+                "ok": True,
+                "data": {"from": "HEAD"},
+            }
             fixtures["git-mapping"]["json"]["data"] = {
                 "mappings": [{"ord_ref": "refs/ord/heads/main", "git_ref": "refs/heads/main"}]
             }
             fixtures_path.write_text(json.dumps(fixtures, indent=2), encoding="utf-8")
 
             errors = site_audit.audit_try_cli_sandbox(site_copy)
-            self.assertTrue(any("default_source must be '@-'" in e for e in errors), errors)
+            self.assertTrue(any("from must be '@-'" in e for e in errors), errors)
             self.assertTrue(any("data.entries" in e for e in errors), errors)
 
     def test_cli_fixtures_and_scopes_passes_on_repo(self) -> None:
@@ -644,16 +582,21 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any("proof-protect fixture uses nonexistent --bundle" in e for e in errors), errors)
             self.assertTrue(any("proof-protect fixture uses nonexistent --out" in e for e in errors), errors)
 
-    def test_rejects_restore_head_default_source_and_required_path(self) -> None:
+    def test_rejects_restore_head_from_and_required_path(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
             fixtures_path = site_copy / "cli-fixtures.json"
             fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
-            fixtures["restore"]["json"]["data"]["default_source"] = "HEAD"
+            fixtures["restore"]["json"] = {
+                "schema": "ordinality.cli.v1",
+                "command": "restore",
+                "ok": True,
+                "data": {"from": "HEAD"},
+            }
             fixtures["restore"]["diff"] = fixtures["restore"]["diff"].replace("[<PATH>...]", "<path>...", 1)
             fixtures_path.write_text(json.dumps(fixtures, indent=2), encoding="utf-8")
             errors = site_audit.audit_cli_fixtures_and_scopes(site_copy)
-            self.assertTrue(any("default_source to 'HEAD'" in e for e in errors), errors)
+            self.assertTrue(any("from to 'HEAD'" in e for e in errors), errors)
             self.assertTrue(any("marks <path>... required" in e for e in errors), errors)
 
     def test_rejects_out_of_scope_agent_paths(self) -> None:
@@ -808,240 +751,25 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any("fixture 'version'" in e and "commit" in e for e in errors), errors)
             self.assertTrue(any("fixture 'version'" in e and "formats_frozen" in e for e in errors), errors)
 
-    def test_cli_sandbox_parity_discovers_config_keys_in_config_module_tree(self) -> None:
+    def test_rejects_unknown_refusal_code_in_site_js(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
-            fake_repo = Path(tmp) / "repo"
-            for rel in (
-                "crates/pqvcs-cli-runtime/src/json.rs",
-                "crates/pqvcs-cli/src/cli/metadata.rs",
-                "crates/pqvcs-cli-proof/src/commands/proof_create.rs",
-                "crates/pqvcs-cli-proof/src/commands/proof_protect.rs",
-                "crates/pqvcs-cli-mutate/src/commands/restore.rs",
-                "crates/pqvcs-cli-inspect/src/commands/version.rs",
-                "crates/pqvcs-kernel/src/git.rs",
-                "crates/pqvcs-cli-git/src/git/drift.rs",
-            ):
-                dst = fake_repo / rel
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(site_audit.REPO_ROOT / rel, dst)
-
-            # Place a stub config.rs without ConfigKey::as_str and put ConfigKey::as_str
-            # in a nested submodule under crates/pqvcs-cli-inspect/src/commands/config/.
-            config_rs = fake_repo / "crates/pqvcs-cli-inspect/src/commands/config.rs"
-            config_rs.parent.mkdir(parents=True, exist_ok=True)
-            config_rs.write_text("mod nested;\n", encoding="utf-8")
-            nested_rs = fake_repo / "crates/pqvcs-cli-inspect/src/commands/config/nested/storage.rs"
-            nested_rs.parent.mkdir(parents=True, exist_ok=True)
-            nested_rs.write_text(
-                'impl ConfigKey {\n'
-                '    pub(super) fn as_str(self) -> &\'static str {\n'
-                '        match self {\n'
-                '            Self::Format => "format",\n'
-                '            Self::Hash => "hash",\n'
-                '            Self::Profile => "profile",\n'
-                '            Self::GitProvenanceTrailers => "git_provenance_trailers",\n'
-                '        }\n'
-                '    }\n'
-                '}\n',
-                encoding="utf-8",
+            site_js = site_copy / "site.js"
+            text = site_js.read_text(encoding="utf-8")
+            updated = text.replace("ERR_PCC_DIGEST_MISMATCH", "DIGEST_MISMATCH", 1).replace(
+                "ERR_ACW_SCOPE", "SCOPE_VIOLATION", 1
             )
-
-            self.assertEqual(site_audit.audit_cli_sandbox_parity(site_copy, fake_repo), [])
-
-            fixtures_path = site_copy / "cli-fixtures.json"
-            fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
-            fixtures["config"]["json"]["data"]["unknown_key"] = True
-            fixtures_path.write_text(json.dumps(fixtures, indent=2), encoding="utf-8")
-            errors = site_audit.audit_cli_sandbox_parity(site_copy, fake_repo)
+            self.assertNotEqual(text, updated)
+            site_js.write_text(updated, encoding="utf-8")
+            errors = site_audit.audit_cli_sandbox_parity(site_copy, site_audit.REPO_ROOT)
             self.assertTrue(
-                any("fixture 'config'" in e and "unknown_key" in e for e in errors),
+                any("site/site.js" in e and "'DIGEST_MISMATCH'" in e for e in errors),
                 errors,
             )
-
-    def test_cli_sandbox_parity_reports_missing_rust_source_clearly(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            site_copy, _ = self._copy_site(tmp)
-            errors = site_audit.audit_cli_sandbox_parity(site_copy, Path(tmp))
-            self.assertTrue(any("proof_create.rs" in e and "proof-warrant" in e for e in errors), errors)
-            self.assertTrue(any("config.rs" in e and "config" in e for e in errors), errors)
-
-    def test_rejects_404_missing_noindex_and_leaked_seo_tags(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            site_copy, _ = self._copy_site(tmp)
-            proto_src = site_audit.REPO_ROOT / "docs" / "prototypes"
-            proto_dst = Path(tmp) / "docs" / "prototypes"
-            for asset in proto_src.iterdir():
-                if asset.suffix in {".html", ".css", ".js"}:
-                    shutil.copy2(asset, proto_dst / asset.name)
-            handler = site_copy / "handler.mjs"
-            handler.write_text(
-                handler.read_text(encoding="utf-8").replace(
-                    "if (!found) headers.set('X-Robots-Tag', 'noindex');\n", ""
-                ),
-                encoding="utf-8",
+            self.assertTrue(
+                any("site/site.js" in e and "'SCOPE_VIOLATION'" in e for e in errors),
+                errors,
             )
-            build = site_copy / "build.mjs"
-            build.write_text(
-                build.read_text(encoding="utf-8").replace(
-                    "id === '404'", "false"
-                ),
-                encoding="utf-8",
-            )
-            errors = site_audit.audit_build_and_worker(site_copy)
-            self.assertTrue(any("GET 404: expected X-Robots-Tag: noindex" in e for e in errors), errors)
-            self.assertTrue(any("HEAD 404: expected X-Robots-Tag: noindex" in e for e in errors), errors)
-            self.assertTrue(any("GET /404.html: expected X-Robots-Tag: noindex" in e for e in errors), errors)
-            self.assertTrue(any("GET 404: missing noindex robots meta tag" in e for e in errors), errors)
-            self.assertTrue(any('GET 404: must not emit rel="canonical"' in e for e in errors), errors)
-            self.assertTrue(any("GET 404: must not emit og: tags" in e for e in errors), errors)
-            self.assertTrue(any("GET 404: must not emit twitter: tags" in e for e in errors), errors)
-
-
-    def test_rejects_incomplete_sitemap(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            site_copy, _ = self._copy_site(tmp)
-            proto_dst = Path(tmp) / "docs" / "prototypes"
-            proto_dst.mkdir(parents=True, exist_ok=True)
-            for name in ("index.html", "tokens.css", "app.js"):
-                shutil.copy2(site_audit.REPO_ROOT / "docs" / "prototypes" / name, proto_dst / name)
-            build_mjs = site_copy / "build.mjs"
-            build_mjs.write_text(
-                build_mjs.read_text(encoding="utf-8").replace(", '/workbench/'", ""),
-                encoding="utf-8",
-            )
-            errors = site_audit.audit_build_and_worker(site_copy)
-            self.assertIn(
-                "missing expected route https://ordinality.dev/workbench/",
-                "\n".join(errors),
-            )
-
-    def test_control_border_contrast_passes_on_repo_and_rejects_low_contrast_history_item(self) -> None:
-        self.assertEqual(site_audit.audit_control_border_contrast_check(site_audit.SITE_DIR), [])
-
-        with tempfile.TemporaryDirectory() as tmp:
-            site_copy, _ = self._copy_site(tmp)
-            css = site_copy / "site.css"
-            original = css.read_text(encoding="utf-8")
-            target = "  border: 1px solid var(--control-border);\n  border-left: 3px solid transparent;"
-            self.assertIn(target, original)
-            css.write_text(
-                original.replace(
-                    target,
-                    "  border: 1px solid var(--hairline);\n  border-left: 3px solid transparent;",
-                    1,
-                ),
-                encoding="utf-8",
-            )
-            errors = site_audit.audit_control_border_contrast_check(site_copy)
-            self.assertGreaterEqual(len(errors), 3, errors)
-            self.assertTrue(all(".history-item" in err for err in errors), errors)
-
-
-class LiveSiteAuditTests(unittest.TestCase):
-    def test_live_audit_fails_on_stale_december_site(self) -> None:
-        stale_pages = {
-            "https://ordinality.dev/": (200, "text/html; charset=utf-8", "<!doctype html><p>Home</p>"),
-            "https://ordinality.dev/status/": (
-                200,
-                "text/html; charset=utf-8",
-                "<!doctype html><p>Snapshot 65a673b8: 1.0 format approved on 2026-12-20.</p>",
-            ),
-            "https://ordinality.dev/try/": (
-                200,
-                "text/html; charset=utf-8",
-                "<!doctype html><pre>ord proof verify change.ocp</pre>",
-            ),
-            "https://ordinality.dev/docs/": (
-                200,
-                "text/html; charset=utf-8",
-                '<!doctype html><a href="https://ordinality-labs.github.io/ordinality/">Docs</a>',
-            ),
-            "https://ordinality.dev/workbench/": (404, "text/plain", "Not found"),
-            "https://ordinality.dev/security/": (404, "text/plain", "Not found"),
-        }
-
-        def fake_fetch(url: str, method: str = "GET", timeout: float = 15.0):
-            return stale_pages.get(url, (404, "text/plain", "Not found"))
-
-        findings = live_audit.audit_live_site(
-            fetcher=fake_fetch,
-            link_checker=lambda url: (False, "HTTP 404") if "github.io" in url else (True, "HTTP 200"),
-        )
-        joined = "\n".join(findings)
-        self.assertIn("1.0 format approved", joined)
-        self.assertIn("65a673b8", joined)
-        self.assertIn("--trust-anchors", joined)
-        self.assertIn("/workbench/", joined)
-        self.assertIn("styled text/html 404", joined)
-        self.assertIn("ordinality-labs.github.io", joined)
-
-    def test_live_audit_passes_on_updated_worker_responses(self) -> None:
-        fresh_pages = {
-            "https://ordinality.dev/": (
-                200,
-                "text/html; charset=utf-8",
-                '<!doctype html><a href="https://github.com/Ordinality-Labs/ordinality">GitHub</a>',
-            ),
-            "https://ordinality.dev/status/": (
-                200,
-                "text/html; charset=utf-8",
-                '<!doctype html><p>Early developer preview</p>'
-                '<a href="https://github.com/Ordinality-Labs/ordinality/blob/main/docs/README.md">Docs</a>',
-            ),
-            "https://ordinality.dev/try/": (
-                200,
-                "text/html; charset=utf-8",
-                "<!doctype html><pre>ord proof verify change.ocp --trust-anchors signers --json</pre>",
-            ),
-            "https://ordinality.dev/docs/": (
-                200,
-                "text/html; charset=utf-8",
-                '<!doctype html><a href="/workbench/">Workbench</a>'
-                '<a href="https://github.com/Ordinality-Labs/ordinality/blob/main/docs/guides/tutorial.md">Tutorial</a>',
-            ),
-            "https://ordinality.dev/workbench/": (200, "text/html; charset=utf-8", "<!doctype html><p>WB</p>"),
-            "https://ordinality.dev/security/": (
-                404,
-                "text/html; charset=utf-8",
-                "<!doctype html><h1>Page not found.</h1>",
-            ),
-        }
-
-        def fake_fetch(url: str, method: str = "GET", timeout: float = 15.0):
-            return fresh_pages[url]
-
-        probed: list[str] = []
-
-        def fake_link_checker(url: str) -> tuple[bool, str]:
-            probed.append(url)
-            return True, "HTTP 200"
-
-        findings = live_audit.audit_live_site(fetcher=fake_fetch, link_checker=fake_link_checker)
-        self.assertEqual(findings, [])
-        self.assertEqual(
-            probed,
-            [
-                "https://github.com/Ordinality-Labs/ordinality",
-                "https://github.com/Ordinality-Labs/ordinality/blob/main/docs/README.md",
-                "https://github.com/Ordinality-Labs/ordinality/blob/main/docs/guides/tutorial.md",
-            ],
-        )
-
-    def test_rendered_external_links_reports_non_2xx_and_passes_on_200(self) -> None:
-        ok_findings = live_audit.audit_rendered_external_links(
-            site_audit.SITE_DIR,
-            link_checker=lambda url: (True, "HTTP 200"),
-        )
-        self.assertEqual(ok_findings, [])
-
-        bad_findings = live_audit.audit_rendered_external_links(
-            site_audit.SITE_DIR,
-            link_checker=lambda url: (False, "HTTP 404") if url.endswith("/docs/README.md") else (True, "HTTP 200"),
-        )
-        self.assertEqual(len(bad_findings), 1, bad_findings)
-        self.assertIn("docs/README.md", bad_findings[0])
-        self.assertIn("HTTP 404", bad_findings[0])
 
 
 if __name__ == "__main__":

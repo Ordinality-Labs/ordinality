@@ -825,7 +825,7 @@ class CheckFmtUnitTests(unittest.TestCase):
             ):
                 subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
 
-            for rel in (".githooks/pre-commit", "scripts/ci-scope.sh", "scripts/cargo-env.sh"):
+            for rel in (".githooks/pre-commit", "scripts/ci-scope.sh", "scripts/cargo-env.sh", "scripts/staged_rustfmt.py"):
                 dst = repo / rel
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 check_fmt.shutil.copy2(REPO_ROOT / rel, dst)

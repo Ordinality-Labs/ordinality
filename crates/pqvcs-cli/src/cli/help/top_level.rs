@@ -443,7 +443,7 @@ Core commands:
   doctor   Check local environment, repository health, stranded work, and stale locks (read-only by default; supports --fix)
   agent    Run a command (a coding agent) under its own key
   git      Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository
-  pr       Check readiness, list, view, create, review, or merge pull/merge requests across GitHub and GitLab\n"
+  pr       Check readiness and manage pull/merge requests across GitHub, GitLab, Gitea, Forgejo, and Azure DevOps (gh, glab, tea, az)\n"
     };
 }
 
@@ -484,7 +484,7 @@ History editing and conflict resolution:
   squash       Fold changes from one revision into another
   absorb       Conservatively fold unambiguous hunks into their originating ancestor revisions
   fix          Format matching files across mutable revisions in one signed operation
-  split        Partition a revision into two sequential revisions by path
+  split        Partition a revision into two sequential revisions by path or hunk
   abandon      Remove revisions from the active history and reparent their children
   rebase       Rebase revisions onto a new destination, preserving conflicts
   merge        Merge two or more revisions into a multi-parent change
@@ -518,7 +518,7 @@ Inspection and Git colocation:
   blame        Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`)
   bisect       Binary-search revision history to isolate a regression without recording operations
   git          Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository
-  pr           Check readiness, list, view, create, review, or merge pull/merge requests across GitHub and GitLab
+  pr           Check readiness and manage pull/merge requests across GitHub, GitLab, Gitea, Forgejo, and Azure DevOps (gh, glab, tea, az)
   rehearse     Rehearse integrating several candidates without changing anything\n"
         )
     };
@@ -638,7 +638,7 @@ macro_rules! core_commands_body_ansi {
   \x1b[1mdoctor\x1b[0m   Check local environment, repository health, stranded work, and stale locks (read-only by default; supports --fix)
   \x1b[1magent\x1b[0m    Run a command (a coding agent) under its own key
   \x1b[1mgit\x1b[0m      Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository
-  \x1b[1mpr\x1b[0m       Check readiness, list, view, create, review, or merge pull/merge requests across GitHub and GitLab\n"
+  \x1b[1mpr\x1b[0m       Check readiness and manage pull/merge requests across GitHub, GitLab, Gitea, Forgejo, and Azure DevOps (gh, glab, tea, az)\n"
     };
 }
 
@@ -679,7 +679,7 @@ macro_rules! long_categories_body_ansi {
   \x1b[1msquash\x1b[0m       Fold changes from one revision into another
   \x1b[1mabsorb\x1b[0m       Conservatively fold unambiguous hunks into their originating ancestor revisions
   \x1b[1mfix\x1b[0m          Format matching files across mutable revisions in one signed operation
-  \x1b[1msplit\x1b[0m        Partition a revision into two sequential revisions by path
+  \x1b[1msplit\x1b[0m        Partition a revision into two sequential revisions by path or hunk
   \x1b[1mabandon\x1b[0m      Remove revisions from the active history and reparent their children
   \x1b[1mrebase\x1b[0m       Rebase revisions onto a new destination, preserving conflicts
   \x1b[1mmerge\x1b[0m        Merge two or more revisions into a multi-parent change
@@ -713,7 +713,7 @@ macro_rules! long_categories_body_ansi {
   \x1b[1mblame\x1b[0m        Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`)
   \x1b[1mbisect\x1b[0m       Binary-search revision history to isolate a regression without recording operations
   \x1b[1mgit\x1b[0m          Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository
-  \x1b[1mpr\x1b[0m           Check readiness, list, view, create, review, or merge pull/merge requests across GitHub and GitLab
+  \x1b[1mpr\x1b[0m           Check readiness and manage pull/merge requests across GitHub, GitLab, Gitea, Forgejo, and Azure DevOps (gh, glab, tea, az)
   \x1b[1mrehearse\x1b[0m     Rehearse integrating several candidates without changing anything\n"
         )
     };

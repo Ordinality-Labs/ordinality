@@ -3,8 +3,6 @@
 
 use std::fmt::Write as _;
 
-use clap::Args;
-
 use super::render::{escape_command, style_pr_id};
 use super::resolve::resolve_pr_number;
 use super::{resolve_target_releasing_lock, ForgeOverrideArgs, RunContext};
@@ -14,45 +12,35 @@ use crate::forge::{
     adapter_for, require_capability, validate_pr_number, validate_thread_id, PlannedForgeOp,
     ResolveThreadRequest, ThreadReplyRequest,
 };
-use crate::json::{self, Json};
+use crate::json;
 
 /// Arguments of `ord pr reply`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct PrReplyArgs {
     /// Pull request or merge request number (inferred from current branch when omitted).
-    #[arg(value_name = "NUMBER")]
     pub number: Option<u64>,
     /// Inline review thread identifier (from `ord pr comments`).
-    #[arg(long, value_name = "ID")]
     pub thread: String,
     /// Reply body text.
-    #[arg(short = 'b', long, value_name = "TEXT")]
     pub body: String,
     /// Print the planned forge command without contacting the network.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Shared forge overrides.
-    #[command(flatten)]
     pub overrides: ForgeOverrideArgs,
 }
 
 /// Arguments of `ord pr resolve-thread`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct PrResolveThreadArgs {
     /// Pull request or merge request number (inferred from current branch when omitted).
-    #[arg(value_name = "NUMBER")]
     pub number: Option<u64>,
     /// Inline review thread identifier (from `ord pr comments`).
-    #[arg(long, value_name = "ID")]
     pub thread: String,
     /// Unresolve the thread instead of marking it resolved.
-    #[arg(long)]
     pub undo: bool,
     /// Print the planned forge command without contacting the network.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Shared forge overrides.
-    #[command(flatten)]
     pub overrides: ForgeOverrideArgs,
 }
 
@@ -99,20 +87,23 @@ pub(super) fn reply(args: &PrReplyArgs, ctx: &RunContext) -> Result<(), CliError
     }
 
     if ctx.is_json() {
-        let mut fields = vec![
-            ("forge", Json::text(target.kind.as_str())),
-            ("repo", Json::text(target.repo_arg())),
-            ("number", Json::Number(number)),
-            ("thread_id", Json::text(&args.thread)),
-            ("dry_run", Json::Bool(args.dry_run)),
-        ];
-        if args.dry_run {
-            fields.push((
-                "command",
-                Json::Array(planned_cmd.iter().map(Json::text).collect()),
-            ));
-        }
-        ctx.print_stdout(&json::success("pr reply", Json::Object(fields)))
+        let repo_arg = target.repo_arg();
+        json::print_success_stream(ctx, "pr reply", |w| {
+            w.object(|obj| {
+                obj.field_str("forge", target.kind.as_str());
+                obj.field_str("repo", &repo_arg);
+                obj.field_u64("number", number);
+                obj.field_str("thread_id", &args.thread);
+                obj.field_bool("dry_run", args.dry_run);
+                if args.dry_run {
+                    obj.field_array("command", |arr| {
+                        for arg in &planned_cmd {
+                            arr.str(arg);
+                        }
+                    });
+                }
+            });
+        })
     } else if args.dry_run {
         let style = ctx.presentation().style();
         let mut out = String::new();
@@ -183,21 +174,24 @@ pub(super) fn resolve_thread(args: &PrResolveThreadArgs, ctx: &RunContext) -> Re
     let verb = if resolved { "resolve" } else { "unresolve" };
     let past_verb = if resolved { "Resolved" } else { "Unresolved" };
     if ctx.is_json() {
-        let mut fields = vec![
-            ("forge", Json::text(target.kind.as_str())),
-            ("repo", Json::text(target.repo_arg())),
-            ("number", Json::Number(number)),
-            ("thread_id", Json::text(&args.thread)),
-            ("resolved", Json::Bool(resolved)),
-            ("dry_run", Json::Bool(args.dry_run)),
-        ];
-        if args.dry_run {
-            fields.push((
-                "command",
-                Json::Array(planned_cmd.iter().map(Json::text).collect()),
-            ));
-        }
-        ctx.print_stdout(&json::success("pr resolve-thread", Json::Object(fields)))
+        let repo_arg = target.repo_arg();
+        json::print_success_stream(ctx, "pr resolve-thread", |w| {
+            w.object(|obj| {
+                obj.field_str("forge", target.kind.as_str());
+                obj.field_str("repo", &repo_arg);
+                obj.field_u64("number", number);
+                obj.field_str("thread_id", &args.thread);
+                obj.field_bool("resolved", resolved);
+                obj.field_bool("dry_run", args.dry_run);
+                if args.dry_run {
+                    obj.field_array("command", |arr| {
+                        for arg in &planned_cmd {
+                            arr.str(arg);
+                        }
+                    });
+                }
+            });
+        })
     } else if args.dry_run {
         let style = ctx.presentation().style();
         let mut out = String::new();
@@ -224,5 +218,112 @@ pub(super) fn resolve_thread(args: &PrResolveThreadArgs, ctx: &RunContext) -> Re
             style_pr_id(style, target.kind.short_label(), number),
             escape(target.repo_arg().as_bytes())
         ))
+    }
+}
+
+impl clap::Args for PrReplyArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::u64_arg("number").value_name("NUMBER").help("Pull request or merge request number (inferred from current branch when omitted)"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("thread")
+                .long("thread")
+                .required(true)
+                .value_name("ID")
+                .help("Inline review thread identifier (from `ord pr comments`)"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("body")
+                .short('b')
+                .long("body")
+                .required(true)
+                .value_name("TEXT")
+                .help("Reply body text"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("dry_run")
+                .short('n')
+                .long("dry-run")
+                .help("Print the planned forge command without contacting the network"),
+        );
+        cmd = <ForgeOverrideArgs as clap::Args>::augment_args(cmd);
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for PrReplyArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            number: pqvcs_cli_runtime::cli_args::take_opt(matches, "number")?,
+            thread: pqvcs_cli_runtime::cli_args::take_req(matches, "thread")?,
+            body: pqvcs_cli_runtime::cli_args::take_req(matches, "body")?,
+            dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
+            overrides: <ForgeOverrideArgs as clap::FromArgMatches>::from_arg_matches_mut(matches)?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Args for PrResolveThreadArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::u64_arg("number").value_name("NUMBER").help("Pull request or merge request number (inferred from current branch when omitted)"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("thread")
+                .long("thread")
+                .required(true)
+                .value_name("ID")
+                .help("Inline review thread identifier (from `ord pr comments`)"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("undo")
+                .long("undo")
+                .help("Unresolve the thread instead of marking it resolved"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("dry_run")
+                .short('n')
+                .long("dry-run")
+                .help("Print the planned forge command without contacting the network"),
+        );
+        cmd = <ForgeOverrideArgs as clap::Args>::augment_args(cmd);
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for PrResolveThreadArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            number: pqvcs_cli_runtime::cli_args::take_opt(matches, "number")?,
+            thread: pqvcs_cli_runtime::cli_args::take_req(matches, "thread")?,
+            undo: pqvcs_cli_runtime::cli_args::take_flag(matches, "undo"),
+            dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
+            overrides: <ForgeOverrideArgs as clap::FromArgMatches>::from_arg_matches_mut(matches)?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
     }
 }

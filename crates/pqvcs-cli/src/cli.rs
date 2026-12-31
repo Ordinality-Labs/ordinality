@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use clap::{ArgAction, Args, Command as ClapCommand, CommandFactory, Parser, Subcommand};
+use clap::{Command as ClapCommand, CommandFactory};
 
 mod alias;
 #[cfg(test)]
@@ -132,105 +132,38 @@ use self::help::help_topic_text;
 use self::help::{CLI_ABOUT, CLI_AFTER_HELP, CLI_LONG_ABOUT, HOSTED_ABOUT, HOSTED_LONG_ABOUT};
 
 /// Global options accepted before or after any `ord` subcommand.
-#[derive(Debug, Default, PartialEq, Eq, Args)]
+#[derive(Debug, Default, PartialEq, Eq)]
 struct GlobalArgs {
     /// Run as if ord was started in <PATH> instead of the current directory.
     /// May be repeated; each path is resolved relative to the previous one.
-    #[arg(
-        short = 'C',
-        value_name = "PATH",
-        global = true,
-        help_heading = "Global Options",
-        action = ArgAction::Append,
-        conflicts_with = "repository"
-    )]
     change_dir: Vec<PathBuf>,
     /// Path to the repository to operate on without changing external path resolution.
-    #[arg(
-        short = 'R',
-        long = "repository",
-        value_name = "PATH",
-        global = true,
-        help_heading = "Global Options",
-        conflicts_with = "change_dir"
-    )]
     repository: Option<PathBuf>,
     /// When to emit ANSI color in human-readable output.
-    #[arg(
-        long = "color",
-        value_enum,
-        value_name = "WHEN",
-        global = true,
-        help_heading = "Global Options"
-    )]
     color: Option<ColorChoice>,
     /// Write output directly to standard output without spawning a pager.
-    #[arg(long = "no-pager", global = true, help_heading = "Global Options")]
     no_pager: bool,
     /// Timestamp format for human-readable output (defaults to relative on interactive terminals).
-    #[arg(
-        long = "time",
-        value_enum,
-        value_name = "FORMAT",
-        global = true,
-        help_heading = "Global Options"
-    )]
     time: Option<TimeChoice>,
     /// Write one minified JSON envelope (`ordinality.cli.v1`) instead of human prose.
-    #[arg(long = "json", global = true, help_heading = "Global Options")]
     json: bool,
     /// Disable interactive prompts and editor launches; fail fast or use non-interactive defaults.
-    #[arg(
-        long = "non-interactive",
-        global = true,
-        help_heading = "Global Options"
-    )]
     non_interactive: bool,
     /// Maximum time to wait for the repository lock (e.g. 500ms, 10s, 2m, or milliseconds).
-    #[arg(
-        long = "lock-timeout",
-        value_name = "DURATION",
-        value_parser = parse_lock_timeout,
-        global = true
-    )]
     lock_timeout: Option<Duration>,
     /// Suppress human-readable output on success and non-error warnings.
-    #[arg(
-        short = 'q',
-        long = "quiet",
-        global = true,
-        conflicts_with = "verbose",
-        help_heading = "Global Options"
-    )]
     quiet: bool,
     /// Emit additional diagnostic context on standard error.
-    #[arg(
-        short = 'v',
-        long = "verbose",
-        global = true,
-        conflicts_with = "quiet",
-        help_heading = "Global Options"
-    )]
     verbose: bool,
 }
 
-#[derive(Debug, Parser)]
-#[command(
-    name = "ord",
-    about = CLI_ABOUT,
-    long_about = CLI_LONG_ABOUT,
-    version = version::CLAP_VERSION,
-    arg_required_else_help = true,
-    after_help = CLI_AFTER_HELP
-)]
+#[derive(Debug)]
 struct Cli {
-    #[command(flatten)]
     global: GlobalArgs,
-    #[command(subcommand)]
     command: Command,
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug)]
 enum Command {
     /// Create a repository in the current or target directory.
     Init(InitArgs),
@@ -251,15 +184,12 @@ enum Command {
     /// Show revision metadata, signer provenance, and diff output.
     Show(ShowArgs),
     /// Compare two revision ranges or a revision against its predecessor using Change_IDs.
-    #[command(name = "range-diff")]
     RangeDiff(RangeDiffArgs),
     /// Describe the current change and start a new one.
     Save(SaveArgs),
     /// List, create, move, or delete named branches.
-    #[command(visible_alias = "bookmark")]
     Branch(BranchArgs),
     /// Switch the working copy onto a branch or revision.
-    #[command(visible_alias = "checkout")]
     Switch(SwitchArgs),
     /// Position the working copy directly on a revision for in-place editing.
     Edit(EditArgs),
@@ -277,7 +207,7 @@ enum Command {
     Absorb(AbsorbArgs),
     /// Format matching files across mutable revisions in one signed operation.
     Fix(FixArgs),
-    /// Partition a revision into two sequential revisions by path.
+    /// Partition a revision into two sequential revisions by path or hunk.
     Split(SplitArgs),
     /// Remove revisions from the active history and reparent their children.
     Abandon(AbandonArgs),
@@ -288,10 +218,8 @@ enum Command {
     /// Copy revisions with new Change_IDs, optionally onto a new destination.
     Duplicate(DuplicateArgs),
     /// Replay revisions linearly onto the active branch or working copy.
-    #[command(name = "cherry-pick", visible_alias = "pick")]
     CherryPick(CherryPickArgs),
     /// Create inverse commits that undo the changes of one or more revisions.
-    #[command(visible_alias = "backout")]
     Revert(RevertArgs),
     /// Inspect and resolve working-copy conflicts.
     Resolve(ResolveArgs),
@@ -300,7 +228,6 @@ enum Command {
     /// Preview or remove ignored and oversized untracked artifacts from the working copy.
     Clean(CleanArgs),
     /// Park and reapply uncommitted working-copy edits as named local shelves.
-    #[command(subcommand)]
     Shelve(ShelveCommand),
     /// Apply unified diff patches to the working copy.
     Apply(ApplyArgs),
@@ -313,7 +240,6 @@ enum Command {
     /// Show the predecessor evolution history of a change.
     Evolog(EvologArgs),
     /// Inspect signed operations and compare repository views between operations.
-    #[command(subcommand)]
     Op(OpCommand),
     /// Show this computer's key, or who changed a path.
     Who(WhoArgs),
@@ -326,49 +252,35 @@ enum Command {
     /// Check local environment, repository health, stranded work, and stale locks (read-only by default; supports --fix).
     Doctor(DoctorArgs),
     /// Inspect or update repository configuration in `.ord/config`.
-    #[command(subcommand)]
     Config(ConfigCommand),
     /// Create, warrant, verify, protect, or show proof bundles.
-    #[command(subcommand)]
     Proof(ProofCommand),
     /// Create, verify, or import signed offline history bundles.
-    #[command(subcommand)]
     Bundle(BundleCommand),
     /// Identify this Ordinality binary.
     Version(VersionArgs),
     /// Run a command (a coding agent) under its own key.
     Agent(AgentArgs),
-    #[cfg_attr(not(feature = "hosted-client"), command(hide = true))]
-    #[command(subcommand, about = HOSTED_ABOUT, long_about = HOSTED_LONG_ABOUT)]
     Hosted(Box<HostedCommand>),
     /// Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository.
-    #[command(subcommand)]
     Git(GitCommand),
     /// Manage Git sparse-checkout patterns in a colocated repository.
-    #[command(subcommand, hide = true)]
     Sparse(SparseCommand),
-    /// Check readiness, list, view, create, review, or merge pull/merge requests across GitHub and GitLab.
-    #[command(subcommand)]
+    /// Check readiness and manage pull/merge requests across GitHub, GitLab, Gitea, Forgejo, and Azure DevOps (gh, glab, tea, az).
     Pr(PrCommand),
     /// Inspect files at any revision without modifying the working copy.
-    #[command(subcommand)]
     File(FileCommand),
     /// Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`).
     Blame(FileAnnotateArgs),
     /// Create, list, inspect, verify, or delete lightweight, annotated, and signed tags.
-    #[command(subcommand)]
     Tag(TagCommand),
     /// Export, list, label, and manage local trust for signer keys.
-    #[command(subcommand)]
     Key(KeyCommand),
     /// Rehearse integrating several candidates without changing anything.
-    #[command(subcommand)]
     Rehearse(RehearseCommand),
     /// Binary-search revision history to isolate a regression without recording operations.
-    #[command(subcommand)]
     Bisect(BisectCommand),
     /// Add, list, forget, or update linked workspaces sharing this repository.
-    #[command(subcommand)]
     Workspace(WorkspaceCommand),
     /// Generate shell completion scripts for bash, zsh, fish, or powershell.
     Completions(CompletionsArgs),
@@ -511,7 +423,6 @@ fn run_with_sinks(
         return version::version(a, &ctx);
     }
     if let Command::Completions(a) = &cli.command
-        && a.man_dir.is_none()
         && cli.global.change_dir.is_empty()
         && cli.global.repository.is_none()
         && preloaded_ctx.is_none()
@@ -648,3 +559,5 @@ fn run_with_sinks(
 fn json_command(cli: &Cli) -> Option<&'static str> {
     is_json_mode(cli).then(|| command_name(&cli.command))
 }
+
+mod cli_args;

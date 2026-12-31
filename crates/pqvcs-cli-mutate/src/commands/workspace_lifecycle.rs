@@ -4,7 +4,6 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use clap::Args;
 use pqvcs_cli_core::workspace_registry;
 use pqvcs_cli_engine::commands::workspace::{
     primary_root, remove_workspace, RemoveWorkspaceOptions,
@@ -23,45 +22,39 @@ use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::git::binary::Git;
-use crate::json::{self, Json};
+use crate::json;
 use crate::ops::record;
 use crate::repo::{LockMode, Repo};
 
 /// Arguments of `ord workspace root`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct WorkspaceRootArgs {
     /// Workspace name to query (defaults to the current workspace).
-    #[arg(value_name = "NAME")]
     pub name: Option<String>,
 }
 
 /// Arguments of `ord workspace rename`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct WorkspaceRenameArgs {
     /// Current name of the secondary workspace to rename.
-    #[arg(value_name = "OLD")]
     pub old_name: String,
     /// New name for the secondary workspace.
-    #[arg(value_name = "NEW")]
     pub new_name: String,
 }
 
 /// Arguments of `ord workspace remove`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct WorkspaceRemoveArgs {
     /// Name of the secondary workspace to remove.
-    #[arg(value_name = "NAME")]
     pub name: String,
     /// Remove even if the workspace has unsaved edits or an active bisect/rebase session.
-    #[arg(short = 'f', long)]
     pub force: bool,
 }
 
 /// Arguments of `ord workspace prune`.
-#[derive(Debug, Default, Args)]
+#[derive(Debug, Default)]
 pub struct WorkspacePruneArgs {
     /// Preview stale workspaces that would be pruned without modifying state.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
 }
 
@@ -100,14 +93,12 @@ pub(super) fn root(args: &WorkspaceRootArgs, ctx: &RunContext) -> Result<(), Cli
     let target_path = workspace_registry::normalize_workspace_root(&target_path)?;
 
     if ctx.is_json() {
-        let out = json::success(
-            "workspace root",
-            Json::Object(vec![
-                ("name", Json::text(target_name)),
-                ("path", Json::text(target_path.display().to_string())),
-            ]),
-        );
-        return ctx.write_stdout(&out);
+        return json::print_success_stream(ctx, "workspace root", |w| {
+            w.object(|o| {
+                o.field_str("name", &target_name);
+                o.field_str("path", &target_path.display().to_string());
+            });
+        });
     }
     ctx.write_stdout(&format!("{}\n", target_path.display()))
 }
@@ -194,32 +185,27 @@ pub(super) fn rename(args: &WorkspaceRenameArgs, ctx: &RunContext) -> Result<(),
         if let Some(ws_ord_dir) = pointer_ws_dir {
             Repo::write_workspace_pointer(&ws_ord_dir, &args.new_name, repo.dir())?;
         }
-        let output = if ctx.is_json() {
-            let path_json = updated_root
+        if ctx.is_json() {
+            let path_str = updated_root
                 .as_deref()
                 .or(recorded_root.as_deref())
-                .map_or(Json::Null, |p| Json::text(p.display().to_string()));
-            json::success(
-                "workspace rename",
-                Json::Object(vec![
-                    ("old_name", Json::text(args.old_name.clone())),
-                    ("new_name", Json::text(args.new_name.clone())),
-                    ("path", path_json),
-                    ("operation", Json::text(format_object_id(&op))),
-                ]),
-            )
+                .map(|p| p.display().to_string());
+            json::print_success_stream(ctx, "workspace rename", |w| {
+                w.object(|o| {
+                    o.field_str("old_name", &args.old_name);
+                    o.field_str("new_name", &args.new_name);
+                    o.field_opt_str("path", path_str.as_deref());
+                    o.field_str("operation", &format_object_id(&op));
+                });
+            })?;
         } else {
             let style = ctx.presentation().style();
-            format!(
+            let output = format!(
                 "{} workspace {} to {}\n",
                 style.ok("renamed"),
                 style.branch_badge(&escape(args.old_name.as_bytes())),
                 style.branch_badge(&escape(args.new_name.as_bytes())),
-            )
-        };
-        if ctx.is_json() {
-            ctx.write_stdout(&output)?;
-        } else {
+            );
             ctx.print_human(&output)?;
         }
         if repo.workspace_name() == args.old_name {
@@ -279,35 +265,24 @@ pub(super) fn remove(args: &WorkspaceRemoveArgs, ctx: &RunContext) -> Result<(),
         {
             ctx.write_warning(warning);
         }
-        let output = if ctx.is_json() {
-            let path_json = removed
-                .path
-                .as_deref()
-                .map_or(Json::Null, |p| Json::text(p.display().to_string()));
-            json::success(
-                "workspace remove",
-                Json::Object(vec![
-                    ("name", Json::text(removed.name)),
-                    ("path", path_json),
-                    ("removed_directory", Json::Bool(removed.removed_directory)),
-                    (
-                        "git_worktree_removed",
-                        Json::Bool(removed.git_worktree_removed),
-                    ),
-                    ("operation", Json::text(format_object_id(&op))),
-                ]),
-            )
+        if ctx.is_json() {
+            let path_str = removed.path.as_deref().map(|p| p.display().to_string());
+            json::print_success_stream(ctx, "workspace remove", |w| {
+                w.object(|o| {
+                    o.field_str("name", &removed.name);
+                    o.field_opt_str("path", path_str.as_deref());
+                    o.field_bool("removed_directory", removed.removed_directory);
+                    o.field_bool("git_worktree_removed", removed.git_worktree_removed);
+                    o.field_str("operation", &format_object_id(&op));
+                });
+            })?;
         } else {
             let style = ctx.presentation().style();
-            format!(
+            let output = format!(
                 "{} workspace {}\n",
                 style.ok("removed"),
                 style.branch_badge(&escape(removed.name.as_bytes())),
-            )
-        };
-        if ctx.is_json() {
-            ctx.write_stdout(&output)?;
-        } else {
+            );
             ctx.print_human(&output)?;
         }
         super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
@@ -460,26 +435,22 @@ fn emit_prune_output(
     op: Option<&ObjectId>,
 ) -> Result<(), CliError> {
     if ctx.is_json() {
-        let items = candidates
-            .iter()
-            .map(|c| {
-                Json::Object(vec![
-                    ("name", Json::text(c.name.clone())),
-                    ("path", Json::text(c.root.display().to_string())),
-                    ("in_view", Json::Bool(c.in_view)),
-                ])
-            })
-            .collect();
-        let op_json = op.map_or(Json::Null, |id| Json::text(format_object_id(id)));
-        let out = json::success(
-            "workspace prune",
-            Json::Object(vec![
-                ("dry_run", Json::Bool(dry_run)),
-                ("pruned", Json::Array(items)),
-                ("operation", op_json),
-            ]),
-        );
-        return ctx.write_stdout(&out);
+        let op_str = op.map(format_object_id);
+        return json::print_success_stream(ctx, "workspace prune", |w| {
+            w.object(|o| {
+                o.field_bool("dry_run", dry_run);
+                o.field_array("pruned", |a| {
+                    for c in candidates {
+                        a.object(|item| {
+                            item.field_str("name", &c.name);
+                            item.field_str("path", &c.root.display().to_string());
+                            item.field_bool("in_view", c.in_view);
+                        });
+                    }
+                });
+                o.field_opt_str("operation", op_str.as_deref());
+            });
+        });
     }
 
     let style = ctx.presentation().style();
@@ -534,4 +505,148 @@ fn load_view(repo: &Repo, id: &ObjectId) -> Result<View, CliError> {
 
 fn format_object_id(id: &ObjectId) -> String {
     format!("{}:{}", id.alg().name(), hex::encode(id.digest()))
+}
+
+impl clap::Args for WorkspaceRootArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("name")
+                .value_name("NAME")
+                .help("Workspace name to query (defaults to the current workspace)"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for WorkspaceRootArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            name: pqvcs_cli_runtime::cli_args::take_opt(matches, "name")?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Args for WorkspaceRenameArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("old_name")
+                .required(true)
+                .value_name("OLD")
+                .help("Current name of the secondary workspace to rename"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("new_name")
+                .required(true)
+                .value_name("NEW")
+                .help("New name for the secondary workspace"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for WorkspaceRenameArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            old_name: pqvcs_cli_runtime::cli_args::take_req(matches, "old_name")?,
+            new_name: pqvcs_cli_runtime::cli_args::take_req(matches, "new_name")?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Args for WorkspaceRemoveArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("name")
+                .required(true)
+                .value_name("NAME")
+                .help("Name of the secondary workspace to remove"),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("force").short('f').long("force").help("Remove even if the workspace has unsaved edits or an active bisect/rebase session"));
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for WorkspaceRemoveArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            name: pqvcs_cli_runtime::cli_args::take_req(matches, "name")?,
+            force: pqvcs_cli_runtime::cli_args::take_flag(matches, "force"),
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Args for WorkspacePruneArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("dry_run")
+                .short('n')
+                .long("dry-run")
+                .help("Preview stale workspaces that would be pruned without modifying state"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for WorkspacePruneArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }

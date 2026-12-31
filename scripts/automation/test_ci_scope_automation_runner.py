@@ -360,19 +360,17 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
         # Any workflow file under .github/workflows/* must trigger automation contract checks.
         self.assertEqual(
             self.run_classify_stdin(".github/workflows/sample.yml\n", mode="check"),
-            {
-                "rust": "false",
-                "linux_rust": "false",
-                "windows_rust": "false",
-                "deps": "false",
-                "actions": "true",
-                "action_pins": "true",
-                "automation": "true",
-                "m8_lab": "false",
-                "cache_pruning": "false",
-                "sign_action": "false",
-            },
+            {"rust": "false", "linux_rust": "false", "windows_rust": "false", "deps": "false", "actions": "true", "action_pins": "true", "automation": "true", "m8_lab": "false", "cache_pruning": "false", "sign_action": "false"},
         )
+        # docs/SUMMARY.md must trigger automation (book SEO), site, and docs_static without Rust.
+        summary_check = self.run_classify_stdin("docs/SUMMARY.md\n", mode="check", include_metadata=True)
+        for key, expected in (
+            ("automation", "true"), ("site", "true"), ("docs_static", "true"),
+            ("rust", "false"), ("rust_compile", "false"), ("linux_rust", "false"), ("windows_rust", "false"), ("macos_rust", "false"),
+        ):
+            self.assertEqual(summary_check[key], expected, f"docs/SUMMARY.md check {key}")
+        summary_codeql = self.run_classify_stdin("docs/SUMMARY.md\n", mode="codeql")
+        self.assertEqual((summary_codeql["automation"], summary_codeql["rust"]), ("true", "false"))
 
     def _extract_referenced_repo_paths(self, test_file: Path) -> set[str]:
         cached = self._referenced_repo_paths_cache.get(test_file)
@@ -519,7 +517,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 [
                     "test_aws_lc_prefix",
                     "test_check_archive_bin_allowlist",
-                    "test_ci_scope_action_cold",
+                    "test_ci_scope_action_cold", "test_ci_scope_linux_pr",
                     "test_ci_scope_push_doctest",
                     "test_ci_scope_secondary_lanes", "test_ci_scope_static_clippy",
                     "test_ci_scope_visual_tools",
@@ -527,8 +525,8 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_ci_scope_workflow_diff",
                     "test_ci_scope_workflows",
                     "test_configure_windows_lld_link",
-                    "test_docs_static_scope",
-                    "test_gha_sccache_and_scoped_caches",
+                    "test_docs_static_scope", "test_generate_cli_fixtures",
+                    "test_gha_sccache_and_scoped_caches", "test_partition_nextest_archive",
                     "test_preview_release",
                     "test_required_checks",
                     "test_site_try_smoke",
@@ -579,7 +577,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_check_pe_imports",
                     "test_ci_scope_workflow_contracts",
                     "test_preview_release",
-                    "test_release_distribution",
+                    "test_release_distribution", "test_sidecar_profiles",
                     "test_workflow_cache_keys",
                     "test_workflow_defender_shell",
                 ],
@@ -591,7 +589,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_ci_scope_visual_tools",
                     "test_ci_scope_workflow_contracts",
                     "test_preview_release",
-                    "test_release_distribution",
+                    "test_release_distribution", "test_sidecar_profiles",
                     "test_workflow_cache_keys",
                 ],
             ),
@@ -622,7 +620,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_ci_scope_action_cold",
                     "test_ci_scope_appliance_container",
                     "test_ci_scope_automation_runner",
-                    "test_ci_scope_gha_events", "test_ci_scope_lock_diff",
+                    "test_ci_scope_gha_events", "test_ci_scope_linux_pr", "test_ci_scope_lock_diff",
                     "test_ci_scope_push_doctest",
                     "test_ci_scope_secondary_lanes", "test_ci_scope_static_clippy",
                     "test_ci_scope_treeless_fallback",
@@ -664,13 +662,13 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 [
                     "test_check_archive_bin_allowlist",
                     "test_check_debuginfo", "test_check_scope_e5",
-                    "test_check_static_workers",
+                    "test_check_static_workers", "test_ci_scope_linux_pr",
                     "test_ci_scope_push_doctest", "test_ci_scope_static_clippy",
                     "test_file_size_ratchet",
                     "test_generate_firewall_graph",
                     "test_gha_sccache_and_scoped_caches",
                     "test_githooks_worker",
-                    "test_no_default_package_parity",
+                    "test_no_default_package_parity", "test_partition_nextest_archive",
                     "test_sparse_registry_config", "test_static_guardrail_parity",
                     "test_worker_overlap",
                 ],
@@ -684,7 +682,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_check_static_workers",
                     "test_file_size_ratchet",
                     "test_generate_firewall_graph", "test_gha_sccache_and_scoped_caches",
-                    "test_no_default_package_parity",
+                    "test_no_default_package_parity", "test_partition_nextest_archive",
                     "test_sparse_registry_config", "test_static_guardrail_parity",
                     "test_windows_pr_core_sharding",
                     "test_windows_secondary_sharding",
@@ -760,6 +758,8 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             (["README.md", "AGENTS.md"], ["test_agent_navigation_hygiene", "test_stitch_snapshot"]),
             (["README.md", ".github/workflows/privacy-guard.yml"], ["test_required_checks", "test_workflow_concurrency"]),
             (["scripts/automation/README.md", "scripts/check-action-pins.py"], ["test_check_action_pins", "test_file_size_ratchet", "test_githooks_guards"]),
+            (["docs/SUMMARY.md"], ["test_postprocess_book_seo"]),
+            (["docs/SUMMARY.md", "crates/pqvcs-cli/src/commands/bundle/format_tests.rs"], ["test_cli_docs_coverage", "test_cli_docs_drift", "test_file_size_ratchet", "test_postprocess_book_seo"]),
         )
         for paths, expected in targeted_cases:
             with self.subTest(paths=paths):

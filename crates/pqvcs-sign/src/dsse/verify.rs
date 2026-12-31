@@ -25,7 +25,9 @@ use crate::oidc::{
 };
 use crate::output::{BatchOut, OutputFormat, OutputMode};
 use crate::regular_file::open_regular_file;
-use crate::verify::{available_parallelism, load_key_file_public, parse_key_id};
+use crate::verify::{
+    available_parallelism, key_id_from_arg, key_ids_from_args, load_key_file_public, parse_key_id,
+};
 
 /// Verified DSSE attestation summary returned internally.
 #[derive(Debug, PartialEq, Eq)]
@@ -409,7 +411,7 @@ pub(super) fn verify_attestation_inner(
 ) -> Result<VerifiedDsse, ToolError> {
     let oidc_mode =
         args.oidc_repo.is_some() || args.oidc_issuer.is_some() || args.oidc_subject.is_some();
-    let mut pins = args.keys.clone();
+    let mut pins = key_ids_from_args(&args.keys);
     for path in &args.key_files {
         for id in load_key_file_public(path)? {
             if !pins.contains(&id) {
@@ -427,6 +429,7 @@ pub(super) fn verify_attestation_inner(
         Some(raw) => Some(resolve_predicate_type(raw)?),
         None => None,
     };
+    let tlog_key = args.tlog_key.map(key_id_from_arg);
     let tlog_root = super::proofs::parse_tlog_root(args.tlog_root.as_deref())?;
 
     let bundle = read_bundle_file(&args.bundle)?;
@@ -532,7 +535,7 @@ pub(super) fn verify_attestation_inner(
                                     &args.bundle,
                                     bytes,
                                     hinted_stmt_hash_alg,
-                                    args.tlog_key.as_ref(),
+                                    tlog_key.as_ref(),
                                     tlog_root.as_deref(),
                                 ),
                             )
@@ -645,7 +648,7 @@ pub(super) fn verify_attestation_inner(
         &args.bundle,
         &payload_bytes,
         &matched_digest,
-        args.tlog_key.as_ref(),
+        tlog_key.as_ref(),
         tlog_root.as_deref(),
         tsa_keys.as_deref(),
         oidc.as_ref(),

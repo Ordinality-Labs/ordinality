@@ -56,12 +56,12 @@ def assert_mtime_restore_contract(test_case: unittest.TestCase) -> None:
                 )
             elif job_name == "windows_e5":
                 expected_mtime_if = (
-                    "if: needs.windows_build.result != 'success' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''"
+                    "if: needs.windows_build.result != 'success' && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || steps.ord_cache.outputs.cache-hit != 'true') && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''"
                 )
             elif job_name in ("linux_ord_tui", "linux_ord_mcp", "linux_vscode_extension", "linux_e5", "linux_cli_smoke"):
-                scope_clause = {"linux_e5": " && needs.scope.outputs.binary_replay == 'true'", "linux_cli_smoke": " && needs.scope.outputs.cli_smoke == 'true'"}.get(job_name, "")
+                prefix = "((needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.cli_smoke == 'true') || (needs.scope.outputs.linux_rust == 'true' && needs.scope.outputs.linux_test_packages != 'workspace' && !contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-cli,')))" if job_name == "linux_cli_smoke" else f"needs.scope.outputs.linux_rust != 'true'{' && needs.scope.outputs.binary_replay == \'true\'' if job_name == 'linux_e5' else ''}"
                 expected_mtime_if = (
-                    f"if: needs.scope.outputs.linux_rust != 'true'{scope_clause} && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''")
+                    f"if: {prefix} && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''")
             test_case.assertIn(expected_mtime_if, step_body)
             refresh_suffix = drift_refresh_threshold_suffix(job_name)
             if job_name in DRIFT_REFRESH_JOBS:
@@ -116,7 +116,7 @@ def assert_secondary_jobs_restore_cargo_nextest_cache(
             if job_name == "windows_e5":
                 expected_job_step = (
                     "      - name: Setup CI tools\n"
-                    "        if: needs.windows_build.result != 'success'\n"
+                    "        if: needs.windows_build.result != 'success' && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || steps.ord_cache.outputs.cache-hit != 'true')\n"
                     "        uses: ./actions/setup-ci-tools\n"
                 )
             test_case.assertIn(expected_job_step, body)
@@ -571,7 +571,7 @@ def assert_sign_action_hashes_pqvcs_sign_closure_and_checks_local_stamp(
             "pqvcs-keystore",
             "pqvcs-path-guard",
             "pqvcs-platform-signers",
-            "pqvcs-sign",
+            "pqvcs-sign", "pqvcs-sign-cli-schema",
         ],
     )
     test_case.assertNotIn("LC_ALL=C find Cargo.toml crates ", text)

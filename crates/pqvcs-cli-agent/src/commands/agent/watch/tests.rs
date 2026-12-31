@@ -2,10 +2,48 @@ use clap::Parser;
 
 use super::*;
 
-#[derive(Debug, Parser)]
+#[derive(Debug)]
 struct WatchTestCli {
-    #[command(flatten)]
     watch: AgentWatchArgs,
+}
+
+impl clap::CommandFactory for WatchTestCli {
+    fn command() -> clap::Command {
+        <Self as clap::Args>::augment_args(clap::Command::new("watch"))
+    }
+
+    fn command_for_update() -> clap::Command {
+        Self::command()
+    }
+}
+
+impl clap::Parser for WatchTestCli {}
+
+impl clap::Args for WatchTestCli {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        <AgentWatchArgs as clap::Args>::augment_args(cmd)
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for WatchTestCli {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            watch: <AgentWatchArgs as clap::FromArgMatches>::from_arg_matches_mut(matches)?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }
 
 #[test]

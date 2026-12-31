@@ -112,6 +112,27 @@ test("OrdClient integrates with a live .ord repository over ordinality.cli.v1 JS
     runOrd(["save", "-m", "initial vscode fixture"]);
 
     // Run a coding agent that creates an agent file
+    if (
+      process.platform === "linux" &&
+      process.env.CI &&
+      fs.existsSync("/proc/sys/kernel/apparmor_restrict_unprivileged_userns") &&
+      fs
+        .readFileSync(
+          "/proc/sys/kernel/apparmor_restrict_unprivileged_userns",
+          "utf8"
+        )
+        .trim() !== "0"
+    ) {
+      try {
+        execFileSync(
+          "sudo",
+          ["-n", "sysctl", "-w", "kernel.apparmor_restrict_unprivileged_userns=0"],
+          { stdio: "ignore" }
+        );
+      } catch {
+        // Best-effort only; ord agent fails closed if userns remain restricted.
+      }
+    }
     if (process.platform === "win32") {
       runOrd([
         "agent",

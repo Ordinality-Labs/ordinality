@@ -408,7 +408,20 @@ def audit_control_states(
         layout_text = site_layout_path.read_text(encoding="utf-8")
         controls_pos = layout_text.find('href="/assets/control-states.css"')
         site_pos = layout_text.find('href="/assets/site.css"')
-        if controls_pos == -1:
+        if "{{styles}}" in layout_text:
+            build_mjs_path = site_dir / "build.mjs"
+            if not build_mjs_path.is_file():
+                errors.append("site/build.mjs: missing build script for inline {{styles}} control-states.css")
+            else:
+                build_text = build_mjs_path.read_text(encoding="utf-8")
+                if not re.search(
+                    r"<style>\$\{[^\n]*controlStatesCss[^\n]*siteCss[^\n]*\}</style>",
+                    build_text,
+                ):
+                    errors.append(
+                        "site/build.mjs: inline {{styles}} must include control-states.css before site.css"
+                    )
+        elif controls_pos == -1:
             errors.append('site/layout.html: must link shared /assets/control-states.css')
         elif site_pos != -1 and controls_pos > site_pos:
             errors.append('site/layout.html: /assets/control-states.css must load before /assets/site.css')

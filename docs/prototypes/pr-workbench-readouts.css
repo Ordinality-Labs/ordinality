@@ -1,0 +1,236 @@
+/* PR Workbench interactive readout & comment panel styles.
+ * Loaded lazily with the pr-workbench stylesheet chunk on /workbench/.
+ */
+
+/* ── 1. #pr-workbench CLI Output Toolbar ─────────────────────────────────────── */
+
+.pr-output-toolbar-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  padding: var(--space-1-5) var(--space-3);
+  background: var(--panel);
+  border-top: 1px solid var(--border);
+}
+
+.pr-output-status {
+  font-size: var(--text-xs);
+  color: var(--cobalt);
+  font-weight: 500;
+}
+
+.pr-output-toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  flex-wrap: wrap;
+}
+
+.pr-output-filter-input {
+  width: 150px;
+  min-height: var(--target-size-min, 24px);
+  padding: var(--space-0-5) var(--space-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-sm);
+}
+
+@media (min-width: 961px) {
+  #pr-workbench-root .pr-output-strip.is-expanded .pr-output-pre {
+    max-height: 240px;
+  }
+}
+
+.pr-output-strip.is-expanded .pr-output-pre {
+  max-height: 360px;
+}
+
+/* ── 2. PR Workbench: Inline Comments Panel ──────────────────────────────────── */
+
+.pr-comments-panel {
+  margin-top: var(--space-2);
+  padding: var(--space-2) var(--space-2-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+}
+
+.pr-comments-panel.is-hidden {
+  display: none;
+}
+
+.pr-comments-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+
+.pr-comments-filter-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  font-size: var(--text-xs);
+  color: var(--ink);
+}
+
+.pr-comments-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  max-height: 240px;
+  overflow-y: auto;
+  margin-bottom: var(--space-2);
+}
+
+.pr-comment-card {
+  padding: var(--space-1-5) var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  font-size: var(--text-sm);
+}
+
+.pr-comment-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1-5);
+  margin-bottom: var(--space-1);
+  font-size: var(--text-xs);
+  color: var(--ink-muted);
+}
+
+.pr-comment-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+.pr-comment-card-body {
+  color: var(--ink);
+}
+
+.pr-comment-replies {
+  margin-top: var(--space-1-5);
+  margin-left: var(--space-2-5);
+  padding-left: var(--space-2-5);
+  border-left: 2px solid var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+}
+
+.pr-comment-reply-item {
+  font-size: var(--text-xs);
+  color: var(--ink-secondary);
+}
+
+.pr-thread-reply-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+/* ── 3. PR Workbench: Proof Refusal Badge, Alert Bar, and Disabled Merge Gate ── */
+
+.pr-proof-tag.is-refused {
+  display: inline-block;
+  padding: var(--space-px) var(--space-1-5);
+  border: 1px solid var(--del-num);
+  border-radius: var(--radius-sm);
+  background: var(--del-bg);
+  color: var(--del-fg);
+  font-weight: 600;
+}
+
+.pr-proof-refusal-bar {
+  margin-top: var(--space-2-5);
+  padding: var(--space-2) var(--space-2-5);
+  background: var(--del-bg);
+  border: 1px solid var(--del-num);
+  border-radius: var(--radius-sm);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--del-fg);
+}
+
+.pr-proof-refusal-bar.is-hidden {
+  display: none;
+}
+
+.pr-proof-refusal-bar .btn {
+  border-color: var(--del-num);
+  color: var(--del-fg);
+  background: var(--panel);
+  flex-shrink: 0;
+}
+
+.pr-proof-refusal-bar .btn:hover {
+  background: var(--del-bg);
+}
+
+.pr-proof-refused-inline {
+  color: var(--del-fg);
+  font-weight: 600;
+}
+
+.pr-merge-cell {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+#pr-merge-btn:disabled {
+  background: var(--surface-low);
+  border-color: var(--border-strong);
+  color: var(--ink-muted);
+  cursor: not-allowed;
+}
+
+.pr-merge-refusal-note {
+  font-size: var(--text-xs);
+  line-height: 1.3;
+  color: var(--del-fg);
+  font-weight: 500;
+}
+
+.pr-merge-refusal-note.is-hidden {
+  display: none;
+}
+
+.pr-comments-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1-5);
+}
+
+.pr-comments-input {
+  flex: 1 1 160px;
+  min-width: 0;
+  min-height: 28px;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--text-sm);
+}
+
+.pr-comments-input:hover {
+  border-color: var(--control-border-hover);
+}

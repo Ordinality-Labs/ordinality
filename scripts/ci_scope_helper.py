@@ -298,6 +298,20 @@ class HelperDispatcher:
             if (static_clippy.fail_closed or not static_clippy.packages)
             else ",".join(static_clippy.packages)
         )
+        linux_test = _graph_mod.compute_linux_test_plan_for_graph(
+            graph,
+            paths,
+            check_workflow_scoped=scoped,
+            cargo_lock_internal_only=lock_internal_only,
+            cargo_lock_crates=lock_crates,
+            e5_active=bool(lanes["e5"]),
+            weights_path=Path(repo_root) / ".config" / "linux-shard-weights.json",
+        )
+        linux_pkgs = (
+            "workspace"
+            if (linux_test.fail_closed or not linux_test.packages)
+            else ",".join(linux_test.packages)
+        )
         return {
             "ok": True,
             "fault": bool(lanes["fault"]),
@@ -306,6 +320,7 @@ class HelperDispatcher:
             "doctest": bool(lanes["doctest"]),
             "sign_action": bool(action_lanes["sign_action"]),
             "verify_proof_action": bool(action_lanes["verify_proof_action"]),
+            "verify_provenance_action": bool(action_lanes["verify_provenance_action"]),
             "ord_tui": bool(visual_tool_lanes["ord_tui"]),
             "ord_mcp": bool(visual_tool_lanes["ord_mcp"]),
             "vscode_extension": bool(visual_tool_lanes["vscode_extension"]),
@@ -316,6 +331,9 @@ class HelperDispatcher:
             "firewall_provenance_clippy": bool(
                 static_clippy.firewall_provenance_clippy
             ),
+            "linux_test_packages": linux_pkgs,
+            "linux_shard_matrix": linux_test.shard_matrix,
+            "linux_shard_count": str(linux_test.shard_count),
         }
 
     @staticmethod
@@ -464,7 +482,7 @@ def format_worker_plan_stdout(
     lines: list[str] = []
     for mapping, keys in (
         (lanes, ("fault", "no_default", "e5", "doctest")),
-        (action_lanes, ("sign_action", "verify_proof_action")),
+        (action_lanes, ("sign_action", "verify_proof_action", "verify_provenance_action")),
         (visual_tool_lanes, ("ord_tui", "ord_mcp", "vscode_extension")),
     ):
         for key in keys:
@@ -482,6 +500,21 @@ def format_worker_plan_stdout(
     lines.append(
         f"firewall_provenance_clippy={'true' if static_clippy.firewall_provenance_clippy else 'false'}"
     )
+    linux_test = _graph_mod.compute_linux_test_plan_for_graph(
+        graph,
+        raw_paths,
+        **kw,
+        e5_active=bool(lanes["e5"]),
+        weights_path=repo_root / ".config" / "linux-shard-weights.json",
+    )
+    linux_pkgs = (
+        "workspace"
+        if (linux_test.fail_closed or not linux_test.packages)
+        else ",".join(linux_test.packages)
+    )
+    lines.append(f"linux_test_packages={linux_pkgs}")
+    lines.append(f"linux_shard_matrix={linux_test.shard_matrix}")
+    lines.append(f"linux_shard_count={linux_test.shard_count}")
     plan = _graph_mod.compute_worker_plan(repo_root, raw_paths, **kw)
     lines.append(f"FAIL_CLOSED={int(plan.fail_closed)}")
     if not plan.fail_closed:
