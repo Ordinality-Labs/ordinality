@@ -645,18 +645,6 @@ fn write_error_envelope_into<S: JsonSink>(
     writer.out.push_str("}}\n");
 }
 
-/// Format one minified, newline-terminated JSON success envelope.
-pub fn success_envelope(schema: &str, command: &str, data: Json) -> String {
-    let capacity = 64usize
-        .saturating_add(schema.len())
-        .saturating_add(command.len())
-        .saturating_add(data.estimated_len())
-        .max(256);
-    success_envelope_stream(schema, command, capacity, |w| {
-        w.value(&data);
-    })
-}
-
 /// Format one minified, newline-terminated JSON success envelope by streaming
 /// the `data` payload directly into a pre-sized buffer.
 pub fn success_envelope_stream(

@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File};
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::atomic_rename::{atomic_publish_file, AtomicPublishOptions};
@@ -152,10 +151,8 @@ pub fn take_reported_scope_violation(repo: &Repo, agent: &Signer) -> Option<BTre
     let result = (|| {
         let file = File::open(&path).ok()?;
         let limit = u64::try_from(MAX_SCOPE_REPORTED_BYTES).unwrap_or(u64::MAX);
-        let mut bytes = Vec::new();
-        file.take(limit.saturating_add(1))
-            .read_to_end(&mut bytes)
-            .ok()?;
+        let bytes =
+            pqvcs_kernel::regular_file::read_bounded_from_file(file, None, limit).ok()??;
         decode_reported_paths(&bytes)
     })();
     let _ = fs::remove_file(&path);

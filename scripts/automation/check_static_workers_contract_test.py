@@ -56,7 +56,7 @@ class CheckStaticWorkersContractMixin:
             'export ORD_WILDCARD_REEXPORTS_RC_PATH="$static_tmp/wildcard_reexports.rc"',
             'export ORD_PYTHON_IMPORTS_RECEIPT="$static_python_imports_receipt"',
             'export ORD_PYTHON_IMPORTS_RC_PATH="$static_tmp/python_imports.rc"',
-            'scripts/check-wildcard-reexports.py --check-slack --receipt-path "$static_wildcard_receipt"',
+            'scripts/check-wildcard-reexports.py --receipt-path "$static_wildcard_receipt"',
             'scripts/check-python-imports.py --receipt-path "$static_python_imports_receipt"',
         ):
             self.assertIn(token, ci_static_block)
@@ -90,9 +90,21 @@ class CheckStaticWorkersContractMixin:
             ci_static_block,
         )
         self.assertEqual(
-            worker_b_launched[:5],
-            ["visibility_ratchet", "check_fmt_tests", "static_guard_tests", "python_imports", "wildcard_reexports"],
-            f"Worker B must launch slowest Python suites first (LPT): {worker_b_launched[:8]}",
+            worker_b_launched[:4],
+            ["prototype_audit_tests", "visibility_ratchet", "python_imports", "wildcard_reexports"],
+            f"Worker B must launch heavy non-blocking suites and receipt producers first: {worker_b_launched[:8]}",
+        )
+        for producer in ("prototype_audit_tests", "visibility_ratchet", "python_imports", "wildcard_reexports"):
+            for consumer in ("static_guard_tests", "check_fmt_tests"):
+                self.assertLess(
+                    worker_b_launched.index(producer),
+                    worker_b_launched.index(consumer),
+                    f"Worker B must launch {producer} before receipt consumer {consumer}: {worker_b_launched}",
+                )
+        self.assertEqual(
+            worker_b_launched[-2:],
+            ["static_guard_tests", "check_fmt_tests"],
+            f"Worker B must defer receipt consumers to the tail: {worker_b_launched[-4:]}",
         )
 
     def test_check_sh_local_path_retains_automation_tests_and_pairs_steps(self) -> None:
@@ -285,7 +297,7 @@ class CheckStaticWorkersContractMixin:
 
         for token in (
             'scripts/check-python-imports.py --receipt-path "$local_static_python_imports_receipt"',
-            'scripts/check-wildcard-reexports.py --check-slack --receipt-path "$local_static_wildcard_receipt"',
+            'scripts/check-wildcard-reexports.py --receipt-path "$local_static_wildcard_receipt"',
         ):
             self.assertIn(token, sh_pre_clippy)
 
@@ -315,7 +327,7 @@ class CheckStaticWorkersContractMixin:
             "    function Invoke-BinaryConformanceSuites {",
         )
         for token in (
-            '"scripts/check-wildcard-reexports.py", "--check-slack", "--receipt-path", $localStaticWildcardReceiptPath',
+            '"scripts/check-wildcard-reexports.py", "--receipt-path", $localStaticWildcardReceiptPath',
             '"scripts/check-python-imports.py", "--receipt-path", $localStaticPythonImportsReceiptPath',
             '"scripts/check-feature-parity.py", "--metadata-path", $localStaticMetadataPath',
         ):
@@ -418,7 +430,7 @@ class CheckStaticWorkersContractMixin:
         contributing_checks_block = _extract_block(
             contributing_text,
             "### Individual guardrails",
-            "### Standalone `ord-tui` and VS Code extension checks",
+            "### Standalone `ord-tui`, `ord-mcp`, and VS Code extension checks",
         )
         for guard_script in documented_guards:
             self.assertIn(

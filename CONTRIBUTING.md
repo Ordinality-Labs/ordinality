@@ -174,15 +174,17 @@ python3 -m unittest docs/prototypes/test_prototype_audit.py
 git diff --check
 ```
 
-### Standalone `ord-tui` and VS Code extension checks
+### Standalone `ord-tui`, `ord-mcp`, and VS Code extension checks
 
-`sidecars/ord-tui` (standalone Cargo workspace) and `editors/vscode` (VS Code
-extension) are validated by required Linux CI lanes (`linux_ord_tui` and
-`linux_vscode_extension`) and require a locally built `target/debug/ord` binary
-for their integration tests:
+`sidecars/ord-tui` (standalone Cargo workspace), `sidecars/ord-mcp` (standalone
+MCP stdio server workspace, see [`sidecars/ord-mcp/README.md`](sidecars/ord-mcp/README.md)),
+and `editors/vscode` (VS Code extension) require a locally built
+`target/debug/ord` binary for their integration tests (`sidecars/ord-tui` and
+`editors/vscode` are also validated by required Linux CI lanes `linux_ord_tui`
+and `linux_vscode_extension`):
 
 ```console
-# Build the local ord binary once (shared by ord-tui and editors/vscode tests)
+# Build the local ord binary once (shared by ord-tui, ord-mcp, and editors/vscode tests)
 cargo build --locked -p pqvcs-cli --bin ord
 
 # ord-tui standalone workspace
@@ -191,9 +193,29 @@ cargo check --locked --manifest-path sidecars/ord-tui/Cargo.toml
 cargo clippy --locked --manifest-path sidecars/ord-tui/Cargo.toml --all-targets -- -D warnings
 cargo nextest run --locked --manifest-path sidecars/ord-tui/Cargo.toml
 
+# ord-mcp standalone workspace
+cargo fmt --manifest-path sidecars/ord-mcp/Cargo.toml -- --check
+cargo check --locked --manifest-path sidecars/ord-mcp/Cargo.toml
+cargo clippy --locked --manifest-path sidecars/ord-mcp/Cargo.toml --all-targets -- -D warnings
+cargo test --locked --manifest-path sidecars/ord-mcp/Cargo.toml
+
 # VS Code extension (install Node.js/npm dependencies once with `npm ci`)
 (cd editors/vscode && npm ci && npm test && npm run package)
 python3 -m zipfile -t editors/vscode/ordinality-vscode-*.vsix
+```
+
+### Standalone `ord-mcp` checks
+
+`sidecars/ord-mcp` (standalone Cargo workspace for the MCP stdio server) is
+validated by the required Linux CI lane `linux_ord_mcp` and requires a locally
+built `target/debug/ord` binary for its integration tests (tracked Git hooks in
+`.githooks/` do not run `sidecars/ord-mcp` checks automatically):
+
+```console
+cargo build --locked -p pqvcs-cli --bin ord
+cargo fmt --manifest-path sidecars/ord-mcp/Cargo.toml -- --check
+cargo clippy --locked --manifest-path sidecars/ord-mcp/Cargo.toml --all-targets -- -D warnings
+cargo nextest run --locked --manifest-path sidecars/ord-mcp/Cargo.toml
 ```
 
 ### Tracked Git hooks
@@ -246,3 +268,15 @@ apply `trunk-fix` only to minimal, targeted PRs that repair a broken `main`,
 such as fixing a broken required check or a ratchet regression that blocks the
 merge queue. Never use it for feature work, refactors, or routine fixes. Remove
 the label if the PR stops being a trunk repair.
+
+When one or more of the five required checks fail on `main`,
+`.github/workflows/trunk-fix-labeler.yml`
+(`scripts/automation/trunk_fix_labeler.py`) automatically labels up to 3 oldest
+eligible, non-draft repair PRs targeting `main` (excluding `hold` and
+`app/mergify` batch PRs) that pass all five required checks and meet bounded
+diff criteria, and posts a deduplicated status comment. Once all five required
+checks on `main` return to green, the workflow automatically removes
+automation-applied `trunk-fix` labels. Maintainers retain full override
+authority: manually adding `hold` or removing `trunk-fix` prevents the labeler
+from re-applying it to the same commit, and automated cleanup does not strip
+manually applied `trunk-fix` labels.

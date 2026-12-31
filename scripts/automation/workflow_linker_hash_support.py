@@ -3,17 +3,57 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-STATIC_DRIFT_REFRESH_JOBS = frozenset({"linux_static", "windows_static", "macos_clippy"})
+BUILD_DRIFT_REFRESH_JOBS = frozenset({
+    "linux_build",
+    "windows_build",
+    "macos_build",
+})
+STATIC_DRIFT_REFRESH_JOBS = frozenset({
+    "linux_static",
+    "windows_static",
+    "macos_clippy",
+})
+DRIFT_REFRESH_JOBS = STATIC_DRIFT_REFRESH_JOBS | BUILD_DRIFT_REFRESH_JOBS
+WINDOWS_DAILY_BUCKET_RESTORE_JOBS = DRIFT_REFRESH_JOBS | frozenset({
+    "windows_e5",
+    "windows_pr_core_build",
+    "windows_ord_tui",
+    "windows_vscode_extension",
+})
 STATIC_DRIFT_REFRESH_SUFFIX = "${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}-"
 
 
+def drift_refresh_threshold_suffix(job_id: str) -> str:
+    """Return the --refresh-threshold flag for drift-refreshed target-cache jobs."""
+    if job_id in STATIC_DRIFT_REFRESH_JOBS:
+        return " --refresh-threshold 15"
+    if job_id in BUILD_DRIFT_REFRESH_JOBS:
+        return " --refresh-threshold 40"
+    return ""
+
+
 def static_drift_refresh_cache_clause(job_id: str) -> str:
-    """Return the drift-refresh target-cache condition used by static Clippy jobs on main."""
-    if job_id == "linux_static":
+    """Return the drift-refresh target-cache condition used by build and static Clippy jobs on main."""
+    if job_id == "linux_build":
+        prefix_expr = (
+            "format('rust-target-build-{0}-{1}-awslc1-strip1-{2}-{3}-{4}-{5}-{6}-', "
+            "runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), "
+            "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), "
+            "hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)"
+        )
+    elif job_id == "linux_static":
         prefix_expr = (
             "format('rust-target-static-{0}-{1}-awslc1-{2}-{3}-{4}-{5}-{6}-', "
             "runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), "
             "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), "
+            "hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)"
+        )
+    elif job_id == "windows_build":
+        prefix_expr = (
+            "format('rust-target-build-{0}-{1}-awslc1-strip1-{2}-{3}-{4}-{5}-{6}-{7}-', "
+            "runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), "
+            "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), "
+            "steps.windows_linker.outputs.rustflags_hash, "
             "hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)"
         )
     elif job_id == "windows_static":
@@ -24,6 +64,13 @@ def static_drift_refresh_cache_clause(job_id: str) -> str:
             "steps.windows_linker.outputs.rustflags_hash, "
             "hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)"
         )
+    elif job_id == "macos_build":
+        prefix_expr = (
+            "format('rust-target-macosbuild-{0}-{1}-awslc1-strip1-{2}-{3}-{4}-{5}-{6}-', "
+            "runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), "
+            "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), "
+            "hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)"
+        )
     elif job_id == "macos_clippy":
         prefix_expr = (
             "format('rust-target-macosclippy-{0}-{1}-awslc1-{2}-{3}-{4}-{5}-{6}-', "
@@ -32,11 +79,42 @@ def static_drift_refresh_cache_clause(job_id: str) -> str:
             "hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)"
         )
     else:
-        raise ValueError(f"unsupported static drift-refresh job: {job_id}")
+        raise ValueError(f"unsupported drift-refresh job: {job_id}")
+    if job_id in STATIC_DRIFT_REFRESH_JOBS:
+        return (
+            f"(!startsWith(steps.target_cache.outputs.cache-matched-key, {prefix_expr}) "
+            "|| steps.restore_mtimes.outputs.needs_refresh == 'true' "
+            "|| steps.static_checks.outputs.duration_refresh == 'true')"
+        )
     return (
         f"(!startsWith(steps.target_cache.outputs.cache-matched-key, {prefix_expr}) "
         "|| steps.restore_mtimes.outputs.needs_refresh == 'true')"
     )
+
+
+def static_drift_refresh_prepare_clause(
+    job_id: str,
+    aws_lc_guard: str = "steps.aws_lc_prefix.outputs.valid == 'true'",
+) -> str:
+    """Return the main-branch Prepare target cache pruning guard for static Clippy jobs."""
+    base = f"github.event_name == 'push' && github.ref == 'refs/heads/main' && {aws_lc_guard}"
+    if job_id in ("linux_static", "windows_static"):
+        return f"{base} && needs.scope.outputs.fault == 'true' && needs.scope.outputs.no_default == 'true'"
+    return base
+
+
+def assert_static_drift_refresh_duration_step(
+    test_case: unittest.TestCase,
+    job_id: str,
+    body: str,
+) -> None:
+    """Assert that static Clippy jobs evaluate build duration with the lane threshold."""
+    if job_id not in STATIC_DRIFT_REFRESH_JOBS:
+        return
+    expected_min_secs = 30 if job_id == "macos_clippy" else 45
+    test_case.assertIn("id: static_checks", body)
+    test_case.assertIn("--check-duration --marker ", body)
+    test_case.assertIn(f"--min-duration-seconds {expected_min_secs}", body)
 
 
 def assert_target_cache_encodes_linker_rustflags_hash(
@@ -125,7 +203,7 @@ def assert_target_cache_encodes_linker_rustflags_hash(
             half = len(restore_keys) // 2
             state_scoped = restore_keys[:half]
             fallbacks = restore_keys[half:]
-            if job_id in STATIC_DRIFT_REFRESH_JOBS:
+            if job_id in WINDOWS_DAILY_BUCKET_RESTORE_JOBS:
                 bucket_seg = f"{expected_segment}{STATIC_DRIFT_REFRESH_SUFFIX}"
                 test_case.assertTrue(
                     state_scoped[0].endswith(bucket_seg),

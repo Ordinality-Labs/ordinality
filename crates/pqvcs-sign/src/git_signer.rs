@@ -264,46 +264,42 @@ pub(crate) fn dearmor_signature(armored: &str) -> Result<Vec<u8>, String> {
     Err("missing PGP signature armor block".to_owned())
 }
 
-fn read_input_bytes(path: Option<&Path>, max_len: u64) -> Result<Vec<u8>, ToolError> {
+fn read_stdin_bytes(max_len: u64) -> Result<Vec<u8>, ToolError> {
     let mut out = Vec::new();
-    match path {
-        None => {
-            let stdin = io::stdin();
-            Read::take(stdin.lock(), max_len.saturating_add(1))
-                .read_to_end(&mut out)
-                .map_err(|source| ToolError::Io {
-                    path: PathBuf::from("<stdin>"),
-                    source,
-                })?;
-        }
-        Some(p) if p == Path::new("-") => {
-            let stdin = io::stdin();
-            Read::take(stdin.lock(), max_len.saturating_add(1))
-                .read_to_end(&mut out)
-                .map_err(|source| ToolError::Io {
-                    path: PathBuf::from("<stdin>"),
-                    source,
-                })?;
-        }
-        Some(p) => {
-            let file = File::open(p).map_err(|source| ToolError::Io {
-                path: p.to_path_buf(),
-                source,
-            })?;
-            Read::take(file, max_len.saturating_add(1))
-                .read_to_end(&mut out)
-                .map_err(|source| ToolError::Io {
-                    path: p.to_path_buf(),
-                    source,
-                })?;
-        }
-    }
+    let stdin = io::stdin();
+    Read::take(stdin.lock(), max_len.saturating_add(1))
+        .read_to_end(&mut out)
+        .map_err(|source| ToolError::Io {
+            path: PathBuf::from("<stdin>"),
+            source,
+        })?;
     if u64::try_from(out.len()).unwrap_or(u64::MAX) > max_len {
         return Err(ToolError::GitSigner(format!(
             "input exceeds maximum size of {max_len} bytes"
         )));
     }
     Ok(out)
+}
+
+fn read_input_bytes(path: Option<&Path>, max_len: u64) -> Result<Vec<u8>, ToolError> {
+    match path {
+        None => read_stdin_bytes(max_len),
+        Some(p) if p == Path::new("-") => read_stdin_bytes(max_len),
+        Some(p) => {
+            let file = File::open(p).map_err(|source| ToolError::Io {
+                path: p.to_path_buf(),
+                source,
+            })?;
+            pqvcs_kernel::regular_file::read_bounded_from_file(file, None, max_len)
+                .map_err(|source| ToolError::Io {
+                    path: p.to_path_buf(),
+                    source,
+                })?
+                .ok_or_else(|| {
+                    ToolError::GitSigner(format!("input exceeds maximum size of {max_len} bytes"))
+                })
+        }
+    }
 }
 
 fn resolve_profile(arg: Option<ProfileArg>) -> Result<Option<Profile>, ToolError> {

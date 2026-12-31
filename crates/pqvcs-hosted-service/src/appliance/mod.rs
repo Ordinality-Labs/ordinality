@@ -16,6 +16,8 @@ mod iam_license;
 mod iam_license_tests;
 mod iam_types;
 mod jwks_cache;
+mod license_install;
+mod license_install_cli;
 mod license_status_api;
 mod observability;
 mod oidc;
@@ -25,6 +27,8 @@ mod oidc_server_tests;
 mod ops;
 mod saml;
 mod saml_cli;
+#[cfg(test)]
+mod saml_cli_tests;
 mod saml_request_id;
 #[cfg(test)]
 mod saml_tests;
@@ -39,8 +43,8 @@ mod siem_transport;
 
 pub use admin_api::AdminAuthConfig;
 pub use admin_client::{
-    remote_configure_oidc, remote_configure_saml, remote_export_audit, remote_register_repository,
-    remote_revoke_user, RemoteAdminClientConfig,
+    remote_configure_oidc, remote_configure_saml, remote_export_audit, remote_install_license,
+    remote_register_repository, remote_revoke_user, RemoteAdminClientConfig,
 };
 pub use bootstrap::bootstrap_appliance;
 pub use iam::{
@@ -51,6 +55,8 @@ pub(crate) use iam_license::count_active_oidc_seats;
 #[doc(hidden)]
 pub use jwks_cache::{tls_root_store_load_count, tls_root_store_load_count_for_path};
 pub use jwks_cache::{with_allowed_private_jwks_hosts, DEFAULT_JWKS_REFRESH_SECS};
+pub use license_install::install_appliance_license_with_roots;
+pub use license_install_cli::run_license_install_cli;
 pub use oidc::{
     generate_es256_signing_key, resolve_grants_for_groups, sign_es256_jwt, verify_oidc_jwt, JwkKey,
     OidcConfig, OidcGroupBinding,
@@ -59,6 +65,8 @@ pub use oidc_server::OidcExchangeServer;
 pub use ops::{export_evidence, publish_policy, record_witness};
 pub use saml::{sign_saml_response_ecdsa_p256, SamlConfig};
 pub use saml_cli::run_saml_configure_cli;
+#[doc(hidden)]
+pub use saml_cli::{next_arg, parse_group_binding_spec, RemoteFlags};
 pub use siem_forwarder::{SiemPayloadFormat, SiemPushConfig, SiemPushForwarder};
 
 use std::fs;
@@ -451,7 +459,7 @@ pub(super) fn write_file(path: &Path, bytes: &[u8], private: bool) -> Result<(),
 /// Atomically writes `bytes` to `path` via a unique sibling temp file,
 /// durability sync, and crash-safe rename so concurrent readers never observe
 /// partial contents.
-pub(super) fn write_file_atomic(path: &Path, bytes: &[u8], private: bool) -> Result<(), String> {
+pub(crate) fn write_file_atomic(path: &Path, bytes: &[u8], private: bool) -> Result<(), String> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
