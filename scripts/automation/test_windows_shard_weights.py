@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 from scripts import update_windows_shard_weights as _update_windows_shard_weights
+from scripts.automation.test_workflow_permissions import extract_job_permissions
 
 ROOT = Path(__file__).resolve().parents[2]
 UPDATE_SCRIPT = ROOT / "scripts" / "update-windows-shard-weights.py"
@@ -468,11 +469,20 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
             "--skip-failed",
             "--drift-threshold-secs",
             "steps.refresh.outputs.drift_exceeded == 'true'",
-            "gh pr create",
+            "actions/create-github-app-token@",
+            "SHARD_WEIGHTS_APP_ID",
+            "SHARD_WEIGHTS_APP_PRIVATE_KEY",
+            "permission-contents: write",
+            "permission-pull-requests: write",
+            "scripts/automation/publish_shard_weights_pr.py",
+            "actions/upload-artifact@",
+            "steps.publish.outputs.fallback_artifacts == 'true'",
         ):
             self.assertIn(needle, text)
         self.assertNotIn("cron: '37 6 * * 1'", text)
         self.assertNotIn("MAX_RUNS: ${{ inputs.max_runs || '8' }}", text)
+        for job_name in ("refresh", "refresh_linux", "refresh_macos"):
+            self.assertEqual(extract_job_permissions(text, job_name), {"actions: read", "contents: read"})
 
     def test_macos_platform_mode_generates_manifest_and_preserves_shard_overhead(self) -> None:
         junit_dir = self.tmp_root / "macos_junits"
@@ -640,31 +650,24 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
         self.assertEqual(manifest2["shard_overhead_secs"], {"2": 3.5})
         self.assertNotIn("m7_probe_overhead_secs", manifest2)
 
-    def test_scheduled_refresh_workflow_linux_contract(self) -> None:
+    def _assert_scheduled_refresh_platform_contract(self, platform: str) -> str:
         self.assertTrue(REFRESH_WORKFLOW.is_file(), f"Missing {REFRESH_WORKFLOW}")
         text = REFRESH_WORKFLOW.read_text(encoding="utf-8")
         for needle in (
-            "refresh_linux:",
-            "^linux-shard-junit-[1-4]$",
-            "linux-shard-junit-*",
-            "--platform linux",
-            "--output .config/linux-shard-weights.json",
-            "chore/refresh-linux-shard-weights",
+            f"refresh_{platform}:", f"^{platform}-shard-junit-[1-4]$", f"{platform}-shard-junit-*",
+            f"--platform {platform}", f"--output .config/{platform}-shard-weights.json",
+            f"chore/refresh-{platform}-shard-weights", f"{platform}-shard-weights-refresh",
         ):
             self.assertIn(needle, text)
+        return text
+
+    def test_scheduled_refresh_workflow_linux_contract(self) -> None:
+        text = self._assert_scheduled_refresh_platform_contract("linux")
+        for needle in ("actions/create-github-app-token@", "scripts/automation/publish_shard_weights_pr.py", "actions/upload-artifact@"):
+            self.assertEqual(text.count(needle), 3)
 
     def test_scheduled_refresh_workflow_macos_contract(self) -> None:
-        self.assertTrue(REFRESH_WORKFLOW.is_file(), f"Missing {REFRESH_WORKFLOW}")
-        text = REFRESH_WORKFLOW.read_text(encoding="utf-8")
-        for needle in (
-            "refresh_macos:",
-            "^macos-shard-junit-[1-4]$",
-            "macos-shard-junit-*",
-            "--platform macos",
-            "--output .config/macos-shard-weights.json",
-            "chore/refresh-macos-shard-weights",
-        ):
-            self.assertIn(needle, text)
+        self._assert_scheduled_refresh_platform_contract("macos")
 
     def test_nested_module_prefixes_are_aggregated_without_top_level_dilution(self) -> None:
         mod = _load_update_module()
