@@ -1,80 +1,26 @@
 //! Integration tests for `Tab::Workspaces` and live `ord agent watch --all --json`
 //! streaming in `ord-tui`.
 
+mod common;
+
 use std::fs;
-use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::KeyCode;
+
+use common::input::key;
+use common::process::{init_repo_and_keys, ord_binary, run_ord};
+use common::render::render_to_string;
 use ord_tui::app::{App, PaneFocus, Tab, TabLoadState};
 use ord_tui::client::OrdClient;
-use ord_tui::ui;
-use ratatui::backend::TestBackend;
-use ratatui::Terminal;
-
-fn key(code: KeyCode) -> KeyEvent {
-    KeyEvent::new(code, KeyModifiers::NONE)
-}
-
-fn ord_binary() -> PathBuf {
-    if let Ok(path) = std::env::var("ORD_BIN") {
-        return PathBuf::from(path);
-    }
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let workspace_root = manifest_dir
-        .parent()
-        .and_then(Path::parent)
-        .expect("sidecars/ord-tui sits two levels below workspace root");
-    let candidate = workspace_root
-        .join("target")
-        .join("debug")
-        .join(if cfg!(windows) { "ord.exe" } else { "ord" });
-    assert!(
-        candidate.is_file(),
-        "expected built ord binary at {} (run `cargo build --locked -p pqvcs-cli --bin ord`)",
-        candidate.display()
-    );
-    candidate
-}
-
-fn run_ord(ord: &Path, dir: &Path, key_dir: &Path, args: &[&str]) {
-    let out = Command::new(ord)
-        .current_dir(dir)
-        .env("ORD_KEY_DIR", key_dir)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "ord {:?} failed: {}",
-        args,
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
 
 #[test]
 fn workspaces_tab_loads_status_streams_watch_events_and_renders_cleanly() {
     let ord = ord_binary();
-    let base = std::env::temp_dir().join(format!(
-        "ord-tui-ws-test-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    let repo_dir = base.join("primary");
+    let (base, repo_dir, key_dir) = init_repo_and_keys("ws-test");
     let ws_a = base.join("ws-a");
-    let key_dir = base.join("keys");
-    fs::create_dir_all(&repo_dir).unwrap();
-    fs::create_dir_all(&key_dir).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&key_dir, fs::Permissions::from_mode(0o700)).unwrap();
-    }
 
     run_ord(&ord, &repo_dir, &key_dir, &["init", "--no-git"]);
     fs::write(repo_dir.join("hello.txt"), b"initial\n").unwrap();
@@ -174,17 +120,7 @@ fn workspaces_tab_loads_status_streams_watch_events_and_renders_cleanly() {
     );
 
     // Render Tab::Workspaces on Ratatui TestBackend and verify workspace + live event text.
-    let backend = TestBackend::new(120, 32);
-    let mut terminal = Terminal::new(backend).unwrap();
-    terminal.draw(|frame| ui::draw(frame, &app)).unwrap();
-    let rendered = terminal.backend().buffer().clone();
-    let mut text = String::new();
-    for y in 0..rendered.area.height {
-        for x in 0..rendered.area.width {
-            text.push_str(rendered[(x, y)].symbol());
-        }
-        text.push('\n');
-    }
+    let text = render_to_string(&app);
     assert!(text.contains("0:Workspaces"), "{text}");
     assert!(text.contains("worker-a"), "{text}");
     assert!(text.contains("live.txt"), "{text}");
