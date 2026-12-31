@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for scripts/macos_weighted_shard.py and scripts/macos-weighted-shard.py."""
+"""Unit tests for weighted nextest shard planning."""
 
 from __future__ import annotations
 
@@ -12,89 +12,35 @@ from pathlib import Path
 
 try:
     from scripts.automation import macos_weighted_shard as mws
+    from scripts.automation.macos_weighted_shard_test_support import (
+        BASE_NEXTEST_CONFIG,
+        CLI_SHIM,
+        LINUX_WEIGHTS_FILE,
+        MACOS_WEIGHTS_FILE,
+        make_test_list_payload,
+        sample_suites,
+        test_case,
+    )
 except ModuleNotFoundError:
     import macos_weighted_shard as mws
-
-ROOT = Path(__file__).resolve().parents[2]
-LINUX_WEIGHTS_FILE = ROOT / ".config" / "linux-shard-weights.json"
-MACOS_WEIGHTS_FILE = ROOT / ".config" / "macos-shard-weights.json"
-BASE_NEXTEST_CONFIG = ROOT / ".config" / "nextest.toml"
-CLI_SHIM = ROOT / "scripts" / "automation" / "macos_weighted_shard.py"
-
-
-def _make_test_list_payload(suites: dict[str, dict[str, object]], *, test_count: int | None = None) -> dict[str, object]:
-    if test_count is None:
-        test_count = sum(len(s["testcases"]) for s in suites.values())  # type: ignore[arg-type]
-    return {
-        "test-count": test_count,
-        "rust-suites": suites,
-    }
-
-
-def _tc(ignored: bool = False, status: str = "matches") -> dict[str, object]:
-    return {
-        "ignored": ignored,
-        "filter-match": {"status": status},
-    }
+    from macos_weighted_shard_test_support import (
+        BASE_NEXTEST_CONFIG,
+        CLI_SHIM,
+        LINUX_WEIGHTS_FILE,
+        MACOS_WEIGHTS_FILE,
+        make_test_list_payload,
+        sample_suites,
+        test_case,
+    )
 
 
 class MacosWeightedShardTest(unittest.TestCase):
-    def _sample_suites(self) -> dict[str, dict[str, object]]:
-        cli_cases: dict[str, object] = {}
-        for idx in range(8):
-            cli_cases[f"prop_git_export::exported_history_is_what_git_expects_shard_{idx}"] = _tc()
-            cli_cases[f"prop_git_index::index_follows_head_and_staged_work_is_rescued_shard_{idx}"] = _tc()
-        for mod in (
-            "backend_prop_git_crash",
-            "prop_git_import",
-            "prop_no_escape",
-            "prop_git_agent",
-            "prop_git_drift",
-            "prop_undo",
-            "prop_checkout_safety",
-            "prop_roundtrip",
-        ):
-            for idx in range(3):
-                cli_cases[f"{mod}::case_{idx}"] = _tc()
-        cli_cases["ignored_suite::manual_case"] = _tc(ignored=True)
-
-        kernel_cases: dict[str, object] = {
-            "backend_prop_oplog::crash_replay": _tc(),
-            "backend_prop_log::monotonic": _tc(),
-            "backend_prop_verify::roundtrip": _tc(),
-            "backend_prop_identity::stable": _tc(),
-            "unit::fast_a": _tc(),
-            "unit::fast_b": _tc(),
-            "unit::fast_c": _tc(),
-            "unit::ignored_only": _tc(ignored=True, status="mismatch"),
-        }
-        sign_cases: dict[str, object] = {
-            f"sign::case_{i}": _tc() for i in range(12)
-        }
-        return {
-            "pqvcs-cli::cli_git_integration": {
-                "package-name": "pqvcs-cli",
-                "binary-name": "cli_git_integration",
-                "testcases": cli_cases,
-            },
-            "pqvcs-kernel": {
-                "package-name": "pqvcs-kernel",
-                "binary-name": "pqvcs_kernel",
-                "testcases": kernel_cases,
-            },
-            "pqvcs-sign": {
-                "package-name": "pqvcs-sign",
-                "binary-name": "pqvcs_sign",
-                "testcases": sign_cases,
-            },
-        }
-
     def test_lpt_partitions_100_percent_across_four_shards_with_zero_duplicates_or_drops(self) -> None:
         weights = mws.load_shard_weights(LINUX_WEIGHTS_FILE)
         with tempfile.TemporaryDirectory() as tmp:
             list_path = Path(tmp) / "list.json"
             list_path.write_text(
-                json.dumps(_make_test_list_payload(self._sample_suites())),
+                json.dumps(make_test_list_payload(sample_suites())),
                 encoding="utf-8",
             )
             tests = mws.load_nextest_list(list_path)
@@ -121,7 +67,7 @@ class MacosWeightedShardTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             list_path = Path(tmp) / "list.json"
             list_path.write_text(
-                json.dumps(_make_test_list_payload(self._sample_suites())),
+                json.dumps(make_test_list_payload(sample_suites())),
                 encoding="utf-8",
             )
             tests = mws.load_nextest_list(list_path)
@@ -200,49 +146,12 @@ class MacosWeightedShardTest(unittest.TestCase):
             self.assertIn('inherits = "ci"', rendered)
             self.assertIn("default-filter = ", rendered)
 
-    def test_cli_end_to_end_generates_complete_four_shard_configs(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            list_path = tmp_path / "macos-nextest-list.json"
-            list_path.write_text(
-                json.dumps(_make_test_list_payload(self._sample_suites())),
-                encoding="utf-8",
-            )
-            for shard in range(1, 5):
-                out_cfg = tmp_path / f"shard-{shard}.toml"
-                res = subprocess.run(
-                    [
-                        sys.executable,
-                        str(CLI_SHIM),
-                        "--test-list-json",
-                        str(list_path),
-                        "--weights-file",
-                        str(LINUX_WEIGHTS_FILE),
-                        "--shard",
-                        str(shard),
-                        "--shard-count",
-                        "4",
-                        "--base-config",
-                        str(BASE_NEXTEST_CONFIG),
-                        "--output-config",
-                        str(out_cfg),
-                    ],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
-                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-                self.assertIn(f"macos weighted shard {shard}/4:", res.stdout)
-                cfg_text = out_cfg.read_text(encoding="utf-8")
-                self.assertIn("[profile.ci-weighted-shard]", cfg_text)
-                self.assertIn('inherits = "ci"', cfg_text)
-
     def test_fail_closed_on_invalid_inputs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             valid_list = tmp_path / "valid-list.json"
             valid_list.write_text(
-                json.dumps(_make_test_list_payload(self._sample_suites())),
+                json.dumps(make_test_list_payload(sample_suites())),
                 encoding="utf-8",
             )
 
@@ -267,7 +176,7 @@ class MacosWeightedShardTest(unittest.TestCase):
             # 4. Declared test-count mismatch
             bad_count = tmp_path / "bad-count.json"
             bad_count.write_text(
-                json.dumps(_make_test_list_payload(self._sample_suites(), test_count=1)),
+                json.dumps(make_test_list_payload(sample_suites(), test_count=1)),
                 encoding="utf-8",
             )
             with self.assertRaises(mws.ShardSelectionError):
@@ -277,12 +186,12 @@ class MacosWeightedShardTest(unittest.TestCase):
             filtered_list = tmp_path / "filtered.json"
             filtered_list.write_text(
                 json.dumps(
-                    _make_test_list_payload(
+                    make_test_list_payload(
                         {
                             "pqvcs-sign": {
                                 "package-name": "pqvcs-sign",
                                 "binary-name": "pqvcs_sign",
-                                "testcases": {"a::b": _tc(ignored=False, status="mismatch")},
+                                "testcases": {"a::b": test_case(ignored=False, status="mismatch")},
                             }
                         }
                     )
@@ -371,7 +280,7 @@ class MacosWeightedShardTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             list_path = Path(tmp) / "list.json"
             list_path.write_text(
-                json.dumps(_make_test_list_payload(self._sample_suites())),
+                json.dumps(make_test_list_payload(sample_suites())),
                 encoding="utf-8",
             )
             tests = mws.load_nextest_list(list_path)
@@ -406,132 +315,6 @@ class MacosWeightedShardTest(unittest.TestCase):
         self.assertEqual(len(all_assigned), len(tests))
         self.assertEqual(set(all_assigned), {t.test_id for t in tests})
 
-    def test_cli_shard_overhead_override_and_fail_closed_validation(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            list_path = tmp_path / "list.json"
-            list_path.write_text(
-                json.dumps(_make_test_list_payload(self._sample_suites())),
-                encoding="utf-8",
-            )
-            tests = mws.load_nextest_list(list_path)
-
-            # Valid CLI repeatable --shard-overhead-secs overrides manifest overhead.
-            out_cfg = tmp_path / "shard-4.toml"
-            res = subprocess.run(
-                [
-                    sys.executable,
-                    str(CLI_SHIM),
-                    "--test-list-json",
-                    str(list_path),
-                    "--weights-file",
-                    str(MACOS_WEIGHTS_FILE),
-                    "--shard",
-                    "4",
-                    "--shard-count",
-                    "4",
-                    "--shard-overhead-secs",
-                    "4=15.0",
-                    "--shard-overhead-secs",
-                    "2=0",
-                    "--base-config",
-                    str(BASE_NEXTEST_CONFIG),
-                    "--output-config",
-                    str(out_cfg),
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-            self.assertIn("macos weighted shard 4/4:", res.stdout)
-
-            # Fail-closed manifest shard_overhead_secs cases.
-            bad_manifest_overheads: list[object] = [
-                "not-a-dict",
-                {"4": -1.0},
-                {"4": True},
-                {"4": "12.0"},
-                {"0": 5.0},
-                {"04": 5.0},
-                {"abc": 5.0},
-            ]
-            for idx, bad_val in enumerate(bad_manifest_overheads):
-                bad_path = tmp_path / f"bad-overhead-{idx}.json"
-                bad_path.write_text(
-                    json.dumps(
-                        {
-                            "schema_version": 1,
-                            "default_weight_secs": 0.05,
-                            "shard_overhead_secs": bad_val,
-                            "module_weights_secs": {"pqvcs-cli::prop_undo": 1.0},
-                        }
-                    ),
-                    encoding="utf-8",
-                )
-                with self.subTest(bad_manifest_overhead=bad_val):
-                    with self.assertRaises(mws.ShardSelectionError):
-                        mws.load_shard_weights(bad_path)
-
-            # Non-finite JSON values (NaN / Infinity) fail closed.
-            for idx, raw_num in enumerate(("NaN", "Infinity", "-Infinity")):
-                bad_path = tmp_path / f"nonfinite-{idx}.json"
-                bad_path.write_text(
-                    '{"schema_version": 1, "default_weight_secs": 0.05, '
-                    f'"shard_overhead_secs": {{"4": {raw_num}}}, '
-                    '"module_weights_secs": {"pqvcs-cli::prop_undo": 1.0}}',
-                    encoding="utf-8",
-                )
-                with self.subTest(nonfinite_manifest_overhead=raw_num):
-                    with self.assertRaises(mws.ShardSelectionError):
-                        mws.load_shard_weights(bad_path)
-
-            # Out-of-range shard index in manifest fails closed during partitioning.
-            oob_path = tmp_path / "oob-overhead.json"
-            oob_path.write_text(
-                json.dumps(
-                    {
-                        "schema_version": 1,
-                        "default_weight_secs": 0.05,
-                        "shard_overhead_secs": {"5": 10.0},
-                        "module_weights_secs": {"pqvcs-cli::prop_undo": 1.0},
-                    }
-                ),
-                encoding="utf-8",
-            )
-            oob_weights = mws.load_shard_weights(oob_path)
-            with self.assertRaises(mws.ShardSelectionError):
-                mws.partition_tests_lpt(tests, 4, oob_weights)
-
-            # Fail-closed CLI --shard-overhead-secs cases (negative, non-finite, malformed, out-of-range).
-            for bad_arg in ("4=-1.0", "4=nan", "4=inf", "4=-inf", "0=5.0", "5=5.0", "4", "abc=1.0", "4=abc"):
-                with self.subTest(bad_cli_overhead=bad_arg):
-                    bad_res = subprocess.run(
-                        [
-                            sys.executable,
-                            str(CLI_SHIM),
-                            "--test-list-json",
-                            str(list_path),
-                            "--weights-file",
-                            str(MACOS_WEIGHTS_FILE),
-                            "--shard",
-                            "4",
-                            "--shard-count",
-                            "4",
-                            "--shard-overhead-secs",
-                            bad_arg,
-                            "--base-config",
-                            str(BASE_NEXTEST_CONFIG),
-                            "--output-config",
-                            str(tmp_path / "bad-out.toml"),
-                        ],
-                        capture_output=True,
-                        text=True,
-                        check=False,
-                    )
-                    self.assertNotEqual(bad_res.returncode, 0, f"expected failure for {bad_arg!r}")
-                    self.assertIn("error:", bad_res.stderr)
-
     def test_concurrency_aware_lpt_reduces_shard_4_weight_by_roughly_3x(self) -> None:
         weights = mws.load_shard_weights(MACOS_WEIGHTS_FILE)
         self.assertEqual(weights.shard_overhead_ms.get(4), 13_000)
@@ -539,16 +322,16 @@ class MacosWeightedShardTest(unittest.TestCase):
         # Build a realistic workload with enough total test weight and fine-grained
         # backfill tests across 4 shards so 3-vCPU parallel packing has ample headroom
         # above shard 4's 13s wall overhead without large-chunk quantization skew.
-        suites = self._sample_suites()
+        suites = sample_suites()
         extra_cases = {
-            f"prop_git_import::extra_case_{i}": _tc() for i in range(16)
+            f"prop_git_import::extra_case_{i}": test_case() for i in range(16)
         }
-        extra_cases.update({f"cli_git_export::case_{i}": _tc() for i in range(80)})
+        extra_cases.update({f"cli_git_export::case_{i}": test_case() for i in range(80)})
         suites["pqvcs-cli::cli_git_integration"]["testcases"].update(extra_cases)  # type: ignore[union-attr]
         with tempfile.TemporaryDirectory() as tmp:
             list_path = Path(tmp) / "list.json"
             list_path.write_text(
-                json.dumps(_make_test_list_payload(suites)),
+                json.dumps(make_test_list_payload(suites)),
                 encoding="utf-8",
             )
             tests = mws.load_nextest_list(list_path)
@@ -671,78 +454,6 @@ class MacosWeightedShardTest(unittest.TestCase):
             )
             custom_rules = mws.load_threads_required_rules(custom_toml, profile_name="ci")
             self.assertEqual(mws.resolve_threads_required(t_a, custom_rules, 3), 3)
-
-    def test_cli_runner_concurrency_flag_and_fail_closed_validation(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = Path(tmp)
-            list_path = tmp_path / "list.json"
-            list_path.write_text(
-                json.dumps(_make_test_list_payload(self._sample_suites())),
-                encoding="utf-8",
-            )
-            tests = mws.load_nextest_list(list_path)
-            weights = mws.load_shard_weights(MACOS_WEIGHTS_FILE)
-
-            # Valid CLI invocation with --runner-concurrency 3
-            out_cfg = tmp_path / "shard-4.toml"
-            res = subprocess.run(
-                [
-                    sys.executable,
-                    str(CLI_SHIM),
-                    "--test-list-json",
-                    str(list_path),
-                    "--weights-file",
-                    str(MACOS_WEIGHTS_FILE),
-                    "--shard",
-                    "4",
-                    "--shard-count",
-                    "4",
-                    "--runner-concurrency",
-                    "3",
-                    "--base-config",
-                    str(BASE_NEXTEST_CONFIG),
-                    "--output-config",
-                    str(out_cfg),
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-            self.assertIn("macos weighted shard 4/4:", res.stdout)
-            self.assertTrue(out_cfg.is_file())
-
-            # Fail-closed on invalid runner_concurrency
-            for bad_c in (0, -1, True):
-                with self.assertRaises(mws.ShardSelectionError):
-                    mws.partition_tests_lpt(tests, 4, weights, runner_concurrency=bad_c)  # type: ignore[arg-type]
-
-            for bad_cli_c in ("0", "-2"):
-                bad_res = subprocess.run(
-                    [
-                        sys.executable,
-                        str(CLI_SHIM),
-                        "--test-list-json",
-                        str(list_path),
-                        "--weights-file",
-                        str(MACOS_WEIGHTS_FILE),
-                        "--shard",
-                        "1",
-                        "--shard-count",
-                        "4",
-                        "--runner-concurrency",
-                        bad_cli_c,
-                        "--base-config",
-                        str(BASE_NEXTEST_CONFIG),
-                        "--output-config",
-                        str(tmp_path / "bad-c.toml"),
-                    ],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
-                self.assertNotEqual(bad_res.returncode, 0)
-                self.assertIn("error:", bad_res.stderr)
 
 
 if __name__ == "__main__":
