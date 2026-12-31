@@ -18,14 +18,14 @@ use super::{
 use crate::bridge_context::DesiredHead;
 use crate::commands::edit::branch_checked_out_elsewhere;
 use crate::commands::integrate::after_snapshot;
-use crate::commands::save::{id_prefix, print_snapshot_warnings, write_stdout};
+use crate::commands::save::{id_prefix, print_snapshot_warnings};
 use crate::commands::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::git::drift::ref_for_branch;
 use crate::head::{self, LocalHead};
 use crate::helpers::load_view;
-use crate::json::{self, Json};
+use crate::json;
 use crate::ops::record;
 use crate::repo::{LockMode, Repo};
 
@@ -215,20 +215,18 @@ pub(super) fn rename(args: &BranchRenameArgs, ctx: &RunContext) -> Result<(), Cl
         };
 
         if ctx.is_json() {
-            let output = json::success(
-                "branch rename",
-                Json::Object(vec![
-                    ("old_name", Json::text(escape(&old_name))),
-                    ("new_name", Json::text(escape(new_bytes))),
-                    ("revision", Json::text(format_object_id(&target_rev))),
-                    ("change_id", Json::text(target_change.id.render())),
-                    ("active", Json::Bool(moved_head)),
-                    ("overwrote", Json::Bool(overwrote)),
-                    ("migrated_upstream", Json::Bool(migrated_upstream)),
-                    ("op_id", Json::text(format_object_id(&op))),
-                ]),
-            );
-            write_stdout(ctx, &output)
+            json::print_success_stream(ctx, "branch rename", |w| {
+                w.object(|o| {
+                    o.field_str("old_name", &escape(&old_name));
+                    o.field_str("new_name", &escape(new_bytes));
+                    o.field_str("revision", &format_object_id(&target_rev));
+                    o.field_str("change_id", &target_change.id.render());
+                    o.field_bool("active", moved_head);
+                    o.field_bool("overwrote", overwrote);
+                    o.field_bool("migrated_upstream", migrated_upstream);
+                    o.field_str("op_id", &format_object_id(&op));
+                });
+            })
         } else {
             let style = ctx.presentation().style();
             let output = format!(
@@ -300,17 +298,15 @@ pub(super) fn track(args: &BranchTrackArgs, ctx: &RunContext) -> Result<(), CliE
         )?;
 
         if ctx.is_json() {
-            let output = json::success(
-                "branch track",
-                Json::Object(vec![
-                    ("branch", Json::text(escape(branch_name.as_bytes()))),
-                    ("upstream", Json::text(resolved.display)),
-                    ("remote", Json::text(resolved.remote)),
-                    ("merge", Json::text(resolved.merge)),
-                    ("op_id", Json::text(format_object_id(&op))),
-                ]),
-            );
-            write_stdout(ctx, &output)
+            json::print_success_stream(ctx, "branch track", |w| {
+                w.object(|o| {
+                    o.field_str("branch", &escape(branch_name.as_bytes()));
+                    o.field_str("upstream", &resolved.display);
+                    o.field_str("remote", &resolved.remote);
+                    o.field_str("merge", &resolved.merge);
+                    o.field_str("op_id", &format_object_id(&op));
+                });
+            })
         } else {
             let style = ctx.presentation().style();
             let output = format!(
@@ -379,15 +375,13 @@ pub(super) fn untrack(args: &BranchUntrackArgs, ctx: &RunContext) -> Result<(), 
         }
 
         if ctx.is_json() {
-            let output = json::success(
-                "branch untrack",
-                Json::Object(vec![
-                    ("branch", Json::text(escape(branch_name.as_bytes()))),
-                    ("cleared", Json::Bool(cleared)),
-                    ("op_id", Json::text(format_object_id(&op))),
-                ]),
-            );
-            write_stdout(ctx, &output)
+            json::print_success_stream(ctx, "branch untrack", |w| {
+                w.object(|o| {
+                    o.field_str("branch", &escape(branch_name.as_bytes()));
+                    o.field_bool("cleared", cleared);
+                    o.field_str("op_id", &format_object_id(&op));
+                });
+            })
         } else {
             let style = ctx.presentation().style();
             let output = if cleared {
