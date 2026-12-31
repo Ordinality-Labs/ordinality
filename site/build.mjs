@@ -353,6 +353,7 @@ function addStaticBinary(path, type, content, urlMap) {
 }
 
 addStaticText('/assets/tokens.css', 'text/css', read('../docs/prototypes/tokens.css'), assetUrls);
+addStaticText('/assets/control-states.css', 'text/css', read('../docs/prototypes/control-states.css'), assetUrls);
 addStaticText('/assets/site.css', 'text/css', read('site.css'), assetUrls);
 const siteJsSource = read('site.js');
 const fixturePlaceholder = '/*__CLI_FIXTURES__*/ {}';
