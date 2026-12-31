@@ -565,20 +565,8 @@ def classify_visual_tool_lanes_for_graph(graph: WorkspaceGraph, paths: list[str]
     return _classify_lanes_for_graph(graph, paths, ("ord_tui", "ord_mcp", "vscode_extension"), check_workflow_scoped=check_workflow_scoped, cargo_lock_internal_only=cargo_lock_internal_only, cargo_lock_crates=cargo_lock_crates)
 
 
-def classify_visual_tool_lanes(repo_root: Path, paths: list[str], *, graph: WorkspaceGraph | None = None, check_workflow_scoped: bool = False, cargo_lock_internal_only: bool = False, cargo_lock_crates: Iterable[str] = ()) -> dict[str, bool]:
-    return classify_visual_tool_lanes_for_graph(load_workspace_graph(repo_root) if graph is None else graph, paths, check_workflow_scoped=check_workflow_scoped, cargo_lock_internal_only=cargo_lock_internal_only, cargo_lock_crates=cargo_lock_crates)
-
-
-def classify_no_default_clippy(repo_root: Path, paths: list[str], *, graph: WorkspaceGraph | None = None, check_workflow_scoped: bool = False, cargo_lock_internal_only: bool = False, cargo_lock_crates: Iterable[str] = ()) -> bool:
-    return _classify_lanes_for_graph(load_workspace_graph(repo_root) if graph is None else graph, paths, ("no_default_clippy",), check_workflow_scoped=check_workflow_scoped, cargo_lock_internal_only=cargo_lock_internal_only, cargo_lock_crates=cargo_lock_crates)["no_default_clippy"]
-
-
 def classify_appliance_container_for_graph(graph: WorkspaceGraph, paths: list[str], *, check_workflow_scoped: bool = False, cargo_lock_internal_only: bool = False, cargo_lock_crates: Iterable[str] = ()) -> bool:
     return _classify_lanes_for_graph(graph, paths, ("appliance_container",), check_workflow_scoped=check_workflow_scoped, cargo_lock_internal_only=cargo_lock_internal_only, cargo_lock_crates=cargo_lock_crates)["appliance_container"]
-
-
-def classify_appliance_container(repo_root: Path, paths: list[str], *, graph: WorkspaceGraph | None = None, check_workflow_scoped: bool = False, cargo_lock_internal_only: bool = False, cargo_lock_crates: Iterable[str] = ()) -> bool:
-    return classify_appliance_container_for_graph(load_workspace_graph(repo_root) if graph is None else graph, paths, check_workflow_scoped=check_workflow_scoped, cargo_lock_internal_only=cargo_lock_internal_only, cargo_lock_crates=cargo_lock_crates)
 
 
 def resolve_lane_name(lane: str) -> str:
@@ -716,10 +704,6 @@ def compute_static_clippy_plan_for_graph(graph: WorkspaceGraph, paths: Iterable[
     if fail_closed or not packages: return StaticClippyPlan(True, (), True, True, True)
     flags = _classify_lanes_for_graph(graph, compile_paths, ("no_default_clippy", "sign_https_clippy", "firewall_provenance_clippy"), check_workflow_scoped=check_workflow_scoped, cargo_lock_internal_only=cargo_lock_internal_only, cargo_lock_crates=cargo_lock_crates)
     return StaticClippyPlan(False, packages, flags["no_default_clippy"], flags["sign_https_clippy"], flags["firewall_provenance_clippy"])
-
-
-def compute_static_clippy_plan(repo_root: Path, paths: Iterable[str], *, graph: WorkspaceGraph | None = None, check_workflow_scoped: bool = False, cargo_lock_internal_only: bool = False, cargo_lock_crates: Iterable[str] = ()) -> StaticClippyPlan:
-    return compute_static_clippy_plan_for_graph(load_workspace_graph(repo_root) if graph is None else graph, paths, check_workflow_scoped=check_workflow_scoped, cargo_lock_internal_only=cargo_lock_internal_only, cargo_lock_crates=cargo_lock_crates)
 
 
 def compute_linux_test_plan_for_graph(graph: WorkspaceGraph, paths: Iterable[str], *, check_workflow_scoped: bool = False, cargo_lock_internal_only: bool = False, cargo_lock_crates: Iterable[str] = (), e5_active: bool = False, weights_path: Path | None = None) -> LinuxTestPlan:
