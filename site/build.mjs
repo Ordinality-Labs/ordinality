@@ -77,6 +77,14 @@ const controlStatesCss = read('../docs/prototypes/control-states.css');
 const siteCss = read('site.css');
 const siteCssInlined = siteCss.replace(/@import\s+["']\.\/control-states\.css["'];\s*/g, '');
 const inlineStyles = `<style>${minifyCss(`${tokensCss}\n${controlStatesCss}\n${siteCssInlined}`)}</style>`;
+const inlineCss = inlineStyles.slice('<style>'.length, -'</style>'.length);
+const inlineScriptMatch = layout.match(/<script>([\s\S]*?)<\/script>/);
+const cspHashes = {
+  styleHash: `'sha256-${createHash('sha256').update(inlineCss).digest('base64')}'`,
+  ...(inlineScriptMatch
+    ? { scriptHash: `'sha256-${createHash('sha256').update(inlineScriptMatch[1]).digest('base64')}'` }
+    : {})
+};
 const cliFixturesRaw = read('cli-fixtures.json');
 const cliFixtures = JSON.parse(cliFixturesRaw);
 const initFixture = cliFixtures.init;
@@ -1109,6 +1117,6 @@ for (const [route, buf] of publicFiles) {
 const handlerSource = minifyJs(read('handler.mjs'), 'handler.mjs', { isModule: true });
 writeFileSync(
   file('dist/worker.mjs'),
-  `${handlerSource}\nconst manifest=${JSON.stringify(manifest)};\nexport const routes=Object.fromEntries(Object.entries(manifest).map(([path,[type]])=>[path,type]));\nexport default createHandler(manifest);\n`
+  `${handlerSource}\nconst manifest=${JSON.stringify(manifest)};\nexport const cspHashes=${JSON.stringify(cspHashes)};\nexport const routes=Object.fromEntries(Object.entries(manifest).map(([path,[type]])=>[path,type]));\nexport default createHandler(manifest, cspHashes);\n`
 );
 console.log('Packaged', Object.keys(manifest).join(' '));
