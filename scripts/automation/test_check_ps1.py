@@ -172,7 +172,7 @@ class CheckPs1ActiveUnitsTest(
     def test_check_ps1_declares_ci_pr_core_mode_with_core_crates_and_proptest_cases(self) -> None:
         text = CHECK_PS1.read_text(encoding="utf-8")
         for needle in (
-            "[switch]$CiPrCore",
+            "[switch]$CiPrCore", '$prCoreTargetArgs = @("--tests")',
             "$isPrCoreArchiveBuild = ($CiBuild -and $CiPrCore -and $CiLane -eq \"\")",
             'if ($CiPrCore -and -not $env:PROPTEST_CASES) { $env:PROPTEST_CASES = "32" }',
             'Invoke-NextestArchive "cargo nextest archive (Windows PR core crates)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $prCorePackages + $prCoreTargetArgs + $featureArgs)',
@@ -218,13 +218,12 @@ class CheckPs1ActiveUnitsTest(
         self.assertEqual(invocations[0][:1], ["metadata"])
         self.assertEqual(invocations[1][:3], ["test", "--no-run", "--message-format=json"])
         self.assertEqual(invocations[1][invocations[1].index("--zstd-level") + 1], "6")
-        self.assertIn("--lib", invocations[1])
-        self.assertIn("--tests", invocations[1])
-        self.assertIn("ord", invocations[1])
-        self.assertIn("pqvcs-sign", invocations[1])
-        self.assertNotIn("pqvcs-hosted-service", invocations[1])
-        self.assertIn("pqvcs-test-git-shim", invocations[1])
+        for flag in ("--lib", "--bin", "ord", "pqvcs-hosted-service"):
+            self.assertNotIn(flag, invocations[1])
+        for flag in ("--tests", "pqvcs-sign", "pqvcs-test-git-shim"):
+            self.assertIn(flag, invocations[1])
         self.assertEqual(invocations[2][:2], ["nextest", "list"])
+        self.assertIn("--tests", invocations[2]); self.assertNotIn("--lib", invocations[2]); self.assertNotIn("--bin", invocations[2])
         self.assertEqual(invocations[2][invocations[2].index("-E") + 1], "not test(/prop_/)")
         self.assertEqual(len([c for c in invocations if c[:1] == ["test"]]), 1, invocations)
         self.assertNotIn('"packages"', active_units_path.read_text(encoding="utf-8"))

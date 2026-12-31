@@ -62,3 +62,28 @@ pub fn check_private(path: &Path, meta: &fs::Metadata) -> Result<(), KeyStoreErr
 pub fn check_private(_path: &Path, _meta: &fs::Metadata) -> Result<(), KeyStoreError> {
     Ok(())
 }
+
+/// Checks privacy on an already-open file handle.
+///
+/// On Windows this verifies the security descriptor directly from `file`
+/// instead of reopening `path`, avoiding a redundant `CreateFileW` /
+/// `CloseHandle` pair and eliminating a path-reopen TOCTOU window. On other
+/// platforms this delegates to [`check_private`] using `meta`.
+pub(super) fn check_private_file_handle(
+    path: &Path,
+    file: &File,
+    meta: &fs::Metadata,
+) -> Result<(), KeyStoreError> {
+    #[cfg(windows)]
+    {
+        if meta.is_dir() {
+            return Ok(());
+        }
+        crate::windows_acl::check_private_handle(path, file)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = file;
+        check_private(path, meta)
+    }
+}

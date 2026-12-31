@@ -205,6 +205,23 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
             "if: (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')) && (needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true')",
             upload_windows_e5_match.group(1),
         )
+        linux_build = self._extract_check_workflow_job_body(
+            workflow_text, "linux_build"
+        )
+        upload_linux_qual_match = re.search(
+            r"^      - name: Upload Linux qualification adapter\n(.*?)(?=^      - |\Z)",
+            linux_build,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(
+            upload_linux_qual_match,
+            "missing Upload Linux qualification adapter step in linux_build",
+        )
+        assert upload_linux_qual_match is not None
+        self.assertIn(
+            "if: needs.scope.outputs.linux_fault == 'true' && needs.scope.outputs.linux_no_default == 'true'",
+            upload_linux_qual_match.group(1),
+        )
         windows_e5 = self._extract_check_workflow_job_body(
             workflow_text, "windows_e5"
         )

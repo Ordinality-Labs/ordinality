@@ -243,6 +243,21 @@ fn fails_closed_on_nested_malformed_and_out_of_range() {
             available: 1
         })
     ));
+    let err_zero = replace_conflict_hunk(b"clean text\n", 1, HunkSideSelector::Current)
+        .expect_err("zero hunks should fail");
+    assert_eq!(
+        err_zero,
+        HunkError::HunkOutOfRange {
+            requested: 1,
+            available: 0
+        }
+    );
+    assert!(
+        err_zero
+            .to_string()
+            .contains("'ord resolve --mark-resolved -- <path>'"),
+        "expected path placeholder in HunkOutOfRange hint, got: {err_zero}"
+    );
     assert!(matches!(
         replace_conflict_hunk(valid.as_bytes(), 1, HunkSideSelector::Base),
         Err(HunkError::SideNotAvailable { hunk: 1, .. })

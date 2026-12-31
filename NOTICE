@@ -16,12 +16,14 @@ The dependency walk starts at every workspace binary target:
     pqvcs-bench::pqvcs-bench
     pqvcs-bench::pqvcs-bench-compare
     pqvcs-build-firewall::pqvcs-build-firewall
+    pqvcs-cli-assets::pqvcs-cli-assets
     pqvcs-cli::ord
     pqvcs-cli::ord-fault
     pqvcs-e5-test-adapter::pqvcs-e5-test-adapter
     pqvcs-evidence-gate-adapter::pqvcs-evidence-gate-adapter
     pqvcs-feature-qualification-adapter::pqvcs-feature-qualification-adapter
     pqvcs-hosted-service::pqvcs-appliance
+    pqvcs-hosted-service::pqvcs-billing-service
     pqvcs-hosted-service::pqvcs-hosted-service
     pqvcs-m8-production-adapter::pqvcs-m8-production-adapter
     pqvcs-m8-production-service::pqvcs-m8-production-service

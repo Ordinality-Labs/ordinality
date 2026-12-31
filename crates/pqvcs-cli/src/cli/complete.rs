@@ -186,6 +186,11 @@ pub(super) fn attach_completers(cmd: ClapCommand) -> ClapCommand {
             ],
             ArgValueCompleter::new(complete_revisions),
         ),
+        "save" => with_args_completer(
+            sub,
+            &["fixup", "squash"],
+            ArgValueCompleter::new(complete_revisions),
+        ),
         "squash" => with_args_completer(
             sub,
             &["revision", "from", "into"],

@@ -88,7 +88,7 @@ fn record_agent_save(
 
 #[test]
 fn provenance_summarizes_human_and_agent_revisions_in_text_markdown_and_json() {
-    let ord = OrdHarness::new("provenance-range");
+    let ord = OrdHarness::shared("provenance-range");
     let _ = key_store(&ord);
     let init = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
@@ -210,7 +210,7 @@ fn provenance_summarizes_human_and_agent_revisions_in_text_markdown_and_json() {
 
 #[test]
 fn provenance_fails_on_tampered_operation_log() {
-    let ord = OrdHarness::new("provenance-tampered");
+    let ord = OrdHarness::shared("provenance-tampered");
     let _ = key_store(&ord);
     let init = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
@@ -335,7 +335,7 @@ fn git_provenance_trailers_default_off_and_opt_in_round_trip() {
 
 #[test]
 fn provenance_supports_diff_contains_revset() {
-    let ord = OrdHarness::new("provenance-diff-contains");
+    let ord = OrdHarness::shared("provenance-diff-contains");
     let _ = key_store(&ord);
     let init = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));

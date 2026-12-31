@@ -6,22 +6,15 @@
       ? acquireVsCodeApi()
       : { postMessage: function () {} };
 
-  const LANE_COLORS = [
-    "var(--vscode-charts-blue, #3794ff)",
-    "var(--vscode-charts-green, #388a34)",
-    "var(--vscode-charts-purple, #b180d7)",
-    "var(--vscode-charts-orange, #d18616)",
-    "var(--vscode-charts-red, #f14c4c)",
-    "var(--vscode-terminal-ansiCyan, #29b8db)",
-    "var(--vscode-charts-yellow, #cca700)",
-    "var(--vscode-terminal-ansiMagenta, #bc3fbc)",
-  ];
+  const LANE_COLORS = Array.from({ length: 8 }, (_, i) => `var(--ord-lane-${i})`);
   const ROW_HEIGHT = 28;
   const LANE_WIDTH = 14;
   const LANE_OFFSET = 10;
   const SVG_NS = "http://www.w3.org/2000/svg";
+  const FILE_KIND_CHAR = { added: "A", deleted: "D", renamed: "R", copied: "R" };
 
   const state = {
+    repoKey: "",
     repoName: "",
     status: "loading",
     message: "",
@@ -33,6 +26,7 @@
     selectedRevision: null,
     selectedFiles: null,
     selectedFromRev: null,
+    selectedFilesError: null,
     searchText: "",
     selectedRef: "",
     conflictsOnly: false,
@@ -55,6 +49,7 @@
   const elDetailDesc = document.getElementById("detail-description");
   const elDetailMeta = document.getElementById("detail-meta");
   const elDetailRefs = document.getElementById("detail-refs");
+  const elDetailFilesStatus = document.getElementById("detail-files-status");
   const elDetailFiles = document.getElementById("detail-files");
   const elCloseDetail = document.getElementById("btn-close-detail");
 
@@ -81,11 +76,15 @@
     return node;
   }
 
+  function makeEl(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
   function makeBadge(text, className) {
-    const span = document.createElement("span");
-    span.className = "badge " + className;
-    span.textContent = text;
-    return span;
+    return makeEl("span", "badge " + className, text);
   }
 
   function applyFilters() {
@@ -130,14 +129,7 @@
     for (const inc of row.incomingLanes || []) {
       const x = laneX(inc.lane);
       svg.appendChild(
-        svgEl("line", {
-          x1: x,
-          y1: 0,
-          x2: x,
-          y2: cy,
-          stroke: laneColor(inc.colorIndex),
-          "stroke-width": 2,
-        })
+        svgEl("line", { x1: x, y1: 0, x2: x, y2: cy, stroke: laneColor(inc.colorIndex), "stroke-width": 2 })
       );
     }
 
@@ -145,15 +137,8 @@
     for (const edge of row.edges || []) {
       const x1 = laneX(edge.fromLane);
       const x2 = laneX(edge.toLane);
-      const stroke = laneColor(edge.colorIndex);
-      const attrs = {
-        fill: "none",
-        stroke: stroke,
-        "stroke-width": 2,
-      };
-      if (edge.isEffective) {
-        attrs["stroke-dasharray"] = "3 2";
-      }
+      const attrs = { fill: "none", stroke: laneColor(edge.colorIndex), "stroke-width": 2 };
+      if (edge.isEffective) attrs["stroke-dasharray"] = "3 2";
       if (x1 === x2) {
         attrs.d = `M ${x1} ${cy} L ${x2} ${ROW_HEIGHT}`;
       } else {
@@ -172,16 +157,14 @@
         svgEl("polygon", {
           points: `${cx},${cy - 5} ${cx + 5},${cy} ${cx},${cy + 5} ${cx - 5},${cy}`,
           fill: "var(--vscode-errorForeground, var(--vscode-charts-red, #f14c4c))",
-          stroke: "var(--vscode-sideBar-background, var(--vscode-editor-background, #1e1e1e))",
+          stroke: "var(--ord-bg)",
           "stroke-width": 1.2,
         })
       );
     } else if (rev.working_copy) {
       svg.appendChild(
         svgEl("circle", {
-          cx: cx,
-          cy: cy,
-          r: 5.5,
+          cx, cy, r: 5.5,
           fill: "var(--vscode-badge-background, var(--vscode-charts-blue, #007acc))",
           stroke: "var(--vscode-badge-foreground, var(--vscode-foreground, #ffffff))",
           "stroke-width": 1.8,
@@ -190,9 +173,7 @@
     } else {
       svg.appendChild(
         svgEl("circle", {
-          cx: cx,
-          cy: cy,
-          r: row.isMerge ? 4.5 : 3.8,
+          cx, cy, r: row.isMerge ? 4.5 : 3.8,
           fill: row.isRoot ? "none" : color,
           stroke: color,
           "stroke-width": 2,
@@ -201,6 +182,20 @@
     }
 
     return svg;
+  }
+
+  function syncFilterFromHost(filter, repoChanged) {
+    if (!filter || typeof filter !== "object") return;
+    const nextSearch = typeof filter.searchText === "string" ? filter.searchText : "";
+    const nextRef = typeof filter.selectedRef === "string" ? filter.selectedRef : "";
+    const nextConflicts = Boolean(filter.conflictsOnly);
+    state.searchText = nextSearch;
+    state.selectedRef = nextRef;
+    state.conflictsOnly = nextConflicts;
+    const keepActiveSearch =
+      !repoChanged && document.activeElement === elSearch && elSearch.value.trim() === nextSearch;
+    if (!keepActiveSearch && elSearch.value !== nextSearch) elSearch.value = nextSearch;
+    elConflicts.checked = nextConflicts;
   }
 
   function populateRefFilter() {
@@ -213,7 +208,10 @@
         for (const t of r.tags || []) refs.add(t);
       }
     }
-    const previous = state.selectedRef;
+    const targetRef = state.selectedRef || "";
+    if (targetRef && !refs.has(targetRef)) {
+      refs.add(targetRef);
+    }
     elRef.textContent = "";
     const allOpt = document.createElement("option");
     allOpt.value = "";
@@ -225,17 +223,31 @@
       opt.textContent = ref;
       elRef.appendChild(opt);
     }
-    elRef.value = refs.has(previous) ? previous : "";
-    state.selectedRef = elRef.value;
+    elRef.value = targetRef;
+  }
+
+  function setActiveRowTabIndex(activeRowEl) {
+    const rowEls = Array.from(elGraphRows.querySelectorAll(".graph-row"));
+    if (rowEls.length === 0) return null;
+    const target =
+      (activeRowEl && rowEls.includes(activeRowEl) ? activeRowEl : null) ||
+      findRowElement(state.selectedRevision) ||
+      rowEls[0];
+    for (const rowEl of rowEls) {
+      rowEl.tabIndex = rowEl === target ? 0 : -1;
+    }
+    return target;
   }
 
   function updateRowSelection() {
-    const rowEls = elGraphRows.querySelectorAll(".graph-row");
-    for (const rowEl of rowEls) {
+    let selectedEl = null;
+    for (const rowEl of elGraphRows.querySelectorAll(".graph-row")) {
       const isSelected = rowEl.dataset.revision === state.selectedRevision;
       rowEl.classList.toggle("selected", isSelected);
       rowEl.setAttribute("aria-selected", isSelected ? "true" : "false");
+      if (isSelected) selectedEl = rowEl;
     }
+    if (selectedEl) setActiveRowTabIndex(selectedEl);
   }
 
   function findRowElement(revisionId) {
@@ -253,6 +265,7 @@
     state.selectedRevision = rev.revision;
     state.selectedFiles = null;
     state.selectedFromRev = null;
+    state.selectedFilesError = null;
     updateRowSelection();
     renderDetailPanel();
     vscode.postMessage({
@@ -261,18 +274,47 @@
     });
   }
 
-  function closeDetailPanel(restoreFocus) {
-    const prevRevision = state.selectedRevision;
-    const focusWasInDetail = elDetailPanel.contains(document.activeElement);
+  function resetSelectionState() {
     state.selectedRevision = null;
     state.selectedFiles = null;
     state.selectedFromRev = null;
+    state.selectedFilesError = null;
+  }
+
+  function clearAllFilters() {
+    state.searchText = "";
+    state.selectedRef = "";
+    state.conflictsOnly = false;
+    elSearch.value = "";
+    elRef.value = "";
+    elConflicts.checked = false;
+  }
+
+  function focusAndSelectWcRow(wcRow) {
+    const rowEl = findRowElement(wcRow.revision.revision);
+    if (rowEl) {
+      setActiveRowTabIndex(rowEl);
+      if (typeof rowEl.scrollIntoView === "function") rowEl.scrollIntoView({ block: "center" });
+      rowEl.focus();
+    }
+    selectRow(wcRow.revision);
+  }
+
+  function closeDetailPanel(restoreFocus) {
+    const prevRevision = state.selectedRevision;
+    const focusWasInDetail =
+      Boolean(document.activeElement) && elDetailPanel.contains(document.activeElement);
+    resetSelectionState();
     updateRowSelection();
     renderDetailPanel();
-    if (restoreFocus && focusWasInDetail && prevRevision) {
-      const prevRowEl = findRowElement(prevRevision);
-      if (prevRowEl) {
-        prevRowEl.focus();
+    if (restoreFocus && (focusWasInDetail || !document.activeElement || document.activeElement === document.body)) {
+      const targetRow =
+        findRowElement(prevRevision) || elGraphRows.querySelector(".graph-row");
+      if (targetRow) {
+        setActiveRowTabIndex(targetRow);
+        targetRow.focus();
+      } else if (elSearch) {
+        elSearch.focus();
       }
     }
   }
@@ -280,38 +322,20 @@
   function focusRowAt(index) {
     const rowEls = elGraphRows.querySelectorAll(".graph-row");
     if (rowEls.length === 0) return;
-    const clamped = Math.max(0, Math.min(index, rowEls.length - 1));
-    const target = rowEls[clamped];
+    const target = rowEls[Math.max(0, Math.min(index, rowEls.length - 1))];
+    setActiveRowTabIndex(target);
     target.focus();
-    if (typeof target.scrollIntoView === "function") {
-      target.scrollIntoView({ block: "nearest" });
-    }
+    if (typeof target.scrollIntoView === "function") target.scrollIntoView({ block: "nearest" });
   }
 
   function jumpToWorkingCopy() {
     const wcRow = state.rows.find((r) => r.revision && r.revision.working_copy);
     if (wcRow) {
-      const rowEl = findRowElement(wcRow.revision.revision);
-      if (rowEl) {
-        if (typeof rowEl.scrollIntoView === "function") {
-          rowEl.scrollIntoView({ block: "center" });
-        }
-        rowEl.focus();
-      }
-      selectRow(wcRow.revision);
+      focusAndSelectWcRow(wcRow);
       return;
     }
-
-    const hasActiveFilter = Boolean(
-      state.searchText || state.selectedRef || state.conflictsOnly
-    );
-    if (hasActiveFilter) {
-      state.searchText = "";
-      state.selectedRef = "";
-      state.conflictsOnly = false;
-      elSearch.value = "";
-      elRef.value = "";
-      elConflicts.checked = false;
+    if (state.searchText || state.selectedRef || state.conflictsOnly) {
+      clearAllFilters();
       state.pendingJumpToWc = true;
       applyFilters();
     }
@@ -368,83 +392,78 @@
     for (const t of rev.tags || []) elDetailRefs.appendChild(makeRefBadge(t, "badge-tag"));
 
     elDetailFiles.textContent = "";
-    if (state.selectedFiles === null) {
-      const loading = document.createElement("div");
-      loading.className = "row-meta";
-      loading.textContent = "Loading changed files...";
-      elDetailFiles.appendChild(loading);
-    } else if (state.selectedFiles.length === 0) {
-      const none = document.createElement("div");
-      none.className = "row-meta";
-      none.textContent = "(no file changes)";
-      elDetailFiles.appendChild(none);
+    if (elDetailFilesStatus) {
+      elDetailFilesStatus.textContent = "";
+      elDetailFilesStatus.hidden = true;
+    }
+    if (state.selectedFilesError) {
+      const errorBox = makeEl("div", "detail-files-error");
+      errorBox.setAttribute("role", "alert");
+      errorBox.appendChild(makeEl("div", "detail-files-error-message", state.selectedFilesError));
+      const retryBtn = makeEl("button", "toolbar-btn detail-files-retry-btn", "Retry");
+      retryBtn.type = "button";
+      retryBtn.addEventListener("click", function () {
+        state.selectedFiles = null;
+        state.selectedFromRev = null;
+        state.selectedFilesError = null;
+        renderDetailPanel();
+        vscode.postMessage({ type: "inspectFiles", revision: rev.revision });
+      });
+      errorBox.appendChild(retryBtn);
+      elDetailFiles.appendChild(errorBox);
     } else {
-      for (const file of state.selectedFiles) {
-        const item = document.createElement("div");
-        item.className = "file-item";
-        item.setAttribute("role", "button");
-        item.tabIndex = 0;
-
-        const kindChar =
-          file.change === "added"
-            ? "A"
-            : file.change === "deleted"
-              ? "D"
-              : file.change === "renamed" || file.change === "copied"
-                ? "R"
-                : "M";
-        const kindSpan = document.createElement("span");
-        kindSpan.className = `file-kind file-kind-${file.change}`;
-        kindSpan.textContent = kindChar;
-
-        const pathSpan = document.createElement("span");
-        pathSpan.className = "file-path";
-        pathSpan.textContent = file.old_path
-          ? `${file.old_path} -> ${file.path}`
-          : file.path;
-
-        const statsSpan = document.createElement("span");
-        statsSpan.className = "file-stats";
-        if (
-          typeof file.insertions === "number" ||
-          typeof file.deletions === "number"
-        ) {
-          statsSpan.textContent = `+${file.insertions || 0} -${file.deletions || 0}`;
+      const statusText =
+        state.selectedFiles === null
+          ? "Loading changed files..."
+          : state.selectedFiles.length === 0
+            ? "(no file changes)"
+            : "";
+      if (statusText) {
+        if (elDetailFilesStatus) {
+          elDetailFilesStatus.textContent = statusText;
+          elDetailFilesStatus.hidden = false;
+        } else {
+          elDetailFiles.appendChild(makeEl("div", "row-meta", statusText));
         }
-
-        item.appendChild(kindSpan);
-        item.appendChild(pathSpan);
-        item.appendChild(statsSpan);
-
-        const openDiff = function () {
-          vscode.postMessage({
-            type: "openFileDiff",
-            fromRev: state.selectedFromRev || rev.parents[0] || undefined,
-            toRev: rev.revision,
-            path: file.path,
-            change: file.change,
-            oldPath: file.old_path || undefined,
+      } else {
+        for (const file of state.selectedFiles) {
+          const item = makeEl("button", "file-item");
+          item.type = "button";
+          item.appendChild(makeEl("span", `file-kind file-kind-${file.change}`, FILE_KIND_CHAR[file.change] || "M"));
+          item.appendChild(makeEl("span", "file-path", file.old_path ? `${file.old_path} -> ${file.path}` : file.path));
+          const hasStats = typeof file.insertions === "number" || typeof file.deletions === "number";
+          item.appendChild(makeEl("span", "file-stats", hasStats ? `+${file.insertions || 0} -${file.deletions || 0}` : ""));
+          item.addEventListener("click", function () {
+            vscode.postMessage({
+              type: "openFileDiff",
+              fromRev: state.selectedFromRev || rev.parents[0] || undefined,
+              toRev: rev.revision,
+              path: file.path,
+              change: file.change,
+              oldPath: file.old_path || undefined,
+            });
           });
-        };
-        item.addEventListener("click", openDiff);
-        item.addEventListener("keydown", function (ev) {
-          if (ev.key === "Enter" || ev.key === " ") {
-            ev.preventDefault();
-            openDiff();
-          }
-        });
-        elDetailFiles.appendChild(item);
+          elDetailFiles.appendChild(item);
+        }
       }
     }
   }
 
   function render() {
-    const focusedRev =
-      document.activeElement &&
-      document.activeElement.classList &&
-      document.activeElement.classList.contains("graph-row")
-        ? document.activeElement.dataset.revision
-        : null;
+    const activeEl = document.activeElement;
+    const focusWasInGraph = Boolean(activeEl && elGraphRows.contains(activeEl));
+    const focusWasInDetail = Boolean(activeEl && elDetailPanel.contains(activeEl));
+    const activeRow =
+      activeEl && typeof activeEl.closest === "function"
+        ? activeEl.closest(".graph-row")
+        : activeEl && activeEl.classList && activeEl.classList.contains("graph-row")
+          ? activeEl
+          : null;
+    const focusedRev = activeRow ? activeRow.dataset.revision || null : null;
+    const prevRowEls = focusWasInGraph
+      ? Array.from(elGraphRows.querySelectorAll(".graph-row"))
+      : [];
+    const focusedIndex = activeRow ? prevRowEls.indexOf(activeRow) : -1;
 
     if (state.repoName) {
       elRepoBanner.hidden = false;
@@ -456,12 +475,21 @@
     elGraphRows.textContent = "";
 
     if (state.status !== "ready") {
+      const isError = state.status === "error";
+      elEmptyState.setAttribute("role", isError ? "alert" : "status");
+      elEmptyState.setAttribute("aria-live", isError ? "assertive" : "polite");
       elEmptyState.hidden = false;
       elEmptyState.textContent = state.message || "Loading commit graph...";
       elFooterBar.hidden = true;
       elDetailPanel.hidden = true;
+      if ((focusWasInGraph || focusWasInDetail) && elSearch) {
+        elSearch.focus();
+      }
       return;
     }
+
+    elEmptyState.setAttribute("role", "status");
+    elEmptyState.setAttribute("aria-live", "polite");
 
     if (state.rows.length === 0) {
       elEmptyState.hidden = false;
@@ -471,6 +499,19 @@
           : "No revisions match the current filter.";
     } else {
       elEmptyState.hidden = true;
+      elEmptyState.textContent = "";
+
+      let activeTabIndex = 0;
+      const matchRev = focusedRev || state.selectedRevision;
+      if (matchRev) {
+        const matchIdx = state.rows.findIndex((r) => r.revision.revision === matchRev);
+        if (matchIdx >= 0) {
+          activeTabIndex = matchIdx;
+        } else if (focusedRev && focusedIndex >= 0) {
+          activeTabIndex = Math.min(focusedIndex, state.rows.length - 1);
+        }
+      }
+
       for (let i = 0; i < state.rows.length; i++) {
         const row = state.rows[i];
         const rev = row.revision;
@@ -480,7 +521,7 @@
         rowEl.setAttribute("role", "option");
         rowEl.setAttribute("aria-selected", isSelected ? "true" : "false");
         rowEl.dataset.revision = rev.revision;
-        rowEl.tabIndex = 0;
+        rowEl.tabIndex = i === activeTabIndex ? 0 : -1;
 
         rowEl.appendChild(buildRowSvg(row, state.maxLanes));
 
@@ -558,10 +599,19 @@
     elFooterBar.hidden = !state.hasMore;
     renderDetailPanel();
 
-    if (focusedRev) {
-      const restored = findRowElement(focusedRev);
+    if (focusWasInGraph || (focusWasInDetail && elDetailPanel.hidden)) {
+      const rowEls = elGraphRows.querySelectorAll(".graph-row");
+      let restored = focusedRev ? findRowElement(focusedRev) : null;
+      if (!restored && rowEls.length > 0) {
+        const fallbackIdx =
+          focusedIndex >= 0 ? Math.min(focusedIndex, rowEls.length - 1) : 0;
+        restored = rowEls[fallbackIdx];
+      }
       if (restored) {
+        setActiveRowTabIndex(restored);
         restored.focus();
+      } else if (elSearch) {
+        elSearch.focus();
       }
     }
   }
@@ -603,7 +653,10 @@
           const targetRow =
             findRowElement(state.selectedRevision) ||
             elGraphRows.querySelector(".graph-row");
-          if (targetRow) targetRow.focus();
+          if (targetRow) {
+            setActiveRowTabIndex(targetRow);
+            targetRow.focus();
+          }
         }
         return;
       }
@@ -612,10 +665,9 @@
         closeDetailPanel(true);
         return;
       }
-      if (state.searchText) {
+      if (state.searchText || state.selectedRef || state.conflictsOnly) {
         ev.preventDefault();
-        elSearch.value = "";
-        state.searchText = "";
+        clearAllFilters();
         applyFilters();
       }
     }
@@ -681,6 +733,10 @@
     const msg = event.data;
     if (!msg || typeof msg !== "object") return;
     if (msg.type === "graphData") {
+      const nextRepoKey = typeof msg.repoKey === "string" ? msg.repoKey : "";
+      const repoChanged = state.repoKey !== nextRepoKey;
+      state.repoKey = nextRepoKey;
+      if (repoChanged) resetSelectionState();
       state.status = msg.status || "ready";
       state.message = msg.message || "";
       state.repoName = msg.repoName || "";
@@ -690,28 +746,28 @@
         typeof msg.totalCount === "number" ? msg.totalCount : state.rows.length;
       state.maxLanes = typeof msg.maxLanes === "number" ? msg.maxLanes : 1;
       state.hasMore = Boolean(msg.hasMore);
+      syncFilterFromHost(msg.filter, repoChanged);
       populateRefFilter();
       render();
       if (state.pendingJumpToWc) {
         state.pendingJumpToWc = false;
-        const wcRow = state.rows.find(
-          (r) => r.revision && r.revision.working_copy
-        );
-        if (wcRow) {
-          const rowEl = findRowElement(wcRow.revision.revision);
-          if (rowEl) {
-            if (typeof rowEl.scrollIntoView === "function") {
-              rowEl.scrollIntoView({ block: "center" });
-            }
-            rowEl.focus();
-          }
-          selectRow(wcRow.revision);
-        }
+        const wcRow = state.rows.find((r) => r.revision && r.revision.working_copy);
+        if (wcRow) focusAndSelectWcRow(wcRow);
       }
     } else if (msg.type === "revisionFiles") {
       if (msg.revision === state.selectedRevision) {
-        state.selectedFiles = Array.isArray(msg.files) ? msg.files : [];
-        state.selectedFromRev = msg.fromRev || null;
+        if (msg.status === "error") {
+          state.selectedFiles = null;
+          state.selectedFromRev = null;
+          state.selectedFilesError =
+            typeof msg.errorMessage === "string" && msg.errorMessage.length > 0
+              ? msg.errorMessage
+              : "Failed to load changed files.";
+        } else {
+          state.selectedFilesError = null;
+          state.selectedFiles = Array.isArray(msg.files) ? msg.files : [];
+          state.selectedFromRev = msg.fromRev || null;
+        }
         renderDetailPanel();
       }
     }

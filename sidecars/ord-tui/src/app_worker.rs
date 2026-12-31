@@ -330,6 +330,8 @@ impl App {
                     self.watch_events.pop_front();
                 }
                 self.watch_events.push_back(ev);
+                self.refresh_pane_search_on_content_change(Tab::Workspaces);
+                self.clear_cached_pane_scroll_bounds();
                 if ended && self.active_tab == Tab::Workspaces {
                     let id = self.dispatch(RequestKind::Workspaces);
                     self.latest_tab_req[Tab::Workspaces.index()] = Some(id);
@@ -341,6 +343,7 @@ impl App {
             WatchStreamMessage::Error(err) => {
                 self.watch_active = false;
                 self.watch_error = Some(err.to_string());
+                self.clear_cached_pane_scroll_bounds();
                 self.set_error(Tab::Workspaces, &err);
             }
         }
@@ -373,6 +376,9 @@ impl App {
     pub fn apply_worker_response(&mut self, resp: WorkerResponse) {
         let id = resp.id;
         self.in_flight.remove(&id);
+        if !matches!(resp.payload, WorkerPayload::Skipped) {
+            self.clear_cached_pane_scroll_bounds();
+        }
 
         match resp.payload {
             WorkerPayload::Skipped => {
@@ -400,6 +406,7 @@ impl App {
                         self.pane_error_counts[Tab::Status.index()] = 0;
                         self.status = data;
                         self.clamp_selection(Tab::Status);
+                        self.refresh_pane_search_on_content_change(Tab::Status);
                     }
                     Err(err) => self.set_error(Tab::Status, &err),
                 }
@@ -415,6 +422,7 @@ impl App {
                         self.log_graph_prefixes = render_graph_prefixes(&data.revisions);
                         self.log = data;
                         self.clamp_selection(Tab::Log);
+                        self.refresh_pane_search_on_content_change(Tab::Log);
                     }
                     Err(err) => self.set_error(Tab::Log, &err),
                 }
@@ -434,6 +442,7 @@ impl App {
                         self.diff_focused_hunk = 0;
                         self.diff_selected_hunks.clear();
                         self.diff_target_label = label;
+                        self.refresh_pane_search_on_content_change(Tab::Diff);
                     }
                     Err(err) => self.set_error(Tab::Diff, &err),
                 }
@@ -476,6 +485,7 @@ impl App {
                         self.blame = data;
                         self.blame_scroll = 0;
                         self.blame_hscroll = 0;
+                        self.refresh_pane_search_on_content_change(Tab::Blame);
                     }
                     Err(err) => self.set_error(Tab::Blame, &err),
                 }
@@ -529,6 +539,7 @@ impl App {
                         }
                         self.conflict_preview = matched;
                         self.conflict_scroll = 0;
+                        self.refresh_pane_search_on_content_change(Tab::Conflicts);
                     }
                     Err(err) => self.set_error(Tab::Conflicts, &err),
                 }
@@ -556,6 +567,7 @@ impl App {
                     Ok(detail) => {
                         self.agent_detail = Some(detail);
                         self.agent_scroll = 0;
+                        self.refresh_pane_search_on_content_change(Tab::Agents);
                     }
                     Err(err) => self.set_error(Tab::Agents, &err),
                 }
@@ -583,6 +595,7 @@ impl App {
                     Ok(detail) => {
                         self.oplog_detail = Some(detail);
                         self.oplog_scroll = 0;
+                        self.refresh_pane_search_on_content_change(Tab::Oplog);
                     }
                     Err(err) => self.set_error(Tab::Oplog, &err),
                 }
@@ -625,6 +638,7 @@ impl App {
                         self.rehearse_error = Some(msg);
                     }
                 }
+                self.refresh_pane_search_on_content_change(Tab::ProofAndWaves);
                 self.update_proof_and_waves_tab_state();
             }
             WorkerPayload::UndoDryRun { run_id, result } => {
@@ -714,7 +728,10 @@ impl App {
             | WorkerPayload::PrCreate { .. }
             | WorkerPayload::PrSync { .. }
             | WorkerPayload::PrCheckout { .. }
-            | WorkerPayload::PrReady { .. }) => self.apply_remote_worker_payload(id, payload),
+            | WorkerPayload::PrReady { .. }) => {
+                self.apply_remote_worker_payload(id, payload);
+                self.refresh_pane_search_on_content_change(Tab::PullRequests);
+            }
             payload @ (WorkerPayload::StashList { .. }
             | WorkerPayload::MergeDryRun { .. }
             | WorkerPayload::SplitDryRun { .. }

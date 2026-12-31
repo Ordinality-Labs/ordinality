@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 #[cfg(unix)]
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use pqvcs_cli_core::helpers::{
@@ -12,6 +12,7 @@ use pqvcs_cli_core::helpers::{
 };
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::history::{check_entry_name, EntryKind, Tree};
+use pqvcs_kernel::regular_file;
 use pqvcs_kernel::store::ObjectStore;
 
 use crate::display::escape;
@@ -450,6 +451,205 @@ fn validate_disk_path_component(comp: &[u8], platform: DiskPathPlatform) -> Resu
             Ok(())
         }
     }
+}
+
+fn symlink_ancestor_error(path: &Path) -> CliError {
+    CliError::Resolve(format!(
+        "cannot traverse symlink {}",
+        escape(path.as_os_str().as_encoded_bytes())
+    ))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AncestorStatus {
+    Present,
+    Missing,
+}
+
+/// Read-only ancestor walk under `root` that verifies every parent directory
+/// component of `abs` using `symlink_metadata`, rejecting symlinks and Windows
+/// reparse points without creating missing directories.
+pub(super) fn verify_ancestors_no_symlinks(
+    root: &Path,
+    abs: &Path,
+) -> Result<AncestorStatus, CliError> {
+    let Some(parent) = abs.parent() else {
+        return Err(CliError::Resolve(format!(
+            "refusing path outside repository root: {}",
+            escape(abs.as_os_str().as_encoded_bytes())
+        )));
+    };
+    let remainder = parent.strip_prefix(root).map_err(|_| {
+        CliError::Resolve(format!(
+            "refusing path outside repository root: {}",
+            escape(abs.as_os_str().as_encoded_bytes())
+        ))
+    })?;
+
+    let mut cur = root.to_path_buf();
+    for comp in remainder.components() {
+        match comp {
+            Component::Normal(part) => {
+                cur.push(part);
+                match fs::symlink_metadata(&cur) {
+                    Ok(meta) if is_symlink_or_reparse(&meta) => {
+                        return Err(symlink_ancestor_error(&cur));
+                    }
+                    Ok(meta) if classify_metadata(&meta) == FsEntryKind::RealDir => {}
+                    Ok(_) => {
+                        return Ok(AncestorStatus::Missing);
+                    }
+                    Err(err)
+                        if matches!(
+                            err.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                        ) =>
+                    {
+                        return Ok(AncestorStatus::Missing);
+                    }
+                    Err(source) => {
+                        return Err(CliError::Io { path: cur, source });
+                    }
+                }
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(CliError::Resolve(format!(
+                    "refusing unsafe ancestor component in {}",
+                    escape(abs.as_os_str().as_encoded_bytes())
+                )));
+            }
+        }
+    }
+    Ok(AncestorStatus::Present)
+}
+
+/// Verifies all ancestor directories under `root` and inspects `abs` via
+/// `fs::symlink_metadata`, returning `Ok(None)` when an ancestor or the leaf
+/// does not exist.
+pub(super) fn symlink_metadata_checked(
+    root: &Path,
+    abs: &Path,
+) -> Result<Option<fs::Metadata>, CliError> {
+    if verify_ancestors_no_symlinks(root, abs)? == AncestorStatus::Missing {
+        return Ok(None);
+    }
+    match fs::symlink_metadata(abs) {
+        Ok(meta) => Ok(Some(meta)),
+        Err(err)
+            if matches!(
+                err.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(source) => Err(CliError::Io {
+            path: abs.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+pub(super) enum RegularFileRead {
+    Bytes(Vec<u8>),
+    NotFound,
+    NotRegular,
+}
+
+fn is_not_regular_open_error(path: &Path, err: &io::Error) -> bool {
+    if err.kind() == io::ErrorKind::InvalidData {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        let _ = path;
+        if err.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error()) {
+            return true;
+        }
+        if err.raw_os_error() == Some(rustix::io::Errno::ISDIR.raw_os_error()) {
+            return true;
+        }
+    }
+    #[cfg(windows)]
+    {
+        if err.kind() == io::ErrorKind::PermissionDenied
+            && fs::symlink_metadata(path)
+                .is_ok_and(|meta| classify_metadata(&meta) != FsEntryKind::RealFile)
+        {
+            return true;
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    let _ = path;
+    false
+}
+
+/// Reads an existing regular file at `abs` without following leaf symlinks or
+/// Windows reparse points. Callers must have already verified ancestor
+/// directories under `repo.root()`.
+pub(super) fn read_regular_file_nofollow_leaf(abs: &Path) -> Result<RegularFileRead, CliError> {
+    let mut file = match regular_file::open_read_only(abs) {
+        Ok(file) => file,
+        Err(err)
+            if matches!(
+                err.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(RegularFileRead::NotFound);
+        }
+        Err(err) if is_not_regular_open_error(abs, &err) => {
+            return Ok(RegularFileRead::NotRegular);
+        }
+        Err(source) => {
+            return Err(CliError::Io {
+                path: abs.to_path_buf(),
+                source,
+            });
+        }
+    };
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|source| CliError::Io {
+            path: abs.to_path_buf(),
+            source,
+        })?;
+    Ok(RegularFileRead::Bytes(bytes))
+}
+
+/// Verifies ancestor directories under `root` and reads an existing regular
+/// file at `abs` without following symlinks or Windows reparse points.
+pub(super) fn read_regular_file_nofollow(
+    root: &Path,
+    abs: &Path,
+) -> Result<RegularFileRead, CliError> {
+    if verify_ancestors_no_symlinks(root, abs)? == AncestorStatus::Missing {
+        return Ok(RegularFileRead::NotFound);
+    }
+    read_regular_file_nofollow_leaf(abs)
+}
+
+/// Verifies existing ancestor directories under `root` (without creating
+/// missing directories) and writes `bytes` to `dest` without following leaf
+/// symlinks or Windows reparse points, preserving existing Unix mode bits.
+pub(super) fn write_regular_file_nofollow(
+    root: &Path,
+    dest: &Path,
+    bytes: &[u8],
+) -> Result<(), CliError> {
+    if verify_ancestors_no_symlinks(root, dest)? == AncestorStatus::Missing {
+        return Err(CliError::Io {
+            path: dest.to_path_buf(),
+            source: io::Error::from(io::ErrorKind::NotFound),
+        });
+    }
+    reject_symlink_leaf(dest)?;
+    let mut file = open_extracted_file_nofollow(dest)?;
+    file.write_all(bytes).map_err(|source| CliError::Io {
+        path: dest.to_path_buf(),
+        source,
+    })
 }
 
 pub(super) fn disk_path(root: &Path, rel: &[u8]) -> Result<PathBuf, CliError> {

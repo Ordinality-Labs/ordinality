@@ -89,7 +89,8 @@ Vector: `vectors/log/stored-entry.txt` (stand-in contents, as for envelopes).
 
 ## 5.3 Log file (file-backed storage)
 
-A log file is the concatenation of one frame per entry, in index order:
+A log file stores one frame per entry, in index order, followed by optional
+pre-allocated zero bytes:
 
 | Part | Encoding |
 | --- | --- |
@@ -101,14 +102,30 @@ CRC32C is the Castagnoli CRC (reflected polynomial `0x82F63B78`, initial value
 and final XOR `0xFFFFFFFF`), stored big-endian. It only detects torn writes;
 integrity comes from the hash chain.
 
+`FileLogStorage` grows log files in pre-zeroed extents (by default
+progressively from 1 MiB, doubling up to 8 MiB, or in fixed-size extents via
+`open_with_extent_size`) so that appends inside an extent do not change file
+size on disk.
+
 A reader MUST check each frame's CRC and that its body decodes as a stored
-entry. A writer MUST flush each frame to stable storage before reporting the
-entry accepted. On reopening, the kernel treats these bytes after the last
-good frame as an **unacknowledged tail**: an incomplete frame, a complete
-final frame whose CRC fails, or any run of zero bytes. It copies the tail to a
-sidecar file named `<log file name>.discarded-<unix-ms>-<offset>`, flushes it,
-and only then cuts the log back. A bad frame followed by non-zero bytes is
-corruption, reported with its index, and nothing is cut.
+entry, accepting trailing all-zero bytes after the last good frame as valid
+pre-allocated space. A writer MUST flush each frame to stable storage before
+reporting the entry accepted. On reopening (`TailRule::M1Preallocated`):
+
+- Trailing all-zero bytes after the last good frame are valid pre-allocated
+  space: nothing is copied, no sidecar is created, and the file is not
+  truncated.
+- An incomplete frame or a complete final frame whose CRC fails, followed only
+  by zero bytes to EOF, is an **unacknowledged tail**. The kernel copies only
+  its non-zero prefix (from the end of the last good frame through the last
+  non-zero byte of the torn frame) to a sidecar file named
+  `<log file name>.discarded-<unix-ms>-<offset>`, flushes the sidecar (and its
+  parent directory on platforms that support directory sync), overwrites that
+  torn span in place with zero bytes, and syncs the log file without shrinking
+  it.
+- Any bad frame followed by non-zero bytes is corruption
+  (`KernelError::Corrupt`, reported with its index): no sidecar is created and
+  the log file is left unchanged.
 
 ### Worked example: frame of the `ascii` stored entry
 

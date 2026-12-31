@@ -85,6 +85,9 @@ def build_scope_output_flag_map(valid_scope_flags: frozenset[str]) -> dict[str, 
         "no_default_clippy": ("linux_rust", "linux_no_default"),
         "sign_https_clippy": ("linux_rust",),
         "firewall_provenance_clippy": ("linux_rust",),
+        "linux_test_packages": ("linux_rust",),
+        "linux_shard_matrix": ("linux_rust",),
+        "linux_shard_count": ("linux_rust",),
     }
 
 

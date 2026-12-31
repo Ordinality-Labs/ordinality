@@ -50,7 +50,7 @@ _FORBIDDEN_DRIFT_PATTERNS: tuple[tuple[str, re.Pattern[str], frozenset[str]], ..
     (
         "bare_pr_or_cmd_json_output",
         re.compile(
-            r"renderOutput\s*\([^,]+,\s*\{\s*(?:status|pr|created|merged|closed|ready|draft|rehearsed|active|enabled|patterns|healthy)\s*:"
+            r"(?:renderOutput|(?:ctx\.)?setOutput)\s*\([^,]+,\s*\{"
         ),
         frozenset(),
     ),

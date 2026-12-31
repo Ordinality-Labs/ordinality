@@ -196,7 +196,6 @@ impl StreamingPackWriter {
         let compressed = format.compress_base(&raw).filter(|c| c.len() < raw.len());
         let window_key = build_window_key(&raw, format);
         Ok(PreparedEntry {
-            seq: 0,
             id,
             raw,
             uncompressed_len,
@@ -228,7 +227,6 @@ impl StreamingPackWriter {
             let compressed = format.compress_base(&raw).filter(|c| c.len() < raw.len());
             let window_key = build_window_key(&raw, format);
             Ok(PreparedEntry {
-                seq: 0,
                 id: id.clone(),
                 raw,
                 uncompressed_len,

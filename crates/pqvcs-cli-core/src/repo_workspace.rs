@@ -2,7 +2,7 @@
 //! and short-lived shared oplog locking for [`Repo`].
 
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -10,6 +10,7 @@ use std::time::Duration;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::View;
+use pqvcs_kernel::regular_file::read_bounded_from_file;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel_store::FsStore;
 
@@ -180,16 +181,13 @@ impl WorkspacePointer {
 pub(crate) fn read_workspace_pointer_from_file(
     path: &Path,
     file: File,
+    size_hint: Option<u64>,
 ) -> Result<WorkspacePointer, CliError> {
     #[cfg(test)]
     crate::repo::discovered::tests::test_hooks::record_workspace_pointer_read();
-    let mut bytes = Vec::new();
-    file.take(MAX_WORKSPACE_FILE_LEN.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|e| io_err(path, e))?;
-    if u64::try_from(bytes.len()).map_or(true, |n| n > MAX_WORKSPACE_FILE_LEN) {
-        return Err(CliError::Workspace(".ord/workspace is too long".to_owned()));
-    }
+    let bytes = read_bounded_from_file(file, size_hint, MAX_WORKSPACE_FILE_LEN)
+        .map_err(|e| io_err(path, e))?
+        .ok_or_else(|| CliError::Workspace(".ord/workspace is too long".to_owned()))?;
     WorkspacePointer::parse(&bytes)
 }
 
@@ -220,7 +218,7 @@ fn discover_secondary_workspace_dir(
 ) -> Result<(WorkspacePointer, File), CliError> {
     check_owner(dir, dir_subject)?;
     check_file_owner(ws_path, &ws_file, ws_meta, check_owner)?;
-    let pointer = read_workspace_pointer_from_file(ws_path, ws_file)?;
+    let pointer = read_workspace_pointer_from_file(ws_path, ws_file, Some(ws_meta.len()))?;
     let primary_dir = &pointer.primary;
     let Some(primary_subject) = probe_repo_dir(primary_dir) else {
         return Err(not_repo_dir_error(primary_dir));
@@ -265,7 +263,7 @@ fn open_secondary_workspace_nonblocking(
 ) -> Result<(Repo, LockProbeStatus), CliError> {
     check_owner(dir, dir_subject)?;
     check_file_owner(ws_path, &ws_file, ws_meta, check_owner)?;
-    let pointer = read_workspace_pointer_from_file(ws_path, ws_file)?;
+    let pointer = read_workspace_pointer_from_file(ws_path, ws_file, Some(ws_meta.len()))?;
     let primary_dir = pointer.primary;
     let Some(primary_subject) = probe_repo_dir(&primary_dir) else {
         return Err(not_repo_dir_error(&primary_dir));
@@ -340,7 +338,7 @@ fn open_secondary_workspace(
 ) -> Result<Repo, CliError> {
     check_owner(dir, dir_subject)?;
     check_file_owner(ws_path, &ws_file, ws_meta, check_owner)?;
-    let pointer = read_workspace_pointer_from_file(ws_path, ws_file)?;
+    let pointer = read_workspace_pointer_from_file(ws_path, ws_file, Some(ws_meta.len()))?;
     let primary_dir = pointer.primary;
     let Some(primary_subject) = probe_repo_dir(&primary_dir) else {
         return Err(not_repo_dir_error(&primary_dir));
@@ -638,15 +636,14 @@ impl Repo {
     /// tracking).
     pub fn read_wc_rev(&self) -> Result<Option<ObjectId>, CliError> {
         let path = self.workspace_dir.join(WC_REV_FILE);
-        let (file, _) = match open_file_nofollow(&path, FileAccess::Read) {
+        let (file, meta) = match open_file_nofollow(&path, FileAccess::Read) {
             Ok(opened) => opened,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(io_err(&path, e)),
         };
-        let mut bytes = Vec::new();
-        file.take(MAX_WORKSPACE_FILE_LEN.saturating_add(1))
-            .read_to_end(&mut bytes)
-            .map_err(|e| io_err(&path, e))?;
+        let bytes = read_bounded_from_file(file, Some(meta.len()), MAX_WORKSPACE_FILE_LEN)
+            .map_err(|e| io_err(&path, e))?
+            .ok_or_else(|| CliError::corrupt_local_metadata(&path, "corrupt .ord/wc-rev"))?;
         let text = std::str::from_utf8(&bytes)
             .map_err(|_| CliError::corrupt_local_metadata(&path, "corrupt .ord/wc-rev"))?
             .trim();

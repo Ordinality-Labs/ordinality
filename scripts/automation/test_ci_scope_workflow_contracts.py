@@ -9,10 +9,10 @@ import unittest
 
 try:
     from scripts.automation.ci_scope_toolchain_contracts_test import CiScopeToolchainContractsMixin
-    from scripts.automation.workflow_linker_hash_support import STATIC_DRIFT_REFRESH_JOBS, static_drift_refresh_cache_clause
+    from scripts.automation.workflow_linker_hash_support import DRIFT_REFRESH_JOBS, STATIC_DRIFT_REFRESH_JOBS, static_drift_refresh_cache_clause, static_drift_refresh_prepare_clause
 except ModuleNotFoundError:
     from ci_scope_toolchain_contracts_test import CiScopeToolchainContractsMixin
-    from workflow_linker_hash_support import STATIC_DRIFT_REFRESH_JOBS, static_drift_refresh_cache_clause
+    from workflow_linker_hash_support import DRIFT_REFRESH_JOBS, STATIC_DRIFT_REFRESH_JOBS, static_drift_refresh_cache_clause, static_drift_refresh_prepare_clause
 
 from ci_scope_test_support import (
     BASH,
@@ -100,7 +100,7 @@ class CiScopeWorkflowContractsTest(
             with self.subTest(compile_job=job_name):
                 body = self._extract_check_workflow_job_body(workflow_text, job_name)
                 pr_clause = "(github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true')"
-                cache_gate = static_drift_refresh_cache_clause(job_name) if job_name in STATIC_DRIFT_REFRESH_JOBS else "steps.target_cache.outputs.cache-hit != 'true'"
+                cache_gate = static_drift_refresh_cache_clause(job_name) if job_name in DRIFT_REFRESH_JOBS else "steps.target_cache.outputs.cache-hit != 'true'"
                 static_full_scope_main_clause = f"(github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && {cache_gate} && needs.scope.outputs.fault == 'true' && needs.scope.outputs.no_default == 'true') || {pr_clause}"
 
                 prep_match = re.search(
@@ -111,8 +111,8 @@ class CiScopeWorkflowContractsTest(
                 self.assertIsNotNone(prep_match, f"{job_name} missing Prepare target cache pruning")
                 assert prep_match is not None
                 self.assertIn(pr_clause, prep_match.group(1))
-                if job_name in ("linux_static", "windows_static"):
-                    self.assertIn(static_full_scope_main_clause, prep_match.group(1))
+                if job_name in STATIC_DRIFT_REFRESH_JOBS:
+                    self.assertIn(f"({static_drift_refresh_prepare_clause(job_name)}) || {pr_clause}", prep_match.group(1))
                 self.assertIn("--prepare", prep_match.group(1))
                 self.assertIn("CARGO_ACTIVE_UNITS_FILE=", prep_match.group(1))
                 self.assertIn("--skip-atime-rewind", prep_match.group(1))
@@ -375,8 +375,8 @@ class CiScopeWorkflowContractsTest(
                     "fault": "false", "no_default": "false", "e5": "false", "doctest": "false",
                     "sign_action": "false", "verify_proof_action": "false", "verify_provenance_action": "false",
                     "ord_tui": "false", "ord_mcp": "false", "vscode_extension": "false", "appliance_container": "false",
-                    "static_clippy_packages": "pqvcs-bench", "no_default_clippy": "false",
-                    "sign_https_clippy": "false", "firewall_provenance_clippy": "false",
+                    "static_clippy_packages": "pqvcs-bench", "no_default_clippy": "false", "sign_https_clippy": "false", "firewall_provenance_clippy": "false",
+                    "linux_test_packages": "pqvcs-bench", "linux_shard_matrix": "[1]", "linux_shard_count": "1",
                 },
             )
 
@@ -839,7 +839,7 @@ class CiScopeWorkflowContractsTest(
         jobs_section = workflow_text.split("\njobs:\n", 1)[1]
         full_outputs = expected_check_outputs(True, True)
         dynamic_matrix_values = {
-            "linux_secondary_lanes": json.loads(full_outputs["linux_secondary_lanes"]),
+            "linux_shard_matrix": [1, 2, 3, 4], "linux_secondary_lanes": json.loads(full_outputs["linux_secondary_lanes"]),
             "macos_secondary_lanes": json.loads(full_outputs["linux_secondary_lanes"]),
             "windows_secondary_lanes": json.loads(full_outputs["windows_secondary_lanes"]),
         }

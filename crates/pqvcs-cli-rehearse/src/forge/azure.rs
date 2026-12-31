@@ -1,15 +1,18 @@
-//! Azure DevOps Repos forge adapter backed by the `az` CLI (`ORD_AZ`).
+//! Azure DevOps Repos forge adapter (native REST 7.1 HTTP with `az` CLI fallback).
 
 use std::path::Path;
 
 use crate::error::CliError;
+use crate::forge::auth::{resolve_auth, ForgeAuth};
 use crate::forge::azure_api::{
-    build_create_thread_args, build_log_content_args, build_logs_list_args, build_policy_list_args,
-    build_pr_iteration_changes_args, build_pr_iterations_args, build_pr_statuses_args,
-    build_pr_threads_list_args, build_reply_thread_args, build_resolve_thread_args,
-    build_reviewer_list_args, inline_thread_payload, reply_thread_payload, resolve_thread_payload,
-    top_level_thread_payload, TempPayloadFile,
+    build_close_args, build_create_thread_args, build_log_content_args, build_logs_list_args,
+    build_merge_args, build_policy_list_args, build_pr_iteration_changes_args,
+    build_pr_iterations_args, build_pr_statuses_args, build_pr_threads_list_args, build_ready_args,
+    build_reopen_args, build_reply_thread_args, build_resolve_thread_args, build_review_args,
+    build_reviewer_list_args, inline_thread_payload, plan_review_args, reply_thread_payload,
+    resolve_thread_payload, top_level_thread_payload,
 };
+use crate::forge::azure_http;
 use crate::forge::azure_parse::{
     extract_build_id_from_url, parse_az_build_log_content, parse_az_iteration_changes_to_diff,
     parse_az_latest_build_log_id, parse_az_latest_iteration_id, parse_az_policy_checks_json,
@@ -20,9 +23,9 @@ use crate::forge::{
     validate_line_number, validate_list_state, validate_numeric_id, validate_pr_number,
     validate_review_path, validate_thread_id, ChangeRequestSummary, ChangeRequestView, CheckStatus,
     CloseChangeRequest, CreateChangeRequest, EditChangeRequest, ForgeAdapter, ForgeCapabilities,
-    ForgeKind, ForgeStatus, ForgeTarget, ListChangeRequestFilters, MergeMethod,
-    MergeRequestOptions, PlannedForgeOp, ReadyChangeRequest, ReopenChangeRequest,
-    ResolveThreadRequest, ReviewAction, ReviewFeedback, ReviewRequest, ThreadReplyRequest,
+    ForgeKind, ForgeStatus, ForgeTarget, ListChangeRequestFilters, MergeRequestOptions,
+    PlannedForgeOp, ReadyChangeRequest, ReopenChangeRequest, ResolveThreadRequest, ReviewAction,
+    ReviewFeedback, ReviewRequest, ThreadReplyRequest,
 };
 
 /// Environment variable overriding the `az` executable (used in tests and custom installs).
@@ -33,8 +36,24 @@ pub(crate) const AZ_ENV: &str = "ORD_AZ";
 pub(crate) struct AzureDevOpsAdapter;
 
 impl AzureDevOpsAdapter {
+    fn native_auth(target: &ForgeTarget) -> Option<ForgeAuth> {
+        resolve_auth(ForgeKind::AzureDevOps, azure_http::host_for(target))
+    }
+
     fn run(&self, args: &[String]) -> Result<String, CliError> {
-        self.run_in_dir(args, None)
+        self.run_with_stdin(args, None)
+    }
+
+    fn run_with_stdin(
+        &self,
+        args: &[String],
+        stdin_payload: Option<&str>,
+    ) -> Result<String, CliError> {
+        crate::forge::runner::run_forge_command_with_stdin(
+            &crate::forge::runner::AZ_SPEC,
+            args,
+            stdin_payload,
+        )
     }
 
     fn run_in_dir(&self, args: &[String], working_dir: Option<&Path>) -> Result<String, CliError> {
@@ -65,7 +84,7 @@ pub(super) fn split_azdo_repo(target: &ForgeTarget) -> Result<(String, String, S
 }
 
 impl ForgeAdapter for AzureDevOpsAdapter {
-    fn capabilities(&self) -> ForgeCapabilities {
+    fn capabilities(&self, _target: &ForgeTarget) -> ForgeCapabilities {
         ForgeCapabilities {
             checks: true,
             reviews: true,
@@ -85,6 +104,9 @@ impl ForgeAdapter for AzureDevOpsAdapter {
         limit: usize,
         filters: &ListChangeRequestFilters,
     ) -> Result<Vec<ChangeRequestSummary>, CliError> {
+        if let Some(auth) = Self::native_auth(target) {
+            return azure_http::list(target, &auth, state, limit, filters);
+        }
         target.validate()?;
         validate_list_state(state)?;
         filters.validate()?;
@@ -114,6 +136,9 @@ impl ForgeAdapter for AzureDevOpsAdapter {
     }
 
     fn view(&self, target: &ForgeTarget, number: u64) -> Result<ChangeRequestView, CliError> {
+        if let Some(auth) = Self::native_auth(target) {
+            return azure_http::view(target, &auth, number);
+        }
         target.validate()?;
         validate_pr_number(number)?;
         let args = build_view_args(target, number)?;
@@ -122,6 +147,9 @@ impl ForgeAdapter for AzureDevOpsAdapter {
     }
 
     fn diff(&self, target: &ForgeTarget, number: u64) -> Result<String, CliError> {
+        if let Some(auth) = Self::native_auth(target) {
+            return azure_http::diff(target, &auth, number);
+        }
         target.validate()?;
         validate_pr_number(number)?;
         let iter_args = build_pr_iterations_args(target, number)?;
@@ -138,6 +166,9 @@ impl ForgeAdapter for AzureDevOpsAdapter {
         number: u64,
         working_dir: Option<&Path>,
     ) -> Result<(), CliError> {
+        if let Some(auth) = Self::native_auth(target) {
+            return azure_http::checkout(target, &auth, number, working_dir);
+        }
         target.validate()?;
         validate_pr_number(number)?;
         let args = build_checkout_args(target, number)?;
@@ -151,6 +182,9 @@ impl ForgeAdapter for AzureDevOpsAdapter {
         number: u64,
         required_only: bool,
     ) -> Result<Vec<CheckStatus>, CliError> {
+        if let Some(auth) = Self::native_auth(target) {
+            return azure_http::checks(target, &auth, number, required_only);
+        }
         target.validate()?;
         validate_pr_number(number)?;
         let policy_args = build_policy_list_args(target, number)?;
@@ -171,8 +205,11 @@ impl ForgeAdapter for AzureDevOpsAdapter {
         &self,
         target: &ForgeTarget,
         request: &CreateChangeRequest,
-        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+        approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<ChangeRequestView, CliError> {
+        if let Some(auth) = Self::native_auth(target) {
+            return azure_http::create(target, &auth, request, approval);
+        }
         target.validate()?;
         validate_branch_name(&request.base_ref)?;
         validate_branch_name(&request.head_ref)?;
@@ -188,8 +225,11 @@ impl ForgeAdapter for AzureDevOpsAdapter {
         &self,
         target: &ForgeTarget,
         request: &EditChangeRequest,
-        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+        approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<ChangeRequestView, CliError> {
+        if let Some(auth) = Self::native_auth(target) {
+            return azure_http::edit(target, &auth, request, approval);
+        }
         target.validate()?;
         validate_pr_number(request.number)?;
         if let Some(base) = request.base_ref.as_deref() {
@@ -204,8 +244,11 @@ impl ForgeAdapter for AzureDevOpsAdapter {
         &self,
         target: &ForgeTarget,
         request: &CloseChangeRequest,
-        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+        approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<(), CliError> {
+        if let Some(auth) = Self::native_auth(target) {
+            return azure_http::close(target, &auth, request, approval);
+        }
         target.validate()?;
         validate_pr_number(request.number)?;
         let args = build_close_args(target, request)?;
@@ -217,8 +260,11 @@ impl ForgeAdapter for AzureDevOpsAdapter {
         &self,
         target: &ForgeTarget,
         request: &ReopenChangeRequest,
-        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+        approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<(), CliError> {
+        if let Some(auth) = Self::native_auth(target) {
+            return azure_http::reopen(target, &auth, request, approval);
+        }
         target.validate()?;
         validate_pr_number(request.number)?;
         let args = build_reopen_args(target, request)?;
@@ -230,8 +276,11 @@ impl ForgeAdapter for AzureDevOpsAdapter {
         &self,
         target: &ForgeTarget,
         request: &ReadyChangeRequest,
-        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+        approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<(), CliError> {
+        if let Some(auth) = Self::native_auth(target) {
+            return azure_http::ready(target, &auth, request, approval);
+        }
         target.validate()?;
         validate_pr_number(request.number)?;
         let args = build_ready_args(target, request)?;
@@ -244,6 +293,9 @@ impl ForgeAdapter for AzureDevOpsAdapter {
         target: &ForgeTarget,
         current_branch: Option<&str>,
     ) -> Result<ForgeStatus, CliError> {
+        if let Some(auth) = Self::native_auth(target) {
+            return azure_http::status(target, &auth, current_branch);
+        }
         target.validate()?;
         if let Some(branch) = current_branch {
             validate_branch_name(branch)?;
@@ -308,12 +360,13 @@ impl ForgeAdapter for AzureDevOpsAdapter {
             }
             return Ok(());
         }
+        if let Some(auth) = Self::native_auth(target) {
+            return azure_http::review(target, &auth, request, approval);
+        }
         if let (Some(path), Some(line)) = (request.path.as_deref(), request.line) {
             let body = request.body.as_deref().unwrap_or_default();
-            let payload = TempPayloadFile::create(&inline_thread_payload(path, line, body))?;
-            let payload_path = payload.as_str();
-            let args = build_create_thread_args(target, request.number, Some(&payload_path))?;
-            let _ = self.run(&args)?;
+            let args = build_create_thread_args(target, request.number, Some("-"))?;
+            let _ = self.run_with_stdin(&args, Some(&inline_thread_payload(path, line, body)))?;
             if matches!(
                 request.action,
                 ReviewAction::Approve | ReviewAction::RequestChanges
@@ -326,10 +379,8 @@ impl ForgeAdapter for AzureDevOpsAdapter {
         if request.action == ReviewAction::Comment
             && let Some(body) = request.body.as_deref().filter(|b| !b.trim().is_empty())
         {
-            let payload = TempPayloadFile::create(&top_level_thread_payload(body))?;
-            let payload_path = payload.as_str();
-            let args = build_create_thread_args(target, request.number, Some(&payload_path))?;
-            let _ = self.run(&args)?;
+            let args = build_create_thread_args(target, request.number, Some("-"))?;
+            let _ = self.run_with_stdin(&args, Some(&top_level_thread_payload(body)))?;
             return Ok(());
         }
         let args = build_review_args(target, request)?;
@@ -339,16 +390,16 @@ impl ForgeAdapter for AzureDevOpsAdapter {
             ReviewAction::Approve | ReviewAction::RequestChanges
         ) && let Some(body) = request.body.as_deref().filter(|b| !b.trim().is_empty())
         {
-            let payload = TempPayloadFile::create(&top_level_thread_payload(body))?;
-            let payload_path = payload.as_str();
-            let comment_args =
-                build_create_thread_args(target, request.number, Some(&payload_path))?;
-            let _ = self.run(&comment_args)?;
+            let comment_args = build_create_thread_args(target, request.number, Some("-"))?;
+            let _ = self.run_with_stdin(&comment_args, Some(&top_level_thread_payload(body)))?;
         }
         Ok(())
     }
 
     fn reviews(&self, target: &ForgeTarget, number: u64) -> Result<ReviewFeedback, CliError> {
+        if let Some(auth) = Self::native_auth(target) {
+            return azure_http::reviews(target, &auth, number);
+        }
         target.validate()?;
         validate_pr_number(number)?;
         let reviewer_args = build_reviewer_list_args(target, number)?;
@@ -362,8 +413,11 @@ impl ForgeAdapter for AzureDevOpsAdapter {
         &self,
         target: &ForgeTarget,
         request: &ThreadReplyRequest,
-        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+        approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<(), CliError> {
+        if let Some(auth) = Self::native_auth(target) {
+            return azure_http::reply_thread(target, &auth, request, approval);
+        }
         target.validate()?;
         validate_pr_number(request.number)?;
         validate_thread_id(&request.thread_id)?;
@@ -372,10 +426,8 @@ impl ForgeAdapter for AzureDevOpsAdapter {
                 "reply requires a non-empty --body <TEXT>".to_owned(),
             ));
         }
-        let payload = TempPayloadFile::create(&reply_thread_payload(&request.body))?;
-        let payload_path = payload.as_str();
-        let args = build_reply_thread_args(target, request, Some(&payload_path))?;
-        let _ = self.run(&args)?;
+        let args = build_reply_thread_args(target, request, Some("-"))?;
+        let _ = self.run_with_stdin(&args, Some(&reply_thread_payload(&request.body)))?;
         Ok(())
     }
 
@@ -383,19 +435,23 @@ impl ForgeAdapter for AzureDevOpsAdapter {
         &self,
         target: &ForgeTarget,
         request: &ResolveThreadRequest,
-        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+        approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<(), CliError> {
+        if let Some(auth) = Self::native_auth(target) {
+            return azure_http::set_thread_resolved(target, &auth, request, approval);
+        }
         target.validate()?;
         validate_pr_number(request.number)?;
         validate_thread_id(&request.thread_id)?;
-        let payload = TempPayloadFile::create(&resolve_thread_payload(request.resolved))?;
-        let payload_path = payload.as_str();
-        let args = build_resolve_thread_args(target, request, Some(&payload_path))?;
-        let _ = self.run(&args)?;
+        let args = build_resolve_thread_args(target, request, Some("-"))?;
+        let _ = self.run_with_stdin(&args, Some(&resolve_thread_payload(request.resolved)))?;
         Ok(())
     }
 
     fn check_logs(&self, target: &ForgeTarget, check: &CheckStatus) -> Result<String, CliError> {
+        if let Some(auth) = Self::native_auth(target) {
+            return azure_http::check_logs(target, &auth, check);
+        }
         target.validate()?;
         let build_id = check
             .run_id
@@ -422,14 +478,17 @@ impl ForgeAdapter for AzureDevOpsAdapter {
         &self,
         target: &ForgeTarget,
         options: &MergeRequestOptions,
-        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+        approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<(), CliError> {
+        if let Some(auth) = Self::native_auth(target) {
+            return azure_http::merge(target, &auth, options, approval);
+        }
         target.validate()?;
         validate_pr_number(options.number)?;
         if options.queue {
             require_capability(
                 ForgeKind::AzureDevOps,
-                self.capabilities().merge_queue,
+                self.capabilities(target).merge_queue,
                 "merge queue",
             )?;
         }
@@ -443,7 +502,7 @@ impl ForgeAdapter for AzureDevOpsAdapter {
         target: &ForgeTarget,
         op: PlannedForgeOp<'_>,
     ) -> Result<Vec<String>, CliError> {
-        require_planned_op_capability(ForgeKind::AzureDevOps, self.capabilities(), &op)?;
+        require_planned_op_capability(ForgeKind::AzureDevOps, self.capabilities(target), &op)?;
         let mut argv = vec!["az".to_owned()];
         let extra = match op {
             PlannedForgeOp::Create(req) => build_create_args(target, req)?,
@@ -604,165 +663,6 @@ fn build_edit_args(
     if let Some(base) = request.base_ref.as_deref() {
         args.push("--target-branch".to_owned());
         args.push(base.to_owned());
-    }
-    Ok(args)
-}
-
-fn build_close_args(
-    target: &ForgeTarget,
-    request: &CloseChangeRequest,
-) -> Result<Vec<String>, CliError> {
-    let (org_url, _, _) = split_azdo_repo(target)?;
-    Ok(vec![
-        "repos".to_owned(),
-        "pr".to_owned(),
-        "update".to_owned(),
-        "--id".to_owned(),
-        request.number.to_string(),
-        "--org".to_owned(),
-        org_url,
-        "--status".to_owned(),
-        "abandoned".to_owned(),
-        "--output".to_owned(),
-        "json".to_owned(),
-    ])
-}
-
-fn build_reopen_args(
-    target: &ForgeTarget,
-    request: &ReopenChangeRequest,
-) -> Result<Vec<String>, CliError> {
-    let (org_url, _, _) = split_azdo_repo(target)?;
-    Ok(vec![
-        "repos".to_owned(),
-        "pr".to_owned(),
-        "update".to_owned(),
-        "--id".to_owned(),
-        request.number.to_string(),
-        "--org".to_owned(),
-        org_url,
-        "--status".to_owned(),
-        "active".to_owned(),
-        "--output".to_owned(),
-        "json".to_owned(),
-    ])
-}
-
-fn build_ready_args(
-    target: &ForgeTarget,
-    request: &ReadyChangeRequest,
-) -> Result<Vec<String>, CliError> {
-    let (org_url, _, _) = split_azdo_repo(target)?;
-    Ok(vec![
-        "repos".to_owned(),
-        "pr".to_owned(),
-        "update".to_owned(),
-        "--id".to_owned(),
-        request.number.to_string(),
-        "--org".to_owned(),
-        org_url,
-        "--draft".to_owned(),
-        if request.undo { "true" } else { "false" }.to_owned(),
-        "--output".to_owned(),
-        "json".to_owned(),
-    ])
-}
-
-fn plan_review_args(
-    target: &ForgeTarget,
-    request: &ReviewRequest,
-) -> Result<Vec<String>, CliError> {
-    if let Some(id) = request.reply_to.as_deref() {
-        let reply_req = ThreadReplyRequest {
-            number: request.number,
-            thread_id: id.to_owned(),
-            body: request.body.clone().unwrap_or_default(),
-        };
-        return build_reply_thread_args(target, &reply_req, Some("-"));
-    }
-    if let Some(id) = request.resolve.as_deref() {
-        let resolve_req = ResolveThreadRequest {
-            number: request.number,
-            thread_id: id.to_owned(),
-            resolved: true,
-        };
-        return build_resolve_thread_args(target, &resolve_req, Some("-"));
-    }
-    if let Some(id) = request.unresolve.as_deref() {
-        let unresolve_req = ResolveThreadRequest {
-            number: request.number,
-            thread_id: id.to_owned(),
-            resolved: false,
-        };
-        return build_resolve_thread_args(target, &unresolve_req, Some("-"));
-    }
-    if (request.path.is_some() && request.line.is_some())
-        || (request.action == ReviewAction::Comment
-            && request
-                .body
-                .as_deref()
-                .is_some_and(|b| !b.trim().is_empty()))
-    {
-        return build_create_thread_args(target, request.number, Some("-"));
-    }
-    build_review_args(target, request)
-}
-
-fn build_review_args(
-    target: &ForgeTarget,
-    request: &ReviewRequest,
-) -> Result<Vec<String>, CliError> {
-    let (org_url, _, _) = split_azdo_repo(target)?;
-    let vote = match request.action {
-        ReviewAction::Approve => "approve",
-        ReviewAction::RequestChanges => "reject",
-        ReviewAction::Comment => "wait-for-author",
-    };
-    Ok(vec![
-        "repos".to_owned(),
-        "pr".to_owned(),
-        "set-vote".to_owned(),
-        "--id".to_owned(),
-        request.number.to_string(),
-        "--org".to_owned(),
-        org_url,
-        "--vote".to_owned(),
-        vote.to_owned(),
-        "--output".to_owned(),
-        "json".to_owned(),
-    ])
-}
-
-fn build_merge_args(
-    target: &ForgeTarget,
-    options: &MergeRequestOptions,
-) -> Result<Vec<String>, CliError> {
-    let (org_url, _, _) = split_azdo_repo(target)?;
-    let mut args = vec![
-        "repos".to_owned(),
-        "pr".to_owned(),
-        "update".to_owned(),
-        "--id".to_owned(),
-        options.number.to_string(),
-        "--org".to_owned(),
-        org_url,
-        "--output".to_owned(),
-        "json".to_owned(),
-    ];
-    if options.auto {
-        args.push("--auto-complete".to_owned());
-        args.push("true".to_owned());
-    } else {
-        args.push("--status".to_owned());
-        args.push("completed".to_owned());
-    }
-    if options.method == MergeMethod::Squash {
-        args.push("--squash".to_owned());
-        args.push("true".to_owned());
-    }
-    if options.delete_branch {
-        args.push("--delete-source-branch".to_owned());
-        args.push("true".to_owned());
     }
     Ok(args)
 }

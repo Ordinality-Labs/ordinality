@@ -341,7 +341,7 @@ Flags:
 - `--json`: emit the `ordinality.cli.v1` JSON envelope with `"command":"show"` containing revision metadata, provenance, `files`, and `summary`.
 - `<path>...`: optional file or directory path filters relative to the current working directory.
 
-### `ord save [-m <message>] [--message <message>] [--include <path>...] [--allow-empty] [--amend] [--no-verify] [-p | --patch] [<path>...]`
+### `ord save [-m <message>] [--message <message>] [--include <path>...] [--allow-empty] [--amend | --fixup <rev> | --squash <rev>] [--no-verify] [-p | --patch] [<path>...]`
 
 Describes the current working-copy change and starts a new working-copy change on top of it. The new change starts with the same tree and no description; it is empty in the sense that nothing has changed since the save.
 
@@ -351,6 +351,8 @@ Flags:
 - `--include <path>...`: add these files whatever their size.
 - `--allow-empty`: save even when the tree equals the parent's tree.
 - `--amend`: rewrite the previous saved change (`@-`) while preserving its `Change_ID` and recording the previous revision in `predecessors` (visible in `ord evolog`). If `-m` is omitted, keeps the previous description.
+- `--fixup <rev>`: create a `fixup! <subject>` change targeting `<rev>` for `ord rebase --autosquash` without launching an editor (conflicts with `--squash` and `--amend`).
+- `--squash <rev>`: create a `squash! <subject>` change targeting `<rev>` for `ord rebase --autosquash`, pre-populating the editor when interactive without `-m`/`-F` (conflicts with `--fixup` and `--amend`).
 - `--no-verify`: skip pre-save hooks (allowed for human device signers only; refused in `ord agent` runs).
 - `-p` / `--patch` (aliases `-i` / `--interactive`): interactively select individual hunks to include in the saved change; unselected hunks remain in the working copy.
 - `<path>...`: optional file or directory paths to save; unsaved edits in other paths remain in the working copy.
@@ -861,7 +863,7 @@ Inspects or safely updates strict repository storage configuration in `.ord/conf
   - `auto_pack_loose_objects`: resets to `256`;
   - `auto_pack_loose_bytes`: resets to `33554432` (32 MiB).
 
-Layered user preferences (`core.editor`, `commit.template`, `user.name`, `user.email`, `key.dir`, `ui.color`, `ui.pager`, `ui.time`, `diff.context`, `diff.layout`, `diff.side_by_side_overflow`, `diff.syntax`, `diff.tool`, `diff.tool_cmd`, `merge.tool`, `merge.tool_cmd`, `merge.reuse_resolutions` (default `true`), `git.auto_sync_lfs` (default `false`), `git.auto_sync_submodules` (default `false`), `log.default_revset`, `log.template`, `revset.trunk`, `revset.immutable_heads`, `fix.default_revset`, `fix.tool.<name>.<command|patterns|enabled>`, `agent.default_name`, `agent.default_hours`, `agent.default_ttl`, `agent.default_timeout`, `agent.on_scope_violation`, `agent.remote_actions`, `agent.default_scope`, `agent.deny_paths`, `agent.default_max_files`, `agent.default_max_lines`, `agent.default_max_bytes`, `agent.profile.<name>.<name|hours|ttl|timeout|on_scope_violation|remote_actions|scope|deny_paths|max_files|max_lines|max_bytes>`, `alias.<name>`, and `revset-alias.<name>`) live in separate user-global (`$ORD_CONFIG_HOME/preferences`, `$XDG_CONFIG_HOME/ord/preferences`, or `~/.config/ord/preferences` on Unix; `%APPDATA%\ord\preferences` on Windows) and repository-local (`.ord/preferences`) files written atomically. User-global preferences may also define `[when.path "<prefix>"]` and `[when.remote "<pattern>"]` conditional blocks evaluated in file order between global defaults and repository-local preferences (`Default < Global < Conditional < Local`).
+Layered user preferences (`core.editor`, `commit.template`, `user.name`, `user.email`, `key.dir`, `ui.color`, `ui.pager`, `ui.time`, `diff.context`, `diff.layout`, `diff.side_by_side_overflow`, `diff.syntax`, `diff.tool`, `diff.tool_cmd`, `merge.tool`, `merge.tool_cmd`, `merge.reuse_resolutions` (default `true`), `rebase.auto_squash` (default `false`), `git.auto_sync_lfs` (default `false`), `git.auto_sync_submodules` (default `false`), `log.default_revset`, `log.template`, `revset.trunk`, `revset.immutable_heads`, `fix.default_revset`, `fix.tool.<name>.<command|patterns|enabled>`, `agent.default_name`, `agent.default_hours`, `agent.default_ttl`, `agent.default_timeout`, `agent.on_scope_violation`, `agent.remote_actions`, `agent.default_scope`, `agent.deny_paths`, `agent.default_max_files`, `agent.default_max_lines`, `agent.default_max_bytes`, `agent.profile.<name>.<name|hours|ttl|timeout|on_scope_violation|remote_actions|scope|deny_paths|max_files|max_lines|max_bytes>`, `alias.<name>`, and `revset-alias.<name>`) live in separate user-global (`$ORD_CONFIG_HOME/preferences`, `$XDG_CONFIG_HOME/ord/preferences`, or `~/.config/ord/preferences` on Unix; `%APPDATA%\ord\preferences` on Windows) and repository-local (`.ord/preferences`) files written atomically. User-global preferences may also define `[when.path "<prefix>"]` and `[when.remote "<pattern>"]` conditional blocks evaluated in file order between global defaults and repository-local preferences (`Default < Global < Conditional < Local`).
 
 #### Local resolution cache (`.ord/resolution-cache/`)
 
@@ -975,16 +977,15 @@ Identifies this binary as Ordinality's `ord` without opening or locking a reposi
 - Without `--json`, prints `ord <version> (<commit>, Ordinality)` (including the short build commit SHA, or `unknown` outside Git).
 - With `--json`, emits an `ordinality.cli.v1` JSON envelope containing `product`, `binary`, `version`, `package`, and `commit` (the short build commit SHA). Installers use this interface to avoid overwriting unrelated `ord` binaries on `PATH`.
 
-### `ord completions [--dynamic | --static] [--command-name <name>] <bash | zsh | fish | powershell> | --man-dir <dir>`
+### `ord completions [--dynamic | --static] [--command-name <name>] <bash | zsh | fish | powershell>`
 
-Generates a shell completion script for `bash`, `zsh`, `fish`, or `powershell` on standard output—or writes Unix manual pages (`*.1`) into `<dir>`—without opening or requiring a repository.
+Generates a shell completion script for `bash`, `zsh`, `fish`, or `powershell` on standard output without opening or requiring a repository.
 
 Flags and modes:
 
-- `--dynamic` (default): emits a dynamic completion registration script that queries `ord` at tab-completion time (mutually exclusive with `--static` and `--man-dir`).
-- `--static`: emits a static-only completion script without dynamic repository queries (mutually exclusive with `--dynamic` and `--man-dir`).
-- `--command-name <name>`: embeds `<name>` in generated completion scripts or man pages (defaults to the invoked binary name, e.g. `ord` or `ordinality`).
-- `--man-dir <dir>`: writes Unix manual pages (`*.1`) for the command and all visible subcommands into `<dir>` (mutually exclusive with `<shell>`, `--dynamic`, and `--static`).
+- `--dynamic` (default): emits a dynamic completion registration script that queries `ord` at tab-completion time (mutually exclusive with `--static`).
+- `--static`: emits a static-only completion script without dynamic repository queries (mutually exclusive with `--dynamic`).
+- `--command-name <name>`: embeds `<name>` in generated completion scripts (defaults to the invoked binary name, e.g. `ord` or `ordinality`).
 
 Shell examples:
 

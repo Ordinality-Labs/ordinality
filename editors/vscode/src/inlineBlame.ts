@@ -1,6 +1,5 @@
-import * as path from "node:path";
 import type * as vscode from "vscode";
-import { formatRelativeTime } from "./formatting";
+import { formatRelativeTime, shortId } from "./formatting";
 import {
   classifyGutterBucket,
   createGutterDecorationTypes,
@@ -9,6 +8,7 @@ import {
 } from "./inlineBlameGutter";
 import { renderInlineBlameHover } from "./inlineBlameHover";
 import { OrdClient } from "./ordClient";
+import { toPosixRepoRelative } from "./paths";
 import { BlameData, BlameLine, ShowData } from "./types";
 
 const MAX_SHOW_CACHE_ENTRIES = 128;
@@ -20,20 +20,6 @@ interface CachedBlame {
 }
 
 const SELECTION_DEBOUNCE_MS = 50;
-
-function shortId(id: string, len = 8): string {
-  const colonIdx = id.indexOf(":");
-  const body = colonIdx >= 0 ? id.slice(colonIdx + 1) : id;
-  return body.length > len ? body.slice(0, len) : body;
-}
-
-function toPosixRelPath(repoRoot: string, fsPath: string): string | undefined {
-  const rel = path.relative(repoRoot, fsPath);
-  if (!rel || rel === "." || rel.startsWith("..") || path.isAbsolute(rel)) {
-    return undefined;
-  }
-  return rel.split(path.sep).join("/");
-}
 
 export class InlineBlameController
   implements vscode.HoverProvider, vscode.Disposable
@@ -517,7 +503,7 @@ export class InlineBlameController
     const repoRoot = this.getRepoRootForUri(document.uri);
     const relPath =
       repoRoot && document.uri.fsPath
-        ? toPosixRelPath(repoRoot, document.uri.fsPath)
+        ? toPosixRepoRelative(repoRoot, document.uri.fsPath)
         : undefined;
     const showData = repoRoot
       ? await this.getShowForRevision(repoRoot, lineInfo.revision, token)
@@ -647,7 +633,7 @@ export class InlineBlameController
     if (!repoRoot) {
       return undefined;
     }
-    const relPath = toPosixRelPath(repoRoot, doc.uri.fsPath);
+    const relPath = toPosixRepoRelative(repoRoot, doc.uri.fsPath);
     if (!relPath) {
       return undefined;
     }

@@ -873,7 +873,7 @@ fn ord_ok(ord: &OrdHarness, args: &[&str], action: &str) {
 
 #[test]
 fn cli_colocated_status_import_subprocess_smoke() {
-    let ord = OrdHarness::new("git-smudge-cli-smoke");
+    let ord = OrdHarness::shared("git-smudge-cli-smoke");
     init_git(&ord, "false");
     fs::write(ord.work().join(".gitattributes"), "* text=auto eol=lf\n").unwrap();
     write_file(&ord, "src/sample.bin", b"line one\r\nline two\n");

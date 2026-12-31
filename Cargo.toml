@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/pqvcs-path-guard", "crates/pqvcs-kernel", "crates/pqvcs-kernel-store", "crates/pqvcs-kernel-test-support", "crates/pqvcs-bench", "crates/pqvcs-primitive-boundary", "crates/pqvcs-sign", "crates/pqvcs-sign-assets", "crates/pqvcs-sign-test-support", "crates/pqvcs-cli-core", "crates/pqvcs-cli-bridge-api", "crates/pqvcs-cli-wc", "crates/pqvcs-cli-git", "crates/pqvcs-cli-runtime", "crates/pqvcs-cli-hosted", "crates/pqvcs-cli-engine", "crates/pqvcs-cli-proof", "crates/pqvcs-cli-rehearse", "crates/pqvcs-cli-agent", "crates/pqvcs-cli-inspect", "crates/pqvcs-cli-mutate", "crates/pqvcs-cli", "crates/pqvcs-cli-test-support", "crates/pqvcs-hosted-client", "crates/pqvcs-platform-signers", "crates/pqvcs-keystore", "crates/pqvcs-build-firewall", "crates/pqvcs-server-error", "crates/pqvcs-server-qualification", "crates/pqvcs-wire", "crates/pqvcs-wire-proofs", "crates/pqvcs-wire-test-support", "crates/pqvcs-proof-verifier", "crates/pqvcs-server-admission", "crates/pqvcs-server-concealment", "crates/pqvcs-server-foundation", "crates/pqvcs-server-governance", "crates/pqvcs-server-hosted", "crates/pqvcs-server-hosted-lifecycle", "crates/pqvcs-server-hosted-ops", "crates/pqvcs-server-hosted-runtime", "crates/pqvcs-server-hosted-types", "crates/pqvcs-server-identity", "crates/pqvcs-server-ops", "crates/pqvcs-server-ops-core", "crates/pqvcs-server-ops-workflows", "crates/pqvcs-server-proofs", "crates/pqvcs-server-proofs-aux", "crates/pqvcs-server-proofs-change", "crates/pqvcs-server-proofs-core", "crates/pqvcs-server-proofs-custody", "crates/pqvcs-server-proofs-witness", "crates/pqvcs-server-sim", "crates/pqvcs-server-sim-helper", "crates/pqvcs-server-sim-test-support", "crates/pqvcs-nextest-adapter-common", "crates/pqvcs-e5-test-adapter", "crates/pqvcs-feature-qualification-adapter", "crates/pqvcs-evidence-gate-adapter", "crates/pqvcs-hosted-store", "crates/pqvcs-hosted-store-test-support", "crates/pqvcs-hosted-net", "crates/pqvcs-hosted-service", "crates/pqvcs-m8-production-adapter", "crates/pqvcs-m8-production-service", "crates/pqvcs-test-git-shim"]
+members = ["crates/pqvcs-path-guard", "crates/pqvcs-kernel", "crates/pqvcs-kernel-store", "crates/pqvcs-kernel-test-support", "crates/pqvcs-bench", "crates/pqvcs-primitive-boundary", "crates/pqvcs-sign", "crates/pqvcs-sign-assets", "crates/pqvcs-sign-test-support", "crates/pqvcs-cli-core", "crates/pqvcs-cli-bridge-api", "crates/pqvcs-cli-wc", "crates/pqvcs-cli-git", "crates/pqvcs-cli-runtime", "crates/pqvcs-cli-hosted", "crates/pqvcs-cli-engine", "crates/pqvcs-cli-proof", "crates/pqvcs-cli-rehearse", "crates/pqvcs-cli-agent", "crates/pqvcs-cli-inspect", "crates/pqvcs-cli-mutate", "crates/pqvcs-cli", "crates/pqvcs-cli-assets", "crates/pqvcs-cli-test-support", "crates/pqvcs-hosted-client", "crates/pqvcs-platform-signers", "crates/pqvcs-keystore", "crates/pqvcs-build-firewall", "crates/pqvcs-server-error", "crates/pqvcs-server-qualification", "crates/pqvcs-wire", "crates/pqvcs-wire-proofs", "crates/pqvcs-wire-test-support", "crates/pqvcs-proof-verifier", "crates/pqvcs-server-admission", "crates/pqvcs-server-concealment", "crates/pqvcs-server-foundation", "crates/pqvcs-server-foundation-test-support", "crates/pqvcs-server-governance", "crates/pqvcs-server-hosted", "crates/pqvcs-server-hosted-lifecycle", "crates/pqvcs-server-hosted-ops", "crates/pqvcs-server-hosted-runtime", "crates/pqvcs-server-hosted-types", "crates/pqvcs-server-identity", "crates/pqvcs-server-ops", "crates/pqvcs-server-ops-core", "crates/pqvcs-server-ops-workflows", "crates/pqvcs-server-proofs", "crates/pqvcs-server-proofs-aux", "crates/pqvcs-server-proofs-change", "crates/pqvcs-server-proofs-core", "crates/pqvcs-server-proofs-custody", "crates/pqvcs-server-proofs-witness", "crates/pqvcs-server-sim", "crates/pqvcs-server-sim-helper", "crates/pqvcs-server-sim-test-support", "crates/pqvcs-nextest-adapter-common", "crates/pqvcs-e5-test-adapter", "crates/pqvcs-feature-qualification-adapter", "crates/pqvcs-evidence-gate-adapter", "crates/pqvcs-hosted-store", "crates/pqvcs-hosted-store-test-support", "crates/pqvcs-hosted-net", "crates/pqvcs-hosted-service", "crates/pqvcs-m8-production-adapter", "crates/pqvcs-m8-production-service", "crates/pqvcs-test-git-shim"]
 default-members = [
     "crates/pqvcs-path-guard",
     "crates/pqvcs-kernel",
@@ -165,6 +165,7 @@ pqvcs-nextest-adapter-common = { path = "crates/pqvcs-nextest-adapter-common" }
 pqvcs-server-admission = { path = "crates/pqvcs-server-admission" }
 pqvcs-server-concealment = { path = "crates/pqvcs-server-concealment" }
 pqvcs-server-foundation = { path = "crates/pqvcs-server-foundation" }
+pqvcs-server-foundation-test-support = { path = "crates/pqvcs-server-foundation-test-support" }
 pqvcs-server-governance = { path = "crates/pqvcs-server-governance" }
 pqvcs-server-hosted = { path = "crates/pqvcs-server-hosted" }
 pqvcs-server-hosted-lifecycle = { path = "crates/pqvcs-server-hosted-lifecycle" }
@@ -199,6 +200,7 @@ pqvcs-hosted-store-test-support = { path = "crates/pqvcs-hosted-store-test-suppo
 # `lto = "fat"`, `panic = "abort"`, and `opt-level = "s"` by default for
 # maximum binary compaction while keeping hot compute crates at `opt-level = 3`.
 [profile.release]
+opt-level = "s"
 strip = "symbols"
 lto = "thin"
 codegen-units = 1
@@ -206,38 +208,44 @@ codegen-units = 1
 # Keep binary crates (`pqvcs-cli`, `pqvcs-sign`) without per-package overrides
 # so they inherit `strip = "symbols"` directly from `[profile.release]` (and
 # `strip = "none"` from `[profile.release-debug]`).
-[profile.release.package.pqvcs-cli-core]
-opt-level = "s"
+# Explicitly override hot compute, working-copy, and benchmark crates to
+# `opt-level = 3` while all other workspace and external crates default to
+# `opt-level = "s"`.
+[profile.release.package.pqvcs-kernel]
+opt-level = 3
 
-[profile.release.package.pqvcs-cli-inspect]
-opt-level = "s"
+[profile.release.package.pqvcs-kernel-store]
+opt-level = 3
 
-[profile.release.package.pqvcs-cli-mutate]
-opt-level = "s"
+[profile.release.package.pqvcs-keystore]
+opt-level = 3
 
-[profile.release.package.pqvcs-cli-git]
-opt-level = "s"
+[profile.release.package.pqvcs-proof-verifier]
+opt-level = 3
 
-[profile.release.package.pqvcs-cli-rehearse]
-opt-level = "s"
+[profile.release.package.pqvcs-cli-wc]
+opt-level = 3
 
-[profile.release.package.pqvcs-cli-agent]
-opt-level = "s"
+[profile.release.package.pqvcs-bench]
+opt-level = 3
 
-[profile.release.package.pqvcs-cli-proof]
-opt-level = "s"
+[profile.release.package.aws-lc-rs]
+opt-level = 3
 
-[profile.release.package.pqvcs-cli-hosted]
-opt-level = "s"
+[profile.release.package.aws-lc-sys]
+opt-level = 3
 
-[profile.release.package.clap_builder]
-opt-level = "s"
+[profile.release.package.sha2]
+opt-level = 3
 
-[profile.release.package.clap_complete]
-opt-level = "s"
+[profile.release.package.fastcdc]
+opt-level = 3
 
-[profile.release.package.clap_mangen]
-opt-level = "s"
+[profile.release.package.crc32c]
+opt-level = 3
+
+[profile.release.package.lz4_flex]
+opt-level = 3
 
 [profile.release-debug]
 inherits = "release"

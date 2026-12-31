@@ -115,7 +115,25 @@ fn render_pr_list_pane(frame: &mut Frame<'_>, app: &App, area: Rect) {
 
 fn render_pr_detail_pane(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let theme = &app.theme;
-    let mut lines: Vec<Line<'_>> = Vec::new();
+    let lines = build_pr_detail_lines(app, theme);
+    render_detail_paragraph(
+        frame,
+        app,
+        PaneFocus::Right,
+        area,
+        " PR Details / Stack / Checks / Comments ",
+        lines,
+        app.pr_scroll,
+        Some(app.pane_search(Tab::PullRequests)),
+    );
+}
+
+/// Builds all sanitized lines for the `Tab::PullRequests` right-hand detail pane.
+pub(crate) fn build_pr_detail_lines<'a>(
+    app: &'a App,
+    theme: &crate::theme::Theme,
+) -> Vec<Line<'a>> {
+    let mut lines: Vec<Line<'a>> = Vec::new();
 
     if let Some(status) = &app.pr_status {
         lines.push(Line::from(vec![
@@ -363,14 +381,5 @@ fn render_pr_detail_pane(frame: &mut Frame<'_>, app: &App, area: Rect) {
             Style::default().fg(theme.muted),
         )));
     }
-
-    render_detail_paragraph(
-        frame,
-        area,
-        " PR Details / Stack / Checks / Comments ",
-        lines,
-        app.pr_scroll,
-        app.focused_pane == PaneFocus::Right,
-        theme,
-    );
+    lines
 }

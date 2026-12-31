@@ -57,6 +57,7 @@
         "signer",
         "signer_key_id",
         "agent_run",
+        "trust",
         "tag",
         "description",
         "working_copy",
@@ -77,6 +78,8 @@
         "signer": { "type": "string" },
         "signer_key_id": { "type": ["string", "null"] },
         "agent_run": { "type": ["string", "null"] },
+        "trust": { "$ref": "#/$defs/trust_info" },
+        "signature": { "$ref": "#/$defs/signature_info" },
         "tag": { "type": ["string", "null"] },
         "description": { "type": "string" },
         "working_copy": { "type": "boolean" },
@@ -98,7 +101,96 @@
             { "type": "null" },
             { "$ref": "#/$defs/stat_totals" }
           ]
+        },
+        "line_ranges": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/line_range_file" }
         }
+      }
+    },
+    "trust_info": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "revocation_reason"],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["trusted", "revoked", "untrusted", "unknown"]
+        },
+        "revocation_reason": { "type": ["string", "null"] }
+      }
+    },
+    "signature_info": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "algorithm", "key_id", "delegated_by", "error"],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["verified", "invalid", "unsigned"]
+        },
+        "algorithm": { "type": ["string", "null"] },
+        "key_id": { "type": ["string", "null"] },
+        "delegated_by": { "type": ["string", "null"] },
+        "error": { "type": ["string", "null"] }
+      }
+    },
+    "line_range_file": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "ranges", "hunks"],
+      "properties": {
+        "path": { "type": "string" },
+        "old_path": { "type": "string" },
+        "similarity": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "ranges": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/line_range_coord" }
+        },
+        "hunks": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/line_range_hunk" }
+        }
+      }
+    },
+    "line_range_coord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["start_line", "end_line", "old_start_line", "old_end_line"],
+      "properties": {
+        "start_line": { "type": "integer", "minimum": 0 },
+        "end_line": { "type": "integer", "minimum": 0 },
+        "old_start_line": { "type": ["integer", "null"], "minimum": 0 },
+        "old_end_line": { "type": ["integer", "null"], "minimum": 0 }
+      }
+    },
+    "line_range_hunk": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["header", "old_start", "old_count", "new_start", "new_count", "lines"],
+      "properties": {
+        "header": { "type": "string" },
+        "old_start": { "type": "integer", "minimum": 0 },
+        "old_count": { "type": "integer", "minimum": 0 },
+        "new_start": { "type": "integer", "minimum": 0 },
+        "new_count": { "type": "integer", "minimum": 0 },
+        "lines": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/line_range_hunk_line" }
+        }
+      }
+    },
+    "line_range_hunk_line": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "content", "has_newline"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["context", "delete", "add"]
+        },
+        "content": { "type": "string" },
+        "has_newline": { "type": "boolean" }
       }
     },
     "file_entry": {

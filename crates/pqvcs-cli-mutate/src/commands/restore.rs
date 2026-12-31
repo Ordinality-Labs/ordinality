@@ -17,7 +17,7 @@ pub(crate) use pqvcs_cli_engine::commands::restore_paths::{
     apply_restore_paths, resolve_restore_path, resolve_restore_paths, RestoreResolver,
 };
 
-use super::editor::resolve_editor_for_repo;
+use super::editor::resolve_interactive_editor_for_repo;
 use super::file_diff::hunk_select::{
     build_candidates, materialize_remaining_tree, materialize_selected_tree, prompt_select_hunks,
     HunkSelection, SelectedFile,
@@ -37,7 +37,7 @@ use crate::revset;
 use crate::term::Style;
 use crate::wc::checkout::{self, CheckoutReport, CheckoutTx};
 use crate::wc::scan::scan_revision_with_store_and_context;
-use crate::wc::tree::{TreeCache, TreeStats, TreeStatsIndex};
+use crate::wc::tree::{CachedTrees, TreeCache, TreeStats, TreeStatsIndex};
 
 use super::integrate::load_change;
 use super::save::{id_prefix, paths_for_repo, print_snapshot_warnings, write_stdout};
@@ -78,6 +78,7 @@ struct RestorePlan {
     source_label: String,
     dirty_stats: Vec<(ObjectId, TreeStats)>,
     preview_diff: Option<String>,
+    cached_trees: Option<CachedTrees>,
 }
 
 /// Takes paths from another revision and checks them out.
@@ -159,7 +160,13 @@ fn restore_with_terminal_and_input(
             if candidates.is_empty() {
                 return write_stdout(ctx, "no changes to restore\n");
             }
-            let editor = resolve_editor_for_repo(&repo);
+            let editor = resolve_interactive_editor_for_repo(
+                &repo,
+                ctx,
+                is_terminal,
+                "ord restore -p/--patch",
+                "omit '-p'/'--patch' or pass explicit file paths to restore non-interactively",
+            );
             (candidates, current.tree, source_label, editor)
         };
         // `repo` and its read lock are dropped before interactive hunk prompting.
@@ -203,7 +210,8 @@ fn restore_with_terminal_and_input(
     let mut bridge =
         super::prepare_before_snapshot_allowing_rebase(&repo, &mut idx, &signer, &signer)?;
     let batch = repo.store().batch();
-    let scan = scan_revision_with_store_and_context(&repo, &idx, &[], &batch, Some(&mut bridge))?;
+    let mut scan =
+        scan_revision_with_store_and_context(&repo, &idx, &[], &batch, Some(&mut bridge))?;
     print_snapshot_warnings(ctx, &scan.report);
 
     let view = match &scan.changed {
@@ -218,6 +226,7 @@ fn restore_with_terminal_and_input(
             load_view(&batch, &view_id)?
         }
     };
+    let incoming_trees = bridge.take_cached_trees();
     let plan = if let Some((selection, expected_wc_tree, source_label)) = interactive {
         let active_wc = repo.workspace_working_copy(&view)?;
         let current = load_change(&batch, active_wc)?;
@@ -226,7 +235,10 @@ fn restore_with_terminal_and_input(
                 "working copy changed during interactive hunk selection; please retry".to_owned(),
             ));
         }
-        let mut cache = TreeCache::new(&batch);
+        let mut cache = match incoming_trees {
+            Some(cached) => TreeCache::with_cached_trees(&batch, cached),
+            None => TreeCache::new(&batch),
+        };
         cache.load_local_stats(&repo);
         let target_tree = materialize_selected_tree(
             &mut cache,
@@ -258,11 +270,29 @@ fn restore_with_terminal_and_input(
             source_label,
             dirty_stats: Vec::new(),
             preview_diff: None,
+            cached_trees: Some(cache.into_cached_trees()),
         }
     } else if !args.hunks.is_empty() {
-        plan_restore_hunks(&repo, &batch, &idx, &view, args, &paths, false)?
+        plan_restore_hunks(
+            &repo,
+            &batch,
+            &idx,
+            &view,
+            args,
+            &paths,
+            false,
+            incoming_trees,
+        )?
     } else {
-        plan_restore(&repo, &batch, &idx, &view, args.from.as_deref(), &paths)?
+        plan_restore(
+            &repo,
+            &batch,
+            &idx,
+            &view,
+            args.from.as_deref(),
+            &paths,
+            incoming_trees,
+        )?
     };
 
     let active_wc = repo.workspace_working_copy(&view)?.clone();
@@ -281,6 +311,11 @@ fn restore_with_terminal_and_input(
     let next_view =
         view.with_workspace_revision(repo.workspace_name().as_bytes(), restored.clone())?;
     let _ = batch.put(&next_view.encode()?)?;
+
+    let skip_checkout = plan.current.tree == plan.target_tree;
+    if skip_checkout && (scan.changed.is_some() || scan.save_state()) {
+        scan.persist_state(&repo)?;
+    }
 
     let mut pending_ops = Vec::with_capacity(2);
     if let Some((ref snap_view, ref snap_rev)) = scan.changed {
@@ -313,9 +348,9 @@ fn restore_with_terminal_and_input(
             ops: &pending_ops,
             batch: Some(batch),
             wc_state: Some(scan.state),
-            cached_trees: bridge.take_cached_trees(),
+            cached_trees: plan.cached_trees,
             head_transition: None,
-            skip_checkout: false,
+            skip_checkout,
         },
     )?;
     if let Some(wc_state) = tx_res.wc_state {
@@ -382,6 +417,7 @@ fn restore_dry_run(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError>
                 args,
                 &paths,
                 true,
+                None,
             )?
         } else {
             plan_restore(
@@ -391,6 +427,7 @@ fn restore_dry_run(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError>
                 &view,
                 args.from.as_deref(),
                 &paths,
+                None,
             )?
         };
         if ctx.is_json() {
@@ -480,16 +517,20 @@ fn plan_restore(
     view: &View,
     from: Option<&str>,
     paths: &[Vec<u8>],
+    cached_trees: Option<CachedTrees>,
 ) -> Result<RestorePlan, CliError> {
     let active_wc = repo.workspace_working_copy(view)?;
     let current = load_change(store, active_wc)?;
     let (source_tree, source_label) =
         resolve_restore_source(repo, store, idx, view, &current, from)?;
 
-    let (target_tree, resolved_paths, dirty_stats) = if paths.is_empty() {
-        (source_tree, Vec::new(), Vec::new())
+    let (target_tree, resolved_paths, dirty_stats, cached_trees) = if paths.is_empty() {
+        (source_tree, Vec::new(), Vec::new(), cached_trees)
     } else {
-        let mut cache = TreeCache::new(store);
+        let mut cache = match cached_trees {
+            Some(cached) => TreeCache::with_cached_trees(store, cached),
+            None => TreeCache::new(store),
+        };
         cache.load_local_stats(repo);
         let folding = repo.config().name_folding();
         let mut resolver = RestoreResolver::new();
@@ -503,7 +544,13 @@ fn plan_restore(
         )?;
         let target_tree =
             apply_restore_paths(&mut cache, &current.tree, &source_tree, &resolved_paths)?;
-        (target_tree, resolved_paths, cache.take_dirty_stats())
+        let dirty_stats = cache.take_dirty_stats();
+        (
+            target_tree,
+            resolved_paths,
+            dirty_stats,
+            Some(cache.into_cached_trees()),
+        )
     };
     Ok(RestorePlan {
         current,
@@ -512,9 +559,11 @@ fn plan_restore(
         source_label,
         dirty_stats,
         preview_diff: None,
+        cached_trees,
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn plan_restore_hunks(
     repo: &Repo,
     store: &dyn ObjectStore,
@@ -523,6 +572,7 @@ fn plan_restore_hunks(
     args: &RestoreArgs,
     paths: &[Vec<u8>],
     dry_run: bool,
+    cached_trees: Option<CachedTrees>,
 ) -> Result<RestorePlan, CliError> {
     let active_wc = repo.workspace_working_copy(view)?;
     let current = load_change(store, active_wc)?;
@@ -538,7 +588,10 @@ fn plan_restore_hunks(
         args.expected_tree.as_deref(),
         "no hunks selected to restore",
     )?;
-    let mut cache = TreeCache::new(store);
+    let mut cache = match cached_trees {
+        Some(cached) => TreeCache::with_cached_trees(store, cached),
+        None => TreeCache::new(store),
+    };
     cache.load_local_stats(repo);
     let target_tree = materialize_remaining_tree(
         &mut cache,
@@ -563,13 +616,15 @@ fn plan_restore_hunks(
         })
         .collect();
     let preview_diff = dry_run.then(|| render_selection_diff_preview(&selection));
+    let dirty_stats = cache.take_dirty_stats();
     Ok(RestorePlan {
         current,
         target_tree,
         resolved_paths,
         source_label,
-        dirty_stats: cache.take_dirty_stats(),
+        dirty_stats,
         preview_diff,
+        cached_trees: Some(cache.into_cached_trees()),
     })
 }
 

@@ -63,7 +63,6 @@ pub const OIDC_SHARED_ATTESTATION_NAME: &str = "oidc-attestation.json";
 pub(crate) const OIDC_CACHE_DIR: &str = "oidc-cache";
 /// Maximum size of an attestation or JWKS file in bytes (128 KiB).
 pub(crate) const MAX_OIDC_FILE_LEN: usize = 128 * 1024;
-pub(crate) const OIDC_FILE_READ_CAP: u64 = 131_073;
 /// Maximum clock skew allowance (seconds) when comparing signing_time to JWT validity window.
 const JWT_TIME_SKEW_SECS: u64 = 300;
 

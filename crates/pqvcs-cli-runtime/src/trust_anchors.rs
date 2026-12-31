@@ -8,7 +8,7 @@
 //!   (excluding keys that are revoked or explicitly untrusted).
 
 use std::fs;
-use std::io::{self, Read as _};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::crypto::PublicKey;
@@ -413,9 +413,7 @@ fn load_trust_anchor_file(
 
     let initial_limit = MAX_TRUST_ANCHOR_FILE_BYTES.saturating_add(1);
     let mut buf = Vec::new();
-    file.by_ref()
-        .take(initial_limit)
-        .read_to_end(&mut buf)
+    regular_file::append_bounded_from_file(&mut file, &mut buf, Some(meta.len()), initial_limit)
         .map_err(|source| {
             TrustAnchorLoadError::Io(CliError::Io {
                 path: path.to_path_buf(),
@@ -427,17 +425,23 @@ fn load_trust_anchor_file(
         u64::try_from(buf.len()).unwrap_or(u64::MAX) > MAX_TRUST_ANCHOR_FILE_BYTES;
     if looks_like_manifest(&buf) {
         if is_oversized_for_binary {
+            let already_read = u64::try_from(buf.len()).unwrap_or(u64::MAX);
             let remaining = MAX_MANIFEST_LEN
                 .saturating_add(1)
-                .saturating_sub(u64::try_from(buf.len()).unwrap_or(u64::MAX));
-            file.take(remaining)
-                .read_to_end(&mut buf)
-                .map_err(|source| {
-                    TrustAnchorLoadError::Io(CliError::Io {
-                        path: path.to_path_buf(),
-                        source,
-                    })
-                })?;
+                .saturating_sub(already_read);
+            let remaining_hint = meta.len().saturating_sub(already_read);
+            regular_file::append_bounded_from_file(
+                &mut file,
+                &mut buf,
+                Some(remaining_hint),
+                remaining,
+            )
+            .map_err(|source| {
+                TrustAnchorLoadError::Io(CliError::Io {
+                    path: path.to_path_buf(),
+                    source,
+                })
+            })?;
             if u64::try_from(buf.len()).unwrap_or(u64::MAX) > MAX_MANIFEST_LEN {
                 return Err(TrustAnchorLoadError::TooLarge {
                     field: fields.bytes,
