@@ -1121,35 +1121,9 @@
   if (controls) controls.renderAll();
   captureWcBaseline(); syncProofVerifyVerbButton(); setActiveVerbButton('ord status'); setCommandOutput(formatStatusJson(), 0, false);
   if (global.OrdCommandRouter && typeof global.OrdCommandRouter.registerAdapter === 'function') {
-    global.OrdCommandRouter.registerAdapter('working-copy', {
-      label: 'Working Copy',
-      view: 'working-copy',
-      verbs: [
-        'diff', 'save', 'split', 'squash', 'absorb', 'rebase', 'range-diff', 'doctor',
-        'stash', 'shelve', 'sparse', 'bisect', 'workspace', 'branch', 'switch', 'tag',
-        'cherry-pick', 'revert', 'abandon', 'describe', 'restore', 'verify', 'init', 'who', 'version'
-      ],
-      sharedVerbs: ['status', 'log', 'proof', 'undo'],
-      routes: [{ verb: 'git', subcommand: 'sparse' }],
-      help: [
-        'ord status | ord status --json | ord diff',
-        'ord save | ord save -p | ord split -p | ord squash -p | ord absorb --dry-run',
-        'ord rebase | ord range-diff | ord describe | ord restore | ord revert | ord cherry-pick | ord abandon',
-        'ord stash list | ord shelve show wip-hunks | ord git sparse list | ord bisect status | ord workspace list',
-        'ord branch list | ord switch | ord tag list | ord verify | ord doctor | ord init | ord who | ord version'
-      ],
-      suggestions: [
-        { cmd: 'ord status', label: 'Working Copy', view: 'working-copy' },
-        { cmd: 'ord diff', label: 'Working Copy', view: 'working-copy' },
-        { cmd: 'ord save -p', label: 'Working Copy', view: 'working-copy' },
-        { cmd: 'ord git sparse list', label: 'Working Copy', view: 'working-copy' },
-        { cmd: 'ord stash list', label: 'Working Copy', view: 'working-copy' },
-        { cmd: 'ord workspace list', label: 'Working Copy', view: 'working-copy' }
-      ],
-      execute: executeWorkingCopyAdapter,
-      executeUndo: executeWorkingCopyUndo,
-      syncOutput: syncWorkingCopyOutput,
-    });
+    global.OrdCommandRouter.registerAdapter('working-copy', Object.assign({}, global.OrdCommandRouterHelp && global.OrdCommandRouterHelp.WORKING_COPY_META, {
+      execute: executeWorkingCopyAdapter, executeUndo: executeWorkingCopyUndo, syncOutput: syncWorkingCopyOutput
+    }));
   }
   global.OrdWorkingCopy = {
     getState: function () { const ws = getActiveWorkspace(); const rev = getCurrentRevision(); return { repoId: state.repoId, revId: rev.id.replace(/^#/, ''), revIndex: ws.selectedRevIndex, workspaceName: ws.activeWorkspaceName || 'default' }; },
