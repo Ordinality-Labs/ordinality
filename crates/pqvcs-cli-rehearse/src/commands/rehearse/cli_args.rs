@@ -20,7 +20,7 @@ impl clap::Subcommand for RehearseCommand {
         ));
         cmd = cmd.subcommand(<PlanArgs as clap::Args>::augment_args(clap::Command::new("plan").about("Run the full read-only rehearsal pipeline (pairs, bounded groups, conflict graph, and verified repair waves) in one in-memory overlay")));
         cmd = cmd.subcommand(<PackageArgs as clap::Args>::augment_args(clap::Command::new("package").about("Emit a digest-bound, advice-only repair package for one conflicted candidate (`pqvcs/repair-package/v1` JSON or plain text)")));
-        cmd = cmd.subcommand(<PrArgs as clap::Args>::augment_args(clap::Command::new("pr").about("Inspect one pull request or merge request's metadata and diff via `gh`/`glab` (read-only)").hide(true)));
+        cmd = cmd.subcommand(<PrArgs as clap::Args>::augment_args(clap::Command::new("pr").about("Inspect one pull request or merge request's metadata and diff via `gh`, `glab`, `tea`, or `az` (read-only)").hide(true)));
         cmd
     }
 
@@ -123,7 +123,7 @@ impl clap::Args for InventoryArgs {
                 .help("Add a revision or Git commit to the listing. May be repeated"),
         );
         cmd = cmd.arg(pqvcs_cli_runtime::cli_args::string("github").long("github").value_name("OWNER/REPO").help("Also list open pull requests of OWNER/REPO through `gh`. This is an opt-in read-only network call; it fetches nothing"));
-        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("forge").long("forge").help("Also list open pull/merge requests from the auto-detected Git remote forge (`gh` or `glab`, read-only; fetches nothing)"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("forge").long("forge").help("Also list open pull/merge requests from the auto-detected Git remote forge (`gh`, `glab`, `tea`, or `az` for GitHub, GitLab, Gitea, Forgejo, or Azure DevOps; read-only, fetches nothing)"));
         cmd = cmd.arg(
             pqvcs_cli_runtime::cli_args::string("remote")
                 .long("remote")

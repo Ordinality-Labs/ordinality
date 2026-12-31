@@ -640,7 +640,7 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
     assert.ok(!jsonPill.classList.contains('is-ok'), 'agent pill must not have is-ok');
     assert.match(jsonOutput.textContent, /do not support --json output/, 'agent must display unsupported --json notice');
 
-    // Proofs family -> proof-warrant and proof-protect use --output, never --out
+    // Proofs family -> proof-warrant and proof-protect use --output, never --out, and emit plain-text help only
     familyBtns[2].click();
     for (const cmdName of ['proof-warrant', 'proof-protect']) {
       const btn = byCmd(cmdName);
@@ -654,6 +654,16 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
       assert.match(jsonOutput.textContent, /Plain-text usage output/, `${cmdName} (--help) must display plain-text usage notice`);
     }
     assert.match(byCmd('proof-warrant').dataset.note, /--output/, 'proof-warrant note must reference --output');
+
+    // History family -> restore --help emits plain-text notice only (no --json)
+    familyBtns[0].click();
+    const restoreBtn = byCmd('restore');
+    assert.ok(restoreBtn, 'Missing command button for restore');
+    restoreBtn.click();
+    runCmdBtn.click();
+    assert.equal(jsonPill.textContent, 'plain text', 'restore (--help) must display plain text pill');
+    assert.ok(!jsonPill.classList.contains('is-ok'), 'restore (--help) pill must not have is-ok');
+    assert.match(jsonOutput.textContent, /Plain-text usage output/, 'restore (--help) must display plain-text usage notice');
   }
 
   // 3. /try/ clipboard fallback error class & 4-second reset handling

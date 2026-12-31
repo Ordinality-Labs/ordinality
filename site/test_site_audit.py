@@ -516,6 +516,32 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any("result" in e for e in errors), errors)
             self.assertTrue(any("non-JSON command must have json: null" in e for e in errors), errors)
 
+    def test_cli_contract_passes_on_repo(self) -> None:
+        errors = site_audit.audit_cli_contract(site_audit.SITE_DIR)
+        self.assertEqual(errors, [])
+
+    def test_rejects_drifted_cli_flags_and_json_envelopes_in_site(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            site_js = site_copy / "site.js"
+            site_js.write_text(
+                site_js.read_text(encoding="utf-8")
+                + "\nconst driftedCliFixtures = {\n"
+                + "  badFlag: { cmd: 'ord proof warrant --allow --json', out: '{\"schema_version\":\"ordinality.cli.v1\",\"command\":\"proof.warrant\",\"result\":{}}' },\n"
+                + "  badBundle: { cmd: 'ord proof protect --bundle out.ocp --json', out: '{\"schema\":\"ordinality.cli.v1\",\"command\":\"proof protect\",\"ok\":true,\"data\":{}}' },\n"
+                + "  badJsonCmd: { cmd: 'ord completions bash --json', out: '{\"schema\":\"ordinality.cli.v1\",\"command\":\"completions\",\"ok\":true,\"data\":{}}' },\n"
+                + "  bareVerify: { cmd: 'ord proof verify', out: '' },\n"
+                + "};\n",
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_cli_contract(site_copy)
+            joined = "\n".join(errors)
+            self.assertIn("--allow", joined)
+            self.assertIn("--bundle", joined)
+            self.assertIn("schema_version", joined)
+            self.assertIn("completions", joined)
+            self.assertIn("ord proof verify", joined)
+
     def _copy_site_with_prototypes(self, tmp: str) -> Path:
         site_copy, _ = self._copy_site(tmp)
         proto_copy = Path(tmp) / "docs" / "prototypes"
@@ -1024,6 +1050,29 @@ class SiteAuditTests(unittest.TestCase):
             errors = site_audit.audit_cli_sandbox_parity(site_copy, site_audit.REPO_ROOT)
             self.assertTrue(
                 any("fixture 'agent'" in e and "supports_json is false" in e for e in errors),
+                errors,
+            )
+
+    def test_rejects_json_envelope_on_help_command(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            fixtures_path = site_copy / "try-fixtures.generated.json"
+            fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
+            for cmd in ("restore", "proof-warrant"):
+                fixtures[cmd]["json"] = {
+                    "schema": "ordinality.cli.v1",
+                    "command": cmd.replace("-", " "),
+                    "ok": True,
+                    "data": {},
+                }
+            fixtures_path.write_text(json.dumps(fixtures, indent=2), encoding="utf-8")
+            errors = site_audit.audit_cli_sandbox_parity(site_copy, site_audit.REPO_ROOT)
+            self.assertTrue(
+                any("fixture 'restore'" in e and "--help" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("fixture 'proof-warrant'" in e and "--help" in e for e in errors),
                 errors,
             )
 
