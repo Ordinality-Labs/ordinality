@@ -82,6 +82,10 @@ class StitchLoopSyncWorkflowTest(unittest.TestCase):
         self.assertIn('status_source="cli"', wf_text)
         self.assertIn("vars.GCP_WIF_INDEX_SERVICE_ACCOUNT", wf_text)
         self.assertIn("vars.GCP_WIF_SERVICE_ACCOUNT", wf_text)
+        self.assertIn("steps.gate.outputs.spannercg_index_enabled == 'true'", wf_text)
+        self.assertIn("steps.gate.outputs.spannercg_status_enabled == 'true'", wf_text)
+        self.assertIn("STITCH_PUBLISH_ENABLED: ${{ steps.gate.outputs.stitch_publish_enabled }}", wf_text)
+        self.assertIn('if [[ "$STITCH_PUBLISH_ENABLED" == "true" ]]; then', wf_text)
         self.assertIn("sync --no-local-state", wf_text)
         self.assertIn("trap cleanup EXIT", wf_text)
         self.assertIn("spannercg.json", wf_text)
@@ -126,11 +130,12 @@ class StitchLoopSyncWorkflowTest(unittest.TestCase):
         assert script_lines, "failed to extract Check live sync credentials bash script"
         return "\n".join(script_lines) + "\n"
 
-    def test_workflow_gate_fails_closed_on_schedule_dispatch_and_enforced_push(self) -> None:
+    def test_workflow_gate_splits_spannercg_and_stitch_capabilities_and_fails_closed(self) -> None:
         if os.name == "nt":
             self.skipTest("bash workflow gate execution test is POSIX-only")
         wf_text = WORKFLOW_PATH.read_text(encoding="utf-8")
         self.assertIn("HAS_SPANNERCG_TOKEN: ${{ secrets.SPANNERCG_ACCESS_TOKEN != '' }}", wf_text)
+        self.assertIn("HAS_WIF_INDEX_SA: ${{ vars.GCP_WIF_INDEX_SERVICE_ACCOUNT != '' }}", wf_text)
         self.assertIn("ENFORCE_PUSH: ${{ vars.STITCH_SYNC_ENFORCE_PUSH || '' }}", wf_text)
         self.assertIn("DISPATCH_MODE: ${{ inputs.mode || '' }}", wf_text)
         self.assertIn("HAS_STITCH_URL: ${{ secrets.STITCH_API_URL != '' || vars.STITCH_API_URL != '' }}", wf_text)
@@ -139,127 +144,172 @@ class StitchLoopSyncWorkflowTest(unittest.TestCase):
         gate_script = self._extract_gate_bash_script()
         cases = (
             (
-                "schedule_missing_all_secrets",
+                "schedule_missing_all_secrets_fails_closed",
                 {
                     "EVENT_NAME": "schedule",
                     "ENFORCE_PUSH": "",
                     "HAS_WIF_PROVIDER": "false",
                     "HAS_WIF_SA": "false",
+                    "HAS_WIF_INDEX_SA": "false",
                     "HAS_SPANNERCG_URL": "false",
                     "HAS_SPANNERCG_TOKEN": "false",
                     "HAS_STITCH_KEY": "false",
+                    "HAS_STITCH_URL": "false",
                 },
                 1,
-                "enabled=false",
-                ("SPANNERCG_API_URL", "SPANNERCG_ACCESS_TOKEN", "STITCH_API_KEY"),
+                ("spannercg_index_enabled=false", "spannercg_status_enabled=false", "stitch_publish_enabled=false"),
+                ("SPANNERCG_API_URL", "SPANNERCG_ACCESS_TOKEN"),
+                None,
             ),
             (
                 "workflow_dispatch_missing_spannercg_token_in_secrets_mode",
                 {
                     "EVENT_NAME": "workflow_dispatch",
+                    "DISPATCH_MODE": "dry-run",
                     "ENFORCE_PUSH": "",
                     "HAS_WIF_PROVIDER": "false",
                     "HAS_WIF_SA": "false",
+                    "HAS_WIF_INDEX_SA": "false",
                     "HAS_SPANNERCG_URL": "true",
                     "HAS_SPANNERCG_TOKEN": "false",
                     "HAS_STITCH_KEY": "true",
+                    "HAS_STITCH_URL": "false",
                 },
                 1,
-                "enabled=false",
+                ("spannercg_index_enabled=false", "spannercg_status_enabled=false", "stitch_publish_enabled=false"),
                 ("SPANNERCG_ACCESS_TOKEN",),
+                None,
             ),
             (
-                "push_enforced_missing_credentials_fails_closed",
+                "push_missing_spannercg_credentials_fails_closed_even_without_enforce_push",
                 {
                     "EVENT_NAME": "push",
-                    "ENFORCE_PUSH": "true",
-                    "HAS_WIF_PROVIDER": "false",
-                    "HAS_WIF_SA": "false",
-                    "HAS_SPANNERCG_URL": "true",
-                    "HAS_SPANNERCG_TOKEN": "false",
-                    "HAS_STITCH_KEY": "true",
-                },
-                1,
-                "enabled=false",
-                ("SPANNERCG_ACCESS_TOKEN",),
-            ),
-            (
-                "push_unenforced_missing_credentials_warns_and_skips",
-                {
-                    "EVENT_NAME": "push",
+                    "REF_NAME": "refs/heads/main",
                     "ENFORCE_PUSH": "",
                     "HAS_WIF_PROVIDER": "false",
                     "HAS_WIF_SA": "false",
+                    "HAS_WIF_INDEX_SA": "false",
+                    "HAS_SPANNERCG_URL": "true",
+                    "HAS_SPANNERCG_TOKEN": "false",
+                    "HAS_STITCH_KEY": "true",
+                    "HAS_STITCH_URL": "true",
+                },
+                1,
+                ("spannercg_index_enabled=false", "spannercg_status_enabled=false", "stitch_publish_enabled=true"),
+                ("SPANNERCG_ACCESS_TOKEN",),
+                None,
+            ),
+            (
+                "push_oidc_missing_index_sa_fails_closed",
+                {
+                    "EVENT_NAME": "push",
+                    "REF_NAME": "refs/heads/main",
+                    "ENFORCE_PUSH": "",
+                    "HAS_WIF_PROVIDER": "true",
+                    "HAS_WIF_SA": "true",
+                    "HAS_WIF_INDEX_SA": "false",
+                    "HAS_SPANNERCG_URL": "false",
+                    "HAS_SPANNERCG_TOKEN": "false",
+                    "HAS_STITCH_KEY": "true",
+                    "HAS_STITCH_URL": "false",
+                },
+                1,
+                ("spannercg_index_enabled=false", "spannercg_status_enabled=true", "stitch_publish_enabled=false"),
+                ("GCP_WIF_INDEX_SERVICE_ACCOUNT",),
+                None,
+            ),
+            (
+                "push_oidc_missing_read_sa_fails_closed",
+                {
+                    "EVENT_NAME": "push",
+                    "REF_NAME": "refs/heads/main",
+                    "ENFORCE_PUSH": "",
+                    "HAS_WIF_PROVIDER": "true",
+                    "HAS_WIF_SA": "false",
+                    "HAS_WIF_INDEX_SA": "true",
+                    "HAS_SPANNERCG_URL": "false",
+                    "HAS_SPANNERCG_TOKEN": "false",
+                    "HAS_STITCH_KEY": "true",
+                    "HAS_STITCH_URL": "false",
+                },
+                1,
+                ("spannercg_index_enabled=true", "spannercg_status_enabled=false", "stitch_publish_enabled=false"),
+                ("GCP_WIF_SERVICE_ACCOUNT",),
+                None,
+            ),
+            (
+                "secrets_mode_schedule_succeeds_without_stitch_credentials",
+                {
+                    "EVENT_NAME": "schedule",
+                    "ENFORCE_PUSH": "",
+                    "HAS_WIF_PROVIDER": "false",
+                    "HAS_WIF_SA": "false",
+                    "HAS_WIF_INDEX_SA": "false",
+                    "HAS_SPANNERCG_URL": "true",
+                    "HAS_SPANNERCG_TOKEN": "true",
+                    "HAS_STITCH_KEY": "false",
+                    "HAS_STITCH_URL": "false",
+                },
+                0,
+                ("spannercg_index_enabled=false", "spannercg_status_enabled=true", "stitch_publish_enabled=false"),
+                (),
+                None,
+            ),
+            (
+                "oidc_mode_schedule_succeeds_with_read_sa_only",
+                {
+                    "EVENT_NAME": "schedule",
+                    "ENFORCE_PUSH": "",
+                    "HAS_WIF_PROVIDER": "true",
+                    "HAS_WIF_SA": "true",
+                    "HAS_WIF_INDEX_SA": "false",
                     "HAS_SPANNERCG_URL": "false",
                     "HAS_SPANNERCG_TOKEN": "false",
                     "HAS_STITCH_KEY": "false",
-                },
-                0,
-                "enabled=false",
-                ("SPANNERCG_API_URL", "SPANNERCG_ACCESS_TOKEN", "STITCH_API_KEY"),
-            ),
-            (
-                "secrets_mode_complete_succeeds",
-                {
-                    "EVENT_NAME": "schedule",
-                    "ENFORCE_PUSH": "",
-                    "HAS_WIF_PROVIDER": "false",
-                    "HAS_WIF_SA": "false",
-                    "HAS_SPANNERCG_URL": "true",
-                    "HAS_SPANNERCG_TOKEN": "true",
-                    "HAS_STITCH_KEY": "true",
-                },
-                0,
-                "enabled=true",
-                (),
-            ),
-            (
-                "oidc_mode_does_not_require_spannercg_token",
-                {
-                    "EVENT_NAME": "schedule",
-                    "ENFORCE_PUSH": "",
-                    "HAS_WIF_PROVIDER": "true",
-                    "HAS_WIF_SA": "true",
-                    "HAS_SPANNERCG_URL": "false",
-                    "HAS_SPANNERCG_TOKEN": "false",
-                    "HAS_STITCH_KEY": "true",
                     "HAS_STITCH_URL": "false",
                 },
                 0,
-                "enabled=true",
+                ("spannercg_index_enabled=false", "spannercg_status_enabled=true", "stitch_publish_enabled=false"),
                 (),
+                None,
             ),
             (
-                "push_unenforced_missing_stitch_url_warns_and_skips",
+                "push_without_stitch_url_runs_spannercg_and_dry_run_fallback",
                 {
                     "EVENT_NAME": "push",
+                    "REF_NAME": "refs/heads/main",
                     "ENFORCE_PUSH": "",
                     "HAS_WIF_PROVIDER": "true",
                     "HAS_WIF_SA": "true",
+                    "HAS_WIF_INDEX_SA": "true",
                     "HAS_SPANNERCG_URL": "false",
                     "HAS_SPANNERCG_TOKEN": "false",
                     "HAS_STITCH_KEY": "true",
                     "HAS_STITCH_URL": "false",
                 },
                 0,
-                "enabled=false",
+                ("spannercg_index_enabled=true", "spannercg_status_enabled=true", "stitch_publish_enabled=false"),
                 ("STITCH_API_URL",),
+                "::warning::",
             ),
             (
                 "push_enforced_missing_stitch_url_fails_closed",
                 {
                     "EVENT_NAME": "push",
+                    "REF_NAME": "refs/heads/main",
                     "ENFORCE_PUSH": "true",
                     "HAS_WIF_PROVIDER": "true",
                     "HAS_WIF_SA": "true",
+                    "HAS_WIF_INDEX_SA": "true",
                     "HAS_SPANNERCG_URL": "false",
                     "HAS_SPANNERCG_TOKEN": "false",
                     "HAS_STITCH_KEY": "true",
                     "HAS_STITCH_URL": "false",
                 },
                 1,
-                "enabled=false",
+                ("spannercg_index_enabled=true", "spannercg_status_enabled=true", "stitch_publish_enabled=false"),
                 ("STITCH_API_URL",),
+                "::error::",
             ),
             (
                 "workflow_dispatch_update_missing_stitch_url_fails_closed",
@@ -269,14 +319,16 @@ class StitchLoopSyncWorkflowTest(unittest.TestCase):
                     "ENFORCE_PUSH": "",
                     "HAS_WIF_PROVIDER": "true",
                     "HAS_WIF_SA": "true",
+                    "HAS_WIF_INDEX_SA": "true",
                     "HAS_SPANNERCG_URL": "false",
                     "HAS_SPANNERCG_TOKEN": "false",
                     "HAS_STITCH_KEY": "true",
                     "HAS_STITCH_URL": "false",
                 },
                 1,
-                "enabled=false",
+                ("spannercg_index_enabled=true", "spannercg_status_enabled=true", "stitch_publish_enabled=false"),
                 ("STITCH_API_URL",),
+                "::error::",
             ),
             (
                 "workflow_dispatch_dry_run_without_stitch_url_succeeds",
@@ -286,33 +338,38 @@ class StitchLoopSyncWorkflowTest(unittest.TestCase):
                     "ENFORCE_PUSH": "",
                     "HAS_WIF_PROVIDER": "true",
                     "HAS_WIF_SA": "true",
+                    "HAS_WIF_INDEX_SA": "false",
                     "HAS_SPANNERCG_URL": "false",
                     "HAS_SPANNERCG_TOKEN": "false",
-                    "HAS_STITCH_KEY": "true",
+                    "HAS_STITCH_KEY": "false",
                     "HAS_STITCH_URL": "false",
                 },
                 0,
-                "enabled=true",
+                ("spannercg_index_enabled=false", "spannercg_status_enabled=true", "stitch_publish_enabled=false"),
                 (),
+                None,
             ),
             (
-                "push_with_stitch_url_succeeds",
+                "push_with_all_credentials_enables_all_three_capabilities",
                 {
                     "EVENT_NAME": "push",
+                    "REF_NAME": "refs/heads/main",
                     "ENFORCE_PUSH": "true",
                     "HAS_WIF_PROVIDER": "true",
                     "HAS_WIF_SA": "true",
+                    "HAS_WIF_INDEX_SA": "true",
                     "HAS_SPANNERCG_URL": "false",
                     "HAS_SPANNERCG_TOKEN": "false",
                     "HAS_STITCH_KEY": "true",
                     "HAS_STITCH_URL": "true",
                 },
                 0,
-                "enabled=true",
+                ("spannercg_index_enabled=true", "spannercg_status_enabled=true", "stitch_publish_enabled=true"),
                 (),
+                None,
             ),
         )
-        for label, extra_env, expected_rc, expected_enabled, expected_missing in cases:
+        for label, extra_env, expected_rc, expected_outputs, expected_missing, expected_annotation in cases:
             with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
                 gh_out = Path(tmp) / "github_output.txt"
                 gh_sum = Path(tmp) / "github_summary.md"
@@ -334,11 +391,14 @@ class StitchLoopSyncWorkflowTest(unittest.TestCase):
                 self.assertEqual(proc.returncode, expected_rc, proc.stdout + proc.stderr)
                 out_text = gh_out.read_text(encoding="utf-8")
                 sum_text = gh_sum.read_text(encoding="utf-8")
-                self.assertIn(expected_enabled, out_text)
+                for expected_output in expected_outputs:
+                    self.assertIn(expected_output, out_text)
                 for key in expected_missing:
                     self.assertIn(key, sum_text)
                 if expected_rc != 0:
                     self.assertIn("::error::", proc.stdout)
+                if expected_annotation is not None:
+                    self.assertIn(expected_annotation, proc.stdout)
 
 
 if __name__ == "__main__":

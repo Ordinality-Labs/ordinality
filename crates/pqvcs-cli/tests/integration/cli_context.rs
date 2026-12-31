@@ -10,7 +10,7 @@ use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
 /// Minimal strict RFC 8259 JSON value for validating `ord context --json`.
 #[derive(Debug, Clone, PartialEq)]
-enum JsonVal {
+pub(super) enum JsonVal {
     Null,
     Bool(bool),
     Num(i64),
@@ -20,53 +20,53 @@ enum JsonVal {
 }
 
 impl JsonVal {
-    fn as_obj(&self) -> Option<&BTreeMap<String, JsonVal>> {
+    pub(super) fn as_obj(&self) -> Option<&BTreeMap<String, JsonVal>> {
         match self {
             Self::Obj(m) => Some(m),
             _ => None,
         }
     }
 
-    fn as_arr(&self) -> Option<&[JsonVal]> {
+    pub(super) fn as_arr(&self) -> Option<&[JsonVal]> {
         match self {
             Self::Arr(a) => Some(a),
             _ => None,
         }
     }
 
-    fn as_str(&self) -> Option<&str> {
+    pub(super) fn as_str(&self) -> Option<&str> {
         match self {
             Self::Str(s) => Some(s.as_str()),
             _ => None,
         }
     }
 
-    fn as_i64(&self) -> Option<i64> {
+    pub(super) fn as_i64(&self) -> Option<i64> {
         match self {
             Self::Num(n) => Some(*n),
             _ => None,
         }
     }
 
-    fn as_bool(&self) -> Option<bool> {
+    pub(super) fn as_bool(&self) -> Option<bool> {
         match self {
             Self::Bool(b) => Some(*b),
             _ => None,
         }
     }
 
-    fn get(&self, key: &str) -> Option<&JsonVal> {
+    pub(super) fn get(&self, key: &str) -> Option<&JsonVal> {
         self.as_obj().and_then(|m| m.get(key))
     }
 }
 
-struct JsonParser<'a> {
+pub(super) struct JsonParser<'a> {
     bytes: &'a [u8],
     pos: usize,
 }
 
 impl<'a> JsonParser<'a> {
-    fn parse(input: &'a str) -> Result<JsonVal, String> {
+    pub(super) fn parse(input: &'a str) -> Result<JsonVal, String> {
         let mut p = Self {
             bytes: input.as_bytes(),
             pos: 0,
