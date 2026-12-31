@@ -26,12 +26,12 @@ use crate::json;
 use crate::repo::{LockMode, Repo};
 use crate::revset::{self, ResolvedRevision};
 use crate::wc::overlay::ScanOverlayStore;
-use crate::wc::scan::scan_revision_with_store_scoped;
 use pqvcs_cli_core::prefs::{
     resolve_diff_context, resolve_diff_layout, resolve_diff_side_by_side_overflow,
     resolve_diff_syntax, DiffLayoutMode, DiffSideBySideOverflowMode, DiffSyntaxMode,
     LayeredPreferences, PrefKey,
 };
+use pqvcs_cli_engine::wc::scan::scan_revision_with_store_scoped_from_view;
 
 /// Value for the `--syntax` flag on diff-rendering commands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,11 +160,37 @@ pub(crate) use pqvcs_cli_engine::commands::diff_core::{
     DEFAULT_SIDE_BY_SIDE_WIDTH,
 };
 
+/// Defers loading layered preferences until a flag, revset, or rendering mode
+/// actually reads a preference key.
+struct LazyPreferences<'a> {
+    ctx: &'a RunContext,
+    repo_dir: &'a std::path::Path,
+    loaded: Option<LayeredPreferences>,
+}
+
+impl<'a> LazyPreferences<'a> {
+    fn new(ctx: &'a RunContext, repo_dir: &'a std::path::Path) -> Self {
+        Self {
+            ctx,
+            repo_dir,
+            loaded: None,
+        }
+    }
+
+    fn get(&mut self) -> Result<&LayeredPreferences, CliError> {
+        if let Some(ref prefs) = self.loaded {
+            return Ok(prefs);
+        }
+        let loaded = self.ctx.layered_preferences(Some(self.repo_dir))?;
+        Ok(self.loaded.insert(loaded))
+    }
+}
+
 /// Shows unified diffs or file stats for the working copy or between revisions
 /// under a shared read lock.
 pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
-    let prefs = ctx.layered_preferences(Some(repo.dir()))?;
+    let mut prefs = LazyPreferences::new(ctx, repo.dir());
     let effective_tool = if ctx.is_json()
         || args.stat
         || args.name_only
@@ -175,15 +201,14 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     {
         None
     } else {
-        let pref_tool = prefs.configured_get(&PrefKey::DiffTool).map(|(v, _)| v);
-        let pref_cmd = prefs.configured_get(&PrefKey::DiffToolCmd).map(|(v, _)| v);
+        let loaded = prefs.get()?;
+        let pref_tool = loaded.configured_get(&PrefKey::DiffTool).map(|(v, _)| v);
+        let pref_cmd = loaded.configured_get(&PrefKey::DiffToolCmd).map(|(v, _)| v);
         difftool::resolve_effective_tool(args.tool.as_deref(), pref_tool, pref_cmd)
     };
     if let Some((ref tool, ref env_tmpl)) = effective_tool {
         difftool::validate_tool(tool, env_tmpl.as_deref())?;
     }
-    let context = resolve_diff_context(args.context, &prefs)?;
-    let syntax_mode = resolve_diff_syntax(args.syntax.map(SyntaxChoice::into_mode), &prefs)?;
     let explicit_layout = if args.side_by_side {
         Some(DiffLayoutMode::SideBySide)
     } else if args.unified {
@@ -191,20 +216,28 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     } else {
         None
     };
-    let layout_pref = resolve_diff_layout(explicit_layout, &prefs)?;
-    let overflow_pref =
-        resolve_diff_side_by_side_overflow(args.overflow.map(OverflowChoice::into_mode), &prefs)?;
-    if args.width.is_some() && layout_pref != DiffLayoutMode::SideBySide {
-        return Err(KernelError::InvalidParams(
-            "--width requires --side-by-side or diff.layout=side-by-side",
-        )
-        .into());
-    }
-    if args.overflow.is_some() && layout_pref != DiffLayoutMode::SideBySide {
-        return Err(KernelError::InvalidParams(
-            "--overflow requires --side-by-side or diff.layout=side-by-side",
-        )
-        .into());
+    let mut layout_pref = explicit_layout;
+    if args.width.is_some() || args.overflow.is_some() {
+        let resolved_layout = match layout_pref {
+            Some(mode) => mode,
+            None => {
+                let mode = resolve_diff_layout(None, prefs.get()?)?;
+                layout_pref = Some(mode);
+                mode
+            }
+        };
+        if args.width.is_some() && resolved_layout != DiffLayoutMode::SideBySide {
+            return Err(KernelError::InvalidParams(
+                "--width requires --side-by-side or diff.layout=side-by-side",
+            )
+            .into());
+        }
+        if args.overflow.is_some() && resolved_layout != DiffLayoutMode::SideBySide {
+            return Err(KernelError::InvalidParams(
+                "--overflow requires --side-by-side or diff.layout=side-by-side",
+            )
+            .into());
+        }
     }
 
     let idx = open_index_read_only(&repo)?;
@@ -216,14 +249,23 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     ))?;
     let persisted_view = View::decode(&overlay.get(view_id)?).map_err(KernelError::from)?;
 
-    let mut endpoints = resolve_endpoints(&repo, &overlay, &idx, &persisted_view, args, &prefs)?;
+    let mut endpoints =
+        resolve_endpoints(&repo, &overlay, &idx, &persisted_view, args, &mut prefs)?;
     if endpoints.from_is_wc || endpoints.to_is_wc {
         let path_scope: &[Vec<u8>] = if args.find_renames.is_none() && args.find_copies.is_none() {
             &include
         } else {
             &[]
         };
-        let scan = scan_revision_with_store_scoped(&repo, &idx, &[], path_scope, &overlay)?;
+        let scan = scan_revision_with_store_scoped_from_view(
+            &repo,
+            &idx,
+            view_id,
+            &persisted_view,
+            &[],
+            path_scope,
+            &overlay,
+        )?;
         if !ctx.is_json() {
             print_snapshot_warnings(ctx, &scan.report);
         }
@@ -268,6 +310,14 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
         DiffDetail::FullPatch
     };
     let include_patch = detail == DiffDetail::FullPatch;
+    let context = if include_patch {
+        match args.context {
+            Some(lines) => lines,
+            None => resolve_diff_context(None, prefs.get()?)?,
+        }
+    } else {
+        args.context.unwrap_or(3)
+    };
     let options = DiffOptions {
         context,
         detail,
@@ -397,6 +447,27 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 
     let render_mode = PatchRenderMode::from_context(ctx);
+    let (layout_pref, overflow_pref, syntax_mode) = if args.name_only || args.name_status {
+        (
+            DiffLayoutMode::Unified,
+            DiffSideBySideOverflowMode::Wrap,
+            DiffSyntaxMode::Auto,
+        )
+    } else {
+        let layout_pref = match layout_pref {
+            Some(mode) => mode,
+            None => resolve_diff_layout(None, prefs.get()?)?,
+        };
+        let overflow_pref = match args.overflow {
+            Some(choice) => choice.into_mode(),
+            None => resolve_diff_side_by_side_overflow(None, prefs.get()?)?,
+        };
+        let syntax_mode = match args.syntax {
+            Some(choice) => choice.into_mode(),
+            None => resolve_diff_syntax(None, prefs.get()?)?,
+        };
+        (layout_pref, overflow_pref, syntax_mode)
+    };
     let use_side_by_side = args.side_by_side
         || (layout_pref == DiffLayoutMode::SideBySide
             && !args.word_diff
@@ -504,7 +575,7 @@ fn resolve_endpoints(
     idx: &crate::ops::OpIndex,
     view: &View,
     args: &DiffArgs,
-    prefs: &LayeredPreferences,
+    prefs: &mut LazyPreferences<'_>,
 ) -> Result<ResolvedEndpoints, CliError> {
     if let Some(rev_expr) = &args.revision {
         let to: ResolvedRevision = revset::resolve_with_metadata_with_prefs(
@@ -513,7 +584,7 @@ fn resolve_endpoints(
             idx,
             Some(view),
             rev_expr,
-            prefs,
+            prefs.get()?,
         )?;
         let to_change = load_change(store, &to.id)?;
         let from_id = to_change.parents.first().cloned();
@@ -545,7 +616,7 @@ fn resolve_endpoints(
                 idx,
                 Some(view),
                 expr,
-                prefs,
+                prefs.get()?,
             )?;
             (resolved.id, resolved.targets_working_copy)
         }
@@ -559,7 +630,7 @@ fn resolve_endpoints(
                 idx,
                 Some(view),
                 expr,
-                prefs,
+                prefs.get()?,
             )?;
             (resolved.id, resolved.targets_working_copy)
         }
@@ -573,181 +644,4 @@ fn resolve_endpoints(
     })
 }
 
-impl clap::ValueEnum for SyntaxChoice {
-    fn value_variants<'a>() -> &'a [Self] {
-        &[Self::Auto, Self::Always, Self::Never]
-    }
-
-    fn to_possible_value(&self) -> Option<clap::builder::PossibleValue> {
-        Some(match self {
-            Self::Auto => clap::builder::PossibleValue::new("auto")
-                .help("Highlight syntax automatically when terminal color is active"),
-            Self::Always => clap::builder::PossibleValue::new("always")
-                .help("Highlight syntax whenever ANSI styling is active"),
-            Self::Never => clap::builder::PossibleValue::new("never")
-                .help("Disable syntax highlighting even when terminal color is active"),
-        })
-    }
-}
-
-impl clap::ValueEnum for OverflowChoice {
-    fn value_variants<'a>() -> &'a [Self] {
-        &[Self::Wrap, Self::Truncate]
-    }
-
-    fn to_possible_value(&self) -> Option<clap::builder::PossibleValue> {
-        Some(match self {
-            Self::Wrap => clap::builder::PossibleValue::new("wrap")
-                .help("Wrap long lines across aligned continuation rows"),
-            Self::Truncate => clap::builder::PossibleValue::new("truncate")
-                .help("Clip long lines at the pane edge with a visible overflow marker"),
-        })
-    }
-}
-
-impl clap::Args for DiffWhitespaceArgs {
-    fn augment_args(cmd: clap::Command) -> clap::Command {
-        let mut cmd = cmd;
-        cmd = cmd.arg(
-            pqvcs_cli_runtime::cli_args::flag("ignore_all_space")
-                .short('w')
-                .long("ignore-all-space")
-                .help("Ignore all whitespace when comparing lines"),
-        );
-        cmd = cmd.arg(
-            pqvcs_cli_runtime::cli_args::flag("ignore_space_change")
-                .short('b')
-                .long("ignore-space-change")
-                .help("Ignore changes in the amount of whitespace"),
-        );
-        cmd = cmd.arg(
-            pqvcs_cli_runtime::cli_args::flag("ignore_blank_lines")
-                .long("ignore-blank-lines")
-                .help("Ignore changes whose lines are all blank"),
-        );
-        cmd
-    }
-
-    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
-        Self::augment_args(cmd)
-    }
-}
-
-impl clap::FromArgMatches for DiffWhitespaceArgs {
-    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
-        Self::from_arg_matches_mut(&mut matches.clone())
-    }
-
-    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
-        Ok(Self {
-            ignore_all_space: pqvcs_cli_runtime::cli_args::take_flag(matches, "ignore_all_space"),
-            ignore_space_change: pqvcs_cli_runtime::cli_args::take_flag(
-                matches,
-                "ignore_space_change",
-            ),
-            ignore_blank_lines: pqvcs_cli_runtime::cli_args::take_flag(
-                matches,
-                "ignore_blank_lines",
-            ),
-        })
-    }
-
-    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
-        *self = Self::from_arg_matches(matches)?;
-        Ok(())
-    }
-}
-
-impl clap::Args for DiffArgs {
-    fn augment_args(cmd: clap::Command) -> clap::Command {
-        let mut cmd = cmd;
-        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::string("revision").short('r').long("revision").value_name("REV").conflicts_with_all(["from", "to"]).help("Show changes introduced by a single revision (compared against its first parent)"));
-        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::string("from").long("from").value_name("REV").help("Starting revision for a comparison (defaults to `@-`, or empty tree if `@` has no parent)"));
-        cmd = cmd.arg(
-            pqvcs_cli_runtime::cli_args::string("to")
-                .long("to")
-                .value_name("REV")
-                .help("Ending revision for a comparison (defaults to `@`)"),
-        );
-        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::usize_arg("context").short('U').long("context").value_name("N").help("Number of unchanged context lines around each unified diff hunk (defaults to `diff.context` or 3)"));
-        cmd = cmd.arg(
-            pqvcs_cli_runtime::cli_args::flag("stat")
-                .long("stat")
-                .conflicts_with_all(["name_only", "name_status"])
-                .help("Show per-file change kinds and line counts instead of unified hunks"),
-        );
-        cmd = cmd.arg(
-            pqvcs_cli_runtime::cli_args::flag("name_only")
-                .long("name-only")
-                .conflicts_with_all(["stat", "name_status", "word_diff", "tool"])
-                .help("Show only the paths of changed files instead of unified hunks"),
-        );
-        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("name_status").long("name-status").conflicts_with_all(["stat", "name_only", "word_diff", "tool"]).help("Show changed file paths with their status codes (A/M/D/R/C) instead of unified hunks"));
-        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("word_diff").long("word-diff").conflicts_with_all(["stat", "name_only", "name_status"]).help("Show inline word-level diffs (`[-removed-]{+added+}`) instead of whole-line hunks"));
-        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::value_enum::<SyntaxChoice>("syntax").long("syntax").value_name("MODE").help("Control built-in syntax highlighting on terminal diffs (`auto`, `always`, or `never`; defaults to `diff.syntax` or `auto`)"));
-        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("side_by_side").short('y').long("side-by-side").conflicts_with_all(["unified", "stat", "name_only", "name_status", "word_diff", "tool"]).help("Show changes in a built-in two-column side-by-side layout (falls back to unified below 60 columns)"));
-        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("unified").long("unified").conflicts_with_all(["side_by_side", "stat", "name_only", "name_status", "word_diff", "tool"]).help("Show changes in single-column unified layout (overrides `diff.layout=side-by-side`)"));
-        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::usize_arg("width").long("width").value_name("COLS").conflicts_with_all(["unified", "stat", "name_only", "name_status", "word_diff", "tool"]).help("Target terminal width in columns for side-by-side output (defaults to `COLUMNS`, terminal width, or 80)"));
-        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::value_enum::<OverflowChoice>("overflow").long("overflow").value_name("MODE").conflicts_with_all(["unified", "stat", "name_only", "name_status", "word_diff", "tool"]).help("Control how long lines overflow side-by-side panes (`wrap` or `truncate`; defaults to `diff.side_by_side_overflow` or `wrap`)"));
-        cmd = cmd.arg(
-            clap::Arg::new("find_renames")
-                .value_parser(clap::builder::RangedU64ValueParser::<u8>::new().range(0..=100))
-                .short('M')
-                .long("find-renames")
-                .value_name("PERCENT")
-                .num_args(0..=1)
-                .default_missing_value("50")
-                .help("Detect renamed files (optional similarity percentage 0..=100, default 50)"),
-        );
-        cmd = cmd.arg(clap::Arg::new("find_copies").value_parser(clap::builder::RangedU64ValueParser::<u8>::new().range(0..=100)).short('c').long("find-copies").value_name("PERCENT").num_args(0..=1).default_missing_value("50").help("Detect copied files as well as renames (optional similarity percentage 0..=100, default 50)"));
-        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::string("tool").long("tool").value_name("TOOL").conflicts_with_all(["stat", "name_only", "name_status", "json", "word_diff"]).help("Launch an external 2-way diff tool (`vimdiff`, `meld`, `kdiff3`, `code`, `smerge`, `opendiff`, `custom`, or `env`)"));
-        cmd = <DiffWhitespaceArgs as clap::Args>::augment_args(cmd);
-        cmd = cmd.arg(
-            pqvcs_cli_runtime::cli_args::paths("paths")
-                .num_args(0..)
-                .value_name("PATH")
-                .help("Limit diff output to these file or directory paths"),
-        );
-        cmd
-    }
-
-    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
-        Self::augment_args(cmd)
-    }
-}
-
-impl clap::FromArgMatches for DiffArgs {
-    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
-        Self::from_arg_matches_mut(&mut matches.clone())
-    }
-
-    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
-        Ok(Self {
-            revision: pqvcs_cli_runtime::cli_args::take_opt(matches, "revision")?,
-            from: pqvcs_cli_runtime::cli_args::take_opt(matches, "from")?,
-            to: pqvcs_cli_runtime::cli_args::take_opt(matches, "to")?,
-            context: pqvcs_cli_runtime::cli_args::take_opt(matches, "context")?,
-            stat: pqvcs_cli_runtime::cli_args::take_flag(matches, "stat"),
-            name_only: pqvcs_cli_runtime::cli_args::take_flag(matches, "name_only"),
-            name_status: pqvcs_cli_runtime::cli_args::take_flag(matches, "name_status"),
-            word_diff: pqvcs_cli_runtime::cli_args::take_flag(matches, "word_diff"),
-            syntax: pqvcs_cli_runtime::cli_args::take_opt(matches, "syntax")?,
-            side_by_side: pqvcs_cli_runtime::cli_args::take_flag(matches, "side_by_side"),
-            unified: pqvcs_cli_runtime::cli_args::take_flag(matches, "unified"),
-            width: pqvcs_cli_runtime::cli_args::take_opt(matches, "width")?,
-            overflow: pqvcs_cli_runtime::cli_args::take_opt(matches, "overflow")?,
-            find_renames: pqvcs_cli_runtime::cli_args::take_opt(matches, "find_renames")?,
-            find_copies: pqvcs_cli_runtime::cli_args::take_opt(matches, "find_copies")?,
-            tool: pqvcs_cli_runtime::cli_args::take_opt(matches, "tool")?,
-            whitespace: <DiffWhitespaceArgs as clap::FromArgMatches>::from_arg_matches_mut(
-                matches,
-            )?,
-            paths: pqvcs_cli_runtime::cli_args::take_vec(matches, "paths")?,
-        })
-    }
-
-    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
-        *self = Self::from_arg_matches(matches)?;
-        Ok(())
-    }
-}
+mod cli_args;
