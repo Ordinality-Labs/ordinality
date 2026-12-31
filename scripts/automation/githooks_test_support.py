@@ -186,7 +186,7 @@ def copy_hook_support_into(
     for relative in (
         ".githooks/pre-commit",
         ".githooks/pre-push",
-        "scripts/ci-scope.sh",
+        "scripts/ci-scope.sh", "scripts/ci_scope_lock_diff.py",
         "scripts/ci_scope_workflow_diff.py", "scripts/ci_scope_workflow_subjob.py",
         "scripts/cargo-env.sh",
         "scripts/staged_rustfmt.py",

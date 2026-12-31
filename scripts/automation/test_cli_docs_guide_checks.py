@@ -152,6 +152,99 @@ class CliDocsGuideChecksTests(unittest.TestCase):
             self.assertTrue(any("`ord agent close`" in e for e in lock_errs), lock_errs)
             self.assertTrue(any("`ord agent review`" in e for e in lock_errs), lock_errs)
 
+    def test_sidecar_readme_links_and_release_archive_prefixes_parity(self) -> None:
+        from scripts import check_cli_docs_coverage as cov
+        from scripts import cli_docs_guide_checks as gc
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for rel in (
+                "sidecars/ord-tui",
+                "sidecars/ord-mcp",
+                "sidecars/sentry-telemetry",
+                "docs",
+                ".github/workflows",
+            ):
+                (root / rel).mkdir(parents=True)
+            for sc in ("ord-tui", "ord-mcp", "sentry-telemetry"):
+                (root / "sidecars" / sc / "README.md").write_text(f"# {sc}\n", encoding="utf-8")
+
+            main_rs = root / "main.rs"
+            main_rs.write_text("enum Command {\n    Init,\n}\n", encoding="utf-8")
+            guide = root / "guide.md"
+            guide.write_text("# Guide\n\n### `ord init`\n", encoding="utf-8")
+            (root / ".github/workflows/release.yml").write_text(
+                'tar -czf "dist/ord-${TAG}-${TARGET}.tar.gz" ord\n'
+                'tar -czf "dist/pqvcs-sign-${TAG}-${TARGET}.tar.gz" pqvcs-sign\n'
+                'tar -czf "dist/pqvcs-sign-offline-${TAG}-${TARGET}.tar.gz" pqvcs-sign\n'
+                'tar -czf "dist/ord-tui-${TAG}-${TARGET}.tar.gz" ord-tui\n'
+                'tar -czf "dist/ord-mcp-${TAG}-${TARGET}.tar.gz" ord-mcp\n',
+                encoding="utf-8",
+            )
+            (root / ".github/workflows/preview-release.yml").write_text(
+                'tar -czf "dist/ord-${TAG}-${TARGET}.tar.gz" ord\n'
+                'tar -czf "dist/pqvcs-sign-${TAG}-${TARGET}.tar.gz" pqvcs-sign\n'
+                'tar -czf "dist/ord-tui-${TAG}-${TARGET}.tar.gz" ord-tui\n'
+                'tar -czf "dist/ord-mcp-${TAG}-${TARGET}.tar.gz" ord-mcp\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                gc.extract_shipped_release_archive_prefixes((root / ".github/workflows/release.yml").read_text(encoding="utf-8")),
+                {"ord", "pqvcs-sign", "ord-tui", "ord-mcp"},
+            )
+
+            good_readme = (
+                "# Readme\n\n"
+                "Publishes `ord-<tag>-<target>`, `pqvcs-sign-<tag>-<target>`, "
+                "`ord-tui-<tag>-<target>`, and `ord-mcp-<tag>-<target>`.\n\n"
+                "## Command reference\n\nThe `ord` CLI ships 1 local commands.\n\n"
+                "| Command | Description |\n| --- | --- |\n| `ord init` | Init. |\n\n"
+                "- [Guide](guide.md)\n"
+                "- [TUI](sidecars/ord-tui/README.md)\n"
+                "- [MCP](sidecars/ord-mcp/README.md)\n"
+                "- [Sentry](sidecars/sentry-telemetry/README.md)\n"
+            )
+            good_docs_readme = (
+                "# Docs\n\n1 visible `ord` commands.\n\n"
+                "- [TUI](../sidecars/ord-tui/README.md)\n"
+                "- [MCP](../sidecars/ord-mcp/README.md)\n"
+                "- [Sentry](../sidecars/sentry-telemetry/README.md)\n"
+            )
+            good_docs_index = (
+                "# Index\n\n1 visible `ord` commands.\n\n"
+                "- [TUI](https://github.com/Ordinality-Labs/ordinality/blob/main/sidecars/ord-tui/README.md)\n"
+                "- [MCP](https://github.com/Ordinality-Labs/ordinality/blob/main/sidecars/ord-mcp/README.md)\n"
+                "- [Sentry](https://github.com/Ordinality-Labs/ordinality/blob/main/sidecars/sentry-telemetry/README.md)\n"
+            )
+            readme = root / "README.md"
+            docs_readme = root / "docs" / "README.md"
+            docs_index = root / "docs" / "index.md"
+            readme.write_text(good_readme, encoding="utf-8")
+            docs_readme.write_text(good_docs_readme, encoding="utf-8")
+            docs_index.write_text(good_docs_index, encoding="utf-8")
+
+            res = cov.check_coverage_details(
+                main_rs=main_rs, guides=(guide,), readme=readme, root=root,
+                docs_readme=docs_readme, docs_index=docs_index, include_onramp_and_actions=False,
+            )
+            self.assertEqual(res.errors, [], res.errors)
+
+            # Removing sidecars/ord-mcp/README.md from each doc and archive prefix from README must fail.
+            readme.write_text(
+                good_readme.replace("sidecars/ord-mcp/README.md", "sidecars/other/README.md").replace("ord-mcp-<tag>-<target>", ""),
+                encoding="utf-8",
+            )
+            docs_readme.write_text(good_docs_readme.replace("sidecars/ord-mcp/README.md", "sidecars/other/README.md"), encoding="utf-8")
+            docs_index.write_text(good_docs_index.replace("sidecars/ord-mcp/README.md", "sidecars/other/README.md"), encoding="utf-8")
+            bad_res = cov.check_coverage_details(
+                main_rs=main_rs, guides=(guide,), readme=readme, root=root,
+                docs_readme=docs_readme, docs_index=docs_index, include_onramp_and_actions=False,
+            )
+            self.assertTrue(any("sidecars/ord-mcp/README.md" in e and "README.md" in e for e in bad_res.errors), bad_res.errors)
+            self.assertTrue(any("sidecars/ord-mcp/README.md" in e and "docs/README.md" in e for e in bad_res.errors), bad_res.errors)
+            self.assertTrue(any("sidecars/ord-mcp/README.md" in e and "docs/index.md" in e for e in bad_res.errors), bad_res.errors)
+            self.assertTrue(any("ord-mcp-<tag>-<target>" in e for e in bad_res.errors), bad_res.errors)
+
     def test_reverse_primary_flag_parity_for_apply_verify_and_key_import(self) -> None:
         for cmd in ("apply", "verify", "key import"):
             self.assertIn(cmd, drift.REVERSE_FLAG_PARITY_COMMANDS)
