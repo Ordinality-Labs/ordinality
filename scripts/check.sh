@@ -959,7 +959,7 @@ if [[ -n "$ci_static" ]]; then
         export ORD_PYTHON_IMPORTS_RC_PATH="$static_tmp/python_imports.rc"
         bg_pool_pids=()
         trap bg_pool_cleanup EXIT INT TERM
-        bg_pool_launch "$worker_b_jobs" "$static_tmp/visibility_ratchet" "$python" scripts/check-visibility-ratchet.py
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/visibility_ratchet" "$python" scripts/check-visibility-ratchet.py --check-slack
         if [[ "$ci_static_scope_linux_rust" != "false" ]]; then bg_pool_launch "$worker_b_jobs" "$static_tmp/check_fmt_tests" run_after_bg_step "$static_tmp/metadata.rc" "$$" "$python" -m unittest scripts/test_check_fmt.py; fi
         bg_pool_launch "$worker_b_jobs" "$static_tmp/static_guard_tests" "$python" -m unittest scripts/test_check_python_imports.py scripts/test_check_wildcard_reexports.py scripts/test_check_feature_parity.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/python_imports" "$python" scripts/check-python-imports.py --receipt-path "$static_python_imports_receipt"
@@ -1491,7 +1491,7 @@ local_static_jobs="$(bg_job_limit)"
     bg_pool_pids=()
     trap bg_pool_cleanup EXIT INT TERM
     if [[ -z "$compile_only" ]]; then
-        bg_pool_launch "$local_static_jobs" "$local_static_tmp/visibility_ratchet" "$python" scripts/check-visibility-ratchet.py
+        bg_pool_launch "$local_static_jobs" "$local_static_tmp/visibility_ratchet" "$python" scripts/check-visibility-ratchet.py --check-slack
         bg_pool_launch "$local_static_jobs" "$local_static_tmp/deny" run_cargo_deny "$local_static_metadata_json"
         bg_pool_launch "$local_static_jobs" "$local_static_tmp/fmt" "$python" scripts/check_fmt.py --metadata-path "$local_static_metadata_json" --verify-parity --parity-receipt "$local_static_fmt_receipt"
     fi

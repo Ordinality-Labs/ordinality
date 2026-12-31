@@ -183,7 +183,7 @@ pub fn is_windows_reserved_device(segment: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{fold, is_hfs_repository_alias, is_repository_alias, is_windows_reserved_device};
 
     #[test]
     fn fold_matches_history_and_portable_vectors() {

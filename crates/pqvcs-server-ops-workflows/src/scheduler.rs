@@ -83,7 +83,7 @@ impl ScheduledTask {
 }
 
 /// Default maximum number of pending logical tasks.
-pub const DEFAULT_MAX_PENDING_TASKS: usize = 1024;
+pub(crate) const DEFAULT_MAX_PENDING_TASKS: usize = 1024;
 
 /// Bounded capacity of a logical scheduler.
 ///
