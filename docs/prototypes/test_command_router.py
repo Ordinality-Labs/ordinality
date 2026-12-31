@@ -47,10 +47,15 @@ def run_verification() -> None:
             assert "is-reverted" not in (page.locator(".dag-node[data-id='#4091']").get_attribute("class") or "")
             wait_for_live_text(page, "#ord-live-alert", "missing value")
 
-            # Explicit ord undo --run 8f2a while #4092 is selected resolves to #4091 (not #4092)
+            # Explicit ord undo --run 8f2a while #4092 is selected prompts for confirmation, and --yes resolves to #4091 (not #4092)
             page.locator(".dag-node[data-id='#4092']").click()
             assert page.locator("#wc-head-label").text_content() == "HEAD: #4092"
             page.locator("#command-palette-input").fill("ord undo --run 8f2a")
+            page.locator("#command-run-btn").click()
+            assert page.locator("#cmd-status-code").text_content() == "exit 0"
+            assert "--yes" in (page.locator("#command-output-pre").text_content() or "")
+            assert "is-reverted" not in (page.locator(".dag-node[data-id='#4091']").get_attribute("class") or "")
+            page.locator("#command-palette-input").fill("ord undo --run 8f2a --yes")
             page.locator("#command-run-btn").click()
             assert page.locator("#cmd-status-code").text_content() == "exit 0"
             assert "Reverted Agent Run #8f2a (#4091)" in (page.locator("#command-output-pre").text_content() or "")
@@ -73,7 +78,78 @@ def run_verification() -> None:
 
             assert not page_errors, f"Page errors: {page_errors}"
             assert not console_errors, f"Console errors: {console_errors}"
+            page.close()
+
+            _verify_workbench_cli_flags_hunk_sparse_and_proof_args(browser, port)
             browser.close()
+
+
+def _verify_workbench_cli_flags_hunk_sparse_and_proof_args(browser: object, port: int) -> None:
+    page = browser.new_page(viewport={"width": 1280, "height": 900})  # type: ignore[attr-defined]
+    page_errors: list[str] = []
+    console_errors: list[str] = []
+    page.on("pageerror", lambda err: page_errors.append(str(err)))
+    page.on(
+        "console",
+        lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+    )
+
+    page.goto(f"http://127.0.0.1:{port}/index.html#working-copy", wait_until="load")
+
+    # 1. Working Copy proof verify verb button carries active bundle + trust anchors
+    proof_btn = page.locator(".ord-verb-btn[data-ord-cmd^='ord proof verify ']")
+    assert proof_btn.get_attribute("data-ord-cmd") == (
+        "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers"
+    )
+    page.locator("#repo-selector").select_option("my-team/core-sdk@main")
+    assert proof_btn.get_attribute("data-ord-cmd") == (
+        "ord proof verify .ord/proofs/pcc_2203c9e1.ocp --trust-anchors .ord/signers"
+    )
+    page.locator("#repo-selector").select_option("my-team/app-repo@main")
+
+    # 2. Sparse controls emit public `ord git sparse` commands
+    page.locator("#sparse-edit-toggle").click()
+    page.locator("#sparse-list-btn").click()
+    page.locator("#toggle-cli-btn").click()
+    cli_entries = page.locator("#cli-log-entries").text_content() or ""
+    assert "ord git sparse list" in cli_entries
+
+    # 3. CLI drawer rejects `ord log --actor` and `--node`, accepts `--author`
+    page.locator("#cli-command-input").fill("ord log --actor agent")
+    page.locator("#cli-run-btn").click()
+    actor_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+    assert "error: unknown flag `--actor`" in actor_out
+    assert "--author" in actor_out
+
+    page.locator("#cli-command-input").fill("ord log --node 4091")
+    page.locator("#cli-run-btn").click()
+    node_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+    assert "error: unknown flag `--node`" in node_out
+
+    page.locator("#cli-command-input").fill("ord log --author agent")
+    page.locator("#cli-run-btn").click()
+    author_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+    assert "error: unknown flag" not in author_out
+
+    # 4. Conflict resolver emits `--hunk <N>` on `--take` and no `--hunk`/comment on `--mark-resolved`
+    page.locator("#close-cli-btn").click()
+    page.locator('button.nav-tab[data-view="conflict-resolver"]').click()
+    page.locator('#hunk-actions button[data-choice="ours"]').click()
+    page.locator('#hunk-actions button[data-choice="both"]').click()
+    page.locator("#toggle-cli-btn").click()
+    cmds = [
+        (page.locator("#cli-log-entries .cli-entry .cli-entry-cmd").nth(i).text_content() or "").strip()
+        for i in range(page.locator("#cli-log-entries .cli-entry .cli-entry-cmd").count())
+    ]
+    assert any("ord resolve --take ours --hunk 1 " in c and "#" not in c for c in cmds), cmds
+    assert any(
+        "ord resolve --mark-resolved " in c and "--hunk" not in c and "#" not in c
+        for c in cmds
+    ), cmds
+
+    assert not page_errors, f"Page errors: {page_errors}"
+    assert not console_errors, f"Console errors: {console_errors}"
+    page.close()
 
 
 if __name__ == "__main__":
