@@ -102,6 +102,14 @@
           '".';
         return { output: notFoundMsg, exitCode: 1, announcement: notFoundMsg, isError: true };
       }
+      var cliBuilders = window.OrdCliBuilders;
+      var isRunUndo = Boolean(undoParsed && undoParsed.targetKind === 'run');
+      var undoCmdStr = (parsed && (parsed.normalizedCmd || parsed.cleaned)) || '';
+      var undoCheck = isRunUndo && cliBuilders ? cliBuilders.evaluateUndoRunInvocation(undoCmdStr) : null;
+      if (undoCheck && !undoCheck.ok) {
+        var needsYesMsg = 'REFUSED (EXIT 1): ' + undoCheck.code + ' — ' + undoCheck.message;
+        return { output: needsYesMsg, exitCode: 1, announcement: needsYesMsg, isError: true };
+      }
       syncSharedRevisionContext(targetOp.id, {});
       var isUndoTarget = undoCfg ? targetOp.id === undoCfg.targetRevId : targetOp.id === '4091';
       if (isUndoTarget) {
@@ -128,6 +136,17 @@
           preserved +
           ' preserved.';
         return { output: dryMsg, exitCode: 0, announcement: dryMsg, isError: false };
+      }
+      if (undoCheck && undoCheck.requiresConfirmation) {
+        renderActionLog();
+        var confirmPromptMsg =
+          'Confirmation required for #' +
+          targetOp.id +
+          ' (' +
+          targetOp.opId +
+          '): ' +
+          undoCheck.message;
+        return { output: confirmPromptMsg, exitCode: 0, announcement: confirmPromptMsg, isError: false };
       }
       targetOp.reverted = true;
       if (isUndoTarget) {
@@ -304,8 +323,23 @@
             return b.bundleId === bundleId;
           }) ||
           state.data.proofBundles[0];
+        var proofBuilders = window.OrdCliBuilders;
+        var proofCmdStr = (parsed && (parsed.normalizedCmd || parsed.cleaned)) || '';
+        var precondition = proofBuilders ? proofBuilders.validateProofVerifyInvocation(proofCmdStr, bundle) : null;
         var proofOut = 'repo: ' + repoLabel + ' | ACCEPTED (EXIT 0) | 0 network calls';
         var proofExitCode = 0;
+        if (precondition && !precondition.ok) {
+          var prePrefix = bundle ? 'repo: ' + repoLabel + ' | ' + bundle.bundleId + ' (' + bundle.changeId + '): ' : 'repo: ' + repoLabel + ' | ';
+          proofOut =
+            prePrefix +
+            'REFUSED (EXIT 1) | ' +
+            precondition.code +
+            ' (' +
+            precondition.field +
+            ') | ' +
+            precondition.hint;
+          return { output: proofOut, exitCode: 1, announcement: proofOut, isError: true };
+        }
         if (bundle) {
           var verification = evaluateProofBundle(bundle);
           state.proofVerifications[bundle.bundleId] = verification;
@@ -540,12 +574,10 @@
           return state.activeView || 'working-copy';
         }),
         getHelpContext: bind(function () {
+          var firstBundle = state.data.proofBundles && state.data.proofBundles[0];
           return {
-            proofPath:
-              (state.data.proofBundles &&
-                state.data.proofBundles[0] &&
-                state.data.proofBundles[0].filePath) ||
-              '.ord/proofs/pcc_8f2a9c41.ocp',
+            proofBundle: firstBundle || null,
+            proofPath: (firstBundle && firstBundle.filePath) || '.ord/proofs/pcc_8f2a9c41.ocp',
             repoName: (state.data.repo && state.data.repo.name) || 'my-team/app-repo'
           };
         })

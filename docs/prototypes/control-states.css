@@ -36,7 +36,7 @@
   .receipt-row-btn, .hunk-nav-btn, .header-toggle-btn, .drift-toggle-btn, .patch-shelf-toggle,
   .patch-shelf-name-btn, .wc-branches-toggle, .hiw-detail-toggle, .hosted-client-toggle,
   .proof-sync-banner-link, .more-views-summary, .blame-rev-btn, .deny-rule-btn, .meta-value-btn,
-  .json-field-btn, .snippet .copy, .export-csv-btn, .run-cmd-btn, .sandbox-btn, .sandbox-btn.primary,
+  .json-field-btn, .copy, .export-csv-btn, .run-cmd-btn, .sandbox-btn, .sandbox-btn.primary,
   .sandbox-btn.outline, .hero-dry-run-btn, .proof-toggle, .commands button, .switch button,
   .system-picker button
 ):hover:not(:disabled):not([aria-disabled="true"]) {
@@ -55,7 +55,7 @@
 
 .btn:focus-visible,
 .btn.outline:focus-visible,
-.snippet .copy:focus-visible,
+.copy:focus-visible,
 .sandbox-btn.primary:focus-visible,
 .sandbox-btn.outline:focus-visible,
 .commands button:focus-visible,
@@ -92,7 +92,7 @@
   .receipt-row-btn, .hunk-nav-btn, .header-toggle-btn, .drift-toggle-btn, .patch-shelf-toggle,
   .patch-shelf-name-btn, .wc-branches-toggle, .hiw-detail-toggle, .hosted-client-toggle,
   .proof-sync-banner-link, .more-views-summary, .blame-rev-btn, .deny-rule-btn, .meta-value-btn,
-  .json-field-btn, .snippet .copy, .export-csv-btn, .run-cmd-btn, .sandbox-btn, .sandbox-btn.outline,
+  .json-field-btn, .copy, .export-csv-btn, .run-cmd-btn, .sandbox-btn, .sandbox-btn.outline,
   .hero-dry-run-btn, .proof-toggle, .commands button, .switch button, .system-picker button
 ):active:not(:disabled):not([aria-disabled="true"]) {
   background-color: var(--control-active-bg);
@@ -121,7 +121,7 @@
   .receipt-row-btn, .hunk-nav-btn, .header-toggle-btn, .drift-toggle-btn, .patch-shelf-toggle,
   .patch-shelf-name-btn, .wc-branches-toggle, .hiw-detail-toggle, .hosted-client-toggle,
   .proof-sync-banner-link, .more-views-summary, .blame-rev-btn, .deny-rule-btn, .meta-value-btn,
-  .json-field-btn, .snippet .copy, .export-csv-btn, .run-cmd-btn, .sandbox-btn, .sandbox-btn.primary,
+  .json-field-btn, .copy, .export-csv-btn, .run-cmd-btn, .sandbox-btn, .sandbox-btn.primary,
   .sandbox-btn.outline, .hero-dry-run-btn, .proof-toggle, .commands button, .switch button,
   .system-picker button
 ):is([aria-pressed="true"], [aria-selected="true"], [aria-current="page"], .is-active):not(:disabled):not([aria-disabled="true"]) {
@@ -313,7 +313,7 @@
   .receipt-row-btn, .hunk-nav-btn, .header-toggle-btn, .drift-toggle-btn, .patch-shelf-toggle,
   .patch-shelf-name-btn, .wc-branches-toggle, .hiw-detail-toggle, .hosted-client-toggle,
   .proof-sync-banner-link, .more-views-summary, .blame-rev-btn, .deny-rule-btn, .meta-value-btn,
-  .json-field-btn, .snippet .copy, .export-csv-btn, .run-cmd-btn, .sandbox-btn, .sandbox-btn.primary,
+  .json-field-btn, .copy, .export-csv-btn, .run-cmd-btn, .sandbox-btn, .sandbox-btn.primary,
   .sandbox-btn.outline, .hero-dry-run-btn, .proof-toggle, .commands button, .switch button,
   .system-picker button,
   .nav-tab, .inspector-tab, .bridge-diff-tab, .log-path-tab, .ord-tab-btn, .qs-tab,
