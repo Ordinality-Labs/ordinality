@@ -59,6 +59,12 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "CLAUDE.md": ("test_agent_navigation_hygiene",),
     ".entire/stream-guide.md": ("test_agent_navigation_hygiene",),
     ".entire/agent-guide.md": ("test_agent_navigation_hygiene",),
+    ".github/workflows/cancel-closed-pr-runs.yml": (
+        "test_cancel_closed_pr_runs",
+        "test_check_action_pins",
+        "test_workflow_concurrency",
+        "test_workflow_permissions",
+    ),
     ".github/workflows/gitleaks.yml": ("test_required_checks", "test_workflow_concurrency"),
     ".github/workflows/privacy-guard.yml": ("test_required_checks", "test_workflow_concurrency"),
     ".github/workflows/ruleset-drift.yml": (
@@ -214,6 +220,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".github/codeql/codeql-config.yml": ("test_ci_scope_workflows",),
     ".github/workflows/check.yml": (
         "test_aws_lc_prefix",
+        "test_cancel_closed_pr_runs",
         "test_check_archive_bin_allowlist",
         "test_ci_scope_action_cold",
         "test_ci_scope_push_doctest",
