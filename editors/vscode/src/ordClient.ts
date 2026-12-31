@@ -695,21 +695,11 @@ export class OrdClient {
     options?: { stat?: boolean } & CallJsonOptions,
     callOptions?: CallJsonOptions
   ): Promise<ShowData> {
-    const args = ["show"];
-    if (options?.stat) {
-      args.push("--stat");
-    }
-    args.push("--", revision);
-    const mergedCallOptions: CallJsonOptions | undefined =
-      options?.signal !== undefined ||
-      options?.timeoutMs !== undefined ||
-      callOptions !== undefined
-        ? {
-            signal: options?.signal ?? callOptions?.signal,
-            timeoutMs: options?.timeoutMs ?? callOptions?.timeoutMs,
-          }
-        : undefined;
-    return this.callJson<ShowData>(args, mergedCallOptions);
+    const args = options?.stat ? ["show", "--stat", "--", revision] : ["show", "--", revision];
+    const signal = options?.signal ?? callOptions?.signal;
+    const timeoutMs = options?.timeoutMs ?? callOptions?.timeoutMs;
+    const merged = signal !== undefined || timeoutMs !== undefined ? { signal, timeoutMs } : callOptions;
+    return this.callJson<ShowData>(args, merged);
   }
 
   public opLog(limit = 50): Promise<OpLogData> {

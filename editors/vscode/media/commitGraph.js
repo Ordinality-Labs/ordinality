@@ -206,26 +206,16 @@
   }
 
   function syncFilterFromHost(filter, repoChanged) {
-    if (!filter || typeof filter !== "object") {
-      return;
-    }
-    const nextSearch =
-      typeof filter.searchText === "string" ? filter.searchText : "";
-    const nextRef =
-      typeof filter.selectedRef === "string" ? filter.selectedRef : "";
+    if (!filter || typeof filter !== "object") return;
+    const nextSearch = typeof filter.searchText === "string" ? filter.searchText : "";
+    const nextRef = typeof filter.selectedRef === "string" ? filter.selectedRef : "";
     const nextConflicts = Boolean(filter.conflictsOnly);
-
     state.searchText = nextSearch;
     state.selectedRef = nextRef;
     state.conflictsOnly = nextConflicts;
-
-    const keepActiveSearchInput =
-      !repoChanged &&
-      document.activeElement === elSearch &&
-      elSearch.value.trim() === nextSearch;
-    if (!keepActiveSearchInput && elSearch.value !== nextSearch) {
-      elSearch.value = nextSearch;
-    }
+    const keepActiveSearch =
+      !repoChanged && document.activeElement === elSearch && elSearch.value.trim() === nextSearch;
+    if (!keepActiveSearch && elSearch.value !== nextSearch) elSearch.value = nextSearch;
     elConflicts.checked = nextConflicts;
   }
 
@@ -402,12 +392,10 @@
       const errorBox = document.createElement("div");
       errorBox.className = "detail-files-error";
       errorBox.setAttribute("role", "alert");
-
       const errorText = document.createElement("div");
       errorText.className = "detail-files-error-message";
       errorText.textContent = state.selectedFilesError;
       errorBox.appendChild(errorText);
-
       const retryBtn = document.createElement("button");
       retryBtn.type = "button";
       retryBtn.className = "toolbar-btn detail-files-retry-btn";
@@ -417,10 +405,7 @@
         state.selectedFromRev = null;
         state.selectedFilesError = null;
         renderDetailPanel();
-        vscode.postMessage({
-          type: "inspectFiles",
-          revision: rev.revision,
-        });
+        vscode.postMessage({ type: "inspectFiles", revision: rev.revision });
       });
       errorBox.appendChild(retryBtn);
       elDetailFiles.appendChild(errorBox);
