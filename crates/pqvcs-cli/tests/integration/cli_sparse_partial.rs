@@ -556,3 +556,205 @@ fn monorepo_lfs_submodule_parity_and_opt_in_auto_sync() {
         );
     }
 }
+
+#[test]
+fn deferred_promisor_shared_oid_attributes_and_read_only_inspection() {
+    let ord = OrdHarness::shared("promisor-shared-oid-attrs");
+    fs::write(
+        ord.dir().join(".gitconfig"),
+        "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[core]\n\tautocrlf = false\n\teol = lf\n",
+    )
+    .unwrap();
+    let scratch = ord.work().parent().unwrap().to_path_buf();
+    let bare = scratch.join("shared-upstream.git");
+    let seed = scratch.join("shared-seed");
+    fs::create_dir_all(&bare).unwrap();
+    fs::create_dir_all(&seed).unwrap();
+
+    run_git(
+        &bare,
+        &["init", "--bare", "--quiet", "--template=", "-b", "main"],
+    );
+    disable_git_maintenance_at(&bare);
+    run_git(&bare, &["config", "uploadpack.allowFilter", "true"]);
+    run_git(&bare, &["config", "uploadpack.allowAnySHA1InWant", "true"]);
+
+    run_git(&seed, &["init", "--quiet", "--template=", "-b", "main"]);
+    disable_git_maintenance_at(&seed);
+    run_git(&seed, &["config", "core.autocrlf", "false"]);
+    run_git(&seed, &["config", "core.eol", "lf"]);
+    run_git(&seed, &["config", "user.name", "Test"]);
+    run_git(&seed, &["config", "user.email", "test@example.com"]);
+
+    fs::write(
+        seed.join(".gitattributes"),
+        b"*.crlf text eol=crlf\n*.lf text eol=lf\n",
+    )
+    .unwrap();
+    fs::write(seed.join("README.md"), b"root\n").unwrap();
+    fs::create_dir_all(seed.join("dir-a")).unwrap();
+    fs::create_dir_all(seed.join("dir-b")).unwrap();
+    fs::write(seed.join("dir-a/file.crlf"), b"line1\nline2\n").unwrap();
+    fs::write(seed.join("dir-a/file.lf"), b"line1\nline2\n").unwrap();
+    fs::write(seed.join("dir-b/shared.crlf"), b"line1\nline2\n").unwrap();
+    fs::write(seed.join("dir-b/shared.lf"), b"line1\nline2\n").unwrap();
+
+    #[cfg(unix)]
+    {
+        fs::write(seed.join("dir-a/shared-file.crlf"), b"target-a\n").unwrap();
+        std::os::unix::fs::symlink("target-a\n", seed.join("dir-a/shared-link.crlf")).unwrap();
+    }
+
+    run_git(&seed, &["add", "."]);
+    run_git(&seed, &["commit", "-q", "-m", "commit 1"]);
+
+    // Second commit updates dir-b files with identical Git blob OIDs so `ord diff`
+    // and `ord blame` exercise both before/after trees and per-path .gitattributes.
+    fs::write(seed.join("dir-b/shared.crlf"), b"line1\nline2\nline3\n").unwrap();
+    fs::write(seed.join("dir-b/shared.lf"), b"line1\nline2\nline3\n").unwrap();
+    run_git(&seed, &["add", "dir-b"]);
+    run_git(&seed, &["commit", "-q", "-m", "commit 2"]);
+
+    run_git(&seed, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    run_git(&seed, &["push", "-q", "-u", "origin", "main"]);
+
+    let dest = scratch.join("shared-cloned");
+    let remote_url = format!("file://{}", bare.display());
+    ok_ord_in_process(
+        &ord,
+        &[
+            "clone",
+            "--filter=blob:none",
+            "--sparse",
+            "--single-branch",
+            &remote_url,
+            dest.to_str().unwrap(),
+        ],
+    );
+    disable_git_maintenance_at(&dest);
+
+    // Verify dir-b/shared.crlf and dir-b/shared.lf share the same Git blob OID and start missing.
+    let shared_oid_c2 = git_stdout(&dest, &["rev-parse", "HEAD:dir-b/shared.crlf"]);
+    assert_eq!(
+        git_stdout(&dest, &["rev-parse", "HEAD:dir-b/shared.lf"]),
+        shared_oid_c2
+    );
+    assert!(git_missing_oids(&dest).contains(&shared_oid_c2));
+
+    // Read-only `ord file show` must apply in-repo .gitattributes per path.
+    let show_crlf = ok_ord_in_process(
+        &ord,
+        &[
+            "-C",
+            dest.to_str().unwrap(),
+            "file",
+            "show",
+            "dir-b/shared.crlf",
+        ],
+    );
+    assert_eq!(show_crlf.stdout, b"line1\r\nline2\r\nline3\r\n");
+
+    let show_lf = ok_ord_in_process(
+        &ord,
+        &[
+            "-C",
+            dest.to_str().unwrap(),
+            "file",
+            "show",
+            "dir-b/shared.lf",
+        ],
+    );
+    assert_eq!(show_lf.stdout, b"line1\nline2\nline3\n");
+
+    // Read-only `ord diff` between commit 1 and commit 2 across BOTH shared-OID
+    // files in a single invocation must smudge each path according to its own
+    // .gitattributes rule without OID-keying collision.
+    let diff_both = ok_ord_in_process(&ord, &["-C", dest.to_str().unwrap(), "diff", "-r", "@-"]);
+    let crlf_section_start = diff_both
+        .stdout
+        .windows(b"dir-b/shared.crlf".len())
+        .position(|w| w == b"dir-b/shared.crlf")
+        .expect("diff should include dir-b/shared.crlf");
+    let lf_section_start = diff_both
+        .stdout
+        .windows(b"dir-b/shared.lf".len())
+        .position(|w| w == b"dir-b/shared.lf")
+        .expect("diff should include dir-b/shared.lf");
+    assert!(
+        crlf_section_start < lf_section_start,
+        "expected deterministic path ordering in diff output"
+    );
+    let crlf_section = diff_both
+        .stdout
+        .get(crlf_section_start..lf_section_start)
+        .expect("crlf diff section");
+    let lf_section = diff_both
+        .stdout
+        .get(lf_section_start..)
+        .expect("lf diff section");
+    assert!(
+        crlf_section
+            .windows(b"+line3\r\n".len())
+            .any(|w| w == b"+line3\r\n"),
+        "expected CRLF added line in diff for .crlf, got: {:?}",
+        String::from_utf8_lossy(crlf_section)
+    );
+    assert!(
+        lf_section
+            .windows(b"+line3\n".len())
+            .any(|w| w == b"+line3\n")
+            && !lf_section
+                .windows(b"+line3\r\n".len())
+                .any(|w| w == b"+line3\r\n"),
+        "expected LF added line in diff for .lf, got: {:?}",
+        String::from_utf8_lossy(lf_section)
+    );
+
+    // Read-only `ord blame` hydrates deferred history against each revision's tree.
+    let blame_crlf = ok_ord_in_process(
+        &ord,
+        &["-C", dest.to_str().unwrap(), "blame", "dir-b/shared.crlf"],
+    );
+    let blame_text = stdout(&blame_crlf);
+    assert!(
+        blame_text.contains("line1") && blame_text.contains("line3"),
+        "expected blame output for deferred file, got: {blame_text}"
+    );
+
+    // Materialize `dir-a` via `ord git sparse add dir-a` and verify per-path
+    // smudging and symlink vs regular-file coexistence.
+    ok_ord_in_process(
+        &ord,
+        &[
+            "-C",
+            dest.to_str().unwrap(),
+            "git",
+            "sparse",
+            "add",
+            "dir-a",
+        ],
+    );
+    assert_eq!(
+        fs::read(dest.join("dir-a/file.crlf")).unwrap(),
+        b"line1\r\nline2\r\n"
+    );
+    assert_eq!(
+        fs::read(dest.join("dir-a/file.lf")).unwrap(),
+        b"line1\nline2\n"
+    );
+    #[cfg(unix)]
+    {
+        assert_eq!(
+            fs::read(dest.join("dir-a/shared-file.crlf")).unwrap(),
+            b"target-a\r\n"
+        );
+        let link_meta = fs::symlink_metadata(dest.join("dir-a/shared-link.crlf")).unwrap();
+        assert!(link_meta.file_type().is_symlink());
+        assert_eq!(
+            fs::read_link(dest.join("dir-a/shared-link.crlf")).unwrap(),
+            Path::new("target-a\n")
+        );
+    }
+    assert!(!dest.join("dir-b/shared.crlf").exists());
+    ok_ord_in_process(&ord, &["-C", dest.to_str().unwrap(), "verify"]);
+}
