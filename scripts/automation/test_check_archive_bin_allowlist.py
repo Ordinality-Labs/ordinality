@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 import tempfile
@@ -204,7 +205,7 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
         self.assertNotIn("load_ci_archive_target_args", check_sh)
         self.assertIn("scripts/check-archive-bin-allowlist.py", check_sh)
         self.assertIn(
-            'cargo nextest archive --archive-file "$archive_file" --zstd-level 6 --locked --workspace "${ci_archive_exclude_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}',
+            'cargo nextest archive --archive-file "$archive_file" --zstd-level "$nextest_zstd_level" --locked --workspace "${ci_archive_exclude_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}',
             check_sh,
         )
 
@@ -213,20 +214,73 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
         self.assertNotIn('$archiveTargetArgs = @("--lib", "--tests")', check_ps1)
         self.assertIn("scripts/check-archive-bin-allowlist.py", check_ps1)
         self.assertIn(
-            'Invoke-NextestArchive "cargo nextest archive" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + @("--workspace") + $ciArchiveExcludeArgs + $archiveTargetArgs + $featureArgs)',
+            'Invoke-NextestArchive "cargo nextest archive" (@("--archive-file", $ArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + @("--workspace") + $ciArchiveExcludeArgs + $archiveTargetArgs + $featureArgs)',
             check_ps1,
         )
         self.assertIn(
-            'Invoke-NextestArchive "cargo nextest archive (Windows PR core crates)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $prCorePackages + $prCoreTargetArgs + $featureArgs)',
+            'Invoke-NextestArchive "cargo nextest archive (Windows PR core crates)" (@("--archive-file", $ArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + $prCorePackages + $prCoreTargetArgs + $featureArgs)',
             check_ps1,
         )
 
         workflow = CHECK_WORKFLOW.read_text(encoding="utf-8")
         self.assertIn(
-            'cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level 6 --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"',
+            'cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level "${ORD_NEXTEST_ZSTD_LEVEL:-1}" --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"',
             workflow,
         )
         self.assertIn('scripts/check-archive-bin-allowlist.py --print-bins "${macos_pkgs[@]}"', workflow)
+
+    def test_print_crate_deps_and_verify_shard_manifest_fail_closed(self) -> None:
+        deps_res = self._run_guard(ROOT, "--print-crate-deps")
+        self.assertEqual(deps_res.returncode, 0, deps_res.stderr)
+        deps = json.loads(deps_res.stdout)
+        self.assertIsInstance(deps, dict)
+        # pqvcs-cli invokes ord and test_git_shim shims transitively.
+        self.assertIn("ord", deps.get("pqvcs-cli", []))
+        self.assertIn("fake_git", deps.get("pqvcs-cli", []))
+        self.assertIn("pqvcs-sign", deps.get("pqvcs-sign", []))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ok_manifest = Path(tmp) / "ok.json"
+            ok_manifest.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "shards": {
+                            "1": {
+                                "packages": ["pqvcs-cli"],
+                                "packaged_bins": deps["pqvcs-cli"],
+                            },
+                            "2": {
+                                "packages": ["pqvcs-sign"],
+                                "packaged_bins": sorted(set(deps["pqvcs-sign"]) | {"ord"}),
+                                "extra_bins": ["ord"],
+                            },
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            ok_res = self._run_guard(ROOT, "--verify-shard-manifest", str(ok_manifest))
+            self.assertEqual(ok_res.returncode, 0, ok_res.stderr)
+
+            bad_manifest = Path(tmp) / "bad.json"
+            bad_manifest.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "shards": {
+                            "1": {
+                                "packages": ["pqvcs-cli"],
+                                "packaged_bins": ["ord"],
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            bad_res = self._run_guard(ROOT, "--verify-shard-manifest", str(bad_manifest))
+            self.assertEqual(bad_res.returncode, 1)
+            self.assertIn("is missing required binary", bad_res.stderr)
 
 
 if __name__ == "__main__":
