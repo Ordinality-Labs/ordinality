@@ -929,26 +929,8 @@ body {
     justify-content: flex-start;
   }
 
-  .cli-drawer {
-    height: auto;
-    max-height: min(60vh, 360px);
-  }
-
-  .cli-quick-chips {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-  }
-
-  .cli-chip-btn {
-    flex-shrink: 0;
-    white-space: nowrap;
-  }
-
   .cli-drawer-head,
-  .cli-filter-bar,
-  .cli-quick-chips,
-  .cli-drawer-body,
-  .cli-command-form {
+  .cli-drawer-body {
     padding-left: var(--space-2-5);
     padding-right: var(--space-2-5);
   }

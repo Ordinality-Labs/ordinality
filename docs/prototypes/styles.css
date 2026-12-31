@@ -2169,8 +2169,6 @@ textarea.hunk-card-editor:focus-visible {
   background: var(--panel);
   border-top: 1px solid var(--border-strong);
   height: 280px;
-  max-height: 60vh;
-  overflow: hidden;
   flex-direction: column;
 }
 
@@ -2186,7 +2184,6 @@ textarea.hunk-card-editor:focus-visible {
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
-  flex-shrink: 0;
 }
 
 .cli-drawer-head-actions {
@@ -2202,7 +2199,6 @@ textarea.hunk-card-editor:focus-visible {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  flex-shrink: 0;
 }
 
 .cli-filter-input {
@@ -2230,7 +2226,6 @@ textarea.hunk-card-editor:focus-visible {
   align-items: center;
   flex-wrap: wrap;
   gap: var(--space-1-5);
-  flex-shrink: 0;
 }
 
 .cli-chip-btn {
@@ -2251,7 +2246,7 @@ textarea.hunk-card-editor:focus-visible {
 }
 
 .cli-drawer-body {
-  flex: 1 1 auto;
+  flex: 1;
   min-height: 0;
   overflow-y: auto;
   padding: var(--space-2) var(--space-4);
@@ -2321,7 +2316,6 @@ textarea.hunk-card-editor:focus-visible {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  flex-shrink: 0;
 }
 
 .cli-prompt {
