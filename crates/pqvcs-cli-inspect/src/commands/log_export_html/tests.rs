@@ -695,6 +695,57 @@ fn html_embeds_files_children_lineage_highlighting_and_shortcut_guide() {
 }
 
 #[test]
+fn html_renders_svg_export_button_serializer_and_print_rules() {
+    // Empty state omits .controls and therefore omits #export-svg.
+    let empty_html = render_html(&[]);
+    assert!(
+        !empty_html.contains("id=\"export-svg\""),
+        "empty state must not render #export-svg"
+    );
+
+    let html = render_html(&rich_nodes());
+    assert!(
+        html.contains(
+            "<button id=\"export-svg\" type=\"button\" title=\"Download standalone SVG\" aria-label=\"Download standalone SVG\">SVG</button>"
+        ),
+        "toolbar must include #export-svg button"
+    );
+
+    // Standalone SVG serialization restores viewBox/dimensions, strips interactive transform,
+    // embeds resolved theme colors and background rect, downloads mode-aware filename, and announces status.
+    assert!(html.contains("exportSvgBtn = $('export-svg')"));
+    assert!(html.contains(
+        "if (exportSvgBtn) exportSvgBtn.addEventListener('click', exportStandaloneSvg);"
+    ));
+    assert!(html.contains("function buildStandaloneSvgCss("));
+    assert!(html.contains("function exportStandaloneSvg()"));
+    assert!(html.contains("clone.setAttribute('xmlns', svgNs);"));
+    assert!(html.contains("clone.setAttribute('viewBox', '0 0 ' + naturalW + ' ' + naturalH);"));
+    assert!(html.contains("if (clonedCanvas) clonedCanvas.removeAttribute('transform');"));
+    assert!(html.contains("window.getComputedStyle(document.documentElement)"));
+    assert!(html.contains(".node-focus-ring{fill:none;stroke:none}"));
+    assert!(html.contains("bgRect.setAttribute('fill', tok('--bg'));"));
+    assert!(html.contains("new XMLSerializer().serializeToString(clone)"));
+    assert!(html.contains("image/svg+xml;charset=utf-8"));
+    assert!(html.contains("ordinality-evolog-dag.svg"));
+    assert!(html.contains("ordinality-dag.svg"));
+    assert!(html.contains("URL.revokeObjectURL(url)"));
+    assert!(html.contains("announceStatus('Downloaded ' + filename);"));
+
+    // @media print rules unclip viewport/workspace and hide interactive chrome cleanly.
+    let print_idx = html
+        .find("@media print {")
+        .expect("stylesheet must include @media print block");
+    let print_css = &html[print_idx..];
+    assert!(print_css.contains("html, body { height: auto; overflow: visible; }"));
+    assert!(print_css.contains(".workspace { display: block; grid-template-columns: 1fr; height: auto; min-height: 0; overflow: visible; }"));
+    assert!(print_css.contains(".viewport, #dag-svg { height: auto; overflow: visible; }"));
+    assert!(print_css.contains(
+        ".controls, .legend, .shortcut-guide, .cli-actions, .conflict-chip { display: none; }"
+    ));
+}
+
+#[test]
 fn html_clips_svg_card_text_docks_legend_and_emits_resizable_splitter() {
     let mut nodes = rich_nodes();
     if let Some(first) = nodes.first_mut() {

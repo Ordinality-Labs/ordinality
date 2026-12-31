@@ -9,24 +9,16 @@ use std::path::Path;
 use pqvcs_server_qualification::evidence_gate::FreezeTree;
 use pqvcs_server_qualification::verifier_admission_checkpoint::{
     evaluate_verifier_admission_checkpoint, CheckpointCaseEvidence, CrossPlatformComparison,
-    EvidencePlatform, MutantEvidence, PositiveEvidence, VerifierAdmissionPacket,
-    VerifierAdmissionVerification,
+    MutantEvidence, PositiveEvidence, VerifierAdmissionPacket, VerifierAdmissionVerification,
 };
 use serde_json::Value;
 
 use crate::json_util::{
-    array, boolean, count, count_u64, object, parse_freeze, read_json_file, require_keys, shape,
-    text,
+    array, boolean, count, count_u64, object, parse_freeze, parse_host_platform, read_json_file,
+    require_keys, shape, text,
 };
 use crate::AdapterError;
 
-fn parse_platform(value: &Value, path: &str) -> Result<EvidencePlatform, AdapterError> {
-    match text(value, path, "platform")? {
-        "linux" => Ok(EvidencePlatform::Linux),
-        "windows" => Ok(EvidencePlatform::Windows),
-        other => Err(shape(path, format!("unsupported platform {other}"))),
-    }
-}
 fn parse_positive<'a>(value: &'a Value, path: &str) -> Result<PositiveEvidence<'a>, AdapterError> {
     require_keys(
         value,
@@ -41,7 +33,7 @@ fn parse_positive<'a>(value: &'a Value, path: &str) -> Result<PositiveEvidence<'
     )?;
     Ok(PositiveEvidence {
         selector: text(value, path, "selector")?,
-        platform: parse_platform(value, path)?,
+        platform: parse_host_platform(value, path)?,
         comparison: text(value, path, "comparison")?,
         assertions: count(value, path, "assertions")?,
         artifact_sha256: text(value, path, "artifact_sha256")?,
@@ -68,7 +60,7 @@ fn parse_mutant<'a>(value: &'a Value, path: &str) -> Result<MutantEvidence<'a>, 
     Ok(MutantEvidence {
         mutant_id: text(value, path, "mutant_id")?,
         selector: text(value, path, "selector")?,
-        platform: parse_platform(value, path)?,
+        platform: parse_host_platform(value, path)?,
         detected: boolean(value, path, "detected")?,
         expected_error: text(value, path, "expected_error")?,
         actual_error: text(value, path, "actual_error")?,

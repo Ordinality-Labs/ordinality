@@ -14,10 +14,7 @@ use std::path::{Path, PathBuf};
 use pqvcs_kernel::artifact::{ArtifactDigest, Claims, SignatureFile};
 use pqvcs_kernel::crypto::{KeyId, KeyPair, Profile};
 use pqvcs_kernel::hash::HashAlgorithm;
-use pqvcs_kernel::json::{
-    parse_with_options, DuplicateKeyPolicy, JsonValue, LeadingZeroPolicy, NumberMode, ParseOptions,
-    SurrogatePolicy,
-};
+use pqvcs_kernel::json::JsonValue;
 use pqvcs_kernel::merkle::leaf_hash;
 use pqvcs_sign::tlog::{render_tlog_proof_json, tlog_checkpoint_payload, tlog_leaf_payload};
 use pqvcs_sign::{
@@ -31,6 +28,7 @@ use crate::backend_https_helpers::{
     write_private_key, AwsLcP256Key,
 };
 use crate::common::Tool;
+use crate::schema_validator::{parse_json, validate_against_schema};
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -276,183 +274,6 @@ fn live_sidecar_payload_encoders_match_golden_vectors() {
     );
 }
 
-fn is_lower_hex(s: &str) -> bool {
-    s.bytes()
-        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-fn is_hex(s: &str) -> bool {
-    s.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
-fn matches_schema_pattern(pattern: &str, value: &str) -> bool {
-    match pattern {
-        "^(sha384:[0-9a-f]{96}|sha512:[0-9a-f]{128})$" => {
-            if let Some(rest) = value.strip_prefix("sha384:") {
-                rest.len() == 96 && is_lower_hex(rest)
-            } else if let Some(rest) = value.strip_prefix("sha512:") {
-                rest.len() == 128 && is_lower_hex(rest)
-            } else {
-                false
-            }
-        }
-        "^([0-9a-fA-F]{96}|[0-9a-fA-F]{128})$" => {
-            (value.len() == 96 || value.len() == 128) && is_hex(value)
-        }
-        "^[0-9a-fA-F]{64}$" => value.len() == 64 && is_hex(value),
-        "^([0-9a-fA-F]{64}|04[0-9a-fA-F]{128})$" => {
-            (value.len() == 64 && is_hex(value))
-                || (value.len() == 130 && value.starts_with("04") && is_hex(value))
-        }
-        "^[0-9a-fA-F]{96}$" => value.len() == 96 && is_hex(value),
-        "^[0-9a-fA-F]+$" => !value.is_empty() && is_hex(value),
-        "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$" => {
-            let parts: Vec<&str> = value.split('.').collect();
-            parts.len() == 3
-                && parts.iter().all(|p| {
-                    !p.is_empty()
-                        && p.bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-                })
-        }
-        "^[A-Za-z0-9+/=\\r\\n\\t ]+$" => {
-            !value.is_empty()
-                && value.bytes().all(|b| {
-                    b.is_ascii_alphanumeric()
-                        || matches!(b, b'+' | b'/' | b'=' | b'\r' | b'\n' | b'\t' | b' ')
-                })
-        }
-        other => panic!("unsupported JSON Schema pattern in format_doc.rs validator: {other}"),
-    }
-}
-
-fn parse_json(input: &str) -> Result<JsonValue, String> {
-    parse_with_options(
-        input,
-        ParseOptions {
-            max_depth: 32,
-            duplicate_keys: DuplicateKeyPolicy::Overwrite,
-            surrogates: SurrogatePolicy::Reject,
-            leading_zeros: LeadingZeroPolicy::Allow,
-            numbers: NumberMode::IntU64OrI64,
-        },
-    )
-    .map_err(|err| err.to_string())
-}
-
-fn json_type_name(val: &JsonValue) -> &'static str {
-    match val {
-        JsonValue::Null => "null",
-        JsonValue::Bool(_) => "boolean",
-        JsonValue::U64(_) | JsonValue::I64(_) => "integer",
-        JsonValue::RawNumber(_) => "number",
-        JsonValue::String(_) => "string",
-        JsonValue::Array(_) => "array",
-        JsonValue::Object(_) => "object",
-    }
-}
-
-fn validate_against_schema(
-    instance: &JsonValue,
-    schema: &JsonValue,
-    path: &str,
-) -> Result<(), String> {
-    let schema_obj = schema
-        .as_object()
-        .ok_or_else(|| format!("{path}: schema node must be an object"))?;
-
-    if let Some(expected_type) = schema_obj.get("type") {
-        let actual_type = json_type_name(instance);
-        let type_ok = match expected_type {
-            JsonValue::String(t) => t == actual_type,
-            JsonValue::Array(ts) => ts.iter().any(|t| t.as_str() == Some(actual_type)),
-            _ => return Err(format!("{path}: invalid schema 'type'")),
-        };
-        if !type_ok {
-            return Err(format!(
-                "{path}: expected type {expected_type:?}, got {actual_type}"
-            ));
-        }
-    }
-
-    if let Some(c) = schema_obj.get("const")
-        && instance != c
-    {
-        return Err(format!("{path}: expected const {c:?}, got {instance:?}"));
-    }
-
-    if let Some(JsonValue::Array(variants)) = schema_obj.get("enum")
-        && !variants.iter().any(|v| v == instance)
-    {
-        return Err(format!(
-            "{path}: value {instance:?} not in enum {variants:?}"
-        ));
-    }
-
-    match instance {
-        JsonValue::String(s) => {
-            if let Some(min_len) = schema_obj.get("minLength").and_then(JsonValue::as_u64)
-                && (s.chars().count() as u64) < min_len
-            {
-                return Err(format!("{path}: string shorter than minLength {min_len}"));
-            }
-            if let Some(pattern) = schema_obj.get("pattern").and_then(JsonValue::as_str)
-                && !matches_schema_pattern(pattern, s)
-            {
-                return Err(format!(
-                    "{path}: string '{s}' does not match pattern '{pattern}'"
-                ));
-            }
-        }
-        JsonValue::U64(n) => {
-            if let Some(min) = schema_obj.get("minimum").and_then(JsonValue::as_u64)
-                && *n < min
-            {
-                return Err(format!("{path}: integer {n} < minimum {min}"));
-            }
-        }
-        JsonValue::I64(n) => {
-            if let Some(min) = schema_obj.get("minimum").and_then(JsonValue::as_u64)
-                && (*n < 0 || (*n as u64) < min)
-            {
-                return Err(format!("{path}: integer {n} < minimum {min}"));
-            }
-        }
-        JsonValue::Array(items) => {
-            if let Some(item_schema) = schema_obj.get("items") {
-                for (i, item) in items.iter().enumerate() {
-                    validate_against_schema(item, item_schema, &format!("{path}[{i}]"))?;
-                }
-            }
-        }
-        JsonValue::Object(map) => {
-            if let Some(JsonValue::Array(reqs)) = schema_obj.get("required") {
-                for req in reqs {
-                    let key = req.as_str().expect("required entries must be strings");
-                    if !map.contains_key(key) {
-                        return Err(format!("{path}: missing required key '{key}'"));
-                    }
-                }
-            }
-            let props = schema_obj.get("properties").and_then(JsonValue::as_object);
-            let disallow_extra = matches!(
-                schema_obj.get("additionalProperties"),
-                Some(JsonValue::Bool(false))
-            );
-            for (k, v) in map {
-                if let Some(prop_schema) = props.and_then(|p| p.get(k)) {
-                    validate_against_schema(v, prop_schema, &format!("{path}.{k}"))?;
-                } else if disallow_extra {
-                    return Err(format!("{path}: unexpected additional property '{k}'"));
-                }
-            }
-        }
-        JsonValue::Null | JsonValue::Bool(_) | JsonValue::RawNumber(_) => {}
-    }
-
-    Ok(())
-}
-
 fn load_onramp_schema(filename: &str) -> JsonValue {
     let path = repo_root().join("docs/onramp/schemas").join(filename);
     let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
@@ -465,6 +286,8 @@ fn live_sidecar_outputs_validate_against_published_json_schemas() {
     let rekor_schema = load_onramp_schema("rekor-proof-v1.schema.json");
     let oidc_schema = load_onramp_schema("oidc-attestation-v1.schema.json");
     let rev_schema = load_onramp_schema("revocation-v1.schema.json");
+    let bundle_schema = load_onramp_schema("bundle-v1.schema.json");
+    let dsse_schema = load_onramp_schema("dsse-envelope-v1.schema.json");
 
     // 1. Live ordinality.tlog-proof.v1 output
     let artifact_signer = KeyPair::generate(Profile::Default).unwrap();
@@ -630,7 +453,62 @@ fn live_sidecar_outputs_validate_against_published_json_schemas() {
     validate_against_schema(&rev_val, &rev_schema, "$")
         .expect("live revocation.v1 manifest must match revocation-v1.schema.json");
 
-    // 4. Negative checks: schema validator rejects malformed sidecars
+    // 3b. Live ordinality.bundle.v1 output from `sign --bundle`
+    let bundle_artifact = tool.dir().join("bundle-release.bin");
+    fs::write(&bundle_artifact, b"bundle-schema-validation-payload").unwrap();
+    let out = tool.run([
+        "sign",
+        "--bundle",
+        "--key-file",
+        eph_path.to_str().unwrap(),
+        "--oidc-attestation",
+        att_with_ts.to_str().unwrap(),
+        "--revocation-file",
+        rev_manifest.to_str().unwrap(),
+        "--timestamp-token",
+        tsr_path.to_str().unwrap(),
+        bundle_artifact.to_str().unwrap(),
+    ]);
+    assert!(
+        out.status.success(),
+        "sign --bundle failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let sig_bundle_path = tool.dir().join("bundle-release.bin.pqbundle");
+    let sig_bundle_val = parse_json(&fs::read_to_string(&sig_bundle_path).unwrap()).unwrap();
+    validate_against_schema(&sig_bundle_val, &bundle_schema, "$")
+        .expect("live sign --bundle output must match bundle-v1.schema.json");
+
+    // 3c. Live ordinality.bundle.v1 + DSSE envelope output from `attest`
+    let dsse_bundle_path = tool.dir().join("bundle-release.bin.intoto.pqbundle");
+    let out = tool.run([
+        "attest",
+        "--key-file",
+        eph_path.to_str().unwrap(),
+        "--oidc-attestation",
+        att_with_ts.to_str().unwrap(),
+        "--revocation-file",
+        rev_manifest.to_str().unwrap(),
+        "--timestamp-token",
+        tsr_path.to_str().unwrap(),
+        bundle_artifact.to_str().unwrap(),
+    ]);
+    assert!(
+        out.status.success(),
+        "attest failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let dsse_bundle_val = parse_json(&fs::read_to_string(&dsse_bundle_path).unwrap()).unwrap();
+    validate_against_schema(&dsse_bundle_val, &bundle_schema, "$")
+        .expect("live attest .intoto.pqbundle must match bundle-v1.schema.json");
+    let dsse_env_val = dsse_bundle_val
+        .as_object()
+        .and_then(|o| o.get("dsse_envelope"))
+        .expect("attest bundle must contain dsse_envelope");
+    validate_against_schema(dsse_env_val, &dsse_schema, "$")
+        .expect("live attest dsse_envelope must match dsse-envelope-v1.schema.json");
+
+    // 4. Negative checks: schema validator rejects malformed sidecars and bundles
     let bad_schema = parse_json(r#"{"schema":"ordinality.tlog-proof.v99"}"#).unwrap();
     assert!(validate_against_schema(&bad_schema, &tlog_schema, "$").is_err());
     let extra_prop =
@@ -641,6 +519,16 @@ fn live_sidecar_outputs_validate_against_published_json_schemas() {
     )
     .unwrap();
     assert!(validate_against_schema(&missing_rekor_pk, &rekor_schema, "$").is_err());
+    let bundle_both = parse_json(
+        r#"{"schema":"ordinality.bundle.v1","media_type":"application/vnd.ordinality.bundle.v1+json","kind":"signature","signature_b64":"AAAA","dsse_envelope":{"payloadType":"application/vnd.in-toto+json","payload":"e30=","signatures":[{"keyid":"000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000","algorithm":"ML-DSA-87","publicKey":"ab","sig":"AAAA"}]},"verification_material":{}}"#,
+    )
+    .unwrap();
+    assert!(validate_against_schema(&bundle_both, &bundle_schema, "$").is_err());
+    let dsse_empty_sigs = parse_json(
+        r#"{"payloadType":"application/vnd.in-toto+json","payload":"e30=","signatures":[]}"#,
+    )
+    .unwrap();
+    assert!(validate_against_schema(&dsse_empty_sigs, &dsse_schema, "$").is_err());
 }
 
 #[cfg(feature = "https-transport")]

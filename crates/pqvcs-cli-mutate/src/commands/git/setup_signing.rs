@@ -1,12 +1,15 @@
 //! `ord git setup-signing`: configure forge-compatible SSH (or dual SSH + `.pqsig`)
 //! Git commit/tag signing backed by `pqvcs-sign`.
 
-use std::fs::{self, OpenOptions};
+use std::ffi::OsStr;
+use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use clap::{Args, ValueEnum};
+use pqvcs_cli_core::executable::resolve_executable;
+use pqvcs_cli_core::helpers::strip_windows_verbatim_prefix;
+use pqvcs_cli_git::git::binary::Git;
 use pqvcs_kernel::crypto::jws::{random_bytes, Ed25519SigningKey};
 
 use crate::commands::RunContext;
@@ -162,22 +165,73 @@ fn encode_openssh_ed25519_private_key(
     Ok(format!("{OPENSSH_KEY_BEGIN}\n{body}\n{OPENSSH_KEY_END}\n"))
 }
 
-fn detect_pqvcs_sign_program(explicit: Option<&Path>) -> PathBuf {
+#[cfg(any(windows, test))]
+fn resolve_actual_file_name(path: &Path) -> PathBuf {
+    let Some(target_name) = path.file_name() else {
+        return path.to_path_buf();
+    };
+    let Some(parent) = path.parent() else {
+        return path.to_path_buf();
+    };
+    let search_dir = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    let Ok(entries) = fs::read_dir(search_dir) else {
+        return path.to_path_buf();
+    };
+    let target_str = target_name.to_string_lossy();
+    let mut case_insensitive_match = None;
+    for entry in entries.flatten() {
+        let candidate = entry.file_name();
+        if candidate == target_name {
+            return path.to_path_buf();
+        }
+        if case_insensitive_match.is_none()
+            && candidate
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&target_str)
+        {
+            case_insensitive_match = Some(candidate);
+        }
+    }
+    match case_insensitive_match {
+        Some(actual_name) if parent.as_os_str().is_empty() => PathBuf::from(actual_name),
+        Some(actual_name) => parent.join(actual_name),
+        None => path.to_path_buf(),
+    }
+}
+
+fn finalize_resolved_program(path: &Path) -> PathBuf {
+    let stripped = strip_windows_verbatim_prefix(path);
+    #[cfg(windows)]
+    {
+        resolve_actual_file_name(&stripped)
+    }
+    #[cfg(not(windows))]
+    {
+        stripped.into_owned()
+    }
+}
+
+fn detect_pqvcs_sign_program(explicit: Option<&Path>, cwd: &Path) -> PathBuf {
     if let Some(p) = explicit {
-        return p.to_path_buf();
+        return match resolve_executable(p.as_os_str(), Some(cwd)) {
+            Some(resolved) => finalize_resolved_program(&resolved),
+            None => strip_windows_verbatim_prefix(p).into_owned(),
+        };
     }
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
-        let bin_name = if cfg!(windows) {
-            "pqvcs-sign.exe"
-        } else {
-            "pqvcs-sign"
-        };
-        let sibling = dir.join(bin_name);
-        if sibling.is_file() {
-            return sibling;
+        let sibling = dir.join("pqvcs-sign");
+        if let Some(resolved) = resolve_executable(sibling.as_os_str(), None) {
+            return finalize_resolved_program(&resolved);
         }
+    }
+    if let Some(resolved) = resolve_executable(OsStr::new("pqvcs-sign"), Some(cwd)) {
+        return finalize_resolved_program(&resolved);
     }
     PathBuf::from("pqvcs-sign")
 }
@@ -186,8 +240,9 @@ fn default_ssh_key_path(ctx: &RunContext) -> Result<PathBuf, CliError> {
     if let Some(dir) = ctx.key_store_dir() {
         return Ok(dir.join("git-signing-ed25519"));
     }
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
+    let home = pqvcs_cli_core::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .or_else(|| pqvcs_cli_core::env::var_os("USERPROFILE").filter(|v| !v.is_empty()))
         .map(PathBuf::from)
         .ok_or(CliError::GitData(
             "cannot determine default SSH key directory; pass --ssh-key <PATH>",
@@ -195,27 +250,8 @@ fn default_ssh_key_path(ctx: &RunContext) -> Result<PathBuf, CliError> {
     Ok(home.join(".ssh").join("ordinality_ed25519"))
 }
 
-fn detect_git_email(cwd: &Path, global: bool) -> Option<String> {
-    let mut cmd = Command::new("git");
-    if !global {
-        cmd.current_dir(cwd);
-    }
-    cmd.arg("config");
-    if global {
-        cmd.arg("--global");
-    }
-    cmd.args(["--get", "user.email"]);
-    let out = cmd.output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = String::from_utf8(out.stdout).ok()?;
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_owned())
-    }
+fn detect_git_email(cwd: &Path, global: bool) -> Result<Option<String>, CliError> {
+    Git::config_get(cwd, global, "user.email")
 }
 
 fn write_private_key_file(path: &Path, contents: &str) -> Result<(), CliError> {
@@ -224,30 +260,10 @@ fn write_private_key_file(path: &Path, contents: &str) -> Result<(), CliError> {
     {
         fs::create_dir_all(parent).map_err(|e| CliError::io(parent, e))?;
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(path)
-            .map_err(|e| CliError::io(path, e))?;
-        f.write_all(contents.as_bytes())
-            .and_then(|()| f.sync_all())
-            .map_err(|e| CliError::io(path, e))?;
-    }
-    #[cfg(not(unix))]
-    {
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .map_err(|e| CliError::io(path, e))?;
-        f.write_all(contents.as_bytes())
-            .and_then(|()| f.sync_all())
-            .map_err(|e| CliError::io(path, e))?;
-    }
+    let mut f = pqvcs_keystore::file::create_private(path).map_err(|e| CliError::io(path, e))?;
+    f.write_all(contents.as_bytes())
+        .and_then(|()| f.sync_all())
+        .map_err(|e| CliError::io(path, e))?;
     Ok(())
 }
 
@@ -257,6 +273,8 @@ fn ensure_ssh_keypair(key_path: &Path, principal: &str) -> Result<(String, bool)
     let pub_path = PathBuf::from(pub_os);
 
     if key_path.exists() {
+        let meta = fs::metadata(key_path).map_err(|e| CliError::io(key_path, e))?;
+        pqvcs_keystore::file::check_private(key_path, &meta)?;
         let pub_line = fs::read_to_string(&pub_path).map_err(|e| CliError::io(&pub_path, e))?;
         return Ok((pub_line.trim().to_owned(), false));
     }
@@ -306,25 +324,7 @@ fn ensure_allowed_signers_entry(
 }
 
 fn run_git_config_set(cwd: &Path, global: bool, key: &str, value: &str) -> Result<(), CliError> {
-    let mut cmd = Command::new("git");
-    if !global {
-        cmd.current_dir(cwd);
-    }
-    cmd.arg("config");
-    if global {
-        cmd.arg("--global");
-    }
-    cmd.args([key, value]);
-    let out = cmd.output().map_err(|e| CliError::io("git", e))?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-        return Err(CliError::Git {
-            command: format!("git config {key}"),
-            status: out.status.code(),
-            stderr,
-        });
-    }
-    Ok(())
+    Git::config_set(cwd, global, key, value)
 }
 
 fn json_escape(s: &str) -> String {
@@ -350,10 +350,12 @@ fn json_escape(s: &str) -> String {
 /// Runs `ord git setup-signing`.
 pub(super) fn setup_signing(args: &SetupSigningArgs, ctx: &RunContext) -> Result<(), CliError> {
     let cwd = ctx.repo_dir();
+    let _ = Git::require_executable()?;
     let key_path = match &args.ssh_key {
         Some(p) => p.clone(),
         None => default_ssh_key_path(ctx)?,
     };
+    let key_path = strip_windows_verbatim_prefix(&key_path).into_owned();
     let allowed_signers = match &args.allowed_signers {
         Some(p) => p.clone(),
         None => key_path
@@ -361,12 +363,13 @@ pub(super) fn setup_signing(args: &SetupSigningArgs, ctx: &RunContext) -> Result
             .unwrap_or_else(|| Path::new("."))
             .join("allowed_signers"),
     };
-    let principal = args
-        .principal
-        .clone()
-        .or_else(|| detect_git_email(cwd, args.global))
-        .unwrap_or_else(|| "developer@ordinality.local".to_owned());
-    let program = detect_pqvcs_sign_program(args.program.as_deref());
+    let allowed_signers = strip_windows_verbatim_prefix(&allowed_signers).into_owned();
+    let principal = match &args.principal {
+        Some(p) => p.clone(),
+        None => detect_git_email(cwd, args.global)?
+            .unwrap_or_else(|| "developer@ordinality.local".to_owned()),
+    };
+    let program = detect_pqvcs_sign_program(args.program.as_deref(), cwd);
 
     let scope = if args.global { "global" } else { "local" };
     let settings = [
@@ -451,67 +454,4 @@ pub(super) fn setup_signing(args: &SetupSigningArgs, ctx: &RunContext) -> Result
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn setup_signing_dry_run_and_apply_configures_local_git_repo() {
-        let tmp =
-            std::env::temp_dir().join(format!("ord-setup-signing-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&tmp);
-        fs::create_dir_all(&tmp).unwrap();
-
-        let init = Command::new("git")
-            .current_dir(&tmp)
-            .args(["init", "-b", "main"])
-            .output()
-            .expect("git init");
-        assert!(init.status.success());
-
-        let ssh_key = tmp.join("keys").join("id_ed25519");
-        let allowed = tmp.join("keys").join("allowed_signers");
-        let ctx = RunContext::resolve(std::slice::from_ref(&tmp), None).unwrap();
-
-        // Dry run does not create files.
-        let dry_args = SetupSigningArgs {
-            global: false,
-            dry_run: true,
-            ssh_key: Some(ssh_key.clone()),
-            allowed_signers: Some(allowed.clone()),
-            principal: Some("alice@example.test".to_owned()),
-            program: Some(PathBuf::from("/usr/local/bin/pqvcs-sign")),
-            format: SetupSigningFormat::Dual,
-        };
-        setup_signing(&dry_args, &ctx).expect("dry run succeeds");
-        assert!(!ssh_key.exists());
-
-        // Real run generates Ed25519 key, writes allowed_signers, and configures git.
-        let apply_args = SetupSigningArgs {
-            dry_run: false,
-            ..dry_args
-        };
-        setup_signing(&apply_args, &ctx).expect("setup_signing succeeds");
-        assert!(ssh_key.is_file());
-        assert!(tmp.join("keys").join("id_ed25519.pub").is_file());
-        assert!(allowed.is_file());
-
-        let fmt_out = Command::new("git")
-            .current_dir(&tmp)
-            .args(["config", "--get", "gpg.format"])
-            .output()
-            .unwrap();
-        assert_eq!(String::from_utf8_lossy(&fmt_out.stdout).trim(), "ssh");
-
-        let prog_out = Command::new("git")
-            .current_dir(&tmp)
-            .args(["config", "--get", "gpg.ssh.program"])
-            .output()
-            .unwrap();
-        assert_eq!(
-            String::from_utf8_lossy(&prog_out.stdout).trim(),
-            "/usr/local/bin/pqvcs-sign"
-        );
-
-        let _ = fs::remove_dir_all(&tmp);
-    }
-}
+mod tests;

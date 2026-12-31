@@ -150,17 +150,19 @@ class PostprocessBookSeoTest(unittest.TestCase):
 
         return book_dir
 
-    def test_all_23_summary_chapters_receive_unique_descriptions_and_seo_metadata(self) -> None:
+    def test_all_summary_chapters_receive_unique_descriptions_and_seo_metadata(self) -> None:
         chapters = _summary_chapter_pairs()
-        self.assertEqual(len(chapters), 23, "Expected 23 chapters in docs/SUMMARY.md")
+        self.assertGreaterEqual(len(chapters), 24, "Expected at least 24 chapters in docs/SUMMARY.md")
+        expected_proto_chapters = sum(1 for _, rel_md in chapters if rel_md.startswith("prototypes/"))
+        expected_chapter_pages = len(chapters) - expected_proto_chapters
 
         with tempfile.TemporaryDirectory() as td:
             book_dir = self._build_synthetic_book(Path(td), stage_prototypes=False)
             summary = postprocess_book_seo.postprocess_book_seo(book_dir, book_toml=BOOK_TOML)
-            # 22 non-prototype chapters + 1 prototypes/index.html
-            self.assertEqual(summary.chapter_pages, 22)
-            self.assertEqual(summary.prototype_pages, 1)
-            self.assertEqual(summary.sitemap_urls, 22)
+            # All non-prototype SUMMARY.md chapters + staged prototypes/index.html
+            self.assertEqual(summary.chapter_pages, expected_chapter_pages)
+            self.assertEqual(summary.prototype_pages, expected_proto_chapters)
+            self.assertEqual(summary.sitemap_urls, expected_chapter_pages)
 
             descriptions: dict[str, str] = {}
             for _, rel_md in chapters:
@@ -190,13 +192,16 @@ class PostprocessBookSeoTest(unittest.TestCase):
                     self.assertEqual(ld["@type"], "TechArticle")
 
     def test_staged_book_generates_robots_sitemap_noindex_and_prototype_canonicals(self) -> None:
+        expected_chapter_pages = sum(
+            1 for _, rel_md in _summary_chapter_pairs() if not rel_md.startswith("prototypes/")
+        )
         with tempfile.TemporaryDirectory() as td:
             book_dir = self._build_synthetic_book(Path(td), stage_prototypes=True)
             summary = postprocess_book_seo.postprocess_book_seo(book_dir, book_toml=BOOK_TOML)
-            self.assertEqual(summary.chapter_pages, 22)
+            self.assertEqual(summary.chapter_pages, expected_chapter_pages)
             self.assertEqual(summary.prototype_pages, 4)
             self.assertEqual(summary.noindex_pages, 7)  # print.html, 404.html, 5 redirects
-            self.assertEqual(summary.sitemap_urls, 22)
+            self.assertEqual(summary.sitemap_urls, expected_chapter_pages)
 
             # Verify robots.txt
             robots = (book_dir / "robots.txt").read_text(encoding="utf-8")
@@ -207,7 +212,7 @@ class PostprocessBookSeoTest(unittest.TestCase):
             root_el = ET.fromstring(sitemap_text)
             ns = {"sm": "http://www.sitemaps.org/schemas/sitemap/0.9"}
             locs = [el.text for el in root_el.findall(".//sm:url/sm:loc", ns)]
-            self.assertEqual(len(locs), 22)
+            self.assertEqual(len(locs), expected_chapter_pages)
             self.assertIn("https://ordinality-labs.github.io/ordinality/", locs)
             self.assertIn("https://ordinality-labs.github.io/ordinality/guides/tutorial.html", locs)
             for forbidden in ("print.html", "404.html", "README.html", "prototypes/"):
