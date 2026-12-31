@@ -6,7 +6,7 @@ use pqvcs_cli_engine::commands::RunContext;
 
 use crate::error::CliError;
 use crate::forge::ForgeTarget;
-use crate::json::{self, Json};
+use crate::json;
 
 #[derive(Debug, Clone)]
 pub(super) struct RetargetOutcome {
@@ -36,31 +36,31 @@ pub(super) fn render_sync_dry_run(
     refresh_provenance: bool,
 ) -> Result<(), CliError> {
     if ctx.is_json() {
-        let branches: Vec<Json> = stack
-            .iter()
-            .map(|(head, base)| {
-                Json::Object(vec![
-                    ("head_ref", Json::text(head)),
-                    ("base_ref", Json::text(base)),
-                ])
-            })
-            .collect();
-        let data = Json::Object(vec![
-            ("forge", Json::text(target.kind.as_str())),
-            ("repo", Json::text(target.repo_arg())),
-            ("remote", Json::text(remote)),
-            ("trunk", Json::text(trunk)),
-            ("dry_run", Json::Bool(true)),
-            ("push", Json::Bool(will_push)),
-            ("refresh_provenance", Json::Bool(refresh_provenance)),
-            ("stack_branches", Json::Array(branches)),
-            ("pruned_branches", Json::Array(Vec::new())),
-            ("rebased_branches", Json::Array(Vec::new())),
-            ("pushed_branches", Json::Array(Vec::new())),
-            ("retargeted", Json::Array(Vec::new())),
-            ("refreshed_descriptions", Json::Array(Vec::new())),
-        ]);
-        ctx.print_stdout(&json::success("pr sync", data))
+        let repo_arg = target.repo_arg();
+        json::print_success_stream(ctx, "pr sync", |w| {
+            w.object(|obj| {
+                obj.field_str("forge", target.kind.as_str());
+                obj.field_str("repo", &repo_arg);
+                obj.field_str("remote", remote);
+                obj.field_str("trunk", trunk);
+                obj.field_bool("dry_run", true);
+                obj.field_bool("push", will_push);
+                obj.field_bool("refresh_provenance", refresh_provenance);
+                obj.field_array("stack_branches", |arr| {
+                    for (head, base) in stack {
+                        arr.object(|o| {
+                            o.field_str("head_ref", head);
+                            o.field_str("base_ref", base);
+                        });
+                    }
+                });
+                obj.field_array("pruned_branches", |_| {});
+                obj.field_array("rebased_branches", |_| {});
+                obj.field_array("pushed_branches", |_| {});
+                obj.field_array("retargeted", |_| {});
+                obj.field_array("refreshed_descriptions", |_| {});
+            });
+        })
     } else {
         let style = ctx.presentation().style();
         let mut out = String::new();
@@ -125,66 +125,67 @@ pub(super) fn render_sync_output(
     warnings: &[String],
 ) -> Result<(), CliError> {
     if ctx.is_json() {
-        let retarget_json: Vec<Json> = retargeted
-            .iter()
-            .map(|r| {
-                Json::Object(vec![
-                    ("number", Json::Number(r.number)),
-                    ("head_ref", Json::text(&r.head_ref)),
-                    ("base_ref", Json::text(&r.base_ref)),
-                ])
-            })
-            .collect();
-        let refreshed_json: Vec<Json> = refreshed
-            .iter()
-            .map(|r| {
-                Json::Object(vec![
-                    ("number", Json::Number(r.number)),
-                    ("head_ref", Json::text(&r.head_ref)),
-                    ("base_ref", Json::text(&r.base_ref)),
-                    ("stack_updated", Json::Bool(r.stack_updated)),
-                    (
-                        "proof_digest",
-                        r.proof_digest.as_deref().map_or(Json::Null, Json::text),
-                    ),
-                    ("provenance_updated", Json::Bool(r.provenance_updated)),
-                ])
-            })
-            .collect();
-        let data = Json::Object(vec![
-            ("forge", Json::text(target.kind.as_str())),
-            ("repo", Json::text(target.repo_arg())),
-            ("remote", Json::text(remote)),
-            ("trunk", Json::text(trunk)),
-            ("dry_run", Json::Bool(false)),
-            (
-                "pruned_branches",
-                Json::Array(pruned.iter().map(Json::text).collect()),
-            ),
-            (
-                "rebased_branches",
-                Json::Array(rebased.iter().map(Json::text).collect()),
-            ),
-            (
-                "pushed_branches",
-                Json::Array(pushed.iter().map(Json::text).collect()),
-            ),
-            ("retargeted", Json::Array(retarget_json)),
-            ("refreshed_descriptions", Json::Array(refreshed_json)),
-            (
-                "conflicts",
-                Json::Array(conflicts.iter().map(Json::text).collect()),
-            ),
-            (
-                "auto_resolved",
-                Json::Array(auto_resolved.iter().map(Json::text).collect()),
-            ),
-            (
-                "warnings",
-                Json::Array(warnings.iter().map(Json::text).collect()),
-            ),
-        ]);
-        ctx.print_stdout(&json::success("pr sync", data))
+        let repo_arg = target.repo_arg();
+        json::print_success_stream(ctx, "pr sync", |w| {
+            w.object(|obj| {
+                obj.field_str("forge", target.kind.as_str());
+                obj.field_str("repo", &repo_arg);
+                obj.field_str("remote", remote);
+                obj.field_str("trunk", trunk);
+                obj.field_bool("dry_run", false);
+                obj.field_array("pruned_branches", |arr| {
+                    for b in pruned {
+                        arr.str(b);
+                    }
+                });
+                obj.field_array("rebased_branches", |arr| {
+                    for b in rebased {
+                        arr.str(b);
+                    }
+                });
+                obj.field_array("pushed_branches", |arr| {
+                    for b in pushed {
+                        arr.str(b);
+                    }
+                });
+                obj.field_array("retargeted", |arr| {
+                    for r in retargeted {
+                        arr.object(|o| {
+                            o.field_u64("number", r.number);
+                            o.field_str("head_ref", &r.head_ref);
+                            o.field_str("base_ref", &r.base_ref);
+                        });
+                    }
+                });
+                obj.field_array("refreshed_descriptions", |arr| {
+                    for r in refreshed {
+                        arr.object(|o| {
+                            o.field_u64("number", r.number);
+                            o.field_str("head_ref", &r.head_ref);
+                            o.field_str("base_ref", &r.base_ref);
+                            o.field_bool("stack_updated", r.stack_updated);
+                            o.field_opt_str("proof_digest", r.proof_digest.as_deref());
+                            o.field_bool("provenance_updated", r.provenance_updated);
+                        });
+                    }
+                });
+                obj.field_array("conflicts", |arr| {
+                    for c in conflicts {
+                        arr.str(c);
+                    }
+                });
+                obj.field_array("auto_resolved", |arr| {
+                    for a in auto_resolved {
+                        arr.str(a);
+                    }
+                });
+                obj.field_array("warnings", |arr| {
+                    for warn in warnings {
+                        arr.str(warn);
+                    }
+                });
+            });
+        })
     } else {
         if !ctx.presentation().is_quiet() {
             for warning in warnings {

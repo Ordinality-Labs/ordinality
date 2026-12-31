@@ -14,7 +14,7 @@ use super::{resolve_target_releasing_lock, ForgeOverrideArgs, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::forge::{adapter_for, InlineThread, ReviewEntry, ReviewFeedback, TopLevelComment};
-use crate::json::{self, Json};
+use crate::json::{self, JsonObject, JsonSink};
 use crate::term::Style;
 
 /// Arguments of `ord pr comments`.
@@ -39,14 +39,16 @@ pub(super) fn comments(args: &PrCommentsArgs, ctx: &RunContext) -> Result<(), Cl
     let feedback = adapter.reviews(&target, number)?;
 
     if ctx.is_json() {
-        let mut fields = vec![
-            ("forge", Json::text(target.kind.as_str())),
-            ("repo", Json::text(target.repo_arg())),
-            ("number", Json::Number(number)),
-            ("unresolved_only", Json::Bool(args.unresolved)),
-        ];
-        fields.extend(reviews_json_fields(&feedback, args.unresolved));
-        ctx.print_stdout(&json::success("pr comments", Json::Object(fields)))
+        let repo_arg = target.repo_arg();
+        json::print_success_stream(ctx, "pr comments", |w| {
+            w.object(|obj| {
+                obj.field_str("forge", target.kind.as_str());
+                obj.field_str("repo", &repo_arg);
+                obj.field_u64("number", number);
+                obj.field_bool("unresolved_only", args.unresolved);
+                write_reviews_json_fields(obj, &feedback, args.unresolved);
+            });
+        })
     } else {
         let style = ctx.presentation().style();
         let mut out = String::new();
@@ -65,33 +67,27 @@ pub(super) fn comments(args: &PrCommentsArgs, ctx: &RunContext) -> Result<(), Cl
     }
 }
 
-pub(super) fn reviews_json_fields(
+pub(super) fn write_reviews_json_fields<S: JsonSink>(
+    obj: &mut JsonObject<'_, S>,
     feedback: &ReviewFeedback,
     unresolved_only: bool,
-) -> Vec<(&'static str, Json)> {
-    let threads: Vec<Json> = feedback
-        .sorted_threads(unresolved_only)
-        .into_iter()
-        .map(thread_to_json)
-        .collect();
-    vec![
-        (
-            "review_decision",
-            feedback
-                .review_decision
-                .as_deref()
-                .map_or(Json::Null, Json::text),
-        ),
-        (
-            "reviews",
-            Json::Array(feedback.reviews.iter().map(review_to_json).collect()),
-        ),
-        (
-            "comments",
-            Json::Array(feedback.comments.iter().map(comment_to_json).collect()),
-        ),
-        ("threads", Json::Array(threads)),
-    ]
+) {
+    obj.field_opt_str("review_decision", feedback.review_decision.as_deref());
+    obj.field_array("reviews", |arr| {
+        for review in &feedback.reviews {
+            arr.object(|o| write_review_json(o, review));
+        }
+    });
+    obj.field_array("comments", |arr| {
+        for comment in &feedback.comments {
+            arr.object(|o| write_comment_json(o, comment));
+        }
+    });
+    obj.field_array("threads", |arr| {
+        for thread in feedback.sorted_threads(unresolved_only) {
+            arr.object(|o| write_thread_json(o, thread));
+        }
+    });
 }
 
 pub(super) fn append_reviews_human(
@@ -205,41 +201,32 @@ fn append_multiline_body(out: &mut String, body: &str, continuation_indent: &str
     out.push('\n');
 }
 
-fn review_to_json(review: &ReviewEntry) -> Json {
-    Json::Object(vec![
-        ("author", Json::text(&review.author)),
-        ("state", Json::text(&review.state)),
-        ("body", Json::text(&review.body)),
-        ("submitted_at", Json::text(&review.submitted_at)),
-    ])
+fn write_review_json<S: JsonSink>(obj: &mut JsonObject<'_, S>, review: &ReviewEntry) {
+    obj.field_str("author", &review.author);
+    obj.field_str("state", &review.state);
+    obj.field_str("body", &review.body);
+    obj.field_str("submitted_at", &review.submitted_at);
 }
 
-fn comment_to_json(comment: &TopLevelComment) -> Json {
-    Json::Object(vec![
-        ("author", Json::text(&comment.author)),
-        ("body", Json::text(&comment.body)),
-        ("created_at", Json::text(&comment.created_at)),
-    ])
+fn write_comment_json<S: JsonSink>(obj: &mut JsonObject<'_, S>, comment: &TopLevelComment) {
+    obj.field_str("author", &comment.author);
+    obj.field_str("body", &comment.body);
+    obj.field_str("created_at", &comment.created_at);
 }
 
-fn thread_to_json(thread: &InlineThread) -> Json {
-    let comments = thread
-        .comments
-        .iter()
-        .map(|c| {
-            Json::Object(vec![
-                ("id", c.id.as_deref().map_or(Json::Null, Json::text)),
-                ("author", Json::text(&c.author)),
-                ("body", Json::text(&c.body)),
-                ("created_at", Json::text(&c.created_at)),
-            ])
-        })
-        .collect();
-    Json::Object(vec![
-        ("id", thread.id.as_deref().map_or(Json::Null, Json::text)),
-        ("path", Json::text(&thread.path)),
-        ("line", thread.line.map_or(Json::Null, Json::Number)),
-        ("resolved", Json::Bool(thread.is_resolved)),
-        ("comments", Json::Array(comments)),
-    ])
+fn write_thread_json<S: JsonSink>(obj: &mut JsonObject<'_, S>, thread: &InlineThread) {
+    obj.field_opt_str("id", thread.id.as_deref());
+    obj.field_str("path", &thread.path);
+    obj.field_opt_u64("line", thread.line);
+    obj.field_bool("resolved", thread.is_resolved);
+    obj.field_array("comments", |arr| {
+        for c in &thread.comments {
+            arr.object(|o| {
+                o.field_opt_str("id", c.id.as_deref());
+                o.field_str("author", &c.author);
+                o.field_str("body", &c.body);
+                o.field_str("created_at", &c.created_at);
+            });
+        }
+    });
 }
