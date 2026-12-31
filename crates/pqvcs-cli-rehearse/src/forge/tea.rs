@@ -1,7 +1,5 @@
 //! Gitea and Forgejo forge adapter backed by the `tea` CLI (`ORD_TEA`).
 
-use std::process::{Command, Stdio};
-
 use pqvcs_kernel::json::JsonValue as Value;
 
 use crate::error::CliError;
@@ -28,28 +26,14 @@ pub(crate) struct TeaAdapter {
 
 impl TeaAdapter {
     fn run(&self, args: &[String]) -> Result<String, CliError> {
-        let exe = crate::env::var_os(TEA_ENV).unwrap_or_else(|| "tea".into());
-        let mut command = Command::new(exe);
-        command
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        crate::env::apply_to_command(&mut command);
-        let output = command.output().map_err(|error| {
-            CliError::Forge(format!(
-                "tea could not be started: {}",
-                crate::display::escape(error.to_string().as_bytes())
-            ))
-        })?;
-        if !output.status.success() {
-            return Err(crate::forge::format_forge_command_failure(
-                "tea",
-                output.status,
-                &output.stderr,
-            ));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        const SPEC: crate::forge::runner::ForgeCommandSpec<'static> =
+            crate::forge::runner::ForgeCommandSpec {
+                tool: "tea",
+                env_var: TEA_ENV,
+                default_exe: "tea",
+                extra_env: &[],
+            };
+        crate::forge::runner::run_forge_command(&SPEC, args)
     }
 }
 
