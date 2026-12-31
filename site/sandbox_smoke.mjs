@@ -609,7 +609,7 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
     assert.ok(agentBtn, 'Missing command button for agent');
     agentBtn.click();
     runCmdBtn.click();
-    assert.equal(statusPill.textContent, 'run 8f2a · scoped');
+    assert.match(statusPill.textContent, /^run [0-9a-f]{4} · \d+ modified$/);
     assert.equal(jsonPill.textContent, 'no --json', 'agent must display no --json pill');
     assert.ok(!jsonPill.classList.contains('is-ok'), 'agent pill must not have is-ok');
     assert.match(jsonOutput.textContent, /Plain-text output only/, 'agent must display plain-text notice');

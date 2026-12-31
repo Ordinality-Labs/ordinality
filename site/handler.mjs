@@ -1,4 +1,4 @@
-// build.mjs passes route manifest { [route]: [type, byteLength, hash, immutable] } and assetRedirects into createHandler(manifest, assetRedirects).
+// build.mjs passes route manifest { [route]: [type, byteLength, hash, immutable] }, cspHashes, and assetRedirects into createHandler(manifest, cspHashes, assetRedirects).
 export const redirects = {
   '/Home.html': '/workbench/#working-copy',
   '/HowItWorks.html': '/how-it-works/',
@@ -12,6 +12,16 @@ function withSearch(target, search) {
   if (!search) return target;
   const hash = target.indexOf('#');
   return hash === -1 ? target + search : target.slice(0, hash) + search + target.slice(hash);
+}
+
+const STRICT_TRANSPORT_SECURITY = 'max-age=31536000; includeSubDomains';
+const PERMISSIONS_POLICY = 'camera=(), microphone=(), geolocation=(), payment=(), usb=()';
+const WORKBENCH_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
+
+function buildDefaultCsp(cspHashes = {}) {
+  const scriptSrc = cspHashes.scriptHash ? `'self' ${cspHashes.scriptHash}` : "'self'";
+  const styleSrc = cspHashes.styleHash ? `'self' ${cspHashes.styleHash}` : "'self'";
+  return `default-src 'self'; script-src ${scriptSrc}; style-src ${styleSrc}; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`;
 }
 
 function matchesIfNoneMatch(headerValue, etag) {
@@ -36,18 +46,23 @@ async function fetchStaticAsset(env, requestUrl, assetPath) {
   return assetRes.body;
 }
 
-export function createHandler(manifest, assetRedirects = {}) {
+export function createHandler(manifest, cspHashes = {}, assetRedirects = {}) {
   const routes = manifest ?? {};
+  const defaultCsp = buildDefaultCsp(cspHashes);
   const dataRedirects = assetRedirects ?? {};
   return {
     async fetch(request, env) {
       const { protocol, hostname, pathname, search } = new URL(request.url);
+      const isWorkbench = pathname === '/workbench' || pathname.startsWith('/workbench/');
       const headers = new Headers({
+        'Content-Security-Policy': isWorkbench ? WORKBENCH_CSP : defaultCsp,
+        'Permissions-Policy': PERMISSIONS_POLICY,
+        'X-Frame-Options': 'DENY',
         'X-Content-Type-Options': 'nosniff',
         'Referrer-Policy': 'strict-origin-when-cross-origin'
       });
       if (protocol === 'https:') {
-        headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+        headers.set('Strict-Transport-Security', STRICT_TRANSPORT_SECURITY);
       }
       if (request.method !== 'GET' && request.method !== 'HEAD') {
         headers.set('Allow', 'GET, HEAD');
