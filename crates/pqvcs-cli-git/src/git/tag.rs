@@ -2,13 +2,14 @@
 
 use std::ffi::OsStr;
 use std::fs;
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 
+use pqvcs_cli_core::private_fs::{create_private_dir, write_private_file};
 use pqvcs_cli_core::CliError;
 use pqvcs_kernel::git::{GitId, ObjectFormat};
+use pqvcs_kernel::history::ChangeId;
 
 use super::binary::Git;
 
@@ -321,17 +322,35 @@ pub fn read_git_tag_signing_config(git: &Git) -> Result<GitTagSigningConfig, Cli
     Ok(cfg)
 }
 
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-struct TempSignFiles {
-    payload: PathBuf,
-    sig: PathBuf,
+struct TempSignDir {
+    dir: PathBuf,
 }
 
-impl Drop for TempSignFiles {
+impl TempSignDir {
+    fn create() -> Result<Self, CliError> {
+        let base_tmp = std::env::temp_dir();
+        for _ in 0..16u8 {
+            let nonce = ChangeId::random()?.render();
+            let candidate = base_tmp.join(format!("ord-tag-sign-{}-{nonce}", std::process::id()));
+            match create_private_dir(&candidate) {
+                Ok(()) => return Ok(Self { dir: candidate }),
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(err) => return Err(CliError::io(&candidate, err)),
+            }
+        }
+        Err(CliError::io(
+            &base_tmp,
+            io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "could not create a unique temporary directory for SSH tag signing",
+            ),
+        ))
+    }
+}
+
+impl Drop for TempSignDir {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.payload);
-        let _ = fs::remove_file(&self.sig);
+        let _ = fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -353,18 +372,14 @@ pub fn sign_git_tag_body(
                 stderr: "Git SSH tag signing requires user.signingkey to be configured; run 'ord git setup-signing'".to_owned(),
             })?;
             let program = cfg.ssh_program.as_deref().unwrap_or("ssh-keygen");
-            let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-            let pid = std::process::id();
-            let base = std::env::temp_dir().join(format!("ord-tag-sign-{pid}-{seq}"));
-            let sig_path = PathBuf::from(format!("{}.sig", base.display()));
-            let _guard = TempSignFiles {
-                payload: base.clone(),
-                sig: sig_path.clone(),
-            };
-            fs::write(&base, &signed).map_err(|e| CliError::io(&base, e))?;
+            let temp_dir = TempSignDir::create()?;
+            let payload_path = temp_dir.dir.join("payload");
+            let sig_path = temp_dir.dir.join("payload.sig");
+            write_private_file(&payload_path, &signed)
+                .map_err(|e| CliError::io(&payload_path, e))?;
             let output = Command::new(program)
                 .args(["-Y", "sign", "-n", "git", "-f", signing_key])
-                .arg(&base)
+                .arg(&payload_path)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .output()
