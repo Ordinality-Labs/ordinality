@@ -470,7 +470,7 @@ function createTrySandboxEvaluator() {
         return {
           status: latestProof.protected ? `protected · ${latestProof.file}` : 'read-only · help',
           diff: execute
-            ? `ord proof protect ${latestProof.file} --output ${outputPath}\nWrapped ${latestProof.file} (${latestProof.id}) as policy-checked protected v2 proof.\nLocal-only composition complete (0 network calls).`
+            ? `ord proof protect ${latestProof.file} --descriptor policy.json --reconciliation witness.json --evaluation-time 1735689600000 --trust-anchors signers --output ${outputPath}\nWrapped ${latestProof.file} (${latestProof.id}) as policy-checked protected v2 proof.\nLocal-only composition complete (0 network calls).`
             : cliFixtures['proof-protect'].diff,
           json: {
             schema: 'ordinality.cli.v1',

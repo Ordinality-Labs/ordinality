@@ -5,6 +5,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { routeToPublicPath } from './assets_shim.mjs';
 import { buildLlmsFullTxt, buildLlmsTxt } from './build_llms.mjs';
+import { writeStandalonePrototypes } from './build_standalone.mjs';
 import {
   packageWorkbenchIndex,
   prerenderInitialWorkingCopy,
@@ -487,9 +488,7 @@ function addStaticText(path, type, content, urlMap) {
   const hash = hashBuffer(buf);
   const fingerprinted = fingerprintPath(path, hash);
   manifest[fingerprinted] = [mime, buf.byteLength, hash, 1];
-  manifest[path] = [mime, buf.byteLength, hash, 0];
   publicFiles.set(fingerprinted, buf);
-  publicFiles.set(path, buf);
   urlMap.set(path, fingerprinted);
   return fingerprinted;
 }
@@ -498,9 +497,7 @@ function addStaticBinary(path, type, content, urlMap) {
   const hash = hashBuffer(content);
   const fingerprinted = fingerprintPath(path, hash);
   manifest[fingerprinted] = [type, content.byteLength, hash, 1];
-  manifest[path] = [type, content.byteLength, hash, 0];
   publicFiles.set(fingerprinted, content);
-  publicFiles.set(path, content);
   urlMap.set(path, fingerprinted);
   return fingerprinted;
 }
@@ -719,18 +716,37 @@ ${sitemapRoutes.map(([path, sources]) => `  <url><loc>${origin}${path}</loc><las
 </urlset>`);
 
 // The live Worker serves an explicit route manifest backed by Cloudflare Workers Static Assets.
-const distDir = fileURLToPath(file('dist/'));
-const publicDir = resolve(distDir, 'public');
-rmSync(publicDir, { recursive: true, force: true });
-mkdirSync(publicDir, { recursive: true });
-for (const [route, buf] of publicFiles) {
-  const outPath = resolve(publicDir, routeToPublicPath(route));
-  mkdirSync(dirname(outPath), { recursive: true });
-  writeFileSync(outPath, buf);
+if (process.env.ORD_SKIP_WORKER_WRITE !== '1') {
+  const distDir = fileURLToPath(file('dist/'));
+  const publicDir = resolve(distDir, 'public');
+  rmSync(publicDir, { recursive: true, force: true });
+  mkdirSync(publicDir, { recursive: true });
+  for (const [route, buf] of publicFiles) {
+    const outPath = resolve(publicDir, routeToPublicPath(route));
+    mkdirSync(dirname(outPath), { recursive: true });
+    writeFileSync(outPath, buf);
+  }
+  const assetRedirects = Object.fromEntries(assetUrls);
+  const handlerSource = minifyJs(read('handler.mjs'), 'handler.mjs', { isModule: true });
+  writeFileSync(
+    file('dist/worker.mjs'),
+    `${handlerSource}\nconst manifest=${JSON.stringify(manifest)};\nexport const cspHashes=${JSON.stringify(cspHashes)};\nexport const routes=Object.fromEntries(Object.entries(manifest).map(([path,[type]])=>[path,type]));\nexport const assetRedirects=${JSON.stringify(assetRedirects)};\nexport default createHandler(manifest, cspHashes, assetRedirects);\n`
+  );
+  console.log('Packaged', Object.keys(manifest).join(' '));
 }
-const handlerSource = minifyJs(read('handler.mjs'), 'handler.mjs', { isModule: true });
-writeFileSync(
-  file('dist/worker.mjs'),
-  `${handlerSource}\nconst manifest=${JSON.stringify(manifest)};\nexport const cspHashes=${JSON.stringify(cspHashes)};\nexport const routes=Object.fromEntries(Object.entries(manifest).map(([path,[type]])=>[path,type]));\nexport default createHandler(manifest, cspHashes);\n`
-);
-console.log('Packaged', Object.keys(manifest).join(' '));
+
+writeStandalonePrototypes({
+  read,
+  layout,
+  protoDir,
+  origin,
+  repo,
+  docs,
+  siteJsBundled,
+  initFixture,
+  tryInitOk,
+  tryInitJson,
+  escapeHtmlAttr,
+  escapeHtmlText,
+  expandDocsLinks
+});

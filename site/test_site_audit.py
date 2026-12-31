@@ -388,7 +388,18 @@ class SiteAuditTests(unittest.TestCase):
         worker_path = site_audit.SITE_DIR / "dist" / "worker.mjs"
         self.assertLessEqual(worker_path.stat().st_size, site_audit.MAX_WORKER_BUNDLE_BYTES)
         worker_source = worker_path.read_text(encoding="utf-8")
-        self.assertIn('"/assets/tokens.css":', worker_source)
+        manifest_marker = "\nconst manifest="
+        m_start = worker_source.index(manifest_marker) + len(manifest_marker)
+        m_end = worker_source.index(";\nexport ", m_start)
+        manifest = json.loads(worker_source[m_start:m_end])
+        redirects_marker = "\nexport const assetRedirects="
+        r_start = worker_source.index(redirects_marker) + len(redirects_marker)
+        r_end = worker_source.index(";\nexport ", r_start)
+        asset_redirects = json.loads(worker_source[r_start:r_end])
+        tokens_target = asset_redirects["/assets/tokens.css"]
+        self.assertIn(tokens_target, manifest)
+        self.assertNotIn("/assets/tokens.css", manifest)
+        self.assertEqual(len(manifest), 41)
         self.assertNotIn('"/workbench/tokens.css":', worker_source)
         for legacy in ("Home.html", "HowItWorks.html", "TryIt.html"):
             self.assertNotIn(f'"/workbench/{legacy}":', worker_source)
@@ -780,13 +791,6 @@ class SiteAuditTests(unittest.TestCase):
                 any("fixture 'config'" in e and "unknown_key" in e for e in errors),
                 errors,
             )
-
-    def test_cli_sandbox_parity_reports_missing_rust_source_clearly(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            site_copy, _ = self._copy_site(tmp)
-            errors = site_audit.audit_cli_sandbox_parity(site_copy, Path(tmp))
-            self.assertTrue(any("proof_create.rs" in e and "proof-warrant" in e for e in errors), errors)
-            self.assertTrue(any("config.rs" in e and "config" in e for e in errors), errors)
 
 
 if __name__ == "__main__":

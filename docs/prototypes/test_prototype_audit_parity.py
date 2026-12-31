@@ -183,9 +183,9 @@ class PrototypeAuditParityTest(unittest.TestCase):
                 html = (PROTOTYPES_DIR / name).read_text(encoding="utf-8")
                 self.assertNotIn("ord-walkthrough-nav", html)
                 self.assertNotIn("ord-walkthrough-bar", html)
+                self.assertIn('<header class="masthead sticky">', html)
                 self.assertIn('data-prototype-disclosure="static-preview"', html)
-                header_right = html.split('class="ord-header-right"', 1)[1].split("</div>", 1)[0]
-                self.assertIn("https://github.com/Ordinality-Labs/ordinality", header_right)
+                self.assertIn("https://github.com/Ordinality-Labs/ordinality", html)
 
         chrome_css = (PROTOTYPES_DIR / "walkthrough-chrome.css").read_text(encoding="utf-8")
         self.assertIn(".ord-preview-banner:last-child", chrome_css)

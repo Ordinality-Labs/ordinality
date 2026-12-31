@@ -65,6 +65,7 @@ export async function runOriginRedirectSmoke({
   origin,
   assetsEnv,
   redirects,
+  assetRedirects,
   directoryRoutes,
   assertSecurityHeaders,
   withExpectedSearch,
@@ -131,10 +132,11 @@ export async function runOriginRedirectSmoke({
   ];
   const basePathRedirects = [
     ...Object.entries(redirects),
+    ...Object.entries(assetRedirects),
     ...directoryRoutes.filter(path => path !== '/').map(path => [path.slice(0, -1), path]),
     ...directoryRoutes.map(path => [`${path}index.html`, path]),
   ];
-  assert.equal(basePathRedirects.length, 21, `Expected 21 non-canonical path redirects, got ${basePathRedirects.length}`);
+  assert.equal(basePathRedirects.length, 28, `Expected 28 non-canonical path redirects, got ${basePathRedirects.length}`);
 
   let collapsedOriginPathRedirects = 0;
   for (const nonCanonicalOrigin of nonCanonicalOrigins) {
@@ -164,8 +166,8 @@ export async function runOriginRedirectSmoke({
   }
   assert.equal(
     collapsedOriginPathRedirects,
-    63,
-    `Expected 63 non-canonical origin+path combinations, verified ${collapsedOriginPathRedirects}`
+    84,
+    `Expected 84 non-canonical origin+path combinations, verified ${collapsedOriginPathRedirects}`
   );
 
   const localDevUrls = ['http://localhost/', 'http://127.0.0.1/'];
@@ -183,4 +185,140 @@ export async function runOriginRedirectSmoke({
     collapsedOriginPathRedirects,
     localDevCount: localDevUrls.length
   };
+}
+
+export async function runNotFoundAndExcludedSmoke({
+  worker,
+  origin,
+  assetsEnv,
+  removedWorkbenchAliases,
+  assertSecurityHeaders,
+  extractJsonLdBlocks
+}) {
+  for (const excludedPath of ['/workbench/tokens.css', '/workbench/app.js', ...removedWorkbenchAliases]) {
+    const excludedRes = await worker.fetch(new Request(`${origin}${excludedPath}`, { method: 'GET' }), assetsEnv);
+    assert.equal(excludedRes.status, 404, `GET ${excludedPath}: expected 404 (excluded from Worker asset map)`);
+    assertSecurityHeaders(excludedRes, `GET ${excludedPath}`, { workbench: isWorkbenchPath(excludedPath) });
+    assert.equal(
+      excludedRes.headers.get('Cache-Control'),
+      'no-store',
+      `GET ${excludedPath}: expected Cache-Control: no-store`
+    );
+    assert.equal(
+      excludedRes.headers.get('X-Robots-Tag'),
+      'noindex',
+      `GET ${excludedPath}: expected X-Robots-Tag: noindex`
+    );
+  }
+
+  for (const notFoundPath of ['/no-such-route', '/404.html', '/missing/index.html']) {
+    const notFoundRes = await worker.fetch(new Request(`${origin}${notFoundPath}`, { method: 'GET' }), assetsEnv);
+    assert.equal(notFoundRes.status, 404, `GET ${notFoundPath}: expected 404`);
+    assertSecurityHeaders(notFoundRes, `GET ${notFoundPath}`);
+    assert.equal(notFoundRes.headers.get('ETag'), null, `GET ${notFoundPath}: must not emit ETag on 404`);
+    assert.equal(
+      notFoundRes.headers.get('Content-Type'),
+      'text/html; charset=utf-8',
+      `GET ${notFoundPath}: unexpected Content-Type`
+    );
+    assert.equal(
+      notFoundRes.headers.get('Cache-Control'),
+      'no-store',
+      `GET ${notFoundPath}: expected Cache-Control: no-store`
+    );
+    assert.equal(
+      notFoundRes.headers.get('X-Robots-Tag'),
+      'noindex',
+      `GET ${notFoundPath}: expected X-Robots-Tag: noindex`
+    );
+    const notFoundHtml = await notFoundRes.text();
+    assert.ok(!/\{\{\w+\}\}/.test(notFoundHtml), `GET ${notFoundPath}: unresolved template placeholder found`);
+    assert.ok(
+      notFoundHtml.includes('<meta name="robots" content="noindex">'),
+      `GET ${notFoundPath}: missing noindex robots meta tag`
+    );
+    assert.ok(!notFoundHtml.includes('rel="canonical"'), `GET ${notFoundPath}: must not emit rel="canonical"`);
+    assert.ok(!notFoundHtml.includes('og:'), `GET ${notFoundPath}: must not emit og: tags`);
+    assert.ok(!notFoundHtml.includes('twitter:'), `GET ${notFoundPath}: must not emit twitter: tags`);
+    assert.match(notFoundHtml, /<style>[\s\S]+<\/style>/, `GET ${notFoundPath}: missing inline <style> block`);
+    assert.ok(
+      !/href="\/assets\/(?:tokens|control-states|site)(?:\.[0-9a-f]{16})?\.css"/.test(notFoundHtml),
+      `GET ${notFoundPath}: unexpected external stylesheet link`
+    );
+    assert.ok(
+      !notFoundHtml.includes('@import "./control-states.css"'),
+      `GET ${notFoundPath}: unexpected @import "./control-states.css" in inline <style>`
+    );
+    assert.ok(
+      !/\/assets\/site(?:\.[0-9a-f]{16})?\.js/.test(notFoundHtml),
+      `GET ${notFoundPath}: unexpected /assets/site.js reference`
+    );
+    for (const recoveryHref of ['/', '/docs/', '/try/', '/workbench/']) {
+      assert.ok(
+        notFoundHtml.includes(`href="${recoveryHref}"`),
+        `GET ${notFoundPath}: expected 404 HTML to contain link to ${recoveryHref}`
+      );
+    }
+    assert.equal(
+      extractJsonLdBlocks(notFoundHtml).length,
+      0,
+      `GET ${notFoundPath}: 404 response must not include JSON-LD script tags`
+    );
+
+    const notFoundWithInm = await worker.fetch(
+      new Request(`${origin}${notFoundPath}`, { method: 'GET', headers: { 'If-None-Match': '*' } }),
+      assetsEnv
+    );
+    assert.equal(notFoundWithInm.status, 404, `GET ${notFoundPath} with If-None-Match: * should remain 404`);
+
+    const notFoundHeadRes = await worker.fetch(new Request(`${origin}${notFoundPath}`, { method: 'HEAD' }), assetsEnv);
+    assert.equal(notFoundHeadRes.status, 404, `HEAD ${notFoundPath}: expected 404`);
+    assertSecurityHeaders(notFoundHeadRes, `HEAD ${notFoundPath}`);
+    assert.equal(
+      notFoundHeadRes.headers.get('Cache-Control'),
+      'no-store',
+      `HEAD ${notFoundPath}: expected Cache-Control: no-store`
+    );
+    assert.equal(
+      notFoundHeadRes.headers.get('X-Robots-Tag'),
+      'noindex',
+      `HEAD ${notFoundPath}: expected X-Robots-Tag: noindex`
+    );
+    const notFoundHeadBytes = new Uint8Array(await notFoundHeadRes.arrayBuffer());
+    assert.equal(notFoundHeadBytes.byteLength, 0, `HEAD ${notFoundPath}: expected empty body`);
+  }
+}
+
+export function runStatusSandboxSmoke(doc) {
+  const probeBtns = doc.querySelectorAll('.capability-probe[data-probe-cmd]');
+  const platformBtns = doc.querySelectorAll('[data-status-platform]');
+  const profileBtns = doc.querySelectorAll('[data-status-profile]');
+  const caveats = doc.querySelectorAll('.limitations dl div[data-caveat-id]');
+  const summary = doc.getElementById('status-readiness-summary');
+
+  assert.equal(probeBtns.length, 5, '/status/ must expose 5 capability probe buttons');
+  assert.equal(platformBtns.length, 3, '/status/ must expose 3 platform buttons');
+  assert.equal(profileBtns.length, 2, '/status/ must expose 2 signature profile buttons');
+  assert.equal(caveats.length, 5, '/status/ must preserve all 5 limitation caveats');
+
+  for (const btn of probeBtns) {
+    const panel = doc.getElementById(btn.getAttribute('aria-controls'));
+    assert.ok(panel, `Missing probe panel for ${btn.dataset.probeCmd}`);
+    assert.equal(panel.hidden, true);
+    btn.click();
+    assert.equal(panel.hidden, false, `Probe ${btn.dataset.probeCmd} should expand on click`);
+    assert.equal(btn.getAttribute('aria-expanded'), 'true');
+    assert.ok(panel.querySelector('[data-probe-text]').textContent.length > 0);
+    assert.match(panel.querySelector('[data-probe-json]').textContent, /"schema": "ordinality\.cli\.v1"/);
+  }
+
+  // Select Strict ML-DSA-87 and verify compliance caveat is highlighted while all 5 stay visible
+  const strictBtn = profileBtns.find(b => b.dataset.statusProfile === 'strict');
+  strictBtn.click();
+  const complianceCaveat = caveats.find(c => c.dataset.caveatId === 'compliance');
+  assert.ok(complianceCaveat.classList.contains('is-highlighted'), 'Strict ML-DSA-87 must highlight compliance caveat');
+  assert.match(summary.textContent, /Strict ML-DSA-87/);
+  for (const item of caveats) {
+    assert.equal(item.hidden, false, 'All 5 FAQ limitations must stay visible');
+  }
 }

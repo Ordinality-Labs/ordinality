@@ -199,6 +199,7 @@ for (const probeBtn of document.querySelectorAll('.capability-probe[data-probe-c
   }
 }
 
+/* @status-only-start */
 if (byId('status-profile-controls')) {
   const platformBtns = [...document.querySelectorAll('[data-status-platform]')];
   const profileBtns = [...document.querySelectorAll('[data-status-profile]')];
@@ -259,6 +260,7 @@ if (byId('status-profile-controls')) {
   }
   renderStatusProfile();
 }
+/* @status-only-end */
 
 function triggerLicenseDownload(filename, text) {
   const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });

@@ -5,15 +5,27 @@ from __future__ import annotations
 import html as html_lib
 import importlib.util
 import json
+import os
 import re
 import shlex
+import subprocess
 import sys
+import tempfile
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
 SITE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SITE_DIR.parent
+
+FORBIDDEN_TRY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("contradicts README prebuilt binaries", re.compile(r"no\s+published\s+prebuilt\s+binaries", re.IGNORECASE)),
+    ("contradicts README Intel macOS releases", re.compile(r"intel\s+macos\s+native\s+builds\s+are\s+not\s+supported", re.IGNORECASE)),
+    (
+        "advertises copyable Homebrew commands for 0.1.0 preview",
+        re.compile(r"<pre><code>[^<]*\bbrew\s+(?:tap|install)\b", re.IGNORECASE),
+    ),
+)
 
 _HTML_VOID_ELEMENTS = frozenset(
     {
@@ -41,6 +53,124 @@ _TRY_INIT_PLACEHOLDERS = {
     "cmd-json-pill": "{{try_init_ok}}",
     "cmd-json-output": "{{try_init_json}}",
 }
+
+
+def _extract_element_text_by_id(html_text: str, element_id: str) -> str | None:
+    pattern = re.compile(
+        rf'<(?P<tag>[a-z0-9-]+)\b[^>]*\bid=["\']{re.escape(element_id)}["\'][^>]*>(?P<body>[\s\S]*?)</(?P=tag)>',
+        re.IGNORECASE,
+    )
+    match = pattern.search(html_text)
+    if not match:
+        return None
+    return html_lib.unescape(re.sub(r"<[^>]+>", "", match.group("body"))).strip()
+
+
+def audit_standalone_prototypes(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[str]:
+    errors: list[str] = []
+    proto_dir = site_dir.parent / "docs" / "prototypes"
+    if not proto_dir.is_dir():
+        if site_dir.resolve() == SITE_DIR.resolve():
+            return ["missing docs/prototypes directory for standalone prototype audit"]
+        return []
+
+    build_script = site_dir / "build.mjs"
+    if not build_script.is_file():
+        return ["missing site/build.mjs"]
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_out = Path(tmpdir)
+        env = dict(os.environ)
+        env["ORD_STANDALONE_OUT_DIR"] = str(tmp_out)
+        env["ORD_SKIP_WORKER_WRITE"] = "1"
+        proc = subprocess.run(
+            ["node", str(build_script)],
+            cwd=str(site_dir.parent),
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout).strip()
+            return [f"standalone prototype build failed (exit {proc.returncode}): {detail}"]
+
+        for file_name in ("HowItWorks.html", "TryIt.html"):
+            expected_path = tmp_out / file_name
+            committed_path = proto_dir / file_name
+            if not expected_path.is_file():
+                errors.append(f"site/build.mjs did not generate standalone {file_name}")
+                continue
+            if not committed_path.is_file():
+                errors.append(f"missing committed docs/prototypes/{file_name}")
+                continue
+            expected_text = expected_path.read_text(encoding="utf-8")
+            committed_text = committed_path.read_text(encoding="utf-8")
+            if committed_text != expected_text:
+                errors.append(
+                    f"docs/prototypes/{file_name}: out of sync with site/build.mjs standalone output (run `node site/build.mjs`)"
+                )
+
+            for bad_ref in ('href="/assets/', 'src="/assets/', 'href="/workbench/'):
+                if bad_ref in committed_text:
+                    errors.append(
+                        f"docs/prototypes/{file_name}: contains non-relative worker path {bad_ref!r}"
+                    )
+
+            if file_name == "TryIt.html":
+                lower = committed_text.lower()
+                for label, pattern in FORBIDDEN_TRY_PATTERNS:
+                    if pattern.search(committed_text):
+                        errors.append(f"docs/prototypes/TryIt.html: {label}")
+                if "homebrew" in lower and "numbered stable releases" not in lower:
+                    errors.append(
+                        "docs/prototypes/TryIt.html: Homebrew mention must be scoped to numbered stable releases"
+                    )
+                if "ghcr.io/ordinality-labs/ordinality:preview" not in lower:
+                    errors.append(
+                        "docs/prototypes/TryIt.html: missing GHCR evaluation container command"
+                    )
+                init_json_raw = _extract_element_text_by_id(committed_text, "cmd-json-output")
+                if not init_json_raw:
+                    errors.append("docs/prototypes/TryIt.html: missing initial #cmd-json-output payload")
+                else:
+                    try:
+                        init_payload = json.loads(init_json_raw)
+                    except json.JSONDecodeError as exc:
+                        errors.append(f"docs/prototypes/TryIt.html: invalid JSON in #cmd-json-output: {exc}")
+                    else:
+                        errors.extend(
+                            _validate_cli_v1_envelope(init_payload, "docs/prototypes/TryIt.html#cmd-json-output")
+                        )
+            elif file_name == "HowItWorks.html":
+                for required_marker in (
+                    "charts/Sales.tsx",
+                    "Tamper digest",
+                    "Scope mismatch",
+                    "Composite Hybrid",
+                    "ML-DSA-87 Strict",
+                ):
+                    if required_marker not in committed_text:
+                        errors.append(
+                            f"docs/prototypes/HowItWorks.html: missing required workflow control {required_marker!r}"
+                        )
+                proof_json_raw = _extract_element_text_by_id(committed_text, "wf-proof-json")
+                if not proof_json_raw:
+                    errors.append("docs/prototypes/HowItWorks.html: missing initial #wf-proof-json payload")
+                else:
+                    try:
+                        proof_payload = json.loads(proof_json_raw)
+                    except json.JSONDecodeError as exc:
+                        errors.append(
+                            f"docs/prototypes/HowItWorks.html: invalid JSON in #wf-proof-json: {exc}"
+                        )
+                    else:
+                        errors.extend(
+                            _validate_cli_v1_envelope(
+                                proof_payload, "docs/prototypes/HowItWorks.html#wf-proof-json"
+                            )
+                        )
+    return errors
 
 
 def _load_prototype_cli_audit(repo_root: Path) -> Any:

@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from collections.abc import Callable
@@ -105,14 +106,17 @@ from site_audit_sandbox import (
     audit_cli_sandbox_parity,
 )
 from site_audit_try import (
+    FORBIDDEN_TRY_PATTERNS,
     _HTML_VOID_ELEMENTS,
     _TrySandboxParser,
+    _extract_element_text_by_id,
     _extract_fixture_diff_commands,
     _load_prototype_cli_audit,
     _path_matches_scope_glob,
     _validate_cli_v1_envelope,
     audit_copy_and_snippets,
     audit_proof_refusal_codes,
+    audit_standalone_prototypes,
     audit_try_cli_sandbox,
     extract_wire_proof_refusal_codes,
 )
@@ -130,15 +134,6 @@ FORBIDDEN_STATUS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("hardcoded stale commit hash 65a673b8", re.compile(r"\b65a673b8\b", re.IGNORECASE)),
     ("hardcoded stale commit hash d9228a2a", re.compile(r"\bd9228a2a", re.IGNORECASE)),
     ("hardcoded GitHub tree commit snapshot", re.compile(r"/tree/[0-9a-f]{7,40}\b", re.IGNORECASE)),
-)
-
-FORBIDDEN_TRY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("contradicts README prebuilt binaries", re.compile(r"no\s+published\s+prebuilt\s+binaries", re.IGNORECASE)),
-    ("contradicts README Intel macOS releases", re.compile(r"intel\s+macos\s+native\s+builds\s+are\s+not\s+supported", re.IGNORECASE)),
-    (
-        "advertises copyable Homebrew commands for 0.1.0 preview",
-        re.compile(r"<pre><code>[^<]*\bbrew\s+(?:tap|install)\b", re.IGNORECASE),
-    ),
 )
 
 
@@ -730,6 +725,7 @@ def run_audit(
         checks["try_cli_sandbox"] = audit_try_cli_sandbox(site_dir, repo_root)
         checks["cli_sandbox_parity"] = audit_cli_sandbox_parity(site_dir, repo_root)
         checks["cli_fixtures_and_scopes"] = audit_cli_fixtures_and_scopes(site_dir)
+        checks["standalone_prototypes"] = audit_standalone_prototypes(site_dir, repo_root)
         checks["proof_refusal_codes"] = audit_proof_refusal_codes(site_dir, repo_root)
         checks["build_and_worker"] = audit_build_and_worker(site_dir)
         checks["metadata_and_social"] = audit_metadata_and_social(site_dir)

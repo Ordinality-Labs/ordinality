@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html as html_lib
 import json
+import os
 import re
 import subprocess
 import time
@@ -129,9 +130,12 @@ def _build_worker_bundle(site_dir: Path) -> tuple[Path | None, str, list[str]]:
     if not build_script.is_file():
         return None, "", ["missing site/build.mjs"]
 
+    env = dict(os.environ)
+    env["ORD_SKIP_STANDALONE_WRITE"] = "1"
     build_proc = subprocess.run(
         ["node", str(build_script)],
         cwd=str(site_dir.parent),
+        env=env,
         capture_output=True,
         text=True,
         check=False,

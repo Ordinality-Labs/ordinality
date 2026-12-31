@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+from scripts import check_archive_bin_allowlist as GUARD_MODULE
 from scripts.automation.harness_helpers import read_check_ps1_text, read_check_sh_text
 
 ROOT = Path(__file__).resolve().parents[2]
