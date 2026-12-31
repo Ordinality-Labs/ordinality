@@ -1108,9 +1108,9 @@
   if (controls) controls.renderAll();
   captureWcBaseline(); syncProofVerifyVerbButton(); setActiveVerbButton('ord status'); setCommandOutput(formatStatusJson(), 0, false);
   if (global.OrdCommandRouter && typeof global.OrdCommandRouter.registerAdapter === 'function') {
-    global.OrdCommandRouter.registerAdapter('working-copy', {
-      execute: executeWorkingCopyAdapter, executeUndo: executeWorkingCopyUndo, syncOutput: syncWorkingCopyOutput,
-    });
+    global.OrdCommandRouter.registerAdapter('working-copy', Object.assign({}, global.OrdCommandRouterHelp && global.OrdCommandRouterHelp.WORKING_COPY_META, {
+      execute: executeWorkingCopyAdapter, executeUndo: executeWorkingCopyUndo, syncOutput: syncWorkingCopyOutput
+    }));
   }
   global.OrdWorkingCopy = {
     getState: function () { const ws = getActiveWorkspace(); const rev = getCurrentRevision(); return { repoId: state.repoId, revId: rev.id.replace(/^#/, ''), revIndex: ws.selectedRevIndex, workspaceName: ws.activeWorkspaceName || 'default' }; },
