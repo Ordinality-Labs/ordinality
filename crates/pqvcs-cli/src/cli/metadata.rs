@@ -1,6 +1,5 @@
 //! Command label and JSON-mode metadata helpers for top-level CLI dispatch.
 
-use crate::commands::file::FileCommand;
 use crate::commands::git::GitCommand;
 
 use super::Command;
@@ -8,7 +7,7 @@ use super::Command;
 pub(super) fn supports_json(command: &Command) -> bool {
     match command {
         Command::Split(args) => !args.patch,
-        Command::File(FileCommand::Show(_)) | Command::Completions(_) => false,
+        Command::Completions(_) => false,
         Command::Agent(args) if args.subcommand.is_none() => false,
         Command::Git(GitCommand::Lfs(_) | GitCommand::Submodule(_)) => false,
         Command::Tag(_) => true,

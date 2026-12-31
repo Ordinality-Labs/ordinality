@@ -352,27 +352,30 @@ fn new_tools_have_expected_safety_annotations_and_capability_filtering() {
     let ro_policy = CapabilityPolicy {
         read_only: true,
         local_only: false,
+        ..CapabilityPolicy::default()
     };
     let local_policy = CapabilityPolicy {
         read_only: false,
         local_only: true,
+        ..CapabilityPolicy::default()
     };
     let both_policy = CapabilityPolicy {
         read_only: true,
         local_only: true,
+        ..CapabilityPolicy::default()
     };
 
     for tool in &all {
         assert_eq!(
-            ro_policy.allows(&tool.annotations),
+            ro_policy.allows(&tool.name, &tool.annotations),
             tool.annotations.read_only_hint
         );
         assert_eq!(
-            local_policy.allows(&tool.annotations),
+            local_policy.allows(&tool.name, &tool.annotations),
             !tool.annotations.open_world_hint
         );
         assert_eq!(
-            both_policy.allows(&tool.annotations),
+            both_policy.allows(&tool.name, &tool.annotations),
             tool.annotations.read_only_hint && !tool.annotations.open_world_hint
         );
     }
