@@ -352,7 +352,7 @@ impl PackVersion {
     fn compress_base(self, raw: &[u8]) -> Option<Vec<u8>> {
         match self {
             Self::V1 | Self::V2 => Some(lz4_flex::block::compress(raw)),
-            Self::V3 => super::zstd_codec::compress_pack(raw).ok(),
+            Self::V3 => super::zstd_codec::compress_pack_base(raw),
         }
     }
 }
