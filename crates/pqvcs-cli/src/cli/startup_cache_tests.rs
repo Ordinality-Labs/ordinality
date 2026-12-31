@@ -140,6 +140,8 @@ fn config_set_invalidates_cached_preferences_on_reused_run_context() {
             value: "8".to_owned(),
             global: false,
             local: true,
+            when_path: None,
+            when_remote: None,
         }),
         &ctx,
     )
@@ -151,6 +153,8 @@ fn config_set_invalidates_cached_preferences_on_reused_run_context() {
             key: "diff.context".to_owned(),
             global: false,
             local: false,
+            when_path: None,
+            when_remote: None,
         }),
         &ctx,
     )
@@ -519,4 +523,85 @@ fn styled_commands_still_honor_ui_preferences_and_aliases_reuse_cached_context()
         String::from_utf8_lossy(&alias_out.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&alias_out.stdout).trim(), "1");
+}
+
+#[test]
+fn config_list_global_uses_global_only_mode_honors_global_ui_prefs_and_ignores_corrupt_local() {
+    let parse_mode = |args: &[&str]| {
+        let os_args: Vec<OsString> = args.iter().map(OsString::from).collect();
+        startup_prefs_mode(&dispatch::parse_cli_from(&os_args).unwrap().command)
+    };
+    assert_eq!(
+        parse_mode(&["ord", "config", "list", "--global"]),
+        StartupPrefsMode::GlobalOnly
+    );
+    assert_eq!(
+        parse_mode(&["ord", "config", "list"]),
+        StartupPrefsMode::Repository
+    );
+    assert_eq!(
+        parse_mode(&["ord", "config", "list", "--local"]),
+        StartupPrefsMode::Repository
+    );
+
+    let fast_mode = |args: &[&str]| {
+        let os_args: Vec<OsString> = args.iter().map(OsString::from).collect();
+        match_fast_path(&os_args).unwrap().startup_prefs_mode()
+    };
+    assert_eq!(
+        fast_mode(&["config", "list", "--global"]),
+        StartupPrefsMode::GlobalOnly
+    );
+    assert_eq!(fast_mode(&["config", "list"]), StartupPrefsMode::Repository);
+    assert_eq!(
+        fast_mode(&["config", "list", "--local"]),
+        StartupPrefsMode::Repository
+    );
+
+    let dir = TempDir::new("config-list-global");
+    let cfg_home = dir.0.join("cfg");
+    fs::create_dir_all(&cfg_home).unwrap();
+    let mut env = EnvGuard::new();
+    env.set("ORD_CONFIG_HOME", &cfg_home);
+
+    let global_path = global_preferences_path().unwrap();
+    fs::write(
+        &global_path,
+        "ui.color = always\nui.pager = never\nuser.name = Global User\n",
+    )
+    .unwrap();
+
+    let repo_root = dir.0.join("repo");
+    fs::create_dir_all(&repo_root).unwrap();
+    let repo = Repo::init(&repo_root, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    fs::write(local_preferences_path(repo.dir()), "not valid prefs\n").unwrap();
+    drop(repo);
+
+    let mut state = StartupState::new(None);
+    let startup = state.load_global_ui_preferences_without_directory();
+    assert_eq!(startup.ui_prefs.color, Some(ColorChoice::Always));
+    assert_eq!(startup.ui_prefs.pager.as_deref(), Some("never"));
+    let ctx = startup
+        .resolved_ctx
+        .expect("GlobalOnly should return a RunContext");
+    assert!(ctx.repo_dir().as_os_str().is_empty());
+    assert_eq!(
+        ctx.cached_global_preferences()
+            .and_then(|p| p.get(&PrefKey::UserName).map(str::to_owned)),
+        Some("Global User".to_owned())
+    );
+
+    let list_out = run_in_process(&repo_root, ["config", "list", "--global"]);
+    assert_eq!(
+        list_out.exit_code,
+        0,
+        "stderr: {}",
+        String::from_utf8_lossy(&list_out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&list_out.stdout);
+    assert!(
+        stdout.contains("\x1b["),
+        "must honor global ui.color = always"
+    );
+    assert!(stdout.contains("Global User"));
 }

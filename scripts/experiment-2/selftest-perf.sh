@@ -644,193 +644,137 @@ if command -v timeout >/dev/null 2>&1; then
     check 'e2e_run_eval_pair normalizes git_help, runs simple git directly, and detects launch failures' run_eval_pair_git_help_and_simple_git
 fi
 
-parallel_postchecks_order_and_notes() {
-    local dir="$tmp/postchecks-parallel"
-    mkdir -p "$dir/bin" "$dir/row-fail/colocated/.ord" "$dir/row-fail/plain" \
-        "$dir/row-undoc/colocated" "$dir/row-undoc/plain" \
-        "$dir/row-doc/colocated" "$dir/row-doc/plain"
-    cat > "$dir/bin/fake-git" <<'SH'
-#!/bin/sh
-repo=""
-if [ "${1:-}" = "-C" ]; then repo="$2"; shift 2; fi
-[ "${1:-}" = "fsck" ] || exit 0
-case "$repo" in
-    */colocated)
-        sleep 0.1
-        printf 'fsck-c-out\n'
-        printf 'fsck-c-err\n' >&2
-        [ -n "${ORDER_LOG:-}" ] && printf 'fsck-c-done\n' >> "$ORDER_LOG"
-        exit "${FSCK_C_RC:-0}"
-        ;;
-    */plain)
-        printf 'fsck-p-out\n'
-        printf 'fsck-p-err\n' >&2
-        exit "${FSCK_P_RC:-0}"
-        ;;
-esac
-SH
-    cat > "$dir/bin/fake-ord" <<'SH'
-#!/bin/sh
-case "$*" in
-    "git sync")
-        [ -n "${ORDER_LOG:-}" ] && printf 'ord-sync-start\n' >> "$ORDER_LOG"
-        printf 'sync-out\n'
-        printf 'sync-err\n' >&2
-        [ -n "${ORDER_LOG:-}" ] && printf 'ord-sync-done\n' >> "$ORDER_LOG"
-        exit "${ORD_SYNC_RC:-0}"
-        ;;
-    status)
-        [ -n "${ORDER_LOG:-}" ] && printf 'ord-status-start\n' >> "$ORDER_LOG"
-        sleep 0.1
-        printf 'status-out\n'
-        printf 'status-err\n' >&2
-        exit "${ORD_STATUS_RC:-0}"
-        ;;
-    verify)
-        [ -n "${ORDER_LOG:-}" ] && printf 'ord-verify-start\n' >> "$ORDER_LOG"
-        printf 'verify-out\n'
-        printf 'verify-err\n' >&2
-        exit "${ORD_VERIFY_RC:-0}"
-        ;;
-esac
-exit 9
-SH
-    chmod +x "$dir/bin/fake-git" "$dir/bin/fake-ord"
+cached_base_drift_ledgers_and_parallel_postchecks() {
+    local dir="$tmp/cached-drift-ledgers"
+    mkdir -p "$dir/base-colocated" "$dir/base-plain" "$dir/bin" "$dir/work"
     (
-        export E2E_GIT_BIN="$dir/bin/fake-git" E2E_ORD_BIN="$dir/bin/fake-ord"
-        # 1. All 5 checks fail in reverse completion order -> deterministic E2E_ROW_PROBLEMS order & preserved artifacts
-        E2E_ROW_PROBLEMS=() E2E_ROW_NOTES=()
-        ORDER_LOG="$dir/row-fail/order.log" FSCK_C_RC=1 FSCK_P_RC=1 ORD_SYNC_RC=2 ORD_STATUS_RC=3 ORD_VERIFY_RC=4 \
-            e2e_run_postchecks "$dir/row-fail" "$dir/row-fail/colocated" "$dir/row-fail/plain" change - -
-        [ "${#E2E_ROW_PROBLEMS[@]}" -eq 5 ] || exit 1
-        [[ "${E2E_ROW_PROBLEMS[0]}" == *"fsck --strict failed in the colocated repository: fsck-c-err" ]] || exit 1
-        [[ "${E2E_ROW_PROBLEMS[1]}" == *"fsck --strict failed in the plain repository: fsck-p-err" ]] || exit 1
-        [[ "${E2E_ROW_PROBLEMS[2]}" == *"ord git sync failed"*"sync-err" ]] || exit 1
-        [[ "${E2E_ROW_PROBLEMS[3]}" == *"ord status failed"*"status-err" ]] || exit 1
-        [[ "${E2E_ROW_PROBLEMS[4]}" == *"ord verify failed"*"verify-err" ]] || exit 1
-        [ "$(cat "$dir/row-fail/fsck-colocated.out")" = "fsck-c-out" ] && [ "$(cat "$dir/row-fail/fsck-plain.out")" = "fsck-p-out" ] || exit 1
-        [ "$(cat "$dir/row-fail/ord-sync.out")" = "sync-out" ] && [ "$(cat "$dir/row-fail/ord-status.out")" = "status-out" ] && [ "$(cat "$dir/row-fail/ord-verify.out")" = "verify-out" ] || exit 1
-        # Verify ord git sync ran after fsck-colocated and before ord status/verify
-        [ "$(sed -n '1p' "$dir/row-fail/order.log")" = "fsck-c-done" ] || exit 1
-        [ "$(sed -n '2p' "$dir/row-fail/order.log")" = "ord-sync-start" ] || exit 1
-        [ "$(sed -n '3p' "$dir/row-fail/order.log")" = "ord-sync-done" ] || exit 1
+        export E2E_WORK="$dir/work" E2E_NULL_INPUT=/dev/null E2E_GIT_BIN="${ORD_GIT:-git}"
+        export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$dir/gitconfig"
+        : > "$GIT_CONFIG_GLOBAL"
+        command git init -q "$dir/base-colocated"
+        command git -C "$dir/base-colocated" config user.name test
+        command git -C "$dir/base-colocated" config user.email test@example.com
+        printf 'hello\n' > "$dir/base-colocated/a.txt"
+        command git -C "$dir/base-colocated" add a.txt
+        command git -C "$dir/base-colocated" commit -q -m init
+        cp -a "$dir/base-colocated/." "$dir/base-plain/"
+        E2E_BASE_COLOCATED="$dir/base-colocated"
+        E2E_BASE_PLAIN="$dir/base-plain"
 
-        # 2. Missing .ord with guide='-' records problem and skips ord postchecks
-        E2E_ROW_PROBLEMS=() E2E_ROW_NOTES=()
-        e2e_run_postchecks "$dir/row-undoc" "$dir/row-undoc/colocated" "$dir/row-undoc/plain" change - -
-        [ "${#E2E_ROW_PROBLEMS[@]}" -eq 1 ] && [ "${#E2E_ROW_NOTES[@]}" -eq 0 ] || exit 1
-        [[ "${E2E_ROW_PROBLEMS[0]}" == *"removed .ord unexpectedly"* ]] || exit 1
-        [ ! -e "$dir/row-undoc/ord-sync.out" ] || exit 1
+        # Unset E2E_ORD_BIN must still capture file-states and base match flags without failing.
+        unset E2E_ORD_BIN
+        e2e_capture_base_fingerprints || exit 1
+        [ -z "${E2E_BASE_COLOCATED_COMMITS:-}" ] || exit 1
+        [ -s "$E2E_BASE_COLOCATED_FILE_STATES" ] || exit 1
+        [ "$E2E_BASE_STATE_MATCHES" = "1" ] && [ "$E2E_BASE_CONFIG_HOOKS_MATCH" = "1" ] || exit 1
 
-        # 3. Missing .ord with documented guide records note and skips ord postchecks
-        E2E_ROW_PROBLEMS=() E2E_ROW_NOTES=()
-        e2e_run_postchecks "$dir/row-doc" "$dir/row-doc/colocated" "$dir/row-doc/plain" change '#doc' -
-        [ "${#E2E_ROW_PROBLEMS[@]}" -eq 0 ] && [ "${#E2E_ROW_NOTES[@]}" -eq 1 ] || exit 1
-        [[ "${E2E_ROW_NOTES[0]}" == *".ord was removed by the documented scenario"* ]] || exit 1
-        [ ! -e "$dir/row-doc/ord-sync.out" ] || exit 1
+        # With stub E2E_ORD_BIN, base commit ledger is also captured and reused by e2e_run_drift_row.
+        cat > "$dir/bin/ord" <<'EOF'
+#!/usr/bin/env bash
+case "$1 ${2:-}" in
+    "git sync"|"verify ") exit 0 ;;
+    "git mapping") git rev-parse HEAD | awk '{ print $1 " rev1" }' ;;
+    "log ") printf 'rev1 (git:%s)\n' "$(git rev-parse HEAD | cut -c1-12)" ;;
+    *) exit 0 ;;
+esac
+EOF
+        chmod +x "$dir/bin/ord"
+        export E2E_ORD_BIN="$dir/bin/ord"
+        e2e_capture_base_fingerprints || exit 1
+        [ -s "$E2E_BASE_COLOCATED_COMMITS" ] && [ -s "$E2E_BASE_COLOCATED_FILE_STATES" ] || exit 1
+
+        E2E_DRIFT_RESULTS=() E2E_DRIFT_FAILURES=0
+        e2e_run_drift_row $'cached-case\tretained\tprintf "step\\n" > b.txt && git add b.txt && git commit -q -m step' 1
+        [ "$E2E_DRIFT_FAILURES" -eq 0 ] || exit 1
+        cmp -s "$E2E_BASE_COLOCATED_COMMITS" "$E2E_WORK/rows/drift/001-cached-case/commits-before" || exit 1
+        cmp -s "$E2E_BASE_COLOCATED_FILE_STATES" "$E2E_WORK/rows/drift/001-cached-case/file-states-before" || exit 1
+
+        # Fallback when cached vars are unset produces byte-identical before ledgers.
+        unset E2E_BASE_COLOCATED_COMMITS E2E_BASE_COLOCATED_FILE_STATES
+        e2e_run_drift_row $'live-case\tretained\tprintf "step\\n" > b.txt && git add b.txt && git commit -q -m step' 2
+        [ "$E2E_DRIFT_FAILURES" -eq 0 ] || exit 1
+        cmp -s "$E2E_WORK/rows/drift/001-cached-case/commits-before" "$E2E_WORK/rows/drift/002-live-case/commits-before" || exit 1
+        cmp -s "$E2E_WORK/rows/drift/001-cached-case/file-states-before" "$E2E_WORK/rows/drift/002-live-case/file-states-before" || exit 1
     )
 }
-check 'e2e_run_postchecks preserves deterministic problem order, sync ordering, and .ord removal notes' parallel_postchecks_order_and_notes
+check 'cached base drift ledgers match live capture and guard unset E2E_ORD_BIN' cached_base_drift_ledgers_and_parallel_postchecks
 
-parallel_prepare_pair_checks() {
-    local dir="$tmp/prepare-pair"
-    mkdir -p "$dir/base-colocated/.ord" "$dir/base-plain"
+file_state_ledger_conflict_dedup() {
+    local dir="$tmp/ledger-conflict"
+    mkdir -p "$dir"
     (
         export E2E_GIT_BIN="${ORD_GIT:-git}"
-        export GIT_CONFIG_NOSYSTEM=1
-        export GIT_CONFIG_GLOBAL="$dir/gitconfig"
+        export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$dir/gitconfig"
         : > "$GIT_CONFIG_GLOBAL"
+        local repo="$dir/repo"
+        command git init -q "$repo"
+        command git -C "$repo" config user.name test
+        command git -C "$repo" config user.email test@example.com
+        printf 'base\n' > "$repo/conflict.txt"
+        printf 'keep\n' > "$repo/other.txt"
+        command git -C "$repo" add conflict.txt other.txt
+        command git -C "$repo" commit -q -m base
+        command git -C "$repo" checkout -q -b side
+        printf 'side\n' > "$repo/conflict.txt"
+        command git -C "$repo" commit -q -am side
+        command git -C "$repo" checkout -q -
+        printf 'main\n' > "$repo/conflict.txt"
+        command git -C "$repo" commit -q -am main
+        command git -C "$repo" merge -q side >/dev/null 2>&1 || true
 
-        git init -q --template= -b main "$dir/base-colocated"
-        git -C "$dir/base-colocated" config user.name 'Selftest'
-        git -C "$dir/base-colocated" config user.email 'selftest@example.invalid'
-        printf 'hello\n' > "$dir/base-colocated/README.md"
-        printf 'marker\n' > "$dir/base-colocated/.ord/state"
-        git -C "$dir/base-colocated" add README.md
-        git -C "$dir/base-colocated" commit -q -m 'base'
-        cp -a "$dir/base-colocated/." "$dir/base-plain/"
-        e2e_strip_ord_from_plain "$dir/base-plain"
-        git clone -q --bare "$dir/base-colocated" "$dir/base-remote.git"
+        # Tracked-only (no untracked files): 3 staged conflict entries, 1 working entry for conflict.txt.
+        e2e_file_state_ledger "$repo" > "$dir/tracked-only" || exit 1
+        [ "$(grep -c ' conflict\.txt$' "$dir/tracked-only")" -eq 4 ] || exit 1
+        [ "$(grep -c '^I .* conflict\.txt$' "$dir/tracked-only")" -eq 3 ] || exit 1
+        [ "$(grep -c '^W .* conflict\.txt$' "$dir/tracked-only")" -eq 1 ] || exit 1
 
-        E2E_BASE_COLOCATED="$dir/base-colocated"
-        E2E_BASE_PLAIN="$dir/base-plain"
-        E2E_BASE_REMOTE="$dir/base-remote.git"
-        export E2E_BASE_COLOCATED E2E_BASE_PLAIN E2E_BASE_REMOTE
-
-        # 1. Parallel base + remote copy succeeds and configures origin on both sides
-        e2e_prepare_pair "$dir/row-ok" - 1 || exit 1
-        [ -f "$dir/row-ok/colocated/README.md" ] && [ -d "$dir/row-ok/colocated/.ord" ] || exit 1
-        [ -f "$dir/row-ok/plain/README.md" ] && [ ! -d "$dir/row-ok/plain/.ord" ] || exit 1
-        [ -d "$dir/row-ok/remote-colocated.git" ] && [ -d "$dir/row-ok/remote-plain.git" ] || exit 1
-        [ "$(git -C "$dir/row-ok/colocated" remote get-url origin)" = "$dir/row-ok/remote-colocated.git" ] || exit 1
-        [ "$(git -C "$dir/row-ok/plain" remote get-url origin)" = "$dir/row-ok/remote-plain.git" ] || exit 1
-
-        # 2. Failure in colocated copy propagates non-zero when plain copy succeeds
-        ! E2E_BASE_COLOCATED="$dir/does-not-exist" e2e_prepare_pair "$dir/row-fail-c" - 0 2>/dev/null || exit 1
-
-        # 3. Failure in plain copy propagates non-zero when colocated copy succeeds
-        mkdir -p "$dir/row-fail-p"
-        printf 'blocker\n' > "$dir/row-fail-p/plain"
-        ! e2e_prepare_pair "$dir/row-fail-p" - 0 2>/dev/null || exit 1
-
-        # 4. Failure in parallel remote copy propagates non-zero
-        mkdir -p "$dir/row-fail-r"
-        printf 'blocker\n' > "$dir/row-fail-r/remote-plain.git"
-        ! e2e_prepare_pair "$dir/row-fail-r" - 1 2>/dev/null || exit 1
+        # With untracked file: merge-sort includes untracked file and keeps conflict deduplicated.
+        printf 'untracked\n' > "$repo/aaa-untracked.txt"
+        e2e_file_state_ledger "$repo" > "$dir/with-untracked" || exit 1
+        grep -Fq ' aaa-untracked.txt' "$dir/with-untracked" || exit 1
+        [ "$(grep -c '^W .* conflict\.txt$' "$dir/with-untracked")" -eq 1 ] || exit 1
     )
 }
-check 'e2e_prepare_pair overlaps base/remote copies and propagates copy failures' parallel_prepare_pair_checks
+check 'e2e_file_state_ledger deduplicates multi-stage conflict paths with and without untracked files' file_state_ledger_conflict_dedup
 
-filter_branch_squelch_warning_checks() {
-    local dir="$tmp/filter-branch-squelch"
-    mkdir -p "$dir/work/rows/commands" "$dir/bin" "$dir/base-colocated/.ord" "$dir/base-plain"
-    cat > "$dir/bin/fake-ord" <<'SH'
-#!/bin/sh
-exit 0
-SH
-    chmod +x "$dir/bin/fake-ord"
+compare_files_short_circuit_and_batched_mkdir() {
+    local dir="$tmp/compare-and-mkdir"
+    mkdir -p "$dir/work"
     (
-        unset FILTER_BRANCH_SQUELCH_WARNING
-        export E2E_WORK="$dir/work"
-        export E2E_GIT_BIN="${ORD_GIT:-$(command -v git)}"
-        export E2E_ORD_BIN="$dir/bin/fake-ord"
-        e2e_prepare_environment "$dir/work"
-        [ "${FILTER_BRANCH_SQUELCH_WARNING:-}" = "1" ] || exit 1
-        [ "$(bash -c 'printf "%s" "${FILTER_BRANCH_SQUELCH_WARNING:-}"')" = "1" ] || exit 1
+        : > "$dir/empty-a"
+        : > "$dir/empty-b"
+        printf 'x\n' > "$dir/nonempty"
 
-        git init -q --template= -b main "$dir/base-colocated"
-        printf 'hello\n' > "$dir/base-colocated/README.md"
-        printf 'marker\n' > "$dir/base-colocated/.ord/state"
-        mkdir -p "$dir/base-colocated/.git/info"
-        printf '/.ord/\n' >> "$dir/base-colocated/.git/info/exclude"
-        git -C "$dir/base-colocated" add README.md
-        git -C "$dir/base-colocated" commit -q -m 'base'
-        cp -a "$dir/base-colocated/." "$dir/base-plain/"
-        e2e_strip_ord_from_plain "$dir/base-plain"
+        # Same path and empty-pair short-circuits succeed without invoking cmp.
+        cmp() { echo "unexpected cmp" >&2; return 99; }
+        E2E_ROW_PROBLEMS=()
+        e2e_compare_files same "$dir/nonempty" "$dir/nonempty"
+        e2e_compare_files empty "$dir/empty-a" "$dir/empty-b"
+        [ "${#E2E_ROW_PROBLEMS[@]}" -eq 0 ] || exit 1
+        unset -f cmp
 
-        E2E_BASE_COLOCATED="$dir/base-colocated"
-        E2E_BASE_PLAIN="$dir/base-plain"
-        export E2E_BASE_COLOCATED E2E_BASE_PLAIN
-        e2e_capture_base_fingerprints || exit 1
+        # Empty vs non-empty and missing file still report problems.
+        E2E_ROW_PROBLEMS=()
+        e2e_compare_files mismatch "$dir/empty-a" "$dir/nonempty"
+        e2e_compare_files missing "$dir/does-not-exist" "$dir/does-not-exist"
+        [ "${#E2E_ROW_PROBLEMS[@]}" -eq 2 ] || exit 1
 
-        local filter_row
-        filter_row="$(awk -F'\t' '$1 == "filter-branch" { print; exit }' "$(e2e_commands_file)")"
-        [ -n "$filter_row" ] || exit 1
-
-        E2E_COMMAND_RESULTS=()
-        E2E_COMMAND_SAME_OR_DOCUMENTED=0
-        E2E_COMMAND_FAILURES=0
-
-        local start_s="$SECONDS"
-        E2E_SCENARIO_TIMEOUT=8 e2e_run_command_row "$filter_row" 1
-        local elapsed_s=$((SECONDS - start_s))
-        [ "$elapsed_s" -lt 8 ] || exit 1
-        [ "$E2E_COMMAND_FAILURES" -eq 0 ] || exit 1
-        [ "$E2E_COMMAND_SAME_OR_DOCUMENTED" -eq 1 ] || exit 1
-        [ "$(cat "$dir/work/rows/commands/001-filter-branch/colocated.code")" = "0" ] || exit 1
-        [ "$(cat "$dir/work/rows/commands/001-filter-branch/plain.code")" = "0" ] || exit 1
-        ! grep -Fq 'FILTER_BRANCH_SQUELCH_WARNING' "$dir/work/rows/commands/001-filter-branch/colocated.err" || exit 1
-        ! grep -Fq 'FILTER_BRANCH_SQUELCH_WARNING' "$dir/work/rows/commands/001-filter-branch/plain.err" || exit 1
+        # Batched row directory creation in e2e_run_command_matrix and e2e_run_drift_matrix.
+        export E2E_WORK="$dir/work" E2E_ROOT="$dir/root" E2E_JOBS=1
+        mkdir -p "$E2E_ROOT/scripts/experiment-2"
+        printf 'command\tcategory\tsetup\tscenario\texpected\tguide\nstatus\tinspect\t-\ttrue\t0\t-\n' > "$E2E_ROOT/scripts/experiment-2/commands.tsv"
+        printf 'case\texpected\tsteps\nd1\tretained\ttrue\n' > "$E2E_ROOT/scripts/experiment-2/drift.tsv"
+        e2e_command_available() { return 0; }
+        e2e_run_command_row() {
+            [ -d "$E2E_WORK/rows/commands/001-status" ] || exit 1
+            [ "${E2E_SKIP_TEMP_CLEANUP:-0}" = "1" ] || exit 1
+        }
+        e2e_run_drift_row() { [ -d "$E2E_WORK/rows/drift/001-d1" ] || exit 1; }
+        e2e_run_command_matrix >/dev/null || exit 1
+        e2e_run_drift_matrix >/dev/null || exit 1
     )
 }
-check 'e2e_prepare_environment exports FILTER_BRANCH_SQUELCH_WARNING=1 and filter-branch passes without sleeping' filter_branch_squelch_warning_checks
+check 'e2e_compare_files short-circuits empty/identical pairs and matrices batch-create row directories' compare_files_short_circuit_and_batched_mkdir
+
+# shellcheck source=scripts/experiment-2/selftest-perf-parallel.sh
+source scripts/experiment-2/selftest-perf-parallel.sh

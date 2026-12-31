@@ -5,26 +5,14 @@ import * as path from "node:path";
 import { promisify } from "node:util";
 import * as opsArgs from "./opsArgs";
 export { resolveExecInvocation } from "./opsArgs";
+import { buildLogArgs, type LogQueryOptions } from "./logArgs";
+export type { LogQueryOptions } from "./logArgs";
 import {
-  buildGitFetchArgs,
-  buildGitPushArgs,
-  buildPrCheckArgs,
-  buildPrCheckoutArgs,
-  buildPrCommentsArgs,
-  buildPrCreateArgs,
-  buildPrListArgs,
-  buildPrReadyArgs,
-  buildPrStackStatusArgs,
-  buildPrSyncArgs,
-  buildPrViewArgs,
-  buildPullArgs,
-  GitFetchOptions,
-  GitPushOptions,
-  PrCheckOptions,
-  PrCreateOptions,
-  PrSyncOptions,
-  PrViewOptions,
-  PullOptions,
+  buildGitFetchArgs, buildGitPushArgs, buildPrCheckArgs, buildPrCheckoutArgs,
+  buildPrCommentsArgs, buildPrCreateArgs, buildPrListArgs, buildPrReadyArgs,
+  buildPrStackStatusArgs, buildPrSyncArgs, buildPrViewArgs, buildPullArgs,
+  GitFetchOptions, GitPushOptions, PrCheckOptions, PrCreateOptions,
+  PrSyncOptions, PrViewOptions, PullOptions,
 } from "./remoteArgs";
 import {
   validateDescribeData,
@@ -224,18 +212,12 @@ export class OrdClient {
     this.env = options.env;
   }
 
-  public async callJson<T>(
-    args: string[],
-    options?: CallJsonOptions
-  ): Promise<T> {
+  public getExecutablePath(): string { return this.executablePath; }
+
+  public async callJson<T>(args: string[], options?: CallJsonOptions): Promise<T> {
     const label = args.slice(0, 2).join(" ") || "ord";
     if (options?.signal?.aborted) {
-      throw new OrdClientError(
-        label,
-        "cancelled",
-        "operation cancelled by user",
-        "retry the command when ready"
-      );
+      throw new OrdClientError(label, "cancelled", "operation cancelled by user", "retry the command when ready");
     }
     const fullArgs = [
       "-C",
@@ -337,16 +319,23 @@ export class OrdClient {
     }
   }
 
-  public status(): Promise<StatusData> {
-    return this.callJson<StatusData>(["status", "--no-snapshot"]);
+  public status(options?: CallJsonOptions): Promise<StatusData> {
+    return this.callJson<StatusData>(["status", "--no-snapshot"], options);
   }
 
-  public log(limit = 50): Promise<LogData> {
-    return this.callJson<LogData>(["log", "--all", "-n", String(limit)]);
+  public log(
+    limitOrOptions: number | LogQueryOptions = 50,
+    callOptions?: CallJsonOptions
+  ): Promise<LogData> {
+    const opts =
+      typeof limitOrOptions === "object"
+        ? { signal: limitOrOptions.signal ?? callOptions?.signal, timeoutMs: limitOrOptions.timeoutMs ?? callOptions?.timeoutMs }
+        : callOptions;
+    return this.callJson<LogData>(buildLogArgs(limitOrOptions), opts);
   }
 
-  public blame(relPath: string): Promise<BlameData> {
-    return this.callJson<BlameData>(["blame", "--", relPath]);
+  public blame(relPath: string, options?: CallJsonOptions): Promise<BlameData> {
+    return this.callJson<BlameData>(["blame", "--", relPath], options);
   }
 
   public evolog(revision = "@"): Promise<EvologData> {

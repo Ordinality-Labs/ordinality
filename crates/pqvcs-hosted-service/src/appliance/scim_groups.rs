@@ -5,7 +5,8 @@ use std::path::Path;
 use serde_json::{json, Value};
 
 use super::admin_api::{
-    append_appliance_governance_event, now_unix_ms, AuthenticatedCaller, HttpResponse,
+    append_appliance_governance_event, append_appliance_governance_event_with_state,
+    AuthenticatedCaller, HttpResponse,
 };
 use super::iam::{load_iam_state, save_iam_state, with_iam_state_lock};
 use super::iam_types::ScimGroupRecord;
@@ -95,7 +96,7 @@ pub(super) fn handle_list_groups(
         Ok(q) => q,
         Err(err) => return scim_error(400, "Bad Request", &err),
     };
-    let now_ms = now_unix_ms();
+    let now_ms = crate::license::current_time_ms();
     let state = match load_iam_state(appliance_dir) {
         Ok(s) => s,
         Err(err) => return scim_error(500, "Internal Server Error", &err),
@@ -117,8 +118,9 @@ pub(super) fn handle_list_groups(
     let (total_results, start_index, page) =
         paginate_resources(filtered, parsed_q.start_index, parsed_q.count);
 
-    let _ = append_appliance_governance_event(
+    let _ = append_appliance_governance_event_with_state(
         appliance_dir,
+        &state,
         now_ms,
         &caller.identity,
         "scim-group-list",
@@ -142,7 +144,7 @@ pub(super) fn handle_get_group(
     caller: &AuthenticatedCaller,
     group_id: &str,
 ) -> HttpResponse {
-    let now_ms = now_unix_ms();
+    let now_ms = crate::license::current_time_ms();
     let state = match load_iam_state(appliance_dir) {
         Ok(s) => s,
         Err(err) => return scim_error(500, "Internal Server Error", &err),
@@ -154,8 +156,9 @@ pub(super) fn handle_get_group(
     }) else {
         return scim_error(404, "Not Found", "group not found");
     };
-    let _ = append_appliance_governance_event(
+    let _ = append_appliance_governance_event_with_state(
         appliance_dir,
+        &state,
         now_ms,
         &caller.identity,
         "scim-group-get",
@@ -210,7 +213,7 @@ pub(super) fn handle_create_group(
             Err(err) => return scim_error(500, "Internal Server Error", &err),
         },
     };
-    let now_ms = now_unix_ms();
+    let now_ms = crate::license::current_time_ms();
     let record = ScimGroupRecord {
         id: id.clone(),
         external_id: external_id.clone(),
@@ -287,7 +290,7 @@ pub(super) fn handle_replace_group(
         Ok(m) => m,
         Err(err) => return scim_error(400, "Bad Request", &err),
     };
-    let now_ms = now_unix_ms();
+    let now_ms = crate::license::current_time_ms();
 
     enum PutOutcome {
         Updated(ScimGroupRecord),
@@ -384,7 +387,7 @@ pub(super) fn handle_patch_group(
             "SCIM PatchOp Operations must not be empty",
         );
     }
-    let now_ms = now_unix_ms();
+    let now_ms = crate::license::current_time_ms();
 
     enum PatchOutcome {
         Updated(ScimGroupRecord),
@@ -603,7 +606,7 @@ pub(super) fn handle_delete_group(
     caller: &AuthenticatedCaller,
     group_id: &str,
 ) -> HttpResponse {
-    let now_ms = now_unix_ms();
+    let now_ms = crate::license::current_time_ms();
     let result = with_iam_state_lock(appliance_dir, || {
         let mut state = load_iam_state(appliance_dir)?;
         let Some(idx) = state

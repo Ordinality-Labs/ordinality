@@ -788,15 +788,15 @@ fn worker_preread_vanished_file_and_symlink_emit_unmark_seen_and_release_budget(
     };
 
     let queue = WorkQueue::new_with_budget(64 << 20);
-    let mut file_events = Vec::new();
-    let mut file_opens = 0usize;
-    let file_lookup = input.lookup_entry(b"vanished.txt");
+    let (mut file_events, mut file_opens) = (Vec::new(), 0usize);
+    let mut dir_fd = dir_fd::DirFdSlot::empty();
     classify_file(
         &dir,
+        &mut dir_fd,
         OsStr::new("vanished.txt"),
         b"vanished.txt",
         file_meta,
-        file_lookup,
+        input.lookup_entry(b"vanished.txt"),
         &input,
         &queue,
         &mut file_events,
@@ -821,13 +821,13 @@ fn worker_preread_vanished_file_and_symlink_emit_unmark_seen_and_release_budget(
         fs::remove_file(&link_path).unwrap();
 
         let mut link_events = Vec::new();
-        let link_lookup = input.lookup_entry(b"vanished_link");
         classify_symlink(
             &dir,
+            &mut dir_fd,
             OsStr::new("vanished_link"),
             b"vanished_link",
             link_meta,
-            link_lookup,
+            input.lookup_entry(b"vanished_link"),
             &input,
             &queue,
             &mut link_events,

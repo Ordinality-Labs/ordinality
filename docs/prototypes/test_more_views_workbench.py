@@ -627,8 +627,8 @@ def _verify_inline_controls_and_json_inspector(page, port: int, screenshots_dir:
 
     # Copy JSON button feedback
     page.locator("#rehearsal-copy-json-btn").click()
-    assert "Copied formatted rehearsal JSON payload." in (
-        page.locator("#rehearsal-feedback").text_content() or ""
+    page.wait_for_function(
+        "() => (document.getElementById('rehearsal-feedback')?.textContent || '').includes('Copied formatted rehearsal JSON payload.')"
     )
 
     # Overlay cap stepper (64 -> 128 MiB)
@@ -793,7 +793,7 @@ def run_verification(screenshots_dir: Path | None = None) -> None:
     with serve_prototypes() as port:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
-            page = browser.new_page(viewport={"width": 1280, "height": 800})
+            page = browser.new_page(viewport={"width": 1280, "height": 800}, permissions=["clipboard-read", "clipboard-write"])
             page.on(
                 "console",
                 lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
@@ -816,7 +816,7 @@ def run_verification(screenshots_dir: Path | None = None) -> None:
             # Use a fresh page so in-memory state mutations from phase 2 (e.g. profile/base selections)
             # do not leak across hash-only navigations.
             page.close()
-            page = browser.new_page(viewport={"width": 1280, "height": 800})
+            page = browser.new_page(viewport={"width": 1280, "height": 800}, permissions=["clipboard-read", "clipboard-write"])
             page.on(
                 "console",
                 lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,

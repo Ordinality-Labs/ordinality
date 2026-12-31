@@ -19,8 +19,9 @@ use super::editor::resolve_editor_for_repo;
 use super::file_diff::hunk_select::{
     build_candidates, materialize_selected_tree, prompt_select_hunks, HunkSelection,
 };
+use super::file_diff::hunk_spec::{render_selection_diff_preview, select_tree_hunks};
 use super::integrate::{
-    dedup_preserving_order, descendants_of_target_cached, ensure_no_existing_conflicts,
+    dedup_preserving_order, descendants_of_target_in_repo_cached, ensure_no_existing_conflicts,
     load_change, load_change_cached, load_current_view, parents_tree, replay_revision_with_cache,
     resolve_single, rev_prefix, topo_sort_cached,
 };
@@ -56,9 +57,16 @@ pub struct SplitArgs {
         short = 'p',
         long = "patch",
         short_alias = 'i',
-        visible_alias = "interactive"
+        visible_alias = "interactive",
+        conflicts_with = "hunks"
     )]
     pub patch: bool,
+    /// Non-interactively select hunks (`<path>:<indices>`, e.g. `src/lib.rs:1,3` or `1-2`).
+    #[arg(long = "hunk", value_name = "SPEC", action = clap::ArgAction::Append)]
+    pub hunks: Vec<String>,
+    /// Expected target revision tree hash (or prefix); fails with refresh hint if stale.
+    #[arg(long = "expected-tree", value_name = "TREE")]
+    pub expected_tree: Option<String>,
     /// Show what split would change without modifying the repository or working copy.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
@@ -223,9 +231,10 @@ fn compute_split(
     interactive: Option<&(HunkSelection, ObjectId)>,
     dry_run: bool,
 ) -> Result<ReshapePlan, CliError> {
-    if interactive.is_none() && repo_paths.is_empty() {
+    if interactive.is_none() && args.hunks.is_empty() && repo_paths.is_empty() {
         return Err(CliError::Integrate(
-            "split requires at least one path to place in the first revision".to_owned(),
+            "split requires at least one path or --hunk specification to place in the first revision"
+                .to_owned(),
         ));
     }
 
@@ -241,7 +250,8 @@ fn compute_split(
     cache.load_local_stats(repo);
     ensure_no_existing_conflicts(&mut cache, &target_id, &target_change, active_wc, "split")?;
 
-    let descendants = descendants_of_target_cached(store, view, &target_id, &mut changes)?;
+    let descendants =
+        descendants_of_target_in_repo_cached(repo, store, view, &target_id, &mut changes)?;
     let desc_order = topo_sort_cached(store, &descendants, &mut changes)?;
     for desc_id in &desc_order {
         let desc_change = load_change_cached(store, desc_id, &mut changes)?;
@@ -256,6 +266,8 @@ fn compute_split(
     )?
     .tree;
 
+    let has_hunk_selection = interactive.is_some() || !args.hunks.is_empty();
+    let mut preview_diff = None;
     let first_tree = if let Some((selection, expected_target_tree)) = interactive {
         if target_change.tree != *expected_target_tree {
             return Err(CliError::Integrate(
@@ -264,6 +276,21 @@ fn compute_split(
             ));
         }
         materialize_selected_tree(&mut cache, store, hash_alg, &parent_tree, selection)?
+    } else if !args.hunks.is_empty() {
+        let selection = select_tree_hunks(
+            store,
+            &parent_tree,
+            &target_change.tree,
+            repo_paths,
+            repo.config().name_folding(),
+            &args.hunks,
+            args.expected_tree.as_deref(),
+            "no hunks selected for the first revision",
+        )?;
+        if dry_run {
+            preview_diff = Some(render_selection_diff_preview(&selection));
+        }
+        materialize_selected_tree(&mut cache, store, hash_alg, &parent_tree, &selection)?
     } else {
         let folding = repo.config().name_folding();
         let mut resolved = Vec::with_capacity(repo_paths.len());
@@ -280,7 +307,7 @@ fn compute_split(
     };
     if first_tree == parent_tree {
         return Err(CliError::Integrate(
-            if interactive.is_some() {
+            if has_hunk_selection {
                 "no hunks selected for the first revision"
             } else {
                 "selected paths have no changes in this revision"
@@ -290,7 +317,7 @@ fn compute_split(
     }
     if first_tree == target_change.tree {
         return Err(CliError::Integrate(
-            if interactive.is_some() {
+            if has_hunk_selection {
                 "selected hunks cover all changes in this revision; nothing remains for the second revision"
             } else {
                 "selected paths cover all changes in this revision; nothing remains for the second revision"
@@ -382,5 +409,6 @@ fn compute_split(
         created,
         summary,
         conflicted_revs,
+        preview_diff,
     })
 }

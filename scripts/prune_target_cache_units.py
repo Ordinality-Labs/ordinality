@@ -39,6 +39,7 @@ class ActiveCargoUnits:
     unhashed_targets: set[tuple[str, str]] = field(default_factory=set)
     top_level_names: set[str] = field(default_factory=set)
     example_names: set[str] = field(default_factory=set)
+    only_empty_inputs: bool = False
 
     def __bool__(self) -> bool:
         return bool(
@@ -188,10 +189,12 @@ def load_active_units(paths: list[Path]) -> ActiveCargoUnits:
     unhashed_targets: set[tuple[str, str]] = set()
     top_level_names: set[str] = set()
     example_names: set[str] = set()
+    only_empty_inputs = bool(paths)
     for path in paths:
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError as exc:
+            only_empty_inputs = False
             print(
                 f"prune-target-cache: warning: could not read active-units file {path} ({exc}).",
                 file=sys.stderr,
@@ -202,6 +205,7 @@ def load_active_units(paths: list[Path]) -> ActiveCargoUnits:
             line = raw_line.strip()
             if not line:
                 continue
+            only_empty_inputs = False
             if line.startswith("{"):
                 try:
                     record = json.loads(line)
@@ -278,6 +282,7 @@ def load_active_units(paths: list[Path]) -> ActiveCargoUnits:
         unhashed_targets=unhashed_targets,
         top_level_names=top_level_names,
         example_names=example_names,
+        only_empty_inputs=only_empty_inputs,
     )
 
 
@@ -436,3 +441,37 @@ def prune_profile_top_level_artifacts(
     examples_dir = profile_dir / "examples"
     if examples_dir.is_dir() and not examples_dir.is_symlink():
         _prune_dir(examples_dir, active_example_names, skip_reserved=False, strip_hash=True)
+
+
+def write_restore_mtimes_github_output(
+    output_path: Path | None,
+    *,
+    mismatched: int,
+    uncached: int,
+    refresh_threshold: int | None,
+    allow_refresh: bool = True,
+) -> None:
+    """Append restore-mtimes drift metrics to a GitHub Actions output file."""
+    resolved = output_path
+    if resolved is None and refresh_threshold is not None:
+        env_out = os.environ.get("GITHUB_OUTPUT", "").strip()
+        if env_out:
+            resolved = Path(env_out)
+    if resolved is None:
+        return
+    drifted = mismatched + uncached
+    needs_refresh = allow_refresh and refresh_threshold is not None and drifted >= refresh_threshold
+    payload = (
+        f"mismatched={mismatched}\n"
+        f"uncached={uncached}\n"
+        f"drifted={drifted}\n"
+        f"needs_refresh={'true' if needs_refresh else 'false'}\n"
+    )
+    try:
+        with resolved.open("a", encoding="utf-8") as fh:
+            fh.write(payload)
+    except OSError as exc:
+        print(
+            f"prune-target-cache: warning: failed to write GitHub output {resolved} ({exc}); continuing.",
+            file=sys.stderr,
+        )

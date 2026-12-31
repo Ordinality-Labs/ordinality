@@ -3,6 +3,40 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+STATIC_DRIFT_REFRESH_JOBS = frozenset({"linux_static", "windows_static", "macos_clippy"})
+STATIC_DRIFT_REFRESH_SUFFIX = "${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}-"
+
+
+def static_drift_refresh_cache_clause(job_id: str) -> str:
+    """Return the drift-refresh target-cache condition used by static Clippy jobs on main."""
+    if job_id == "linux_static":
+        prefix_expr = (
+            "format('rust-target-static-{0}-{1}-awslc1-{2}-{3}-{4}-{5}-{6}-', "
+            "runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), "
+            "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), "
+            "hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)"
+        )
+    elif job_id == "windows_static":
+        prefix_expr = (
+            "format('rust-target-static-{0}-{1}-awslc1-{2}-{3}-{4}-{5}-{6}-{7}-', "
+            "runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), "
+            "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), "
+            "steps.windows_linker.outputs.rustflags_hash, "
+            "hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)"
+        )
+    elif job_id == "macos_clippy":
+        prefix_expr = (
+            "format('rust-target-macosclippy-{0}-{1}-awslc1-{2}-{3}-{4}-{5}-{6}-', "
+            "runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), "
+            "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), "
+            "hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)"
+        )
+    else:
+        raise ValueError(f"unsupported static drift-refresh job: {job_id}")
+    return (
+        f"(!startsWith(steps.target_cache.outputs.cache-matched-key, {prefix_expr}) "
+        "|| steps.restore_mtimes.outputs.needs_refresh == 'true')"
+    )
 
 
 def assert_target_cache_encodes_linker_rustflags_hash(
@@ -33,6 +67,7 @@ def assert_target_cache_encodes_linker_rustflags_hash(
         "linux_static",
         "linux_secondary",
         "linux_ord_tui",
+        "linux_ord_mcp",
         "linux_vscode_extension",
     }
     found_windows: set[str] = set()
@@ -90,15 +125,36 @@ def assert_target_cache_encodes_linker_rustflags_hash(
             half = len(restore_keys) // 2
             state_scoped = restore_keys[:half]
             fallbacks = restore_keys[half:]
-            test_case.assertTrue(
-                state_scoped[0].endswith(expected_segment),
-                f"{job_id} first restore-key must end with {expected_segment}: {state_scoped[0]}",
-            )
-            test_case.assertTrue(
-                fallbacks[0].endswith(expected_segment),
-                f"{job_id} first awslc1 fallback restore-key must end with {expected_segment}: {fallbacks[0]}",
-            )
-            for rk in state_scoped[1:] + fallbacks[1:]:
+            if job_id in STATIC_DRIFT_REFRESH_JOBS:
+                bucket_seg = f"{expected_segment}{STATIC_DRIFT_REFRESH_SUFFIX}"
+                test_case.assertTrue(
+                    state_scoped[0].endswith(bucket_seg),
+                    f"{job_id} first restore-key must end with {bucket_seg}: {state_scoped[0]}",
+                )
+                test_case.assertTrue(
+                    fallbacks[0].endswith(bucket_seg),
+                    f"{job_id} first awslc1 fallback restore-key must end with {bucket_seg}: {fallbacks[0]}",
+                )
+                test_case.assertTrue(
+                    state_scoped[1].endswith(expected_segment),
+                    f"{job_id} second restore-key must end with {expected_segment}: {state_scoped[1]}",
+                )
+                test_case.assertTrue(
+                    fallbacks[1].endswith(expected_segment),
+                    f"{job_id} second awslc1 fallback restore-key must end with {expected_segment}: {fallbacks[1]}",
+                )
+                broader_restores = state_scoped[2:] + fallbacks[2:]
+            else:
+                test_case.assertTrue(
+                    state_scoped[0].endswith(expected_segment),
+                    f"{job_id} first restore-key must end with {expected_segment}: {state_scoped[0]}",
+                )
+                test_case.assertTrue(
+                    fallbacks[0].endswith(expected_segment),
+                    f"{job_id} first awslc1 fallback restore-key must end with {expected_segment}: {fallbacks[0]}",
+                )
+                broader_restores = state_scoped[1:] + fallbacks[1:]
+            for rk in broader_restores:
                 test_case.assertNotIn(
                     "rustflags_hash",
                     rk,
@@ -150,6 +206,37 @@ def assert_target_cache_encodes_linker_rustflags_hash(
     test_case.assertTrue(sidecar_rks[0].endswith(win_seg))
     test_case.assertTrue(sidecar_rks[3].endswith(win_seg))
     for rk in (sidecar_rks[1], sidecar_rks[2], sidecar_rks[4], sidecar_rks[5]):
+        test_case.assertNotIn("rustflags_hash", rk)
+
+    # windows_ord_tui ord-tui-target-* must also encode windows_linker rustflags_hash.
+    tui_match = re.search(
+        r"^  windows_ord_tui:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+        jobs_section,
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    test_case.assertIsNotNone(tui_match, "missing windows_ord_tui in check.yml")
+    assert tui_match is not None
+    tui_body = tui_match.group(1)
+    test_case.assertIn("id: windows_linker", tui_body)
+    test_case.assertLess(
+        tui_body.index("id: windows_linker"),
+        tui_body.index("- name: Restore ord-tui target cache"),
+    )
+    tui_restore = re.search(
+        r"^      - name: Restore ord-tui target cache\n(.*?)(?=^      - |\Z)",
+        tui_body,
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    test_case.assertIsNotNone(tui_restore)
+    assert tui_restore is not None
+    tui_key = re.search(r"^\s+key:\s*(ord-tui-target-.+?)\s*$", tui_restore.group(1), flags=re.MULTILINE)
+    test_case.assertIsNotNone(tui_key)
+    assert tui_key is not None
+    test_case.assertIn(win_seg, tui_key.group(1))
+    tui_rks = re.findall(r"^\s{12}(ord-tui-target-.+?)\s*$", tui_restore.group(1), flags=re.MULTILINE)
+    test_case.assertEqual(len(tui_rks), 3)
+    test_case.assertTrue(tui_rks[0].endswith(win_seg))
+    for rk in tui_rks[1:]:
         test_case.assertNotIn("rustflags_hash", rk)
 
     # Verify nightly.yml (tier4_rust) and bencher.yml (bench) omit linux_linker rustflags_hash.

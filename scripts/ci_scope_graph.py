@@ -1,29 +1,13 @@
 #!/usr/bin/env python3
 """Compute secondary CI lane scope from Cargo workspace manifests.
 
-Reads newline-delimited changed repo-relative paths from stdin and emits:
-  fault=<true|false>
-  no_default=<true|false>
-  e5=<true|false>
-  doctest=<true|false>
-  sign_action=<true|false>
-  verify_proof_action=<true|false>
-  ord_tui=<true|false>
-  vscode_extension=<true|false>
-  appliance_container=<true|false>
-
-With --worker-plan, also emits worker scoping entries:
-  FAIL_CLOSED=<0|1>
-  RUN_CLIPPY=<0|1>         (when FAIL_CLOSED=0)
-  CLIPPY_FAULT=<0|1>       (when FAIL_CLOSED=0)
-  CLIPPY_NO_DEFAULT=<0|1>  (when FAIL_CLOSED=0)
-  CLIPPY_CRATE=<crate>     (when FAIL_CLOSED=0)
-  CRATE=<crate>            (when FAIL_CLOSED=0)
-  EXISTING=<path>          (when FAIL_CLOSED=0)
-  WILDCARD=<path>          (when FAIL_CLOSED=0)
-
-Exits non-zero on any manifest or workspace graph error so scripts/ci-scope.sh
-fails closed (enabling all secondary lanes).
+Reads newline-delimited changed repo-relative paths from stdin and emits
+boolean flags (`fault`, `no_default`, `e5`, `doctest`, `sign_action`,
+`verify_proof_action`, `ord_tui`, `ord_mcp`, `vscode_extension`,
+`appliance_container`). With `--worker-plan`, also emits worker scoping
+entries (`FAIL_CLOSED`, `RUN_CLIPPY`, `CLIPPY_*`, `CRATE`, `EXISTING`,
+`WILDCARD`). Exits non-zero on manifest/graph errors so `scripts/ci-scope.sh`
+fails closed.
 """
 
 from __future__ import annotations
@@ -101,16 +85,18 @@ E5_STATIC_ROOTS = frozenset({
 SIGN_ACTION_ROOTS = frozenset({"pqvcs-sign"})
 VERIFY_PROOF_ACTION_ROOTS = frozenset({"pqvcs-cli"})
 ORD_TUI_ROOTS = frozenset({"pqvcs-cli"})
+ORD_MCP_ROOTS = frozenset({"pqvcs-cli"})
 VSCODE_EXTENSION_ROOTS = frozenset({"pqvcs-cli"})
 APPLIANCE_CONTAINER_ROOTS = frozenset({"pqvcs-m8-production-service", "pqvcs-hosted-service"})
 ACTION_LANES = frozenset({"sign_action", "verify_proof_action"})
-VISUAL_TOOL_LANES = frozenset({"ord_tui", "vscode_extension"})
+VISUAL_TOOL_LANES = frozenset({"ord_tui", "ord_mcp", "vscode_extension"})
 NON_FIXTURE_LANES = ACTION_LANES | VISUAL_TOOL_LANES | frozenset({"appliance_container"})
 ROOT_NON_LIB_EXCLUDED_LANES = frozenset(
-    {"verify_proof_action", "ord_tui", "vscode_extension"}
+    {"verify_proof_action", "ord_tui", "ord_mcp", "vscode_extension"}
 )
 
 CHECK_WORKFLOW_PATH = ".github/workflows/check.yml"
+CARGO_LOCK_PATH = "Cargo.lock"
 
 # Paths that always fail closed and enable all secondary lanes when Rust checks run.
 FAIL_CLOSED_PATTERNS = (
@@ -162,7 +148,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/automation/*",
     "scripts/ci-scope.sh",
     "scripts/ci_scope_helper.py",
-    "scripts/ci_scope_workflow_*.py",
+    "scripts/ci_scope_lock_diff.py", "scripts/ci_scope_workflow_*.py",
     "scripts/ci-runner/*",
     "scripts/ci_runner_staleness.py",
     "scripts/m8_lab/*",
@@ -245,7 +231,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/check-cli-docs-coverage.py",
     "scripts/check_cli_docs_coverage.py",
     "scripts/cli_docs_parity.py",
-    "scripts/cli_docs_drift.py",
+    "scripts/cli_docs_drift.py", "scripts/cli_docs_guide_checks.py",
     "scripts/artifact_schema_fixtures.py",
     "scripts/onramp_schema_fixtures.py",
     "scripts/test_artifact_schemas.py",
@@ -264,7 +250,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "actions/verify-provenance/*",
     "deploy/appliance/*",
     "deploy/helm/*",
-    "editors/vscode/*",
+    "editors/vscode/*", "editors/neovim/*",
     "packaging/homebrew/*",
     "pyproject.toml",
     "scripts/__init__.py",
@@ -468,6 +454,7 @@ def _load_workspace_graph_data(
         "sign_action": compute_closure(SIGN_ACTION_ROOTS, with_root_dev=False),
         "verify_proof_action": compute_closure(VERIFY_PROOF_ACTION_ROOTS, with_root_dev=False),
         "ord_tui": compute_closure(ORD_TUI_ROOTS, with_root_dev=False),
+        "ord_mcp": compute_closure(ORD_MCP_ROOTS, with_root_dev=False),
         "vscode_extension": compute_closure(VSCODE_EXTENSION_ROOTS, with_root_dev=False),
         "appliance_container": compute_closure(APPLIANCE_CONTAINER_ROOTS, with_root_dev=False),
     }
@@ -497,25 +484,31 @@ def _classify_lanes_for_graph(
     lane_keys: tuple[str, ...],
     *,
     check_workflow_scoped: bool = False,
+    cargo_lock_internal_only: bool = False,
+    cargo_lock_crates: Iterable[str] = (),
 ) -> dict[str, bool]:
-    member_dir_to_pkg = graph.member_dir_to_pkg
-    closures = graph.closures
-
-    cleaned: list[str] = []
-    for raw in paths:
-        norm = raw.strip().replace("\\", "/")
-        while norm.startswith("./"):
-            norm = norm[2:]
-        if norm:
-            cleaned.append(norm)
-
+    member_dir_to_pkg, closures = graph.member_dir_to_pkg, graph.closures
+    cleaned = _normalize_unique_paths(paths)
     if not cleaned:
         return {key: True for key in lane_keys}
-
-    lanes = {key: False for key in lane_keys}
+    lanes, pkg_set = {key: False for key in lane_keys}, None
 
     for path in cleaned:
         if check_workflow_scoped and path == CHECK_WORKFLOW_PATH:
+            continue
+        if cargo_lock_internal_only and path == CARGO_LOCK_PATH:
+            lock_pkgs = tuple(c.strip() for c in cargo_lock_crates if c.strip())
+            if not lock_pkgs:
+                return {key: True for key in lane_keys}
+            if pkg_set is None:
+                pkg_set = frozenset(member_dir_to_pkg.values())
+            for pkg in lock_pkgs:
+                if pkg not in pkg_set:
+                    return {key: True for key in lane_keys}
+                for lane_name in lane_keys:
+                    roots, non_root_deps = closures[lane_name]
+                    if pkg in roots or pkg in non_root_deps:
+                        lanes[lane_name] = True
             continue
         if _matches_any(path, FAIL_CLOSED_PATTERNS):
             return {key: True for key in lane_keys}
@@ -570,60 +563,20 @@ def _classify_lanes_for_graph(
     return lanes
 
 
-def classify_secondary_lanes_for_graph(
-    graph: WorkspaceGraph, paths: list[str], *, check_workflow_scoped: bool = False
-) -> dict[str, bool]:
-    return _classify_lanes_for_graph(
-        graph, paths, ("fault", "no_default", "e5", "doctest"), check_workflow_scoped=check_workflow_scoped
-    )
+def classify_secondary_lanes_for_graph(graph: WorkspaceGraph, paths: list[str], *, check_workflow_scoped: bool = False, cargo_lock_internal_only: bool = False, cargo_lock_crates: Iterable[str] = ()) -> dict[str, bool]:
+    return _classify_lanes_for_graph(graph, paths, ("fault", "no_default", "e5", "doctest"), check_workflow_scoped=check_workflow_scoped, cargo_lock_internal_only=cargo_lock_internal_only, cargo_lock_crates=cargo_lock_crates)
 
 
-def classify_action_lanes_for_graph(
-    graph: WorkspaceGraph, paths: list[str], *, check_workflow_scoped: bool = False
-) -> dict[str, bool]:
-    return _classify_lanes_for_graph(
-        graph, paths, ("sign_action", "verify_proof_action"), check_workflow_scoped=check_workflow_scoped
-    )
+def classify_action_lanes_for_graph(graph: WorkspaceGraph, paths: list[str], *, check_workflow_scoped: bool = False, cargo_lock_internal_only: bool = False, cargo_lock_crates: Iterable[str] = ()) -> dict[str, bool]:
+    return _classify_lanes_for_graph(graph, paths, ("sign_action", "verify_proof_action"), check_workflow_scoped=check_workflow_scoped, cargo_lock_internal_only=cargo_lock_internal_only, cargo_lock_crates=cargo_lock_crates)
 
 
-def classify_visual_tool_lanes_for_graph(
-    graph: WorkspaceGraph, paths: list[str], *, check_workflow_scoped: bool = False
-) -> dict[str, bool]:
-    return _classify_lanes_for_graph(graph, paths, ("ord_tui", "vscode_extension"), check_workflow_scoped=check_workflow_scoped)
+def classify_visual_tool_lanes_for_graph(graph: WorkspaceGraph, paths: list[str], *, check_workflow_scoped: bool = False, cargo_lock_internal_only: bool = False, cargo_lock_crates: Iterable[str] = ()) -> dict[str, bool]:
+    return _classify_lanes_for_graph(graph, paths, ("ord_tui", "ord_mcp", "vscode_extension"), check_workflow_scoped=check_workflow_scoped, cargo_lock_internal_only=cargo_lock_internal_only, cargo_lock_crates=cargo_lock_crates)
 
 
-def classify_visual_tool_lanes(
-    repo_root: Path, paths: list[str], *, graph: WorkspaceGraph | None = None, check_workflow_scoped: bool = False
-) -> dict[str, bool]:
-    resolved_graph = load_workspace_graph(repo_root) if graph is None else graph
-    return classify_visual_tool_lanes_for_graph(resolved_graph, paths, check_workflow_scoped=check_workflow_scoped)
-
-
-def classify_no_default_clippy(
-    repo_root: Path, paths: list[str], *, graph: WorkspaceGraph | None = None, check_workflow_scoped: bool = False
-) -> bool:
-    resolved_graph = load_workspace_graph(repo_root) if graph is None else graph
-    return _classify_lanes_for_graph(
-        resolved_graph, paths, ("no_default_clippy",), check_workflow_scoped=check_workflow_scoped
-    )["no_default_clippy"]
-
-
-def classify_appliance_container_for_graph(
-    graph: WorkspaceGraph, paths: list[str], *, check_workflow_scoped: bool = False
-) -> bool:
-    return _classify_lanes_for_graph(
-        graph, paths, ("appliance_container",), check_workflow_scoped=check_workflow_scoped
-    )["appliance_container"]
-
-
-def classify_appliance_container(
-    repo_root: Path,
-    paths: list[str],
-    *,
-    graph: WorkspaceGraph | None = None,
-) -> bool:
-    resolved_graph = load_workspace_graph(repo_root) if graph is None else graph
-    return classify_appliance_container_for_graph(resolved_graph, paths)
+def classify_appliance_container_for_graph(graph: WorkspaceGraph, paths: list[str], *, check_workflow_scoped: bool = False, cargo_lock_internal_only: bool = False, cargo_lock_crates: Iterable[str] = ()) -> bool:
+    return _classify_lanes_for_graph(graph, paths, ("appliance_container",), check_workflow_scoped=check_workflow_scoped, cargo_lock_internal_only=cargo_lock_internal_only, cargo_lock_crates=cargo_lock_crates)["appliance_container"]
 
 
 def resolve_lane_name(lane: str) -> str:
@@ -703,15 +656,34 @@ class StaticClippyPlan(NamedTuple):
 
 
 def compute_static_clippy_plan_for_graph(
-    graph: WorkspaceGraph, paths: Iterable[str], *, check_workflow_scoped: bool = False
+    graph: WorkspaceGraph,
+    paths: Iterable[str],
+    *,
+    check_workflow_scoped: bool = False,
+    cargo_lock_internal_only: bool = False,
+    cargo_lock_crates: Iterable[str] = (),
 ) -> StaticClippyPlan:
     cleaned = _normalize_unique_paths(paths)
     if not cleaned:
         return StaticClippyPlan(True, (), True, True, True)
     seed_crates: set[str] = set()
     compile_paths: list[str] = []
+    pkg_to_dir: dict[str, str] | None = None
     for path in cleaned:
         if check_workflow_scoped and path == CHECK_WORKFLOW_PATH:
+            continue
+        if cargo_lock_internal_only and path == CARGO_LOCK_PATH:
+            lock_pkgs = tuple(c.strip() for c in cargo_lock_crates if c.strip())
+            if not lock_pkgs:
+                return StaticClippyPlan(True, (), True, True, True)
+            if pkg_to_dir is None:
+                pkg_to_dir = {pkg: d for d, pkg in graph.member_dir_to_pkg.items()}
+            for pkg in lock_pkgs:
+                member_dir = pkg_to_dir.get(pkg)
+                if member_dir is None:
+                    return StaticClippyPlan(True, (), True, True, True)
+                seed_crates.add(pkg)
+                compile_paths.append(f"{member_dir}/Cargo.toml")
             continue
         if _matches_any(path, FAIL_CLOSED_PATTERNS) or _matches_any(path, WORKER_FAIL_CLOSED_CI_CONFIG_PATTERNS):
             return StaticClippyPlan(True, (), True, True, True)
@@ -750,16 +722,8 @@ def compute_static_clippy_plan_for_graph(
             if rdep not in closure:
                 closure.add(rdep)
                 stack.append(rdep)
-    flags = _classify_lanes_for_graph(
-        graph, compile_paths, ("no_default_clippy", "sign_https_clippy", "firewall_provenance_clippy"), check_workflow_scoped=check_workflow_scoped
-    )
+    flags = _classify_lanes_for_graph(graph, compile_paths, ("no_default_clippy", "sign_https_clippy", "firewall_provenance_clippy"), check_workflow_scoped=check_workflow_scoped, cargo_lock_internal_only=cargo_lock_internal_only, cargo_lock_crates=cargo_lock_crates)
     return StaticClippyPlan(False, tuple(sorted(closure)), flags["no_default_clippy"], flags["sign_https_clippy"], flags["firewall_provenance_clippy"])
-
-
-def compute_static_clippy_plan(
-    repo_root: Path, paths: Iterable[str], *, graph: WorkspaceGraph | None = None, check_workflow_scoped: bool = False
-) -> StaticClippyPlan:
-    return compute_static_clippy_plan_for_graph(load_workspace_graph(repo_root) if graph is None else graph, paths, check_workflow_scoped=check_workflow_scoped)
 
 
 class WorkerPlan(NamedTuple):
@@ -786,7 +750,7 @@ def _normalize_unique_paths(paths: Iterable[str]) -> list[str]:
 
 
 def compute_worker_plan(
-    repo_root: Path, paths: Iterable[str], *, check_workflow_scoped: bool = False
+    repo_root: Path, paths: Iterable[str], *, check_workflow_scoped: bool = False, cargo_lock_internal_only: bool = False, cargo_lock_crates: Iterable[str] = (),
 ) -> WorkerPlan:
     resolved_root = repo_root.resolve()
     cleaned = _normalize_unique_paths(paths)
@@ -803,9 +767,16 @@ def compute_worker_plan(
     for path in cleaned:
         if check_workflow_scoped and path == CHECK_WORKFLOW_PATH:
             continue
-        if _matches_any(path, FAIL_CLOSED_PATTERNS) or _matches_any(
-            path, WORKER_FAIL_CLOSED_CI_CONFIG_PATTERNS
-        ):
+        if cargo_lock_internal_only and path == CARGO_LOCK_PATH:
+            lock_pkgs = tuple(c.strip() for c in cargo_lock_crates if c.strip())
+            if not lock_pkgs or any(not (resolved_root / "crates" / p / "Cargo.toml").is_file() for p in lock_pkgs):
+                fail_closed = True
+                break
+            changed_crates.update(lock_pkgs)
+            clippy_crates.update(lock_pkgs)
+            compile_paths.extend(f"crates/{p}/Cargo.toml" for p in lock_pkgs)
+            continue
+        if _matches_any(path, FAIL_CLOSED_PATTERNS) or _matches_any(path, WORKER_FAIL_CLOSED_CI_CONFIG_PATTERNS):
             fail_closed = True
             break
         fixture_crates = _match_fixture_crates(path)
@@ -876,7 +847,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--binary-closure-hash", default="", help="Print a SHA-256 content hash over the specified root crate's non-dev binary closure.")
     parser.add_argument("--worker-plan", action="store_true", help="Also emit worker scoping plan entries (FAIL_CLOSED, RUN_CLIPPY, CLIPPY_FAULT, CLIPPY_NO_DEFAULT, CLIPPY_CRATE, CRATE, EXISTING, WILDCARD).")
     parser.add_argument("--check-workflow-scoped", action="store_true", help="Treat .github/workflows/check.yml as already diff-scoped instead of failing closed.")
-    parser.add_argument("--serve-json", action="store_true", help="Serve JSON-line workflow_diff, automation_modules, and graph_scope requests over stdio.")
+    parser.add_argument("--cargo-lock-internal-only", action="store_true", help="Treat Cargo.lock as internal-only diff-scoped instead of failing closed.")
+    parser.add_argument("--cargo-lock-crates", default="", help="Comma-separated workspace crate names touched by an internal-only Cargo.lock diff.")
+    parser.add_argument("--serve-json", action="store_true", help="Serve JSON-line workflow_diff, lock_diff, automation_modules, and graph_scope requests over stdio.")
     parser.add_argument("--serve-tcp", default="", help="Serve JSON-line requests over a localhost TCP address (HOST:PORT).")
     parser.add_argument("--auth-token", default="", help="Optional authentication token required for JSON-line helper requests.")
     args = parser.parse_args(argv)
@@ -895,29 +868,25 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     raw_paths = sys.stdin.read().splitlines()
     graph = load_workspace_graph(repo_root)
-    scoped = args.check_workflow_scoped
-    lanes = classify_secondary_lanes_for_graph(graph, raw_paths, check_workflow_scoped=scoped)
-    action_lanes = classify_action_lanes_for_graph(graph, raw_paths, check_workflow_scoped=scoped)
-    visual_tool_lanes = classify_visual_tool_lanes_for_graph(graph, raw_paths, check_workflow_scoped=scoped)
-    appliance_container = classify_appliance_container_for_graph(graph, raw_paths, check_workflow_scoped=scoped)
-    for mapping, keys in ((lanes, ("fault", "no_default", "e5", "doctest")), (action_lanes, ("sign_action", "verify_proof_action")), (visual_tool_lanes, ("ord_tui", "vscode_extension"))):
+    scoped, lock_scoped = args.check_workflow_scoped, args.cargo_lock_internal_only
+    lock_crates = tuple(c.strip() for c in args.cargo_lock_crates.split(",") if c.strip())
+    kw = {"check_workflow_scoped": scoped, "cargo_lock_internal_only": lock_scoped, "cargo_lock_crates": lock_crates}
+    lanes = classify_secondary_lanes_for_graph(graph, raw_paths, **kw)
+    action_lanes = classify_action_lanes_for_graph(graph, raw_paths, **kw)
+    visual_tool_lanes = classify_visual_tool_lanes_for_graph(graph, raw_paths, **kw)
+    appliance_container = classify_appliance_container_for_graph(graph, raw_paths, **kw)
+    for mapping, keys in ((lanes, ("fault", "no_default", "e5", "doctest")), (action_lanes, ("sign_action", "verify_proof_action")), (visual_tool_lanes, ("ord_tui", "ord_mcp", "vscode_extension"))):
         for key in keys:
             print(f"{key}={'true' if mapping[key] else 'false'}")
     print(f"appliance_container={'true' if appliance_container else 'false'}")
-    static_clippy = compute_static_clippy_plan_for_graph(graph, raw_paths, check_workflow_scoped=scoped)
+    static_clippy = compute_static_clippy_plan_for_graph(graph, raw_paths, **kw)
     static_pkgs = "workspace" if (static_clippy.fail_closed or not static_clippy.packages) else ",".join(static_clippy.packages)
-    print(f"static_clippy_packages={static_pkgs}")
-    print(f"no_default_clippy={'true' if static_clippy.no_default_clippy else 'false'}")
-    print(f"sign_https_clippy={'true' if static_clippy.sign_https_clippy else 'false'}")
-    print(f"firewall_provenance_clippy={'true' if static_clippy.firewall_provenance_clippy else 'false'}")
+    print(f"static_clippy_packages={static_pkgs}\nno_default_clippy={'true' if static_clippy.no_default_clippy else 'false'}\nsign_https_clippy={'true' if static_clippy.sign_https_clippy else 'false'}\nfirewall_provenance_clippy={'true' if static_clippy.firewall_provenance_clippy else 'false'}")
     if args.worker_plan:
-        plan = compute_worker_plan(repo_root, raw_paths, check_workflow_scoped=scoped)
+        plan = compute_worker_plan(repo_root, raw_paths, **kw)
         print(f"FAIL_CLOSED={int(plan.fail_closed)}")
         if not plan.fail_closed:
-            clippy_lanes = (
-                _classify_lanes_for_graph(graph, list(plan.compile_paths), ("fault", "no_default_clippy"), check_workflow_scoped=scoped)
-                if plan.run_clippy and plan.compile_paths else {"fault": False, "no_default_clippy": False}
-            )
+            clippy_lanes = _classify_lanes_for_graph(graph, list(plan.compile_paths), ("fault", "no_default_clippy"), **kw) if plan.run_clippy and plan.compile_paths else {"fault": False, "no_default_clippy": False}
             print(f"RUN_CLIPPY={int(plan.run_clippy)}\nCLIPPY_FAULT={int(clippy_lanes['fault'])}\nCLIPPY_NO_DEFAULT={int(clippy_lanes['no_default_clippy'])}")
             for prefix, items in (("CLIPPY_CRATE", plan.clippy_crates), ("CRATE", plan.crates), ("EXISTING", plan.existing_files), ("WILDCARD", plan.wildcard_files)):
                 for item in items:

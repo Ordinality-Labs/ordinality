@@ -1,14 +1,15 @@
 //! Application state machine and keyboard interaction logic for `ord-tui`.
 
 use std::cell::Cell;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app_mouse::MouseState;
-use crate::client::{ClientError, OrdClient};
+use crate::client::OrdClient;
+use crate::keymap::Keymap;
 use crate::modal::ActiveModal;
 use crate::model::{
     AgentListData, AgentShowData, BlameData, DiffData, EvologData, FileListData, LogData,
@@ -19,12 +20,15 @@ use crate::model_remote::{
     PrChecksData, PrCommentsData, PrListData, PrReadinessData, PrStackStatusData, PrStatusData,
     PrViewData,
 };
+use crate::theme::Theme;
 use crate::worker::{CancelSlot, RequestId, WorkerHandle};
 
 /// Debounce window for selection-triggered fetches in `Tab::Blame`, `Tab::Conflicts`, `Tab::Agents`, and `Tab::Oplog`.
 pub const SELECTION_DEBOUNCE: Duration = Duration::from_millis(120);
 /// Maximum number of live watch events retained in memory for `Tab::Workspaces`.
 pub const MAX_WATCH_EVENTS: usize = 500;
+/// Maximum number of recent errors retained in memory for the interactive error inspector (`E`).
+pub const MAX_ERROR_HISTORY: usize = 100;
 /// Default polling interval passed to `ord agent watch --all --json`.
 pub const DEFAULT_WATCH_INTERVAL: &str = "500ms";
 
@@ -167,16 +171,32 @@ pub struct Banner {
     pub hint: Option<String>,
 }
 
+/// Single recorded error entry retained in bounded history for the error inspector (`E`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedError {
+    pub tab: Tab,
+    pub message: String,
+    pub hint: Option<String>,
+}
+
 /// Full TUI state backed exclusively by `ord --json` responses via a background worker.
 #[derive(Debug)]
 pub struct App {
     pub client: OrdClient,
     pub proof_bundle_path: Option<PathBuf>,
+    pub theme: Theme,
+    pub keymap: Keymap,
     pub active_tab: Tab,
     pub focused_pane: PaneFocus,
     pub should_quit: bool,
     pub show_help: bool,
+    pub help_scroll: u16,
+    pub(crate) help_max_scroll: Cell<Option<u16>>,
+    pub show_error_inspector: bool,
+    pub error_inspector_scroll: u16,
+    pub(crate) error_inspector_max_scroll: Cell<Option<u16>>,
     pub banner: Option<Banner>,
+    pub error_history: VecDeque<RecordedError>,
     pub fatal_error_locked: bool,
     pub loaded_tabs: [bool; Tab::ALL.len()],
     pub pane_error_counts: [usize; Tab::ALL.len()],
@@ -186,6 +206,7 @@ pub struct App {
     pub filter_editing: bool,
     pub viewport_height: Cell<u16>,
     pub(crate) mouse: MouseState,
+    pub(crate) pending_clipboard: Option<String>,
 
     pub status: StatusData,
     pub status_selected: usize,
@@ -201,6 +222,8 @@ pub struct App {
     pub diff_selected: usize,
     pub diff_scroll: u16,
     pub diff_hscroll: u16,
+    pub diff_focused_hunk: usize,
+    pub diff_selected_hunks: BTreeMap<String, BTreeSet<usize>>,
     pub diff_target_label: String,
     pub diff_rev: Option<String>,
     pub diff_path: Option<String>,
@@ -269,7 +292,6 @@ pub struct App {
     pub(crate) latest_conflict_preview_req: Option<RequestId>,
     pub(crate) latest_agent_detail_req: Option<RequestId>,
     pub(crate) latest_oplog_detail_req: Option<RequestId>,
-    pub(crate) latest_git_remote_req: Option<RequestId>,
     pub(crate) latest_verify_req: Option<RequestId>,
     pub(crate) latest_proof_show_req: Option<RequestId>,
     pub(crate) latest_rehearse_req: Option<RequestId>,
@@ -317,11 +339,19 @@ impl App {
         Self {
             client,
             proof_bundle_path,
+            theme: Theme::dark(),
+            keymap: Keymap::default(),
             active_tab: Tab::Status,
             focused_pane: PaneFocus::Left,
             should_quit: false,
             show_help: false,
+            help_scroll: 0,
+            help_max_scroll: Cell::new(None),
+            show_error_inspector: false,
+            error_inspector_scroll: 0,
+            error_inspector_max_scroll: Cell::new(None),
             banner: None,
+            error_history: VecDeque::new(),
             fatal_error_locked: false,
             loaded_tabs: [false; Tab::ALL.len()],
             pane_error_counts: [0; Tab::ALL.len()],
@@ -330,6 +360,7 @@ impl App {
             filter_editing: false,
             viewport_height: Cell::new(20),
             mouse: MouseState::new(),
+            pending_clipboard: None,
             status: StatusData::default(),
             status_selected: 0,
             status_scroll: 0,
@@ -342,6 +373,8 @@ impl App {
             diff_selected: 0,
             diff_scroll: 0,
             diff_hscroll: 0,
+            diff_focused_hunk: 0,
+            diff_selected_hunks: BTreeMap::new(),
             diff_target_label: "working copy (@)".to_owned(),
             diff_rev: None,
             diff_path: None,
@@ -401,7 +434,6 @@ impl App {
             latest_conflict_preview_req: None,
             latest_agent_detail_req: None,
             latest_oplog_detail_req: None,
-            latest_git_remote_req: None,
             latest_verify_req: None,
             latest_proof_show_req: None,
             latest_rehearse_req: None,
@@ -491,6 +523,11 @@ impl App {
         self.active_write_mutation.is_some()
     }
 
+    /// Takes any pending sanitized clipboard text queued for OSC 52 emission.
+    pub fn take_pending_clipboard(&mut self) -> Option<String> {
+        self.pending_clipboard.take()
+    }
+
     /// Terminates and reaps all active background child processes cleanly.
     pub fn shutdown(&mut self) {
         self.pending_blame_debounce = None;
@@ -523,17 +560,6 @@ impl App {
         self.filter_for(self.active_tab)
     }
 
-    fn is_fatal_error(err: &ClientError) -> bool {
-        matches!(
-            err.kind(),
-            "no_repository"
-                | "not_a_repository"
-                | "spawn_failed"
-                | "repo_corrupt"
-                | "unsupported_format"
-        )
-    }
-
     /// Returns the recorded error count for a specific pane.
     pub fn pane_error_count(&self, tab: Tab) -> usize {
         self.pane_error_counts[tab.index()]
@@ -542,32 +568,6 @@ impl App {
     /// Returns the total error count recorded across all panes.
     pub fn total_error_count(&self) -> usize {
         self.pane_error_counts.iter().sum()
-    }
-
-    pub(crate) fn set_active_error(&mut self, err: &ClientError) {
-        self.set_error(self.active_tab, err);
-    }
-    pub(crate) fn set_error(&mut self, tab: Tab, err: &ClientError) {
-        self.pane_error_counts[tab.index()] = self.pane_error_counts[tab.index()].saturating_add(1);
-        if self.fatal_error_locked {
-            return;
-        }
-        self.banner = Some(Banner {
-            is_error: true,
-            message: err.to_string(),
-            hint: err.hint().map(str::to_owned),
-        });
-        if Self::is_fatal_error(err) {
-            self.fatal_error_locked = true;
-        }
-    }
-
-    pub(crate) fn set_info(&mut self, message: impl Into<String>) {
-        self.banner = Some(Banner {
-            is_error: false,
-            message: message.into(),
-            hint: None,
-        });
     }
 
     /// Switches to `tab`, resets pane focus and filter edit mode, and lazily fetches if needed.
@@ -643,12 +643,12 @@ impl App {
         }
 
         if self.show_help {
-            if matches!(
-                key.code,
-                KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q')
-            ) {
-                self.show_help = false;
-            }
+            self.handle_help_key(key);
+            return;
+        }
+
+        if self.show_error_inspector {
+            self.handle_error_inspector_key(key);
             return;
         }
 
@@ -657,138 +657,8 @@ impl App {
             return;
         }
 
-        if key.modifiers.contains(KeyModifiers::CONTROL) {
-            match key.code {
-                KeyCode::Char('d') | KeyCode::Char('D') => self.half_page_down(),
-                KeyCode::Char('u') | KeyCode::Char('U') => self.half_page_up(),
-                KeyCode::Char('x') | KeyCode::Char('X') => self.cancel_git_remote(),
-                _ => {}
-            }
-            return;
-        }
-
-        match key.code {
-            KeyCode::Char('q') => {
-                self.should_quit = true;
-                self.shutdown();
-            }
-            KeyCode::Char('?') => self.show_help = true,
-            KeyCode::Esc => {
-                if self.cancel_in_flight_remote() {
-                    return;
-                }
-                if !self.tab_filters[self.active_tab.index()].is_empty() {
-                    self.tab_filters[self.active_tab.index()].clear();
-                    self.on_filter_changed();
-                }
-            }
-            KeyCode::Char('/') if self.active_tab == Tab::Log => {
-                self.open_log_revset_prompt();
-            }
-            KeyCode::Char('/') | KeyCode::Char('f') if self.active_tab.has_list() => {
-                self.filter_editing = true;
-                self.focused_pane = PaneFocus::Left;
-            }
-            KeyCode::Char('r') if self.active_tab == Tab::PullRequests => {
-                self.banner = None;
-                self.fatal_error_locked = false;
-                self.refresh_pull_requests_from_forge();
-            }
-            KeyCode::Char('r') => {
-                self.banner = None;
-                self.fatal_error_locked = false;
-                self.pane_error_counts[self.active_tab.index()] = 0;
-                self.mark_other_tabs_dirty(self.active_tab);
-                self.refresh_tab(self.active_tab);
-                self.set_info("refreshing active tab from ord --json");
-            }
-            KeyCode::Tab | KeyCode::BackTab => {
-                if self.active_tab.is_split() {
-                    self.focused_pane = self.focused_pane.toggle();
-                }
-            }
-            KeyCode::Char(']') => self.select_tab(self.active_tab.next()),
-            KeyCode::Char('[') => self.select_tab(self.active_tab.prev()),
-            KeyCode::Char('1') => self.select_tab(Tab::Status),
-            KeyCode::Char('2') => self.select_tab(Tab::Log),
-            KeyCode::Char('3') => self.select_tab(Tab::Diff),
-            KeyCode::Char('4') => self.select_tab(Tab::Blame),
-            KeyCode::Char('5') => self.select_tab(Tab::Evolog),
-            KeyCode::Char('6') => self.select_tab(Tab::Conflicts),
-            KeyCode::Char('7') => self.select_tab(Tab::Agents),
-            KeyCode::Char('8') => self.select_tab(Tab::ProofAndWaves),
-            KeyCode::Char('9') => self.select_tab(Tab::PullRequests),
-            KeyCode::Char('0') => self.select_tab(Tab::Workspaces),
-            KeyCode::Char('-') => self.select_tab(Tab::Oplog),
-            KeyCode::Down | KeyCode::Char('j') => self.move_down(),
-            KeyCode::Up | KeyCode::Char('k') => self.move_up(),
-            KeyCode::Char('g') => self.jump_top(),
-            KeyCode::Char('G') => self.jump_bottom(),
-            KeyCode::PageDown => self.scroll_detail_down(10),
-            KeyCode::PageUp => self.scroll_detail_up(10),
-            KeyCode::Enter => self.activate_selected(),
-            KeyCode::Char('b') => self.open_blame_for_selected_status(),
-            KeyCode::Char('e') => self.open_evolog_for_selected_log(),
-            KeyCode::Char('u') if self.active_tab == Tab::Agents => {
-                self.preview_undo_selected_run();
-            }
-            KeyCode::Char('u') => self.preview_undo(),
-            KeyCode::Char('U') => self.preview_redo(),
-            KeyCode::Char('s') if matches!(self.active_tab, Tab::Status | Tab::Log) => {
-                self.open_save_prompt();
-            }
-            KeyCode::Char('d') if matches!(self.active_tab, Tab::Status | Tab::Log) => {
-                self.open_describe_prompt();
-            }
-            KeyCode::Char('c') if matches!(self.active_tab, Tab::Status | Tab::Log) => {
-                self.open_branch_switch_picker();
-            }
-            KeyCode::Char('n') if matches!(self.active_tab, Tab::Status | Tab::Log) => {
-                self.open_branch_create_prompt();
-            }
-            KeyCode::Char('D') if matches!(self.active_tab, Tab::Status | Tab::Log) => {
-                self.open_branch_delete_picker();
-            }
-            KeyCode::Char('x') if self.active_tab == Tab::Status => {
-                self.preview_restore_selected_status();
-            }
-            KeyCode::Char('S') if self.active_tab == Tab::Log => {
-                self.open_squash_prompt();
-            }
-            KeyCode::Char('R') if self.active_tab == Tab::Log => {
-                self.open_rebase_prompt();
-            }
-            KeyCode::Char('R') if self.active_tab == Tab::Oplog => {
-                self.preview_op_restore_selected();
-            }
-            KeyCode::Char('A') if self.active_tab == Tab::Log => {
-                self.preview_abandon_selected();
-            }
-            code if self.active_tab == Tab::Conflicts && self.handle_conflicts_tab_key(code) => {}
-            KeyCode::Char('w') if self.active_tab == Tab::Workspaces => self.toggle_watch(),
-            KeyCode::Char('a') if self.active_tab == Tab::Workspaces => {
-                self.watch_filter_selected = !self.watch_filter_selected;
-                self.watch_scroll = 0;
-            }
-            KeyCode::Char('c') if self.active_tab == Tab::Workspaces => {
-                self.watch_events.clear();
-                self.watch_scroll = 0;
-            }
-            KeyCode::Char('F') => self.request_remote_fetch(),
-            KeyCode::Char('p') => self.open_pull_picker(),
-            KeyCode::Char('P') => self.open_push_picker(),
-            KeyCode::Char('Y') => self.request_git_sync(),
-            KeyCode::Char('K') if self.active_tab == Tab::PullRequests => {
-                self.request_pr_check(true);
-            }
-            KeyCode::Char('o') if self.active_tab == Tab::PullRequests => {
-                self.request_pr_checkout_preview();
-            }
-            KeyCode::Char('N') if self.active_tab == Tab::PullRequests => {
-                self.open_pr_create_picker();
-            }
-            other if self.handle_code_nav_key(other) => {}
-            other => self.handle_ops_key(other),
+        if let Some(action) = self.keymap.resolve(key, self.active_tab) {
+            self.dispatch_action(action);
         }
     }
 }

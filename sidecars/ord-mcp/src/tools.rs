@@ -9,7 +9,14 @@ use serde_json::{json, Map, Value};
 use crate::protocol::{ToolAnnotations, ToolDefinition};
 
 mod agent;
+mod bisect;
+mod branch;
+mod file;
+mod history;
+mod inspect;
+mod remote;
 mod resolve;
+mod workspace_mutate;
 mod workspace_pr;
 
 /// Errors produced when validating MCP `tools/call` arguments before invoking `ord`.
@@ -17,6 +24,13 @@ mod workspace_pr;
 pub enum ToolArgsError {
     UnknownTool(String),
     InvalidParams(String),
+}
+
+/// Validated MCP tool invocation: `ord` CLI arguments plus optional workspace target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolInvocation {
+    pub args: Vec<String>,
+    pub workspace: Option<String>,
 }
 
 fn read_only_annotations(title: &str) -> ToolAnnotations {
@@ -46,6 +60,20 @@ fn mutation_annotations(title: &str, destructive: bool, idempotent: bool) -> Too
         destructive_hint: destructive,
         idempotent_hint: idempotent,
         open_world_hint: false,
+    }
+}
+
+fn open_world_mutation_annotations(
+    title: &str,
+    destructive: bool,
+    idempotent: bool,
+) -> ToolAnnotations {
+    ToolAnnotations {
+        title: title.to_owned(),
+        read_only_hint: false,
+        destructive_hint: destructive,
+        idempotent_hint: idempotent,
+        open_world_hint: true,
     }
 }
 
@@ -270,31 +298,41 @@ pub fn catalog() -> Vec<ToolDefinition> {
             }),
             annotations: mutation_annotations("Redo Operation", true, false),
         },
-        ToolDefinition {
-            name: "ord_branch_create".to_owned(),
-            description: "Create a new local branch at a target revision (defaults to `@-`) (`ord branch create --json`).".to_owned(),
-            input_schema: json!({
-                "type": "object",
-                "required": ["name"],
-                "properties": {
-                    "name": { "type": "string", "minLength": 1, "description": "Valid Git branch ref name to create." },
-                    "revision": { "type": "string", "description": "Target revision (defaults to `@-`)." }
-                },
-                "additionalProperties": false
-            }),
-            annotations: mutation_annotations("Create Branch", false, false),
-        },
     ];
+    tools.extend(inspect::read_only_tools());
+    tools.extend(bisect::read_only_tools());
     tools.extend(agent::read_only_tools());
     tools.extend(resolve::read_only_tools());
     tools.extend(workspace_pr::read_only_tools());
+    tools.extend(file::read_only_tools());
+    tools.extend(branch::mutation_tools());
+    tools.extend(bisect::mutation_tools());
     tools.extend(agent::mutation_tools());
     tools.extend(resolve::mutation_tools());
+    tools.extend(workspace_mutate::mutation_tools());
+    tools.extend(remote::mutation_tools());
+    tools.extend(history::mutation_tools());
+    tools.extend(workspace_pr::mutation_tools());
+    crate::workspace::attach_workspace_schema(&mut tools);
     tools
+}
+
+/// Looks up a single tool definition by name.
+pub(crate) fn find_tool(name: &str) -> Option<ToolDefinition> {
+    catalog().into_iter().find(|tool| tool.name == name)
 }
 
 /// Converts a tool name and JSON arguments object into `ord` CLI arguments.
 pub fn build_ord_args(name: &str, raw_args: Option<&Value>) -> Result<Vec<String>, ToolArgsError> {
+    build_tool_invocation(name, raw_args).map(|inv| inv.args)
+}
+
+/// Validates tool arguments against the tool schema and extracts `ord` CLI arguments
+/// together with the optional per-call `workspace` target.
+pub fn build_tool_invocation(
+    name: &str,
+    raw_args: Option<&Value>,
+) -> Result<ToolInvocation, ToolArgsError> {
     let empty = Map::new();
     let args = match raw_args {
         None | Some(Value::Null) => &empty,
@@ -306,7 +344,17 @@ pub fn build_ord_args(name: &str, raw_args: Option<&Value>) -> Result<Vec<String
         }
     };
 
-    match name {
+    let Some(tool_def) = find_tool(name) else {
+        return Err(ToolArgsError::UnknownTool(name.to_owned()));
+    };
+    crate::workspace::validate_allowed_keys(name, &tool_def.input_schema, args)?;
+    let workspace = if crate::workspace::is_workspace_scoped_tool(name) {
+        opt_str(args, "workspace")?.map(str::to_owned)
+    } else {
+        None
+    };
+
+    let ord_args = match name {
         "ord_context" => crate::tools_context::build_context_args(args),
         "ord_status" => Ok(vec!["status".to_owned(), "--no-snapshot".to_owned()]),
         "ord_diff" => build_diff_args(args),
@@ -322,27 +370,66 @@ pub fn build_ord_args(name: &str, raw_args: Option<&Value>) -> Result<Vec<String
         "ord_agent_diff" => agent::build_agent_diff_args(args),
         "ord_agent_compare" => agent::build_agent_compare_args(args),
         "ord_agent_promote" => agent::build_agent_promote_args(args),
+        "ord_agent_close" => agent::build_agent_close_args(args),
         "ord_rehearse_plan" => build_rehearse_plan_args(args),
+        "ord_rehearse_package" => inspect::build_rehearse_package_args(args),
+        "ord_range_diff" => inspect::build_range_diff_args(args),
+        "ord_provenance" => inspect::build_provenance_args(args),
+        "ord_bisect_status" => bisect::build_bisect_status_args(args),
+        "ord_bisect_start" => bisect::build_bisect_start_args(args),
+        "ord_bisect_good" => bisect::build_bisect_mark_args("good", args),
+        "ord_bisect_bad" => bisect::build_bisect_mark_args("bad", args),
+        "ord_bisect_skip" => bisect::build_bisect_skip_args(args),
+        "ord_bisect_run" => bisect::build_bisect_run_args(args),
+        "ord_bisect_reset" => bisect::build_bisect_reset_args(args),
         "ord_doctor" => build_doctor_args(args),
         "ord_verify" => build_verify_args(args),
         "ord_proof_show" => build_proof_show_args(args),
         "ord_resolve_list" => resolve::build_resolve_list_args(args),
         "ord_resolve_show" => resolve::build_resolve_show_args(args),
         "ord_workspace_list" => workspace_pr::build_workspace_list_args(args),
+        "ord_workspace_add" => workspace_mutate::build_workspace_add_args(args),
+        "ord_workspace_remove" => workspace_mutate::build_workspace_remove_args(args),
+        "ord_workspace_prune" => workspace_mutate::build_workspace_prune_args(args),
+        "ord_workspace_update_stale" => workspace_mutate::build_workspace_update_stale_args(args),
         "ord_pr_check" => workspace_pr::build_pr_check_args(args),
         "ord_pr_status" => workspace_pr::build_pr_status_args(args),
         "ord_pr_view" => workspace_pr::build_pr_view_args(args),
         "ord_pr_comments" => workspace_pr::build_pr_comments_args(args),
         "ord_pr_checks" => workspace_pr::build_pr_checks_args(args),
+        "ord_pr_list" => workspace_pr::build_pr_list_args(args),
+        "ord_pr_create" => workspace_pr::build_pr_create_args(args),
+        "ord_file_list" => file::build_file_list_args(args),
+        "ord_file_search" => file::build_file_search_args(args),
+        "ord_file_annotate" => file::build_file_annotate_args(args),
+        "ord_fetch" => remote::build_fetch_args(args),
+        "ord_pull" => remote::build_pull_args(args),
+        "ord_push" => remote::build_push_args(args),
+        "ord_rebase" => history::build_rebase_args(args),
+        "ord_squash" => history::build_squash_args(args),
+        "ord_absorb" => history::build_absorb_args(args),
+        "ord_merge" => history::build_merge_args(args),
+        "ord_stash" => history::build_stash_args(args),
+        "ord_restore" => history::build_restore_args(args),
         "ord_save" => build_save_args(args),
         "ord_describe" => build_describe_args(args),
         "ord_switch" => build_switch_args(args),
         "ord_undo" => build_undo_args(args),
         "ord_redo" => build_redo_args(args),
         "ord_resolve_apply" => resolve::build_resolve_apply_args(args),
-        "ord_branch_create" => build_branch_create_args(args),
+        "ord_branch_create" => branch::build_branch_create_args(args),
+        "ord_branch_set" => branch::build_branch_set_args(args),
+        "ord_branch_rename" => branch::build_branch_rename_args(args),
+        "ord_branch_track" => branch::build_branch_track_args(args),
+        "ord_branch_untrack" => branch::build_branch_untrack_args(args),
+        "ord_branch_delete" => branch::build_branch_delete_args(args),
         other => Err(ToolArgsError::UnknownTool(other.to_owned())),
-    }
+    }?;
+
+    Ok(ToolInvocation {
+        args: ord_args,
+        workspace,
+    })
 }
 
 pub(crate) fn opt_str<'a>(
@@ -706,17 +793,5 @@ fn build_redo_args(map: &Map<String, Value>) -> Result<Vec<String>, ToolArgsErro
     if opt_bool(map, "force")? {
         out.push("--force".to_owned());
     }
-    Ok(out)
-}
-
-fn build_branch_create_args(map: &Map<String, Value>) -> Result<Vec<String>, ToolArgsError> {
-    let name = req_non_empty_str(map, "name")?;
-    let mut out = vec!["branch".to_owned(), "create".to_owned()];
-    if let Some(rev) = opt_str(map, "revision")? {
-        out.push("-r".to_owned());
-        out.push(rev.to_owned());
-    }
-    out.push("--".to_owned());
-    out.push(name.to_owned());
     Ok(out)
 }

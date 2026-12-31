@@ -8,10 +8,12 @@ import unittest
 from pathlib import Path
 
 from scripts import update_windows_shard_weights as _update_windows_shard_weights
+from scripts.automation.test_workflow_permissions import extract_job_permissions
 
 ROOT = Path(__file__).resolve().parents[2]
 UPDATE_SCRIPT = ROOT / "scripts" / "update-windows-shard-weights.py"
 WEIGHTS_MANIFEST = ROOT / ".config" / "windows-shard-weights.json"
+LINUX_WEIGHTS_MANIFEST = ROOT / ".config" / "linux-shard-weights.json"
 REFRESH_WORKFLOW = ROOT / ".github" / "workflows" / "refresh-windows-shard-weights.yml"
 
 
@@ -20,36 +22,45 @@ def _load_update_module():
 
 
 class WindowsShardWeightsManifestTest(unittest.TestCase):
-    def test_checked_in_manifest_schema_is_valid(self) -> None:
-        self.assertTrue(WEIGHTS_MANIFEST.is_file(), f"Missing {WEIGHTS_MANIFEST}")
-        data = json.loads(WEIGHTS_MANIFEST.read_text(encoding="utf-8"))
+    def _load_and_validate_manifest(self, manifest_path: Path, max_shard: int) -> dict:
+        self.assertTrue(manifest_path.is_file(), f"Missing {manifest_path}")
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
         self.assertEqual(data.get("schema_version"), 1)
-
         default_weight = data.get("default_weight_secs")
         self.assertIsInstance(default_weight, (int, float))
         self.assertGreater(default_weight, 0.0)
+        overhead = data.get("shard_overhead_secs")
+        self.assertIsInstance(overhead, dict)
+        for shard_key, secs in overhead.items():
+            self.assertTrue(shard_key.isdigit() and 1 <= int(shard_key) <= max_shard, shard_key)
+            self.assertIsInstance(secs, (int, float))
+            self.assertTrue(math.isfinite(secs) and secs >= 0.0)
+        for section in ("module_weights_secs", "test_weights_secs"):
+            entries = data.get(section)
+            self.assertIsInstance(entries, dict)
+            self.assertGreater(len(entries), 0, f"{section} should not be empty")
+            for key, secs in entries.items():
+                self.assertIsInstance(key, str)
+                self.assertIn("::", key)
+                self.assertIsInstance(secs, (int, float))
+                self.assertTrue(math.isfinite(secs) and secs > 0.0)
+        return data
 
+    def test_checked_in_manifest_schema_is_valid(self) -> None:
+        data = self._load_and_validate_manifest(WEIGHTS_MANIFEST, max_shard=8)
         m7_overhead = data.get("m7_probe_overhead_secs")
         self.assertIsInstance(m7_overhead, (int, float))
         self.assertTrue(math.isfinite(m7_overhead) and m7_overhead >= 0.0)
-
-        overhead = data.get("shard_overhead_secs")
-        self.assertIsInstance(overhead, dict)
+        overhead = data["shard_overhead_secs"]
         self.assertIn("1", overhead)
         self.assertEqual(overhead["1"], 0.0)
-        for shard_key, secs in overhead.items():
-            self.assertTrue(shard_key.isdigit() and 1 <= int(shard_key) <= 8, shard_key)
-            self.assertIsInstance(secs, (int, float))
-            self.assertTrue(math.isfinite(secs) and secs >= 0.0)
 
         mod = _load_update_module()
         self.assertEqual(mod.DEFAULT_SHARD_OVERHEAD_SECS, {"1": 0.0})
         self.assertEqual(mod.DEFAULT_M7_PROBE_OVERHEAD_SECS, 8.0)
 
-        module_weights = data.get("module_weights_secs")
-        test_weights = data.get("test_weights_secs")
-        self.assertIsInstance(module_weights, dict)
-        self.assertIsInstance(test_weights, dict)
+        module_weights = data["module_weights_secs"]
+        test_weights = data["test_weights_secs"]
         for key in (
             "pqvcs-server-sim::sim_kernel::m6_export",
             "pqvcs-server-sim::sim_kernel::m6_journey",
@@ -114,21 +125,19 @@ class WindowsShardWeightsManifestTest(unittest.TestCase):
             )
         for key, secs in test_weights.items():
             if key.startswith(f"{bench_prefix}::"):
-                self.assertLess(
-                    secs,
-                    30.0,
-                    f"{key} must not retain phantom >30s weight",
-                )
+                self.assertLess(secs, 30.0, f"{key} must not retain phantom >30s weight")
 
-        for section in ("module_weights_secs", "test_weights_secs"):
-            entries = data.get(section)
-            self.assertIsInstance(entries, dict)
-            self.assertGreater(len(entries), 0, f"{section} should not be empty")
-            for key, secs in entries.items():
-                self.assertIsInstance(key, str)
-                self.assertIn("::", key)
-                self.assertIsInstance(secs, (int, float))
-                self.assertTrue(math.isfinite(secs) and secs > 0.0)
+    def test_checked_in_linux_manifest_schema_is_valid(self) -> None:
+        data = self._load_and_validate_manifest(LINUX_WEIGHTS_MANIFEST, max_shard=4)
+        self.assertNotIn("m7_probe_overhead_secs", data)
+        overhead = data["shard_overhead_secs"]
+        self.assertIn("1", overhead)
+        self.assertGreater(overhead["1"], 0.0)
+        self.assertEqual(_load_update_module().DEFAULT_LINUX_SHARD_OVERHEAD_SECS, {"1": 3.0})
+        self.assertGreater(len(data["module_weights_secs"]), 50)
+        self.assertGreater(len(data["test_weights_secs"]), 100)
+        for prefix in ("pqvcs-cli-git::", "pqvcs-kernel-store::", "pqvcs-server-sim::"):
+            self.assertTrue(any(key.startswith(prefix) for key in data["test_weights_secs"]), prefix)
 
 
 class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
@@ -136,6 +145,9 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.tmp_root = Path(self.tmp.name)
+
+    def _run_update(self, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run([sys.executable, str(UPDATE_SCRIPT), *args], capture_output=True, text=True)
 
     def _write_junit(self, rel_path: str, xml_body: str) -> Path:
         path = self.tmp_root / rel_path
@@ -194,17 +206,7 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
             encoding="utf-8",
         )
 
-        proc = subprocess.run(
-            [
-                sys.executable,
-                str(UPDATE_SCRIPT),
-                str(junit_dir),
-                "--output",
-                str(out_path),
-            ],
-            capture_output=True,
-            text=True,
-        )
+        proc = self._run_update(str(junit_dir), "--output", str(out_path))
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
         manifest = json.loads(out_path.read_text(encoding="utf-8"))
@@ -222,8 +224,11 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
             test_weights["pqvcs-server-sim::sim_kernel::m6_journey::m6_journey_offline_bundle"],
             24.5,
         )
-        # Below min-test-weight (0.5s) and skipped testcases must be omitted.
-        self.assertNotIn("pqvcs-cli::cli_git_integration::prop_git_export::fast_case", test_weights)
+        # Fast helpers under weighted modules receive explicit overrides; skipped testcases stay omitted.
+        self.assertEqual(
+            test_weights["pqvcs-cli::cli_git_integration::prop_git_export::fast_case"],
+            0.15,
+        )
         self.assertNotIn("pqvcs-cli::cli_git_integration::prop_git_export::ignored_case", test_weights)
 
         module_weights = manifest["module_weights_secs"]
@@ -244,20 +249,7 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
             """,
         )
         out_path = self.tmp_root / "should-not-exist.json"
-        proc = subprocess.run(
-            [
-                sys.executable,
-                str(UPDATE_SCRIPT),
-                str(xml_path),
-                "--output",
-                str(out_path),
-                "--shard-overhead",
-                "1=20.0",
-                "--dry-run",
-            ],
-            capture_output=True,
-            text=True,
-        )
+        proc = self._run_update(str(xml_path), "--output", str(out_path), "--shard-overhead", "1=20.0", "--dry-run")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertFalse(out_path.exists())
         self.assertIn("Dry run:", proc.stdout)
@@ -301,20 +293,8 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
             encoding="utf-8",
         )
         drift_report = self.tmp_root / "drift.json"
-        proc = subprocess.run(
-            [
-                sys.executable,
-                str(UPDATE_SCRIPT),
-                str(xml_path),
-                "--output",
-                str(out_path),
-                "--drift-threshold-secs",
-                "5.0",
-                "--drift-report",
-                str(drift_report),
-            ],
-            capture_output=True,
-            text=True,
+        proc = self._run_update(
+            str(xml_path), "--output", str(out_path), "--drift-threshold-secs", "5.0", "--drift-report", str(drift_report)
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         manifest = json.loads(out_path.read_text(encoding="utf-8"))
@@ -326,22 +306,16 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
         self.assertTrue(drift["drift_exceeded"])
 
         # Re-running with identical JUnit data produces 0.0s drift (below threshold).
-        proc2 = subprocess.run(
-            [
-                sys.executable,
-                str(UPDATE_SCRIPT),
-                str(xml_path),
-                "--output",
-                str(out_path),
-                "--m7-probe-overhead",
-                "9.5",
-                "--drift-threshold-secs",
-                "5.0",
-                "--drift-report",
-                str(drift_report),
-            ],
-            capture_output=True,
-            text=True,
+        proc2 = self._run_update(
+            str(xml_path),
+            "--output",
+            str(out_path),
+            "--m7-probe-overhead",
+            "9.5",
+            "--drift-threshold-secs",
+            "5.0",
+            "--drift-report",
+            str(drift_report),
         )
         self.assertEqual(proc2.returncode, 0, proc2.stdout + proc2.stderr)
         manifest2 = json.loads(out_path.read_text(encoding="utf-8"))
@@ -394,17 +368,7 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
         )
 
         out_skip = self.tmp_root / "out-skip.json"
-        proc_skip = subprocess.run(
-            [
-                sys.executable,
-                str(UPDATE_SCRIPT),
-                str(junit_dir),
-                "--output",
-                str(out_skip),
-            ],
-            capture_output=True,
-            text=True,
-        )
+        proc_skip = self._run_update(str(junit_dir), "--output", str(out_skip))
         self.assertEqual(proc_skip.returncode, 0, proc_skip.stdout + proc_skip.stderr)
         manifest_skip = json.loads(out_skip.read_text(encoding="utf-8"))
         # Failed 1.2s run is skipped, leaving only the passing 8.0s run.
@@ -421,18 +385,7 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
         )
 
         out_include = self.tmp_root / "out-include.json"
-        proc_include = subprocess.run(
-            [
-                sys.executable,
-                str(UPDATE_SCRIPT),
-                str(junit_dir),
-                "--output",
-                str(out_include),
-                "--no-skip-failed",
-            ],
-            capture_output=True,
-            text=True,
-        )
+        proc_include = self._run_update(str(junit_dir), "--output", str(out_include), "--no-skip-failed")
         self.assertEqual(proc_include.returncode, 0, proc_include.stdout + proc_include.stderr)
         manifest_include = json.loads(out_include.read_text(encoding="utf-8"))
         # Median of [1.2, 8.0] is 4.6 when failed runs are explicitly included.
@@ -465,11 +418,20 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
             "--skip-failed",
             "--drift-threshold-secs",
             "steps.refresh.outputs.drift_exceeded == 'true'",
-            "gh pr create",
+            "actions/create-github-app-token@",
+            "SHARD_WEIGHTS_APP_ID",
+            "SHARD_WEIGHTS_APP_PRIVATE_KEY",
+            "permission-contents: write",
+            "permission-pull-requests: write",
+            "scripts/automation/publish_shard_weights_pr.py",
+            "actions/upload-artifact@",
+            "steps.publish.outputs.fallback_artifacts == 'true'",
         ):
             self.assertIn(needle, text)
         self.assertNotIn("cron: '37 6 * * 1'", text)
         self.assertNotIn("MAX_RUNS: ${{ inputs.max_runs || '8' }}", text)
+        for job_name in ("refresh", "refresh_linux"):
+            self.assertEqual(extract_job_permissions(text, job_name), {"actions: read", "contents: read"})
 
     def test_macos_platform_mode_generates_manifest_and_preserves_shard_overhead(self) -> None:
         junit_dir = self.tmp_root / "macos_junits"
@@ -498,19 +460,7 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
         )
 
         out_path = self.tmp_root / "macos-shard-weights.json"
-        proc = subprocess.run(
-            [
-                sys.executable,
-                str(UPDATE_SCRIPT),
-                str(junit_dir),
-                "--platform",
-                "macos",
-                "--output",
-                str(out_path),
-            ],
-            capture_output=True,
-            text=True,
-        )
+        proc = self._run_update(str(junit_dir), "--platform", "macos", "--output", str(out_path))
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         manifest = json.loads(out_path.read_text(encoding="utf-8"))
         self.assertEqual(manifest["schema_version"], 1)
@@ -527,25 +477,16 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
             manifest["test_weights_secs"]["pqvcs-cli-git::unit::git_import::roundtrip"],
             1.8,
         )
-        self.assertNotIn("pqvcs-cli::cli_git_integration::prop_git_export::tiny_case", manifest["test_weights_secs"])
+        self.assertEqual(
+            manifest["test_weights_secs"]["pqvcs-cli::cli_git_integration::prop_git_export::tiny_case"],
+            0.05,
+        )
         self.assertIn("pqvcs-cli-git::unit::git_import", manifest["module_weights_secs"])
 
         # Re-running preserves custom shard_overhead_secs from existing macOS manifest.
         manifest["shard_overhead_secs"] = {"4": 13.5}
         out_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-        proc2 = subprocess.run(
-            [
-                sys.executable,
-                str(UPDATE_SCRIPT),
-                str(junit_dir),
-                "--platform",
-                "macos",
-                "--output",
-                str(out_path),
-            ],
-            capture_output=True,
-            text=True,
-        )
+        proc2 = self._run_update(str(junit_dir), "--platform", "macos", "--output", str(out_path))
         self.assertEqual(proc2.returncode, 0, proc2.stdout + proc2.stderr)
         manifest2 = json.loads(out_path.read_text(encoding="utf-8"))
         self.assertEqual(manifest2["shard_overhead_secs"], {"4": 13.5})
@@ -578,24 +519,12 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
         )
 
         out_path = self.tmp_root / "linux-shard-weights.json"
-        proc = subprocess.run(
-            [
-                sys.executable,
-                str(UPDATE_SCRIPT),
-                str(junit_dir),
-                "--platform",
-                "linux",
-                "--output",
-                str(out_path),
-            ],
-            capture_output=True,
-            text=True,
-        )
+        proc = self._run_update(str(junit_dir), "--platform", "linux", "--output", str(out_path))
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         manifest = json.loads(out_path.read_text(encoding="utf-8"))
         self.assertEqual(manifest["schema_version"], 1)
         self.assertEqual(manifest["default_weight_secs"], 0.05)
-        self.assertEqual(manifest["shard_overhead_secs"], {})
+        self.assertEqual(manifest["shard_overhead_secs"], {"1": 3.0})
         self.assertNotIn("m7_probe_overhead_secs", manifest)
         self.assertEqual(
             manifest["test_weights_secs"][
@@ -607,25 +536,16 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
             manifest["test_weights_secs"]["pqvcs-server-sim::sim_kernel::m6_journey::m6_journey_offline_bundle"],
             1.25,
         )
-        self.assertNotIn("pqvcs-cli::cli_git_integration::prop_git_export::tiny_case", manifest["test_weights_secs"])
+        self.assertEqual(
+            manifest["test_weights_secs"]["pqvcs-cli::cli_git_integration::prop_git_export::tiny_case"],
+            0.08,
+        )
         self.assertIn("pqvcs-server-sim::sim_kernel::m6_journey", manifest["module_weights_secs"])
 
         # Re-running preserves custom shard_overhead_secs from existing Linux manifest.
         manifest["shard_overhead_secs"] = {"2": 3.5}
         out_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-        proc2 = subprocess.run(
-            [
-                sys.executable,
-                str(UPDATE_SCRIPT),
-                str(junit_dir),
-                "--platform",
-                "linux",
-                "--output",
-                str(out_path),
-            ],
-            capture_output=True,
-            text=True,
-        )
+        proc2 = self._run_update(str(junit_dir), "--platform", "linux", "--output", str(out_path))
         self.assertEqual(proc2.returncode, 0, proc2.stdout + proc2.stderr)
         manifest2 = json.loads(out_path.read_text(encoding="utf-8"))
         self.assertEqual(manifest2["shard_overhead_secs"], {"2": 3.5})
@@ -641,8 +561,136 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
             "--platform linux",
             "--output .config/linux-shard-weights.json",
             "chore/refresh-linux-shard-weights",
+            "-type f -name '*.xml' -print -quit",
+            "linux-shard-weights-refresh",
         ):
             self.assertIn(needle, text)
+        self.assertEqual(text.count("actions/create-github-app-token@"), 2)
+        self.assertEqual(text.count("scripts/automation/publish_shard_weights_pr.py"), 2)
+        self.assertEqual(text.count("actions/upload-artifact@"), 2)
+
+    def test_nested_module_prefixes_are_aggregated_without_top_level_dilution(self) -> None:
+        mod = _load_update_module()
+        records = [
+            # Many fast tests in top-level `unit` dilute `unit` below 0.5s,
+            # while nested `unit::appliance_siem_forwarder_perf` stays heavy.
+            ("pqvcs-hosted-service::integration", "unit::fast_a", 0.05),
+            ("pqvcs-hosted-service::integration", "unit::fast_b", 0.06),
+            ("pqvcs-hosted-service::integration", "unit::fast_c", 0.07),
+            ("pqvcs-hosted-service::integration", "unit::fast_d", 0.08),
+            ("pqvcs-hosted-service::integration", "unit::fast_e", 0.09),
+            ("pqvcs-hosted-service::integration", "unit::appliance_siem_forwarder_perf::burst_1", 4.2),
+            ("pqvcs-hosted-service::integration", "unit::appliance_siem_forwarder_perf::burst_2", 6.4),
+            # Deeper 4-level nesting under commands::log::git_tests::v3_cache_tests.
+            ("pqvcs-cli::unit", "commands::fast_help", 0.02),
+            ("pqvcs-cli::unit", "commands::fast_status", 0.03),
+            ("pqvcs-cli::unit", "commands::log::fast_fmt", 0.04),
+            ("pqvcs-cli::unit", "commands::log::git_tests::fast_lookup", 0.05),
+            ("pqvcs-cli::unit", "commands::log::git_tests::v3_cache_tests::cold_cache", 3.5),
+            ("pqvcs-cli::unit", "commands::log::git_tests::v3_cache_tests::warm_cache", 5.5),
+            # Additional nested submodules.
+            ("pqvcs-kernel-store::unit", "store_pack::fast_header", 0.02),
+            ("pqvcs-kernel-store::unit", "store_pack::fast_index", 0.03),
+            ("pqvcs-kernel-store::unit", "store_pack::fast_footer", 0.04),
+            ("pqvcs-kernel-store::unit", "store_pack::locality::pack_locality_scan", 2.8),
+            ("pqvcs-cli::unit", "rehearse::fast_plan", 0.03),
+            ("pqvcs-cli::unit", "rehearse::fast_parse", 0.04),
+            ("pqvcs-cli::unit", "rehearse::fast_render", 0.05),
+            ("pqvcs-cli::unit", "rehearse::saved_tests::replay_saved", 3.1),
+        ]
+
+        manifest = mod.build_weights_manifest(records)
+        module_weights = manifest["module_weights_secs"]
+        test_weights = manifest["test_weights_secs"]
+
+        self.assertNotIn("pqvcs-hosted-service::integration::unit", module_weights)
+        self.assertEqual(
+            module_weights["pqvcs-hosted-service::integration::unit::appliance_siem_forwarder_perf"],
+            5.3,
+        )
+        self.assertNotIn("pqvcs-cli::unit::commands", module_weights)
+        self.assertEqual(
+            module_weights["pqvcs-cli::unit::commands::log::git_tests::v3_cache_tests"],
+            4.5,
+        )
+        self.assertNotIn("pqvcs-kernel-store::unit::store_pack", module_weights)
+        self.assertEqual(
+            module_weights["pqvcs-kernel-store::unit::store_pack::locality"],
+            2.8,
+        )
+        self.assertNotIn("pqvcs-cli::unit::rehearse", module_weights)
+        self.assertEqual(
+            module_weights["pqvcs-cli::unit::rehearse::saved_tests"],
+            3.1,
+        )
+        # Fast tests in unweighted modules stay omitted.
+        self.assertNotIn("pqvcs-hosted-service::integration::unit::fast_a", test_weights)
+        self.assertNotIn("pqvcs-cli::unit::commands::fast_help", test_weights)
+
+    def test_selective_fast_test_overrides_for_weighted_ancestors_and_fast_module_omission(self) -> None:
+        mod = _load_update_module()
+        records = [
+            # Heavy module with a fast direct helper and a fast test under a fast child submodule.
+            ("pqvcs-cli::cli_git_integration", "prop_git_export::heavy_a", 30.0),
+            ("pqvcs-cli::cli_git_integration", "prop_git_export::heavy_b", 40.0),
+            ("pqvcs-cli::cli_git_integration", "prop_git_export::heavy_c", 50.0),
+            ("pqvcs-cli::cli_git_integration", "prop_git_export::fast_helper", 0.042),
+            ("pqvcs-cli::cli_git_integration", "prop_git_export::helpers::tiny_check", 0.015),
+            # Fast module with no heavy ancestors.
+            ("pqvcs-cli::cli_core_integration", "fast_mod::sub::quick_one", 0.05),
+            ("pqvcs-cli::cli_core_integration", "fast_mod::sub::quick_two", 0.12),
+            # Top-level fast test without any module prefix.
+            ("pqvcs-cli::cli_core_integration", "bare_fast_test", 0.08),
+        ]
+
+        manifest = mod.build_weights_manifest(records)
+        module_weights = manifest["module_weights_secs"]
+        test_weights = manifest["test_weights_secs"]
+
+        self.assertEqual(module_weights["pqvcs-cli::cli_git_integration::prop_git_export"], 30.0)
+        self.assertNotIn("pqvcs-cli::cli_git_integration::prop_git_export::helpers", module_weights)
+        self.assertNotIn("pqvcs-cli::cli_core_integration::fast_mod", module_weights)
+        self.assertNotIn("pqvcs-cli::cli_core_integration::fast_mod::sub", module_weights)
+
+        # Direct fast helper AND fast test with weighted grandparent both receive explicit overrides.
+        self.assertEqual(test_weights["pqvcs-cli::cli_git_integration::prop_git_export::fast_helper"], 0.042)
+        self.assertEqual(test_weights["pqvcs-cli::cli_git_integration::prop_git_export::helpers::tiny_check"], 0.015)
+
+        # Fast tests with no weighted ancestor remain omitted for manifest compactness.
+        self.assertNotIn("pqvcs-cli::cli_core_integration::fast_mod::sub::quick_one", test_weights)
+        self.assertNotIn("pqvcs-cli::cli_core_integration::fast_mod::sub::quick_two", test_weights)
+        self.assertNotIn("pqvcs-cli::cli_core_integration::bare_fast_test", test_weights)
+
+    def test_emitted_weights_clamped_to_positive_millisecond_floor(self) -> None:
+        mod = _load_update_module()
+        records = [
+            ("pqvcs-cli::cli_git_integration", "prop_git_export::heavy_a", 20.0),
+            ("pqvcs-cli::cli_git_integration", "prop_git_export::heavy_b", 25.0),
+            ("pqvcs-cli::cli_git_integration", "prop_git_export::heavy_c", 30.0),
+            ("pqvcs-cli::cli_git_integration", "prop_git_export::zero_sec_helper", 0.0),
+            ("pqvcs-cli::cli_git_integration", "prop_git_export::sub_ms_helper", 0.0004),
+            ("pqvcs-cli::cli_core_integration", "zero_mod::zero_case", 0.0),
+        ]
+
+        manifest = mod.build_weights_manifest(records)
+        test_weights = manifest["test_weights_secs"]
+        self.assertEqual(test_weights["pqvcs-cli::cli_git_integration::prop_git_export::zero_sec_helper"], 0.001)
+        self.assertEqual(test_weights["pqvcs-cli::cli_git_integration::prop_git_export::sub_ms_helper"], 0.001)
+        self.assertNotIn("pqvcs-cli::cli_core_integration::zero_mod::zero_case", test_weights)
+
+        # Even with min_module_weight_secs=0.0, emitted module weights stay strictly positive.
+        manifest_zero_thresh = mod.build_weights_manifest(
+            records,
+            min_test_weight_secs=0.0,
+            min_module_weight_secs=0.0,
+        )
+        self.assertEqual(
+            manifest_zero_thresh["module_weights_secs"]["pqvcs-cli::cli_core_integration::zero_mod"],
+            0.001,
+        )
+        for section in ("module_weights_secs", "test_weights_secs"):
+            for key, secs in manifest_zero_thresh[section].items():
+                self.assertTrue(math.isfinite(secs) and secs >= 0.001, f"{section}[{key}]={secs!r}")
 
 
 if __name__ == "__main__":

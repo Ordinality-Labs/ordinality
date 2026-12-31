@@ -6,7 +6,6 @@ use std::fmt;
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind};
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use aws_lc_rs::constant_time::verify_slices_are_equal;
 use pqvcs_hosted_net::tls::cert_digest;
@@ -17,11 +16,15 @@ use serde_json::{json, Map, Value};
 
 use super::iam::{
     configure_oidc_with_actor, configure_saml_with_actor, load_iam_state, load_service_config_json,
-    primary_scope_digest, register_repository_with_actor, resolve_audit_log_path,
-    revoke_user_credential_with_actor, shared_audit_exporter, RegisterRepoOptions,
+    register_repository_with_actor, resolve_audit_log_path, revoke_user_credential_with_actor,
+    RegisterRepoOptions,
+};
+pub(super) use super::iam_helpers::{
+    append_appliance_governance_event, append_appliance_governance_event_with_state,
 };
 use super::oidc::OidcConfig;
 use super::saml::SamlConfig;
+use crate::license::current_time_ms;
 
 /// Required authorization scope for an appliance HTTPS management route.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -232,91 +235,7 @@ fn verify_operator_mtls(appliance_dir: &Path, leaf_der: &[u8]) -> Result<Option<
     Ok(None)
 }
 
-/// HTTP response tuple `(status_code, reason_phrase, content_type, extra_headers, body_bytes)`.
-pub(super) struct HttpResponse {
-    pub(super) status: u16,
-    pub(super) reason: &'static str,
-    pub(super) content_type: &'static str,
-    pub(super) extra_headers: Vec<(String, String)>,
-    pub(super) body: Vec<u8>,
-}
-
-impl HttpResponse {
-    pub(super) fn json(status: u16, reason: &'static str, payload: &Value) -> Self {
-        let body = serde_json::to_vec(payload).unwrap_or_else(|_| b"{}".to_vec());
-        Self {
-            status,
-            reason,
-            content_type: "application/json",
-            extra_headers: Vec::new(),
-            body,
-        }
-    }
-
-    pub(super) fn scim_json(status: u16, reason: &'static str, payload: &Value) -> Self {
-        let body = serde_json::to_vec(payload).unwrap_or_else(|_| b"{}".to_vec());
-        Self {
-            status,
-            reason,
-            content_type: "application/scim+json",
-            extra_headers: Vec::new(),
-            body,
-        }
-    }
-
-    pub(super) fn xml(content_type: &'static str, xml: String) -> Self {
-        Self {
-            status: 200,
-            reason: "OK",
-            content_type,
-            extra_headers: Vec::new(),
-            body: xml.into_bytes(),
-        }
-    }
-
-    pub(super) fn redirect(location: String, extra_headers: Vec<(String, String)>) -> Self {
-        let mut headers = vec![("Location".to_owned(), location)];
-        headers.extend(extra_headers);
-        Self {
-            status: 302,
-            reason: "Found",
-            content_type: "text/plain; charset=utf-8",
-            extra_headers: headers,
-            body: Vec::new(),
-        }
-    }
-
-    pub(super) fn no_content() -> Self {
-        Self {
-            status: 204,
-            reason: "No Content",
-            content_type: "application/scim+json",
-            extra_headers: Vec::new(),
-            body: Vec::new(),
-        }
-    }
-}
-
-pub(super) fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
-
-pub(super) fn append_appliance_governance_event(
-    appliance_dir: &Path,
-    now_ms: u64,
-    principal_identity: &str,
-    action: &str,
-    outcome: &str,
-) -> Result<(), String> {
-    let state = load_iam_state(appliance_dir)?;
-    let scope_digest = primary_scope_digest(&state)?;
-    let exporter = shared_audit_exporter(appliance_dir, &state.audit_jsonl_file)?;
-    exporter.append_governance_event(now_ms, principal_identity, &scope_digest, action, outcome)?;
-    Ok(())
-}
+pub(super) use super::http_safety::HttpResponse;
 
 /// Parsed incoming HTTPS request context passed to admin and SCIM handlers.
 pub(super) struct HttpRequestContext<'a> {
@@ -369,9 +288,10 @@ fn handle_list_repos(appliance_dir: &Path, caller: &AuthenticatedCaller) -> Http
         }
     };
     let repos: Vec<Value> = state.repositories.iter().map(|r| r.to_json()).collect();
-    let _ = append_appliance_governance_event(
+    let _ = append_appliance_governance_event_with_state(
         appliance_dir,
-        now_unix_ms(),
+        &state,
+        current_time_ms(),
         &caller.identity,
         "repo-list",
         "host-accepted",
@@ -430,7 +350,7 @@ fn handle_register_repo(
     }
 
     let mut opts = RegisterRepoOptions {
-        now_ms: now_unix_ms(),
+        now_ms: current_time_ms(),
         ..RegisterRepoOptions::default()
     };
 
@@ -571,7 +491,7 @@ fn handle_configure_oidc(
     }
     let issuer = config.issuer.clone();
     let audience = config.audience.clone();
-    match configure_oidc_with_actor(appliance_dir, config, now_unix_ms(), &caller.identity) {
+    match configure_oidc_with_actor(appliance_dir, config, current_time_ms(), &caller.identity) {
         Ok(()) => HttpResponse::json(
             200,
             "OK",
@@ -607,7 +527,7 @@ fn handle_configure_saml(
     };
     let sp_entity_id = config.sp_entity_id.clone();
     let idp_entity_id = config.idp_entity_id.clone();
-    match configure_saml_with_actor(appliance_dir, config, now_unix_ms(), &caller.identity) {
+    match configure_saml_with_actor(appliance_dir, config, current_time_ms(), &caller.identity) {
         Ok(()) => HttpResponse::json(
             200,
             "OK",
@@ -669,7 +589,7 @@ fn handle_revoke_user(
     match revoke_user_credential_with_actor(
         appliance_dir,
         subject,
-        now_unix_ms(),
+        current_time_ms(),
         Some(&caller.identity),
     ) {
         Ok(res) => HttpResponse::json(
@@ -894,7 +814,7 @@ fn handle_query_audit(
 
     let _ = append_appliance_governance_event(
         appliance_dir,
-        now_unix_ms(),
+        current_time_ms(),
         &caller.identity,
         "audit-export",
         "host-accepted",

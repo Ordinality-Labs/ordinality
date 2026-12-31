@@ -9,9 +9,12 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{EntryKind, View};
 use pqvcs_kernel::regular_file::{read_bounded, read_bounded_following_symlinks, BoundedFile};
+use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::KernelError;
 
 use crate::wc::ignore::{git_excludes, ExcludeSource, IgnoreRules};
 use crate::wc::portable::{is_any_repository_alias, Problem};
@@ -19,8 +22,9 @@ use crate::wc::state::{FlatEntries, PathState, WcRecord, WcState, WcStateDelta};
 use crate::wc::tree::SnapshotTreeState;
 use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::error::CliError;
+use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
-use pqvcs_cli_core::wc::tree::{TreeStats, TreeStatsIndex};
+use pqvcs_cli_core::wc::tree::{TreeStatsIndex, TreeStatsRecord};
 use pqvcs_cli_core::wc::MAX_EXCLUDE_FILE_BYTES;
 
 use super::meta::{list_dir_std, DirEntryKind};
@@ -142,10 +146,14 @@ pub struct RevisionScan {
     /// tree cache retained from this scan for downstream reuse in the same
     /// command invocation.
     pub(crate) snapshot_tree: Option<SnapshotTreeState>,
-    /// Newly computed verified [`TreeStats`] entries deferred until this scan
-    /// is actually persisted to `.ord/` (never written on read-only or refused
-    /// scans).
-    pub(crate) pending_tree_stats: Vec<(ObjectId, TreeStats)>,
+    /// Newly computed verified [`TreeStatsRecord`] entries (including subtree
+    /// conflict state) deferred until this scan is actually persisted to `.ord/`
+    /// (never written on read-only or refused scans).
+    pub(crate) pending_tree_stats: Vec<(ObjectId, TreeStatsRecord)>,
+    /// The `Option<ObjectId>` observed from `.ord/wc-rev` when this scan
+    /// validated the workspace against the persisted view (`None` when the scan
+    /// used an explicit view and did not read `.ord/wc-rev`).
+    pub(crate) observed_wc_rev: Option<Option<ObjectId>>,
 }
 
 impl RevisionScan {
@@ -173,7 +181,7 @@ impl RevisionScan {
         self.state
             .save_with_delta(repo, self.state_delta.as_ref())?;
         if !self.pending_tree_stats.is_empty() {
-            TreeStatsIndex::persist_entries(repo, &self.pending_tree_stats);
+            TreeStatsIndex::persist_records(repo, &self.pending_tree_stats);
             self.pending_tree_stats.clear();
         }
         Ok(())
@@ -182,6 +190,12 @@ impl RevisionScan {
     /// Takes the retained [`SnapshotTreeState`] from this scan, if requested.
     pub fn take_snapshot_tree(&mut self) -> Option<SnapshotTreeState> {
         self.snapshot_tree.take()
+    }
+
+    /// Takes the `.ord/wc-rev` value observed during this scan, if `.ord/wc-rev`
+    /// was read (`Some(None)` means `.ord/wc-rev` was absent).
+    pub fn take_observed_wc_rev(&mut self) -> Option<Option<ObjectId>> {
+        self.observed_wc_rev.take()
     }
 
     /// Returns all created revisions from this scan, falling back to `fallback`.
@@ -221,6 +235,71 @@ impl RevisionScan {
             report,
             snapshot_tree: None,
             pending_tree_stats: Vec::new(),
+            observed_wc_rev: None,
+        }
+    }
+}
+
+/// Returns the active workspace's working-copy revision from `view` together
+/// with the `Option<ObjectId>` read from `.ord/wc-rev`, failing with
+/// [`CliError::StaleWorkspace`] if `.ord/wc-rev` disagrees.
+pub(super) fn checked_workspace_working_copy_with_wc_rev(
+    repo: &Repo,
+    view: &View,
+) -> Result<(ObjectId, Option<ObjectId>), CliError> {
+    let ws_rev = repo.workspace_working_copy(view)?.clone();
+    let local_rev = repo.read_wc_rev()?;
+    if let Some(ref local) = local_rev
+        && *local != ws_rev
+    {
+        return Err(CliError::StaleWorkspace {
+            workspace: repo.workspace_name().to_owned(),
+        });
+    }
+    Ok((ws_rev, local_rev))
+}
+
+/// Starting view and working-copy metadata resolved for a scan.
+pub(super) struct ResolvedScanView {
+    pub(super) view_id: ObjectId,
+    pub(super) view: View,
+    pub(super) ws_rev: ObjectId,
+    pub(super) observed_wc_rev: Option<Option<ObjectId>>,
+}
+
+/// Resolves the scan's starting view, working-copy revision, and observed
+/// `.ord/wc-rev` value.
+pub(super) fn resolve_scan_view(
+    repo: &Repo,
+    idx: &OpIndex,
+    explicit_view: Option<(&ObjectId, &View)>,
+    scan_store: &dyn ObjectStore,
+) -> Result<ResolvedScanView, CliError> {
+    match explicit_view {
+        Some((view_id, view)) => {
+            let ws_rev = repo.workspace_working_copy(view)?.clone();
+            Ok(ResolvedScanView {
+                view_id: view_id.clone(),
+                view: view.clone(),
+                ws_rev,
+                observed_wc_rev: None,
+            })
+        }
+        None => {
+            let view_id = idx
+                .current_view()
+                .cloned()
+                .ok_or(KernelError::InvalidParams(
+                    "snapshot needs the init operation first",
+                ))?;
+            let view = View::decode(&scan_store.get(&view_id)?).map_err(KernelError::from)?;
+            let (ws_rev, local_rev) = checked_workspace_working_copy_with_wc_rev(repo, &view)?;
+            Ok(ResolvedScanView {
+                view_id,
+                view,
+                ws_rev,
+                observed_wc_rev: Some(local_rev),
+            })
         }
     }
 }

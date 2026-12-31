@@ -148,3 +148,57 @@ def assert_title_edit_focus_flows(tc: unittest.TestCase, page: Any) -> None:
         "pr-edit-btn",
         "Submitting title edit must return focus to #pr-edit-btn",
     )
+
+
+def assert_thread_reply_and_resolve_cli_flows(tc: unittest.TestCase, page: Any) -> None:
+    """Assert inline thread Reply, Resolve/Reopen, and CLI drawer replay for ord pr reply / resolve-thread."""
+    page.locator("#repo-selector").select_option("my-team/app-repo@main")
+    page.locator('.nav-tab[data-view="pr-workbench"]').click()
+    page.wait_for_selector("#view-pr-workbench.is-active")
+    page.locator("#pr-comments-btn").click()
+    page.locator('[data-toggle-comment-reply="c-1786-1"]').click()
+    page.locator("#pr-reply-input-c-1786-1").fill("Bounded leeway to 25s and re-verified receipt.")
+    page.locator('[data-send-reply="c-1786-1"]').click()
+    tc.assertIn(
+        'ord pr reply 1786 --thread c-1786-1 --body "Bounded leeway to 25s and re-verified receipt." --dry-run',
+        page.locator("#pr-cli-output-cmd").text_content() or "",
+    )
+    tc.assertIn(
+        "Bounded leeway to 25s and re-verified receipt.",
+        page.locator('[data-thread-replies="c-1786-1"]').text_content() or "",
+    )
+    page.locator('[data-toggle-comment-resolve="c-1786-1"]').click()
+    tc.assertIn(
+        "ord pr resolve-thread 1786 --thread c-1786-1 --dry-run",
+        page.locator("#pr-cli-output-cmd").text_content() or "",
+    )
+    tc.assertEqual(
+        (page.locator('[data-toggle-comment-resolve="c-1786-1"]').text_content() or "").strip(),
+        "Reopen",
+    )
+    page.locator('[data-toggle-comment-resolve="c-1786-1"]').click()
+    tc.assertIn(
+        "ord pr resolve-thread 1786 --thread c-1786-1 --undo --dry-run",
+        page.locator("#pr-cli-output-cmd").text_content() or "",
+    )
+    tc.assertEqual(
+        (page.locator('[data-toggle-comment-resolve="c-1786-1"]').text_content() or "").strip(),
+        "Resolve",
+    )
+    page.locator("#cli-command-input").fill(
+        'ord pr reply 1786 --thread c-1786-1 --body "CLI reply check" --dry-run'
+    )
+    page.locator("#cli-run-btn").click()
+    cli_reply_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+    tc.assertIn('"thread_id": "c-1786-1"', cli_reply_out)
+    tc.assertIn('"status": "ok"', cli_reply_out)
+    tc.assertIn("CLI reply check", page.locator('[data-thread-replies="c-1786-1"]').text_content() or "")
+    page.locator("#cli-command-input").fill("ord pr resolve-thread 1786 --thread c-1786-1 --dry-run")
+    page.locator("#cli-run-btn").click()
+    cli_resolve_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+    tc.assertIn('"resolved": true', cli_resolve_out)
+    tc.assertEqual(
+        (page.locator('[data-toggle-comment-resolve="c-1786-1"]').text_content() or "").strip(),
+        "Reopen",
+    )
+    page.locator("#repo-selector").select_option("my-team/core-sdk@main")

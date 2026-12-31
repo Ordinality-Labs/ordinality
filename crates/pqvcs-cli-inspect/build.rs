@@ -23,8 +23,8 @@ const DEV_COMMIT_SENTINEL: &str = "dev";
 const GIT_OPT_IN_VALUE: &str = "git";
 
 fn main() {
-    println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-env-changed=ORD_BUILD_COMMIT");
+    println!("cargo::rerun-if-changed=build.rs");
+    println!("cargo::rerun-if-env-changed=ORD_BUILD_COMMIT");
 
     let force_git = match env::var("ORD_BUILD_COMMIT") {
         Ok(explicit) => {
@@ -32,7 +32,7 @@ fn main() {
             if trimmed == GIT_OPT_IN_VALUE {
                 true
             } else if !trimmed.is_empty() {
-                println!("cargo:rustc-env=ORD_GIT_SHA={trimmed}");
+                println!("cargo::rustc-env=ORD_GIT_SHA={trimmed}");
                 return;
             } else {
                 false
@@ -42,7 +42,7 @@ fn main() {
     };
 
     if !force_git && env::var("PROFILE").as_deref() != Ok("release") {
-        println!("cargo:rustc-env=ORD_GIT_SHA={DEV_COMMIT_SENTINEL}");
+        println!("cargo::rustc-env=ORD_GIT_SHA={DEV_COMMIT_SENTINEL}");
         return;
     }
 
@@ -52,7 +52,7 @@ fn main() {
     }
 
     let sha = resolve_commit_sha(manifest_dir.as_deref()).unwrap_or_else(|| "unknown".to_owned());
-    println!("cargo:rustc-env=ORD_GIT_SHA={sha}");
+    println!("cargo::rustc-env=ORD_GIT_SHA={sha}");
 }
 
 fn resolve_commit_sha(manifest_dir: Option<&Path>) -> Option<String> {
@@ -79,7 +79,7 @@ fn emit_git_rerun_hints(start_dir: &Path) {
     };
     let head_path = git_dir.join("HEAD");
     if head_path.is_file() {
-        println!("cargo:rerun-if-changed={}", head_path.display());
+        println!("cargo::rerun-if-changed={}", head_path.display());
         if let Ok(head_contents) = fs::read_to_string(&head_path)
             && let Some(ref_name) = head_contents.trim().strip_prefix("ref:")
         {
@@ -87,14 +87,14 @@ fn emit_git_rerun_hints(start_dir: &Path) {
             if !ref_rel.is_empty() {
                 let ref_path = common_dir.join(ref_rel);
                 if ref_path.is_file() {
-                    println!("cargo:rerun-if-changed={}", ref_path.display());
+                    println!("cargo::rerun-if-changed={}", ref_path.display());
                 }
             }
         }
     }
     let packed_refs = common_dir.join("packed-refs");
     if packed_refs.is_file() {
-        println!("cargo:rerun-if-changed={}", packed_refs.display());
+        println!("cargo::rerun-if-changed={}", packed_refs.display());
     }
 }
 

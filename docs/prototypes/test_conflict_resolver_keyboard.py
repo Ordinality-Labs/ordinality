@@ -195,8 +195,8 @@ def _verify_overlay_focus_and_clearance(browser, port: int, screenshots_dir: Pat
         assert dom_order["drawerBeforeMain"], (
             f"{label}: expected #cli-drawer before <main>, got {dom_order}"
         )
-        assert dom_order["scrollPaddingTop"] == "56px", (
-            f"{label}: expected html scroll-padding-top 56px, got {dom_order}"
+        assert dom_order["scrollPaddingTop"] == "100px", (
+            f"{label}: expected html scroll-padding-top 100px, got {dom_order}"
         )
 
         # 2. Opening #cli-drawer via keyboard moves focus to #close-cli-btn with visible ring
@@ -621,8 +621,8 @@ def run_verification(screenshots_dir: Path | None) -> None:
                 f"Expected inline verification PASS status, got {verify_status!r}"
             )
             cli_text = page.locator("#cli-log-entries").inner_text()
-            assert "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json" in cli_text, (
-                f"Expected ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json in CLI drawer, got {cli_text!r}"
+            assert "ord proof verify --trust-anchors .ord/signers --evaluation-time 1797868330 .ord/proofs/pcc_8f2a9c41.ocp --json" in cli_text, (
+                f"Expected ord proof verify with --trust-anchors and --evaluation-time in CLI drawer, got {cli_text!r}"
             )
 
             # Open in Offline Proofs navigates to #offline-proofs with active bundleId selected

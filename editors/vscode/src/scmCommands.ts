@@ -1,5 +1,7 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
+import { showMutationToast } from "./dialogFormatting";
+import type { RepoClientResolver } from "./extension";
 import { InlineBlameController } from "./inlineBlame";
 import { OrdClient, OrdClientError } from "./ordClient";
 import { pickRevision } from "./pickers";
@@ -17,6 +19,7 @@ export interface ScmCommandsDeps {
   workspaceManager: WorkspaceManager;
   getClient: (repoRoot?: string) => OrdClient | undefined;
   getActiveRoot: () => string | undefined;
+  resolveRepoClient: RepoClientResolver;
   refreshAll: (repoRoot?: string) => void;
   inlineBlame: InlineBlameController;
 }
@@ -155,8 +158,8 @@ async function pickStash(
 export function registerScmCommands(deps: ScmCommandsDeps): vscode.Disposable[] {
   const {
     workspaceManager,
-    getClient,
     getActiveRoot,
+    resolveRepoClient,
     refreshAll,
     inlineBlame,
   } = deps;
@@ -165,14 +168,11 @@ export function registerScmCommands(deps: ScmCommandsDeps): vscode.Disposable[] 
     vscode.commands.registerCommand(
       "ordinality.stash",
       async (target?: string | vscode.SourceControl) => {
-        const repoRoot = await workspaceManager.resolveTargetRepoRoot(target);
-        if (!repoRoot) {
+        const resolved = await resolveRepoClient(target);
+        if (!resolved) {
           return;
         }
-        const client = getClient(repoRoot);
-        if (!client) {
-          return;
-        }
+        const { repoRoot, client } = resolved;
         const action = await vscode.window.showQuickPick(
           [
             { label: "Save (Push) Working Copy Changes", action: "push" as const },
@@ -241,8 +241,10 @@ export function registerScmCommands(deps: ScmCommandsDeps): vscode.Disposable[] 
                 ? await client.stashPop(chosen.selector)
                 : await client.stashApply(chosen.selector);
             refreshAll(repoRoot);
-            void vscode.window.showInformationMessage(
-              `${followUp.op === "pop" ? "Popped" : "Applied"} ${res.label}${res.conflicts.length > 0 ? ` (${res.conflicts.length} conflict(s))` : ""}.`
+            showMutationToast(
+              vscode,
+              `${followUp.op === "pop" ? "Popped" : "Applied"} ${res.label}${res.conflicts.length > 0 ? ` (${res.conflicts.length} conflict(s))` : ""}.`,
+              { repoRoot, hasConflicts: res.conflicts.length > 0, showError }
             );
             return;
           }
@@ -280,8 +282,10 @@ export function registerScmCommands(deps: ScmCommandsDeps): vscode.Disposable[] 
               ? await client.stashPop(chosen.selector)
               : await client.stashApply(chosen.selector);
           refreshAll(repoRoot);
-          void vscode.window.showInformationMessage(
-            `${action.action === "pop" ? "Popped" : "Applied"} ${res.label}${res.conflicts.length > 0 ? ` (${res.conflicts.length} conflict(s))` : ""}.`
+          showMutationToast(
+            vscode,
+            `${action.action === "pop" ? "Popped" : "Applied"} ${res.label}${res.conflicts.length > 0 ? ` (${res.conflicts.length} conflict(s))` : ""}.`,
+            { repoRoot, hasConflicts: res.conflicts.length > 0, showError }
           );
         } catch (err) {
           showError(err);
@@ -292,15 +296,11 @@ export function registerScmCommands(deps: ScmCommandsDeps): vscode.Disposable[] 
     vscode.commands.registerCommand(
       "ordinality.abandon",
       async (target?: string | vscode.SourceControl | LogTreeItem) => {
-        const repoHint = target instanceof LogTreeItem ? target.repoRoot : target;
-        const repoRoot = await workspaceManager.resolveTargetRepoRoot(repoHint);
-        if (!repoRoot) {
+        const resolved = await resolveRepoClient(target);
+        if (!resolved) {
           return;
         }
-        const client = getClient(repoRoot);
-        if (!client) {
-          return;
-        }
+        const { repoRoot, client } = resolved;
         const revision =
           target instanceof LogTreeItem
             ? target.revision.revision
@@ -326,8 +326,10 @@ export function registerScmCommands(deps: ScmCommandsDeps): vscode.Disposable[] 
           }
           const applied = await client.abandon([revision.trim()]);
           refreshAll(repoRoot);
-          void vscode.window.showInformationMessage(
-            `Abandoned ${applied.abandoned_count} revision(s) (replayed ${applied.replayed_descendants} descendant(s)).`
+          showMutationToast(
+            vscode,
+            `Abandoned ${applied.abandoned_count} revision(s) (replayed ${applied.replayed_descendants} descendant(s)).`,
+            { repoRoot, hasConflicts: applied.conflicts.length > 0, showError }
           );
         } catch (err) {
           showError(err);
@@ -376,6 +378,10 @@ export function registerScmCommands(deps: ScmCommandsDeps): vscode.Disposable[] 
         relPathArg?: string,
         repoRootArg?: string
       ) => {
+        if (!vscode.workspace.isTrusted) {
+          await resolveRepoClient();
+          return;
+        }
         const resolved = resolveFileTarget(
           target,
           relPathArg,
@@ -389,15 +395,22 @@ export function registerScmCommands(deps: ScmCommandsDeps): vscode.Disposable[] 
           );
           return;
         }
-        const client = getClient(resolved.repoRoot);
-        if (!client) {
+        const repoClient = await resolveRepoClient(resolved.repoRoot);
+        if (!repoClient) {
           return;
         }
+        const { client } = repoClient;
         try {
-          await client.resolveMarkResolved([resolved.relPath]);
+          const applied = await client.resolveMarkResolved([resolved.relPath]);
           refreshAll(resolved.repoRoot);
-          void vscode.window.showInformationMessage(
-            `Marked '${resolved.relPath}' as resolved.`
+          showMutationToast(
+            vscode,
+            `Marked '${resolved.relPath}' as resolved.`,
+            {
+              repoRoot: resolved.repoRoot,
+              hasConflicts: (applied.replay_conflicts?.length ?? 0) > 0,
+              showError,
+            }
           );
         } catch (err) {
           showError(err);

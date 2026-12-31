@@ -96,7 +96,14 @@
 
       var proofCmdEl = document.getElementById('resolver-proof-cmd');
       if (proofCmdEl) {
-        proofCmdEl.textContent = 'ord proof verify ' + file.proof.filePath;
+        var cliBuilders = window.OrdCliBuilders;
+        proofCmdEl.textContent = cliBuilders
+          ? cliBuilders.buildProofVerifyCommand({
+              bundle: info.bundle || file.proof,
+              path: file.proof.filePath,
+              warranted: info.bundle ? cliBuilders.isBundleWarranted(info.bundle) : true
+            })
+          : 'ord proof verify --trust-anchors .ord/signers --evaluation-time 1766332330 ' + file.proof.filePath;
       }
       document.getElementById('resolver-proof-id').textContent = file.proof.bundleId;
       var sigEl = document.getElementById('resolver-proof-sig');
@@ -139,22 +146,37 @@
           var bundleId = file.proof.bundleId;
           var statusEl = document.getElementById('resolver-proof-verify-status');
           var copiedMsg = 'Copied PCC Bundle ID: ' + bundleId;
-          if (statusEl) {
-            statusEl.textContent = copiedMsg;
-            statusEl.classList.remove('is-warn');
+          if (!copyBtn.hasAttribute('data-copy-orig-label')) {
+            copyBtn.setAttribute('data-copy-orig-label', copyBtn.textContent || 'Copy');
           }
-          copyValueText('PCC Bundle ID', bundleId, statusEl);
-          getState().resolverProofStatus[bundleId] = {
-            verdict: 'accepted',
-            text: copiedMsg
-          };
-          copyBtn.textContent = 'Copied';
-          if (copyResetTimer) {
-            window.clearTimeout(copyResetTimer);
-          }
-          copyResetTimer = window.setTimeout(function () {
-            copyBtn.textContent = 'Copy';
-          }, 1200);
+          var origLabel = copyBtn.getAttribute('data-copy-orig-label') || 'Copy';
+          Promise.resolve(copyValueText('PCC Bundle ID', bundleId, statusEl)).then(function (ok) {
+            if (copyResetTimer) {
+              window.clearTimeout(copyResetTimer);
+            }
+            if (ok) {
+              if (statusEl) {
+                statusEl.textContent = copiedMsg;
+                statusEl.classList.remove('is-warn');
+              }
+              getState().resolverProofStatus[bundleId] = {
+                verdict: 'accepted',
+                text: copiedMsg
+              };
+              copyBtn.textContent = 'Copied';
+              copyResetTimer = window.setTimeout(function () {
+                if (copyBtn.isConnected) copyBtn.textContent = origLabel;
+              }, 1200);
+            } else {
+              if (statusEl) {
+                statusEl.classList.add('is-warn');
+              }
+              copyBtn.textContent = 'Copy failed';
+              copyResetTimer = window.setTimeout(function () {
+                if (copyBtn.isConnected) copyBtn.textContent = origLabel;
+              }, 2000);
+            }
+          });
         });
       }
 

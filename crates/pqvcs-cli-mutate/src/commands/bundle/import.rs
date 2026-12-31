@@ -20,7 +20,8 @@ use super::refs::{find_tag_conflict, BundleTagKind};
 use super::verify::{signers_to_json, verify_bundle_file, VerifiedBundle};
 use super::BundleImportArgs;
 use crate::commands::branch::{find_branch_conflict, validate_branch_name};
-use crate::commands::save::write_stdout;
+use crate::commands::integrate::after_snapshot;
+use crate::commands::save::{id_prefix, print_snapshot_warnings, write_stdout};
 use crate::commands::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
@@ -29,27 +30,27 @@ use crate::json::{self, Json};
 use crate::ops::record;
 use crate::repo::{flush_dir, LockMode, Repo};
 
-struct PlannedBranch {
-    name: Vec<u8>,
-    target: ObjectId,
-    created: bool,
+pub(super) struct PlannedBranch {
+    pub(super) name: Vec<u8>,
+    pub(super) target: ObjectId,
+    pub(super) created: bool,
 }
 
-struct PlannedTag {
-    name: Vec<u8>,
-    target: ObjectId,
-    kind: BundleTagKind,
-    tag_object: Option<ObjectId>,
-    created: bool,
+pub(super) struct PlannedTag {
+    pub(super) name: Vec<u8>,
+    pub(super) target: ObjectId,
+    pub(super) kind: BundleTagKind,
+    pub(super) tag_object: Option<ObjectId>,
+    pub(super) created: bool,
 }
 
-struct ImportPlan {
+pub(super) struct ImportPlan {
     /// Single-branch target tip when in single-branch/legacy mode or single-tip bundle.
     selected_tip: Option<ObjectId>,
     /// Legacy single-branch name (only set when `--branch` was passed).
     single_branch: Option<(String, bool)>,
-    branches: Vec<PlannedBranch>,
-    tags: Vec<PlannedTag>,
+    pub(super) branches: Vec<PlannedBranch>,
+    pub(super) tags: Vec<PlannedTag>,
 }
 
 pub(super) fn import(args: &BundleImportArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -91,42 +92,53 @@ pub(super) fn import(args: &BundleImportArgs, ctx: &RunContext) -> Result<(), Cl
         )));
     }
 
-    // 4. Verify every prerequisite base Change exists in the target FsStore BEFORE writing anything.
-    for base_id in &verified.payload.bases {
-        if !repo.store().contains(base_id)? {
-            return Err(CliError::Bundle(format!(
-                "missing prerequisite base revision {} in target repository; import or sync the base history first",
-                base_id.render()
-            )));
-        }
-        let raw = repo.store().get(base_id)?;
-        let _ = Change::decode(&raw).map_err(|e| {
-            CliError::Bundle(format!(
-                "prerequisite base {} in target store is not a valid Change: {e}",
-                base_id.render()
-            ))
-        })?;
-    }
-
-    // 5. Open index and validate branch/tag plan BEFORE mutating object store or oplog.
+    // 4. Open index and run pre-command preparation (working-copy snapshot +
+    //    colocated Git import) ONLY after cryptographic verification, trust
+    //    checks, and hash-algorithm compatibility have passed.
     let mut idx = crate::commands::open_index_write(&repo)?;
-    let view_id = idx
-        .current_view()
-        .cloned()
-        .ok_or(KernelError::InvalidParams(
-            "bundle import requires the init operation first",
-        ))?;
-    let view = load_view(repo.store(), &view_id)?;
-
-    let plan = build_import_plan(repo.store(), &view, &verified, args)?;
-    let mutates_view = !plan.branches.is_empty() || !plan.tags.is_empty();
-
-    // Resolve signer before staging objects if we will record a local View operation.
     let key_store = ctx.key_store()?;
     let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
-    if mutates_view {
-        let _ = signer.resolve()?;
-    }
+    let (report, mut bridge) = crate::commands::prepare(&repo, &mut idx, &signer, &signer, &[])?;
+    print_snapshot_warnings(ctx, &report);
+
+    // 5. Verify prerequisite bases and validate branch/tag plan BEFORE mutating
+    //    object store or oplog.
+    let (view, plan, mutates_view) = (|| -> Result<_, CliError> {
+        for base_id in &verified.payload.bases {
+            if !repo.store().contains(base_id)? {
+                return Err(CliError::Bundle(format!(
+                    "missing prerequisite base revision {} in target repository; import or sync the base history first",
+                    base_id.render()
+                )));
+            }
+            let raw = repo.store().get(base_id)?;
+            let _ = Change::decode(&raw).map_err(|e| {
+                CliError::Bundle(format!(
+                    "prerequisite base {} in target store is not a valid Change: {e}",
+                    base_id.render()
+                ))
+            })?;
+        }
+
+        let view_id = idx
+            .current_view()
+            .cloned()
+            .ok_or(KernelError::InvalidParams(
+                "bundle import requires the init operation first",
+            ))?;
+        let view = load_view(repo.store(), &view_id)?;
+
+        let plan = build_import_plan(repo.store(), &view, &verified, args)?;
+        let mutates_view = !plan.branches.is_empty() || !plan.tags.is_empty();
+
+        // Resolve signer before staging objects if we will record a local View operation.
+        if mutates_view {
+            let _ = signer.resolve()?;
+        }
+
+        Ok((view, plan, mutates_view))
+    })()
+    .map_err(|error| after_snapshot(report.op.as_ref(), error))?;
 
     // 6. Stage the verified object closure atomically via `repo.with_store_batch`.
     let mut stored_objects: u64 = 0;
@@ -143,7 +155,8 @@ pub(super) fn import(args: &BundleImportArgs, ctx: &RunContext) -> Result<(), Cl
             stored_objects = stored_objects.saturating_add(1);
         }
         Ok(())
-    })?;
+    })
+    .map_err(|error| after_snapshot(report.op.as_ref(), error))?;
 
     // 7. Record one atomic local View update (keeping foreign LocalOperationRecord
     //    frames completely out of `.ord/oplog`).
@@ -190,20 +203,40 @@ pub(super) fn import(args: &BundleImportArgs, ctx: &RunContext) -> Result<(), Cl
         op_id_recorded = Some(op);
     }
 
-    // 8. Store verified bundle provenance receipt in a separate local metadata directory
-    //    (`.ord/bundles/<digest_hex>.json`) so `ord verify` continues to pass cleanly.
-    let receipt_path = write_provenance_receipt(&repo, &verified, &plan, op_id_recorded.as_ref())?;
+    // 8. Store verified bundle provenance receipt, export colocated Git refs,
+    //    and render output. Any failure after an operation was recorded is
+    //    wrapped in `CliError::RecordedThenFailed`.
+    let recorded_op = op_id_recorded.as_ref().or(report.op.as_ref());
+    let wrap_post_record = |source: CliError| match recorded_op {
+        Some(op) => CliError::RecordedThenFailed {
+            op: id_prefix(op),
+            source: Box::new(source),
+        },
+        None => source,
+    };
+
+    let receipt_path = write_provenance_receipt(&repo, &verified, &plan, op_id_recorded.as_ref())
+        .map_err(wrap_post_record)?;
 
     // Decode the imported tip's Change_ID when a single tip is defined.
     let tip_change = match &plan.selected_tip {
-        Some(tip_id) => {
-            Some(Change::decode(&repo.store().get(tip_id)?).map_err(KernelError::from)?)
-        }
+        Some(tip_id) => Some(
+            Change::decode(
+                &repo
+                    .store()
+                    .get(tip_id)
+                    .map_err(CliError::from)
+                    .map_err(wrap_post_record)?,
+            )
+            .map_err(KernelError::from)
+            .map_err(CliError::from)
+            .map_err(wrap_post_record)?,
+        ),
         None => None,
     };
 
-    if ctx.is_json() {
-        let out = json::success(
+    let output = if ctx.is_json() {
+        json::success(
             "bundle import",
             Json::Object(vec![
                 ("version", Json::text(verified.version.as_str())),
@@ -264,11 +297,10 @@ pub(super) fn import(args: &BundleImportArgs, ctx: &RunContext) -> Result<(), Cl
                 ),
                 ("signers", signers_to_json(&verified.signers)),
             ]),
-        );
-        write_stdout(ctx, &out)
+        )
     } else {
         let style = ctx.presentation().style();
-        let msg = if let Some((name, created)) = &plan.single_branch {
+        if let Some((name, created)) = &plan.single_branch {
             let verb = if *created { "created" } else { "updated" };
             let tip_suffix = match (&tip_change, &plan.selected_tip) {
                 (Some(ch), Some(tip)) => format!(" -> {} ({})", ch.id.render(), tip.render()),
@@ -301,24 +333,34 @@ pub(super) fn import(args: &BundleImportArgs, ctx: &RunContext) -> Result<(), Cl
                 verified.payload.revisions.len(),
                 stored_objects,
             )
-        };
-        ctx.print_human(&msg)
-    }
+        }
+    };
+
+    crate::commands::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
+        .and_then(|()| {
+            if ctx.is_json() {
+                write_stdout(ctx, &output)
+            } else {
+                ctx.print_human(&output)
+            }
+        })
+        .map_err(wrap_post_record)
 }
 
-fn build_import_plan(
+pub(super) fn build_import_plan(
     store: &dyn ObjectStore,
     view: &View,
     verified: &VerifiedBundle,
     args: &BundleImportArgs,
 ) -> Result<ImportPlan, CliError> {
+    let mut ancestry = BundleAncestryChecker::new(store, &verified.payload.objects);
     let has_importable_refs = !verified.payload.branches.is_empty()
         || (!args.no_tags && !verified.verified_tags.is_empty());
 
     // Single-branch / legacy mode: `--branch` was passed, or the bundle carries no importable refs.
     if args.branch.is_some() || !has_importable_refs {
-        let selected_tip = select_target_tip(verified, args.revision.as_deref())?;
         if let Some(branch_name) = args.branch.as_deref() {
+            let selected_tip = select_target_tip(verified, args.revision.as_deref())?;
             validate_branch_name(branch_name)?;
             let name_bytes = branch_name.as_bytes();
             if let Some(conflict) = find_branch_conflict(view.branches(), name_bytes) {
@@ -331,7 +373,7 @@ fn build_import_plan(
             let previous = view.branch(name_bytes).cloned();
             if let Some(prev_id) = &previous
                 && !args.force
-                && !is_fast_forward_in_bundle(store, verified, prev_id, &selected_tip)?
+                && !ancestry.is_fast_forward(prev_id, &selected_tip)?
             {
                 return Err(CliError::Branch(format!(
                     "branch '{}' already exists at {} and is not an ancestor of imported revision {}; pass --force to move it",
@@ -341,6 +383,7 @@ fn build_import_plan(
                 )));
             }
             let created = previous.is_none();
+            let planned_tags = plan_tags(view, verified, args)?;
             return Ok(ImportPlan {
                 selected_tip: Some(selected_tip.clone()),
                 single_branch: Some((branch_name.to_owned(), created)),
@@ -349,11 +392,19 @@ fn build_import_plan(
                     target: selected_tip,
                     created,
                 }],
-                tags: Vec::new(),
+                tags: planned_tags,
             });
         }
+        let selected_tip = if args.revision.is_some() {
+            Some(select_target_tip(verified, args.revision.as_deref())?)
+        } else {
+            match verified.payload.tips.as_slice() {
+                [only] => Some(only.clone()),
+                _ => None,
+            }
+        };
         return Ok(ImportPlan {
-            selected_tip: Some(selected_tip),
+            selected_tip,
             single_branch: None,
             branches: Vec::new(),
             tags: Vec::new(),
@@ -400,7 +451,7 @@ fn build_import_plan(
         let previous = view.branch(&dest_name).cloned();
         if let Some(prev_id) = &previous
             && !args.force
-            && !is_fast_forward_in_bundle(store, verified, prev_id, target)?
+            && !ancestry.is_fast_forward(prev_id, target)?
         {
             return Err(CliError::Branch(format!(
                 "branch '{}' already exists at {} and is not an ancestor of imported revision {}; pass --force to move it",
@@ -417,38 +468,7 @@ fn build_import_plan(
         });
     }
 
-    let mut planned_tags = Vec::new();
-    if !args.no_tags {
-        planned_tags.reserve(verified.verified_tags.len());
-        for tag in &verified.verified_tags {
-            if let Some(conflict) = find_tag_conflict(view.tags(), &tag.name) {
-                return Err(CliError::Tag(format!(
-                    "cannot import tag '{}': conflicts with existing tag '{}'",
-                    escape(&tag.name),
-                    escape(conflict),
-                )));
-            }
-            let previous = view.tag(&tag.name);
-            if let Some(prev_target) = previous {
-                let prev_tag_obj = view.tag_object(&tag.name);
-                if !args.force
-                    && (prev_target != &tag.target || prev_tag_obj != tag.tag_object.as_ref())
-                {
-                    return Err(CliError::Tag(format!(
-                        "tag '{}' already exists; pass --force to overwrite it",
-                        escape(&tag.name),
-                    )));
-                }
-            }
-            planned_tags.push(PlannedTag {
-                name: tag.name.clone(),
-                target: tag.target.clone(),
-                kind: tag.kind,
-                tag_object: tag.tag_object.clone(),
-                created: previous.is_none(),
-            });
-        }
-    }
+    let planned_tags = plan_tags(view, verified, args)?;
 
     let selected_tip = match verified.payload.tips.as_slice() {
         [only] => Some(only.clone()),
@@ -461,6 +481,46 @@ fn build_import_plan(
         branches: planned_branches,
         tags: planned_tags,
     })
+}
+
+fn plan_tags(
+    view: &View,
+    verified: &VerifiedBundle,
+    args: &BundleImportArgs,
+) -> Result<Vec<PlannedTag>, CliError> {
+    if args.no_tags {
+        return Ok(Vec::new());
+    }
+    let mut planned_tags = Vec::with_capacity(verified.verified_tags.len());
+    for tag in &verified.verified_tags {
+        if let Some(conflict) = find_tag_conflict(view.tags(), &tag.name) {
+            return Err(CliError::Tag(format!(
+                "cannot import tag '{}': conflicts with existing tag '{}'",
+                escape(&tag.name),
+                escape(conflict),
+            )));
+        }
+        let previous = view.tag(&tag.name);
+        if let Some(prev_target) = previous {
+            let prev_tag_obj = view.tag_object(&tag.name);
+            if !args.force
+                && (prev_target != &tag.target || prev_tag_obj != tag.tag_object.as_ref())
+            {
+                return Err(CliError::Tag(format!(
+                    "tag '{}' already exists; pass --force to overwrite it",
+                    escape(&tag.name),
+                )));
+            }
+        }
+        planned_tags.push(PlannedTag {
+            name: tag.name.clone(),
+            target: tag.target.clone(),
+            kind: tag.kind,
+            tag_object: tag.tag_object.clone(),
+            created: previous.is_none(),
+        });
+    }
+    Ok(planned_tags)
 }
 
 fn planned_branches_to_json(branches: &[PlannedBranch]) -> Json {
@@ -539,44 +599,78 @@ fn select_target_tip(
     }
 }
 
-fn is_fast_forward_in_bundle(
-    store: &dyn ObjectStore,
-    verified: &VerifiedBundle,
-    existing: &ObjectId,
-    target: &ObjectId,
-) -> Result<bool, CliError> {
-    if existing == target {
-        return Ok(true);
-    }
-    let bundle_objects: HashMap<&ObjectId, &[u8]> = verified
-        .payload
-        .objects
-        .iter()
-        .map(|(id, raw)| (id, raw.as_slice()))
-        .collect();
-    let mut visited: HashSet<ObjectId> = HashSet::new();
-    let mut queue: VecDeque<ObjectId> = VecDeque::new();
-    visited.insert(target.clone());
-    queue.push_back(target.clone());
+pub(super) struct BundleAncestryChecker<'a> {
+    store: &'a dyn ObjectStore,
+    objects: &'a [(ObjectId, Vec<u8>)],
+    bundle_objects: Option<HashMap<&'a ObjectId, &'a [u8]>>,
+    parents_cache: HashMap<ObjectId, Option<Vec<ObjectId>>>,
+}
 
-    while let Some(cur) = queue.pop_front() {
-        let change = if let Some(raw) = bundle_objects.get(&cur) {
-            Change::decode(raw).map_err(KernelError::from)?
-        } else if store.contains(&cur)? {
-            Change::decode(&store.get(&cur)?).map_err(KernelError::from)?
-        } else {
-            continue;
-        };
-        for parent in &change.parents {
-            if parent == existing {
-                return Ok(true);
-            }
-            if visited.insert(parent.clone()) {
-                queue.push_back(parent.clone());
-            }
+impl<'a> BundleAncestryChecker<'a> {
+    pub(super) fn new(store: &'a dyn ObjectStore, objects: &'a [(ObjectId, Vec<u8>)]) -> Self {
+        Self {
+            store,
+            objects,
+            bundle_objects: None,
+            parents_cache: HashMap::new(),
         }
     }
-    Ok(false)
+
+    pub(super) fn is_fast_forward(
+        &mut self,
+        existing: &ObjectId,
+        target: &ObjectId,
+    ) -> Result<bool, CliError> {
+        if existing == target {
+            return Ok(true);
+        }
+        let mut visited: HashSet<ObjectId> = HashSet::new();
+        let mut queue: VecDeque<ObjectId> = VecDeque::new();
+        visited.insert(target.clone());
+        queue.push_back(target.clone());
+
+        while let Some(cur) = queue.pop_front() {
+            let Some(parents) = self.parents_of(&cur)? else {
+                continue;
+            };
+            for parent in parents {
+                if parent == existing {
+                    return Ok(true);
+                }
+                if visited.insert(parent.clone()) {
+                    queue.push_back(parent.clone());
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    fn parents_of(&mut self, id: &ObjectId) -> Result<Option<&[ObjectId]>, CliError> {
+        if !self.parents_cache.contains_key(id) {
+            let bundle_objects = self.bundle_objects.get_or_insert_with(|| {
+                self.objects
+                    .iter()
+                    .map(|(obj_id, raw)| (obj_id, raw.as_slice()))
+                    .collect()
+            });
+            let parents = if let Some(raw) = bundle_objects.get(id) {
+                let change = Change::decode(raw).map_err(KernelError::from)?;
+                Some(change.parents)
+            } else if self.store.contains(id)? {
+                let change = Change::decode(&self.store.get(id)?).map_err(KernelError::from)?;
+                Some(change.parents)
+            } else {
+                None
+            };
+            self.parents_cache.insert(id.clone(), parents);
+        }
+        Ok(self.parents_cache.get(id).and_then(Option::as_deref))
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_built_object_map(&self) -> bool {
+        self.bundle_objects.is_some()
+    }
 }
 
 fn write_provenance_receipt(

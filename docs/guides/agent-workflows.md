@@ -52,11 +52,25 @@ history or Git moves.
   to configured preference or `**`).
 - `--deny-path <glob>`: denied repository-relative path glob that overrides
   `--scope` (repeatable; merged additively with configured deny paths).
+- `--max-files <n>`: maximum number of changed files allowed in the run
+  (positive integer; defaults to configured preference or unbounded).
+- `--max-lines <n>`: maximum total added plus deleted lines allowed across
+  regular files in the run (positive integer; defaults to configured
+  preference or unbounded).
+- `--max-bytes <n>`: maximum total diff byte size allowed in the run (positive
+  integer; defaults to configured preference or unbounded).
 - `-m <text>` / `--message <text>`: optional task label recorded on the run.
 - `--no-default-deny`: clear inherited preference and profile deny paths for
   this run only (explicit `--deny-path` flags on the command line still apply).
 - `--allow-expired-exit`: preserve the child process exit status even if the
   delegation expires before the run closes.
+- `--isolated`: provision and run inside an isolated ephemeral secondary
+  workspace under `.ord/agent-workspaces/<name>` (and a linked Git worktree
+  when colocated), leaving the caller's working copy untouched.
+- `--workspace <name>`: explicit name for the isolated workspace provisioned
+  by `--isolated` (requires `--isolated`; defaults to `agent-<run_prefix>`).
+- `--base <rev>`: base revision for the isolated workspace provisioned by
+  `--isolated` (requires `--isolated`; defaults to `@-`, or the initial root).
 
 ### Accepted vs. refused edits
 
@@ -144,19 +158,29 @@ reusable defaults and named profiles with `ord config set`.
 ### Preference keys and resolution order
 
 - **Base defaults:** `agent.default_name`, `agent.default_hours`,
-  `agent.default_scope`, and `agent.deny_paths`.
+  `agent.default_ttl`, `agent.default_timeout`, `agent.on_scope_violation`,
+  `agent.remote_actions`, `agent.default_scope`, `agent.deny_paths`,
+  `agent.default_max_files`, `agent.default_max_lines`, and
+  `agent.default_max_bytes`.
 - **Named profiles:** `agent.profile.<name>.name`,
-  `agent.profile.<name>.hours`, `agent.profile.<name>.scope`, and
-  `agent.profile.<name>.deny_paths`.
+  `agent.profile.<name>.hours`, `agent.profile.<name>.ttl`,
+  `agent.profile.<name>.timeout`, `agent.profile.<name>.on_scope_violation`,
+  `agent.profile.<name>.remote_actions`, `agent.profile.<name>.scope`,
+  `agent.profile.<name>.deny_paths`, `agent.profile.<name>.max_files`,
+  `agent.profile.<name>.max_lines`, and `agent.profile.<name>.max_bytes`.
 
-Resolution precedence for `name`, `hours`, and `scope` is:
+Resolution precedence for `name`, `hours`/`ttl`, `timeout`,
+`on_scope_violation`, `remote_actions`, `scope`, and diff-size budgets
+(`max_files`, `max_lines`, `max_bytes`) is:
 
-1. Built-in defaults (`agent`, `8`, `**`)
+1. Built-in defaults (`agent`, `8`, `**`, `revert`, `deny`, unbounded budgets)
 2. User-global preferences (`ord config set --global ...`)
 3. Repository-local preferences (`ord config set ...`)
 4. User-global named profile (`agent.profile.<name>.*`)
 5. Repository-local named profile (`agent.profile.<name>.*`)
-6. Explicit CLI flags (`--name`, `--hours`, `--scope`)
+6. Explicit CLI flags (`--name`, `--hours`, `--ttl`, `--timeout`,
+   `--on-scope-violation`, `--remote-actions`, `--scope`, `--max-files`,
+   `--max-lines`, `--max-bytes`)
 
 Deny paths (`agent.deny_paths`, `agent.profile.<name>.deny_paths`, and
 `--deny-path`) are **merged additively** across layers unless
@@ -372,19 +396,75 @@ $ ord undo --run <run-prefix> --yes
 
 ## 5. Connecting MCP clients (`ord-mcp` stdio sidecar)
 
-If your coding client supports the Model Context Protocol (MCP), build and run
+If your coding client supports the Model Context Protocol (MCP), install and run
 the standalone `ord-mcp` stdio sidecar (`sidecars/ord-mcp/`) instead of wrapping
 raw shell commands. `ord-mcp` invokes `ord -C <repo> --lock-timeout <duration>
 --no-pager --json` over the `ordinality.cli.v1` contract, exposes typed JSON
 Schemas with MCP safety annotations (`readOnlyHint`, `destructiveHint`,
-`idempotentHint`), and propagates `ORD_AGENT_RUN`, `ORD_AGENT_KEY`, and
-`ORD_NON_INTERACTIVE=1` to child `ord` processes.
+`idempotentHint`, `openWorldHint`), provides read-only MCP resources
+(`ord://context`, `ord://status`, `ord://branches`, `ord://conflicts`,
+`ord://agent/policy`, `ord://log/recent`) and guided workflow prompts
+(`resolve_conflicts`, `review_agent_run`, `check_pr_readiness`), and propagates
+`ORD_AGENT_RUN`, `ORD_AGENT_KEY`, and `ORD_NON_INTERACTIVE=1` to child `ord`
+processes.
 
-Build the sidecar from source:
+### Installing `ord-mcp`
+
+Prebuilt binaries are published alongside `ord` for Linux, macOS, and Windows:
+
+- **Homebrew (macOS and Linux)** — `ord-mcp` is installed automatically with the
+  `ordinality` formula:
+
+  ```console
+  $ brew install Ordinality-Labs/tap/ordinality
+  ```
+
+- **Shell installer (Linux and macOS)**:
+
+  ```console
+  $ ./scripts/install-ord.sh --with-mcp
+  ```
+
+- **PowerShell installer (Windows)**:
+
+  ```powershell
+  pwsh scripts/install-ord.ps1 -WithMcp
+  ```
+
+- **GitHub Releases**: download the matching `ord-mcp-<tag>-<target>.tar.gz` or
+  `.zip` archive and verify its checksum against `SHA256SUMS`.
+
+Verify the installed binary:
+
+```console
+$ ord-mcp --version --json
+```
+
+If you prefer to build the sidecar from source:
 
 ```console
 $ cargo build --release --manifest-path sidecars/ord-mcp/Cargo.toml
 ```
+
+### Capability gates and workspace-scoped resources
+
+Restrict the MCP tool surface exposed to a client by passing capability gate
+flags when launching `ord-mcp`:
+
+- `--read-only`: expose and allow only read-only tools (`readOnlyHint == true`).
+- `--local-only`: expose and allow only local tools (`openWorldHint == false`).
+
+In addition to the default repository resources (`ord://context`, `ord://status`,
+`ord://branches`, `ord://conflicts`, `ord://agent/policy`, `ord://log/recent`),
+`ord-mcp` exposes six workspace-scoped MCP resource templates for named
+registered workspaces:
+
+- `ord://workspace/{workspace}/context`
+- `ord://workspace/{workspace}/status`
+- `ord://workspace/{workspace}/branches`
+- `ord://workspace/{workspace}/conflicts`
+- `ord://workspace/{workspace}/agent/policy`
+- `ord://workspace/{workspace}/log/recent`
 
 ### Claude Code
 

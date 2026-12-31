@@ -1085,6 +1085,7 @@ dependencies = [
  "pqvcs-kernel",
  "pqvcs-kernel-store",
  "pqvcs-kernel-test-support",
+ "pqvcs-proof-verifier",
  "pqvcs-wire-proofs",
 ]
 
@@ -1287,6 +1288,7 @@ dependencies = [
  "proptest",
  "rustix",
  "thiserror",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 
@@ -1691,7 +1693,6 @@ dependencies = [
  "pqvcs-server-sim",
  "pqvcs-wire",
  "serde",
- "serde_json",
 ]
 
 [[package]]

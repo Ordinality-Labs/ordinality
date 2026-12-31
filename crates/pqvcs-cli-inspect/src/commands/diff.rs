@@ -346,6 +346,25 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
         options.find_renames,
         options.find_copies,
     )?;
+    if !planned.is_empty() {
+        let mut equiv = pqvcs_cli_git::git::promisor::PromisorEquivalence::new(
+            &repo,
+            &overlay,
+            from_tree.clone(),
+            Some(to_change.tree.clone()),
+        );
+        let mut filtered = Vec::with_capacity(planned.len());
+        for item in planned {
+            if item.old_path.is_none()
+                && let (Some(before), Some(after)) = (&item.before, &item.after)
+                && equiv.entries_equivalent(&item.path, before, after)?
+            {
+                continue;
+            }
+            filtered.push(item);
+        }
+        planned = filtered;
+    }
     if detail != DiffDetail::MetadataOnly {
         super::promisor_hydrate::hydrate_planned_diffs(&repo, &overlay, &mut planned)?;
     }
@@ -357,6 +376,7 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
                 w.object(|obj| {
                     obj.field_opt_str("from", from_id.as_ref().map(ObjectId::render).as_deref());
                     obj.field_str("to", &to_id.render());
+                    obj.field_str("to_tree", &to_change.tree.render());
                     let mut total_files = 0usize;
                     let mut total_ins = 0usize;
                     let mut total_del = 0usize;
@@ -407,6 +427,7 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
             w.object(|obj| {
                 obj.field_opt_str("from", from_id.as_ref().map(ObjectId::render).as_deref());
                 obj.field_str("to", &to_id.render());
+                obj.field_str("to_tree", &to_change.tree.render());
                 obj.field_array("files", |arr| write_diff_files(arr, &diffs, false));
                 obj.field_object("summary", |summary| write_diff_summary(summary, &diffs));
             });
