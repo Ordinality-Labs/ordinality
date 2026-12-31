@@ -283,7 +283,18 @@ impl<'a> Verify<'a> {
     }
 }
 
-pub(super) fn enforce_trusted_only(summary: &super::Summary) -> Result<(), super::CliError> {
+pub(super) fn enforce_trust_policy(
+    summary: &super::Summary,
+    require_trusted: bool,
+    fail_on_revoked: bool,
+) -> Result<(), super::CliError> {
+    let policy = crate::commands::provenance_trust::TrustPolicy {
+        require_trusted,
+        fail_on_revoked,
+    };
+    if !policy.is_active() {
+        return Ok(());
+    }
     let mut seen_revoked = std::collections::HashSet::new();
     let mut revoked = Vec::new();
     let mut seen_untrusted = std::collections::HashSet::new();
@@ -306,7 +317,7 @@ pub(super) fn enforce_trusted_only(summary: &super::Summary) -> Result<(), super
             }
             continue;
         }
-        if signer.trusted {
+        if !policy.require_trusted || signer.trusted {
             continue;
         }
         if seen_untrusted.insert(id) {
@@ -320,4 +331,27 @@ pub(super) fn enforce_trusted_only(summary: &super::Summary) -> Result<(), super
         return Err(super::CliError::UntrustedSigner { key_ids: untrusted });
     }
     Ok(())
+}
+
+/// Arguments of `ord verify`.
+#[derive(Debug, clap::Args)]
+pub struct VerifyArgs {
+    /// Fail with exit code 1 if any verified device signer or agent delegator is not locally trusted.
+    #[arg(long = "trusted-only")]
+    pub trusted_only: bool,
+    /// Fail with exit code 1 if any verified device signer or agent delegator is revoked.
+    #[arg(long = "fail-on-revoked")]
+    pub fail_on_revoked: bool,
+    /// Evaluate only the repository-local trust store without loading the user-global key store.
+    #[arg(long = "local-trust-only")]
+    pub local_trust_only: bool,
+    /// Salvage a verified operation-log prefix when a mid-file oplog frame is corrupt.
+    #[arg(long)]
+    pub repair: bool,
+    /// Preview what `ord verify --repair` would do without modifying `.ord/` or the working copy.
+    #[arg(short = 'n', long, requires = "repair")]
+    pub dry_run: bool,
+    /// Apply `ord verify --repair` without asking for interactive confirmation.
+    #[arg(long, requires = "repair")]
+    pub yes: bool,
 }

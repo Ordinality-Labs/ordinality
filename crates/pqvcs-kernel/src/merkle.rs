@@ -388,20 +388,20 @@ pub fn verify_consistency_with<H: MerkleHash>(
             Err(ProofError::RootMismatch)
         };
     }
-    let mut path: Vec<&[u8]> = Vec::with_capacity(proof.len().saturating_add(1));
-    if old_size.is_power_of_two() {
-        path.push(old_root);
-    }
-    path.extend(proof.iter().map(Vec::as_slice));
+    let (seed, rest): (&[u8], &[Vec<u8>]) = if old_size.is_power_of_two() {
+        (old_root, proof)
+    } else {
+        let Some((first, tail)) = proof.split_first() else {
+            return Err(ProofError::WrongLength);
+        };
+        (first.as_slice(), tail)
+    };
     let mut f = old_size.saturating_sub(1);
     let mut s = new_size.saturating_sub(1);
     while !f.is_multiple_of(2) {
         f /= 2;
         s /= 2;
     }
-    let Some((seed, rest)) = path.split_first() else {
-        return Err(ProofError::WrongLength);
-    };
     let mut fr = Vec::with_capacity(h.output_len());
     fr.extend_from_slice(seed);
     let mut sr = Vec::with_capacity(h.output_len());
