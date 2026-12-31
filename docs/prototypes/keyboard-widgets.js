@@ -466,19 +466,33 @@
     return document.getElementById('main-content');
   }
 
-  function loadChunkWithRecovery(chunkName, options) {
+  function loadChunkWithRecovery(chunkOrChunks, options) {
     var opts = options || {};
-    if (!global.OrdWorkbenchLoader) return Promise.resolve();
-    return global.OrdWorkbenchLoader.loadChunk(chunkName).then(function () {
-      clearChunkLoadError(chunkName);
+    var loader = global.OrdWorkbenchLoader;
+    if (!loader) return Promise.resolve();
+    var chunks = Array.isArray(chunkOrChunks) ? chunkOrChunks.filter(Boolean) : (chunkOrChunks ? [chunkOrChunks] : []);
+    var styles = Array.isArray(opts.styles) ? opts.styles.filter(Boolean) : [];
+    var errorKey = opts.errorKey || (chunks.length ? chunks[chunks.length - 1] : (styles[0] || 'chunk'));
+    var tasks = [];
+    chunks.forEach(function (c) { tasks.push(loader.loadChunk(c)); });
+    styles.forEach(function (s) {
+      if (typeof loader.loadStyle === 'function') tasks.push(loader.loadStyle(s));
+    });
+    if (!tasks.length) {
+      clearChunkLoadError(errorKey);
+      if (typeof opts.onLoaded === 'function') opts.onLoaded();
+      return Promise.resolve();
+    }
+    return Promise.all(tasks).then(function () {
+      clearChunkLoadError(errorKey);
       if (typeof opts.onLoaded === 'function') opts.onLoaded();
     }).catch(function () {
       if (typeof opts.isStale === 'function' && opts.isStale()) return;
       if (typeof opts.onError === 'function') opts.onError();
       showChunkLoadError({
         container: opts.container || document.getElementById('main-content'),
-        chunkName: chunkName,
-        label: opts.label || chunkName,
+        chunkName: errorKey,
+        label: opts.label || errorKey,
         onRetry: opts.onRetry,
         announceAlert: opts.announceAlert
       });
@@ -487,6 +501,8 @@
 
   function wireDoctorBootstrap(toggleDoctorBtn) {
     if (!toggleDoctorBtn || global.OrdRepoDoctor || !global.OrdWorkbenchLoader) return;
+    if (toggleDoctorBtn.getAttribute('data-doctor-bootstrap-bound') === 'true') return;
+    toggleDoctorBtn.setAttribute('data-doctor-bootstrap-bound', 'true');
     var loadAndOpenDoctor = function () {
       if (global.OrdRepoDoctor) {
         toggleDoctorBtn.removeEventListener('click', handleDoctorBootstrapClick);
@@ -494,7 +510,11 @@
       }
       if (toggleDoctorBtn.getAttribute('data-doctor-loading') === 'true') return;
       toggleDoctorBtn.setAttribute('data-doctor-loading', 'true');
-      global.OrdWorkbenchLoader.loadChunk('workbench-controls-cmds').then(function () {
+      var tasks = [global.OrdWorkbenchLoader.loadChunk('workbench-controls-cmds')];
+      if (typeof global.OrdWorkbenchLoader.loadStyle === 'function') {
+        tasks.push(global.OrdWorkbenchLoader.loadStyle('pr-workbench'));
+      }
+      Promise.all(tasks).then(function () {
         toggleDoctorBtn.removeAttribute('data-doctor-loading');
         toggleDoctorBtn.removeEventListener('click', handleDoctorBootstrapClick);
         clearChunkLoadError('workbench-controls-cmds');
