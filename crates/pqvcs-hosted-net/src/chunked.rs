@@ -383,5 +383,4 @@ fn parse_chunk_size_line(line_bytes: &[u8]) -> Result<usize, ChunkedError> {
 }
 
 #[cfg(test)]
-#[path = "chunked_tests.rs"]
 mod tests;
