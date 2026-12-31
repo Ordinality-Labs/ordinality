@@ -346,6 +346,12 @@ export function activate(context: vscode.ExtensionContext): void {
             : path.basename(absPath);
           if (!changeKind && absPathOrState.decorations?.strikeThrough) {
             changeKind = "deleted";
+          } else if (
+            !changeKind &&
+            typeof absPathOrState.decorations?.tooltip === "string" &&
+            absPathOrState.decorations.tooltip.startsWith("added:")
+          ) {
+            changeKind = "added";
           }
         } else {
           void vscode.window.showInformationMessage(
@@ -354,22 +360,24 @@ export function activate(context: vscode.ExtensionContext): void {
           return;
         }
 
-        const query = repoRoot
+        const isAdded = changeKind === "added";
+        const isDeleted = changeKind === "deleted";
+        const emptyQuery = repoRoot
+          ? `empty=1&repo=${encodeURIComponent(repoRoot)}`
+          : "empty=1";
+        const revQuery = repoRoot
           ? `rev=@-&repo=${encodeURIComponent(repoRoot)}`
           : "rev=@-";
         const baseUri = vscode.Uri.from({
           scheme: REV_SCHEME,
           path: `/${relPath}`,
-          query,
+          query: isAdded ? emptyQuery : revQuery,
         });
-        const isDeleted = changeKind === "deleted";
         const workingUri = isDeleted
           ? vscode.Uri.from({
               scheme: REV_SCHEME,
               path: `/${relPath}`,
-              query: repoRoot
-                ? `empty=1&repo=${encodeURIComponent(repoRoot)}`
-                : "empty=1",
+              query: emptyQuery,
             })
           : vscode.Uri.file(absPath);
         const title = isDeleted
