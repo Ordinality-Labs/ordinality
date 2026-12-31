@@ -311,7 +311,7 @@ fn plan_and_diff_trees_enforces_path_byte_budget_and_from_only_leaf_entries() {
         (
             &from_less_leaf,
             &to_keep_z,
-            max_entries - 1,
+            max_entries,
             "from-only leaf (Ordering::Less)",
         ),
         (
@@ -325,7 +325,7 @@ fn plan_and_diff_trees_enforces_path_byte_budget_and_from_only_leaf_entries() {
         let from_root = cache.load(from_id).unwrap();
         let to_root = cache.load(to_id).unwrap();
         let mut plan = Plan::default();
-        plan.budget
+        plan.from_budget
             .charge_stats(TreeStats::from_parts(precharge, 0, 0), 0, 0)
             .unwrap();
         let res = plan_and_diff_trees(
@@ -343,4 +343,174 @@ fn plan_and_diff_trees_enforces_path_byte_budget_and_from_only_leaf_entries() {
         );
         assert_budget_error(res, "working-copy tree entry limit", label);
     }
+}
+
+fn build_deep_chain(store: &MemoryStore, leaf_id: ObjectId, levels: usize) -> ObjectId {
+    let mut cur = leaf_id;
+    for _ in 0..levels {
+        cur = put_raw_tree(
+            store,
+            vec![TreeEntry {
+                name: b"d".to_vec(),
+                kind: EntryKind::Directory,
+                target: cur,
+            }],
+        );
+    }
+    cur
+}
+
+#[test]
+fn plan_and_diff_trees_allows_disjoint_trees_exceeding_combined_budgets() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let empty_tree = put_raw_tree(&store, Vec::new());
+    let (max_entries, max_path_bytes, _) = TreeBudget::limits();
+
+    // 1. Entry count: 18-level binary DAG has 2^19 - 2 = 524,286 entries (< 1,000,000),
+    // so two disjoint roots exceed MAX_ENTRIES combined (1,048,574 > 1,000,000).
+    let half_entries = build_shared_dag_tree(&store, empty_tree.clone(), 18, b"");
+    let from_entries = put_raw_tree(
+        &store,
+        vec![TreeEntry {
+            name: b"from_only".to_vec(),
+            kind: EntryKind::Directory,
+            target: half_entries.clone(),
+        }],
+    );
+    let to_entries = put_raw_tree(
+        &store,
+        vec![TreeEntry {
+            name: b"to_only".to_vec(),
+            kind: EntryKind::Directory,
+            target: half_entries,
+        }],
+    );
+
+    let mut stats_cache = TreeCache::new(&store);
+    crate::wc::tree::validate_ord_tree_budget_cached(&mut stats_cache, &from_entries, b"").unwrap();
+    crate::wc::tree::validate_ord_tree_budget_cached(&mut stats_cache, &to_entries, b"").unwrap();
+    let from_stats = stats_cache.cached_root_stats(&from_entries).unwrap();
+    let to_stats = stats_cache.cached_root_stats(&to_entries).unwrap();
+    assert!(from_stats.entries() < max_entries);
+    assert!(to_stats.entries() < max_entries);
+    assert!(from_stats.entries() + to_stats.entries() > max_entries);
+
+    let mut cache = TreeCache::new(&store);
+    let from_root = cache.load(&from_entries).unwrap();
+    let to_root = cache.load(&to_entries).unwrap();
+    let mut plan = Plan::default();
+    plan_and_diff_trees(
+        &mut cache,
+        Some(&from_root),
+        &to_root,
+        b"",
+        0,
+        NameFolding::default(),
+        &BTreeSet::new(),
+        false,
+        false,
+        false,
+        &mut plan,
+    )
+    .expect("disjoint valid trees exceeding combined entry budget must succeed");
+
+    // 2. Path bytes: 14-level binary DAG with 201-byte names has ~85 MiB per side
+    // (< 128 MiB each, ~170 MiB > 128 MiB combined).
+    let long_prefix = vec![b'x'; 200];
+    let half_bytes = build_shared_dag_tree(&store, empty_tree, 14, &long_prefix);
+    let from_bytes = put_raw_tree(
+        &store,
+        vec![TreeEntry {
+            name: b"from_only".to_vec(),
+            kind: EntryKind::Directory,
+            target: half_bytes.clone(),
+        }],
+    );
+    let to_bytes = put_raw_tree(
+        &store,
+        vec![TreeEntry {
+            name: b"to_only".to_vec(),
+            kind: EntryKind::Directory,
+            target: half_bytes,
+        }],
+    );
+
+    crate::wc::tree::validate_ord_tree_budget_cached(&mut stats_cache, &from_bytes, b"").unwrap();
+    crate::wc::tree::validate_ord_tree_budget_cached(&mut stats_cache, &to_bytes, b"").unwrap();
+    let from_byte_stats = stats_cache.cached_root_stats(&from_bytes).unwrap();
+    let to_byte_stats = stats_cache.cached_root_stats(&to_bytes).unwrap();
+    assert!(from_byte_stats.path_bytes() < max_path_bytes);
+    assert!(to_byte_stats.path_bytes() < max_path_bytes);
+    assert!(from_byte_stats.path_bytes() + to_byte_stats.path_bytes() > max_path_bytes);
+
+    let mut cache = TreeCache::new(&store);
+    let from_root = cache.load(&from_bytes).unwrap();
+    let to_root = cache.load(&to_bytes).unwrap();
+    let mut plan = Plan::default();
+    plan_and_diff_trees(
+        &mut cache,
+        Some(&from_root),
+        &to_root,
+        b"",
+        0,
+        NameFolding::default(),
+        &BTreeSet::new(),
+        false,
+        false,
+        false,
+        &mut plan,
+    )
+    .expect("disjoint valid trees exceeding combined path-byte budget must succeed");
+}
+
+#[test]
+fn plan_and_diff_trees_rejects_single_oversized_source_or_target_tree() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let empty_tree = put_raw_tree(&store, Vec::new());
+    let (_, _, max_depth) = TreeBudget::limits();
+
+    let entries_bomb = build_shared_dag_tree(&store, empty_tree.clone(), 20, b"");
+    let bytes_bomb = build_shared_dag_tree(&store, empty_tree.clone(), 16, &[b'x'; 200]);
+    let deep_bomb = build_deep_chain(&store, empty_tree.clone(), max_depth);
+
+    let run = |from_id: &ObjectId, to_id: &ObjectId| {
+        let mut cache = TreeCache::new(&store);
+        let from_root = cache.load(from_id).unwrap();
+        let to_root = cache.load(to_id).unwrap();
+        let mut plan = Plan::default();
+        plan_and_diff_trees(
+            &mut cache,
+            Some(&from_root),
+            &to_root,
+            b"",
+            0,
+            NameFolding::default(),
+            &BTreeSet::new(),
+            false,
+            false,
+            false,
+            &mut plan,
+        )
+    };
+
+    assert_budget_error(
+        run(&empty_tree, &entries_bomb),
+        "working-copy tree entry limit",
+        "oversized target entry count",
+    );
+    assert_budget_error(
+        run(&empty_tree, &bytes_bomb),
+        "working-copy tree path byte limit",
+        "oversized target path bytes",
+    );
+    assert_budget_error(
+        run(&empty_tree, &deep_bomb),
+        "working-copy tree depth limit",
+        "oversized target depth",
+    );
+    assert_budget_error(
+        run(&deep_bomb, &empty_tree),
+        "working-copy tree depth limit",
+        "oversized source depth",
+    );
 }
