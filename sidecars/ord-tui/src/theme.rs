@@ -80,7 +80,22 @@ impl Default for Theme {
     }
 }
 
+/// Six-color per-lane palette matching `ord log` (`log_graph.rs`).
+pub(crate) const GRAPH_LANE_COLORS: [Color; 6] = [
+    Color::Cyan,
+    Color::Green,
+    Color::Yellow,
+    Color::Magenta,
+    Color::Blue,
+    Color::LightCyan,
+];
+
 impl Theme {
+    /// Returns the lane color for column `lane`, cycling through [`GRAPH_LANE_COLORS`].
+    pub(crate) const fn graph_lane_color(&self, lane: usize) -> Color {
+        GRAPH_LANE_COLORS[lane % GRAPH_LANE_COLORS.len()]
+    }
+
     /// Constructs a theme from a built-in [`ThemePreset`].
     pub fn from_preset(preset: ThemePreset) -> Self {
         match preset {
