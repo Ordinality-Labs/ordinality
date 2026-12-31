@@ -540,6 +540,13 @@ export async function runSandboxSmoke(worker, origin) {
     assert.ok(!jsonPill.classList.contains('is-ok'), 'agent pill must not have is-ok');
     assert.match(jsonOutput.textContent, /Plain-text output only/, 'agent must display plain-text notice');
 
+    // Run bare agent -> verify non-JSON pill/notice coverage
+    runCmdBtn.click();
+    assert.equal(statusPill.textContent, 'run 8f2a · scoped');
+    assert.equal(jsonPill.textContent, 'no --json', 'agent must display no --json pill');
+    assert.ok(!jsonPill.classList.contains('is-ok'), 'agent pill must not have is-ok');
+    assert.match(jsonOutput.textContent, /Plain-text output only/, 'agent must display plain-text notice');
+
     // Switch back to History -> init preserves its executed output
     familyBtns[0].click();
     assert.equal(statusPill.textContent, 'clean · Git-colocated', 'Previously executed init must preserve output');
