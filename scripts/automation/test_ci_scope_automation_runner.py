@@ -360,19 +360,17 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
         # Any workflow file under .github/workflows/* must trigger automation contract checks.
         self.assertEqual(
             self.run_classify_stdin(".github/workflows/sample.yml\n", mode="check"),
-            {
-                "rust": "false",
-                "linux_rust": "false",
-                "windows_rust": "false",
-                "deps": "false",
-                "actions": "true",
-                "action_pins": "true",
-                "automation": "true",
-                "m8_lab": "false",
-                "cache_pruning": "false",
-                "sign_action": "false",
-            },
+            {"rust": "false", "linux_rust": "false", "windows_rust": "false", "deps": "false", "actions": "true", "action_pins": "true", "automation": "true", "m8_lab": "false", "cache_pruning": "false", "sign_action": "false"},
         )
+        # docs/SUMMARY.md must trigger automation (book SEO), site, and docs_static without Rust.
+        summary_check = self.run_classify_stdin("docs/SUMMARY.md\n", mode="check", include_metadata=True)
+        for key, expected in (
+            ("automation", "true"), ("site", "true"), ("docs_static", "true"),
+            ("rust", "false"), ("rust_compile", "false"), ("linux_rust", "false"), ("windows_rust", "false"), ("macos_rust", "false"),
+        ):
+            self.assertEqual(summary_check[key], expected, f"docs/SUMMARY.md check {key}")
+        summary_codeql = self.run_classify_stdin("docs/SUMMARY.md\n", mode="codeql")
+        self.assertEqual((summary_codeql["automation"], summary_codeql["rust"]), ("true", "false"))
 
     def _extract_referenced_repo_paths(self, test_file: Path) -> set[str]:
         cached = self._referenced_repo_paths_cache.get(test_file)
@@ -760,6 +758,8 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             (["README.md", "AGENTS.md"], ["test_agent_navigation_hygiene", "test_stitch_snapshot"]),
             (["README.md", ".github/workflows/privacy-guard.yml"], ["test_required_checks", "test_workflow_concurrency"]),
             (["scripts/automation/README.md", "scripts/check-action-pins.py"], ["test_check_action_pins", "test_file_size_ratchet", "test_githooks_guards"]),
+            (["docs/SUMMARY.md"], ["test_postprocess_book_seo"]),
+            (["docs/SUMMARY.md", "crates/pqvcs-cli/src/commands/bundle/format_tests.rs"], ["test_cli_docs_coverage", "test_cli_docs_drift", "test_file_size_ratchet", "test_postprocess_book_seo"]),
         )
         for paths, expected in targeted_cases:
             with self.subTest(paths=paths):
