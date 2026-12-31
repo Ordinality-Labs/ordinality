@@ -624,6 +624,16 @@ export async function runSandboxSmoke(worker, origin, env) {
       assert.match(jsonOutput.textContent, /Plain-text output only/, `${cmdName} must display plain-text notice`);
     }
     assert.match(byCmd('proof-warrant').dataset.note, /--output/, 'proof-warrant note must reference --output');
+
+    // History family -> restore --help emits plain-text notice only (no --json)
+    familyBtns[0].click();
+    const restoreBtn = byCmd('restore');
+    assert.ok(restoreBtn, 'Missing command button for restore');
+    restoreBtn.click();
+    runCmdBtn.click();
+    assert.equal(jsonPill.textContent, 'no --json', 'restore must display no --json pill');
+    assert.ok(!jsonPill.classList.contains('is-ok'), 'restore pill must not have is-ok');
+    assert.match(jsonOutput.textContent, /Plain-text output only/, 'restore must display plain-text notice');
   }
 
   // 3. /try/ clipboard fallback error class & 4-second reset handling
