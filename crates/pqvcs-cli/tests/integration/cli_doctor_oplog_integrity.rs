@@ -3,40 +3,9 @@
 //! corruption, 0-byte logs, and non-`INIT` logs, and constant-time checkpoint
 //! resume on read-only commands (`ord status`, `ord log`).
 
-use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
 
-use pqvcs_cli_test_support::OrdHarness;
-
-fn snapshot_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
-    let mut out = BTreeMap::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        for entry in fs::read_dir(&dir).unwrap() {
-            let entry = entry.unwrap();
-            let path = entry.path();
-            let ft = entry.file_type().unwrap();
-            if ft.is_dir() {
-                stack.push(path);
-            } else if ft.is_file() {
-                let rel = path.strip_prefix(root).unwrap().to_path_buf();
-                out.insert(rel, fs::read(&path).unwrap());
-            }
-        }
-    }
-    out
-}
-
-fn assert_ok(out: &std::process::Output, label: &str) {
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{label} failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
-    );
-}
+use pqvcs_cli_test_support::{assert_ok, snapshot_tree, OrdHarness};
 
 #[test]
 fn save_and_doctor_detect_mid_file_oplog_corruption_while_status_and_log_use_cache() {
@@ -55,8 +24,8 @@ fn save_and_doctor_detect_mid_file_oplog_corruption_while_status_and_log_use_cac
     let cache_path = ord_dir.join("opindex.cache");
     let cache_before = fs::read(&cache_path).unwrap();
     assert!(
-        cache_before.starts_with(b"ORDIDX\x00\x04"),
-        "expected v4 opindex.cache"
+        cache_before.starts_with(b"ORDIDX\x00\x05"),
+        "expected v5 opindex.cache"
     );
 
     // Flip 64 bytes inside frame 1 while keeping the final frame intact.

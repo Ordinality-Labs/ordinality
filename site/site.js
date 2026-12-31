@@ -932,13 +932,23 @@ if (byId('commands')) {
       }
       case 'proof-protect': {
         if (execute) latestProof.protected = true;
+        const outputPath = execute ? `${latestProof.file}.protected` : cliFixtures['proof-protect'].json.data.output_path;
         return {
           status: latestProof.protected ? `protected · ${latestProof.file}` : 'read-only · help',
           diff: execute
-            ? `ord proof protect ${latestProof.file} --output ${latestProof.file}.protected\nWrapped ${latestProof.file} (${latestProof.id}) as policy-checked protected v2 proof.\nLocal-only composition complete (0 network calls).`
+            ? `ord proof protect ${latestProof.file} --output ${outputPath}\nWrapped ${latestProof.file} (${latestProof.id}) as policy-checked protected v2 proof.\nLocal-only composition complete (0 network calls).`
             : cliFixtures['proof-protect'].diff,
-          json: null,
-          jsonNotice: cliFixtures['proof-protect'].jsonNotice
+          json: {
+            schema: 'ordinality.cli.v1',
+            command: 'proof protect',
+            ok: true,
+            data: {
+              output_path: outputPath,
+              bytes_written: 4096,
+              evaluation_time: 1735689600000,
+              strict_witness: true
+            }
+          }
         };
       }
       case 'config': {
