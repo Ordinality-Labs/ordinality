@@ -122,7 +122,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
                     for line in perm_match.group(1).splitlines()
                     if line.strip()
                 }
-                self.assertEqual(perm_lines, {"actions: read", "contents: read"})
+                self.assertEqual(perm_lines, {"actions: read", "contents: read", "pull-requests: read"})
 
                 step_match = re.search(
                     r"^      - name: Classify changed paths\n(.*?)(?=^      - |\Z)",
