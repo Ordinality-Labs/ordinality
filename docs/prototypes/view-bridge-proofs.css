@@ -10,9 +10,15 @@
 
 .bridge-grid {
   display: grid;
-  grid-template-columns: 260px minmax(0, 1fr) 420px;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-3);
   align-items: start;
+}
+
+@media (min-width: 961px) {
+  .bridge-grid {
+    grid-template-columns: 260px minmax(0, 1fr) 420px;
+  }
 }
 
 .bridge-center-col {
