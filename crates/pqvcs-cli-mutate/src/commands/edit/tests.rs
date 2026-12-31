@@ -58,15 +58,17 @@ fn is_in_place_revision_avoids_historical_reads_and_never_mutates_cache_on_overl
     const HISTORY: usize = 1_500;
     let dir = TestRepoDir::new("edit-in-place-cache");
     let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
-    let counting = CountingStore::new(repo.store());
-    let tree = counting.put(&Tree::empty().encode().unwrap()).unwrap();
+    let batch = repo.store().batch();
+    let tree = batch.put(&Tree::empty().encode().unwrap()).unwrap();
 
-    let mut prev = put_change(&counting, &tree, vec![], 1);
+    let mut prev = put_change(&batch, &tree, vec![], 1);
     let mut chain = vec![prev.clone()];
     for seq in 2..=(HISTORY as u64) {
-        prev = put_change(&counting, &tree, vec![prev], seq);
+        prev = put_change(&batch, &tree, vec![prev], seq);
         chain.push(prev.clone());
     }
+    batch.finish().unwrap();
+    let counting = CountingStore::new(repo.store());
     let leaf_wc = chain.last().unwrap().clone();
     let mid_rev = chain[HISTORY - 5].clone();
 
