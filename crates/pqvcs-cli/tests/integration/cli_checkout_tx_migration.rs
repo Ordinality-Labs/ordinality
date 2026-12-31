@@ -95,14 +95,13 @@ fn read_local_head(ord: &OrdHarness) -> Option<LocalHead> {
     head::read(&repo).unwrap()
 }
 
+#[cfg(unix)]
 fn write_exec_script(dir: &Path, name: &str, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
     let path = dir.join(name);
     fs::write(&path, body).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     path
 }
 
