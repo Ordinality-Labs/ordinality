@@ -42,15 +42,21 @@ ln -s /path/to/ordinality/editors/neovim ~/.local/share/nvim/site/pack/ordinalit
 
 | Command | Description |
 | --- | --- |
-| `:OrdStatus` | Open floating working-copy status window (`<CR>` opens side-by-side diff, `q` closes) |
+| `:OrdStatus` | Open floating working-copy status window (`<CR>` diff, `o` open, `r` refresh, `w` save, `d` describe, `u` undo, `y` yank, `?` help, `q` close) |
 | `:OrdBlame` | Toggle inline virtual-text blame annotations (`Change ID · signer · date`) on the active buffer |
-| `:OrdHistory [path]` | Open rename-following per-file history (`ord log --follow --json`); `<CR>` opens revision diff |
-| `:OrdLog [rev]` | Open repository revision log with DAG glyphs and branch/remote/tag/conflict badges; `<CR>` inspects changed files |
+| `:OrdHistory [path]` | Open rename-following per-file history (`ord log --follow --json`); `<CR>` opens syntax-highlighted diff vs parent |
+| `:OrdLog [rev]` | Open repository revision log with DAG glyphs and ref badges (`<CR>` revision details + file diff drill-down, `s` switch, `d` describe, `y` yank, `r` refresh) |
 | `:OrdSave [message]` | Save working copy changes via `ord save -m <msg> --non-interactive --json` |
 | `:OrdDescribe [message]` | Update the active revision description via `ord describe -m <msg> --json` |
 | `:OrdSwitch [target]` | Switch to a branch or revision via `ord switch --json` |
 | `:OrdUndo [op_id]` | Undo the last operation (or specific operation ID) via `ord undo --json` |
 | `:OrdPick` | Fuzzy-pick a revision via Telescope, fzf-lua, or `vim.ui.select` |
+
+## Floating Window Keymaps & Highlights
+
+- Shared window keymaps: `<CR>` inspect/diff, `o` open file in previous window, `r` async refresh in place, `y` yank path or change ID, `?` toggle keymap legend, `q` close window (and closes side-by-side diff tabs cleanly).
+- Side-by-side diffs detect the target file's filetype via `vim.filetype.match` for syntax/Treesitter highlighting.
+- All floating windows use default linkable `Ordinality*` highlight groups (`default = true`, e.g. `OrdinalityHeader`, `OrdinalityWorkingCopy`, `OrdinalityConflict`, `OrdinalityAdded`, `OrdinalityModified`, `OrdinalityDeleted`, `OrdinalityRef`, `OrdinalityTag`, `OrdinalityFooter`) that can be overridden by any colorscheme.
 
 ## Optional Default Keymaps
 

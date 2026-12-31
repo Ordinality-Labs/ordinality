@@ -92,11 +92,10 @@ function M.parse_envelope(stdout, stderr, code)
   return parsed.data, nil
 end
 
---- Execute `ord --json` synchronously via `vim.system`.
 ---@param args string[]
 ---@param opts { repo_root?: string, env?: table }|nil
----@return table|nil, string|nil
-function M.call_json(args, opts)
+---@return string[]|nil, string|nil
+local function build_json_cmd(args, opts)
   opts = opts or {}
   local repo_root = opts.repo_root or M.find_repo_root()
   if not repo_root then
@@ -114,8 +113,42 @@ function M.call_json(args, opts)
   for _, a in ipairs(args) do
     table.insert(cmd, a)
   end
+  return cmd, nil
+end
+
+--- Execute `ord --json` synchronously via `vim.system`.
+---@param args string[]
+---@param opts { repo_root?: string, env?: table }|nil
+---@return table|nil, string|nil
+function M.call_json(args, opts)
+  opts = opts or {}
+  local cmd, err = build_json_cmd(args, opts)
+  if not cmd then
+    return nil, err
+  end
   local res = vim.system(cmd, { text = true, env = opts.env }):wait()
   return M.parse_envelope(res.stdout or "", res.stderr or "", res.code or 1)
+end
+
+--- Execute `ord --json` asynchronously via `vim.system` and deliver results on `vim.schedule`.
+---@param args string[]
+---@param opts { repo_root?: string, env?: table }|nil
+---@param on_done fun(data: table|nil, err: string|nil)
+function M.call_json_async(args, opts, on_done)
+  opts = opts or {}
+  local cmd, err = build_json_cmd(args, opts)
+  if not cmd then
+    vim.schedule(function()
+      on_done(nil, err)
+    end)
+    return
+  end
+  vim.system(cmd, { text = true, env = opts.env }, function(res)
+    vim.schedule(function()
+      local data, parse_err = M.parse_envelope(res.stdout or "", res.stderr or "", res.code or 1)
+      on_done(data, parse_err)
+    end)
+  end)
 end
 
 --- Read file contents at a given revision (`ord file show -r <rev> -- <rel_path>`).
@@ -158,13 +191,9 @@ function M.file_show(rel_path, revision, opts)
   return lines, nil
 end
 
-function M.status(opts)
-  return M.call_json({ "status", "--no-snapshot" }, opts)
-end
-
 ---@param query { limit?: integer, all?: boolean, revision?: string, paths?: string[], follow?: boolean, grep?: string, author?: string }|nil
----@param opts { repo_root?: string, env?: table }|nil
-function M.log(query, opts)
+---@return string[]
+local function build_log_args(query)
   query = query or {}
   local args = { "log" }
   local has_rev = type(query.revision) == "string" and query.revision ~= ""
@@ -202,22 +231,13 @@ function M.log(query, opts)
       table.insert(args, p)
     end
   end
-  return M.call_json(args, opts)
+  return args
 end
 
-function M.blame(rel_path, opts)
-  return M.call_json({ "blame", "--", rel_path }, opts)
-end
-
-function M.show(revision, opts)
-  return M.call_json({ "show", "--stat", "-r", revision }, opts)
-end
-
-function M.save(message, opts)
-  return M.call_json({ "save", "-m", message, "--non-interactive" }, opts)
-end
-
-function M.describe(message, revision, opts)
+---@param message string
+---@param revision string|nil
+---@return string[]
+local function build_describe_args(message, revision)
   local args = { "describe" }
   if revision and revision ~= "" then
     table.insert(args, "-r")
@@ -225,10 +245,13 @@ function M.describe(message, revision, opts)
   end
   table.insert(args, "-m")
   table.insert(args, message)
-  return M.call_json(args, opts)
+  return args
 end
 
-function M.switch(target, switch_opts, opts)
+---@param target string
+---@param switch_opts table|nil
+---@return string[]
+local function build_switch_args(target, switch_opts)
   switch_opts = switch_opts or {}
   local args = { "switch" }
   if switch_opts.create then
@@ -242,10 +265,12 @@ function M.switch(target, switch_opts, opts)
   end
   table.insert(args, "--")
   table.insert(args, target)
-  return M.call_json(args, opts)
+  return args
 end
 
-function M.undo(undo_opts, opts)
+---@param undo_opts table|nil
+---@return string[]
+local function build_undo_args(undo_opts)
   undo_opts = undo_opts or {}
   local args = { "undo" }
   if undo_opts.op and undo_opts.op ~= "" then
@@ -255,7 +280,69 @@ function M.undo(undo_opts, opts)
   if undo_opts.dry_run then
     table.insert(args, "--dry-run")
   end
-  return M.call_json(args, opts)
+  return args
+end
+
+function M.status(opts)
+  return M.call_json({ "status", "--no-snapshot" }, opts)
+end
+
+function M.status_async(opts, on_done)
+  return M.call_json_async({ "status", "--no-snapshot" }, opts, on_done)
+end
+
+---@param query { limit?: integer, all?: boolean, revision?: string, paths?: string[], follow?: boolean, grep?: string, author?: string }|nil
+---@param opts { repo_root?: string, env?: table }|nil
+function M.log(query, opts)
+  return M.call_json(build_log_args(query), opts)
+end
+
+function M.log_async(query, opts, on_done)
+  return M.call_json_async(build_log_args(query), opts, on_done)
+end
+
+function M.blame(rel_path, opts)
+  return M.call_json({ "blame", "--", rel_path }, opts)
+end
+
+function M.show(revision, opts)
+  return M.call_json({ "show", "--stat", revision }, opts)
+end
+
+function M.show_async(revision, opts, on_done)
+  return M.call_json_async({ "show", "--stat", revision }, opts, on_done)
+end
+
+function M.save(message, opts)
+  return M.call_json({ "save", "-m", message, "--non-interactive" }, opts)
+end
+
+function M.save_async(message, opts, on_done)
+  return M.call_json_async({ "save", "-m", message, "--non-interactive" }, opts, on_done)
+end
+
+function M.describe(message, revision, opts)
+  return M.call_json(build_describe_args(message, revision), opts)
+end
+
+function M.describe_async(message, revision, opts, on_done)
+  return M.call_json_async(build_describe_args(message, revision), opts, on_done)
+end
+
+function M.switch(target, switch_opts, opts)
+  return M.call_json(build_switch_args(target, switch_opts), opts)
+end
+
+function M.switch_async(target, switch_opts, opts, on_done)
+  return M.call_json_async(build_switch_args(target, switch_opts), opts, on_done)
+end
+
+function M.undo(undo_opts, opts)
+  return M.call_json(build_undo_args(undo_opts), opts)
+end
+
+function M.undo_async(undo_opts, opts, on_done)
+  return M.call_json_async(build_undo_args(undo_opts), opts, on_done)
 end
 
 return M
