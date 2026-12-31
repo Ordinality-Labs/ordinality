@@ -204,7 +204,7 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
         self.assertNotIn("load_ci_archive_target_args", check_sh)
         self.assertIn("scripts/check-archive-bin-allowlist.py", check_sh)
         self.assertIn(
-            'cargo nextest archive --archive-file "$archive_file" --zstd-level 6 --locked --workspace "${ci_archive_exclude_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}',
+            'cargo nextest archive --archive-file "$archive_file" --zstd-level 6 --locked "${ci_archive_pkg_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}',
             check_sh,
         )
 

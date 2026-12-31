@@ -15,7 +15,7 @@ use pqvcs_kernel::history::{Change, ChangeId, ConflictOrigin, View};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
-use super::editor::resolve_editor_for_repo;
+use super::editor::resolve_interactive_editor_for_repo;
 use super::file_diff::hunk_select::{
     build_candidates, materialize_selected_tree, prompt_select_hunks, HunkSelection,
 };
@@ -167,7 +167,13 @@ fn split_with_terminal_and_input(
                     "no changes to split in this revision".to_owned(),
                 ));
             }
-            let editor = resolve_editor_for_repo(&repo);
+            let editor = resolve_interactive_editor_for_repo(
+                &repo,
+                ctx,
+                is_terminal,
+                "ord split -p/--patch",
+                "omit '-p'/'--patch' or pass explicit file paths to split non-interactively",
+            );
             (candidates, target_change.tree, editor)
         };
         // `repo` and its read lock are dropped before interactive hunk prompting.
