@@ -284,6 +284,8 @@ class CiScopeMacosContractsMixin:
             "PROPTEST_CASES: 32",
             "name: macos-pr-core-archive",
             "scripts/automation/macos_weighted_shard.py",
+            "--weights-file .config/macos-shard-weights.json",
+            "--ignore-manifest-shard-overhead",
             "--shard-count 2",
             "--runner-concurrency 3",
             "cargo-nextest nextest run",
@@ -294,6 +296,7 @@ class CiScopeMacosContractsMixin:
             "cargo nextest run",
             "rust-target-",
             "./actions/setup-rust-toolchain",
+            "--weights-file .config/linux-shard-weights.json",
         ):
             self.assertNotIn(forbidden, macos_pr_core_shard_body)
         self.assertNotIn("--examples", macos_build_body)
