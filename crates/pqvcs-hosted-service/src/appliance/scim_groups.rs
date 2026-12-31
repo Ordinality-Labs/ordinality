@@ -5,7 +5,7 @@ use std::path::Path;
 use serde_json::{json, Value};
 
 use super::admin_api::{
-    append_appliance_governance_event, append_appliance_governance_event_with_state, now_unix_ms,
+    append_appliance_governance_event, append_appliance_governance_event_with_state,
     AuthenticatedCaller, HttpResponse,
 };
 use super::iam::{load_iam_state, save_iam_state, with_iam_state_lock};
@@ -96,7 +96,7 @@ pub(super) fn handle_list_groups(
         Ok(q) => q,
         Err(err) => return scim_error(400, "Bad Request", &err),
     };
-    let now_ms = now_unix_ms();
+    let now_ms = crate::license::current_time_ms();
     let state = match load_iam_state(appliance_dir) {
         Ok(s) => s,
         Err(err) => return scim_error(500, "Internal Server Error", &err),
@@ -144,7 +144,7 @@ pub(super) fn handle_get_group(
     caller: &AuthenticatedCaller,
     group_id: &str,
 ) -> HttpResponse {
-    let now_ms = now_unix_ms();
+    let now_ms = crate::license::current_time_ms();
     let state = match load_iam_state(appliance_dir) {
         Ok(s) => s,
         Err(err) => return scim_error(500, "Internal Server Error", &err),
@@ -213,7 +213,7 @@ pub(super) fn handle_create_group(
             Err(err) => return scim_error(500, "Internal Server Error", &err),
         },
     };
-    let now_ms = now_unix_ms();
+    let now_ms = crate::license::current_time_ms();
     let record = ScimGroupRecord {
         id: id.clone(),
         external_id: external_id.clone(),
@@ -290,7 +290,7 @@ pub(super) fn handle_replace_group(
         Ok(m) => m,
         Err(err) => return scim_error(400, "Bad Request", &err),
     };
-    let now_ms = now_unix_ms();
+    let now_ms = crate::license::current_time_ms();
 
     enum PutOutcome {
         Updated(ScimGroupRecord),
@@ -387,7 +387,7 @@ pub(super) fn handle_patch_group(
             "SCIM PatchOp Operations must not be empty",
         );
     }
-    let now_ms = now_unix_ms();
+    let now_ms = crate::license::current_time_ms();
 
     enum PatchOutcome {
         Updated(ScimGroupRecord),
@@ -606,7 +606,7 @@ pub(super) fn handle_delete_group(
     caller: &AuthenticatedCaller,
     group_id: &str,
 ) -> HttpResponse {
-    let now_ms = now_unix_ms();
+    let now_ms = crate::license::current_time_ms();
     let result = with_iam_state_lock(appliance_dir, || {
         let mut state = load_iam_state(appliance_dir)?;
         let Some(idx) = state
