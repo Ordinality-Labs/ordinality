@@ -1,485 +1,659 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en" class="has-sticky-header">
 <head>
   <meta charset="utf-8">
-  <meta content="width=device-width, initial-scale=1.0" name="viewport">
-  <title>Ordinality — Try It Locally</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Try Ordinality | Prebuilt binaries, installers, container</title>
+  <meta name="description" content="Install Ordinality 0.1.0 preview on macOS, Linux, or Windows via prebuilt binaries, installer scripts, the GHCR container, or Cargo source.">
+  <meta name="theme-color" content="#F8FAFC">
+  <link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjAgMTIwIiB3aWR0aD0iMTIwIiBoZWlnaHQ9IjEyMCIgZmlsbD0iIzBGMTcyQSI+CiAgPHRpdGxlPk9yZGluYWxpdHkgLSBTaGVhciAtIFRhcGVyPC90aXRsZT4KICA8ZyB0cmFuc2Zvcm09InJvdGF0ZSgtNiA2MCA2MCkiPgogIDxwYXRoIGQ9Ik0yMiA5MkM3IDcyIDEyIDQzIDMwIDI2QzQyIDE1IDU3IDEyIDcwIDE1QzQ1IDIwIDE5IDQzIDI3IDc0QzQ1IDU4IDY0IDM2IDgxIDE4TDEwMSAxM1oiLz4KICA8ZyB0cmFuc2Zvcm09InJvdGF0ZSgxODAgNjAgNjApIj48cGF0aCBkPSJNMjIgOTJDNyA3MiAxMiA0MyAzMCAyNkM0MiAxNSA1NyAxMiA3MCAxNUM0NSAyMCAxOSA0MyAyNyA3NEM0NSA1OCA2NCAzNiA4MSAxOEwxMDEgMTNaIi8+PC9nPgogIDwvZz4KPC9zdmc+Cg==" type="image/svg+xml">
+
+  <script>document.documentElement.classList.add('js');</script>
   <link rel="stylesheet" href="./tokens.css">
   <link rel="stylesheet" href="./control-states.css">
-  <link rel="stylesheet" href="./walkthrough-chrome.css">
-  <link rel="stylesheet" href="./walkthrough-header.css">
+  <style>
+:root{--gutter:var(--space-6);--space:calc(var(--space-12) + var(--space-2));}*{box-sizing:border-box}body,h1,h2,h3,p,figure,pre,dl,dd,ul,ol{margin:0}ul,ol{padding:0}body{min-height:100vh;display:flex;flex-direction:column;font:var(--text-lg)/1.6 var(--font-sans);background:var(--canvas);color:var(--ink);-webkit-font-smoothing:antialiased;}main{flex:1 0 auto}::selection{background:var(--cobalt-tint);color:var(--ink)}a{color:inherit;text-decoration:none}button,input{font:inherit;color:inherit}button{border:0;padding:0;cursor:pointer;background:none}:focus-visible{outline:var(--focus-ring-width,2px) solid var(--focus-ring-color,var(--cobalt));outline-offset:var(--focus-ring-offset,2px)}[hidden],html:not(.js) .js-only{display:none !important}svg,img{display:block}pre,code{font:inherit;font-family:var(--font-mono);overflow-wrap:anywhere;white-space:pre-wrap}pre{tab-size:2}p code,summary code,li code,dd code,td code,th code{font-size:var(--text-code-inline);color:var(--ink);background:var(--surface-low);padding:var(--space-0-5) var(--space-1-5);border-radius:var(--radius-sm);}.wrap{width:min(100%,1280px);margin-inline:auto;padding-inline:var(--gutter)}.narrow{max-width:1280px}.row,.brand,.actions,nav ul,.github{display:flex;align-items:center}.row{justify-content:space-between;gap:var(--space-4);flex-wrap:wrap}.row>*,.split>*{min-width:0}.skip{position:fixed;left:1rem;top:-10rem;background:var(--cobalt);color:var(--panel);padding:var(--space-2-5) var(--space-4);border-radius:var(--radius-md);font-size:var(--text-base);font-weight:600;z-index:100;}.skip:focus{top:1rem}.icon{flex:none;width:1.125rem;height:1.125rem;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:square;stroke-linejoin:miter;}.masthead{position:sticky;top:0;z-index:50;width:100%;min-height:var(--sticky-header-height);background:var(--panel);border-bottom:1px solid var(--hairline);}.masthead-inner{min-height:calc(var(--sticky-header-height) - 1px);display:flex;align-items:center;justify-content:space-between;gap:var(--space-6);}.masthead-left{display:flex;align-items:center;gap:var(--space-10);min-width:0;}.brand{width:fit-content;gap:var(--space-2-5);font:700 var(--text-lg)/1 var(--font-sans);letter-spacing:-.02em;color:var(--ink);min-height:var(--target-size-min);}.brand:hover{color:var(--ink-secondary)}.brand img{width:22px;height:22px;flex:none}nav ul{list-style:none;gap:var(--space-7);font-weight:500;font-size:var(--text-base);color:var(--ink-muted);}nav a,footer .fine a{display:inline-flex;align-items:center;min-height:2.5rem;}nav a{min-width:var(--target-size-min);justify-content:center}nav a:hover,footer .fine a:hover{color:var(--ink)}nav a[aria-current="page"]{color:var(--ink);font-weight:600;text-decoration:underline;text-underline-offset:.45em;text-decoration-thickness:2px;text-decoration-color:var(--cobalt);}.github{gap:var(--space-2);min-height:2.25rem;padding:var(--space-2) var(--space-3-5);background:var(--panel);border:1px solid var(--control-border);border-radius:var(--radius-md);font:500 .875rem/1 var(--font-sans);color:var(--ink);flex:none;}.github svg{color:var(--ink-secondary)}.github span{font-size:var(--text-base);color:var(--ink-subtle)}.github:hover{background:var(--surface-low);border-color:var(--control-border-hover)}footer.wrap{margin-top:var(--space-8)}footer .fine{justify-content:flex-start;gap:var(--space-6);font-size:var(--text-base);color:var(--ink-muted);padding-block:var(--space-5);border-top:1px solid var(--hairline);}footer .fine span{margin-right:auto;font-weight:600;color:var(--ink)}h1,h2,h3{font-family:var(--font-sans);font-weight:700;color:var(--ink);letter-spacing:-.025em;text-wrap:balance;}h1{font-size:var(--text-display);line-height:1.08}h2{font-size:var(--text-heading-lg);line-height:1.2}h3{font-size:var(--text-subheading);font-weight:600;line-height:1.3;letter-spacing:-.015em}h1 em,h2 em,h3 em{font-style:normal;color:inherit}p{max-width:62ch;color:var(--ink-muted);font-size:var(--text-lg);line-height:1.65;text-wrap:pretty;}p + p,h2 + p{margin-top:var(--space-4)}h3 + p{margin-top:var(--space-2)}p a:not(.textlink):not(.btn),.inline{color:var(--cobalt);text-decoration:underline;text-underline-offset:.2em;}p a:not(.textlink):not(.btn):hover,.inline:hover{color:var(--cobalt-hover)}.micro{font:500 .75rem/1.5 var(--font-mono);letter-spacing:.1em;text-transform:uppercase;color:var(--ink-subtle);}.kicker{display:flex;align-items:center;gap:var(--space-2-5);margin-bottom:var(--space-3)}.kicker::before{content:"";background:var(--cobalt);width:1.25rem;height:2px}.chapter{padding-block:var(--space)}.ruled{border-top:1px solid var(--hairline)}.split{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.1fr);gap:clamp(var(--space-8),4vw,calc(var(--space-8) * 2));align-items:start;}.paper{background:var(--panel);border-top:1px solid var(--hairline);border-bottom:1px solid var(--hairline);}.paper + .paper{border-top:0}.panel{background:var(--panel);color:var(--ink);border:1px solid var(--hairline);border-radius:var(--radius-md);}.actions{flex-wrap:wrap;justify-content:flex-start;gap:var(--space-3);margin-top:var(--space-7)}.btn{display:inline-flex;align-items:center;justify-content:center;gap:var(--space-2);min-height:2.75rem;padding:var(--space-3) var(--space-5);border-radius:var(--radius-md);border:1px solid var(--cobalt);background:var(--cobalt);color:var(--panel);font:600 .875rem/1.25 var(--font-sans);}.btn:hover:not(:disabled):not([aria-disabled="true"]){background:var(--cobalt-hover);border-color:var(--cobalt-hover)}.btn.outline{background:var(--panel);border-color:var(--control-border);color:var(--ink);}.btn.outline:hover:not(:disabled):not([aria-disabled="true"]){background:var(--control-hover-bg);border-color:var(--control-border-hover)}.textlink{display:inline-flex;align-items:center;gap:var(--space-2);font-size:var(--text-base);font-weight:600;color:var(--cobalt);min-height:2.5rem;}.textlink:hover{color:var(--cobalt-hover);text-decoration:underline;text-underline-offset:.25em}p + .textlink{margin-top:var(--space-3)}.intro{padding-block:var(--space-9) var(--space-7);text-align:left;}.intro .micro{margin-bottom:var(--space-2-5)}.intro h1{margin-bottom:var(--space-3)}.intro p{font-size:var(--text-lg);line-height:1.55;max-width:58ch}.intro .actions{margin-top:var(--space-5)}.hero-split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(var(--space-8),3.5vw,calc(var(--space-12) + var(--space-1)));align-items:start;padding-block:var(--space-10) var(--space-9);}.hero .intro{padding-block:0}.hero h1{font-size:var(--text-display);letter-spacing:-.03em;margin-bottom:var(--space-3-5)}.hero p{font-size:var(--text-lg);max-width:48ch}.preview-note,.hero .preview-note,.intro .preview-note{margin-top:var(--space-5);max-width:52ch;font-size:var(--text-base);line-height:1.55;color:var(--ink-muted);padding:var(--space-3) var(--space-4);border:1px solid var(--hairline);border-radius:var(--radius-md);background:var(--panel);}.preview-note strong{color:var(--ink);font-weight:600}.hero-preview{overflow:hidden}.hero-preview-head{display:flex;align-items:center;justify-content:space-between;gap:var(--space-4);padding:var(--space-2-5) var(--space-4);background:var(--surface);border-bottom:1px solid var(--hairline);}.hero-preview-link{display:inline-flex;align-items:center;min-height:var(--target-size-min);font-size:var(--text-md);font-weight:600;color:var(--cobalt);}.hero-preview-link:hover{color:var(--cobalt-hover);text-decoration:underline;text-underline-offset:.2em}.hero-preview-list{display:grid}.hero-preview-row{width:100%;display:flex;align-items:center;justify-content:space-between;gap:var(--space-3);min-height:2.75rem;padding:var(--space-2-5) var(--space-4);text-align:left;background:var(--panel);border-bottom:1px solid var(--hairline);border-left:3px solid transparent;}.hero-preview-row:hover{background:var(--surface)}.hero-preview-row.is-active,.hero-preview-row[aria-pressed="true"]{background:var(--cobalt-tint);border-left-color:var(--cobalt);}.hero-preview-text{font-size:var(--text-base);font-weight:500;color:var(--ink)}.hero-preview-meta{font:400 .78rem/1.4 var(--font-mono);color:var(--ink-muted)}.hero-preview-badge{flex:none;font-size:var(--text-sm);font-weight:500;padding:var(--space-0-5) var(--space-2);border-radius:var(--radius-sm);background:var(--surface-low);border:1px solid var(--hairline);color:var(--ink-secondary);}.hero-preview-badge.is-agent{background:var(--panel);border-color:var(--cobalt-border);color:var(--cobalt);}.hero-preview-foot{display:flex;align-items:flex-start;gap:var(--space-3-5);padding:var(--space-3-5) var(--space-4);background:var(--surface);}.hero-dry-run-btn{flex:none;min-height:2.25rem;padding:var(--space-2) var(--space-3-5);font-size:var(--text-md)}.hero-preview-readout{flex:1 1 auto;min-width:0;padding:var(--space-2-5) var(--space-3-5);background:var(--panel);border:1px solid var(--hairline);border-radius:var(--radius-md);font:.78rem/1.6 var(--font-mono);color:var(--ink-muted);}.hero-preview-readout .cli-cmd{color:var(--ink);font-weight:600}.hero-preview-readout .cli-val{color:var(--ink)}.hero-preview-readout .cli-ok{color:var(--ok);font-weight:600}.overview{padding-bottom:var(--space-10)}.overview-grid{background:var(--panel);border:1px solid var(--hairline);border-radius:var(--radius-md);display:grid;grid-template-columns:repeat(3,minmax(0,1fr));}.overview-grid article{padding:var(--space-6) var(--space-7);display:flex;flex-direction:column;justify-content:space-between;gap:var(--space-4);}.overview-grid article + article{border-left:1px solid var(--hairline)}.overview-grid svg{width:1.5rem;height:1.5rem;margin-bottom:var(--space-3);stroke:var(--ink-secondary);fill:none;stroke-width:2;stroke-linecap:square;stroke-linejoin:miter;}.overview-grid h2{font-size:var(--text-lg);font-weight:600;line-height:1.4;letter-spacing:-.01em;margin-bottom:var(--space-1-5);}.overview-grid p{font-size:var(--text-base);line-height:1.55;color:var(--ink-muted)}.overview-link{display:inline-flex;align-items:center;min-height:2rem;width:fit-content;font-size:var(--text-md);font-weight:600;color:var(--cobalt);}.overview-link:hover{color:var(--cobalt-hover);text-decoration:underline;text-underline-offset:.2em}.proof-file{padding:var(--space-7)}.proof-file figcaption{font:600 1.25rem/1.3 var(--font-sans);letter-spacing:-.015em;color:var(--ink);}.proof-toolbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-2-5);margin-top:var(--space-4);}.proof-controls{display:flex;flex-wrap:wrap;gap:var(--space-2);}.proof-profile-group{padding:var(--space-0-5);background:var(--surface);border:1px solid var(--hairline);border-radius:var(--radius-md);}.proof-profile-group .proof-toggle{border-color:transparent;background:transparent;}.proof-profile-group .proof-toggle[aria-pressed="true"]{background:var(--cobalt);border-color:var(--cobalt);color:var(--panel);}.proof-toolbar .sandbox-btn{min-height:2.25rem;padding:var(--space-1-5) var(--space-3-5);}.proof-toggle{display:inline-flex;align-items:center;justify-content:center;min-height:2.25rem;padding:var(--space-1-5) var(--space-3);border-radius:var(--radius-md);border:1px solid var(--control-border);background:var(--panel);font-size:var(--text-md);font-weight:600;color:var(--ink-secondary);}.proof-toggle:hover:not(:disabled):not([aria-disabled="true"]){background:var(--control-hover-bg);color:var(--ink);border-color:var(--control-border-hover)}.proof-toggle[aria-pressed="true"]{background:var(--cobalt);border-color:var(--cobalt);color:var(--panel);}.proof-json-preview{margin-top:var(--space-4);padding:var(--space-3-5) var(--space-4);background:var(--surface);border:1px solid var(--hairline);border-radius:var(--radius-md);font:.78rem/1.55 var(--font-mono);color:var(--ink);overflow-x:auto;}.proof-json-preview code{display:block;padding:0;background:none;color:inherit;font-size:inherit;}.proof-file code{font:.875rem var(--font-mono);color:var(--cobalt);background:var(--cobalt-tint);padding:var(--space-1) var(--space-2);border-radius:var(--radius-sm);}.proof-file .proof-json-preview code{display:block;padding:0;background:none;color:inherit;font-size:inherit;}.proof-file dl{margin-block:var(--space-5);border-bottom:1px solid var(--hairline)}.proof-file dl div{display:flex;justify-content:space-between;flex-wrap:wrap;gap:var(--space-1-5) var(--space-4);padding-block:var(--space-3-5);border-top:1px solid var(--hairline);}.proof-file dt{color:var(--ink-muted);font-size:var(--text-base)}.proof-file dd{font-family:var(--font-mono);font-size:var(--text-base);color:var(--ink);overflow-wrap:anywhere}.proof-file b,.proof-file dl div:last-child dd{color:var(--ok)}.proof-file.is-pending b,.proof-file.is-pending dl div:last-child dd{color:var(--ink-muted)}.proof-file.is-error b,.proof-file.is-error dl div:last-child dd{color:var(--del-fg)}.proof-file.is-error{border-color:var(--del-fg)}.proof-file b{display:block;margin-bottom:var(--space-1)}.reference-example{margin-top:var(--space-5);padding:var(--space-2) 0 var(--space-2) var(--space-4);border-left:2px solid var(--cobalt);}.reference-example-row{display:flex;align-items:center;justify-content:space-between;gap:var(--space-3);flex-wrap:wrap;}.reference-example b{display:block;font-size:var(--text-base);color:var(--ink)}.reference-example code{color:var(--cobalt);font-size:var(--text-base)}.reference-example figcaption{margin-top:var(--space-1-5);font-size:var(--text-base);color:var(--ink-muted)}.switch{display:inline-flex;flex-wrap:wrap;padding:var(--space-1);background:var(--surface-low);border:1px solid var(--control-border);border-radius:var(--radius-md);max-width:100%;gap:var(--space-1);}.switch button{border-radius:var(--radius-sm);padding:var(--space-2) var(--space-4);font:500 .875rem/1.3 var(--font-sans);min-height:2.5rem;color:var(--ink-secondary);}.switch button:hover:not(:disabled):not([aria-disabled="true"]){background:var(--panel);color:var(--ink)}.switch button[aria-pressed="true"],.switch button[aria-selected="true"]{background:var(--cobalt);color:var(--panel);font-weight:600;}.build{width:min(calc(100% - 2 * var(--gutter)),calc(1280px - 2 * var(--gutter)));margin-bottom:var(--space);padding:var(--space-6) var(--space-8);}.build h2{font-size:var(--text-heading)}.build h3{font-size:var(--text-xl);margin-top:var(--space-5)}.build p{max-width:72ch;font-size:var(--text-lg)}.build .snippet{margin-block:var(--space-4)}.setup-controls{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-3) var(--space-4);margin-top:var(--space-4);}.setup-controls .setup-tabs,.setup-controls .system-picker{margin:0}.setup-tabs{margin-top:var(--space-4);flex-wrap:wrap}.setup-tabs button,.setup-controls .system-picker button{min-height:2.75rem}.setup-panel{margin-top:var(--space-3)}.setup-panel + .setup-panel{margin-top:var(--space-7);padding-top:var(--space-6);border-top:1px solid var(--hairline)}.setup-panel[hidden] + .setup-panel{margin-top:var(--space-3);padding-top:0;border-top:0}.prereq-list{margin:var(--space-3-5) 0 var(--space-5);padding-left:var(--space-5);max-width:72ch;color:var(--ink-muted);font-size:var(--text-base);line-height:1.65;}.prereq-list li + li{margin-top:var(--space-1-5)}.prereq-list strong{color:var(--ink)}.prereq-list a{color:var(--cobalt);text-decoration:underline;text-underline-offset:.2em}.prereq-list a:hover{color:var(--cobalt-hover)}.snippet{--pad:1.125rem;padding:0 var(--pad) var(--pad);background:var(--surface);border:1px solid var(--hairline);border-radius:var(--radius-md);}.snippet .row{padding-block:var(--space-2-5);border-bottom:1px solid var(--hairline);gap:var(--space-2);}.snippet pre{font-size:var(--text-base);line-height:1.65;padding-top:var(--space-4);color:var(--ink);}.copy{display:inline-flex;align-items:center;justify-content:center;gap:var(--space-2);min-height:2.25rem;padding-inline:var(--space-3);font-size:var(--text-md);font-weight:600;color:var(--ink);background:var(--panel);border:1px solid var(--control-border);border-radius:var(--radius-md);flex-shrink:0;}.copy:hover:not(:disabled):not([aria-disabled="true"]){color:var(--cobalt);border-color:var(--cobalt);background:var(--cobalt-tint);}.snippet [role="status"],.copy-status{margin:0;min-height:0;font-size:var(--text-md);color:var(--ok);font-weight:500}.snippet [role="status"]:not(:empty){padding-top:var(--space-2-5)}.copy-status:not(:empty){padding-top:var(--space-2)}.system-picker{margin-bottom:var(--space-3-5)}.snippet + .snippet{margin-top:var(--space-4)}.snippet[hidden] + .snippet{margin-top:0}#quickstart .lab{align-items:start}#commands>p{max-width:65ch}.explorer{margin-top:var(--space-6);padding:var(--space-7)}.families{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-bottom:1px solid var(--hairline);gap:var(--space-2);}.families button{min-height:2.75rem;padding-bottom:var(--space-3);color:var(--ink-muted);font:600 .9375rem/1.3 var(--font-sans);border-bottom:2px solid transparent;}.families button:hover:not(:disabled):not([aria-disabled="true"]){color:var(--ink)}.families button[aria-pressed="true"]{color:var(--cobalt);border-color:var(--cobalt);}.commands>div{display:flex;flex-wrap:wrap;gap:var(--space-2);margin-block:var(--space-5);min-height:2.5rem}.commands button{font:.875rem var(--font-mono);padding:var(--space-2) var(--space-3-5);min-height:2.5rem;border-radius:var(--radius-md);border:1px solid var(--control-border);background:var(--panel);color:var(--ink);}.commands button:hover:not(:disabled):not([aria-disabled="true"]){border-color:var(--cobalt);color:var(--cobalt)}.commands button[aria-pressed="true"]{background:var(--cobalt);border-color:var(--cobalt);color:var(--panel);}.example{padding:var(--space-5);background:var(--surface);border:1px solid var(--hairline);border-radius:var(--radius-md);}.example code{display:block;color:var(--ink);font-size:var(--text-lg);font-weight:500;}.example code::before{content:"$ ";color:var(--ink-subtle)}.example p{margin-top:var(--space-2-5);font-size:var(--text-base);max-width:68ch;min-height:3em}.example .copy-status{margin-top:0;min-height:0;font-size:var(--text-md);color:var(--ok);font-weight:500}.docs .intro{padding-bottom:var(--space-5)}.docs-filter-wrap{padding-top:var(--space-6)}.docs-filter-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-3);padding:var(--space-3);background:var(--surface);border:1px solid var(--hairline);border-radius:var(--radius-md);}.docs-filter-search{position:relative;flex:1 1 18rem;min-width:0;max-width:26rem;}.docs-filter-icon{position:absolute;left:var(--space-3);top:50%;transform:translateY(-50%);color:var(--ink-subtle);pointer-events:none;}.docs-filter-field{width:100%;min-height:2.25rem;padding:var(--space-1-5) var(--space-3) var(--space-1-5) var(--space-9);border-radius:var(--radius-md);font-size:var(--text-md);}.docs-filter-field::placeholder{color:var(--ink-subtle)}.docs-filter-cats{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1-5);}.docs-filter-cats .filter-btn{min-height:2.25rem;padding:var(--space-1-5) var(--space-3);border:1px solid var(--control-border);border-radius:var(--radius-md);background:var(--panel);color:var(--ink-secondary);font:500 var(--text-md)/1.2 var(--font-sans);}.docs-workbench-jump{min-height:2.25rem;padding-inline:var(--space-2);font-size:var(--text-md);white-space:nowrap;}.docs-filter-meta{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-3);margin-top:var(--space-3);font-size:var(--text-md);color:var(--ink-muted);}.docs-filter-reset{min-height:2rem;padding:var(--space-1) var(--space-3);border:1px solid var(--control-border);border-radius:var(--radius-md);background:var(--panel);color:var(--ink);font:600 var(--text-sm)/1.2 var(--font-sans);}.directory .split{padding-block:var(--space-9)}.directory h2{font-size:var(--text-heading)}.directory ul{list-style:none}.directory li{border-top:1px solid var(--hairline)}.directory li:last-child{border-bottom:1px solid var(--hairline)}.directory li a{display:flex;align-items:center;justify-content:space-between;gap:var(--space-4);min-height:3.5rem;padding-block:var(--space-3);font-weight:500;font-size:var(--text-lg);color:var(--ink);}.directory li a .dir-label{min-width:0;overflow-wrap:break-word}.directory li a>span[aria-hidden="true"]{color:var(--cobalt);font-size:var(--text-xl);flex-shrink:0}.directory li a:hover{color:var(--cobalt);text-decoration:underline;text-underline-offset:.2em}.reference-example.fixture-card{padding:0;border:1px solid var(--hairline);border-radius:var(--radius-md);background:var(--panel);overflow:hidden;}.fixture-toolbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-2) var(--space-3);padding:var(--space-2) var(--space-3);background:var(--surface);border-bottom:1px solid var(--hairline);}.fixture-controls{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1-5);}.fixture-action{display:inline-flex;align-items:center;justify-content:center;min-height:2rem;padding:var(--space-1) var(--space-2-5);border:1px solid var(--control-border);border-radius:var(--radius-md);background:var(--panel);color:var(--ink);font:600 var(--text-sm)/1.2 var(--font-sans);}.fixture-run{min-height:2rem;padding:var(--space-1) var(--space-3);font-size:var(--text-sm);}.fixture-format-group{display:inline-flex;align-items:center;gap:var(--space-0-5);padding:var(--space-0-5);border:1px solid var(--control-border);border-radius:var(--radius-md);background:var(--panel);}.fixture-format{min-height:1.75rem;padding:var(--space-0-5) var(--space-2);border:1px solid transparent;border-radius:var(--radius-sm);background:transparent;color:var(--ink-secondary);font:600 var(--text-sm)/1.2 var(--font-sans);}.fixture-wb-link{display:inline-flex;align-items:center;gap:var(--space-1);min-height:2rem;font:600 var(--text-sm)/1.2 var(--font-sans);color:var(--cobalt);white-space:nowrap;}.fixture-wb-link:hover{color:var(--cobalt-hover);text-decoration:underline;text-underline-offset:.2em}.fixture-cmd-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-2) var(--space-3);padding:var(--space-3) var(--space-3-5);background:var(--panel);}.reference-example.fixture-card .fixture-cmd{color:var(--ink);background:none;padding:0;font-size:var(--text-base);font-weight:500;}.reference-example.fixture-card .fixture-cmd::before{content:"$ ";color:var(--ink-subtle)}.fixture-status{font:500 var(--text-sm)/1.2 var(--font-mono);padding:var(--space-0-5) var(--space-2);border-radius:var(--radius-sm);background:var(--surface-low);border:1px solid var(--hairline);color:var(--ink-secondary);max-width:100%;overflow-wrap:break-word;}.fixture-status.is-ok{background:var(--ok-tint);border-color:var(--ok-border);color:var(--ok);}.fixture-output{border-top:1px solid var(--hairline);background:var(--surface);padding:var(--space-3) var(--space-3-5);}.fixture-pre{font-size:var(--text-md);line-height:1.55;color:var(--ink);overflow-x:auto;}.reference-example.fixture-card figcaption{margin-top:0;padding:var(--space-2) var(--space-3-5);border-top:1px solid var(--hairline);background:var(--surface);font-size:var(--text-md);color:var(--ink-muted);}.fixture-live{margin:0;font-size:var(--text-sm);font-weight:500;color:var(--ok);}.fixture-live:not(:empty){padding:var(--space-1-5) var(--space-3-5);border-top:1px solid var(--hairline);background:var(--ok-tint);}.availability{margin-bottom:var(--space)}.availability table{width:100%;border-collapse:collapse;table-layout:fixed;text-align:left;background:var(--panel);border:1px solid var(--hairline);}.availability caption{font-size:var(--text-base);text-align:left;color:var(--ink-muted);padding-bottom:var(--space-4);}.availability caption .row{gap:var(--space-1-5) var(--space-4)}.availability caption a{color:var(--cobalt);min-height:1.5rem}.availability :is(th,td){padding:var(--space-4) var(--space-5);border-bottom:1px solid var(--hairline);overflow-wrap:break-word;vertical-align:top;}.availability code{overflow-wrap:break-word}.availability th[scope="col"]{background:var(--surface);border-top:1px solid var(--hairline);color:var(--ink-subtle);font:600 .75rem var(--font-mono);text-transform:uppercase;letter-spacing:.08em;}.availability th:first-child{width:38%}.availability th[scope="row"]{font-size:var(--text-lg);font-weight:600;color:var(--ink)}.availability td{position:relative;color:var(--ink-muted);padding-left:var(--space-9);font-size:var(--text-base)}.availability td::before{position:absolute;content:"";left:1.15rem;top:1.5rem;width:.5rem;height:.5rem;border-radius:var(--radius-full);background:var(--ok);}.availability td a{color:var(--cobalt);text-decoration:underline;text-underline-offset:.2em}.availability td a:hover{color:var(--cobalt-hover)}.availability td a:focus-visible{outline:var(--focus-ring-width,2px) solid var(--focus-ring-color,var(--cobalt));outline-offset:var(--focus-ring-offset,2px)}.availability td a code{color:inherit}.capability-actions{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-3-5);margin-top:var(--space-2-5);}.capability-probe{min-height:2rem;padding:var(--space-1) var(--space-3);border:1px solid var(--control-border);border-radius:var(--radius-md);background:var(--panel);color:var(--ink);font:600 var(--text-sm)/1.2 var(--font-sans);}.capability-wb-link{font-size:var(--text-md);font-weight:600;}.probe-readout{margin-top:var(--space-3);border:1px solid var(--hairline);border-radius:var(--radius-md);background:var(--surface);overflow:hidden;}.probe-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-2);padding:var(--space-2) var(--space-3);background:var(--panel);border-bottom:1px solid var(--hairline);}.probe-head-right{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);}.probe-cmd{font-size:var(--text-sm);font-weight:600;color:var(--ink);background:none;padding:0;}.probe-readout .fixture-pre{padding:var(--space-2-5) var(--space-3);font-size:var(--text-sm);}.limitations{margin-top:var(--space-8);padding:var(--space-8)}.limitations h2{font-size:var(--text-heading-md)}.status-profile-bar{display:flex;flex-wrap:wrap;align-items:flex-end;gap:var(--space-4) var(--space-6);margin-top:var(--space-5);padding:var(--space-3-5) var(--space-4);background:var(--surface);border:1px solid var(--hairline);border-radius:var(--radius-md);}.status-control-group{display:flex;flex-direction:column;gap:var(--space-1-5);}.status-group-label{color:var(--ink-subtle)}.status-btn-row{display:flex;flex-wrap:wrap;gap:var(--space-1-5);}.status-choice{min-height:2.25rem;padding:var(--space-1-5) var(--space-3);border:1px solid var(--control-border);border-radius:var(--radius-md);background:var(--panel);color:var(--ink-secondary);font:500 var(--text-md)/1.2 var(--font-sans);}.readiness-note{margin-top:var(--space-3);max-width:none;padding:var(--space-2-5) var(--space-3-5);background:var(--cobalt-tint);border:1px solid var(--cobalt-border);border-radius:var(--radius-md);font-size:var(--text-md);line-height:1.5;color:var(--ink);}.limitations dl{margin-top:var(--space-5);border-bottom:1px solid var(--hairline)}.limitations dl div{display:grid;grid-template-columns:minmax(0,.35fr) minmax(0,.65fr);gap:var(--space-2) var(--space-7);padding:var(--space-4) var(--space-3);border-top:1px solid var(--hairline);border-left:3px solid transparent;}.limitations dl div.is-highlighted{background:var(--cobalt-tint);border-left-color:var(--cobalt);}.limitations dt{font-weight:600;color:var(--ink);font-size:var(--text-base)}.limitations dd{color:var(--ink-muted);font-size:var(--text-base);line-height:1.6;max-width:70ch;overflow-wrap:anywhere}.limitations dd a{color:var(--cobalt);text-decoration:underline;text-underline-offset:.2em}.limitations dd a:hover{color:var(--cobalt-hover)}.status-next{margin-top:var(--space-6);padding:var(--space-7) var(--space-8)}.status-next h2{font-size:var(--text-heading-md)}.status-next .actions{margin-top:var(--space-5)}.workflow-intro{display:flex;align-items:flex-end;justify-content:space-between;gap:var(--space-6);padding-block:var(--space-4) var(--space-4);}.workflow-intro-copy{min-width:0}.workflow-intro .micro{margin-bottom:var(--space-1)}.workflow-intro h1{font-size:var(--text-heading-xl);line-height:1.15;margin-bottom:var(--space-1)}.workflow-intro p{font-size:var(--text-base);line-height:1.45;max-width:68ch}.workflow-intro .actions{margin-top:0;flex:none}.workflow-sandbox-wrap{padding-top:0;padding-bottom:var(--space-4)}.workflow-sandbox{border-radius:var(--radius-md);overflow:hidden;background:var(--panel);border:1px solid var(--hairline);}.sandbox-topbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-4);padding:var(--space-1-5) var(--space-5);background:var(--surface);border-bottom:1px solid var(--hairline);}.sandbox-tabs{display:flex;align-items:center;gap:var(--space-6);flex-wrap:wrap}.sandbox-tabs [role="tab"]{min-height:2.35rem;padding:var(--space-1) var(--space-0-5);font-size:var(--text-base);font-weight:500;color:var(--ink-muted);border-bottom:2px solid transparent;}.sandbox-tabs [role="tab"]:hover:not(:disabled):not([aria-disabled="true"]){color:var(--ink)}.sandbox-tabs [role="tab"][aria-selected="true"]{color:var(--cobalt);font-weight:600;border-bottom-color:var(--cobalt);}.sandbox-open-link{display:inline-flex;align-items:center;gap:var(--space-1-5);min-height:2.35rem;font-size:var(--text-md);font-weight:600;color:var(--cobalt);}.sandbox-open-link:hover{color:var(--cobalt-hover);text-decoration:underline;text-underline-offset:.25rem}.sandbox-grid{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr)}.sandbox-history{display:flex;flex-direction:column;justify-content:space-between;padding:var(--space-4) var(--space-4);background:var(--surface);border-right:1px solid var(--hairline);}.sandbox-label{font:600 .75rem/1.4 var(--font-mono);letter-spacing:.1em;text-transform:uppercase;color:var(--ink-subtle);margin-bottom:var(--space-2-5);padding-inline:var(--space-1);}.history-list{list-style:none;display:grid;gap:var(--space-2)}.history-item{width:100%;text-align:left;padding:var(--space-2-5) var(--space-3-5);border-radius:var(--radius-md);border:1px solid var(--control-border);border-left:3px solid transparent;background:var(--panel);display:grid;gap:var(--space-0-5);}.history-item:hover:not(:disabled):not([aria-disabled="true"]){background:var(--control-hover-bg);border-color:var(--control-border-hover)}.history-item.is-selected,.history-item[aria-pressed="true"]{background:var(--cobalt-tint);border-color:var(--accent-border);border-left-color:var(--cobalt);}.history-head{display:flex;align-items:center;justify-content:space-between;gap:var(--space-3)}.history-title{font-size:var(--text-base);font-weight:600;color:var(--ink)}.history-badge{font-size:var(--text-sm);font-weight:600;padding:var(--space-0-5) var(--space-2);border-radius:var(--radius-sm);background:var(--surface-low);color:var(--ink-secondary);white-space:nowrap;}.history-badge.is-selected{background:var(--cobalt);color:var(--panel)}.history-badge.is-applied{background:var(--ok-tint);border:1px solid var(--ok-border);color:var(--ok)}.history-meta{font:.75rem/1.35 var(--font-mono);color:var(--ink-muted)}.sandbox-actions{display:flex;flex-wrap:wrap;gap:var(--space-2-5);padding-top:var(--space-3-5);margin-top:var(--space-3-5);border-top:1px solid var(--hairline);}.sandbox-btn{display:inline-flex;align-items:center;justify-content:center;min-height:2.5rem;padding:var(--space-2) var(--space-4);border-radius:var(--radius-md);font-size:var(--text-md);font-weight:600;}.sandbox-actions .sandbox-btn{flex:1 1 9.5rem}.sandbox-btn.primary{background:var(--cobalt);border:1px solid var(--cobalt);color:var(--panel)}.sandbox-btn.primary:hover:not(:disabled):not([aria-disabled="true"]){background:var(--cobalt-hover);border-color:var(--cobalt-hover)}.sandbox-btn.outline{border:1px solid var(--control-border);color:var(--ink);background:var(--panel)}.sandbox-btn.outline:hover:not(:disabled):not([aria-disabled="true"]){border-color:var(--control-border-hover);background:var(--control-hover-bg)}.sandbox-btn:disabled{cursor:not-allowed;background:var(--ok-tint);border-color:var(--ok-border);color:var(--ok)}.sandbox-preview{display:flex;flex-direction:column;justify-content:space-between;gap:var(--space-3);padding:var(--space-4) var(--space-4);background:var(--panel);}.sales-card{border-radius:var(--radius-md);border:1px solid var(--hairline);background:var(--canvas);padding:var(--space-3-5) var(--space-4);}.sales-card-head{display:flex;align-items:center;justify-content:space-between;gap:var(--space-4);min-height:2rem;margin-bottom:var(--space-2);}.sales-title{font:600 .95rem/1.2 var(--font-sans);letter-spacing:-.01em;color:var(--ink)}.export-csv-btn{display:inline-flex;align-items:center;gap:var(--space-1-5);min-height:2rem;padding:var(--space-1) var(--space-3);border-radius:var(--radius-md);border:1px solid var(--control-border);background:var(--panel);font-size:var(--text-sm);font-weight:600;color:var(--ink);}.export-csv-btn:hover:not(:disabled):not([aria-disabled="true"]){background:var(--control-hover-bg);border-color:var(--control-border-hover)}.sales-svg{width:100%;max-height:195px;height:auto;color:var(--cobalt)}.sales-grid line{stroke:var(--hairline);stroke-width:1}.sales-months text{font:13px var(--font-sans);fill:var(--ink-muted)}.sales-note{margin-top:var(--space-2);font-size:var(--text-md);font-weight:500;color:var(--ok);max-width:none}.sandbox-lens-panel{border-radius:var(--radius-md);border:1px solid var(--hairline);background:var(--surface);padding:var(--space-3) var(--space-4);font:.78rem/1.55 var(--font-mono);color:var(--ink-secondary);}.sandbox-lens-panel .lens-head{font-size:var(--text-sm);font-weight:600;letter-spacing:.1em;text-transform:uppercase;color:var(--cobalt);margin-bottom:var(--space-1-5);}.sandbox-lens-panel .diff-del{color:var(--del-fg)}.sandbox-lens-panel .diff-add{color:var(--add-fg)}.sandbox-lens-panel .lens-ok{color:var(--ok);font-weight:600}.sandbox-lens-panel .lens-pending{color:var(--ink-muted);font-weight:600}.sandbox-cli{border-radius:var(--radius-md);border:1px solid var(--hairline);background:var(--surface-low);padding:var(--space-3) var(--space-4);font:.8rem/1.55 var(--font-mono);color:var(--ink-muted);}.sandbox-cli .cli-cmd{color:var(--cobalt);font-weight:600}.sandbox-cli .cli-val{color:var(--ink)}.sandbox-cli .cli-ok{color:var(--ok);font-weight:600}.sandbox-cli .cli-pending{color:var(--ink-muted);font-weight:600}.sandbox-cli .cli-error{color:var(--del-fg);font-weight:600}.sandbox-noscript{padding:var(--space-4) var(--space-6);border-top:1px solid var(--hairline);background:var(--surface)}.sandbox-noscript p{max-width:none;font-size:var(--text-base)}.example-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-3) var(--space-4);}.example-bar-actions{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-3) var(--space-4)}.run-cmd-btn{min-height:2.35rem;padding:var(--space-1-5) var(--space-3-5);font-size:var(--text-md)}.try-sandbox-output{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-4);margin-top:var(--space-5);}.try-output-pane{border:1px solid var(--hairline);border-radius:var(--radius-md);background:var(--panel);padding:var(--space-3-5) var(--space-4);min-width:0;}.try-output-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-1-5) var(--space-3);padding-bottom:var(--space-2-5);margin-bottom:var(--space-2-5);border-bottom:1px solid var(--hairline);}.try-output-actions{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;}.try-status-pill{font:500 .75rem/1.2 var(--font-mono);padding:var(--space-1) var(--space-2);border-radius:var(--radius-sm);background:var(--surface-low);color:var(--ink-secondary);max-width:100%;white-space:normal;overflow-wrap:break-word;flex-shrink:1;}.try-status-pill.is-ok{background:var(--ok-tint);border:1px solid var(--ok-border);color:var(--ok)}.try-output-pane pre{font-size:var(--text-md);line-height:1.58;color:var(--ink)}.try-sandbox-output.is-ready .try-output-pane pre{color:var(--ink-muted)}.try-output-pane code{font-size:inherit;color:inherit;background:none;padding:0}.try-output-pane code::before{content:none}.try-sandbox-foot{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-2) var(--space-4);margin-top:var(--space-4);padding-top:var(--space-3-5);border-top:1px solid var(--hairline);font-size:var(--text-md);color:var(--ink-muted);}.page-head{padding-block:var(--space-9) var(--space-5);}.band{padding-block:var(--space-6) var(--space-8);}.eyebrow{margin:0 0 var(--space-1-5);font:600 var(--text-sm)/1.3 var(--font-mono);text-transform:uppercase;letter-spacing:.06em;color:var(--cobalt);}.card{padding:var(--space-5);border:1px solid var(--hairline);border-radius:var(--radius-md);background:var(--panel);}.grid{display:grid;gap:var(--space-4);margin-top:var(--space-4);}.grid.two{grid-template-columns:repeat(2,minmax(0,1fr))}.grid.three{grid-template-columns:repeat(3,minmax(0,1fr))}.button{display:inline-flex;align-items:center;justify-content:center;gap:var(--space-2);min-height:2.55rem;padding:var(--space-2) var(--space-4);border-radius:var(--radius-md);border:1px solid var(--cobalt);background:var(--cobalt);color:var(--panel);font:600 var(--text-base)/1.2 var(--font-sans);cursor:pointer;text-decoration:none;}.button:hover{background:var(--cobalt-hover);border-color:var(--cobalt-hover)}.button.outline{background:var(--panel);border-color:var(--control-border);color:var(--ink);}.button.outline:hover{background:var(--surface-low);border-color:var(--control-border-hover)}.button:disabled{opacity:.5;cursor:not-allowed}.pricing-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--space-4);}.pricing-card{display:flex;flex-direction:column;justify-content:space-between;gap:var(--space-4);}.pricing-card.is-featured{border:2px solid var(--cobalt);background:var(--surface-low);}.pricing-card h2{font-size:var(--text-subheading);margin:var(--space-1) 0 var(--space-1-5)}.price{margin:0;display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-1-5)}.price-amount{font:700 var(--text-heading-md)/1.1 var(--font-sans);color:var(--ink)}.price-unit{font-size:var(--text-md);color:var(--ink-muted)}.pricing-features{margin:0;padding-left:var(--space-4);display:flex;flex-direction:column;gap:var(--space-2);font-size:var(--text-base);color:var(--ink-secondary);}.pricing-cta{padding-top:var(--space-2)}.pricing-cta .button{width:100%;justify-content:center}.configurator-grid,.portal-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-5);}.configurator-panel{display:flex;flex-direction:column;gap:var(--space-3-5);}.billing-form{display:flex;flex-direction:column;gap:var(--space-3-5);}.form-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-3-5);}.form-field{display:flex;flex-direction:column;gap:var(--space-1-5);min-width:0;}.form-field-split{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-2-5);}.form-field label{font-size:var(--text-md);font-weight:600;color:var(--ink);}.form-field input[type="text"],.form-field input[type="email"],.form-field input[type="number"]{width:100%;min-height:2.35rem;padding:var(--space-2) var(--space-2-5);border:1px solid var(--hairline-strong,var(--hairline));border-radius:var(--radius-sm);background:var(--panel);color:var(--ink);font:400 var(--text-base)/1.3 var(--font-sans);}.range-pair{display:grid;grid-template-columns:1fr 4.5rem;align-items:center;gap:var(--space-2-5);}.price-breakdown{display:flex;flex-direction:column;gap:var(--space-1);padding:var(--space-3-5) var(--space-4);border:1px solid var(--hairline);border-radius:var(--radius-md);background:var(--surface-low);}.price-breakdown>div{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:var(--space-2);}.price-breakdown-label{font-size:var(--text-md);color:var(--ink-secondary)}.price-breakdown strong{font-size:var(--text-xl);color:var(--ink)}.form-actions{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2-5);}.form-status{margin:0;min-height:1.2em;font-size:var(--text-md);color:var(--ink-secondary);}.issued-license-box{padding:var(--space-3-5) var(--space-4);border:1px solid var(--ok-border);border-radius:var(--radius-md);background:var(--ok-tint);}.portal-licenses-card{margin-top:var(--space-5);display:flex;flex-direction:column;gap:var(--space-4);}.portal-licenses-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-3);}.portal-table-wrap{overflow-x:auto}.portal-table{width:100%;border-collapse:collapse;font-size:var(--text-base);}.portal-table th,.portal-table td{text-align:left;padding:var(--space-2-5) var(--space-3);border-bottom:1px solid var(--hairline);vertical-align:middle;}.portal-table th{font-size:var(--text-sm);text-transform:uppercase;letter-spacing:.04em;color:var(--ink-muted);}.portal-dl-btn{padding:var(--space-1-5) var(--space-2-5);font-size:var(--text-md);min-height:2rem;}.portal-dl-btn:hover:not(:disabled):not([aria-disabled="true"]){background:var(--control-hover-bg,var(--surface-low));border-color:var(--control-border-hover,var(--cobalt));}.portal-dl-btn:focus-visible{outline:var(--focus-ring-width,2px) solid var(--focus-ring-color,var(--cobalt));outline-offset:var(--focus-ring-offset,2px);}.portal-dl-btn:active:not(:disabled):not([aria-disabled="true"]){background:var(--control-active-bg,var(--surface-low));border-color:var(--control-border-active,var(--cobalt));}.portal-dl-btn:disabled,.portal-dl-btn[aria-disabled="true"]{background:var(--control-disabled-bg,var(--surface-low));color:var(--control-disabled-fg,var(--ink-muted));border-color:var(--control-disabled-border,var(--hairline));cursor:not-allowed;}@media (max-width:60rem){.hero-split{grid-template-columns:1fr}.sandbox-grid{grid-template-columns:1fr}.sandbox-history{border-right:0;border-bottom:1px solid var(--hairline)}.try-sandbox-output{grid-template-columns:1fr}.pricing-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.grid.two,.grid.three,.configurator-grid,.portal-grid,.form-row{grid-template-columns:1fr}}@media (max-width:54rem){:root{--sticky-header-scroll-padding:120px}.masthead-inner{display:grid;grid-template-columns:auto 1fr;align-items:center;padding-block:var(--space-2-5);gap:var(--space-1-5) var(--space-4);}.masthead-left{display:contents}.github{justify-self:end}nav{grid-column:1 / -1;grid-row:2;width:100%}nav ul{flex-wrap:wrap;justify-content:flex-start;gap:0 var(--space-5);font-size:var(--text-base)}nav a{min-width:2.75rem;min-height:2.75rem}.copy{min-width:2.75rem;min-height:2.75rem}.split{grid-template-columns:1fr;gap:var(--space-7)}.workflow-intro{flex-direction:column;align-items:flex-start;gap:var(--space-3)}.overview-grid{grid-template-columns:1fr}.overview-grid article + article{border-left:0;border-top:1px solid var(--hairline)}.proof-file{width:100%}footer .fine{gap:var(--space-2) var(--space-5);justify-content:flex-start;font-size:var(--text-md)}footer .fine span{width:100%;margin-bottom:var(--space-1)}}@media (max-width:44rem){.limitations dl div{grid-template-columns:1fr;gap:var(--space-1-5)}}@media (max-width:38rem){.hero-preview-foot{flex-direction:column}.build,.explorer,.limitations,.status-next{padding:var(--space-5)}.setup-tabs{display:flex;width:100%;gap:var(--space-1)}.setup-tabs button{flex:1 1 auto;padding:var(--space-2) var(--space-3);font-size:var(--text-md)}.system-picker{display:flex;width:100%;gap:var(--space-1)}.system-picker button{flex:1 1 auto;padding:var(--space-2) var(--space-2-5);font-size:var(--text-md);min-height:2.75rem}.snippet{--pad:.95rem}.snippet pre{font-size:var(--text-md);line-height:1.6}.families{gap:var(--space-1)}.families button{font-size:var(--text-md);padding-bottom:var(--space-2)}.commands button{padding:var(--space-2) var(--space-2-5);font-size:var(--text-md)}.example{padding:var(--space-4)}.availability table{position:relative}.availability thead{position:absolute;width:1px;height:1px;padding:0;margin:calc(var(--space-px) * -1);overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0;}.availability :is(tbody,tr,th[scope="row"],td){display:block;width:100%}.availability tr{padding:var(--space-3-5);border-bottom:1px solid var(--hairline)}.availability tr:last-child{border-bottom:0}.availability th[scope="row"]{width:100%;padding:0 0 var(--space-1-5);border-bottom:0;font-size:var(--text-base)}.availability td{padding:0 0 0 var(--space-4);border-bottom:0;font-size:var(--text-base);line-height:1.55}.availability td::before{left:0;top:.52em;width:.45rem;height:.45rem}}@media (max-width:36rem){nav ul{justify-content:space-between;gap:0 var(--space-1)}.intro,.hero .intro{padding-block:var(--space-7) var(--space-6)}.intro:not(.workflow-intro) h1,.hero h1{font-size:var(--text-display-mobile)}.btn{padding:var(--space-2-5) var(--space-4);font-size:var(--text-base)}.actions{gap:var(--space-2-5);margin-top:var(--space-4)}}@media (max-width:22rem){:root{--gutter:1rem}nav ul,footer .fine{font-size:var(--text-md)}.github{padding-inline:var(--space-2-5)}}@media (forced-colors:active){button,.btn{border:1px solid ButtonText}[aria-pressed="true"],[aria-selected="true"]{outline:2px solid Highlight;outline-offset:-3px}}
+  </style>
 </head>
-<body class="ord-page">
-  <a class="skip-link" href="#main-content">Skip to main content</a>
-
-  <!-- Flat Opaque Sticky Header -->
-  <header class="ord-header">
-    <div class="ord-container ord-header-inner">
-      <div class="ord-header-left">
-        <a class="ord-brand-link" href="index.html#working-copy">
-          <span class="ord-brand-wordmark">
-            <span class="sr-only">Ordinality</span>
-            <svg aria-hidden="true" width="16" height="19" viewBox="0 0 56 68" fill="none" style="transform:translateY(2px);margin-right:-0.5px;">
-              <path fill="#2151DA" fill-rule="evenodd" clip-rule="evenodd" d="M28 7C16 7 6.5 19 6.5 34C6.5 49 16 61 28 61C40 61 49.5 49 49.5 34C49.5 19 40 7 28 7ZM28 13C19.8 13 13.5 22.4 13.5 34C13.5 45.6 19.8 55 28 55C36.2 55 42.5 45.6 42.5 34C42.5 22.4 36.2 13 28 13Z"></path>
-              <line stroke="#2151DA" x1="6.5" y1="59" x2="49.5" y2="9" stroke-width="5.5" stroke-linecap="round"></line>
-            </svg>
-            <span aria-hidden="true">rdinality</span>
-          </span>
-          <span class="ord-brand-domain">ordinality.dev</span>
-        </a>
-        <nav aria-label="Primary Navigation" class="ord-header-nav">
-          <a href="index.html#working-copy">Home</a>
-          <a href="HowItWorks.html">How It Works</a>
-          <a href="index.html">Unified Shell</a>
-          <a href="index.html#action-log">Action Log</a>
-          <a href="TryIt.html" aria-current="page">Try It</a>
-        </nav>
+<body class="try" id="top">
+  <a class="skip skip-link" href="#main-content">Skip to content</a>
+  <header class="masthead sticky">
+    <div class="wrap masthead-inner">
+      <div class="masthead-left">
+        <a class="brand" href="index.html#working-copy"><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjAgMTIwIiB3aWR0aD0iMTIwIiBoZWlnaHQ9IjEyMCIgZmlsbD0iIzBGMTcyQSI+CiAgPHRpdGxlPk9yZGluYWxpdHkgLSBTaGVhciAtIFRhcGVyPC90aXRsZT4KICA8ZyB0cmFuc2Zvcm09InJvdGF0ZSgtNiA2MCA2MCkiPgogIDxwYXRoIGQ9Ik0yMiA5MkM3IDcyIDEyIDQzIDMwIDI2QzQyIDE1IDU3IDEyIDcwIDE1QzQ1IDIwIDE5IDQzIDI3IDc0QzQ1IDU4IDY0IDM2IDgxIDE4TDEwMSAxM1oiLz4KICA8ZyB0cmFuc2Zvcm09InJvdGF0ZSgxODAgNjAgNjApIj48cGF0aCBkPSJNMjIgOTJDNyA3MiAxMiA0MyAzMCAyNkM0MiAxNSA1NyAxMiA3MCAxNUM0NSAyMCAxOSA0MyAyNyA3NEM0NSA1OCA2NCAzNiA4MSAxOEwxMDEgMTNaIi8+PC9nPgogIDwvZz4KPC9zdmc+Cg==" width="22" height="22" alt="">Ordinality</a>
+        <nav aria-label="Main"><ul><li><a href="HowItWorks.html">How it works</a></li>
+<li><a href="TryIt.html" aria-current="page">Try it</a></li>
+<li><a href="https://github.com/Ordinality-Labs/ordinality/blob/main/docs/index.md">Docs</a></li>
+<li><a href="index.html#working-copy">Workbench</a></li></ul></nav>
       </div>
-      <div class="ord-header-right">
-        <span class="ord-badge-chip ord-badge-chip--desktop">
-          EARLY PREVIEW · APACHE 2.0
-        </span>
-        <a class="ord-btn ord-btn-sm ord-header-action--desktop" href="https://github.com/Ordinality-Labs/ordinality">
-          <span>GitHub</span>
-          <svg class="ord-icon ord-icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-            <path d="M5 11L11 5M6 5h5v5"></path>
-          </svg>
-        </a>
-        <button id="mobile-menu-btn" type="button" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="mobile-menu" class="ord-mobile-btn">
-          <svg class="ord-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
-            <path d="M3 5h14M3 10h14M3 15h14"></path>
-          </svg>
-        </button>
-      </div>
-    </div>
-    <div id="mobile-menu" class="hidden ord-mobile-menu">
-      <nav aria-label="Mobile Navigation">
-        <a href="index.html#working-copy">Home</a>
-        <a href="HowItWorks.html">How It Works</a>
-        <a href="index.html">Unified Shell</a>
-        <a href="index.html#action-log">Action Log Inspector</a>
-        <a href="TryIt.html" aria-current="page">Try It</a>
-      </nav>
-      <div class="ord-mobile-menu-actions">
-        <a class="ord-btn" href="https://github.com/Ordinality-Labs/ordinality">
-          <span>GitHub</span>
-          <svg class="ord-icon ord-icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-            <path d="M5 11L11 5M6 5h5v5"></path>
-          </svg>
-        </a>
-        <a class="ord-btn ord-btn-primary" href="TryIt.html">
-          <span>Try Locally</span>
-          <svg class="ord-icon ord-icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
-            <path d="M3 8h10M9 4l4 4-4 4"></path>
-          </svg>
-        </a>
-      </div>
+      <a class="github" href="https://github.com/Ordinality-Labs/ordinality">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
+          <path d="M12 .7A11.6 11.6 0 0 0 8.33 23.3c.58.1.79-.25.79-.56v-2.15c-3.23.7-3.91-1.37-3.91-1.37-.53-1.34-1.29-1.7-1.29-1.7-1.05-.72.08-.7.08-.7 1.17.08 1.78 1.2 1.78 1.2 1.04 1.78 2.72 1.26 3.39.96.1-.75.4-1.26.74-1.55-2.58-.3-5.29-1.29-5.29-5.74 0-1.27.45-2.31 1.2-3.12-.12-.3-.52-1.48.11-3.08 0 0 .98-.31 3.2 1.19a11 11 0 0 1 5.8 0c2.22-1.5 3.19-1.19 3.19-1.19.64 1.6.24 2.78.12 3.08.75.81 1.2 1.85 1.2 3.12 0 4.46-2.72 5.44-5.31 5.73.42.36.79 1.07.79 2.16v3.16c0 .31.21.67.8.56A11.6 11.6 0 0 0 12 .7Z"/>
+        </svg>
+        GitHub <span aria-hidden="true">&#8599;</span>
+      </a>
     </div>
   </header>
-
-  <main id="main-content" tabindex="-1" class="ord-main">
-    <!-- Hero + Flat Hairline Command Deck -->
-    <section class="ord-hero-section">
-      <div class="ord-container ord-hero-grid">
-        <div class="ord-stack-md">
-          <div>
-            <span class="ord-eyebrow">TRY ORDINALITY · EARLY DEVELOPER PREVIEW · APACHE 2.0</span>
-          </div>
-          <h1 class="ord-h1">
-            Local-first CLI. Install a prebuilt binary or build from source today.
-          </h1>
-          <p class="ord-lead">
-            The <code class="ord-code-accent">ord</code> CLI is free, Apache 2.0 open source, and runs entirely on one computer with no server, daemon, or account required. Download a <code class="ord-code-accent">SHA256SUMS</code>-verified release archive for Linux, macOS, or Windows (<code class="ord-code-accent">x86_64</code> / <code class="ord-code-accent">aarch64</code>), run the GHCR evaluation container, or build from source below.
-          </p>
-          <div class="ord-row-wrap">
-            <a class="ord-btn ord-btn-primary" href="https://github.com/Ordinality-Labs/ordinality">
-              <span>Clone on GitHub</span>
-              <svg class="ord-icon ord-icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
-                <path d="M5 11L11 5M6 5h5v5"></path>
-              </svg>
-            </a>
-            <a class="ord-btn" href="HowItWorks.html">
-              <span>See How It Works</span>
-            </a>
-            <a class="ord-btn" href="index.html">
-              <span>Open Unified Shell</span>
-            </a>
-          </div>
-        </div>
-
-        <div class="ord-deck">
-          <div class="ord-deck-header">
-            <div class="ord-deck-tabs" role="group" aria-label="Quickstart command tabs">
-              <button type="button" data-qs="install" class="qs-tab ord-tab-btn is-active" aria-pressed="true">1. Build &amp; Install</button>
-              <button type="button" data-qs="cli" class="qs-tab ord-tab-btn" aria-pressed="false">2. Local CLI</button>
-              <button type="button" data-qs="git" class="qs-tab ord-tab-btn" aria-pressed="false">3. Sync .git</button>
-              <button type="button" data-qs="proof" class="qs-tab ord-tab-btn" aria-pressed="false">4. Verify Offline</button>
-            </div>
-            <button id="qs-copy-btn" type="button" class="ord-btn ord-btn-sm">
-              <svg class="ord-icon ord-icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-                <rect x="5" y="5" width="8" height="9" rx="1"></rect>
-                <path d="M3 11V3a1 1 0 0 1 1-1h7"></path>
-              </svg>
-              <span>Copy</span>
-            </button>
-          </div>
-          <div id="qs-box" class="ord-deck-body">
-            <div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>git clone https://github.com/Ordinality-Labs/ordinality.git &amp;&amp; cd ordinality</div>
-            <div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</div>
-            <div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>./target/release/ord version --json</div>
-            <div class="ord-cmd-note">
-              <svg class="ord-icon ord-icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
-                <circle cx="8" cy="8" r="6"></circle>
-                <path d="M5.5 8.2l1.7 1.7 3.5-3.6"></path>
-              </svg>
-              <span>Source builds require cmake + gcc/clang (Linux), cmake + Xcode Command Line Tools (macOS), or Visual Studio 2022 Build Tools (Windows) for aws-lc-sys. Early developer preview: download a SHA256SUMS-verified archive (macOS binaries are ad-hoc signed, not Apple Developer notarized), use the GHCR evaluation container, or run scripts/install-ord.sh --bin target/release/ord --alias-only</span>
-            </div>
-          </div>
-          <div id="qs-copy-feedback" class="ord-copy-feedback hidden" role="status" aria-live="polite"></div>
-        </div>
-      </div>
-    </section>
-
-    <div class="ord-container ord-section-body">
-      <!-- Prebuilt & Source Install Reference -->
-      <section class="ord-install-box" aria-label="Install prebuilt binaries or build from source">
-        <div class="ord-row-between">
-          <div class="ord-stack-sm">
-            <span class="ord-mono ord-text-cobalt" style="font-size:var(--text-xs);font-weight:600;">STEP 0 · INSTALL PREBUILT OR BUILD FROM SOURCE</span>
-            <h2 class="ord-h2">Install <code class="ord-code">ord</code> on Linux, macOS, or Windows</h2>
-          </div>
-          <div class="ord-row-wrap">
-            <button id="source-copy-btn" type="button" class="ord-btn ord-btn-sm">
-              <svg class="ord-icon ord-icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-                <rect x="5" y="5" width="8" height="9" rx="1"></rect>
-                <path d="M3 11V3a1 1 0 0 1 1-1h7"></path>
-              </svg>
-              <span>Copy</span>
-            </button>
-            <a class="ord-btn ord-btn-sm" href="https://github.com/Ordinality-Labs/ordinality#install-prebuilt-binaries">Full install docs on GitHub</a>
-          </div>
-        </div>
-        <p class="ord-body-sm">
-          Prebuilt <code class="ord-code">ord-&lt;tag&gt;-&lt;target&gt;</code> archives and <code class="ord-code">SHA256SUMS</code> are published for Linux (<code class="ord-code">x86_64</code>, <code class="ord-code">aarch64</code>), macOS (Apple Silicon <code class="ord-code">aarch64-apple-darwin</code> and Intel <code class="ord-code">x86_64-apple-darwin</code>; ad-hoc signed / unsigned, not Apple Developer notarized, so Gatekeeper may require clearing quarantine or allowing execution in Privacy &amp; Security), and Windows (<code class="ord-code">x86_64</code>, <code class="ord-code">aarch64</code>). Homebrew (<code class="ord-code">brew tap Ordinality-Labs/tap &amp;&amp; brew install ordinality</code>) applies only to numbered stable releases published via <code class="ord-code">.github/workflows/release.yml</code> and is not populated for <code class="ord-code">v0.1.0-preview.N</code> prereleases. You can also build from source with the pinned Rust toolchain in <code class="ord-code">rust-toolchain.toml</code>. Source builds also require <code class="ord-code">cmake</code> and <code class="ord-code">gcc</code> or <code class="ord-code">clang</code> on Linux, <code class="ord-code">cmake</code> and Xcode Command Line Tools on macOS, or Visual Studio 2022 Build Tools (Desktop development with C++) on Windows for <code class="ord-code">aws-lc-sys</code>:
-        </p>
-        <pre id="source-install-pre" class="ord-pre" tabindex="0" role="region" aria-label="Build from source install commands">git clone https://github.com/Ordinality-Labs/ordinality.git
+  <main id="main-content" tabindex="-1"><section class="wrap intro">
+  <div class="micro">macOS, Linux &amp; Windows &middot; Early developer preview</div>
+  <h1>Try <em>Ordinality.</em></h1>
+  <p>Install the <code>0.1.0</code> early developer preview locally, record a signed save in a Git-colocated repo, and verify proofs offline.</p>
+  <div class="actions">
+    <a class="btn" href="#build">Install Preview <span aria-hidden="true">&#8595;</span></a>
+    <a class="btn outline" href="index.html#working-copy">Open Workbench <span aria-hidden="true">&#8599;</span></a>
+  </div>
+</section>
+<section class="wrap narrow panel build" id="build">
+  <div class="micro kicker">01 / Setup</div>
+  <h2>Choose <em>your install path.</em></h2>
+  <p>Default <code>ord</code> is local-first <code>0.1.0</code> early developer preview software with zero hosted network calls and no background daemon. Want a zero-install tour first? Launch the <a href="index.html#working-copy">built-in browser walkthrough</a> or browse the <a href="https://github.com/Ordinality-Labs/ordinality/blob/main/docs/README.md">repository documentation</a>.</p>
+  <div class="setup-controls js-only">
+    <div class="setup-tabs switch js-only" role="tablist" aria-label="Setup path">
+      <button type="button" role="tab" id="tab-prebuilt" aria-selected="true" aria-controls="panel-prebuilt" tabindex="0">Prebuilt &amp; installers</button>
+      <button type="button" role="tab" id="tab-container" aria-selected="false" aria-controls="panel-container" tabindex="-1">Container / 5-minute demo</button>
+      <button type="button" role="tab" id="tab-source" aria-selected="false" aria-controls="panel-source" tabindex="-1">Build from source</button>
+    </div>
+    <div class="system-picker switch js-only" role="group" aria-label="Setup platform">
+      <button type="button" value="macos" aria-pressed="true">macOS</button>
+      <button type="button" value="linux" aria-pressed="false">Linux</button>
+      <button type="button" value="windows" aria-pressed="false">Windows</button>
+    </div>
+  </div>
+  <div class="setup-panel" role="tabpanel" id="panel-prebuilt" aria-labelledby="tab-prebuilt">
+    <div class="snippet" data-system="macos,linux">
+      <div class="row"><span class="micro">Collision-aware installer script &middot; macOS &amp; Linux</span><button type="button" class="copy" aria-label="Copy macOS and Linux installer script commands" hidden>Copy</button></div>
+      <pre><code>git clone https://github.com/Ordinality-Labs/ordinality.git
+cd ordinality
+bash scripts/install-ord.sh --alias-only</code></pre>
+      <p role="status"></p>
+    </div>
+    <div class="snippet" data-system="windows">
+      <div class="row"><span class="micro">Collision-aware installer script &middot; Windows / PowerShell 7</span><button type="button" class="copy" aria-label="Copy Windows installer script commands" hidden>Copy</button></div>
+      <pre><code>git clone https://github.com/Ordinality-Labs/ordinality.git
+Set-Location ordinality
+pwsh scripts/install-ord.ps1 -AliasOnly</code></pre>
+      <p role="status"></p>
+    </div>
+    <h3>Prebuilt <code>v0.1.0-preview.N</code> archives (6 targets)</h3>
+    <p>Tagged <a href="https://github.com/Ordinality-Labs/ordinality/releases">GitHub Releases</a> and <code>v0.1.0-preview.N</code> prereleases publish <code>ord</code>, <code>pqvcs-sign</code>, <code>ord-tui</code>, and <code>ord-mcp</code> archives for all 6 targets alongside the <code>ordinality-vscode</code> <code>.vsix</code> package, covered by <code>SHA256SUMS</code> and GitHub build provenance attestations. Or run the collision-aware installer script above from a repository checkout to install the explicit <code>ordinality</code> alias without shadowing an unrelated <code>ord</code> on <code>PATH</code> (verifies <code>SHA256SUMS</code> and <code>ord version --json</code>; pass <code>--with-mcp</code> / <code>-WithMcp</code> to also install <code>ord-mcp</code>):</p>
+    <ul class="prereq-list">
+      <li><strong>Linux:</strong> <code>x86_64-unknown-linux-gnu</code>, <code>aarch64-unknown-linux-gnu</code> (<code>.tar.gz</code>).</li>
+      <li><strong>macOS:</strong> Apple Silicon <code>aarch64-apple-darwin</code> and Intel <code>x86_64-apple-darwin</code> (<code>.tar.gz</code>; ad-hoc signed / unsigned and not Apple Developer notarized, so Gatekeeper may require clearing quarantine attributes or allowing execution in Privacy &amp; Security).</li>
+      <li><strong>Windows:</strong> <code>x86_64-pc-windows-msvc</code>, <code>aarch64-pc-windows-msvc</code> (<code>.zip</code>).</li>
+    </ul>
+    <div class="snippet" data-system="macos">
+      <div class="row"><span class="micro">Verify downloaded archive checksum &amp; provenance &middot; macOS</span><button type="button" class="copy" aria-label="Copy macOS archive verification commands" hidden>Copy</button></div>
+      <pre><code>TAG="v0.1.0-preview.1"
+TARGET="aarch64-apple-darwin"
+ARCHIVE="ord-${TAG}-${TARGET}.tar.gz"
+grep -F "$ARCHIVE" SHA256SUMS | shasum -a 256 -c -
+gh attestation verify "$ARCHIVE" --repo Ordinality-Labs/ordinality</code></pre>
+      <p role="status"></p>
+    </div>
+    <div class="snippet" data-system="linux">
+      <div class="row"><span class="micro">Verify downloaded archive checksum &amp; provenance &middot; Linux</span><button type="button" class="copy" aria-label="Copy Linux archive verification commands" hidden>Copy</button></div>
+      <pre><code>TAG="v0.1.0-preview.1"
+TARGET="x86_64-unknown-linux-gnu"
+ARCHIVE="ord-${TAG}-${TARGET}.tar.gz"
+sha256sum -c --ignore-missing SHA256SUMS
+gh attestation verify "$ARCHIVE" --repo Ordinality-Labs/ordinality</code></pre>
+      <p role="status"></p>
+    </div>
+    <div class="snippet" data-system="windows">
+      <div class="row"><span class="micro">Verify downloaded archive checksum &amp; provenance &middot; Windows / PowerShell 7</span><button type="button" class="copy" aria-label="Copy Windows archive verification commands" hidden>Copy</button></div>
+      <pre><code>$Tag = "v0.1.0-preview.1"
+$Target = "x86_64-pc-windows-msvc"
+$Archive = "ord-$Tag-$Target.zip"
+(Get-FileHash -Algorithm SHA256 $Archive).Hash.ToLower()
+Select-String -SimpleMatch $Archive SHA256SUMS
+gh attestation verify $Archive --repo Ordinality-Labs/ordinality</code></pre>
+      <p role="status"></p>
+    </div>
+    <p><strong>Homebrew note:</strong> <code>brew tap Ordinality-Labs/tap</code> applies only to numbered stable releases published via <code>.github/workflows/release.yml</code> and is not populated for <code>v0.1.0-preview.N</code> prereleases.</p>
+  </div>
+  <div class="setup-panel" role="tabpanel" id="panel-container" aria-labelledby="tab-container">
+    <h3>GHCR evaluation container &amp; 5-minute demo</h3>
+    <p>Works on <strong>macOS, Linux, and Windows</strong> hosts without installing Rust or native C toolchains locally. Run the published GHCR evaluation container (includes <code>ord</code> and <code>pqvcs-sign</code>), or open <a href="https://github.com/Ordinality-Labs/ordinality/blob/main/.devcontainer/devcontainer.json"><code>.devcontainer/devcontainer.json</code></a> in GitHub Codespaces or VS Code Dev Containers (with <code>/usr/local/bin/ord</code> on <code>PATH</code>).</p>
+    <div class="snippet">
+      <div class="row"><span class="micro">GHCR Container &middot; Non-interactive checks (macOS, Linux &amp; Windows)</span><button type="button" class="copy" aria-label="Copy non-interactive GHCR container commands" hidden>Copy</button></div>
+      <pre><code>docker run --rm ghcr.io/ordinality-labs/ordinality:preview ord version --json
+docker run --rm --network=none ghcr.io/ordinality-labs/ordinality:preview ord-demo</code></pre>
+      <p role="status"></p>
+    </div>
+    <div class="snippet">
+      <div class="row"><span class="micro">GHCR Container &middot; Interactive shell (macOS, Linux &amp; Windows)</span><button type="button" class="copy" aria-label="Copy interactive GHCR container shell command" hidden>Copy</button></div>
+      <pre><code>docker run --rm -it ghcr.io/ordinality-labs/ordinality:preview</code></pre>
+      <p role="status"></p>
+    </div>
+    <p>Optional fallback: build the container image locally from a repository checkout with <code>docker build -t ordinality-eval .</code> (pass <code>--build-arg ORD_OFFLINE_ONLY=true</code> for an offline-only image).</p>
+    <p>From a repository checkout, run the automated five-minute agent-proof demo locally (Linux uses <code>unshare</code> automatically; macOS lacks Linux <code>unshare</code>, so run the GHCR Docker <code>ord-demo</code> container above or supply a network-isolated runner via <code>--offline-runner</code> / <code>ORD_M5_OFFLINE_RUNNER</code>):</p>
+    <div class="snippet" data-system="linux">
+      <div class="row"><span class="micro">5-minute demo &middot; Linux / Bash</span><button type="button" class="copy" aria-label="Copy Linux five-minute demo command" hidden>Copy</button></div>
+      <pre><code>git clone https://github.com/Ordinality-Labs/ordinality.git
+cd ordinality
+bash scripts/m5-demo-contract.sh</code></pre>
+      <p role="status"></p>
+    </div>
+    <div class="snippet" data-system="macos">
+      <div class="row"><span class="micro">5-minute demo &middot; macOS (Docker <code>ord-demo</code> or <code>--offline-runner</code>)</span><button type="button" class="copy" aria-label="Copy macOS five-minute demo command" hidden>Copy</button></div>
+      <pre><code>docker run --rm --network=none ghcr.io/ordinality-labs/ordinality:preview ord-demo
+# Or from a checkout with an isolated runner command:
+# git clone https://github.com/Ordinality-Labs/ordinality.git &amp;&amp; cd ordinality
+# bash scripts/m5-demo-contract.sh --offline-runner "&lt;isolated-runner-cmd&gt;"</code></pre>
+      <p role="status"></p>
+    </div>
+    <div class="snippet" data-system="windows">
+      <div class="row"><span class="micro">5-minute demo &middot; Windows / PowerShell 7</span><button type="button" class="copy" aria-label="Copy Windows five-minute demo command" hidden>Copy</button></div>
+      <pre><code>git clone https://github.com/Ordinality-Labs/ordinality.git
+Set-Location ordinality
+pwsh scripts/m5-demo-contract.ps1</code></pre>
+      <p role="status"></p>
+    </div>
+  </div>
+  <div class="setup-panel" role="tabpanel" id="panel-source" aria-labelledby="tab-source">
+    <h3>Build natively from source</h3>
+    <p>Native build prerequisites required by <code>aws-lc-sys</code> before compiling <code>ord</code> and <code>pqvcs-sign</code>:</p>
+    <ul class="prereq-list">
+      <li><strong>All platforms:</strong> Git 2.34+, Python 3, and <a href="https://rustup.rs/">rustup</a> (installs the pinned Rust <code>1.100.1</code> toolchain from <code>rust-toolchain.toml</code>).</li>
+      <li><strong>Linux:</strong> <code>cmake</code> and a C compiler (<code>gcc</code> or <code>clang</code>) required by <code>aws-lc-sys</code>.</li>
+      <li><strong>macOS:</strong> <code>cmake</code> and Xcode Command Line Tools required by <code>aws-lc-sys</code>.</li>
+      <li><strong>Windows:</strong> Visual Studio 2022 Build Tools with <strong>Desktop development with C++</strong>.</li>
+    </ul>
+    <div class="snippet">
+      <div class="row"><span class="micro">Clone and build from the repository root</span><button class="copy" id="copy" aria-label="Copy build commands" hidden>Copy</button></div>
+      <pre><code id="build-command">git clone https://github.com/Ordinality-Labs/ordinality.git
 cd ordinality
 rustup toolchain install
-cargo build --locked --release -p pqvcs-cli -p pqvcs-sign
-# Optional collision-aware alias on Linux/macOS (Windows: pwsh scripts/install-ord.ps1 -Bin target\release\ord.exe -AliasOnly):
-scripts/install-ord.sh --bin target/release/ord --alias-only &amp;&amp; ordinality version --json</pre>
-        <div id="source-copy-feedback" class="ord-copy-feedback hidden" role="status" aria-live="polite"></div>
-      </section>
-
-      <!-- Three Capability Cards -->
-      <section class="ord-grid-3" aria-label="Core CLI capabilities">
-        <article class="ord-card ord-card--accent">
-          <div class="ord-stack-md">
-            <div class="ord-row-between ord-mono" style="font-size:var(--text-xs);">
-              <span class="ord-badge-chip ord-text-cobalt">LOCAL CLI</span>
-              <span class="ord-text-secondary">FREE · APACHE 2.0</span>
-            </div>
-            <h2 class="ord-h3">Ordinality CLI (ord)</h2>
-            <div class="ord-card-divider">
-              <div class="ord-h2">Local-First</div>
-              <p class="ord-mono ord-text-muted" style="font-size:var(--text-xs);margin:4px 0 0;">No account or daemon required</p>
-            </div>
-            <ul class="ord-list">
-              <li>
-                <svg class="ord-icon ord-text-secondary" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M5.5 8.2l1.7 1.7 3.5-3.6"></path></svg>
-                <span>Core workflow: <code class="ord-code">ord init</code>, <code class="ord-code">ord status</code>, <code class="ord-code">ord save</code></span>
-              </li>
-              <li>
-                <svg class="ord-icon ord-text-secondary" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M5.5 8.2l1.7 1.7 3.5-3.6"></path></svg>
-                <span>Run AI tools with <code class="ord-code">ord agent -- &lt;command&gt;</code> and roll back one agent run's file changes with <code class="ord-code">ord undo --run &lt;prefix&gt;</code></span>
-              </li>
-              <li>
-                <svg class="ord-icon ord-text-secondary" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M5.5 8.2l1.7 1.7 3.5-3.6"></path></svg>
-                <span>Inspect history with <code class="ord-code">ord log</code> &amp; <code class="ord-code">ord who</code></span>
-              </li>
-              <li>
-                <svg class="ord-icon ord-text-secondary" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M5.5 8.2l1.7 1.7 3.5-3.6"></path></svg>
-                <span>Automatic local post-quantum signing</span>
-              </li>
-            </ul>
-          </div>
-          <a class="ord-btn ord-btn-primary ord-btn-block" href="HowItWorks.html">See How It Works</a>
-        </article>
-
-        <article class="ord-card">
-          <div class="ord-stack-md">
-            <div class="ord-row-between ord-mono" style="font-size:var(--text-xs);">
-              <span class="ord-badge-chip">GIT BRIDGE</span>
-              <span class="ord-text-cobalt">INCLUDED · LOCAL</span>
-            </div>
-            <h2 class="ord-h3">Colocated .git Sync</h2>
-            <div class="ord-card-divider">
-              <div class="ord-h2">Drop-In Bridge</div>
-              <p class="ord-mono ord-text-muted" style="font-size:var(--text-xs);margin:4px 0 0;">Works alongside existing .git folders</p>
-            </div>
-            <ul class="ord-list">
-              <li>
-                <svg class="ord-icon ord-text-cobalt" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M5.5 8.2l1.7 1.7 3.5-3.6"></path></svg>
-                <span>Initialize alongside Git with <code class="ord-code">ord init</code> or <code class="ord-code">ord git colocate</code></span>
-              </li>
-              <li>
-                <svg class="ord-icon ord-text-cobalt" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M5.5 8.2l1.7 1.7 3.5-3.6"></path></svg>
-                <span>Sync refs and commits via <code class="ord-code">ord git sync</code></span>
-              </li>
-              <li>
-                <svg class="ord-icon ord-text-cobalt" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M5.5 8.2l1.7 1.7 3.5-3.6"></path></svg>
-                <span>Keep using Git remotes and tooling normally</span>
-              </li>
-              <li>
-                <svg class="ord-icon ord-text-cobalt" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M5.5 8.2l1.7 1.7 3.5-3.6"></path></svg>
-                <span>Signed bridge records tie Git commits to runs</span>
-              </li>
-            </ul>
-          </div>
-          <a class="ord-btn ord-btn-block" href="index.html#git-bridge">Inspect Git Bridge Prototype</a>
-        </article>
-
-        <article class="ord-card">
-          <div class="ord-stack-md">
-            <div class="ord-row-between ord-mono" style="font-size:var(--text-xs);">
-              <span class="ord-badge-chip">PROOFS</span>
-              <span class="ord-text-secondary">OFFLINE · PREVIEW</span>
-            </div>
-            <h2 class="ord-h3">Portable Proof Bundles</h2>
-            <div class="ord-card-divider">
-              <div class="ord-h2">Draft Format</div>
-              <p class="ord-mono ord-text-muted" style="font-size:var(--text-xs);margin:4px 0 0;">Early developer preview · Offline checks</p>
-            </div>
-            <ul class="ord-list">
-              <li>
-                <svg class="ord-icon ord-text-secondary" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M5.5 8.2l1.7 1.7 3.5-3.6"></path></svg>
-                <span>Create bundles with <code class="ord-code">ord proof create -m "checkpoint" --output bundle.ocp</code></span>
-              </li>
-              <li>
-                <svg class="ord-icon ord-text-secondary" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M5.5 8.2l1.7 1.7 3.5-3.6"></path></svg>
-                <span>Verify offline with <code class="ord-code">ord proof verify --trust-anchors .ord/signers bundle.ocp</code></span>
-              </li>
-              <li>
-                <svg class="ord-icon ord-text-secondary" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M5.5 8.2l1.7 1.7 3.5-3.6"></path></svg>
-                <span>Inspect claims with <code class="ord-code">ord proof show bundle.ocp</code></span>
-              </li>
-              <li>
-                <svg class="ord-icon ord-text-muted" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M8 7v4M8 5.2v.1"></path></svg>
-                <span>Draft file formats are not yet frozen</span>
-              </li>
-            </ul>
-          </div>
-          <a class="ord-btn ord-btn-block" href="index.html#offline-proofs">Inspect Offline Proofs</a>
-        </article>
-      </section>
-
-      <!-- FAQ -->
-      <section class="ord-section-divider ord-stack-md">
-        <h2 class="ord-h2">Frequently Asked Questions</h2>
-        <div class="ord-stack-sm">
-          <div class="accordion-item ord-accordion-item">
-            <button class="accordion-trigger ord-accordion-trigger" type="button" aria-expanded="true" aria-controls="faq-panel-1">
-              <span>Does Ordinality require a server or cloud account?</span>
-              <svg class="ord-icon accordion-icon ord-text-muted" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
-                <path d="M4 10l4-4 4 4"></path>
-              </svg>
-            </button>
-            <div id="faq-panel-1" class="accordion-content ord-accordion-content">
-              No. Ordinality is a local-first early developer preview licensed under Apache 2.0, with no server, background daemon, or account required.
-            </div>
-          </div>
-          <div class="accordion-item ord-accordion-item">
-            <button class="accordion-trigger ord-accordion-trigger" type="button" aria-expanded="false" aria-controls="faq-panel-2">
-              <span>Do I need special hardware or manual key files?</span>
-              <svg class="ord-icon accordion-icon ord-text-muted" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
-                <path d="M4 6l4 4 4-4"></path>
-              </svg>
-            </button>
-            <div id="faq-panel-2" class="accordion-content hidden ord-accordion-content">
-              No—<code>ord</code> device keys run locally on a standard laptop with automatic software keys protected by filesystem permissions and disk encryption, with no special hardware required (standalone <code>pqvcs-sign</code> optionally supports PKCS#11 modules via <code>PQVCS_PKCS11_HELPER</code> or source builds with <code>--features pkcs11</code>).
-            </div>
-          </div>
-        </div>
-      </section>
+cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
+      <p role="status" id="copy-note"></p>
     </div>
-  </main>
-
-  <footer class="ord-footer" data-prototype-disclosure="static-preview">
-    <div class="ord-container ord-footer-inner">
-      <div class="ord-row-wrap">
-        <span class="ord-brand-wordmark" style="font-size:18px;">
-          <span class="sr-only">Ordinality</span>
-          <svg aria-hidden="true" width="15" height="18" viewBox="0 0 56 68" fill="none" style="transform:translateY(2px);margin-right:-0.5px;">
-            <path fill="#2151DA" fill-rule="evenodd" clip-rule="evenodd" d="M28 7C16 7 6.5 19 6.5 34C6.5 49 16 61 28 61C40 61 49.5 49 49.5 34C49.5 19 40 7 28 7ZM28 13C19.8 13 13.5 22.4 13.5 34C13.5 45.6 19.8 55 28 55C36.2 55 42.5 45.6 42.5 34C42.5 22.4 36.2 13 28 13Z"></path>
-            <line stroke="#2151DA" x1="6.5" y1="59" x2="49.5" y2="9" stroke-width="5.5" stroke-linecap="round"></line>
-          </svg>
-          <span aria-hidden="true">rdinality</span>
-        </span>
-        <span class="ord-preview-pill">Static Prototype</span>
-        <span class="ord-body-sm">Interactive browser walkthrough using simulated local fixtures — no live backend, daemon, or server is connected. Apache 2.0 Open Source · Early Developer Preview.</span>
+    <p>Start each example below from the repository root (or set <code>ORD=ordinality</code> if installed via the collision-aware installer scripts or a prebuilt archive). You can also run <code>bash scripts/m5-demo-contract.sh</code> (Linux), pass <code>--offline-runner</code> / <code>ORD_M5_OFFLINE_RUNNER</code> or use the GHCR Docker <code>ord-demo</code> container (macOS), or run <code>pwsh scripts/m5-demo-contract.ps1</code> (Windows) from the repository root.</p>
+  </div>
+</section>
+<section class="paper" id="quickstart">
+  <div class="wrap chapter split lab">
+    <div>
+      <div class="micro kicker">02 / Quickstart</div>
+      <h2>Your first <em>signed change.</em></h2>
+      <p>Run the script in a terminal. It creates a temporary Git repository, initializes Git-colocated Ordinality with <code>ord init</code>, saves a file, verifies the signed history, and inspects the Git commit mapping.</p>
+      <figure class="reference-example">
+        <b>git init &rarr; ord init (Git-colocated) &rarr; Signed save &rarr; Verify</b>
+        <figcaption>Git colocation is active by default when you run <code>ord init</code> inside a Git repository. Need Ordinality without Git? Pass <code>ord init --no-git</code> for a standalone repository.</figcaption>
+      </figure>
+    </div>
+    <div>
+      <div class="system-picker switch js-only" role="group" aria-label="Quickstart platform">
+        <button value="macos" aria-pressed="true">macOS</button>
+        <button value="linux" aria-pressed="false">Linux</button>
+        <button value="windows" aria-pressed="false">Windows</button>
       </div>
-      <nav aria-label="Footer Navigation" class="ord-footer-nav">
-        <a href="index.html#working-copy">Home</a>
-        <a href="HowItWorks.html">How It Works</a>
-        <a href="index.html">Unified Shell</a>
-        <a href="index.html#action-log">Action Log</a>
-        <a href="TryIt.html">Try It</a>
-        <a href="https://github.com/Ordinality-Labs/ordinality">GitHub</a>
-      </nav>
+      <div class="panel snippet" data-system="macos">
+        <div class="row"><span class="micro">macOS / Zsh &amp; Bash</span><button type="button" class="copy" aria-label="Copy macOS quickstart" hidden>Copy</button></div>
+        <pre><code>(
+  set -eu
+  ORD="${ORD:-$([ -x "$PWD/target/release/ord" ] &amp;&amp; printf '%s' "$PWD/target/release/ord" || command -v ordinality || command -v ord)}"
+  DEMO="$(mktemp -d "${TMPDIR:-/tmp}/ord-preview.XXXXXX")"
+  trap 'rm -rf "$DEMO"' EXIT
+  echo "$DEMO"
+  export ORD_KEY_DIR="$DEMO/ord-keys"
+  mkdir "$DEMO/repo"
+  cd "$DEMO/repo"
+  git init
+  "$ORD" init
+  printf 'first draft\n' &gt; notes.txt
+  "$ORD" status
+  "$ORD" save -m 'first signed change'
+  "$ORD" verify
+  "$ORD" git mapping --json
+)</code></pre>
+        <p role="status"></p>
+      </div>
+      <div class="panel snippet" data-system="linux">
+        <div class="row"><span class="micro">Linux / Bash</span><button type="button" class="copy" aria-label="Copy Linux quickstart" hidden>Copy</button></div>
+        <pre><code>(
+  set -eu
+  ORD="${ORD:-$([ -x "$PWD/target/release/ord" ] &amp;&amp; printf '%s' "$PWD/target/release/ord" || command -v ordinality || command -v ord)}"
+  DEMO="$(mktemp -d)"
+  trap 'rm -rf "$DEMO"' EXIT
+  echo "$DEMO"
+  export ORD_KEY_DIR="$DEMO/ord-keys"
+  mkdir "$DEMO/repo"
+  cd "$DEMO/repo"
+  git init
+  "$ORD" init
+  printf 'first draft\n' &gt; notes.txt
+  "$ORD" status
+  "$ORD" save -m 'first signed change'
+  "$ORD" verify
+  "$ORD" git mapping --json
+)</code></pre>
+        <p role="status"></p>
+      </div>
+      <div class="panel snippet" data-system="windows">
+        <div class="row"><span class="micro">Windows / PowerShell 7</span><button type="button" class="copy" aria-label="Copy Windows quickstart" hidden>Copy</button></div>
+        <pre><code>&amp; {
+  $ErrorActionPreference = 'Stop'
+  $Ord = if ($env:ORD) { $env:ORD } elseif (Test-Path 'target\release\ord.exe') { (Resolve-Path 'target\release\ord.exe').Path } elseif (Get-Command ordinality -ErrorAction SilentlyContinue) { (Get-Command ordinality).Source } else { (Get-Command ord).Source }
+  $Demo = Join-Path $env:TEMP ("ord-preview-" + [guid]::NewGuid())
+  Write-Output $Demo
+  New-Item -ItemType Directory -Path "$Demo\repo" | Out-Null
+  $Prior = $env:ORD_KEY_DIR
+  Push-Location -LiteralPath "$Demo\repo"
+  try {
+    $env:ORD_KEY_DIR = "$Demo\ord-keys"
+    git init
+    &amp; $Ord init
+    Set-Content notes.txt 'first draft'
+    &amp; $Ord status
+    &amp; $Ord save -m 'first signed change'
+    &amp; $Ord verify
+    &amp; $Ord git mapping --json
+  } finally {
+    Pop-Location
+    $env:ORD_KEY_DIR = $Prior
+    Remove-Item -LiteralPath $Demo -Recurse -Force -ErrorAction SilentlyContinue
+  }
+}</code></pre>
+        <p role="status"></p>
+      </div>
+    </div>
+  </div>
+</section>
+<section id="verify" class="paper">
+  <div class="wrap chapter split ruled lab">
+    <div>
+      <div class="micro kicker">03 / Review a change</div>
+      <h2>Check a <em>proof.</em></h2>
+      <p>Imagine a teammate sends you a proof bundle called <code>change.ocp</code> along with their public signer directory. You want to check the signed record offline before reviewing the code.</p>
+      <p>This script creates a temporary repository, produces a signed proof bundle, copies <code>change.ocp</code> and the public <code>.ord/signers</code> directory into a clean folder, and verifies the proof offline against those trust anchors.</p>
+      <figure class="reference-example">
+        <code>"accepted": true &nbsp; "code": "OK"</code>
+        <figcaption>Look for these two fields. They mean the signed evidence checked out against the copied public signer keys. You still review the code itself.</figcaption>
+      </figure>
+    </div>
+    <div>
+      <div class="system-picker switch js-only" role="group" aria-label="Proof verification platform">
+        <button value="macos" aria-pressed="true">macOS</button>
+        <button value="linux" aria-pressed="false">Linux</button>
+        <button value="windows" aria-pressed="false">Windows</button>
+      </div>
+      <div class="panel snippet" data-system="macos">
+        <div class="row"><span class="micro">macOS / Zsh &amp; Bash</span><button type="button" class="copy" aria-label="Copy macOS proof check" hidden>Copy</button></div>
+        <pre><code>(
+  set -eu
+  ORD="${ORD:-$([ -x "$PWD/target/release/ord" ] &amp;&amp; printf '%s' "$PWD/target/release/ord" || command -v ordinality || command -v ord)}"
+  CHECK="$(mktemp -d "${TMPDIR:-/tmp}/ord-check.XXXXXX")"
+  trap 'rm -rf "$CHECK"' EXIT
+  echo "$CHECK"
+  export ORD_KEY_DIR="$CHECK/ord-keys"
+  mkdir "$CHECK/repo" "$CHECK/verify"
+  cd "$CHECK/repo"
+  "$ORD" init --no-git
+  printf 'signed change\n' &gt; notes.txt
+  "$ORD" proof create -m 'signed change' --output change.ocp
+  cp change.ocp "$CHECK/verify/change.ocp"
+  cp -R .ord/signers "$CHECK/verify/signers"
+  cd "$CHECK/verify"
+  "$ORD" proof verify change.ocp --trust-anchors signers --json
+)</code></pre>
+        <p role="status"></p>
+      </div>
+      <div class="panel snippet" data-system="linux">
+        <div class="row"><span class="micro">Linux / Bash</span><button type="button" class="copy" aria-label="Copy Linux proof check" hidden>Copy</button></div>
+        <pre><code>(
+  set -eu
+  ORD="${ORD:-$([ -x "$PWD/target/release/ord" ] &amp;&amp; printf '%s' "$PWD/target/release/ord" || command -v ordinality || command -v ord)}"
+  CHECK="$(mktemp -d)"
+  trap 'rm -rf "$CHECK"' EXIT
+  echo "$CHECK"
+  export ORD_KEY_DIR="$CHECK/ord-keys"
+  mkdir "$CHECK/repo" "$CHECK/verify"
+  cd "$CHECK/repo"
+  "$ORD" init --no-git
+  printf 'signed change\n' &gt; notes.txt
+  "$ORD" proof create -m 'signed change' --output change.ocp
+  cp change.ocp "$CHECK/verify/change.ocp"
+  cp -R .ord/signers "$CHECK/verify/signers"
+  cd "$CHECK/verify"
+  "$ORD" proof verify change.ocp --trust-anchors signers --json
+)</code></pre>
+        <p role="status"></p>
+      </div>
+      <div class="panel snippet" data-system="windows">
+        <div class="row"><span class="micro">Windows / PowerShell 7</span><button type="button" class="copy" aria-label="Copy Windows proof check" hidden>Copy</button></div>
+        <pre><code>&amp; {
+  $ErrorActionPreference = 'Stop'
+  $Ord = if ($env:ORD) { $env:ORD } elseif (Test-Path 'target\release\ord.exe') { (Resolve-Path 'target\release\ord.exe').Path } elseif (Get-Command ordinality -ErrorAction SilentlyContinue) { (Get-Command ordinality).Source } else { (Get-Command ord).Source }
+  $Check = Join-Path $env:TEMP ("ord-check-" + [guid]::NewGuid())
+  Write-Output $Check
+  New-Item -ItemType Directory -Path "$Check\repo", "$Check\verify" | Out-Null
+  $Prior = $env:ORD_KEY_DIR
+  Push-Location -LiteralPath "$Check\repo"
+  try {
+    $env:ORD_KEY_DIR = "$Check\ord-keys"
+    &amp; $Ord init --no-git
+    Set-Content notes.txt 'signed change'
+    &amp; $Ord proof create -m 'signed change' --output change.ocp
+    Copy-Item 'change.ocp' "$Check\verify\change.ocp"
+    Copy-Item -Recurse '.ord\signers' "$Check\verify\signers"
+    Set-Location -LiteralPath "$Check\verify"
+    &amp; $Ord proof verify change.ocp --trust-anchors signers --json
+  } finally {
+    Pop-Location
+    $env:ORD_KEY_DIR = $Prior
+    Remove-Item -LiteralPath $Check -Recurse -Force -ErrorAction SilentlyContinue
+  }
+}</code></pre>
+        <p role="status"></p>
+      </div>
+    </div>
+  </div>
+</section>
+<section class="wrap narrow chapter" id="commands">
+  <div class="micro kicker">04 / Interactive CLI sandbox</div>
+  <h2>Run <em>ord</em> in your browser.</h2>
+  <p>Select any command family to simulate local fixture output, inspect working-copy diffs and <code>ordinality.cli.v1</code> JSON envelopes, jump into the matching <a href="index.html#working-copy">Workbench</a> view, or browse the full <a href="https://github.com/Ordinality-Labs/ordinality/blob/main/docs/reference/cli-commands.md">CLI documentation</a>.</p>
+  <div class="panel explorer" id="try-sandbox">
+    <div class="families js-only" role="group" aria-label="Command family">
+      <button type="button" aria-pressed="true" data-wb-href="index.html#working-copy" data-wb-label="Open Working Copy in Workbench">History</button>
+      <button type="button" data-wb-href="index.html#action-log" data-wb-label="Open Action Log in Workbench">Agents</button>
+      <button type="button" data-wb-href="index.html#offline-proofs" data-wb-label="Open Offline Proofs in Workbench">Proofs</button>
+      <button type="button" data-wb-href="index.html#git-bridge" data-wb-label="Open Git Bridge in Workbench">Setup</button>
+    </div>
+    <div class="commands js-only" role="group" aria-label="CLI examples">
+      <div>
+        <button type="button" data-cmd="init" data-example="ord init" data-note="Start a Git-colocated Ordinality repository beside .git. Pass --no-git for a standalone repository without Git.">init</button>
+        <button type="button" data-cmd="status" data-example="ord status" data-note="See how the working copy differs from the last saved change.">status</button>
+        <button type="button" data-cmd="save" data-example="ord save -m &quot;Add CSV export&quot;" data-note="Save your export feature with a description you can find later.">save</button>
+        <button type="button" data-cmd="restore" data-example="ord restore --help" data-note="Review the options for restoring files from a revision before you change the working copy.">restore</button>
+        <button type="button" data-cmd="log" data-example="ord log" data-note="Read the revision history. Add --ops to see the individual recorded operations.">log</button>
+        <button type="button" data-cmd="who" data-example="ord who charts/Sales.tsx" data-note="See who signed each revision of the sales chart.">who</button>
+        <button type="button" data-cmd="verify" data-example="ord verify" data-note="Check signed repository history on this machine, without a server.">verify</button>
+      </div>
+      <div>
+        <button type="button" data-cmd="agent" data-example="ord agent --name agent --scope &quot;charts/**&quot; -- ./update-chart" data-note="Run your coding agent under path-scoped guardrails. Ordinality records its work under this run and refuses out-of-scope edits.">agent</button>
+        <button type="button" data-cmd="agent-list" data-example="ord agent list" data-note="Find recorded runs and their IDs. Choose a unique run ID prefix for inspection or undo.">agent list</button>
+        <button type="button" data-cmd="agent-show" data-example="ord agent show 8f2a" data-note="Inspect one run and the paths it changed. Substitute your actual run ID prefix for 8f2a.">agent show</button>
+        <button type="button" data-cmd="undo" data-example="ord undo --run 8f2a --dry-run" data-note="Preview a selective undo without writing. Remove --dry-run and confirm to apply the plan.">undo</button>
+        <button type="button" data-cmd="resolve" data-example="ord resolve --list" data-note="List conflicted paths and their sides before choosing a version or resolving the conflict manually.">resolve</button>
+      </div>
+      <div>
+        <button type="button" data-cmd="proof-verify" data-example="ord proof verify change.ocp --trust-anchors signers --json" data-note="Check the signatures and permissions in a proof against copied public signer keys.">proof verify</button>
+        <button type="button" data-cmd="proof-warrant" data-example="ord proof warrant --help" data-note="From outside the active agent run, use the delegating device to authorize it. Pass --run with an unambiguous hex prefix (or --latest) and an --output path.">proof warrant</button>
+        <button type="button" data-cmd="proof-create" data-example="ord proof create --warrant allowed.acw --json" data-note="Inside the matching agent run, submit the change with its device-signed warrant. An accepted change produces a proof bundle.">proof create</button>
+        <button type="button" data-cmd="proof-show" data-example="ord proof show change.ocp" data-note="See what the proof contains. Use proof verify to check the evidence.">proof show</button>
+        <button type="button" data-cmd="proof-protect" data-example="ord proof protect --help" data-note="Review the local evidence and options required to compose a protected proof.">proof protect</button>
+      </div>
+      <div>
+        <button type="button" data-cmd="init-no-git" data-example="ord init --no-git" data-note="Standalone option: start an Ordinality repository without Git colocation.">init --no-git</button>
+        <button type="button" data-cmd="config" data-example="ord config list" data-note="Read the configuration keys and values for this repository.">config</button>
+        <button type="button" data-cmd="version" data-example="ord version --json" data-note="Identify the executable. Check that the product field says Ordinality.">version</button>
+        <button type="button" data-cmd="git-colocate" data-example="ord git colocate" data-note="Connect an existing standalone Ordinality repository to Git.">git colocate</button>
+        <button type="button" data-cmd="git-sync" data-example="ord git sync" data-note="Import and export changes between Ordinality and Git on your computer.">git sync</button>
+        <button type="button" data-cmd="git-mapping" data-example="ord git mapping --json" data-note="Inspect the recorded mapping between Git commits and signed revisions.">git mapping</button>
+      </div>
+    </div>
+    <div class="example" aria-live="polite" aria-atomic="true">
+      <div class="example-bar">
+        <code id="example">ord init</code>
+        <div class="example-bar-actions">
+          <button type="button" class="copy" data-copy-target="example" data-copy-status="example-copy-status" aria-label="Copy example command" hidden>Copy</button>
+          <button type="button" class="sandbox-btn primary run-cmd-btn" id="run-cmd-btn">Run command</button>
+          <a class="sandbox-open-link" id="family-workbench-link" href="index.html#working-copy">Open Working Copy in Workbench <span aria-hidden="true">&#8599;</span></a>
+        </div>
+      </div>
+      <p class="copy-status" role="status" id="example-copy-status"></p>
+      <p id="note">Start a Git-colocated Ordinality repository beside .git. Pass --no-git for a standalone repository without Git.</p>
+      <div class="try-sandbox-output" id="try-sandbox-output">
+        <div class="try-output-pane">
+          <div class="try-output-head">
+            <span class="micro">Working-copy status &amp; diff</span>
+            <div class="try-output-actions">
+              <span class="try-status-pill" id="cmd-status-pill">clean · Git-colocated</span>
+              <button type="button" class="copy" data-copy-target="cmd-diff-output" aria-label="Copy working-copy status and diff output" hidden>Copy</button>
+            </div>
+          </div>
+          <pre><code id="cmd-diff-output">Initialized Git-colocated repository in .ord/ beside .git/
+Working copy: clean (0 modified, 0 conflicted)
+HEAD: rev_4091 (composite ML-DSA-87 + ECDSA P-384)</code></pre>
+          <p class="copy-status" role="status"></p>
+        </div>
+        <div class="try-output-pane">
+          <div class="try-output-head">
+            <span class="micro">ordinality.cli.v1 JSON output</span>
+            <div class="try-output-actions">
+              <span class="try-status-pill is-ok" id="cmd-json-pill">ok: true</span>
+              <button type="button" class="copy" data-copy-target="cmd-json-output" aria-label="Copy JSON output" hidden>Copy</button>
+            </div>
+          </div>
+          <pre><code id="cmd-json-output">{
+  "schema": "ordinality.cli.v1",
+  "command": "init",
+  "ok": true,
+  "data": {
+    "repo_root": ".ord",
+    "colocated_git": true,
+    "signature_profile": "composite-mldsa87-p384"
+  }
+}</code></pre>
+          <p class="copy-status" role="status"></p>
+        </div>
+      </div>
+      <div class="try-sandbox-foot">
+        <span>Simulated against local static fixtures (no server or daemon).</span>
+        <a class="sandbox-open-link" href="index.html#working-copy">Open full CLI drawer in Workbench <span aria-hidden="true">&#8599;</span></a>
+      </div>
+    </div>
+    <noscript><p>Read the <a href="https://github.com/Ordinality-Labs/ordinality/blob/main/docs/index.md">command guides</a>, browse the <a href="https://github.com/Ordinality-Labs/ordinality/blob/main/docs/README.md">repository documentation</a>, or open the <a href="index.html#working-copy">interactive Workbench</a> for examples without JavaScript.</p></noscript>
+  </div>
+</section>
+</main>
+  <footer class="wrap" data-prototype-disclosure="static-preview">
+    <div class="row fine">
+      <span>Ordinality &middot; Static prototype backed by simulated local fixtures</span>
+      <a href="https://ordinality.dev/pricing/">Pricing</a>
+      <a href="https://ordinality.dev/portal/">License portal</a>
+      <a href="https://github.com/Ordinality-Labs/ordinality#important-limitations">Project status</a>
+      <a href="https://github.com/Ordinality-Labs/ordinality/blob/main/LICENSE">Apache 2.0</a>
+      <a href="https://github.com/Ordinality-Labs/ordinality/blob/main/SECURITY.md">Security</a>
     </div>
   </footer>
-
-  <script src="./live-announcer.js"></script>
-  <script src="./aria-state.js"></script>
   <script>
-    var ariaState = window.OrdAriaState;
-    if (ariaState && typeof ariaState.bindStickyMobileMenu === 'function') {
-      ariaState.bindStickyMobileMenu({
-        trigger: document.getElementById('mobile-menu-btn'),
-        panel: document.getElementById('mobile-menu'),
-        header: document.querySelector('.ord-header')
-      });
-    }
-
-    var checkIconSvg = '<svg class="ord-icon ord-icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle><path d="M5.5 8.2l1.7 1.7 3.5-3.6"></path></svg>';
-    var qsData = {
-      install: '<div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>git clone https://github.com/Ordinality-Labs/ordinality.git &amp;&amp; cd ordinality</div><div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</div><div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>./target/release/ord version --json</div><div class="ord-cmd-note">' + checkIconSvg + '<span>Source builds require cmake + gcc/clang (Linux), cmake + Xcode Command Line Tools (macOS), or Visual Studio 2022 Build Tools (Windows) for aws-lc-sys. Early developer preview: download a SHA256SUMS-verified archive (macOS binaries are ad-hoc signed, not Apple Developer notarized), use the GHCR evaluation container, or run scripts/install-ord.sh --bin target/release/ord --alias-only</span></div>',
-      cli: '<div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>ord init</div><div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>ord agent --name coder -- sh -c \'printf "hello\\n" &gt; NOTES.md &amp;&amp; ord save -m "add notes"\'</div><div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>ord agent list &amp;&amp; ord undo --run &lt;run-prefix&gt; --dry-run</div><div class="ord-cmd-note">' + checkIconSvg + '<span>Auto-snapshots, delegated agent tracking &amp; local signing active</span></div>',
-      git: '<div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>ord init</div><div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>ord git sync &amp;&amp; ord status</div><div class="ord-cmd-note">' + checkIconSvg + '<span>Existing .git folder untouched and synced with .ord</span></div>',
-      proof: '<div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>ord init</div><div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>printf "checkpoint\\n" &gt; NOTES.md &amp;&amp; ord proof create -m "checkpoint" --output bundle.ocp</div><div class="ord-cmd-line"><span class="ord-cmd-prompt">$</span>ord proof verify --trust-anchors .ord/signers bundle.ocp</div><div class="ord-cmd-note">' + checkIconSvg + '<span>Offline verification complete (0 network calls)</span></div>'
-    };
-    var qsRaw = {
-      install: 'git clone https://github.com/Ordinality-Labs/ordinality.git && cd ordinality\ncargo build --locked --release -p pqvcs-cli -p pqvcs-sign\n./target/release/ord version --json',
-      cli: 'ord init\nord agent --name coder -- sh -c \'printf "hello\\n" > NOTES.md && ord save -m "add notes"\'\nord agent list && ord undo --run <run-prefix> --dry-run',
-      git: 'ord init\nord git sync && ord status',
-      proof: 'ord init\nprintf "checkpoint\\n" > NOTES.md && ord proof create -m "checkpoint" --output bundle.ocp\nord proof verify --trust-anchors .ord/signers bundle.ocp'
-    };
-
-    var activeQs = 'install';
-    var qsTabs = document.querySelectorAll('.qs-tab');
-    qsTabs.forEach(function (t) {
-      t.addEventListener('click', function () {
-        activeQs = t.getAttribute('data-qs');
-        if (ariaState) {
-          ariaState.syncPressedGroup(qsTabs, t, { activeClass: 'is-active' });
-        } else {
-          qsTabs.forEach(function (b) {
-            b.classList.toggle('is-active', b === t);
-            b.setAttribute('aria-pressed', b === t ? 'true' : 'false');
-          });
-        }
-        document.getElementById('qs-box').innerHTML = qsData[activeQs];
-      });
-    });
-
-    function fallbackCopyText(text) {
-      if (typeof document.execCommand !== 'function') {
-        return false;
-      }
-      var textarea = document.createElement('textarea');
-      textarea.value = text;
-      textarea.setAttribute('readonly', '');
-      textarea.style.position = 'fixed';
-      textarea.style.top = '-9999px';
-      textarea.style.left = '-9999px';
-      document.body.appendChild(textarea);
-      textarea.select();
-      var copied = false;
-      try {
-        copied = document.execCommand('copy');
-      } catch (_err) {
-        copied = false;
-      } finally {
-        document.body.removeChild(textarea);
-      }
-      return Boolean(copied);
-    }
-
-    function bindCopyButton(btn, feedbackEl, getText) {
-      if (!btn) return;
-      var resetTimer = null;
-      btn.addEventListener('click', function () {
-        var textToCopy = getText();
-        var setButtonLabel = function (text, resetMs) {
-          var label = btn.querySelector('span:last-child');
-          if (!label) return;
-          label.textContent = text;
-          if (resetTimer !== null) {
-            clearTimeout(resetTimer);
-          }
-          resetTimer = setTimeout(function () {
-            label.textContent = 'Copy';
-            resetTimer = null;
-          }, resetMs);
-        };
-        var onCopySuccess = function () {
-          setButtonLabel('Copied', 1500);
-          if (feedbackEl) {
-            feedbackEl.classList.add('hidden');
-            feedbackEl.classList.remove('is-error');
-            feedbackEl.textContent = '';
-          }
-          if (window.OrdLiveAnnouncer) {
-            window.OrdLiveAnnouncer.announceStatus('Commands copied to clipboard');
-          }
-        };
-        var onCopyError = function () {
-          setButtonLabel('Copy failed', 2000);
-          if (feedbackEl) {
-            feedbackEl.textContent = 'Clipboard unavailable in this browser context. Select and copy the commands above manually.';
-            feedbackEl.classList.remove('hidden');
-            feedbackEl.classList.add('is-error');
-          }
-          if (window.OrdLiveAnnouncer) {
-            window.OrdLiveAnnouncer.announceAlert('Unable to copy commands to clipboard.');
-          }
-        };
-        if (!textToCopy) {
-          onCopyError();
-          return;
-        }
-        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-          Promise.resolve(navigator.clipboard.writeText(textToCopy)).then(onCopySuccess, onCopyError);
-        } else if (fallbackCopyText(textToCopy)) {
-          onCopySuccess();
-        } else {
-          onCopyError();
-        }
-      });
-    }
-
-    bindCopyButton(
-      document.getElementById('qs-copy-btn'),
-      document.getElementById('qs-copy-feedback'),
-      function () { return qsRaw[activeQs] || ''; }
-    );
-    var sourcePre = document.getElementById('source-install-pre');
-    bindCopyButton(
-      document.getElementById('source-copy-btn'),
-      document.getElementById('source-copy-feedback'),
-      function () { return sourcePre ? sourcePre.textContent.trim() : ''; }
-    );
-
-    document.querySelectorAll('.accordion-trigger').forEach(function (tr, idx) {
-      var panel = tr.parentElement.querySelector('.accordion-content');
-      if (panel && ariaState) {
-        ariaState.syncDisclosure(tr, panel, undefined, { panelId: 'faq-panel-' + (idx + 1) });
-      }
-      tr.addEventListener('click', function () {
-        var c = tr.parentElement.querySelector('.accordion-content');
-        var iconPath = tr.querySelector('.accordion-icon path');
-        var willExpand = c.classList.contains('hidden');
-        if (ariaState) {
-          ariaState.syncDisclosure(tr, c, willExpand);
-        } else {
-          c.classList.toggle('hidden', !willExpand);
-          tr.setAttribute('aria-expanded', willExpand ? 'true' : 'false');
-        }
-        if (iconPath) {
-          iconPath.setAttribute('d', willExpand ? 'M4 10l4-4 4 4' : 'M4 6l4 4 4-4');
-        }
-      });
-    });
+const byId=id=>document.getElementById(id);const cliFixtures={"init":{"status":"clean · Git-colocated","diff":"Initialized Git-colocated repository in .ord/ beside .git/\nWorking copy: clean (0 modified, 0 conflicted)\nHEAD: rev_4091 (composite ML-DSA-87 + ECDSA P-384)","json":{"schema":"ordinality.cli.v1","command":"init","ok":true,"data":{"repo_root":".ord","colocated_git":true,"signature_profile":"composite-mldsa87-p384"}}},"init-no-git":{"status":"clean · standalone","diff":"Initialized standalone repository in .ord/\nWorking copy: clean (0 modified, 0 conflicted)\nHEAD: rev_4091 (composite ML-DSA-87 + ECDSA P-384)","json":{"schema":"ordinality.cli.v1","command":"init","ok":true,"data":{"repo_root":".ord","colocated_git":false,"signature_profile":"composite-mldsa87-p384"}}},"status":{"status":"2 modified · rev_4092","diff":"On branch main (HEAD rev_4092)\n M charts/Sales.tsx   (+1 -1, run 8f2a)\n A toolbar/Export.tsx (+24 -0, human)\n\n@@ -14,3 +14,3 @@ export function SalesChart()\n-  return <BarChart data={monthlySales} />;\n+  return <LineChart data={monthlySales} />;","json":{"schema":"ordinality.cli.v1","command":"status","ok":true,"data":{"head":"rev_4092","modified":["charts/Sales.tsx"],"added":["toolbar/Export.tsx"],"conflicted":[]}}},"save":{"status":"saved · rev_4093","diff":"Recorded signed revision rev_4093 (\"Add CSV export\")\n  A toolbar/Export.tsx (+24 -0)\nSigner: device-key-01 (ML-DSA-87 + ECDSA P-384)","json":{"schema":"ordinality.cli.v1","command":"save","ok":true,"data":{"revision":"rev_4093","message":"Add CSV export","paths":["toolbar/Export.tsx"],"signed":true}}},"restore":{"status":"read-only · help","diff":"Usage: ord restore [--from <REV>] [--dry-run] [--force] [--patch] [<PATH>...]\nPreview or restore working-copy files from a signed revision (default --from @-) without losing history.","json":{"schema":"ordinality.cli.v1","command":"restore","ok":true,"data":{"dry_run_supported":true,"default_source":"@-"}}},"log":{"status":"3 revisions · signed","diff":"rev_4093  You          Add CSV export         (toolbar/Export.tsx)\nrev_4092  Agent [8f2a] Try line chart         (charts/Sales.tsx)\nrev_4091  You          Save dashboard         (charts/Sales.tsx)","json":{"schema":"ordinality.cli.v1","command":"log","ok":true,"data":{"revisions":["rev_4093","rev_4092","rev_4091"],"total":3}}},"who":{"status":"2 signers · Sales.tsx","diff":"charts/Sales.tsx\n  rev_4092  agent-runner-04  run 8f2a  \u2713 composite sig\n  rev_4091  device-key-01    human     \u2713 composite sig","json":{"schema":"ordinality.cli.v1","command":"who","ok":true,"data":{"path":"charts/Sales.tsx","signers":[{"rev":"rev_4092","run":"8f2a","verified":true},{"rev":"rev_4091","actor":"human","verified":true}]}}},"verify":{"status":"3/3 intact · offline","diff":"Checked 3 signed revisions and 3 SHA-384 tree digests offline.\nAll signatures valid under local trust store.","json":{"schema":"ordinality.cli.v1","command":"verify","ok":true,"data":{"checked_revisions":3,"invalid":0,"mode":"offline"}}},"agent":{"status":"run 8f2a · scoped","diff":"Started delegated run 8f2a (agent-runner-04, scope: charts/**)\nCaptured working-copy edit:\n  M charts/Sales.tsx (+1 -1)","json":null,"jsonNotice":"Plain-text output only: `ord agent` does not support `--json`.\nUse `ord agent list --json` or `ord agent show <run-id> --json` for machine-readable output."},"agent-list":{"status":"1 recorded run","diff":"RUN ID  STATUS  ACTOR            PATHS\n8f2a    ended   agent-runner-04  charts/Sales.tsx","json":{"schema":"ordinality.cli.v1","command":"agent list","ok":true,"data":{"runs":[{"id":"8f2a","status":"ended","paths":["charts/Sales.tsx"]}]}}},"agent-show":{"status":"run 8f2a · 1 file","diff":"Run 8f2a (agent-runner-04)\n  M charts/Sales.tsx (+1 -1)\nWarrant: allowed.acw (scope: charts/**)","json":{"schema":"ordinality.cli.v1","command":"agent show","ok":true,"data":{"run_id":"8f2a","scope":["charts/**"],"files_changed":1}}},"undo":{"status":"dry-run · 1 revert","diff":"Selective undo plan for run 8f2a (dry-run):\n  Reverts:   charts/Sales.tsx (LineChart -> BarChart)\n  Preserves: toolbar/Export.tsx (human rev_4093)","json":{"schema":"ordinality.cli.v1","command":"undo","ok":true,"data":{"dry_run":true,"run_id":"8f2a","reverts":["charts/Sales.tsx"],"preserves":["toolbar/Export.tsx"]}}},"resolve":{"status":"1 conflict · token.rs","diff":"Conflicted paths:\n  src/auth/token.rs  (2 hunks: Ours #4092 vs Theirs run 8f2a)\nRun `ord resolve --show src/auth/token.rs` or open Conflict Resolver.","json":{"schema":"ordinality.cli.v1","command":"resolve","ok":true,"data":{"conflicted_paths":[{"path":"src/auth/token.rs","hunks":2}]}}},"proof-verify":{"status":"accepted · OK","diff":"Offline verification of change.ocp:\n  Allowed: charts/Sales.tsx\n  Changed: charts/Sales.tsx\n  Result:  \u2713 Verified (ML-DSA-87 + ECDSA P-384, SHA-384 PASS)","json":{"schema":"ordinality.cli.v1","command":"proof verify","ok":true,"data":{"accepted":true,"code":"OK","bundle":"change.ocp","scope_match":true}}},"proof-warrant":{"status":"warrant · allowed.acw","diff":"Usage: ord proof warrant [--run <RUN_ID> | --latest] [-o <PATH> | --output <PATH>]\nIssues a device-signed capability warrant authorizing an agent run.","json":{"schema":"ordinality.cli.v1","command":"proof warrant","ok":true,"data":{"output":"allowed.acw","run":"8f2a","scope_globs":["charts/**"]}}},"proof-create":{"status":"created · change.ocp","diff":"Composed portable proof bundle change.ocp from run 8f2a + allowed.acw\n  SHA-384 tree digest attached · offline-verifiable","json":{"schema":"ordinality.cli.v1","command":"proof create","ok":true,"data":{"bundle":"change.ocp","run_id":"8f2a","warrant":"allowed.acw"}}},"proof-show":{"status":"bundle · pcc_8f2a9c41","diff":"Bundle: pcc_8f2a9c41 (change.ocp)\n  Signer: agent-runner-04\n  Scope:  charts/**\n  Parent: 4a91e0c..8f2a","json":{"schema":"ordinality.cli.v1","command":"proof show","ok":true,"data":{"bundle_id":"pcc_8f2a9c41","signer":"agent-runner-04","allowed":["charts/**"]}}},"proof-protect":{"status":"read-only · help","diff":"Usage: ord proof protect <PROOF> --descriptor <PATH> --reconciliation <PATH> --evaluation-time <MS> --trust-anchors <PATH> --output <PATH>\nComposes an offline protected v2 proof from local witness evidence.","json":{"schema":"ordinality.cli.v1","command":"proof protect","ok":true,"data":{"output_path":"protected.ocp","bytes_written":4096,"evaluation_time":1735689600000,"strict_witness":true}}},"config":{"status":"local · .ord/config","diff":"format                  = 1\nhash                    = sha384\nprofile                 = default\ngit_provenance_trailers = false","json":{"schema":"ordinality.cli.v1","command":"config list","ok":true,"data":{"format":1,"hash":"sha384","profile":"default","git_provenance_trailers":false}}},"version":{"status":"ord 0.1.0","diff":"ord 0.1.0 (dev, Ordinality)\nLocal-first CLI · early developer preview · draft unfrozen formats · no daemon","json":{"schema":"ordinality.cli.v1","command":"version","ok":true,"data":{"product":"Ordinality","binary":"ord","version":"0.1.0","package":"pqvcs-cli","commit":"dev"}}},"git-colocate":{"status":".ord <-> .git linked","diff":"Colocated .ord/ with existing .git/ repository.\nTracked refs/heads/main (divergent imports park under refs/ord/parked/<branch>/<n>)","json":{"schema":"ordinality.cli.v1","command":"git colocate","ok":true,"data":{"colocated":true,"tracked_refs":["refs/heads/main"]}}},"git-sync":{"status":"synced · 0 drift","diff":"Synced .ord/ <-> .git/ on local machine.\n  refs/heads/main (fast-forward)\n  Parked refs: 0 · Uncommitted drift: 0 files","json":{"schema":"ordinality.cli.v1","command":"git sync","ok":true,"data":{"synced_refs":1,"parked_refs":[],"uncommitted_drift":0}}},"git-mapping":{"status":"2 mapped refs","diff":"GIT REF                 ORD REVISION  STATE\nrefs/heads/main         rev_4093      synced\nrefs/ord/parked/main/1  rev_4092      parked","json":{"schema":"ordinality.cli.v1","command":"git mapping","ok":true,"data":{"entries":[{"git":"9f82c1d4a7b6e50123456789abcdef0123456789","revision":"rev_4093"},{"git":"4a91e0c8b7d6f50123456789abcdef0123456789","revision":"rev_4092"}]}}}};function selector(container,select){const group=document.querySelector(container);const buttons=group.querySelectorAll('button');function choose(index,initial=false){buttons.forEach((button,i)=>button.setAttribute('aria-pressed',i===index));select(index,buttons[index],initial);}
+buttons.forEach((button,i)=>button.addEventListener('click',()=>choose(i)));choose(0,true);group.hidden=false;return choose;}
+for(const tablist of document.querySelectorAll('[role="tablist"]')){const tabs=[...tablist.querySelectorAll('[role="tab"]')];if(!tabs.length)continue;const panels=tabs.map(tab=>{const id=tab.getAttribute('aria-controls');return id?byId(id):null;});const panelRefs=new Map();for(const panel of panels){if(panel)panelRefs.set(panel,(panelRefs.get(panel)||0)+1);}
+function activate(index,moveFocus=false){const activeTab=tabs[index];const activePanel=panels[index];tabs.forEach((tab,i)=>{const selected=i===index;tab.setAttribute('aria-selected',String(selected));tab.tabIndex=selected?0:-1;});for(const panel of panelRefs.keys()){panel.hidden=panel!==activePanel;}
+if(activePanel&&panelRefs.get(activePanel)>1&&activeTab.id){activePanel.setAttribute('aria-labelledby',activeTab.id);}
+if(moveFocus)activeTab.focus();tablist.dispatchEvent(new CustomEvent('tabchange',{detail:{index,tab:activeTab}}));}
+tabs.forEach((tab,i)=>{tab.addEventListener('click',()=>activate(i));tab.addEventListener('keydown',event=>{let next=null;if(event.key==='ArrowRight')next=(i+1)%tabs.length;else if(event.key==='ArrowLeft')next=(i-1+tabs.length)%tabs.length;else if(event.key==='Home')next=0;else if(event.key==='End')next=tabs.length-1;if(next!==null){event.preventDefault();activate(next,true);}
+});});const initial=Math.max(0,tabs.findIndex(tab=>tab.getAttribute('aria-selected')==='true'));activate(initial);tablist.hidden=false;}
+if(byId('home-preview')){const homeSteps=[{cmd:'$ ord save -m "Save dashboard"  # rev_4091',line1Label:'Recorded: ',line1Val:'charts/Sales.tsx (BarChart baseline)',line2Label:'Untouched: ',line2Val:'toolbar/Export.tsx (not yet added)',proof:'Verified (rev_4091)'
+},{cmd:'$ ord agent --name agent --scope "charts/**" -- ./update-chart  # run 8f2a',line1Label:'Changed: ',line1Val:'charts/Sales.tsx (BarChart -> LineChart)',line2Label:'Preserves: ',line2Val:'toolbar/Export.tsx (human rev_4093)',proof:'Verified (warrant allowed.acw)'
+},{cmd:'$ ord save -m "Add CSV export"  # rev_4093',line1Label:'Added: ',line1Val:'toolbar/Export.tsx (+24 -0)',line2Label:'Separate from: ',line2Val:'charts/Sales.tsx (agent run 8f2a)',proof:'Verified (rev_4093)'
+}
+];const dryRunState={cmd:'$ ord undo --run 8f2a --dry-run',line1Label:'Reverts: ',line1Val:'charts/Sales.tsx',line2Label:'Preserves: ',line2Val:'toolbar/Export.tsx',proof:'Verified'
+};const rows=[...document.querySelectorAll('#home-preview-list .hero-preview-row')];const dryRunBtn=byId('home-dry-run-btn');const readout=byId('home-preview-readout');let selectedHomeStep=1;let dryRunActive=true;function renderHomePreview(){rows.forEach((row,i)=>{const active=i===selectedHomeStep;row.classList.toggle('is-active',active);row.setAttribute('aria-pressed',String(active));});if(dryRunBtn){dryRunBtn.setAttribute('aria-pressed',String(dryRunActive));dryRunBtn.classList.toggle('primary',dryRunActive);dryRunBtn.classList.toggle('outline',!dryRunActive);}
+if(!readout)return;const state=dryRunActive?dryRunState:homeSteps[selectedHomeStep];readout.innerHTML='';const lines=[['cli-cmd',state.cmd,''],['cli-val',state.line1Val,state.line1Label],['cli-val',state.line2Val,state.line2Label],['cli-ok',state.proof,'Proof change.ocp: ']
+];for(const[cls,value,prefix]of lines){const div=document.createElement('div');if(prefix)div.append(prefix);const span=document.createElement('span');span.className=cls;span.textContent=value;div.append(span);readout.append(div);}
+}
+rows.forEach(row=>{row.addEventListener('click',()=>{selectedHomeStep=Number(row.dataset.homeStep);dryRunActive=false;renderHomePreview();});});if(dryRunBtn){dryRunBtn.addEventListener('click',()=>{dryRunActive=!dryRunActive;if(dryRunActive)selectedHomeStep=1;renderHomePreview();});}
+renderHomePreview();}
+if(byId('workflow-sandbox')){const steps=[{chart:'bar',exportCsv:false,cmd:'$ ord save -m "Save dashboard"',reverts:'none (baseline bar chart)',preserves:'charts/Sales.tsx (rev_4091)',diff:['diff --ord a/charts/Sales.tsx b/charts/Sales.tsx','+ export const SalesChart = () => <BarChart data={monthlySales} />;'
+]
+},{chart:'line',exportCsv:false,cmd:'$ ord agent --name agent --scope "charts/**" -- ./update-chart',reverts:'none (agent run 8f2a recorded)',preserves:'signed under run 8f2a (scope: charts/** · warrant allowed.acw -> change.ocp)',diff:['diff --ord a/charts/Sales.tsx b/charts/Sales.tsx','- export const SalesChart = () => <BarChart data={monthlySales} />;','+ export const SalesChart = () => <LineChart data={monthlySales} />;'
+]
+},{chart:'line',exportCsv:true,cmd:'$ ord save -m "Add CSV export"',reverts:'none (human save rev_4093)',preserves:'toolbar/Export.tsx (+24 -0)',diff:['diff --ord /dev/null b/toolbar/Export.tsx','+ export function ExportCsvButton() { return <button>Export CSV</button>; }'
+]
+},{chart:'bar',exportCsv:true,cmd:'$ ord undo --run 8f2a --dry-run',reverts:'charts/Sales.tsx',preserves:'toolbar/Export.tsx',diff:['diff --ord a/charts/Sales.tsx b/charts/Sales.tsx (dry-run undo of 8f2a)','- export const SalesChart = () => <LineChart data={monthlySales} />;','+ export const SalesChart = () => <BarChart data={monthlySales} />;','  preserved: toolbar/Export.tsx (human rev_4093)'
+]
+}
+];const historyButtons=[...document.querySelectorAll('#wf-history-list .history-item')];const barsGroup=byId('wf-chart-bars');const lineGroup=byId('wf-chart-line');const salesSvg=byId('wf-sales-svg');const exportBtn=byId('wf-export-btn');const salesNote=byId('wf-sales-note');const lensPanel=byId('wf-lens-panel');const cliOutput=byId('wf-cli-output');const openFullLink=byId('wf-open-full');const applyUndoBtn=byId('wf-apply-undo');const verifyProofBtn=byId('wf-verify-proof');const proofCardVerifyBtn=byId('wf-proof-verify');const verifyProofBtns=[verifyProofBtn,proofCardVerifyBtn].filter(Boolean);const step4Title=byId('wf-step4-title');const step4Badge=byId('wf-step4-badge');const proofCard=byId('wf-proof-card');const proofChanged=byId('wf-proof-changed');const proofSig=byId('wf-proof-sig');const proofIntact=byId('wf-proof-intact');const proofVerdict=byId('wf-proof-verdict');const proofJson=byId('wf-proof-json');const proofToggles=[...document.querySelectorAll('#wf-proof-card [data-proof-mode]')];const proofProfileToggles=[...document.querySelectorAll('#wf-proof-card [data-proof-profile]')];const tablist=document.querySelector('[data-sandbox-tabs="workflow"]');let currentStep=3;let currentView='action-log';let undoApplied=false;let proofVerified=false;let proofMode='valid';let proofProfile='composite';const proofProfiles={composite:{label:'ML-DSA-87 + ECDSA P-384',id:'composite-mldsa87-p384'
+},strict:{label:'ML-DSA-87 (Strict)',id:'mldsa87-strict'
+}
+};function buildProofEnvelope(){const profile=proofProfiles[proofProfile]||proofProfiles.composite;if(proofMode==='tamper'){return{schema:'ordinality.cli.v1',command:'proof verify',ok:false,error:{kind:'DIGEST_MISMATCH',message:'The recorded tree digest does not match the signed proof bundle.',bundle:'change.ocp',signature_profile:profile.id,verified_offline:false
+}
+};}
+if(proofMode==='scope'){return{schema:'ordinality.cli.v1',command:'proof verify',ok:false,error:{kind:'SCOPE_VIOLATION',message:'The recorded edit touched toolbar/Export.tsx outside the granted charts/** warrant.',bundle:'change.ocp',signature_profile:profile.id,expected_scope:'charts/**',verified_offline:false
+}
+};}
+return{schema:'ordinality.cli.v1',command:'proof verify',ok:true,data:{accepted:true,code:'OK',bundle:'change.ocp',signature_profile:profile.id,run_id:'8f2a',scope_match:true,verified_offline:true
+}
+};}
+function renderProofCard(){const profile=proofProfiles[proofProfile]||proofProfiles.composite;proofToggles.forEach(btn=>{btn.setAttribute('aria-pressed',String(btn.dataset.proofMode===proofMode));});proofProfileToggles.forEach(btn=>{btn.setAttribute('aria-pressed',String(btn.dataset.proofProfile===proofProfile));});if(proofSig){proofSig.textContent=profile.label;}
+if(proofCard){proofCard.classList.toggle('is-error',proofMode!=='valid');proofCard.classList.toggle('is-pending',proofMode==='valid'&&!proofVerified);}
+if(proofMode==='tamper'){if(proofChanged)proofChanged.textContent='charts/Sales.tsx';if(proofIntact)proofIntact.textContent='\u2717 Tampered (SHA-384 MISMATCH)';if(proofVerdict){proofVerdict.innerHTML='<b>&#10007; Rejected (<code>accepted: false</code>, <code>code: "DIGEST_MISMATCH"</code>)</b> The recorded tree digest does not match the signed proof bundle.';}
+}else if(proofMode==='scope'){if(proofChanged)proofChanged.textContent='charts/Sales.tsx, toolbar/Export.tsx';if(proofIntact)proofIntact.textContent='\u2717 Scope violation (toolbar/Export.tsx outside warrant)';if(proofVerdict){proofVerdict.innerHTML='<b>&#10007; Rejected (<code>accepted: false</code>, <code>code: "SCOPE_VIOLATION"</code>)</b> The recorded edit touched a file outside the granted permission.';}
+}else{if(proofChanged)proofChanged.textContent='charts/Sales.tsx';if(proofIntact){proofIntact.textContent=proofVerified
+?'\u2713 Intact (SHA-384 PASS)'
+:'Pending offline check';}
+if(proofVerdict){proofVerdict.innerHTML=proofVerified
+?'<b>&#10003; Verified (<code>accepted: true</code>, <code>code: "OK"</code>)</b> The recorded edit was within the agent&rsquo;s permission.'
+:'<b>Pending offline verification</b> Click <code>Verify change.ocp</code> to check signatures and permission scope offline.';}
+}
+if(proofJson){proofJson.textContent=JSON.stringify(buildProofEnvelope(),null,2);}
+const verifiedValid=proofVerified&&proofMode==='valid';for(const btn of verifyProofBtns){btn.disabled=verifiedValid;btn.textContent=verifiedValid?'change.ocp Verified \u2713':'Verify change.ocp';}
+}
+function renderWorkflow(){const step=steps[currentStep];const isBars=currentStep===3?undoApplied:step.chart==='bar';barsGroup.toggleAttribute('hidden',!isBars);lineGroup.toggleAttribute('hidden',isBars);salesSvg.setAttribute('aria-label',`Monthly sales, January to June, ${isBars ? 'bar' : 'line'} chart`
+);exportBtn.hidden=!step.exportCsv;if(!step.exportCsv)salesNote.hidden=true;historyButtons.forEach((btn,i)=>{const selected=i===currentStep;btn.classList.toggle('is-selected',selected);btn.setAttribute('aria-pressed',String(selected));});if(step4Title){step4Title.textContent=undoApplied
+?'4. Undo run 8f2a (applied)'
+:'4. Undo run 8f2a (dry-run)';}
+if(step4Badge){step4Badge.textContent=undoApplied?'Applied':(currentStep===3?'Selected':'Preview');step4Badge.classList.toggle('is-selected',currentStep===3);step4Badge.classList.toggle('is-applied',undoApplied&&currentStep!==3);}
+const cmdText=currentStep===3&&undoApplied
+?'$ ord undo --run 8f2a --yes  # applied as op_94c1a8'
+:step.cmd;const[proofCls,proofText]=proofMode==='tamper'
+?['cli-error','Rejected (DIGEST_MISMATCH)']
+:proofMode==='scope'
+?['cli-error','Rejected (SCOPE_VIOLATION)']
+:proofVerified
+?['cli-ok','Verified']
+:['cli-pending','Pending offline check'];cliOutput.innerHTML='';const lines=[['cli-cmd',cmdText,''],['cli-val',step.reverts,'Reverts: '],['cli-val',step.preserves,'Preserves: '],[proofCls,proofText,'Proof change.ocp: ']
+];for(const[cls,value,prefix]of lines){const row=document.createElement('div');if(prefix)row.append(prefix);const span=document.createElement('span');span.className=cls;span.textContent=value;row.append(span);cliOutput.append(row);}
+if(currentView==='working-copy'){cliOutput.hidden=true;lensPanel.hidden=false;lensPanel.innerHTML='';const head=document.createElement('div');head.className='lens-head';head.textContent='Working Copy Diff Summary';lensPanel.append(head);const diffLines=currentStep===3&&undoApplied
+?step.diff.map((line,idx)=>
+idx===0?line.replace('(dry-run undo of 8f2a)','(applied undo of 8f2a)'):line
+)
+:step.diff;for(const line of diffLines){const div=document.createElement('div');if(line.startsWith('+'))div.className='diff-add';else if(line.startsWith('-'))div.className='diff-del';div.textContent=line;lensPanel.append(div);}
+}else if(currentView==='offline-proofs'){cliOutput.hidden=true;lensPanel.hidden=false;lensPanel.innerHTML='';const head=document.createElement('div');head.className='lens-head';head.textContent='Offline Proof Inspector · change.ocp';lensPanel.append(head);const profile=proofProfiles[proofProfile]||proofProfiles.composite;const changedLine=proofMode==='scope'
+?'Changed paths: charts/Sales.tsx, toolbar/Export.tsx (run 8f2a)'
+:'Changed paths: charts/Sales.tsx (run 8f2a)';const sigLine=proofMode==='tamper'
+?`Signature:     ${profile.label} · SHA-384 tree MISMATCH`
+:proofMode==='valid'&&!proofVerified
+?`Signature:     ${profile.label} · pending offline check`
+:`Signature:     ${profile.label} · SHA-384 tree PASS`;const verdictLine=proofMode==='tamper'
+?'Verdict:       accepted: false · code: "DIGEST_MISMATCH"'
+:proofMode==='scope'
+?'Verdict:       accepted: false · code: "SCOPE_VIOLATION"'
+:proofVerified
+?'Verdict:       accepted: true · code: "OK" (Verified)'
+:'Verdict:       pending — click "Verify change.ocp" to run offline check';const rows=['Allowed scope: charts/** (ord proof warrant --run 8f2a --output allowed.acw)','Proof bundle:  change.ocp (ord proof create --warrant allowed.acw)',changedLine,sigLine,verdictLine
+];for(const text of rows){const div=document.createElement('div');if(text.startsWith('Verdict:')){div.className=proofMode!=='valid'
+?'diff-del'
+:proofVerified?'lens-ok':'lens-pending';}
+div.textContent=text;lensPanel.append(div);}
+}else{lensPanel.hidden=true;cliOutput.hidden=false;}
+renderProofCard();}
+historyButtons.forEach(btn=>{btn.addEventListener('click',()=>{currentStep=Number(btn.dataset.step);renderWorkflow();});});if(tablist){tablist.addEventListener('tabchange',event=>{const tab=event.detail.tab;currentView=tab.dataset.wfView||'action-log';if(openFullLink&&tab.dataset.wfHref){openFullLink.href=tab.dataset.wfHref;}
+renderWorkflow();});}
+applyUndoBtn.addEventListener('click',()=>{undoApplied=!undoApplied;currentStep=3;applyUndoBtn.textContent=undoApplied?'Reset Undo Preview':'Apply Selective Undo';renderWorkflow();});function verifyProof(){if(proofVerified&&proofMode==='valid')return;proofMode='valid';proofVerified=true;const proofTab=byId('wf-tab-op');if(proofTab){proofTab.click();}else{currentView='offline-proofs';renderWorkflow();}
+}
+for(const btn of verifyProofBtns){btn.addEventListener('click',verifyProof);}
+proofToggles.forEach(btn=>{btn.addEventListener('click',()=>{proofMode=btn.dataset.proofMode||'valid';renderWorkflow();});});proofProfileToggles.forEach(btn=>{btn.addEventListener('click',()=>{proofProfile=btn.dataset.proofProfile||'composite';renderWorkflow();});});exportBtn.addEventListener('click',()=>{salesNote.textContent='Export CSV ready: human-authored toolbar/Export.tsx stayed intact.';salesNote.hidden=false;});renderWorkflow();}
+if(byId('commands')){const systems=[...document.querySelectorAll('.system-picker button')];function selectSystem(system){for(const button of systems)button.setAttribute('aria-pressed',String(button.value===system));for(const snippet of document.querySelectorAll('[data-system]')){const targets=snippet.dataset.system.split(',').map(value=>value.trim()).filter(Boolean);snippet.hidden=!targets.includes(system);}
+}
+const availableSystems=new Set(systems.map(button=>button.value));const ua=(navigator.userAgent||'').toLowerCase();let initialSystem=systems[0]?.value;if(ua.includes('mac')&&availableSystems.has('macos'))initialSystem='macos';else if(ua.includes('win')&&availableSystems.has('windows'))initialSystem='windows';else if(ua.includes('linux')&&availableSystems.has('linux'))initialSystem='linux';if(initialSystem)selectSystem(initialSystem);for(const button of systems){button.closest('.system-picker').hidden=false;button.addEventListener('click',()=>selectSystem(button.value));}
+const groups=document.querySelectorAll('.commands > div');const commands=[...document.querySelectorAll('.commands button')];const outputContainer=byId('try-sandbox-output');const diffOutput=byId('cmd-diff-output');const jsonOutput=byId('cmd-json-output');const statusPill=byId('cmd-status-pill');const jsonPill=byId('cmd-json-pill');const familyLink=byId('family-workbench-link');const runCmdBtn=byId('run-cmd-btn');let activeButton=commands[0];const commandState=new Map();function renderCommand(button){activeButton=button;const cmdId=button.dataset.cmd;const state=commandState.get(cmdId);const hasRun=Boolean(state&&state.executed);byId('example').textContent=button.dataset.example;byId('note').textContent=button.dataset.note;if(outputContainer)outputContainer.classList.toggle('is-ready',!hasRun);if(!hasRun){if(statusPill){statusPill.textContent='ready · not run';statusPill.classList.remove('is-ok');}
+if(diffOutput){diffOutput.textContent=`Ready to run: $ ${button.dataset.example}\nClick "Run command" to simulate local fixture output.`;}
+if(jsonOutput){jsonOutput.textContent='// Ready — click "Run command" to inspect the ordinality.cli.v1 JSON envelope.';}
+if(jsonPill){jsonPill.textContent='ready';jsonPill.classList.remove('is-ok');}
+if(runCmdBtn)runCmdBtn.textContent='Run command';return;}
+const fx=cliFixtures[cmdId]||cliFixtures.status;if(!fx)return;if(statusPill)statusPill.textContent=fx.status;if(diffOutput)diffOutput.textContent=fx.diff;if(fx.json!=null){if(jsonOutput)jsonOutput.textContent=JSON.stringify(fx.json,null,2);if(jsonPill){const ok=Boolean(fx.json?.ok);jsonPill.textContent=ok?'ok: true':'ok: false';jsonPill.classList.toggle('is-ok',ok);}
+}else{if(jsonOutput)jsonOutput.textContent=fx.jsonNotice||'Plain-text output only: `--json` is not supported for this command.';if(jsonPill){jsonPill.textContent='no --json';jsonPill.classList.remove('is-ok');}
+}
+if(runCmdBtn)runCmdBtn.textContent='Run again';}
+const choose=selector('.commands',(_,button)=>{renderCommand(button);});selector('.families',(index,button,initial)=>{groups.forEach((group,i)=>group.hidden=i!==index);if(familyLink&&button.dataset.wbHref){familyLink.href=button.dataset.wbHref;familyLink.innerHTML=`${button.dataset.wbLabel} <span aria-hidden="true">&#8599;</span>`;}
+if(!initial)choose(commands.indexOf(groups[index].querySelector('button')));});if(runCmdBtn){runCmdBtn.addEventListener('click',()=>{const cmdId=activeButton.dataset.cmd;commandState.set(cmdId,{executed:true});renderCommand(activeButton);});}
+}
+if(byId('docs-quick-filter')){const filterInput=byId('docs-filter-input');const catButtons=[...document.querySelectorAll('#docs-quick-filter [data-docs-cat]')];const sections=[...document.querySelectorAll('.paper.directory > section[data-docs-category]')];const filterMeta=byId('docs-filter-meta');const filterStatus=byId('docs-filter-status');const resetBtn=byId('docs-filter-reset');let activeCat='all';function applyDocsFilter(){const query=(filterInput?.value||'').trim().toLowerCase();let visibleLinks=0;let visibleSections=0;for(const section of sections){const cat=section.dataset.docsCategory||'';const matchesCat=activeCat==='all'||cat===activeCat;const items=[...section.querySelectorAll('ul li')];if(!matchesCat){section.hidden=true;continue;}
+if(!query){section.hidden=false;for(const item of items)item.hidden=false;visibleLinks+=items.length;visibleSections+=1;continue;}
+const introText=(section.querySelector('div')?.textContent||'').toLowerCase();const sectionMatches=introText.includes(query);let matchedInSection=0;for(const item of items){const href=(item.querySelector('a')?.getAttribute('href')||'').toLowerCase();const text=(item.textContent||'').toLowerCase();const match=text.includes(query)||href.includes(query);item.hidden=!match;if(match)matchedInSection+=1;}
+if(matchedInSection===0&&sectionMatches){for(const item of items)item.hidden=false;matchedInSection=items.length;}
+const showSection=matchedInSection>0;section.hidden=!showSection;if(showSection){visibleLinks+=matchedInSection;visibleSections+=1;}
+}
+const isFiltered=activeCat!=='all'||Boolean(query);if(filterMeta)filterMeta.hidden=!isFiltered;if(resetBtn)resetBtn.hidden=!isFiltered;if(filterStatus){if(!isFiltered){filterStatus.textContent='';}else if(visibleLinks===0){filterStatus.textContent=`No matching links for "${(filterInput?.value || '').trim()}".`;}else{filterStatus.textContent=`Showing ${visibleLinks} link${visibleLinks === 1 ? '' : 's'} across ${visibleSections} section${visibleSections === 1 ? '' : 's'}.`;}
+}
+}
+for(const btn of catButtons){btn.addEventListener('click',()=>{activeCat=btn.dataset.docsCat||'all';for(const b of catButtons){b.setAttribute('aria-pressed',String(b===btn));}
+applyDocsFilter();});}
+if(filterInput){filterInput.addEventListener('input',applyDocsFilter);}
+if(resetBtn){resetBtn.addEventListener('click',()=>{activeCat='all';if(filterInput)filterInput.value='';for(const b of catButtons){b.setAttribute('aria-pressed',String(b.dataset.docsCat==='all'));}
+applyDocsFilter();filterInput?.focus();});}
+}
+for(const card of document.querySelectorAll('.fixture-card[data-fixture-cmd]')){const cmdId=card.dataset.fixtureCmd;const runBtn=card.querySelector('[data-fixture-run]');const formatBtns=[...card.querySelectorAll('[data-format]')];const outputBox=card.querySelector('[data-fixture-output]');const textPre=card.querySelector('[data-fixture-text]');const jsonPre=card.querySelector('[data-fixture-json]');const statusBadge=card.querySelector('[data-fixture-status]');let activeFormat='text';let hasRun=false;function renderFixtureCard(){const fx=cliFixtures[cmdId];if(!fx)return;hasRun=true;if(outputBox)outputBox.hidden=false;if(textPre){textPre.textContent=fx.diff;textPre.hidden=activeFormat!=='text';}
+if(jsonPre){jsonPre.textContent=fx.json!=null
+?JSON.stringify(fx.json,null,2)
+:(fx.jsonNotice||'Plain-text output only.');jsonPre.hidden=activeFormat!=='json';}
+if(statusBadge){statusBadge.textContent=fx.status;statusBadge.classList.add('is-ok');}
+if(runBtn){runBtn.setAttribute('aria-expanded','true');runBtn.textContent='Run again';}
+for(const btn of formatBtns){btn.setAttribute('aria-pressed',String(btn.dataset.format===activeFormat));}
+}
+if(runBtn){runBtn.addEventListener('click',renderFixtureCard);}
+for(const btn of formatBtns){btn.addEventListener('click',()=>{activeFormat=btn.dataset.format||'text';for(const b of formatBtns){b.setAttribute('aria-pressed',String(b===btn));}
+if(hasRun){renderFixtureCard();}else{renderFixtureCard();}
+});}
+}
+for(const probeBtn of document.querySelectorAll('.capability-probe[data-probe-cmd]')){const cmdId=probeBtn.dataset.probeCmd;const panelId=probeBtn.getAttribute('aria-controls');const panel=panelId?byId(panelId):null;if(!panel)continue;const statusEl=panel.querySelector('[data-probe-status]');const textPre=panel.querySelector('[data-probe-text]');const jsonPre=panel.querySelector('[data-probe-json]');const formatBtns=[...panel.querySelectorAll('[data-format]')];let activeFormat='text';let open=false;function renderProbe(){const fx=cliFixtures[cmdId];if(!fx)return;if(statusEl){statusEl.textContent=fx.status;statusEl.classList.add('is-ok');}
+if(textPre){textPre.textContent=fx.diff;textPre.hidden=activeFormat!=='text';}
+if(jsonPre){jsonPre.textContent=fx.json!=null
+?JSON.stringify(fx.json,null,2)
+:(fx.jsonNotice||'Plain-text output only.');jsonPre.hidden=activeFormat!=='json';}
+for(const btn of formatBtns){btn.setAttribute('aria-pressed',String(btn.dataset.format===activeFormat));}
+}
+probeBtn.addEventListener('click',()=>{open=!open;panel.hidden=!open;probeBtn.setAttribute('aria-expanded',String(open));probeBtn.setAttribute('aria-pressed',String(open));probeBtn.textContent=open?'Hide probe':'Try probe';if(open)renderProbe();});for(const btn of formatBtns){btn.addEventListener('click',()=>{activeFormat=btn.dataset.format||'text';renderProbe();});}
+}
+for(const button of document.querySelectorAll('.copy')){const targetId=button.dataset.copyTarget;const block=button.closest('.snippet, .fixture-card, .reference-example, .try-output-pane, .example');const code=targetId?byId(targetId):block?.querySelector('code');const statusId=button.dataset.copyStatus;const note=statusId?byId(statusId):block?.querySelector('[role="status"]');if(!code)continue;const label=button.getAttribute('aria-label')||'Copy';button.hidden=false;let timer;button.addEventListener('click',async()=>{clearTimeout(timer);try{await navigator.clipboard.writeText(code.textContent);button.textContent='Copied';if(note)note.textContent='Copied to clipboard.';}catch{window.getSelection()?.selectAllChildren(code);button.textContent='Selected';if(note)note.textContent='Clipboard unavailable. Copy the selected text manually.';}
+button.setAttribute('aria-label',label.replace('Copy',button.textContent));timer=setTimeout(()=>{button.textContent='Copy';button.setAttribute('aria-label',label);if(note)note.textContent='';},4000);});}
+function triggerLicenseDownload(filename,text){const blob=new Blob([text],{type:'text/plain;charset=utf-8'});const url=URL.createObjectURL(blob);const link=document.createElement('a');link.href=url;link.download=filename;document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+function normalizeTenantHex(raw){const hex=String(raw||'').trim().toLowerCase();if(!/^[0-9a-f]{32}$/.test(hex)||/^0{32}$/.test(hex))return null;return hex;}
+if(byId('pricing-configurator')){const root=byId('pricing-configurator');const apiBase=(root.dataset.billingApi||'').replace(/\/+$/,'');const seatsRange=byId('team-seats-range');const seatsInput=byId('team-seats');const reposInput=byId('team-repos');const totalEl=byId('team-annual-total');const breakdownEl=byId('team-summary-breakdown');const checkoutForm=byId('team-checkout-form');const checkoutStatus=byId('team-checkout-status');function updateTeamEstimate(){const seats=Math.min(50,Math.max(1,Number.parseInt(seatsInput?.value||'10',10)||10));const repos=Math.min(50,Math.max(1,Number.parseInt(reposInput?.value||'10',10)||10));if(seatsRange)seatsRange.value=String(seats);if(seatsInput)seatsInput.value=String(seats);if(reposInput)reposInput.value=String(repos);const annual=seats*49*12;if(totalEl)totalEl.textContent=`${annual.toLocaleString('en-US')} / year`;if(breakdownEl){breakdownEl.textContent=`${seats} seat${seats === 1 ? '' : 's'} \u00d7 $49/mo \u00d7 12 months \u00b7 ${repos} repo${repos === 1 ? '' : 's'}`;}
+}
+seatsRange?.addEventListener('input',()=>{if(seatsInput)seatsInput.value=seatsRange.value;updateTeamEstimate();});seatsInput?.addEventListener('input',updateTeamEstimate);reposInput?.addEventListener('input',updateTeamEstimate);updateTeamEstimate();checkoutForm?.addEventListener('submit',async event=>{event.preventDefault();const email=String(byId('team-email')?.value||'').trim();const tenant=normalizeTenantHex(byId('team-tenant')?.value);const maxSeats=Number.parseInt(seatsInput?.value||'0',10);const maxRepos=Number.parseInt(reposInput?.value||'0',10);if(!email||!email.includes('@')){checkoutStatus.textContent='Enter a valid billing owner email address.';return;}
+if(!tenant){checkoutStatus.textContent='Enter a valid 32-character non-zero hex Tenant ID.';return;}
+checkoutStatus.textContent='Creating Stripe Checkout session...';try{const res=await fetch(`${apiBase}/v1/billing/checkout`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,tenant_id_hex:tenant,max_seats:maxSeats,max_repos:maxRepos,success_url:`${window.location.origin}/portal/?checkout=success`,cancel_url:`${window.location.origin}/pricing/?checkout=cancelled`
+})
+});const data=await res.json().catch(()=>({}));if(!res.ok||!data.checkout_url){checkoutStatus.textContent=data.error||`Checkout request failed (HTTP ${res.status}).`;return;}
+checkoutStatus.textContent='Redirecting to Stripe Checkout...';window.location.assign(data.checkout_url);}catch{checkoutStatus.textContent='Billing service unreachable from this preview environment. Run pqvcs-billing-service or contact enterprise@ordinality.dev.';}
+});const pilotForm=byId('pilot-trial-form');const pilotStatus=byId('pilot-trial-status');const pilotResult=byId('pilot-result');const pilotDownloadBtn=byId('pilot-download-btn');let issuedPilotText='';pilotDownloadBtn?.addEventListener('click',()=>{if(issuedPilotText)triggerLicenseDownload('license.txt',issuedPilotText);});pilotForm?.addEventListener('submit',async event=>{event.preventDefault();const workEmail=String(byId('pilot-email')?.value||'').trim();const organization=String(byId('pilot-org')?.value||'').trim();const tenant=normalizeTenantHex(byId('pilot-tenant')?.value);const maxSeats=Number.parseInt(byId('pilot-seats')?.value||'10',10);const maxRepos=Number.parseInt(byId('pilot-repos')?.value||'10',10);if(!workEmail||!workEmail.includes('@')){pilotStatus.textContent='Enter a valid work email address.';return;}
+if(!tenant){pilotStatus.textContent='Enter a valid 32-character non-zero hex Tenant ID.';return;}
+pilotStatus.textContent='Issuing 30-day ML-DSA-87 Pilot license...';if(pilotResult)pilotResult.hidden=true;try{const res=await fetch(`${apiBase}/v1/billing/pilot`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({work_email:workEmail,organization,tenant_id_hex:tenant,max_seats:maxSeats,max_repos:maxRepos
+})
+});const data=await res.json().catch(()=>({}));if(!res.ok||!data.license_text){pilotStatus.textContent=data.error||`Pilot issuance failed (HTTP ${res.status}).`;return;}
+issuedPilotText=data.license_text;pilotStatus.textContent=`Issued 30-day Pilot license ${data.license_id || ''} (${data.max_seats} seats, ${data.max_repos} repos).`;if(pilotResult)pilotResult.hidden=false;}catch{pilotStatus.textContent='Billing service unreachable from this preview environment. Run pqvcs-billing-service or contact enterprise@ordinality.dev.';}
+});}
+if(byId('license-portal')){const root=byId('license-portal');const apiBase=(root.dataset.billingApi||'').replace(/\/+$/,'');const authForm=byId('portal-auth-form');const authStatus=byId('portal-auth-status');const logoutBtn=byId('portal-logout-btn');const stripeBtn=byId('portal-stripe-btn');const refreshBtn=byId('portal-refresh-btn');const sessionStatus=byId('portal-session-status');const countPill=byId('portal-license-count');const tbody=byId('portal-licenses-tbody');let portalToken='';function setSignedIn(signedIn){if(stripeBtn)stripeBtn.disabled=!signedIn;if(refreshBtn)refreshBtn.disabled=!signedIn;if(logoutBtn)logoutBtn.hidden=!signedIn;}
+function renderEmptyRow(message){if(!tbody)return;tbody.textContent='';const tr=document.createElement('tr');const td=document.createElement('td');td.colSpan=6;td.className='fine';td.textContent=message;tr.appendChild(td);tbody.appendChild(tr);}
+async function downloadLicense(licenseId){if(!portalToken)return;try{const res=await fetch(`${apiBase}/v1/portal/licenses/${encodeURIComponent(licenseId)}/download`,{headers:{Authorization:`Bearer ${portalToken}`}
+});if(!res.ok){sessionStatus.textContent=`Download failed (HTTP ${res.status}).`;return;}
+const text=await res.text();triggerLicenseDownload(`license-${licenseId}.txt`,text);}catch{sessionStatus.textContent='Failed to download signed license from billing service.';}
+}
+async function loadPortalLicenses(){if(!portalToken)return;if(countPill)countPill.textContent='Loading...';try{const res=await fetch(`${apiBase}/v1/portal/licenses`,{headers:{Authorization:`Bearer ${portalToken}`}
+});const data=await res.json().catch(()=>({}));if(!res.ok||!Array.isArray(data.licenses)){if(countPill)countPill.textContent='Error';renderEmptyRow(data.error||`Failed to load licenses (HTTP ${res.status}).`);return;}
+const list=data.licenses;if(countPill){countPill.textContent=`${list.length} license${list.length === 1 ? '' : 's'}`;countPill.classList.toggle('is-ok',list.length>0);}
+if(!list.length){renderEmptyRow('No signed licenses issued yet for this tenant.');return;}
+tbody.textContent='';for(const rec of list){const tr=document.createElement('tr');const cells=[rec.license_id||'',rec.tier||'',`${rec.max_seats || 0} seats / ${rec.max_repos || 0} repos`,rec.expires_at_ms?new Date(rec.expires_at_ms).toISOString().slice(0,10):'',rec.source_event||''
+];for(const text of cells){const td=document.createElement('td');td.textContent=text;tr.appendChild(td);}
+const actionTd=document.createElement('td');const btn=document.createElement('button');btn.type='button';btn.className='button outline portal-dl-btn';btn.textContent='Download license.txt';btn.addEventListener('click',()=>downloadLicense(rec.license_id));actionTd.appendChild(btn);tr.appendChild(actionTd);tbody.appendChild(tr);}
+}catch{if(countPill)countPill.textContent='Offline';renderEmptyRow('Billing service unreachable from this preview environment.');}
+}
+authForm?.addEventListener('submit',async event=>{event.preventDefault();const email=String(byId('portal-email')?.value||'').trim();const tenant=normalizeTenantHex(byId('portal-tenant')?.value);if(!email||!email.includes('@')||!tenant){authStatus.textContent='Enter a valid billing owner email and 32-character hex Tenant ID.';return;}
+authStatus.textContent='Authenticating billing owner...';try{const res=await fetch(`${apiBase}/v1/portal/auth`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,tenant_id_hex:tenant})
+});const data=await res.json().catch(()=>({}));if(!res.ok||!data.access_token){authStatus.textContent=data.error||`Authentication failed (HTTP ${res.status}).`;return;}
+portalToken=data.access_token;setSignedIn(true);authStatus.textContent=`Signed in as ${data.email} for tenant ${data.tenant_id_hex}.`;await loadPortalLicenses();}catch{authStatus.textContent='Billing service unreachable from this preview environment.';}
+});logoutBtn?.addEventListener('click',()=>{portalToken='';setSignedIn(false);authStatus.textContent='Signed out.';if(sessionStatus)sessionStatus.textContent='';if(countPill){countPill.textContent='Sign in to view';countPill.classList.remove('is-ok');}
+renderEmptyRow('Authenticate above to list and download ML-DSA-87 signed licenses for your tenant.');});refreshBtn?.addEventListener('click',loadPortalLicenses);stripeBtn?.addEventListener('click',async()=>{if(!portalToken)return;sessionStatus.textContent='Opening Stripe Customer Portal...';try{const res=await fetch(`${apiBase}/v1/portal/session`,{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${portalToken}`
+},body:JSON.stringify({return_url:window.location.href})
+});const data=await res.json().catch(()=>({}));if(!res.ok||!data.portal_url){sessionStatus.textContent=data.error||`Unable to open Stripe Customer Portal (HTTP ${res.status}).`;return;}
+window.location.assign(data.portal_url);}catch{sessionStatus.textContent='Billing service unreachable from this preview environment.';}
+});}
   </script>
 </body>
 </html>
