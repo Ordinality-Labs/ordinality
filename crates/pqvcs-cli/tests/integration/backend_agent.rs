@@ -147,26 +147,10 @@ fn read_delegation(work: &Path, run_hex: &str) -> (DelegationRecord, Vec<u8>) {
 /// child runs only `backend_agent::child_helper`, normally ignored so it never
 /// runs by itself in the outer test suite.
 fn agent_command(ord: &OrdHarness, mode: &str) -> Command {
-    let helper = std::env::current_exe().unwrap();
-    let mut args: Vec<OsString> = ["agent", "--name", "tester", "--hours", "1", "--"]
-        .into_iter()
-        .map(OsString::from)
-        .collect();
-    args.push(helper.into_os_string());
-    for arg in [
-        "backend_agent::child_helper",
-        "--exact",
-        "--ignored",
-        "--nocapture",
-    ] {
-        args.push(OsString::from(arg));
-    }
-    let mut command = ord.command(args);
-    command
-        .env("ORD_AGENT_CHILD_MODE", mode)
-        .env("ORD_AGENT_CHILD_WORK", ord.work())
-        .env("ORD_AGENT_CHILD_SCAN", ord.dir());
-    command
+    crate::backend_agent_sandbox_helpers::agent_helper_cmd(ord, mode, None)
+}
+fn agent_command_unconfined(ord: &OrdHarness, mode: &str) -> Command {
+    crate::backend_agent_sandbox_helpers::agent_helper_cmd(ord, mode, Some("off"))
 }
 
 /// Whether any regular file under `path` contains `needle`.
@@ -925,7 +909,7 @@ fn init_git_ord_in_process(ord: &OrdHarness) {
 fn agent_proof_create_out_of_scope_refuses_before_mutation() {
     let ord = ord_with_private_key_dir("agent-proof-acw-scope");
     init_git_ord_in_process(&ord);
-    let mut command = agent_command(&ord, "proof-scope");
+    let mut command = agent_command_unconfined(&ord, "proof-scope");
     git_test::isolate_git(&mut command, &ord);
     let out = command.output().unwrap();
     assert_eq!(
@@ -992,7 +976,7 @@ fn agent_proof_create_rejects_mismatched_delegator_warrant_before_mutation() {
 fn agent_proof_create_rejects_tampered_warrant_signature_before_mutation() {
     let ord = ord_with_private_key_dir("agent-proof-tampered-sig");
     init_git_ord_in_process(&ord);
-    let mut command = agent_command(&ord, "proof-tampered-signature");
+    let mut command = agent_command_unconfined(&ord, "proof-tampered-signature");
     git_test::isolate_git(&mut command, &ord);
     let out = command.output().unwrap();
     assert_eq!(
@@ -1253,18 +1237,19 @@ fn scoped_agent_command(
     deny_paths: &[&str],
 ) -> Command {
     let helper = std::env::current_exe().unwrap();
-    let mut args: Vec<OsString> = ["agent", "--name", "scoped", "--hours", "1"]
+    let mut args: Vec<OsString> = ["agent", "--name=scoped", "--hours=1"]
         .into_iter()
         .map(OsString::from)
         .collect();
     for s in scopes {
-        args.push(OsString::from("--scope"));
-        args.push(OsString::from(s));
+        args.push(OsString::from(format!("--scope={s}")));
     }
     for d in deny_paths {
         args.push(OsString::from("--deny-path"));
         args.push(OsString::from(d));
     }
+    let sb = (!deny_paths.is_empty()).then_some("off");
+    crate::backend_agent_sandbox_helpers::push_child_sandbox_args(&mut args, ord.dir(), sb);
     args.push(OsString::from("--"));
     args.push(helper.into_os_string());
     for arg in [
@@ -1659,10 +1644,9 @@ fn agent_second_interrupt_exits_promptly_when_child_ignores_first() {
     let mut command = ord.command([
         "agent",
         "--name",
-        "hung-child",
-        "--hours",
-        "1",
-        "--",
+        "hung-child", "--hours", "1",
+        "--allow-env=ORD_AGENT_READY_FILE", "--allow-env=ORD_AGENT_CAUGHT_FILE",
+        "--allow-write", ord.dir().to_str().unwrap(), "--",
         "sh",
         "-c",
         "trap 'printf caught > \"$ORD_AGENT_CAUGHT_FILE\"' TERM; printf ready > \"$ORD_AGENT_READY_FILE\"; while :; do sleep 30 & wait $!; done",
@@ -1767,7 +1751,7 @@ fn proof_warrant_torn_tail_child(work: &Path) {
 fn proof_warrant_preserves_torn_tail_and_warns() {
     let ord = ord_with_private_key_dir("proof-warrant-torn-tail");
     init_repository(&ord);
-    let out = agent_command(&ord, "proof-warrant-torn-tail")
+    let out = agent_command_unconfined(&ord, "proof-warrant-torn-tail")
         .output()
         .unwrap();
     assert_eq!(
@@ -1846,6 +1830,8 @@ fn agent_launches_extensionless_shim_on_path() {
             "shim-tester",
             "--hours",
             "1",
+            "--allow-write",
+            args_file.parent().unwrap().to_str().unwrap(),
             "--",
             "ord-agent-shim",
             "alpha",

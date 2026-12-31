@@ -337,7 +337,10 @@
             "command": [
               "./update-chart"
             ],
-            "exit_code": 0
+            "exit_code": 0,
+            "sandbox": "workspace",
+            "sandbox_backend": "linux-landlock-userns",
+            "network": "off"
           }
         ]
       }
@@ -366,6 +369,9 @@
           "./update-chart"
         ],
         "exit_code": 0,
+        "sandbox": "workspace",
+        "sandbox_backend": "linux-landlock-userns",
+        "network": "off",
         "scope": [
           "charts/**"
         ],
