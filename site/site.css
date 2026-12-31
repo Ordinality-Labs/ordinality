@@ -3,8 +3,6 @@
  * Strict flat zero-clutter aesthetic: zero gradients, zero shadows, zero animations.
  */
 
-@import "./control-states.css";
-
 :root {
   --gutter: var(--space-6);
   --space: calc(var(--space-12) + var(--space-2));

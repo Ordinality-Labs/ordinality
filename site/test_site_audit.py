@@ -166,6 +166,20 @@ class SiteAuditTests(unittest.TestCase):
             errors = site_audit.audit_mobile_css(site_copy)
             self.assertTrue(any("overriding narrow mobile navigation" in e for e in errors))
 
+    def test_rejects_duplicate_control_states_import_in_site_css(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site.css"
+            css.write_text(
+                '@import "./control-states.css";\n' + css.read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_control_states_completeness(site_copy)
+            self.assertTrue(
+                any("site/site.css" in e and "must not @import control-states.css" in e for e in errors),
+                errors,
+            )
+
     def test_rejects_workbench_mobile_css_missing_file_tree_height_reservation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
@@ -794,6 +808,57 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any("fixture 'config'" in e and "signature.profile" in e for e in errors), errors)
             self.assertTrue(any("fixture 'version'" in e and "commit" in e for e in errors), errors)
             self.assertTrue(any("fixture 'version'" in e and "formats_frozen" in e for e in errors), errors)
+
+    def test_cli_sandbox_parity_discovers_config_keys_in_config_module_tree(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            fake_repo = Path(tmp) / "repo"
+            for rel in (
+                "crates/pqvcs-cli-runtime/src/json.rs",
+                "crates/pqvcs-cli/src/cli/metadata.rs",
+                "crates/pqvcs-cli-proof/src/commands/proof_create.rs",
+                "crates/pqvcs-cli-proof/src/commands/proof_protect.rs",
+                "crates/pqvcs-cli-mutate/src/commands/restore.rs",
+                "crates/pqvcs-cli-inspect/src/commands/version.rs",
+                "crates/pqvcs-kernel/src/git.rs",
+                "crates/pqvcs-cli-git/src/git/drift.rs",
+            ):
+                dst = fake_repo / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(site_audit.REPO_ROOT / rel, dst)
+
+            # Place a stub config.rs without ConfigKey::as_str and put ConfigKey::as_str
+            # in a nested submodule under crates/pqvcs-cli-inspect/src/commands/config/.
+            config_rs = fake_repo / "crates/pqvcs-cli-inspect/src/commands/config.rs"
+            config_rs.parent.mkdir(parents=True, exist_ok=True)
+            config_rs.write_text("mod nested;\n", encoding="utf-8")
+            nested_rs = fake_repo / "crates/pqvcs-cli-inspect/src/commands/config/nested/storage.rs"
+            nested_rs.parent.mkdir(parents=True, exist_ok=True)
+            nested_rs.write_text(
+                'impl ConfigKey {\n'
+                '    pub(super) fn as_str(self) -> &\'static str {\n'
+                '        match self {\n'
+                '            Self::Format => "format",\n'
+                '            Self::Hash => "hash",\n'
+                '            Self::Profile => "profile",\n'
+                '            Self::GitProvenanceTrailers => "git_provenance_trailers",\n'
+                '        }\n'
+                '    }\n'
+                '}\n',
+                encoding="utf-8",
+            )
+
+            self.assertEqual(site_audit.audit_cli_sandbox_parity(site_copy, fake_repo), [])
+
+            fixtures_path = site_copy / "cli-fixtures.json"
+            fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
+            fixtures["config"]["json"]["data"]["unknown_key"] = True
+            fixtures_path.write_text(json.dumps(fixtures, indent=2), encoding="utf-8")
+            errors = site_audit.audit_cli_sandbox_parity(site_copy, fake_repo)
+            self.assertTrue(
+                any("fixture 'config'" in e and "unknown_key" in e for e in errors),
+                errors,
+            )
 
     def test_cli_sandbox_parity_reports_missing_rust_source_clearly(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

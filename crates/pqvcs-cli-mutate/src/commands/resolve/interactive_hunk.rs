@@ -325,7 +325,13 @@ pub(super) fn edit_conflict_file_in_editor(
                 escape(path)
             )));
         }
-        let spec = editor::resolve_editor_for_repo(&repo)?;
+        let spec = editor::resolve_interactive_editor_for_repo(
+            &repo,
+            ctx,
+            ctx.stdin_is_interactive(),
+            "ord resolve --interactive",
+            "pass '--side <SIDE>' or '--mark-resolved' to resolve without launching an editor",
+        )?;
         (spec, abs)
     };
 
@@ -347,9 +353,10 @@ pub(super) fn edit_conflict_file_in_editor(
 }
 
 fn spawn_editor_on_file(
-    spec: &editor::EditorCommand,
+    spec: &editor::InteractiveEditor,
     file_path: &std::path::Path,
 ) -> Result<(), CliError> {
+    let spec = spec.command();
     let mut cmd =
         pqvcs_cli_core::executable::command_for_script(&spec.program, None).map_err(|source| {
             CliError::Editor(format!(
