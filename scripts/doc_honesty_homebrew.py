@@ -242,8 +242,17 @@ def make_homebrew_honesty_test_case(
                 homebrew_formula_present=True,
                 homebrew_stable_only=True,
             )
-            self.assertEqual(len(v2), 1, v2)
-            self.assertIn("Ordinality-Labs/tap", v2[0])
+            self.assertTrue(
+                any(
+                    "bare `brew install` command omits the `Ordinality-Labs/tap` tap prefix" in v
+                    for v in v2
+                ),
+                v2,
+            )
+            self.assertFalse(
+                any("numbered stable releases only" in v for v in v2),
+                v2,
+            )
 
             preview_claim = "Early developer preview: install via Homebrew or download a release archive.\n"
             v3 = scan_markdown_text(

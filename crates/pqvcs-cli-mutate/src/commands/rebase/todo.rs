@@ -11,7 +11,7 @@ use pqvcs_cli_engine::commands::rebase_state::TodoStep;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::ChangeId;
 
-use super::super::editor::EditorCommand;
+use super::super::editor::InteractiveEditor;
 use super::super::integrate::rev_prefix;
 use crate::error::CliError;
 
@@ -22,23 +22,234 @@ pub(super) struct StackItem {
     pub(super) description: Vec<u8>,
 }
 
+/// Planned verb emitted by the deterministic autosquash planner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PlannedVerb {
+    Pick,
+    Fixup,
+    Squash,
+}
+
+impl PlannedVerb {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Pick => "pick",
+            Self::Fixup => "fixup",
+            Self::Squash => "squash",
+        }
+    }
+}
+
+/// One planned entry produced by [`plan_todo_items`].
+#[derive(Debug, Clone)]
+pub(super) struct PlannedItem<'a> {
+    pub(super) verb: PlannedVerb,
+    pub(super) item: &'a StackItem,
+}
+
+fn parse_autosquash_directive(subject: &str) -> Option<(PlannedVerb, &str)> {
+    if let Some(rest) = subject.strip_prefix("fixup! ") {
+        let target = rest.trim();
+        if !target.is_empty() {
+            return Some((PlannedVerb::Fixup, target));
+        }
+    } else if let Some(rest) = subject.strip_prefix("squash! ") {
+        let target = rest.trim();
+        if !target.is_empty() {
+            return Some((PlannedVerb::Squash, target));
+        }
+    }
+    None
+}
+
+/// Computes the deterministic todo plan for `items` (oldest-first).
+///
+/// When `autosquash` is `true`, each `fixup! <target>` or `squash! <target>`
+/// revision is matched against the earliest preceding non-fixup revision in
+/// `items` (exact subject match first, then unique prefix match), moved
+/// immediately after its target (and any earlier fixup/squash revisions for
+/// that target), and marked `fixup` or `squash`. Unmatched revisions stay in
+/// place as `pick`.
+pub(super) fn plan_todo_items(items: &[StackItem], autosquash: bool) -> Vec<PlannedItem<'_>> {
+    if !autosquash || items.is_empty() {
+        return items
+            .iter()
+            .map(|item| PlannedItem {
+                verb: PlannedVerb::Pick,
+                item,
+            })
+            .collect();
+    }
+
+    let subjects: Vec<String> = items
+        .iter()
+        .map(|item| first_line_subject(&item.description))
+        .collect();
+    let directives: Vec<Option<(PlannedVerb, &str)>> = subjects
+        .iter()
+        .map(|s| parse_autosquash_directive(s))
+        .collect();
+
+    let mut attached: Vec<Vec<(PlannedVerb, usize)>> = vec![Vec::new(); items.len()];
+    let mut moved = vec![false; items.len()];
+
+    for (i, directive) in directives.iter().enumerate() {
+        let Some((verb, target)) = *directive else {
+            continue;
+        };
+        let is_non_fixup = |j: usize| directives.get(j).is_some_and(Option::is_none);
+        let exact = (0..i)
+            .find(|&j| is_non_fixup(j) && subjects.get(j).is_some_and(|s| s.as_str() == target));
+        let matched_target = exact.or_else(|| {
+            let mut prefix_matches = (0..i).filter(|&j| {
+                is_non_fixup(j) && subjects.get(j).is_some_and(|s| s.starts_with(target))
+            });
+            let first = prefix_matches.next()?;
+            if prefix_matches.next().is_some() {
+                None
+            } else {
+                Some(first)
+            }
+        });
+
+        if let Some(target_idx) = matched_target {
+            if let Some(slot) = attached.get_mut(target_idx) {
+                slot.push((verb, i));
+            }
+            if let Some(flag) = moved.get_mut(i) {
+                *flag = true;
+            }
+        }
+    }
+
+    let mut planned = Vec::with_capacity(items.len());
+    for (i, item) in items.iter().enumerate() {
+        if moved.get(i).copied().unwrap_or(false) {
+            continue;
+        }
+        planned.push(PlannedItem {
+            verb: PlannedVerb::Pick,
+            item,
+        });
+        if let Some(children) = attached.get(i) {
+            for &(verb, child_idx) in children {
+                if let Some(child_item) = items.get(child_idx) {
+                    planned.push(PlannedItem {
+                        verb,
+                        item: child_item,
+                    });
+                }
+            }
+        }
+    }
+    planned
+}
+
+/// Strips a leading `squash! <subject>` header line from `desc`, returning any
+/// remaining body text trimmed of leading/trailing blank lines.
+pub(super) fn strip_squash_header(desc: &[u8]) -> Vec<u8> {
+    let text = String::from_utf8_lossy(desc);
+    let mut lines = text.splitn(2, '\n');
+    let first = lines.next().unwrap_or_default().trim();
+    if first.starts_with("squash! ") || first == "squash!" {
+        let rest = lines.next().unwrap_or_default();
+        let body = rest.trim_matches(['\r', '\n']);
+        if body.trim().is_empty() {
+            Vec::new()
+        } else {
+            body.as_bytes().to_vec()
+        }
+    } else {
+        text.trim_matches(['\r', '\n']).as_bytes().to_vec()
+    }
+}
+
+pub(super) fn join_descriptions(parts: &[&[u8]]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (i, part) in parts.iter().enumerate() {
+        if i > 0 {
+            out.extend_from_slice(b"\n\n");
+        }
+        out.extend_from_slice(part);
+    }
+    out
+}
+
+pub(super) fn reword_message_template(existing: &[u8], rev_id: &ObjectId) -> String {
+    let text = String::from_utf8_lossy(existing);
+    let mut out = String::new();
+    out.push_str(&text);
+    if !text.ends_with('\n') && !text.is_empty() {
+        out.push('\n');
+    }
+    out.push_str(&format!(
+        "\n# Rewording revision {}.\n\
+         # Lines starting with '#' will be ignored, and an empty message aborts.\n",
+        rev_prefix(rev_id),
+    ));
+    out
+}
+
+pub(super) fn squash_message_template(combined: &[u8], count: usize) -> String {
+    let text = String::from_utf8_lossy(combined);
+    let mut out = String::new();
+    out.push_str(&text);
+    if !text.ends_with('\n') && !text.is_empty() {
+        out.push('\n');
+    }
+    out.push_str(&format!(
+        "\n# This is a combination of {count} revisions.\n\
+         # Lines starting with '#' will be ignored, and an empty message aborts.\n"
+    ));
+    out
+}
+
+pub(super) fn combine_autosquash_descriptions(
+    head_desc: &[u8],
+    squash_revs: &[&ObjectId],
+    desc_by_rev: &HashMap<ObjectId, Vec<u8>>,
+) -> Vec<u8> {
+    let mut owned_parts: Vec<Vec<u8>> = Vec::new();
+    if !head_desc.is_empty() {
+        owned_parts.push(head_desc.to_vec());
+    }
+    for rev in squash_revs {
+        if let Some(d) = desc_by_rev.get(*rev) {
+            let body = strip_squash_header(d);
+            if !body.is_empty() {
+                owned_parts.push(body);
+            }
+        }
+    }
+    let part_refs: Vec<&[u8]> = owned_parts.iter().map(Vec::as_slice).collect();
+    join_descriptions(&part_refs)
+}
+
 /// Renders the initial oldest-first todo list shown in the user's editor.
 pub(super) fn render_todo_template(
     base_id: Option<&ObjectId>,
     items: &[StackItem],
     exec_cmds: &[String],
+    autosquash: bool,
 ) -> String {
+    let planned = plan_todo_items(items, autosquash);
     let mut out = String::new();
-    for item in items {
-        let prefix = rev_prefix(&item.rev_id);
-        let subject = first_line_subject(&item.description);
+    for (idx, entry) in planned.iter().enumerate() {
+        let prefix = rev_prefix(&entry.item.rev_id);
+        let subject = first_line_subject(&entry.item.description);
+        let verb = entry.verb.as_str();
         if subject.is_empty() {
-            let _ = writeln!(out, "pick {prefix} (no description)");
+            let _ = writeln!(out, "{verb} {prefix} (no description)");
         } else {
-            let _ = writeln!(out, "pick {prefix} {subject}");
+            let _ = writeln!(out, "{verb} {prefix} {subject}");
         }
-        for cmd in exec_cmds {
-            let _ = writeln!(out, "exec {cmd}");
+        let next_folds_into_this = planned
+            .get(idx.saturating_add(1))
+            .is_some_and(|next| matches!(next.verb, PlannedVerb::Fixup | PlannedVerb::Squash));
+        if !next_folds_into_this {
+            for cmd in exec_cmds {
+                let _ = writeln!(out, "exec {cmd}");
+            }
         }
     }
 
@@ -225,9 +436,10 @@ impl Drop for TempTodoDir {
 }
 
 pub(super) fn edit_todo_file(
-    spec: &EditorCommand,
+    spec: &InteractiveEditor,
     initial_template: &str,
 ) -> Result<String, CliError> {
+    let spec = spec.command();
     let base_tmp = std::env::temp_dir();
     let mut dir_path = None;
     for _ in 0..16u8 {

@@ -2,26 +2,23 @@
 //!
 //! Subcommands:
 //! - `bootstrap`: Provision TLS certificates, peer credentials, PQ keys,
-//!   signed admission inputs, daemon configs, signed enrollment bundle, and
-//!   PostgreSQL schema.
+//!   signed admission inputs, daemon configs, enrollment bundle, and PostgreSQL schema.
 //! - `policy-publish`: Sign and publish a `HostedPolicyRelease` over mTLS.
 //! - `witness-record`: Submit a witness challenge to `witness_operator` over mTLS.
 //! - `export`: Export archived `.ocp` proofs and audit manifest for offline use.
-//! - `license-status`: Inspect offline ML-DSA-87 license status, expiry, active
-//!   entitlements, and renewal instructions.
+//! - `license-status` / `license-install`: Inspect or hot-reload offline ML-DSA-87 licenses.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use pqvcs_hosted_service::appliance::{
-    bootstrap_appliance, configure_oidc, export_audit_jsonl, export_evidence, publish_policy,
-    record_witness, register_repository, remote_configure_oidc, remote_export_audit,
-    remote_register_repository, remote_revoke_user, revoke_user_credential, run_saml_configure_cli,
-    AdminAuthConfig, BootstrapOptions, BootstrapOutput, JwkKey, OidcConfig, OidcExchangeServer,
-    OidcGroupBinding, RegisterRepoOptions, RemoteAdminClientConfig, SiemPayloadFormat,
-    SiemPushConfig,
+    bootstrap_appliance, configure_oidc, export_audit_jsonl, export_evidence, next_arg,
+    parse_group_binding_spec, publish_policy, record_witness, register_repository,
+    remote_configure_oidc, remote_export_audit, remote_register_repository, remote_revoke_user,
+    revoke_user_credential, run_license_install_cli, run_saml_configure_cli, AdminAuthConfig,
+    BootstrapOptions, BootstrapOutput, JwkKey, OidcConfig, OidcExchangeServer, OidcGroupBinding,
+    RegisterRepoOptions, RemoteFlags, SiemPayloadFormat, SiemPushConfig,
 };
 use pqvcs_hosted_service::license::{
     current_time_ms, inspect_license_file_with_usage, DeploymentMode,
@@ -48,7 +45,8 @@ Subcommands:\n\
   policy-publish   Sign and publish a HostedPolicyRelease to the appliance over mTLS\n\
   witness-record   Submit a witness challenge to a witness_operator daemon over mTLS\n\
   export           Export archived .ocp proofs and audit manifest for offline verification\n\
-  license-status   Inspect offline ML-DSA-87 license status, expiry, entitlements, and renewal instructions"
+  license-status   Inspect offline ML-DSA-87 license status, expiry, entitlements, and renewal instructions\n\
+  license-install  Validate and install/hot-reload an offline ML-DSA-87 license locally or remotely"
     );
 }
 
@@ -58,13 +56,6 @@ fn parse_fixed_hex<const N: usize>(value: &str, flag: &str) -> Result<[u8; N], S
     bytes
         .try_into()
         .map_err(|_| format!("{flag} must be {N} bytes (got {len})"))
-}
-
-fn next_arg(args: &[String], idx: &mut usize, flag: &str) -> Result<String, String> {
-    *idx += 1;
-    args.get(*idx)
-        .cloned()
-        .ok_or_else(|| format!("missing value for {flag}"))
 }
 
 fn run() -> Result<(), String> {
@@ -85,6 +76,7 @@ fn run() -> Result<(), String> {
         "witness-record" => run_witness_record(&args[1..]),
         "export" => run_export(&args[1..]),
         "license-status" => run_license_status(&args[1..]),
+        "license-install" => run_license_install_cli(&args[1..]),
         other => Err(format!("unknown subcommand `{other}` (use --help)")),
     }
 }
@@ -400,94 +392,11 @@ fn run_export(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn current_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
-
-#[derive(Default)]
-struct RemoteFlags {
-    admin_endpoint: Option<String>,
-    credentials: Option<PathBuf>,
-    ca_cert: Option<PathBuf>,
-    admin_token: Option<String>,
-    admin_token_env: Option<String>,
-    server_name: Option<String>,
-}
-
-impl RemoteFlags {
-    fn try_parse(&mut self, args: &[String], i: &mut usize) -> Result<bool, String> {
-        match args[*i].as_str() {
-            "--admin-endpoint" => {
-                self.admin_endpoint = Some(next_arg(args, i, "--admin-endpoint")?);
-                Ok(true)
-            }
-            "--credentials" => {
-                self.credentials = Some(PathBuf::from(next_arg(args, i, "--credentials")?));
-                Ok(true)
-            }
-            "--ca-cert" => {
-                self.ca_cert = Some(PathBuf::from(next_arg(args, i, "--ca-cert")?));
-                Ok(true)
-            }
-            "--admin-token" => {
-                self.admin_token = Some(next_arg(args, i, "--admin-token")?);
-                Ok(true)
-            }
-            "--admin-token-env" => {
-                self.admin_token_env = Some(next_arg(args, i, "--admin-token-env")?);
-                Ok(true)
-            }
-            "--server-name" => {
-                self.server_name = Some(next_arg(args, i, "--server-name")?);
-                Ok(true)
-            }
-            _ => Ok(false),
-        }
-    }
-
-    fn into_client_config(self) -> Result<Option<RemoteAdminClientConfig>, String> {
-        let Some(admin_endpoint) = self.admin_endpoint else {
-            return Ok(None);
-        };
-        let admin_token = match (self.admin_token, self.admin_token_env) {
-            (Some(_), Some(_)) => {
-                return Err(
-                    "specify either --admin-token or --admin-token-env, not both".to_owned(),
-                );
-            }
-            (Some(tok), None) => Some(tok),
-            (None, Some(env_name)) => Some(
-                std::env::var(&env_name)
-                    .map_err(|_| format!("environment variable `{env_name}` is not set"))?,
-            ),
-            (None, None) => std::env::var("PQVCS_ADMIN_TOKEN")
-                .ok()
-                .filter(|s| !s.trim().is_empty()),
-        };
-        if self.credentials.is_none() && admin_token.is_none() {
-            return Err(
-                "remote admin calls require --credentials <FILE>, --admin-token, --admin-token-env, or PQVCS_ADMIN_TOKEN"
-                    .to_owned(),
-            );
-        }
-        Ok(Some(RemoteAdminClientConfig {
-            admin_endpoint,
-            ca_cert_file: self.ca_cert,
-            operator_credentials_file: self.credentials,
-            admin_token,
-            server_name: self.server_name,
-        }))
-    }
-}
-
 fn run_repo_add(args: &[String]) -> Result<(), String> {
     let mut appliance_dir: Option<PathBuf> = None;
     let mut remote = RemoteFlags::default();
     let mut opts = RegisterRepoOptions {
-        now_ms: current_unix_ms(),
+        now_ms: current_time_ms(),
         ..RegisterRepoOptions::default()
     };
     let mut i = 0;
@@ -537,36 +446,6 @@ fn run_repo_add(args: &[String]) -> Result<(), String> {
     println!("  preview_digest:    {}", record.preview_digest_hex);
     println!("  scope_digest:      {}", record.scope_digest_hex);
     Ok(())
-}
-
-fn parse_group_binding_spec(spec: &str) -> Result<OidcGroupBinding, String> {
-    let (group, rhs) = spec.split_once('=').ok_or_else(|| {
-        format!("invalid --group-binding `{spec}`; expected GROUP=GRANT1,GRANT2[:REPO1,REPO2]")
-    })?;
-    let (grants_part, repos_part) = match rhs.split_once(':') {
-        Some((g, r)) => (g, Some(r)),
-        None => (rhs, None),
-    };
-    let grants: Vec<String> = grants_part
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToOwned::to_owned)
-        .collect();
-    let repository_ids: Vec<String> = repos_part
-        .map(|r| {
-            r.split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned)
-                .collect()
-        })
-        .unwrap_or_default();
-    Ok(OidcGroupBinding {
-        group: group.trim().to_owned(),
-        grants,
-        repository_ids,
-    })
 }
 
 fn run_oidc_configure(args: &[String]) -> Result<(), String> {
@@ -670,7 +549,7 @@ fn run_oidc_configure(args: &[String]) -> Result<(), String> {
             println!("Configured OIDC IAM on {}", remote_cfg.admin_endpoint);
         }
         (None, Some(dir)) => {
-            configure_oidc(&dir, cfg, current_unix_ms())?;
+            configure_oidc(&dir, cfg, current_time_ms())?;
             println!("Configured OIDC IAM on {}", dir.display());
         }
         (None, None) => {
@@ -870,7 +749,7 @@ fn run_user_revoke(args: &[String]) -> Result<(), String> {
             return Err("specify either --admin-endpoint or --appliance-dir, not both".to_owned());
         }
         (Some(cfg), None) => remote_revoke_user(&cfg, &target)?,
-        (None, Some(dir)) => revoke_user_credential(&dir, &target, current_unix_ms())?,
+        (None, Some(dir)) => revoke_user_credential(&dir, &target, current_time_ms())?,
         (None, None) => {
             return Err("either --admin-endpoint or --appliance-dir is required".to_owned())
         }

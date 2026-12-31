@@ -52,6 +52,8 @@ pub enum HunkSideSelector {
     AddIndex(usize),
     /// Explicit 0-based base side index (`base-1` => `0`).
     BaseIndex(usize),
+    /// Keep both sides in order (current/ours followed by other/theirs; diff3 hunks only).
+    Both,
 }
 
 impl HunkSideSelector {
@@ -73,6 +75,7 @@ impl HunkSideSelector {
             (ConflictBlockKind::StackedMulti, Self::Other) => "side-2".to_owned(),
             (_, Self::AddIndex(idx)) => format!("side-{}", idx.saturating_add(1)),
             (_, Self::BaseIndex(idx)) => format!("base-{}", idx.saturating_add(1)),
+            (_, Self::Both) => "both".to_owned(),
         }
     }
 }
@@ -114,7 +117,9 @@ impl ParsedConflictHunk {
                     HunkSideSelector::Current | HunkSideSelector::AddIndex(0) => (false, 0),
                     HunkSideSelector::Base | HunkSideSelector::BaseIndex(0) => (true, 0),
                     HunkSideSelector::Other | HunkSideSelector::AddIndex(1) => (false, 1),
-                    HunkSideSelector::AddIndex(_) | HunkSideSelector::BaseIndex(_) => return None,
+                    HunkSideSelector::AddIndex(_)
+                    | HunkSideSelector::BaseIndex(_)
+                    | HunkSideSelector::Both => return None,
                 };
                 self.sections
                     .iter()
@@ -127,6 +132,7 @@ impl ParsedConflictHunk {
                     HunkSideSelector::Other => (false, 1),
                     HunkSideSelector::AddIndex(idx) => (false, idx),
                     HunkSideSelector::BaseIndex(idx) => (true, idx),
+                    HunkSideSelector::Both => return None,
                 };
                 self.sections
                     .iter()
@@ -208,7 +214,7 @@ impl fmt::Display for HunkError {
                 } else if *available == 0 {
                     write!(
                         f,
-                        "hunk {requested} is out of range: no conflict hunks remain on disk; refresh or run 'ord resolve --mark-resolved'"
+                        "hunk {requested} is out of range: no conflict hunks remain on disk; refresh or run 'ord resolve --mark-resolved -- <path>'"
                     )
                 } else {
                     let word = if *available == 1 { "hunk" } else { "hunks" };
@@ -576,25 +582,55 @@ pub fn replace_conflict_hunk(
             available: hunks.len(),
         });
     };
-    let Some(section) = hunk.resolve_section(side) else {
-        return Err(HunkError::SideNotAvailable {
-            hunk: hunk_index,
-            side: side.display_for_kind(hunk.kind),
-            available: hunk.available_sides.clone(),
-        });
+    let replacement_ranges: Vec<Range<usize>> = if side == HunkSideSelector::Both {
+        if matches!(hunk.kind, ConflictBlockKind::StackedMulti) {
+            return Err(HunkError::SideNotAvailable {
+                hunk: hunk_index,
+                side: side.display_for_kind(hunk.kind),
+                available: hunk.available_sides.clone(),
+            });
+        }
+        match (
+            hunk.resolve_section(HunkSideSelector::Current),
+            hunk.resolve_section(HunkSideSelector::Other),
+        ) {
+            (Some(cur), Some(oth)) => vec![cur.byte_range.clone(), oth.byte_range.clone()],
+            _ => {
+                return Err(HunkError::SideNotAvailable {
+                    hunk: hunk_index,
+                    side: side.display_for_kind(hunk.kind),
+                    available: hunk.available_sides.clone(),
+                });
+            }
+        }
+    } else {
+        let Some(section) = hunk.resolve_section(side) else {
+            return Err(HunkError::SideNotAvailable {
+                hunk: hunk_index,
+                side: side.display_for_kind(hunk.kind),
+                available: hunk.available_sides.clone(),
+            });
+        };
+        vec![section.byte_range.clone()]
     };
     let prefix = bytes.get(..hunk.byte_start).unwrap_or(&[]);
-    let body = bytes.get(section.byte_range.clone()).unwrap_or(&[]);
     let suffix = bytes.get(hunk.byte_end..).unwrap_or(&[]);
+    let body_len = replacement_ranges.iter().fold(0usize, |acc, r| {
+        acc.saturating_add(bytes.get(r.clone()).map_or(0, <[u8]>::len))
+    });
 
     let mut out = Vec::with_capacity(
         prefix
             .len()
-            .saturating_add(body.len())
+            .saturating_add(body_len)
             .saturating_add(suffix.len()),
     );
     out.extend_from_slice(prefix);
-    out.extend_from_slice(body);
+    for range in replacement_ranges {
+        if let Some(slice) = bytes.get(range) {
+            out.extend_from_slice(slice);
+        }
+    }
     out.extend_from_slice(suffix);
 
     let remaining_hunks = hunks.len().saturating_sub(1);
