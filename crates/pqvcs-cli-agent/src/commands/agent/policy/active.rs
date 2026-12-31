@@ -9,6 +9,7 @@ use pqvcs_kernel::identity::scope_covers_path;
 use pqvcs_kernel::record::{ActionType, DelegationRecord, DelegationScope};
 use pqvcs_kernel::KernelError;
 
+use crate::commands::agent::metadata::read_run_metadata;
 use crate::commands::agent::scope::{
     build_delegation_patterns, delegation_scope_patterns, normalize_scope_pattern, uncovered_paths,
 };
@@ -18,7 +19,10 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::json::{self, JsonObject, JsonSink};
 use crate::keys::{read_delegation, AGENT_ON_SCOPE_VIOLATION_VAR, LOCAL_WORKLOAD_PREFIX};
-use crate::prefs::{AgentDuration, ScopeViolationAction};
+use crate::prefs::{
+    AgentDuration, BlastRadiusBudget, ScopeViolationAction, AGENT_MAX_BYTES_VAR,
+    AGENT_MAX_FILES_VAR, AGENT_MAX_LINES_VAR,
+};
 use crate::repo::LockMode;
 use crate::term::Style;
 
@@ -44,6 +48,12 @@ pub(super) struct ActiveRunPolicy {
     pub(super) expired: bool,
     pub(super) on_scope_violation: ScopeViolationAction,
     pub(super) on_scope_violation_source: &'static str,
+    pub(super) max_files: Option<u64>,
+    pub(super) max_files_source: &'static str,
+    pub(super) max_lines: Option<u64>,
+    pub(super) max_lines_source: &'static str,
+    pub(super) max_bytes: Option<u64>,
+    pub(super) max_bytes_source: &'static str,
     pub(super) scope: Vec<Vec<u8>>,
     pub(super) deny_paths: Vec<Vec<u8>>,
 }
@@ -54,6 +64,7 @@ pub(super) fn resolve_active_run_policy_from_record(
     repository: &[u8],
     now_ms: u64,
     on_scope_violation_env: Option<&str>,
+    budget: BlastRadiusBudget,
 ) -> ActiveRunPolicy {
     let (scope, deny_paths) = delegation_scope_patterns(record, repository);
     let expired = now_ms > record.expiry;
@@ -63,6 +74,13 @@ pub(super) fn resolve_active_run_policy_from_record(
             Some(action) => (action, "active_run"),
             None => (ScopeViolationAction::DEFAULT, "default"),
         };
+    let source_for = |opt: Option<u64>| {
+        if opt.is_some() {
+            "active_run"
+        } else {
+            "default"
+        }
+    };
     let name = record
         .workload
         .strip_prefix(LOCAL_WORKLOAD_PREFIX)
@@ -78,6 +96,12 @@ pub(super) fn resolve_active_run_policy_from_record(
         expired,
         on_scope_violation,
         on_scope_violation_source,
+        max_files: budget.max_files,
+        max_files_source: source_for(budget.max_files),
+        max_lines: budget.max_lines,
+        max_lines_source: source_for(budget.max_lines),
+        max_bytes: budget.max_bytes,
+        max_bytes_source: source_for(budget.max_bytes),
         scope,
         deny_paths,
     }
@@ -225,12 +249,25 @@ pub(super) fn run_active_agent_policy(
     let record = signed.decode_record().map_err(KernelError::from)?;
     let now_ms = SystemClock.now();
     let on_scope_violation_env = pqvcs_cli_core::env::var(AGENT_ON_SCOPE_VIOLATION_VAR).ok();
+    let meta = read_run_metadata(&repo, &run);
+    let parse_env_u64 = |var: &str| {
+        pqvcs_cli_core::env::var(var)
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .filter(|&n| n > 0)
+    };
+    let budget = BlastRadiusBudget {
+        max_files: parse_env_u64(AGENT_MAX_FILES_VAR).or(meta.max_files),
+        max_lines: parse_env_u64(AGENT_MAX_LINES_VAR).or(meta.max_lines),
+        max_bytes: parse_env_u64(AGENT_MAX_BYTES_VAR).or(meta.max_bytes),
+    };
     let active = resolve_active_run_policy_from_record(
         &run,
         &record,
         &repo.config().repository,
         now_ms,
         on_scope_violation_env.as_deref(),
+        budget,
     );
     let path_checks =
         evaluate_active_paths(&record, &repo.config().repository, now_ms, check_paths)?;
@@ -262,6 +299,12 @@ fn print_active_run_policy(
                     "on_scope_violation_source",
                     active.on_scope_violation_source,
                 );
+                obj.field_opt_u64("max_files", active.max_files);
+                obj.field_str("max_files_source", active.max_files_source);
+                obj.field_opt_u64("max_lines", active.max_lines);
+                obj.field_str("max_lines_source", active.max_lines_source);
+                obj.field_opt_u64("max_bytes", active.max_bytes);
+                obj.field_str("max_bytes_source", active.max_bytes_source);
                 obj.field_array("scope", |arr| {
                     for p in &active.scope {
                         let p_esc = crate::display::escape_cow(p);
@@ -323,6 +366,33 @@ fn print_active_run_policy(
         style.header("on_scope_violation:"),
         active.on_scope_violation.as_str(),
         style.dim(&format!("({})", active.on_scope_violation_source)),
+    );
+    let max_files_text = active
+        .max_files
+        .map_or_else(|| style.dim("(unbounded)"), |n| n.to_string());
+    let _ = writeln!(
+        out,
+        "{}  {max_files_text}  {}",
+        style.header("max_files:"),
+        style.dim(&format!("({})", active.max_files_source)),
+    );
+    let max_lines_text = active
+        .max_lines
+        .map_or_else(|| style.dim("(unbounded)"), |n| n.to_string());
+    let _ = writeln!(
+        out,
+        "{}  {max_lines_text}  {}",
+        style.header("max_lines:"),
+        style.dim(&format!("({})", active.max_lines_source)),
+    );
+    let max_bytes_text = active
+        .max_bytes
+        .map_or_else(|| style.dim("(unbounded)"), |n| n.to_string());
+    let _ = writeln!(
+        out,
+        "{}  {max_bytes_text}  {}",
+        style.header("max_bytes:"),
+        style.dim(&format!("({})", active.max_bytes_source)),
     );
     let scope_text = if active.scope.is_empty() {
         style.dim("(none)")

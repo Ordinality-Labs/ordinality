@@ -282,6 +282,76 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any("result" in e for e in errors), errors)
             self.assertTrue(any("non-JSON command must have json: null" in e for e in errors), errors)
 
+    def test_metadata_and_social_passes_on_repo(self) -> None:
+        errors = site_audit.audit_metadata_and_social(site_audit.SITE_DIR)
+        self.assertEqual(errors, [])
+
+    def test_rejects_over_budget_title(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            build_mjs = site_copy / "build.mjs"
+            text = build_mjs.read_text(encoding="utf-8")
+            build_mjs.write_text(
+                text.replace(
+                    '"Project status | Ordinality"',
+                    '"Project status | Ordinality early developer preview platform matrix and limitations"',
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_metadata_and_social(site_copy)
+            self.assertTrue(any("/status/: <title> exceeds 60 chars" in e for e in errors), errors)
+
+    def test_rejects_over_and_under_budget_descriptions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            build_mjs = site_copy / "build.mjs"
+            text = build_mjs.read_text(encoding="utf-8")
+            over_budget = (
+                '"Ordinality 0.1.0 early developer preview status on macOS, Linux, and Windows, '
+                "covering Git colocation, ord-tui, editors/vscode, docs/prototypes/, and draft format "
+                'and compliance limitations."'
+            )
+            under_budget = '"Too short description for the home page."'
+            text = text.replace(
+                '"Ordinality 0.1.0 early developer preview status for macOS, Linux, and Windows: Git colocation, ord-tui, VS Code, and draft format limits."',
+                over_budget,
+                1,
+            ).replace(
+                '"See what you and your coding agent changed, undo a single task cleanly, and share a signed verifiable record of the work with any reviewer."',
+                under_budget,
+                1,
+            )
+            build_mjs.write_text(text, encoding="utf-8")
+            errors = site_audit.audit_metadata_and_social(site_copy)
+            self.assertTrue(any('/status/: <meta name="description"> must be 120-155 chars' in e for e in errors), errors)
+            self.assertTrue(any('/: <meta name="description"> must be 120-155 chars' in e for e in errors), errors)
+
+    def test_rejects_missing_open_graph_tags(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            build_mjs = site_copy / "build.mjs"
+            text = build_mjs.read_text(encoding="utf-8")
+            build_mjs.write_text(
+                text.replace("        '<meta property=\"og:locale\" content=\"en_US\">',\n", "")
+                .replace("        '<meta property=\"og:image:type\" content=\"image/jpeg\">',\n", "")
+                .replace('        `<meta property="og:image:alt" content="${escapedOgImageAlt}">`,\n', ""),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_metadata_and_social(site_copy)
+            self.assertTrue(any("og:locale" in e for e in errors), errors)
+            self.assertTrue(any("og:image:type" in e for e in errors), errors)
+            self.assertTrue(any("missing og:image:alt" in e for e in errors), errors)
+
+    def test_rejects_invalid_social_card_dimensions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            # Minimal valid JPEG SOI + SOF0 segment declaring 640x480 dimensions.
+            bad_jpeg = b"\xff\xd8\xff\xc0\x00\x0b\x08\x01\xe0\x02\x80\x03\x01\x11\x00\xff\xd9"
+            (site_copy / "social.jpg").write_bytes(bad_jpeg)
+            errors = site_audit.audit_metadata_and_social(site_copy)
+            self.assertTrue(any("expected 1200x630 JPEG, got 640x480" in e for e in errors), errors)
+
     def test_rejects_missing_jsonld_slot_in_layout(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
@@ -636,6 +706,25 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any('GET 404: must not emit rel="canonical"' in e for e in errors), errors)
             self.assertTrue(any("GET 404: must not emit og: tags" in e for e in errors), errors)
             self.assertTrue(any("GET 404: must not emit twitter: tags" in e for e in errors), errors)
+
+
+    def test_rejects_incomplete_sitemap(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            proto_dst = Path(tmp) / "docs" / "prototypes"
+            proto_dst.mkdir(parents=True, exist_ok=True)
+            for name in ("index.html", "tokens.css", "app.js"):
+                shutil.copy2(site_audit.REPO_ROOT / "docs" / "prototypes" / name, proto_dst / name)
+            build_mjs = site_copy / "build.mjs"
+            build_mjs.write_text(
+                build_mjs.read_text(encoding="utf-8").replace(", '/workbench/'", ""),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_build_and_worker(site_copy)
+            self.assertIn(
+                "missing expected route https://ordinality.dev/workbench/",
+                "\n".join(errors),
+            )
 
 
 class LiveSiteAuditTests(unittest.TestCase):
