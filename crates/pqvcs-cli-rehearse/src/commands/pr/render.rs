@@ -179,16 +179,52 @@ pub(super) fn style_refs_right(style: Style, head_ref: &str, base_ref: &str) -> 
     )
 }
 
-pub(super) fn summary_to_json(item: &crate::forge::ChangeRequestSummary) -> crate::json::Json {
-    use crate::json::Json;
-    Json::Object(vec![
-        ("number", Json::Number(item.number)),
-        ("title", Json::text(&item.title)),
-        ("state", Json::text(&item.state)),
-        ("author", Json::text(&item.author)),
-        ("base_ref", Json::text(&item.base_ref)),
-        ("head_ref", Json::text(&item.head_ref)),
-        ("head_oid", Json::text(&item.head_oid)),
-        ("url", Json::text(&item.url)),
-    ])
+pub(super) fn write_summary_json<S: crate::json::JsonSink>(
+    obj: &mut crate::json::JsonObject<'_, S>,
+    item: &crate::forge::ChangeRequestSummary,
+) {
+    obj.field_u64("number", item.number);
+    obj.field_str("title", &item.title);
+    obj.field_str("state", &item.state);
+    obj.field_str("author", &item.author);
+    obj.field_str("base_ref", &item.base_ref);
+    obj.field_str("head_ref", &item.head_ref);
+    obj.field_str("head_oid", &item.head_oid);
+    obj.field_str("url", &item.url);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn write_view_json<S: crate::json::JsonSink>(
+    obj: &mut crate::json::JsonObject<'_, S>,
+    target: &crate::forge::ForgeTarget,
+    item: &crate::forge::ChangeRequestView,
+    diff: Option<&str>,
+    reviews: Option<&crate::forge::ReviewFeedback>,
+    unresolved_only: bool,
+    warnings: &[String],
+) {
+    let repo_arg = target.repo_arg();
+    obj.field_str("forge", target.kind.as_str());
+    obj.field_str("repo", &repo_arg);
+    obj.field_u64("number", item.number);
+    obj.field_str("title", &item.title);
+    obj.field_str("state", &item.state);
+    obj.field_str("author", &item.author);
+    obj.field_str("base_ref", &item.base_ref);
+    obj.field_str("head_ref", &item.head_ref);
+    obj.field_str("head_oid", &item.head_oid);
+    obj.field_str("url", &item.url);
+    obj.field_str("body", &item.body);
+    obj.field_bool("draft", item.is_draft);
+    obj.field_opt_str("diff", diff);
+    if let Some(feedback) = reviews {
+        super::comments::write_reviews_json_fields(obj, feedback, unresolved_only);
+    }
+    if !warnings.is_empty() {
+        obj.field_array("warnings", |arr| {
+            for warning in warnings {
+                arr.str(warning);
+            }
+        });
+    }
 }
