@@ -365,8 +365,16 @@ for (const [path, expectedType] of expectedRoutes) {
     if (path.startsWith('/workbench/workbench-core.') && path.endsWith('.css')) {
       const cssText = new TextDecoder().decode(bytes);
       assert.ok(
-        !cssText.includes('@import "./tokens.css"'),
-        `GET ${path}: unexpected @import "./tokens.css" in bundled core CSS`
+        !/@import\b/i.test(cssText),
+        `GET ${path}: unexpected @import rule in bundled core CSS`
+      );
+      assert.ok(
+        cssText.includes('cursor:not-allowed'),
+        `GET ${path}: missing disabled cursor:not-allowed rule from control-states.css`
+      );
+      assert.ok(
+        cssText.includes('var(--control-disabled-bg)'),
+        `GET ${path}: missing --control-disabled-bg rule from control-states.css`
       );
     }
     const unhashedPath = path.replace(/\.[0-9a-f]{16}(\.[^.]+)$/, '$1');

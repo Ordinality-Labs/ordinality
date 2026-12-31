@@ -1,0 +1,196 @@
+/* Canonical 65px Site Masthead & Flat Workbench Sub-Bar for /workbench/
+ * Consumes docs/prototypes/tokens.css variables with zero gradients, shadows, or animations.
+ */
+
+header.masthead.sticky {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  width: 100%;
+  height: var(--sticky-header-height);
+  min-height: var(--sticky-header-height);
+  background: var(--panel);
+  border-bottom: 1px solid var(--hairline);
+  font-family: var(--font-sans);
+  color: var(--ink);
+  flex-shrink: 0;
+}
+
+header.masthead .wrap {
+  width: min(100%, 1280px);
+  margin-inline: auto;
+  padding-inline: 1.5rem;
+}
+
+header.masthead .masthead-inner {
+  height: calc(var(--sticky-header-height) - 1px);
+  min-height: calc(var(--sticky-header-height) - 1px);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1.5rem;
+}
+
+header.masthead .masthead-left {
+  display: flex;
+  align-items: center;
+  gap: 2.5rem;
+  min-width: 0;
+}
+
+header.masthead .brand {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  gap: 0.625rem;
+  font: 700 1rem/1 var(--font-sans);
+  letter-spacing: -0.02em;
+  color: var(--ink);
+  text-decoration: none;
+  min-height: var(--target-size-min);
+}
+
+header.masthead .brand:hover {
+  color: var(--ink-secondary);
+}
+
+header.masthead .brand img {
+  display: block;
+  width: 22px;
+  height: 22px;
+  flex: none;
+}
+
+header.masthead nav ul {
+  display: flex;
+  align-items: center;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  gap: 1.75rem;
+  font-weight: 500;
+  font-size: 0.875rem;
+  color: var(--ink-muted);
+}
+
+header.masthead nav a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.5rem;
+  min-width: var(--target-size-min);
+  color: inherit;
+  text-decoration: none;
+}
+
+header.masthead nav a:hover {
+  color: var(--ink);
+}
+
+header.masthead nav a[aria-current="page"] {
+  color: var(--ink);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 0.45em;
+  text-decoration-thickness: 2px;
+  text-decoration-color: var(--cobalt);
+}
+
+header.masthead .github {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.25rem;
+  padding: 0.45rem 0.875rem;
+  background: var(--panel);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-md);
+  font: 500 0.875rem/1 var(--font-sans);
+  color: var(--ink);
+  text-decoration: none;
+  flex: none;
+}
+
+header.masthead .github svg {
+  display: block;
+  color: var(--ink-secondary);
+}
+
+header.masthead .github span {
+  font-size: 0.875rem;
+  color: var(--ink-subtle);
+}
+
+header.masthead .github:hover {
+  background: var(--surface-low);
+  border-color: var(--control-border-hover);
+}
+
+/* Workbench Flat Sub-Bar inside <main> */
+.workbench-subbar.unified-header {
+  position: static;
+  top: auto;
+  z-index: 20;
+  flex-shrink: 0;
+  width: 100%;
+  background: var(--panel);
+  border-bottom: 1px solid var(--hairline);
+}
+
+.workbench-subbar.unified-header .header-row-1 {
+  grid-template-columns: minmax(0, 1fr) auto;
+  padding-left: 16px;
+}
+
+.workbench-subbar.unified-header .repo-selector-wrap .divider-v {
+  display: none;
+}
+
+@media (min-width: 961px) {
+  :root {
+    --shell-header-h: 65px;
+    --doctor-drawer-top: 65px;
+  }
+}
+
+@media (max-width: 54rem) {
+  header.masthead.sticky {
+    height: auto;
+  }
+  header.masthead .masthead-inner {
+    height: auto;
+    display: grid;
+    grid-template-columns: auto 1fr;
+    align-items: center;
+    padding-block: 0.65rem;
+    gap: 0.35rem 1rem;
+  }
+  header.masthead .masthead-left {
+    display: contents;
+  }
+  header.masthead .github {
+    justify-self: end;
+  }
+  header.masthead nav {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    width: 100%;
+  }
+  header.masthead nav ul {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    gap: 0 1.25rem;
+    font-size: 0.875rem;
+  }
+  header.masthead nav a {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+}
+
+@media (max-width: 36rem) {
+  header.masthead nav ul {
+    justify-content: space-between;
+    gap: 0 0.25rem;
+  }
+}
