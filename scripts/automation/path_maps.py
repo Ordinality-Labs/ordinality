@@ -551,6 +551,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/prune_gha_buildkit_test.py": ("test_prune_gha_target_caches",),
     "scripts/automation/prune_gha_backoff_boundary_test.py": ("test_prune_gha_target_caches",),
     "scripts/automation/prune_gha_sccache_test.py": ("test_prune_gha_target_caches",),
+    "scripts/automation/prune_gha_stale_head_test.py": ("test_prune_gha_target_caches",),
     "scripts/automation/check_ps1_worker_mode_test.py": ("test_check_ps1",),
     "scripts/automation/check_static_async_metadata_test.py": ("test_check_static_workers",),
     "scripts/automation/check_static_flush_bg_step_test.py": ("test_check_static_workers",),
