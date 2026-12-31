@@ -15,6 +15,7 @@ const navItems = [
   ['/how-it-works/', 'How it works'],
   ['/try/', 'Try it'],
   ['/docs/', 'Docs'],
+  ['/status/', 'Status'],
   ['/workbench/', 'Workbench']
 ];
 const pages = [
@@ -329,6 +330,17 @@ function storeBlob(content) {
   }
   return { hash, length: buf.byteLength };
 }
+function renderNav(activePath) {
+  return navItems.map(([href, label]) =>
+    `<li><a href="${href}"${activePath === href ? ' aria-current="page"' : ''}>${label}</a></li>`).join('\n');
+}
+function renderMasthead(activePath) {
+  const match = layout.match(/<header class="masthead sticky">[\s\S]*?<\/header>/);
+  if (!match) throw new Error('Missing canonical <header class="masthead sticky"> in site/layout.html');
+  return match[0]
+    .replaceAll('{{nav}}', renderNav(activePath))
+    .replaceAll('{{repo}}', repo);
+}
 
 function add(path, type, content, immutable = false) {
   const mime = typeof content === 'string' ? `${type}; charset=utf-8` : type;
@@ -372,10 +384,8 @@ function rewriteAssetRefs(html) {
   }
   return out;
 }
-
 function renderPage(path, id, title, description, ogType = '', ogImageAlt = '') {
-  const nav = navItems.map(([href, label]) =>
-    `<li><a href="${href}"${path === href ? ' aria-current="page"' : ''}>${label}</a></li>`).join('\n');
+  const nav = renderNav(path);
   const bodyClass = id === '404' ? 'not-found' : id;
   const escapedTitle = escapeHtmlAttr(title);
   const escapedDescription = escapeHtmlAttr(description);
@@ -517,40 +527,20 @@ const workbenchLazyChunks = {
     'repo-fixtures-core-sdk.js'
   ]
 };
-if (existsSync(protoDir)) {
-  const coreCssRaw = workbenchCoreCssFiles
-    .map(name => readProto(name).replaceAll('@import "./tokens.css";', ''))
-    .join('\n');
-  const coreCssUrl = addStatic(
-    '/workbench/workbench-core.css',
-    'text/css',
-    minifyCss(coreCssRaw),
-    workbenchAssetUrls
-  );
-
-  const chunkUrlMap = {};
-  for (const [chunkName, files] of Object.entries(workbenchLazyChunks)) {
-    const chunkRaw = files.map(name => `${readProto(name)}\n;`).join('\n');
-    chunkUrlMap[chunkName] = addStatic(
-      `/workbench/chunks/${chunkName}.js`,
-      'text/javascript',
-      minifyJs(chunkRaw, `chunks/${chunkName}.js`),
-      workbenchAssetUrls
-    );
+function packageWorkbenchIndex(rawHtml, coreCssUrl, coreJsUrl) {
+  const headerRe = /<header class="topbar unified-header wb-topbar"[^>]*>([\s\S]*?)<\/header>/;
+  const headerMatch = rawHtml.match(headerRe);
+  if (!headerMatch) {
+    throw new Error('Missing expected workbench header in docs/prototypes/index.html');
   }
+  const subbarInner = headerMatch[1]
+    .replace(/<div class="header-row-1-left wb-topbar-group">[\s\S]*?<\/div>\s*/, '')
+    .replace(/\s*<a href="HowItWorks\.html">[^<]*<\/a>/g, '')
+    .replace(/\s*<a href="TryIt\.html">[^<]*<\/a>/g, '');
 
-  const chunkLoaderSnippet = `(function(global){'use strict';var CHUNKS=${JSON.stringify(chunkUrlMap)};var inflight=Object.create(null);var loaded=Object.create(null);function loadChunk(name){if(loaded[name])return Promise.resolve();if(inflight[name])return inflight[name];var url=CHUNKS[name];if(!url)return Promise.resolve();inflight[name]=new Promise(function(resolve,reject){var s=document.createElement('script');s.src=url;s.async=true;s.onload=function(){loaded[name]=true;resolve();};s.onerror=function(){delete inflight[name];reject(new Error('Failed to load workbench chunk: '+name));};document.head.appendChild(s);});return inflight[name];}global.OrdWorkbenchLoader={chunks:CHUNKS,loadChunk:loadChunk,isLoaded:function(name){return Boolean(loaded[name]);}};})(window);\n`;
+  const subbarHtml = `<div class="workbench-subbar unified-header wb-topbar" data-purpose="workbench-subbar" role="region" aria-label="Workbench controls">${subbarInner}</div>`;
+  const mastheadHtml = renderMasthead('/workbench/');
 
-  const coreJsRaw =
-    chunkLoaderSnippet + workbenchCoreJsFiles.map(name => `${readProto(name)}\n;`).join('\n');
-  const coreJsUrl = addStatic(
-    '/workbench/workbench-core.js',
-    'text/javascript',
-    minifyJs(coreJsRaw, 'workbench-core.js'),
-    workbenchAssetUrls
-  );
-
-  const rawIndexHtml = readProto('index.html');
   const stylesheetRe = /\s*<link\s+rel="stylesheet"\s+href="\.\/[^"]+\.css"\s*>/g;
   const scriptRe = /\s*<script\s+src="\.\/[^"]+\.js"><\/script>/g;
   let coreCssInserted = false;
@@ -582,11 +572,21 @@ if (existsSync(protoDir)) {
   ].join('\n');
 
   const bundledHtml = rewriteAssetRefs(
-    rawIndexHtml
+    rawHtml
+      .replace('<html lang="en">', '<html lang="en" class="has-sticky-header">')
       .replace(/<title>[^<]*<\/title>/, workbenchHead)
       .replace('</head>', `${buildWorkbenchJsonLd()}</head>`)
+      .replace(headerRe, mastheadHtml)
+      .replace(
+        '<main id="main-content" tabindex="-1">',
+        `<main id="main-content" tabindex="-1">\n      ${subbarHtml}`
+      )
       .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
       .replaceAll('href="TryIt.html"', 'href="/try/"')
+      .replace(
+        '<div class="shell-footer-links">',
+        '<div class="shell-footer-links">\n          <a href="/">Home</a>\n          <a href="/docs/">Docs</a>\n          <a href="/status/">Project status</a>'
+      )
       .replace(stylesheetRe, () => {
         if (coreCssInserted) return '';
         coreCssInserted = true;
@@ -605,7 +605,45 @@ if (existsSync(protoDir)) {
   if (/href=["']index\.html(?:#[^"']*)?["']/.test(bundledHtml)) {
     throw new Error('docs/prototypes/index.html contains non-canonical index.html workbench link(s); use hash routes instead.');
   }
-  add('/workbench/', 'text/html', bundledHtml);
+  return bundledHtml;
+}
+
+if (existsSync(protoDir)) {
+  const coreCssRaw = [
+    ...workbenchCoreCssFiles.map(name => readProto(name).replaceAll('@import "./tokens.css";', '')),
+    read('workbench-masthead.css')
+  ].join('\n');
+  const coreCssUrl = addStatic(
+    '/workbench/workbench-core.css',
+    'text/css',
+    minifyCss(coreCssRaw),
+    workbenchAssetUrls
+  );
+
+  const chunkUrlMap = {};
+  for (const [chunkName, files] of Object.entries(workbenchLazyChunks)) {
+    const chunkRaw = files.map(name => `${readProto(name)}\n;`).join('\n');
+    chunkUrlMap[chunkName] = addStatic(
+      `/workbench/chunks/${chunkName}.js`,
+      'text/javascript',
+      minifyJs(chunkRaw, `chunks/${chunkName}.js`),
+      workbenchAssetUrls
+    );
+  }
+
+  const chunkLoaderSnippet = `(function(global){'use strict';var CHUNKS=${JSON.stringify(chunkUrlMap)};var inflight=Object.create(null);var loaded=Object.create(null);function loadChunk(name){if(loaded[name])return Promise.resolve();if(inflight[name])return inflight[name];var url=CHUNKS[name];if(!url)return Promise.resolve();inflight[name]=new Promise(function(resolve,reject){var s=document.createElement('script');s.src=url;s.async=true;s.onload=function(){loaded[name]=true;resolve();};s.onerror=function(){delete inflight[name];reject(new Error('Failed to load workbench chunk: '+name));};document.head.appendChild(s);});return inflight[name];}global.OrdWorkbenchLoader={chunks:CHUNKS,loadChunk:loadChunk,isLoaded:function(name){return Boolean(loaded[name]);}};})(window);\n`;
+
+  const coreJsRaw =
+    chunkLoaderSnippet + workbenchCoreJsFiles.map(name => `${readProto(name)}\n;`).join('\n');
+  const coreJsUrl = addStatic(
+    '/workbench/workbench-core.js',
+    'text/javascript',
+    minifyJs(coreJsRaw, 'workbench-core.js'),
+    workbenchAssetUrls
+  );
+
+  const rawIndexHtml = readProto('index.html');
+  add('/workbench/', 'text/html', packageWorkbenchIndex(rawIndexHtml, coreCssUrl, coreJsUrl));
 }
 
 // The live Worker serves an explicit asset map, not the workspace directory.
