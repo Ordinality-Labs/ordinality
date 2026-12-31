@@ -63,7 +63,7 @@ Exit codes for `ord proof verify`:
 - `3`: `IncompleteProof` (missing dependency objects or capsule sections).
 - `74` (`EX_IOERR`): I/O error while reading the bundle or supporting input files in human (non-`--json`) mode.
 
-#### `ord proof protect <proof> --descriptor <path> --reconciliation <path> --evaluation-time <ms> --output <path> [options]`
+#### `ord proof protect <proof> --descriptor <path> --reconciliation <path> --evaluation-time <ms> --output <path> [options] [--json]`
 
 Composes an offline protected v2 proof bundle from a verified v1 proof and explicit local witness/reconciliation evidence without contacting any server.
 
@@ -79,6 +79,7 @@ Arguments and flags:
 - `--repo <path>`: optional read-only repository path supplying signer trust anchors.
 - `--witness-trust-anchors <path>`: pinned witness trust anchors file (`pqvcs/witness-trust-anchors/v1`).
 - `--non-strict-witness`: compose non-strict protected evidence when policy permits it.
+- `--json`: emit a minified `ordinality.cli.v1` JSON envelope containing `output_path`, `bytes_written`, `evaluation_time`, and `strict_witness` on success (or a structured error envelope on standard error on failure).
 
 #### `ord proof show <path> [--json]`
 
@@ -182,13 +183,13 @@ Arguments and flags:
 - `ord hosted preview (--from-bundle <path-or-url> [--bundle-ca <path>] | <enrollment flags>) [-o|--output <path>] [--json]`: renders the exact enrollment scope, grants, transfer choices, evidence classes, retention terms, and canonical pin digest without writing repository state. Optionally writes the canonical `EnrollmentPreview` artifact to `-o`/`--output` (alias `--out`). Supports `--json` (`ordinality.cli.v1`).
   - `--from-bundle <path>`: load and verify a signed enrollment bundle exported by an appliance. Default builds accept local file paths only (rejecting `https://` URLs with guidance to download locally or rebuild with `--features hosted-client`); `--features hosted-client` builds also accept `https://` URLs and expose `--bundle-ca <path>` to verify a custom DER root CA certificate.
   - Inline enrollment flags (mutually exclusive with `--from-bundle`): `--team <hex16>`, `--authority-journal <hex16>`, `--target-log <hex16>`, `--target <name>`, `--trusted-policy-publisher <hex48>`, `--witness-roster-digest <hex48>`, `--grant <grant>` (repeatable), `--transfer <kind>` (repeatable), `--evidence <class>` (repeatable), `--retention-ms <u64>`, `--cancellation-export-ms <u64>`.
-- `ord hosted enroll (--from-preview <path> | --from-bundle <path-or-url> [--bundle-ca <path>] [--client-credentials <path>] | <enrollment flags>) --approve-digest <hex48> [--replace]`: installs the canonical local enrollment pin only after `--approve-digest` matches the digest printed by `ord hosted preview`. Pass `--from-preview <path>` to load a preview file written by `ord hosted preview --output` (alias `--out`), pass `--from-bundle <path>` to verify a signed appliance enrollment bundle and save its transport profile (plus optional `--client-credentials <path>` mTLS credentials for opt-in `hosted-client` sync; `--bundle-ca <path>` is available in `--features hosted-client` builds for HTTPS bundle URLs), or provide the inline enrollment flags. Pass `--replace` to replace an existing different pin.
-- `ord hosted unenroll (--yes | --confirm-digest <hex48>)`: removes the local enrollment pin while keeping local proofs and staged policies intact. Requires either `--yes` or `--confirm-digest` matching the pinned preview digest.
+- `ord hosted enroll (--from-preview <path> | --from-bundle <path-or-url> [--bundle-ca <path>] [--client-credentials <path>] | <enrollment flags>) --approve-digest <hex48> [--replace] [--json]`: installs the canonical local enrollment pin only after `--approve-digest` matches the digest printed by `ord hosted preview`. Pass `--from-preview <path>` to load a preview file written by `ord hosted preview --output` (alias `--out`), pass `--from-bundle <path>` to verify a signed appliance enrollment bundle and save its transport profile (plus optional `--client-credentials <path>` mTLS credentials for opt-in `hosted-client` sync; `--bundle-ca <path>` is available in `--features hosted-client` builds for HTTPS bundle URLs), or provide the inline enrollment flags. Pass `--replace` to replace an existing different pin. Supports `--json` (`ordinality.cli.v1`, reporting the pinned enrollment status fields plus `outcome`: `pinned`, `already_pinned`, or `replaced`).
+- `ord hosted unenroll (--yes | --confirm-digest <hex48>) [--json]`: removes the local enrollment pin while keeping local proofs and staged policies intact. Requires either `--yes` or `--confirm-digest` matching the pinned preview digest. Supports `--json` (`ordinality.cli.v1`).
 - `ord hosted status [--json]`: displays the currently installed local enrollment pin and local sync gate state. Supports `--json` (`ordinality.cli.v1`).
-- `ord hosted trust-publisher <key-file>`: validates and installs a `pqvcs/publickey/v1` policy publisher public key locally so signed policy releases from that publisher can be verified offline.
+- `ord hosted trust-publisher <key-file> [--json]`: validates and installs a `pqvcs/publickey/v1` policy publisher public key locally so signed policy releases from that publisher can be verified offline. Supports `--json` (`ordinality.cli.v1`).
 - `ord hosted policy-import <release> [--dry-run] [--json]`: verifies and activates a `pqvcs/storedrecord/v1` signed hosted policy release from a local file. Pass `--dry-run` to verify the signature, chain, and rule delta preview under a read lock without staging or activating. Supports `--json` (`ordinality.cli.v1`).
-- `ord hosted disable-sync`: disables the offline local client transfer gate without contacting a host, deleting proofs, altering local policy, rewriting the active policy pin, or relaxing offline verification.
-- `ord hosted enable-sync`: re-enables the offline local transfer choices selected in the pinned enrollment without contacting a host.
+- `ord hosted disable-sync [--json]`: disables the offline local client transfer gate without contacting a host, deleting proofs, altering local policy, rewriting the active policy pin, or relaxing offline verification. Supports `--json` (`ordinality.cli.v1`).
+- `ord hosted enable-sync [--json]`: re-enables the offline local transfer choices selected in the pinned enrollment without contacting a host. Supports `--json` (`ordinality.cli.v1`).
 
 #### Opt-in TLS appliance sync subcommands (`--features hosted-client`)
 
