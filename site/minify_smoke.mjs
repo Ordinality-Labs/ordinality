@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
 import vm from 'node:vm';
-import { minifyCss, minifyJs } from './minify.mjs';
+import { minifyCss, minifyHtml, minifyJs } from './minify.mjs';
 
 export function runMinifySmoke({ coreCss, coreJs } = {}) {
   // 1. minifyCss: empty and comment/whitespace-only inputs.
@@ -105,11 +105,46 @@ export function runMinifySmoke({ coreCss, coreJs } = {}) {
     'minifyJs: should collapse newlines after safe punctuators'
   );
 
-  // 8. minifyJs: invalid syntax must be rejected.
+  // 8. minifyJs: invalid syntax must be rejected, and ESM exports must be accepted when isModule is true.
   assert.throws(
     () => minifyJs('function broken( {', 'broken.js'),
     SyntaxError,
     'minifyJs: invalid JS syntax must throw SyntaxError'
+  );
+  const esmMin = minifyJs(
+    'export const a = 1;\nexport function f(x) { return x + a; }\n',
+    'mod.mjs',
+    { isModule: true }
+  );
+  assert.ok(esmMin.includes('export const a=1;'), 'minifyJs: must preserve export const in module mode');
+  assert.ok(esmMin.includes('export function f(x)'), 'minifyJs: must preserve export function in module mode');
+
+  // 8b. minifyHtml: preserves <pre>, <code>, <script>, quoted attrs, and inline spacing while stripping comments and inter-block whitespace.
+  const htmlSrc = [
+    '<!doctype html>',
+    '<!-- comment -->',
+    '<html lang="en">',
+    '  <body>',
+    '    <p title="a  >  b">Hello <a href="/">world</a> <span>!</span></p>',
+    '    <pre><code>  keep\n    indent\n</code></pre>',
+    '    <script type="application/ld+json">{"a": "b  c"}</script>',
+    '  </body>',
+    '</html>',
+  ].join('\n');
+  const htmlMin = minifyHtml(htmlSrc);
+  assert.ok(!htmlMin.includes('<!-- comment -->'), 'minifyHtml: must strip HTML comments');
+  assert.ok(htmlMin.includes('title="a  >  b"'), 'minifyHtml: must preserve quoted attribute values');
+  assert.ok(
+    htmlMin.includes('<p title="a  >  b">Hello <a href="/">world</a> <span>!</span></p>'),
+    `minifyHtml: must preserve inline spacing, got: ${htmlMin}`
+  );
+  assert.ok(
+    htmlMin.includes('<pre><code>  keep\n    indent\n</code></pre>'),
+    'minifyHtml: must preserve <pre><code> whitespace verbatim'
+  );
+  assert.ok(
+    htmlMin.includes('<script type="application/ld+json">{"a": "b  c"}</script>'),
+    'minifyHtml: must preserve <script> contents verbatim'
   );
 
   // 9. Performance regression check on bundled workbench-core.css and workbench-core.js.
