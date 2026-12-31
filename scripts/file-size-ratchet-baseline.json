@@ -617,8 +617,7 @@
     "scripts/onramp-action-test.sh": 997,
     "scripts/test_artifact_schemas.py": 961,
     "scripts/test_check_fmt.py": 970,
-    "scripts/test_doc_honesty.py": 989,
-    "sidecars/ord-tui/tests/worker_pool.rs": 809
+    "scripts/test_doc_honesty.py": 989
   },
   "inline_test_allowlist": {
     "crates/pqvcs-bench/src/chunking.rs": 285,

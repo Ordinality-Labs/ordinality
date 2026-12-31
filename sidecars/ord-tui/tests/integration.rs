@@ -2,16 +2,15 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Mutex;
 use std::time::Duration;
 
 mod common;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::backend::TestBackend;
-use ratatui::Terminal;
 
+use common::process::{init_repo_and_keys, ord_binary, run_ord};
+use common::render::{render_at, render_safe_at, render_to_string};
 use ord_tui::app::{App, Banner, Tab};
 use ord_tui::client::OrdClient;
 use ord_tui::graph::render_graph_prefixes;
@@ -24,83 +23,14 @@ use ord_tui::model::{
     ResolveShowEntry, ResolveSideSummary, StatusChange, StatusData, StatusGit, StatusGitHead,
     UndoFilePlan, UndoPlanData, VerifiedSigner, VerifyData,
 };
-use ord_tui::sanitize::is_unsafe_display_char;
-use ord_tui::ui;
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-fn ord_binary() -> PathBuf {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let repo_root = manifest_dir
-        .parent()
-        .and_then(Path::parent)
-        .expect("sidecars/ord-tui is two levels below repo root");
-    let exe_name = if cfg!(windows) { "ord.exe" } else { "ord" };
-    let debug_bin = repo_root.join("target").join("debug").join(exe_name);
-    assert!(
-        debug_bin.is_file(),
-        "expected built ord binary at {} (run `cargo build --locked -p pqvcs-cli --bin ord`)",
-        debug_bin.display()
-    );
-    debug_bin
-}
-
-fn run_ord(ord: &Path, cwd: &Path, key_dir: &Path, args: &[&str]) {
-    if args.first() == Some(&"agent") {
-        common::ensure_ci_linux_userns_for_agent();
-    }
-    let out = Command::new(ord)
-        .current_dir(cwd)
-        .env("PQVCS_KEY_DIR", key_dir)
-        .args(args)
-        .output()
-        .expect("spawn ord");
-    assert!(
-        out.status.success(),
-        "ord {:?} failed:\nstdout: {}\nstderr: {}",
-        args,
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-fn render_to_string_at(app: &App, width: u16, height: u16) -> String {
-    let backend = TestBackend::new(width, height);
-    let mut terminal = Terminal::new(backend).expect("create test terminal");
-    terminal
-        .draw(|frame| ui::draw(frame, app))
-        .expect("draw frame");
-    let buffer = terminal.backend().buffer();
-    let mut out = String::new();
-    for y in 0..buffer.area.height {
-        for x in 0..buffer.area.width {
-            out.push_str(buffer[(x, y)].symbol());
-        }
-        out.push('\n');
-    }
-    out
-}
-
-fn render_to_string(app: &App) -> String {
-    render_to_string_at(app, 120, 32)
-}
 
 #[test]
 fn tui_renders_live_repo_and_handles_dry_run_first_agent_undo() {
     let _env_guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let ord = ord_binary();
-    let base = std::env::temp_dir().join(format!("ord-tui-e2e-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&base);
-    let repo = base.join("repo");
-    let key_dir = base.join("keys");
-    fs::create_dir_all(&repo).expect("create repo dir");
-    fs::create_dir_all(&key_dir).expect("create key dir");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&key_dir, fs::Permissions::from_mode(0o700))
-            .expect("chmod 700 key_dir");
-    }
+    let (base, repo, key_dir) = init_repo_and_keys("e2e");
 
     run_ord(&ord, &repo, &key_dir, &["init", "--no-git"]);
     fs::write(repo.join("hello.txt"), "line one\nline two\n").expect("write hello.txt");
@@ -238,7 +168,7 @@ fn tui_renders_live_repo_and_handles_dry_run_first_agent_undo() {
     assert!(proof_screen.contains("Offline Repository Verification: PASS"));
 
     // Also verify 80x24 rendering shows all 8 tabs including tabs 7 and 8
-    let narrow_screen = render_to_string_at(&app, 80, 24);
+    let narrow_screen = render_at(&app, 80, 24);
     assert!(
         narrow_screen.contains("7:Agents") && narrow_screen.contains("8:Proof"),
         "expected tabs 7 and 8 to remain visible at 80x24:\n{narrow_screen}"
@@ -275,18 +205,7 @@ fn tui_surfaces_structured_error_hint_for_non_repository() {
 #[test]
 fn client_terminates_options_before_leading_dash_filenames() {
     let ord = ord_binary();
-    let base = std::env::temp_dir().join(format!("ord-tui-leading-dash-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&base);
-    let repo = base.join("repo");
-    let key_dir = base.join("keys");
-    fs::create_dir_all(&repo).expect("create repo dir");
-    fs::create_dir_all(&key_dir).expect("create key dir");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&key_dir, fs::Permissions::from_mode(0o700))
-            .expect("chmod 700 key_dir");
-    }
+    let (base, repo, key_dir) = init_repo_and_keys("leading-dash");
 
     run_ord(
         &ord,
@@ -333,46 +252,11 @@ fn client_terminates_options_before_leading_dash_filenames() {
     let _ = fs::remove_dir_all(&base);
 }
 
-fn render_and_assert_safe(app: &App, width: u16, height: u16) -> String {
-    let backend = TestBackend::new(width, height);
-    let mut terminal = Terminal::new(backend).expect("create test terminal");
-    terminal
-        .draw(|frame| ui::draw(frame, app))
-        .expect("draw frame");
-    let buffer = terminal.backend().buffer();
-    let mut out = String::new();
-    for y in 0..buffer.area.height {
-        for x in 0..buffer.area.width {
-            let sym = buffer[(x, y)].symbol();
-            assert!(
-                !sym.chars().any(is_unsafe_display_char),
-                "unsafe control or bidi char rendered at ({x}, {y}) on tab {:?}: {:?}",
-                app.active_tab,
-                sym
-            );
-            out.push_str(sym);
-        }
-        out.push('\n');
-    }
-    out
-}
-
 #[test]
 fn tui_sanitizes_control_and_bidi_sequences_in_live_repo() {
     let _env_guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let ord = ord_binary();
-    let base = std::env::temp_dir().join(format!("ord-tui-sanitize-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&base);
-    let repo = base.join("repo");
-    let key_dir = base.join("keys");
-    fs::create_dir_all(&repo).expect("create repo dir");
-    fs::create_dir_all(&key_dir).expect("create key dir");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&key_dir, fs::Permissions::from_mode(0o700))
-            .expect("chmod 700 key_dir");
-    }
+    let (base, repo, key_dir) = init_repo_and_keys("sanitize");
 
     run_ord(&ord, &repo, &key_dir, &["init", "--no-git"]);
 
@@ -411,13 +295,13 @@ fn tui_sanitizes_control_and_bidi_sequences_in_live_repo() {
     for tab in Tab::ALL {
         app.select_tab(tab);
         assert!(app.wait_for_idle(Duration::from_secs(15)));
-        let _ = render_and_assert_safe(&app, 180, 40);
+        let _ = render_safe_at(&app, 180, 40);
     }
 
     // Diff tab must contain literal hex escapes and expanded tabs.
     app.select_tab(Tab::Diff);
     assert!(app.wait_for_idle(Duration::from_secs(15)));
-    let diff_screen = render_and_assert_safe(&app, 180, 40);
+    let diff_screen = render_safe_at(&app, 180, 40);
     assert!(
         diff_screen.contains("\\x1b]0;ORD_TUI_MARKER\\x07"),
         "expected escaped OSC sequence in Diff tab:\n{diff_screen}"
@@ -439,7 +323,7 @@ fn tui_sanitizes_control_and_bidi_sequences_in_live_repo() {
         app.request_blame(bidi_name);
         assert!(app.wait_for_idle(Duration::from_secs(15)));
     }
-    let blame_screen = render_and_assert_safe(&app, 180, 40);
+    let blame_screen = render_safe_at(&app, 180, 40);
     assert!(
         blame_screen.contains("\\x1b]0;ORD_TUI_MARKER\\x07"),
         "expected escaped OSC sequence in Blame tab:\n{blame_screen}"
@@ -735,7 +619,7 @@ fn tui_sanitizes_defense_in_depth_fields_across_all_panels() {
     // Render all tabs with undo modal open, then with undo modal closed and info banner.
     for tab in Tab::ALL {
         app.active_tab = tab;
-        let screen = render_and_assert_safe(&app, 180, 40);
+        let screen = render_safe_at(&app, 180, 40);
         assert!(
             screen.contains("\\x1b"),
             "expected escaped ESC on tab {tab:?}"
@@ -755,7 +639,7 @@ fn tui_sanitizes_defense_in_depth_fields_across_all_panels() {
     });
     for tab in Tab::ALL {
         app.active_tab = tab;
-        let screen = render_and_assert_safe(&app, 180, 40);
+        let screen = render_safe_at(&app, 180, 40);
         assert!(
             screen.contains("\\x1b"),
             "expected escaped ESC on tab {tab:?} without modal"
