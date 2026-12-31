@@ -198,14 +198,13 @@ jobs:
   linux_automation:
     name: check (linux automation)
     needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && (needs.scope.outputs.automation == 'true' || needs.scope.outputs.m8_lab == 'true' || (github.event_name == 'pull_request' && needs.scope.outputs.linux_rust == 'true'))
+    if: needs.scope.outputs.skip != 'true' && (needs.scope.outputs.automation == 'true' || needs.scope.outputs.m8_lab == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The PR merge result and its first parent are enough for review prompts.
-          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+          fetch-depth: 1
       - name: Test worker helpers
         if: needs.scope.outputs.automation == 'true'
         shell: bash
@@ -227,10 +226,6 @@ jobs:
           python3 docs/prototypes/prototype_audit.py
           python3 -m unittest docs/prototypes/test_prototype_audit.py
           python3 -m unittest docs/prototypes/test_prototype_css_audit.py
-      - name: Check M4 review risks
-        if: github.event_name == 'pull_request' && needs.scope.outputs.linux_rust == 'true'
-        run: |
-          python3 scripts/automation/review_check.py --base HEAD^1 --head HEAD >> "$GITHUB_STEP_SUMMARY"
 
   linux_conformance_static:
     name: check (linux conformance static)
@@ -1000,7 +995,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 1
+          # The PR merge result and its first parent are enough for review prompts.
+          fetch-depth: ${{ github.event_name == 'pull_request' && needs.scope.outputs.linux_rust == 'true' && 2 || 1 }}
+      - name: Check M4 review risks
+        if: github.event_name == 'pull_request' && needs.scope.outputs.linux_rust == 'true'
+        run: |
+          python3 scripts/automation/review_check.py --base HEAD^1 --head HEAD >> "$GITHUB_STEP_SUMMARY"
       - name: Setup pinned Rust toolchain
         if: needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.linux_rust_static == 'true'
         uses: ./actions/setup-rust-toolchain
@@ -3139,7 +3139,7 @@ jobs:
             fi
           fi
           need_linux_automation=false
-          if [[ "$SCOPE_AUTOMATION" == "true" || "$SCOPE_M8_LAB" == "true" || ( "$EVENT_NAME" == "pull_request" && "$SCOPE_LINUX_RUST" == "true" ) ]]; then
+          if [[ "$SCOPE_AUTOMATION" == "true" || "$SCOPE_M8_LAB" == "true" ]]; then
             need_linux_automation=true
           fi
           linux_automation_ok=false
