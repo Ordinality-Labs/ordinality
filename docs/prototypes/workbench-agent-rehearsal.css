@@ -27,7 +27,7 @@
   justify-content: center;
   min-width: 30px;
   min-height: var(--target-size-min, 24px);
-  padding: 0 2px 0 8px;
+  padding: 0 var(--space-0-5) 0 var(--space-2);
   cursor: pointer;
   flex-shrink: 0;
 }
@@ -43,15 +43,15 @@
   border-radius: var(--radius-md, 4px);
   overflow: hidden;
   background: var(--panel);
-  margin-bottom: 10px;
+  margin-bottom: var(--space-2-5);
 }
 
 .agent-compare-overlap-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 6px 10px;
+  gap: var(--space-2);
+  padding: var(--space-1-5) var(--space-2-5);
   background: var(--surface);
   border-bottom: 1px solid var(--border);
 }
@@ -60,11 +60,11 @@
   width: 100%;
   border-collapse: collapse;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .agent-compare-table td {
-  padding: 5px 10px;
+  padding: var(--space-1-5) var(--space-2-5);
   border-top: 1px solid var(--border);
   color: var(--ink);
 }
@@ -86,25 +86,25 @@
 .agent-compare-del {
   color: var(--del-fg);
   font-weight: 600;
-  margin-left: 4px;
+  margin-left: var(--space-1);
 }
 
 .agent-compare-run-tag {
   color: var(--ink-muted);
-  margin-left: 6px;
+  margin-left: var(--space-1-5);
 }
 
 .agent-compare-pair-tabs {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
-  margin-bottom: 8px;
+  gap: var(--space-1);
+  margin-bottom: var(--space-2);
 }
 
 .agent-compare-diff-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .agent-compare-diff-panel {
@@ -121,12 +121,12 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  padding: 5px 8px;
+  gap: var(--space-1-5);
+  padding: var(--space-1-5) var(--space-2);
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .agent-compare-diff-panel .unified-diff-box {
@@ -140,8 +140,8 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 8px 12px;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
   border-top: 1px solid var(--border);
   background: var(--surface);
 }
@@ -156,19 +156,19 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1-5);
 }
 
 .agent-promote-msg-input {
   min-height: var(--target-size-min, 24px);
   height: 28px;
   width: 150px;
-  padding: 2px 8px;
+  padding: var(--space-0-5) var(--space-2);
   border: 1px solid var(--control-border);
   border-radius: var(--radius-md, 4px);
   background: var(--panel);
   color: var(--ink);
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .agent-promote-msg-input:hover {
@@ -178,9 +178,9 @@
 .agent-promote-check-label {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--space-1-5);
   min-height: var(--target-size-min, 24px);
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   color: var(--ink-secondary);
   cursor: pointer;
 }
@@ -192,7 +192,7 @@
 
 .agent-promote-discard {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--ink-muted);
 }
 
@@ -208,18 +208,18 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  margin-top: 6px;
-  padding-top: 6px;
+  gap: var(--space-1-5);
+  margin-top: var(--space-1-5);
+  padding-top: var(--space-1-5);
   border-top: 1px solid var(--border);
 }
 
 .rehearsal-strict-label {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: var(--space-1-5);
   min-height: var(--target-size-min, 24px);
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   color: var(--ink-secondary);
   cursor: pointer;
 }
@@ -232,8 +232,8 @@
 .rehearsal-wave-row {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 6px 8px;
+  gap: var(--space-1-5);
+  padding: var(--space-1-5) var(--space-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-md, 4px);
   background: var(--panel);
@@ -244,12 +244,12 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: var(--space-1-5);
 }
 
 .rehearsal-wave-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: var(--space-1-5);
 }
