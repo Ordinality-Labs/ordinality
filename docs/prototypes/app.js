@@ -465,7 +465,7 @@
     if (window.OrdPrWorkbench && typeof window.OrdPrWorkbench.setRepository === 'function') {
       window.OrdPrWorkbench.setRepository(resolvedRepoId, { silent: true, workspaceName: targetWs, force: Boolean(opts.forceFresh) });
     }
-    renderAll();
+    renderAll(); if (opts.updateHash) window.history.replaceState(null, '', serializeHashRoute(state.activeView));
     if (!cached && shellBus.registerAppBaseline) { shellBus.registerAppBaseline(resolvedRepoId, targetWs, state); if (shellBus.updateHeaderIndicators) shellBus.updateHeaderIndicators(state); }
     if (!opts.silent) announceStatus('Switched repository to ' + state.data.repo.name + ' on ' + state.data.repo.branch + ' in ' + (VIEW_LABELS[state.activeView] || state.activeView) + '.');
   }
@@ -1432,7 +1432,7 @@
         });
     } else {
       filterSlot.innerHTML =
-        '<span class="mono text-muted" style="font-size: 11px;">ord git mapping</span>';
+        '<span class="mono text-muted" style="font-size: var(--text-xs);">ord git mapping</span>';
     }
 
     var tbody = document.getElementById('bridge-revisions-tbody');
@@ -1642,14 +1642,14 @@
             String(isActive) +
             '">' +
             '<span class="file-header-left" style="gap: 6px;">' +
-            '<span class="mono text-accent" style="font-size: 11px; font-weight: 600;">' +
+            '<span class="mono text-accent" style="font-size: var(--text-xs); font-weight: 600;">' +
             escapeHtml(f.status) +
             '</span>' +
             '<span class="mono" style="font-size: 12px;">' +
             escapeHtml(f.path) +
             '</span>' +
             '</span>' +
-            '<span class="mono text-muted" style="font-size: 11px;">' +
+            '<span class="mono text-muted" style="font-size: var(--text-xs);">' +
             escapeHtml(f.delta) +
             '</span>' +
             '</button>'
@@ -2498,7 +2498,7 @@
   function matchesActionLogFilters(entry) {
     var actor = entry.actor || entry.actorType || 'human';
     var node = entry.node || entry.delegationNode || 'root';
-    var matchesActor = state.actionLogFilter === 'all' || actor === state.actionLogFilter;
+    var matchesActor = window.OrdCliDrawer.matchesAuthorFilter(entry, actor, node, state.actionLogFilter);
     var matchesNode =
       state.actionLogNode === 'all' ||
       state.actionLogNode === 'root' ||
@@ -3168,7 +3168,7 @@
           '<span class="mono" style="font-size: 12px; font-weight: 600;">' +
           escapeHtml(c0.path) +
           '</span> ' +
-          '<span class="mono text-muted" style="font-size: 11px;">line ' +
+          '<span class="mono text-muted" style="font-size: var(--text-xs);">line ' +
           escapeHtml(c0.line) +
           ' \u2192</span>' +
           '</button>' +
@@ -3441,12 +3441,12 @@
       var detail = e.detail || {};
       var repoChanged = Boolean(detail.repoId && (detail.repoId !== state.repoId || detail.source === 'repo'));
       if (repoChanged) {
-        applyRepositoryState(detail.repoId, { revId: detail.revId, revIndex: detail.revIndex, workspaceName: detail.workspaceName, silent: detail.source === 'init' || state.activeView === 'working-copy' });
+        applyRepositoryState(detail.repoId, { revId: detail.revId, revIndex: detail.revIndex, workspaceName: detail.workspaceName, silent: detail.source === 'init' || state.activeView === 'working-copy', updateHash: detail.source !== 'init' });
       } else if (detail.revId) {
         syncSharedRevisionContext(detail.revId, { fromWorkingCopy: true, revIndex: detail.revIndex });
         renderAll();
+        if (detail.source !== 'init') window.history.replaceState(null, '', serializeHashRoute(state.activeView));
       }
-      if (detail.source !== 'init') window.history.replaceState(null, '', serializeHashRoute(state.activeView));
     });
 
     document.addEventListener('ord:workspace-changed', function (e) {

@@ -23,6 +23,8 @@ mod console;
 mod console_tests;
 pub mod json;
 pub use commands::message;
+#[cfg(test)]
+mod non_interactive_guards_tests;
 pub mod op_resolve;
 pub mod remote_gate;
 pub mod run_context;
