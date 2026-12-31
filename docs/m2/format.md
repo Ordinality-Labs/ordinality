@@ -626,6 +626,7 @@ Every change to the repository's View is exactly one Operation (Requirement 5.1)
 | 22 | stash push | Device or Agent | [previous View] | [View, stashed Revision, new Working_Copy_Change Revision] |
 | 23 | stash pop | Device or Agent | [previous View, stash push Op_ID] | [View, new Revision] |
 | 24 | stash drop | Device or Agent | [current View, stash push Op_ID] | [current View (unchanged)] |
+| 25 | checkpoint | Device only | [] | [surviving View, OpCheckpointState Blob] |
 
 - **undo** records a View equal to the View before the undone Operation. An undo whose second input is itself an undo Operation is a redo: it clears the marks that undo set.
 - **rescue** records content found on disk that a Checkout didn't expect, before the Checkout replaces it, so no bytes are lost.

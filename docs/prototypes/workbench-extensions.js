@@ -97,6 +97,58 @@
     return (mutation && mutation.revId) || '#4092';
   }
 
+  function executeWaveMerge(reh, targetWave, waveNum, base, isDryRun, strictDrift) {
+    var candidateIds = targetWave.candidates.map(function (c) { return c.id; });
+    var newRev = null;
+    if (!isDryRun) {
+      targetWave.status = 'landed';
+      targetWave.candidates.forEach(function (wc) {
+        wc.state = 'landed';
+        var cand = reh.candidates.find(function (c) { return c.id === wc.id; });
+        if (cand) cand.state = 'landed';
+      });
+      newRev = dispatchWaveLandMutation(waveNum, candidateIds, base);
+    }
+    var candidateSet = {};
+    candidateIds.forEach(function (id) { candidateSet[id] = true; });
+    var conflictPaths = [];
+    var autoResolvedPaths = [];
+    Object.keys(reh.pairMatrix || {}).forEach(function (key) {
+      var pair = reh.pairMatrix[key];
+      if (!pair || (!candidateSet[pair.a] && !candidateSet[pair.b])) return;
+      if (pair.class === 'conflict' && targetWave.conflicts > 0) {
+        var paths = Array.isArray(pair.conflicts) && pair.conflicts.length > 0
+          ? pair.conflicts.map(function (c) { return c.path; }).filter(Boolean)
+          : (pair.shared_paths || []);
+        paths.forEach(function (p) { if (conflictPaths.indexOf(p) === -1) conflictPaths.push(p); });
+      } else if (pair.class === 'clean_overlap') {
+        (pair.shared_paths || []).forEach(function (p) { if (autoResolvedPaths.indexOf(p) === -1) autoResolvedPaths.push(p); });
+      }
+    });
+    var conflictsArr = targetWave.conflicts > 0
+      ? [{ revision: candidateIds[0] || ('wave-' + waveNum), paths: conflictPaths.length > 0 ? conflictPaths : ['src/auth/token.rs'] }]
+      : [];
+    var mergeInput = {
+      dry_run: Boolean(isDryRun),
+      up_to_date: false,
+      summary: (isDryRun ? 'would merge' : 'merged') + ' wave ' + waveNum + ' (' + candidateIds.join(', ') + ') onto ' + base,
+      conflicts: conflictsArr,
+      auto_resolved: autoResolvedPaths
+    };
+    if (isDryRun) {
+      mergeInput.working_copy_changes = autoResolvedPaths.map(function (p) { return { action: 'restore', path: p }; });
+    } else {
+      mergeInput.op_id = 'op_merge_wave_' + waveNum;
+      mergeInput.working_copy = newRev || ('ord-change-wave-' + waveNum);
+      mergeInput.created_revisions = [mergeInput.working_copy];
+    }
+    var msg = isDryRun
+      ? 'Dry-run checked Wave ' + waveNum + ' (' + candidateIds.join(', ') + ')' +
+        (strictDrift ? ' with strict drift check' : '') + ' — 0 objects written.'
+      : 'Landed Wave ' + waveNum + ' (' + candidateIds.join(', ') + ') onto ' + base + ' (' + newRev + ').';
+    return { payload: global.OrdCliEnvelope.buildMerge(mergeInput), msg: msg };
+  }
+
   /* 1. Rehearsal Matrix: Synthesize Plan (`ord rehearse plan`) & Wave Landing (`ord merge --from-rehearsal plan.json --wave 1`) */
   function initRehearsalPlan() {
     var copyBtn = document.getElementById('rehearsal-copy-cmd-btn');
@@ -262,41 +314,12 @@
           if (isDryRun) parts.push('--dry-run');
           parts.push('--json');
           var cmd = parts.join(' ');
-          var candidateIds = targetWave.candidates.map(function (c) { return c.id; });
-          var newRev = null;
-          if (!isDryRun) {
-            targetWave.status = 'landed';
-            targetWave.candidates.forEach(function (wc) {
-              wc.state = 'landed';
-              var cand = reh.candidates.find(function (c) { return c.id === wc.id; });
-              if (cand) cand.state = 'landed';
-            });
-            newRev = dispatchWaveLandMutation(waveNum, candidateIds, base);
-          }
-          var payloadData = {
-            from_rehearsal: planPath,
-            wave: waveNum,
-            base: base,
-            candidates: candidateIds,
-            strict_all_candidates: Boolean(st.rehearsalStrictDrift),
-            drift_check: 'passed',
-            dry_run: Boolean(isDryRun),
-            conflicts: targetWave.conflicts,
-            status: isDryRun ? (targetWave.conflicts > 0 ? 'blocked' : 'clean') : 'landed',
-            workspace_revision: newRev
-          };
-          var payload = typeof b.cliEnvelope === 'function'
-            ? b.cliEnvelope('merge', payloadData)
-            : JSON.stringify(payloadData, null, 2);
+          var result = executeWaveMerge(reh, targetWave, waveNum, base, isDryRun, st.rehearsalStrictDrift);
           st.rehearsalLastCmd = cmd;
-          st.rehearsalLastJson = payload;
-          var msg = isDryRun
-            ? 'Dry-run checked Wave ' + waveNum + ' (' + candidateIds.join(', ') + ')' +
-              (st.rehearsalStrictDrift ? ' with strict drift check' : '') + ' — 0 objects written.'
-            : 'Landed Wave ' + waveNum + ' (' + candidateIds.join(', ') + ') onto ' + base + ' (' + newRev + ').';
-          feedbackEl.textContent = msg;
-          logCli(cmd, payload);
-          announce(msg);
+          st.rehearsalLastJson = result.payload;
+          feedbackEl.textContent = result.msg;
+          logCli(cmd, result.payload);
+          announce(result.msg);
           if (typeof b.renderRehearsalMatrix === 'function') b.renderRehearsalMatrix();
           renderPlanPreview(st);
         }
@@ -692,46 +715,17 @@
         }
 
         var base = reh.base || 'main';
-        var candidateIds = targetWave.candidates.map(function (c) { return c.id; });
-        var newRev = null;
-        if (!isDryRun) {
-          targetWave.status = 'landed';
-          targetWave.candidates.forEach(function (wc) {
-            wc.state = 'landed';
-            var cand = reh.candidates.find(function (c) { return c.id === wc.id; });
-            if (cand) cand.state = 'landed';
-          });
-          newRev = dispatchWaveLandMutation(waveNum, candidateIds, base);
-        }
-
-        var payloadData = {
-          from_rehearsal: planPath,
-          wave: waveNum,
-          base: base,
-          candidates: candidateIds,
-          strict_all_candidates: strictDrift,
-          drift_check: 'passed',
-          dry_run: isDryRun,
-          conflicts: targetWave.conflicts,
-          status: isDryRun ? (targetWave.conflicts > 0 ? 'blocked' : 'clean') : 'landed',
-          workspace_revision: newRev
-        };
-        var payload = typeof b.cliEnvelope === 'function'
-          ? b.cliEnvelope('merge', payloadData)
-          : JSON.stringify(payloadData, null, 2);
+        var result = executeWaveMerge(reh, targetWave, waveNum, base, isDryRun, strictDrift);
         st.rehearsalLastCmd = parsed.displayCmd;
-        st.rehearsalLastJson = payload;
+        st.rehearsalLastJson = result.payload;
 
-        var msg = isDryRun
-          ? 'Dry-run checked Wave ' + waveNum + ' (' + candidateIds.join(', ') + ') — 0 objects written.'
-          : 'Landed Wave ' + waveNum + ' (' + candidateIds.join(', ') + ') onto ' + base + ' (' + newRev + ').';
         var feedbackEl = document.getElementById('rehearsal-feedback');
-        if (feedbackEl) feedbackEl.textContent = msg;
+        if (feedbackEl) feedbackEl.textContent = result.msg;
         if (typeof b.renderRehearsalMatrix === 'function') b.renderRehearsalMatrix();
         return {
-          output: payload,
+          output: result.payload,
           exitCode: 0,
-          announcement: msg,
+          announcement: result.msg,
           isError: false
         };
       }

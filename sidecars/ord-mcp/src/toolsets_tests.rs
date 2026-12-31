@@ -1,0 +1,244 @@
+//! Unit tests for composable toolset profiles, `ord_file_show` args,
+//! MCP `2025-06-18` `structuredContent`, and `resources/read` error classification.
+
+use std::collections::HashSet;
+
+use serde_json::json;
+
+use crate::client::{ClientError, EnvelopeError, OrdSuccess, ENVELOPE_SCHEMA};
+use crate::protocol::{
+    supports_structured_content, ToolCallResult, DOMAIN_ERROR, INTERNAL_ERROR, INVALID_PARAMS,
+    PROTOCOL_VERSION_2025_06_18, RESOURCE_NOT_FOUND,
+};
+use crate::server::{classify_resource_read_error, CapabilityPolicy};
+use crate::tools::{build_ord_args, catalog, ToolArgsError};
+use crate::toolsets::{
+    Toolset, ToolsetMask, AGENT_TOOLS, CORE_TOOLS, INSPECT_TOOLS, MUTATE_TOOLS, PR_TOOLS,
+};
+
+#[test]
+fn toolset_profiles_cover_full_catalog_without_stale_names() {
+    let all_tools = catalog();
+    let catalog_names: HashSet<&str> = all_tools.iter().map(|t| t.name.as_str()).collect();
+
+    for (label, list) in [
+        ("core", CORE_TOOLS),
+        ("inspect", INSPECT_TOOLS),
+        ("mutate", MUTATE_TOOLS),
+        ("agent", AGENT_TOOLS),
+        ("pr", PR_TOOLS),
+    ] {
+        for &name in list {
+            assert!(
+                catalog_names.contains(name),
+                "toolset `{label}` references unknown tool `{name}`"
+            );
+        }
+    }
+
+    assert!(
+        CORE_TOOLS.len() < 20,
+        "core profile should stay focused (< 20 tools), got {}",
+        CORE_TOOLS.len()
+    );
+    assert!(CORE_TOOLS.contains(&"ord_file_show"));
+
+    // Union of focused profiles covers every catalog tool.
+    let combined = ToolsetMask::from_toolsets(&[
+        Toolset::Inspect,
+        Toolset::Mutate,
+        Toolset::Agent,
+        Toolset::Pr,
+    ]);
+    for name in &catalog_names {
+        assert!(
+            combined.allows_tool(name),
+            "catalog tool `{name}` is missing from inspect|mutate|agent|pr"
+        );
+    }
+}
+
+#[test]
+fn capability_policy_composes_toolsets_with_read_only_and_local_only() {
+    let tools = catalog();
+    let core_policy = CapabilityPolicy {
+        read_only: false,
+        local_only: false,
+        toolsets: ToolsetMask::from_toolsets(&[Toolset::Core]),
+    };
+    let core_names: Vec<&str> = tools
+        .iter()
+        .filter(|t| core_policy.allows(&t.name, &t.annotations))
+        .map(|t| t.name.as_str())
+        .collect();
+    assert_eq!(core_names.len(), CORE_TOOLS.len());
+    assert!(core_names.contains(&"ord_file_show"));
+    assert!(!core_names.contains(&"ord_pr_create"));
+
+    let pr_create = tools.iter().find(|t| t.name == "ord_pr_create").unwrap();
+    let reason = core_policy
+        .block_reason(&pr_create.name, &pr_create.annotations)
+        .expect("ord_pr_create should be blocked under core");
+    assert!(reason.contains("--toolset core"), "got: {reason}");
+
+    let core_ro_policy = CapabilityPolicy {
+        read_only: true,
+        local_only: false,
+        toolsets: ToolsetMask::from_toolsets(&[Toolset::Core]),
+    };
+    let save_tool = tools.iter().find(|t| t.name == "ord_save").unwrap();
+    assert!(!core_ro_policy.allows(&save_tool.name, &save_tool.annotations));
+    assert!(core_ro_policy
+        .block_reason(&save_tool.name, &save_tool.annotations)
+        .unwrap()
+        .contains("--read-only"));
+}
+
+#[test]
+fn ord_file_show_builds_expected_cli_args_and_validates_inputs() {
+    assert_eq!(
+        build_ord_args(
+            "ord_file_show",
+            Some(&json!({ "path": "src/lib.rs", "revision": "@-", "max_bytes": 4096 }))
+        ),
+        Ok(vec![
+            "file".to_owned(),
+            "show".to_owned(),
+            "-r".to_owned(),
+            "@-".to_owned(),
+            "--max-bytes".to_owned(),
+            "4096".to_owned(),
+            "--".to_owned(),
+            "src/lib.rs".to_owned(),
+        ])
+    );
+
+    assert!(matches!(
+        build_ord_args("ord_file_show", Some(&json!({}))),
+        Err(ToolArgsError::InvalidParams(_))
+    ));
+    assert!(matches!(
+        build_ord_args(
+            "ord_file_show",
+            Some(&json!({ "path": "a.txt", "max_bytes": 0 }))
+        ),
+        Err(ToolArgsError::InvalidParams(_))
+    ));
+}
+
+#[test]
+fn structured_content_is_emitted_only_for_mcp_2025_06_18() {
+    assert!(!supports_structured_content("2024-11-05"));
+    assert!(!supports_structured_content("2025-03-26"));
+    assert!(supports_structured_content(PROTOCOL_VERSION_2025_06_18));
+
+    let success = OrdSuccess {
+        schema: ENVELOPE_SCHEMA,
+        command: "status".to_owned(),
+        ok: true,
+        data: json!({ "changes": [] }),
+    };
+    let legacy = serde_json::to_value(ToolCallResult::from_success_with_structured(
+        &success, false,
+    ))
+    .unwrap();
+    assert!(legacy.get("structuredContent").is_none());
+
+    let modern =
+        serde_json::to_value(ToolCallResult::from_success_with_structured(&success, true)).unwrap();
+    assert_eq!(modern["structuredContent"]["ok"], true);
+    assert_eq!(modern["structuredContent"]["command"], "status");
+    assert_eq!(modern["isError"], false);
+
+    let err = ClientError::Envelope {
+        command: "file show".to_owned(),
+        error: EnvelopeError {
+            kind: "path_not_found".to_owned(),
+            message: "path not found".to_owned(),
+            hint: Some("check path".to_owned()),
+        },
+    };
+    let err_legacy = serde_json::to_value(ToolCallResult::from_client_error_with_structured(
+        &err, false,
+    ))
+    .unwrap();
+    assert!(err_legacy.get("structuredContent").is_none());
+
+    let err_modern = serde_json::to_value(ToolCallResult::from_client_error_with_structured(
+        &err, true,
+    ))
+    .unwrap();
+    assert_eq!(err_modern["isError"], true);
+    assert_eq!(err_modern["structuredContent"]["ok"], false);
+    assert_eq!(
+        err_modern["structuredContent"]["error"]["kind"],
+        "path_not_found"
+    );
+}
+
+#[test]
+fn classify_resource_read_error_maps_domain_and_transport_failures() {
+    let mk_env = |kind: &str| ClientError::Envelope {
+        command: "status".to_owned(),
+        error: EnvelopeError {
+            kind: kind.to_owned(),
+            message: "msg".to_owned(),
+            hint: Some("hint".to_owned()),
+        },
+    };
+
+    for kind in [
+        "workspace_not_found",
+        "workspace_unavailable",
+        "no_repository",
+        "path_not_found",
+        "unknown_revision",
+    ] {
+        assert_eq!(
+            classify_resource_read_error(&mk_env(kind)),
+            RESOURCE_NOT_FOUND,
+            "expected RESOURCE_NOT_FOUND for {kind}"
+        );
+    }
+
+    for kind in [
+        "invalid_workspace",
+        "invalid_path",
+        "invalid_revset",
+        "invalid_usage",
+    ] {
+        assert_eq!(
+            classify_resource_read_error(&mk_env(kind)),
+            INVALID_PARAMS,
+            "expected INVALID_PARAMS for {kind}"
+        );
+    }
+
+    assert_eq!(
+        classify_resource_read_error(&mk_env("locked")),
+        DOMAIN_ERROR
+    );
+    assert_eq!(
+        classify_resource_read_error(&ClientError::BudgetExceeded {
+            command: "status".to_owned(),
+            limit_bytes: 1024,
+            hint: "narrow".to_owned(),
+        }),
+        DOMAIN_ERROR
+    );
+
+    assert_eq!(
+        classify_resource_read_error(&ClientError::Spawn {
+            binary: "ord".to_owned(),
+            detail: "not found".to_owned(),
+        }),
+        INTERNAL_ERROR
+    );
+    assert_eq!(
+        classify_resource_read_error(&ClientError::Protocol {
+            command: "status".to_owned(),
+            detail: "bad json".to_owned(),
+        }),
+        INTERNAL_ERROR
+    );
+}
