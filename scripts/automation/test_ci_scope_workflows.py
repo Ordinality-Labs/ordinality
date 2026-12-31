@@ -332,9 +332,9 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertIn("automation: ${{ steps.scope.outputs.automation }}", scope_body)
         self.assertIn("automation_modules: ${{ steps.scope.outputs.automation_modules }}", scope_body)
         self.assertIn("m8_lab: ${{ steps.scope.outputs.m8_lab }}", scope_body)
-        self.assertIn("fetch-depth: 1", scope_body)
-        self.assertIn("filter: blob:none", scope_body)
-        self.assertNotIn("fetch-depth: 0", scope_body)
+        for needle in ("fetch-depth: 0", "filter: blob:none", "sparse-checkout-cone-mode: false", "sparse-checkout: |", "scripts/", "Cargo.toml", "crates/*/Cargo.toml", "crates/*/src/lib.rs", ".github/workflows/check.yml"):
+            self.assertIn(needle, scope_body)
+        self.assertNotIn("fetch-depth: 1", scope_body)
         self.assertNotIn(
             "fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}",
             scope_body,
@@ -624,9 +624,9 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             if line.strip()
         }
         self.assertEqual(perm_lines, {"actions: read", "contents: read"})
-        self.assertIn("fetch-depth: 1", job_body)
-        self.assertIn("filter: blob:none", job_body)
-        self.assertNotIn("fetch-depth: 0", job_body)
+        for needle in ("fetch-depth: 0", "filter: blob:none", "sparse-checkout-cone-mode: false", "sparse-checkout: |", "scripts/", "Cargo.toml", "crates/*/Cargo.toml", "crates/*/src/lib.rs", ".github/workflows/check.yml"):
+            self.assertIn(needle, job_body)
+        self.assertNotIn("fetch-depth: 1", job_body)
 
         step_match = re.search(
             r"^      - name: Classify changed paths\n(.*?)(?=^      - |\Z)",

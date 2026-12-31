@@ -464,3 +464,69 @@ class CiScopeGhaMainPushMixin:
                 self.assertEqual(out["rust"], "true")
                 self.assertEqual(out["actions"], "true")
                 self.assertEqual(out["pulumi"], "true")
+
+    def test_main_push_bounded_run_lookup_uses_per_page_10_and_expands_to_100_when_needed(self) -> None:
+        repo, green_sha = self.init_workspace_repo()
+        (repo / "docs").mkdir(parents=True, exist_ok=True)
+        (repo / "docs" / "note.md").write_text("docs update\n", encoding="utf-8")
+        git(repo, "add", "docs/note.md")
+        git(repo, "commit", "-m", "docs change")
+        head_sha = git(repo, "rev-parse", "HEAD")
+
+        bin_dir, config_path, log_path = self.install_gh_json_stub()
+        p10_key = "repos/danielrwhitaker/ordinality/actions/workflows/check.yml/runs?branch=main&status=completed&per_page=10"
+        p100_key = "repos/danielrwhitaker/ordinality/actions/workflows/check.yml/runs?branch=main&status=completed&per_page=100"
+        env = self._main_push_env(bin_dir, config_path, green_sha, head_sha, "900", log_path)
+
+        # 1. Recent completed run on the first page -> single per_page=10 call, no per_page=100 call.
+        config_path.write_text(
+            json.dumps({p10_key: {"json": {"workflow_runs": [{"id": 899, "event": "push", "conclusion": "success", "head_sha": green_sha}]}}}),
+            encoding="utf-8",
+        )
+        log_path.write_text("", encoding="utf-8")
+        out = self.run_gha_mode(repo, env, mode="check", include_metadata=True)
+        self.assertEqual(out["docs_static"], "true")
+        self.assertEqual(out["rust"], "false")
+        logged = log_path.read_text(encoding="utf-8").strip().splitlines()
+        self.assertEqual(logged, [p10_key])
+
+        # 2. First 10 runs are all cancelled or pull_request -> falls back to per_page=100.
+        unusable_runs = [
+            {"id": 890 + i, "event": "pull_request" if i % 2 == 0 else "push", "conclusion": "success" if i % 2 == 0 else "cancelled", "head_sha": head_sha}
+            for i in range(10)
+        ]
+        config_path.write_text(
+            json.dumps({
+                p10_key: {"json": {"workflow_runs": unusable_runs}},
+                p100_key: {"json": {"workflow_runs": unusable_runs + [{"id": 880, "event": "push", "conclusion": "success", "head_sha": green_sha}]}},
+            }),
+            encoding="utf-8",
+        )
+        log_path.write_text("", encoding="utf-8")
+        out = self.run_gha_mode(repo, env, mode="check", include_metadata=True)
+        self.assertEqual(out["docs_static"], "true")
+        self.assertEqual(out["rust"], "false")
+        logged = log_path.read_text(encoding="utf-8").strip().splitlines()
+        self.assertEqual(logged, [p10_key, p100_key])
+
+        # 3. Latest run on page 1 is a failure whose jobs API fails and no green run is on page 1 ->
+        #    expands to per_page=100 to find green_sha without re-inspecting the same failed run ID.
+        failed_run = {"id": 895, "event": "push", "conclusion": "failure", "head_sha": head_sha}
+        jobs_key = "repos/danielrwhitaker/ordinality/actions/runs/895/jobs"
+        config_path.write_text(
+            json.dumps({
+                p10_key: {"json": {"workflow_runs": [failed_run]}},
+                p100_key: {"json": {"workflow_runs": [failed_run, {"id": 880, "event": "push", "conclusion": "success", "head_sha": green_sha}]}},
+                jobs_key: {"exit_code": 1},
+            }),
+            encoding="utf-8",
+        )
+        log_path.write_text("", encoding="utf-8")
+        out = self.run_gha_mode(repo, env, mode="check", include_metadata=True)
+        self.assertEqual(out["docs_static"], "true")
+        self.assertEqual(out["rust"], "false")
+        logged = log_path.read_text(encoding="utf-8").strip().splitlines()
+        self.assertEqual(len(logged), 3)
+        self.assertEqual(logged[0], p10_key)
+        self.assertTrue(logged[1].startswith(jobs_key))
+        self.assertEqual(logged[2], p100_key)
