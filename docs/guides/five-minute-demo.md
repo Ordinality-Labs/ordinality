@@ -155,7 +155,7 @@ your normal key store.
 
 - **What happens:** The runner creates `repo` under a fresh temporary root,
   initializes Git on `main` (`git init --quiet --template= -b main`), sets a
-  demo-local Git identity, points `PQVCS_KEY_DIR` at a temporary directory,
+  demo-local Git identity, points `ORD_KEY_DIR` at a temporary directory,
   runs `ord init --git`, and reads the fresh repository ID.
 - **What you see:** `1. Fresh repository and disposable key store: passed`,
   along with the fresh repository ID, starting authoritative state, and policy
