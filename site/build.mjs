@@ -40,11 +40,10 @@ const pages = [
     "Ordinality 0.1.0 project status for macOS, Linux, Windows, and draft format preview boundaries."]
 ];
 const layout = read('layout.html');
-const cliFixturesRaw = read('cli-fixtures.json');
-const cliFixtures = JSON.parse(cliFixturesRaw);
-const initFixture = cliFixtures.init;
-if (!initFixture || typeof initFixture !== 'object') {
-  throw new Error('site/cli-fixtures.json must define an "init" fixture');
+const tryFixtures = JSON.parse(read('try-fixtures.generated.json'));
+const initFixture = tryFixtures.init;
+if (!initFixture || !initFixture.json) {
+  throw new Error('site/try-fixtures.generated.json is missing the required init JSON fixture.');
 }
 function expandDocsLinks(html) {
   if (docsIsRepoBlob) return html.replaceAll('{{docs}}', docs);
@@ -55,10 +54,14 @@ function expandDocsLinks(html) {
     return `${docs}/${relPath}`;
   }).replaceAll('{{docs}}', docs);
 }
-const escapeHtmlText = text =>
-  String(text).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
-const tryInitOk = initFixture.json?.ok ? 'ok: true' : 'ok: false';
-const tryInitJson = JSON.stringify(initFixture.json, null, 2);
+const escapeHtml = value => String(value)
+  .replaceAll('&', '&amp;')
+  .replaceAll('<', '&lt;')
+  .replaceAll('>', '&gt;');
+const tryInitStatusHtml = escapeHtml(initFixture.status);
+const tryInitDiffHtml = escapeHtml(initFixture.diff);
+const tryInitJsonPillHtml = escapeHtml(initFixture.json_pill || 'ok: true');
+const tryInitJsonHtml = escapeHtml(JSON.stringify(initFixture.json, null, 2));
 const blobs = {};
 const routes = {};
 const assetUrls = new Map();
@@ -356,11 +359,11 @@ addStatic('/assets/tokens.css', 'text/css', read('../docs/prototypes/tokens.css'
 addStatic('/assets/control-states.css', 'text/css', read('../docs/prototypes/control-states.css'), assetUrls);
 addStatic('/assets/site.css', 'text/css', read('site.css'), assetUrls);
 const siteJsSource = read('site.js');
-const fixturePlaceholder = '/*__CLI_FIXTURES__*/ {}';
-if (!siteJsSource.includes(fixturePlaceholder)) {
-  throw new Error('site/site.js missing /*__CLI_FIXTURES__*/ {} placeholder');
+const fixturesMarker = '/*__TRY_CLI_FIXTURES__*/ {}';
+if (!siteJsSource.includes(fixturesMarker)) {
+  throw new Error('site/site.js is missing the /*__TRY_CLI_FIXTURES__*/ {} placeholder.');
 }
-const siteJsBundled = siteJsSource.replace(fixturePlaceholder, JSON.stringify(cliFixtures));
+const siteJsBundled = siteJsSource.replace(fixturesMarker, () => JSON.stringify(tryFixtures));
 addStatic('/assets/site.js', 'text/javascript', siteJsBundled, assetUrls);
 addStatic('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-icon.svg'), assetUrls);
 addStatic('/assets/social.jpg', 'image/jpeg', readFileSync(file('social.jpg')), assetUrls);
@@ -407,10 +410,10 @@ function renderPage(path, id, title, description, ogType = '', ogImageAlt = '') 
     .replaceAll('{{walkthrough}}', walkthrough);
   if (id === 'try') {
     mainHtml = mainHtml
-      .replaceAll('{{try_init_status}}', escapeHtmlText(initFixture.status))
-      .replaceAll('{{try_init_diff}}', escapeHtmlText(initFixture.diff))
-      .replaceAll('{{try_init_ok}}', escapeHtmlText(tryInitOk))
-      .replaceAll('{{try_init_json}}', escapeHtmlText(tryInitJson));
+      .replaceAll('{{try_init_status}}', () => tryInitStatusHtml)
+      .replaceAll('{{try_init_diff}}', () => tryInitDiffHtml)
+      .replaceAll('{{try_init_json_pill}}', () => tryInitJsonPillHtml)
+      .replaceAll('{{try_init_json}}', () => tryInitJsonHtml);
   }
   const jsonld = buildRouteJsonLd(path, title, description, mainHtml);
   const parts = {
