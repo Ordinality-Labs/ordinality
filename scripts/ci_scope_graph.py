@@ -146,7 +146,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/automation/*", "scripts/ci-scope.sh", "scripts/ci_scope_helper.py", "scripts/ci_scope_lock_diff.py", "scripts/ci_scope_workflow_*.py",
     "scripts/ci-runner/*", "scripts/ci_runner_staleness.py", "scripts/m8_lab/*",
     "LICENSE*", "NOTICE", ".gitignore", ".gitattributes", ".ignore", "scripts/.ignore",
-    ".spannercgignore", "spannercg.json", ".mergify.yml", ".githooks/*",
+    ".spannercgignore", "spannercg.json", ".mergify.yml", ".githooks/*", "scripts/staged_rustfmt.py",
     "scripts/guard_git.py", "scripts/privacy-guard.py", "scripts/privacy_guard.py",
     "scripts/naming-guard.py", "scripts/naming_guard.py", "scripts/naming-guard-baseline.json",
     "scripts/check-action-pins.py", "scripts/check_action_pins.py",

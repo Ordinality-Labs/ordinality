@@ -750,7 +750,8 @@ p + .textlink { margin-top: var(--space-3) }
   font-size: var(--text-lg);
   color: var(--ink);
 }
-.directory li a span { color: var(--cobalt); font-size: var(--text-xl) }
+.directory li a .dir-label { min-width: 0; overflow-wrap: break-word }
+.directory li a > span[aria-hidden="true"] { color: var(--cobalt); font-size: var(--text-xl); flex-shrink: 0 }
 .directory li a:hover { color: var(--cobalt); text-decoration: underline; text-underline-offset: .2em }
 
 /* Inline CLI Fixture Runner Cards (/docs/) */
