@@ -11,10 +11,11 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, ListItem, Paragraph, Wrap};
 use ratatui::Frame;
 
-use crate::app::{App, Tab, TabLoadState};
+use crate::app::{App, PaneFocus, Tab, TabLoadState};
 use crate::sanitize::{sanitize_code_line, sanitize_display};
 use crate::theme::Theme;
-use crate::ui::{clamp_scroll_offset, pane_block, render_vertical_scrollbar};
+use crate::ui::{clamp_scroll_offset, pane_block, pane_max_scroll, render_vertical_scrollbar};
+use crate::ui_modals::wrapped_lines_rows;
 use crate::ui_syntax::{
     detect_language, highlight_change_line, highlight_context_line, highlight_intraline_line,
     Language,
@@ -120,16 +121,25 @@ pub(crate) fn build_code_paragraph<'a>(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_code_pane<'a>(
     frame: &mut Frame<'_>,
+    app: &App,
+    pane: PaneFocus,
     area: Rect,
     title: impl Into<Line<'a>>,
     lines: Vec<Line<'a>>,
     scroll: (u16, u16),
     wrap_code: bool,
-    focused: bool,
-    theme: &Theme,
 ) {
-    let content_len = lines.len();
+    let content_len = if wrap_code {
+        let inner_width = area.width.saturating_sub(2).max(1);
+        wrapped_lines_rows(&lines, inner_width)
+    } else {
+        lines.len()
+    };
+    let max_scroll = pane_max_scroll(content_len, area);
+    app.set_cached_pane_max_scroll(pane, max_scroll);
     let vscroll = clamp_scroll_offset(scroll.0, content_len, area);
+    let focused = app.focused_pane == pane;
+    let theme = &app.theme;
     let widget = build_code_paragraph(
         lines,
         pane_block(title, focused, theme),
