@@ -11,11 +11,35 @@ license = "Apache-2.0"
 [workspace]
 
 [dependencies]
-clap = { version = "=4.6.10", features = ["derive"] }
-regex = "=1.13.2"
+clap = { version = "=4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+regex = { version = "=1.13.2", default-features = false, features = ["std"] }
 sentry = { version = "=0.49.6", default-features = false, features = ["ureq", "rustls", "logs", "contexts", "panic"] }
 serde_json = "=1.0.157"
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "=0.32.0", default-features = false, features = ["signal"] }
 signal-hook = "=0.4.6"
+
+[profile.release]
+strip = "symbols"
+lto = "thin"
+codegen-units = 1
+
+[profile.dev]
+debug = "line-tables-only"
+codegen-units = 16
+debug-assertions = true
+overflow-checks = true
+
+[profile.dev.build-override]
+codegen-units = 16
+
+[profile.dev.package."*"]
+debug = 0
+
+[profile.test]
+debug = "line-tables-only"
+codegen-units = 16
+
+[profile.test.build-override]
+codegen-units = 16
