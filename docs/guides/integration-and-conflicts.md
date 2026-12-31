@@ -21,9 +21,9 @@ Every integration command can be undone cleanly with `ord undo`.
 
 ## Command reference
 
-### `ord rebase [-r <rev> | -s <rev> | -b <rev>] (-d <dest>... | -A <rev> | -B <rev> | -i [<base>] | --exec <cmd>... | --continue | --abort) [--no-reuse-resolutions] [-n | --dry-run] [-f | --force]`
+### `ord rebase [-r <rev> | -s <rev> | -b <rev>] (-d <dest>... | -A <rev> | -B <rev> | -i [<base>] | --autosquash [<base>] | --exec <cmd>... | --continue | --abort) [--no-autosquash] [--no-reuse-resolutions] [-n | --dry-run] [-f | --force]`
 
-Rebases revisions onto one or more destination revisions, splices revisions linearly into a stack, or runs an atomic interactive / `--exec` rebase plan, automatically replaying descendants, reusing matching manual conflict resolutions from `.ord/resolution-cache/` when enabled, and preserving any remaining conflicts as first-class tree entries.
+Rebases revisions onto one or more destination revisions, splices revisions linearly into a stack, or runs an atomic interactive, `--autosquash`, or `--exec` rebase plan, automatically replaying descendants, reusing matching manual conflict resolutions from `.ord/resolution-cache/` when enabled, and preserving any remaining conflicts as first-class tree entries.
 
 Selection flags (mutually exclusive; defaults to rebasing the current working-copy revision):
 
@@ -37,12 +37,14 @@ Placement and mode flags (at least one placement or mode flag is required):
 - `-A <rev>` / `--insert-after <rev>`: splice moved revision(s) immediately after `<rev>`, reparenting `<rev>`'s children onto the moved tip.
 - `-B <rev>` / `--insert-before <rev>`: splice moved revision(s) immediately before `<rev>`, reparenting `<rev>` onto the moved tip.
 - `-i` / `--interactive [<base>]`: edit a linear stack plan interactively in your configured editor (optionally starting from `<base>`). Conflicts with `-A`/`--insert-after`, `-B`/`--insert-before`, `--continue`, `--abort`, and `-n`/`--dry-run`.
+- `--autosquash [<base>]`: automatically reorder and fold `fixup! <subject>` and `squash! <subject>` commits immediately after their matching target revisions (exact subject match first, then unique prefix match). When combined with `-i`/`--interactive`, pre-arranges the todo sheet; when used without `-i`, runs non-interactively without launching an editor. Conflicts with `--no-autosquash`, `-A`/`--insert-after`, `-B`/`--insert-before`, `--continue`, `--abort`, and `-n`/`--dry-run`.
 - `--exec <cmd>`: run a shell command after each rebased commit (may be repeated); pauses on non-zero exit so you can inspect or fix the tree and resume with `--continue` or cancel with `--abort`. Conflicts with `-A`/`--insert-after`, `-B`/`--insert-before`, `--continue`, `--abort`, and `-n`/`--dry-run`.
 - `--continue`: resume a paused interactive or `--exec` rebase after editing or resolving conflicts.
 - `--abort`: abort a paused interactive or `--exec` rebase and restore the original view (combine with `-f`/`--force` to remove an unreadable `.ord/rebase-state` directly).
 
 Optional flags:
 
+- `--no-autosquash`: disable automatic `fixup!`/`squash!` reordering for this interactive rebase even when the `rebase.auto_squash` preference is `true` (conflicts with `--autosquash`).
 - `-n` / `--dry-run`: show what `ord rebase` would change under a shared read lock without modifying the repository or working copy.
 - `--no-reuse-resolutions`: disable automatic replay of cached conflict resolutions from `.ord/resolution-cache/` for this invocation (overrides the `merge.reuse_resolutions` preference, which defaults to `true`).
 - `-f` / `--force`: allow rebasing while a colocated Git operation is in progress, or remove an unreadable `.ord/rebase-state` directly when used with `--abort`.
@@ -64,6 +66,12 @@ ord rebase -r @- -B topic
 ord rebase -i main --exec "cargo test"
 ord rebase --continue
 ord rebase --abort
+
+# Fold fixup!/squash! commits non-interactively above main
+ord rebase --autosquash main
+
+# Override rebase.auto_squash=true for one interactive rebase
+ord rebase -i --no-autosquash main
 
 # Preview a rebase without modifying repository state
 ord rebase -d main -n
