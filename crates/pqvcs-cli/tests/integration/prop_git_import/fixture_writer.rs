@@ -1,8 +1,11 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 
 use pqvcs_cli::git::index::dirc::{serialize_dirc, DircEntry, StatFields};
 use pqvcs_cli::git::objects::{tree_body, GitTreeEntry, LooseWriter};
+use pqvcs_cli_test_support::git::{
+    git_ok, read_loose_objects_in_process, read_refs_in_process_or_git,
+};
 use pqvcs_cli_test_support::OrdHarness;
 use pqvcs_kernel::git::{git_object_id, GitId, GitObjectType};
 
@@ -31,10 +34,14 @@ pub(super) fn insert_build_tree_entry(root: &mut BuildTreeNode, path: &str, mode
     }
 }
 
-pub(super) fn write_build_tree(writer: &LooseWriter, node: &BuildTreeNode) -> (GitId, Vec<u8>) {
+pub(super) fn write_build_tree(
+    writer: &LooseWriter,
+    node: &BuildTreeNode,
+    written: &mut HashMap<String, (String, Vec<u8>)>,
+) -> (GitId, Vec<u8>) {
     let mut entries = node.entries.clone();
     for (dir_name, child) in &node.dirs {
-        let (child_id, _) = write_build_tree(writer, child);
+        let (child_id, _) = write_build_tree(writer, child, written);
         entries.push(GitTreeEntry {
             mode: 0o040000,
             name: dir_name.clone(),
@@ -43,6 +50,7 @@ pub(super) fn write_build_tree(writer: &LooseWriter, node: &BuildTreeNode) -> (G
     }
     let body = tree_body(&entries).unwrap();
     let id = writer.write(GitObjectType::Tree, &body).unwrap();
+    written.insert(hex_id(&id), ("tree".to_owned(), body.clone()));
     (id, body)
 }
 
@@ -52,6 +60,7 @@ pub(super) fn write_raw_commit(
     parents: &[String],
     timestamp: u64,
     message: &str,
+    written: &mut HashMap<String, (String, Vec<u8>)>,
 ) -> String {
     let mut body = format!("tree {tree_hex}\n");
     for parent in parents {
@@ -65,7 +74,9 @@ pub(super) fn write_raw_commit(
     let id = writer
         .write(GitObjectType::Commit, body.as_bytes())
         .unwrap();
-    hex_id(&id)
+    let hex = hex_id(&id);
+    written.insert(hex.clone(), ("commit".to_owned(), body.into_bytes()));
+    hex
 }
 
 fn stat_fields_for_metadata(meta: &fs::Metadata) -> StatFields {
@@ -136,4 +147,91 @@ pub(super) fn checkout_regular_tree_in_process(
     }
     let index_bytes = serialize_dirc(FORMAT, &dirc_entries).expect("serialize DIRC v2 index");
     fs::write(work.join(".git/index"), index_bytes).unwrap();
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Freeze {
+    pub(super) objects: BTreeMap<String, String>,
+    pub(super) refs: BTreeMap<String, String>,
+    pub(super) head: String,
+}
+
+fn object_catalog(ord: &OrdHarness) -> BTreeMap<String, String> {
+    if let Some(objects) = read_loose_objects_in_process(&ord.work().join(".git")) {
+        return objects
+            .into_iter()
+            .map(|(id, (kind, _))| (id, kind))
+            .collect();
+    }
+    let out = git_ok(
+        ord,
+        &[
+            "cat-file",
+            "--batch-all-objects",
+            "--batch-check=%(objecttype) %(objectname)",
+        ],
+    );
+    String::from_utf8(out)
+        .unwrap()
+        .lines()
+        .filter_map(|line| {
+            line.split_once(' ')
+                .map(|(kind, id)| (id.to_owned(), kind.to_owned()))
+        })
+        .collect()
+}
+
+fn freeze_refs_and_head(ord: &OrdHarness) -> (BTreeMap<String, String>, String) {
+    let refs = read_refs_in_process_or_git(ord);
+    let head = fs::read_to_string(ord.work().join(".git/HEAD"))
+        .unwrap()
+        .trim_end()
+        .to_owned();
+    (refs, head)
+}
+
+pub(super) fn freeze(ord: &OrdHarness) -> Freeze {
+    let (refs, head) = freeze_refs_and_head(ord);
+    Freeze {
+        objects: object_catalog(ord),
+        refs,
+        head,
+    }
+}
+
+pub(super) fn freeze_with_objects(
+    ord: &OrdHarness,
+    template_objects: &HashMap<String, (String, Vec<u8>)>,
+    written_objects: HashMap<String, (String, Vec<u8>)>,
+) -> (Freeze, HashMap<String, (String, Vec<u8>)>) {
+    let (refs, head) = freeze_refs_and_head(ord);
+    let mut full_objects = HashMap::with_capacity(template_objects.len() + written_objects.len());
+    for (id, obj) in template_objects {
+        full_objects.insert(id.clone(), obj.clone());
+    }
+    full_objects.extend(written_objects);
+    let objects = full_objects
+        .iter()
+        .map(|(id, (kind, _))| (id.clone(), kind.clone()))
+        .collect();
+    (
+        Freeze {
+            objects,
+            refs,
+            head,
+        },
+        full_objects,
+    )
+}
+
+pub(super) fn resolve_head(freeze: &Freeze) -> String {
+    if let Some(name) = freeze.head.strip_prefix("ref: ") {
+        freeze
+            .refs
+            .get(name)
+            .unwrap_or_else(|| panic!("HEAD points to unborn ref {name}"))
+            .clone()
+    } else {
+        freeze.head.clone()
+    }
 }

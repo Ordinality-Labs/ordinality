@@ -21,17 +21,14 @@ use pqvcs_kernel::history::{check_entry_name, Change, ChangeId, EntryKind, Tree,
 use pqvcs_kernel::record::{op_type, LocalOperationRecord};
 use proptest::prelude::*;
 
-use pqvcs_cli_test_support::git::{
-    cat_file_batch_all, git_ok, read_loose_objects_in_process, read_refs_in_process_or_git,
-    GitProbe,
-};
+use pqvcs_cli_test_support::git::{git_ok, GitProbe};
 use pqvcs_cli_test_support::{self as common, load, OrdHarness, Rng};
 
 mod fixture_writer;
 mod templates;
 use fixture_writer::{
-    checkout_regular_tree_in_process, insert_build_tree_entry, write_build_tree, write_raw_commit,
-    BuildTreeNode,
+    checkout_regular_tree_in_process, freeze, freeze_with_objects, insert_build_tree_entry,
+    resolve_head, write_build_tree, write_raw_commit, BuildTreeNode, Freeze,
 };
 use templates::ShardTemplates;
 
@@ -389,11 +386,12 @@ impl History {
         self.commits.push(commit);
     }
 
-    fn finish(self, ord: &OrdHarness) {
+    fn finish(self, ord: &OrdHarness) -> HashMap<String, (String, Vec<u8>)> {
         let dot_git = ord.work().join(".git");
         let writer = LooseWriter::new(dot_git.join("objects"), FORMAT);
         let special_base_mark = self.special.as_ref().map(|spec| spec.base_mark);
         let mut marks = HashMap::new();
+        let mut written = HashMap::new();
         let mut special_base_tree_bytes = None;
 
         for commit in &self.queued {
@@ -403,6 +401,7 @@ impl History {
                     TreeEntry::Inline { mode, data } => {
                         let mode = u64::from_str_radix(mode, 8).unwrap();
                         let id = writer.write(GitObjectType::Blob, data).unwrap();
+                        written.insert(hex_id(&id), ("blob".to_owned(), data.clone()));
                         (mode, id)
                     }
                     TreeEntry::GitLink(target) => {
@@ -412,7 +411,7 @@ impl History {
                 };
                 insert_build_tree_entry(&mut root, path, mode, id);
             }
-            let (root_tree_id, root_tree_bytes) = write_build_tree(&writer, &root);
+            let (root_tree_id, root_tree_bytes) = write_build_tree(&writer, &root, &mut written);
             if special_base_mark == Some(commit.mark) {
                 special_base_tree_bytes = Some(root_tree_bytes);
             }
@@ -427,6 +426,7 @@ impl History {
                 &parents,
                 commit.timestamp,
                 &commit.message,
+                &mut written,
             );
             marks.insert(commit.mark, commit_sha);
         }
@@ -438,14 +438,15 @@ impl History {
             // sorted tree order.
             let mut tree_bytes = special_base_tree_bytes.expect("special base tree bytes");
             let odd_name = format!("zz-odd-{}", spec.n);
-            let blob_id = writer
-                .write(GitObjectType::Blob, b"foreign bytes\n")
-                .unwrap();
+            let foreign_blob = b"foreign bytes\n";
+            let blob_id = writer.write(GitObjectType::Blob, foreign_blob).unwrap();
+            written.insert(hex_id(&blob_id), ("blob".to_owned(), foreign_blob.to_vec()));
             tree_bytes.extend_from_slice(b"100600 ");
             tree_bytes.extend_from_slice(odd_name.as_bytes());
             tree_bytes.push(0);
             tree_bytes.extend_from_slice(blob_id.bytes());
             let odd_tree = writer.write(GitObjectType::Tree, &tree_bytes).unwrap();
+            written.insert(hex_id(&odd_tree), ("tree".to_owned(), tree_bytes));
             let parent_sha = spec.parent.resolve(&marks, None);
             let message = format!("special {}\n", spec.n);
             let timestamp = 1_700_000_000 + self.next_mark as u64;
@@ -455,6 +456,7 @@ impl History {
                 &[parent_sha],
                 timestamp,
                 &message,
+                &mut written,
             );
             special_sha = Some(commit_sha);
         }
@@ -497,10 +499,16 @@ impl History {
         } else {
             git_ok(ord, &["reset", "-q", "--hard", "HEAD"]);
         }
+        written
     }
 }
 
-fn generate_history(ord: &OrdHarness, seed: u64, base: String, setup_tip: String) {
+fn generate_history(
+    ord: &OrdHarness,
+    seed: u64,
+    base: String,
+    setup_tip: String,
+) -> HashMap<String, (String, Vec<u8>)> {
     let exported_setup = setup_tip != base;
     let setup_ref = CommitRef::Existing(setup_tip.clone());
     let mut h = History::new(seed, base, setup_tip);
@@ -539,87 +547,7 @@ fn generate_history(ord: &OrdHarness, seed: u64, base: String, setup_tip: String
     if h.rng.below_u64(100) < 25 {
         h.delete_branch();
     }
-    h.finish(ord);
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct Freeze {
-    objects: BTreeMap<String, String>,
-    refs: BTreeMap<String, String>,
-    head: String,
-}
-
-fn object_catalog(ord: &OrdHarness) -> BTreeMap<String, String> {
-    if let Some(objects) = read_loose_objects_in_process(&ord.work().join(".git")) {
-        return objects
-            .into_iter()
-            .map(|(id, (kind, _))| (id, kind))
-            .collect();
-    }
-    let out = git_ok(
-        ord,
-        &[
-            "cat-file",
-            "--batch-all-objects",
-            "--batch-check=%(objecttype) %(objectname)",
-        ],
-    );
-    String::from_utf8(out)
-        .unwrap()
-        .lines()
-        .filter_map(|line| {
-            line.split_once(' ')
-                .map(|(kind, id)| (id.to_owned(), kind.to_owned()))
-        })
-        .collect()
-}
-
-fn freeze_refs_and_head(ord: &OrdHarness) -> (BTreeMap<String, String>, String) {
-    let refs = read_refs_in_process_or_git(ord);
-    let head = fs::read_to_string(ord.work().join(".git/HEAD"))
-        .unwrap()
-        .trim_end()
-        .to_owned();
-    (refs, head)
-}
-
-fn freeze(ord: &OrdHarness) -> Freeze {
-    let (refs, head) = freeze_refs_and_head(ord);
-    Freeze {
-        objects: object_catalog(ord),
-        refs,
-        head,
-    }
-}
-
-fn freeze_with_objects(ord: &OrdHarness) -> (Freeze, HashMap<String, (String, Vec<u8>)>) {
-    let (refs, head) = freeze_refs_and_head(ord);
-    let full_objects = read_loose_objects_in_process(&ord.work().join(".git"))
-        .unwrap_or_else(|| cat_file_batch_all(ord).unwrap());
-    let objects = full_objects
-        .iter()
-        .map(|(id, (kind, _))| (id.clone(), kind.clone()))
-        .collect();
-    (
-        Freeze {
-            objects,
-            refs,
-            head,
-        },
-        full_objects,
-    )
-}
-
-fn resolve_head(freeze: &Freeze) -> String {
-    if let Some(name) = freeze.head.strip_prefix("ref: ") {
-        freeze
-            .refs
-            .get(name)
-            .unwrap_or_else(|| panic!("HEAD points to unborn ref {name}"))
-            .clone()
-    } else {
-        freeze.head.clone()
-    }
+    h.finish(ord)
 }
 
 fn git_id(hex: &str) -> GitId {
@@ -1119,15 +1047,28 @@ fn validate_import(
 }
 
 fn run_case(seed: u64, templates: &ShardTemplates) -> Result<(), TestCaseError> {
-    let (template, setup_tip) = match seed % 10 {
-        0..=3 => (&templates.imported, templates.base_tip.as_str()),
-        4..=7 => (&templates.exported, templates.exported_tip.as_str()),
-        _ => (&templates.raw, templates.base_tip.as_str()),
+    let (template, template_objects, setup_tip) = match seed % 10 {
+        0..=3 => (
+            &templates.imported,
+            &templates.imported_objects,
+            templates.base_tip.as_str(),
+        ),
+        4..=7 => (
+            &templates.exported,
+            &templates.exported_objects,
+            templates.exported_tip.as_str(),
+        ),
+        _ => (
+            &templates.raw,
+            &templates.raw_objects,
+            templates.base_tip.as_str(),
+        ),
     };
     let ord = template.instantiate("git-import-prop");
 
-    generate_history(&ord, seed, templates.base_tip.clone(), setup_tip.to_owned());
-    let (freeze_before, objects) = freeze_with_objects(&ord);
+    let written_objects =
+        generate_history(&ord, seed, templates.base_tip.clone(), setup_tip.to_owned());
+    let (freeze_before, objects) = freeze_with_objects(&ord, template_objects, written_objects);
     let oracle = Oracle {
         graph: commit_graph(&freeze_before, &objects),
         objects,

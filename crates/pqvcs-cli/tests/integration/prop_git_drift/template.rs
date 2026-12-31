@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 
 use pqvcs_cli::git::objects::LooseWriter;
 use pqvcs_cli_test_support::git::{
-    git_executable, git_id_from_hex as git_id, git_ok, init_default_in_process,
+    git_executable, git_id_from_hex as git_id, git_ok, init_default_in_process, init_git,
     save_message_in_process, test_git_shim, try_git_sync_with_git_shim_in_process,
     write_loose_commit, RepoTemplate,
 };
@@ -38,6 +38,7 @@ fn build_template() -> Template {
     let (repo, (base, parked, unmanaged, base_tree)) = RepoTemplate::cached_with_metadata(
         "prop-git-drift",
         |ord| {
+            init_git(ord, "false");
             init_default_in_process(ord);
             write(ord, "story.txt", b"base\n");
             save_message_in_process(ord, "base", false);
@@ -94,4 +95,36 @@ pub(super) fn copy_template(template: &Template, seed: u64) -> OrdHarness {
     template
         .repo
         .instantiate(&format!("git-drift-case-{seed:016x}"))
+}
+
+#[test]
+fn cached_template_has_no_sample_hooks_and_disables_maintenance() {
+    let work = template().repo.work();
+    let hooks_dir = work.join(".git/hooks");
+    if hooks_dir.is_dir() {
+        let sample_hooks: Vec<_> = std::fs::read_dir(&hooks_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.ends_with(".sample"))
+            })
+            .map(|entry| entry.file_name())
+            .collect();
+        assert!(
+            sample_hooks.is_empty(),
+            "prop_git_drift template must contain zero .git/hooks/*.sample files, found: {sample_hooks:?}"
+        );
+    }
+    let config = std::fs::read_to_string(work.join(".git/config")).unwrap();
+    assert!(
+        config.contains("[maintenance]\n\tauto = false\n"),
+        "expected maintenance.auto = false in template .git/config: {config}"
+    );
+    assert!(
+        config.contains("[gc]\n\tauto = 0\n"),
+        "expected gc.auto = 0 in template .git/config: {config}"
+    );
 }
