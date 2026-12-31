@@ -72,7 +72,7 @@ pub(super) fn reply(args: &PrReplyArgs, ctx: &RunContext) -> Result<(), CliError
     let adapter = adapter_for(target.kind);
     require_capability(
         target.kind,
-        adapter.capabilities().thread_actions,
+        adapter.capabilities(&target).thread_actions,
         "pr reply",
     )?;
     let number = resolve_pr_number(args.number, ctx, adapter.as_ref(), &target)?;
@@ -157,7 +157,7 @@ pub(super) fn resolve_thread(args: &PrResolveThreadArgs, ctx: &RunContext) -> Re
     let adapter = adapter_for(target.kind);
     require_capability(
         target.kind,
-        adapter.capabilities().thread_actions,
+        adapter.capabilities(&target).thread_actions,
         "pr resolve-thread",
     )?;
     let number = resolve_pr_number(args.number, ctx, adapter.as_ref(), &target)?;
