@@ -253,6 +253,8 @@ class PublishShardWeightsPrTest(unittest.TestCase):
             calls.append((list(cmd), dict(env) if env is not None else None))
             if cmd[:3] == ["git", "diff", "--quiet"]:
                 return _completed(cmd, returncode=1)
+            if cmd[:2] == ["git", "ls-remote"]:
+                return _completed(cmd, stdout="")
             if cmd[:3] == ["gh", "pr", "list"]:
                 return _completed(cmd, stdout="")
             return _completed(cmd, returncode=0)
@@ -294,8 +296,14 @@ class PublishShardWeightsPrTest(unittest.TestCase):
                 ],
                 [
                     "git",
+                    "ls-remote",
+                    "--heads",
+                    "origin",
+                    "chore/refresh-windows-shard-weights",
+                ],
+                [
+                    "git",
                     "push",
-                    "--force-with-lease",
                     "origin",
                     "HEAD:refs/heads/chore/refresh-windows-shard-weights",
                 ],
@@ -332,13 +340,18 @@ class PublishShardWeightsPrTest(unittest.TestCase):
             ],
         )
 
-        push_env = calls[6][1]
+        ls_remote_env = calls[6][1]
+        self.assertIsNotNone(ls_remote_env)
+        assert ls_remote_env is not None
+        self.assertEqual(ls_remote_env["GIT_CONFIG_COUNT"], "2")
+
+        push_env = calls[7][1]
         self.assertIsNotNone(push_env)
         assert push_env is not None
         self.assertEqual(push_env["GIT_CONFIG_COUNT"], "2")
         self.assertEqual(push_env["GIT_CONFIG_KEY_1"], "http.https://github.com/.extraheader")
 
-        pr_create_env = calls[8][1]
+        pr_create_env = calls[9][1]
         self.assertIsNotNone(pr_create_env)
         assert pr_create_env is not None
         self.assertEqual(pr_create_env["GH_TOKEN"], "ghs_app_minted")
@@ -353,6 +366,11 @@ class PublishShardWeightsPrTest(unittest.TestCase):
             calls.append((list(cmd), dict(env) if env is not None else None))
             if cmd[:3] == ["git", "diff", "--quiet"]:
                 return _completed(cmd, returncode=1)
+            if cmd[:2] == ["git", "ls-remote"]:
+                return _completed(
+                    cmd,
+                    stdout="deadbeef1234567890abcdef1234567890abcdef\trefs/heads/chore/refresh-linux-shard-weights\n",
+                )
             if cmd[:3] == ["gh", "pr", "list"]:
                 return _completed(cmd, stdout="412\n")
             return _completed(cmd, returncode=0)
@@ -375,6 +393,16 @@ class PublishShardWeightsPrTest(unittest.TestCase):
         self.assertEqual(
             self._parse_outputs(),
             {"published": "true", "fallback_artifacts": "false", "pr_action": "updated"},
+        )
+        self.assertIn(
+            [
+                "git",
+                "push",
+                "--force-with-lease=refs/heads/chore/refresh-linux-shard-weights:deadbeef1234567890abcdef1234567890abcdef",
+                "origin",
+                "HEAD:refs/heads/chore/refresh-linux-shard-weights",
+            ],
+            [cmd for cmd, _ in calls],
         )
         self.assertEqual(
             calls[-1][0],
