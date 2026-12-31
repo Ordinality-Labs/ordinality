@@ -52,7 +52,7 @@ test_list_json=
 firewall_graph_json=
 evidence_dir=
 active_units_file=
-active_units_file_set=0
+active_units_file_set=0; refusals_archive_file=""
 ci_build_scope_e5="true"; ci_build_scope_e5_set=0
 ci_packages="workspace"; ci_packages_set=0
 ci_static_scope_linux_rust="true"; ci_static_scope_linux_rust_set=0
@@ -126,23 +126,10 @@ else
                 val="${1#--archive-file=}"
                 if [[ -z "$val" ]]; then echo "--archive-file requires a path." >&2; exit 2; fi
                 archive_file="$(resolve_path "$val")"; shift ;;
-            --test-list-json)
-                if [[ $# -lt 2 || -z "${2:-}" ]]; then
-                    echo "--test-list-json requires a path." >&2
-                    exit 2
-                fi
-                test_list_json="$(resolve_path "$2")"
-                shift 2
-                ;;
-            --test-list-json=*)
-                val="${1#--test-list-json=}"
-                if [[ -z "$val" ]]; then
-                    echo "--test-list-json requires a path." >&2
-                    exit 2
-                fi
-                test_list_json="$(resolve_path "$val")"
-                shift
-                ;;
+            --refusals-archive-file) [[ $# -lt 2 || -z "${2:-}" ]] && { echo "--refusals-archive-file requires a path." >&2; exit 2; }; refusals_archive_file="$(resolve_path "$2")"; shift 2 ;;
+            --refusals-archive-file=*) val="${1#--refusals-archive-file=}"; [[ -z "$val" ]] && { echo "--refusals-archive-file requires a path." >&2; exit 2; }; refusals_archive_file="$(resolve_path "$val")"; shift ;;
+            --test-list-json) [[ $# -lt 2 || -z "${2:-}" ]] && { echo "--test-list-json requires a path." >&2; exit 2; }; test_list_json="$(resolve_path "$2")"; shift 2 ;;
+            --test-list-json=*) val="${1#--test-list-json=}"; [[ -z "$val" ]] && { echo "--test-list-json requires a path." >&2; exit 2; }; test_list_json="$(resolve_path "$val")"; shift ;;
             --firewall-graph-json)
                 if [[ $# -lt 2 || -z "${2:-}" ]]; then
                     echo "--firewall-graph-json requires a path." >&2
@@ -875,11 +862,13 @@ if [[ -n "$ci_build" ]]; then
         echo "cargo-nextest is required for --ci-build." >&2
         exit 1
     fi
+    nextest_zstd_level="${ORD_NEXTEST_ZSTD_LEVEL:-1}"
+    if [[ ! "$nextest_zstd_level" =~ ^[0-9]+$ ]] || (( nextest_zstd_level < 1 || nextest_zstd_level > 19 )); then echo "ORD_NEXTEST_ZSTD_LEVEL must be an integer between 1 and 19, got: $nextest_zstd_level" >&2; exit 2; fi
     mkdir -p "$(dirname "$archive_file")"
     if [[ -n "$active_units_file" ]]; then
         mkdir -p "$(dirname "$active_units_file")"; tee_wrapper="$PWD/scripts/cargo-tee-active-units.sh"; real_cargo="${ORD_REAL_CARGO:-${CARGO:-}}"; [[ -z "$real_cargo" || "$real_cargo" == "$tee_wrapper" ]] && real_cargo="$(command -v cargo)"
-        step "cargo nextest archive" env CARGO="$tee_wrapper" ORD_REAL_CARGO="$real_cargo" ORD_ACTIVE_UNITS_FILE="$active_units_file" cargo-nextest nextest archive --archive-file "$archive_file" --zstd-level 6 --locked "${ci_archive_pkg_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}
-    else step "cargo nextest archive" cargo nextest archive --archive-file "$archive_file" --zstd-level 6 --locked "${ci_archive_pkg_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}; fi
+        step "cargo nextest archive" env CARGO="$tee_wrapper" ORD_REAL_CARGO="$real_cargo" ORD_ACTIVE_UNITS_FILE="$active_units_file" cargo-nextest nextest archive --archive-file "$archive_file" --zstd-level "$nextest_zstd_level" --locked "${ci_archive_pkg_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}
+    else step "cargo nextest archive" cargo nextest archive --archive-file "$archive_file" --zstd-level "$nextest_zstd_level" --locked "${ci_archive_pkg_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}; fi
     if [[ -n "$test_list_json" ]]; then
         step "cargo nextest list (precomputed default-workspace)" generate_precomputed_test_list "$test_list_json"
     fi
@@ -1241,11 +1230,15 @@ if [[ -n "$ci_shard" ]]; then
             for _refusal_pkg in pqvcs-kernel pqvcs-build-firewall pqvcs-server-governance pqvcs-server-sim; do [[ ",${ci_packages}," == *",${_refusal_pkg},"* ]] || { run_production_refusals=0; break; }; done
         fi
         if [[ "$run_production_refusals" -eq 1 ]]; then
-            refusal_archive_args=(); [[ -n "$archive_file" ]] && refusal_archive_args=(--extracted-archive-dir "$extract_dir")
+            refusal_archive_args=(); refusals_extract_dir=""
+            if [[ -n "$refusals_archive_file" ]]; then
+                [[ ! -f "$refusals_archive_file" ]] && { echo "ProductionRefusals nextest archive not found: $refusals_archive_file" >&2; exit 1; }
+                refusals_extract_dir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/nextest-refusals-extract-XXXXXX")"; trap 'rm -rf "${extract_dir:-}" "${refusals_extract_dir:-}"' EXIT
+                refusal_archive_args=(--archive-file "$refusals_archive_file" --extract-to "$refusals_extract_dir")
+            elif [[ -n "$archive_file" ]]; then refusal_archive_args=(--extracted-archive-dir "$extract_dir"); fi
             step "feature qualification lane (ProductionRefusals)" run_qualification_adapter --lane ProductionRefusals ${refusal_archive_args[@]+"${refusal_archive_args[@]}"} ${test_list_args[@]+"${test_list_args[@]}"} --write-evidence "$target_evidence_dir"
             [[ -n "${EVIDENCE_GATE_ARTIFACTS:-}" ]] && step "evidence-only gate artifact validation" bash scripts/evidence-gate.sh "$EVIDENCE_GATE_ARTIFACTS"
-        else
-            printf '\033[36m==> feature qualification lane (ProductionRefusals) (skipped; outside scoped package closure)\033[0m\n'
+        else printf '\033[36m==> feature qualification lane (ProductionRefusals) (skipped; outside scoped package closure)\033[0m\n'
         fi
     fi
     printf '\033[32mLinux CI shard %s/%s checks passed.\033[0m\n' "$ci_shard" "$ci_shard_count"

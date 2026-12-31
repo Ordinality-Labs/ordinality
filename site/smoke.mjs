@@ -46,11 +46,17 @@ assert.ok(redirects && typeof redirects === 'object', 'Worker bundle must export
 const origin = 'https://ordinality.dev';
 const IMMUTABLE_CC = 'public, max-age=31536000, immutable';
 const STRONG_ETAG_RE = /^"[0-9a-f]{16}"$/;
+const ISO_LASTMOD_RE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?$/;
 
 assert.ok(Object.hasOwn(routes, '/'), 'Worker routes manifest must include /.');
 assert.ok(Object.hasOwn(routes, '/workbench/'), 'Worker routes manifest must include /workbench/.');
 assert.ok(Object.hasOwn(routes, '/assets/control-states.css'), 'Worker routes manifest must include /assets/control-states.css.');
+assert.ok(Object.hasOwn(routes, '/assets/ordinality-logo.png'), 'Worker routes manifest must include /assets/ordinality-logo.png.');
 assert.ok(Object.hasOwn(routes, '/404.html'), 'Worker routes manifest must include /404.html.');
+assert.ok(Object.hasOwn(routes, '/robots.txt'), 'Worker routes manifest must include /robots.txt.');
+assert.ok(Object.hasOwn(routes, '/sitemap.xml'), 'Worker routes manifest must include /sitemap.xml.');
+assert.ok(Object.hasOwn(routes, '/llms.txt'), 'Worker routes manifest must include /llms.txt.');
+assert.ok(Object.hasOwn(routes, '/llms-full.txt'), 'Worker routes manifest must include /llms-full.txt.');
 
 for (const bundledWorkbenchPath of [
   '/workbench/workbench-core.css',
@@ -112,7 +118,7 @@ for (const routePath of Object.keys(routes)) {
   assert.ok(existsSync(diskPath), `Missing static asset in site/dist/public/ for route ${routePath}`);
 }
 
-const FINGERPRINTED_ASSET_RE = /\.[0-9a-f]{16}\.(?:css|js|svg|jpg)$/;
+const FINGERPRINTED_ASSET_RE = /\.[0-9a-f]{16}\.(?:css|js|svg|jpg|png)$/;
 const allRoutes = Object.entries(routes).filter(([path]) => path !== '/404.html');
 const unhashedRoutes = allRoutes
   .filter(([path]) => !FINGERPRINTED_ASSET_RE.test(path))
@@ -123,15 +129,49 @@ assert.ok(unhashedRoutes.length > 0, 'Worker routes manifest must include unhash
 assert.ok(fingerprintedRoutes.length > 0, 'Worker routes manifest must include fingerprinted static routes.');
 
 const expectedJsonLdTypes = {
-  '/': ['Organization', 'WebSite', 'SoftwareApplication'],
+  '/': ['Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
   '/how-it-works/': ['HowTo', 'BreadcrumbList'],
   '/try/': ['HowTo', 'BreadcrumbList'],
   '/pricing/': ['OfferCatalog', 'BreadcrumbList'],
-  '/portal/': ['WebPage', 'BreadcrumbList'],
-  '/docs/': ['TechArticle', 'BreadcrumbList'],
+  '/portal/': ['WebPage', 'BreadcrumbList', 'Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
+  '/docs/': ['TechArticle', 'BreadcrumbList', 'Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
   '/status/': ['FAQPage', 'BreadcrumbList'],
-  '/workbench/': ['WebApplication', 'BreadcrumbList'],
+  '/workbench/': ['WebApplication', 'BreadcrumbList', 'Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
 };
+
+function jsonLdNodeTypes(node) {
+  if (!node || typeof node !== 'object') return [];
+  const raw = node['@type'];
+  if (typeof raw === 'string') return [raw];
+  if (Array.isArray(raw)) return raw.filter(t => typeof t === 'string');
+  return [];
+}
+
+function hasJsonLdType(node, typeName) {
+  return jsonLdNodeTypes(node).includes(typeName);
+}
+
+function extractJsonLdLogoUrl(logo) {
+  if (typeof logo === 'string') return logo;
+  if (logo && typeof logo === 'object' && typeof logo.url === 'string') return logo.url;
+  return '';
+}
+
+function collectJsonLdIdRefs(value, out) {
+  if (Array.isArray(value)) {
+    for (const item of value) collectJsonLdIdRefs(item, out);
+    return;
+  }
+  if (!value || typeof value !== 'object') return;
+  const keys = Object.keys(value);
+  if (keys.length === 1 && keys[0] === '@id' && typeof value['@id'] === 'string') {
+    out.push(value['@id']);
+    return;
+  }
+  for (const val of Object.values(value)) {
+    collectJsonLdIdRefs(val, out);
+  }
+}
 
 const indexableHtmlPaths = Object.keys(expectedJsonLdTypes);
 
@@ -151,8 +191,8 @@ function assertSecurityHeaders(res, label, { expectHsts = true } = {}) {
   );
   assert.equal(
     res.headers.get('Referrer-Policy'),
-    'no-referrer',
-    `${label}: expected Referrer-Policy: no-referrer`
+    'strict-origin-when-cross-origin',
+    `${label}: expected Referrer-Policy: strict-origin-when-cross-origin`
   );
   assert.equal(
     res.headers.get('Strict-Transport-Security'),
@@ -325,12 +365,56 @@ for (const [path, expectedType] of expectedRoutes) {
     const doc = JSON.parse(blocks[0]);
     assert.equal(doc['@context'], 'https://schema.org', `GET ${path}: unexpected JSON-LD @context`);
     assert.ok(Array.isArray(doc['@graph']), `GET ${path}: JSON-LD @graph must be an array`);
-    const types = new Set(doc['@graph'].map(node => node?.['@type']).filter(Boolean));
+    const types = new Set(doc['@graph'].flatMap(node => jsonLdNodeTypes(node)));
     for (const expectedNodeType of expectedJsonLdTypes[path]) {
       assert.ok(
         types.has(expectedNodeType),
         `GET ${path}: missing expected JSON-LD @type ${expectedNodeType}`
       );
+    }
+    const definedIds = new Set(
+      doc['@graph']
+        .map(node => (node && typeof node['@id'] === 'string' ? node['@id'] : ''))
+        .filter(Boolean)
+    );
+    const idRefs = [];
+    collectJsonLdIdRefs(doc['@graph'], idRefs);
+    for (const refId of idRefs) {
+      assert.ok(
+        definedIds.has(refId),
+        `GET ${path}: unresolved JSON-LD @id reference ${refId}`
+      );
+    }
+    for (const node of doc['@graph']) {
+      if (node && Object.hasOwn(node, 'codeRepository')) {
+        assert.ok(
+          hasJsonLdType(node, 'SoftwareSourceCode'),
+          `GET ${path}: JSON-LD node with codeRepository must include SoftwareSourceCode in @type`
+        );
+      }
+      if (hasJsonLdType(node, 'Organization')) {
+        const logoUrl = extractJsonLdLogoUrl(node.logo);
+        assert.ok(logoUrl, `GET ${path}: Organization missing logo URL`);
+        assert.ok(
+          !/\.svg(?:$|[?#])/i.test(logoUrl),
+          `GET ${path}: Organization.logo must not use SVG URL (${logoUrl})`
+        );
+        assert.match(
+          logoUrl,
+          new RegExp(`^${origin}/assets/ordinality-logo\\.[0-9a-f]{16}\\.png$`),
+          `GET ${path}: Organization.logo must use fingerprinted PNG URL`
+        );
+      }
+      if (hasJsonLdType(node, 'WebApplication')) {
+        assert.ok(
+          node.offers &&
+            typeof node.offers === 'object' &&
+            node.offers['@type'] === 'Offer' &&
+            node.offers.price !== undefined &&
+            Boolean(node.offers.priceCurrency),
+          `GET ${path}: WebApplication missing valid Offer in offers`
+        );
+      }
     }
     if (path === '/workbench/') {
       assert.ok(
@@ -341,9 +425,11 @@ for (const [path, expectedType] of expectedRoutes) {
         '<meta name="description" content="',
         '<meta name="theme-color" content="#F8FAFC">',
         '<meta property="og:type" content="website">',
+        '<meta property="og:locale" content="en_US">',
         '<meta property="og:site_name" content="Ordinality">',
         '<meta property="og:title" content="',
         '<meta property="og:description" content="',
+        '<meta property="og:image:type" content="image/jpeg">',
         '<meta name="twitter:card" content="summary_large_image">',
         'href="#action-log"',
         'href="#working-copy"',
@@ -374,6 +460,23 @@ for (const [path, expectedType] of expectedRoutes) {
       );
     }
     assert.ok(!xml.includes('404'), 'GET /sitemap.xml: must not include 404 route');
+    const urls = [...xml.matchAll(/<url>([\s\S]*?)<\/url>/g)];
+    assert.ok(urls.length >= 6, `GET /sitemap.xml: expected at least 6 <url> entries, got ${urls.length}`);
+    for (const [, entry] of urls) {
+      const lastmodMatch = entry.match(/<lastmod>([^<]+)<\/lastmod>/);
+      assert.ok(lastmodMatch, `GET /sitemap.xml: missing <lastmod> in ${entry}`);
+      assert.match(
+        lastmodMatch[1],
+        ISO_LASTMOD_RE,
+        `GET /sitemap.xml: invalid <lastmod> value ${lastmodMatch[1]}`
+      );
+    }
+  } else if (path === '/llms.txt' || path === '/llms-full.txt') {
+    const text = new TextDecoder().decode(bytes);
+    assert.match(text, /^# Ordinality\b/, `GET ${path}: missing # Ordinality heading`);
+    assert.ok(!text.includes('/404.html'), `GET ${path}: must not include /404.html`);
+    assert.ok(!/\{\{\w+\}\}/.test(text), `GET ${path}: unresolved template placeholder found`);
+    assert.ok(text.includes(`${origin}/try/`), `GET ${path}: missing /try/ link`);
   }
 
   const headRes = await worker.fetch(new Request(`${origin}${path}`, { method: 'HEAD' }), assetsEnv);
@@ -400,8 +503,8 @@ for (const [path, expectedType] of expectedRoutes) {
 
 const workbenchCoreJs = new TextDecoder().decode(unhashedBodies.get('/workbench/workbench-core.js'));
 const fingerprintedRefs = new Set([
-  ...[...homeHtml.matchAll(/\/assets\/[a-z0-9-]+\.[0-9a-f]{16}\.(?:css|js|svg|jpg)/g)].map(m => m[0]),
-  ...[...workbenchHtml.matchAll(/\/(?:assets|workbench)\/[a-z0-9-]+\.[0-9a-f]{16}\.(?:css|js|svg|jpg)/g)].map(m => m[0]),
+  ...[...homeHtml.matchAll(/\/assets\/[a-z0-9-]+\.[0-9a-f]{16}\.(?:css|js|svg|jpg|png)/g)].map(m => m[0]),
+  ...[...workbenchHtml.matchAll(/\/(?:assets|workbench)\/[a-z0-9-]+\.[0-9a-f]{16}\.(?:css|js|svg|jpg|png)/g)].map(m => m[0]),
   ...[...workbenchCoreJs.matchAll(/\/workbench\/chunks\/[a-z0-9-]+\.[0-9a-f]{16}\.(?:js|css)/g)].map(m => m[0]),
 ]);
 assert.ok(fingerprintedRefs.size >= 14, `Expected fingerprinted static URLs in HTML and chunk loader, found ${fingerprintedRefs.size}`);
@@ -611,7 +714,7 @@ assert.equal(methodNotAllowedRes.headers.get('Cache-Control'), 'no-store', 'POST
 const expectedHttpRedirects = [
   ['http://ordinality.dev/', 'https://ordinality.dev/'],
   ['http://ordinality.dev/robots.txt', 'https://ordinality.dev/robots.txt'],
-  ['http://ordinality.dev/docs?ref=smoke', 'https://ordinality.dev/docs?ref=smoke'],
+  ['http://ordinality.dev/docs?ref=smoke', 'https://ordinality.dev/docs/?ref=smoke'],
   ['http://www.ordinality.dev/', 'https://ordinality.dev/'],
 ];
 
@@ -619,6 +722,11 @@ for (const [fromUrl, expectedLocation] of expectedHttpRedirects) {
   const res = await worker.fetch(new Request(fromUrl, { method: 'GET' }), assetsEnv);
   assert.equal(res.status, 308, `GET ${fromUrl}: expected 308 HTTPS redirect`);
   assertSecurityHeaders(res, `GET ${fromUrl}`, { expectHsts: false });
+  assert.equal(
+    res.headers.get('Cache-Control'),
+    'public, max-age=3600',
+    `GET ${fromUrl}: expected Cache-Control: public, max-age=3600`
+  );
   assert.equal(
     res.headers.get('Location'),
     expectedLocation,
@@ -628,7 +736,7 @@ for (const [fromUrl, expectedLocation] of expectedHttpRedirects) {
 
 const expectedWwwHttpsRedirects = [
   ['https://www.ordinality.dev/', 'https://ordinality.dev/'],
-  ['https://www.ordinality.dev/docs?ref=smoke', 'https://ordinality.dev/docs?ref=smoke'],
+  ['https://www.ordinality.dev/docs?ref=smoke', 'https://ordinality.dev/docs/?ref=smoke'],
 ];
 
 for (const [fromUrl, expectedLocation] of expectedWwwHttpsRedirects) {
@@ -636,11 +744,60 @@ for (const [fromUrl, expectedLocation] of expectedWwwHttpsRedirects) {
   assert.equal(res.status, 308, `GET ${fromUrl}: expected 308 canonical host redirect`);
   assertSecurityHeaders(res, `GET ${fromUrl}`, { expectHsts: true });
   assert.equal(
+    res.headers.get('Cache-Control'),
+    'public, max-age=3600',
+    `GET ${fromUrl}: expected Cache-Control: public, max-age=3600`
+  );
+  assert.equal(
     res.headers.get('Location'),
     expectedLocation,
     `GET ${fromUrl}: unexpected Location`
   );
 }
+
+const nonCanonicalOrigins = [
+  'http://ordinality.dev',
+  'http://www.ordinality.dev',
+  'https://www.ordinality.dev',
+];
+const basePathRedirects = [
+  ...Object.entries(redirects),
+  ...directoryRoutes.filter(path => path !== '/').map(path => [path.slice(0, -1), path]),
+  ...directoryRoutes.map(path => [`${path}index.html`, path]),
+];
+assert.equal(basePathRedirects.length, 21, `Expected 21 non-canonical path redirects, got ${basePathRedirects.length}`);
+
+let collapsedOriginPathRedirects = 0;
+for (const nonCanonicalOrigin of nonCanonicalOrigins) {
+  const expectHsts = nonCanonicalOrigin.startsWith('https://');
+  for (const [fromPath, toPath] of basePathRedirects) {
+    for (const search of ['', '?ref=smoke']) {
+      const fromUrl = `${nonCanonicalOrigin}${fromPath}${search}`;
+      const expectedLocation = `${origin}${withExpectedSearch(toPath, search)}`;
+      const res = await worker.fetch(new Request(fromUrl, { method: 'GET' }), assetsEnv);
+      assert.equal(res.status, 308, `GET ${fromUrl}: expected single-hop 308 redirect`);
+      assertSecurityHeaders(res, `GET ${fromUrl}`, { expectHsts });
+      assert.equal(
+        res.headers.get('Cache-Control'),
+        'public, max-age=3600',
+        `GET ${fromUrl}: expected Cache-Control: public, max-age=3600`
+      );
+      assert.equal(
+        res.headers.get('Location'),
+        expectedLocation,
+        `GET ${fromUrl}: expected single-hop canonical Location`
+      );
+      const body = new Uint8Array(await res.arrayBuffer());
+      assert.equal(body.byteLength, 0, `GET ${fromUrl}: expected empty redirect body`);
+    }
+    collapsedOriginPathRedirects += 1;
+  }
+}
+assert.equal(
+  collapsedOriginPathRedirects,
+  63,
+  `Expected 63 non-canonical origin+path combinations, verified ${collapsedOriginPathRedirects}`
+);
 
 const localDevUrls = ['http://localhost/', 'http://127.0.0.1/'];
 
@@ -662,5 +819,5 @@ assert.equal(
 );
 
 console.log(
-  `Verified ${unhashedRoutes.length} routes, ${fingerprintedRoutes.length} fingerprinted immutable assets, ETag/304, Static Assets env.ASSETS binding, ${expectedRedirects.length} path redirects (GET/HEAD), ${packagedHtmlRoutes.length}/${sitemapRoutes.length} sitemap-parity HTML routes, ${expectedHttpRedirects.length} HTTP redirects, ${expectedWwwHttpsRedirects.length} HTTPS www redirects, ${localDevUrls.length} local dev hosts, 404/405 responses, link hygiene, security headers, and interactive sandbox state machines.`
+  `Verified ${unhashedRoutes.length} routes, ${fingerprintedRoutes.length} fingerprinted immutable assets, ETag/304, Static Assets env.ASSETS binding, ${expectedRedirects.length} path redirects (GET/HEAD), ${packagedHtmlRoutes.length}/${sitemapRoutes.length} sitemap-parity HTML routes, ${expectedHttpRedirects.length} HTTP redirects, ${expectedWwwHttpsRedirects.length} HTTPS www redirects, ${collapsedOriginPathRedirects} single-hop origin+path redirects, ${localDevUrls.length} local dev hosts, 404/405 responses, link hygiene, security headers, and interactive sandbox state machines.`
 );

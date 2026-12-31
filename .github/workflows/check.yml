@@ -198,14 +198,13 @@ jobs:
   linux_automation:
     name: check (linux automation)
     needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && (needs.scope.outputs.automation == 'true' || needs.scope.outputs.m8_lab == 'true' || (github.event_name == 'pull_request' && needs.scope.outputs.linux_rust == 'true'))
+    if: needs.scope.outputs.skip != 'true' && (needs.scope.outputs.automation == 'true' || needs.scope.outputs.m8_lab == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The PR merge result and its first parent are enough for review prompts.
-          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+          fetch-depth: 1
       - name: Test worker helpers
         if: needs.scope.outputs.automation == 'true'
         shell: bash
@@ -227,10 +226,6 @@ jobs:
           python3 docs/prototypes/prototype_audit.py
           python3 -m unittest docs/prototypes/test_prototype_audit.py
           python3 -m unittest docs/prototypes/test_prototype_css_audit.py
-      - name: Check M4 review risks
-        if: github.event_name == 'pull_request' && needs.scope.outputs.linux_rust == 'true'
-        run: |
-          python3 scripts/automation/review_check.py --base HEAD^1 --head HEAD >> "$GITHUB_STEP_SUMMARY"
 
   linux_conformance_static:
     name: check (linux conformance static)
@@ -851,16 +846,100 @@ jobs:
           nextest_bin="$(command -v cargo-nextest)"
           cp "$nextest_bin" "${RUNNER_TEMP}/cargo-nextest"
           cp target/debug/pqvcs-feature-qualification-adapter "${RUNNER_TEMP}/pqvcs-feature-qualification-adapter"
-      - name: Upload Linux nextest archive
+      - name: Partition Linux nextest archives per shard
+        env:
+          SCOPE_E5: ${{ needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true' }}
+          LINUX_SHARD_COUNT: ${{ needs.scope.outputs.linux_shard_count || '4' }}
+          LINUX_TEST_PACKAGES: ${{ (github.event_name == 'pull_request' && !startsWith(github.event.pull_request.head.ref, 'mergify/merge-queue/') && !contains(github.event.pull_request.labels.*.name, 'full-ci') && needs.scope.outputs.cache_pruning != 'true' && needs.scope.outputs.e5 != 'true' && needs.scope.outputs.binary_replay != 'true') && needs.scope.outputs.linux_test_packages || 'workspace' }}
+        run: |
+          plan_args=(
+            --dump-shard-plan
+            --test-list-json "${RUNNER_TEMP}/linux-nextest-list.json"
+            --shard-count "${LINUX_SHARD_COUNT}"
+            --shard-weights .config/linux-shard-weights.json
+            --output "${RUNNER_TEMP}/linux-shard-plan.json"
+          )
+          include_refusals=1
+          if [[ "${LINUX_TEST_PACKAGES}" != "workspace" ]]; then
+            for _refusal_pkg in pqvcs-kernel pqvcs-build-firewall pqvcs-server-governance pqvcs-server-sim; do
+              [[ ",${LINUX_TEST_PACKAGES}," == *",${_refusal_pkg},"* ]] || { include_refusals=0; break; }
+            done
+          fi
+          if [[ "${include_refusals}" -eq 1 ]]; then
+            plan_args+=(--include-production-refusals)
+          fi
+          if [[ "${SCOPE_E5}" != "false" ]]; then
+            plan_args+=(--include-e5)
+          fi
+          target/debug/pqvcs-feature-qualification-adapter "${plan_args[@]}"
+          python3 scripts/partition-nextest-archive.py \
+            --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" \
+            --shard-plan "${RUNNER_TEMP}/linux-shard-plan.json" \
+            --output-dir "${RUNNER_TEMP}/partitioned-archives" \
+            --archive-prefix linux-nextest-archive \
+            --zstd-level "${ORD_NEXTEST_ZSTD_LEVEL:-1}" \
+            --manifest-output "${RUNNER_TEMP}/linux-shard-manifest.json"
+      - name: Upload Linux nextest helpers
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: linux-nextest-archive
+          name: linux-nextest-helpers
           path: |
-            ${{ runner.temp }}/linux-nextest-archive.tar.zst
             ${{ runner.temp }}/linux-nextest-list.json
             ${{ runner.temp }}/linux-firewall-graph.json
             ${{ runner.temp }}/cargo-nextest
             ${{ runner.temp }}/pqvcs-feature-qualification-adapter
+          retention-days: 1
+          if-no-files-found: error
+      - name: Upload Linux nextest archive (shard 1)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-nextest-archive-shard-1
+          path: ${{ runner.temp }}/partitioned-archives/linux-nextest-archive-shard-1.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      - name: Upload Linux nextest archive (shard 2)
+        if: fromJSON(needs.scope.outputs.linux_shard_count || '4') >= 2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-nextest-archive-shard-2
+          path: ${{ runner.temp }}/partitioned-archives/linux-nextest-archive-shard-2.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      - name: Upload Linux nextest archive (shard 3)
+        if: fromJSON(needs.scope.outputs.linux_shard_count || '4') >= 3
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-nextest-archive-shard-3
+          path: ${{ runner.temp }}/partitioned-archives/linux-nextest-archive-shard-3.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      - name: Upload Linux nextest archive (shard 4)
+        if: fromJSON(needs.scope.outputs.linux_shard_count || '4') >= 4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-nextest-archive-shard-4
+          path: ${{ runner.temp }}/partitioned-archives/linux-nextest-archive-shard-4.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      - name: Upload Linux ProductionRefusals nextest archive
+        if: (needs.scope.outputs.linux_test_packages || 'workspace') == 'workspace' || (contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-kernel,') && contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-build-firewall,') && contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-server-governance,') && contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-server-sim,'))
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-production-refusals-archive
+          path: ${{ runner.temp }}/partitioned-archives/linux-production-refusals-archive.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      - name: Upload Linux E5 nextest archive
+        if: needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-e5-nextest-archive
+          path: ${{ runner.temp }}/partitioned-archives/linux-e5-nextest-archive.tar.zst
           retention-days: 1
           if-no-files-found: error
           compression-level: 0
@@ -1000,7 +1079,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 1
+          # The PR merge result and its first parent are enough for review prompts.
+          fetch-depth: ${{ github.event_name == 'pull_request' && needs.scope.outputs.linux_rust == 'true' && 2 || 1 }}
+      - name: Check M4 review risks
+        if: github.event_name == 'pull_request' && needs.scope.outputs.linux_rust == 'true'
+        run: |
+          python3 scripts/automation/review_check.py --base HEAD^1 --head HEAD >> "$GITHUB_STEP_SUMMARY"
       - name: Setup pinned Rust toolchain
         if: needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.linux_rust_static == 'true'
         uses: ./actions/setup-rust-toolchain
@@ -1217,10 +1301,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Download Linux nextest archive
+      - name: Download Linux nextest helpers
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: linux-nextest-archive
+          name: linux-nextest-helpers
+          path: ${{ runner.temp }}
+      - name: Download Linux nextest archive (shard ${{ matrix.shard }})
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-nextest-archive-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}
+      - name: Download Linux ProductionRefusals nextest archive
+        if: matrix.shard == 1 && ((needs.scope.outputs.linux_test_packages || 'workspace') == 'workspace' || (contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-kernel,') && contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-build-firewall,') && contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-server-governance,') && contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-server-sim,')))
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-production-refusals-archive
           path: ${{ runner.temp }}
       - name: Activate bundled cargo-nextest
         run: |
@@ -1237,10 +1332,15 @@ jobs:
           LINUX_TEST_PACKAGES: ${{ needs.scope.outputs.linux_test_packages || 'workspace' }}
         run: |
           chmod +x "$PQVCS_FEATURE_QUALIFICATION_ADAPTER_BIN"
+          refusals_args=()
+          if [[ "${{ matrix.shard }}" == "1" && -f "${RUNNER_TEMP}/linux-production-refusals-archive.tar.zst" ]]; then
+            refusals_args=(--refusals-archive-file "${RUNNER_TEMP}/linux-production-refusals-archive.tar.zst")
+          fi
           scripts/check.sh --ci-shard "${{ matrix.shard }}" \
             --ci-shard-count "${LINUX_SHARD_COUNT}" \
             --packages "${LINUX_TEST_PACKAGES}" \
-            --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" \
+            --archive-file "${RUNNER_TEMP}/linux-nextest-archive-shard-${{ matrix.shard }}.tar.zst" \
+            "${refusals_args[@]}" \
             --test-list-json "${RUNNER_TEMP}/linux-nextest-list.json" \
             --firewall-graph-json "${RUNNER_TEMP}/linux-firewall-graph.json" \
             --evidence-dir "${RUNNER_TEMP}/qualification-evidence"
@@ -1277,11 +1377,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Download Linux nextest archive
+      - name: Download Linux nextest helpers
         if: needs.scope.outputs.linux_rust == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: linux-nextest-archive
+          name: linux-nextest-helpers
+          path: ${{ runner.temp }}
+      - name: Download Linux E5 nextest archive
+        if: needs.scope.outputs.linux_rust == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-e5-nextest-archive
           path: ${{ runner.temp }}
       - name: Activate bundled cargo-nextest
         if: needs.scope.outputs.linux_rust == 'true'
@@ -1303,7 +1409,7 @@ jobs:
           PQVCS_E5_TEST_ADAPTER_BIN: ${{ runner.temp }}/adapter/pqvcs-e5-test-adapter
         run: |
           chmod +x "$PQVCS_E5_TEST_ADAPTER_BIN"
-          scripts/check.sh --ci-lane E5 --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst"
+          scripts/check.sh --ci-lane E5 --archive-file "${RUNNER_TEMP}/linux-e5-nextest-archive.tar.zst"
       - name: Compute ord binary cache key (standalone binary replay)
         id: ord_cache_key
         if: needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.binary_replay == 'true'
@@ -3139,7 +3245,7 @@ jobs:
             fi
           fi
           need_linux_automation=false
-          if [[ "$SCOPE_AUTOMATION" == "true" || "$SCOPE_M8_LAB" == "true" || ( "$EVENT_NAME" == "pull_request" && "$SCOPE_LINUX_RUST" == "true" ) ]]; then
+          if [[ "$SCOPE_AUTOMATION" == "true" || "$SCOPE_M8_LAB" == "true" ]]; then
             need_linux_automation=true
           fi
           linux_automation_ok=false
@@ -3616,6 +3722,7 @@ jobs:
       CARGO_PROFILE_DEV_STRIP: symbols
       CARGO_PROFILE_TEST_STRIP: symbols
       ORD_BUILD_COMMIT: ci-build
+      ORD_WINDOWS_SHARD_RUNNER_THREADS: "4"
     steps:
       - name: Disable Defender real-time scanning
         shell: powershell
@@ -3726,22 +3833,114 @@ jobs:
         shell: pwsh
         env:
           SCOPE_E5: ${{ needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true' }}
-        run: ./scripts/check.ps1 -CiBuild -ScopeE5 "$env:SCOPE_E5" -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\windows-nextest-list.json" -FirewallGraphJson "$env:RUNNER_TEMP\windows-firewall-graph.json" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
+        run: ./scripts/check.ps1 -CiBuild -ScopeE5 "$env:SCOPE_E5" -CiShardCount 8 -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\windows-nextest-list.json" -ShardPlanJson "$env:RUNNER_TEMP\windows-shard-plan.json" -FirewallGraphJson "$env:RUNNER_TEMP\windows-firewall-graph.json" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
       - name: Stage cargo-nextest for archive artifact
         shell: pwsh
         run: |
           $nextestBin = (Get-Command cargo-nextest -CommandType Application -ErrorAction Stop).Source
           Copy-Item -LiteralPath $nextestBin -Destination (Join-Path $env:RUNNER_TEMP "cargo-nextest.exe") -Force
-      - name: Upload Windows nextest archive
+      - name: Partition Windows nextest archives per shard
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+        shell: pwsh
+        run: |
+          $zstdLevel = if ([string]::IsNullOrWhiteSpace($env:ORD_NEXTEST_ZSTD_LEVEL)) { "1" } else { $env:ORD_NEXTEST_ZSTD_LEVEL.Trim() }
+          python scripts/partition-nextest-archive.py `
+            --archive-file "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst" `
+            --shard-plan "$env:RUNNER_TEMP\windows-shard-plan.json" `
+            --output-dir "$env:RUNNER_TEMP\partitioned-archives" `
+            --archive-prefix windows-nextest-archive `
+            --zstd-level $zstdLevel `
+            --manifest-output "$env:RUNNER_TEMP\windows-shard-manifest.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload Windows nextest helpers
         if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: windows-nextest-archive
+          name: windows-nextest-helpers
           path: |
-            ${{ runner.temp }}/windows-nextest-archive.tar.zst
             ${{ runner.temp }}/windows-nextest-list.json
             ${{ runner.temp }}/windows-firewall-graph.json
             ${{ runner.temp }}/cargo-nextest.exe
+          retention-days: 1
+          if-no-files-found: error
+      - name: Upload Windows nextest archive (shard 1)
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-nextest-archive-shard-1
+          path: ${{ runner.temp }}/partitioned-archives/windows-nextest-archive-shard-1.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      - name: Upload Windows nextest archive (shard 2)
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-nextest-archive-shard-2
+          path: ${{ runner.temp }}/partitioned-archives/windows-nextest-archive-shard-2.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      - name: Upload Windows nextest archive (shard 3)
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-nextest-archive-shard-3
+          path: ${{ runner.temp }}/partitioned-archives/windows-nextest-archive-shard-3.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      - name: Upload Windows nextest archive (shard 4)
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-nextest-archive-shard-4
+          path: ${{ runner.temp }}/partitioned-archives/windows-nextest-archive-shard-4.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      - name: Upload Windows nextest archive (shard 5)
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-nextest-archive-shard-5
+          path: ${{ runner.temp }}/partitioned-archives/windows-nextest-archive-shard-5.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      - name: Upload Windows nextest archive (shard 6)
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-nextest-archive-shard-6
+          path: ${{ runner.temp }}/partitioned-archives/windows-nextest-archive-shard-6.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      - name: Upload Windows nextest archive (shard 7)
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-nextest-archive-shard-7
+          path: ${{ runner.temp }}/partitioned-archives/windows-nextest-archive-shard-7.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      - name: Upload Windows nextest archive (shard 8)
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-nextest-archive-shard-8
+          path: ${{ runner.temp }}/partitioned-archives/windows-nextest-archive-shard-8.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      - name: Upload Windows E5 nextest archive
+        if: (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')) && (needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-e5-nextest-archive
+          path: ${{ runner.temp }}/partitioned-archives/windows-e5-nextest-archive.tar.zst
           retention-days: 1
           if-no-files-found: error
           compression-level: 0
@@ -4077,11 +4276,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Download Windows nextest archive
+      - name: Download Windows nextest helpers
         if: needs.windows_build.result == 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: windows-nextest-archive
+          name: windows-nextest-helpers
+          path: ${{ runner.temp }}
+      - name: Download Windows E5 nextest archive
+        if: needs.windows_build.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-e5-nextest-archive
           path: ${{ runner.temp }}
       - name: Activate bundled cargo-nextest
         if: needs.windows_build.result == 'success'
@@ -4119,7 +4324,7 @@ jobs:
         env:
           PQVCS_E5_TEST_ADAPTER_BIN: ${{ runner.temp }}\adapter\pqvcs-e5-test-adapter.exe
           ORD_M8_REPLAY_BIN: ${{ runner.temp }}\ord-bin\ord.exe
-        run: ./scripts/check.ps1 -CiLane E5 -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst"
+        run: ./scripts/check.ps1 -CiLane E5 -ArchiveFile "$env:RUNNER_TEMP\windows-e5-nextest-archive.tar.zst"
       - name: Setup pinned Rust toolchain
         if: needs.windows_build.result != 'success'
         uses: ./actions/setup-rust-toolchain
@@ -4799,6 +5004,7 @@ jobs:
     env:
       CARGO_INCREMENTAL: 0
       RUSTC_WRAPPER: ""
+      ORD_WINDOWS_SHARD_RUNNER_THREADS: "4"
       PROPTEST_CASES: ${{ github.event_name == 'pull_request' && '32' || '100' }}
     steps:
       - name: Disable Defender real-time scanning
@@ -4834,10 +5040,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Download Windows nextest archive
+      - name: Download Windows nextest helpers
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: windows-nextest-archive
+          name: windows-nextest-helpers
+          path: ${{ runner.temp }}
+      - name: Download Windows nextest archive (shard ${{ matrix.shard }})
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-nextest-archive-shard-${{ matrix.shard }}
           path: ${{ runner.temp }}
       - name: Activate bundled cargo-nextest
         shell: pwsh
@@ -4851,7 +5062,7 @@ jobs:
         shell: pwsh
         env:
           PQVCS_FIREWALL_PRECOMPUTED_GRAPH: ${{ runner.temp }}\windows-firewall-graph.json
-        run: ./scripts/check.ps1 -CiShard ${{ matrix.shard }} -CiShardCount 8 -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\windows-nextest-list.json" -FirewallGraphJson "$env:RUNNER_TEMP\windows-firewall-graph.json" -JunitOutput "$env:RUNNER_TEMP\windows-shard-${{ matrix.shard }}-junit.xml"
+        run: ./scripts/check.ps1 -CiShard ${{ matrix.shard }} -CiShardCount 8 -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive-shard-${{ matrix.shard }}.tar.zst" -TestListJson "$env:RUNNER_TEMP\windows-nextest-list.json" -FirewallGraphJson "$env:RUNNER_TEMP\windows-firewall-graph.json" -JunitOutput "$env:RUNNER_TEMP\windows-shard-${{ matrix.shard }}-junit.xml"
       - name: Upload Windows shard JUnit XML (shard ${{ matrix.shard }})
         if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -5928,22 +6139,73 @@ jobs:
               real_cargo="$(command -v cargo)"
             fi
             env CARGO="$tee_wrapper" ORD_REAL_CARGO="$real_cargo" ORD_ACTIVE_UNITS_FILE="$CARGO_ACTIVE_UNITS_FILE" \
-              cargo-nextest nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level 6 --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"
+              cargo-nextest nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level "${ORD_NEXTEST_ZSTD_LEVEL:-1}" --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"
           else
-            cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level 6 --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"
+            cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level "${ORD_NEXTEST_ZSTD_LEVEL:-1}" --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"
           fi
           cargo nextest list --locked "${macos_pkgs[@]}" "${macos_target_args[@]}" --run-ignored all --message-format json > "${RUNNER_TEMP}/macos-nextest-list.json"
           nextest_bin="$(command -v cargo-nextest)"
           cp "$nextest_bin" "${RUNNER_TEMP}/cargo-nextest"
-      - name: Upload macOS nextest archive
+      - name: Partition macOS nextest archives per shard
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true'
+        run: |
+          python3 scripts/partition-nextest-archive.py \
+            --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" \
+            --macos-weighted \
+            --test-list-json "${RUNNER_TEMP}/macos-nextest-list.json" \
+            --weights-file .config/macos-shard-weights.json \
+            --shard-count 4 \
+            --runner-concurrency 3 \
+            --base-config .config/nextest.toml \
+            --extra-shard-bin 4=pqvcs-sign \
+            --extra-shard-bin 4=ord \
+            --output-dir "${RUNNER_TEMP}/partitioned-archives" \
+            --archive-prefix macos-nextest-archive \
+            --zstd-level "${ORD_NEXTEST_ZSTD_LEVEL:-1}" \
+            --manifest-output "${RUNNER_TEMP}/macos-shard-manifest.json"
+      - name: Upload macOS nextest helpers
         if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: macos-nextest-archive
+          name: macos-nextest-helpers
           path: |
-            ${{ runner.temp }}/macos-nextest-archive.tar.zst
             ${{ runner.temp }}/macos-nextest-list.json
             ${{ runner.temp }}/cargo-nextest
+          retention-days: 1
+          if-no-files-found: error
+      - name: Upload macOS nextest archive (shard 1)
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-nextest-archive-shard-1
+          path: ${{ runner.temp }}/partitioned-archives/macos-nextest-archive-shard-1.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      - name: Upload macOS nextest archive (shard 2)
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-nextest-archive-shard-2
+          path: ${{ runner.temp }}/partitioned-archives/macos-nextest-archive-shard-2.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      - name: Upload macOS nextest archive (shard 3)
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-nextest-archive-shard-3
+          path: ${{ runner.temp }}/partitioned-archives/macos-nextest-archive-shard-3.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      - name: Upload macOS nextest archive (shard 4)
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.macos_specific == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-nextest-archive-shard-4
+          path: ${{ runner.temp }}/partitioned-archives/macos-nextest-archive-shard-4.tar.zst
           retention-days: 1
           if-no-files-found: error
           compression-level: 0
@@ -6202,9 +6464,9 @@ jobs:
               real_cargo="$(command -v cargo)"
             fi
             env CARGO="$tee_wrapper" ORD_REAL_CARGO="$real_cargo" ORD_ACTIVE_UNITS_FILE="$CARGO_ACTIVE_UNITS_FILE" \
-              cargo-nextest nextest archive --archive-file "${RUNNER_TEMP}/macos-pr-core-archive.tar.zst" --zstd-level 6 --locked "${macos_pr_core_pkgs[@]}" "${macos_pr_core_target_args[@]}"
+              cargo-nextest nextest archive --archive-file "${RUNNER_TEMP}/macos-pr-core-archive.tar.zst" --zstd-level "${ORD_NEXTEST_ZSTD_LEVEL:-1}" --locked "${macos_pr_core_pkgs[@]}" "${macos_pr_core_target_args[@]}"
           else
-            cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-pr-core-archive.tar.zst" --zstd-level 6 --locked "${macos_pr_core_pkgs[@]}" "${macos_pr_core_target_args[@]}"
+            cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-pr-core-archive.tar.zst" --zstd-level "${ORD_NEXTEST_ZSTD_LEVEL:-1}" --locked "${macos_pr_core_pkgs[@]}" "${macos_pr_core_target_args[@]}"
           fi
           cargo nextest list --locked "${macos_pr_core_pkgs[@]}" "${macos_pr_core_target_args[@]}" --run-ignored all --message-format json > "${RUNNER_TEMP}/macos-pr-core-list.json"
           nextest_bin="$(command -v cargo-nextest)"
@@ -6437,10 +6699,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Download macOS nextest archive
+      - name: Download macOS nextest helpers
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: macos-nextest-archive
+          name: macos-nextest-helpers
+          path: ${{ runner.temp }}
+      - name: Download macOS nextest archive (shard ${{ matrix.shard }})
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-nextest-archive-shard-${{ matrix.shard }}
           path: ${{ runner.temp }}
       - name: Activate bundled cargo-nextest
         run: |
@@ -6503,18 +6770,18 @@ jobs:
           mkdir -p "$extract_dir"
           if command -v zstd >/dev/null 2>&1; then
             set +o pipefail
-            zstd -dc "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" \
+            zstd -dc "${RUNNER_TEMP}/macos-nextest-archive-shard-${{ matrix.shard }}.tar.zst" \
               | tar -xf - -C "$extract_dir" target/debug/pqvcs-sign target/debug/ord
             pipe_status=("${PIPESTATUS[@]}")
             set -o pipefail
             zstd_rc="${pipe_status[0]}"
             tar_rc="${pipe_status[1]}"
             if (( tar_rc != 0 )) || (( zstd_rc != 0 && zstd_rc != 141 )); then
-              echo "Failed to extract pqvcs-sign and ord from macos-nextest-archive.tar.zst (zstd=$zstd_rc, tar=$tar_rc)" >&2
+              echo "Failed to extract pqvcs-sign and ord from macos-nextest-archive-shard-${{ matrix.shard }}.tar.zst (zstd=$zstd_rc, tar=$tar_rc)" >&2
               exit 1
             fi
           else
-            tar -xf "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" -C "$extract_dir" target/debug/pqvcs-sign target/debug/ord
+            tar -xf "${RUNNER_TEMP}/macos-nextest-archive-shard-${{ matrix.shard }}.tar.zst" -C "$extract_dir" target/debug/pqvcs-sign target/debug/ord
           fi
           cp "$extract_dir/target/debug/pqvcs-sign" "${RUNNER_TEMP}/pqvcs-sign"
           cp "$extract_dir/target/debug/ord" "${RUNNER_TEMP}/ord"
@@ -6729,7 +6996,7 @@ jobs:
       - name: Test CLI, colocation, wire, and proof crates (default features, shard ${{ matrix.shard }}/4)
         run: |
           cargo-nextest nextest run \
-            --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" \
+            --archive-file "${RUNNER_TEMP}/macos-nextest-archive-shard-${{ matrix.shard }}.tar.zst" \
             --workspace-remap . \
             --config-file "${RUNNER_TEMP}/macos-shard-${{ matrix.shard }}-nextest.toml" \
             --profile ci-weighted-shard
