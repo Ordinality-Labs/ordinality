@@ -767,7 +767,10 @@ class StorefrontRepositoryContractTests(unittest.TestCase):
         ]
         self.assertEqual(len(configs), 1)
         config = configs[0]
-        for event_name in ("push", "workflow_dispatch"):
+        for event_name, expected_a, expected_b in (
+            ("push", "repro-refs/heads/main", "repro-refs/heads/main"),
+            ("workflow_dispatch", "repro-5001", "repro-5002"),
+        ):
             with self.subTest(event_name=event_name):
                 ctx_a = {
                     "github.event_name": event_name,
@@ -781,14 +784,8 @@ class StorefrontRepositoryContractTests(unittest.TestCase):
                 }
                 self.assertFalse(wf_concurrency.eval_cancel_in_progress(config.cancel_in_progress, ctx_a))
                 self.assertFalse(wf_concurrency.eval_cancel_in_progress(config.cancel_in_progress, ctx_b))
-                self.assertEqual(
-                    wf_concurrency.eval_group(config.group, ctx_a),
-                    "repro-5001",
-                )
-                self.assertEqual(
-                    wf_concurrency.eval_group(config.group, ctx_b),
-                    "repro-5002",
-                )
+                self.assertEqual(wf_concurrency.eval_group(config.group, ctx_a), expected_a)
+                self.assertEqual(wf_concurrency.eval_group(config.group, ctx_b), expected_b)
 
 
 if __name__ == "__main__":

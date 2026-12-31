@@ -95,7 +95,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: repro-${{ (github.event_name == 'pull_request' && (github.event.action != 'labeled' || (github.event.pull_request.draft == false && github.event.label.name == 'run-repro'))) && github.ref || github.run_id }}
+  group: repro-${{ ((github.event_name == 'pull_request' && (github.event.action != 'labeled' || (github.event.pull_request.draft == false && github.event.label.name == 'run-repro'))) || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

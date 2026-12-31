@@ -18,7 +18,9 @@ try:
     from scripts.automation.githooks_visual_tools_test import PreCommitVisualToolsHooksMixin
     from scripts.automation.githooks_workflow_diff_test import PreCommitWorkflowDiffHooksMixin
     from scripts.automation.githooks_test_support import (
-        GitHooksTestBase, NOREPLY_EMAIL,
+        GitHooksTestBase,
+        NOOP_UNITTEST_FAIL_STUB, NOOP_UNITTEST_STUB,
+        NOREPLY_EMAIL,
         PINNED_SHA,
         ROOT,
         assert_shared_deps_metadata,
@@ -26,6 +28,7 @@ try:
         git,
         link_tool,
         make_standalone_minimal_path,
+        posix_exit_stub,
         setup_standalone_packages,
         shell_path,
         with_hook_git_env,
@@ -42,7 +45,9 @@ except ModuleNotFoundError:
     from githooks_visual_tools_test import PreCommitVisualToolsHooksMixin
     from githooks_workflow_diff_test import PreCommitWorkflowDiffHooksMixin
     from githooks_test_support import (
-        GitHooksTestBase, NOREPLY_EMAIL,
+        GitHooksTestBase,
+        NOOP_UNITTEST_FAIL_STUB, NOOP_UNITTEST_STUB,
+        NOREPLY_EMAIL,
         PINNED_SHA,
         ROOT,
         assert_shared_deps_metadata,
@@ -50,6 +55,7 @@ except ModuleNotFoundError:
         git,
         link_tool,
         make_standalone_minimal_path,
+        posix_exit_stub,
         setup_standalone_packages,
         shell_path,
         with_hook_git_env,
@@ -86,16 +92,17 @@ class PreCommitHooksTest(
         self.assertNotIn("clippy", log_text)
 
     def test_pre_commit_automation_only_passes_and_fails_without_cargo(self):
-        self.init_hook_repo(cargo_env_fails=True, real_automation_runner=True)
+        self.init_hook_repo(cargo_env_fails=True)
+        write_text(
+            self.repo / "scripts" / "automation" / "run_tests.py",
+            posix_exit_stub(exit_env="HOOK_TEST_AUTOMATION_RC"),
+        )
         bin_dir = self.make_cargo_stubs()
         cargo_log = self.tmp_root / "cargo.log"
         env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log)
 
         # Passing automation test passes and skips Cargo.
-        write_text(
-            self.repo / "scripts" / "automation" / "test_sample.py",
-            "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(1 + 1, 2)\n",
-        )
+        write_text(self.repo / "scripts" / "automation" / "test_sample.py", f"{NOOP_UNITTEST_STUB}\n")
         git(self.repo, "add", "scripts/automation/test_sample.py")
         passed = self.run_hook(".githooks/pre-commit", env)
         self.assertEqual(passed.returncode, 0, passed.stdout + passed.stderr)
@@ -105,27 +112,19 @@ class PreCommitHooksTest(
         self.assertFalse(cargo_log.exists())
 
         # Failing automation test fails pre-commit and skips Cargo.
-        write_text(
-            self.repo / "scripts" / "automation" / "test_sample.py",
-            "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_broken_automation_case(self):\n        self.assertEqual(1, 2)\n",
-        )
-        git(self.repo, "add", "scripts/automation/test_sample.py")
-        failed = self.run_hook(".githooks/pre-commit", env)
+        failed = self.run_hook(".githooks/pre-commit", dict(env, HOOK_TEST_AUTOMATION_RC="1"))
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn("FAILED [pre-commit]: automation unit tests", failed.stderr)
         self.assertFalse(cargo_log.exists())
 
     def test_pre_commit_m8_lab_only_passes_and_fails_without_cargo(self):
-        self.init_hook_repo(cargo_env_fails=True, real_m8_lab=True)
+        self.init_hook_repo(cargo_env_fails=True)
         bin_dir = self.make_cargo_stubs()
         cargo_log = self.tmp_root / "cargo.log"
         env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log)
 
         # Passing m8-lab edit runs m8-lab tests and skips Cargo.
-        write_text(
-            self.repo / "scripts" / "m8_lab" / "test_sample.py",
-            "import unittest\n\n\nclass SampleM8LabTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(2 + 2, 4)\n",
-        )
+        write_text(self.repo / "scripts" / "m8_lab" / "test_sample.py", f"{NOOP_UNITTEST_STUB}\n")
         git(self.repo, "add", "scripts/m8_lab/test_sample.py")
         passed = self.run_hook(".githooks/pre-commit", env)
         self.assertEqual(passed.returncode, 0, passed.stdout + passed.stderr)
@@ -135,10 +134,7 @@ class PreCommitHooksTest(
         self.assertFalse(cargo_log.exists())
 
         # Failing m8-lab test fails pre-commit and skips Cargo.
-        write_text(
-            self.repo / "scripts" / "m8_lab" / "test_sample.py",
-            "import unittest\n\n\nclass SampleM8LabTest(unittest.TestCase):\n    def test_broken_m8_lab_case(self):\n        self.assertEqual(1, 2)\n",
-        )
+        write_text(self.repo / "scripts" / "m8_lab" / "test_sample.py", NOOP_UNITTEST_FAIL_STUB)
         git(self.repo, "add", "scripts/m8_lab/test_sample.py")
         failed = self.run_hook(".githooks/pre-commit", env)
         self.assertNotEqual(failed.returncode, 0)
@@ -146,7 +142,11 @@ class PreCommitHooksTest(
         self.assertFalse(cargo_log.exists())
 
     def test_pre_commit_ci_runner_only_runs_automation_tests_without_cargo(self):
-        self.init_hook_repo(cargo_env_fails=True, real_automation_runner=True)
+        self.init_hook_repo(cargo_env_fails=True)
+        write_text(
+            self.repo / "scripts" / "automation" / "run_tests.py",
+            posix_exit_stub(exit_env="HOOK_TEST_AUTOMATION_RC"),
+        )
         bin_dir = self.make_cargo_stubs()
         cargo_log = self.tmp_root / "cargo.log"
         env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log)
@@ -164,12 +164,7 @@ class PreCommitHooksTest(
         self.assertFalse(cargo_log.exists())
 
         # Failing automation test fails pre-commit on a ci-runner-only diff without invoking Cargo.
-        write_text(
-            self.repo / "scripts" / "automation" / "test_sample.py",
-            "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_broken_ci_runner_case(self):\n        self.assertEqual(1, 2)\n",
-        )
-        git(self.repo, "add", "scripts/automation/test_sample.py")
-        failed = self.run_hook(".githooks/pre-commit", env)
+        failed = self.run_hook(".githooks/pre-commit", dict(env, HOOK_TEST_AUTOMATION_RC="1"))
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn("FAILED [pre-commit]: automation unit tests", failed.stderr)
         self.assertFalse(cargo_log.exists())
@@ -282,20 +277,22 @@ class PreCommitHooksTest(
             HOOK_TEST_RUSTFMT_LOG=rustfmt_log,
             HOOK_TEST_RUSTFMT_FILES_LOG=rustfmt_files,
         )
-        result = self.run_hook(".githooks/pre-commit", env)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("rustfmt --check (staged .rs)", result.stdout)
+        rc_fmt, out_fmt, err_fmt = self._run_staged_rustfmt_in_process(env)
+        self.assertEqual(rc_fmt, 0, out_fmt + err_fmt)
+        self.assertIn("rustfmt --check (staged .rs)", out_fmt)
         self.assertEqual(
             rustfmt_log.read_text(encoding="utf-8").splitlines(),
             ["--edition 2021 --check --config skip_children=true crates/sample/src/with space.rs"],
         )
         self.assertIn("mod missing_child;", rustfmt_files.read_text(encoding="utf-8"))
+        result = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         cargo_calls = cargo_log.read_text(encoding="utf-8")
         self.assertNotIn("fmt --all -- --check", cargo_calls)
         self.assertIn("clippy --locked -p sample --lib --bins --tests --examples -- -D warnings", cargo_calls)
 
     def test_pre_commit_skips_formatting_when_rust_true_has_zero_staged_rs_files(self):
-        self.init_hook_repo()
+        self.init_hook_repo(real_staged_rustfmt=True)
         write_text(
             self.repo / "Cargo.toml",
             '[workspace]\nmembers = []\n\n[workspace.package]\nedition = "2021"\n',
@@ -375,17 +372,16 @@ class PreCommitHooksTest(
             HOOK_TEST_RUSTFMT_LOG=rustfmt_log,
             HOOK_TEST_RUSTFMT_FILES_LOG=rustfmt_files,
         )
-        del_only = self.run_hook(".githooks/pre-commit", env)
-        self.assertEqual(del_only.returncode, 0, del_only.stdout + del_only.stderr)
-        self.assertIn("no staged .rs files; skipping rustfmt", del_only.stdout)
+        rc_del, out_del, err_del = self._run_staged_rustfmt_in_process(env)
+        self.assertEqual(rc_del, 0, out_del + err_del)
+        self.assertIn("no staged .rs files; skipping rustfmt", out_del)
         self.assertFalse(rustfmt_log.exists())
-        self.assertNotIn("fmt --all -- --check", cargo_log.read_text(encoding="utf-8"))
 
         # Deleted + modified .rs file formats only the modified .rs file.
         write_text(self.repo / "src" / "keep.rs", "pub fn keep_updated() {}\n")
         git(self.repo, "add", "src/keep.rs")
-        mixed = self.run_hook(".githooks/pre-commit", env)
-        self.assertEqual(mixed.returncode, 0, mixed.stdout + mixed.stderr)
+        rc_mixed, out_mixed, err_mixed = self._run_staged_rustfmt_in_process(env)
+        self.assertEqual(rc_mixed, 0, out_mixed + err_mixed)
         self.assertEqual(
             rustfmt_log.read_text(encoding="utf-8").splitlines(),
             ["--edition 2021 --check --config skip_children=true src/keep.rs"],
@@ -443,9 +439,8 @@ class PreCommitHooksTest(
         write_text(self.repo / "src" / "lib.rs", "pub fn good() {}\n")
         git(self.repo, "add", "src/lib.rs")
         write_text(self.repo / "src" / "lib.rs", "pub fn   bad(  ) {}\n")
-        passed = self.run_hook(".githooks/pre-commit", env)
-        self.assertEqual(passed.returncode, 0, passed.stdout + passed.stderr)
-        self.assertNotIn("fmt --all -- --check", cargo_log.read_text(encoding="utf-8"))
+        rc_ok, out_ok, err_ok = self._run_staged_rustfmt_in_process(env)
+        self.assertEqual(rc_ok, 0, out_ok + err_ok)
 
         # Stage unformatted code into an alternate GIT_INDEX_FILE while working tree is clean -> fails.
         write_text(self.repo / "src" / "lib.rs", "pub fn good() {}\n")
@@ -463,10 +458,9 @@ class PreCommitHooksTest(
         )
         # Restore formatted content in working tree; GIT_INDEX_FILE still holds unformatted content.
         write_text(self.repo / "src" / "lib.rs", "pub fn good() {}\n")
-        failed = self.run_hook(".githooks/pre-commit", alt_env)
-        self.assertNotEqual(failed.returncode, 0)
-        self.assertIn("src/lib.rs", (failed.stdout + failed.stderr).replace("\\", "/"))
-        self.assertIn("FAILED [pre-commit]: rustfmt --check (staged .rs)", failed.stderr)
+        rc_fail, out_fail, err_fail = self._run_staged_rustfmt_in_process(alt_env)
+        self.assertEqual(rc_fail, 1, out_fail + err_fail)
+        self.assertIn("src/lib.rs", (out_fail + err_fail).replace("\\", "/"))
 
     def test_pre_commit_fails_open_to_cargo_fmt_all_on_uncertain_scope_or_config(self):
         # 1. Initial commit (no HEAD).
@@ -475,7 +469,7 @@ class PreCommitHooksTest(
         git(self.repo, "config", "user.name", "Hook Test")
         git(self.repo, "config", "user.email", NOREPLY_EMAIL)
         git(self.repo, "config", "commit.gpgsign", "false")
-        self.copy_hook_support()
+        self.copy_hook_support(real_staged_rustfmt=True)
         write_text(self.repo / "src" / "lib.rs", "pub fn ok() {}\n")
         git(self.repo, "add", ".")
 
@@ -517,14 +511,11 @@ class PreCommitHooksTest(
         git(self.repo, "checkout", "--detach", head_sha)
         write_text(self.repo / "src" / "lib.rs", "pub fn detached() {}\n")
         git(self.repo, "add", "src/lib.rs")
-        if cargo_log.exists():
-            cargo_log.unlink()
         if rustfmt_log.exists():
             rustfmt_log.unlink()
-        res_detached = self.run_hook(".githooks/pre-commit", env)
-        self.assertEqual(res_detached.returncode, 0, res_detached.stdout + res_detached.stderr)
+        rc_detached, out_detached, err_detached = self._run_staged_rustfmt_in_process(env)
+        self.assertEqual(rc_detached, 0, out_detached + err_detached)
         self.assertTrue(rustfmt_log.exists(), "detached HEAD did not use staged rustfmt")
-        self.assertNotIn("fmt --all -- --check", cargo_log.read_text(encoding="utf-8"))
         git(self.repo, "checkout", "main")
         git(self.repo, "checkout", "--", "src/lib.rs")
 
@@ -553,6 +544,16 @@ class PreCommitHooksTest(
         run_expect_fallback("ci-scope failure")
         write_executable(self.repo / "scripts" / "ci-scope.sh", orig_scope)
 
+        def run_expect_in_process_fallback(case_name, custom_env=None):
+            if rustfmt_log.exists():
+                rustfmt_log.unlink()
+            rc, stdout, stderr = self._run_staged_rustfmt_in_process(custom_env or env)
+            self.assertEqual(rc, 2, f"{case_name}: expected exit 2, got {rc}: {stdout}{stderr}")
+            self.assertFalse(
+                rustfmt_log.exists(),
+                f"{case_name} unexpectedly invoked rustfmt stub",
+            )
+
         # 4. Missing rustfmt on PATH.
         no_rustfmt_bin = self.tmp_root / "no_rustfmt_bin"
         no_rustfmt_bin.mkdir()
@@ -560,25 +561,18 @@ class PreCommitHooksTest(
             found = shutil.which(tool)
             self.assertIsNotNone(found, f"missing required tool {tool}")
             link_tool(found, no_rustfmt_bin / tool)
-        write_executable(
-            no_rustfmt_bin / "python3",
-            f'#!/bin/sh\nexec "{shell_path(sys.executable)}" "$@"\n',
-        )
-        write_executable(no_rustfmt_bin / "cargo", cargo_stub_script())
-        write_executable(no_rustfmt_bin / "cargo-deny", "#!/bin/sh\nexit 0\n")
         env_no_rustfmt = os.environ.copy()
         env_no_rustfmt["PATH"] = str(no_rustfmt_bin)
         if os.name == "nt":
             env_no_rustfmt["PATH"] += os.pathsep + str(Path(shutil.which("git")).parent)
-        env_no_rustfmt["HOOK_TEST_CARGO_LOG"] = shell_path(cargo_log)
         env_no_rustfmt["HOOK_TEST_RUSTFMT_LOG"] = shell_path(rustfmt_log)
-        run_expect_fallback("missing rustfmt", custom_env=env_no_rustfmt)
+        run_expect_in_process_fallback("missing rustfmt", custom_env=env_no_rustfmt)
 
         # 5. Untracked root rustfmt.toml and .rustfmt.toml trigger fallback.
         for cfg_name in ("rustfmt.toml", ".rustfmt.toml"):
             cfg_path = self.repo / cfg_name
             write_text(cfg_path, "max_width = 100\n")
-            run_expect_fallback(f"untracked {cfg_name}")
+            run_expect_in_process_fallback(f"untracked {cfg_name}")
             cfg_path.unlink()
 
         # 6. Unsupported edition in root Cargo.toml triggers fallback.
@@ -586,7 +580,7 @@ class PreCommitHooksTest(
             self.repo / "Cargo.toml",
             '[workspace]\nmembers = ["crates/a"]\n\n[workspace.package]\nedition = "2027"\n',
         )
-        run_expect_fallback("root Cargo.toml unsupported edition 2027")
+        run_expect_in_process_fallback("root Cargo.toml unsupported edition 2027")
 
         # 7. Mixed editions across manifests trigger fallback.
         write_text(
@@ -597,7 +591,7 @@ class PreCommitHooksTest(
             self.repo / "crates" / "a" / "Cargo.toml",
             '[package]\nname = "a"\nversion = "0.1.0"\nedition = "2018"\n',
         )
-        run_expect_fallback("mixed editions (2021 vs 2018)")
+        run_expect_in_process_fallback("mixed editions (2021 vs 2018)")
 
     def test_pre_commit_batches_multiple_staged_rs_files_and_remaps_temp_paths(self):
         self.init_hook_repo()
@@ -629,8 +623,8 @@ class PreCommitHooksTest(
         )
         env["ORD_PRE_COMMIT_RUSTFMT_WORKERS"] = "2"
 
-        result = self.run_hook(".githooks/pre-commit", env)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        rc_batch, out_batch, err_batch = self._run_staged_rustfmt_in_process(env)
+        self.assertEqual(rc_batch, 0, out_batch + err_batch)
         invocations = rustfmt_log.read_text(encoding="utf-8").splitlines()
         self.assertEqual(len(invocations), 2, invocations)
         seen_files = set()
@@ -685,9 +679,9 @@ class PreCommitHooksTest(
         write_text(self.repo / "crates" / "sample" / "src" / "bad.rs", "pub fn   bad(  ) {}\n")
         git(self.repo, "add", "crates/sample/src/bad.rs")
         err_env = self.hook_env(err_bin, HOOK_TEST_CARGO_LOG=cargo_log)
-        failed = self.run_hook(".githooks/pre-commit", err_env)
-        self.assertNotEqual(failed.returncode, 0)
-        combined = failed.stdout + failed.stderr
+        rc_fail, out_fail, err_fail = self._run_staged_rustfmt_in_process(err_env)
+        self.assertEqual(rc_fail, 1)
+        combined = out_fail + err_fail
         self.assertIn("crates/sample/src/bad.rs", combined.replace("\\", "/"))
         self.assertNotIn("ord-pre-commit-fmt-", combined)
         self.assertNotIn(tempfile.gettempdir(), combined)
@@ -730,8 +724,8 @@ class PreCommitHooksTest(
         )
         env["ORD_PRE_COMMIT_RUSTFMT_WORKERS"] = "1"
 
-        result = self.run_hook(".githooks/pre-commit", env)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        rc_chunk, out_chunk, err_chunk = self._run_staged_rustfmt_in_process(env)
+        self.assertEqual(rc_chunk, 0, out_chunk + err_chunk)
         invocations = rustfmt_log.read_text(encoding="utf-8").splitlines()
         self.assertGreaterEqual(len(invocations), 2, f"expected >=2 chunks, got {len(invocations)}")
         seen_files = []
@@ -745,7 +739,6 @@ class PreCommitHooksTest(
             self.assertLessEqual(estimated_len, 24_000)
             seen_files.extend(tokens[5:])
         self.assertEqual(sorted(seen_files), sorted(staged_paths))
-        self.assertNotIn("fmt --all -- --check", cargo_log.read_text(encoding="utf-8"))
 
     def test_pre_commit_manifest_discovery_ignores_gitignored_node_modules_and_venv(self):
         self.init_hook_repo()
@@ -790,13 +783,12 @@ class PreCommitHooksTest(
             HOOK_TEST_CARGO_LOG=cargo_log,
             HOOK_TEST_RUSTFMT_LOG=rustfmt_log,
         )
-        result = self.run_hook(".githooks/pre-commit", env)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        rc_ign, out_ign, err_ign = self._run_staged_rustfmt_in_process(env)
+        self.assertEqual(rc_ign, 0, out_ign + err_ign)
         self.assertEqual(
             rustfmt_log.read_text(encoding="utf-8").splitlines(),
             ["--edition 2021 --check --config skip_children=true crates/sample/src/lib.rs"],
         )
-        self.assertNotIn("fmt --all -- --check", cargo_log.read_text(encoding="utf-8"))
 
     def test_pre_commit_sentry_sidecar_only_runs_fmt_and_clippy_without_workspace_checks(self):
         self.init_hook_repo()

@@ -1,17 +1,21 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
+use pqvcs_cli_core::wc::portable::NameFolding;
 use pqvcs_kernel::artifact::ArtifactDigest;
 use pqvcs_kernel::crypto::{KeyId, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
+use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, TreeEntry, View};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
+use super::create::{collect_change_ancestors, collect_object_closure};
 use super::format::{object_id_sort_key, BundlePayload, BundleVersion};
 use super::import::{build_import_plan, BundleAncestryChecker};
 use super::refs::{validate_ref_table, BundleTagKind, VerifiedBundleTag};
+use super::stage::stage_verified_objects;
 use super::verify::VerifiedBundle;
 
 struct CountingStore {
@@ -221,8 +225,14 @@ fn multi_branch_fast_forward_shares_ancestors_and_caches_decodes() {
         ],
     )
     .expect("ff view");
-    let plan = build_import_plan(&store, &ff_view, &verified, &default_import_args(false))
-        .expect("ff import plan");
+    let plan = build_import_plan(
+        &store,
+        &ff_view,
+        &verified,
+        &default_import_args(false),
+        NameFolding::default(),
+    )
+    .expect("ff import plan");
     assert_eq!(plan.branches.len(), 2);
     assert!(plan.branches.iter().all(|b| !b.created));
 
@@ -234,12 +244,24 @@ fn multi_branch_fast_forward_shares_ancestors_and_caches_decodes() {
         ],
     )
     .expect("non-ff view");
-    let err = build_import_plan(&store, &non_ff_view, &verified, &default_import_args(false))
-        .err()
-        .expect("non-ff should fail without --force");
+    let err = build_import_plan(
+        &store,
+        &non_ff_view,
+        &verified,
+        &default_import_args(false),
+        NameFolding::default(),
+    )
+    .err()
+    .expect("non-ff should fail without --force");
     assert!(err.to_string().contains("is not an ancestor"), "got: {err}");
-    let forced = build_import_plan(&store, &non_ff_view, &verified, &default_import_args(true))
-        .expect("forced import plan");
+    let forced = build_import_plan(
+        &store,
+        &non_ff_view,
+        &verified,
+        &default_import_args(true),
+        NameFolding::default(),
+    )
+    .expect("forced import plan");
     assert_eq!(forced.branches.len(), 2);
 }
 
@@ -329,8 +351,14 @@ fn synthetic_v2_bundle_scaling_check() {
         get_calls: AtomicUsize::new(0),
         contains_calls: AtomicUsize::new(0),
     };
-    let plan = build_import_plan(&store, &view, &verified, &default_import_args(false))
-        .expect("import plan");
+    let plan = build_import_plan(
+        &store,
+        &view,
+        &verified,
+        &default_import_args(false),
+        NameFolding::default(),
+    )
+    .expect("import plan");
     assert_eq!(plan.branches.len(), num_refs);
     assert_eq!(plan.tags.len(), num_refs);
     // Each of the 50 store commits in the shared chain must be fetched at most once across all 300 branches.
@@ -339,4 +367,227 @@ fn synthetic_v2_bundle_scaling_check() {
         "expected <= 50 store gets across {num_refs} branches, got {}",
         store.get_calls.load(Ordering::Relaxed)
     );
+}
+
+struct BatchRecordingStore {
+    alg: HashAlgorithm,
+    objects: HashMap<ObjectId, Vec<u8>>,
+    hint_calls: Mutex<Vec<(u64, u64)>>,
+    put_calls: AtomicUsize,
+    put_batch_calls: Mutex<Vec<usize>>,
+    get_calls: AtomicUsize,
+    get_batch_calls: Mutex<Vec<Vec<ObjectId>>>,
+    override_written_id: Option<ObjectId>,
+}
+
+impl BatchRecordingStore {
+    fn new(alg: HashAlgorithm) -> Self {
+        Self {
+            alg,
+            objects: HashMap::new(),
+            hint_calls: Mutex::new(Vec::new()),
+            put_calls: AtomicUsize::new(0),
+            put_batch_calls: Mutex::new(Vec::new()),
+            get_calls: AtomicUsize::new(0),
+            get_batch_calls: Mutex::new(Vec::new()),
+            override_written_id: None,
+        }
+    }
+}
+
+impl ObjectStore for BatchRecordingStore {
+    fn put(&self, data: &[u8]) -> Result<ObjectId, KernelError> {
+        self.put_calls.fetch_add(1, Ordering::Relaxed);
+        Ok(self
+            .override_written_id
+            .clone()
+            .unwrap_or_else(|| ObjectId::of_encoded(self.alg, data)))
+    }
+
+    fn put_batch(&self, encoded: &[&[u8]]) -> Result<Vec<ObjectId>, KernelError> {
+        self.put_batch_calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(encoded.len());
+        Ok(encoded
+            .iter()
+            .map(|raw| {
+                self.override_written_id
+                    .clone()
+                    .unwrap_or_else(|| ObjectId::of_encoded(self.alg, raw))
+            })
+            .collect())
+    }
+
+    fn hint_expected_size(&self, expected_objects: u64, expected_bytes: u64) {
+        self.hint_calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((expected_objects, expected_bytes));
+    }
+
+    fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+        self.get_calls.fetch_add(1, Ordering::Relaxed);
+        self.objects
+            .get(id)
+            .cloned()
+            .ok_or(KernelError::InvalidParams("object not found"))
+    }
+
+    fn get_batch(&self, ids: &[&ObjectId]) -> Result<Vec<Vec<u8>>, KernelError> {
+        self.get_batch_calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(ids.iter().map(|id| (*id).clone()).collect());
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            let raw = self
+                .objects
+                .get(*id)
+                .cloned()
+                .ok_or(KernelError::InvalidParams("object not found"))?;
+            out.push(raw);
+        }
+        Ok(out)
+    }
+
+    fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+        Ok(self.objects.contains_key(id))
+    }
+}
+
+#[test]
+fn stage_verified_objects_hints_and_uses_put_batch_for_empty_single_and_multi() {
+    let alg = HashAlgorithm::Sha384;
+    let empty_tree = Tree::new(vec![]).unwrap().encode().unwrap();
+    let tree_id = ObjectId::of_encoded(alg, &empty_tree);
+    let (ch1_id, ch1_raw) = make_test_change(alg, &tree_id, vec![], "one", 1);
+    let (ch2_id, ch2_raw) = make_test_change(alg, &tree_id, vec![ch1_id.clone()], "two", 2);
+
+    // Empty batch
+    let store_empty = BatchRecordingStore::new(alg);
+    assert_eq!(stage_verified_objects(&store_empty, &[]).unwrap(), 0);
+    assert_eq!(store_empty.put_calls.load(Ordering::Relaxed), 0);
+    assert_eq!(*store_empty.hint_calls.lock().unwrap(), vec![(0, 0)]);
+    assert_eq!(*store_empty.put_batch_calls.lock().unwrap(), vec![0]);
+
+    // Single-object batch
+    let store_single = BatchRecordingStore::new(alg);
+    let single = vec![(tree_id.clone(), empty_tree.clone())];
+    assert_eq!(stage_verified_objects(&store_single, &single).unwrap(), 1);
+    assert_eq!(store_single.put_calls.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        *store_single.hint_calls.lock().unwrap(),
+        vec![(1, empty_tree.len() as u64)]
+    );
+    assert_eq!(*store_single.put_batch_calls.lock().unwrap(), vec![1]);
+
+    // Multi-object batch
+    let store_multi = BatchRecordingStore::new(alg);
+    let multi = vec![(tree_id, empty_tree), (ch1_id, ch1_raw), (ch2_id, ch2_raw)];
+    let total_bytes: u64 = multi.iter().map(|(_, r)| r.len() as u64).sum();
+    assert_eq!(stage_verified_objects(&store_multi, &multi).unwrap(), 3);
+    assert_eq!(store_multi.put_calls.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        *store_multi.hint_calls.lock().unwrap(),
+        vec![(3, total_bytes)]
+    );
+    assert_eq!(*store_multi.put_batch_calls.lock().unwrap(), vec![3]);
+}
+
+#[test]
+fn stage_verified_objects_rejects_digest_mismatch() {
+    let alg = HashAlgorithm::Sha384;
+    let empty_tree = Tree::new(vec![]).unwrap().encode().unwrap();
+    let expected_id = ObjectId::of_encoded(alg, &empty_tree);
+    let wrong_id = ObjectId::of_encoded(alg, b"different-object-bytes");
+
+    let mut store = BatchRecordingStore::new(alg);
+    store.override_written_id = Some(wrong_id.clone());
+
+    let err = stage_verified_objects(&store, &[(expected_id.clone(), empty_tree)])
+        .err()
+        .unwrap();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("staged object digest mismatch: expected")
+            && msg.contains(&expected_id.render())
+            && msg.contains(&wrong_id.render()),
+        "unexpected error: {msg}"
+    );
+}
+
+#[test]
+fn collect_change_ancestors_and_closure_use_get_batch_and_deduplicate() {
+    let alg = HashAlgorithm::Sha384;
+    let leaf_raw = Tree::new(vec![]).unwrap().encode().unwrap();
+    let leaf_id = ObjectId::of_encoded(alg, &leaf_raw);
+    let shared_tree_raw = Tree::new(vec![
+        TreeEntry {
+            name: b"dir-a".to_vec(),
+            kind: EntryKind::Directory,
+            target: leaf_id.clone(),
+        },
+        TreeEntry {
+            name: b"dir-b".to_vec(),
+            kind: EntryKind::Directory,
+            target: leaf_id.clone(),
+        },
+    ])
+    .unwrap()
+    .encode()
+    .unwrap();
+    let shared_tree_id = ObjectId::of_encoded(alg, &shared_tree_raw);
+
+    let (base_root_id, base_root_raw) = make_test_change(alg, &leaf_id, vec![], "base-root", 1);
+    let (base_a_id, base_a_raw) =
+        make_test_change(alg, &leaf_id, vec![base_root_id.clone()], "base-a", 2);
+    let (base_b_id, base_b_raw) =
+        make_test_change(alg, &leaf_id, vec![base_root_id.clone()], "base-b", 3);
+    let (rev_a_id, rev_a_raw) =
+        make_test_change(alg, &shared_tree_id, vec![base_a_id.clone()], "rev-a", 4);
+    let (rev_b_id, rev_b_raw) =
+        make_test_change(alg, &shared_tree_id, vec![base_b_id.clone()], "rev-b", 5);
+
+    let mut store = BatchRecordingStore::new(alg);
+    store.objects = HashMap::from([
+        (leaf_id.clone(), leaf_raw),
+        (shared_tree_id.clone(), shared_tree_raw),
+        (base_root_id.clone(), base_root_raw),
+        (base_a_id.clone(), base_a_raw),
+        (base_b_id.clone(), base_b_raw),
+        (rev_a_id.clone(), rev_a_raw),
+        (rev_b_id.clone(), rev_b_raw),
+    ]);
+
+    let base_ancestors =
+        collect_change_ancestors(&store, &[base_a_id.clone(), base_b_id.clone()]).unwrap();
+    assert_eq!(store.get_calls.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        base_ancestors,
+        HashSet::from([base_root_id.clone(), base_a_id.clone(), base_b_id.clone()])
+    );
+    let ancestor_batches = store.get_batch_calls.lock().unwrap().clone();
+    assert_eq!(ancestor_batches.len(), 2);
+    assert_eq!(ancestor_batches[0].len(), 2);
+    assert_eq!(ancestor_batches[1], vec![base_root_id]);
+
+    store.get_batch_calls.lock().unwrap().clear();
+    let closure = collect_object_closure(
+        &store,
+        &[rev_a_id.clone(), rev_b_id.clone()],
+        &base_ancestors,
+    )
+    .unwrap();
+    assert_eq!(store.get_calls.load(Ordering::Relaxed), 0);
+    assert_eq!(closure.len(), 4);
+    assert!(closure.contains_key(&rev_a_id));
+    assert!(closure.contains_key(&rev_b_id));
+    assert!(closure.contains_key(&shared_tree_id));
+    assert!(closure.contains_key(&leaf_id));
+    let closure_batches = store.get_batch_calls.lock().unwrap().clone();
+    assert_eq!(closure_batches.len(), 3);
+    assert_eq!(closure_batches[0].len(), 2);
+    assert_eq!(closure_batches[1], vec![shared_tree_id]);
+    assert_eq!(closure_batches[2], vec![leaf_id]);
 }

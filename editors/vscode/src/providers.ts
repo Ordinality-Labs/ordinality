@@ -69,14 +69,36 @@ export class OrdinalityContentProvider
       return "";
     }
     const relPath = uri.path.replace(/^\/+/, "");
+    const rethrowForUser = (err: unknown): never => {
+      if (err instanceof OrdClientError) {
+        const formatted = err.formatForUser();
+        const propagated = new OrdClientError(
+          err.command,
+          err.kind,
+          formatted,
+          err.hint
+        );
+        propagated.formatForUser = () => formatted;
+        throw propagated;
+      }
+      throw err;
+    };
     if (uri.scheme === REV_SCHEME) {
       const rev = params.get("rev") ?? "@-";
-      return client.fileShow(relPath, rev);
+      try {
+        return await client.fileShow(relPath, rev);
+      } catch (err) {
+        rethrowForUser(err);
+      }
     }
     if (uri.scheme === CONFLICT_SCHEME) {
       const side = params.get("side") ?? "current";
       const rev = params.get("rev") ?? undefined;
-      return client.resolveExtractContent(relPath, side, { revision: rev });
+      try {
+        return await client.resolveExtractContent(relPath, side, { revision: rev });
+      } catch (err) {
+        rethrowForUser(err);
+      }
     }
     if (uri.scheme === BLAME_SCHEME) {
       try {

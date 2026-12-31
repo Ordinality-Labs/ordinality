@@ -163,8 +163,8 @@ def run_cross_view_e2e(screenshots_dir: Path | None = None) -> None:
                 page.locator("#summary-sig-status").text_content() or ""
             )
 
-            # 3. Targeted CLI undo: ord undo #4092 reverts #4092 only; ord undo --run 8f2a requires confirmation / --yes
-            undo_4092_out = _run_cli(page, "ord undo #4092")
+            # 3. Targeted CLI undo: ord undo --revision #4092 reverts #4092 only; ord undo --run 8f2a requires confirmation / --yes
+            undo_4092_out = _run_cli(page, "ord undo --revision #4092")
             assert "#4092" in undo_4092_out, f"Expected #4092 in undo output: {undo_4092_out}"
             card_4092 = page.locator('#action-cards .action-card[data-id="4092"]')
             assert "(Reverted)" in (card_4092.locator(".card-kind-badge").text_content() or "")
@@ -668,6 +668,95 @@ def run_workspace_mutations_sync_e2e(screenshots_dir: Path | None = None) -> Non
             browser.close()
 
 
+def run_lazy_repo_hash_sync_e2e(screenshots_dir: Path | None = None) -> None:
+    console_errors: list[str] = []
+    page_errors: list[str] = []
+
+    with serve_prototypes() as port:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
+            page = browser.new_page(viewport={"width": 1280, "height": 800})
+            page.on("console", lambda m: console_errors.append(m.text) if m.type == "error" else None)
+            page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+            # 1. Initial load must not mutate the URL hash during init hydration
+            page.goto(f"http://127.0.0.1:{port}/index.html#working-copy", wait_until="load")
+            page.wait_for_selector("#view-working-copy.is-active")
+            assert page.evaluate("() => window.location.hash") == "#working-copy"
+
+            # 2. Selecting lazy repos updates hash and survives reload (core-sdk and auth-v2)
+            active_files: dict[str, str] = {}
+            for repo_id, encoded in (
+                ("my-team/core-sdk@main", "repo=my-team%2Fcore-sdk%40main"),
+                ("my-team/app-repo@feat/auth-v2", "repo=my-team%2Fapp-repo%40feat%2Fauth-v2"),
+            ):
+                page.locator("#repo-selector").select_option(repo_id)
+                page.wait_for_function(f"() => window.location.hash.includes('{encoded}')")
+                active_file = (page.locator("#active-file-label").text_content() or "").strip()
+                assert active_file, f"Expected active file for {repo_id}"
+                active_files[repo_id] = active_file
+
+                page.reload(wait_until="load")
+                page.wait_for_selector("#view-working-copy.is-active")
+                page.wait_for_function(f"() => Boolean(window.ORD_FIXTURES_BY_REPO?.['{repo_id}'])")
+                assert page.locator("#repo-selector").input_value() == repo_id
+                assert (page.locator("#active-file-label").text_content() or "").strip() == active_file
+                assert encoded in page.evaluate("() => window.location.hash")
+                if screenshots_dir is not None and repo_id == "my-team/core-sdk@main":
+                    screenshots_dir.mkdir(parents=True, exist_ok=True)
+                    page.screenshot(path=str(screenshots_dir / "lazy-repo-core-sdk-reloaded.png"), full_page=False)
+            assert active_files["my-team/core-sdk@main"] != active_files["my-team/app-repo@feat/auth-v2"]
+            page.close()
+
+            # 3. Rapid lazy repo switch ignores stale chunk completion and writes only latest hash
+            rapid_page = browser.new_page(viewport={"width": 1280, "height": 800})
+            rapid_page.on("console", lambda m: console_errors.append(m.text) if m.type == "error" else None)
+            rapid_page.on("pageerror", lambda err: page_errors.append(str(err)))
+            rapid_page.goto(f"http://127.0.0.1:{port}/index.html#working-copy", wait_until="load")
+            rapid_page.wait_for_selector("#view-working-copy.is-active")
+            rapid_page.evaluate(
+                """() => {
+                    const byRepo = window.ORD_FIXTURES_BY_REPO;
+                    window.__savedFixtures = {
+                        'repo-fixtures-core-sdk': ['my-team/core-sdk@main', byRepo['my-team/core-sdk@main']],
+                        'repo-fixtures-auth-v2': ['my-team/app-repo@feat/auth-v2', byRepo['my-team/app-repo@feat/auth-v2']],
+                    };
+                    delete byRepo['my-team/core-sdk@main'];
+                    delete byRepo['my-team/app-repo@feat/auth-v2'];
+                    window.__chunkResolvers = {};
+                    window.OrdWorkbenchLoader = {
+                        loadChunk: (name) => new Promise((resolve) => {
+                            window.__chunkResolvers[name] = () => {
+                                const e = window.__savedFixtures[name];
+                                if (e) window.ORD_FIXTURES_BY_REPO[e[0]] = e[1];
+                                resolve();
+                            };
+                        }),
+                    };
+                }"""
+            )
+            rapid_page.locator("#repo-selector").select_option("my-team/core-sdk@main")
+            rapid_page.wait_for_function("() => typeof window.__chunkResolvers['repo-fixtures-core-sdk'] === 'function'")
+            assert "core-sdk" not in rapid_page.evaluate("() => window.location.hash")
+
+            rapid_page.locator("#repo-selector").select_option("my-team/app-repo@feat/auth-v2")
+            rapid_page.wait_for_function("() => typeof window.__chunkResolvers['repo-fixtures-auth-v2'] === 'function'")
+            rapid_page.evaluate("() => window.__chunkResolvers['repo-fixtures-auth-v2']()")
+            rapid_page.wait_for_function("() => window.location.hash.includes('repo=my-team%2Fapp-repo%40feat%2Fauth-v2')")
+
+            # Resolve stale first chunk and confirm hash & rendered state stay on auth-v2
+            rapid_page.evaluate("() => window.__chunkResolvers['repo-fixtures-core-sdk']()")
+            rapid_page.wait_for_timeout(50)
+            assert "repo=my-team%2Fapp-repo%40feat%2Fauth-v2" in rapid_page.evaluate("() => window.location.hash")
+            assert rapid_page.locator("#repo-selector").input_value() == "my-team/app-repo@feat/auth-v2"
+            assert (rapid_page.locator("#active-file-label").text_content() or "").strip() == active_files["my-team/app-repo@feat/auth-v2"]
+
+            assert not console_errors, f"Console errors: {console_errors}"
+            assert not page_errors, f"Page errors: {page_errors}"
+            rapid_page.close()
+            browser.close()
+
+
 class CrossViewStateSyncTest(unittest.TestCase):
     def test_cross_view_live_state_and_proof_evaluation(self) -> None:
         run_cross_view_e2e(screenshots_dir=None)
@@ -678,6 +767,9 @@ class CrossViewStateSyncTest(unittest.TestCase):
     def test_workspace_mutations_cross_view_sync(self) -> None:
         run_workspace_mutations_sync_e2e(screenshots_dir=None)
 
+    def test_lazy_repo_hash_sync_reload_and_rapid_switch(self) -> None:
+        run_lazy_repo_hash_sync_e2e(screenshots_dir=None)
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
@@ -687,6 +779,7 @@ if __name__ == "__main__":
         run_cross_view_e2e(screenshots_dir=args.screenshots_dir)
         run_shell_bus_reactive_e2e(screenshots_dir=args.screenshots_dir)
         run_workspace_mutations_sync_e2e(screenshots_dir=args.screenshots_dir)
+        run_lazy_repo_hash_sync_e2e(screenshots_dir=args.screenshots_dir)
         print("PASS: Cross-view live state and centralized shell-bus E2E checks succeeded.")
     else:
         unittest.main(argv=[__file__, *remaining])

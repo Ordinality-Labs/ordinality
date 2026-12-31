@@ -1,7 +1,5 @@
 //! Filtering, selection navigation, jumping, and pane-scrolling helpers for [`App`].
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-
 use crate::app::{App, PaneFocus, Tab, TabLoadState};
 use crate::model::{
     AgentRunSummary, DiffFile, EvologEntry, LogRevision, OpEntry, ResolveConflict, StatusChange,
@@ -293,6 +291,7 @@ impl App {
             }
             _ => {}
         }
+        self.refresh_pane_search_on_content_change(tab);
     }
 
     fn is_focused_on_detail(&self) -> bool {
@@ -601,6 +600,7 @@ impl App {
                 }
             }
         }
+        self.refresh_pane_search_on_content_change(tab);
     }
 
     pub(crate) fn move_down(&mut self) {
@@ -692,32 +692,6 @@ impl App {
         if let Some(scroll) = self.detail_scroll_mut() {
             let clamped = cached_max.map_or(*scroll, |max| (*scroll).min(max));
             *scroll = clamped.saturating_sub(lines);
-        }
-    }
-
-    pub(crate) fn handle_filter_key(&mut self, key: KeyEvent) {
-        match key.code {
-            KeyCode::Enter => {
-                self.filter_editing = false;
-            }
-            KeyCode::Esc => {
-                self.tab_filters[self.active_tab.index()].clear();
-                self.filter_editing = false;
-                self.on_filter_changed();
-            }
-            KeyCode::Backspace => {
-                self.tab_filters[self.active_tab.index()].pop();
-                self.on_filter_changed();
-            }
-            KeyCode::Char(c)
-                if !key
-                    .modifiers
-                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-            {
-                self.tab_filters[self.active_tab.index()].push(c);
-                self.on_filter_changed();
-            }
-            _ => {}
         }
     }
 

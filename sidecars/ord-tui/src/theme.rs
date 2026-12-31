@@ -68,6 +68,10 @@ pub struct Theme {
     pub tab_active_bg: Color,
     pub tab_inactive_fg: Color,
     pub tab_error_fg: Color,
+    pub search_match_bg: Color,
+    pub search_match_fg: Color,
+    pub search_active_bg: Color,
+    pub search_active_fg: Color,
 }
 
 impl Default for Theme {
@@ -76,7 +80,22 @@ impl Default for Theme {
     }
 }
 
+/// Six-color per-lane palette matching `ord log` (`log_graph.rs`).
+pub(crate) const GRAPH_LANE_COLORS: [Color; 6] = [
+    Color::Cyan,
+    Color::Green,
+    Color::Yellow,
+    Color::Magenta,
+    Color::Blue,
+    Color::LightCyan,
+];
+
 impl Theme {
+    /// Returns the lane color for column `lane`, cycling through [`GRAPH_LANE_COLORS`].
+    pub(crate) const fn graph_lane_color(&self, lane: usize) -> Color {
+        GRAPH_LANE_COLORS[lane % GRAPH_LANE_COLORS.len()]
+    }
+
     /// Constructs a theme from a built-in [`ThemePreset`].
     pub fn from_preset(preset: ThemePreset) -> Self {
         match preset {
@@ -117,6 +136,10 @@ impl Theme {
             tab_active_bg: Color::Cyan,
             tab_inactive_fg: Color::Reset,
             tab_error_fg: Color::Red,
+            search_match_bg: Color::DarkGray,
+            search_match_fg: Color::Yellow,
+            search_active_bg: Color::Yellow,
+            search_active_fg: Color::Black,
         }
     }
 
@@ -151,6 +174,10 @@ impl Theme {
             tab_active_bg: Color::Blue,
             tab_inactive_fg: Color::Black,
             tab_error_fg: Color::Rgb(191, 31, 31),
+            search_match_bg: Color::Rgb(255, 240, 179),
+            search_match_fg: Color::Black,
+            search_active_bg: Color::Rgb(255, 191, 0),
+            search_active_fg: Color::Black,
         }
     }
 
@@ -185,6 +212,10 @@ impl Theme {
             tab_active_bg: Color::LightYellow,
             tab_inactive_fg: Color::White,
             tab_error_fg: Color::LightRed,
+            search_match_bg: Color::Blue,
+            search_match_fg: Color::White,
+            search_active_bg: Color::LightYellow,
+            search_active_fg: Color::Black,
         }
     }
 
@@ -220,6 +251,10 @@ impl Theme {
             "tab_active_bg" => self.tab_active_bg = color,
             "tab_inactive_fg" => self.tab_inactive_fg = color,
             "tab_error_fg" => self.tab_error_fg = color,
+            "search_match_bg" => self.search_match_bg = color,
+            "search_match_fg" => self.search_match_fg = color,
+            "search_active_bg" => self.search_active_bg = color,
+            "search_active_fg" => self.search_active_fg = color,
             other => {
                 return Err(format!("unknown theme color token `{other}`"));
             }

@@ -315,13 +315,12 @@ fn new_tools_have_expected_safety_annotations_and_capability_filtering() {
     }
 
     for name in [
-        "ord_bisect_run",
         "ord_bisect_reset",
         "ord_branch_set",
         "ord_branch_rename",
         "ord_branch_delete",
     ] {
-        let tool = find_tool(name).expect("destructive tool present");
+        let tool = find_tool(name).expect("destructive local tool present");
         assert!(!tool.annotations.read_only_hint);
         assert!(!tool.annotations.open_world_hint);
         assert!(
@@ -329,6 +328,11 @@ fn new_tools_have_expected_safety_annotations_and_capability_filtering() {
             "{name} must be marked destructive"
         );
     }
+
+    let bisect_run = find_tool("ord_bisect_run").expect("ord_bisect_run present");
+    assert!(!bisect_run.annotations.read_only_hint);
+    assert!(bisect_run.annotations.destructive_hint);
+    assert!(bisect_run.annotations.open_world_hint);
 
     for name in [
         "ord_bisect_start",
@@ -348,27 +352,30 @@ fn new_tools_have_expected_safety_annotations_and_capability_filtering() {
     let ro_policy = CapabilityPolicy {
         read_only: true,
         local_only: false,
+        ..CapabilityPolicy::default()
     };
     let local_policy = CapabilityPolicy {
         read_only: false,
         local_only: true,
+        ..CapabilityPolicy::default()
     };
     let both_policy = CapabilityPolicy {
         read_only: true,
         local_only: true,
+        ..CapabilityPolicy::default()
     };
 
     for tool in &all {
         assert_eq!(
-            ro_policy.allows(&tool.annotations),
+            ro_policy.allows(&tool.name, &tool.annotations),
             tool.annotations.read_only_hint
         );
         assert_eq!(
-            local_policy.allows(&tool.annotations),
+            local_policy.allows(&tool.name, &tool.annotations),
             !tool.annotations.open_world_hint
         );
         assert_eq!(
-            both_policy.allows(&tool.annotations),
+            both_policy.allows(&tool.name, &tool.annotations),
             tool.annotations.read_only_hint && !tool.annotations.open_world_hint
         );
     }
@@ -379,4 +386,48 @@ fn new_tools_have_expected_safety_annotations_and_capability_filtering() {
         .expect("ord_push blocked in combined mode");
     assert!(reason.contains("ord_push"));
     assert!(reason.contains("--read-only --local-only"));
+}
+
+#[test]
+fn context_builds_expected_cli_args() {
+    let args = build_ord_args(
+        "ord_context",
+        Some(&json!({
+            "max_bytes": 4096,
+            "log_limit": 5,
+            "sections": ["status", "diffstat"],
+            "profile": "strict",
+            "paths": ["crates/a", "crates/b"]
+        })),
+    )
+    .unwrap();
+    assert_eq!(
+        args,
+        vec![
+            "context",
+            "--max-bytes",
+            "4096",
+            "--log-limit",
+            "5",
+            "--section",
+            "status",
+            "--section",
+            "diffstat",
+            "--profile",
+            "strict",
+            "--path",
+            "crates/a",
+            "--path",
+            "crates/b",
+        ]
+    );
+
+    for bad_paths in [json!("crates/a"), json!([123]), json!([""])] {
+        let err = build_ord_args("ord_context", Some(&json!({ "paths": bad_paths })))
+            .expect_err("invalid paths must be rejected");
+        assert!(
+            matches!(err, ToolArgsError::InvalidParams(_)),
+            "expected InvalidParams for {bad_paths}, got {err:?}"
+        );
+    }
 }

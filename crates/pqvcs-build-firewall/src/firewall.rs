@@ -15,17 +15,17 @@ use crate::metadata::{
     parse_metadata, Metadata, NodeDep, Package, PackageDep, KIND_BUILD, KIND_NORMAL,
 };
 use crate::qualification::qualify_locked_graph_with_metadata;
-use crate::regular_file;
 use crate::toml_input::{
     inline_value, strip_comment as strip_toml_comment, unquote_key, unquote_string,
 };
-use crate::{FirewallError, QualificationReport};
+use crate::{regular_file, FirewallError, QualificationReport};
 const TRUST_CRATES: [&str; 3] = ["pqvcs-kernel", "pqvcs-keystore", "pqvcs-sign"];
-const DEV_ONLY_SUPPORT_CRATES: [&str; 6] = [
+const DEV_ONLY_SUPPORT_CRATES: [&str; 7] = [
     "pqvcs-kernel-test-support",
     "pqvcs-wire-test-support",
     "pqvcs-cli-test-support",
     "pqvcs-sign-test-support",
+    "pqvcs-server-foundation-test-support",
     "pqvcs-server-sim-test-support",
     "pqvcs-hosted-store-test-support",
 ];

@@ -83,3 +83,55 @@ export class LogFileTreeItem extends vscode.TreeItem {
     };
   }
 }
+
+export function inferChangeKindFromDecorations(
+  changeKind: string | undefined,
+  decorations?: { strikeThrough?: boolean; tooltip?: string }
+): string | undefined {
+  if (changeKind) {
+    return changeKind;
+  }
+  if (decorations?.strikeThrough) {
+    return "deleted";
+  }
+  if (
+    typeof decorations?.tooltip === "string" &&
+    decorations.tooltip.startsWith("added:")
+  ) {
+    return "added";
+  }
+  return undefined;
+}
+
+export function buildOpenDiffSpec(
+  revScheme: string,
+  absPath: string,
+  relPath: string,
+  repoRoot: string | undefined,
+  changeKind: string | undefined
+): { baseUri: vscode.Uri; workingUri: vscode.Uri; title: string } {
+  const isAdded = changeKind === "added";
+  const isDeleted = changeKind === "deleted";
+  const emptyQuery = repoRoot
+    ? `empty=1&repo=${encodeURIComponent(repoRoot)}`
+    : "empty=1";
+  const revQuery = repoRoot
+    ? `rev=@-&repo=${encodeURIComponent(repoRoot)}`
+    : "rev=@-";
+  const baseUri = vscode.Uri.from({
+    scheme: revScheme,
+    path: `/${relPath}`,
+    query: isAdded ? emptyQuery : revQuery,
+  });
+  const workingUri = isDeleted
+    ? vscode.Uri.from({
+        scheme: revScheme,
+        path: `/${relPath}`,
+        query: emptyQuery,
+      })
+    : vscode.Uri.file(absPath);
+  const title = isDeleted
+    ? `${relPath} (@- ↔ Deleted)`
+    : `${relPath} (@- ↔ Working Copy)`;
+  return { baseUri, workingUri, title };
+}

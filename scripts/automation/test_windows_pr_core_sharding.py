@@ -113,7 +113,12 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         self.assertNotIn("Build Windows PR core E5 nextest archive", build_body)
         self.assertNotIn("windows-pr-core-e5-archive", build_body)
         self.assertNotIn("windows-pr-core-e5-test-adapter", build_body)
-        self.assertNotIn("target/debug/pqvcs-e5-test-adapter.exe", build_body)
+        self.assertNotIn("pqvcs-e5-test-adapter.exe", build_body)
+        self.assertIn(
+            "      - name: Upload Windows ord binary\n"
+            "        if: needs.scope.outputs.ord_tui == 'true' || needs.scope.outputs.vscode_extension == 'true'\n",
+            build_body,
+        )
         self.assertNotIn("- name: Save target cache", build_body)
 
         shard_body = _job_body(workflow_text, "windows_pr_core_shard")
@@ -174,8 +179,10 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
             '} elseif ($CiShard -ne 0 -and $CiLane -eq "" -and -not $CiPrCore -and -not $isDeferred8WayArchiveShard -and -not $hasPrecomputedFirewallGraph) {',
             text,
         )
+        self.assertIn('$prCoreTargetArgs = @("--tests")', text)
+        self.assertNotIn('$prCoreTargetArgs = @("--lib", "--tests")', text)
         self.assertIn(
-            'Invoke-NextestArchive "cargo nextest archive (Windows PR core crates)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $prCorePackages + $prCoreTargetArgs + $featureArgs)',
+            'Invoke-NextestArchive "cargo nextest archive (Windows PR core crates)" (@("--archive-file", $ArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + $prCorePackages + $prCoreTargetArgs + $featureArgs)',
             text,
         )
         self.assertIn(
@@ -192,7 +199,7 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         )
         self.assertIn('} elseif ($CiLane -eq "E5") {', text)
         self.assertIn(
-            'Invoke-NextestArchive "cargo nextest archive (Windows E5)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $e5Packages + @("--lib", "--tests") + $featureArgs)',
+            'Invoke-NextestArchive "cargo nextest archive (Windows E5)" (@("--archive-file", $ArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + $e5Packages + @("--tests") + $featureArgs)',
             text,
         )
         e5_archive_match = re.search(
@@ -499,14 +506,18 @@ class WindowsPrCoreShardingTest(unittest.TestCase):
         self.assertEqual(len(invocations), 2, invocations)
         self.assertEqual(invocations[0][:2], ["nextest", "archive"])
         self.assertIn("--zstd-level", invocations[0])
-        self.assertEqual(invocations[0][invocations[0].index("--zstd-level") + 1], "6")
-        self.assertIn("--lib", invocations[0])
+        self.assertEqual(invocations[0][invocations[0].index("--zstd-level") + 1], "1")
+        self.assertNotIn("--lib", invocations[0])
+        self.assertNotIn("--bin", invocations[0])
         self.assertIn("--tests", invocations[0])
-        self.assertIn("ord", invocations[0])
+        self.assertNotIn("ord", invocations[0])
         self.assertIn("pqvcs-kernel-store", invocations[0])
         self.assertIn("pqvcs-sign", invocations[0])
         self.assertNotIn("pqvcs-hosted-service", invocations[0])
         self.assertEqual(invocations[1][:2], ["nextest", "list"])
+        self.assertIn("--tests", invocations[1])
+        self.assertNotIn("--lib", invocations[1])
+        self.assertNotIn("--bin", invocations[1])
         self.assertIn("pqvcs-kernel-store", invocations[1])
         self.assertIn("not test(/prop_/)", invocations[1])
 

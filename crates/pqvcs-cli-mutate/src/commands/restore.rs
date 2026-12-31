@@ -17,7 +17,7 @@ pub(crate) use pqvcs_cli_engine::commands::restore_paths::{
     apply_restore_paths, resolve_restore_path, resolve_restore_paths, RestoreResolver,
 };
 
-use super::editor::resolve_editor_for_repo;
+use super::editor::resolve_interactive_editor_for_repo;
 use super::file_diff::hunk_select::{
     build_candidates, materialize_remaining_tree, materialize_selected_tree, prompt_select_hunks,
     HunkSelection, SelectedFile,
@@ -160,7 +160,13 @@ fn restore_with_terminal_and_input(
             if candidates.is_empty() {
                 return write_stdout(ctx, "no changes to restore\n");
             }
-            let editor = resolve_editor_for_repo(&repo);
+            let editor = resolve_interactive_editor_for_repo(
+                &repo,
+                ctx,
+                is_terminal,
+                "ord restore -p/--patch",
+                "omit '-p'/'--patch' or pass explicit file paths to restore non-interactively",
+            );
             (candidates, current.tree, source_label, editor)
         };
         // `repo` and its read lock are dropped before interactive hunk prompting.

@@ -25,16 +25,21 @@ Usage:
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+import contextlib
 from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_JOBS = min(8, os.cpu_count() or 4)
+_ISOLATED_CARGO_HOME_ENTRIES = ("registry", "git", "config.toml", "config")
 
 
 @dataclass(frozen=True)
@@ -281,10 +286,58 @@ def extract_workspace_members_from_metadata(metadata: dict[str, object]) -> list
     return sorted(set(names))
 
 
-def _run_cargo(repo_root: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+def _inherited_cargo_home() -> Path:
+    raw = os.environ.get("CARGO_HOME", "").strip()
+    if raw:
+        return Path(raw).expanduser().resolve()
+    return (Path.home() / ".cargo").resolve()
+
+
+@contextlib.contextmanager
+def _isolated_offline_cargo_home() -> Iterator[Path | None]:
+    """Create a temporary CARGO_HOME symlinking read-only cache entries for offline cargo tree.
+
+    Cargo creates `.package-cache` and `.global-cache` inside the temporary directory so
+    concurrent offline `cargo tree` processes never contend on `$CARGO_HOME/.package-cache`.
+    Falls back to the inherited `CARGO_HOME` (`None`) when the source directory is absent or
+    symlink creation fails with `OSError` on restricted platforms.
+    """
+    source_home = _inherited_cargo_home()
+    if not source_home.is_dir():
+        yield None
+        return
+    temp_dir: Path | None = None
+    try:
+        temp_dir = Path(tempfile.mkdtemp(prefix="ord-cargo-tree-home-"))
+        for entry in _ISOLATED_CARGO_HOME_ENTRIES:
+            src = source_home / entry
+            if src.exists():
+                (temp_dir / entry).symlink_to(src, target_is_directory=src.is_dir())
+    except OSError:
+        if temp_dir is not None:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+        yield None
+        return
+    try:
+        yield temp_dir
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+def _run_cargo(
+    repo_root: Path,
+    args: list[str],
+    *,
+    cargo_home: Path | None = None,
+) -> subprocess.CompletedProcess[str]:
+    env: dict[str, str] | None = None
+    if cargo_home is not None:
+        env = os.environ.copy()
+        env["CARGO_HOME"] = str(cargo_home)
     return subprocess.run(
         ["cargo", *args],
         cwd=repo_root,
+        env=env,
         text=True,
         capture_output=True,
         check=False,
@@ -330,7 +383,11 @@ def resolve_tree_features(
         "{p}\t{f}",
         *selection_args,
     ]
-    proc = _run_cargo(repo_root, cmd)
+    if offline:
+        with _isolated_offline_cargo_home() as isolated_cargo_home:
+            proc = _run_cargo(repo_root, cmd, cargo_home=isolated_cargo_home)
+    else:
+        proc = _run_cargo(repo_root, cmd)
     if proc.returncode != 0:
         raise RuntimeError(
             f"cargo {' '.join(cmd)} failed (exit {proc.returncode}): {proc.stderr.strip()}"

@@ -4,11 +4,11 @@
 //! porcelain, using the signed View, immutable Trees and working bytes as inputs.
 
 mod state_codec;
+mod status;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
-use std::path::Path;
 
 use pqvcs_cli::git::objects::{parse_tree, tree_body, GitTreeEntry, LooseWriter};
 use pqvcs_cli::keys::device_signer;
@@ -31,12 +31,13 @@ use pqvcs_keystore::KeyStore;
 use proptest::prelude::*;
 
 use pqvcs_cli_test_support::git::{
-    cat_file_batch, git_ok, ok_ord_in_process, read_loose_objects_in_process,
+    cat_file_batch, git_ok, git_version, ok_ord_in_process, read_loose_objects_in_process,
     read_refs_in_process_or_git, sync_records,
 };
 use pqvcs_cli_test_support::{self as common, load, OrdHarness};
 
 use self::state_codec::ExportTemplates;
+use self::status::{check_index_in_process, check_status};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 const MAIN: &str = "refs/heads/main";
@@ -520,103 +521,6 @@ fn check_head(
     head
 }
 
-fn working_files(root: &Path, prefix: &str, files: &mut BTreeMap<String, GitId>) {
-    for entry in fs::read_dir(root).unwrap() {
-        let entry = entry.unwrap();
-        let name = entry.file_name();
-        let name = name.to_str().unwrap();
-        if prefix.is_empty() && matches!(name, ".git" | ".ord") {
-            continue;
-        }
-        let path = format!("{prefix}{name}");
-        if entry.file_type().unwrap().is_dir() {
-            working_files(&entry.path(), &format!("{path}/"), files);
-        } else {
-            let id = clean(&path, &fs::read(entry.path()).unwrap());
-            files.insert(path, id);
-        }
-    }
-}
-
-fn status_porcelain(ord: &OrdHarness) -> Vec<u8> {
-    git_ok(
-        ord,
-        &[
-            "--no-optional-locks",
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--untracked-files=all",
-            "--no-renames",
-        ],
-    )
-}
-
-/// Git can report a changed raw size without rehashing, even on `--refresh`.
-/// Invalidate just the stat data of the verified, ordinary stage-zero entry.
-fn refresh_story_stat(ord: &OrdHarness, mode: u32, blob: &GitId) {
-    let id = git_hex(blob);
-    let entry = git_ok(ord, &["ls-files", "-v", "--stage", "--", STORY]);
-    assert_eq!(
-        std::str::from_utf8(&entry).unwrap().trim_end(),
-        format!("H {mode:06o} {id} 0\t{STORY}"),
-        "story index entry disagrees with HEAD",
-    );
-    git_ok(
-        ord,
-        &[
-            "update-index",
-            "--cacheinfo",
-            &format!("{mode:06o},{id},{STORY}"),
-        ],
-    );
-    git_ok(ord, &["update-index", "-q", "--refresh"]);
-}
-
-fn check_status(ord: &OrdHarness, parent: Option<&Verified>) {
-    let empty = GitEntries::new();
-    let tracked = parent.map_or(&empty, |commit| &commit.leaves);
-    let mut working = BTreeMap::new();
-    working_files(&ord.work(), "", &mut working);
-    let clean_story = tracked
-        .get(STORY)
-        .filter(|(_, blob)| working.get(STORY) == Some(blob));
-    let mut expected = Vec::new();
-    for (path, (_, blob)) in tracked {
-        match working.remove(path) {
-            None => expected.push(format!(" D {path}")),
-            Some(id) if id != *blob => expected.push(format!(" M {path}")),
-            Some(_) => {}
-        }
-    }
-    for path in working.keys() {
-        if !path.ends_with(".ignored") && !path.ends_with(".local") {
-            expected.push(format!("?? {path}"));
-        }
-    }
-    let mut output = status_porcelain(ord);
-    let modified_story = format!(" M {STORY}");
-    if let Some((mode, blob)) = clean_story.filter(|_| {
-        output
-            .split(|byte| *byte == 0)
-            .any(|row| row == modified_story.as_bytes())
-    }) {
-        refresh_story_stat(ord, *mode, blob);
-        output = status_porcelain(ord);
-    }
-    expected.sort_unstable();
-    let mut actual: Vec<_> = std::str::from_utf8(&output)
-        .unwrap()
-        .split_terminator('\0')
-        .collect();
-    actual.sort_unstable();
-    assert_eq!(
-        actual,
-        expected.iter().map(String::as_str).collect::<Vec<_>>(),
-        "Git porcelain disagrees with the working bytes",
-    );
-}
-
 fn object_catalog(ord: &OrdHarness) -> (HashSet<GitId>, Vec<String>) {
     let catalog = git_ok(
         ord,
@@ -679,21 +583,33 @@ impl<'a> Oracle<'a> {
 
     fn check_fsck(&self) {
         // These repositories never get a commit-graph or multi-pack index, so
-        // skip the two verify processes fsck would start for them.
-        git_ok(
-            self.ord,
-            &[
-                "-c",
-                "core.commitGraph=false",
-                "-c",
-                "core.multiPackIndex=false",
-                "fsck",
-                "--strict",
-            ],
-        );
+        // skip the two verify processes fsck would start for them. On Git
+        // 2.47+, also pass `--no-references` so fsck does not spawn a separate
+        // `git refs verify --strict` child; `actual_refs` and `check_head`
+        // already verify every ref and `HEAD`.
+        let mut args = vec![
+            "-c",
+            "core.commitGraph=false",
+            "-c",
+            "core.multiPackIndex=false",
+            "fsck",
+            "--strict",
+        ];
+        if git_version() >= (2, 47) {
+            args.push("--no-references");
+        }
+        git_ok(self.ord, &args);
     }
 
     fn check(&mut self, step: &str) -> Option<ObjectId> {
+        self.check_with_status(step, true)
+    }
+
+    fn check_in_process_status(&mut self, step: &str) -> Option<ObjectId> {
+        self.check_with_status(step, false)
+    }
+
+    fn check_with_status(&mut self, step: &str, full_status: bool) -> Option<ObjectId> {
         let repo = Repo::open(&self.ord.work(), LockMode::Read).unwrap();
         let (index, _) = OpIndex::open_read_only(&repo).unwrap();
         let view: View = load(&repo, index.current_view().unwrap());
@@ -804,7 +720,11 @@ impl<'a> Oracle<'a> {
                 .map(|(name, id)| (name.into_bytes(), id))
                 .collect::<Vec<_>>(),
         );
-        check_status(self.ord, parent);
+        if full_status {
+            check_status(self.ord, parent);
+        } else {
+            check_index_in_process(self.ord, parent);
+        }
         first.cloned()
     }
 }
@@ -919,7 +839,7 @@ fn run_case_from_synced(seed: u64, ord: OrdHarness, state: OracleState) {
 
     fs::write(ord.work().join(STORY), format!("first {seed:x}\r\n")).unwrap();
     ok_ord_in_process(&ord, &["save", "-m", "first"]);
-    let anchor = oracle.check("first save").unwrap();
+    let anchor = oracle.check_in_process_status("first save").unwrap();
 
     let mut story_in_parent = true;
     let order = ORDERS[usize::try_from(seed % 6).unwrap()];
@@ -945,7 +865,12 @@ fn run_case_from_synced(seed: u64, ord: OrdHarness, state: OracleState) {
                 ok_ord_in_process(&ord, &["status"]);
             }
         }
-        oracle.check(&format!("seed {seed:#018x}, step {position}: {step:?}"));
+        let label = format!("seed {seed:#018x}, step {position}: {step:?}");
+        if position.checked_add(1) == Some(order.len()) {
+            oracle.check(&label);
+        } else {
+            oracle.check_in_process_status(&label);
+        }
     }
     oracle.check_fsck();
 }
@@ -973,16 +898,16 @@ fn run_case_with_setup(
 fn crlf_only_edit_after_save_and_restore_is_clean() {
     let seed: u64 = 8_475_185_118_070_501_896;
     let seeded = seed.rotate_right(8).is_multiple_of(4);
-    let ord = OrdHarness::new("git-export");
+    let ord = OrdHarness::shared("git-export");
     let (protected, observed) = setup(&ord, seeded, false);
     run_case_with_setup(seed, ord, seeded, protected, observed);
 }
 
 /// Dedicated end-to-end check for exporting a >1 MiB chunked `FileManifest`
-/// entry alongside `git fsck --strict`, kept out of the 8 property shards.
+/// entry alongside `git fsck --strict`, kept out of the 16 property shards.
 #[test]
 fn chunked_file_manifest_exports_cleanly() {
-    let ord = OrdHarness::new("git-export-chunked");
+    let ord = OrdHarness::shared("git-export-chunked");
     let (protected, observed) = setup(&ord, true, true);
     assert!(observed.is_some());
     let mut oracle = Oracle::new(&ord, true, protected, observed);
@@ -994,7 +919,7 @@ fn chunked_file_manifest_exports_cleanly() {
     oracle.check_fsck();
 }
 
-const EXPORT_SHARD_SEEDS: [u64; 8] = [
+const EXPORT_SHARD_SEEDS: [u64; 16] = [
     0xbf38_126d_e450_97ca,
     0x45c9_fea0_8361_d27b,
     0x81e4_5a30_69cf_0b28,
@@ -1003,6 +928,14 @@ const EXPORT_SHARD_SEEDS: [u64; 8] = [
     0xd3a6_08f1_942e_75c1,
     0x59b2_e74c_018d_f63a,
     0x1e84_c35b_7a90_42ed,
+    0xa4d7_29c0_5e1b_863f,
+    0x63f0_b18e_d249_a0c5,
+    0xc825_74a9_3f60_1de2,
+    0x3b61_9d04_e8a7_c519,
+    0x90e3_6c57_1b42_f8a4,
+    0x5218_af3d_76c9_04eb,
+    0xe74c_3091_a528_6bd3,
+    0x0d9a_85e6_4c73_21f8,
 ];
 
 fn exported_history_is_what_git_expects_shard(shard: usize) {
@@ -1036,7 +969,7 @@ fn exported_history_is_what_git_expects_shard(shard: usize) {
 
 // Feature: m3-colocated-git, Property 7: Exported history is what Git expects
 //
-// 100 cases across 8 shards, sharing one Device_Key per shard and run in parallel.
+// 100 cases across 16 shards, sharing one Device_Key per shard and run in parallel.
 macro_rules! export_shard_test {
     ($name:ident, $shard:literal) => {
         #[test]
@@ -1054,3 +987,11 @@ export_shard_test!(exported_history_is_what_git_expects_shard_4, 4);
 export_shard_test!(exported_history_is_what_git_expects_shard_5, 5);
 export_shard_test!(exported_history_is_what_git_expects_shard_6, 6);
 export_shard_test!(exported_history_is_what_git_expects_shard_7, 7);
+export_shard_test!(exported_history_is_what_git_expects_shard_8, 8);
+export_shard_test!(exported_history_is_what_git_expects_shard_9, 9);
+export_shard_test!(exported_history_is_what_git_expects_shard_10, 10);
+export_shard_test!(exported_history_is_what_git_expects_shard_11, 11);
+export_shard_test!(exported_history_is_what_git_expects_shard_12, 12);
+export_shard_test!(exported_history_is_what_git_expects_shard_13, 13);
+export_shard_test!(exported_history_is_what_git_expects_shard_14, 14);
+export_shard_test!(exported_history_is_what_git_expects_shard_15, 15);

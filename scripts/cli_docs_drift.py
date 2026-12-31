@@ -748,7 +748,7 @@ _USER_GUIDE_REL_PATHS: frozenset[str] = frozenset({
     "docs/m2/README.md", "docs/m3/README.md", "docs/guides/agent-workflows.md",
     "docs/guides/integration-and-conflicts.md", "docs/guides/proofs-and-hosted.md",
 })
-_EXTRA_CLI_DOC_REL_PATHS: frozenset[str] = frozenset({"AGENTS.md", "deploy/appliance/README.md"})
+_EXTRA_CLI_DOC_REL_PATHS: frozenset[str] = frozenset({"AGENTS.md", "deploy/appliance/README.md", "deploy/helm/ordinality-appliance/README.md", "editors/vscode/README.md", "editors/neovim/README.md"})
 _FULL_SCOPE_SCRIPTS: frozenset[str] = frozenset({
     "scripts/check-cli-docs-coverage.py", "scripts/check_cli_docs_coverage.py",
     "scripts/cli_docs_parity.py", "scripts/cli_docs_drift.py", "scripts/cli_docs_guide_checks.py",

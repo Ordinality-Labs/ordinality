@@ -173,7 +173,7 @@ fn select_tools(
         }
         if selected.is_empty() {
             return Err(CliError::Integrate(
-                "no enabled formatter tools configured; set fix.tool.<name>.command and fix.tool.<name>.patterns with 'ord config set'".to_owned(),
+                "no enabled formatter tools configured; set fix.tool.<name>.command and fix.tool.<name>.patterns with 'ord config set <key> <value>'".to_owned(),
             ));
         }
         return Ok(selected);
@@ -190,7 +190,7 @@ fn select_tools(
         }
         let Some(tool) = by_name.remove(name) else {
             return Err(CliError::Integrate(format!(
-                "unknown formatter tool '{name}'; configure fix.tool.{name}.command and fix.tool.{name}.patterns with 'ord config set'"
+                "unknown formatter tool '{name}'; configure fix.tool.{name}.command and fix.tool.{name}.patterns with 'ord config set <key> <value>'"
             )));
         };
         if !tool.enabled {

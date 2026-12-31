@@ -19,7 +19,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::dry_run::{render_dry_run_preview, run_dry_run};
-use super::editor::resolve_editor_for_repo;
+use super::editor::resolve_interactive_editor_for_repo;
 use super::file_diff::hunk_select::{
     build_candidates, materialize_remaining_tree, materialize_selected_tree, prompt_select_hunks,
     HunkSelection,
@@ -39,7 +39,7 @@ use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::load_view;
-use crate::json::{self, Json};
+use crate::json;
 use crate::ops::{OpIndex, PendingOp};
 use crate::repo::{LockMode, Repo};
 use crate::wc::checkout::{self, CheckoutTx};
@@ -208,34 +208,8 @@ pub fn stash_push_with_terminal_and_input_for_test<R: BufRead>(
     push_with_terminal_and_input(args, ctx, is_terminal, input)
 }
 
-/// Replays active stashes from the signed operation log, returned newest-first
-/// (index 0 = most recently pushed active stash).
-pub(crate) fn active_stashes(idx: &OpIndex) -> Vec<ActiveStash> {
-    let mut stack: Vec<ActiveStash> = Vec::new();
-    for op in idx.ops() {
-        if op.undone {
-            continue;
-        }
-        match op.op_type {
-            op_type::STASH_PUSH => {
-                if let Some(stashed_rev) = op.created.first() {
-                    stack.push(ActiveStash {
-                        op_id: op.op_id.clone(),
-                        revision: stashed_rev.clone(),
-                    });
-                }
-            }
-            op_type::STASH_POP | op_type::STASH_DROP => {
-                if let Some(target_op) = &op.second_input {
-                    stack.retain(|entry| &entry.op_id != target_op);
-                }
-            }
-            _ => {}
-        }
-    }
-    stack.reverse();
-    stack
-}
+mod state;
+pub(crate) use state::active_stashes;
 
 fn push(args: &StashPushArgs, ctx: &RunContext) -> Result<(), CliError> {
     let stdin = io::stdin();
@@ -275,23 +249,15 @@ fn push_with_terminal_and_input(
             }
             let paths = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
             let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
-            let simulated_view = if idx.current_view().is_some() {
-                let scan = crate::wc::scan::scan_revision_with_store(&repo, &idx, &[], &overlay)?;
-                scan.changed.map(|(view, _)| view)
+            let view_id = idx.current_view().ok_or(KernelError::InvalidParams(
+                "stash requires the init operation first",
+            ))?;
+            let view = if let Some((v, _)) =
+                crate::wc::scan::scan_revision_with_store(&repo, &idx, &[], &overlay)?.changed
+            {
+                v
             } else {
-                None
-            };
-            let view = match simulated_view {
-                Some(v) => v,
-                None => {
-                    let view_id = idx
-                        .current_view()
-                        .cloned()
-                        .ok_or(KernelError::InvalidParams(
-                            "stash requires the init operation first",
-                        ))?;
-                    load_view(&overlay, &view_id)?
-                }
+                load_view(&overlay, view_id)?
             };
             let current = load_change(&overlay, repo.workspace_working_copy(&view)?)?;
             let empty_tree = ObjectId::of_encoded(repo.config().hash, &Tree::empty().encode()?);
@@ -309,7 +275,13 @@ fn push_with_terminal_and_input(
             if candidates.is_empty() {
                 return Err(CliError::Stash("no local changes to stash".to_owned()));
             }
-            let editor = resolve_editor_for_repo(&repo);
+            let editor = resolve_interactive_editor_for_repo(
+                &repo,
+                ctx,
+                is_terminal,
+                "ord stash push -p/--patch",
+                "omit '-p'/'--patch' or pass explicit file paths to stash non-interactively",
+            );
             (candidates, current.tree, editor)
         };
         // `repo` and its read lock are dropped before interactive hunk prompting.
@@ -474,25 +446,25 @@ fn push_with_terminal_and_input(
     let op = tx_res.op;
 
     if ctx.is_json() {
-        let mut fields = vec![
-            ("op_id", Json::text(op.render())),
-            ("revision", Json::text(stashed_rev.render())),
-            ("change_id", Json::text(stashed_change.id.render())),
-            ("dry_run", Json::Bool(false)),
-        ];
-        if let Some(name) = args.name.as_deref() {
-            fields.push(("name", Json::text(escape(name.as_bytes()))));
-        }
-        if let Some(msg) = args.message.as_deref() {
-            fields.push(("message", Json::text(escape(msg.as_bytes()))));
-        }
-        let body = json::success("stash push", Json::Object(fields));
-        return write_stdout(ctx, &body)
-            .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
-            .map_err(|source| CliError::RecordedThenFailed {
-                op: id_prefix(&op),
-                source: Box::new(source),
+        return json::print_success_stream(ctx, "stash push", |w| {
+            w.object(|o| {
+                o.field_str("op_id", &op.render());
+                o.field_str("revision", &stashed_rev.render());
+                o.field_str("change_id", &stashed_change.id.render());
+                o.field_bool("dry_run", false);
+                if let Some(name) = args.name.as_deref() {
+                    o.field_str("name", &escape(name.as_bytes()));
+                }
+                if let Some(msg) = args.message.as_deref() {
+                    o.field_str("message", &escape(msg.as_bytes()));
+                }
             });
+        })
+        .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
+        .map_err(|source| CliError::RecordedThenFailed {
+            op: id_prefix(&op),
+            source: Box::new(source),
+        });
     }
 
     let style = ctx.presentation().style();
@@ -589,15 +561,17 @@ fn push_dry_run(args: &StashPushArgs, ctx: &RunContext) -> Result<(), CliError> 
         let (_stashed_tree, new_wc_tree, _dirty_stats) =
             plan_push_trees(state.repo, state.overlay, &current, &parent_tree, &paths)?;
         if ctx.is_json() {
-            let mut fields = vec![("dry_run", Json::Bool(true))];
-            if let Some(name) = args.name.as_deref() {
-                fields.push(("name", Json::text(escape(name.as_bytes()))));
-            }
-            if let Some(msg) = args.message.as_deref() {
-                fields.push(("message", Json::text(escape(msg.as_bytes()))));
-            }
-            let body = json::success("stash push", Json::Object(fields));
-            return write_stdout(ctx, &body);
+            return json::print_success_stream(ctx, "stash push", |w| {
+                w.object(|o| {
+                    o.field_bool("dry_run", true);
+                    if let Some(name) = args.name.as_deref() {
+                        o.field_str("name", &escape(name.as_bytes()));
+                    }
+                    if let Some(msg) = args.message.as_deref() {
+                        o.field_str("message", &escape(msg.as_bytes()));
+                    }
+                });
+            });
         }
         let header = match args.name.as_deref() {
             Some(name) => format!(
@@ -775,27 +749,26 @@ pub(crate) fn apply_or_pop(
         } else {
             "stash apply"
         };
-        let conflict_items = plan
-            .conflicts
-            .iter()
-            .map(|p| Json::text(escape(p)))
-            .collect();
-        let mut fields = vec![
-            ("label", Json::text(plan.resolved.display_label())),
-            ("dry_run", Json::Bool(false)),
-            ("dropped", Json::Bool(should_drop)),
-            ("conflicts", Json::Array(conflict_items)),
-        ];
-        if let Some(name) = plan.resolved.name() {
-            fields.push(("name", Json::text(escape(name.as_bytes()))));
-        }
-        let body = json::success(cmd, Json::Object(fields));
-        return write_stdout(ctx, &body)
-            .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
-            .map_err(|source| CliError::RecordedThenFailed {
-                op: id_prefix(&op),
-                source: Box::new(source),
+        return json::print_success_stream(ctx, cmd, |w| {
+            w.object(|o| {
+                o.field_str("label", &plan.resolved.display_label());
+                o.field_bool("dry_run", false);
+                o.field_bool("dropped", should_drop);
+                o.field_array("conflicts", |a| {
+                    for p in &plan.conflicts {
+                        a.str(&escape(p));
+                    }
+                });
+                if let Some(name) = plan.resolved.name() {
+                    o.field_str("name", &escape(name.as_bytes()));
+                }
             });
+        })
+        .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
+        .map_err(|source| CliError::RecordedThenFailed {
+            op: id_prefix(&op),
+            source: Box::new(source),
+        });
     }
 
     let out = format::format_apply_or_pop(
@@ -835,25 +808,21 @@ fn apply_or_pop_dry_run(
             } else {
                 "stash apply"
             };
-            let conflict_items = plan
-                .conflicts
-                .iter()
-                .map(|p| Json::text(escape(p)))
-                .collect();
-            let mut fields = vec![
-                ("label", Json::text(plan.resolved.display_label())),
-                ("dry_run", Json::Bool(true)),
-                (
-                    "would_drop",
-                    Json::Bool(drop_after && plan.conflicts.is_empty()),
-                ),
-                ("conflicts", Json::Array(conflict_items)),
-            ];
-            if let Some(name) = plan.resolved.name() {
-                fields.push(("name", Json::text(escape(name.as_bytes()))));
-            }
-            let body = json::success(cmd, Json::Object(fields));
-            return write_stdout(ctx, &body);
+            return json::print_success_stream(ctx, cmd, |w| {
+                w.object(|o| {
+                    o.field_str("label", &plan.resolved.display_label());
+                    o.field_bool("dry_run", true);
+                    o.field_bool("would_drop", drop_after && plan.conflicts.is_empty());
+                    o.field_array("conflicts", |a| {
+                        for p in &plan.conflicts {
+                            a.str(&escape(p));
+                        }
+                    });
+                    if let Some(name) = plan.resolved.name() {
+                        o.field_str("name", &escape(name.as_bytes()));
+                    }
+                });
+            });
         }
         let mut header = format!("would {verb} {}", plan.resolved.display_label());
         if !plan.resolved.message().is_empty() {

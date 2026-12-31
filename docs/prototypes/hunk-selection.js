@@ -76,6 +76,14 @@
     if (global.OrdHunkPatchEngine && typeof global.OrdHunkPatchEngine.tryRunPatchCommand === 'function') {
       return global.OrdHunkPatchEngine.tryRunPatchCommand(cleaned, ctx, updatePatchBarSummary);
     }
+    if (global.OrdWorkbenchLoader && /^ord\s+(?:save|split|squash)\b.*(?:-p|--patch)\b/.test(cleaned)) {
+      global.OrdWorkbenchLoader.loadChunk('hunk-patch-engine').then(function () {
+        if (global.OrdWorkingCopy && typeof global.OrdWorkingCopy.executeCommand === 'function') {
+          global.OrdWorkingCopy.executeCommand(cleaned);
+        }
+      });
+      return true;
+    }
     return false;
   }
 
@@ -468,6 +476,57 @@
     }
   }
 
+  function hydrateSsrDiffPane(diffContainer, entry, rev, ws, hooks) {
+    if (!diffContainer || !entry || !entry.hunks || !entry.hunks.length) return false;
+    if (diffContainer.dataset.ssrRev !== rev.id || diffContainer.dataset.ssrFile !== ws.selectedFile) return false;
+    var ssrBlocks = diffContainer.querySelectorAll('.hunk-block[data-hunk-id]');
+    if (ssrBlocks.length !== entry.hunks.length) return false;
+    delete diffContainer.dataset.ssrRev;
+    delete diffContainer.dataset.ssrFile;
+    entry.hunks.forEach(function (hunk, idx) {
+      var block = ssrBlocks[idx];
+      if (typeof hunk.selected !== 'boolean') hunk.selected = true;
+      var cb = block.querySelector('.hunk-select-checkbox');
+      if (cb) {
+        cb.checked = hunk.selected;
+        cb.addEventListener('change', function () {
+          hunk.selected = cb.checked;
+          updatePatchBarSummary(rev, ws.fileOrder);
+          hooks.announceStatus((hunk.selected ? 'Selected' : 'Deselected') + ' hunk ' + hunk.header + ' in ' + ws.selectedFile + '.');
+        });
+      }
+      var revertBtn = block.querySelector('[data-hunk-action="revert"]');
+      if (revertBtn) {
+        revertBtn.addEventListener('click', function () {
+          var isRestore = hunk.status === 'reverted';
+          hunk.status = isRestore ? 'modified' : 'reverted';
+          hunk.selected = isRestore;
+          hooks.onHunkToggle(entry, hunk, rev, ws, isRestore);
+        });
+      }
+    });
+    return true;
+  }
+
+  function bindLazyDoctorToggle() {
+    var doctorToggleBtn = document.getElementById('toggle-doctor-btn');
+    if (!doctorToggleBtn || !global.OrdWorkbenchLoader || global.OrdRepoDoctor) return;
+    if (global.OrdWorkbenchCoreHelpers && typeof global.OrdWorkbenchCoreHelpers.wireDoctorBootstrap === 'function') {
+      global.OrdWorkbenchCoreHelpers.wireDoctorBootstrap(doctorToggleBtn);
+      return;
+    }
+    doctorToggleBtn.addEventListener('click', function onLazyDoctorClick() {
+      if (global.OrdRepoDoctor) return;
+      doctorToggleBtn.removeEventListener('click', onLazyDoctorClick);
+      var tasks = [global.OrdWorkbenchLoader.loadChunk('workbench-controls-cmds')];
+      if (typeof global.OrdWorkbenchLoader.loadStyle === 'function') tasks.push(global.OrdWorkbenchLoader.loadStyle('pr-workbench'));
+      Promise.all(tasks).then(function () {
+        if (global.OrdRepoDoctor && typeof global.OrdRepoDoctor.open === 'function') global.OrdRepoDoctor.open();
+        else doctorToggleBtn.click();
+      });
+    });
+  }
+
   global.OrdHunkSelection = {
     collectSelectableHunks: collectSelectableHunks,
     createHunkSelectControl: createHunkSelectControl,
@@ -485,6 +544,8 @@
     appendGraphPreviewEdge: appendGraphPreviewEdge,
     formatGraphTooltip: formatGraphTooltip,
     tryRunHistoryCommand: tryRunHistoryCommand,
-    bindGraphActionButtons: bindGraphActionButtons
+    bindGraphActionButtons: bindGraphActionButtons,
+    hydrateSsrDiffPane: hydrateSsrDiffPane,
+    bindLazyDoctorToggle: bindLazyDoctorToggle
   };
 })(window);

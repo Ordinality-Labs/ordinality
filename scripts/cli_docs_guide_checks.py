@@ -398,6 +398,88 @@ def check_agent_readonly_lock_classification(
     return errors
 
 
+_RELEASE_ARCHIVE_PREFIX_RE = re.compile(
+    r"(?<![a-z0-9-])([a-z][a-z0-9-]*)-"
+    r"(?:\$\{?TAG\}?|\$\(\$env:TAG\)|\$Tag)-"
+    r"(?:\$\{?TARGET\}?|\$Target|(?:x86_64|aarch64)-[a-z0-9-]+|<target>)\.(?:tar\.gz|zip)"
+)
+
+
+def discover_sidecar_readmes(root: Path) -> tuple[Path, ...]:
+    """Return sorted `sidecars/*/README.md` paths under `root`."""
+    sidecars_dir = root / "sidecars"
+    if not sidecars_dir.is_dir():
+        return ()
+    return tuple(sorted(sidecars_dir.glob("*/README.md")))
+
+
+def extract_shipped_release_archive_prefixes(workflow_text: str) -> set[str]:
+    """Extract shipped cross-platform binary archive prefixes from a release workflow."""
+    prefixes: set[str] = set()
+    for line in workflow_text.splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        for match in _RELEASE_ARCHIVE_PREFIX_RE.finditer(line):
+            prefix = match.group(1)
+            if not prefix.endswith("-offline"):
+                prefixes.add(prefix)
+    return prefixes
+
+
+def check_sidecar_readme_links(
+    root: Path,
+    *,
+    readme: Path | None = None,
+    docs_readme: Path | None = None,
+    docs_index: Path | None = None,
+    sidecar_readmes: tuple[Path, ...] | None = None,
+) -> list[str]:
+    """Verify every `sidecars/*/README.md` is linked in README.md, docs/README.md, and docs/index.md."""
+    resolved_sidecars = discover_sidecar_readmes(root) if sidecar_readmes is None else sidecar_readmes
+    if not resolved_sidecars:
+        return []
+    errors: list[str] = []
+    targets: list[tuple[str, Path]] = []
+    if readme is not None and readme.is_file():
+        targets.append(("README.md", readme))
+    if docs_readme is not None and docs_readme.is_file():
+        targets.append(("docs/README.md", docs_readme))
+    if docs_index is not None and docs_index.is_file():
+        targets.append(("docs/index.md", docs_index))
+    for doc_label, doc_path in targets:
+        text = doc_path.read_text(encoding="utf-8")
+        for sidecar_readme in resolved_sidecars:
+            try:
+                rel = sidecar_readme.resolve().relative_to(root.resolve()).as_posix()
+            except ValueError:
+                rel = sidecar_readme.as_posix()
+            if rel not in text:
+                errors.append(f"Sidecar README `{rel}` is not linked from {doc_label}.")
+    return errors
+
+
+def check_release_archive_prefixes_in_readme(root: Path, *, readme: Path) -> list[str]:
+    """Verify shipped release archive prefixes from release workflows appear in README.md."""
+    if not readme.is_file():
+        return []
+    prefixes: set[str] = set()
+    for wf_rel in (".github/workflows/release.yml", ".github/workflows/preview-release.yml"):
+        wf_path = root / wf_rel
+        if wf_path.is_file():
+            prefixes.update(extract_shipped_release_archive_prefixes(wf_path.read_text(encoding="utf-8")))
+    if not prefixes:
+        return []
+    readme_text = readme.read_text(encoding="utf-8")
+    errors: list[str] = []
+    for prefix in sorted(prefixes):
+        expected = f"{prefix}-<tag>-<target>"
+        if expected not in readme_text:
+            errors.append(
+                f"README.md omits shipped release archive `{expected}` published by release workflows."
+            )
+    return errors
+
+
 _NEXT_H2_OR_HIGHER_RE = re.compile(r"^#{1,2}\s+", re.MULTILINE)
 _PREF_KEYS_HEADING_RE = re.compile(
     r"^###\s+Preference\s+keys\s+and\s+resolution\s+order\s*$",

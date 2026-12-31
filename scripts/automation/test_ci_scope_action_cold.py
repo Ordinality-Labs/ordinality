@@ -61,13 +61,13 @@ def _extract_map_failed_job_function(script_text: str) -> str:
 class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
     def test_action_cold_classification_matrix(self) -> None:
         non_cold_cases = (
-            ("crates/pqvcs-cli/src/main.rs", {"verify_proof_action": "true", "action_cold": "false"}),
+            ("crates/pqvcs-cli/src/main.rs", {"verify_proof_action": "true", "verify_provenance_action": "true", "action_cold": "false"}),
             ("crates/pqvcs-sign/src/main.rs", {"sign_action": "true", "action_cold": "false"}),
             ("actions/setup-ci-tools/action.yml", {"action_cold": "false"}),
             ("actions/restore-aws-lc-prefix/action.yml", {"action_cold": "false"}),
             ("actions/cargo-registry-cache/action.yml", {"action_cold": "false"}),
             ("actions/verify-proof/README.md", {"verify_proof_action": "false", "action_cold": "false"}),
-            ("actions/verify-provenance/README.md", {"automation": "true", "docs_static": "true", "verify_proof_action": "false", "action_cold": "false"}),
+            ("actions/verify-provenance/README.md", {"verify_provenance_action": "false", "verify_proof_action": "false", "action_cold": "false", "automation": "true", "docs_static": "true"}),
             ("examples/ci/verify-provenance.yml", {"automation": "true", "action_cold": "false"}),
             ("actions/sign/README.md", {"sign_action": "false", "action_cold": "false"}),
             ("README.md", {"action_cold": "false"}),
@@ -108,7 +108,7 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
                 self.assertEqual(out["action_cold"], "true", f"{path} should set action_cold=true")
                 if path.startswith("actions/verify-provenance/"):
                     self.assertEqual(out["automation"], "true", f"{path} should set automation=true")
-                    self.assertEqual(out["verify_proof_action"], "true", f"{path} should set verify_proof_action=true")
+                    self.assertEqual(out["verify_provenance_action"], "true", f"{path} should set verify_provenance_action=true")
 
         # Fail-closed on empty diff
         empty_out = self.run_classify_stdin("", mode="check", include_metadata=True)
@@ -128,6 +128,7 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
         )
         self.assertEqual(kernel_out["sign_action"], "true")
         self.assertEqual(kernel_out["verify_proof_action"], "true")
+        self.assertEqual(kernel_out["verify_provenance_action"], "true")
         self.assertEqual(kernel_out["action_cold"], "false")
 
         # Graph resolution failure (missing Cargo.toml while Rust file changed) fails closed -> action_cold=true
@@ -195,23 +196,27 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
         probe_script = (
             f"{func_body}\n"
             'mode="check"\n'
-            'force_action_cold=false; force_sign_action=false; force_verify_proof_action=false\n'
+            'force_action_cold=false; force_sign_action=false; force_verify_proof_action=false; force_verify_provenance_action=false\n'
             'map_failed_job_to_flags "$1"\n'
-            'printf "force_action_cold=%s\\nforce_sign_action=%s\\nforce_verify_proof_action=%s\\n" '
-            '"$force_action_cold" "$force_sign_action" "$force_verify_proof_action"\n'
+            'printf "force_action_cold=%s\\nforce_sign_action=%s\\nforce_verify_proof_action=%s\\nforce_verify_provenance_action=%s\\n" '
+            '"$force_action_cold" "$force_sign_action" "$force_verify_proof_action" "$force_verify_provenance_action"\n'
         )
         cases = (
-            ("linux_sign_action_cold", "true", "true", "false"),
-            ("check (linux sign action cold runner)", "true", "true", "false"),
-            ("linux_verify_proof_action_cold", "true", "false", "true"),
-            ("check (linux verify-proof action cold runner)", "true", "false", "true"),
-            ("linux_sign_action", "false", "true", "false"),
-            ("check (linux sign action)", "false", "true", "false"),
-            ("linux_verify_proof_action", "false", "false", "true"),
-            ("check (linux verify-proof action)", "false", "false", "true"),
-            ("linux_build", "false", "false", "false"),
+            ("linux_sign_action_cold", "true", "true", "false", "false"),
+            ("check (linux sign action cold runner)", "true", "true", "false", "false"),
+            ("linux_verify_proof_action_cold", "true", "false", "true", "false"),
+            ("check (linux verify-proof action cold runner)", "true", "false", "true", "false"),
+            ("linux_verify_provenance_action_cold", "true", "false", "false", "true"),
+            ("check (linux verify-provenance action cold runner)", "true", "false", "false", "true"),
+            ("linux_sign_action", "false", "true", "false", "false"),
+            ("check (linux sign action)", "false", "true", "false", "false"),
+            ("linux_verify_proof_action", "false", "false", "true", "false"),
+            ("check (linux verify-proof action)", "false", "false", "true", "false"),
+            ("linux_verify_provenance_action", "false", "false", "false", "true"),
+            ("check (linux verify-provenance action)", "false", "false", "false", "true"),
+            ("linux_build", "false", "false", "false", "false"),
         )
-        for job_name, exp_cold, exp_sign, exp_verify in cases:
+        for job_name, exp_cold, exp_sign, exp_verify, exp_prov in cases:
             with self.subTest(job_name=job_name):
                 res = subprocess.run(
                     [BASH, "-euo", "pipefail", "-c", probe_script, "--", job_name],
@@ -223,6 +228,7 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
                 self.assertEqual(kv["force_action_cold"], exp_cold)
                 self.assertEqual(kv["force_sign_action"], exp_sign)
                 self.assertEqual(kv["force_verify_proof_action"], exp_verify)
+                self.assertEqual(kv["force_verify_provenance_action"], exp_prov)
 
     def test_check_workflow_cold_gating_and_linux_gate_matrix(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
@@ -232,6 +238,7 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
         for job_name, scope_key in (
             ("linux_sign_action_cold", "sign_action"),
             ("linux_verify_proof_action_cold", "verify_proof_action"),
+            ("linux_verify_provenance_action_cold", "verify_provenance_action"),
         ):
             body = self._extract_check_workflow_job_body(workflow_text, job_name)
             expected_if = (
@@ -257,6 +264,7 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
                 "SCOPE_M8_LAB": "false",
                 "SCOPE_SIGN_ACTION": "false",
                 "SCOPE_VERIFY_PROOF_ACTION": "false",
+                "SCOPE_VERIFY_PROVENANCE_ACTION": "false",
                 "SCOPE_ACTION_COLD": "false",
                 "SCOPE_FAULT": "false",
                 "SCOPE_NO_DEFAULT": "false",
@@ -272,6 +280,8 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
                 "LINUX_SIGN_ACTION_COLD_RESULT": "skipped",
                 "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 "LINUX_VERIFY_PROOF_ACTION_COLD_RESULT": "skipped",
+                "LINUX_VERIFY_PROVENANCE_ACTION_RESULT": "skipped",
+                "LINUX_VERIFY_PROVENANCE_ACTION_COLD_RESULT": "skipped",
             }
             env.update(overrides)
             return env
@@ -332,6 +342,29 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
                 base_env(FULL_CI="true", SCOPE_SIGN_ACTION="true", LINUX_SIGN_ACTION_RESULT="success"),
                 1,
                 None,
+            ),
+            (
+                "push_non_cold_verify_provenance_passes_when_cold_skipped",
+                base_env(EVENT_NAME="push", SCOPE_VERIFY_PROVENANCE_ACTION="true", LINUX_VERIFY_PROVENANCE_ACTION_RESULT="success"),
+                0,
+                "verify=false",
+            ),
+            (
+                "pr_action_cold_verify_provenance_fails_when_cold_skipped",
+                base_env(SCOPE_VERIFY_PROVENANCE_ACTION="true", SCOPE_ACTION_COLD="true", LINUX_VERIFY_PROVENANCE_ACTION_RESULT="success"),
+                1,
+                None,
+            ),
+            (
+                "pr_action_cold_verify_provenance_passes_when_cold_succeeds",
+                base_env(
+                    SCOPE_VERIFY_PROVENANCE_ACTION="true",
+                    SCOPE_ACTION_COLD="true",
+                    LINUX_VERIFY_PROVENANCE_ACTION_RESULT="success",
+                    LINUX_VERIFY_PROVENANCE_ACTION_COLD_RESULT="success",
+                ),
+                0,
+                "verify=false",
             ),
         ]
         self.run_gate_script_cases(
@@ -637,6 +670,38 @@ class ActionColdAndWarmVerifyProofTests(CiScopeTestBase):
         self.assertNotIn("actions/download-artifact", cold_body)
         self.assertIn('rm -rf "$RUNNER_TEMP/ord-verify-proof-target"', cold_body)
         self.assertIn('if [[ -e "$RUNNER_TEMP/ord-verify-proof-target" ]]; then', cold_body)
+
+    def test_check_workflow_linux_verify_provenance_action_warm_and_cold_jobs(self) -> None:
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        scope_body = self._extract_check_workflow_job_body(workflow_text, "scope")
+        self.assertIn("verify_provenance_action: ${{ steps.scope.outputs.verify_provenance_action }}", scope_body)
+        prune_body = self._extract_check_workflow_job_body(workflow_text, "prune_target_caches")
+        self.assertIn("linux_verify_provenance_action", prune_body)
+
+        warm_body = self._extract_check_workflow_job_body(workflow_text, "linux_verify_provenance_action")
+        warm_lines = {line.strip() for line in warm_body.splitlines()}
+        self.assertIn("runs-on: ubuntu-latest", warm_lines)
+        self.assertIn("needs: [scope, linux_build]", warm_lines)
+        self.assertIn("VERIFY_PROVENANCE_BUILD_PROFILE: release", warm_lines)
+        self.assertIn("uses: ./actions/verify-provenance", warm_lines)
+        self.assertIn("name: linux-ord-binary", warm_lines)
+        self.assertIn("ord-verify-provenance-target-${{ runner.os }}-${{ runner.arch }}-${{ env.VERIFY_PROVENANCE_BUILD_PROFILE }}-", warm_body)
+        self.assertIn("revoked_signer", warm_body)
+        self.assertIn('status == "verified"', warm_body)
+        self.assertIn('"$FAIL_STATUS" != "revoked"', warm_body)
+        self.assertNotIn("contents: write", warm_body)
+
+        cold_body = self._extract_check_workflow_job_body(workflow_text, "linux_verify_provenance_action_cold")
+        cold_lines = {line.strip() for line in cold_body.splitlines()}
+        self.assertIn("needs: [scope]", cold_lines)
+        self.assertIn("VERIFY_PROVENANCE_BUILD_PROFILE: release", cold_lines)
+        self.assertIn("uses: ./actions/verify-provenance", cold_lines)
+        self.assertEqual(cold_body.count('build-from-source: "true"'), 2)
+        self.assertEqual(cold_body.count('cache: "false"'), 2)
+        self.assertIn('rm -rf "$RUNNER_TEMP/ord-verify-provenance-target"', cold_body)
+        self.assertIn('if [[ -e "$RUNNER_TEMP/ord-verify-provenance-target" ]]; then', cold_body)
+        self.assertNotIn("actions/download-artifact", cold_body)
+        self.assertNotIn("release-dist", cold_body)
 
 
 if __name__ == "__main__":
