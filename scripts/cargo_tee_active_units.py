@@ -14,6 +14,23 @@ import sys
 from pathlib import Path
 
 
+def _extract_cargo_subcommand(args: list[str]) -> str | None:
+    skip_next = False
+    for arg in args:
+        if skip_next:
+            skip_next = False
+            continue
+        if arg == "--":
+            return None
+        if arg in ("--color", "-C", "--config", "-Z"):
+            skip_next = True
+            continue
+        if arg.startswith(("+", "-")):
+            continue
+        return arg
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     real_cargo = os.environ.get("ORD_REAL_CARGO", "").strip()
@@ -22,7 +39,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     active_units_file = os.environ.get("ORD_ACTIVE_UNITS_FILE", "").strip()
-    if not args or args[0] != "test" or not active_units_file:
+    if _extract_cargo_subcommand(args) != "test" or not active_units_file:
         return subprocess.call([real_cargo, *args])
 
     out_path = Path(active_units_file)
