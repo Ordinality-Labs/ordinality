@@ -11,17 +11,9 @@ mod unix_pr_threads_and_checks_tests {
     use pqvcs_cli_test_support::forge::{mock_forge_commands, ForgeCommandOutput};
     use pqvcs_cli_test_support::git::{
         colocated_with_remote, colocated_with_two_branch_stack_bare_origin, git_ok,
-        run_ord_in_process_with_env,
+        run_ord_with_env,
     };
-    use pqvcs_cli_test_support::{stdout, OrdHarness};
-
-    fn run_ord_with_env(
-        ord: &OrdHarness,
-        args: &[&str],
-        extra_env: &[(&str, Option<&OsStr>)],
-    ) -> std::process::Output {
-        run_ord_in_process_with_env(ord, &ord.work(), args, extra_env)
-    }
+    use pqvcs_cli_test_support::stdout;
 
     #[test]
     fn cli_pr_comments_emits_thread_and_comment_ids_for_github_and_gitlab() {
