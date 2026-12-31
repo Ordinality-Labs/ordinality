@@ -20,6 +20,7 @@ use std::cell::Cell;
 use pqvcs_server_foundation::rec_codec::{put_b, put_n, put_u64, Reader};
 use pqvcs_wire::hosted_enrollment::HostedScope;
 
+mod deletion;
 mod delta;
 mod export_ops;
 mod indexes;

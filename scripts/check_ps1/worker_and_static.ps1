@@ -25,7 +25,7 @@ if ($CiStatic) {
     } else {
         Write-Host "==> cargo clippy (pqvcs-sign https-transport) (skipped; outside sign_https closure)" -ForegroundColor Cyan
     }
-    if ($ciStaticAdapterPackages.Count -gt 0) { Invoke-AdapterLibTests -Packages $ciStaticAdapterPackages } else { Write-Host "==> cargo test (adapter crates) (skipped; outside clippy closure)" -ForegroundColor Cyan }
+    if (Test-StepEnabled "ThirdPartyNotice") { $ciStaticPython = Resolve-PythonCommand "the third-party NOTICE freshness check"; Step "third-party NOTICE freshness" { & $ciStaticPython scripts/update-third-party-notice.py --check } }; if ($ciStaticAdapterPackages.Count -gt 0) { Invoke-AdapterLibTests -Packages $ciStaticAdapterPackages } else { Write-Host "==> cargo test (adapter crates) (skipped; outside clippy closure)" -ForegroundColor Cyan }
     Write-Host "Windows CI static checks passed." -ForegroundColor Green
     exit 0
 }
@@ -345,10 +345,10 @@ $runCliMldsaCfg = Test-StepEnabled "CliMldsaCfg"
 $runArchiveBinAllowlist = Test-StepEnabled "ArchiveBinAllowlist"
 $runFileSizeRatchet = Test-StepEnabled "FileSizeRatchet"
 $runVisibilityRatchet = Test-StepEnabled "VisibilityRatchet"
-$runBuildFirewall = Test-StepEnabled "BuildFirewall"; $runFeatureParity = Test-StepEnabled "FeatureParity"
+$runBuildFirewall = Test-StepEnabled "BuildFirewall"; $runFeatureParity = Test-StepEnabled "FeatureParity"; $runThirdPartyNotice = Test-StepEnabled "ThirdPartyNotice"
 $runCargoDeny = Test-StepEnabled "CargoDeny"
 $needsLocalSharedMetadata = $runFormat -or $runBuildFirewall -or $runFeatureParity -or $runCargoDeny
-$hasLocalPreClippyBgSteps = $runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runWildcardReexports -or $runPythonImports -or $runCliMldsaCfg -or $runArchiveBinAllowlist -or $runFileSizeRatchet -or $runVisibilityRatchet -or $runBuildFirewall -or $runFeatureParity -or $runCargoDeny
+$hasLocalPreClippyBgSteps = $runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runWildcardReexports -or $runPythonImports -or $runCliMldsaCfg -or $runArchiveBinAllowlist -or $runFileSizeRatchet -or $runVisibilityRatchet -or $runBuildFirewall -or $runFeatureParity -or $runThirdPartyNotice -or $runCargoDeny
 
 $localWorkspaceRoot = (Get-Location).Path
 $localPreClippyOrderedSteps = [System.Collections.Generic.List[object]]::new()
@@ -428,7 +428,7 @@ if ($hasLocalPreClippyBgSteps) {
     }
 
     $localPreClippyPython = $null
-    if ($runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runWildcardReexports -or $runPythonImports -or $runCliMldsaCfg -or $runArchiveBinAllowlist -or $runFileSizeRatchet -or $runVisibilityRatchet -or $runFeatureParity) {
+    if ($runFormat -or $runLegacyNames -or $runNoPathAttrs -or $runWildcardReexports -or $runPythonImports -or $runCliMldsaCfg -or $runArchiveBinAllowlist -or $runFileSizeRatchet -or $runVisibilityRatchet -or $runFeatureParity -or $runThirdPartyNotice) {
         $localPreClippyPython = Resolve-PythonCommand "the static Python guard and formatting checks"
     }
 
@@ -482,7 +482,7 @@ if ($hasLocalPreClippyBgSteps) {
         $localPreClippyOrderedSteps.Add(@{ Name = "locked dependency qualification and build firewall"; Prefix = $prefix })
         $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 1; Prefix = $prefix; Exe = $firewallExe; Args = @("--metadata-path", $localStaticMetadataPath, ".") })
     }
-    if ($runFeatureParity) { $prefix = Join-Path $localPreClippyTmpDir "feature_parity"; $localPreClippyOrderedSteps.Add(@{ Name = "workspace feature parity"; Prefix = $prefix }); $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 8; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-feature-parity.py", "--metadata-path", $localStaticMetadataPath) }) }
+    if ($runFeatureParity) { $prefix = Join-Path $localPreClippyTmpDir "feature_parity"; $localPreClippyOrderedSteps.Add(@{ Name = "workspace feature parity"; Prefix = $prefix }); $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 8; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-feature-parity.py", "--metadata-path", $localStaticMetadataPath) }) }; if ($runThirdPartyNotice) { $prefix = Join-Path $localPreClippyTmpDir "third_party_notice"; $localPreClippyOrderedSteps.Add(@{ Name = "third-party NOTICE freshness"; Prefix = $prefix }); $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 2; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/update-third-party-notice.py", "--check") }) }
     if ($runCargoDeny) {
         $prefix = Join-Path $localPreClippyTmpDir "deny"
         $localPreClippyOrderedSteps.Add(@{ Name = "cargo deny check"; Prefix = $prefix })

@@ -586,7 +586,7 @@ try {
         ArchiveBinAllowlist = "static"
         FileSizeRatchet = "static"
         VisibilityRatchet = "static"
-        BuildFirewall = "static"; FeatureParity = "static"
+        BuildFirewall = "static"; FeatureParity = "static"; ThirdPartyNotice = "static"
         ClippyDefault = "static"
         ClippyFaultHostedClient = "static"
         ClippyNoDefault = "static"

@@ -427,7 +427,7 @@ class CheckShCiStaticBehaviorTest(
                 proc = run_ps1(extra_args)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertIn("Windows CI static checks passed.", proc.stdout)
-                self.assertFalse(py_log.exists(), f"expected zero Python worker calls in -CiStatic: {proc.stdout}")
+                self.assertEqual([json.loads(l)["args"] for l in py_log.read_text(encoding="utf-8").splitlines() if l.strip()], [["scripts/update-third-party-notice.py", "--check"]], proc.stdout)
                 for flag, step_label, closure in (
                     (expect_fault, "cargo clippy (fault-injection)", "fault"),
                     (expect_no_default, "cargo clippy (no default features)", "no_default"),
@@ -644,18 +644,18 @@ class CheckShCiStaticBehaviorTest(
         self.assertEqual(fw_meta, deny_meta)
         self.assertFalse(Path(fmt_meta).exists(), f"temp metadata dir not cleaned up: {fmt_meta}")
 
-        # 2. --compile-only skips fmt, 3 pre-clippy guards, and cargo deny, but still runs firewall & wildcard guard.
+        # 2. --compile-only skips fmt, 4 pre-clippy guards, and cargo deny, but still runs firewall & wildcard guard.
+        self.assertIn(["scripts/update-third-party-notice.py", "--check"], py_calls)
         co_proc, co_cargo, co_fw, co_py = run_local(["--compile-only"])
         self.assertEqual(co_proc.returncode, 0, co_proc.stdout + co_proc.stderr)
         self.assertEqual([c for c in co_cargo if c[:1] == ["deny"]], [], co_cargo)
         self.assertEqual([c for c in co_py if c[:1] == ["scripts/check_fmt.py"]], [], co_py)
+        self.assertEqual([c for c in co_py if c[:1] == ["scripts/update-third-party-notice.py"]], [], co_py)
         self.assertEqual(len(co_fw), 1, co_fw)
         self.assertIn("--metadata-path", co_fw[0])
         self.assertTrue(any(c[:1] == ["scripts/check-wildcard-reexports.py"] for c in co_py), co_py)
         fault_compile_calls = [
-            c
-            for c in co_cargo
-            if c[:1] in (["nextest"], ["test"]) and "fault-injection" in c
+            c for c in co_cargo if c[:1] in (["nextest"], ["test"]) and "fault-injection" in c
         ]
         self.assertEqual(len(fault_compile_calls), 1, co_cargo)
         self.assertNotIn("pqvcs-cli-core", fault_compile_calls[0])
