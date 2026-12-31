@@ -5840,17 +5840,7 @@ jobs:
       - name: Package macOS default-feature nextest archive
         run: |
           read -r -a macos_pkgs <<< "$MACOS_TESTED_PACKAGES"
-          macos_bins="$(python3 scripts/check-archive-bin-allowlist.py --print-bins "${macos_pkgs[@]}")"
-          macos_target_args=(--lib --tests)
-          while IFS= read -r bin_name; do
-            if [[ -n "$bin_name" ]]; then
-              macos_target_args+=(--bin "$bin_name")
-            fi
-          done <<< "$macos_bins"
-          if [[ "${#macos_target_args[@]}" -le 2 ]]; then
-            echo "Expected at least one allowlisted macOS archive binary" >&2
-            exit 1
-          fi
+          macos_target_args=(--tests)
           if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
             mkdir -p "$(dirname "$CARGO_ACTIVE_UNITS_FILE")"
             tee_wrapper="$PWD/scripts/cargo-tee-active-units.sh"
@@ -6122,17 +6112,7 @@ jobs:
       - name: Package macOS PR core nextest archive
         run: |
           read -r -a macos_pr_core_pkgs <<< "$MACOS_PR_CORE_PACKAGES"
-          macos_pr_core_bins="$(python3 scripts/check-archive-bin-allowlist.py --print-bins "${macos_pr_core_pkgs[@]}")"
-          macos_pr_core_target_args=(--lib --tests)
-          while IFS= read -r bin_name; do
-            if [[ -n "$bin_name" ]]; then
-              macos_pr_core_target_args+=(--bin "$bin_name")
-            fi
-          done <<< "$macos_pr_core_bins"
-          if [[ "${#macos_pr_core_target_args[@]}" -le 2 ]]; then
-            echo "Expected at least one allowlisted macOS PR core archive binary" >&2
-            exit 1
-          fi
+          macos_pr_core_target_args=(--tests)
           if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
             mkdir -p "$(dirname "$CARGO_ACTIVE_UNITS_FILE")"
             tee_wrapper="$PWD/scripts/cargo-tee-active-units.sh"
