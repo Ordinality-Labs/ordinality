@@ -254,6 +254,7 @@ fn clone_partial_sparse(root: &Path, bare: &Path, name: &str) -> PathBuf {
         recursive: false,
     };
     clone_top(&args, &ctx).unwrap();
+    run_git(&dest, &["config", "core.autocrlf", "false"]);
     dest
 }
 

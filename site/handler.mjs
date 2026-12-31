@@ -43,7 +43,7 @@ export function createHandler(manifest) {
       const { protocol, hostname, pathname, search } = new URL(request.url);
       const headers = new Headers({
         'X-Content-Type-Options': 'nosniff',
-        'Referrer-Policy': 'no-referrer'
+        'Referrer-Policy': 'strict-origin-when-cross-origin'
       });
       if (protocol === 'https:') {
         headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
@@ -52,14 +52,6 @@ export function createHandler(manifest) {
         headers.set('Allow', 'GET, HEAD');
         headers.set('Cache-Control', 'no-store');
         return new Response(null, { status: 405, headers });
-      }
-      if (
-        (protocol === 'http:' && (hostname === 'ordinality.dev' || hostname === 'www.ordinality.dev')) ||
-        (protocol === 'https:' && hostname === 'www.ordinality.dev')
-      ) {
-        headers.set('Location', `https://ordinality.dev${pathname}${search}`);
-        headers.set('Cache-Control', 'public, max-age=3600');
-        return new Response(null, { status: 308, headers });
       }
       const indexTarget = pathname.endsWith('/index.html')
         ? pathname.slice(0, -'index.html'.length)
@@ -72,6 +64,14 @@ export function createHandler(manifest) {
           : hasRoute(pathname + '/')
             ? pathname + '/'
             : null;
+      if (
+        (protocol === 'http:' && (hostname === 'ordinality.dev' || hostname === 'www.ordinality.dev')) ||
+        (protocol === 'https:' && hostname === 'www.ordinality.dev')
+      ) {
+        headers.set('Location', `https://ordinality.dev${withSearch(redirectTarget ?? pathname, search)}`);
+        headers.set('Cache-Control', 'public, max-age=3600');
+        return new Response(null, { status: 308, headers });
+      }
       if (redirectTarget) {
         headers.set('Location', withSearch(redirectTarget, search));
         headers.set('Cache-Control', 'public, max-age=3600');
