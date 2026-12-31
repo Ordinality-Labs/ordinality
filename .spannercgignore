@@ -95,7 +95,7 @@ crates/pqvcs-server-ops/
 crates/pqvcs-server-proofs/
 crates/pqvcs-server-hosted/
 
-# Test directories, test-support crates, and standalone test files (mirrored from .ignore).
+# Test directories, test-support crates, benchmark examples, harnesses, fixtures, and standalone test files (mirrored from .ignore).
 crates/*/tests/**
 tests/
 *_tests/

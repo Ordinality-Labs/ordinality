@@ -10,6 +10,11 @@ on:
         type: boolean
         required: false
         default: false
+      homepage_only:
+        description: Reconcile only the repository homepage URL (skip GitHub Pages, topics, PRs, and branches)
+        type: boolean
+        required: false
+        default: false
       prune_branches:
         description: Prune approved merged or closed-PR stale-prefix remote branches
         type: boolean
@@ -61,18 +66,25 @@ jobs:
         env:
           STOREFRONT_AUDIT_TOKEN: ${{ secrets.STOREFRONT_AUDIT_TOKEN }}
           GITHUB_TOKEN: ${{ github.token }}
+          HOMEPAGE_ONLY: ${{ github.event_name == 'schedule' && 'false' || inputs.homepage_only }}
           STALE_DAYS: ${{ github.event_name == 'schedule' && '7' || inputs.stale_days || '7' }}
           MAX_BRANCH_DELETIONS: ${{ github.event_name == 'schedule' && '50' || inputs.max_branch_deletions || '0' }}
           MAX_PR_CLOSURES: ${{ github.event_name == 'schedule' && '25' || inputs.max_pr_closures || '0' }}
         run: |
-          python3 scripts/automation/storefront_sync.py \
-            --dry-run \
-            --repo "${GITHUB_REPOSITORY}" \
-            --stale-days "${STALE_DAYS}" \
-            --max-branch-deletions "${MAX_BRANCH_DELETIONS}" \
-            --max-pr-closures "${MAX_PR_CLOSURES}" \
-            --report-dir storefront-sync-plan \
+          set -euo pipefail
+          args=(
+            --dry-run
+            --repo "${GITHUB_REPOSITORY}"
+            --stale-days "${STALE_DAYS}"
+            --max-branch-deletions "${MAX_BRANCH_DELETIONS}"
+            --max-pr-closures "${MAX_PR_CLOSURES}"
+            --report-dir storefront-sync-plan
             --step-summary "${GITHUB_STEP_SUMMARY}"
+          )
+          if [ "${HOMEPAGE_ONLY}" = "true" ]; then
+            args+=(--homepage-only)
+          fi
+          python3 scripts/automation/storefront_sync.py "${args[@]}"
       - name: Upload dry-run storefront sync report
         if: always() && hashFiles('storefront-sync-plan/**') != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -140,6 +152,7 @@ jobs:
         if: steps.token_check.outputs.token_configured == 'true'
         env:
           STOREFRONT_SYNC_TOKEN: ${{ secrets.STOREFRONT_SYNC_TOKEN }}
+          HOMEPAGE_ONLY: ${{ github.event_name == 'schedule' && 'false' || inputs.homepage_only }}
           PRUNE_BRANCHES: ${{ github.event_name == 'schedule' && 'true' || inputs.prune_branches }}
           CLOSE_STALE_BOT_PRS: ${{ github.event_name == 'schedule' && 'true' || inputs.close_stale_bot_prs }}
           STALE_DAYS: ${{ github.event_name == 'schedule' && '7' || inputs.stale_days || '7' }}
@@ -159,6 +172,9 @@ jobs:
             --report-dir storefront-sync-apply-report
             --step-summary "${GITHUB_STEP_SUMMARY}"
           )
+          if [ "${HOMEPAGE_ONLY}" = "true" ]; then
+            args+=(--homepage-only)
+          fi
           if [ "${CLOSE_STALE_BOT_PRS}" = "true" ]; then
             args+=(--close-stale-bot-prs)
           fi
@@ -167,12 +183,23 @@ jobs:
           fi
           python3 scripts/automation/storefront_sync.py "${args[@]}"
       - name: Verify zero storefront drift after apply
-        if: steps.token_check.outputs.token_configured == 'true'
+        if: steps.token_check.outputs.token_configured == 'true' && (github.event_name == 'schedule' || inputs.homepage_only != true)
         env:
           STOREFRONT_AUDIT_TOKEN: ${{ secrets.STOREFRONT_SYNC_TOKEN }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           python3 scripts/automation/storefront_audit.py \
+            --repo "${GITHUB_REPOSITORY}" \
+            --step-summary "${GITHUB_STEP_SUMMARY}"
+      - name: Verify repository homepage after homepage-only apply
+        if: steps.token_check.outputs.token_configured == 'true' && github.event_name == 'workflow_dispatch' && inputs.homepage_only == true
+        env:
+          STOREFRONT_SYNC_TOKEN: ${{ secrets.STOREFRONT_SYNC_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/automation/storefront_sync_support.py \
+            --verify-homepage \
+            --token-env STOREFRONT_SYNC_TOKEN \
             --repo "${GITHUB_REPOSITORY}" \
             --step-summary "${GITHUB_STEP_SUMMARY}"
       - name: Upload apply report artifact
