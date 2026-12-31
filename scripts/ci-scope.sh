@@ -217,7 +217,7 @@ classify_paths() {
             crates/pqvcs-cli/*|crates/pqvcs-cli-*/*) if [[ ! "$path" =~ ^crates/pqvcs-cli(-[^/]+)?/(tests|benches|examples)/ ]]; then ord_tui=true; ord_mcp=true; vscode_extension=true; fi ;;
         esac
         case "$path" in infra/pulumi/*|.github/workflows/check.yml) pulumi=true ;; esac
-        case "$path" in site/*|docs/prototypes/tokens.css|README.md|docs/format-spec/README.md|docs/index.md|docs/SUMMARY.md|docs/prototypes/prototype_audit.py|docs/prototypes/test_prototype_site_audit.py|.github/workflows/check.yml) site=true ;; esac
+        case "$path" in site/*|docs/prototypes/tokens.css|README.md|docs/format-spec/README.md|docs/index.md|docs/SUMMARY.md|docs/prototypes/prototype_audit.py|docs/prototypes/test_prototype_site_audit.py|.github/workflows/check.yml|crates/pqvcs-cli-runtime/src/json.rs|crates/pqvcs-cli/src/cli/metadata.rs|crates/pqvcs-cli-proof/src/commands/proof_create.rs|crates/pqvcs-cli-proof/src/commands/proof_protect.rs|crates/pqvcs-cli-mutate/src/commands/restore.rs|crates/pqvcs-cli-inspect/src/commands/config.rs|crates/pqvcs-cli-inspect/src/commands/config/*|crates/pqvcs-cli-inspect/src/commands/version.rs|crates/pqvcs-kernel/src/git.rs|crates/pqvcs-cli-git/src/git/drift.rs) site=true ;; esac
         case "$path" in deploy/appliance/*|deploy/helm/*|.dockerignore|rust-toolchain.toml|Cargo.toml|Cargo.lock|.cargo/*|.github/workflows/check.yml|scripts/build-appliance-binaries.sh|scripts/prune_target_cache.py|scripts/prune_target_cache_units.py|crates/pqvcs-m8-production-service/*|crates/pqvcs-hosted-service/*) appliance_container=true ;; esac
 
         local crate_names="" _crate
