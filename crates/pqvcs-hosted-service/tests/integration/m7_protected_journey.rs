@@ -437,8 +437,8 @@ fn agent_command(ord: &OrdHarness, phase: &str, artifacts: &Path) -> Command {
         "agent",
         "--name",
         "m7-protected-journey",
-        "--hours",
-        "1",
+        "--hours=1",
+        "--sandbox=off",
         "--",
     ]
     .into_iter()
