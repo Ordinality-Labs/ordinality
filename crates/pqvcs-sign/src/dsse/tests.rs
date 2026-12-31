@@ -1,153 +1,25 @@
+mod fixtures;
+
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use pqvcs_kernel::artifact::ArtifactDigest;
 use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::crypto::{KeyId, KeyPair, Profile};
+use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::hash::HashAlgorithm;
 
-use super::verify::{verify_attestation_with_parallelism, VerifiedDsse};
-use super::{
-    dsse_pae, VerifyAttestationArgs, INTOTO_PAYLOAD_TYPE, INTOTO_STATEMENT_TYPE_V1,
-    SLSA_PROVENANCE_V1_TYPE,
+use self::fixtures::{
+    assert_same_dsse_outcome, attach_oidc_rfc3161_timestamp, build_dsse_envelope,
+    build_dsse_tlog_proof, build_rfc3161_resp, build_signed_dsse_envelope,
+    build_signed_revocation_json, build_tsa_cert_pem, decode_envelope_payload, make_args,
+    TestTsaKey,
 };
+use super::verify::verify_attestation_with_parallelism;
+use super::{INTOTO_PAYLOAD_TYPE, INTOTO_STATEMENT_TYPE_V1, SLSA_PROVENANCE_V1_TYPE};
 use crate::base64::encode_standard;
 use crate::bundle::{BundleVerificationMaterial, PqBundle};
-use crate::display::escape;
-use crate::error::ToolError;
-use crate::json::{parse_json, Json, JsonValue, JsonWriter};
-use crate::revocation::{signing_payload, EntryKind, REVOCATION_SCHEMA};
+use crate::json::{parse_json, JsonValue, JsonWriter};
 use crate::verify::tests::{build_test_oidc_fixture, OIDC_POOL_TEST_LOCK};
-
-fn assert_same_dsse_outcome(
-    a: Result<VerifiedDsse, ToolError>,
-    b: Result<VerifiedDsse, ToolError>,
-    label: &str,
-) {
-    match (a, b) {
-        (Ok(va), Ok(vb)) => assert_eq!(va, vb, "ok mismatch for {label}"),
-        (Err(ea), Err(eb)) => {
-            assert_eq!(
-                ea.stable_kind(),
-                eb.stable_kind(),
-                "kind mismatch for {label}"
-            );
-            assert_eq!(ea.to_string(), eb.to_string(), "msg mismatch for {label}");
-        }
-        (a, b) => panic!("outcome mismatch for {label}: {a:?} vs {b:?}"),
-    }
-}
-
-fn build_signed_revocation_json(revoked_key: &KeyPair, effective_at_ms: u64) -> String {
-    let key_id = revoked_key.key_id();
-    let reason = "key_compromise";
-    let payload = signing_payload(EntryKind::Revoke, &key_id, None, reason, effective_at_ms);
-    let sig = revoked_key.sign(&payload).unwrap();
-    let entry = Json::Object(vec![
-        ("kind", Json::text("revoke")),
-        ("revoked_key_id", Json::text(hex::encode(key_id.as_bytes()))),
-        ("replacement_key_id", Json::Null),
-        ("reason", Json::text(reason)),
-        ("effective_at_ms", Json::Number(effective_at_ms)),
-        ("signer_key_id", Json::text(hex::encode(key_id.as_bytes()))),
-        (
-            "signer_algorithm",
-            Json::text(escape(revoked_key.public().alg().id())),
-        ),
-        (
-            "signer_public_key",
-            Json::text(hex::encode(revoked_key.public().encode())),
-        ),
-        ("signature", Json::text(hex::encode(sig.bytes()))),
-    ]);
-    Json::Object(vec![
-        ("schema", Json::text(REVOCATION_SCHEMA)),
-        ("entries", Json::Array(vec![entry])),
-    ])
-    .render()
-}
-
-fn build_dsse_envelope(
-    signer: &KeyPair,
-    subject_name: &str,
-    data: &[u8],
-    alg: HashAlgorithm,
-    corrupt_sig: bool,
-) -> JsonValue {
-    let (digest, _) = ArtifactDigest::of_reader(alg, &mut &data[..]).unwrap();
-    let rendered = digest.render();
-    let (alg_key, hex_part) = rendered.split_once(':').unwrap();
-
-    let mut sw = JsonWriter::new();
-    sw.object(|obj| {
-        obj.field_str("_type", INTOTO_STATEMENT_TYPE_V1);
-        obj.field_array("subject", |arr| {
-            arr.object(|s| {
-                s.field_str("name", subject_name);
-                s.field_object("digest", |d| {
-                    d.field_str(alg_key, hex_part);
-                });
-            });
-        });
-        obj.field_str("predicateType", SLSA_PROVENANCE_V1_TYPE);
-        obj.field_object("predicate", |_| {});
-    });
-    let payload_bytes = sw.into_string().into_bytes();
-    let pae = dsse_pae(INTOTO_PAYLOAD_TYPE, &payload_bytes);
-    let mut sig_bytes = signer.sign(&pae).unwrap().bytes().to_vec();
-    if corrupt_sig {
-        sig_bytes[0] ^= 0xff;
-    }
-
-    let key_id_hex = hex::encode(signer.key_id().as_bytes());
-    let alg_id = String::from_utf8(signer.public().alg().id().to_vec()).unwrap();
-    let pk_hex = hex::encode(signer.public().encode());
-    let mut ew = JsonWriter::new();
-    ew.object(|obj| {
-        obj.field_str("payloadType", INTOTO_PAYLOAD_TYPE);
-        obj.field_str("payload", &encode_standard(&payload_bytes));
-        obj.field_array("signatures", |arr| {
-            arr.object(|s| {
-                s.field_str("keyid", &key_id_hex);
-                s.field_str("algorithm", &alg_id);
-                s.field_str("publicKey", &pk_hex);
-                s.field_str("sig", &encode_standard(&sig_bytes));
-            });
-        });
-    });
-    parse_json(&ew.into_string()).unwrap()
-}
-
-fn make_args(
-    file: &Path,
-    bundle: &Path,
-    keys: Vec<KeyId>,
-    oidc_issuer: Option<&str>,
-    oidc_repo: Option<&str>,
-    oidc_jwks: Option<&Path>,
-    revocation_file: Option<&Path>,
-) -> VerifyAttestationArgs {
-    VerifyAttestationArgs {
-        file: file.to_path_buf(),
-        bundle: bundle.to_path_buf(),
-        keys,
-        key_files: Vec::new(),
-        predicate_type: None,
-        name: None,
-        oidc_issuer: oidc_issuer.map(str::to_owned),
-        oidc_repo: oidc_repo.map(str::to_owned),
-        oidc_subject: None,
-        oidc_jwks: oidc_jwks.map(Path::to_path_buf),
-        oidc_attestation: None,
-        offline: true,
-        ca_bundle: None,
-        tsa_cert: None,
-        tlog_key: None,
-        tlog_root: None,
-        revocation_file: revocation_file.map(Path::to_path_buf),
-        revocation_authorities: Vec::new(),
-    }
-}
 
 #[test]
 fn backend_verify_attestation_overlap_matches_serial_and_preserves_error_precedence() {
@@ -167,11 +39,17 @@ fn backend_verify_attestation_overlap_matches_serial_and_preserves_error_precede
     let eph = KeyPair::generate(Profile::Default).unwrap();
     let other_key = KeyPair::generate(Profile::Default).unwrap();
     let unrelated_key = KeyPair::generate(Profile::Default).unwrap();
+    let tlog_key = KeyPair::generate(Profile::Default).unwrap();
+    let tsa_key = TestTsaKey::generate();
+    let tsa_cert_path = dir.join("tsa.pem");
+    fs::write(&tsa_cert_path, build_tsa_cert_pem(&tsa_key)).unwrap();
     let now_ms = SystemClock.now();
+    let now_secs = now_ms / 1000;
     let (jwks_json, att_json) = build_test_oidc_fixture(issuer, repo, &eph, now_ms);
     let jwks_path = dir.join("jwks.json");
     fs::write(&jwks_path, &jwks_json).unwrap();
     let att_val = parse_json(&att_json).unwrap();
+    let att_tsa_val = attach_oidc_rfc3161_timestamp(&att_json, &eph, &tsa_key, now_secs);
 
     let unrelated_rev_json = build_signed_revocation_json(&unrelated_key, now_ms);
     let unrelated_rev_val = parse_json(&unrelated_rev_json).unwrap();
@@ -195,7 +73,7 @@ fn backend_verify_attestation_overlap_matches_serial_and_preserves_error_precede
             p
         };
 
-    // 1. Valid pinned-key and OIDC attestations (SHA-384 and SHA-512), with revocations.
+    // 1. Valid pinned-key and OIDC attestations (SHA-384 and SHA-512), with revocations, tlog, and RFC 3161.
     for (label, alg) in [
         ("sha384", HashAlgorithm::Sha384),
         ("sha512", HashAlgorithm::Sha512),
@@ -204,17 +82,22 @@ fn backend_verify_attestation_overlap_matches_serial_and_preserves_error_precede
         let artifact = dir.join(format!("artifact-{label}.bin"));
         fs::write(&artifact, &data).unwrap();
         let env = build_dsse_envelope(&eph, &format!("artifact-{label}.bin"), &data, alg, false);
+        let payload = decode_envelope_payload(&env);
+        let tlog_val = build_dsse_tlog_proof(&payload, alg, &tlog_key, now_ms + 500);
+        let tsr_b64 = encode_standard(&build_rfc3161_resp(&tsa_key, &payload, now_secs, false));
 
-        // Pinned-key + embedded rev + external rev
+        // Pinned-key + embedded tlog + RFC 3161 + embedded rev + external rev
         let pinned_bundle = write_dsse_bundle(
             &format!("pinned-{label}"),
             env.clone(),
             BundleVerificationMaterial {
+                tlog_proof: Some(tlog_val.clone()),
+                rfc3161_timestamp_b64: Some(tsr_b64.clone()),
                 revocation_manifest: Some(unrelated_rev_val.clone()),
                 ..Default::default()
             },
         );
-        let pinned_args = make_args(
+        let mut pinned_args = make_args(
             &artifact,
             &pinned_bundle,
             vec![eph.key_id()],
@@ -223,22 +106,25 @@ fn backend_verify_attestation_overlap_matches_serial_and_preserves_error_precede
             None,
             Some(&unrelated_rev_path),
         );
+        pinned_args.tlog_key = Some(tlog_key.key_id());
+        pinned_args.tsa_cert = Some(tsa_cert_path.clone());
         let seq = verify_attestation_with_parallelism(&pinned_args, 1);
         let par = verify_attestation_with_parallelism(&pinned_args, 4);
         assert!(seq.is_ok(), "{label} pinned seq failed: {seq:?}");
         assert_same_dsse_outcome(seq, par, &format!("dsse-pinned-{label}"));
 
-        // OIDC + embedded rev + external rev
+        // OIDC + embedded tlog + RFC 3161 + embedded rev + external rev
         let oidc_bundle = write_dsse_bundle(
             &format!("oidc-{label}"),
             env,
             BundleVerificationMaterial {
-                oidc_attestation: Some(att_val.clone()),
+                oidc_attestation: Some(att_tsa_val.clone()),
+                tlog_proof: Some(tlog_val),
+                rfc3161_timestamp_b64: Some(tsr_b64),
                 revocation_manifest: Some(unrelated_rev_val.clone()),
-                ..Default::default()
             },
         );
-        let oidc_args = make_args(
+        let mut oidc_args = make_args(
             &artifact,
             &oidc_bundle,
             Vec::new(),
@@ -247,6 +133,8 @@ fn backend_verify_attestation_overlap_matches_serial_and_preserves_error_precede
             Some(&jwks_path),
             Some(&unrelated_rev_path),
         );
+        oidc_args.tlog_key = Some(tlog_key.key_id());
+        oidc_args.tsa_cert = Some(tsa_cert_path.clone());
         let seq = verify_attestation_with_parallelism(&oidc_args, 1);
         let par = verify_attestation_with_parallelism(&oidc_args, 4);
         assert!(seq.is_ok(), "{label} oidc seq failed: {seq:?}");
@@ -429,9 +317,9 @@ fn backend_verify_attestation_overlap_matches_serial_and_preserves_error_precede
     // 5e. Valid OIDC + valid DSSE + valid embedded rev + bad external rev + missing artifact -> external rev wins.
     let valid_emb_bundle = write_dsse_bundle(
         "valid-emb-rev",
-        valid_env,
+        valid_env.clone(),
         BundleVerificationMaterial {
-            oidc_attestation: Some(att_val),
+            oidc_attestation: Some(att_val.clone()),
             revocation_manifest: Some(unrelated_rev_val),
             ..Default::default()
         },
@@ -498,6 +386,279 @@ fn backend_verify_attestation_overlap_matches_serial_and_preserves_error_precede
     let par = verify_attestation_with_parallelism(&missing_file_args, 4);
     assert_eq!(seq.as_ref().unwrap_err().stable_kind(), "io_error");
     assert_same_dsse_outcome(seq, par, "dsse-missing-artifact");
+
+    // 5i-5l. Embedded tlog, RFC 3161, and OIDC witnessed-time precedence and mismatches.
+    let valid_payload = decode_envelope_payload(&valid_env);
+    let valid_tlog = build_dsse_tlog_proof(
+        &valid_payload,
+        HashAlgorithm::Sha384,
+        &tlog_key,
+        now_ms + 500,
+    );
+    let wrong_stmt_tlog =
+        build_dsse_tlog_proof(b"other-statement", HashAlgorithm::Sha384, &tlog_key, now_ms);
+    let late_tlog = build_dsse_tlog_proof(
+        &valid_payload,
+        HashAlgorithm::Sha384,
+        &tlog_key,
+        now_ms + 3_600_000,
+    );
+    let valid_tsr = encode_standard(&build_rfc3161_resp(
+        &tsa_key,
+        &valid_payload,
+        now_secs,
+        false,
+    ));
+    let bad_sig_tsr = encode_standard(&build_rfc3161_resp(
+        &tsa_key,
+        &valid_payload,
+        now_secs,
+        true,
+    ));
+    let wrong_imprint_tsr = encode_standard(&build_rfc3161_resp(
+        &tsa_key,
+        b"other-statement",
+        now_secs,
+        false,
+    ));
+    let late_tsr = encode_standard(&build_rfc3161_resp(
+        &tsa_key,
+        &valid_payload,
+        now_secs + 3600,
+        false,
+    ));
+
+    // 5i. Bad tlog + bad RFC 3161 -> tlog wins; subject mismatch + bad tlog + bad RFC 3161 -> subject wins.
+    let bad_proofs_bundle = write_dsse_bundle(
+        "bad-tlog-and-ts",
+        valid_env.clone(),
+        BundleVerificationMaterial {
+            oidc_attestation: Some(att_tsa_val.clone()),
+            tlog_proof: Some(wrong_stmt_tlog),
+            rfc3161_timestamp_b64: Some(bad_sig_tsr.clone()),
+            revocation_manifest: None,
+        },
+    );
+    let mut bad_tlog_args = make_args(
+        &artifact,
+        &bad_proofs_bundle,
+        Vec::new(),
+        Some(issuer),
+        Some(repo),
+        Some(&jwks_path),
+        None,
+    );
+    bad_tlog_args.tlog_key = Some(tlog_key.key_id());
+    bad_tlog_args.tsa_cert = Some(tsa_cert_path.clone());
+    let seq = verify_attestation_with_parallelism(&bad_tlog_args, 1);
+    let par = verify_attestation_with_parallelism(&bad_tlog_args, 4);
+    assert_eq!(
+        seq.as_ref().unwrap_err().stable_kind(),
+        "tlog_verification_failed"
+    );
+    assert_same_dsse_outcome(seq, par, "dsse-sim-tlog-beats-rfc3161");
+
+    bad_tlog_args.file = tampered_artifact;
+    let seq = verify_attestation_with_parallelism(&bad_tlog_args, 1);
+    let par = verify_attestation_with_parallelism(&bad_tlog_args, 4);
+    assert_eq!(seq.as_ref().unwrap_err().stable_kind(), "attestation_error");
+    assert_same_dsse_outcome(seq, par, "dsse-sim-subject-beats-tlog-and-ts");
+
+    // 5j. Valid tlog + invalid RFC 3161 (corrupt TSA sig and wrong imprint) -> bundle_error.
+    for (case_label, bad_tsr) in [
+        ("corrupt-sig", bad_sig_tsr),
+        ("wrong-imprint", wrong_imprint_tsr),
+    ] {
+        let bad_ts_bundle = write_dsse_bundle(
+            &format!("bad-ts-{case_label}"),
+            valid_env.clone(),
+            BundleVerificationMaterial {
+                oidc_attestation: Some(att_tsa_val.clone()),
+                tlog_proof: Some(valid_tlog.clone()),
+                rfc3161_timestamp_b64: Some(bad_tsr),
+                revocation_manifest: None,
+            },
+        );
+        let mut bad_ts_args = make_args(
+            &artifact,
+            &bad_ts_bundle,
+            Vec::new(),
+            Some(issuer),
+            Some(repo),
+            Some(&jwks_path),
+            None,
+        );
+        bad_ts_args.tlog_key = Some(tlog_key.key_id());
+        bad_ts_args.tsa_cert = Some(tsa_cert_path.clone());
+        let seq = verify_attestation_with_parallelism(&bad_ts_args, 1);
+        let par = verify_attestation_with_parallelism(&bad_ts_args, 4);
+        assert_eq!(seq.as_ref().unwrap_err().stable_kind(), "bundle_error");
+        assert_same_dsse_outcome(seq, par, &format!("dsse-bad-ts-{case_label}"));
+    }
+
+    // 5k-5l. Out-of-window tlog integrated_time and bundle RFC 3161 timestamp -> oidc_verification_failed.
+    for (case_label, tlog_proof, ts_b64) in [
+        ("late-tlog", late_tlog, valid_tsr.clone()),
+        ("late-ts", valid_tlog.clone(), late_tsr),
+    ] {
+        let win_bundle = write_dsse_bundle(
+            &format!("oidc-window-{case_label}"),
+            valid_env.clone(),
+            BundleVerificationMaterial {
+                oidc_attestation: Some(att_tsa_val.clone()),
+                tlog_proof: Some(tlog_proof),
+                rfc3161_timestamp_b64: Some(ts_b64),
+                revocation_manifest: None,
+            },
+        );
+        let mut win_args = make_args(
+            &artifact,
+            &win_bundle,
+            Vec::new(),
+            Some(issuer),
+            Some(repo),
+            Some(&jwks_path),
+            None,
+        );
+        win_args.tlog_key = Some(tlog_key.key_id());
+        win_args.tsa_cert = Some(tsa_cert_path.clone());
+        let seq = verify_attestation_with_parallelism(&win_args, 1);
+        let par = verify_attestation_with_parallelism(&win_args, 4);
+        assert_eq!(
+            seq.as_ref().unwrap_err().stable_kind(),
+            "oidc_verification_failed"
+        );
+        assert_same_dsse_outcome(seq, par, &format!("dsse-oidc-window-{case_label}"));
+    }
+
+    // 6. Required-but-absent tlog proof and RFC 3161 timestamp fail closed identically.
+    let plain_pinned_bundle = write_dsse_bundle(
+        "plain-pinned-no-proofs",
+        valid_env,
+        BundleVerificationMaterial::default(),
+    );
+    let mut req_tlog_args = make_args(
+        &artifact,
+        &plain_pinned_bundle,
+        vec![eph.key_id()],
+        None,
+        None,
+        None,
+        None,
+    );
+    req_tlog_args.tlog_key = Some(tlog_key.key_id());
+    let seq = verify_attestation_with_parallelism(&req_tlog_args, 1);
+    let par = verify_attestation_with_parallelism(&req_tlog_args, 4);
+    assert_eq!(
+        seq.as_ref().unwrap_err().stable_kind(),
+        "tlog_verification_failed"
+    );
+    assert_same_dsse_outcome(seq, par, "dsse-missing-required-tlog");
+
+    let mut req_ts_args = make_args(
+        &artifact,
+        &plain_pinned_bundle,
+        vec![eph.key_id()],
+        None,
+        None,
+        None,
+        None,
+    );
+    req_ts_args.tsa_cert = Some(tsa_cert_path.clone());
+    let seq = verify_attestation_with_parallelism(&req_ts_args, 1);
+    let par = verify_attestation_with_parallelism(&req_ts_args, 4);
+    assert_eq!(seq.as_ref().unwrap_err().stable_kind(), "bundle_error");
+    assert_same_dsse_outcome(seq, par, "dsse-missing-required-ts");
+
+    // 7. Multi-digest statement listing sha384 (non-matching) + sha512 (matching) exercises tlog alg fallback.
+    let (sha512_digest, _) =
+        ArtifactDigest::of_reader(HashAlgorithm::Sha512, &mut &data[..]).unwrap();
+    let sha512_rendered = sha512_digest.render();
+    let (_, sha512_hex) = sha512_rendered.split_once(':').unwrap();
+    let mut multi_sw = JsonWriter::new();
+    multi_sw.object(|obj| {
+        obj.field_str("_type", INTOTO_STATEMENT_TYPE_V1);
+        obj.field_array("subject", |arr| {
+            arr.object(|s| {
+                s.field_str("name", "subject.bin");
+                s.field_object("digest", |d| {
+                    d.field_str("sha384", &"0".repeat(96));
+                    d.field_str("sha512", sha512_hex);
+                });
+            });
+        });
+        obj.field_str("predicateType", SLSA_PROVENANCE_V1_TYPE);
+        obj.field_object("predicate", |_| {});
+    });
+    let multi_payload = multi_sw.into_string().into_bytes();
+    let multi_env = build_signed_dsse_envelope(&eph, &multi_payload, false);
+    let multi_tlog = build_dsse_tlog_proof(
+        &multi_payload,
+        HashAlgorithm::Sha512,
+        &tlog_key,
+        now_ms + 500,
+    );
+    let multi_tsr = encode_standard(&build_rfc3161_resp(
+        &tsa_key,
+        &multi_payload,
+        now_secs,
+        false,
+    ));
+    let multi_bundle = write_dsse_bundle(
+        "multi-digest-sha512-fallback",
+        multi_env,
+        BundleVerificationMaterial {
+            oidc_attestation: Some(att_tsa_val),
+            tlog_proof: Some(multi_tlog),
+            rfc3161_timestamp_b64: Some(multi_tsr),
+            revocation_manifest: None,
+        },
+    );
+    let mut multi_args = make_args(
+        &artifact,
+        &multi_bundle,
+        Vec::new(),
+        Some(issuer),
+        Some(repo),
+        Some(&jwks_path),
+        None,
+    );
+    multi_args.tlog_key = Some(tlog_key.key_id());
+    multi_args.tsa_cert = Some(tsa_cert_path.clone());
+    let seq = verify_attestation_with_parallelism(&multi_args, 1);
+    let par = verify_attestation_with_parallelism(&multi_args, 4);
+    assert!(seq.is_ok(), "multi-digest fallback seq failed: {seq:?}");
+    assert_same_dsse_outcome(seq, par, "dsse-multi-digest-sha512-fallback");
+
+    // 8. Invalid base64 payload with embedded proofs skips speculative proof threads cleanly.
+    let bad_b64_env = parse_json(&format!(
+        r#"{{"payloadType":"{INTOTO_PAYLOAD_TYPE}","payload":"!!!not-base64!!!","signatures":[]}}"#
+    ))
+    .unwrap();
+    let bad_b64_bundle = write_dsse_bundle(
+        "bad-b64-payload",
+        bad_b64_env,
+        BundleVerificationMaterial {
+            tlog_proof: Some(valid_tlog),
+            rfc3161_timestamp_b64: Some(valid_tsr),
+            ..Default::default()
+        },
+    );
+    let mut bad_b64_args = make_args(
+        &artifact,
+        &bad_b64_bundle,
+        vec![eph.key_id()],
+        None,
+        None,
+        None,
+        None,
+    );
+    bad_b64_args.tlog_key = Some(tlog_key.key_id());
+    bad_b64_args.tsa_cert = Some(tsa_cert_path);
+    let seq = verify_attestation_with_parallelism(&bad_b64_args, 1);
+    let par = verify_attestation_with_parallelism(&bad_b64_args, 4);
+    assert_eq!(seq.as_ref().unwrap_err().stable_kind(), "attestation_error");
+    assert_same_dsse_outcome(seq, par, "dsse-invalid-b64-payload");
 
     fs::remove_dir_all(&dir).unwrap();
 }
