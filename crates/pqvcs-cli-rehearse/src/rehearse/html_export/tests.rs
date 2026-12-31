@@ -1,0 +1,363 @@
+//! Unit tests for the unified offline HTML rehearsal viewer.
+
+use clap::Parser;
+
+use super::super::pairs_types::{
+    BasePin, CandidateRow, CandidateState, Completion, ConflictInfo, PairClass, PairRow, Rehearsal,
+};
+use super::super::plan_types::{
+    ConflictGraph, EdgeEvidence, ExcludedCandidate, GraphEdge, GraphEdgeKind, GraphNode,
+    GroupBudget, GroupClass, GroupReport, GroupRow, OrderOutcome, WavePlacement, WavePlan, WaveRow,
+    WaveSplit,
+};
+use super::super::types::{Source, State};
+use super::{escape_html, escape_json_string, render_html};
+use crate::commands::rehearse::{PairsFormat, PlanFormat, RehearseCommand};
+
+#[derive(Debug, Parser)]
+struct TestCli {
+    #[arg(long, global = true)]
+    json: bool,
+    #[command(subcommand)]
+    cmd: RehearseCommand,
+}
+
+fn sample_pairs_rehearsal() -> Rehearsal {
+    Rehearsal {
+        base: BasePin {
+            head: "sha384:4f91a2c0deadbeef0000".to_owned(),
+            tree: "sha384:99887766554433221100".to_owned(),
+        },
+        completion: Completion::Complete,
+        cap_bytes: 64 << 20,
+        candidates: vec![
+            CandidateRow {
+                source: Source::GithubPr,
+                name: "pr-418".to_owned(),
+                head: Some("9c4e1b7a1234".to_owned()),
+                availability: State::Available,
+                state: CandidateState::Rehearsed,
+                reason: None,
+                conflicts: vec![],
+            },
+            CandidateRow {
+                source: Source::GitRef,
+                name: "feat/auth-tokens".to_owned(),
+                head: Some("e28d0f315678".to_owned()),
+                availability: State::Available,
+                state: CandidateState::Rehearsed,
+                reason: None,
+                conflicts: vec![],
+            },
+            CandidateRow {
+                source: Source::GitRef,
+                name: "fix/cache-ttl".to_owned(),
+                head: Some("8f31c6b0abcd".to_owned()),
+                availability: State::Available,
+                state: CandidateState::Rehearsed,
+                reason: None,
+                conflicts: vec![],
+            },
+        ],
+        pairs: vec![
+            PairRow {
+                a: 0,
+                b: 1,
+                class: PairClass::Conflict,
+                shared_paths: vec!["Cargo.toml".to_owned()],
+                conflicts: vec![
+                    ConflictInfo {
+                        path: "src/auth/session.rs".to_owned(),
+                        kind: "content",
+                    },
+                    ConflictInfo {
+                        path: "src/router/dispatch.rs".to_owned(),
+                        kind: "modify-delete",
+                    },
+                ],
+                error: None,
+            },
+            PairRow {
+                a: 0,
+                b: 2,
+                class: PairClass::CleanOverlap,
+                shared_paths: vec!["Cargo.toml".to_owned()],
+                conflicts: vec![],
+                error: None,
+            },
+            PairRow {
+                a: 1,
+                b: 2,
+                class: PairClass::CleanDisjoint,
+                shared_paths: vec![],
+                conflicts: vec![],
+                error: None,
+            },
+        ],
+        groups: None,
+        graph: None,
+        waves: None,
+    }
+}
+
+fn sample_plan_rehearsal() -> Rehearsal {
+    let mut base = sample_pairs_rehearsal();
+    base.candidates.push(CandidateRow {
+        source: Source::GitRef,
+        name: "stale/base-conflict".to_owned(),
+        head: Some("dead0001".to_owned()),
+        availability: State::Available,
+        state: CandidateState::ConflictsWithBase,
+        reason: Some("conflicts with pinned base".to_owned()),
+        conflicts: vec![ConflictInfo {
+            path: "src/lib.rs".to_owned(),
+            kind: "content",
+        }],
+    });
+    base.groups = Some(GroupReport {
+        budget: GroupBudget {
+            group_size: 3,
+            orders_limit: None,
+            max_groups: 512,
+        },
+        simulated: vec![GroupRow {
+            key: "gh:pr-418+git-ref:feat/auth-tokens+git-ref:fix/cache-ttl".to_owned(),
+            members: vec![0, 1, 2],
+            class: GroupClass::OrderDependentConflict,
+            orders: vec![
+                OrderOutcome {
+                    order: vec![0, 2, 1],
+                    order_keys: vec![
+                        "gh:pr-418".to_owned(),
+                        "git-ref:fix/cache-ttl".to_owned(),
+                        "git-ref:feat/auth-tokens".to_owned(),
+                    ],
+                    outcome: "clean",
+                    tree: Some("sha384:aaabbbccc111".to_owned()),
+                    conflicts: vec![],
+                    error: None,
+                },
+                OrderOutcome {
+                    order: vec![1, 0, 2],
+                    order_keys: vec![
+                        "git-ref:feat/auth-tokens".to_owned(),
+                        "gh:pr-418".to_owned(),
+                        "git-ref:fix/cache-ttl".to_owned(),
+                    ],
+                    outcome: "conflict",
+                    tree: None,
+                    conflicts: vec![ConflictInfo {
+                        path: "src/auth/session.rs".to_owned(),
+                        kind: "content",
+                    }],
+                    error: None,
+                },
+            ],
+            distinct_trees: vec!["sha384:aaabbbccc111".to_owned()],
+            conflicts: vec![ConflictInfo {
+                path: "src/auth/session.rs".to_owned(),
+                kind: "content",
+            }],
+        }],
+        skipped_groups: vec![],
+    });
+    base.graph = Some(ConflictGraph {
+        nodes: vec![
+            GraphNode {
+                index: 0,
+                state: CandidateState::Rehearsed,
+            },
+            GraphNode {
+                index: 1,
+                state: CandidateState::Rehearsed,
+            },
+            GraphNode {
+                index: 2,
+                state: CandidateState::Rehearsed,
+            },
+            GraphNode {
+                index: 3,
+                state: CandidateState::ConflictsWithBase,
+            },
+        ],
+        edges: vec![
+            GraphEdge {
+                a: 0,
+                b: 1,
+                evidence: vec![EdgeEvidence {
+                    kind: GraphEdgeKind::PairConflict,
+                    paths: vec!["src/auth/session.rs".to_owned()],
+                    group: None,
+                    orders: vec![],
+                }],
+            },
+            GraphEdge {
+                a: 0,
+                b: 2,
+                evidence: vec![EdgeEvidence {
+                    kind: GraphEdgeKind::OrderDependentConflict,
+                    paths: vec!["src/auth/session.rs".to_owned()],
+                    group: Some(
+                        "gh:pr-418+git-ref:feat/auth-tokens+git-ref:fix/cache-ttl".to_owned(),
+                    ),
+                    orders: vec!["git-ref:feat/auth-tokens -> gh:pr-418".to_owned()],
+                }],
+            },
+        ],
+    });
+    base.waves = Some(WavePlan {
+        rule: "greedy first-fit in sorted candidate order",
+        note: "deterministic, not guaranteed minimum wave count",
+        real_conflict_waves: 2,
+        file_overlap_waves: 3,
+        waves: vec![
+            WaveRow {
+                wave: 1,
+                members: vec![
+                    WavePlacement {
+                        index: 0,
+                        explanation: "no conflicts with wave 1".to_owned(),
+                    },
+                    WavePlacement {
+                        index: 2,
+                        explanation: "clean overlap on Cargo.toml".to_owned(),
+                    },
+                ],
+                verified: true,
+                tree: Some("sha384:111122223333".to_owned()),
+            },
+            WaveRow {
+                wave: 2,
+                members: vec![WavePlacement {
+                    index: 1,
+                    explanation: "conflicts with gh:pr-418 in wave 1".to_owned(),
+                }],
+                verified: true,
+                tree: Some("sha384:444455556666".to_owned()),
+            },
+        ],
+        splits: vec![WaveSplit {
+            original_wave: 1,
+            moved_candidate: 1,
+            into_wave: 2,
+            reason: "aggregate merge conflict on src/auth/session.rs".to_owned(),
+            conflicts: vec![ConflictInfo {
+                path: "src/auth/session.rs".to_owned(),
+                kind: "content",
+            }],
+        }],
+        excluded: vec![ExcludedCandidate {
+            index: 3,
+            state: CandidateState::ConflictsWithBase,
+            reason: Some("conflicts with pinned base".to_owned()),
+        }],
+    });
+    base
+}
+
+#[test]
+fn pairs_html_defaults_to_matrix_and_hides_waves() {
+    let html = render_html(&sample_pairs_rehearsal());
+    assert!(html.starts_with("<!DOCTYPE html>"));
+    assert!(html.contains("\"stage\":\"pairs\""));
+    assert!(html.contains("\"schema\":\"pqvcs/rehearsal/v1\""));
+    assert!(html.contains("data-mode=\"matrix\" aria-selected=\"true\""));
+    assert!(html.contains("data-mode=\"waves\" aria-selected=\"false\" hidden"));
+    assert!(!html.contains("https://"));
+    assert!(!html.contains("http://"));
+}
+
+#[test]
+fn plan_html_defaults_to_waves_and_embeds_full_plan() {
+    let html = render_html(&sample_plan_rehearsal());
+    assert!(html.starts_with("<!DOCTYPE html>"));
+    assert!(html.contains("\"stage\":\"plan\""));
+    assert!(html.contains("data-mode=\"waves\" aria-selected=\"true\""));
+    assert!(!html.contains("data-mode=\"waves\" aria-selected=\"false\" hidden"));
+    assert!(html.contains("\"order-dependent-conflict\""));
+    assert!(html.contains("\"real_conflict_waves\":2"));
+    assert!(html.contains("\"file_overlap_waves\":3"));
+    assert!(html.contains("\"splits\":[{"));
+    assert!(html.contains("\"excluded\":[{"));
+    assert!(html.contains("ord rehearse package --candidate"));
+}
+
+#[test]
+fn escapes_untrusted_names_paths_and_errors_for_html_and_script_json() {
+    let mut r = sample_pairs_rehearsal();
+    r.base.head = "sha384:abc<script>alert(1)</script>".to_owned();
+    r.completion = Completion::Incomplete("cap <img src=x onerror=alert(1)>".to_owned());
+    r.candidates[0].name = "feat/</script><svg onload=alert(1)>\"&'".to_owned();
+    r.pairs[0].conflicts[0].path = "src/</script><!--boom-->&\"'.rs".to_owned();
+    r.pairs[0].error = Some("err </script> & \"quote\"".to_owned());
+
+    let html = render_html(&r);
+    // The embedded JSON script block must never contain a raw closing </script>
+    let script_start = html
+        .find("<script type=\"application/json\" id=\"ord-rehearsal-data\">")
+        .expect("payload script tag");
+    let script_end = html[script_start..]
+        .find("</script>")
+        .expect("closing script tag");
+    let json_slice = &html[script_start..script_start + script_end];
+    assert!(!json_slice.contains("</script>"));
+    assert!(!json_slice.contains("<!--"));
+    assert!(json_slice.contains("\\u003c/script\\u003e"));
+    assert!(!html.contains("<svg onload=alert(1)>"));
+    assert!(!html.contains("<img src=x onerror=alert(1)>"));
+    assert_eq!(escape_html("<a&\"'>"), "&lt;a&amp;&quot;&#39;&gt;");
+    assert_eq!(
+        escape_json_string("</script>&\u{2028}"),
+        "\\u003c/script\\u003e\\u0026\\u2028"
+    );
+}
+
+#[test]
+fn render_html_is_deterministic_byte_identical() {
+    let plan = sample_plan_rehearsal();
+    let first = render_html(&plan);
+    let second = render_html(&plan);
+    assert_eq!(first, second);
+}
+
+#[test]
+fn handles_empty_and_incomplete_rehearsals() {
+    let empty = Rehearsal {
+        base: BasePin {
+            head: "sha384:0000".to_owned(),
+            tree: "sha384:1111".to_owned(),
+        },
+        completion: Completion::Incomplete("overlay cap reached".to_owned()),
+        cap_bytes: 1 << 20,
+        candidates: vec![],
+        pairs: vec![],
+        groups: None,
+        graph: None,
+        waves: None,
+    };
+    let html = render_html(&empty);
+    assert!(html.contains("0 candidates"));
+    assert!(html.contains("Incomplete"));
+    assert!(html.contains("overlay cap reached"));
+    assert!(html.contains("\"complete\":false"));
+}
+
+#[test]
+fn cli_parses_pairs_and_plan_html_format_and_rejects_json_conflict() {
+    let parsed_pairs =
+        TestCli::try_parse_from(["ord", "pairs", "--format", "html"]).expect("pairs --format html");
+    match parsed_pairs.cmd {
+        RehearseCommand::Pairs(args) => assert_eq!(args.format, PairsFormat::Html),
+        other => panic!("unexpected command: {other:?}"),
+    }
+
+    let parsed_plan =
+        TestCli::try_parse_from(["ord", "plan", "--format", "html"]).expect("plan --format html");
+    match parsed_plan.cmd {
+        RehearseCommand::Plan(args) => assert_eq!(args.format, PlanFormat::Html),
+        other => panic!("unexpected command: {other:?}"),
+    }
+
+    assert!(TestCli::try_parse_from(["ord", "pairs", "--format", "html", "--json"]).is_err());
+    assert!(TestCli::try_parse_from(["ord", "plan", "--format", "html", "--json"]).is_err());
+}
