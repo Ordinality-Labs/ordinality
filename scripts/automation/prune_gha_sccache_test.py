@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from scripts import prune_gha_target_caches as _prune_gha_target_caches
 
@@ -94,8 +94,8 @@ class PruneGhaSccacheMixin:
     def test_sccache_2026_12_30_inventory_fixture_retains_reused_under_default_caps(self) -> None:
         mod = _prune_gha_target_caches
         mib = 1024 * 1024
-        now = datetime(2026, 12, 30, 1, 45, 0, tzinfo=timezone.utc)
-        base_created = datetime(2026, 12, 29, 10, 0, 0, tzinfo=timezone.utc)
+        now = datetime(2026, 12, 30, 1, 45, 0, tzinfo=UTC)
+        base_created = datetime(2026, 12, 29, 10, 0, 0, tzinfo=UTC)
 
         # Fixture matching 2026-12-30 live inventory: 906 sccache/ entries (564 never reused, 342 reused)
         # totaling ~511 MiB (~577.5 KiB average), plus pinned tool caches.
@@ -201,7 +201,7 @@ class PruneGhaSccacheMixin:
         mod = _prune_gha_target_caches
         self.assertEqual(mod.DEFAULT_MAX_DELETES, 500)
         now_iso = "2026-12-30T02:00:00Z"
-        base = datetime(2026, 12, 29, 10, 0, 0, tzinfo=timezone.utc)
+        base = datetime(2026, 12, 29, 10, 0, 0, tzinfo=UTC)
 
         def build_burst(unused_count: int) -> list[dict[str, object]]:
             entries: list[dict[str, object]] = []
