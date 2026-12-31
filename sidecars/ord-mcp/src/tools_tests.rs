@@ -721,7 +721,8 @@ fn context_builds_expected_cli_args() {
             "max_bytes": 4096,
             "log_limit": 5,
             "sections": ["status", "diffstat"],
-            "profile": "strict"
+            "profile": "strict",
+            "paths": ["crates/a", "crates/b"]
         })),
     )
     .unwrap();
@@ -739,6 +740,19 @@ fn context_builds_expected_cli_args() {
             "diffstat",
             "--profile",
             "strict",
+            "--path",
+            "crates/a",
+            "--path",
+            "crates/b",
         ]
     );
+
+    for bad_paths in [json!("crates/a"), json!([123]), json!([""])] {
+        let err = build_ord_args("ord_context", Some(&json!({ "paths": bad_paths })))
+            .expect_err("invalid paths must be rejected");
+        assert!(
+            matches!(err, ToolArgsError::InvalidParams(_)),
+            "expected InvalidParams for {bad_paths}, got {err:?}"
+        );
+    }
 }

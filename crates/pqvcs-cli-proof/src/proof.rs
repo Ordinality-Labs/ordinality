@@ -1487,7 +1487,7 @@ fn object_format_name(format: ObjectFormat) -> &'static [u8] {
     }
 }
 
-mod git_bridge;
+pub(crate) mod git_bridge;
 use git_bridge::{observe_git, resolve_git_and_config_read_only};
 
 /// Captures a typed proof snapshot from an already computed scan.
