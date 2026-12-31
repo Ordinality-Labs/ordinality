@@ -9,10 +9,10 @@ import unittest
 
 try:
     from scripts.automation.ci_scope_toolchain_contracts_test import CiScopeToolchainContractsMixin
-    from scripts.automation.workflow_linker_hash_support import STATIC_DRIFT_REFRESH_JOBS, static_drift_refresh_cache_clause, static_drift_refresh_prepare_clause
+    from scripts.automation.workflow_linker_hash_support import DRIFT_REFRESH_JOBS, STATIC_DRIFT_REFRESH_JOBS, static_drift_refresh_cache_clause, static_drift_refresh_prepare_clause
 except ModuleNotFoundError:
     from ci_scope_toolchain_contracts_test import CiScopeToolchainContractsMixin
-    from workflow_linker_hash_support import STATIC_DRIFT_REFRESH_JOBS, static_drift_refresh_cache_clause, static_drift_refresh_prepare_clause
+    from workflow_linker_hash_support import DRIFT_REFRESH_JOBS, STATIC_DRIFT_REFRESH_JOBS, static_drift_refresh_cache_clause, static_drift_refresh_prepare_clause
 
 from ci_scope_test_support import (
     BASH,
@@ -100,7 +100,7 @@ class CiScopeWorkflowContractsTest(
             with self.subTest(compile_job=job_name):
                 body = self._extract_check_workflow_job_body(workflow_text, job_name)
                 pr_clause = "(github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true')"
-                cache_gate = static_drift_refresh_cache_clause(job_name) if job_name in STATIC_DRIFT_REFRESH_JOBS else "steps.target_cache.outputs.cache-hit != 'true'"
+                cache_gate = static_drift_refresh_cache_clause(job_name) if job_name in DRIFT_REFRESH_JOBS else "steps.target_cache.outputs.cache-hit != 'true'"
                 static_full_scope_main_clause = f"(github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && {cache_gate} && needs.scope.outputs.fault == 'true' && needs.scope.outputs.no_default == 'true') || {pr_clause}"
 
                 prep_match = re.search(

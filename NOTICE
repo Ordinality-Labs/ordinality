@@ -22,6 +22,7 @@ The dependency walk starts at every workspace binary target:
     pqvcs-evidence-gate-adapter::pqvcs-evidence-gate-adapter
     pqvcs-feature-qualification-adapter::pqvcs-feature-qualification-adapter
     pqvcs-hosted-service::pqvcs-appliance
+    pqvcs-hosted-service::pqvcs-billing-service
     pqvcs-hosted-service::pqvcs-hosted-service
     pqvcs-m8-production-adapter::pqvcs-m8-production-adapter
     pqvcs-m8-production-service::pqvcs-m8-production-service

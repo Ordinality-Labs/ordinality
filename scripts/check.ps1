@@ -1236,31 +1236,17 @@ try {
 
         if (-not (Test-Path -LiteralPath $weightsPath -PathType Leaf)) {
             Write-Warning "Windows shard weights manifest not found at '$weightsPath'; falling back to default weight (0.25s) and deterministic hash tie-breaking."
-            return @{
-                DefaultWeightMs = $defaultWeightMs
-                TestWeights = $testWeights
-                ModuleWeights = $moduleWeights
-                ShardOverhead = $shardOverhead
-                M7ProbeOverheadMs = $m7ProbeOverheadMs
-            }
+            return @{ DefaultWeightMs = $defaultWeightMs; TestWeights = $testWeights; ModuleWeights = $moduleWeights; ShardOverhead = $shardOverhead; M7ProbeOverheadMs = $m7ProbeOverheadMs }
         }
 
         $raw = [IO.File]::ReadAllText($weightsPath) | ConvertFrom-Json
-        if ($null -ne $raw.default_weight_secs) {
-            $defaultWeightMs = ConvertTo-WeightMs ([double]$raw.default_weight_secs) 1
-        }
-        if ($null -ne $raw.m7_probe_overhead_secs) {
-            $m7ProbeOverheadMs = ConvertTo-WeightMs ([double]$raw.m7_probe_overhead_secs) 0
-        }
+        if ($null -ne $raw.default_weight_secs) { $defaultWeightMs = ConvertTo-WeightMs ([double]$raw.default_weight_secs) 1 }
+        if ($null -ne $raw.m7_probe_overhead_secs) { $m7ProbeOverheadMs = ConvertTo-WeightMs ([double]$raw.m7_probe_overhead_secs) 0 }
         if ($null -ne $raw.test_weights_secs) {
-            foreach ($prop in $raw.test_weights_secs.PSObject.Properties) {
-                $testWeights[[string]$prop.Name] = ConvertTo-WeightMs ([double]$prop.Value) 1
-            }
+            foreach ($prop in $raw.test_weights_secs.PSObject.Properties) { $testWeights[[string]$prop.Name] = ConvertTo-WeightMs ([double]$prop.Value) 1 }
         }
         if ($null -ne $raw.module_weights_secs) {
-            foreach ($prop in $raw.module_weights_secs.PSObject.Properties) {
-                $moduleWeights[[string]$prop.Name] = ConvertTo-WeightMs ([double]$prop.Value) 1
-            }
+            foreach ($prop in $raw.module_weights_secs.PSObject.Properties) { $moduleWeights[[string]$prop.Name] = ConvertTo-WeightMs ([double]$prop.Value) 1 }
         }
         if ($null -ne $raw.shard_overhead_secs) {
             foreach ($prop in $raw.shard_overhead_secs.PSObject.Properties) {
@@ -1271,13 +1257,7 @@ try {
             }
         }
 
-        return @{
-            DefaultWeightMs = $defaultWeightMs
-            TestWeights = $testWeights
-            ModuleWeights = $moduleWeights
-            ShardOverhead = $shardOverhead
-            M7ProbeOverheadMs = $m7ProbeOverheadMs
-        }
+        return @{ DefaultWeightMs = $defaultWeightMs; TestWeights = $testWeights; ModuleWeights = $moduleWeights; ShardOverhead = $shardOverhead; M7ProbeOverheadMs = $m7ProbeOverheadMs }
     }
 
     function Get-WindowsShardTestWeightMs([string]$binaryId, [string]$packageName, [string]$testName, [hashtable]$weights) {
@@ -1286,38 +1266,25 @@ try {
         $weightVal = [long]0
 
         $binaryFullKey = "${binaryId}::${testName}"
-        if ($testMap.TryGetValue($binaryFullKey, [ref]$weightVal)) {
-            return $weightVal
-        }
+        if ($testMap.TryGetValue($binaryFullKey, [ref]$weightVal)) { return $weightVal }
         if (-not [string]::IsNullOrEmpty($packageName) -and $packageName -ne $binaryId) {
-            $pkgFullKey = "${packageName}::${testName}"
-            if ($testMap.TryGetValue($pkgFullKey, [ref]$weightVal)) {
-                return $weightVal
-            }
+            if ($testMap.TryGetValue("${packageName}::${testName}", [ref]$weightVal)) { return $weightVal }
         }
 
         # Check longest matching module prefix under binaryId, then packageName.
         $sepIdx = $testName.LastIndexOf("::")
         while ($sepIdx -gt 0) {
             $modPrefix = $testName.Substring(0, $sepIdx)
-            if ($moduleMap.TryGetValue("${binaryId}::${modPrefix}", [ref]$weightVal)) {
-                return $weightVal
-            }
+            if ($moduleMap.TryGetValue("${binaryId}::${modPrefix}", [ref]$weightVal)) { return $weightVal }
             if (-not [string]::IsNullOrEmpty($packageName) -and $packageName -ne $binaryId) {
-                if ($moduleMap.TryGetValue("${packageName}::${modPrefix}", [ref]$weightVal)) {
-                    return $weightVal
-                }
+                if ($moduleMap.TryGetValue("${packageName}::${modPrefix}", [ref]$weightVal)) { return $weightVal }
             }
             $sepIdx = $modPrefix.LastIndexOf("::")
         }
 
-        if ($moduleMap.TryGetValue($binaryId, [ref]$weightVal)) {
-            return $weightVal
-        }
+        if ($moduleMap.TryGetValue($binaryId, [ref]$weightVal)) { return $weightVal }
         if (-not [string]::IsNullOrEmpty($packageName) -and $packageName -ne $binaryId) {
-            if ($moduleMap.TryGetValue($packageName, [ref]$weightVal)) {
-                return $weightVal
-            }
+            if ($moduleMap.TryGetValue($packageName, [ref]$weightVal)) { return $weightVal }
         }
 
         return [long]$weights.DefaultWeightMs
@@ -1335,11 +1302,7 @@ try {
             $flushOverride = {
                 if (-not [string]::IsNullOrEmpty($pendingFilter) -and -not [string]::IsNullOrEmpty($pendingGroup)) {
                     if ($pendingFilter -match 'package\(=([^)]+)\)\s*&\s*test\(/(.+)/\)') {
-                        $rules.Add([PSCustomObject]@{
-                            Package = $Matches[1]
-                            TestRegex = $Matches[2]
-                            Group = $pendingGroup
-                        })
+                        $rules.Add([PSCustomObject]@{ Package = $Matches[1]; TestRegex = $Matches[2]; Group = $pendingGroup })
                     }
                 }
                 $pendingFilter = ""
@@ -1347,9 +1310,7 @@ try {
             }
             foreach ($rawLine in [IO.File]::ReadLines($nextestConfigPath)) {
                 $line = $rawLine.Trim()
-                if ([string]::IsNullOrEmpty($line) -or $line.StartsWith("#")) {
-                    continue
-                }
+                if ([string]::IsNullOrEmpty($line) -or $line.StartsWith("#")) { continue }
                 if ($line -eq "[[profile.ci-windows-shard.overrides]]") {
                     & $flushOverride
                     $section = "ci-windows-shard-override"
@@ -1361,19 +1322,12 @@ try {
                     continue
                 }
                 if ($section -eq "[test-groups]") {
-                    if ($line -match '^([A-Za-z0-9_-]+)\s*=\s*\{[^}]*max-threads\s*=\s*(\d+)') {
-                        $groupLimits[$Matches[1]] = [Math]::Max(1, [int]$Matches[2])
-                    }
+                    if ($line -match '^([A-Za-z0-9_-]+)\s*=\s*\{[^}]*max-threads\s*=\s*(\d+)') { $groupLimits[$Matches[1]] = [Math]::Max(1, [int]$Matches[2]) }
                 } elseif ($section -eq "ci-windows-shard-override") {
-                    if ($line -match "^filter\s*=\s*'([^']+)'") {
-                        $pendingFilter = $Matches[1]
-                    } elseif ($line -match '^filter\s*=\s*"([^"]+)"') {
-                        $pendingFilter = $Matches[1]
-                    } elseif ($line -match '^test-group\s*=\s*"([^"]+)"') {
-                        $pendingGroup = $Matches[1]
-                    } elseif ($line -match "^test-group\s*=\s*'([^']+)'") {
-                        $pendingGroup = $Matches[1]
-                    }
+                    if ($line -match "^filter\s*=\s*'([^']+)'") { $pendingFilter = $Matches[1] }
+                    elseif ($line -match '^filter\s*=\s*"([^"]+)"') { $pendingFilter = $Matches[1] }
+                    elseif ($line -match '^test-group\s*=\s*"([^"]+)"') { $pendingGroup = $Matches[1] }
+                    elseif ($line -match "^test-group\s*=\s*'([^']+)'") { $pendingGroup = $Matches[1] }
                 }
             }
             & $flushOverride
@@ -1438,6 +1392,8 @@ try {
         $shardHasM7Probe = [bool[]]::new($shardCount + 1)
         $shardGlobalSlots = [object[]]::new($shardCount + 1)
         $shardGlobalMakespans = [long[]]::new($shardCount + 1)
+        $shardIdleGapStarts = [object[]]::new($shardCount + 1)
+        $shardIdleGapEnds = [object[]]::new($shardCount + 1)
         $shardGroupSlots = [object[]]::new($shardCount + 1)
         $shardGroupMakespans = [object[]]::new($shardCount + 1)
         $shardGroupWork = [object[]]::new($shardCount + 1)
@@ -1450,6 +1406,8 @@ try {
             $shardHasM7Probe[$s] = $false
             $shardGlobalSlots[$s] = [long[]]::new($effectiveRunnerThreads)
             $shardGlobalMakespans[$s] = [long]0
+            $shardIdleGapStarts[$s] = [System.Collections.Generic.List[long]]::new()
+            $shardIdleGapEnds[$s] = [System.Collections.Generic.List[long]]::new()
             $gSlots = [System.Collections.Generic.Dictionary[string, long[]]]::new([System.StringComparer]::Ordinal)
             $gMakespans = [System.Collections.Generic.Dictionary[string, long]]::new([System.StringComparer]::Ordinal)
             $gWork = [System.Collections.Generic.Dictionary[string, long]]::new([System.StringComparer]::Ordinal)
@@ -1549,11 +1507,13 @@ try {
 
         foreach ($unit in $scheduleUnits) {
             $bestShard = 1; $bestPeak = [long]::MaxValue; $bestGroupWork = [long]::MaxValue; $bestTotalWork = [long]::MaxValue; $bestMakespan = [long]::MaxValue; $bestDist = [int]::MaxValue
-            $bestSimGlobal = $null; $bestSimGlobalMax = [long]0; $bestSimGroups = $null; $bestSimGroupMax = $null; $bestSimGroupWork = $null; $bestSimM7 = $false
+            $bestSimGlobal = $null; $bestSimGlobalMax = [long]0; $bestSimGapStarts = $null; $bestSimGapEnds = $null; $bestSimGroups = $null; $bestSimGroupMax = $null; $bestSimGroupWork = $null; $bestSimM7 = $false
 
             for ($s = 1; $s -le $shardCount; $s++) {
                 $simGlobal = [long[]]$shardGlobalSlots[$s].Clone()
                 $simGlobalMax = $shardGlobalMakespans[$s]
+                $simGapStarts = [System.Collections.Generic.List[long]]::new([System.Collections.Generic.IEnumerable[long]]$shardIdleGapStarts[$s])
+                $simGapEnds = [System.Collections.Generic.List[long]]::new([System.Collections.Generic.IEnumerable[long]]$shardIdleGapEnds[$s])
                 $simGroups = [System.Collections.Generic.Dictionary[string, long[]]]::new([System.StringComparer]::Ordinal)
                 $simGroupMax = [System.Collections.Generic.Dictionary[string, long]]::new([System.StringComparer]::Ordinal)
                 $simGroupWork = [System.Collections.Generic.Dictionary[string, long]]::new([System.StringComparer]::Ordinal)
@@ -1564,17 +1524,38 @@ try {
                     $w = [long]$entry.WeightMs; $group = [string]$entry.TestGroup
                     $minGlobalIdx = 0; $minGlobalVal = $simGlobal[0]
                     for ($i = 1; $i -lt $simGlobal.Length; $i++) { if ($simGlobal[$i] -lt $minGlobalVal) { $minGlobalVal = $simGlobal[$i]; $minGlobalIdx = $i } }
+                    $minGroupIdx = 0; $minGroupVal = [long]0
                     if (-not [string]::IsNullOrEmpty($group)) {
-                        $grpArr = $simGroups[$group]; $minGroupIdx = 0; $minGroupVal = $grpArr[0]
+                        $grpArr = $simGroups[$group]; $minGroupVal = $grpArr[0]
                         for ($i = 1; $i -lt $grpArr.Length; $i++) { if ($grpArr[$i] -lt $minGroupVal) { $minGroupVal = $grpArr[$i]; $minGroupIdx = $i } }
                         $startTime = if ($minGlobalVal -gt $minGroupVal) { $minGlobalVal } else { $minGroupVal }; $finishTime = $startTime + $w
+                    } else { $startTime = $minGlobalVal; $finishTime = $minGlobalVal + $w }
+
+                    $candGapIdx = -1
+                    for ($gi = 0; $gi -lt $simGapStarts.Count; $gi++) {
+                        $gapStart = $simGapStarts[$gi]; $gapEnd = $simGapEnds[$gi]
+                        $gapCandStart = if (-not [string]::IsNullOrEmpty($group) -and $minGroupVal -gt $gapStart) { $minGroupVal } else { $gapStart }
+                        $gapCandFinish = $gapCandStart + $w
+                        if ($gapCandFinish -le $gapEnd -and $gapCandFinish -lt $finishTime) { $startTime = $gapCandStart; $finishTime = $gapCandFinish; $candGapIdx = $gi }
+                    }
+                    if ($candGapIdx -ge 0) {
+                        $origStart = $simGapStarts[$candGapIdx]; $origEnd = $simGapEnds[$candGapIdx]
+                        $hasBefore = $startTime -gt $origStart; $hasAfter = $finishTime -lt $origEnd
+                        if ($hasBefore -and $hasAfter) { $simGapEnds[$candGapIdx] = $startTime; $simGapStarts.Insert($candGapIdx + 1, $finishTime); $simGapEnds.Insert($candGapIdx + 1, $origEnd) }
+                        elseif ($hasBefore) { $simGapEnds[$candGapIdx] = $startTime }
+                        elseif ($hasAfter) { $simGapStarts[$candGapIdx] = $finishTime }
+                        else { $simGapStarts.RemoveAt($candGapIdx); $simGapEnds.RemoveAt($candGapIdx) }
+                    } else {
+                        if ($startTime -gt $minGlobalVal) { $simGapStarts.Add($minGlobalVal); $simGapEnds.Add($startTime) }
+                        $simGlobal[$minGlobalIdx] = $finishTime
+                    }
+                    if ($finishTime -gt $simGlobalMax) { $simGlobalMax = $finishTime }
+                    if (-not [string]::IsNullOrEmpty($group)) {
                         $grpArr[$minGroupIdx] = $finishTime
                         if ($finishTime -gt $simGroupMax[$group]) { $simGroupMax[$group] = $finishTime }
                         $simGroupWork[$group] += $w
                         if ($simGroupWork[$group] -gt $candGroupWork) { $candGroupWork = $simGroupWork[$group] }
-                    } else { $finishTime = $minGlobalVal + $w }
-                    $simGlobal[$minGlobalIdx] = $finishTime
-                    if ($finishTime -gt $simGlobalMax) { $simGlobalMax = $finishTime }
+                    }
                     if ([bool]$entry.RequiresM7Probe) { $simM7 = $true }
                 }
 
@@ -1588,12 +1569,13 @@ try {
                 $isBetter = ($candPeak -lt $bestPeak) -or ($candPeak -eq $bestPeak -and (($candGroupWork -lt $bestGroupWork) -or ($candGroupWork -eq $bestGroupWork -and (($candTotalWork -lt $bestTotalWork) -or ($candTotalWork -eq $bestTotalWork -and (($candMakespan -lt $bestMakespan) -or ($candMakespan -eq $bestMakespan -and $candDist -lt $bestDist)))))))
                 if ($isBetter) {
                     $bestShard = $s; $bestPeak = $candPeak; $bestGroupWork = $candGroupWork; $bestTotalWork = $candTotalWork; $bestMakespan = $candMakespan; $bestDist = $candDist
-                    $bestSimGlobal = $simGlobal; $bestSimGlobalMax = $simGlobalMax; $bestSimGroups = $simGroups; $bestSimGroupMax = $simGroupMax; $bestSimGroupWork = $simGroupWork; $bestSimM7 = $simM7
+                    $bestSimGlobal = $simGlobal; $bestSimGlobalMax = $simGlobalMax; $bestSimGapStarts = $simGapStarts; $bestSimGapEnds = $simGapEnds; $bestSimGroups = $simGroups; $bestSimGroupMax = $simGroupMax; $bestSimGroupWork = $simGroupWork; $bestSimM7 = $simM7
                 }
             }
 
             foreach ($entry in $unit.Items) { $shardBuckets[$bestShard].Add($entry) }
             $shardGlobalSlots[$bestShard] = $bestSimGlobal; $shardGlobalMakespans[$bestShard] = $bestSimGlobalMax
+            $shardIdleGapStarts[$bestShard] = $bestSimGapStarts; $shardIdleGapEnds[$bestShard] = $bestSimGapEnds
             $shardGroupSlots[$bestShard] = $bestSimGroups; $shardGroupMakespans[$bestShard] = $bestSimGroupMax; $shardGroupWork[$bestShard] = $bestSimGroupWork
             $shardHasM7Probe[$bestShard] = $bestSimM7; $shardTotalWork[$bestShard] += $unit.WeightMs; $shardMakespans[$bestShard] = $bestMakespan
             if ($bestMakespan -gt $globalMaxMakespan) { $globalMaxMakespan = $bestMakespan }
@@ -1742,8 +1724,8 @@ try {
                 $manifestText = [IO.File]::ReadAllText($workerChangedFilesFile)
                 $workerPlanLines = @(& {
                     $PSNativeCommandUseErrorActionPreference = $false
-                    $workerWorkflowScopedArgs = if ($env:ORD_WORKER_CHECK_WORKFLOW_SCOPED -eq "1") { @("--check-workflow-scoped") } else { @() }
-                    $manifestText | & $pythonCommand scripts/ci-scope-graph.py --repo-root . --worker-plan @workerWorkflowScopedArgs 2>$null
+                    $workerPlanArgs = @(if ($env:ORD_WORKER_CHECK_WORKFLOW_SCOPED -eq "1") { "--check-workflow-scoped" }; if ($env:ORD_WORKER_CARGO_LOCK_INTERNAL_ONLY -eq "1" -and -not [string]::IsNullOrEmpty($env:ORD_WORKER_CARGO_LOCK_CRATES)) { "--cargo-lock-internal-only"; "--cargo-lock-crates"; $env:ORD_WORKER_CARGO_LOCK_CRATES })
+                    $manifestText | & $pythonCommand scripts/ci-scope-graph.py --repo-root . --worker-plan @workerPlanArgs 2>$null
                 })
                 $workerPlanOk = ($LASTEXITCODE -eq 0)
             } catch {
