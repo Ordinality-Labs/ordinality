@@ -68,7 +68,7 @@ ln -s /path/to/ordinality/editors/neovim ~/.local/share/nvim/site/pack/ordinalit
 
 ## Statusline Integration
 
-The plugin maintains an asynchronously refreshed per-buffer working-copy cache (`BufEnter`, `BufWritePost`, and Ordinality write commands):
+The plugin maintains an asynchronously refreshed, repository-keyed working-copy cache (debounced on `BufEnter` for file buffers, and refreshed on `BufWritePost` and Ordinality mutations):
 
 ```lua
 -- Never spawns a subprocess during statusline redraws:
