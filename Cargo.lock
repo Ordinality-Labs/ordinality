@@ -1707,6 +1707,7 @@ dependencies = [
  "pqvcs-kernel",
  "pqvcs-keystore",
  "pqvcs-platform-signers",
+ "pqvcs-sign-cli-schema",
  "pqvcs-sign-test-support",
  "proptest",
  "rcgen",
@@ -1724,7 +1725,14 @@ dependencies = [
  "clap",
  "clap_complete",
  "clap_mangen",
- "pqvcs-sign",
+ "pqvcs-sign-cli-schema",
+]
+
+[[package]]
+name = "pqvcs-sign-cli-schema"
+version = "0.1.0"
+dependencies = [
+ "clap",
 ]
 
 [[package]]
