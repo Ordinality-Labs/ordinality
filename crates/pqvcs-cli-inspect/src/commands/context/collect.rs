@@ -6,6 +6,8 @@
 
 use std::path::PathBuf;
 
+use pqvcs_cli_core::tree_path::{path_matches_prefix, paths_for_repo, resolve_path_filter};
+use pqvcs_cli_core::wc::portable::NameFolding;
 use pqvcs_cli_engine::commands::diff_core::{
     compute_tree_diffs, DiffDetail, DiffOptions, FileDiff,
 };
@@ -66,9 +68,33 @@ pub(crate) struct AgentPolicySummary {
     pub(crate) profiles: Vec<String>,
 }
 
+pub(crate) struct DeadRunSummary {
+    pub(crate) run_id: String,
+    pub(crate) run_id_prefix: String,
+    pub(crate) workspace: String,
+    pub(crate) description: Option<String>,
+    pub(crate) started_at: u64,
+    pub(crate) recovery: String,
+}
+
+pub(crate) struct RecentRunSummary {
+    pub(crate) run_id: String,
+    pub(crate) run_id_prefix: String,
+    pub(crate) status: &'static str,
+    pub(crate) workspace: String,
+    pub(crate) description: Option<String>,
+    pub(crate) started_at: u64,
+    pub(crate) ended_at: Option<u64>,
+    pub(crate) exit_code: Option<i32>,
+    pub(crate) timed_out: bool,
+    pub(crate) discarded: bool,
+}
+
 pub(crate) struct AgentSection {
     pub(crate) active_run: Option<ActiveRunSummary>,
     pub(crate) policy: AgentPolicySummary,
+    pub(crate) dead_runs: Vec<DeadRunSummary>,
+    pub(crate) recent_runs: Vec<RecentRunSummary>,
 }
 
 pub(crate) struct DiffstatSummary {
@@ -147,6 +173,7 @@ pub(crate) struct WorkspacesSection {
 
 pub(crate) struct ContextPacket {
     pub(crate) identity: IdentitySection,
+    pub(crate) paths: Vec<String>,
     pub(crate) agent: Option<AgentSection>,
     pub(crate) status: Option<StatusReport>,
     pub(crate) diffstat: Option<DiffstatSection>,
@@ -161,6 +188,18 @@ pub(crate) fn collect_context(
     ctx: &RunContext,
 ) -> Result<ContextPacket, CliError> {
     let enabled = args.enabled_sections();
+    let include = paths_for_repo(repo, ctx.work_dir(), &args.paths)?;
+    let display_paths: Vec<String> = include
+        .iter()
+        .map(|p| {
+            if p.is_empty() {
+                ".".to_owned()
+            } else {
+                escape(p)
+            }
+        })
+        .collect();
+    let folding = repo.config().name_folding();
     let idx = open_index_read_only(repo)?;
     let bisect = BisectState::load(repo)?
         .as_ref()
@@ -188,7 +227,7 @@ pub(crate) fn collect_context(
         let mut warnings = Vec::new();
         emit_scan_warnings(&report, ctx.is_json(), ctx, &mut warnings);
         let status_report = if enabled.contains(&ContextSection::Status) {
-            Some(collect_status_with_store_and_view(
+            let mut status = collect_status_with_store_and_view(
                 repo,
                 &overlay,
                 &idx,
@@ -197,7 +236,9 @@ pub(crate) fn collect_context(
                 &report,
                 &mut bridge,
                 warnings,
-            )?)
+            )?;
+            filter_status_report(&mut status, &include, folding)?;
+            Some(status)
         } else {
             None
         };
@@ -240,8 +281,8 @@ pub(crate) fn collect_context(
             &overlay,
             parent_tree.as_ref(),
             &wc_change.tree,
-            &[],
-            repo.config().name_folding(),
+            &include,
+            folding,
             DiffOptions {
                 context: 0,
                 detail: DiffDetail::StatsOnly,
@@ -320,6 +361,7 @@ pub(crate) fn collect_context(
 
     Ok(ContextPacket {
         identity,
+        paths: display_paths,
         agent,
         status: status_report,
         diffstat,
@@ -327,4 +369,47 @@ pub(crate) fn collect_context(
         log,
         workspaces,
     })
+}
+
+/// Filters all path-bearing lists in `status` to entries matching `include`,
+/// respecting repository [`NameFolding`] rules.
+fn filter_status_report(
+    status: &mut StatusReport,
+    include: &[Vec<u8>],
+    folding: NameFolding,
+) -> Result<(), CliError> {
+    if include.is_empty() {
+        return Ok(());
+    }
+    let all_paths: Vec<&[u8]> = status
+        .changes
+        .iter()
+        .map(|c| c.path.as_slice())
+        .chain(status.conflicts.iter().map(|c| c.path.as_slice()))
+        .chain(status.unmaterialized.iter().map(|u| u.path.as_slice()))
+        .chain(status.pending.iter().map(|p| p.path.as_slice()))
+        .chain(status.too_large.iter().map(|t| t.path.as_slice()))
+        .chain(status.portability.iter().map(|p| p.path.as_slice()))
+        .collect();
+
+    let mut resolved = Vec::with_capacity(include.len());
+    for filter in include {
+        if let Some(prefix) = resolve_path_filter(all_paths.iter().copied(), filter, folding)? {
+            resolved.push(prefix);
+        }
+    }
+
+    let matches = |path: &[u8]| -> bool {
+        resolved
+            .iter()
+            .any(|prefix| path_matches_prefix(path, prefix, NameFolding::default()))
+    };
+
+    status.changes.retain(|c| matches(&c.path));
+    status.conflicts.retain(|c| matches(&c.path));
+    status.unmaterialized.retain(|u| matches(&u.path));
+    status.pending.retain(|p| matches(&p.path));
+    status.too_large.retain(|t| matches(&t.path));
+    status.portability.retain(|p| matches(&p.path));
+    Ok(())
 }
