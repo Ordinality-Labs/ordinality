@@ -9,13 +9,13 @@
 //!
 //! [`append`] writes one frame and calls `sync_data` before it returns.
 //! [`open`] reads the frames in order, checks each body with the caller's
-//! decoder, and handles the bytes after the last good frame (the *tail*)
-//! with M1's recovery rules, described in [`super::file`]: an unacknowledged
-//! tail is copied to a sidecar `<log file name>.discarded-<unix-ms>-<offset>`,
-//! which is synced before the log is truncated, and a damaged frame that isn't
-//! part of such a tail is [`KernelError::Corrupt`] with nothing changed.
-//! [`read`] applies the same checks to a file opened only for reading and
-//! leaves an accepted tail where it is, so readers never change the file.
+//! decoder, and handles bytes after the last good frame (the *tail*) per
+//! [`TailRule`]: under [`TailRule::M1Preallocated`] ([`FileLogStorage`]),
+//! trailing zeros are clean and a torn frame's non-zero prefix is copied to
+//! `<log file name>.discarded-<unix-ms>-<offset>` and zeroed in place without
+//! shrinking; under [`TailRule::M1`] and [`TailRule::Strict`] ([`OpLogFile`]),
+//! an accepted tail is copied to that sidecar and synced before truncating.
+//! [`read`] applies the same checks read-only without changing the file.
 //!
 //! **The strict tail rule** ([`TailRule::Strict`], M2 Requirements 4.9, 4.10).
 //! M1's rule treats a length prefix damaged so that it points past the end of
@@ -60,11 +60,11 @@ const MAX_SIDECAR_ATTEMPTS: u32 = 1000;
 /// What opening a file log found at the end of the file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenReport {
-    /// Bytes removed from the end of the file because they were an
-    /// unacknowledged tail. Zero when the file ended cleanly.
+    /// Unacknowledged-tail bytes recovered (zeroed in place under
+    /// [`TailRule::M1Preallocated`]; truncated under [`TailRule::M1`]/[`TailRule::Strict`]).
     pub discarded_tail_bytes: u64,
-    /// Where the discarded tail started: the length of the log file after
-    /// recovery. When nothing was discarded, the file's length.
+    /// Where recovery left the logical end of the last good frame (the file
+    /// length after truncation, or the offset before trailing zeros).
     pub discarded_tail_offset: u64,
     /// The file that now holds the discarded bytes. `None` when nothing was discarded.
     pub sidecar: Option<PathBuf>,
@@ -732,15 +732,15 @@ pub(super) fn save_tail(
 /// Opens the frame file at `path`, creating an empty file if there is none,
 /// and reads every frame, keeping what `decode` returns for each good one.
 ///
-/// A tail the `rule` accepts is copied to a sidecar, then truncated away and
-/// reported. Nothing is deleted without a copy.
+/// A tail the `rule` accepts is copied to a sidecar and either zeroed in place
+/// without shrinking ([`TailRule::M1Preallocated`], skipping clean trailing
+/// zeros) or truncated away ([`TailRule::M1`], [`TailRule::Strict`]).
 ///
 /// - [`KernelError::Corrupt`] with the index of the first damaged frame that
 ///   is not part of an accepted tail. The file is left as it was and no
 ///   sidecar is made.
-/// - [`KernelError::Io`] if the file can't be opened, read or truncated, or
-///   the sidecar can't be written. If the sidecar can't be written the file
-///   is left as it was.
+/// - [`KernelError::Io`] if the file can't be opened, read, synced, zeroed, or
+///   truncated, or the sidecar can't be written (leaving the file unchanged).
 #[doc(hidden)]
 pub fn open<T>(
     path: &Path,

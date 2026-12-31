@@ -336,10 +336,12 @@ impl ActionLog<FileLogStorage> {
     /// pass, replaying every accepted entry before returning.
     ///
     /// Recovery and corruption behavior is identical to calling
-    /// [`FileLogStorage::open`] followed by [`ActionLog::open`]: an
-    /// unacknowledged tail is copied to a sidecar, synced, truncated, and
-    /// reported in [`OpenReport`], while a damaged non-tail frame returns
-    /// [`KernelError::Corrupt`] without modifying the log.
+    /// [`FileLogStorage::open`] followed by [`ActionLog::open`]: trailing
+    /// all-zero pre-allocated space is preserved with no sidecar, while a torn
+    /// or bad-CRC final frame before trailing zeros has its non-zero prefix
+    /// copied to a sidecar, zero-overwritten in place, synced without
+    /// shrinking the file, and reported in [`OpenReport`]. A damaged non-tail
+    /// frame returns [`KernelError::Corrupt`] without modifying the log.
     pub fn open_file(
         path: impl AsRef<Path>,
         config: LogConfig,

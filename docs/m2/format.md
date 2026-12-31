@@ -782,20 +782,20 @@ The frame that `OpLogFile::append` writes for it, 5,133 bytes, which `stored_rec
 
 When the Operation_Log is reopened, a reader reads frames from offset 0 (Requirement 4.3). A frame is **good** when its CRC32C matches and its body decodes as a Stored_Record of a Local_Operation_Record whose header algorithm equals the record's signature algorithm. Reading stops at the first frame that is not good, or when fewer than 4 bytes remain. The bytes after the last good frame are the **tail**.
 
-The reader first classifies what it stopped at, as M1's file log does:
+The reader first classifies what it stopped at using the shared frame-tail classification:
 
 - fewer than 4 bytes left, a length prefix that runs past the end of the file, or a complete last frame whose CRC32C fails: the tail is unacknowledged;
 - a frame that is not good, where every byte from the frame's first byte to the end of the file is zero: the tail is unacknowledged (a zero-filled tail);
 - any other frame that is not good: **corruption** of that frame (Requirement 4.6).
 
-M1's rule would then save any unacknowledged tail and cut it. For the Operation_Log, which is the commit point for every command, a damaged length prefix in a middle frame would cut off every later, acknowledged Operation. So the Operation_Log adds a **strict tail rule** before it accepts a tail (Requirement 4.9). The tail is corruption if either:
+M1's `FileLogStorage` grows files in pre-zeroed extents and opens with `TailRule::M1Preallocated` ([05-logs.md, 5.3](../format-spec/05-logs.md#53-log-file-file-backed-storage)), leaving trailing all-zero bytes intact without a sidecar or truncation and zeroing any torn final frame's non-zero prefix in place after copying it to a sidecar. In contrast, the M2 `Operation_Log` does not pre-allocate extents and opens with `TailRule::Strict`: because it is the commit point for every command, a damaged length prefix in a middle frame would otherwise discard every later, acknowledged Operation. So the Operation_Log adds a **strict tail rule** before it accepts an unacknowledged tail (Requirement 4.9). The tail is corruption if either:
 
 1. it is longer than `MAX_OP_RECORD` plus the 8 bytes of frame overhead, 65,544 bytes; or
 2. some offset inside it starts a frame with a non-empty body, whose length fits inside the tail and whose CRC32C is valid. Empty-body frames don't count, because their CRC32C is 0, so every 8 zero bytes of a zero-filled tail would look like one.
 
 On corruption, from either classification, the reader reports `Corrupt { index }`, where `index` is the number of good frames before the damage (the 0-based position of the first damaged frame), and copies, truncates and creates nothing.
 
-An accepted tail is copied to a sidecar file next to the log, named `<log file name>.discarded-<unix-ms>-<offset>` (so `oplog.discarded-<unix-ms>-<offset>`), where `<offset>` is the file length after recovery. The sidecar, and on platforms other than Windows its directory, is flushed before the log is truncated to its last good frame (Requirement 4.4). If the sidecar can't be written, the log is left unchanged and the I/O error returned (Requirement 4.5). If the name is taken, the writer tries later millisecond values.
+Under `TailRule::Strict`, an accepted tail is copied to a sidecar file next to the log, named `<log file name>.discarded-<unix-ms>-<offset>` (so `oplog.discarded-<unix-ms>-<offset>`), where `<offset>` is the file length after recovery. The sidecar, and on platforms other than Windows its directory, is flushed before the log is truncated to its last good frame (Requirement 4.4). If the sidecar can't be written, the log is left unchanged and the I/O error returned (Requirement 4.5). If the name is taken, the writer tries later millisecond values.
 
 Opening the log checks framing and decoding only. It doesn't verify signatures or chains; `ord verify` does (section 10).
 
