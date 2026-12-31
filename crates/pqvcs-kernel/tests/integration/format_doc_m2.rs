@@ -323,3 +323,84 @@ fn every_packfile_version_and_comp_mode_is_documented() {
         "expected at least 6 COMP_* constants in pack.rs, found {comp_count}"
     );
 }
+
+#[test]
+fn every_run_metadata_version_is_documented() {
+    let doc = std::fs::read_to_string(repo_root().join("docs/m2/format.md")).unwrap();
+    let sec10 = section(&doc, "## 10. ", "## 11. ");
+
+    // Parse every `METADATA_MAGIC_V*` and `MAX_WORKSPACE_NAME_BYTES` definition
+    // directly from `crates/pqvcs-cli-engine/src/commands/run_meta.rs` so adding
+    // a new run metadata version or changing the workspace name limit fails CI
+    // until Section 10 is updated.
+    let run_meta_src = std::fs::read_to_string(
+        repo_root().join("crates/pqvcs-cli-engine/src/commands/run_meta.rs"),
+    )
+    .unwrap();
+
+    let mut magic_count = 0usize;
+    let mut found_ws_limit = false;
+
+    for raw_line in run_meta_src.lines() {
+        let line = raw_line.trim();
+        if let Some(rest) = line
+            .strip_prefix("pub const METADATA_MAGIC_V")
+            .or_else(|| line.strip_prefix("const METADATA_MAGIC_V"))
+        {
+            let (ver_str, rhs) = rest
+                .split_once('=')
+                .unwrap_or_else(|| panic!("malformed METADATA_MAGIC_V line: {line}"));
+            let ver_num: u8 = ver_str
+                .split(':')
+                .next()
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap_or_else(|e| panic!("bad version number in `{line}`: {e}"));
+            let expected_literal = format!(r#"b"ord/run-meta/v{ver_num}\0""#);
+            assert!(
+                rhs.contains(&expected_literal),
+                "unexpected METADATA_MAGIC_V{ver_num} literal in `{line}`"
+            );
+            let doc_header = format!("\"ord/run-meta/v{ver_num}\"");
+            let doc_const = format!("`METADATA_MAGIC_V{ver_num}`");
+            assert!(
+                sec10.contains(&doc_header) && sec10.contains(&doc_const),
+                "docs/m2/format.md Section 10 is missing run metadata header {doc_header} ({doc_const})"
+            );
+            magic_count += 1;
+        } else if let Some(rest) = line
+            .strip_prefix("pub const MAX_WORKSPACE_NAME_BYTES")
+            .or_else(|| line.strip_prefix("const MAX_WORKSPACE_NAME_BYTES"))
+        {
+            let (_, rhs) = rest
+                .split_once('=')
+                .unwrap_or_else(|| panic!("malformed MAX_WORKSPACE_NAME_BYTES line: {line}"));
+            let limit_str: String = rhs
+                .trim()
+                .trim_end_matches(';')
+                .trim()
+                .chars()
+                .filter(|c| *c != '_')
+                .collect();
+            let limit: usize = limit_str
+                .parse()
+                .unwrap_or_else(|e| panic!("bad MAX_WORKSPACE_NAME_BYTES value in `{line}`: {e}"));
+            let limit_doc = format!("`{limit}`");
+            assert!(
+                sec10.contains("`MAX_WORKSPACE_NAME_BYTES`") && sec10.contains(&limit_doc),
+                "docs/m2/format.md Section 10 is missing `MAX_WORKSPACE_NAME_BYTES` ({limit_doc})"
+            );
+            found_ws_limit = true;
+        }
+    }
+
+    assert!(
+        magic_count >= 6,
+        "expected at least 6 METADATA_MAGIC_V* constants in run_meta.rs, found {magic_count}"
+    );
+    assert!(
+        found_ws_limit,
+        "expected MAX_WORKSPACE_NAME_BYTES constant in run_meta.rs"
+    );
+}

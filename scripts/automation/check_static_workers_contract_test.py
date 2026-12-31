@@ -430,7 +430,7 @@ class CheckStaticWorkersContractMixin:
         contributing_checks_block = _extract_block(
             contributing_text,
             "### Individual guardrails",
-            "### Standalone `ord-tui` and VS Code extension checks",
+            "### Standalone `ord-tui`, `ord-mcp`, and VS Code extension checks",
         )
         for guard_script in documented_guards:
             self.assertIn(

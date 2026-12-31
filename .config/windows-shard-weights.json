@@ -1,6 +1,6 @@
 {
   "default_weight_secs": 0.25,
-  "m7_probe_overhead_secs": 8.0,
+  "m7_probe_overhead_secs": 5.0,
   "module_weights_secs": {
     "pqvcs-bench::integration::harness_integration": 3.14,
     "pqvcs-cli-core::ops": 0.625,
@@ -1863,7 +1863,7 @@
     "pqvcs-kernel::unit_backend::log_checkpoint_backend_tests::a_changed_byte_in_either_part_is_rejected": 1.64,
     "pqvcs-kernel::unit_backend::log_file_backend_tests::a_final_frame_that_fails_its_crc_is_moved_to_a_sidecar": 7.964,
     "pqvcs-kernel::unit_backend::log_file_backend_tests::a_taken_sidecar_name_moves_on_instead_of_overwriting": 0.751,
-    "pqvcs-kernel::unit_backend::log_file_backend_tests::a_torn_final_frame_is_moved_to_a_sidecar_on_reopen": 6.527,
+    "pqvcs-kernel::unit_backend::log_file_backend_tests::a_torn_final_frame_is_moved_to_a_sidecar_on_reopen": 34.078,
     "pqvcs-kernel::unit_backend::log_file_backend_tests::zero_filled_tails_are_moved_to_a_sidecar": 1.262,
     "pqvcs-kernel::unit_backend::verify_backend_tests::batch_tests::verify_local_ops_batches_pools_across_signers_chunks_and_preserves_precedence": 0.62,
     "pqvcs-kernel::unit_backend::verify_backend_tests::part_2::identity_log_intra_batch_and_cross_batch_dependencies_with_merkle_root": 0.583,

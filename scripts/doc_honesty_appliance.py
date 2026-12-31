@@ -12,26 +12,23 @@ import tempfile
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+try:
+    from scripts import doc_honesty_onboarding as _onboarding
+except ModuleNotFoundError:
+    import doc_honesty_onboarding as _onboarding  # type: ignore[import-not-found,no-redef]
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
+scan_onboarding_hygiene = _onboarding.scan_onboarding_hygiene
 APPLIANCE_README_REL_PATH = Path("deploy/appliance/README.md")
 HELM_APPLIANCE_README_REL_PATH = Path("deploy/helm/ordinality-appliance/README.md")
-APPLIANCE_PREVIEW_README_REL_PATHS = (
-    APPLIANCE_README_REL_PATH,
-    HELM_APPLIANCE_README_REL_PATH,
-)
+APPLIANCE_PREVIEW_README_REL_PATHS = (APPLIANCE_README_REL_PATH, HELM_APPLIANCE_README_REL_PATH)
 APPLIANCE_DOCKERFILE_REL_PATH = Path("deploy/appliance/Dockerfile")
 RUST_TOOLCHAIN_REL_PATH = Path("rust-toolchain.toml")
 PROTOTYPE_INDEX_REL_PATH = Path("docs/prototypes/index.html")
 DEMO_CONTRACT_REL_PATH = Path("docs/m5/demo_contract.py")
-CLI_HELP_SOURCE_FILES = tuple(
-    Path(p)
-    for p in (
-        "crates/pqvcs-cli/src/cli.rs",
-        "crates/pqvcs-cli/src/cli/help.rs",
-        "crates/pqvcs-cli/src/cli/dispatch.rs",
-        "crates/pqvcs-cli-hosted/src/hosted.rs",
-    )
+CLI_HELP_SOURCE_FILES = (
+    Path("crates/pqvcs-cli/src/cli.rs"), Path("crates/pqvcs-cli/src/cli/help.rs"),
+    Path("crates/pqvcs-cli/src/cli/dispatch.rs"), Path("crates/pqvcs-cli-hosted/src/hosted.rs"),
 )
 
 EARLY_PREVIEW_DISCLAIMER_RE = re.compile(r"\bearly\s+(?:developer\s+)?preview\b", re.IGNORECASE)
@@ -435,7 +432,7 @@ def scan_demo_contract_stdout(repo_root: Path) -> list[str]:
 
 
 def scan_appliance_and_hosted(repo_root: Path) -> list[str]:
-    """Run all repository-level appliance and hosted CLI/prototype honesty checks."""
+    """Run all repository-level appliance, onboarding, and hosted CLI/prototype honesty checks."""
     return [
         *check_appliance_dockerfile_rust_pin(repo_root),
         *check_appliance_preview_disclaimer(repo_root),
@@ -444,13 +441,14 @@ def scan_appliance_and_hosted(repo_root: Path) -> list[str]:
         *check_helm_upgrade_commands(repo_root),
         *scan_cli_help_and_prototype_sources(repo_root),
         *scan_demo_contract_stdout(repo_root),
+        *_onboarding.check_ord_mcp_entry_points(repo_root),
     ]
 
 
 def make_appliance_honesty_test_case(scan_repository):
     """Build a unittest.TestCase covering appliance pin, preview, and CLI help honesty."""
 
-    class ApplianceAndHostedHonestyTests(unittest.TestCase):
+    class ApplianceAndHostedHonestyTests(_onboarding.make_onboarding_honesty_test_case(scan_repository)):
         def test_enforces_appliance_dockerfile_rust_pin_parity(self) -> None:
             with tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)

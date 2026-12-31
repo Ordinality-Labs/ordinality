@@ -8,7 +8,6 @@ from collections.abc import Sequence
 
 
 _DEFAULT_TEST_WEIGHT: float = 1.0
-_CARGO_TEST_WEIGHT: float = 25.0
 _MAX_BATCH_CHUNK: int = 4
 _MAX_FAST_BATCH_CHUNK: int = 16
 
@@ -24,6 +23,7 @@ _MODULE_TEST_WEIGHTS: dict[str, float] = {
     "test_githooks_launcher_env": 10.0,
     "test_githooks_pre_commit": 10.0,
     "test_githooks_pre_push": 10.0,
+    "test_githooks_site": 10.0,
     "test_githooks_worker": 10.0,
     "test_githooks_zero_diff": 10.0,
     "test_agent_navigation_hygiene": 8.0,
@@ -63,6 +63,11 @@ _SLOW_METHOD_WEIGHTS: dict[str, float] = {
     "test_pre_commit_falls_back_on_nested_dual_risky_config_or_invalid_manifests": 26.0,
     "test_lane_cache_hash_is_scoped_to_transitive_crate_closure": 25.0,
     "test_check_sh_local_mode_shares_metadata_overlaps_checks_and_preserves_compile_only": 25.0,
+    "test_cargo_clippy_reuses_cache_when_clippy_toml_unchanged_and_rechecks_on_edit": 25.0,
+    "test_cargo_units_real_cargo_retains_unhashed_bin_and_example_for_warm_reuse": 25.0,
+    "test_cargo_units_real_cargo_warm_build_preserves_build_script_and_prunes_stale": 25.0,
+    "test_cargo_workspace_reuses_cache_after_checkout_touch_and_selective_pr_edit": 25.0,
+    "test_prepare_and_prune_keeps_warm_cargo_cache_and_removes_stale_unit": 25.0,
     "test_ci_static_scopes_secondary_clippy_and_fails_closed": 22.0,
     "test_check_sh_debuginfo_defaults_overrides_and_opt_in_flag": 22.0,
     "test_pre_commit_fails_open_to_cargo_fmt_all_on_uncertain_scope_or_config": 20.0,
@@ -87,14 +92,12 @@ def _test_weight(test_id: str) -> float:
     slow_override = _SLOW_METHOD_WEIGHTS.get(method_name)
     if slow_override is not None and slow_override > weight:
         weight = slow_override
-    if "cargo" in test_id.lower() and _CARGO_TEST_WEIGHT > weight:
-        weight = _CARGO_TEST_WEIGHT
     return weight
 
 
 def _is_singleton_test(test_id: str) -> bool:
     method_name = test_id.rsplit(".", 1)[-1]
-    return "cargo" in test_id.lower() or method_name in _SLOW_METHOD_WEIGHTS
+    return method_name in _SLOW_METHOD_WEIGHTS
 
 
 def _batch_weight(batch: Sequence[str]) -> float:
@@ -110,7 +113,7 @@ def _build_batches(test_ids: list[str], workers: int) -> list[list[str]]:
     singleton_batches: list[list[str]] = []
 
     for test_id in sorted(test_ids):
-        if _is_singleton_test(test_id):
+        if workers > 1 and _is_singleton_test(test_id):
             singleton_batches.append([test_id])
             continue
         class_key = test_id.rsplit(".", 1)[0]

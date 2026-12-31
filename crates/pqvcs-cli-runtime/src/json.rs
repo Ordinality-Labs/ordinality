@@ -17,11 +17,6 @@ pub use pqvcs_kernel::json::{Json, JsonArray, JsonObject, JsonSink, JsonWriter};
 /// change needs a new value.
 pub const SCHEMA: &str = "ordinality.cli.v1";
 
-/// One success envelope, terminated by a newline.
-pub fn success(command: &str, data: Json) -> String {
-    pqvcs_kernel::json::success_envelope(SCHEMA, command, data)
-}
-
 /// One success envelope, terminated by a newline, streamed directly into a
 /// pre-sized buffer without materializing a [`Json`] DOM tree.
 pub fn success_stream(
@@ -118,14 +113,13 @@ pub fn eprint_error_stream(ctx: &crate::run_context::RunContext, command: &str, 
 
 #[cfg(test)]
 mod tests {
-    use super::{error, success, success_stream, CliError, Json};
+    use super::{error, success_stream, CliError, Json};
 
     #[test]
     fn success_envelope_is_minified_and_newline_terminated() {
-        let dom = success(
-            "version",
-            Json::Object(vec![("product", Json::text("Ordinality"))]),
-        );
+        let dom = success_stream("version", 128, |w| {
+            w.value(&Json::Object(vec![("product", Json::text("Ordinality"))]));
+        });
         assert_eq!(
             dom,
             "{\"schema\":\"ordinality.cli.v1\",\"command\":\"version\",\"ok\":true,\"data\":{\"product\":\"Ordinality\"}}\n"
