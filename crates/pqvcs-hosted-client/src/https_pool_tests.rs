@@ -125,7 +125,7 @@ fn https_client_reuses_pooled_tls13_stream_handles_chunked_and_retries_stale_soc
     let accepted = Arc::new(AtomicUsize::new(0));
     let accepted_bg = Arc::clone(&accepted);
 
-    fn read_http_request(tls: &mut impl Read) -> Vec<u8> {
+    fn read_http_request<R: Read>(tls: &mut R) -> String {
         let mut req_bytes = Vec::new();
         let mut req_buf = [0u8; 1024];
         loop {
@@ -145,10 +145,11 @@ fn https_client_reuses_pooled_tls13_stream_handles_chunked_and_retries_stale_soc
                     })
                     .unwrap_or(0);
                 if req_bytes.len() >= pos + 4 + cl {
-                    return req_bytes;
+                    break;
                 }
             }
         }
+        String::from_utf8(req_bytes).unwrap()
     }
 
     let server_handle = thread::spawn(move || {
@@ -158,8 +159,7 @@ fn https_client_reuses_pooled_tls13_stream_handles_chunked_and_retries_stale_soc
             let conn = ServerConnection::new(Arc::clone(&server_cfg)).unwrap();
             let mut tls = StreamOwned::new(conn, stream);
             for idx in 0..2 {
-                let req_bytes = read_http_request(&mut tls);
-                let req_str = std::str::from_utf8(&req_bytes).unwrap();
+                let req_str = read_http_request(&mut tls);
                 assert!(
                     req_str
                         .to_ascii_lowercase()
@@ -198,8 +198,9 @@ fn https_client_reuses_pooled_tls13_stream_handles_chunked_and_retries_stale_soc
             );
             tls.write_all(resp.as_bytes()).unwrap();
             tls.write_all(body).unwrap();
-            tls.conn.send_close_notify();
             tls.flush().unwrap();
+            tls.conn.send_close_notify();
+            let _ = tls.flush();
         }
     });
 

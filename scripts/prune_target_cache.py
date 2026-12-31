@@ -805,7 +805,7 @@ def prune(
             loaded_units = loaded
         else:
             joined = ", ".join(str(p) for p in active_units_paths)
-            if dry_run:
+            if dry_run and not loaded.only_empty_inputs:
                 print(
                     f"prune-target-cache: error: no active Cargo units loaded from {joined} "
                     "in --dry-run mode.",
@@ -913,7 +913,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--marker", type=Path, default=None, help="Path to the JSON build-start marker file.")
     parser.add_argument("--active-units", action="append", type=Path, default=[], help="Path to a Cargo JSON message stream or newline-delimited active-unit manifest (may be passed multiple times).")
     parser.add_argument("--max-age-days", type=float, default=7.0, help="Fallback age threshold in days when atime tracking is unavailable (default: 7).")
-    parser.add_argument("--dry-run", action="store_true", help="Compute and print pruning statistics without deleting files or writing target/.ci-source-mtimes.json; fails if --active-units yields no valid Cargo units.")
+    parser.add_argument("--dry-run", action="store_true", help="Compute and print pruning statistics without deleting files or writing target/.ci-source-mtimes.json; falls back to atime/mtime if all --active-units files are empty, but fails if no units could be loaded from other inputs.")
     args = parser.parse_args(argv)
 
     if args.skip_atime_rewind and not args.prepare:
