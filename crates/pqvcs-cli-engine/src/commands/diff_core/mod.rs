@@ -25,7 +25,9 @@ use crate::wc::state::Entry;
 pub use self::plan::{plan_tree_diffs, PlannedDiffEntry};
 pub use self::read::read_file_compact;
 pub(crate) use self::read::read_file_if_within_limit;
-pub use self::rename::{resolve_rename_source, RenameMatch, DEFAULT_RENAME_THRESHOLD};
+pub use self::rename::{
+    resolve_rename_source_cached, RenameDiffCache, RenameMatch, DEFAULT_RENAME_THRESHOLD,
+};
 #[cfg(test)]
 pub(crate) use self::render::render_patches;
 pub use self::render::{
@@ -454,11 +456,8 @@ pub fn diff_planned_entry(
             if content_differs
                 || !matches!(change, DiffChangeKind::Renamed | DiffChangeKind::Copied)
             {
-                let old_label = if before.is_none() {
-                    "/dev/null".to_owned()
-                } else {
-                    format!("a/{escaped_old}")
-                };
+                let old_label =
+                    before.map_or_else(|| "/dev/null".to_owned(), |_| format!("a/{escaped_old}"));
                 let new_label = if after.is_none() {
                     "/dev/null".to_owned()
                 } else {
@@ -558,23 +557,16 @@ fn write_rename_copy_headers(
     escaped_old: &str,
     escaped_new: &str,
 ) {
-    match change {
-        DiffChangeKind::Renamed => {
-            if let Some(sim) = similarity {
-                let _ = writeln!(out, "similarity index {sim}%");
-            }
-            let _ = writeln!(out, "rename from {escaped_old}");
-            let _ = writeln!(out, "rename to {escaped_new}");
-        }
-        DiffChangeKind::Copied => {
-            if let Some(sim) = similarity {
-                let _ = writeln!(out, "similarity index {sim}%");
-            }
-            let _ = writeln!(out, "copy from {escaped_old}");
-            let _ = writeln!(out, "copy to {escaped_new}");
-        }
-        _ => {}
+    let verb = match change {
+        DiffChangeKind::Renamed => "rename",
+        DiffChangeKind::Copied => "copy",
+        _ => return,
+    };
+    if let Some(sim) = similarity {
+        let _ = writeln!(out, "similarity index {sim}%");
     }
+    let _ = writeln!(out, "{verb} from {escaped_old}");
+    let _ = writeln!(out, "{verb} to {escaped_new}");
 }
 
 fn write_mode_headers(

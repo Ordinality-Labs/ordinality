@@ -3,13 +3,14 @@
 //! `--3way` conflict fallback, `--save`, and `--json`.
 
 pub(crate) use pqvcs_cli_engine::commands::apply_core::{binary, parser};
+mod output;
 mod plan;
+mod scope;
 
 #[cfg(test)]
 mod tests;
 
 use std::collections::BTreeSet;
-use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -31,18 +32,21 @@ use crate::commands::save::{
 };
 use crate::commands::undo::refuse_git_in_progress;
 use crate::commands::RunContext;
-use crate::display::{escape, escape_cow};
 use crate::error::CliError;
 use crate::helpers::load_view;
-use crate::json::{self, JsonObject, JsonSink};
+use crate::json;
 use crate::keys::{ensure_key_store_outside_repo, LazySigner};
 use crate::ops::PendingOp;
 use crate::repo::LockMode;
-use crate::term::Style;
 use crate::wc::checkout;
 
+use self::output::{
+    render_apply_human, render_apply_json, write_apply_json, write_empty_apply_output,
+    ApplyJsonData,
+};
 use self::parser::{parse_patch, FilePatch};
 use self::plan::plan_apply;
+use self::scope::{apply_scope_to_patches, validate_scope, ApplyScope};
 
 const CHANGE_PREFIX_CHARS: usize = 8;
 
@@ -52,6 +56,15 @@ pub struct ApplyArgs {
     /// Strip <N> leading path components from patch file paths (default: 1).
     #[arg(short = 'p', long = "strip", default_value_t = 1, value_name = "N")]
     pub strip: usize,
+    /// Only apply changes to files matching <GLOB> (repeatable; `--exclude` takes precedence).
+    #[arg(long = "include", value_name = "GLOB")]
+    pub include: Vec<String>,
+    /// Skip changes to files matching <GLOB> (repeatable; takes precedence over `--include`).
+    #[arg(long = "exclude", value_name = "GLOB")]
+    pub exclude: Vec<String>,
+    /// Prepend <ROOT> subdirectory prefix to all patch paths before filtering and applying.
+    #[arg(long = "directory", value_name = "ROOT")]
+    pub directory: Option<String>,
     /// Apply the patch in reverse (invert additions and deletions).
     #[arg(long)]
     pub reverse: bool,
@@ -126,12 +139,20 @@ struct ApplyPlan {
 
 /// Applies one or more unified diff patches to the working copy.
 pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let mut scope = validate_scope(args)?;
     let raw_inputs = read_patch_inputs(args, ctx)?;
-    let patches = parse_all_patches(&raw_inputs, args.strip, args.reverse)?;
+    let parsed_patches = parse_all_patches(&raw_inputs, args.strip, args.reverse)?;
+    let patches = apply_scope_to_patches(parsed_patches, &mut scope)?;
     let target_paths = collect_target_paths(&patches);
 
     if args.check || args.dry_run {
-        return apply_dry_run(args, ctx, &patches, &target_paths);
+        return apply_dry_run(args, ctx, &patches, &target_paths, &scope);
+    }
+
+    if patches.is_empty() {
+        let repo = ctx.open_repo(LockMode::Read)?;
+        refuse_git_in_progress(&repo, args.force)?;
+        return write_empty_apply_output(args, ctx, &scope);
     }
 
     let key_store = crate::keys::device_key_store()?;
@@ -387,11 +408,15 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
             w.object(|obj| {
                 write_apply_json(
                     obj,
-                    "apply",
+                    &ApplyJsonData::from_plan(
+                        "apply",
+                        args.save,
+                        &plan,
+                        Some(op_str.as_str()),
+                        saved_change_id.as_deref(),
+                    ),
                     args,
-                    &plan,
-                    Some(op_str.as_str()),
-                    saved_change_id.as_deref(),
+                    &scope,
                 );
             });
         })
@@ -419,6 +444,7 @@ fn apply_dry_run(
     ctx: &RunContext,
     patches: &[FilePatch],
     target_paths: &[Vec<u8>],
+    scope: &ApplyScope,
 ) -> Result<(), CliError> {
     run_dry_run(ctx, args.force, "ord apply", |state| {
         let key_store = crate::keys::device_key_store().ok();
@@ -458,7 +484,11 @@ fn apply_dry_run(
         }
         let mode = if args.check { "check" } else { "dry_run" };
         let output = if ctx.is_json() {
-            render_apply_json(mode, args, &plan, None, None)
+            render_apply_json(
+                &ApplyJsonData::from_plan(mode, false, &plan, None, None),
+                args,
+                scope,
+            )
         } else {
             let verb = if args.check {
                 "check ok"
@@ -541,128 +571,6 @@ fn collect_plan_paths(plan: &ApplyPlan) -> Vec<Vec<u8>> {
     seen.into_iter().collect()
 }
 
-fn style_file_status(status: FileOutcomeStatus, style: Style) -> String {
-    let label = status.as_str();
-    match status {
-        FileOutcomeStatus::Created => style.added(label),
-        FileOutcomeStatus::Modified => style.modified(label),
-        FileOutcomeStatus::Deleted => style.deleted(label),
-        FileOutcomeStatus::Renamed | FileOutcomeStatus::Copied => style.kind_changed(label),
-        FileOutcomeStatus::Conflicted => style.conflict(label),
-    }
-}
-
-fn render_apply_human(
-    verb: &str,
-    args: &ApplyArgs,
-    plan: &ApplyPlan,
-    saved_change_id: Option<&str>,
-    style: Style,
-) -> String {
-    let mut out = String::new();
-    let count = plan.files.len();
-    let noun = if count == 1 { "file" } else { "files" };
-    let styled_verb = if !plan.conflicts.is_empty() {
-        style.warning(verb)
-    } else if verb == "would apply" {
-        style.header(verb)
-    } else {
-        style.ok(verb)
-    };
-    if let Some(change_id) = saved_change_id {
-        let _ = writeln!(
-            out,
-            "{styled_verb} patch to {count} {noun} (saved {})",
-            style.change_id_unique(change_id)
-        );
-    } else if args.save {
-        let _ = writeln!(
-            out,
-            "{styled_verb} patch to {count} {noun} {}",
-            style.dim("(with --save)")
-        );
-    } else {
-        let _ = writeln!(out, "{styled_verb} patch to {count} {noun}");
-    }
-    for file in &plan.files {
-        let label = match &file.old_path {
-            Some(old) => format!(
-                "{} -> {}",
-                style.path(&escape(old)),
-                style.path(&escape(&file.path))
-            ),
-            None => style.path(&escape(&file.path)),
-        };
-        let status = style_file_status(file.status, style);
-        if file.binary {
-            let _ = writeln!(out, "  {status} {label} {}", style.dim("(binary)"));
-        } else {
-            let detail = format!(
-                "({} {})",
-                file.hunks,
-                if file.hunks == 1 { "hunk" } else { "hunks" }
-            );
-            let _ = writeln!(out, "  {status} {label} {}", style.dim(&detail));
-        }
-    }
-    if !plan.conflicts.is_empty() {
-        let _ = writeln!(
-            out,
-            "{} {}",
-            style.conflict(&format!("conflicts ({}) recorded;", plan.conflicts.len())),
-            style.dim("run 'ord resolve --list' to inspect and resolve:")
-        );
-        for path in &plan.conflicts {
-            let _ = writeln!(
-                out,
-                "  {} {}",
-                style.conflict("conflict"),
-                style.path(&escape(path))
-            );
-        }
-    }
-    out
-}
-
-fn write_apply_json<S: JsonSink>(
-    w: &mut JsonObject<'_, S>,
-    mode: &str,
-    args: &ApplyArgs,
-    plan: &ApplyPlan,
-    op_id: Option<&str>,
-    saved_change_id: Option<&str>,
-) {
-    w.field_str("mode", mode);
-    w.field_bool("saved", args.save && mode == "apply");
-    w.field_bool("three_way", args.three_way);
-    w.field_bool("reverse", args.reverse);
-    w.field_u64("strip", args.strip as u64);
-    w.field_opt_str("op_id", op_id);
-    w.field_opt_str("change_id", saved_change_id);
-    w.field_u64("hunks_applied", plan.hunks_applied as u64);
-    w.field_u64("hunks_conflicted", plan.hunks_conflicted as u64);
-    w.field_array("files", |arr| {
-        for file in &plan.files {
-            arr.object(|obj| {
-                obj.field_str("path", &escape_cow(&file.path));
-                obj.field_str("status", file.status.as_str());
-                obj.field_u64("hunks", file.hunks as u64);
-                if let Some(ref old_path) = file.old_path {
-                    obj.field_str("old_path", &escape_cow(old_path));
-                }
-                if file.binary {
-                    obj.field_bool("binary", true);
-                }
-            });
-        }
-    });
-    w.field_array("conflicts", |arr| {
-        for path in &plan.conflicts {
-            arr.str(&escape_cow(path));
-        }
-    });
-}
-
 fn compute_apply_pre_save_changes(
     repo: &crate::repo::Repo,
     args: &ApplyArgs,
@@ -702,18 +610,4 @@ fn compute_apply_pre_save_changes(
         &empty_tree,
         need_staged,
     )
-}
-
-fn render_apply_json(
-    mode: &str,
-    args: &ApplyArgs,
-    plan: &ApplyPlan,
-    op_id: Option<String>,
-    saved_change_id: Option<&str>,
-) -> String {
-    json::success_stream("apply", 512, |w| {
-        w.object(|obj| {
-            write_apply_json(obj, mode, args, plan, op_id.as_deref(), saved_change_id);
-        });
-    })
 }

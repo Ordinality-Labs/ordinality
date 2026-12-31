@@ -1,7 +1,7 @@
 //! Ratatui rendering shell (header, footer, modals, and layout) for `ord-tui`.
 
 use ratatui::layout::{Constraint, Direction, Layout, Margin, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
     Block, Borders, List, ListItem, ListState, Paragraph, Scrollbar, ScrollbarOrientation,
@@ -9,9 +9,10 @@ use ratatui::widgets::{
 };
 use ratatui::Frame;
 
-use crate::app::{App, Tab};
+use crate::app::{App, PaneFocus, Tab};
 use crate::modal::ActiveModal;
 use crate::sanitize::sanitize_display;
+use crate::theme::Theme;
 use crate::ui_conflicts;
 use crate::ui_modals::{
     render_error_inspector_modal_with_cache, render_help_modal_with_cache, render_modal_with_cache,
@@ -62,6 +63,8 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
             app.help_scroll,
             &app.help_max_scroll,
             &mut app.mouse.layout.borrow_mut(),
+            &app.theme,
+            &app.keymap,
         );
     } else if app.show_error_inspector {
         render_error_inspector_modal_with_cache(frame, app, &mut app.mouse.layout.borrow_mut());
@@ -72,6 +75,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
             app.spinner_tick,
             &app.mouse.picker_scroll_offset,
             &mut app.mouse.layout.borrow_mut(),
+            &app.theme,
         );
     }
 }
@@ -79,24 +83,27 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
 const MAX_ERROR_FOOTER_INNER_ROWS: u16 = 4;
 
 fn build_error_footer_lines<'a>(app: &'a App, banner: &'a crate::app::Banner) -> Vec<Line<'a>> {
+    let theme = &app.theme;
     let mut first_line = Vec::new();
     if app.is_loading() {
         first_line.push(Span::styled(
             "[Loading...] ",
             Style::default()
-                .fg(Color::Yellow)
+                .fg(theme.warning)
                 .add_modifier(Modifier::BOLD),
         ));
     }
     first_line.push(Span::styled(
         "ERROR: ",
-        Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+        Style::default()
+            .fg(theme.error)
+            .add_modifier(Modifier::BOLD),
     ));
     first_line.push(Span::raw(sanitize_display(&banner.message)));
     let mut out = vec![Line::from(first_line)];
     if let Some(hint) = banner.hint.as_deref() {
         out.push(Line::from(vec![
-            Span::styled("Hint: ", Style::default().fg(Color::Yellow)),
+            Span::styled("Hint: ", Style::default().fg(theme.warning)),
             Span::raw(sanitize_display(hint)),
         ]));
     }
@@ -153,7 +160,8 @@ pub(crate) fn render_tab_list<'a>(
         .with_selected(selected);
     let list = List::new(items).block(block).highlight_style(
         Style::default()
-            .bg(Color::DarkGray)
+            .bg(app.theme.highlight_bg)
+            .fg(app.theme.highlight_fg)
             .add_modifier(Modifier::BOLD),
     );
     frame.render_stateful_widget(list, area, &mut list_state);
@@ -163,13 +171,17 @@ pub(crate) fn render_tab_list<'a>(
     }
 }
 
-pub(crate) fn pane_block<'a>(title: impl Into<Line<'a>>, focused: bool) -> Block<'a> {
+pub(crate) fn pane_block<'a>(
+    title: impl Into<Line<'a>>,
+    focused: bool,
+    theme: &Theme,
+) -> Block<'a> {
     let border_style = if focused {
         Style::default()
-            .fg(Color::Cyan)
+            .fg(theme.border_focused)
             .add_modifier(Modifier::BOLD)
     } else {
-        Style::default().fg(Color::DarkGray)
+        Style::default().fg(theme.border_unfocused)
     };
     Block::default()
         .borders(Borders::ALL)
@@ -177,10 +189,13 @@ pub(crate) fn pane_block<'a>(title: impl Into<Line<'a>>, focused: bool) -> Block
         .title(title)
 }
 
-pub(crate) fn clamp_scroll_offset(scroll: u16, content_len: usize, area: Rect) -> u16 {
+pub(crate) fn pane_max_scroll(content_len: usize, area: Rect) -> u16 {
     let viewport = usize::from(area.height.saturating_sub(2).max(1));
-    let max_scroll = u16::try_from(content_len.saturating_sub(viewport)).unwrap_or(u16::MAX);
-    scroll.min(max_scroll)
+    u16::try_from(content_len.saturating_sub(viewport)).unwrap_or(u16::MAX)
+}
+
+pub(crate) fn clamp_scroll_offset(scroll: u16, content_len: usize, area: Rect) -> u16 {
+    scroll.min(pane_max_scroll(content_len, area))
 }
 
 pub(crate) fn render_vertical_scrollbar(
@@ -189,6 +204,7 @@ pub(crate) fn render_vertical_scrollbar(
     content_len: usize,
     scroll: u16,
     focused: bool,
+    theme: &Theme,
 ) {
     if area.height < 3 {
         return;
@@ -200,9 +216,9 @@ pub(crate) fn render_vertical_scrollbar(
     let max_scroll = content_len.saturating_sub(viewport);
     let clamped = usize::from(scroll).min(max_scroll);
     let style = if focused {
-        Style::default().fg(Color::Cyan)
+        Style::default().fg(theme.border_focused)
     } else {
-        Style::default().fg(Color::DarkGray)
+        Style::default().fg(theme.border_unfocused)
     };
     let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight).style(style);
     let mut state = ScrollbarState::new(max_scroll.saturating_add(1))
@@ -220,20 +236,26 @@ pub(crate) fn render_vertical_scrollbar(
 
 pub(crate) fn render_detail_paragraph<'a>(
     frame: &mut Frame<'_>,
+    app: &App,
+    pane: PaneFocus,
     area: Rect,
     title: impl Into<Line<'a>>,
     lines: Vec<Line<'a>>,
     scroll: u16,
-    focused: bool,
 ) {
-    let content_len = lines.len();
+    let inner_width = area.width.saturating_sub(2).max(1);
+    let content_len = wrapped_lines_rows(&lines, inner_width);
+    let max_scroll = pane_max_scroll(content_len, area);
+    app.set_cached_pane_max_scroll(pane, max_scroll);
     let clamped = clamp_scroll_offset(scroll, content_len, area);
+    let focused = app.focused_pane == pane;
+    let theme = &app.theme;
     let widget = Paragraph::new(lines)
-        .block(pane_block(title, focused))
+        .block(pane_block(title, focused, theme))
         .wrap(Wrap { trim: false })
         .scroll((clamped, 0));
     frame.render_widget(widget, area);
-    render_vertical_scrollbar(frame, area, content_len, clamped, focused);
+    render_vertical_scrollbar(frame, area, content_len, clamped, focused, theme);
 }
 
 pub(crate) fn format_list_title(base: &str, filter: &str, shown: usize, total: usize) -> String {
@@ -273,14 +295,14 @@ fn render_tabs(frame: &mut Frame<'_>, app: &App, area: Rect) {
         header_spans.push(Span::styled(
             "[Remote... Esc] ",
             Style::default()
-                .fg(Color::Magenta)
+                .fg(app.theme.graph)
                 .add_modifier(Modifier::BOLD),
         ));
     } else if app.is_loading() {
         header_spans.push(Span::styled(
             "[Loading...] ",
             Style::default()
-                .fg(Color::Yellow)
+                .fg(app.theme.warning)
                 .add_modifier(Modifier::BOLD),
         ));
     }
@@ -321,9 +343,11 @@ fn render_tabs(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let mut tabs = Tabs::new(titles)
         .block(block)
         .select(app.active_tab.index())
+        .style(Style::default().fg(app.theme.tab_inactive_fg))
         .highlight_style(
             Style::default()
-                .fg(Color::Cyan)
+                .fg(app.theme.tab_active_fg)
+                .bg(app.theme.tab_active_bg)
                 .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
         );
     if tight_padding {
@@ -333,37 +357,40 @@ fn render_tabs(frame: &mut Frame<'_>, app: &App, area: Rect) {
 }
 
 fn render_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
+    let theme = &app.theme;
     if app.filter_editing {
         let query = sanitize_display(app.active_filter());
         let text = Line::from(vec![
             Span::styled(
                 "FILTER: ",
                 Style::default()
-                    .fg(Color::Cyan)
+                    .fg(theme.accent)
                     .add_modifier(Modifier::BOLD),
             ),
             Span::raw(format!("/{query}_")),
             Span::styled(
                 "  (Enter: keep | Esc: clear | Ctrl+c: quit)",
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(theme.muted),
             ),
         ]);
         let footer = Paragraph::new(text).block(
             Block::default()
                 .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::Cyan)),
+                .border_style(Style::default().fg(theme.border_focused)),
         );
         frame.render_widget(footer, area);
         return;
     }
 
-    let mut block = Block::default().borders(Borders::ALL);
+    let mut block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(theme.border_unfocused));
     let mut prefix_spans = Vec::new();
     if app.is_loading() {
         prefix_spans.push(Span::styled(
             "[Loading...] ",
             Style::default()
-                .fg(Color::Yellow)
+                .fg(theme.warning)
                 .add_modifier(Modifier::BOLD),
         ));
     }
@@ -379,7 +406,7 @@ fn render_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 " E: Errors ".to_owned()
             };
             block = block
-                .border_style(Style::default().fg(Color::Red))
+                .border_style(Style::default().fg(theme.error))
                 .title(title);
             build_error_footer_lines(app, banner)
         }
@@ -388,7 +415,7 @@ fn render_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 block = block.title(format!(" E: Errors ({}) ", app.error_history.len()));
             }
             let mut first_line = prefix_spans;
-            first_line.push(Span::styled("INFO: ", Style::default().fg(Color::Green)));
+            first_line.push(Span::styled("INFO: ", Style::default().fg(theme.success)));
             first_line.push(Span::raw(sanitize_display(&banner.message)));
             vec![Line::from(first_line)]
         }
@@ -412,6 +439,13 @@ fn render_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
 
 fn footer_hints(tab: Tab, inner_width: u16) -> &'static str {
     match tab {
+        Tab::Diff => {
+            if inner_width >= 95 {
+                "1-9,0,-/[/]: Tabs | {/}: Hunk | Space: Toggle | c: Clear | x: Restore L: Split S: Squash | ?: Help"
+            } else {
+                "{/}:Hunk Space:Sel c:Clr | x:Rest L:Split S:Sq | ?:Help | q:Quit"
+            }
+        }
         Tab::PullRequests => {
             if inner_width >= 97 {
                 "1-9,0,-/[/]: Tabs | PR: K:Check y:Sync o:Checkout N:Create M:Ready | r: Forge | ?: Help | q: Quit"

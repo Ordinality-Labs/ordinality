@@ -420,20 +420,16 @@ fn streaming_save_restore_show_and_search_preserve_chunked_files_and_json() {
     let init = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
-    // >1 MiB binary file (with leading NUL byte) and >1 MiB text file.
-    let mut bin_bytes = vec![0x5Au8; (1 << 20) + 128 * 1024];
+    // >1 MiB binary and text files just above CHUNK_THRESHOLD (multi-chunk without 70k short lines).
+    let mut bin_bytes = vec![0x5Au8; (1 << 20) + 4096];
     bin_bytes[0] = 0;
     bin_bytes[42] = 0xAA;
     *bin_bytes.last_mut().unwrap() = 0xEE;
 
-    let mut text_bytes = Vec::new();
-    for i in 0..70_000usize {
-        if i == 50_000 {
-            text_bytes.extend_from_slice(b"needle-across-chunk-boundary\r\n");
-        } else {
-            text_bytes.extend_from_slice(b"regular-text-line-0123456789\n");
-        }
-    }
+    let regular_line = [b"regular-text-line-".as_slice(), &[b'a'; 1005], b"\n"].concat();
+    let mut text_bytes = regular_line.repeat(1024);
+    text_bytes.extend_from_slice(b"needle-across-chunk-boundary\r\n");
+    text_bytes.extend_from_slice(&regular_line.repeat(5));
     assert!(text_bytes.len() > (1 << 20));
 
     let bin_path = ord.work().join("large.bin");
@@ -469,7 +465,7 @@ fn streaming_save_restore_show_and_search_preserve_chunked_files_and_json() {
     assert_eq!(search.status.code(), Some(0), "{}", stderr(&search));
     assert_eq!(
         stdout(&search),
-        "large.txt:50001:needle-across-chunk-boundary\n"
+        "large.txt:1025:needle-across-chunk-boundary\n"
     );
 
     let search_json = ord.run_in_process([
@@ -488,7 +484,7 @@ fn streaming_save_restore_show_and_search_preserve_chunked_files_and_json() {
     let json_text = stdout(&search_json);
     assert!(
         json_text.contains(
-            "\"matches\":[{\"path\":\"large.txt\",\"line_number\":50001,\"line\":\"needle-across-chunk-boundary\"}]"
+            "\"matches\":[{\"path\":\"large.txt\",\"line_number\":1025,\"line\":\"needle-across-chunk-boundary\"}]"
         ),
         "{json_text}"
     );

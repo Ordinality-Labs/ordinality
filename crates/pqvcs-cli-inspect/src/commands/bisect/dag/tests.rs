@@ -6,7 +6,7 @@ use pqvcs_kernel_test_support::CountingStore;
 
 use super::{
     compute_plan, estimate_steps, find_descendant_of, is_ancestor, load_change_cached, BisectPlan,
-    CliError, HashMap, HashSet, ObjectId, ObjectStore, PlanOutcome, VecDeque,
+    CliError, HashMap, HashSet, NameFolding, ObjectId, ObjectStore, PlanOutcome, VecDeque,
     BAD_ANCESTOR_OF_GOOD_ERR,
 };
 
@@ -165,7 +165,8 @@ fn linear_chain_isolates_culprit_in_logarithmic_steps() {
     let mut steps = 0usize;
 
     let found = loop {
-        let plan = compute_plan(&store, &bad, &good, &skipped).unwrap();
+        let plan =
+            compute_plan(&store, &bad, &good, &skipped, &[], NameFolding::default()).unwrap();
         match plan.outcome {
             PlanOutcome::Culprit(c) => break c,
             PlanOutcome::NextCandidate(cand) => {
@@ -201,7 +202,10 @@ fn merge_dag_isolates_branch_and_merge_culprits() {
     let mut good = HashSet::from([base.clone()]);
     let skipped = HashSet::new();
     let found = loop {
-        match compute_plan(&store, &bad, &good, &skipped).unwrap().outcome {
+        match compute_plan(&store, &bad, &good, &skipped, &[], NameFolding::default())
+            .unwrap()
+            .outcome
+        {
             PlanOutcome::Culprit(c) => break c,
             PlanOutcome::NextCandidate(cand) => {
                 if bad_set.contains(&cand) {
@@ -219,7 +223,10 @@ fn merge_dag_isolates_branch_and_merge_culprits() {
     let mut bad = merge.clone();
     let mut good = HashSet::from([base]);
     let found = loop {
-        match compute_plan(&store, &bad, &good, &skipped).unwrap().outcome {
+        match compute_plan(&store, &bad, &good, &skipped, &[], NameFolding::default())
+            .unwrap()
+            .outcome
+        {
             PlanOutcome::Culprit(c) => break c,
             PlanOutcome::NextCandidate(cand) => {
                 if cand == merge {
@@ -245,20 +252,20 @@ fn skipped_candidates_advance_and_report_ambiguous_when_exhausted() {
     let good = HashSet::from([g]);
     let mut skipped = HashSet::new();
 
-    let p1 = compute_plan(&store, &b, &good, &skipped).unwrap();
+    let p1 = compute_plan(&store, &b, &good, &skipped, &[], NameFolding::default()).unwrap();
     let PlanOutcome::NextCandidate(first) = p1.outcome else {
         panic!("expected candidate");
     };
     skipped.insert(first.clone());
 
-    let p2 = compute_plan(&store, &b, &good, &skipped).unwrap();
+    let p2 = compute_plan(&store, &b, &good, &skipped, &[], NameFolding::default()).unwrap();
     let PlanOutcome::NextCandidate(second) = p2.outcome else {
         panic!("expected second candidate");
     };
     assert_ne!(first, second);
     skipped.insert(second);
 
-    let p3 = compute_plan(&store, &b, &good, &skipped).unwrap();
+    let p3 = compute_plan(&store, &b, &good, &skipped, &[], NameFolding::default()).unwrap();
     match p3.outcome {
         PlanOutcome::Ambiguous(rem) => {
             assert_eq!(rem.len(), 3);
@@ -275,7 +282,15 @@ fn rejects_bad_ancestor_of_good() {
     let store = MemoryStore::new(HashAlgorithm::Sha384);
     let c1 = put_change(&store, vec![], "c1");
     let c2 = put_change(&store, vec![c1.clone()], "c2");
-    let err = compute_plan(&store, &c1, &HashSet::from([c2]), &HashSet::new()).unwrap_err();
+    let err = compute_plan(
+        &store,
+        &c1,
+        &HashSet::from([c2]),
+        &HashSet::new(),
+        &[],
+        NameFolding::default(),
+    )
+    .unwrap_err();
     assert!(err.to_string().contains("ancestor of a good revision"));
 }
 
@@ -315,7 +330,8 @@ fn bitset_dp_matches_naive_reference_on_multi_word_merge_dag() {
     let good = HashSet::from([revs[0].clone(), revs[25].clone()]);
     let skipped = HashSet::from([revs[60].clone(), revs[80].clone(), revs[100].clone()]);
 
-    let fast_plan = compute_plan(&store, &bad, &good, &skipped).unwrap();
+    let fast_plan =
+        compute_plan(&store, &bad, &good, &skipped, &[], NameFolding::default()).unwrap();
     let ref_plan = naive_compute_plan(&store, &bad, &good, &skipped).unwrap();
     assert_eq!(fast_plan, ref_plan);
 }
@@ -338,7 +354,8 @@ fn bounded_wavefront_avoids_reading_history_older_than_suspect_range() {
     let skipped = HashSet::new();
 
     store.reset();
-    let fast_plan = compute_plan(&store, &bad, &good, &skipped).unwrap();
+    let fast_plan =
+        compute_plan(&store, &bad, &good, &skipped, &[], NameFolding::default()).unwrap();
     let fast_reads = store.get_count();
 
     store.reset();
@@ -363,13 +380,29 @@ fn rejects_bad_ancestor_of_good_under_equal_and_skewed_timestamps() {
     // 1. Equal timestamps: c1 (t=1) -> c2 (t=1), bad=c1, good={c2}.
     let eq1 = put_change_at(&store, vec![], "eq1", 1);
     let eq2 = put_change_at(&store, vec![eq1.clone()], "eq2", 1);
-    let err = compute_plan(&store, &eq1, &HashSet::from([eq2]), &HashSet::new()).unwrap_err();
+    let err = compute_plan(
+        &store,
+        &eq1,
+        &HashSet::from([eq2]),
+        &HashSet::new(),
+        &[],
+        NameFolding::default(),
+    )
+    .unwrap_err();
     assert!(err.to_string().contains("ancestor of a good revision"));
 
     // 2. Skewed timestamps: parent has LARGER timestamp than child.
     let sk1 = put_change_at(&store, vec![], "sk1", 1_000);
     let sk2 = put_change_at(&store, vec![sk1.clone()], "sk2", 500);
-    let err = compute_plan(&store, &sk1, &HashSet::from([sk2]), &HashSet::new()).unwrap_err();
+    let err = compute_plan(
+        &store,
+        &sk1,
+        &HashSet::from([sk2]),
+        &HashSet::new(),
+        &[],
+        NameFolding::default(),
+    )
+    .unwrap_err();
     assert!(err.to_string().contains("ancestor of a good revision"));
 
     // 3. Skewed timestamps with an older good bound already in `good`.
@@ -381,6 +414,8 @@ fn rejects_bad_ancestor_of_good_under_equal_and_skewed_timestamps() {
         &sk_bad,
         &HashSet::from([g_old, sk_good]),
         &HashSet::new(),
+        &[],
+        NameFolding::default(),
     )
     .unwrap_err();
     assert!(err.to_string().contains("ancestor of a good revision"));
@@ -390,7 +425,15 @@ fn rejects_bad_ancestor_of_good_under_equal_and_skewed_timestamps() {
     let x = put_change_at(&store, vec![base], "x", 200);
     let b = put_change_at(&store, vec![x.clone()], "b", 300);
     let g = put_change_at(&store, vec![x], "g", 50);
-    let plan = compute_plan(&store, &b, &HashSet::from([g]), &HashSet::new()).unwrap();
+    let plan = compute_plan(
+        &store,
+        &b,
+        &HashSet::from([g]),
+        &HashSet::new(),
+        &[],
+        NameFolding::default(),
+    )
+    .unwrap();
     assert_eq!(plan.outcome, PlanOutcome::Culprit(b));
     assert_eq!(plan.total_candidates, 1);
 }
@@ -485,7 +528,15 @@ fn deep_history_large_suspect_range_benchmark_regression() {
 
     store.reset();
     let t0 = std::time::Instant::now();
-    let fast_plan = compute_plan(&store, &bad_rev, &good, &skipped).unwrap();
+    let fast_plan = compute_plan(
+        &store,
+        &bad_rev,
+        &good,
+        &skipped,
+        &[],
+        NameFolding::default(),
+    )
+    .unwrap();
     let fast_elapsed = t0.elapsed();
     let fast_reads = store.get_count();
 

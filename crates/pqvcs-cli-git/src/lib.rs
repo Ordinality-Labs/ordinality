@@ -23,7 +23,8 @@ pub mod git;
 pub mod hooks;
 
 pub use bridge_context::{
-    git_wc_rules, git_wc_rules_read_only, BridgeContext, BridgeContextGitExt, DesiredHead,
+    git_wc_rules, git_wc_rules_read_only, git_wc_rules_strict_read_only, BridgeContext,
+    BridgeContextGitExt, DesiredHead,
 };
 pub use bridge_provider::register_bridge_provider;
 

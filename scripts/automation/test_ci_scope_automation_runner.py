@@ -622,7 +622,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_ci_scope_action_cold",
                     "test_ci_scope_appliance_container",
                     "test_ci_scope_automation_runner",
-                    "test_ci_scope_gha_events",
+                    "test_ci_scope_gha_events", "test_ci_scope_lock_diff",
                     "test_ci_scope_push_doctest",
                     "test_ci_scope_secondary_lanes", "test_ci_scope_static_clippy",
                     "test_ci_scope_treeless_fallback",
@@ -671,7 +671,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_gha_sccache_and_scoped_caches",
                     "test_githooks_worker",
                     "test_no_default_package_parity",
-                    "test_sparse_registry_config",
+                    "test_sparse_registry_config", "test_static_guardrail_parity",
                     "test_worker_overlap",
                 ],
             ),
@@ -685,7 +685,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_file_size_ratchet",
                     "test_generate_firewall_graph",
                     "test_no_default_package_parity",
-                    "test_sparse_registry_config",
+                    "test_sparse_registry_config", "test_static_guardrail_parity",
                     "test_windows_pr_core_sharding",
                     "test_windows_secondary_sharding",
                 ],
@@ -694,8 +694,8 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             (["scripts/check-cli-docs-coverage.py"], ["test_cli_docs_coverage", "test_file_size_ratchet"]),
             (["crates/pqvcs-cli/src/cli.rs"], ["test_cli_docs_coverage", "test_cli_docs_drift", "test_file_size_ratchet"]),
             (["crates/pqvcs-cli/src/cli/mod.rs"], ["test_cli_docs_coverage", "test_cli_docs_drift", "test_file_size_ratchet"]),
-            (["scripts/check-file-size-ratchet.py"], ["test_file_size_ratchet"]),
-            (["scripts/file-size-ratchet-baseline.json"], ["test_file_size_ratchet"]),
+            (["scripts/check-file-size-ratchet.py"], ["test_file_size_ratchet", "test_file_size_ratchet_git"]),
+            (["scripts/file-size-ratchet-baseline.json"], ["test_file_size_ratchet", "test_file_size_ratchet_git"]),
             (
                 ["scripts/guard_git.py"],
                 ["test_file_size_ratchet", "test_githooks_guards", "test_naming_guard", "test_privacy_guard"],
@@ -954,7 +954,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
         }
         config_path.write_text(json.dumps({runs_key: {"json": {"workflow_runs": [{"id": 950, "event": "push", "conclusion": "success", "head_sha": green_sha}]}}}), encoding="utf-8")
         scoped = self.run_gha_mode(repo, base_env, mode="check", include_metadata=True)
-        self.assertEqual((scoped["automation"], scoped["automation_modules"]), ("true", "test_file_size_ratchet"))
+        self.assertEqual((scoped["automation"], scoped["automation_modules"]), ("true", "test_file_size_ratchet,test_file_size_ratchet_git"))
 
         for label, extra_env in (("force_push", {"EVENT_FORCED": "true"}), ("zero_oid_base", {"BASE_SHA": ZERO_OID})):
             with self.subTest(fail_closed=label):

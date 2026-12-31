@@ -308,6 +308,7 @@ fn slash_filter_works_case_insensitively_across_all_seven_list_tabs() {
     app.diff = DiffData {
         from: None,
         to: String::new(),
+        to_tree: None,
         files: vec![
             DiffFile {
                 path: "Cargo.toml".to_owned(),

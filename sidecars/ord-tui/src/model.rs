@@ -152,6 +152,8 @@ pub struct DiffData {
     #[serde(default)]
     pub to: String,
     #[serde(default)]
+    pub to_tree: Option<String>,
+    #[serde(default)]
     pub files: Vec<DiffFile>,
     #[serde(default)]
     pub summary: DiffSummary,
@@ -690,18 +692,7 @@ pub struct CheckoutCounts {
     pub pending: u64,
 }
 
-/// Working-copy diff summary emitted by dry-run previews (`write_wc_diff_fields`).
-#[derive(Debug, Clone, Default, Deserialize)]
-pub struct WcDiffSummary {
-    #[serde(default)]
-    pub total: u64,
-    #[serde(default)]
-    pub revert: u64,
-    #[serde(default)]
-    pub remove: u64,
-    #[serde(default)]
-    pub restore: u64,
-}
+pub use crate::model_ext::WcDiffSummary;
 
 /// Payload of `ord restore --json` (both dry-run and apply).
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -724,6 +715,8 @@ pub struct RestoreData {
     pub working_copy_changes: Vec<UndoFilePlan>,
     #[serde(default)]
     pub working_copy_summary: Option<WcDiffSummary>,
+    #[serde(default)]
+    pub preview_diff: Option<String>,
 }
 
 /// Single resolved path entry emitted by `ord resolve --take` / `--mark-resolved`.
@@ -789,6 +782,8 @@ pub struct SquashData {
     pub dest_revision_prefix: String,
     #[serde(default)]
     pub conflicts: Vec<RevisionConflicts>,
+    #[serde(default)]
+    pub preview_diff: Option<String>,
 }
 
 /// Payload of `ord rebase --json` (both dry-run and apply).

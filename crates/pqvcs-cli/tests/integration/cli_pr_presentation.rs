@@ -5,31 +5,16 @@
 mod unix_pr_presentation_tests {
     use std::ffi::OsStr;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
 
     use pqvcs_cli::term::strip_ansi;
-    use pqvcs_cli_test_support::git::{
-        colocated_with_remote, ok_ord_in_process, run_ord_in_process_with_env,
+    use pqvcs_cli_test_support::forge::{
+        mock_forge_commands, ForgeCommandGuard, ForgeCommandOutput,
     };
-    use pqvcs_cli_test_support::{stderr, stdout, OrdHarness, TestDir};
+    use pqvcs_cli_test_support::git::{colocated_with_remote, ok_ord_in_process, run_ord_with_env};
+    use pqvcs_cli_test_support::{stderr, stdout, write_executable, TestDir};
 
     use crate::unix_pty::run_ord_in_pty_with_env;
-
-    fn run_ord_with_env(
-        ord: &OrdHarness,
-        args: &[&str],
-        extra_env: &[(&str, Option<&OsStr>)],
-    ) -> std::process::Output {
-        run_ord_in_process_with_env(ord, &ord.work(), args, extra_env)
-    }
-
-    fn write_executable(dir: &TestDir, name: &str, script: &str) -> PathBuf {
-        let path = dir.path().join(name);
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        path
-    }
 
     fn standard_fake_gh(dir: &TestDir) -> PathBuf {
         write_executable(
@@ -70,11 +55,43 @@ esac
         )
     }
 
+    fn mock_standard_gh() -> ForgeCommandGuard {
+        mock_forge_commands(|tool, args| {
+            assert_eq!(tool, "gh");
+            match (args.first().map(String::as_str), args.get(1).map(String::as_str)) {
+                (Some("pr"), Some("list")) => ForgeCommandOutput::ok(
+                    "42\tAdd styling\tOPEN\talice\tmain\tfeat/style\tdeadbeef01\thttps://github.com/acme/widgets/pull/42\n",
+                ),
+                (Some("pr"), Some("view")) => ForgeCommandOutput::ok(
+                    "42\tAdd styling\tOPEN\talice\tmain\tfeat/style\tdeadbeef01\thttps://github.com/acme/widgets/pull/42\tBody line 1\\nBody line 2\tfalse\n",
+                ),
+                (Some("pr"), Some("diff")) => ForgeCommandOutput::ok(
+                    "diff --git a/README.md b/README.md\nindex 1111111..2222222 100644\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-hello\n+world\n",
+                ),
+                (Some("pr"), Some("create")) | (Some("pr"), Some("edit")) => {
+                    ForgeCommandOutput::ok("https://github.com/acme/widgets/pull/42\n")
+                }
+                (Some("pr"), Some("checkout" | "close" | "reopen" | "ready" | "review" | "merge")) => {
+                    ForgeCommandOutput::ok("")
+                }
+                (Some("pr"), Some("checks")) => ForgeCommandOutput::ok(
+                    "[{\"name\":\"build\",\"state\":\"PASS\",\"bucket\":\"pass\",\"link\":\"https://ci.example/1\"},{\"name\":\"lint\",\"state\":\"FAIL\",\"bucket\":\"fail\",\"link\":\"https://ci.example/2\"},{\"name\":\"e2e\",\"state\":\"PENDING\",\"bucket\":\"pending\",\"link\":\"https://ci.example/3\"},{\"name\":\"docs\",\"state\":\"SKIPPED\",\"bucket\":\"skipping\",\"link\":\"https://ci.example/4\"}]\n",
+                ),
+                (Some("pr"), Some("status")) => ForgeCommandOutput::ok(
+                    "{\"currentBranch\":{\"number\":42,\"title\":\"Add styling\",\"state\":\"OPEN\",\"baseRefName\":\"main\",\"headRefName\":\"feat/style\",\"url\":\"https://github.com/acme/widgets/pull/42\"},\"createdBy\":[{\"number\":42,\"title\":\"Add styling\",\"state\":\"OPEN\",\"baseRefName\":\"main\",\"headRefName\":\"feat/style\",\"url\":\"https://github.com/acme/widgets/pull/42\"}],\"needsReview\":[{\"number\":9,\"title\":\"Review me\",\"state\":\"OPEN\",\"baseRefName\":\"main\",\"headRefName\":\"feat/review\",\"url\":\"https://github.com/acme/widgets/pull/9\"}]}\n",
+                ),
+                _ => ForgeCommandOutput::err(
+                    1,
+                    format!("unexpected gh args: {}", args.join(" ")),
+                ),
+            }
+        })
+    }
+
     #[test]
     fn cli_pr_all_14_subcommands_color_parity_and_suppression() {
         let ord = colocated_with_remote("pr-14-parity", "git@github.com:acme/widgets.git");
-        let tools = TestDir::new_executable("pr-14-parity-tools");
-        let gh = standard_fake_gh(&tools);
+        let _forge = mock_standard_gh();
 
         // Create a local branch ahead of main so `pr create` and `pr sync` have a valid branch.
         ok_ord_in_process(&ord, &["switch", "-c", "feat/style"]);
@@ -222,7 +239,6 @@ esac
                 &ord,
                 &colored_args,
                 &[
-                    ("ORD_GH", Some(gh.as_os_str())),
                     ("NO_COLOR", None),
                     ("CLICOLOR_FORCE", None),
                     ("TERM", Some(OsStr::new("xterm-256color"))),
@@ -245,7 +261,6 @@ esac
                 &ord,
                 &plain_args,
                 &[
-                    ("ORD_GH", Some(gh.as_os_str())),
                     ("NO_COLOR", None),
                     ("CLICOLOR_FORCE", None),
                     ("TERM", Some(OsStr::new("xterm-256color"))),
@@ -272,7 +287,6 @@ esac
                 &ord,
                 args,
                 &[
-                    ("ORD_GH", Some(gh.as_os_str())),
                     ("NO_COLOR", Some(OsStr::new("1"))),
                     ("CLICOLOR_FORCE", Some(OsStr::new("1"))),
                     ("TERM", Some(OsStr::new("xterm-256color"))),
@@ -289,7 +303,6 @@ esac
                 &ord,
                 args,
                 &[
-                    ("ORD_GH", Some(gh.as_os_str())),
                     ("NO_COLOR", None),
                     ("CLICOLOR_FORCE", None),
                     ("TERM", Some(OsStr::new("dumb"))),
@@ -308,7 +321,6 @@ esac
                 &ord,
                 &json_args,
                 &[
-                    ("ORD_GH", Some(gh.as_os_str())),
                     ("NO_COLOR", None),
                     ("CLICOLOR_FORCE", Some(OsStr::new("1"))),
                     ("TERM", Some(OsStr::new("xterm-256color"))),
@@ -329,8 +341,7 @@ esac
     #[test]
     fn cli_pr_checks_styles_four_buckets_distinctly() {
         let ord = colocated_with_remote("pr-checks-buckets", "git@github.com:acme/widgets.git");
-        let tools = TestDir::new_executable("pr-checks-buckets-tools");
-        let gh = standard_fake_gh(&tools);
+        let _forge = mock_standard_gh();
 
         let colored = run_ord_with_env(
             &ord,
@@ -345,7 +356,6 @@ esac
                 "acme/widgets",
             ],
             &[
-                ("ORD_GH", Some(gh.as_os_str())),
                 ("NO_COLOR", None),
                 ("CLICOLOR_FORCE", None),
                 ("TERM", Some(OsStr::new("xterm-256color"))),
@@ -367,7 +377,6 @@ esac
                 "acme/widgets",
             ],
             &[
-                ("ORD_GH", Some(gh.as_os_str())),
                 ("NO_COLOR", None),
                 ("CLICOLOR_FORCE", None),
                 ("TERM", Some(OsStr::new("xterm-256color"))),
@@ -398,23 +407,18 @@ esac
     #[test]
     fn cli_pr_view_and_diff_sanitize_hostile_text_and_preserve_raw_diff_pipe() {
         let ord = colocated_with_remote("pr-hostile", "git@github.com:acme/widgets.git");
-        let tools = TestDir::new_executable("pr-hostile-tools");
-        let gh = write_executable(
-            &tools,
-            "fake-gh-hostile.sh",
-            r#"#!/bin/sh
-set -eu
-if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
-  printf '42\tTitle \033[31mred\007 \342\200\256bidi\tOPEN\talice\tmain\tfeat/\342\200\256evil\tdead\007beef\thttps://example.test/pr/42\tBody \033[31mline1\\n\\t\342\200\256line2\tfalse\n'
-  exit 0
-fi
-if [ "$1" = "pr" ] && [ "$2" = "diff" ]; then
-  printf 'diff --git a/a.txt b/a.txt\nindex 111..222 100644\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-\033[31mold\007\n+\t\342\200\256new\n'
-  exit 0
-fi
-exit 1
-"#,
-        );
+        let _forge = mock_forge_commands(|tool, args| {
+            assert_eq!(tool, "gh");
+            match (args.first().map(String::as_str), args.get(1).map(String::as_str)) {
+                (Some("pr"), Some("view")) => ForgeCommandOutput::ok(
+                    "42\tTitle \x1b[31mred\x07 \u{202e}bidi\tOPEN\talice\tmain\tfeat/\u{202e}evil\tdead\x07beef\thttps://example.test/pr/42\tBody \x1b[31mline1\\n\\t\u{202e}line2\tfalse\n",
+                ),
+                (Some("pr"), Some("diff")) => ForgeCommandOutput::ok(
+                    "diff --git a/a.txt b/a.txt\nindex 111..222 100644\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-\x1b[31mold\x07\n+\t\u{202e}new\n",
+                ),
+                _ => ForgeCommandOutput::err(1, "unexpected args"),
+            }
+        });
 
         // Colored (TerminalSanitized) `pr view` escapes title, refs, head, body, and patch.
         let view_colored = run_ord_with_env(
@@ -430,7 +434,6 @@ exit 1
                 "acme/widgets",
             ],
             &[
-                ("ORD_GH", Some(gh.as_os_str())),
                 ("NO_COLOR", None),
                 ("CLICOLOR_FORCE", None),
                 ("TERM", Some(OsStr::new("xterm-256color"))),
@@ -476,7 +479,6 @@ exit 1
                 "acme/widgets",
             ],
             &[
-                ("ORD_GH", Some(gh.as_os_str())),
                 ("NO_COLOR", None),
                 ("CLICOLOR_FORCE", None),
                 ("TERM", Some(OsStr::new("xterm-256color"))),
@@ -508,7 +510,6 @@ exit 1
                 "acme/widgets",
             ],
             &[
-                ("ORD_GH", Some(gh.as_os_str())),
                 ("NO_COLOR", None),
                 ("CLICOLOR_FORCE", None),
                 ("TERM", Some(OsStr::new("xterm-256color"))),
@@ -659,86 +660,92 @@ exit 1
         );
 
         // 2. Auth failure with multi-line stderr & control bytes on `gh`.
-        let gh_auth = write_executable(
-            &tools,
-            "gh-auth.sh",
-            r#"#!/bin/sh
-printf 'line 1: \033[31mTo get started\nline 2: please run gh auth login\n' >&2
-exit 4
-"#,
-        );
-        let auth = run_ord_with_env(
-            &ord,
-            &["pr", "list", "--forge", "github", "--repo", "acme/widgets"],
-            &[("ORD_GH", Some(gh_auth.as_os_str()))],
-        );
-        assert!(!auth.status.success());
-        let auth_err = stderr(&auth);
-        assert!(auth_err.contains("exit status 4"), "{auth_err}");
-        assert!(
-            auth_err.contains("line 1: \\x1b[31mTo get started"),
-            "{auth_err}"
-        );
-        assert!(
-            auth_err.contains("line 2: please run gh auth login"),
-            "{auth_err}"
-        );
-        assert!(
-            auth_err.contains("authenticate your forge CLI"),
-            "{auth_err}"
-        );
+        {
+            let _forge = mock_forge_commands(|tool, _| {
+                assert_eq!(tool, "gh");
+                ForgeCommandOutput::err(
+                    4,
+                    "line 1: \x1b[31mTo get started\nline 2: please run gh auth login\n",
+                )
+            });
+            let auth = run_ord_with_env(
+                &ord,
+                &["pr", "list", "--forge", "github", "--repo", "acme/widgets"],
+                &[],
+            );
+            assert!(!auth.status.success());
+            let auth_err = stderr(&auth);
+            assert!(auth_err.contains("exit status 4"), "{auth_err}");
+            assert!(
+                auth_err.contains("line 1: \\x1b[31mTo get started"),
+                "{auth_err}"
+            );
+            assert!(
+                auth_err.contains("line 2: please run gh auth login"),
+                "{auth_err}"
+            );
+            assert!(
+                auth_err.contains("authenticate your forge CLI"),
+                "{auth_err}"
+            );
+        }
 
         // 3. Rate limit on `glab` with multi-line stderr.
-        let glab_rate = write_executable(
-            &tools,
-            "glab-rate.sh",
-            "#!/bin/sh\nprintf 'HTTP 429 Too Many Requests\\nAPI rate limit exceeded\\n' >&2\nexit 7\n",
-        );
-        let rate = run_ord_with_env(
-            &ord,
-            &["pr", "list", "--forge", "gitlab", "--repo", "org/proj"],
-            &[("ORD_GLAB", Some(glab_rate.as_os_str()))],
-        );
-        assert!(!rate.status.success());
-        let rate_err = stderr(&rate);
-        assert!(rate_err.contains("exit status 7"), "{rate_err}");
-        assert!(
-            rate_err.contains("HTTP 429 Too Many Requests"),
-            "{rate_err}"
-        );
-        assert!(rate_err.contains("API rate limit exceeded"), "{rate_err}");
-        assert!(rate_err.contains("rate limit"), "{rate_err}");
+        {
+            let _forge = mock_forge_commands(|tool, _| {
+                assert_eq!(tool, "glab");
+                ForgeCommandOutput::err(7, "HTTP 429 Too Many Requests\nAPI rate limit exceeded\n")
+            });
+            let rate = run_ord_with_env(
+                &ord,
+                &["pr", "list", "--forge", "gitlab", "--repo", "org/proj"],
+                &[],
+            );
+            assert!(!rate.status.success());
+            let rate_err = stderr(&rate);
+            assert!(rate_err.contains("exit status 7"), "{rate_err}");
+            assert!(
+                rate_err.contains("HTTP 429 Too Many Requests"),
+                "{rate_err}"
+            );
+            assert!(rate_err.contains("API rate limit exceeded"), "{rate_err}");
+            assert!(rate_err.contains("rate limit"), "{rate_err}");
+        }
 
         // 4. Merge conflict / branch protection on `gh`.
-        let gh_conflict = write_executable(
-            &tools,
-            "gh-conflict.sh",
-            "#!/bin/sh\nprintf 'GraphQL: Pull request #42 is not mergeable\\nmerge conflict in src/lib.rs\\n' >&2\nexit 1\n",
-        );
-        let conflict = run_ord_with_env(
-            &ord,
-            &[
-                "pr",
-                "merge",
-                "42",
-                "--forge",
-                "github",
-                "--repo",
-                "acme/widgets",
-            ],
-            &[("ORD_GH", Some(gh_conflict.as_os_str()))],
-        );
-        assert!(!conflict.status.success());
-        let conflict_err = stderr(&conflict);
-        assert!(conflict_err.contains("exit status 1"), "{conflict_err}");
-        assert!(conflict_err.contains("is not mergeable"), "{conflict_err}");
-        assert!(
-            conflict_err.contains("merge conflict in src/lib.rs"),
-            "{conflict_err}"
-        );
-        assert!(
-            conflict_err.contains("resolve merge conflicts"),
-            "{conflict_err}"
-        );
+        {
+            let _forge = mock_forge_commands(|tool, _| {
+                assert_eq!(tool, "gh");
+                ForgeCommandOutput::err(
+                    1,
+                    "GraphQL: Pull request #42 is not mergeable\nmerge conflict in src/lib.rs\n",
+                )
+            });
+            let conflict = run_ord_with_env(
+                &ord,
+                &[
+                    "pr",
+                    "merge",
+                    "42",
+                    "--forge",
+                    "github",
+                    "--repo",
+                    "acme/widgets",
+                ],
+                &[],
+            );
+            assert!(!conflict.status.success());
+            let conflict_err = stderr(&conflict);
+            assert!(conflict_err.contains("exit status 1"), "{conflict_err}");
+            assert!(conflict_err.contains("is not mergeable"), "{conflict_err}");
+            assert!(
+                conflict_err.contains("merge conflict in src/lib.rs"),
+                "{conflict_err}"
+            );
+            assert!(
+                conflict_err.contains("resolve merge conflicts"),
+                "{conflict_err}"
+            );
+        }
     }
 }

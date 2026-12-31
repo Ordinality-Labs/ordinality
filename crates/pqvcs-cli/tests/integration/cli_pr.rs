@@ -3,40 +3,28 @@
 
 #[cfg(unix)]
 mod unix_pr_tests {
-    use std::ffi::OsStr;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
 
+    use pqvcs_cli_test_support::forge::{arg_value, mock_forge_commands, ForgeCommandOutput};
     use pqvcs_cli_test_support::git::{
-        colocated_with_remote, git_text, ord_command, run_ord_in_process,
-        run_ord_in_process_with_env,
+        colocated_with_remote, git_text, ord_command, run_ord_in_process, run_ord_with_env,
     };
-    use pqvcs_cli_test_support::{stdout, OrdHarness, TestDir};
+    use pqvcs_cli_test_support::{stdout, write_executable, OrdHarness, TestDir};
 
     fn run_ord(ord: &OrdHarness, args: &[&str]) -> std::process::Output {
         run_ord_in_process(ord, args)
-    }
-
-    fn run_ord_with_env(
-        ord: &OrdHarness,
-        args: &[&str],
-        extra_env: &[(&str, Option<&OsStr>)],
-    ) -> std::process::Output {
-        run_ord_in_process_with_env(ord, &ord.work(), args, extra_env)
-    }
-
-    fn write_executable(dir: &TestDir, name: &str, script: &str) -> PathBuf {
-        let path = dir.path().join(name);
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        path
     }
 
     fn read_log(path: &Path) -> String {
         fs::read_to_string(path).unwrap_or_default()
     }
 
+    /// Retained intentionally as a real external `ORD_GH` subprocess smoke test
+    /// covering `Command::new`, `Stdio`, and `EnvGuard` (`GH_PROMPT_DISABLED=1`)
+    /// propagation through the shared forge command runner.
     #[test]
     fn cli_pr_list_and_view_auto_detect_github_remote() {
         let ord = colocated_with_remote("pr-gh-list-view", "git@github.com:acme/widgets.git");
@@ -135,43 +123,32 @@ exit 1
             "pr-gl-list-view",
             "https://gitlab.com/org/platform/widgets.git",
         );
-        let tools = TestDir::new_executable("pr-gl-list-view-tools");
-        let log_file = tools.path().join("glab.log");
-        let glab = write_executable(
-            &tools,
-            "fake-glab.sh",
-            &format!(
-                r#"#!/bin/sh
-set -eu
-if [ "${{GLAB_NO_PROMPT:-}}" != "1" ] || [ "${{NO_PROMPT:-}}" != "1" ]; then
-  echo "GLAB_NO_PROMPT/NO_PROMPT not set" >&2
-  exit 2
-fi
-printf '%s\n' "$*" >> "{log}"
-if [ "$1" = "mr" ] && [ "$2" = "list" ]; then
-  printf '[{{"iid":7,"title":"GitLab stack support","state":"opened","author":{{"username":"bob"}},"target_branch":"main","source_branch":"feat/gl","sha":"11223344","web_url":"https://gitlab.com/org/platform/widgets/-/merge_requests/7"}}]\n'
-  exit 0
-fi
-if [ "$1" = "mr" ] && [ "$2" = "view" ]; then
-  printf '{{"iid":7,"title":"GitLab stack support","state":"opened","author":{{"username":"bob"}},"target_branch":"main","source_branch":"feat/gl","sha":"11223344","web_url":"https://gitlab.com/org/platform/widgets/-/merge_requests/7","description":"MR body line","draft":true}}\n'
-  exit 0
-fi
-if [ "$1" = "mr" ] && [ "$2" = "diff" ]; then
-  printf 'diff --git a/README.md b/README.md\n+gitlab\n'
-  exit 0
-fi
-echo "unexpected glab args: $*" >&2
-exit 1
-"#,
-                log = log_file.display()
-            ),
-        );
+        let calls: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let calls_hook = Arc::clone(&calls);
+        let _forge = mock_forge_commands(move |tool, args| {
+            assert_eq!(tool, "glab");
+            calls_hook.lock().unwrap().push(args.join(" "));
+            let sub = (
+                args.first().map(String::as_str),
+                args.get(1).map(String::as_str),
+            );
+            if sub == (Some("mr"), Some("list")) {
+                return ForgeCommandOutput::ok(
+                    "[{\"iid\":7,\"title\":\"GitLab stack support\",\"state\":\"opened\",\"author\":{\"username\":\"bob\"},\"target_branch\":\"main\",\"source_branch\":\"feat/gl\",\"sha\":\"11223344\",\"web_url\":\"https://gitlab.com/org/platform/widgets/-/merge_requests/7\"}]\n",
+                );
+            }
+            if sub == (Some("mr"), Some("view")) {
+                return ForgeCommandOutput::ok(
+                    "{\"iid\":7,\"title\":\"GitLab stack support\",\"state\":\"opened\",\"author\":{\"username\":\"bob\"},\"target_branch\":\"main\",\"source_branch\":\"feat/gl\",\"sha\":\"11223344\",\"web_url\":\"https://gitlab.com/org/platform/widgets/-/merge_requests/7\",\"description\":\"MR body line\",\"draft\":true}\n",
+                );
+            }
+            if sub == (Some("mr"), Some("diff")) {
+                return ForgeCommandOutput::ok("diff --git a/README.md b/README.md\n+gitlab\n");
+            }
+            ForgeCommandOutput::err(1, format!("unexpected glab args: {}", args.join(" ")))
+        });
 
-        let list_json = run_ord_with_env(
-            &ord,
-            &["pr", "list", "--json"],
-            &[("ORD_GLAB", Some(glab.as_os_str()))],
-        );
+        let list_json = run_ord(&ord, &["pr", "list", "--json"]);
         assert!(list_json.status.success(), "{list_json:?}");
         let text = stdout(&list_json);
         assert!(text.contains("\"forge\":\"gitlab\""), "{text}");
@@ -179,11 +156,7 @@ exit 1
         assert!(text.contains("\"number\":7"), "{text}");
         assert!(text.contains("\"state\":\"OPEN\""), "{text}");
 
-        let view_human = run_ord_with_env(
-            &ord,
-            &["pr", "view", "7"],
-            &[("ORD_GLAB", Some(glab.as_os_str()))],
-        );
+        let view_human = run_ord(&ord, &["pr", "view", "7"]);
         assert!(view_human.status.success(), "{view_human:?}");
         let view_text = stdout(&view_human);
         assert!(
@@ -193,7 +166,7 @@ exit 1
         assert!(view_text.contains("MR body line"), "{view_text}");
         assert!(view_text.contains("+gitlab"), "{view_text}");
 
-        let log = read_log(&log_file);
+        let log = calls.lock().unwrap().join("\n");
         assert!(log.contains("--repo org/platform/widgets"), "{log}");
     }
 
@@ -220,64 +193,49 @@ exit 1
             .status
             .success());
 
-        let tools = TestDir::new_executable("pr-stack-gh-tools");
-        let log_file = tools.path().join("gh.log");
-        let gh = write_executable(
-            &tools,
-            "fake-gh.sh",
-            &format!(
-                r#"#!/bin/sh
-set -eu
-printf '%s\n' "$*" >> "{log}"
-if [ "$1" = "pr" ] && [ "$2" = "list" ]; then
-  # Return no open PRs on first call, or an open PR with wrong base if EXISTING_DRIFT=1.
-  if [ "${{EXISTING_DRIFT:-0}}" = "1" ]; then
-    printf '10\tAdd base layer\tOPEN\talice\tmain\tfeat/base\taaaa\thttps://github.com/acme/widgets/pull/10\n'
-    printf '11\tAdd top layer\tOPEN\talice\tmain\tfeat/top\tbbbb\thttps://github.com/acme/widgets/pull/11\n'
-  fi
-  exit 0
-fi
-if [ "$1" = "pr" ] && [ "$2" = "create" ]; then
-  head_arg=""
-  while [ "$#" -gt 0 ]; do
-    if [ "$1" = "--head" ]; then
-      head_arg="$2"
-      shift 2
-      continue
-    fi
-    shift
-  done
-  if [ "$head_arg" = "feat/base" ]; then
-    n=10
-  elif [ "$head_arg" = "feat/top" ]; then
-    n=11
-  else
-    n=12
-  fi
-  printf 'https://github.com/acme/widgets/pull/%s\n' "$n"
-  exit 0
-fi
-if [ "$1" = "pr" ] && [ "$2" = "edit" ]; then
-  exit 0
-fi
-echo "unexpected gh args: $*" >&2
-exit 1
-"#,
-                log = log_file.display()
-            ),
-        );
+        let calls: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let existing_drift = Arc::new(AtomicBool::new(false));
+        let calls_hook = Arc::clone(&calls);
+        let drift_hook = Arc::clone(&existing_drift);
+        let _forge = mock_forge_commands(move |tool, args| {
+            assert_eq!(tool, "gh");
+            calls_hook.lock().unwrap().push(args.join(" "));
+            let sub = (
+                args.first().map(String::as_str),
+                args.get(1).map(String::as_str),
+            );
+            if sub == (Some("pr"), Some("list")) {
+                if drift_hook.load(Ordering::SeqCst) {
+                    return ForgeCommandOutput::ok(concat!(
+                        "10\tAdd base layer\tOPEN\talice\tmain\tfeat/base\taaaa\thttps://github.com/acme/widgets/pull/10\n",
+                        "11\tAdd top layer\tOPEN\talice\tmain\tfeat/top\tbbbb\thttps://github.com/acme/widgets/pull/11\n",
+                    ));
+                }
+                return ForgeCommandOutput::ok("");
+            }
+            if sub == (Some("pr"), Some("create")) {
+                let n = match arg_value(args, "--head") {
+                    Some("feat/base") => 10,
+                    Some("feat/top") => 11,
+                    _ => 12,
+                };
+                return ForgeCommandOutput::ok(format!(
+                    "https://github.com/acme/widgets/pull/{n}\n"
+                ));
+            }
+            if sub == (Some("pr"), Some("edit")) {
+                return ForgeCommandOutput::ok("");
+            }
+            ForgeCommandOutput::err(1, format!("unexpected gh args: {}", args.join(" ")))
+        });
 
         // 1. `--stack --dry-run` must NOT invoke the stub at all.
-        let dry = run_ord_with_env(
-            &ord,
-            &["pr", "create", "--stack", "--dry-run", "--json"],
-            &[("ORD_GH", Some(gh.as_os_str()))],
-        );
+        let dry = run_ord(&ord, &["pr", "create", "--stack", "--dry-run", "--json"]);
         assert!(dry.status.success(), "{dry:?}");
         assert!(
-            !log_file.exists(),
-            "dry-run must not invoke gh, log={}",
-            read_log(&log_file)
+            calls.lock().unwrap().is_empty(),
+            "dry-run must not invoke gh, log={:?}",
+            calls.lock().unwrap()
         );
         let dry_json = stdout(&dry);
         let base_pos = dry_json.find("\"head_ref\":\"feat/base\"").unwrap();
@@ -295,11 +253,7 @@ exit 1
 
         // 2. Live `--stack` creates both PRs (base against main, top against feat/base)
         //    and reports outcomes in deterministic bottom-to-top stack order.
-        let live = run_ord_with_env(
-            &ord,
-            &["pr", "create", "--stack", "--json"],
-            &[("ORD_GH", Some(gh.as_os_str()))],
-        );
+        let live = run_ord(&ord, &["pr", "create", "--stack", "--json"]);
         assert!(live.status.success(), "{live:?}");
         let live_json = stdout(&live);
         assert!(live_json.contains("\"action\":\"created\""), "{live_json}");
@@ -309,7 +263,7 @@ exit 1
             live_base_pos < live_top_pos,
             "expected deterministic bottom-to-top JSON order: {live_json}"
         );
-        let log = read_log(&log_file);
+        let log = calls.lock().unwrap().join("\n");
         let lines: Vec<&str> = log.lines().filter(|l| l.starts_with("pr create")).collect();
         assert_eq!(lines.len(), 2, "log={log}");
         assert!(
@@ -326,15 +280,9 @@ exit 1
         );
 
         // 3. Re-running `--stack` when PRs already exist retargets drifted base via `gh pr edit`.
-        fs::remove_file(&log_file).unwrap();
-        let retarget = run_ord_with_env(
-            &ord,
-            &["pr", "create", "--stack", "--json"],
-            &[
-                ("ORD_GH", Some(gh.as_os_str())),
-                ("EXISTING_DRIFT", Some(OsStr::new("1"))),
-            ],
-        );
+        calls.lock().unwrap().clear();
+        existing_drift.store(true, Ordering::SeqCst);
+        let retarget = run_ord(&ord, &["pr", "create", "--stack", "--json"]);
         assert!(retarget.status.success(), "{retarget:?}");
         let retarget_json = stdout(&retarget);
         assert!(
@@ -345,7 +293,7 @@ exit 1
             retarget_json.contains("\"action\":\"updated\""),
             "{retarget_json}"
         );
-        let retarget_log = read_log(&log_file);
+        let retarget_log = calls.lock().unwrap().join("\n");
         assert!(
             retarget_log.contains("pr edit 11 --repo acme/widgets --base feat/base"),
             "{retarget_log}"
@@ -367,41 +315,28 @@ exit 1
         // Save the feature commit on the branch if working copy still has uncommitted changes.
         let _ = run_ord(&ord, &["save", "-m", "Add proved feature"]);
 
-        let tools = TestDir::new_executable("pr-proof-gh-tools");
-        let captured_body = tools.path().join("body.txt");
-        let gh = write_executable(
-            &tools,
-            "fake-gh.sh",
-            &format!(
-                r#"#!/bin/sh
-set -eu
-if [ "$1" = "pr" ] && [ "$2" = "list" ]; then
-  exit 0
-fi
-if [ "$1" = "pr" ] && [ "$2" = "create" ]; then
-  while [ "$#" -gt 0 ]; do
-    if [ "$1" = "--body" ]; then
-      printf '%s' "$2" > "{body}"
-      shift 2
-      continue
-    fi
-    shift
-  done
-  printf 'https://github.com/acme/widgets/pull/99\n'
-  exit 0
-fi
-echo "unexpected gh args: $*" >&2
-exit 1
-"#,
-                body = captured_body.display()
-            ),
-        );
+        let tools = TestDir::new("pr-proof-gh-tools");
+        let captured_body: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let body_hook = Arc::clone(&captured_body);
+        let _forge = mock_forge_commands(move |tool, args| {
+            assert_eq!(tool, "gh");
+            let sub = (
+                args.first().map(String::as_str),
+                args.get(1).map(String::as_str),
+            );
+            if sub == (Some("pr"), Some("list")) {
+                return ForgeCommandOutput::ok("");
+            }
+            if sub == (Some("pr"), Some("create")) {
+                if let Some(body) = arg_value(args, "--body") {
+                    *body_hook.lock().unwrap() = Some(body.to_owned());
+                }
+                return ForgeCommandOutput::ok("https://github.com/acme/widgets/pull/99\n");
+            }
+            ForgeCommandOutput::err(1, format!("unexpected gh args: {}", args.join(" ")))
+        });
 
-        let create_out = run_ord_with_env(
-            &ord,
-            &["pr", "create", "--attach-proof", "--json"],
-            &[("ORD_GH", Some(gh.as_os_str()))],
-        );
+        let create_out = run_ord(&ord, &["pr", "create", "--attach-proof", "--json"]);
         assert!(create_out.status.success(), "{create_out:?}");
         let json_text = stdout(&create_out);
         assert!(
@@ -409,7 +344,7 @@ exit 1
             "expected proof_digest in JSON: {json_text}"
         );
 
-        let body = fs::read_to_string(&captured_body).unwrap();
+        let body = captured_body.lock().unwrap().clone().unwrap();
         assert!(
             body.contains("Ordinality Proof Receipt (.ocp)"),
             "body={body}"
@@ -420,8 +355,8 @@ exit 1
         // A tampered `.ocp` file passed via `--proof` must be rejected before invoking `gh`.
         let tampered = tools.path().join("tampered.ocp");
         fs::write(&tampered, b"not a valid ocp bundle").unwrap();
-        fs::remove_file(&captured_body).unwrap();
-        let bad = run_ord_with_env(
+        *captured_body.lock().unwrap() = None;
+        let bad = run_ord(
             &ord,
             &[
                 "pr",
@@ -430,10 +365,12 @@ exit 1
                 tampered.to_str().unwrap(),
                 "--json",
             ],
-            &[("ORD_GH", Some(gh.as_os_str()))],
         );
         assert!(!bad.status.success(), "{bad:?}");
-        assert!(!captured_body.exists(), "tampered proof must not call gh");
+        assert!(
+            captured_body.lock().unwrap().is_none(),
+            "tampered proof must not call gh"
+        );
         let bad_json = String::from_utf8_lossy(&bad.stderr);
         assert!(bad_json.contains("\"kind\":\"forge_error\""), "{bad_json}");
     }
@@ -441,74 +378,65 @@ exit 1
     #[test]
     fn cli_pr_review_and_merge_github_and_gitlab_including_dry_run() {
         let gh_ord = colocated_with_remote("pr-rm-gh", "git@github.com:acme/widgets.git");
-        let tools = TestDir::new_executable("pr-rm-tools");
-        let gh_log = tools.path().join("gh.log");
-        let gh = write_executable(
-            &tools,
-            "fake-gh.sh",
-            &format!(
-                r#"#!/bin/sh
-set -eu
-printf '%s\n' "$*" >> "{log}"
-exit 0
-"#,
-                log = gh_log.display()
-            ),
-        );
+        let gh_calls: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        {
+            let calls_hook = Arc::clone(&gh_calls);
+            let _forge = mock_forge_commands(move |tool, args| {
+                assert_eq!(tool, "gh");
+                calls_hook.lock().unwrap().push(args.join(" "));
+                ForgeCommandOutput::ok("")
+            });
 
-        // Dry-run review & merge do not invoke `gh`.
-        let rev_dry = run_ord_with_env(
-            &gh_ord,
-            &[
-                "pr",
-                "review",
-                "42",
-                "--approve",
-                "--body",
-                "LGTM",
-                "--dry-run",
-                "--json",
-            ],
-            &[("ORD_GH", Some(gh.as_os_str()))],
-        );
-        assert!(rev_dry.status.success(), "{rev_dry:?}");
-        assert!(!gh_log.exists());
-        assert!(stdout(&rev_dry).contains("\"dry_run\":true"));
+            // Dry-run review & merge do not invoke `gh`.
+            let rev_dry = run_ord(
+                &gh_ord,
+                &[
+                    "pr",
+                    "review",
+                    "42",
+                    "--approve",
+                    "--body",
+                    "LGTM",
+                    "--dry-run",
+                    "--json",
+                ],
+            );
+            assert!(rev_dry.status.success(), "{rev_dry:?}");
+            assert!(gh_calls.lock().unwrap().is_empty());
+            assert!(stdout(&rev_dry).contains("\"dry_run\":true"));
 
-        let merge_dry = run_ord_with_env(
-            &gh_ord,
-            &[
-                "pr",
-                "merge",
-                "42",
-                "--squash",
-                "--delete-branch",
-                "--auto",
-                "--dry-run",
-                "--json",
-            ],
-            &[("ORD_GH", Some(gh.as_os_str()))],
-        );
-        assert!(merge_dry.status.success(), "{merge_dry:?}");
-        assert!(!gh_log.exists());
-        assert!(stdout(&merge_dry).contains("\"method\":\"squash\""));
+            let merge_dry = run_ord(
+                &gh_ord,
+                &[
+                    "pr",
+                    "merge",
+                    "42",
+                    "--squash",
+                    "--delete-branch",
+                    "--auto",
+                    "--dry-run",
+                    "--json",
+                ],
+            );
+            assert!(merge_dry.status.success(), "{merge_dry:?}");
+            assert!(gh_calls.lock().unwrap().is_empty());
+            assert!(stdout(&merge_dry).contains("\"method\":\"squash\""));
 
-        // Live review & merge on GitHub.
-        let rev_live = run_ord_with_env(
-            &gh_ord,
-            &["pr", "review", "42", "--approve", "--body", "Ship it"],
-            &[("ORD_GH", Some(gh.as_os_str()))],
-        );
-        assert!(rev_live.status.success(), "{rev_live:?}");
+            // Live review & merge on GitHub.
+            let rev_live = run_ord(
+                &gh_ord,
+                &["pr", "review", "42", "--approve", "--body", "Ship it"],
+            );
+            assert!(rev_live.status.success(), "{rev_live:?}");
 
-        let merge_live = run_ord_with_env(
-            &gh_ord,
-            &["pr", "merge", "42", "--squash", "--delete-branch", "--auto"],
-            &[("ORD_GH", Some(gh.as_os_str()))],
-        );
-        assert!(merge_live.status.success(), "{merge_live:?}");
+            let merge_live = run_ord(
+                &gh_ord,
+                &["pr", "merge", "42", "--squash", "--delete-branch", "--auto"],
+            );
+            assert!(merge_live.status.success(), "{merge_live:?}");
+        }
 
-        let log = read_log(&gh_log);
+        let log = gh_calls.lock().unwrap().join("\n");
         assert!(
             log.contains("pr review 42 --repo acme/widgets --approve --body Ship it"),
             "{log}"
@@ -520,62 +448,52 @@ exit 0
 
         // Live review & merge on GitLab using explicit self-hosted enterprise override.
         let gl_ord = colocated_with_remote("pr-rm-gl", "git@git.corp.example:team/sub/service.git");
-        let glab_log = tools.path().join("glab.log");
-        let glab = write_executable(
-            &tools,
-            "fake-glab.sh",
-            &format!(
-                r#"#!/bin/sh
-set -eu
-printf '%s\n' "$*" >> "{log}"
-exit 0
-"#,
-                log = glab_log.display()
-            ),
-        );
+        let glab_calls: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        {
+            let calls_hook = Arc::clone(&glab_calls);
+            let _forge = mock_forge_commands(move |tool, args| {
+                assert_eq!(tool, "glab");
+                calls_hook.lock().unwrap().push(args.join(" "));
+                ForgeCommandOutput::ok("")
+            });
 
-        // Self-hosted host requires explicit `--forge gitlab` (cannot be guessed from domain).
-        let unguessed = run_ord_with_env(
-            &gl_ord,
-            &["pr", "review", "9", "--approve"],
-            &[("ORD_GLAB", Some(glab.as_os_str()))],
-        );
-        assert!(!unguessed.status.success());
+            // Self-hosted host requires explicit `--forge gitlab` (cannot be guessed from domain).
+            let unguessed = run_ord(&gl_ord, &["pr", "review", "9", "--approve"]);
+            assert!(!unguessed.status.success());
 
-        let gl_rev = run_ord_with_env(
-            &gl_ord,
-            &[
-                "pr",
-                "review",
-                "9",
-                "--approve",
-                "--forge",
-                "gitlab",
-                "--remote",
-                "origin",
-            ],
-            &[("ORD_GLAB", Some(glab.as_os_str()))],
-        );
-        assert!(gl_rev.status.success(), "{gl_rev:?}");
+            let gl_rev = run_ord(
+                &gl_ord,
+                &[
+                    "pr",
+                    "review",
+                    "9",
+                    "--approve",
+                    "--forge",
+                    "gitlab",
+                    "--remote",
+                    "origin",
+                ],
+            );
+            assert!(gl_rev.status.success(), "{gl_rev:?}");
 
-        let gl_merge = run_ord_with_env(
-            &gl_ord,
-            &[
-                "pr",
-                "merge",
-                "9",
-                "--rebase",
-                "--delete-branch",
-                "--forge",
-                "gitlab",
-                "--repo",
-                "team/sub/service",
-            ],
-            &[("ORD_GLAB", Some(glab.as_os_str()))],
-        );
-        assert!(gl_merge.status.success(), "{gl_merge:?}");
+            let gl_merge = run_ord(
+                &gl_ord,
+                &[
+                    "pr",
+                    "merge",
+                    "9",
+                    "--rebase",
+                    "--delete-branch",
+                    "--forge",
+                    "gitlab",
+                    "--repo",
+                    "team/sub/service",
+                ],
+            );
+            assert!(gl_merge.status.success(), "{gl_merge:?}");
+        }
 
-        let glog = read_log(&glab_log);
+        let glog = glab_calls.lock().unwrap().join("\n");
         assert!(
             glog.contains("mr approve 9 --repo git.corp.example/team/sub/service"),
             "{glog}"
@@ -783,28 +701,17 @@ exit 0
         assert!(git_text(&ord, &["status", "--porcelain"]).trim().is_empty());
 
         // `ord pr create --check` must abort BEFORE pushing or invoking `gh`.
-        let tools = TestDir::new_executable("pr-check-guard-tools");
-        let gh_log = tools.path().join("gh.log");
-        let gh = write_executable(
-            &tools,
-            "fake-gh.sh",
-            &format!(
-                r#"#!/bin/sh
-set -eu
-printf '%s\n' "$*" >> "{log}"
-exit 0
-"#,
-                log = gh_log.display()
-            ),
-        );
-        let guarded = run_ord_with_env(
-            &ord,
-            &["pr", "create", "--check", "--push"],
-            &[("ORD_GH", Some(gh.as_os_str()))],
-        );
+        let gh_calls: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let calls_hook = Arc::clone(&gh_calls);
+        let _forge = mock_forge_commands(move |tool, args| {
+            assert_eq!(tool, "gh");
+            calls_hook.lock().unwrap().push(args.join(" "));
+            ForgeCommandOutput::ok("")
+        });
+        let guarded = run_ord(&ord, &["pr", "create", "--check", "--push"]);
         assert!(!guarded.status.success(), "{guarded:?}");
         assert!(
-            !gh_log.exists(),
+            gh_calls.lock().unwrap().is_empty(),
             "gh must never be invoked when --check is blocked"
         );
         let guarded_err = String::from_utf8_lossy(&guarded.stderr);
@@ -814,7 +721,7 @@ exit 0
         );
 
         // `ord pr create --check --dry-run` succeeds on a clean branch without calling `gh`.
-        let dry_ok = run_ord_with_env(
+        let dry_ok = run_ord(
             &ord,
             &[
                 "pr",
@@ -825,10 +732,12 @@ exit 0
                 "--dry-run",
                 "--json",
             ],
-            &[("ORD_GH", Some(gh.as_os_str()))],
         );
         assert!(dry_ok.status.success(), "{dry_ok:?}");
-        assert!(!gh_log.exists(), "dry-run must not invoke gh");
+        assert!(
+            gh_calls.lock().unwrap().is_empty(),
+            "dry-run must not invoke gh"
+        );
         assert!(stdout(&dry_ok).contains("\"dry_run\":true"));
 
         // Pairwise `--against` sibling conflict is detected in memory.

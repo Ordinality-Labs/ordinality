@@ -214,6 +214,7 @@ jobs:
         run: |
           python3 docs/prototypes/prototype_audit.py
           python3 -m unittest docs/prototypes/test_prototype_audit.py
+          python3 -m unittest docs/prototypes/test_prototype_css_audit.py
       - name: Check M4 review risks
         if: github.event_name == 'pull_request' && needs.scope.outputs.linux_rust == 'true'
         run: |
@@ -297,7 +298,7 @@ jobs:
           pids+=("$!")
           logs+=("$proto_audit_log")
           proto_tests_log="$log_dir/prototype_audit_tests.log"
-          python3 -m unittest docs/prototypes/test_prototype_audit.py >"$proto_tests_log" 2>&1 &
+          python3 -m unittest docs/prototypes/test_prototype_audit.py docs/prototypes/test_prototype_css_audit.py >"$proto_tests_log" 2>&1 &
           pids+=("$!")
           logs+=("$proto_tests_log")
 
@@ -414,6 +415,7 @@ jobs:
           python3 docs/prototypes/prototype_audit.py
           python3 docs/prototypes/prototype_audit.py --json > /dev/null
           python3 -m unittest docs/prototypes/test_prototype_audit.py
+          python3 -m unittest docs/prototypes/test_prototype_css_audit.py
 
   linux_pulumi:
     name: check (linux pulumi)
@@ -3954,8 +3956,8 @@ jobs:
 
   windows_e5:
     name: check (windows E5)
-    needs: [scope, windows_build, windows_pr_core_build]
-    if: "!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && (needs.windows_build.result == 'success' || needs.windows_build.result == 'skipped') && (needs.windows_pr_core_build.result == 'success' || needs.windows_pr_core_build.result == 'skipped') && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || needs.scope.outputs.binary_replay == 'true')"
+    needs: [scope, windows_build]
+    if: "!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && (needs.windows_build.result == 'success' || needs.windows_build.result == 'skipped') && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || needs.scope.outputs.binary_replay == 'true')"
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -4005,14 +4007,8 @@ jobs:
         with:
           name: windows-nextest-archive
           path: ${{ runner.temp }}
-      - name: Download Windows PR core E5 nextest archive
-        if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result == 'success'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: windows-pr-core-e5-archive
-          path: ${{ runner.temp }}
       - name: Activate bundled cargo-nextest
-        if: needs.windows_build.result == 'success' || needs.windows_pr_core_build.result == 'success'
+        if: needs.windows_build.result == 'success'
         shell: pwsh
         run: |
           $ciBin = Join-Path $env:RUNNER_TEMP "ci-bin"
@@ -4026,20 +4022,14 @@ jobs:
         with:
           name: windows-e5-test-adapter
           path: ${{ runner.temp }}/adapter
-      - name: Download Windows PR core E5 test adapter
-        if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result == 'success'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: windows-pr-core-e5-test-adapter
-          path: ${{ runner.temp }}/adapter
       - name: Download Windows ord binary
-        if: needs.windows_build.result == 'success' || needs.windows_pr_core_build.result == 'success'
+        if: needs.windows_build.result == 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-ord-binary
           path: ${{ runner.temp }}/ord-bin
       - name: Verify downloaded ord binary
-        if: needs.windows_build.result == 'success' || needs.windows_pr_core_build.result == 'success'
+        if: needs.windows_build.result == 'success'
         shell: pwsh
         run: |
           $ordBin = Join-Path $env:RUNNER_TEMP "ord-bin\ord.exe"
@@ -4054,21 +4044,14 @@ jobs:
           PQVCS_E5_TEST_ADAPTER_BIN: ${{ runner.temp }}\adapter\pqvcs-e5-test-adapter.exe
           ORD_M8_REPLAY_BIN: ${{ runner.temp }}\ord-bin\ord.exe
         run: ./scripts/check.ps1 -CiLane E5 -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst"
-      - name: Run Windows E5 checks (PR core archive)
-        if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result == 'success'
-        shell: pwsh
-        env:
-          PQVCS_E5_TEST_ADAPTER_BIN: ${{ runner.temp }}\adapter\pqvcs-e5-test-adapter.exe
-          ORD_M8_REPLAY_BIN: ${{ runner.temp }}\ord-bin\ord.exe
-        run: ./scripts/check.ps1 -CiLane E5 -ArchiveFile "$env:RUNNER_TEMP\windows-pr-core-e5-archive.tar.zst"
       - name: Setup pinned Rust toolchain
-        if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success'
+        if: needs.windows_build.result != 'success'
         uses: ./actions/setup-rust-toolchain
       - name: Setup CI tools
-        if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success'
+        if: needs.windows_build.result != 'success'
         uses: ./actions/setup-ci-tools
       - name: Restore packed Cargo registry cache
-        if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success' && runner.environment == 'github-hosted'
+        if: needs.windows_build.result != 'success' && runner.environment == 'github-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           # Restore only packed Cargo registry/index/git caches populated by windows_static on main
@@ -4084,17 +4067,17 @@ jobs:
             cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-
       - name: Configure lld-link
         id: windows_linker
-        if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success'
+        if: needs.windows_build.result != 'success'
         uses: ./actions/configure-windows-lld-link
       - name: Restore AWS-LC static prefix
         id: aws_lc_prefix
-        if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success' && runner.environment == 'github-hosted'
+        if: needs.windows_build.result != 'success' && runner.environment == 'github-hosted'
         uses: ./actions/restore-aws-lc-prefix
         with:
           retry-on-miss: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Restore target cache
         id: target_cache
-        if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success' && runner.environment == 'github-hosted'
+        if: needs.windows_build.result != 'success' && runner.environment == 'github-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
@@ -4107,34 +4090,34 @@ jobs:
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Export GitHub Actions cache env
-        if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key == ''
+        if: needs.windows_build.result != 'success' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key == ''
         continue-on-error: true
         uses: ./actions/export-gha-cache-env
       - name: Configure sccache
         id: sccache
-        if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success' && (runner.environment != 'github-hosted' || steps.target_cache.outputs.cache-matched-key == '')
+        if: needs.windows_build.result != 'success' && (runner.environment != 'github-hosted' || steps.target_cache.outputs.cache-matched-key == '')
         shell: pwsh
         env:
           SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
           SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
         run: ./scripts/sccache-probe.ps1
       - name: Restore source mtimes from target cache
-        if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
+        if: needs.windows_build.result != 'success' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
         shell: cmd
         run: python scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare target cache pruning
-        if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success' && runner.environment == 'github-hosted' && (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true')
+        if: needs.windows_build.result != 'success' && runner.environment == 'github-hosted' && (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true')
         shell: cmd
         run: |
           if exist "%RUNNER_TEMP%\cargo-active-units.jsonl" del /f /q "%RUNNER_TEMP%\cargo-active-units.jsonl"
           python scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "%RUNNER_TEMP%\target-cache-marker.json" || exit /b 1
           echo CARGO_ACTIVE_UNITS_FILE=%RUNNER_TEMP%\cargo-active-units.jsonl>>"%GITHUB_ENV%"
       - name: Run Windows E5 checks (standalone)
-        if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success'
+        if: needs.windows_build.result != 'success'
         shell: pwsh
         run: ./scripts/check.ps1 -CiLane E5 -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
       - name: Prune stale target artifacts
-        if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success' && runner.environment == 'github-hosted' && (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true')
+        if: needs.windows_build.result != 'success' && runner.environment == 'github-hosted' && (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true')
         shell: pwsh
         run: |
           python scripts/prune-target-cache.py --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json" --active-units "$env:RUNNER_TEMP\cargo-active-units.jsonl" --dry-run
@@ -4441,6 +4424,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: 0
       CARGO_PROFILE_DEV_STRIP: symbols
       CARGO_PROFILE_TEST_STRIP: symbols
+      ORD_BUILD_COMMIT: ci-build
     steps:
       - name: Disable Defender real-time scanning
         shell: powershell
@@ -5046,10 +5030,6 @@ jobs:
       - name: Build Windows PR core nextest archive
         shell: pwsh
         run: ./scripts/check.ps1 -CiPrCore -CiBuild -ArchiveFile "$env:RUNNER_TEMP\windows-pr-core-archive.tar.zst" -TestListJson "$env:RUNNER_TEMP\windows-pr-core-list.json" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
-      - name: Build Windows PR core E5 nextest archive
-        if: needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true'
-        shell: pwsh
-        run: ./scripts/check.ps1 -CiLane E5 -CiBuild -ArchiveFile "$env:RUNNER_TEMP\windows-pr-core-e5-archive.tar.zst" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
       - name: Stage cargo-nextest for archive artifact
         shell: pwsh
         run: |
@@ -5066,25 +5046,6 @@ jobs:
           retention-days: 1
           if-no-files-found: error
           compression-level: 0
-      - name: Upload Windows PR core E5 nextest archive
-        if: needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: windows-pr-core-e5-archive
-          path: |
-            ${{ runner.temp }}/windows-pr-core-e5-archive.tar.zst
-            ${{ runner.temp }}/cargo-nextest.exe
-          retention-days: 1
-          if-no-files-found: error
-          compression-level: 0
-      - name: Upload Windows PR core E5 test adapter
-        if: needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: windows-pr-core-e5-test-adapter
-          path: target/debug/pqvcs-e5-test-adapter.exe
-          retention-days: 1
-          if-no-files-found: error
       - name: Upload Windows ord binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -5864,28 +5825,9 @@ jobs:
         if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         run: |
           active_units="${RUNNER_TEMP}/cargo-active-units.jsonl"
-          rm -f "$active_units"
+          : > "$active_units"
           python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
           echo "CARGO_ACTIVE_UNITS_FILE=${active_units}" >> "$GITHUB_ENV"
-      - name: Build tested crates on Apple Silicon macOS
-        run: |
-          read -r -a macos_pkgs <<< "$MACOS_TESTED_PACKAGES"
-          macos_bins="$(python3 scripts/check-archive-bin-allowlist.py --print-bins "${macos_pkgs[@]}")"
-          macos_target_args=(--lib --tests)
-          while IFS= read -r bin_name; do
-            if [[ -n "$bin_name" ]]; then
-              macos_target_args+=(--bin "$bin_name")
-            fi
-          done <<< "$macos_bins"
-          if [[ "${#macos_target_args[@]}" -le 2 ]]; then
-            echo "Expected at least one allowlisted macOS archive binary" >&2
-            exit 1
-          fi
-          if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
-            cargo build --locked "${macos_pkgs[@]}" "${macos_target_args[@]}" --message-format=json-render-diagnostics >> "$CARGO_ACTIVE_UNITS_FILE"
-          else
-            cargo build --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"
-          fi
       - name: Package macOS default-feature nextest archive
         run: |
           read -r -a macos_pkgs <<< "$MACOS_TESTED_PACKAGES"
@@ -6038,7 +5980,7 @@ jobs:
         if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && (!startsWith(steps.target_cache.outputs.cache-matched-key, format('rust-target-macosclippy-{0}-{1}-awslc1-{2}-{3}-{4}-{5}-{6}-', runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)) || steps.restore_mtimes.outputs.needs_refresh == 'true')) || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         run: |
           active_units="${RUNNER_TEMP}/cargo-active-units.jsonl"
-          rm -f "$active_units"
+          : > "$active_units"
           python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
           echo "CARGO_ACTIVE_UNITS_FILE=${active_units}" >> "$GITHUB_ENV"
       - name: Lint tested crates with clippy on Apple Silicon macOS
@@ -6163,28 +6105,9 @@ jobs:
         if: runner.environment == 'github-hosted' && (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true')
         run: |
           active_units="${RUNNER_TEMP}/cargo-active-units.jsonl"
-          rm -f "$active_units"
+          : > "$active_units"
           python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
           echo "CARGO_ACTIVE_UNITS_FILE=${active_units}" >> "$GITHUB_ENV"
-      - name: Build macOS PR core crates on Apple Silicon
-        run: |
-          read -r -a macos_pr_core_pkgs <<< "$MACOS_PR_CORE_PACKAGES"
-          macos_pr_core_bins="$(python3 scripts/check-archive-bin-allowlist.py --print-bins "${macos_pr_core_pkgs[@]}")"
-          macos_pr_core_target_args=(--lib --tests)
-          while IFS= read -r bin_name; do
-            if [[ -n "$bin_name" ]]; then
-              macos_pr_core_target_args+=(--bin "$bin_name")
-            fi
-          done <<< "$macos_pr_core_bins"
-          if [[ "${#macos_pr_core_target_args[@]}" -le 2 ]]; then
-            echo "Expected at least one allowlisted macOS PR core archive binary" >&2
-            exit 1
-          fi
-          if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
-            cargo build --locked "${macos_pr_core_pkgs[@]}" "${macos_pr_core_target_args[@]}" --message-format=json-render-diagnostics >> "$CARGO_ACTIVE_UNITS_FILE"
-          else
-            cargo build --locked "${macos_pr_core_pkgs[@]}" "${macos_pr_core_target_args[@]}"
-          fi
       - name: Package macOS PR core nextest archive
         run: |
           read -r -a macos_pr_core_pkgs <<< "$MACOS_PR_CORE_PACKAGES"
@@ -6199,7 +6122,18 @@ jobs:
             echo "Expected at least one allowlisted macOS PR core archive binary" >&2
             exit 1
           fi
-          cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-pr-core-archive.tar.zst" --zstd-level 6 --locked "${macos_pr_core_pkgs[@]}" "${macos_pr_core_target_args[@]}"
+          if [[ -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
+            mkdir -p "$(dirname "$CARGO_ACTIVE_UNITS_FILE")"
+            tee_wrapper="$PWD/scripts/cargo-tee-active-units.sh"
+            real_cargo="${ORD_REAL_CARGO:-${CARGO:-}}"
+            if [[ -z "$real_cargo" || "$real_cargo" == "$tee_wrapper" ]]; then
+              real_cargo="$(command -v cargo)"
+            fi
+            env CARGO="$tee_wrapper" ORD_REAL_CARGO="$real_cargo" ORD_ACTIVE_UNITS_FILE="$CARGO_ACTIVE_UNITS_FILE" \
+              cargo-nextest nextest archive --archive-file "${RUNNER_TEMP}/macos-pr-core-archive.tar.zst" --zstd-level 6 --locked "${macos_pr_core_pkgs[@]}" "${macos_pr_core_target_args[@]}"
+          else
+            cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-pr-core-archive.tar.zst" --zstd-level 6 --locked "${macos_pr_core_pkgs[@]}" "${macos_pr_core_target_args[@]}"
+          fi
           cargo nextest list --locked "${macos_pr_core_pkgs[@]}" "${macos_pr_core_target_args[@]}" --run-ignored all --message-format json > "${RUNNER_TEMP}/macos-pr-core-list.json"
           nextest_bin="$(command -v cargo-nextest)"
           cp "$nextest_bin" "${RUNNER_TEMP}/cargo-nextest"
@@ -6349,7 +6283,7 @@ jobs:
         if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         run: |
           active_units="${RUNNER_TEMP}/cargo-active-units.jsonl"
-          rm -f "$active_units"
+          : > "$active_units"
           python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
           echo "CARGO_ACTIVE_UNITS_FILE=${active_units}" >> "$GITHUB_ENV"
       - name: Test interim backend (--no-default-features)

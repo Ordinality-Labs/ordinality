@@ -1,6 +1,4 @@
-//! Integration tests for interactive rebase (`ord rebase -i`, `--exec`,
-//! `--continue`, `--abort`), enhanced hunk selection (`ord restore -p`,
-//! `ord stash push -p`, back-navigation, manual hunk editing, ANSI color),
+//! Integration tests for interactive rebase, enhanced hunk selection,
 //! and shell completions + `clap_mangen` man pages.
 
 use std::fs;
@@ -545,6 +543,8 @@ fn restore_patch_and_stash_patch_with_back_navigation() {
     let restore_args = RestoreArgs {
         from: None,
         patch: true,
+        hunks: Vec::new(),
+        expected_tree: None,
         force: false,
         dry_run: false,
         paths: vec![PathBuf::from("multi.txt")],

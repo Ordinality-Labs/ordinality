@@ -1,316 +1,174 @@
-//! End-to-end integration tests for Azure DevOps (`ORD_AZ`) and Gitea/Forgejo
-//! (`ORD_TEA`) CLI-backed forge adapters and capability-aware stacked workflows.
+//! End-to-end integration tests for Azure DevOps (`az`) and Gitea/Forgejo
+//! (`tea`) CLI-backed forge adapters and capability-aware stacked workflows.
 
 #[cfg(unix)]
 mod unix_pr_multi_forge_stack_tests {
-    use std::ffi::OsStr;
+    use std::collections::BTreeMap;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
+    use std::sync::{Arc, Mutex};
 
-    use pqvcs_cli_test_support::git::{
-        colocated_with_bare_origin, colocated_with_remote, ok_ord_in_process,
-        run_ord_in_process_with_env,
+    use pqvcs_cli_test_support::forge::{
+        arg_value, current_stdin, has_flag, mock_forge_commands, ForgeCommandOutput,
     };
-    use pqvcs_cli_test_support::{stdout, OrdHarness, TestDir};
+    use pqvcs_cli_test_support::git::{
+        colocated_with_two_branch_stack_bare_origin, rewrite_origin_url, run_ord_with_env,
+    };
+    use pqvcs_cli_test_support::stdout;
 
-    fn run_ord_with_env(
-        ord: &OrdHarness,
-        args: &[&str],
-        extra_env: &[(&str, Option<&OsStr>)],
-    ) -> std::process::Output {
-        run_ord_in_process_with_env(ord, &ord.work(), args, extra_env)
-    }
-
-    fn write_executable(dir: &TestDir, name: &str, script: &str) -> PathBuf {
-        let path = dir.path().join(name);
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        path
-    }
-
-    fn read_log(path: &Path) -> String {
-        fs::read_to_string(path).unwrap_or_default()
-    }
-
-    fn build_two_branch_stack(ord: &OrdHarness, prefix: &str) {
-        for (idx, file) in [(1, "s1.txt"), (2, "s2.txt")] {
-            let branch = format!("feat/{prefix}{idx}");
-            let msg = format!("Layer {idx}\n\nBody {idx}");
-            ok_ord_in_process(ord, &["switch", "-c", &branch]);
-            fs::write(ord.work().join(file), format!("{branch}\n")).unwrap();
-            ok_ord_in_process(ord, &["save", "-m", &msg]);
-        }
-    }
-
-    fn write_az_stub(tools: &TestDir, log_file: &Path, state_dir: &Path) -> PathBuf {
-        let script = format!(
-            r#"#!/bin/sh
-set -eu
-LOG_FILE='{log}'
-STATE_DIR='{state}'
-printf '%s\n' "$*" >> "$LOG_FILE"
-
-read_f() {{
-  if [ -f "$STATE_DIR/$1" ]; then
-    IFS= read -r _v < "$STATE_DIR/$1" || :
-    printf '%s' "$_v"
-  else
-    printf '%s' "$2"
-  fi
-}}
-
-pr_json() {{
-  id="$1"
-  head=$(read_f "$id.head" "feat/a1")
-  base=$(read_f "$id.base" "main")
-  status=$(read_f "$id.status" "active")
-  printf '{{"pullRequestId":%s,"title":"Layer %s","status":"%s","isDraft":false,"sourceRefName":"refs/heads/%s","targetRefName":"refs/heads/%s","createdBy":{{"uniqueName":"alice"}},"description":"Body %s","repository":{{"id":"repo-uuid-1","webUrl":"https://dev.azure.com/acme/proj/_git/widgets"}},"lastMergeSourceCommit":{{"commitId":"src%s"}},"lastMergeTargetCommit":{{"commitId":"tgt%s"}},"reviewers":[{{"uniqueName":"bob","vote":10,"isRequired":true}}]}}' \
-    "$id" "$id" "$status" "$head" "$base" "$id" "$id" "$id"
-}}
-
-if [ "${{1:-}}" = "repos" ] && [ "${{2:-}}" = "pr" ]; then
-  sub="${{3:-}}"
-  shift 3
-  case "$sub" in
-    list)
-      src=""
-      while [ "$#" -gt 0 ]; do
-        if [ "$1" = "--source-branch" ]; then src="$2"; shift 2; continue; fi
-        shift
-      done
-      case "$src" in
-        feat/a1) printf '['; pr_json 50; printf ']\n' ;;
-        feat/a2) printf '['; pr_json 51; printf ']\n' ;;
-        *) printf '[]\n' ;;
-      esac
-      exit 0
-      ;;
-    show)
-      id=""
-      while [ "$#" -gt 0 ]; do
-        if [ "$1" = "--id" ]; then id="$2"; shift 2; continue; fi
-        shift
-      done
-      pr_json "$id"
-      printf '\n'
-      exit 0
-      ;;
-    policy)
-      # az repos pr policy list --id <n> ...
-      printf '[{{"evaluationId":"ev-1","status":"approved","configuration":{{"isBlocking":true,"type":{{"displayName":"Build Validation"}},"settings":{{"displayName":"CI Build"}}}}}}]\n'
-      exit 0
-      ;;
-    reviewer)
-      # az repos pr reviewer list --id <n> ...
-      printf '[{{"uniqueName":"bob","vote":10,"isRequired":true}}]\n'
-      exit 0
-      ;;
-    update)
-      id=""
-      while [ "$#" -gt 0 ]; do
-        case "$1" in
-          --id) id="$2"; shift 2 ;;
-          --target-branch) printf '%s' "$2" > "$STATE_DIR/$id.base"; shift 2 ;;
-          --description) printf '%s' "$2" > "$STATE_DIR/$id.body"; shift 2 ;;
-          --status) printf '%s' "$2" > "$STATE_DIR/$id.status"; shift 2 ;;
-          *) shift ;;
-        esac
-      done
-      pr_json "$id"
-      printf '\n'
-      exit 0
-      ;;
-    complete)
-      id=""
-      while [ "$#" -gt 0 ]; do
-        if [ "$1" = "--id" ]; then id="$2"; shift 2; continue; fi
-        shift
-      done
-      printf 'completed' > "$STATE_DIR/$id.status"
-      pr_json "$id"
-      printf '\n'
-      exit 0
-      ;;
-  esac
-fi
-
-if [ "${{1:-}}" = "devops" ] && [ "${{2:-}}" = "invoke" ]; then
-  shift 2
-  resource=""
-  method="GET"
-  in_file=""
-  while [ "$#" -gt 0 ]; do
-    case "$1" in
-      --resource) resource="$2"; shift 2 ;;
-      --http-method) method="$2"; shift 2 ;;
-      --in-file) in_file="$2"; shift 2 ;;
-      *) shift ;;
-    esac
-  done
-  if [ -n "$in_file" ] && [ -f "$in_file" ]; then
-    printf 'PAYLOAD:%s\n' "$(cat "$in_file")" >> "$LOG_FILE"
-  fi
-  case "$resource:$method" in
-    pullRequestStatuses:GET)
-      printf '{{"value":[{{"id":1,"state":"succeeded","description":"lint","context":{{"name":"ci/lint"}}}}]}}\n'
-      exit 0
-      ;;
-    pullRequestThreads:GET)
-      printf '{{"value":[{{"id":900,"status":"active","isDeleted":false,"threadContext":{{"filePath":"/src/lib.rs","rightFileStart":{{"line":12}}}},"comments":[{{"id":1,"author":{{"uniqueName":"bob"}},"content":"Please tighten check","commentType":"text","publishedDate":"2026-01-01T00:00:00Z","isDeleted":false}}]}}]}}\n'
-      exit 0
-      ;;
-    pullRequestThreadComments:POST)
-      printf '{{"id":2,"content":"ok"}}\n'
-      exit 0
-      ;;
-    pullRequestThreads:PATCH)
-      printf '{{"id":900,"status":"fixed"}}\n'
-      exit 0
-      ;;
-    pullRequestIterations:GET)
-      printf '{{"value":[{{"id":1,"sourceRefCommit":{{"commitId":"src50"}},"targetRefCommit":{{"commitId":"tgt50"}}}}]}}\n'
-      exit 0
-      ;;
-    pullRequestIterationChanges:GET)
-      printf '{{"changeEntries":[{{"changeType":"edit","item":{{"path":"/src/lib.rs"}}}}]}}\n'
-      exit 0
-      ;;
-  esac
-fi
-
-printf 'unexpected az args: %s\n' "$*" >&2
-exit 1
-"#,
-            log = log_file.display(),
-            state = state_dir.display(),
-        );
-        write_executable(tools, "fake-az.sh", &script)
-    }
-
-    fn write_tea_stub(tools: &TestDir, log_file: &Path, state_dir: &Path) -> PathBuf {
-        let script = format!(
-            r#"#!/bin/sh
-set -eu
-LOG_FILE='{log}'
-STATE_DIR='{state}'
-printf '%s\n' "$*" >> "$LOG_FILE"
-
-read_f() {{
-  if [ -f "$STATE_DIR/$1" ]; then
-    IFS= read -r _v < "$STATE_DIR/$1" || :
-    printf '%s' "$_v"
-  else
-    printf '%s' "$2"
-  fi
-}}
-
-tea_pr_json() {{
-  id="$1"
-  head=$(read_f "$id.head" "feat/t1")
-  base=$(read_f "$id.base" "main")
-  state=$(read_f "$id.state" "open")
-  printf '{{"index":%s,"title":"Layer %s","state":"%s","user":{{"login":"alice"}},"base":{{"ref":"%s"}},"head":{{"ref":"%s","sha":"sha%s"}},"url":"https://codeberg.org/acme/widgets/pulls/%s","body":"Body %s"}}' \
-    "$id" "$id" "$state" "$base" "$head" "$id" "$id" "$id"
-}}
-
-if [ "${{1:-}}" = "pulls" ]; then
-  sub="${{2:-}}"
-  case "$sub" in
-    list)
-      first=1
-      printf '['
-      for id in 60 61; do
-        if [ -f "$STATE_DIR/$id.head" ]; then
-          if [ "$first" -eq 0 ]; then printf ','; fi
-          tea_pr_json "$id"
-          first=0
-        fi
-      done
-      printf ']\n'
-      exit 0
-      ;;
-    create)
-      head=""
-      base="main"
-      shift 2
-      while [ "$#" -gt 0 ]; do
-        case "$1" in
-          --head) head="$2"; shift 2 ;;
-          --base) base="$2"; shift 2 ;;
-          *) shift ;;
-        esac
-      done
-      case "$head" in
-        feat/t1) id=60 ;;
-        feat/t2) id=61 ;;
-        *) id=62 ;;
-      esac
-      printf '%s' "$head" > "$STATE_DIR/$id.head"
-      printf '%s' "$base" > "$STATE_DIR/$id.base"
-      printf 'open' > "$STATE_DIR/$id.state"
-      printf 'https://codeberg.org/acme/widgets/pulls/%s\n' "$id"
-      exit 0
-      ;;
-    merge)
-      id="$3"
-      printf 'merged' > "$STATE_DIR/$id.state"
-      exit 0
-      ;;
-    60|61)
-      id="$sub"
-      has_comments=0
-      for a in "$@"; do
-        if [ "$a" = "--comments" ]; then has_comments=1; fi
-      done
-      head=$(read_f "$id.head" "feat/t1")
-      base=$(read_f "$id.base" "main")
-      state=$(read_f "$id.state" "open")
-      if [ "$has_comments" -eq 1 ]; then
-        printf '{{"index":%s,"title":"Layer %s","state":"%s","user":{{"login":"alice"}},"base":{{"ref":"%s"}},"head":{{"ref":"%s","sha":"sha%s"}},"url":"https://codeberg.org/acme/widgets/pulls/%s","body":"Body %s","comments":[{{"user":{{"login":"bob"}},"body":"Looks clean","created":"2026-01-01T00:00:00Z"}}],"reviews":[{{"user":{{"login":"bob"}},"state":"APPROVED","body":"LGTM","submitted_at":"2026-01-01T01:00:00Z"}}]}}\n' \
-          "$id" "$id" "$state" "$base" "$head" "$id" "$id" "$id"
-      else
-        tea_pr_json "$id"
-        printf '\n'
-      fi
-      exit 0
-      ;;
-  esac
-fi
-
-printf 'unexpected tea args: %s\n' "$*" >&2
-exit 1
-"#,
-            log = log_file.display(),
-            state = state_dir.display(),
-        );
-        write_executable(tools, "fake-tea.sh", &script)
+    #[derive(Clone)]
+    struct SimplePr {
+        head: String,
+        base: String,
+        status: String,
     }
 
     #[test]
     fn azure_devops_stack_status_reviews_threads_diff_and_merge() {
-        let ord = colocated_with_remote(
-            "pr-az-stack",
-            "https://dev.azure.com/acme/proj/_git/widgets",
+        let (ord, _bare) = colocated_with_two_branch_stack_bare_origin("pr-az-stack");
+        rewrite_origin_url(
+            &ord.work(),
+            Path::new("https://dev.azure.com/acme/proj/_git/widgets"),
         );
-        build_two_branch_stack(&ord, "a");
 
-        let tools = TestDir::new_executable("pr-az-stack-tools");
-        let log_file = tools.path().join("az.log");
-        let state_dir = tools.path().join("state");
-        fs::create_dir_all(&state_dir).unwrap();
-        fs::write(state_dir.join("50.head"), "feat/a1").unwrap();
-        fs::write(state_dir.join("50.base"), "main").unwrap();
-        fs::write(state_dir.join("50.status"), "active").unwrap();
-        fs::write(state_dir.join("51.head"), "feat/a2").unwrap();
-        fs::write(state_dir.join("51.base"), "feat/a1").unwrap();
-        fs::write(state_dir.join("51.status"), "active").unwrap();
+        let log: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let prs: Arc<Mutex<BTreeMap<u64, SimplePr>>> = Arc::new(Mutex::new(BTreeMap::from([
+            (
+                50,
+                SimplePr {
+                    head: "feat/base".to_owned(),
+                    base: "main".to_owned(),
+                    status: "active".to_owned(),
+                },
+            ),
+            (
+                51,
+                SimplePr {
+                    head: "feat/top".to_owned(),
+                    base: "feat/base".to_owned(),
+                    status: "active".to_owned(),
+                },
+            ),
+        ])));
 
-        let az_bin = write_az_stub(&tools, &log_file, &state_dir);
-        let env = [("ORD_AZ", Some(az_bin.as_os_str()))];
+        let log_inner = Arc::clone(&log);
+        let prs_inner = Arc::clone(&prs);
+        let _forge = mock_forge_commands(move |tool, args| {
+            assert_eq!(tool, "az");
+            log_inner.lock().unwrap().push(args.join(" "));
+
+            let pr_json = |id: u64, map: &BTreeMap<u64, SimplePr>| -> String {
+                let pr = &map[&id];
+                format!(
+                    "{{\"pullRequestId\":{id},\"title\":\"Layer {id}\",\"status\":\"{}\",\"isDraft\":false,\"sourceRefName\":\"refs/heads/{}\",\"targetRefName\":\"refs/heads/{}\",\"createdBy\":{{\"uniqueName\":\"alice\"}},\"description\":\"Body {id}\",\"repository\":{{\"id\":\"repo-uuid-1\",\"webUrl\":\"https://dev.azure.com/acme/proj/_git/widgets\"}},\"lastMergeSourceCommit\":{{\"commitId\":\"src{id}\"}},\"lastMergeTargetCommit\":{{\"commitId\":\"tgt{id}\"}},\"reviewers\":[{{\"uniqueName\":\"bob\",\"vote\":10,\"isRequired\":true}}]}}",
+                    pr.status, pr.head, pr.base
+                )
+            };
+
+            let a0 = args.first().map(String::as_str);
+            let a1 = args.get(1).map(String::as_str);
+            let a2 = args.get(2).map(String::as_str);
+            if a0 == Some("repos") && a1 == Some("pr") {
+                match a2 {
+                    Some("list") => {
+                        let map = prs_inner.lock().unwrap();
+                        return match arg_value(args, "--source-branch") {
+                            Some("feat/base") => {
+                                ForgeCommandOutput::ok(format!("[{}]\n", pr_json(50, &map)))
+                            }
+                            Some("feat/top") => {
+                                ForgeCommandOutput::ok(format!("[{}]\n", pr_json(51, &map)))
+                            }
+                            _ => ForgeCommandOutput::ok("[]\n"),
+                        };
+                    }
+                    Some("show") => {
+                        let id: u64 = arg_value(args, "--id")
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0);
+                        let map = prs_inner.lock().unwrap();
+                        return ForgeCommandOutput::ok(format!("{}\n", pr_json(id, &map)));
+                    }
+                    Some("policy") => {
+                        return ForgeCommandOutput::ok(
+                            "[{\"evaluationId\":\"ev-1\",\"status\":\"approved\",\"configuration\":{\"isBlocking\":true,\"type\":{\"displayName\":\"Build Validation\"},\"settings\":{\"displayName\":\"CI Build\"}}}]\n",
+                        );
+                    }
+                    Some("reviewer") => {
+                        return ForgeCommandOutput::ok(
+                            "[{\"uniqueName\":\"bob\",\"vote\":10,\"isRequired\":true}]\n",
+                        );
+                    }
+                    Some("update") => {
+                        let id: u64 = arg_value(args, "--id")
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0);
+                        let mut map = prs_inner.lock().unwrap();
+                        if let Some(pr) = map.get_mut(&id) {
+                            if let Some(base) = arg_value(args, "--target-branch") {
+                                pr.base = base.to_owned();
+                            }
+                            if let Some(status) = arg_value(args, "--status") {
+                                pr.status = status.to_owned();
+                            }
+                        }
+                        return ForgeCommandOutput::ok(format!("{}\n", pr_json(id, &map)));
+                    }
+                    Some("complete") => {
+                        let id: u64 = arg_value(args, "--id")
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0);
+                        let mut map = prs_inner.lock().unwrap();
+                        map.get_mut(&id).unwrap().status = "completed".to_owned();
+                        return ForgeCommandOutput::ok(format!("{}\n", pr_json(id, &map)));
+                    }
+                    _ => {}
+                }
+            }
+
+            if a0 == Some("devops") && a1 == Some("invoke") {
+                let resource = arg_value(args, "--resource").unwrap_or("");
+                let method = arg_value(args, "--http-method").unwrap_or("GET");
+                if let Some(in_file) = arg_value(args, "--in-file") {
+                    if in_file == "-" {
+                        if let Some(payload) = current_stdin() {
+                            log_inner.lock().unwrap().push(format!("PAYLOAD:{payload}"));
+                        }
+                    } else if let Ok(payload) = fs::read_to_string(in_file) {
+                        log_inner.lock().unwrap().push(format!("PAYLOAD:{payload}"));
+                    }
+                }
+                return match (resource, method) {
+                    ("pullRequestStatuses", "GET") => ForgeCommandOutput::ok(
+                        "{\"value\":[{\"id\":1,\"state\":\"succeeded\",\"description\":\"lint\",\"context\":{\"name\":\"ci/lint\"}}]}\n",
+                    ),
+                    ("pullRequestThreads", "GET") => ForgeCommandOutput::ok(
+                        "{\"value\":[{\"id\":900,\"status\":\"active\",\"isDeleted\":false,\"threadContext\":{\"filePath\":\"/src/lib.rs\",\"rightFileStart\":{\"line\":12}},\"comments\":[{\"id\":1,\"author\":{\"uniqueName\":\"bob\"},\"content\":\"Please tighten check\",\"commentType\":\"text\",\"publishedDate\":\"2026-01-01T00:00:00Z\",\"isDeleted\":false}]}]}\n",
+                    ),
+                    ("pullRequestThreadComments", "POST") => {
+                        ForgeCommandOutput::ok("{\"id\":2,\"content\":\"ok\"}\n")
+                    }
+                    ("pullRequestThreads", "PATCH") => {
+                        ForgeCommandOutput::ok("{\"id\":900,\"status\":\"fixed\"}\n")
+                    }
+                    ("pullRequestIterations", "GET") => ForgeCommandOutput::ok(
+                        "{\"value\":[{\"id\":1,\"sourceRefCommit\":{\"commitId\":\"src50\"},\"targetRefCommit\":{\"commitId\":\"tgt50\"}}]}\n",
+                    ),
+                    ("pullRequestIterationChanges", "GET") => ForgeCommandOutput::ok(
+                        "{\"changeEntries\":[{\"changeType\":\"edit\",\"item\":{\"path\":\"/src/lib.rs\"}}]}\n",
+                    ),
+                    _ => ForgeCommandOutput::err(
+                        1,
+                        format!("unexpected az args: {}\n", args.join(" ")),
+                    ),
+                };
+            }
+
+            ForgeCommandOutput::err(1, format!("unexpected az args: {}\n", args.join(" ")))
+        });
 
         // 1. Stack status reports live checks + reviewer approvals.
-        let status = run_ord_with_env(&ord, &["pr", "status", "--stack", "--json"], &env);
+        let status = run_ord_with_env(&ord, &["pr", "status", "--stack", "--json"], &[]);
         assert!(
             status.status.success(),
             "stderr={}",
@@ -336,7 +194,7 @@ exit 1
         assert!(status_json.contains("\"ready\":true"), "{status_json}");
 
         // 2. Comments, reply, resolve-thread, and diff work via az devops invoke.
-        let comments = run_ord_with_env(&ord, &["pr", "comments", "50", "--json"], &env);
+        let comments = run_ord_with_env(&ord, &["pr", "comments", "50", "--json"], &[]);
         assert!(
             comments.status.success(),
             "stderr={}",
@@ -352,7 +210,7 @@ exit 1
         let reply = run_ord_with_env(
             &ord,
             &["pr", "reply", "50", "--thread", "900", "--body", "Fixed"],
-            &env,
+            &[],
         );
         assert!(
             reply.status.success(),
@@ -363,7 +221,7 @@ exit 1
         let resolve = run_ord_with_env(
             &ord,
             &["pr", "resolve-thread", "50", "--thread", "900"],
-            &env,
+            &[],
         );
         assert!(
             resolve.status.success(),
@@ -371,7 +229,7 @@ exit 1
             String::from_utf8_lossy(&resolve.stderr)
         );
 
-        let diff = run_ord_with_env(&ord, &["pr", "diff", "50"], &env);
+        let diff = run_ord_with_env(&ord, &["pr", "diff", "50"], &[]);
         assert!(
             diff.status.success(),
             "stderr={}",
@@ -380,11 +238,7 @@ exit 1
         assert!(stdout(&diff).contains("src/lib.rs"), "{}", stdout(&diff));
 
         // 3. Stack merge executes bottom-to-top, retargets child PR #51, and completes both.
-        let merge = run_ord_with_env(
-            &ord,
-            &["pr", "merge", "--stack", "--squash", "--json"],
-            &env,
-        );
+        let merge = run_ord_with_env(&ord, &["pr", "merge", "--stack", "--squash", "--json"], &[]);
         assert!(
             merge.status.success(),
             "stderr={}",
@@ -397,34 +251,90 @@ exit 1
                 && merge_json.contains("\"retargeted\":[{\"number\":51"),
             "{merge_json}"
         );
-        assert_eq!(
-            fs::read_to_string(state_dir.join("50.status")).unwrap(),
-            "completed"
-        );
-        assert_eq!(
-            fs::read_to_string(state_dir.join("51.status")).unwrap(),
-            "completed"
-        );
-        assert_eq!(
-            fs::read_to_string(state_dir.join("51.base")).unwrap(),
-            "main"
-        );
-        let log = read_log(&log_file);
-        assert!(log.contains("pullRequestThreadComments"), "{log}");
-        assert!(log.contains("\"status\":\"fixed\""), "{log}");
+        {
+            let map = prs.lock().unwrap();
+            assert_eq!(map[&50].status, "completed");
+            assert_eq!(map[&51].status, "completed");
+            assert_eq!(map[&51].base, "main");
+        }
+        let log_text = log.lock().unwrap().join("\n");
+        assert!(log_text.contains("pullRequestThreadComments"), "{log_text}");
+        assert!(log_text.contains("\"status\":\"fixed\""), "{log_text}");
     }
 
     #[test]
     fn tea_forgejo_stack_workflows_respect_capabilities_and_fail_closed() {
-        let (ord, _bare) = colocated_with_bare_origin("pr-tea-stack");
-        build_two_branch_stack(&ord, "t");
+        let (ord, _bare) = colocated_with_two_branch_stack_bare_origin("pr-tea-stack");
 
-        let tools = TestDir::new_executable("pr-tea-stack-tools");
-        let log_file = tools.path().join("tea.log");
-        let state_dir = tools.path().join("state");
-        fs::create_dir_all(&state_dir).unwrap();
-        let tea_bin = write_tea_stub(&tools, &log_file, &state_dir);
-        let env = [("ORD_TEA", Some(tea_bin.as_os_str()))];
+        let log: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let prs: Arc<Mutex<BTreeMap<u64, SimplePr>>> = Arc::new(Mutex::new(BTreeMap::new()));
+        let log_inner = Arc::clone(&log);
+        let prs_inner = Arc::clone(&prs);
+
+        let _forge = mock_forge_commands(move |tool, args| {
+            assert_eq!(tool, "tea");
+            log_inner.lock().unwrap().push(args.join(" "));
+
+            let tea_pr_json = |id: u64, pr: &SimplePr| -> String {
+                format!(
+                    "{{\"index\":{id},\"title\":\"Layer {id}\",\"state\":\"{}\",\"user\":{{\"login\":\"alice\"}},\"base\":{{\"ref\":\"{}\"}},\"head\":{{\"ref\":\"{}\",\"sha\":\"sha{id}\"}},\"url\":\"https://codeberg.org/acme/widgets/pulls/{id}\",\"body\":\"Body {id}\"}}",
+                    pr.status, pr.base, pr.head
+                )
+            };
+
+            if args.first().map(String::as_str) == Some("pulls") {
+                match args.get(1).map(String::as_str) {
+                    Some("list") => {
+                        let map = prs_inner.lock().unwrap();
+                        let items: Vec<String> = [60u64, 61u64]
+                            .into_iter()
+                            .filter_map(|id| map.get(&id).map(|pr| tea_pr_json(id, pr)))
+                            .collect();
+                        return ForgeCommandOutput::ok(format!("[{}]\n", items.join(",")));
+                    }
+                    Some("create") => {
+                        let head = arg_value(args, "--head").unwrap_or("");
+                        let base = arg_value(args, "--base").unwrap_or("main");
+                        let id = match head {
+                            "feat/base" => 60,
+                            "feat/top" => 61,
+                            _ => 62,
+                        };
+                        prs_inner.lock().unwrap().insert(
+                            id,
+                            SimplePr {
+                                head: head.to_owned(),
+                                base: base.to_owned(),
+                                status: "open".to_owned(),
+                            },
+                        );
+                        return ForgeCommandOutput::ok(format!(
+                            "https://codeberg.org/acme/widgets/pulls/{id}\n"
+                        ));
+                    }
+                    Some("merge") => {
+                        let id: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(0);
+                        prs_inner.lock().unwrap().get_mut(&id).unwrap().status =
+                            "merged".to_owned();
+                        return ForgeCommandOutput::ok("");
+                    }
+                    Some("60" | "61") => {
+                        let id: u64 = args[1].parse().unwrap();
+                        let map = prs_inner.lock().unwrap();
+                        let pr = &map[&id];
+                        if has_flag(args, "--comments") {
+                            return ForgeCommandOutput::ok(format!(
+                                "{{\"index\":{id},\"title\":\"Layer {id}\",\"state\":\"{}\",\"user\":{{\"login\":\"alice\"}},\"base\":{{\"ref\":\"{}\"}},\"head\":{{\"ref\":\"{}\",\"sha\":\"sha{id}\"}},\"url\":\"https://codeberg.org/acme/widgets/pulls/{id}\",\"body\":\"Body {id}\",\"comments\":[{{\"user\":{{\"login\":\"bob\"}},\"body\":\"Looks clean\",\"created\":\"2026-01-01T00:00:00Z\"}}],\"reviews\":[{{\"user\":{{\"login\":\"bob\"}},\"state\":\"APPROVED\",\"body\":\"LGTM\",\"submitted_at\":\"2026-01-01T01:00:00Z\"}}]}}\n",
+                                pr.status, pr.base, pr.head
+                            ));
+                        }
+                        return ForgeCommandOutput::ok(format!("{}\n", tea_pr_json(id, pr)));
+                    }
+                    _ => {}
+                }
+            }
+            ForgeCommandOutput::err(1, format!("unexpected tea args: {}\n", args.join(" ")))
+        });
 
         // 1. `ord pr create --stack` creates both PRs and warns instead of failing on edit.
         let create = run_ord_with_env(
@@ -439,7 +349,7 @@ exit 1
                 "--stack",
                 "--json",
             ],
-            &env,
+            &[],
         );
         assert!(
             create.status.success(),
@@ -470,7 +380,7 @@ exit 1
                 "--stack",
                 "--json",
             ],
-            &env,
+            &[],
         );
         assert!(
             status.status.success(),
@@ -509,7 +419,7 @@ exit 1
                 "60",
                 "--comments",
             ],
-            &env,
+            &[],
         );
         assert!(
             view.status.success(),
@@ -530,7 +440,7 @@ exit 1
                 "acme/widgets",
                 "--json",
             ],
-            &env,
+            &[],
         );
         assert!(
             sync.status.success(),
@@ -555,12 +465,12 @@ exit 1
                 "acme/widgets",
                 "--stack",
             ],
-            &env,
+            &[],
         );
         assert!(!blocked.status.success());
         let blocked_err = String::from_utf8_lossy(&blocked.stderr);
         assert!(blocked_err.contains("--skip-checks"), "{blocked_err}");
-        assert!(!read_log(&log_file).contains("pulls merge"));
+        assert!(!log.lock().unwrap().join("\n").contains("pulls merge"));
 
         // 5b. `ord pr merge --stack --skip-checks --dry-run` emits skip warnings for unsupported
         //     `edit` steps without failing or mutating PR state.
@@ -578,7 +488,7 @@ exit 1
                 "--dry-run",
                 "--json",
             ],
-            &env,
+            &[],
         );
         assert!(
             dry_merge.status.success(),
@@ -592,7 +502,7 @@ exit 1
                 && dry_merge_json.contains("pr edit is not supported"),
             "{dry_merge_json}"
         );
-        assert!(!read_log(&log_file).contains("pulls merge"));
+        assert!(!log.lock().unwrap().join("\n").contains("pulls merge"));
 
         // 6. `ord pr merge --stack --skip-checks` merges both PRs and warns on skipped retarget.
         let merged = run_ord_with_env(
@@ -608,7 +518,7 @@ exit 1
                 "--skip-checks",
                 "--json",
             ],
-            &env,
+            &[],
         );
         assert!(
             merged.status.success(),
@@ -625,13 +535,10 @@ exit 1
                 && merged_json.contains("pr edit is not supported"),
             "{merged_json}"
         );
-        assert_eq!(
-            fs::read_to_string(state_dir.join("60.state")).unwrap(),
-            "merged"
-        );
-        assert_eq!(
-            fs::read_to_string(state_dir.join("61.state")).unwrap(),
-            "merged"
-        );
+        {
+            let map = prs.lock().unwrap();
+            assert_eq!(map[&60].status, "merged");
+            assert_eq!(map[&61].status, "merged");
+        }
     }
 }

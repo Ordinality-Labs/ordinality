@@ -36,8 +36,8 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         named = [line.strip() for line in invocations if "-ActiveUnitsFile" in line]
         self.assertEqual(
             len(named),
-            8,
-            f"expected eight Windows check.ps1 invocations across six compile jobs to pass -ActiveUnitsFile (including doctests in windows_static, E5 in windows_e5, PR core + E5 in windows_pr_core_build, and split secondary builds), got: {invocations}",
+            7,
+            f"expected seven Windows check.ps1 invocations across six compile jobs to pass -ActiveUnitsFile (including doctests in windows_static, E5 in windows_e5, PR core in windows_pr_core_build, and split secondary builds), got: {invocations}",
         )
         for line in named:
             self.assertIn(
@@ -186,7 +186,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         expected_windows_ifs = {
             "windows_build": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
             "windows_static": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true'",
-            "windows_e5": "if: \"!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && (needs.windows_build.result == 'success' || needs.windows_build.result == 'skipped') && (needs.windows_pr_core_build.result == 'success' || needs.windows_pr_core_build.result == 'skipped') && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || needs.scope.outputs.binary_replay == 'true')\"",
+            "windows_e5": "if: \"!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && (needs.windows_build.result == 'success' || needs.windows_build.result == 'skipped') && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || needs.scope.outputs.binary_replay == 'true')\"",
             "windows_secondary_fault_build": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
             "windows_secondary_fault_shard": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_fault == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
             "windows_secondary_no_default_build": "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_no_default == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))",
@@ -254,7 +254,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         windows_static_body = self._extract_check_workflow_job_body(workflow_text, "windows_static")
         self.assertIn("ORD_BUILD_COMMIT: static-check", windows_static_body)
         self.assertIn('./scripts/check.ps1 -CiStatic -ScopeFault "$env:SCOPE_FAULT" -ScopeNoDefault "$env:SCOPE_NO_DEFAULT" -ScopeSignHttps "$env:SCOPE_SIGN_HTTPS" -ScopeClippyPackages "$env:SCOPE_CLIPPY_PACKAGES"', windows_static_body)
-        for job_name in ("linux_build", "linux_e5", "linux_cli_smoke", "linux_secondary", "linux_ord_tui", "linux_vscode_extension", "windows_build", "windows_e5", "windows_secondary_fault_build", "windows_pr_core_build", "windows_ord_tui", "windows_vscode_extension", "macos_ord_tui", "macos_vscode_extension"):
+        for job_name in ("linux_build", "linux_e5", "linux_cli_smoke", "linux_secondary", "linux_ord_tui", "linux_vscode_extension", "windows_build", "windows_e5", "windows_secondary_fault_build", "windows_secondary_no_default_build", "windows_pr_core_build", "windows_ord_tui", "windows_vscode_extension", "macos_ord_tui", "macos_vscode_extension"):
             with self.subTest(ord_build_commit_job=job_name):
                 self.assertIn("ORD_BUILD_COMMIT: ci-build", self._extract_check_workflow_job_body(workflow_text, job_name))
         self.assertIn("ORD_BUILD_COMMIT: ci-build", self._extract_check_workflow_job_body(CHECK_WORKFLOW.with_name("nightly.yml").read_text(encoding="utf-8"), "tier4_rust"))

@@ -283,6 +283,50 @@ fn same_entry_no_follow_handles_symlinks_without_following_targets() {
 }
 
 #[test]
+fn same_entry_no_follow_handles_junctions_without_following_targets() {
+    use std::process::Command;
+
+    let dir = TestDir::new("same-entry-junctions");
+    let target_dir = dir.path().join("target-dir");
+    fs::create_dir(&target_dir).unwrap();
+
+    let junction_a = dir.path().join("JunctionA");
+    let junction_b = dir.path().join("JunctionB");
+    let out_a = Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&junction_a)
+        .arg(&target_dir)
+        .output()
+        .unwrap();
+    let out_b = Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&junction_b)
+        .arg(&target_dir)
+        .output()
+        .unwrap();
+    if out_a.status.success() {
+        assert!(same_entry_no_follow(&junction_a, &junction_a).unwrap());
+        assert!(
+            !same_entry_no_follow(&junction_a, &target_dir).unwrap(),
+            "directory junction must not match its target"
+        );
+        let junction_a_lower = dir.path().join("junctiona");
+        if fs::symlink_metadata(&junction_a_lower).is_ok() {
+            assert!(
+                same_entry_no_follow(&junction_a, &junction_a_lower).unwrap(),
+                "case-folded alias of the same directory junction must match"
+            );
+        }
+        if out_b.status.success() {
+            assert!(
+                !same_entry_no_follow(&junction_a, &junction_b).unwrap(),
+                "distinct directory junctions pointing to the same target must not match"
+            );
+        }
+    }
+}
+
+#[test]
 fn same_entry_no_follow_missing_paths_return_false() {
     let dir = TestDir::new("same-entry-missing");
     let existing = dir.path().join("existing.txt");

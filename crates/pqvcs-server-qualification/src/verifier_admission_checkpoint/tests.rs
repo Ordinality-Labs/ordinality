@@ -13,7 +13,7 @@ const SHA_E: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
 fn positive() -> PositiveEvidence<'static> {
     PositiveEvidence {
         selector: "checkpoint::positive",
-        platform: EvidencePlatform::Linux,
+        platform: HostPlatform::Linux,
         comparison: EXACT_PASS,
         assertions: 3,
         artifact_sha256: SHA_A,
@@ -24,7 +24,7 @@ fn mutant(mutant_id: &'static str) -> MutantEvidence<'static> {
     MutantEvidence {
         mutant_id,
         selector: "checkpoint::intended_mutant",
-        platform: EvidencePlatform::Linux,
+        platform: HostPlatform::Linux,
         detected: true,
         expected_error: "ERR_INTENDED_MUTANT",
         actual_error: "ERR_INTENDED_MUTANT",
@@ -191,7 +191,7 @@ fn hollow_wrong_platform_and_malformed_positive_evidence_are_refused() {
     let (mut cases, _) = complete_packet();
     cases[0].positive.assertions = 0;
     cases[0].positive.comparison = "exit-zero";
-    cases[0].positive.platform = EvidencePlatform::Windows;
+    cases[0].positive.platform = HostPlatform::Windows;
     cases[0].positive.selector = "not exact";
     cases[0].positive.artifact_sha256 = "bad";
     let failure = report(evaluate(&cases));

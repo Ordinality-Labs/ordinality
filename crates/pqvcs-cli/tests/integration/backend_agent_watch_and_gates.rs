@@ -66,7 +66,7 @@ fn agent_watch_streams_live_deltas_and_flags_out_of_scope_before_run_end() {
     fs::create_dir_all(ord.work().join("allowed")).unwrap();
     fs::write(ord.work().join("allowed/ok.txt"), b"base\n").unwrap();
     fs::write(ord.work().join("denied.txt"), b"secret\n").unwrap();
-    let save = ord.command(["save", "-m", "baseline"]).output().unwrap();
+    let save = ord.run_in_process(["save", "-m", "baseline"]);
     assert!(save.status.success(), "{save:?}");
 
     let signal_dir = ord.work().join(".ord-test-signals");
@@ -228,7 +228,7 @@ fn agent_on_scope_violation_prompt_falls_back_to_revert_in_non_interactive_mode(
     let ord = ord_with_private_key_dir("agent-scope-prompt-ni");
     init_repository(&ord);
     fs::write(ord.work().join("denied.txt"), b"original\n").unwrap();
-    let save = ord.command(["save", "-m", "baseline"]).output().unwrap();
+    let save = ord.run_in_process(["save", "-m", "baseline"]);
     assert!(save.status.success(), "{save:?}");
 
     let out = watch_child_command(
@@ -258,7 +258,7 @@ fn agent_policy_reports_on_scope_violation_and_remote_actions_with_source_layers
     init_repository(&ord);
 
     // Default policy.
-    let def_json = ord.command(["agent", "policy", "--json"]).output().unwrap();
+    let def_json = ord.run_in_process(["agent", "policy", "--json"]);
     assert!(def_json.status.success(), "{def_json:?}");
     let dj = stdout(&def_json);
     assert!(dj.contains("\"on_scope_violation\":\"revert\""), "{dj}");
@@ -269,7 +269,7 @@ fn agent_policy_reports_on_scope_violation_and_remote_actions_with_source_layers
     assert!(dj.contains("\"remote_actions\":\"prompt\""), "{dj}");
     assert!(dj.contains("\"remote_actions_source\":\"default\""), "{dj}");
 
-    let def_text = ord.command(["agent", "policy"]).output().unwrap();
+    let def_text = ord.run_in_process(["agent", "policy"]);
     assert!(def_text.status.success(), "{def_text:?}");
     let dt = stdout(&def_text);
     assert!(dt.contains("on_scope_violation:"), "{dt}");
@@ -277,35 +277,26 @@ fn agent_policy_reports_on_scope_violation_and_remote_actions_with_source_layers
     assert!(dt.contains("prompt"), "{dt}");
 
     // Local override + profile override.
-    let set1 = ord
-        .command([
-            "config",
-            "set",
-            "--local",
-            "agent.on_scope_violation",
-            "prompt",
-        ])
-        .output()
-        .unwrap();
+    let set1 = ord.run_in_process([
+        "config",
+        "set",
+        "--local",
+        "agent.on_scope_violation",
+        "prompt",
+    ]);
     assert!(set1.status.success(), "{set1:?}");
-    let set2 = ord
-        .command(["config", "set", "--local", "agent.remote_actions", "deny"])
-        .output()
-        .unwrap();
+    let set2 = ord.run_in_process(["config", "set", "--local", "agent.remote_actions", "deny"]);
     assert!(set2.status.success(), "{set2:?}");
-    let set3 = ord
-        .command([
-            "config",
-            "set",
-            "--local",
-            "agent.profile.deploy.remote_actions",
-            "allow",
-        ])
-        .output()
-        .unwrap();
+    let set3 = ord.run_in_process([
+        "config",
+        "set",
+        "--local",
+        "agent.profile.deploy.remote_actions",
+        "allow",
+    ]);
     assert!(set3.status.success(), "{set3:?}");
 
-    let local_json = ord.command(["agent", "policy", "--json"]).output().unwrap();
+    let local_json = ord.run_in_process(["agent", "policy", "--json"]);
     assert!(local_json.status.success(), "{local_json:?}");
     let lj = stdout(&local_json);
     assert!(lj.contains("\"on_scope_violation\":\"prompt\""), "{lj}");
@@ -316,10 +307,7 @@ fn agent_policy_reports_on_scope_violation_and_remote_actions_with_source_layers
     assert!(lj.contains("\"remote_actions\":\"deny\""), "{lj}");
     assert!(lj.contains("\"remote_actions_source\":\"local\""), "{lj}");
 
-    let prof_json = ord
-        .command(["agent", "policy", "--profile", "deploy", "--json"])
-        .output()
-        .unwrap();
+    let prof_json = ord.run_in_process(["agent", "policy", "--profile", "deploy", "--json"]);
     assert!(prof_json.status.success(), "{prof_json:?}");
     let pj = stdout(&prof_json);
     assert!(pj.contains("\"remote_actions\":\"allow\""), "{pj}");
@@ -334,14 +322,15 @@ fn agent_policy_reports_on_scope_violation_and_remote_actions_with_source_layers
 fn remote_action_gates_block_push_and_pr_in_agent_run_and_preserve_dry_run_and_no_verify() {
     use pqvcs_cli_test_support::git::{git_ok, init_git};
     use pqvcs_cli_test_support::TestDir;
+    use std::ffi::OsStr;
     use std::os::unix::fs::PermissionsExt;
 
     let ord = ord_with_private_key_dir("agent-remote-gates");
     init_git(&ord, "false");
-    let init = ord.command(["init"]).output().unwrap();
+    let init = ord.run_in_process(["init"]);
     assert!(init.status.success(), "{init:?}");
     fs::write(ord.work().join("README.md"), "hello\n").unwrap();
-    let save = ord.command(["save", "-m", "initial"]).output().unwrap();
+    let save = ord.run_in_process(["save", "-m", "initial"]);
     assert!(save.status.success(), "{save:?}");
 
     // Create a bare remote so `ord git push` has a real target when allowed.
@@ -376,10 +365,26 @@ fn remote_action_gates_block_push_and_pr_in_agent_run_and_preserve_dry_run_and_n
     .unwrap();
     fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
 
-    // Helper: run an `ord` subcommand inside an active `ord agent` session.
+    // Helper: real `ord` binary for the 2 end-to-end `ord agent -- <ord_bin>` smoke assertions,
+    // plus an in-process agent-env helper for the repeated remote-action gate matrix checks.
     let ord_bin = pqvcs_cli_test_support::binary();
+    let run_in_agent_env = |args: &[&str], with_gh: bool| {
+        let mut env: Vec<(&str, Option<&OsStr>)> = vec![
+            (
+                "ORD_AGENT_RUN",
+                Some(OsStr::new("0123456789abcdef0123456789abcdef")),
+            ),
+            ("ORD_AGENT_KEY", Some(OsStr::new("in-process-agent-key"))),
+            ("ORD_NON_INTERACTIVE", Some(OsStr::new("1"))),
+        ];
+        if with_gh {
+            env.push(("ORD_GH", Some(gh.as_os_str())));
+        }
+        ord.run_in_process_with_env(&ord.work(), args, &env)
+    };
 
-    // 1. Default (`prompt`) in non-interactive mode blocks `ord git push` and `ord pr merge`.
+    // 1. Default (`prompt`) in non-interactive mode blocks `ord git push` (real subprocess smoke #1)
+    //    and `ord pr merge`.
     let push_blocked = ord
         .command([
             "agent",
@@ -398,12 +403,25 @@ fn remote_action_gates_block_push_and_pr_in_agent_run_and_preserve_dry_run_and_n
         push_err.contains("agent_remote_action_blocked"),
         "expected agent_remote_action_blocked for git push, got: {push_err}"
     );
+    let assert_run_op_counts = |expected: usize| {
+        let ops = indexed_ops(&ord.work());
+        assert_eq!(
+            ops.iter()
+                .filter(|op| op.op_type == op_type::RUN_START)
+                .count(),
+            expected
+        );
+        assert_eq!(
+            ops.iter()
+                .filter(|op| op.op_type == op_type::RUN_END)
+                .count(),
+            expected
+        );
+    };
+    assert_run_op_counts(1);
 
-    let merge_blocked = ord
-        .command([
-            "agent",
-            "--",
-            ord_bin.to_str().unwrap(),
+    let merge_blocked = run_in_agent_env(
+        &[
             "pr",
             "merge",
             "42",
@@ -412,11 +430,9 @@ fn remote_action_gates_block_push_and_pr_in_agent_run_and_preserve_dry_run_and_n
             "--repo",
             "acme/widgets",
             "--json",
-        ])
-        .env("ORD_GH", &gh)
-        .env("ORD_NON_INTERACTIVE", "1")
-        .output()
-        .unwrap();
+        ],
+        true,
+    );
     assert!(!merge_blocked.status.success());
     let merge_err = format!("{}{}", stdout(&merge_blocked), stderr(&merge_blocked));
     assert!(
@@ -429,35 +445,18 @@ fn remote_action_gates_block_push_and_pr_in_agent_run_and_preserve_dry_run_and_n
     );
 
     // 2. `--dry-run` on `ord git push` and `ord pr merge` succeeds even when `remote_actions = deny`.
-    let set_deny = ord
-        .command(["config", "set", "--local", "agent.remote_actions", "deny"])
-        .output()
-        .unwrap();
+    let set_deny = ord.run_in_process(["config", "set", "--local", "agent.remote_actions", "deny"]);
     assert!(set_deny.status.success(), "{set_deny:?}");
 
-    let push_dry = ord
-        .command([
-            "agent",
-            "--",
-            ord_bin.to_str().unwrap(),
-            "git",
-            "push",
-            "--dry-run",
-        ])
-        .env("ORD_NON_INTERACTIVE", "1")
-        .output()
-        .unwrap();
+    let push_dry = run_in_agent_env(&["git", "push", "--dry-run"], false);
     assert!(
         push_dry.status.success(),
         "git push --dry-run should succeed under deny: {}",
         stderr(&push_dry)
     );
 
-    let merge_dry = ord
-        .command([
-            "agent",
-            "--",
-            ord_bin.to_str().unwrap(),
+    let merge_dry = run_in_agent_env(
+        &[
             "pr",
             "merge",
             "42",
@@ -466,11 +465,9 @@ fn remote_action_gates_block_push_and_pr_in_agent_run_and_preserve_dry_run_and_n
             "--repo",
             "acme/widgets",
             "--dry-run",
-        ])
-        .env("ORD_GH", &gh)
-        .env("ORD_NON_INTERACTIVE", "1")
-        .output()
-        .unwrap();
+        ],
+        true,
+    );
     assert!(
         merge_dry.status.success(),
         "pr merge --dry-run should succeed under deny: {}",
@@ -478,11 +475,8 @@ fn remote_action_gates_block_push_and_pr_in_agent_run_and_preserve_dry_run_and_n
     );
 
     // 3. `ord pr create` is blocked under `deny` before invoking gh.
-    let create_blocked = ord
-        .command([
-            "agent",
-            "--",
-            ord_bin.to_str().unwrap(),
+    let create_blocked = run_in_agent_env(
+        &[
             "pr",
             "create",
             "--forge",
@@ -496,11 +490,9 @@ fn remote_action_gates_block_push_and_pr_in_agent_run_and_preserve_dry_run_and_n
             "--title",
             "Test",
             "--json",
-        ])
-        .env("ORD_GH", &gh)
-        .env("ORD_NON_INTERACTIVE", "1")
-        .output()
-        .unwrap();
+        ],
+        true,
+    );
     assert!(!create_blocked.status.success());
     let create_err = format!("{}{}", stdout(&create_blocked), stderr(&create_blocked));
     assert!(
@@ -512,27 +504,13 @@ fn remote_action_gates_block_push_and_pr_in_agent_run_and_preserve_dry_run_and_n
         "fake gh must not be invoked when pr create is blocked"
     );
 
-    // 4. Setting `agent.remote_actions = allow` permits push and pr merge,
+    // 4. Setting `agent.remote_actions = allow` permits push (real subprocess smoke #2) and pr merge,
     //    while `ord git push --no-verify` remains unconditionally blocked.
-    let set_allow = ord
-        .command(["config", "set", "--local", "agent.remote_actions", "allow"])
-        .output()
-        .unwrap();
+    let set_allow =
+        ord.run_in_process(["config", "set", "--local", "agent.remote_actions", "allow"]);
     assert!(set_allow.status.success(), "{set_allow:?}");
 
-    let push_no_verify = ord
-        .command([
-            "agent",
-            "--",
-            ord_bin.to_str().unwrap(),
-            "git",
-            "push",
-            "--no-verify",
-            "--json",
-        ])
-        .env("ORD_NON_INTERACTIVE", "1")
-        .output()
-        .unwrap();
+    let push_no_verify = run_in_agent_env(&["git", "push", "--no-verify", "--json"], false);
     assert!(!push_no_verify.status.success());
     let nv_err = format!("{}{}", stdout(&push_no_verify), stderr(&push_no_verify));
     assert!(
@@ -550,12 +528,10 @@ fn remote_action_gates_block_push_and_pr_in_agent_run_and_preserve_dry_run_and_n
         "git push should succeed when remote_actions = allow: {}",
         stderr(&push_allowed)
     );
+    assert_run_op_counts(2);
 
-    let merge_allowed = ord
-        .command([
-            "agent",
-            "--",
-            ord_bin.to_str().unwrap(),
+    let merge_allowed = run_in_agent_env(
+        &[
             "pr",
             "merge",
             "42",
@@ -563,11 +539,9 @@ fn remote_action_gates_block_push_and_pr_in_agent_run_and_preserve_dry_run_and_n
             "github",
             "--repo",
             "acme/widgets",
-        ])
-        .env("ORD_GH", &gh)
-        .env("ORD_NON_INTERACTIVE", "1")
-        .output()
-        .unwrap();
+        ],
+        true,
+    );
     assert!(
         merge_allowed.status.success(),
         "pr merge should succeed when remote_actions = allow: {}",
@@ -584,14 +558,15 @@ fn remote_action_gates_block_push_and_pr_in_agent_run_and_preserve_dry_run_and_n
 fn remote_action_gates_block_all_pr_lifecycle_stack_sync_and_lfs_push() {
     use pqvcs_cli_test_support::git::{git_ok, init_git};
     use pqvcs_cli_test_support::TestDir;
+    use std::ffi::OsStr;
     use std::os::unix::fs::PermissionsExt;
 
     let ord = ord_with_private_key_dir("agent-remote-gates-all");
     init_git(&ord, "false");
-    let init = ord.command(["init"]).output().unwrap();
+    let init = ord.run_in_process(["init"]);
     assert!(init.status.success(), "{init:?}");
     fs::write(ord.work().join("README.md"), "hello\n").unwrap();
-    let save = ord.command(["save", "-m", "initial"]).output().unwrap();
+    let save = ord.run_in_process(["save", "-m", "initial"]);
     assert!(save.status.success(), "{save:?}");
 
     let remote_dir = TestDir::new("agent-remote-gates-all-bare");
@@ -613,16 +588,16 @@ fn remote_action_gates_block_all_pr_lifecycle_stack_sync_and_lfs_push() {
     git_ok(&ord, &["push", "-u", "origin", "main"]);
 
     // Create a 2-branch stack so `pr merge --stack` and `pr sync` have real local stack branches.
-    let sw1 = ord.command(["switch", "-c", "feat/s1"]).output().unwrap();
+    let sw1 = ord.run_in_process(["switch", "-c", "feat/s1"]);
     assert!(sw1.status.success(), "{sw1:?}");
     fs::write(ord.work().join("s1.txt"), "s1\n").unwrap();
-    let save1 = ord.command(["save", "-m", "layer 1"]).output().unwrap();
+    let save1 = ord.run_in_process(["save", "-m", "layer 1"]);
     assert!(save1.status.success(), "{save1:?}");
 
-    let sw2 = ord.command(["switch", "-c", "feat/s2"]).output().unwrap();
+    let sw2 = ord.run_in_process(["switch", "-c", "feat/s2"]);
     assert!(sw2.status.success(), "{sw2:?}");
     fs::write(ord.work().join("s2.txt"), "s2\n").unwrap();
-    let save2 = ord.command(["save", "-m", "layer 2"]).output().unwrap();
+    let save2 = ord.run_in_process(["save", "-m", "layer 2"]);
     assert!(save2.status.success(), "{save2:?}");
 
     git_ok(&ord, &["push", "origin", "feat/s1", "feat/s2"]);
@@ -697,26 +672,51 @@ exec "{real_git}" "$@"
     .unwrap();
     fs::set_permissions(&fake_git, fs::Permissions::from_mode(0o755)).unwrap();
 
-    let ord_bin = pqvcs_cli_test_support::binary();
+    let agent_run = [0x42u8; 16];
+    let agent_run_hex = hex::encode(agent_run);
+    let agent_key_text = {
+        let repo =
+            pqvcs_cli::repo::Repo::open(&ord.work(), pqvcs_cli::repo::LockMode::Write).unwrap();
+        let device = pqvcs_cli::keys::device_signer(
+            &repo,
+            &pqvcs_cli_test_support::key_store(&ord),
+            &mut std::io::sink(),
+        )
+        .unwrap();
+        let (key_pair, secret) =
+            pqvcs_kernel::crypto::KeyPair::generate_exportable(repo.config().profile).unwrap();
+        let key_text = secret.to_text().unwrap();
+        let _ = pqvcs_cli_test_support::agent_signer_with_key(
+            &repo,
+            &device,
+            key_pair,
+            agent_run,
+            b"local:remote-gate-matrix",
+            true,
+        );
+        key_text
+    };
+
     let run_agent = |subargs: &[&str], with_forge: bool| {
-        let mut cmd_args = vec!["agent", "--", ord_bin.to_str().unwrap()];
-        cmd_args.extend_from_slice(subargs);
+        let mut cmd_args: Vec<&str> = subargs.to_vec();
         if with_forge {
             cmd_args.extend_from_slice(&["--forge", "github", "--repo", "acme/widgets"]);
         }
-        ord.command(&cmd_args)
-            .env("ORD_GH", &gh)
-            .env("ORD_GIT", &fake_git)
-            .env("ORD_NON_INTERACTIVE", "1")
-            .output()
-            .unwrap()
+        ord.run_in_process_with_env(
+            &ord.work(),
+            &cmd_args,
+            &[
+                ("ORD_AGENT_RUN", Some(OsStr::new(&agent_run_hex))),
+                ("ORD_AGENT_KEY", Some(OsStr::new(agent_key_text.as_str()))),
+                ("ORD_GH", Some(gh.as_os_str())),
+                ("ORD_GIT", Some(fake_git.as_os_str())),
+                ("ORD_NON_INTERACTIVE", Some(OsStr::new("1"))),
+            ],
+        )
     };
 
     // Set `agent.remote_actions = deny`.
-    let set_deny = ord
-        .command(["config", "set", "--local", "agent.remote_actions", "deny"])
-        .output()
-        .unwrap();
+    let set_deny = ord.run_in_process(["config", "set", "--local", "agent.remote_actions", "deny"]);
     assert!(set_deny.status.success(), "{set_deny:?}");
 
     // 1. All mutating PR lifecycle, review, stack merge, and git lfs push commands block
@@ -861,10 +861,8 @@ exec "{real_git}" "$@"
     );
 
     // 4. Under `agent.remote_actions = allow`, all blocked commands succeed and invoke fake tools.
-    let set_allow = ord
-        .command(["config", "set", "--local", "agent.remote_actions", "allow"])
-        .output()
-        .unwrap();
+    let set_allow =
+        ord.run_in_process(["config", "set", "--local", "agent.remote_actions", "allow"]);
     assert!(set_allow.status.success(), "{set_allow:?}");
 
     let allowed_cases: &[(&str, &[&str], bool)] = &[
@@ -908,10 +906,8 @@ exec "{real_git}" "$@"
     );
 
     // 5. Local-only `ord pr sync --no-push` with no pending PR edits succeeds even under `deny`.
-    let set_deny_again = ord
-        .command(["config", "set", "--local", "agent.remote_actions", "deny"])
-        .output()
-        .unwrap();
+    let set_deny_again =
+        ord.run_in_process(["config", "set", "--local", "agent.remote_actions", "deny"]);
     assert!(set_deny_again.status.success(), "{set_deny_again:?}");
 
     // Update fake gh so `feat/s2` already targets `main` with no body edits needed.

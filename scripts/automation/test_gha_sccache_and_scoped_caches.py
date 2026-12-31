@@ -27,6 +27,7 @@ EXPORT_ACTION_JS = ROOT / "actions" / "export-gha-cache-env" / "index.js"
 PRUNE_SCRIPT = ROOT / "scripts" / "prune-gha-target-caches.py"
 CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
 CHECK_SH = ROOT / "scripts" / "check.sh"
+CHECK_PS1 = ROOT / "scripts" / "check.ps1"
 GRAPH_HELPER = ROOT / "scripts" / "ci-scope-graph.py"
 
 
@@ -153,12 +154,7 @@ esac
 
         empty_mode_env, empty_mode_out, _ = self._run_probe(
             '{"effective_cache_mode":"GitHub Actions","stats":{"compile_requests":0}}\n',
-            extra_env={
-                "SCCACHE_GHA_ENABLED": "true",
-                "SCCACHE_GHA_RW_MODE": "",
-                "ACTIONS_RESULTS_URL": "https://results.example.invalid/",
-                "ACTIONS_RUNTIME_TOKEN": "tok",
-            },
+            extra_env={"SCCACHE_GHA_ENABLED": "true", "SCCACHE_GHA_RW_MODE": "", "ACTIONS_RESULTS_URL": "https://results.example.invalid/", "ACTIONS_RUNTIME_TOKEN": "tok"},
         )
         self.assertEqual(empty_mode_out.get("enabled"), "true")
         self.assertEqual(empty_mode_env.get("SCCACHE_GHA_ENABLED"), "true")
@@ -168,10 +164,7 @@ esac
 
         self_hosted_env, self_hosted_out, _ = self._run_probe(
             '{"effective_cache_mode":"Local","stats":{"compile_requests":0}}\n',
-            extra_env={
-                "SCCACHE_GHA_ENABLED": "",
-                "SCCACHE_GHA_RW_MODE": "",
-            },
+            extra_env={"SCCACHE_GHA_ENABLED": "", "SCCACHE_GHA_RW_MODE": ""},
         )
         self.assertEqual(self_hosted_out.get("enabled"), "true")
         self.assertNotIn("SCCACHE_GHA_ENABLED", self_hosted_env)
@@ -184,19 +177,11 @@ esac
         github_env = self.tmp_root / "export_github_env"
         github_env.write_text("", encoding="utf-8")
         env = {
-            "PATH": os.environ.get("PATH", ""),
-            "GITHUB_ENV": str(github_env),
+            "PATH": os.environ.get("PATH", ""), "GITHUB_ENV": str(github_env),
             "ACTIONS_RESULTS_URL": "https://results.example.invalid/",
-            "ACTIONS_CACHE_SERVICE_V2": "true",
-            "ACTIONS_RUNTIME_TOKEN": "secret-runtime-token",
+            "ACTIONS_CACHE_SERVICE_V2": "true", "ACTIONS_RUNTIME_TOKEN": "secret-runtime-token",
         }
-        res = subprocess.run(
-            [shutil.which("node"), str(EXPORT_ACTION_JS)],
-            env=env,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
+        res = subprocess.run([shutil.which("node"), str(EXPORT_ACTION_JS)], env=env, capture_output=True, text=True, check=True)
         self.assertIn("::add-mask::secret-runtime-token", res.stdout)
         exported = parse_kv(github_env.read_text(encoding="utf-8"))
         self.assertEqual(exported.get("ACTIONS_RESULTS_URL"), "https://results.example.invalid/")
@@ -207,14 +192,29 @@ esac
     def test_windows_sccache_probe_fails_open_and_clears_wrapper(self) -> None:
         ps1_text = PROBE_PS1.read_text(encoding="utf-8")
         sh_text = PROBE_SCRIPT.read_text(encoding="utf-8")
-        self.assertIn("RUSTC_WRAPPER=", ps1_text)
-        self.assertIn("CARGO_BUILD_RUSTC_WRAPPER=", ps1_text)
-        self.assertIn("SCCACHE_GHA_ENABLED", ps1_text)
-        self.assertIn("SCCACHE_GHA_RW_MODE=", ps1_text)
-        self.assertIn("ACTIONS_RUNTIME_TOKEN", ps1_text)
+        for token in ("RUSTC_WRAPPER=", "CARGO_BUILD_RUSTC_WRAPPER=", "SCCACHE_GHA_ENABLED", "SCCACHE_GHA_RW_MODE=", "ACTIONS_RUNTIME_TOKEN"):
+            self.assertIn(token, ps1_text)
         for obsolete in ("SCCACHE_GHA_CACHE_FROM", "SCCACHE_GHA_CACHE_TO"):
             self.assertNotIn(obsolete, ps1_text)
             self.assertNotIn(obsolete, sh_text)
+
+    def test_windows_check_ps1_guards_cc_wrapping_under_gha_sccache(self) -> None:
+        ps1_text = CHECK_PS1.read_text(encoding="utf-8")
+        block_match = re.search(
+            r"if \(\$sccacheReady\) \{\n(.*?)\n\s*Write-Host \"==> using sccache\"",
+            ps1_text,
+            flags=re.DOTALL,
+        )
+        self.assertIsNotNone(block_match, "missing $sccacheReady setup block in scripts/check.ps1")
+        assert block_match is not None
+        block = block_match.group(1)
+        guard_line = 'if (($env:SCCACHE_GHA_ENABLED -ne "true") -and (-not $hadCc -or -not $hadAwsLcSysCc)) {'
+        self.assertIn("$env:RUSTC_WRAPPER = $sccacheExe", block)
+        self.assertIn(guard_line, block)
+        self.assertLess(block.index("$env:RUSTC_WRAPPER = $sccacheExe"), block.index(guard_line))
+        guarded = block.split(guard_line, 1)[1]
+        self.assertIn('$env:CC = "$sccacheToken $defaultCc"', guarded)
+        self.assertIn('$env:AWS_LC_SYS_CC = "$sccacheToken $defaultCc"', guarded)
 
 
 class SccacheGhaPruneAndWorkflowContractTest(unittest.TestCase):
@@ -377,11 +377,11 @@ cat "{caches_file.as_posix()}"
             )
             if job_name == "windows_e5":
                 expected_export_if = (
-                    f"if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success' && "
+                    f"if: needs.windows_build.result != 'success' && "
                     f"runner.environment == 'github-hosted' && steps.{cache_id}.outputs.cache-matched-key == ''"
                 )
                 expected_sccache_if = (
-                    f"if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success' && "
+                    f"if: needs.windows_build.result != 'success' && "
                     f"(runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == '')"
                 )
             elif job_name == "linux_verify_proof_action":

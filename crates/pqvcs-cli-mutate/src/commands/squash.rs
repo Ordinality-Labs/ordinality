@@ -14,10 +14,8 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
 use super::editor;
-use super::file_diff::hunk_select::{
-    build_candidates, materialize_remaining_tree, materialize_selected_tree, prompt_select_hunks,
-    HunkSelection,
-};
+use super::file_diff::hunk_select::{build_candidates, prompt_select_hunks, HunkSelection};
+use super::file_diff::hunk_spec::{materialize_selection_split, select_and_split_tree_hunks};
 use super::integrate::{
     dedup_preserving_order, descendants_of, ensure_no_existing_conflicts, load_change,
     load_change_cached, load_current_view, parents_tree, reachable_children_cached,
@@ -25,7 +23,8 @@ use super::integrate::{
 };
 use super::message::{self, MessageArgs};
 use super::reshape::{
-    change_prefix, run_reshape, run_reshape_dry_run, ReshapePlan, ReshapeSummary,
+    change_prefix, combine_descriptions, run_reshape, run_reshape_dry_run, squash_editor_template,
+    ReshapePlan, ReshapeSummary,
 };
 use super::restore::{apply_restore_paths, resolve_restore_path};
 use super::save::paths_for_repo;
@@ -68,9 +67,16 @@ pub struct SquashArgs {
         short = 'p',
         long = "patch",
         short_alias = 'i',
-        visible_alias = "interactive"
+        visible_alias = "interactive",
+        conflicts_with = "hunks"
     )]
     pub patch: bool,
+    /// Non-interactively select hunks to squash (`<path>:<indices>`, e.g. `src/lib.rs:1,3`).
+    #[arg(long = "hunk", value_name = "SPEC", action = clap::ArgAction::Append)]
+    pub hunks: Vec<String>,
+    /// Expected source revision tree hash (or prefix); fails with refresh hint if stale.
+    #[arg(long = "expected-tree", value_name = "TREE")]
+    pub expected_tree: Option<String>,
     /// Show what squash would change without modifying the repository or working copy.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
@@ -229,6 +235,7 @@ fn squash_with_terminal_and_input(
     let message = if explicit_message.is_none()
         && args.paths.is_empty()
         && !args.patch
+        && args.hunks.is_empty()
         && ctx.is_interactive(is_terminal)
     {
         let prompt = {
@@ -321,36 +328,6 @@ fn resolve_source_and_dest(
     }
 }
 
-fn combine_descriptions(dest: &[u8], source: &[u8]) -> Vec<u8> {
-    match (dest.is_empty(), source.is_empty()) {
-        (true, true) => Vec::new(),
-        (false, true) => dest.to_vec(),
-        (true, false) => source.to_vec(),
-        (false, false) => {
-            let mut out = dest.to_vec();
-            out.extend_from_slice(b"\n\n");
-            out.extend_from_slice(source);
-            out
-        }
-    }
-}
-
-fn squash_editor_template(combined: &[u8], source_id: &ObjectId, dest_id: &ObjectId) -> String {
-    let text = String::from_utf8_lossy(combined);
-    let mut out = String::new();
-    out.push_str(&text);
-    if !text.ends_with('\n') {
-        out.push('\n');
-    }
-    out.push_str(&format!(
-        "\n# Enter the description for squashing {} into {}.\n\
-         # Lines starting with '#' will be ignored, and an empty message aborts.\n",
-        rev_prefix(source_id),
-        rev_prefix(dest_id),
-    ));
-    out
-}
-
 #[allow(clippy::too_many_arguments)]
 fn compute_squash(
     repo: &Repo,
@@ -401,7 +378,7 @@ fn compute_squash(
     )?
     .tree;
 
-    let (squashed_source_tree, remaining_source_tree, drop_source) =
+    let (squashed_source_tree, remaining_source_tree, drop_source, preview_diff) =
         if let Some((selection, expected_source_tree)) = interactive {
             if source_change.tree != *expected_source_tree {
                 return Err(CliError::Integrate(
@@ -409,41 +386,51 @@ fn compute_squash(
                         .to_owned(),
                 ));
             }
-            let squashed = materialize_selected_tree(
+            let (sq, rem, drop) = materialize_selection_split(
                 &mut cache,
                 store,
                 hash_alg,
                 &source_parent_tree,
+                &source_change.tree,
                 selection,
+                "no hunks selected to squash",
             )?;
-            if squashed == source_parent_tree {
-                return Err(CliError::Integrate(
-                    "no hunks selected to squash".to_owned(),
-                ));
-            }
-            let remaining = materialize_remaining_tree(
+            (sq, rem, drop, None)
+        } else if !args.hunks.is_empty() {
+            select_and_split_tree_hunks(
                 &mut cache,
                 store,
                 hash_alg,
+                &source_parent_tree,
                 &source_change.tree,
-                selection,
-            )?;
-            let drop_src = remaining == source_parent_tree;
-            (squashed, remaining, drop_src)
+                repo_paths,
+                repo.config().name_folding(),
+                &args.hunks,
+                args.expected_tree.as_deref(),
+                dry_run,
+                "no hunks selected to squash",
+            )?
         } else if repo_paths.is_empty() {
-            (source_change.tree.clone(), source_parent_tree.clone(), true)
+            (
+                source_change.tree.clone(),
+                source_parent_tree.clone(),
+                true,
+                None,
+            )
         } else {
             let folding = repo.config().name_folding();
-            let mut resolved = Vec::with_capacity(repo_paths.len());
-            for path in repo_paths {
-                resolved.push(resolve_restore_path(
-                    &mut cache,
-                    &source_parent_tree,
-                    &source_change.tree,
-                    path,
-                    folding,
-                )?);
-            }
+            let resolved: Vec<_> = repo_paths
+                .iter()
+                .map(|path| {
+                    resolve_restore_path(
+                        &mut cache,
+                        &source_parent_tree,
+                        &source_change.tree,
+                        path,
+                        folding,
+                    )
+                })
+                .collect::<Result<_, _>>()?;
             let squashed = apply_restore_paths(
                 &mut cache,
                 &source_parent_tree,
@@ -462,7 +449,7 @@ fn compute_squash(
                 &resolved,
             )?;
             let drop_src = remaining == source_parent_tree;
-            (squashed, remaining, drop_src)
+            (squashed, remaining, drop_src, None)
         };
 
     let trailers = message::resolve_trailers(&args.message, repo)?;
@@ -795,5 +782,6 @@ fn compute_squash(
         created,
         summary,
         conflicted_revs,
+        preview_diff,
     })
 }

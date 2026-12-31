@@ -516,6 +516,7 @@ fn tui_sanitizes_defense_in_depth_fields_across_all_panels() {
     app.diff = DiffData {
         from: None,
         to: String::new(),
+        to_tree: None,
         files: vec![DiffFile {
             path: format!("df_{payload}"),
             change: format!("ch_{payload}"),

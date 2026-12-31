@@ -182,6 +182,8 @@ fn merge_split_revert_clean_and_stash_require_dry_run_confirmation() {
         revision: Some("@-".to_owned()),
         message: Some("split a".to_owned()),
         paths: vec!["a.txt".to_owned()],
+        hunks: Vec::new(),
+        expected_tree: None,
         dry_run: true,
     });
     assert!(matches!(app.modal, Some(ActiveModal::Loading(_))));
@@ -194,6 +196,8 @@ fn merge_split_revert_clean_and_stash_require_dry_run_confirmation() {
         revision: Some("@-".to_owned()),
         message: Some("split a".to_owned()),
         paths: vec!["a.txt".to_owned()],
+        hunks: Vec::new(),
+        expected_tree: None,
         dry_run: true,
     });
     assert!(app.wait_for_idle(Duration::from_secs(10)));

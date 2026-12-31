@@ -2,6 +2,10 @@ import * as path from "node:path";
 import type * as vscode from "vscode";
 import { OrdClient } from "./ordClient";
 import { REV_SCHEME } from "./providers";
+import {
+  OrdinalityScmHistoryProvider,
+  type SourceControlWithHistory,
+} from "./scmHistoryProvider";
 import { StatusChange, StatusConflict, StatusData } from "./types";
 import {
   getWatcherExcludeConfig,
@@ -25,6 +29,7 @@ export class OrdinalityScmProvider
   public readonly sourceControl: vscode.SourceControl;
   public readonly changesGroup: vscode.SourceControlResourceGroup;
   public readonly conflictsGroup: vscode.SourceControlResourceGroup;
+  public readonly historyProvider: OrdinalityScmHistoryProvider;
 
   private readonly vscodeApi: typeof vscode;
   private readonly getClient: () => OrdClient | undefined;
@@ -57,6 +62,13 @@ export class OrdinalityScmProvider
       vscodeApi.Uri.file(repoRoot)
     );
     this.sourceControl.quickDiffProvider = this;
+    this.historyProvider = new OrdinalityScmHistoryProvider(
+      vscodeApi,
+      repoRoot,
+      getClient
+    );
+    (this.sourceControl as SourceControlWithHistory).historyProvider =
+      this.historyProvider;
     this.sourceControl.inputBox.placeholder =
       "Message (Ctrl+Enter to save working copy)";
     this.sourceControl.acceptInputCommand = {
@@ -80,6 +92,7 @@ export class OrdinalityScmProvider
     this.disposables.push(
       this.changesGroup,
       this.conflictsGroup,
+      this.historyProvider,
       this.sourceControl
     );
 
@@ -217,6 +230,7 @@ export class OrdinalityScmProvider
         });
       }
       this.sourceControl.statusBarCommands = statusBarCommands;
+      this.historyProvider.refresh();
       this.onStatusUpdated?.(this.repoRoot, status);
     } catch {
       // Errors are surfaced via the Ordinality Status view and command notifications.

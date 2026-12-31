@@ -5,26 +5,14 @@ import * as path from "node:path";
 import { promisify } from "node:util";
 import * as opsArgs from "./opsArgs";
 export { resolveExecInvocation } from "./opsArgs";
+import { buildLogArgs, type LogQueryOptions } from "./logArgs";
+export type { LogQueryOptions } from "./logArgs";
 import {
-  buildGitFetchArgs,
-  buildGitPushArgs,
-  buildPrCheckArgs,
-  buildPrCheckoutArgs,
-  buildPrCommentsArgs,
-  buildPrCreateArgs,
-  buildPrListArgs,
-  buildPrReadyArgs,
-  buildPrStackStatusArgs,
-  buildPrSyncArgs,
-  buildPrViewArgs,
-  buildPullArgs,
-  GitFetchOptions,
-  GitPushOptions,
-  PrCheckOptions,
-  PrCreateOptions,
-  PrSyncOptions,
-  PrViewOptions,
-  PullOptions,
+  buildGitFetchArgs, buildGitPushArgs, buildPrCheckArgs, buildPrCheckoutArgs,
+  buildPrCommentsArgs, buildPrCreateArgs, buildPrListArgs, buildPrReadyArgs,
+  buildPrStackStatusArgs, buildPrSyncArgs, buildPrViewArgs, buildPullArgs,
+  GitFetchOptions, GitPushOptions, PrCheckOptions, PrCreateOptions,
+  PrSyncOptions, PrViewOptions, PullOptions,
 } from "./remoteArgs";
 import {
   validateDescribeData,
@@ -335,8 +323,15 @@ export class OrdClient {
     return this.callJson<StatusData>(["status", "--no-snapshot"], options);
   }
 
-  public log(limit = 50): Promise<LogData> {
-    return this.callJson<LogData>(["log", "--all", "-n", String(limit)]);
+  public log(
+    limitOrOptions: number | LogQueryOptions = 50,
+    callOptions?: CallJsonOptions
+  ): Promise<LogData> {
+    const opts =
+      typeof limitOrOptions === "object"
+        ? { signal: limitOrOptions.signal ?? callOptions?.signal, timeoutMs: limitOrOptions.timeoutMs ?? callOptions?.timeoutMs }
+        : callOptions;
+    return this.callJson<LogData>(buildLogArgs(limitOrOptions), opts);
   }
 
   public blame(relPath: string, options?: CallJsonOptions): Promise<BlameData> {

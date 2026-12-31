@@ -38,6 +38,8 @@ pub use pqvcs_cli_core::test_env;
 #[cfg(any(test, debug_assertions))]
 pub use pqvcs_cli_core::test_tmp;
 pub use pqvcs_cli_core::{CliDiagnostic, CliError};
+#[cfg(any(test, debug_assertions))]
+pub use pqvcs_cli_rehearse::forge::test_hook as test_forge;
 
 pub use pqvcs_cli_git::git;
 pub use pqvcs_cli_git::BridgeContextGitExt;

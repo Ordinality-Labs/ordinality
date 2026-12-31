@@ -39,6 +39,7 @@ class ActiveCargoUnits:
     unhashed_targets: set[tuple[str, str]] = field(default_factory=set)
     top_level_names: set[str] = field(default_factory=set)
     example_names: set[str] = field(default_factory=set)
+    only_empty_inputs: bool = False
 
     def __bool__(self) -> bool:
         return bool(
@@ -188,10 +189,12 @@ def load_active_units(paths: list[Path]) -> ActiveCargoUnits:
     unhashed_targets: set[tuple[str, str]] = set()
     top_level_names: set[str] = set()
     example_names: set[str] = set()
+    only_empty_inputs = bool(paths)
     for path in paths:
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError as exc:
+            only_empty_inputs = False
             print(
                 f"prune-target-cache: warning: could not read active-units file {path} ({exc}).",
                 file=sys.stderr,
@@ -202,6 +205,7 @@ def load_active_units(paths: list[Path]) -> ActiveCargoUnits:
             line = raw_line.strip()
             if not line:
                 continue
+            only_empty_inputs = False
             if line.startswith("{"):
                 try:
                     record = json.loads(line)
@@ -278,6 +282,7 @@ def load_active_units(paths: list[Path]) -> ActiveCargoUnits:
         unhashed_targets=unhashed_targets,
         top_level_names=top_level_names,
         example_names=example_names,
+        only_empty_inputs=only_empty_inputs,
     )
 
 

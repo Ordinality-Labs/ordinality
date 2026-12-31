@@ -8,6 +8,7 @@
 
 mod hunk_edit;
 pub mod hunk_select;
+pub mod hunk_spec;
 mod hunks;
 mod whitespace;
 

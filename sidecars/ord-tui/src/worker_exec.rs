@@ -241,10 +241,23 @@ pub(crate) fn execute_request(
                 }
             })
         }
-        RequestKind::RestoreDryRun { path } => map_cancelled(
-            client.restore_cancellable(Some(path), None, true, handle),
+        RequestKind::RestoreDryRun {
+            path,
+            hunks,
+            expected_tree,
+        } => map_cancelled(
+            client.restore_cancellable(
+                path.as_deref(),
+                None,
+                hunks,
+                expected_tree.as_deref(),
+                true,
+                handle,
+            ),
             |result| WorkerPayload::RestoreDryRun {
                 path: path.clone(),
+                hunks: hunks.clone(),
+                expected_tree: expected_tree.clone(),
                 result,
             },
         ),
@@ -301,11 +314,27 @@ pub(crate) fn execute_request(
                 },
             )
         }
-        RequestKind::SquashDryRun { source, into } => map_cancelled(
-            client.squash_cancellable(Some(source), Some(into), None, None, true, handle),
+        RequestKind::SquashDryRun {
+            source,
+            into,
+            hunks,
+            expected_tree,
+        } => map_cancelled(
+            client.squash_cancellable(
+                Some(source),
+                Some(into),
+                None,
+                None,
+                hunks,
+                expected_tree.as_deref(),
+                true,
+                handle,
+            ),
             |result| WorkerPayload::SquashDryRun {
                 source: source.clone(),
                 into: into.clone(),
+                hunks: hunks.clone(),
+                expected_tree: expected_tree.clone(),
                 result,
             },
         ),
@@ -423,13 +452,28 @@ pub(crate) fn execute_request(
                 },
             )
         }
-        RequestKind::Restore { path } => map_cancelled(
-            client.restore_cancellable(Some(path), None, false, handle),
-            |result| WorkerPayload::Restore {
-                path: path.clone(),
-                result,
-            },
-        ),
+        RequestKind::Restore {
+            path,
+            hunks,
+            expected_tree,
+        } => {
+            let label = if !hunks.is_empty() {
+                format!("{} hunk spec(s)", hunks.len())
+            } else {
+                path.clone().unwrap_or_else(|| "working copy".to_owned())
+            };
+            map_cancelled(
+                client.restore_cancellable(
+                    path.as_deref(),
+                    None,
+                    hunks,
+                    expected_tree.as_deref(),
+                    false,
+                    handle,
+                ),
+                |result| WorkerPayload::Restore { label, result },
+            )
+        }
         RequestKind::ResolveTake { path, side, hunk } => map_cancelled(
             client.resolve_take_cancellable(path, side, *hunk, false, handle),
             |result| WorkerPayload::ResolveTake {
@@ -446,8 +490,22 @@ pub(crate) fn execute_request(
                 result,
             },
         ),
-        RequestKind::Squash { source, into } => map_cancelled(
-            client.squash_cancellable(Some(source), Some(into), None, None, false, handle),
+        RequestKind::Squash {
+            source,
+            into,
+            hunks,
+            expected_tree,
+        } => map_cancelled(
+            client.squash_cancellable(
+                Some(source),
+                Some(into),
+                None,
+                None,
+                hunks,
+                expected_tree.as_deref(),
+                false,
+                handle,
+            ),
             WorkerPayload::Squash,
         ),
         RequestKind::Rebase {

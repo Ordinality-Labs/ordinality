@@ -119,8 +119,8 @@ class CiScopeWorkflowContractsTest(
                 if job_name.startswith("linux_"):
                     self.assertIn('--active-units-file "${CARGO_ACTIVE_UNITS_FILE:-}"', body)
                 if job_name.startswith("macos_"):
-                    self.assertIn("--message-format=json-render-diagnostics", body)
-
+                    self.assertIn(': > "$active_units"', prep_match.group(1))
+                    self.assertIn("scripts/cargo-tee-active-units.sh" if job_name == "macos_build" else "--message-format=json-render-diagnostics", body)
                 prune_match = re.search(
                     r"^      - name: Prune stale target artifacts\n(.*?)(?=^      - |\Z)",
                     body,

@@ -258,15 +258,30 @@ impl TextPromptModal {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PromptAction {
     Save,
-    Describe { revision: Option<String> },
-    BranchCreate { revision: Option<String> },
+    Describe {
+        revision: Option<String>,
+    },
+    BranchCreate {
+        revision: Option<String>,
+    },
     LogRevset,
-    SquashDest { source: String },
-    RebaseDest { revision: String },
+    SquashDest {
+        source: String,
+        hunks: Vec<String>,
+        expected_tree: Option<String>,
+    },
+    RebaseDest {
+        revision: String,
+    },
     MergeRevsets,
-    SplitPaths { revision: String },
+    SplitPaths {
+        revision: String,
+    },
     StashPushMessage,
-    PrCreateTitle { stack: bool, draft: bool },
+    PrCreateTitle {
+        stack: bool,
+        draft: bool,
+    },
 }
 
 /// Single selectable option inside a [`PickerModal`].
@@ -349,7 +364,9 @@ pub enum ConfirmAction {
         plan: UndoPlanData,
     },
     Restore {
-        path: String,
+        path: Option<String>,
+        hunks: Vec<String>,
+        expected_tree: Option<String>,
     },
     Switch {
         target: String,
@@ -362,6 +379,8 @@ pub enum ConfirmAction {
     Squash {
         source: String,
         into: String,
+        hunks: Vec<String>,
+        expected_tree: Option<String>,
     },
     Rebase {
         revision: String,

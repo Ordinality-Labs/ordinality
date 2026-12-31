@@ -61,6 +61,8 @@ EXPECTED_SCHEMAS = (
 )
 
 EXPECTED_ONRAMP_SCHEMAS = (
+    "docs/onramp/schemas/bundle-v1.schema.json",
+    "docs/onramp/schemas/dsse-envelope-v1.schema.json",
     "docs/onramp/schemas/oidc-attestation-v1.schema.json",
     "docs/onramp/schemas/rekor-proof-v1.schema.json",
     "docs/onramp/schemas/revocation-v1.schema.json",
@@ -81,10 +83,8 @@ def _run_check_jsonschema(
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [
-            check_jsonschema,
-            "--schemafile",
-            str(schema_path),
-            str(fixture_path),
+            check_jsonschema, "--schemafile",
+            str(schema_path), str(fixture_path),
         ],
         capture_output=True,
         text=True,
@@ -737,7 +737,7 @@ class ArtifactSchemaValidationTests(unittest.TestCase):
         bad["data"]["advisory"] = False
         self.assertTrue(validate_instance(bad, pkg_schema))
 
-    def test_discovers_exact_four_onramp_schemas(self) -> None:
+    def test_discovers_exact_six_onramp_schemas(self) -> None:
         discovered = tuple(
             p.relative_to(REPO_ROOT).as_posix()
             for p in sorted(ONRAMP_SCHEMAS_DIR.glob("*.schema.json"))

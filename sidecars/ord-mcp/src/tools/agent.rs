@@ -51,7 +51,12 @@ pub(super) fn read_only_tools() -> Vec<ToolDefinition> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "profile": { "type": "string", "description": "Resolve guardrails with this named profile active (`--profile`)." }
+                    "profile": { "type": "string", "description": "Resolve guardrails with this named profile active (`--profile`)." },
+                    "check_paths": {
+                        "type": "array",
+                        "items": { "type": "string", "minLength": 1 },
+                        "description": "Candidate repository-relative paths to check against the effective policy (`--check-path`)."
+                    }
                 },
                 "additionalProperties": false
             }),
@@ -165,6 +170,7 @@ pub(super) fn mutation_tools() -> Vec<ToolDefinition> {
                         "description": "Losing agent Run_ID prefixes to mark as discarded in local metadata (`--discard`)."
                     },
                     "dry_run": { "type": "boolean", "description": "Preview promotion changes without modifying `.ord/` or the working copy." },
+                    "keep_workspaces": { "type": "boolean", "description": "Preserve ephemeral secondary workspaces created by `ord agent --isolated` instead of removing them after promotion (`--keep-workspaces`)." },
                     "force": { "type": "boolean", "description": "Allow promotion during an active Git operation." }
                 },
                 "additionalProperties": false
@@ -244,6 +250,15 @@ pub(super) fn build_agent_policy_args(
         }
         out.push("--profile".to_owned());
         out.push(profile.to_owned());
+    }
+    for path in opt_str_list(map, "check_paths")? {
+        if path.is_empty() {
+            return Err(ToolArgsError::InvalidParams(
+                "`check_paths` elements must be non-empty strings".to_owned(),
+            ));
+        }
+        out.push("--check-path".to_owned());
+        out.push(path);
     }
     Ok(out)
 }
@@ -406,6 +421,9 @@ pub(super) fn build_agent_promote_args(
     }
     if dry_run {
         out.push("--dry-run".to_owned());
+    }
+    if opt_bool(map, "keep_workspaces")? {
+        out.push("--keep-workspaces".to_owned());
     }
     if opt_bool(map, "force")? {
         out.push("--force".to_owned());

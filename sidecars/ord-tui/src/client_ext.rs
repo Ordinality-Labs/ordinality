@@ -15,6 +15,8 @@ pub struct SplitOptions {
     pub revision: Option<String>,
     pub message: Option<String>,
     pub paths: Vec<String>,
+    pub hunks: Vec<String>,
+    pub expected_tree: Option<String>,
     pub dry_run: bool,
 }
 
@@ -193,6 +195,14 @@ fn build_split_args(options: &SplitOptions) -> Vec<String> {
     if let Some(msg) = options.message.as_deref().filter(|s| !s.is_empty()) {
         args.push("-m".to_owned());
         args.push(msg.to_owned());
+    }
+    for hunk in &options.hunks {
+        args.push("--hunk".to_owned());
+        args.push(hunk.clone());
+    }
+    if let Some(tree) = options.expected_tree.as_deref().filter(|s| !s.is_empty()) {
+        args.push("--expected-tree".to_owned());
+        args.push(tree.to_owned());
     }
     if options.dry_run {
         args.push("--dry-run".to_owned());

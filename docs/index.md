@@ -71,8 +71,15 @@ for installation, quickstart commands, and preview limitations.
   opt-in standalone Ratatui terminal UI backed by `ord --json`, with release
   download, `SHA256SUMS` verification, and quickstart instructions.
 - [VS Code extension (`ordinality-vscode`)](https://github.com/Ordinality-Labs/ordinality/blob/main/editors/vscode/README.md) —
-  native multi-root VS Code Source Control provider, inline gutter diffs, and
-  everyday `ord --json` write commands distributed as a release `.vsix`.
+  native multi-root VS Code Source Control provider, per-file Timeline
+  (`ord log --follow --json`), Source Control Graph, interactive Commit Graph
+  webview, inline gutter diffs, and everyday `ord --json` write commands
+  distributed as a release `.vsix`.
+- [Neovim plugin (`ordinality.nvim`)](https://github.com/Ordinality-Labs/ordinality/blob/main/editors/neovim/README.md) —
+  dependency-light Neovim 0.10+ Lua plugin over `ord --json` (`vim.system`,
+  `vim.json`) for working-copy status, inline virtual-text blame, rename-following
+  file history with diffs, revision log viewing, optional Telescope/fzf-lua
+  pickers, and core write commands (`save`, `describe`, `switch`, `undo`).
 - [Isolated Sentry telemetry sidecar](https://github.com/Ordinality-Labs/ordinality/blob/main/sidecars/sentry-telemetry/README.md) —
   optional standalone outer-process wrapper for capturing CLI traces.
 

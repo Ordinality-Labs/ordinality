@@ -2,7 +2,8 @@
 //! [`NameFolding`] clash filtering.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 
 use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::error::CliError;
@@ -10,12 +11,14 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry};
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::wc::checkout::{clash_losers, split_last};
+use crate::wc::checkout::split_last;
 use crate::wc::portable::{fold_key, NameFolding};
 use crate::wc::state::Entry;
 use crate::wc::tree::{join, TreeBudget, TreeCache};
 
+mod full;
 mod submodule;
+use full::{collect_full_tree, dir_clash_losers};
 use submodule::{entry_contains_submodule, SubmoduleSummary};
 
 /// Which tree side is being traversed or scanned for submodules.
@@ -107,171 +110,18 @@ pub(super) fn plan_tree_diff(
     Ok(plan)
 }
 
-fn dir_clash_losers(
-    ctx: &mut PlanCtx<'_>,
-    side: TreeSide,
-    tree: &Tree,
-    prefix: &[u8],
-    depth: usize,
-    folding: NameFolding,
-) -> Result<BTreeSet<usize>, CliError> {
-    let entries = tree.entries();
-    if !folding.any() || entries.len() < 2 {
-        return Ok(BTreeSet::new());
-    }
-    if !entries
-        .iter()
-        .any(|e| matches!(e.kind, EntryKind::Submodule | EntryKind::Directory))
-    {
-        let names: Vec<&[u8]> = entries.iter().map(|e| e.name.as_slice()).collect();
-        return Ok(clash_losers(&names, folding));
-    }
-
-    // Group indices by folded key, preserving deterministic byte order within
-    // each group (`Tree::entries` is sorted by raw name bytes, but we sort
-    // explicitly as a defensive invariant).
-    let mut order: Vec<usize> = (0..entries.len()).collect();
-    order.sort_by_key(|&i| {
-        (
-            entries
-                .get(i)
-                .map(|e| e.name.as_slice())
-                .unwrap_or_default(),
-            i,
-        )
-    });
-
-    let mut groups: BTreeMap<Vec<u8>, Vec<usize>> = BTreeMap::new();
-    for idx in order {
-        let name = entries
-            .get(idx)
-            .map(|e| e.name.as_slice())
-            .unwrap_or_default();
-        groups.entry(folding.key(name)).or_default().push(idx);
-    }
-
-    let child_depth = depth.saturating_add(1);
-    let mut losers = BTreeSet::new();
-    for group in groups.into_values() {
-        if group.len() < 2 {
-            continue;
-        }
-        let winner = pick_clash_winner(ctx, side, entries, &group, prefix, child_depth)?;
-        for idx in group {
-            if idx != winner {
-                losers.insert(idx);
-            }
-        }
-    }
-    Ok(losers)
+enum TreeRef<'a> {
+    Borrowed(&'a Tree),
+    Owned(Rc<Tree>),
 }
 
-/// Picks the winning entry index from a byte-ordered clash group of length >= 2.
-///
-/// Precedence (highest to lowest):
-/// 1. `EntryKind::Submodule`
-/// 2. `EntryKind::Directory` containing a nested submodule
-/// 3. Any other entry
-///
-/// Within the same tier, the earliest entry in byte order wins.
-/// Evaluated lazily so the byte-order first directory (`group[0]`) is not
-/// loaded before directory prefetching unless a later candidate actually
-/// contains a submodule.
-fn pick_clash_winner(
-    ctx: &mut PlanCtx<'_>,
-    side: TreeSide,
-    entries: &[TreeEntry],
-    group: &[usize],
-    prefix: &[u8],
-    child_depth: usize,
-) -> Result<usize, CliError> {
-    let Some((&first_idx, rest)) = group.split_first() else {
-        return Ok(0);
-    };
-    let Some(first_entry) = entries.get(first_idx) else {
-        return Ok(first_idx);
-    };
-    if first_entry.kind == EntryKind::Submodule {
-        return Ok(first_idx);
-    }
-
-    // Tier 0: earliest direct submodule in the remaining candidates.
-    for &idx in rest {
-        if entries
-            .get(idx)
-            .is_some_and(|e| e.kind == EntryKind::Submodule)
-        {
-            return Ok(idx);
+impl TreeRef<'_> {
+    fn as_tree(&self) -> &Tree {
+        match self {
+            Self::Borrowed(tree) => tree,
+            Self::Owned(tree) => tree,
         }
     }
-
-    // Tier 1: check remaining directory candidates for nested submodules first.
-    let mut later_nested_winner: Option<usize> = None;
-    for &idx in rest {
-        if let Some(entry) = entries.get(idx)
-            && entry.kind == EntryKind::Directory
-            && entry_contains_submodule(ctx, side, entry, prefix.len(), child_depth)?
-        {
-            later_nested_winner = Some(idx);
-            break;
-        }
-    }
-
-    let Some(later_idx) = later_nested_winner else {
-        // No later candidate is a submodule or contains one; byte-order first
-        // wins without needing to inspect `first_entry`.
-        return Ok(first_idx);
-    };
-
-    // Only inspect `first_entry` if a later candidate actually contains a
-    // submodule; if `first_entry` also contains one, byte order keeps it first.
-    if first_entry.kind == EntryKind::Directory
-        && entry_contains_submodule(ctx, side, first_entry, prefix.len(), child_depth)?
-    {
-        return Ok(first_idx);
-    }
-    Ok(later_idx)
-}
-
-fn collect_full_tree(
-    ctx: &mut PlanCtx<'_>,
-    tree: &Tree,
-    prefix: &[u8],
-    depth: usize,
-    folding: NameFolding,
-    writes: &mut Vec<(Vec<u8>, Entry)>,
-) -> Result<(), CliError> {
-    ctx.to_budget.enter(tree, prefix)?;
-    let losers = dir_clash_losers(ctx, TreeSide::To, tree, prefix, depth, folding)?;
-    let prefetch_ids: Vec<&ObjectId> = tree
-        .entries()
-        .iter()
-        .enumerate()
-        .filter(|(idx, entry)| entry.kind == EntryKind::Directory && !losers.contains(idx))
-        .map(|(_, entry)| &entry.target)
-        .collect();
-    ctx.cache.prefetch_trees(&prefetch_ids);
-    let child_depth = depth.saturating_add(1);
-    for (idx, entry) in tree.entries().iter().enumerate() {
-        if losers.contains(&idx) || entry.kind == EntryKind::Submodule {
-            continue;
-        }
-        let path = join(prefix, &entry.name);
-        if entry.kind == EntryKind::Directory {
-            if let Some(sub) = ctx.cache.try_load(&entry.target)? {
-                collect_full_tree(ctx, &sub, &path, child_depth, folding, writes)?;
-            }
-            continue;
-        }
-        writes.push((
-            path,
-            Entry {
-                kind: entry.kind,
-                target: entry.target.clone(),
-            },
-        ));
-    }
-    Ok(())
 }
 
 /// Folded keys of submodules and submodule-containing directories that collide
@@ -353,6 +203,107 @@ fn cross_tree_protected_keys(
     })
 }
 
+enum DiffFrameFinish {
+    Ignore,
+    PropagateToParent,
+    WriteIfNoSubmodule { path: Vec<u8>, entry: Entry },
+}
+
+struct DiffWalkFrame<'a> {
+    from: Option<TreeRef<'a>>,
+    to: Option<TreeRef<'a>>,
+    prefix: Vec<u8>,
+    depth: usize,
+    in_from_loser: bool,
+    in_to_loser: bool,
+    from_losers: BTreeSet<usize>,
+    to_losers: BTreeSet<usize>,
+    from_protected: HashSet<Vec<u8>>,
+    to_protected: HashSet<Vec<u8>>,
+    from_idx: usize,
+    to_idx: usize,
+    from_has_submodule: bool,
+    on_finish: DiffFrameFinish,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn enter_diff_walk_frame<'a>(
+    ctx: &mut PlanCtx<'_>,
+    from: Option<TreeRef<'a>>,
+    to: Option<TreeRef<'a>>,
+    prefix: Vec<u8>,
+    depth: usize,
+    folding: NameFolding,
+    in_from_loser: bool,
+    in_to_loser: bool,
+    on_finish: DiffFrameFinish,
+) -> Result<Option<DiffWalkFrame<'a>>, CliError> {
+    if in_from_loser && in_to_loser {
+        return Ok(None);
+    }
+    let from_tree = from.as_ref().map(TreeRef::as_tree);
+    let to_tree = to.as_ref().map(TreeRef::as_tree);
+    if let Some(f) = from_tree {
+        ctx.from_budget.enter(f, &prefix)?;
+    }
+    if let Some(t) = to_tree {
+        ctx.to_budget.enter(t, &prefix)?;
+    }
+
+    let from_losers = if !in_from_loser {
+        match from_tree {
+            Some(t) => dir_clash_losers(ctx, TreeSide::From, t, &prefix, depth, folding)?,
+            None => BTreeSet::new(),
+        }
+    } else {
+        BTreeSet::new()
+    };
+    let to_losers = if !in_to_loser {
+        match to_tree {
+            Some(t) => dir_clash_losers(ctx, TreeSide::To, t, &prefix, depth, folding)?,
+            None => BTreeSet::new(),
+        }
+    } else {
+        BTreeSet::new()
+    };
+
+    let child_depth = depth.saturating_add(1);
+    let CrossTreeProtected {
+        from: from_protected,
+        to: to_protected,
+    } = cross_tree_protected_keys(ctx, from_tree, to_tree, &prefix, child_depth, folding)?;
+
+    prefetch_diff_walk_children(
+        &mut ctx.cache,
+        from_tree,
+        to_tree,
+        folding,
+        in_from_loser,
+        in_to_loser,
+        &from_losers,
+        &to_losers,
+        &from_protected,
+        &to_protected,
+    );
+
+    Ok(Some(DiffWalkFrame {
+        from,
+        to,
+        prefix,
+        depth,
+        in_from_loser,
+        in_to_loser,
+        from_losers,
+        to_losers,
+        from_protected,
+        to_protected,
+        from_idx: 0,
+        to_idx: 0,
+        from_has_submodule: false,
+        on_finish,
+    }))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn diff_trees_walk(
     ctx: &mut PlanCtx<'_>,
@@ -364,140 +315,146 @@ fn diff_trees_walk(
     in_from_loser: bool,
     in_to_loser: bool,
     plan: &mut DiffPlan,
-) -> Result<bool, CliError> {
-    if in_from_loser && in_to_loser {
-        return Ok(false);
-    }
-    if let Some(f) = from {
-        ctx.from_budget.enter(f, prefix)?;
-    }
-    if let Some(t) = to {
-        ctx.to_budget.enter(t, prefix)?;
-    }
-
-    let from_losers = if !in_from_loser {
-        match from {
-            Some(t) => dir_clash_losers(ctx, TreeSide::From, t, prefix, depth, folding)?,
-            None => BTreeSet::new(),
-        }
-    } else {
-        BTreeSet::new()
-    };
-    let to_losers = if !in_to_loser {
-        match to {
-            Some(t) => dir_clash_losers(ctx, TreeSide::To, t, prefix, depth, folding)?,
-            None => BTreeSet::new(),
-        }
-    } else {
-        BTreeSet::new()
-    };
-
-    let child_depth = depth.saturating_add(1);
-    let CrossTreeProtected {
-        from: from_protected,
-        to: to_protected,
-    } = cross_tree_protected_keys(ctx, from, to, prefix, child_depth, folding)?;
-
-    prefetch_diff_walk_children(
-        &mut ctx.cache,
-        from,
-        to,
+) -> Result<(), CliError> {
+    let mut stack = Vec::new();
+    if let Some(root) = enter_diff_walk_frame(
+        ctx,
+        from.map(TreeRef::Borrowed),
+        to.map(TreeRef::Borrowed),
+        prefix.to_vec(),
+        depth,
         folding,
         in_from_loser,
         in_to_loser,
-        &from_losers,
-        &to_losers,
-        &from_protected,
-        &to_protected,
-    );
+        DiffFrameFinish::Ignore,
+    )? {
+        stack.push(root);
+    }
 
-    let mut from_iter = from
-        .into_iter()
-        .flat_map(|t| t.entries().iter().enumerate())
-        .peekable();
-    let mut to_iter = to
-        .into_iter()
-        .flat_map(|t| t.entries().iter().enumerate())
-        .peekable();
+    while let Some(frame) = stack.last_mut() {
+        let next_child = {
+            let from_e = frame
+                .from
+                .as_ref()
+                .and_then(|t| t.as_tree().entries().get(frame.from_idx));
+            let to_e = frame
+                .to
+                .as_ref()
+                .and_then(|t| t.as_tree().entries().get(frame.to_idx));
+            let child_depth = frame.depth.saturating_add(1);
 
-    let mut from_has_submodule = false;
-    loop {
-        match (from_iter.peek(), to_iter.peek()) {
-            (Some(&(fi, from_e)), Some(&(ti, to_e))) => match from_e.name.cmp(&to_e.name) {
-                Ordering::Less => {
-                    from_iter.next();
-                    from_has_submodule |= handle_removed_entry(
+            match (from_e, to_e) {
+                (Some(fe), Some(te)) => match fe.name.cmp(&te.name) {
+                    Ordering::Less => {
+                        let fi = frame.from_idx;
+                        frame.from_idx = frame.from_idx.saturating_add(1);
+                        let (has_sub, child) = handle_removed_entry(
+                            ctx,
+                            fe,
+                            &frame.prefix,
+                            child_depth,
+                            folding,
+                            frame.in_from_loser || frame.from_losers.contains(&fi),
+                            &frame.to_protected,
+                            DiffFrameFinish::PropagateToParent,
+                            plan,
+                        )?;
+                        frame.from_has_submodule |= has_sub;
+                        Some(child)
+                    }
+                    Ordering::Greater => {
+                        let ti = frame.to_idx;
+                        frame.to_idx = frame.to_idx.saturating_add(1);
+                        Some(handle_added_entry(
+                            ctx,
+                            te,
+                            &frame.prefix,
+                            child_depth,
+                            folding,
+                            frame.in_to_loser || frame.to_losers.contains(&ti),
+                            &frame.from_protected,
+                            plan,
+                        )?)
+                    }
+                    Ordering::Equal => {
+                        let fi = frame.from_idx;
+                        let ti = frame.to_idx;
+                        frame.from_idx = frame.from_idx.saturating_add(1);
+                        frame.to_idx = frame.to_idx.saturating_add(1);
+                        Some(handle_matched_entry(
+                            ctx,
+                            fe,
+                            te,
+                            &frame.prefix,
+                            child_depth,
+                            folding,
+                            frame.in_from_loser || frame.from_losers.contains(&fi),
+                            frame.in_to_loser || frame.to_losers.contains(&ti),
+                            &frame.from_protected,
+                            &frame.to_protected,
+                            plan,
+                        )?)
+                    }
+                },
+                (Some(fe), None) => {
+                    let fi = frame.from_idx;
+                    frame.from_idx = frame.from_idx.saturating_add(1);
+                    let (has_sub, child) = handle_removed_entry(
                         ctx,
-                        from_e,
-                        prefix,
+                        fe,
+                        &frame.prefix,
                         child_depth,
                         folding,
-                        in_from_loser || from_losers.contains(&fi),
-                        &to_protected,
+                        frame.in_from_loser || frame.from_losers.contains(&fi),
+                        &frame.to_protected,
+                        DiffFrameFinish::PropagateToParent,
                         plan,
                     )?;
+                    frame.from_has_submodule |= has_sub;
+                    Some(child)
                 }
-                Ordering::Greater => {
-                    to_iter.next();
-                    handle_added_entry(
+                (None, Some(te)) => {
+                    let ti = frame.to_idx;
+                    frame.to_idx = frame.to_idx.saturating_add(1);
+                    Some(handle_added_entry(
                         ctx,
-                        to_e,
-                        prefix,
+                        te,
+                        &frame.prefix,
                         child_depth,
                         folding,
-                        in_to_loser || to_losers.contains(&ti),
-                        &from_protected,
+                        frame.in_to_loser || frame.to_losers.contains(&ti),
+                        &frame.from_protected,
                         plan,
-                    )?;
+                    )?)
                 }
-                Ordering::Equal => {
-                    from_iter.next();
-                    to_iter.next();
-                    handle_matched_entry(
-                        ctx,
-                        from_e,
-                        to_e,
-                        prefix,
-                        child_depth,
-                        folding,
-                        in_from_loser || from_losers.contains(&fi),
-                        in_to_loser || to_losers.contains(&ti),
-                        &from_protected,
-                        &to_protected,
-                        plan,
-                    )?;
-                }
-            },
-            (Some(&(fi, from_e)), None) => {
-                from_iter.next();
-                from_has_submodule |= handle_removed_entry(
-                    ctx,
-                    from_e,
-                    prefix,
-                    child_depth,
-                    folding,
-                    in_from_loser || from_losers.contains(&fi),
-                    &to_protected,
-                    plan,
-                )?;
+                (None, None) => None,
             }
-            (None, Some(&(ti, to_e))) => {
-                to_iter.next();
-                handle_added_entry(
-                    ctx,
-                    to_e,
-                    prefix,
-                    child_depth,
-                    folding,
-                    in_to_loser || to_losers.contains(&ti),
-                    &from_protected,
-                    plan,
-                )?;
+        };
+
+        match next_child {
+            Some(Some(child)) => stack.push(child),
+            Some(None) => {}
+            None => {
+                let Some(finished) = stack.pop() else {
+                    break;
+                };
+                match finished.on_finish {
+                    DiffFrameFinish::Ignore => {}
+                    DiffFrameFinish::PropagateToParent => {
+                        if let Some(parent) = stack.last_mut() {
+                            parent.from_has_submodule |= finished.from_has_submodule;
+                        }
+                    }
+                    DiffFrameFinish::WriteIfNoSubmodule { path, entry } => {
+                        if !finished.from_has_submodule {
+                            plan.writes.push((path, entry));
+                        }
+                    }
+                }
             }
-            (None, None) => break,
         }
     }
-    Ok(from_has_submodule)
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -612,7 +569,7 @@ fn prefetch_diff_walk_children(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn handle_removed_entry(
+fn handle_removed_entry<'a>(
     ctx: &mut PlanCtx<'_>,
     from_e: &TreeEntry,
     prefix: &[u8],
@@ -620,39 +577,41 @@ fn handle_removed_entry(
     folding: NameFolding,
     from_is_loser: bool,
     to_protected: &HashSet<Vec<u8>>,
+    on_finish: DiffFrameFinish,
     plan: &mut DiffPlan,
-) -> Result<bool, CliError> {
+) -> Result<(bool, Option<DiffWalkFrame<'a>>), CliError> {
     if from_e.kind == EntryKind::Submodule {
-        return Ok(true);
+        return Ok((true, None));
     }
     if from_is_loser {
-        return Ok(false);
+        return Ok((false, None));
     }
     if !to_protected.is_empty() && to_protected.contains(&folding.key(&from_e.name)) {
-        return Ok(false);
+        return Ok((false, None));
     }
     let path = join(prefix, &from_e.name);
     if from_e.kind == EntryKind::Directory
         && let Some(from_sub) = ctx.cache.try_load(&from_e.target)?
     {
-        return diff_trees_walk(
+        let child = enter_diff_walk_frame(
             ctx,
-            Some(&from_sub),
+            Some(TreeRef::Owned(from_sub)),
             None,
-            &path,
+            path,
             child_depth,
             folding,
             false,
             true,
-            plan,
-        );
+            on_finish,
+        )?;
+        return Ok((false, child));
     }
     plan.removals.push(path);
-    Ok(false)
+    Ok((false, None))
 }
 
 #[allow(clippy::too_many_arguments)]
-fn handle_added_entry(
+fn handle_added_entry<'a>(
     ctx: &mut PlanCtx<'_>,
     to_e: &TreeEntry,
     prefix: &[u8],
@@ -661,29 +620,29 @@ fn handle_added_entry(
     to_is_loser: bool,
     from_protected: &HashSet<Vec<u8>>,
     plan: &mut DiffPlan,
-) -> Result<(), CliError> {
+) -> Result<Option<DiffWalkFrame<'a>>, CliError> {
     if to_e.kind == EntryKind::Submodule || to_is_loser {
-        return Ok(());
+        return Ok(None);
     }
     if !from_protected.is_empty() && from_protected.contains(&folding.key(&to_e.name)) {
-        return Ok(());
+        return Ok(None);
     }
     let path = join(prefix, &to_e.name);
     if to_e.kind == EntryKind::Directory {
         if let Some(to_sub) = ctx.cache.try_load(&to_e.target)? {
-            diff_trees_walk(
+            return enter_diff_walk_frame(
                 ctx,
                 None,
-                Some(&to_sub),
-                &path,
+                Some(TreeRef::Owned(to_sub)),
+                path,
                 child_depth,
                 folding,
                 true,
                 false,
-                plan,
-            )?;
+                DiffFrameFinish::Ignore,
+            );
         }
-        return Ok(());
+        return Ok(None);
     }
     plan.writes.push((
         path,
@@ -692,11 +651,11 @@ fn handle_added_entry(
             target: to_e.target.clone(),
         },
     ));
-    Ok(())
+    Ok(None)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn handle_matched_entry(
+fn handle_matched_entry<'a>(
     ctx: &mut PlanCtx<'_>,
     from_e: &TreeEntry,
     to_e: &TreeEntry,
@@ -708,14 +667,14 @@ fn handle_matched_entry(
     from_protected: &HashSet<Vec<u8>>,
     to_protected: &HashSet<Vec<u8>>,
     plan: &mut DiffPlan,
-) -> Result<(), CliError> {
+) -> Result<Option<DiffWalkFrame<'a>>, CliError> {
     // Submodule in either tree: leave disk untouched (Requirement 11.2).
     if from_e.kind == EntryKind::Submodule || to_e.kind == EntryKind::Submodule {
-        return Ok(());
+        return Ok(None);
     }
 
     match (from_is_loser, to_is_loser) {
-        (true, true) => return Ok(()),
+        (true, true) => return Ok(None),
         // Promoted from clash loser to winner: materialize `to_e` even if unchanged,
         // unless its folded key collides with a submodule in `from`.
         (true, false) => {
@@ -733,7 +692,7 @@ fn handle_matched_entry(
         // Demoted from winner to clash loser: remove `from_e` so the new winner can take its place,
         // unless its folded key collides with a submodule in `to`.
         (false, true) => {
-            handle_removed_entry(
+            let (_, child) = handle_removed_entry(
                 ctx,
                 from_e,
                 prefix,
@@ -741,15 +700,16 @@ fn handle_matched_entry(
                 folding,
                 false,
                 to_protected,
+                DiffFrameFinish::Ignore,
                 plan,
             )?;
-            return Ok(());
+            return Ok(child);
         }
         (false, false) => {}
     }
 
     if from_e.kind == to_e.kind && from_e.target == to_e.target {
-        return Ok(());
+        return Ok(None);
     }
 
     let path = join(prefix, &to_e.name);
@@ -765,60 +725,52 @@ fn handle_matched_entry(
     };
 
     match (from_sub, to_sub) {
-        (Some(f_sub), Some(t_sub)) => {
-            diff_trees_walk(
-                ctx,
-                Some(&f_sub),
-                Some(&t_sub),
-                &path,
-                child_depth,
-                folding,
-                false,
-                false,
-                plan,
-            )?;
-            Ok(())
-        }
+        (Some(f_sub), Some(t_sub)) => enter_diff_walk_frame(
+            ctx,
+            Some(TreeRef::Owned(f_sub)),
+            Some(TreeRef::Owned(t_sub)),
+            path,
+            child_depth,
+            folding,
+            false,
+            false,
+            DiffFrameFinish::Ignore,
+        ),
         (Some(f_sub), None) => {
             // Directory replaced by non-directory: remove non-submodule leaves
             // of the old directory, and only overwrite `path` if the old
             // directory does not contain a nested submodule checkout.
-            let has_submodule = diff_trees_walk(
+            enter_diff_walk_frame(
                 ctx,
-                Some(&f_sub),
+                Some(TreeRef::Owned(f_sub)),
                 None,
-                &path,
+                path.clone(),
                 child_depth,
                 folding,
                 false,
                 true,
-                plan,
-            )?;
-            if !has_submodule {
-                plan.writes.push((
+                DiffFrameFinish::WriteIfNoSubmodule {
                     path,
-                    Entry {
+                    entry: Entry {
                         kind: to_e.kind,
                         target: to_e.target.clone(),
                     },
-                ));
-            }
-            Ok(())
+                },
+            )
         }
         (None, Some(t_sub)) => {
             plan.removals.push(path.clone());
-            diff_trees_walk(
+            enter_diff_walk_frame(
                 ctx,
                 None,
-                Some(&t_sub),
-                &path,
+                Some(TreeRef::Owned(t_sub)),
+                path,
                 child_depth,
                 folding,
                 true,
                 false,
-                plan,
-            )?;
-            Ok(())
+                DiffFrameFinish::Ignore,
+            )
         }
         (None, None) => {
             plan.writes.push((
@@ -828,7 +780,7 @@ fn handle_matched_entry(
                     target: to_e.target.clone(),
                 },
             ));
-            Ok(())
+            Ok(None)
         }
     }
 }

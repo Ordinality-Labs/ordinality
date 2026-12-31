@@ -98,7 +98,7 @@ class ConfigureWindowsLldLinkActionTest(unittest.TestCase):
                 action_call = (
                     "      - name: Configure lld-link\n"
                     "        id: windows_linker\n"
-                    "        if: needs.windows_build.result != 'success' && needs.windows_pr_core_build.result != 'success'\n"
+                    "        if: needs.windows_build.result != 'success'\n"
                     "        uses: ./actions/configure-windows-lld-link\n"
                     if job_name == "windows_e5"
                     else (

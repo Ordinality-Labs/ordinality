@@ -240,6 +240,9 @@ fn three_way_synthesis_merges_clean_hunk_and_conflicts_overlapping_hunk() {
 fn sample_apply_args(save: bool) -> super::ApplyArgs {
     super::ApplyArgs {
         strip: 1,
+        include: Vec::new(),
+        exclude: Vec::new(),
+        directory: None,
         reverse: false,
         check: false,
         dry_run: false,
@@ -721,3 +724,4 @@ fn diagnoses_hunk_and_delete_line_ending_mismatches_accurately() {
 }
 
 mod folding;
+mod scope;

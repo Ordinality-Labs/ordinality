@@ -14,30 +14,36 @@
 //! 5. Explicit CLI flags
 //!
 //! File formats in Ordinality are early preview drafts.
+use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::path::Path;
 
 use crate::error::CliError;
 use crate::repo::bad;
 
 mod agent;
 mod alias;
+mod conditional;
 mod diff;
 mod fix;
 mod io;
 mod layered;
+#[cfg(test)]
+mod rebase_tests;
 mod template;
 mod template_preset;
-use agent::{
-    merge_additive_deny, DEFAULT_AGENT_ON_SCOPE_VIOLATION_STR, DEFAULT_AGENT_REMOTE_ACTIONS_STR,
-    DEFAULT_AGENT_TTL_STR,
-};
 pub use agent::{
     normalize_scope_pattern, parse_agent_budget_limit, parse_agent_hours, parse_agent_pattern_list,
     validate_agent_name, validate_agent_pref_value, validate_agent_profile_name, AgentDuration,
     AgentProfileField, BlastRadiusBudget, RemoteActionsPolicy, ScopeViolationAction,
     AGENT_FINALIZATION_RESERVE_ENV, AGENT_MAX_BYTES_VAR, AGENT_MAX_FILES_VAR, AGENT_MAX_LINES_VAR,
     AGENT_MIN_DURATION_ENV, DEFAULT_AGENT_HOURS_STR, DEFAULT_AGENT_NAME, DEFAULT_AGENT_SCOPE,
+};
+use agent::{
+    DEFAULT_AGENT_ON_SCOPE_VIOLATION_STR, DEFAULT_AGENT_REMOTE_ACTIONS_STR, DEFAULT_AGENT_TTL_STR,
+};
+pub use conditional::{
+    expand_tilde_path, path_prefix_matches, remote_pattern_matches, ConditionalBlock,
+    ScopeCondition,
 };
 pub use diff::{
     parse_diff_context, parse_diff_layout, parse_diff_side_by_side_overflow, parse_diff_syntax,
@@ -51,7 +57,8 @@ use diff::{
 use fix::validate_fix_tool_name;
 pub use fix::{validate_fix_pref_value, FixToolConfig, FixToolField};
 pub use io::{
-    global_preferences_path, local_preferences_path, read_preferences_if_exists, write_preferences,
+    global_preferences_path, local_preferences_path, read_local_preferences_if_exists,
+    read_preferences_if_exists, write_preferences,
 };
 pub use template::{
     LogPlaceholder, LogTemplate, TemplateExpr, TemplateSegment, TemplateStyle,
@@ -172,29 +179,49 @@ const RESERVED_REVSET_NAMES: &[&str] = &[
 ];
 
 /// Source scope of an effective configuration or preference value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PrefScope {
     /// Built-in default value.
     Default,
-    /// User-global preferences file.
+    /// User-global preferences file (top-level).
     Global,
+    /// Matching conditional block in the user-global preferences file.
+    Conditional(ScopeCondition),
     /// Repository-local preferences file.
     Local,
     /// Repository storage configuration file (`.ord/config`).
     Repo,
-    /// Combined additively across user-global and repository-local preferences.
+    /// Combined additively across global, conditional, and/or local preferences.
     Merged,
 }
 
 impl PrefScope {
     /// Stable string label for JSON and display output.
-    pub fn as_str(self) -> &'static str {
+    pub fn as_str(&self) -> &'static str {
         match self {
             Self::Default => "default",
             Self::Global => "global",
+            Self::Conditional(_) => "conditional",
             Self::Local => "local",
             Self::Repo => "repo",
             Self::Merged => "merged",
+        }
+    }
+
+    /// Detailed human-readable provenance label, including the condition for
+    /// conditional scopes (e.g. `when.path "~/work/"`).
+    pub fn label(&self) -> Cow<'static, str> {
+        match self {
+            Self::Conditional(cond) => Cow::Owned(cond.label()),
+            other => Cow::Borrowed(other.as_str()),
+        }
+    }
+
+    /// Returns the matching [`ScopeCondition`] when this is [`Self::Conditional`].
+    pub fn condition(&self) -> Option<&ScopeCondition> {
+        match self {
+            Self::Conditional(cond) => Some(cond),
+            _ => None,
         }
     }
 }
@@ -210,6 +237,8 @@ pub enum PrefKey {
     UserName,
     /// Preferred author email address (`user.email`).
     UserEmail,
+    /// Per-scope device signing key store directory (`key.dir`).
+    KeyDir,
     /// Default terminal color mode (`ui.color`: `auto`, `always`, or `never`).
     UiColor,
     /// Default pager mode or command (`ui.pager`: `auto`, `never`, or command).
@@ -234,6 +263,8 @@ pub enum PrefKey {
     MergeToolCmd,
     /// Whether automatic replay of cached conflict resolutions is enabled (`merge.reuse_resolutions`).
     MergeReuseResolutions,
+    /// Whether interactive rebase automatically reorders `fixup!`/`squash!` commits (`rebase.auto_squash`).
+    RebaseAutoSquash,
     /// Opt-in automatic `git lfs pull` after `ord switch` and `ord pull` (`git.auto_sync_lfs`).
     GitAutoSyncLfs,
     /// Opt-in automatic `git submodule update --init --recursive` after `ord switch` and `ord pull` (`git.auto_sync_submodules`).
@@ -330,6 +361,7 @@ impl PrefKey {
         ),
         ("user.name", "preference: author display name"),
         ("user.email", "preference: author email address"),
+        ("key.dir", "preference: device signing key store directory"),
         ("ui.color", "preference: default terminal color mode"),
         ("ui.pager", "preference: default pager mode or command"),
         ("ui.time", "preference: default timestamp display mode"),
@@ -356,6 +388,10 @@ impl PrefKey {
         (
             "merge.reuse_resolutions",
             "preference: automatically reuse cached conflict resolutions",
+        ),
+        (
+            "rebase.auto_squash",
+            "preference: automatically reorder fixup!/squash! commits in interactive rebase",
         ),
         (
             "git.auto_sync_lfs",
@@ -439,6 +475,7 @@ impl PrefKey {
             "commit.template" => Ok(Self::CommitTemplate),
             "user.name" => Ok(Self::UserName),
             "user.email" => Ok(Self::UserEmail),
+            "key.dir" => Ok(Self::KeyDir),
             "ui.color" => Ok(Self::UiColor),
             "ui.pager" => Ok(Self::UiPager),
             "ui.time" => Ok(Self::UiTime),
@@ -451,6 +488,7 @@ impl PrefKey {
             "merge.tool" => Ok(Self::MergeTool),
             "merge.tool_cmd" => Ok(Self::MergeToolCmd),
             "merge.reuse_resolutions" => Ok(Self::MergeReuseResolutions),
+            "rebase.auto_squash" => Ok(Self::RebaseAutoSquash),
             "git.auto_sync_lfs" => Ok(Self::GitAutoSyncLfs),
             "git.auto_sync_submodules" => Ok(Self::GitAutoSyncSubmodules),
             "log.default_revset" => Ok(Self::LogDefaultRevset),
@@ -519,6 +557,7 @@ impl PrefKey {
             Self::CommitTemplate => "commit.template".to_owned(),
             Self::UserName => "user.name".to_owned(),
             Self::UserEmail => "user.email".to_owned(),
+            Self::KeyDir => "key.dir".to_owned(),
             Self::UiColor => "ui.color".to_owned(),
             Self::UiPager => "ui.pager".to_owned(),
             Self::UiTime => "ui.time".to_owned(),
@@ -531,6 +570,7 @@ impl PrefKey {
             Self::MergeTool => "merge.tool".to_owned(),
             Self::MergeToolCmd => "merge.tool_cmd".to_owned(),
             Self::MergeReuseResolutions => "merge.reuse_resolutions".to_owned(),
+            Self::RebaseAutoSquash => "rebase.auto_squash".to_owned(),
             Self::GitAutoSyncLfs => "git.auto_sync_lfs".to_owned(),
             Self::GitAutoSyncSubmodules => "git.auto_sync_submodules".to_owned(),
             Self::LogDefaultRevset => "log.default_revset".to_owned(),
@@ -573,7 +613,9 @@ impl PrefKey {
             Self::DiffSideBySideOverflow => Some(DEFAULT_DIFF_SIDE_BY_SIDE_OVERFLOW_STR),
             Self::DiffSyntax => Some(DEFAULT_DIFF_SYNTAX_STR),
             Self::MergeReuseResolutions => Some(DEFAULT_MERGE_REUSE_RESOLUTIONS_STR),
-            Self::GitAutoSyncLfs | Self::GitAutoSyncSubmodules => Some("false"),
+            Self::RebaseAutoSquash | Self::GitAutoSyncLfs | Self::GitAutoSyncSubmodules => {
+                Some("false")
+            }
             Self::LogDefaultRevset => Some(DEFAULT_LOG_REVSET),
             Self::AgentDefaultName => Some(DEFAULT_AGENT_NAME),
             Self::AgentDefaultHours => Some(DEFAULT_AGENT_HOURS_STR),
@@ -668,6 +710,7 @@ pub fn validate_raw_value(key: &str, value: &str) -> Result<(), CliError> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Preferences {
     entries: BTreeMap<PrefKey, String>,
+    conditionals: Vec<ConditionalBlock>,
 }
 
 impl Preferences {
@@ -675,20 +718,22 @@ impl Preferences {
     pub fn new() -> Self {
         Self {
             entries: BTreeMap::new(),
+            conditionals: Vec::new(),
         }
     }
 
-    /// Whether no preference entries are set.
+    /// Whether no top-level or conditional preference entries are set.
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.entries.is_empty() && self.conditionals.is_empty()
     }
 
-    /// Looks up `key` in this single layer.
+    /// Looks up `key` in the top-level layer.
     pub fn get(&self, key: &PrefKey) -> Option<&str> {
         self.entries.get(key).map(String::as_str)
     }
 
-    /// Inserts or updates `key` with `value` after raw and domain validation.
+    /// Inserts or updates `key` with `value` in the top-level layer after raw
+    /// and domain validation.
     pub fn set(&mut self, key: PrefKey, value: String) -> Result<(), CliError> {
         let key_str = key.as_key_string();
         validate_raw_value(&key_str, &value)?;
@@ -698,33 +743,22 @@ impl Preferences {
         Ok(())
     }
 
-    /// Removes `key`, returning its previous value if present.
+    /// Removes `key` from the top-level layer, returning its previous value if present.
     pub fn unset(&mut self, key: &PrefKey) -> Option<String> {
         self.entries.remove(key)
     }
 
-    /// Iterates over all entries in deterministic sorted order.
+    /// Iterates over all top-level entries in deterministic sorted order.
     pub fn iter(&self) -> impl Iterator<Item = (&PrefKey, &str)> {
         self.entries.iter().map(|(k, v)| (k, v.as_str()))
     }
 
-    /// Renders all entries in deterministic sorted `key = value\n` format.
-    pub fn render(&self) -> String {
-        let mut out = String::new();
-        for (key, value) in &self.entries {
-            out.push_str(&key.as_key_string());
-            out.push_str(" = ");
-            out.push_str(value);
-            out.push('\n');
-        }
-        out
+    /// Conditional `[when.*]` blocks in file order.
+    pub fn conditionals(&self) -> &[ConditionalBlock] {
+        &self.conditionals
     }
 
     /// Strictly parses UTF-8 preference file bytes without panicking.
-    ///
-    /// Accepts empty files, blank lines, `#` comment lines, and `key = value`
-    /// lines. Rejects invalid UTF-8, malformed lines, duplicate keys, unknown
-    /// keys, shadowed built-ins, and control bytes (`\0`, `\r`, `\n`).
     pub fn parse(bytes: &[u8]) -> Result<Self, CliError> {
         let Ok(text) = std::str::from_utf8(bytes) else {
             return Err(bad("preferences", "not UTF-8"));
@@ -734,10 +768,16 @@ impl Preferences {
         }
         let body = text.strip_suffix('\n').unwrap_or(text);
         let mut entries = BTreeMap::new();
+        let mut conditionals: Vec<ConditionalBlock> = Vec::new();
         for raw_line in body.split('\n') {
             let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
             let trimmed = line.trim();
             if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            if trimmed.starts_with('[') {
+                let condition = ScopeCondition::parse_header(trimmed)?;
+                conditionals.push(ConditionalBlock::new(condition));
                 continue;
             }
             let Some((raw_key, value)) = line.split_once(" = ") else {
@@ -750,88 +790,27 @@ impl Preferences {
             validate_raw_value(raw_key, value)?;
             validate_agent_pref_value(&key, value)?;
             validate_fix_pref_value(&key, value)?;
-            if entries.insert(key, value.to_owned()).is_some() {
+            if let Some(active) = conditionals.last_mut() {
+                if active.insert_parsed(key, value.to_owned()).is_some() {
+                    return Err(bad(raw_key, "duplicate key"));
+                }
+            } else if entries.insert(key, value.to_owned()).is_some() {
                 return Err(bad(raw_key, "duplicate key"));
             }
         }
-        Ok(Self { entries })
+        Ok(Self {
+            entries,
+            conditionals,
+        })
     }
 }
 
-/// Merged view of user-global and repository-local preferences.
+/// Merged view of user-global, matching conditional, and repository-local preferences.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LayeredPreferences {
-    global: Preferences,
-    local: Preferences,
-}
-
-impl LayeredPreferences {
-    /// Builds a layered view from preloaded global and local preferences.
-    pub fn from_layers(global: Preferences, local: Preferences) -> Self {
-        Self { global, local }
-    }
-
-    /// Loads global preferences and, if `repo_dir` is `Some`, repository-local
-    /// preferences from `<repo_dir>/preferences`. Missing files load as empty.
-    pub fn load(repo_dir: Option<&Path>) -> Result<Self, CliError> {
-        let global = match global_preferences_path() {
-            Ok(path) => read_preferences_if_exists(&path)?,
-            Err(_) => Preferences::new(),
-        };
-        let local = match repo_dir {
-            Some(dir) => read_preferences_if_exists(&local_preferences_path(dir))?,
-            None => Preferences::new(),
-        };
-        Ok(Self { global, local })
-    }
-
-    /// The user-global layer.
-    pub fn global(&self) -> &Preferences {
-        &self.global
-    }
-
-    /// The repository-local layer.
-    pub fn local(&self) -> &Preferences {
-        &self.local
-    }
-
-    /// Resolves `key` with precedence: Local > Global > Built-in Default.
-    ///
-    /// Additive deny-path keys (`agent.deny_paths` and
-    /// `agent.profile.<name>.deny_paths`) merge global and local values
-    /// additively with [`PrefScope::Merged`] when both layers define the key.
-    pub fn effective_get(&self, key: &PrefKey) -> Option<(String, PrefScope)> {
-        if key.is_additive_deny() {
-            return match (self.global.get(key), self.local.get(key)) {
-                (Some(global), Some(local)) => {
-                    Some((merge_additive_deny(key, global, local), PrefScope::Merged))
-                }
-                (None, Some(local)) => Some((local.to_owned(), PrefScope::Local)),
-                (Some(global), None) => Some((global.to_owned(), PrefScope::Global)),
-                (None, None) => None,
-            };
-        }
-        if let Some(value) = self.local.get(key) {
-            return Some((value.to_owned(), PrefScope::Local));
-        }
-        if let Some(value) = self.global.get(key) {
-            return Some((value.to_owned(), PrefScope::Global));
-        }
-        key.builtin_default()
-            .map(|default| (default.to_owned(), PrefScope::Default))
-    }
-
-    /// Resolves `key` from explicit layers only (Local > Global), ignoring
-    /// built-in defaults.
-    pub fn configured_get(&self, key: &PrefKey) -> Option<(&str, PrefScope)> {
-        if let Some(value) = self.local.get(key) {
-            return Some((value, PrefScope::Local));
-        }
-        if let Some(value) = self.global.get(key) {
-            return Some((value, PrefScope::Global));
-        }
-        None
-    }
+    pub(super) global: Preferences,
+    pub(super) matching_conditionals: Vec<ConditionalBlock>,
+    pub(super) local: Preferences,
 }
 
 /// Splits a command alias value into `ord` argument tokens without invoking a
@@ -855,6 +834,8 @@ pub fn expand_command_alias(
     alias::expand_command_alias_impl(name, aliases)
 }
 
+#[cfg(test)]
+mod conditional_tests;
 #[cfg(test)]
 mod diff_tests;
 #[cfg(test)]

@@ -181,13 +181,21 @@ fn windows_settled_prepass_and_step4_reuse_and_fallbacks() {
     assert_eq!(c1.settled_prepass_hits, 2, "settled hits: {c1:?}");
     assert_eq!(c1.recheck_hits, 2, "step 4 reuse hits: {c1:?}");
     assert_eq!(c1.file_reads, 0, "zero full-file reads: {c1:?}");
+    assert_eq!(
+        c1.windows_inspect_read_opens, 2,
+        "one open per file: {c1:?}"
+    );
+    assert_eq!(
+        c1.windows_inspect_metadata_opens, 0,
+        "no fallback opens: {c1:?}"
+    );
     assert_eq!(read(&f, "a.txt").unwrap(), b"alpha-v2");
     assert_eq!(read(&f, "b.txt").unwrap(), b"bravo-v2");
 
     // Part 1b: A settled file held open without FILE_SHARE_READ must still hit
-    // settled prepass via metadata-only `access_mode(0)` with zero file reads,
-    // without attempting `open_regular_file_read_nofollow`. Once modified on
-    // disk, it must miss settled prepass and fall back to reading bytes.
+    // settled prepass via the metadata-only `access_mode(0)` fallback with zero
+    // file reads. Once modified on disk, it must miss settled prepass and read
+    // bytes from the single `open_regular_file_read_nofollow` handle.
     {
         use std::os::windows::fs::OpenOptionsExt;
 
@@ -242,10 +250,12 @@ fn windows_settled_prepass_and_step4_reuse_and_fallbacks() {
             c_locked.file_reads, 0,
             "settled file without FILE_SHARE_READ must perform zero file reads: {c_locked:?}"
         );
+        assert_eq!(c_locked.windows_inspect_read_opens, 1, "{c_locked:?}");
+        assert_eq!(c_locked.windows_inspect_metadata_opens, 1, "{c_locked:?}");
         drop(locked_handle);
 
         // Modifying the settled file on disk must miss settled prepass and fall
-        // back to reading bytes.
+        // back to reading bytes in a single open.
         fs::write(&locked_path, b"lockd-06-changed").unwrap();
         checkout_probe::reset();
         let changed_disk = ctx.inspect(b"locked_settled.txt", true).unwrap();
@@ -267,6 +277,14 @@ fn windows_settled_prepass_and_step4_reuse_and_fallbacks() {
         assert_eq!(
             c_changed.file_reads, 1,
             "changed settled file must fall back to reading bytes: {c_changed:?}"
+        );
+        assert_eq!(
+            c_changed.windows_inspect_read_opens, 1,
+            "modified settled file must open once in Step 3: {c_changed:?}"
+        );
+        assert_eq!(
+            c_changed.windows_inspect_metadata_opens, 0,
+            "modified settled file must not perform a second metadata open: {c_changed:?}"
         );
     }
 
@@ -585,7 +603,9 @@ fn windows_single_open_inspection_handles_unreadable_file_fallback() {
     )
     .unwrap();
 
+    checkout_probe::reset();
     let tracked_disk = ctx.inspect(b"locked.txt", true).unwrap();
+    let c_tracked = checkout_probe::counts();
     assert!(
         matches!(
             tracked_disk,
@@ -596,11 +616,28 @@ fn windows_single_open_inspection_handles_unreadable_file_fallback() {
         ),
         "unreadable tracked file must fall back to recorded_content_in: {tracked_disk:?}"
     );
+    assert_eq!(c_tracked.windows_inspect_read_opens, 1, "{c_tracked:?}");
+    assert_eq!(c_tracked.windows_inspect_metadata_opens, 0, "{c_tracked:?}");
+    assert_eq!(
+        c_tracked.file_reads, 0,
+        "unreadable non-settled file must not fall back to content_with_store/File::open: {c_tracked:?}"
+    );
 
+    checkout_probe::reset();
     let untracked_disk = ctx.inspect(b"untracked_locked.txt", true).unwrap();
+    let c_untracked = checkout_probe::counts();
     assert!(
         matches!(untracked_disk, Disk::File { content: None, .. }),
         "unreadable untracked file must report content: None: {untracked_disk:?}"
+    );
+    assert_eq!(c_untracked.windows_inspect_read_opens, 1, "{c_untracked:?}");
+    assert_eq!(
+        c_untracked.windows_inspect_metadata_opens, 0,
+        "{c_untracked:?}"
+    );
+    assert_eq!(
+        c_untracked.file_reads, 0,
+        "unreadable untracked file must not fall back to content_with_store/File::open: {c_untracked:?}"
     );
 
     drop(untracked_handle);

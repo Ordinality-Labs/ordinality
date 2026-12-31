@@ -179,7 +179,9 @@ pub enum RequestKind {
     },
     // Modal dry-run previews
     RestoreDryRun {
-        path: String,
+        path: Option<String>,
+        hunks: Vec<String>,
+        expected_tree: Option<String>,
     },
     ResolveMarkResolvedDryRun {
         path: String,
@@ -202,6 +204,8 @@ pub enum RequestKind {
     SquashDryRun {
         source: String,
         into: String,
+        hunks: Vec<String>,
+        expected_tree: Option<String>,
     },
     RebaseDryRun {
         revision: String,
@@ -253,7 +257,9 @@ pub enum RequestKind {
         discard: bool,
     },
     Restore {
-        path: String,
+        path: Option<String>,
+        hunks: Vec<String>,
+        expected_tree: Option<String>,
     },
     ResolveTake {
         path: String,
@@ -266,6 +272,8 @@ pub enum RequestKind {
     Squash {
         source: String,
         into: String,
+        hunks: Vec<String>,
+        expected_tree: Option<String>,
     },
     Rebase {
         revision: String,
@@ -406,7 +414,9 @@ pub enum WorkerPayload {
         result: Result<StashListData, ClientError>,
     },
     RestoreDryRun {
-        path: String,
+        path: Option<String>,
+        hunks: Vec<String>,
+        expected_tree: Option<String>,
         result: Result<RestoreData, ClientError>,
     },
     ResolveMarkResolvedDryRun {
@@ -434,6 +444,8 @@ pub enum WorkerPayload {
     SquashDryRun {
         source: String,
         into: String,
+        hunks: Vec<String>,
+        expected_tree: Option<String>,
         result: Result<SquashData, ClientError>,
     },
     RebaseDryRun {
@@ -483,7 +495,7 @@ pub enum WorkerPayload {
         result: Result<SwitchData, ClientError>,
     },
     Restore {
-        path: String,
+        label: String,
         result: Result<RestoreData, ClientError>,
     },
     ResolveTake {

@@ -33,10 +33,13 @@ use self::path_helpers::{
 
 #[doc(hidden)]
 pub use self::cache_codec::{parse_cache, read_cache, render_cache, write_cache};
-use self::warm_cache::{cache_key_matches, validate_warm_cache};
+use self::warm_cache::{cache_key_matches, validate_warm_cache, WarmCacheLookup};
 pub(crate) use self::warm_cache::{
-    read_cached_config_after_dot_git_check, read_cached_config_when_git_unavailable,
+    cached_version, read_cache_valid_after_dot_git_check, read_cached_config_after_dot_git_check,
+    read_cached_config_when_git_unavailable, CacheWritePolicy,
 };
+#[doc(hidden)]
+pub use self::warm_cache::{read_cache_valid, read_cache_valid_at};
 
 /// The `core.autocrlf` setting.
 #[derive(Debug, Clone, Copy)]
@@ -197,44 +200,70 @@ pub fn read_uncached_count() -> usize {
 pub fn find_and_read(repo: &Repo) -> Result<FoundGitConfig, CliError> {
     #[cfg(debug_assertions)]
     FIND_AND_READ_CALLS.with(|count| count.set(count.get().saturating_add(1)));
-    find_and_read_inner(repo, true)
+    find_and_read_inner(repo, CacheWritePolicy::Required)
+}
+
+/// Like [`find_and_read`], for routine read-only inspection paths: reuses a
+/// valid `config-cache` and, on cache miss, best-effort refreshes the
+/// rebuildable `.ord/git/config-cache` atomically when `.ord/` is writable,
+/// ignoring any cache write errors.
+pub fn find_and_read_best_effort(repo: &Repo) -> Result<FoundGitConfig, CliError> {
+    find_and_read_inner(repo, CacheWritePolicy::BestEffort)
 }
 
 /// Like [`find_and_read`], but strictly read-only: reuses a valid `config-cache`
 /// without writing to `.ord/` on cache miss.
 pub fn find_and_read_read_only(repo: &Repo) -> Result<FoundGitConfig, CliError> {
-    find_and_read_inner(repo, false)
+    find_and_read_inner(repo, CacheWritePolicy::Never)
 }
 
 pub(super) fn config_cache_path(repo: &Repo) -> PathBuf {
     repo.workspace_dir().join("git").join("config-cache")
 }
 
-fn find_and_read_inner(repo: &Repo, write_cache_on_miss: bool) -> Result<FoundGitConfig, CliError> {
+fn find_and_read_inner(
+    repo: &Repo,
+    write_policy: CacheWritePolicy,
+) -> Result<FoundGitConfig, CliError> {
     let Ok(root) = std::path::absolute(repo.root()) else {
         return Ok(FoundGitConfig::Unavailable(Unavailable(
             "repository root unavailable",
         )));
     };
     let cache_path = config_cache_path(repo);
-    if let Some((git, config)) = validate_warm_cache(&root, &cache_path, true, None)? {
-        return Ok(FoundGitConfig::Ready(git, Box::new(config)));
-    }
-    let Some(exe) = super::binary::selected_executable() else {
-        return Ok(FoundGitConfig::Unavailable(Unavailable("git not found")));
+    let cached_binary = match validate_warm_cache(&root, &cache_path, true, None)? {
+        WarmCacheLookup::Hit(git, config) => {
+            return Ok(FoundGitConfig::Ready(git, config));
+        }
+        WarmCacheLookup::BinaryOnly { binary, version } => Some((binary, version)),
+        WarmCacheLookup::Miss => None,
     };
-    let binary = if write_cache_on_miss {
-        Some(stat_key(&exe).map_err(|e| CliError::io(exe.as_path(), e))?)
+    let (git, binary) = if let Some((binary, version)) = cached_binary
+        && let Some(git) = Git::from_cached_version(root.clone(), binary.path.clone(), version)
+    {
+        super::binary::cache_selected_executable(binary.path.clone());
+        (git, Some(binary))
     } else {
-        stat_key(&exe).ok()
-    };
-    let git = match Git::find_without_config_cache(root, exe) {
-        Ok(git) => git,
-        Err(unavailable) => return Ok(FoundGitConfig::Unavailable(unavailable)),
+        let Some(exe) = super::binary::selected_executable() else {
+            return Ok(FoundGitConfig::Unavailable(Unavailable("git not found")));
+        };
+        let binary = match write_policy {
+            CacheWritePolicy::Required => {
+                Some(stat_key(&exe).map_err(|e| CliError::io(exe.as_path(), e))?)
+            }
+            CacheWritePolicy::BestEffort | CacheWritePolicy::Never => stat_key(&exe).ok(),
+        };
+        let git = match Git::find_without_config_cache(root, exe) {
+            Ok(git) => git,
+            Err(unavailable) => return Ok(FoundGitConfig::Unavailable(unavailable)),
+        };
+        (git, binary)
     };
     super::colocate::validate_git_dir(git.git_dir())?;
-    let config = match binary {
-        Some(binary) if write_cache_on_miss => read_fresh(&git, repo, &cache_path, binary, true)?,
+    let config = match (write_policy, binary) {
+        (CacheWritePolicy::Required | CacheWritePolicy::BestEffort, Some(binary)) => {
+            read_fresh(&git, repo, &cache_path, binary, true, write_policy)?
+        }
         _ => read_uncached_for(&git, Some(repo))?,
     };
     Ok(FoundGitConfig::Ready(git, Box::new(config)))
@@ -242,48 +271,69 @@ fn find_and_read_inner(repo: &Repo, write_cache_on_miss: bool) -> Result<FoundGi
 
 /// Reads the effective Git configuration for the repository.
 pub fn read(git: &Git, repo: &Repo) -> Result<GitConfig, CliError> {
-    read_with_discovery(git, repo, true, true)
+    read_with_discovery(git, repo, true, CacheWritePolicy::Required)
 }
 
 /// Reads the effective Git configuration immediately after `ord` created a
 /// fresh local `.git` directory with `git init`, skipping the redundant
 /// `git rev-parse --absolute-git-dir` ownership discovery probe.
 pub(crate) fn read_after_init(git: &Git, repo: &Repo) -> Result<GitConfig, CliError> {
-    read_with_discovery(git, repo, false, true)
+    read_with_discovery(git, repo, false, CacheWritePolicy::Required)
 }
 
 pub(crate) fn read_with_discovery(
     git: &Git,
     repo: &Repo,
     check_discovery: bool,
-    write_cache_on_miss: bool,
+    write_policy: CacheWritePolicy,
 ) -> Result<GitConfig, CliError> {
     super::colocate::validate_git_dir(git.git_dir())?;
     let cache_path = config_cache_path(repo);
-    let binary = stat_key(git.exe()).map_err(|e| CliError::io(git.exe(), e))?;
-    if let Some(cache) = read_cache(&cache_path)
+    let binary = match write_policy {
+        CacheWritePolicy::Required => {
+            Some(stat_key(git.exe()).map_err(|e| CliError::io(git.exe(), e))?)
+        }
+        CacheWritePolicy::BestEffort | CacheWritePolicy::Never => stat_key(git.exe()).ok(),
+    };
+    if let Some(binary) = &binary
+        && let Some(cache) = read_cache(&cache_path)
         && cache.version == git.version()
-        && cache_key_matches(&cache, &binary, git.git_dir())
+        && cache_key_matches(&cache, binary, git.git_dir())
     {
         super::colocate::validate_supported_layout(&cache.config)?;
         return Ok(cache.config);
     }
-    if !write_cache_on_miss {
-        return read_uncached_for(git, Some(repo));
+    match (write_policy, binary) {
+        (CacheWritePolicy::Required | CacheWritePolicy::BestEffort, Some(binary)) => read_fresh(
+            git,
+            repo,
+            &cache_path,
+            binary,
+            check_discovery,
+            write_policy,
+        ),
+        _ => read_uncached_for(git, Some(repo)),
     }
-    read_fresh(git, repo, &cache_path, binary, check_discovery)
 }
 
-/// Reads Git configuration directly from `git` and updates `config-cache`.
+/// Reads Git configuration directly from `git` and updates `config-cache`
+/// according to `write_policy`.
 fn read_fresh(
     git: &Git,
     repo: &Repo,
     cache_path: &Path,
     binary: FileKey,
     check_discovery: bool,
+    write_policy: CacheWritePolicy,
 ) -> Result<GitConfig, CliError> {
     let probed = probe_uncached_with_binary(git, Some(repo), repo.root(), binary, check_discovery)?;
-    write_cache(cache_path, &probed.cache)?;
+    match write_policy {
+        CacheWritePolicy::Required => write_cache(cache_path, &probed.cache)?,
+        CacheWritePolicy::BestEffort => {
+            let _ = write_cache(cache_path, &probed.cache);
+        }
+        CacheWritePolicy::Never => {}
+    }
     Ok(probed.cache.config)
 }
 
@@ -327,11 +377,11 @@ fn probe_uncached_with_binary(
     binary: FileKey,
     check_discovery: bool,
 ) -> Result<ProbedConfig, CliError> {
-    // Refuse non-regular or oversized `.git/config` before invoking Git, which
-    // would otherwise block indefinitely on a FIFO or read unbounded config.
+    #[cfg(debug_assertions)]
+    READ_UNCACHED_CALLS.with(|count| count.set(count.get().saturating_add(1)));
+    // Refuse non-regular/oversized `.git/config` before invoking Git.
     check_repo_config_regular(git.common_dir(), require_repo_config(git, repo, root))?;
-    // A fresh reading first lets Git discover the repository itself, so its
-    // ownership check can refuse a repository owned by someone else.
+    // Let Git discover the repository first so its ownership check runs.
     if check_discovery {
         git.check_discovery()?;
     }
@@ -384,59 +434,6 @@ fn probe_uncached_with_binary(
 pub(crate) fn write_probed_cache(repo: &Repo, probed: &ProbedConfig) -> Result<(), CliError> {
     let cache_path = config_cache_path(repo);
     write_cache(&cache_path, &probed.cache)
-}
-
-/// The version in a valid configuration cache for `root` and `exe`, without
-/// starting Git. This is the cache lookup half of Requirement 3.6: the binary
-/// and every configuration file or candidate must still have the recorded
-/// path, size and modification time, and the environment that selects those
-/// files must be unchanged.
-pub(crate) fn cached_version(root: &Path, exe: &Path) -> Option<(u32, u32, u32)> {
-    let cache_path = root.join(".ord").join("git").join("config-cache");
-    let cache = read_cache(&cache_path)?;
-    let binary = stat_key(exe).ok()?;
-    let (git_dir, _) = super::binary::resolve_git_and_common_dir(root);
-    cache_key_matches(&cache, &binary, &git_dir).then_some(cache.version)
-}
-
-/// Reads a still-valid cached Git handle and configuration without starting
-/// Git or scanning `$PATH`. The cache ties its version and executable path to
-/// the recorded executable-selection environment and binary file key, so an
-/// unchanged environment, binary, and configuration inputs validate both the
-/// binary and its configuration in one pass. Returns `Ok(None)` when anything
-/// does not match; the caller can then fall back to [`find_and_read`] or
-/// [`read`]. Fails closed if `.git` is invalid or the cached configuration
-/// describes an unsupported layout.
-#[doc(hidden)]
-pub fn read_cache_valid(repo: &Repo) -> Result<Option<(Git, GitConfig)>, CliError> {
-    let dirs = super::colocate::resolve_git_dirs(repo.root())?;
-    read_cache_valid_after_dot_git_check(repo, &dirs)
-}
-
-/// Like [`read_cache_valid`], but validates `.ord/git/config-cache` directly
-/// from `repo_root` without requiring an open [`Repo`] handle. Strictly
-/// read-only: never writes or mutates `.ord/git/config-cache`.
-#[doc(hidden)]
-pub fn read_cache_valid_at(repo_root: &Path) -> Result<Option<(Git, GitConfig)>, CliError> {
-    let dirs = super::colocate::resolve_git_dirs(repo_root)?;
-    let Ok(root) = std::path::absolute(repo_root) else {
-        return Ok(None);
-    };
-    let cache_path = root.join(".ord").join("git").join("config-cache");
-    validate_warm_cache(&root, &cache_path, false, Some(&dirs))
-}
-
-/// Like [`read_cache_valid`], for callers that already validated `.git` via
-/// [`crate::BridgeContext`].
-pub(crate) fn read_cache_valid_after_dot_git_check(
-    repo: &Repo,
-    dirs: &super::colocate::ResolvedGitDirs,
-) -> Result<Option<(Git, GitConfig)>, CliError> {
-    let Ok(root) = std::path::absolute(repo.root()) else {
-        return Ok(None);
-    };
-    let cache_path = config_cache_path(repo);
-    validate_warm_cache(&root, &cache_path, false, Some(dirs))
 }
 
 /// Reads the effective Git configuration without a Repository or its cache,

@@ -6,6 +6,7 @@
 //! either a bounded `ordinality.cli.v1` JSON packet or a concise human summary.
 
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 
 use clap::{Args, ValueEnum};
 
@@ -14,6 +15,7 @@ use crate::error::CliError;
 use crate::repo::LockMode;
 
 mod budget;
+mod budget_write;
 mod collect;
 mod collect_sections;
 mod render;
@@ -83,6 +85,9 @@ pub struct ContextArgs {
     /// Resolve agent guardrails with this named profile active.
     #[arg(long = "profile", value_name = "NAME")]
     pub(crate) profile: Option<String>,
+    /// Limit status and diffstat output to these file or directory paths (repeatable).
+    #[arg(long = "path", value_name = "PATH")]
+    pub(crate) paths: Vec<PathBuf>,
 }
 
 impl Default for ContextArgs {
@@ -92,6 +97,7 @@ impl Default for ContextArgs {
             log_limit: DEFAULT_LOG_LIMIT,
             sections: Vec::new(),
             profile: None,
+            paths: Vec::new(),
         }
     }
 }

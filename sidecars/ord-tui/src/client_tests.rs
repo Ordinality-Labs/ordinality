@@ -106,12 +106,23 @@ fn builds_branch_and_switch_args_with_option_terminator() {
 #[test]
 fn builds_restore_resolve_squash_rebase_undo_redo_args() {
     assert_eq!(
-        build_restore_args(Some("src/lib.rs"), None, true),
+        build_restore_args(Some("src/lib.rs"), None, &[], None, true),
         vec!["restore", "--dry-run", "--", "src/lib.rs"]
     );
     assert_eq!(
-        build_restore_args(Some("--dash.txt"), Some("@-"), false),
+        build_restore_args(Some("--dash.txt"), Some("@-"), &[], None, false),
         vec!["restore", "--from", "@-", "--", "--dash.txt"]
+    );
+    assert_eq!(
+        build_restore_args(None, None, &["a.txt:1,3".to_owned()], Some("tree123"), true),
+        vec![
+            "restore",
+            "--hunk",
+            "a.txt:1,3",
+            "--expected-tree",
+            "tree123",
+            "--dry-run"
+        ]
     );
     assert_eq!(
         build_resolve_show_args("conflict.txt"),
@@ -161,7 +172,15 @@ fn builds_restore_resolve_squash_rebase_undo_redo_args() {
         ]
     );
     assert_eq!(
-        build_squash_args(Some("rev1"), Some("@-"), None, Some("combined"), true),
+        build_squash_args(
+            Some("rev1"),
+            Some("@-"),
+            None,
+            Some("combined"),
+            &[],
+            None,
+            true
+        ),
         vec![
             "squash",
             "--from",
@@ -174,8 +193,24 @@ fn builds_restore_resolve_squash_rebase_undo_redo_args() {
         ]
     );
     assert_eq!(
-        build_squash_args(None, None, Some("rev1"), None, false),
-        vec!["squash", "-r", "rev1"]
+        build_squash_args(
+            None,
+            None,
+            Some("rev1"),
+            None,
+            &["src/lib.rs:2".to_owned()],
+            Some("tree456"),
+            false
+        ),
+        vec![
+            "squash",
+            "-r",
+            "rev1",
+            "--hunk",
+            "src/lib.rs:2",
+            "--expected-tree",
+            "tree456"
+        ]
     );
     assert_eq!(
         build_rebase_args("main", Some("rev2"), true),

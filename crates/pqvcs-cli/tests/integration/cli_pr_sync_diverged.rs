@@ -4,33 +4,15 @@
 
 #[cfg(unix)]
 mod unix_pr_sync_diverged_tests {
-    use std::ffi::OsStr;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
+    use pqvcs_cli_test_support::forge::{arg_value, mock_forge_commands, ForgeCommandOutput};
     use pqvcs_cli_test_support::git::{
-        colocated_with_bare_origin, git_ok, git_text, ok_ord_in_process,
-        run_ord_in_process_with_env,
+        colocated_with_two_branch_stack_bare_origin, git_text, ok_ord_in_process,
+        run_ord_with_env_plain as run_ord_with_env,
     };
-    use pqvcs_cli_test_support::{stderr, stdout, OrdHarness, TestDir};
-
-    fn run_ord_with_env(
-        ord: &OrdHarness,
-        args: &[&str],
-        extra_env: &[(&str, Option<&OsStr>)],
-    ) -> std::process::Output {
-        let mut env = vec![("NO_COLOR", None), ("CLICOLOR_FORCE", None)];
-        env.extend_from_slice(extra_env);
-        run_ord_in_process_with_env(ord, &ord.work(), args, &env)
-    }
-
-    fn write_executable(dir: &TestDir, name: &str, script: &str) -> PathBuf {
-        let path = dir.path().join(name);
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        path
-    }
+    use pqvcs_cli_test_support::{stderr, stdout};
 
     fn bare_git_text(bare: &Path, args: &[&str]) -> String {
         let out = std::process::Command::new("git")
@@ -49,18 +31,7 @@ mod unix_pr_sync_diverged_tests {
 
     #[test]
     fn cli_pr_sync_exports_stale_mid_stack_amend_and_pushes_diverged_branches() {
-        let (ord, bare) = colocated_with_bare_origin("pr-sync-diverged");
-
-        // Build a 2-branch stack `main -> feat/base -> feat/top` and push both.
-        ok_ord_in_process(&ord, &["switch", "-c", "feat/base"]);
-        fs::write(ord.work().join("base.txt"), "base v1\n").unwrap();
-        ok_ord_in_process(&ord, &["save", "-m", "Add base"]);
-
-        ok_ord_in_process(&ord, &["switch", "-c", "feat/top"]);
-        fs::write(ord.work().join("top.txt"), "top v1\n").unwrap();
-        ok_ord_in_process(&ord, &["save", "-m", "Add top"]);
-
-        git_ok(&ord, &["push", "-q", "origin", "feat/base", "feat/top"]);
+        let (ord, bare) = colocated_with_two_branch_stack_bare_origin("pr-sync-diverged");
 
         let old_base_sha = bare_git_text(&bare, &["rev-parse", "refs/heads/feat/base"])
             .trim()
@@ -97,33 +68,23 @@ mod unix_pr_sync_diverged_tests {
             "Git ref feat/top should remain stale before `ord pr sync`"
         );
 
-        let tools = TestDir::new_executable("pr-sync-diverged-tools");
-        let gh = write_executable(
-            &tools,
-            "fake-gh.sh",
-            r#"#!/bin/sh
-set -eu
-if [ "$1" = "pr" ] && [ "$2" = "list" ]; then
-  head_arg=""
-  while [ "$#" -gt 0 ]; do
-    if [ "$1" = "--head" ]; then
-      head_arg="$2"
-      shift 2
-      continue
-    fi
-    shift
-  done
-  if [ "$head_arg" = "feat/base" ]; then
-    printf '10\tAdd base\tOPEN\talice\tmain\tfeat/base\taaaa\thttps://github.com/acme/widgets/pull/10\n'
-  elif [ "$head_arg" = "feat/top" ]; then
-    printf '11\tAdd top\tOPEN\talice\tfeat/base\tfeat/top\tbbbb\thttps://github.com/acme/widgets/pull/11\n'
-  fi
-  exit 0
-fi
-echo "unexpected gh args: $*" >&2
-exit 1
-"#,
-        );
+        let _forge = mock_forge_commands(|tool, args| {
+            if tool == "gh"
+                && args.first().map(String::as_str) == Some("pr")
+                && args.get(1).map(String::as_str) == Some("list")
+            {
+                return match arg_value(args, "--head") {
+                    Some("feat/base") => ForgeCommandOutput::ok(
+                        "10\tAdd base\tOPEN\talice\tmain\tfeat/base\taaaa\thttps://github.com/acme/widgets/pull/10\n",
+                    ),
+                    Some("feat/top") => ForgeCommandOutput::ok(
+                        "11\tAdd top\tOPEN\talice\tfeat/base\tfeat/top\tbbbb\thttps://github.com/acme/widgets/pull/11\n",
+                    ),
+                    _ => ForgeCommandOutput::ok(""),
+                };
+            }
+            ForgeCommandOutput::err(1, format!("unexpected {tool} args: {}\n", args.join(" ")))
+        });
 
         // 1. `--no-push` exports stale revisions locally without pushing to remote.
         let no_push = run_ord_with_env(
@@ -138,7 +99,7 @@ exit 1
                 "acme/widgets",
                 "--json",
             ],
-            &[("ORD_GH", Some(gh.as_os_str()))],
+            &[],
         );
         assert!(
             no_push.status.success(),
@@ -194,7 +155,7 @@ exit 1
                 "acme/widgets",
                 "--json",
             ],
-            &[("ORD_GH", Some(gh.as_os_str()))],
+            &[],
         );
         assert!(
             live_json_out.status.success(),
@@ -242,7 +203,7 @@ exit 1
                 "acme/widgets",
                 "--json",
             ],
-            &[("ORD_GH", Some(gh.as_os_str()))],
+            &[],
         );
         assert!(second_json.status.success(), "{second_json:?}");
         assert!(
@@ -254,7 +215,7 @@ exit 1
         let second_human = run_ord_with_env(
             &ord,
             &["pr", "sync", "--forge", "github", "--repo", "acme/widgets"],
-            &[("ORD_GH", Some(gh.as_os_str()))],
+            &[],
         );
         assert!(second_human.status.success(), "{second_human:?}");
         let second_human_text = stdout(&second_human);
@@ -285,7 +246,7 @@ exit 1
         let live_human = run_ord_with_env(
             &ord,
             &["pr", "sync", "--forge", "github", "--repo", "acme/widgets"],
-            &[("ORD_GH", Some(gh.as_os_str()))],
+            &[],
         );
         assert!(
             live_human.status.success(),

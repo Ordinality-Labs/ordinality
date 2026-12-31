@@ -425,6 +425,7 @@ fn compute_absorb(
         created,
         summary: ReshapeSummary::None,
         conflicted_revs,
+        preview_diff: None,
     };
 
     Ok((Some(plan), report))

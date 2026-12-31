@@ -38,7 +38,6 @@ use crate::ops::OpIndex;
 use crate::repo::{LockProbeStatus, Repo};
 use crate::wc::checkout;
 use crate::wc::overlay::ScanOverlayStore;
-use crate::wc::scan::scan_revision_with_store;
 use crate::wc::tree::TreeCache;
 
 /// Short prefix length used in human and machine identifiers.
@@ -420,7 +419,8 @@ fn scan_unsaved_files(
         return Ok(false);
     };
     let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
-    let scan = scan_revision_with_store(repo, idx, &[], &overlay)?;
+    let rules = pqvcs_cli_git::git_wc_rules_strict_read_only(repo, None)?;
+    let scan = pqvcs_cli_wc::wc::scan::scan_revision_with_store(repo, idx, &[], &overlay, rules)?;
     let truncated_tail = scan.state.journal_had_truncated_tail();
     let Some((_, snap_rev)) = scan.changed else {
         return Ok(truncated_tail);

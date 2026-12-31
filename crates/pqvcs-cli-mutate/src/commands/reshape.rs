@@ -194,6 +194,7 @@ pub(crate) struct ReshapePlan {
     pub(crate) created: Vec<ObjectId>,
     pub(crate) summary: ReshapeSummary,
     pub(crate) conflicted_revs: Vec<(ObjectId, Vec<Vec<u8>>)>,
+    pub(crate) preview_diff: Option<String>,
 }
 
 /// Runs a reshaping command under `LockMode::Write`: checks the Git-in-progress
@@ -521,6 +522,9 @@ fn emit_reshape_json(
                 obj.field_str("source_change_prefix", source_change_prefix);
                 obj.field_str("dest_change_prefix", dest_change_prefix);
                 obj.field_str("dest_revision_prefix", new_dest_rev_prefix);
+                if let Some(preview) = plan.preview_diff.as_deref() {
+                    obj.field_str("preview_diff", preview);
+                }
                 obj.field_array("conflicts", |arr| {
                     for (rev_id, paths) in &plan.conflicted_revs {
                         arr.object(|item| {
@@ -559,6 +563,9 @@ fn emit_reshape_json(
                 obj.field_str("first_revision_prefix", first_rev_prefix);
                 obj.field_str("second_change_prefix", second_change_prefix);
                 obj.field_str("second_revision_prefix", second_rev_prefix);
+                if let Some(preview) = plan.preview_diff.as_deref() {
+                    obj.field_str("preview_diff", preview);
+                }
                 obj.field_array("conflicts", |arr| {
                     for (rev_id, paths) in &plan.conflicted_revs {
                         arr.object(|item| {
@@ -611,6 +618,40 @@ fn emit_reshape_json(
         }),
         _ => Err(CliError::JsonUnsupported { command: "reshape" }),
     }
+}
+
+pub(crate) fn combine_descriptions(dest: &[u8], source: &[u8]) -> Vec<u8> {
+    match (dest.is_empty(), source.is_empty()) {
+        (true, true) => Vec::new(),
+        (false, true) => dest.to_vec(),
+        (true, false) => source.to_vec(),
+        (false, false) => {
+            let mut out = dest.to_vec();
+            out.extend_from_slice(b"\n\n");
+            out.extend_from_slice(source);
+            out
+        }
+    }
+}
+
+pub(crate) fn squash_editor_template(
+    combined: &[u8],
+    source_id: &ObjectId,
+    dest_id: &ObjectId,
+) -> String {
+    let text = String::from_utf8_lossy(combined);
+    let mut out = String::new();
+    out.push_str(&text);
+    if !text.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str(&format!(
+        "\n# Enter the description for squashing {} into {}.\n\
+         # Lines starting with '#' will be ignored, and an empty message aborts.\n",
+        super::integrate::rev_prefix(source_id),
+        super::integrate::rev_prefix(dest_id),
+    ));
+    out
 }
 
 #[cfg(test)]

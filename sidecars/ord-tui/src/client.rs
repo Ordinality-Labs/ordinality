@@ -498,10 +498,12 @@ impl OrdClient {
         &self,
         path: Option<&str>,
         from: Option<&str>,
+        hunks: &[String],
+        expected_tree: Option<&str>,
         dry_run: bool,
         handle: &Arc<ProcessHandle>,
     ) -> Result<RestoreData, ClientError> {
-        let args = build_restore_args(path, from, dry_run);
+        let args = build_restore_args(path, from, hunks, expected_tree, dry_run);
         self.call_json_owned_cancellable(&args, handle)
     }
 
@@ -527,16 +529,19 @@ impl OrdClient {
         self.call_json_owned_cancellable(&args, handle)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn squash_cancellable(
         &self,
         from: Option<&str>,
         into: Option<&str>,
         revision: Option<&str>,
         message: Option<&str>,
+        hunks: &[String],
+        expected_tree: Option<&str>,
         dry_run: bool,
         handle: &Arc<ProcessHandle>,
     ) -> Result<SquashData, ClientError> {
-        let args = build_squash_args(from, into, revision, message, dry_run);
+        let args = build_squash_args(from, into, revision, message, hunks, expected_tree, dry_run);
         self.call_json_owned_cancellable(&args, handle)
     }
 

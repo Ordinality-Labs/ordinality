@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 #[cfg(not(unix))]
 use std::ffi::OsString;
 use std::fmt;
-#[cfg(any(not(unix), target_os = "macos"))]
+#[cfg(not(unix))]
 use std::fs;
 use std::fs::{File, Metadata};
 #[cfg(not(unix))]
@@ -334,7 +334,7 @@ impl WorktreeResolver {
             return SafeSymlink::NotSymlink;
         }
         if self.ignore_case {
-            match self.verify_exact_entry_unix(&parent_key, leaf, stat_dev_ino(&st), false) {
+            match self.verify_exact_entry_unix(&parent_key, leaf, stat_dev_ino(&st)) {
                 Ok(true) => {}
                 Ok(false) => return SafeSymlink::NotFound,
                 Err(_) => return SafeSymlink::Io,
@@ -434,7 +434,6 @@ impl WorktreeResolver {
         dir_key: &[u8],
         name: &[u8],
         opened_dev_ino: (u64, u64),
-        #[allow(unused_variables)] allow_macos_canonicalize: bool,
     ) -> Result<bool, io::Error> {
         if let Some(entries) = self.exact_entries.get(dir_key) {
             return Ok(entries.contains(name));
@@ -452,19 +451,6 @@ impl WorktreeResolver {
                 Err(Errno::NOENT) => return Ok(true),
                 Ok(probe_st) if stat_dev_ino(&probe_st) != opened_dev_ino => return Ok(true),
                 Ok(_) | Err(_) => {}
-            }
-        }
-        #[cfg(target_os = "macos")]
-        if allow_macos_canonicalize {
-            let mut candidate = self.root.clone();
-            if !dir_key.is_empty() {
-                candidate.push(OsStr::from_bytes(dir_key));
-            }
-            candidate.push(OsStr::from_bytes(name));
-            if let Ok(canonical) = fs::canonicalize(&candidate)
-                && let Some(actual_name) = canonical.file_name()
-            {
-                return Ok(actual_name.as_bytes() == name);
             }
         }
         self.has_exact_entry_unix(dir_key, name)
@@ -545,7 +531,7 @@ impl WorktreeResolver {
 
             if self.ignore_case && !is_case_invariant_ascii(comp) {
                 let st = fstat(&fd).map_err(|err| DirError::Io(io::Error::from(err)))?;
-                match self.verify_exact_entry_unix(&current_key, comp, stat_dev_ino(&st), true) {
+                match self.verify_exact_entry_unix(&current_key, comp, stat_dev_ino(&st)) {
                     Ok(true) => {}
                     Ok(false) => {
                         drop(fd);
@@ -606,7 +592,7 @@ impl WorktreeResolver {
             return SafeStat::NotRegular;
         }
         if self.ignore_case {
-            match self.verify_exact_entry_unix(&parent_key, leaf, stat_dev_ino(&st), true) {
+            match self.verify_exact_entry_unix(&parent_key, leaf, stat_dev_ino(&st)) {
                 Ok(true) => {}
                 Ok(false) => return SafeStat::NotFound,
                 Err(_) => return SafeStat::Io,
@@ -664,12 +650,8 @@ impl WorktreeResolver {
             return SafeOpen::NotRegular;
         }
         if self.ignore_case {
-            match self.verify_exact_entry_unix(
-                &parent_key,
-                leaf,
-                (metadata.dev(), metadata.ino()),
-                true,
-            ) {
+            match self.verify_exact_entry_unix(&parent_key, leaf, (metadata.dev(), metadata.ino()))
+            {
                 Ok(true) => {}
                 Ok(false) => {
                     drop(file);
@@ -734,23 +716,8 @@ impl WorktreeResolver {
         &mut self,
         dir_key: &[u8],
         dir_path: &Path,
-        target_path: &Path,
         name: &std::ffi::OsStr,
     ) -> Result<bool, io::Error> {
-        if let Some(entries) = self.exact_entries.get(dir_key) {
-            return Ok(entries.contains(name));
-        }
-        if name
-            .to_str()
-            .is_some_and(|s| s.is_ascii() && !s.bytes().any(|b| b.is_ascii_alphabetic()))
-        {
-            return Ok(true);
-        }
-        if let Ok(canonical) = fs::canonicalize(target_path)
-            && let Some(actual_name) = canonical.file_name()
-        {
-            return Ok(actual_name == name);
-        }
         self.has_exact_entry_non_unix(dir_key, dir_path, name)
     }
 
@@ -783,6 +750,9 @@ impl WorktreeResolver {
             let Ok(comp_str) = std::str::from_utf8(comp) else {
                 return Err(DirError::Blocked);
             };
+            if comp_str.ends_with(['.', ' ']) {
+                return Err(DirError::Missing);
+            }
             let mut next_key = Vec::with_capacity(
                 current_key
                     .len()
@@ -820,7 +790,6 @@ impl WorktreeResolver {
                         match self.verify_exact_entry_non_unix(
                             &current_key,
                             &current_path,
-                            &next_path,
                             std::ffi::OsStr::new(comp_str),
                         ) {
                             Ok(true) => {}
@@ -856,6 +825,9 @@ impl WorktreeResolver {
         let Ok(leaf_str) = std::str::from_utf8(leaf) else {
             return SafeStat::InvalidPath;
         };
+        if leaf_str.ends_with(['.', ' ']) {
+            return SafeStat::NotFound;
+        }
         let (parent_key, parent_path) = match self.ensure_ancestor_dir_non_unix(ancestors) {
             Ok(dir) => dir,
             Err(DirError::Missing) => return SafeStat::NotFound,
@@ -874,7 +846,6 @@ impl WorktreeResolver {
                     match self.verify_exact_entry_non_unix(
                         &parent_key,
                         &parent_path,
-                        &target_path,
                         std::ffi::OsStr::new(leaf_str),
                     ) {
                         Ok(true) => {}
@@ -900,6 +871,9 @@ impl WorktreeResolver {
         let Ok(leaf_str) = std::str::from_utf8(leaf) else {
             return SafeOpen::InvalidPath;
         };
+        if leaf_str.ends_with(['.', ' ']) {
+            return SafeOpen::NotFound;
+        }
         let (parent_key, parent_path) = match self.ensure_ancestor_dir_non_unix(ancestors) {
             Ok(dir) => dir,
             Err(DirError::Missing) => return SafeOpen::NotFound,
@@ -918,7 +892,6 @@ impl WorktreeResolver {
                     match self.verify_exact_entry_non_unix(
                         &parent_key,
                         &parent_path,
-                        &target_path,
                         std::ffi::OsStr::new(leaf_str),
                     ) {
                         Ok(true) => {}
