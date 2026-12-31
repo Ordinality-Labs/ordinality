@@ -33,13 +33,14 @@ REDIRECTS = {
 }
 
 
-def _load_worker_assets() -> dict[str, tuple[str, bytes]]:
+def _load_worker_assets() -> tuple[dict[str, tuple[str, bytes]], dict[str, str]]:
     subprocess.run(["node", str(BUILD_SCRIPT)], cwd=str(REPO_ROOT), check=True, capture_output=True)
     source = WORKER_BUNDLE.read_text(encoding="utf-8")
     marker = "\nconst data="
     start = source.index(marker) + len(marker)
     end = source.index(";\nexport ", start)
     raw = json.loads(source[start:end])
+    asset_redirects = raw.get("redirects", {}) if isinstance(raw, dict) else {}
     if isinstance(raw, dict) and "archive" in raw and "text" in raw:
         archive_bytes = gzip.decompress(base64.b64decode(raw["archive"])) if raw["archive"] else b""
         assets: dict[str, tuple[str, bytes]] = {
@@ -52,28 +53,40 @@ def _load_worker_assets() -> dict[str, tuple[str, bytes]]:
         }
         for route, entry in raw.get("binary", {}).items():
             assets[route] = (entry[0], binary_blobs[entry[1]])
-        return assets
+        return assets, asset_redirects
     if isinstance(raw, dict) and "blobs" in raw and "routes" in raw:
         blobs = {
             digest: gzip.decompress(base64.b64decode(entry[0]))
             for digest, entry in raw["blobs"].items()
         }
-        return {
-            route: (entry[0], blobs[entry[1]])
-            for route, entry in raw["routes"].items()
-        }
-    return {
-        route: (mime, gzip.decompress(base64.b64decode(payload)))
-        for route, (mime, payload) in raw.items()
-    }
+        return (
+            {
+                route: (entry[0], blobs[entry[1]])
+                for route, entry in raw["routes"].items()
+            },
+            asset_redirects,
+        )
+    return (
+        {
+            route: (mime, gzip.decompress(base64.b64decode(payload)))
+            for route, (mime, payload) in raw.items()
+        },
+        asset_redirects,
+    )
 
 
 class _LocalWorkerServer:
     """Minimal HTTP server mirroring site/handler.mjs with injectable faults."""
 
-    def __init__(self, assets: dict[str, tuple[str, bytes]], overrides: dict | None = None) -> None:
+    def __init__(
+        self,
+        assets: dict[str, tuple[str, bytes]],
+        overrides: dict | None = None,
+        asset_redirects: dict[str, str] | None = None,
+    ) -> None:
         self.assets = assets
         self.overrides = overrides or {}
+        self.redirects = {**REDIRECTS, **(asset_redirects or {})}
         self.request_counts: dict[str, int] = {}
         self._lock = threading.Lock()
         server_ref = self
@@ -100,8 +113,8 @@ class _LocalWorkerServer:
                     self.wfile.write(body)
                     return
 
-                if path in REDIRECTS or f"{path}/" in server_ref.assets:
-                    location = REDIRECTS.get(path, f"{path}/")
+                if path in server_ref.redirects or f"{path}/" in server_ref.assets:
+                    location = server_ref.redirects.get(path, f"{path}/")
                     self.send_response(308)
                     self.send_header("Location", location)
                     self.send_header("X-Content-Type-Options", "nosniff")
@@ -143,7 +156,7 @@ class _LocalWorkerServer:
 class LiveParityTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.assets = _load_worker_assets()
+        cls.assets, cls.asset_redirects = _load_worker_assets()
 
     def _run_parity(
         self,
@@ -176,15 +189,17 @@ class LiveParityTests(unittest.TestCase):
     def test_full_parity_passes_against_local_worker_mirror(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             summary_path = Path(tmp) / "summary.md"
-            with _LocalWorkerServer(self.assets) as server:
+            with _LocalWorkerServer(self.assets, asset_redirects=self.asset_redirects) as server:
                 proc = self._run_parity(server.origin, summary_path=summary_path)
             self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout}\nstderr={proc.stderr}")
             report = json.loads(proc.stdout)
             self.assertTrue(report["passed"])
+            self.assertEqual(report["totalRoutes"], 23)
             self.assertEqual(report["totalRoutes"], len(self.assets) - 1)
             self.assertEqual(report["matchedRoutes"], report["totalRoutes"])
             self.assertEqual(report["sitemapUrls"], 8)
             self.assertTrue(report["sitemapOk"])
+            self.assertEqual(report["redirectsTotal"], 5)
             self.assertEqual(report["redirectsPassed"], report["redirectsTotal"])
             self.assertTrue(report["notFoundPassed"])
             summary = summary_path.read_text(encoding="utf-8")
@@ -197,7 +212,7 @@ class LiveParityTests(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory() as tmp:
             summary_path = Path(tmp) / "summary.md"
-            with _LocalWorkerServer(self.assets, overrides=overrides) as server:
+            with _LocalWorkerServer(self.assets, overrides=overrides, asset_redirects=self.asset_redirects) as server:
                 proc = self._run_parity(server.origin, summary_path=summary_path)
             self.assertNotEqual(proc.returncode, 0)
             report = json.loads(proc.stdout)
@@ -211,19 +226,20 @@ class LiveParityTests(unittest.TestCase):
             self.assertIn("sha256", summary)
 
     def test_missing_asset_fails_and_lists_route_in_step_summary(self) -> None:
+        tokens_css = self.asset_redirects["/assets/tokens.css"]
         overrides = {
-            "/assets/tokens.css": (404, {"Content-Type": "text/plain; charset=utf-8"}, b"Not Found"),
+            tokens_css: (404, {"Content-Type": "text/plain; charset=utf-8"}, b"Not Found"),
         }
         with tempfile.TemporaryDirectory() as tmp:
             summary_path = Path(tmp) / "summary.md"
-            with _LocalWorkerServer(self.assets, overrides=overrides) as server:
+            with _LocalWorkerServer(self.assets, overrides=overrides, asset_redirects=self.asset_redirects) as server:
                 proc = self._run_parity(server.origin, summary_path=summary_path)
             self.assertNotEqual(proc.returncode, 0)
             report = json.loads(proc.stdout)
             self.assertFalse(report["passed"])
-            self.assertTrue(any(f["path"] == "/assets/tokens.css" for f in report["failures"]))
+            self.assertTrue(any(f["path"] == tokens_css for f in report["failures"]))
             summary = summary_path.read_text(encoding="utf-8")
-            self.assertIn("`/assets/tokens.css`", summary)
+            self.assertIn(f"`{tokens_css}`", summary)
             self.assertIn("status 404 != 200", summary)
 
     def test_bad_redirect_and_plain_text_404_fail(self) -> None:
@@ -233,7 +249,7 @@ class LiveParityTests(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory() as tmp:
             summary_path = Path(tmp) / "summary.md"
-            with _LocalWorkerServer(self.assets, overrides=overrides) as server:
+            with _LocalWorkerServer(self.assets, overrides=overrides, asset_redirects=self.asset_redirects) as server:
                 proc = self._run_parity(server.origin, summary_path=summary_path)
             self.assertNotEqual(proc.returncode, 0)
             report = json.loads(proc.stdout)
@@ -252,7 +268,11 @@ class LiveParityTests(unittest.TestCase):
                 return (200, {"Content-Type": "text/html; charset=utf-8"}, b"<!doctype html><p>old</p>")
             return None
 
-        with _LocalWorkerServer(self.assets, overrides={"/status/": flaky_status}) as server:
+        with _LocalWorkerServer(
+            self.assets,
+            overrides={"/status/": flaky_status},
+            asset_redirects=self.asset_redirects,
+        ) as server:
             proc = self._run_parity(server.origin, retries=2, retry_delay_ms=10)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         report = json.loads(proc.stdout)
