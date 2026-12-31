@@ -70,7 +70,6 @@ pub(crate) use self::validate::{
     validate_thread_id,
 };
 
-use clap::ValueEnum;
 use pqvcs_cli_runtime::RemoteActionApproval;
 use pqvcs_kernel::json::{
     parse_with_options, DuplicateKeyPolicy, JsonValue, LeadingZeroPolicy, NumberMode, ParseOptions,
@@ -98,32 +97,21 @@ pub(crate) fn parse_forge_json(input: &str) -> Result<JsonValue, CliError> {
 }
 
 /// Supported Git hosting forges.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ForgeKind {
     /// GitHub or GitHub Enterprise.
-    #[value(name = "github")]
     GitHub,
     /// GitLab or self-hosted GitLab.
-    #[value(name = "gitlab")]
     GitLab,
     /// Gitea.
-    #[value(name = "gitea")]
     Gitea,
     /// Forgejo / Codeberg.
-    #[value(name = "forgejo")]
     Forgejo,
     /// Azure DevOps Repos.
-    #[value(name = "azure-devops", alias = "azdo")]
     AzureDevOps,
     /// Bitbucket Cloud (`bitbucket.org`).
-    #[value(name = "bitbucket")]
     Bitbucket,
     /// Bitbucket Data Center / Server.
-    #[value(
-        name = "bitbucket-dc",
-        alias = "bitbucket-datacenter",
-        alias = "bitbucket-server"
-    )]
     BitbucketDataCenter,
 }
 
@@ -697,3 +685,5 @@ pub fn diff_change_request(target: &ForgeTarget, number: u64) -> Result<String, 
 
 #[cfg(test)]
 mod tests;
+
+mod cli_args;

@@ -26,7 +26,6 @@ use crate::repo::{LockMode, Repo};
 use crate::revset;
 use crate::wc::checkout::{self, CheckoutTx};
 use crate::CliError;
-use clap::Args;
 use pqvcs_cli_git::git::remotes::{
     collect_trunk_revs, is_excluded_trunk, observe_all_upstreams, resolve_remote_trunk,
 };
@@ -43,58 +42,44 @@ use std::ffi::OsStr;
 use std::path::PathBuf;
 
 /// Arguments of `ord clone` / `ord git clone`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct CloneArgs {
     /// Remote repository URL or local path to clone.
     pub url: String,
     /// Target directory to clone into (defaults to the repository name derived from URL).
     pub directory: Option<PathBuf>,
     /// Branch to check out after cloning.
-    #[arg(short = 'b', long = "branch", value_name = "BRANCH")]
     pub branch: Option<String>,
     /// Create a shallow clone with history truncated to the specified number of commits.
-    #[arg(long, value_name = "DEPTH")]
     pub depth: Option<u32>,
     /// Create a partial clone omitting objects matching the Git filter spec (e.g. `blob:none`, `tree:0`).
-    #[arg(long, value_name = "SPEC")]
     pub filter: Option<String>,
     /// Initialize a sparse checkout with only root-level files populated initially.
-    #[arg(long)]
     pub sparse: bool,
     /// Clone only the history leading to the tip of a single branch.
-    #[arg(long = "single-branch")]
     pub single_branch: bool,
     /// Initialize and clone submodules recursively.
-    #[arg(long)]
     pub recursive: bool,
 }
 
 /// Arguments of `ord pull` / `ord git pull`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct PullArgs {
     /// Rebase local commits onto the upstream branch when diverged.
-    #[arg(long, conflicts_with_all = ["ff_only", "merge"])]
     pub rebase: bool,
     /// Create a native merge revision when local and upstream branches have diverged.
-    #[arg(long, conflicts_with_all = ["rebase", "ff_only", "stack"])]
     pub merge: bool,
     /// Refuse to rebase or merge; fail if a fast-forward is not possible (default).
-    #[arg(long, conflicts_with_all = ["rebase", "merge", "stack"])]
     pub ff_only: bool,
     /// Fetch trunk and restack all local branches in the current stack onto trunk.
-    #[arg(long, conflicts_with_all = ["merge", "ff_only"])]
     pub stack: bool,
     /// Prune stale remote-tracking refs and remove local branches whose upstream is gone and merged into trunk.
-    #[arg(long)]
     pub prune: bool,
     /// Allow pull during an active Git operation or with unsaved working-copy edits.
-    #[arg(long)]
     pub force: bool,
     /// Show what pull would change without fetching or modifying the repository or working copy.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Disable automatic replay of cached conflict resolutions from `.ord/resolution-cache/`.
-    #[arg(long = "no-reuse-resolutions")]
     pub no_reuse_resolutions: bool,
     /// Remote name to fetch from (defaults to the current branch's configured remote or `origin`).
     pub remote: Option<String>,
@@ -900,3 +885,5 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<(),
         }
     })
 }
+
+mod cli_args;

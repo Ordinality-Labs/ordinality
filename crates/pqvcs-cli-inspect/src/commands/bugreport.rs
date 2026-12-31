@@ -17,7 +17,6 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use clap::Args;
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::log::OpLogFile;
 use pqvcs_kernel::record::{op_id, LocalOperationRecord};
@@ -43,10 +42,9 @@ use crate::repo::{Config, LockProbeStatus, Repo};
 const RECENT_OPS_LIMIT: usize = 10;
 
 /// Arguments of `ord bugreport`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct BugreportArgs {
     /// Write the diagnostic bundle to `<PATH>` instead of standard output.
-    #[arg(short = 'o', long, value_name = "PATH")]
     pub output: Option<PathBuf>,
 }
 
@@ -707,3 +705,5 @@ fn write_output(path: Option<&Path>, ctx: &RunContext, content: &str) -> Result<
         None => print_stdout(content, ctx),
     }
 }
+
+mod cli_args;

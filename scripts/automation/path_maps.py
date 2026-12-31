@@ -345,6 +345,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/check-cli-docs-coverage.py": ("test_cli_docs_coverage",),
     "scripts/check_cli_docs_coverage.py": ("test_cli_docs_coverage",),
     "scripts/cli_docs_parity.py": ("test_cli_docs_coverage",),
+    "scripts/clap_manual_parser.py": ("test_cli_docs_coverage",),
     "scripts/cli_docs_drift.py": ("test_cli_docs_coverage", "test_cli_docs_drift", "test_cli_docs_guide_checks"),
     "scripts/cli_docs_guide_checks.py": ("test_cli_docs_coverage", "test_cli_docs_drift", "test_cli_docs_guide_checks"),
     "crates/pqvcs-cli/src/cli.rs": ("test_cli_docs_coverage", "test_cli_docs_drift"),
