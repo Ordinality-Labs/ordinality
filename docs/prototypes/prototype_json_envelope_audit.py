@@ -48,6 +48,11 @@ _FORBIDDEN_DRIFT_PATTERNS: tuple[tuple[str, re.Pattern[str], frozenset[str]], ..
         frozenset(),
     ),
     (
+        "mixed_text_and_json_stringify_output",
+        re.compile(r"(?:['\"]\\n['\"]\s*\+\s*JSON\.stringify\s*\(|\\n\$\{\s*JSON\.stringify\s*\()"),
+        frozenset(),
+    ),
+    (
         "bare_pr_or_cmd_json_output",
         re.compile(
             r"(?:renderOutput|(?:ctx\.)?setOutput)\s*\([^,]+,\s*\{"
@@ -309,6 +314,43 @@ process.exit(errors.length === 0 ? 0 : 1);
 """
 
 
+_VAR_ASSIGN_OBJECT_RE = re.compile(r"\b([A-Za-z_$][\w$]*)\s*=\s*\{")
+_UNWRAPPED_CLI_PAYLOAD_FIELD_RE = re.compile(r"\bcommand\s*:\s*['\"]ord\b|\bok\s*:\s*true\b")
+_CLI_ENVELOPE_SCHEMA_RE = re.compile(r"ordinality\.cli\.v1")
+
+
+def _extract_brace_block(text: str, open_brace_idx: int, max_chars: int = 2000) -> str:
+    depth = 0
+    end_limit = min(len(text), open_brace_idx + max_chars)
+    for idx in range(open_brace_idx, end_limit):
+        ch = text[idx]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[open_brace_idx : idx + 1]
+    return text[open_brace_idx:end_limit]
+
+
+def _find_unwrapped_var_json_stringify(text: str) -> list[tuple[int, str]]:
+    """Find variable-bound CLI payload objects serialized via JSON.stringify(var) without ordinality.cli.v1."""
+    flagged_vars: set[str] = set()
+    for match in _VAR_ASSIGN_OBJECT_RE.finditer(text):
+        var_name = match.group(1)
+        block = _extract_brace_block(text, match.end() - 1)
+        if _UNWRAPPED_CLI_PAYLOAD_FIELD_RE.search(block) and not _CLI_ENVELOPE_SCHEMA_RE.search(block):
+            flagged_vars.add(var_name)
+
+    findings: list[tuple[int, str]] = []
+    for var_name in sorted(flagged_vars):
+        call_re = re.compile(rf"(?<!JSON\.parse\()JSON\.stringify\(\s*{re.escape(var_name)}\b")
+        for call_match in call_re.finditer(text):
+            line_no = text.count("\n", 0, call_match.start()) + 1
+            findings.append((line_no, call_match.group(0)))
+    return findings
+
+
 def audit_json_envelopes(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, object]:
     """Audit prototype JS/HTML files and `cli-envelope.js` against `ordinality.cli.v1`."""
     errors: list[dict[str, object]] = []
@@ -349,6 +391,14 @@ def audit_json_envelopes(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, objec
                     "line": line_no,
                     "rule": rule_name,
                     "error": f"JSON envelope/schema drift ({rule_name}): {match.group(0)[:80]}",
+                })
+        if rel != "cli-envelope.js":
+            for line_no, snippet in _find_unwrapped_var_json_stringify(text):
+                errors.append({
+                    "file": rel,
+                    "line": line_no,
+                    "rule": "unwrapped_cli_json_var_missing_schema",
+                    "error": f"JSON envelope/schema drift (unwrapped_cli_json_var_missing_schema): {snippet[:80]}",
                 })
 
     node_checked = False
