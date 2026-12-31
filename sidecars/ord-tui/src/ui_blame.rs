@@ -3,9 +3,30 @@
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use crate::model::{BlameLine, BlameProvenance};
+use crate::app::App;
+use crate::model::{short_id, BlameLine, BlameProvenance};
 use crate::sanitize::{sanitize_code_line, sanitize_display};
 use crate::theme::Theme;
+
+/// Builds all sanitized lines for the `Tab::Blame` right-hand code pane.
+pub(crate) fn build_blame_lines<'a>(app: &'a App, theme: &Theme) -> Vec<Line<'a>> {
+    if app.blame.lines.is_empty() {
+        let msg = if app.is_blame_loading() {
+            "Loading blame..."
+        } else {
+            "Select a file to inspect blame."
+        };
+        vec![Line::from(msg)]
+    } else {
+        app.blame
+            .lines
+            .iter()
+            .map(|l| {
+                render_blame_line(l, short_id(&l.change_id, 8), short_id(&l.signer, 16), theme)
+            })
+            .collect()
+    }
+}
 
 /// Formats one blamed line with change ID, color-coded provenance indicator,
 /// signer, line number, and code content.
