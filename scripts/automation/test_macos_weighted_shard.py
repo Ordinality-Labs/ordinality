@@ -131,7 +131,25 @@ class MacosWeightedShardTest(unittest.TestCase):
         self.assertEqual(plan_a, plan_b)
 
     def test_weight_lookup_precedence(self) -> None:
-        weights = mws.load_shard_weights(LINUX_WEIGHTS_FILE)
+        with tempfile.TemporaryDirectory() as tmp:
+            weights_path = Path(tmp) / "weights.json"
+            weights_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "default_weight_secs": 0.05,
+                        "module_weights_secs": {
+                            "pqvcs-cli::prop_git_export": 4.0,
+                            "pqvcs-kernel::backend_prop_oplog": 2.0,
+                        },
+                        "test_weights_secs": {
+                            "pqvcs-cli::cli_git_integration::prop_git_export::exported_history_is_what_git_expects_shard_0": 10.0,
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            weights = mws.load_shard_weights(weights_path)
         exact = mws.ListedTest(
             package="pqvcs-cli",
             binary="cli_git_integration",
@@ -343,9 +361,12 @@ class MacosWeightedShardTest(unittest.TestCase):
         self.assertIn(4, weights.shard_overhead_ms)
         self.assertGreater(weights.shard_overhead_ms[4], 0)
 
-        # Linux manifest without shard_overhead_secs remains schema_version=1 compatible.
+        # Linux manifest is calibrated and carries a positive shard 1 overhead budget.
         linux_weights = mws.load_shard_weights(LINUX_WEIGHTS_FILE)
-        self.assertEqual(linux_weights.shard_overhead_ms, {})
+        self.assertGreater(len(linux_weights.module_weights_ms), 50)
+        self.assertGreater(len(linux_weights.test_weights_ms), 100)
+        self.assertIn(1, linux_weights.shard_overhead_ms)
+        self.assertGreater(linux_weights.shard_overhead_ms[1], 0)
 
         with tempfile.TemporaryDirectory() as tmp:
             list_path = Path(tmp) / "list.json"
