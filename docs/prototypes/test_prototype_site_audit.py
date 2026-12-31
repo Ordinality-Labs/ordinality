@@ -124,6 +124,23 @@ class PrototypeSiteAuditTest(unittest.TestCase):
             self.assertTrue(any("tokens.css" in err for err in report["errors"]))
             self.assertTrue(any("duplicates canonical" in err for err in report["errors"]))
 
+    def test_rejects_drifted_cli_flags_and_json_envelope_in_site_assets_audit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy = self._copy_site(tmp)
+            site_js = site_copy / "site.js"
+            site_js.write_text(
+                site_js.read_text(encoding="utf-8")
+                + "\nconst driftedSiteDemo = {\n"
+                + "  cmd: 'ord proof warrant --allow --json',\n"
+                + "  out: '{\"schema_version\":\"ordinality.cli.v1\",\"command\":\"proof.warrant\",\"result\":{}}'\n"
+                + "};\n",
+                encoding="utf-8",
+            )
+            report = audit_site_assets(site_copy, PROTOTYPE_DIR / "tokens.css", EXTERNAL_CDN_PATTERNS)
+            self.assertFalse(report["passed"])
+            self.assertTrue(any("--allow" in err for err in report["errors"]), report["errors"])
+            self.assertTrue(any("schema_version" in err for err in report["errors"]), report["errors"])
+
     def test_cli_site_only_flag_passes_and_emits_json(self) -> None:
         import json
         import subprocess

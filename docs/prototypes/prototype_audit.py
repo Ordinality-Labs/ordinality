@@ -82,7 +82,7 @@ try:
     from docs.prototypes.prototype_dag_viewer_audit import audit_html_dag_viewer
     from docs.prototypes.prototype_control_states_audit import CONTROL_STATE_CONTRAST_PAIRS, audit_control_states
     from docs.prototypes.prototype_site_audit import (
-        SITE_EXTERNAL_CDN_PATTERNS as EXTERNAL_CDN_PATTERNS, audit_site_assets, run_site_only_audit,
+        SITE_EXTERNAL_CDN_PATTERNS as EXTERNAL_CDN_PATTERNS, audit_prototype_cli_contract, audit_site_assets, run_site_only_audit,
     )
     from docs.prototypes.prototype_token_audit import audit_design_tokens
     from docs.prototypes.prototype_content_audit import (
@@ -105,7 +105,7 @@ except ModuleNotFoundError:
     from prototype_dag_viewer_audit import audit_html_dag_viewer  # type: ignore[import-not-found,no-redef]
     from prototype_control_states_audit import CONTROL_STATE_CONTRAST_PAIRS, audit_control_states  # type: ignore[import-not-found,no-redef]
     from prototype_site_audit import (  # type: ignore[import-not-found,no-redef]
-        SITE_EXTERNAL_CDN_PATTERNS as EXTERNAL_CDN_PATTERNS, audit_site_assets, run_site_only_audit,
+        SITE_EXTERNAL_CDN_PATTERNS as EXTERNAL_CDN_PATTERNS, audit_prototype_cli_contract, audit_site_assets, run_site_only_audit,
     )
     from prototype_token_audit import audit_design_tokens  # type: ignore[import-not-found,no-redef]
     from prototype_content_audit import (  # type: ignore[import-not-found,no-redef]
@@ -837,6 +837,7 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
     contrast_report = audit_token_contrast(PROTOTYPE_DIR / "tokens.css")
     crypto_report = audit_forbidden_crypto(PROTOTYPE_DIR, FIREWALL_RS)
     cli_report = audit_cli_commands(PROTOTYPE_DIR, CLI_RS, CLI_COMMAND_DIRS, exec_ord_bin=exec_ord_bin)
+    cli_contract_report = audit_prototype_cli_contract(PROTOTYPE_DIR)
     cli_family_report = audit_cli_family_prototype_coverage(PROTOTYPE_DIR, CLI_RS, CLI_COMMAND_DIRS)
     json_envelope_report = audit_json_envelopes(PROTOTYPE_DIR)
     readme_anchor_report = audit_readme_anchors(PROTOTYPE_DIR, README_MD)
@@ -847,13 +848,11 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
     control_states_report = audit_control_states(PROTOTYPE_DIR)
     honesty_hits.extend(audit_distribution_honesty(PROTOTYPE_DIR))
 
-    passed = (
-        len(legacy_hits) == 0 and len(honesty_hits) == 0 and len(clutter_hits) == 0 and len(missing_views) == 0 and len(a11y_errors) == 0
-        and bool(home_report["passed"]) and bool(contrast_report["passed"]) and bool(crypto_report["passed"]) and bool(cli_report["passed"])
-        and bool(cli_family_report["passed"]) and bool(json_envelope_report["passed"]) and bool(readme_anchor_report["passed"])
-        and bool(walkthrough_report["passed"]) and bool(dag_viewer_report["passed"]) and bool(site_report["passed"])
-        and bool(token_report["passed"]) and bool(control_states_report["passed"])
+    reports = (
+        home_report, contrast_report, crypto_report, cli_report, cli_contract_report, cli_family_report,
+        json_envelope_report, readme_anchor_report, walkthrough_report, dag_viewer_report, site_report, token_report, control_states_report,
     )
+    passed = not (legacy_hits or honesty_hits or clutter_hits or missing_views or a11y_errors) and all(bool(r["passed"]) for r in reports)
 
     return {
         "passed": passed,
@@ -861,7 +860,7 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
             "covered": len(covered_views), "total": len(CORE_VIEWS), "percent": round(100.0 * len(covered_views) / len(CORE_VIEWS), 1),
             "views": covered_views, "missing": missing_views,
         },
-        "home_workbench": home_report, "token_contrast": contrast_report, "forbidden_crypto": crypto_report, "cli_commands": cli_report,
+        "home_workbench": home_report, "token_contrast": contrast_report, "forbidden_crypto": crypto_report, "cli_commands": cli_report, "cli_contract": cli_contract_report,
         "cli_family_prototype_coverage": cli_family_report, "json_envelopes": json_envelope_report, "readme_anchors": readme_anchor_report,
         "walkthrough": walkthrough_report, "html_dag_viewer": dag_viewer_report, "site_audit": site_report, "design_tokens": token_report, "control_states": control_states_report,
         "legacy_naming_count": len(legacy_hits), "legacy_naming_hits": legacy_hits,
@@ -871,6 +870,7 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
         "contrast_error_count": contrast_report["error_count"], "contrast_errors": contrast_report["errors"],
         "crypto_violation_count": crypto_report["violation_count"], "crypto_violations": crypto_report["violations"],
         "cli_error_count": cli_report["error_count"], "cli_errors": cli_report["errors"],
+        "cli_contract_error_count": cli_contract_report["error_count"], "cli_contract_errors": cli_contract_report["errors"],
         "json_envelope_error_count": json_envelope_report["error_count"], "json_envelope_errors": json_envelope_report["errors"],
         "cli_family_uncategorized_count": cli_family_report["uncategorized_count"],
         "readme_anchor_error_count": readme_anchor_report["error_count"], "readme_anchor_errors": readme_anchor_report["errors"],
@@ -883,9 +883,7 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        description="Audit 1280px Ordinality HTML prototypes for decorative clutter, legacy naming, and core workflow coverage."
-    )
+    parser = argparse.ArgumentParser(description="Audit 1280px Ordinality HTML prototypes for decorative clutter, legacy naming, and core workflow coverage.")
     parser.add_argument("--json", action="store_true", help="Emit the JSON audit report for the core workflow prototype suite.")
     parser.add_argument("--readme-anchors-only", action="store_true", help="Audit only prototype README.md fragment anchors (fast path for README.md edits).")
     parser.add_argument("--cli-only", action="store_true", help="Audit only prototype `ord` CLI commands and CLI-family coverage (fast path for CLI edits).")
