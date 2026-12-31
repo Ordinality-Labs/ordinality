@@ -610,35 +610,35 @@ resolve_main_push_base() {
     local jq_filter
     jq_filter="((.workflow_runs // []) | map(select(.event != \"pull_request\" and ((.id | tostring) != \"${run_id}\") and ((.head_sha // \"\") != \"\") and (.conclusion != \"cancelled\")))) as \$runs | (\$runs[0] // {}) as \$latest | ((\$runs | map(select(.conclusion == \"success\")) | .[0].head_sha) // \"\") as \$green | [(\$latest.id // \"\" | tostring), (\$latest.conclusion // \"\"), (\$latest.head_sha // \"\"), \$green] | join(\"|\")"
 
-    local runs_meta=""
-    if ! runs_meta="$(gh api "repos/${repo}/actions/workflows/${workflow_file}/runs?branch=${ref_name}&status=completed&per_page=100" --jq "$jq_filter" 2>/dev/null)"; then
-        return 1
-    fi
-    runs_meta="${runs_meta//$'\r'/}"
-    runs_meta="${runs_meta%%$'\n'*}"
-
-    local latest_id="" latest_conclusion="" latest_sha="" green_sha=""
-    IFS='|' read -r latest_id latest_conclusion latest_sha green_sha <<< "$runs_meta"
-
-    if [[ "$latest_conclusion" == "failure" && "$latest_id" =~ ^[0-9]+$ && -n "$latest_sha" ]] && ! is_zero_oid "$latest_sha" && is_valid_oid "$latest_sha"; then
-        local inspect_rc=0
-        inspect_failed_run_jobs "$repo" "$latest_id" || inspect_rc=$?
-        if [[ "$inspect_rc" -eq 0 ]]; then
-            resolved_base="$latest_sha"
-            return 0
-        fi
-        reset_forced_scope_flags
-        if [[ "$inspect_rc" -eq 1 ]]; then
+    local per_page runs_meta="" latest_id="" latest_conclusion="" latest_sha="" green_sha="" inspected_failed_id=""
+    for per_page in 10 100; do
+        if ! runs_meta="$(gh api "repos/${repo}/actions/workflows/${workflow_file}/runs?branch=${ref_name}&status=completed&per_page=${per_page}" --jq "$jq_filter" 2>/dev/null)"; then
             return 1
         fi
-    fi
+        runs_meta="${runs_meta//$'\r'/}"; runs_meta="${runs_meta%%$'\n'*}"
+        latest_id="" latest_conclusion="" latest_sha="" green_sha=""
+        IFS='|' read -r latest_id latest_conclusion latest_sha green_sha <<< "$runs_meta"
 
-    if [[ -z "$green_sha" ]] || is_zero_oid "$green_sha" || ! is_valid_oid "$green_sha"; then
-        return 1
-    fi
+        if [[ "$latest_conclusion" == "failure" && "$latest_id" =~ ^[0-9]+$ && "$latest_id" != "$inspected_failed_id" && -n "$latest_sha" ]] && ! is_zero_oid "$latest_sha" && is_valid_oid "$latest_sha"; then
+            inspected_failed_id="$latest_id"
+            local inspect_rc=0
+            inspect_failed_run_jobs "$repo" "$latest_id" || inspect_rc=$?
+            if [[ "$inspect_rc" -eq 0 ]]; then
+                resolved_base="$latest_sha"
+                return 0
+            fi
+            reset_forced_scope_flags
+            if [[ "$inspect_rc" -eq 1 ]]; then
+                return 1
+            fi
+        fi
 
-    resolved_base="$green_sha"
-    return 0
+        if [[ -n "$green_sha" ]] && ! is_zero_oid "$green_sha" && is_valid_oid "$green_sha"; then
+            resolved_base="$green_sha"
+            return 0
+        fi
+    done
+    return 1
 }
 
 treeless_diff_ready() {
