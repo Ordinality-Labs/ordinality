@@ -589,6 +589,8 @@ pub(super) fn run_fast_path(
                 &ConfigCommand::List(ConfigListArgs {
                     global: *global,
                     local: *local,
+                    when_path: None,
+                    when_remote: None,
                 }),
                 &base
                     .with_presentation(presentation)
@@ -628,6 +630,8 @@ pub(super) fn run_fast_path(
                     key: key.clone(),
                     global: *global,
                     local: *local,
+                    when_path: None,
+                    when_remote: None,
                 }),
                 &base
                     .with_presentation(presentation)
