@@ -296,6 +296,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_check_scope_e5",
         "test_check_static_workers",
         "test_generate_firewall_graph",
+        "test_gha_sccache_and_scoped_caches",
         "test_no_default_package_parity",
         "test_sparse_registry_config",
         "test_static_guardrail_parity",
