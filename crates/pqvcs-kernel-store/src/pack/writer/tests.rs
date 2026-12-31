@@ -57,10 +57,11 @@ fn selected_delta_single_pass_lz4_and_raw_framing_parity() {
         )
         .expect("expected LZ4 delta selection");
     assert_eq!(selected_lz4.comp, COMP_OFS_DELTA_LZ4);
-    assert_eq!(selected_lz4.rel_offset, entry_offset_lz4 - 100);
+    assert_eq!(selected_lz4.base_ref, 100);
     assert_eq!(selected_lz4.depth, 1);
 
-    let (comp_lz4, framed_lz4) = encode_delta_payload(&selected_lz4).unwrap();
+    let rel_offset_lz4 = entry_offset_lz4 - selected_lz4.base_ref;
+    let (comp_lz4, framed_lz4) = encode_delta_payload(&selected_lz4, rel_offset_lz4).unwrap();
     assert_eq!(comp_lz4, COMP_OFS_DELTA_LZ4);
     assert_eq!(
         framed_lz4.len(),
@@ -68,7 +69,7 @@ fn selected_delta_single_pass_lz4_and_raw_framing_parity() {
     );
     assert_eq!(
         u64::from_be_bytes(framed_lz4[..8].try_into().unwrap()),
-        selected_lz4.rel_offset
+        rel_offset_lz4
     );
     let raw_delta_len = u32::from_be_bytes(framed_lz4[8..12].try_into().unwrap()) as usize;
     assert_eq!(raw_delta_len, selected_lz4.raw_delta_len);
@@ -93,7 +94,8 @@ fn selected_delta_single_pass_lz4_and_raw_framing_parity() {
         .expect("expected raw delta selection");
     assert_eq!(selected_raw.comp, COMP_OFS_DELTA_RAW);
 
-    let (comp_raw, framed_raw) = encode_delta_payload(&selected_raw).unwrap();
+    let rel_offset_raw = entry_offset_raw - selected_raw.base_ref;
+    let (comp_raw, framed_raw) = encode_delta_payload(&selected_raw, rel_offset_raw).unwrap();
     assert_eq!(comp_raw, COMP_OFS_DELTA_RAW);
     assert_eq!(
         framed_raw.len(),
@@ -162,8 +164,9 @@ fn delta_window_eviction_accounts_for_index_memory_under_cap() {
     let index_bytes = DeltaIndex::new(&sample).memory_bytes();
     assert!(index_bytes > raw_len);
 
-    // Insert 64 distinct-bucket 64 KiB entries: raw bytes = 4 MiB (< 16 MiB),
-    // but raw + DeltaIndex = 20 MiB (> 16 MiB), forcing eviction under MAX_WINDOW_TOTAL_BYTES.
+    // 1. Insert 64 distinct-bucket 64 KiB entries with no lookups:
+    // lazy indexing must skip DeltaIndex creation for singleton buckets,
+    // retaining only raw bytes (4 MiB < 16 MiB).
     for i in 0..64u64 {
         let key = WindowKey {
             tag: format!("tag-{i:02}").into_bytes(),
@@ -176,26 +179,58 @@ fn delta_window_eviction_accounts_for_index_memory_under_cap() {
             window.total_bytes()
         );
     }
+    assert_eq!(window.indexed_count(), 0);
+    assert_eq!(window.retained_count(), 64);
+    assert_eq!(window.total_bytes(), 64 * raw_len);
+    assert_eq!(window.total_bytes(), window.computed_bytes());
+
+    // 2. Triggering lookups on each bucket lazily materializes DeltaIndex tables
+    // (raw + DeltaIndex = 20 MiB > 16 MiB), forcing FIFO eviction under MAX_WINDOW_TOTAL_BYTES.
+    let mut probe = sample.clone();
+    probe[128] ^= 0x55;
+    for i in 0..64u64 {
+        let key = WindowKey {
+            tag: format!("tag-{i:02}").into_bytes(),
+            size_bucket: size_bucket(raw_len),
+        };
+        let _ = window.find_best_delta(&key, &probe, 100_000 + i, probe.len(), DeltaCodec::Zstd);
+        assert!(
+            window.total_bytes() <= MAX_WINDOW_TOTAL_BYTES,
+            "window exceeded cap on lazy index lookup {i}: total_bytes={}",
+            window.total_bytes()
+        );
+    }
 
     let retained_count = window.retained_count();
     let computed_bytes = window.computed_bytes();
     assert_eq!(window.total_bytes(), computed_bytes);
+    assert!(window.indexed_count() > 0);
     assert!(
         retained_count < 64,
-        "expected eviction due to DeltaIndex memory, retained {retained_count}"
+        "expected eviction due to lazily built DeltaIndex memory, retained {retained_count}"
     );
     assert!(retained_count > 0);
 
-    // Single entry whose raw + index exceeds the window cap must be skipped cleanly.
+    // 3. Single entry whose raw + index exceeds the window cap must not retain an
+    // oversized DeltaIndex on lookup, and raw > cap must be skipped on insert.
     let tight_cap = raw_len + index_bytes - 1;
     let mut tight_window = DeltaWindow::with_max_total_bytes(tight_cap);
     let key = WindowKey {
         tag: b"oversized".to_vec(),
         size_bucket: size_bucket(raw_len),
     };
-    tight_window.insert(key, 1_000, 0, sample);
-    assert_eq!(tight_window.total_bytes(), 0);
-    assert!(tight_window.is_empty());
+    tight_window.insert(key.clone(), 1_000, 0, sample.clone());
+    assert_eq!(tight_window.total_bytes(), raw_len);
+    assert!(tight_window
+        .find_best_delta(&key, &probe, 2_000, probe.len(), DeltaCodec::Zstd)
+        .is_none());
+    assert_eq!(tight_window.indexed_count(), 0);
+    assert!(tight_window.total_bytes() <= tight_cap);
+
+    let mut raw_oversized_window = DeltaWindow::with_max_total_bytes(raw_len - 1);
+    raw_oversized_window.insert(key, 1_000, 0, sample);
+    assert_eq!(raw_oversized_window.total_bytes(), 0);
+    assert!(raw_oversized_window.is_empty());
 }
 
 #[test]

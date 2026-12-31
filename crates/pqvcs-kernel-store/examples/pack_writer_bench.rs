@@ -20,8 +20,12 @@ use std::io;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+use pqvcs_kernel::object::Blob;
+use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel_store::pack::write_pack_stream;
+use pqvcs_kernel_store::FsStore;
 
 const MAX_TEMP_DIR_ATTEMPTS: u32 = 1_000;
 
@@ -214,27 +218,134 @@ fn run_case(
     Ok(())
 }
 
+fn build_blob_corpus(
+    object_count: usize,
+    payload_len: usize,
+) -> Result<Vec<Vec<u8>>, Box<dyn std::error::Error>> {
+    let mut base = vec![0u8; payload_len];
+    fill_pseudo_random(0x2026, &mut base);
+    let mut encoded = Vec::with_capacity(object_count);
+    for i in 0..object_count {
+        let mut content = base.clone();
+        let edit_off = 64usize.saturating_add(
+            i.saturating_mul(29)
+                .checked_rem(payload_len.saturating_sub(128).max(1))
+                .unwrap_or(0),
+        );
+        let marker = format!("obj-{i:06}-delta-edit");
+        let m = marker.as_bytes();
+        let end = edit_off.saturating_add(m.len()).min(content.len());
+        if let (Some(dst), Some(src)) = (
+            content.get_mut(edit_off..end),
+            m.get(..end.saturating_sub(edit_off)),
+        ) {
+            dst.copy_from_slice(src);
+        }
+        encoded.push(Blob { content }.encode()?);
+    }
+    Ok(encoded)
+}
+
+fn run_fs_pack_case(
+    label: &str,
+    object_count: usize,
+    payload_len: usize,
+    runs: usize,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let blobs = build_blob_corpus(object_count, payload_len)?;
+    let mut times = Vec::with_capacity(runs);
+    let mut last_pack_bytes = 0u64;
+    let mut last_uncompressed = 0u64;
+
+    for iter in 0..runs {
+        let dir = BenchDir::new("fs-pack", iter)?;
+        let store = FsStore::new(&dir.0, HashAlgorithm::Sha384);
+        let mut ids = Vec::with_capacity(blobs.len());
+        for raw in &blobs {
+            ids.push(store.put(raw)?);
+        }
+        let t0 = Instant::now();
+        let summary = store.pack_prepared_objects(Vec::new(), &ids)?;
+        times.push(t0.elapsed());
+        last_pack_bytes = summary.pack_bytes;
+        last_uncompressed = summary.uncompressed_bytes;
+    }
+
+    let med = median(times);
+    #[allow(clippy::cast_precision_loss)]
+    let med_ms = med.as_secs_f64() * 1_000.0;
+    #[allow(clippy::cast_precision_loss)]
+    let mb = (last_uncompressed as f64) / (1024.0 * 1024.0);
+    #[allow(clippy::cast_precision_loss)]
+    let pack_mb = (last_pack_bytes as f64) / (1024.0 * 1024.0);
+    println!(
+        "{label:<40} | median: {med_ms:>8.2} ms | raw: {mb:>5.2} MiB | pack: {pack_mb:>6.3} MiB"
+    );
+    Ok(())
+}
+
+fn run_consolidation_case(
+    label: &str,
+    object_count: usize,
+    payload_len: usize,
+    runs: usize,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let blobs = build_blob_corpus(object_count, payload_len)?;
+    let mut times = Vec::with_capacity(runs);
+    let mut last_pack_bytes = 0u64;
+    let mut last_uncompressed = 0u64;
+    let chunk_size = object_count.checked_div(4).unwrap_or(1).max(1);
+
+    for iter in 0..runs {
+        let dir = BenchDir::new("fs-consolidate", iter)?;
+        let store = FsStore::new(&dir.0, HashAlgorithm::Sha384);
+        let mut ids = Vec::with_capacity(blobs.len());
+        for raw in &blobs {
+            ids.push(store.put(raw)?);
+        }
+        for chunk in ids.chunks(chunk_size) {
+            store.pack_prepared_objects(Vec::new(), chunk)?;
+        }
+        store.remove_loose_objects(&ids)?;
+        let t0 = Instant::now();
+        let summary = store.consolidate_packs(Vec::new(), &ids)?;
+        times.push(t0.elapsed());
+        last_pack_bytes = summary.pack.pack_bytes;
+        last_uncompressed = summary.pack.uncompressed_bytes;
+    }
+
+    let med = median(times);
+    #[allow(clippy::cast_precision_loss)]
+    let med_ms = med.as_secs_f64() * 1_000.0;
+    #[allow(clippy::cast_precision_loss)]
+    let mb = (last_uncompressed as f64) / (1024.0 * 1024.0);
+    #[allow(clippy::cast_precision_loss)]
+    let pack_mb = (last_pack_bytes as f64) / (1024.0 * 1024.0);
+    println!(
+        "{label:<40} | median: {med_ms:>8.2} ms | raw: {mb:>5.2} MiB | pack: {pack_mb:>6.3} MiB"
+    );
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cpus = std::thread::available_parallelism()
         .map(std::num::NonZeroUsize::get)
         .unwrap_or(1);
-    let runs = 3;
+    let runs = 5;
     println!("pack_writer_bench (median of {runs} runs, available_parallelism={cpus}):");
+    run_fs_pack_case("FsStore 128 x 4.5 KiB (~580 KiB)", 128, 4_600, runs)?;
+    run_consolidation_case("FsStore 4-pack consolidate (128 objs)", 128, 4_600, runs)?;
+    run_fs_pack_case("FsStore 512 x 4.5 KiB (~2.3 MiB)", 512, 4_600, runs)?;
+    run_fs_pack_case("FsStore 1024 x 4.5 KiB (~4.6 MiB)", 1_024, 4_600, runs)?;
     // 1. Multi-thousand-object pack exceeding 16 MiB (2,500 x 12 KiB = ~29.3 MiB raw, 16 buckets).
-    run_case(
-        "2500 x 12 KiB (16 buckets, ~29 MiB)",
-        2_500,
-        12_288,
-        16,
-        runs,
-    )?;
+    run_case("2500 x 12 KiB (16 buckets, ~29 MiB)", 2_500, 12_288, 16, 3)?;
     // 2. Eviction scaling across many distinct buckets (3,000 x 8 KiB = ~23.4 MiB raw, 1,500 distinct buckets).
     run_case(
         "3000 x 8 KiB (1500 buckets, ~23 MiB)",
         3_000,
         8_192,
         1_500,
-        runs,
+        3,
     )?;
     Ok(())
 }
