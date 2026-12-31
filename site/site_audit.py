@@ -722,9 +722,9 @@ def run_audit(
         "mobile_css": audit_mobile_css(site_dir),
         "tablist_aria": audit_tablist_aria(site_dir),
         "try_fixtures": audit_try_fixtures(site_dir),
-        "cli_contract": audit_cli_contract(site_dir, repo_root),
     }
     if not skip_build:
+        checks["cli_contract"] = audit_cli_contract(site_dir, repo_root)
         checks["copy_and_snippets"] = audit_copy_and_snippets(site_dir)
         checks["control_states"] = audit_control_states_completeness(site_dir)
         checks["control_border_contrast"] = audit_control_border_contrast_check(site_dir)
