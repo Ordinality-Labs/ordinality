@@ -44,11 +44,8 @@ pub(super) fn scan_revision_read_only_scoped(
     git_rules: GitWcRules,
 ) -> Result<RevisionScan, CliError> {
     let started = SystemClock.now();
-    let (view, ws_rev) = match explicit_view {
-        Some((_, view)) => {
-            let ws_rev = repo.checked_workspace_working_copy(view)?.clone();
-            (view.clone(), ws_rev)
-        }
+    let view = match explicit_view {
+        Some((_, view)) => view.clone(),
         None => {
             let view_id = idx
                 .current_view()
@@ -56,11 +53,11 @@ pub(super) fn scan_revision_read_only_scoped(
                 .ok_or(KernelError::InvalidParams(
                     "snapshot needs the init operation first",
                 ))?;
-            let view = View::decode(&scan_store.get(&view_id)?).map_err(KernelError::from)?;
-            let ws_rev = repo.checked_workspace_working_copy(&view)?.clone();
-            (view, ws_rev)
+            View::decode(&scan_store.get(&view_id)?).map_err(KernelError::from)?
         }
     };
+    let (ws_rev, local_wc_rev) =
+        super::helpers::checked_workspace_working_copy_with_wc_rev(repo, &view)?;
     let old_rev = Change::decode(&scan_store.get(&ws_rev)?).map_err(KernelError::from)?;
     let base_tree_id = &old_rev.tree;
 
@@ -220,5 +217,6 @@ pub(super) fn scan_revision_read_only_scoped(
         report,
         snapshot_tree: None,
         pending_tree_stats: tree_cache.take_dirty_records(),
+        observed_wc_rev: Some(local_wc_rev),
     })
 }

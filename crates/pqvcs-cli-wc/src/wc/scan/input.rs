@@ -6,14 +6,8 @@ use std::collections::{BTreeSet, HashSet};
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use pqvcs_cli_core::error::CliError;
-use pqvcs_cli_core::ops::OpIndex;
-use pqvcs_cli_core::repo::Repo;
-use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{EntryKind, View};
-use pqvcs_kernel::store::ObjectStore;
-use pqvcs_kernel::KernelError;
 
 use crate::wc::portable::NameFolding;
 use crate::wc::state::{PathState, WcRecord, WcState};
@@ -66,37 +60,6 @@ pub(super) enum ExplicitView<'a> {
         view_id: &'a ObjectId,
         view: &'a View,
     },
-}
-
-impl ExplicitView<'_> {
-    pub(super) fn resolve(
-        self,
-        repo: &Repo,
-        idx: &OpIndex,
-        scan_store: &dyn ObjectStore,
-    ) -> Result<(ObjectId, View, ObjectId), CliError> {
-        match self {
-            Self::Staged { view_id, view } => {
-                let ws_rev = repo.workspace_working_copy(view)?.clone();
-                Ok((view_id.clone(), view.clone(), ws_rev))
-            }
-            Self::Checked { view_id, view } => {
-                let ws_rev = repo.checked_workspace_working_copy(view)?.clone();
-                Ok((view_id.clone(), view.clone(), ws_rev))
-            }
-            Self::LoadCurrent => {
-                let view_id = idx
-                    .current_view()
-                    .cloned()
-                    .ok_or(KernelError::InvalidParams(
-                        "snapshot needs the init operation first",
-                    ))?;
-                let view = View::decode(&scan_store.get(&view_id)?).map_err(KernelError::from)?;
-                let ws_rev = repo.checked_workspace_working_copy(&view)?.clone();
-                Ok((view_id, view, ws_rev))
-            }
-        }
-    }
 }
 
 /// Result of looking up a single path across `ScanInput::old` and

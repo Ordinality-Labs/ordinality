@@ -52,7 +52,7 @@ pub use api::{
     scan_revision_with_store_scoped_from_view, snapshot, snapshot_preserving_conflicts,
     snapshot_with, snapshot_with_rules, snapshot_with_rules_and_options,
 };
-use helpers::{build_watch_seen, build_watch_seen_from_state, list_dir};
+use helpers::{build_watch_seen, build_watch_seen_from_state, list_dir, resolve_scan_view};
 #[cfg(any(test, debug_assertions))]
 pub use helpers::{file_open_count, reset_file_open_count};
 #[cfg(test)]
@@ -119,7 +119,12 @@ fn scan_revision_with_store_and_rules_configured(
     parallel_min_entries: usize,
 ) -> Result<RevisionScan, CliError> {
     let started = SystemClock.now();
-    let (view_id, view, ws_rev) = explicit_view.resolve(repo, idx, scan_store)?;
+    let helpers::ResolvedScanView {
+        view_id,
+        view,
+        ws_rev,
+        observed_wc_rev,
+    } = resolve_scan_view(repo, idx, explicit_view, scan_store)?;
     let old_rev = Change::decode(&scan_store.get(&ws_rev)?).map_err(KernelError::from)?;
     let change_time = timestamp.resolve(old_rev.time);
     let base_tree_id = base_tree.unwrap_or(&old_rev.tree);
@@ -330,6 +335,7 @@ fn scan_revision_with_store_and_rules_configured(
             report,
             snapshot_tree,
             pending_tree_stats,
+            observed_wc_rev,
         });
     }
 
@@ -524,6 +530,7 @@ fn scan_revision_with_store_and_rules_configured(
         report,
         snapshot_tree,
         pending_tree_stats,
+        observed_wc_rev,
     })
 }
 
