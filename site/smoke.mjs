@@ -549,7 +549,7 @@ assert.ok(
 for (const excludedPath of ['/workbench/tokens.css', '/workbench/app.js']) {
   const excludedRes = await worker.fetch(new Request(`${origin}${excludedPath}`, { method: 'GET' }));
   assert.equal(excludedRes.status, 404, `GET ${excludedPath}: expected 404 (excluded from Worker asset map)`);
-  assertSecurityHeaders(excludedRes, `GET ${excludedPath}`);
+  assertSecurityHeaders(excludedRes, `GET ${excludedPath}`, { workbench: isWorkbenchPath(excludedPath) });
 }
 
 for (const notFoundPath of ['/no-such-route', '/404.html', '/missing/index.html']) {

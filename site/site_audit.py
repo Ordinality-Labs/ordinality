@@ -1246,17 +1246,18 @@ if (wbScripts.length !== 1 || !/src="\\/workbench\\/workbench-core\\.[0-9a-f]{16
 if (wbRoot.text.includes('./tokens.css') || wbRoot.text.includes('./app.js')) {
   errors.push('GET /workbench/: must not reference unbundled raw prototype assets');
 }
-checkSecurityHeaders(wbCss, 'GET /workbench/tokens.css', true);
 
 const wbCss = await check('/workbench/workbench-core.css', 'GET');
 if (wbCss.status !== 200 || wbCss.ct !== 'text/css; charset=utf-8' || wbCss.xcto !== 'nosniff') {
   errors.push(`GET /workbench/workbench-core.css: unexpected response ${wbCss.status} ${wbCss.ct}`);
 }
+checkSecurityHeaders(wbCss, 'GET /workbench/workbench-core.css', true);
 
 const wbJs = await check('/workbench/workbench-core.js', 'GET');
 if (wbJs.status !== 200 || wbJs.ct !== 'text/javascript; charset=utf-8' || wbJs.xcto !== 'nosniff') {
   errors.push(`GET /workbench/workbench-core.js: unexpected response ${wbJs.status} ${wbJs.ct}`);
 }
+checkSecurityHeaders(wbJs, 'GET /workbench/workbench-core.js', true);
 
 for (const chunk of [
   '/workbench/chunks/pr-workbench.js',
@@ -1271,6 +1272,7 @@ for (const chunk of [
   if (c.status !== 200 || c.ct !== 'text/javascript; charset=utf-8' || c.xcto !== 'nosniff') {
     errors.push(`GET ${chunk}: unexpected response ${c.status} ${c.ct}`);
   }
+  checkSecurityHeaders(c, `GET ${chunk}`, true);
 }
 
 for (const excluded of ['/workbench/tokens.css', '/workbench/app.js']) {
@@ -1278,8 +1280,8 @@ for (const excluded of ['/workbench/tokens.css', '/workbench/app.js']) {
   if (ex.status !== 404) {
     errors.push(`GET ${excluded}: expected 404 (excluded raw prototype asset), got ${ex.status}`);
   }
+  checkSecurityHeaders(ex, `GET ${excluded}`, true);
 }
-checkSecurityHeaders(wbJs, 'GET /workbench/app.js', true);
 
 const nfGet = await check('/definitely-not-a-route', 'GET');
 if (nfGet.status !== 404) errors.push(`GET 404: expected 404, got ${nfGet.status}`);
