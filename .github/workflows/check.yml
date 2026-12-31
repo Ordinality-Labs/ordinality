@@ -27,12 +27,13 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  # Shared Apple Silicon macOS package list: all 36 Cargo.toml default-members
+  # Shared Apple Silicon macOS package list: all 37 Cargo.toml default-members
   # plus pqvcs-test-git-shim (helper binaries required by CLI archive shards).
   MACOS_TESTED_PACKAGES: >-
     -p pqvcs-path-guard
     -p pqvcs-kernel
     -p pqvcs-kernel-store
+    -p pqvcs-sign-cli-schema
     -p pqvcs-sign
     -p pqvcs-cli-core
     -p pqvcs-cli-bridge-api
