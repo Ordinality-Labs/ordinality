@@ -408,13 +408,13 @@ fn read_only_scoped_scan_matches_unscoped_with_folding_gitignore_submodules_conf
     let full_tree = Change::decode(&overlay_full.get(full_rev).unwrap())
         .unwrap()
         .tree;
-    let scope_folded = folded_path_key(folding, b"pkg");
+    let scope_folded = folding.path_key(b"pkg");
     let mut full_cache = TreeCache::new(&overlay_full);
     let full_diffs: BTreeMap<_, _> = full_cache
         .diff_trees_with(&base_change.tree, &full_tree, EmptyDirs::Keep)
         .unwrap()
         .into_iter()
-        .filter(|(path, _)| under(&folded_path_key(folding, path), &scope_folded))
+        .filter(|(path, _)| under(&folding.path_key(path), &scope_folded))
         .collect();
 
     // Run read-only scoped scan (using lowercase `pkg` under case-insensitive folding).
