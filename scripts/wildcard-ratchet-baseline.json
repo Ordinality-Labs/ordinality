@@ -96,7 +96,6 @@
     "crates/pqvcs-cli-runtime/src/term/progress.rs": 1,
     "crates/pqvcs-cli-runtime/src/term/tests.rs": 1,
     "crates/pqvcs-cli-runtime/src/term/units.rs": 1,
-    "crates/pqvcs-cli-runtime/src/trust.rs": 1,
     "crates/pqvcs-cli-wc/src/wc/checkout/dir_cache_tests.rs": 1,
     "crates/pqvcs-cli-wc/src/wc/checkout/syncfs_tests.rs": 1,
     "crates/pqvcs-cli-wc/src/wc/checkout/tests.rs": 1,

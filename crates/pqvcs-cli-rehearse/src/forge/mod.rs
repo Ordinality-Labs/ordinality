@@ -9,7 +9,6 @@ pub(crate) mod azure_parse;
 #[cfg(test)]
 mod azure_tests;
 pub(crate) mod capabilities;
-pub(crate) mod exec;
 #[cfg(test)]
 mod failure_tests;
 pub(crate) mod github;
@@ -25,6 +24,9 @@ mod remote_tests;
 pub(crate) mod reviews;
 #[cfg(test)]
 mod reviews_tests;
+pub(crate) mod runner;
+#[cfg(test)]
+mod runner_tests;
 pub(crate) mod tea;
 #[cfg(test)]
 mod tea_tests;
@@ -38,8 +40,11 @@ pub(crate) use self::reviews::{
     derive_decision_from_reviews, InlineComment, InlineThread, ReviewEntry, ReviewFeedback,
     TopLevelComment,
 };
+#[cfg(any(test, debug_assertions))]
+pub use self::runner::test_hook;
 
 use clap::ValueEnum;
+use pqvcs_cli_runtime::RemoteActionApproval;
 use pqvcs_kernel::json::{
     parse_with_options, DuplicateKeyPolicy, JsonValue, LeadingZeroPolicy, NumberMode, ParseOptions,
     SurrogatePolicy,
@@ -475,8 +480,6 @@ pub(crate) enum PlannedForgeOp<'a> {
     Merge(&'a MergeRequestOptions),
 }
 
-use pqvcs_cli_runtime::RemoteActionApproval;
-
 /// Multi-forge adapter trait abstracting pull/merge request operations across
 /// GitHub (`gh`), GitLab (`glab`), Gitea/Forgejo (`tea`), and Azure DevOps (`az`).
 pub(crate) trait ForgeAdapter: std::fmt::Debug + Send + Sync {
@@ -649,12 +652,9 @@ pub fn diff_change_request(target: &ForgeTarget, number: u64) -> Result<String, 
 
 /// Validates that a pull/merge request number is strictly positive.
 pub fn validate_pr_number(number: u64) -> Result<(), CliError> {
-    if number == 0 {
-        return Err(CliError::Forge(
-            "request number must be a positive integer".to_owned(),
-        ));
-    }
-    Ok(())
+    (number != 0)
+        .then_some(())
+        .ok_or_else(|| CliError::Forge("request number must be a positive integer".to_owned()))
 }
 
 /// Validates a forge hostname (no leading `-`, no whitespace or slashes).

@@ -38,14 +38,9 @@ impl AzureDevOpsAdapter {
     }
 
     fn run_in_dir(&self, args: &[String], working_dir: Option<&Path>) -> Result<String, CliError> {
-        crate::forge::exec::run_forge_cli(
-            AZ_ENV,
-            "az",
+        crate::forge::runner::run_forge_command_in_dir(
+            &crate::forge::runner::AZ_SPEC,
             args,
-            &[
-                ("AZURE_CORE_NO_COLOR", "1"),
-                ("AZURE_CORE_ONLY_SHOW_ERRORS", "true"),
-            ],
             working_dir,
         )
     }

@@ -2,13 +2,12 @@
 
 pub(crate) mod parse;
 
-use std::path::Path;
-
 use self::parse::{
     parse_pr_checks, parse_pr_list, parse_pr_review_threads_json, parse_pr_reviews_view_json,
     parse_pr_status_json, parse_pr_view, parse_pr_view_json,
 };
 use crate::error::CliError;
+use crate::forge::runner::{run_forge_command, run_forge_command_in_dir, GH_SPEC};
 use crate::forge::{
     require_planned_op_capability, validate_branch_name, validate_handle, validate_label_name,
     validate_line_number, validate_list_state, validate_milestone, validate_numeric_id,
@@ -34,17 +33,7 @@ pub(crate) struct GitHubAdapter;
 
 impl GitHubAdapter {
     fn run(&self, args: &[String]) -> Result<String, CliError> {
-        self.run_in_dir(args, None)
-    }
-
-    fn run_in_dir(&self, args: &[String], working_dir: Option<&Path>) -> Result<String, CliError> {
-        crate::forge::exec::run_forge_cli(
-            GH_ENV,
-            "gh",
-            args,
-            &[("GH_PROMPT_DISABLED", "1")],
-            working_dir,
-        )
+        run_forge_command(&GH_SPEC, args)
     }
 }
 
@@ -139,12 +128,12 @@ impl ForgeAdapter for GitHubAdapter {
         &self,
         target: &ForgeTarget,
         number: u64,
-        working_dir: Option<&Path>,
+        working_dir: Option<&std::path::Path>,
     ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(number)?;
-        let args = build_checkout_args(target, number);
-        let _ = self.run_in_dir(&args, working_dir)?;
+        let _ =
+            run_forge_command_in_dir(&GH_SPEC, &build_checkout_args(target, number), working_dir)?;
         Ok(())
     }
 

@@ -32,7 +32,11 @@ impl TeaAdapter {
     }
 
     fn run_in_dir(&self, args: &[String], working_dir: Option<&Path>) -> Result<String, CliError> {
-        crate::forge::exec::run_forge_cli(TEA_ENV, "tea", args, &[], working_dir)
+        crate::forge::runner::run_forge_command_in_dir(
+            &crate::forge::runner::TEA_SPEC,
+            args,
+            working_dir,
+        )
     }
 }
 
