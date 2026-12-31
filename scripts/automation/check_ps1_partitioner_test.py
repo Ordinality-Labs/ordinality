@@ -133,8 +133,8 @@ class CheckPs1PartitionerModelingMixin:
                     "status": "listed",
                     "testcases": {
                         **{f"prop_git_export::grouped_{i}": m for i in range(32)},
-                        **{f"cli_git_import::ungrouped_{i}": m for i in range(32)},
-                        **{f"cli_git_verify::filler_{i}": m for i in range(8)},
+                        **{f"cli_status::ungrouped_{i}": m for i in range(32)},
+                        **{f"cli_log::filler_{i}": m for i in range(8)},
                     },
                 }
             }
@@ -149,8 +149,8 @@ class CheckPs1PartitionerModelingMixin:
                     "shard_overhead_secs": {"1": 0.0},
                     "module_weights_secs": {
                         "pqvcs-cli::prop_git_export": 60.0,
-                        "pqvcs-cli::cli_git_import": 40.0,
-                        "pqvcs-cli::cli_git_verify": 20.0,
+                        "pqvcs-cli::cli_status": 40.0,
+                        "pqvcs-cli::cli_log": 20.0,
                     },
                     "test_weights_secs": {},
                 }
@@ -196,7 +196,7 @@ class CheckPs1PartitionerModelingMixin:
                     "binary-id": "pqvcs-cli::cli_core_integration",
                     "status": "listed",
                     "testcases": {
-                        **{f"cli_git_import::heavy_{i}": m for i in range(32)},
+                        **{f"cli_status::heavy_{i}": m for i in range(32)},
                         **{f"prop_git_export::grouped_{i}": m for i in range(32)},
                     },
                 }
@@ -211,7 +211,7 @@ class CheckPs1PartitionerModelingMixin:
                     "m7_probe_overhead_secs": 0.0,
                     "shard_overhead_secs": {"1": 0.0},
                     "module_weights_secs": {
-                        "pqvcs-cli::cli_git_import": 70.0,
+                        "pqvcs-cli::cli_status": 70.0,
                         "pqvcs-cli::prop_git_export": 60.0,
                     },
                     "test_weights_secs": {},
