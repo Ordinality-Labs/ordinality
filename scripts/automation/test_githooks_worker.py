@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -41,14 +42,33 @@ except ModuleNotFoundError:
         write_text,
     )
 
+try:
+    from scripts import ci_scope_graph as _ci_scope_graph
+    from scripts.ci_scope_graph_cache import (
+        CI_SCOPE_GRAPH_CACHE_ENV,
+        serialize_workspace_graph,
+    )
+    from scripts.ci_scope_helper import (
+        WorkerPlanTcpHelper as _WorkerPlanTcpHelper,
+        format_worker_plan_stdout as _format_worker_plan_stdout,
+    )
+except ModuleNotFoundError:
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from scripts import ci_scope_graph as _ci_scope_graph
+    from scripts.ci_scope_graph_cache import (
+        CI_SCOPE_GRAPH_CACHE_ENV,
+        serialize_workspace_graph,
+    )
+    from scripts.ci_scope_helper import (
+        WorkerPlanTcpHelper as _WorkerPlanTcpHelper,
+        format_worker_plan_stdout as _format_worker_plan_stdout,
+    )
+
 
 class CheckShWorkerHooksTest(GitHooksTestBase):
     @classmethod
-    def setUpClass(cls):
-        super().setUpClass()
-        cls._cached_cargo_metadata_path: Path | None = None
-        if sys.platform == "win32":
-            return
+    def _init_cargo_metadata_cache(cls) -> None:
         shared_metadata = os.environ.get("ORD_AUTOMATION_CARGO_METADATA_FILE")
         if shared_metadata:
             shared_path = Path(shared_metadata)
@@ -90,6 +110,50 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
             cached_path = Path(meta_tmp.name) / "cargo-metadata.json"
             cached_path.write_text(proc.stdout, encoding="utf-8")
             cls._cached_cargo_metadata_path = cached_path
+
+    @classmethod
+    def _init_scope_graph_cache_and_helper(cls) -> None:
+        try:
+            graph = _ci_scope_graph.load_workspace_graph(ROOT)
+        except Exception:  # noqa: BLE001
+            return
+
+        existing_cache = os.environ.get(CI_SCOPE_GRAPH_CACHE_ENV, "").strip()
+        if existing_cache and Path(existing_cache).is_file():
+            cls._cached_scope_graph_path = Path(existing_cache)
+        else:
+            try:
+                graph_tmp = tempfile.TemporaryDirectory()
+                cls.addClassCleanup(graph_tmp.cleanup)
+                payload = serialize_workspace_graph(ROOT, graph)
+                cache_path = Path(graph_tmp.name) / "workspace-scope-graph.json"
+                cache_path.write_text(
+                    json.dumps(payload, separators=(",", ":")),
+                    encoding="utf-8",
+                )
+                cls._cached_scope_graph_path = cache_path
+            except Exception:  # noqa: BLE001
+                cls._cached_scope_graph_path = None
+
+        try:
+            helper = _WorkerPlanTcpHelper(graph)
+        except OSError:
+            return
+        cls.addClassCleanup(helper.close)
+        cls._scope_helper_addr = helper.addr
+        cls._scope_helper_token = helper.token
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls._cached_cargo_metadata_path: Path | None = None
+        cls._cached_scope_graph_path: Path | None = None
+        cls._scope_helper_addr: str | None = None
+        cls._scope_helper_token: str | None = None
+        if sys.platform == "win32":
+            return
+        cls._init_cargo_metadata_cache()
+        cls._init_scope_graph_cache_and_helper()
 
     def test_pre_push_passes_worker_manifest_needs_deps_and_cleans_up_temp_file(self):
         base_sha = self.init_hook_repo()
@@ -250,6 +314,30 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
         write_executable(
             bin_dir / "python3",
             f"#!/usr/bin/env bash\n"
+            f"if [ -n \"${{WORKER_TEST_SCOPE_HELPER_ADDR:-}}\" ] && [ \"${{1:-}}\" = \"scripts/ci-scope-graph.py\" ]; then\n"
+            f"  _h_host=\"${{WORKER_TEST_SCOPE_HELPER_ADDR%:*}}\"\n"
+            f"  _h_port=\"${{WORKER_TEST_SCOPE_HELPER_ADDR##*:}}\"\n"
+            f"  if exec 3<>\"/dev/tcp/${{_h_host}}/${{_h_port}}\" 2>/dev/null; then\n"
+            f"    printf '%s\\n' \"${{WORKER_TEST_SCOPE_HELPER_TOKEN:-}}\" >&3\n"
+            f"    printf '%s\\n' \"$#\" >&3\n"
+            f"    for _arg in \"$@\"; do\n"
+            f"      printf '%s\\n' \"$_arg\" >&3\n"
+            f"    done\n"
+            f"    while IFS= read -r _line || [ -n \"$_line\" ]; do\n"
+            f"      printf '%s\\n' \"$_line\" >&3\n"
+            f"    done\n"
+            f"    printf '__ORD_END_%s__\\n' \"${{WORKER_TEST_SCOPE_HELPER_TOKEN:-}}\" >&3\n"
+            f"    IFS= read -r _rc <&3 || _rc=\"FALLBACK\"\n"
+            f"    if [ \"$_rc\" != \"FALLBACK\" ]; then\n"
+            f"      while IFS= read -r _out_line; do\n"
+            f"        printf '%s\\n' \"$_out_line\"\n"
+            f"      done <&3\n"
+            f"      exec 3<&- 3>&-\n"
+            f"      exit \"$_rc\"\n"
+            f"    fi\n"
+            f"    exec 3<&- 3>&-\n"
+            f"  fi\n"
+            f"fi\n"
             f"if [ -n \"${{WORKER_TEST_STATIC_LOG_DIR:-}}\" ]; then\n"
             f"  if [ \"${{WORKER_TEST_STUB_STATIC:-0}}\" = \"1\" ]; then\n"
             f"    case \"${{1:-}}\" in\n"
@@ -278,7 +366,7 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
             needs_deps=None,
             check_workflow_scoped=None,
             missing_manifest=False,
-            stub_static=False,
+            stub_static=True,
             stub_visibility_ratchet=True,
         ):
             if cargo_log.exists():
@@ -289,6 +377,14 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
             env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
             if preinstalled_tc and not env.get("RUSTUP_TOOLCHAIN"):
                 env["RUSTUP_TOOLCHAIN"] = preinstalled_tc
+            if self._cached_scope_graph_path is not None:
+                env[CI_SCOPE_GRAPH_CACHE_ENV] = str(self._cached_scope_graph_path)
+            if self._scope_helper_addr and self._scope_helper_token:
+                env["WORKER_TEST_SCOPE_HELPER_ADDR"] = self._scope_helper_addr
+                env["WORKER_TEST_SCOPE_HELPER_TOKEN"] = self._scope_helper_token
+            else:
+                env.pop("WORKER_TEST_SCOPE_HELPER_ADDR", None)
+                env.pop("WORKER_TEST_SCOPE_HELPER_TOKEN", None)
             env["WORKER_TEST_CARGO_LOG"] = str(cargo_log)
             env["CARGO_TARGET_DIR"] = str(self.tmp_root / "worker_target")
             env.pop("WORKER_TEST_STATIC_LOG_DIR", None)
@@ -356,8 +452,12 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
     def test_check_sh_worker_scopes_static_firewall_and_clippy_for_changed_crates(self):
         run_worker = self._make_check_sh_worker_runner()
 
-        # 1. Single-crate edit outside fault & no_default closures.
-        proc, calls, static_calls = run_worker("crates/pqvcs-server-ops/src/lib.rs\n", needs_deps="0")
+        # 1. Single-crate edit outside fault & no_default closures (real static smoke check).
+        proc, calls, static_calls = run_worker(
+            "crates/pqvcs-server-ops/src/lib.rs\n",
+            needs_deps="0",
+            stub_static=False,
+        )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("Naming guard passed (1 specified files checked).", proc.stdout)
         self.assertIn("ok: scanned 1 Rust files", proc.stdout)
@@ -461,11 +561,19 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
             needs_deps="0",
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn("Naming guard passed (1 specified files checked).", proc.stdout)
-        self.assertIn("ok: scanned 1 Rust files", proc.stdout)
+        expected_file = "crates/pqvcs-server-ops/src/lib.rs"
+        expected_static_calls = {
+            (*call, expected_file) for call in self.WORKER_EXPECTED_UNSCOPED_STATIC_CALLS
+        }
         self.assertEqual(
-            static_calls,
-            [("scripts/check-visibility-ratchet.py", "crates/pqvcs-server-ops/src/lib.rs")],
+            len(static_calls),
+            len(expected_static_calls),
+            f"unexpected static check call count: {static_calls}",
+        )
+        self.assertEqual(
+            set(static_calls),
+            expected_static_calls,
+            f"mixed deleted + existing run must invoke all seven static checks scoped to {expected_file}: {static_calls}",
         )
 
     @unittest.skipIf(sys.platform == "win32", "check.sh worker execution test targets POSIX bash")
@@ -558,6 +666,90 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
                 _ProbeHooksTest.doClassCleanups()
                 _ProbeHooksTest.tearDownClass()
         self.assertTrue(shared_meta.is_file(), "parent-owned shared metadata file must not be deleted")
+
+    def test_resolve_preinstalled_rustup_toolchain_memoizes_and_invalidates(self):
+        try:
+            from scripts.automation import githooks_test_support as support
+        except ModuleNotFoundError:
+            import githooks_test_support as support
+
+        rustup_a = str(self.tmp_root / "rustup_a")
+        rustup_b = str(self.tmp_root / "rustup_b")
+        home_a = str(self.tmp_root / "rustup_home_a")
+        home_b = str(self.tmp_root / "rustup_home_b")
+
+        run_mock = mock.Mock(
+            side_effect=[
+                subprocess.CompletedProcess([rustup_a, "toolchain", "list"], 0, "stable-x86_64 (default)\n", ""),
+                subprocess.CompletedProcess([rustup_a, "toolchain", "list"], 0, "1.99.0-x86_64 (default)\n", ""),
+                subprocess.CompletedProcess([rustup_b, "toolchain", "list"], 0, "nightly-x86_64 (default)\n", ""),
+            ]
+        )
+
+        with (
+            mock.patch.dict(support._RUSTUP_TOOLCHAIN_CACHE, {}, clear=True),
+            mock.patch.object(support.subprocess, "run", run_mock),
+        ):
+            with (
+                mock.patch.dict(os.environ, {"RUSTUP_HOME": home_a, "RUSTUP_TOOLCHAIN": ""}, clear=False),
+                mock.patch.object(support.shutil, "which", return_value=rustup_a),
+            ):
+                self.assertEqual(support.resolve_preinstalled_rustup_toolchain(), "stable-x86_64")
+                self.assertEqual(support.resolve_preinstalled_rustup_toolchain(), "stable-x86_64")
+                self.assertEqual(run_mock.call_count, 1)
+
+            # RUSTUP_TOOLCHAIN override returns None without invoking rustup.
+            with (
+                mock.patch.dict(os.environ, {"RUSTUP_HOME": home_a, "RUSTUP_TOOLCHAIN": "custom-tc"}, clear=False),
+                mock.patch.object(support.shutil, "which", return_value=rustup_a),
+            ):
+                self.assertIsNone(support.resolve_preinstalled_rustup_toolchain())
+                self.assertEqual(run_mock.call_count, 1)
+
+            # Changing RUSTUP_HOME invalidates the cache key.
+            with (
+                mock.patch.dict(os.environ, {"RUSTUP_HOME": home_b, "RUSTUP_TOOLCHAIN": ""}, clear=False),
+                mock.patch.object(support.shutil, "which", return_value=rustup_a),
+            ):
+                self.assertEqual(support.resolve_preinstalled_rustup_toolchain(), "1.99.0-x86_64")
+                self.assertEqual(run_mock.call_count, 2)
+
+            # Changing resolved rustup binary path (e.g. via PATH) invalidates the cache key.
+            with (
+                mock.patch.dict(os.environ, {"RUSTUP_HOME": home_b, "RUSTUP_TOOLCHAIN": ""}, clear=False),
+                mock.patch.object(support.shutil, "which", return_value=rustup_b),
+            ):
+                self.assertEqual(support.resolve_preinstalled_rustup_toolchain(), "nightly-x86_64")
+                self.assertEqual(run_mock.call_count, 3)
+
+    @unittest.skipIf(sys.platform == "win32", "check.sh worker execution test targets POSIX bash")
+    def test_worker_plan_helper_matches_ci_scope_graph_cli(self):
+        graph = _ci_scope_graph.load_workspace_graph(ROOT)
+        env = os.environ.copy()
+        if self._cached_scope_graph_path is not None:
+            env[CI_SCOPE_GRAPH_CACHE_ENV] = str(self._cached_scope_graph_path)
+        for label, stdin_text, scoped in (
+            ("scoped_crate", "crates/pqvcs-server-ops/src/lib.rs\n", False),
+            ("fail_closed_root", "Cargo.toml\n", False),
+            ("workflow_scoped", ".github/workflows/check.yml\ncrates/pqvcs-server-ops/src/lib.rs\n", True),
+        ):
+            with self.subTest(case=label):
+                cmd = [sys.executable, str(ROOT / "scripts" / "ci-scope-graph.py"), "--repo-root", ".", "--worker-plan"]
+                if scoped:
+                    cmd.append("--check-workflow-scoped")
+                cli_proc = subprocess.run(
+                    cmd,
+                    cwd=ROOT,
+                    env=env,
+                    input=stdin_text,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                helper_out = _format_worker_plan_stdout(
+                    ROOT, graph, stdin_text.splitlines(), check_workflow_scoped=scoped
+                )
+                self.assertEqual(helper_out, cli_proc.stdout)
 
 
 if __name__ == "__main__":

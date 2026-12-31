@@ -3,7 +3,7 @@
 //! `/scim/v2/Groups`) for automated enterprise IdP lifecycle management
 //! (Okta, Microsoft Entra ID, etc.).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde_json::{json, Value};
@@ -21,7 +21,7 @@ use super::iam_helpers::{
     decode_fixed_hex, delete_expired_secret_files, revoke_matching_credentials_in_state,
 };
 use super::iam_license::{active_oidc_subjects, load_and_authorize_appliance_license};
-use super::iam_types::{ApplianceIamState, ScimUserRecord};
+use super::iam_types::{ApplianceIamState, ScimUserIdentityIndex, ScimUserRecord};
 use super::random_bytes;
 use super::scim_discovery::{
     apply_user_patch_op, extract_primary_email, group_resource_type_json, group_schema_json,
@@ -210,51 +210,40 @@ pub(super) fn handle_scim_request(req: &HttpRequestContext<'_>) -> HttpResponse 
     scim_error(404, "Not Found", "SCIM resource not found")
 }
 
-fn collect_scim_users_from_state(state: &ApplianceIamState, now_ms: u64) -> Vec<ScimUserView> {
+pub(super) fn collect_scim_users_from_state(
+    state: &ApplianceIamState,
+    now_ms: u64,
+) -> Vec<ScimUserView> {
     let mut by_key: BTreeMap<String, ScimUserView> = BTreeMap::new();
-    let mut exact_ids: HashSet<&str> = HashSet::with_capacity(state.scim_users.len());
-    let mut lower_identities: HashSet<String> = HashSet::with_capacity(state.scim_users.len());
     for rec in &state.scim_users {
-        exact_ids.insert(rec.id.as_str());
-        if let Some(ext) = rec.external_id.as_deref() {
-            exact_ids.insert(ext);
-        }
-        lower_identities.insert(rec.user_name.to_ascii_lowercase());
-        if let Some(em) = rec.email.as_deref() {
-            lower_identities.insert(em.to_ascii_lowercase());
-        }
         by_key.insert(rec.id.clone(), ScimUserView::from_record(rec));
     }
-    for cred in &state.issued_credentials {
-        let matched = exact_ids.contains(cred.subject.as_str())
-            || (!lower_identities.is_empty()
-                && (lower_identities.contains(&cred.subject.to_ascii_lowercase())
-                    || cred
-                        .email
-                        .as_deref()
-                        .is_some_and(|em| lower_identities.contains(&em.to_ascii_lowercase()))));
-        if matched {
-            continue;
-        }
-        let is_active = !cred.revoked && cred.expires_at_ms > now_ms;
-        let entry = by_key
-            .entry(cred.subject.clone())
-            .or_insert_with(|| ScimUserView {
-                id: cred.subject.clone(),
-                external_id: None,
-                user_name: cred.email.clone().unwrap_or_else(|| cred.subject.clone()),
-                display_name: None,
-                email: cred.email.clone(),
-                active: false,
-            });
-        if entry.email.is_none() && cred.email.is_some() {
-            entry.email = cred.email.clone();
-            if let Some(em) = &cred.email {
-                entry.user_name = em.clone();
+    if !state.issued_credentials.is_empty() {
+        let user_index = ScimUserIdentityIndex::from_records(&state.scim_users);
+        for cred in &state.issued_credentials {
+            if user_index.matches_identity(&cred.subject, cred.email.as_deref()) {
+                continue;
             }
-        }
-        if is_active {
-            entry.active = true;
+            let is_active = !cred.revoked && cred.expires_at_ms > now_ms;
+            let entry = by_key
+                .entry(cred.subject.clone())
+                .or_insert_with(|| ScimUserView {
+                    id: cred.subject.clone(),
+                    external_id: None,
+                    user_name: cred.email.clone().unwrap_or_else(|| cred.subject.clone()),
+                    display_name: None,
+                    email: cred.email.clone(),
+                    active: false,
+                });
+            if entry.email.is_none() && cred.email.is_some() {
+                entry.email = cred.email.clone();
+                if let Some(em) = &cred.email {
+                    entry.user_name = em.clone();
+                }
+            }
+            if is_active {
+                entry.active = true;
+            }
         }
     }
     by_key.into_values().collect()
@@ -394,7 +383,7 @@ fn handle_get_user(
         Ok(s) => s,
         Err(err) => return scim_error(500, "Internal Server Error", &err),
     };
-    let user = if let Some(rec) = state.scim_users.iter().find(|u| u.id == user_id) {
+    let user = if let Some(rec) = state.scim_users.iter().find(|rec| rec.id == user_id) {
         ScimUserView::from_record(rec)
     } else {
         let users = collect_scim_users_from_state(&state, now_ms);
