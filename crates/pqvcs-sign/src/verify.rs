@@ -495,7 +495,7 @@ fn parallelism_probe_count() -> usize {
     PARALLELISM_PROBES.with(std::cell::Cell::get)
 }
 
-fn available_parallelism() -> usize {
+pub(crate) fn available_parallelism() -> usize {
     #[cfg(test)]
     PARALLELISM_PROBES.with(|c| c.set(c.get().saturating_add(1)));
     std::thread::available_parallelism()
@@ -563,7 +563,7 @@ fn verify_one_inner(
     parallelism_override: Option<usize>,
 ) -> FileVerifyOutcome {
     if let Some(bundle_path) = &args.bundle {
-        return self::bundle::verify_one_bundle(input, bundle_path, ctx, args);
+        return bundle::verify_one_bundle(input, bundle_path, ctx, args, parallelism_override);
     }
     let sig_path = resolve_sig_path(input, args)?;
     let sig = read_sig(&sig_path)?;
@@ -995,4 +995,4 @@ pub use inspect::inspect_with_mode;
 #[cfg(test)]
 mod cache_tests;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
