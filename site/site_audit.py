@@ -36,7 +36,12 @@ Checks:
      steps in site/cli-fixtures.json, site/site.js, site/try.html, and
      site/workflow.html match real ord CLI flags, defaults, agent scopes,
      proof provenance, and undo confirmation requirements.
- 11. External links (opt-in via `--check-external-links`): verifies every
+ 11. Metadata and social card: verifies primary route <title> (<= 60 chars),
+     <meta name="description"> (120-155 chars), uniqueness across routes,
+     route-specific Open Graph / Twitter tags (og:type, og:locale,
+     og:image:type, unique og:image:alt and twitter:image:alt), 404 noindex
+     without leaked social tags, and 1200x630 JPEG dimensions for site/social.jpg.
+ 12. External links (opt-in via `--check-external-links`): verifies every
      external HTTP(S) anchor rendered in `site/dist/worker.mjs` returns HTTP 200.
 
 Usage:
@@ -61,11 +66,22 @@ from typing import Any
 from site_audit_links import (
     DEFAULT_EXTERNAL_LINK_TIMEOUT,
     _AnchorHrefParser,
+    _build_worker_bundle,
     _extract_status_limitations_pairs,
     _probe_external_url,
     audit_build_and_worker,
     audit_external_links,
     extract_worker_external_links,
+)
+from site_audit_metadata import (
+    DESCRIPTION_MAX_LEN,
+    DESCRIPTION_MIN_LEN,
+    PRIMARY_ROUTES,
+    SOCIAL_IMAGE_DIMENSIONS,
+    TITLE_MAX_LEN,
+    _HeadMetadataParser,
+    _read_jpeg_dimensions,
+    audit_metadata_and_social,
 )
 from site_audit_sandbox import (
     _CliSandboxParityParser,
@@ -616,6 +632,7 @@ def run_audit(
         "cli_sandbox_parity": audit_cli_sandbox_parity(site_dir, repo_root),
         "cli_fixtures_and_scopes": audit_cli_fixtures_and_scopes(site_dir),
         "build_and_worker": audit_build_and_worker(site_dir),
+        "metadata_and_social": audit_metadata_and_social(site_dir),
     }
     if check_external_links:
         checks["external_links"] = audit_external_links(
