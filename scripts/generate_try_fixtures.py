@@ -175,6 +175,8 @@ class _Normalizer:
             text = text.replace(src, dst)
         if key == "commit" and self._raw_commit and text == self._raw_commit:
             return FIXED_VERSION_COMMIT
+        if key == "sandbox_backend" and text != "none":
+            return "linux-landlock-userns"
         if key == "receipt" and re.fullmatch(r"[0-9a-f]{100,}", text):
             return self._map_receipt(text)
 
@@ -204,6 +206,7 @@ class _Normalizer:
             lambda m: m.group(1) + self._map_receipt(m.group(2)),
             text,
         )
+        text = re.sub(r"(sandbox:\s+\S+\s+\()(?!none\))[^)]+(\))", r"\1linux-landlock-userns\2", text)
         if self._raw_commit:
             text = text.replace(f"({self._raw_commit}, Ordinality)", f"({FIXED_VERSION_COMMIT}, Ordinality)")
         return text

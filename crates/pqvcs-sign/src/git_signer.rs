@@ -23,13 +23,13 @@ use crate::base64::{decode_standard_whitespace, encode_standard_wrapped};
 use crate::display::{escape, utc_time};
 use crate::error::ToolError;
 use crate::keys::{
-    profile_name, select_existing_signer_key_id_with_env_and_mode, select_signer_with_env_and_mode,
-    ProfileArg, SignerBackendArg, KEY_URI_HELP, SIGNER_BACKEND_HELP,
+    profile_from_arg, profile_name, select_existing_signer_key_id_with_env_and_mode,
+    select_signer_with_env_and_mode, ProfileArg, SignerBackendArg,
 };
 use crate::output::OutputMode;
 use crate::revocation::{load_revocation_manifest, RevocationManifest};
 use crate::sshsig;
-use crate::verify::{load_key_file_public, parse_key_id};
+use crate::verify::{key_ids_from_args, load_key_file_public, parse_key_id};
 
 const PGP_BEGIN: &str = "-----BEGIN PGP SIGNATURE-----";
 const PGP_END: &str = "-----END PGP SIGNATURE-----";
@@ -47,71 +47,7 @@ const MAX_GIT_PAYLOAD_LEN: u64 = 4 * 1024 * 1024;
 /// Maximum armored signature size accepted (128 KiB).
 const MAX_ARMORED_SIG_LEN: u64 = 128 * 1024;
 
-/// Signature format emitted by `pqvcs-sign git-signer`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GitSignFormat {
-    /// Post-quantum `.pqsig` armored in a PGP block (`gpg.program` mode).
-    Pq,
-    /// Forge-compatible OpenSSH `SSHSIG` v1 (`gpg.ssh.program` mode).
-    Ssh,
-    /// Dual mode: emit OpenSSH `SSHSIG` v1 for Git/forge verification plus a companion `.pqsig` file.
-    Dual,
-}
-
-/// Flags for `pqvcs-sign git-signer` (GPG-compatible `gpg.program` interface).
-#[derive(Debug, PartialEq, Eq)]
-pub struct GitSignerArgs {
-    /// Create a detached signature (Git passes `-b` / `-bsau`).
-    pub detach_sign: bool,
-    /// Make a signature (Git passes `-s` / `-bsau`).
-    pub sign: bool,
-    /// Create ASCII-armored output (Git passes `-a` / `-bsau`).
-    pub armor: bool,
-    /// Signer user ID or key identifier (Git passes `-u <user>`).
-    pub local_user: Option<String>,
-    /// Verify a detached signature (`--verify <sig-file> [payload-file|-]`).
-    pub verify: bool,
-    /// File descriptor number for GPG `[GNUPG:]` status lines (e.g. `1` or `2`).
-    pub status_fd: Option<u32>,
-    /// Accepted for GPG compatibility (`--keyid-format=long`).
-    pub keyid_format: Option<String>,
-    /// Write signature output to this file instead of stdout.
-    pub output: Option<PathBuf>,
-    /// Accepted for GPG compatibility.
-    pub batch: bool,
-    /// Accepted for GPG compatibility.
-    pub no_tty: bool,
-    /// Accepted for GPG compatibility.
-    pub verbose: bool,
-    /// Accepted for GPG compatibility.
-    pub yes: bool,
-    /// Use the key in this file instead of PQVCS_SIGNING_KEY or the laptop key.
-    pub key_file: Option<PathBuf>,
-    /// Pluggable signer backend selection (see [`SIGNER_BACKEND_HELP`]).
-    pub signer_backend: Option<SignerBackendArg>,
-    /// Key URI for a pluggable signer backend (see [`KEY_URI_HELP`]).
-    pub key_uri: Option<String>,
-    /// Trusted PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`; requires `--features https-transport`).
-    pub ca_bundle: Option<PathBuf>,
-    /// The profile the signing key must have (`default` or `strict`).
-    pub profile: Option<ProfileArg>,
-    /// Pinned Key_ID allowed when verifying (repeatable).
-    pub pins: Vec<KeyId>,
-    /// File containing allowed Key_IDs when verifying.
-    pub pins_file: Option<PathBuf>,
-    /// Signed revocation manifest to check when verifying.
-    pub revocation_file: Option<PathBuf>,
-    /// Pinned revocation authority Key_ID allowed to sign revocations for other keys (repeatable).
-    pub revocation_authorities: Vec<KeyId>,
-    /// Signature format (`pq`, `ssh`, or `dual`; or set PQVCS_GIT_FORMAT).
-    pub format: Option<GitSignFormat>,
-    /// OpenSSH Ed25519 private key file for `--format ssh|dual` (or set PQVCS_GIT_SSH_KEY).
-    pub ssh_key: Option<PathBuf>,
-    /// Directory to store companion `.pqsig` files in `--format dual` mode (or set PQVCS_GIT_PQSIG_DIR).
-    pub pqsig_dir: Option<PathBuf>,
-    /// Positional files (`<sig_file> <payload_file>` for `--verify`, or `[payload_file]` for sign).
-    pub files: Vec<PathBuf>,
-}
+pub use pqvcs_sign_cli_schema::{GitSignFormat, GitSignerArgs};
 
 enum StatusTarget {
     None,
@@ -278,7 +214,7 @@ fn read_input_bytes(path: Option<&Path>, max_len: u64) -> Result<Vec<u8>, ToolEr
 
 fn resolve_profile(arg: Option<ProfileArg>) -> Result<Option<Profile>, ToolError> {
     if let Some(p) = arg {
-        return Ok(Some(Profile::from(p)));
+        return Ok(Some(profile_from_arg(p)));
     }
     let Some(val) = std::env::var_os(GIT_PROFILE_VAR).filter(|v| !v.is_empty()) else {
         return Ok(None);
@@ -362,7 +298,7 @@ fn run_sign(args: &GitSignerArgs, status: &mut StatusSink) -> Result<(), ToolErr
 }
 
 fn resolve_verify_pins(args: &GitSignerArgs) -> Result<Vec<KeyId>, ToolError> {
-    let mut pins = args.pins.clone();
+    let mut pins = key_ids_from_args(&args.pins);
     if let Some(path) = &args.pins_file {
         for id in load_key_file_public(path)? {
             if !pins.contains(&id) {
@@ -406,7 +342,7 @@ fn resolve_verify_pins(args: &GitSignerArgs) -> Result<Vec<KeyId>, ToolError> {
 }
 
 fn resolve_revocation_authorities(args: &GitSignerArgs) -> Result<Vec<KeyId>, ToolError> {
-    let mut authorities = args.revocation_authorities.clone();
+    let mut authorities = key_ids_from_args(&args.revocation_authorities);
     match std::env::var(REVOCATION_AUTHORITIES_VAR) {
         Ok(env_keys) => {
             for token in env_keys.split(|c: char| c.is_whitespace() || c == ',') {
@@ -933,5 +869,3 @@ pub fn git_signer_with_mode(args: &GitSignerArgs, _mode: OutputMode) -> Result<(
 
 #[cfg(test)]
 mod tests;
-
-mod cli_args;

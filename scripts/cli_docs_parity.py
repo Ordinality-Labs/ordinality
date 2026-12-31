@@ -854,9 +854,7 @@ def check_pqvcs_sign_docs(
             entry_files: Sequence[Path] = (sign_src_dir,)
             source_dirs: Sequence[Path] = ()
         else:
-            cli_mod = sign_src_dir / "cli" / "mod.rs"
-            main_rs = sign_src_dir / "main.rs"
-            entry_files = tuple(p for p in (cli_mod, main_rs) if p.is_file())
+            entry_files = tuple(p for p in (sign_src_dir / "cli" / "mod.rs", sign_src_dir / "lib.rs", sign_src_dir / "main.rs") if p.is_file())
             source_dirs = (sign_src_dir,)
         global_flags, commands = load_clap_cli_schema(entry_files, source_dirs)
     visible_cmds = [name for name, spec in commands.items() if not spec.hidden and not spec.is_alias]

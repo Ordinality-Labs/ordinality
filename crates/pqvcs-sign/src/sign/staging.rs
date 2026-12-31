@@ -25,7 +25,7 @@ use super::tlog_batch::{
     join_pipelined_tlog_workers, spawn_pipelined_tlog_workers, PipelinedTlogJob, TlogPipeline,
     TlogSubmissionOutcome,
 };
-use super::{BatchPlan, Plan, SignArgs};
+use super::{hash_algorithm_from_arg, BatchPlan, Plan, SignArgs};
 
 /// A signed and verified temporary `.pqsig` file ready to be linked or renamed
 /// into its final output path.
@@ -259,9 +259,11 @@ fn stage_one(
     defer_file_sync: bool,
 ) -> Result<StagedSignature, ToolError> {
     let mut input_file = open_regular_file(p.input)?;
-    let (digest, length) =
-        ArtifactDigest::of_reader(args.hash.into(), &mut BufReader::new(&mut input_file))
-            .map_err(|source| io_error(p.input, source))?;
+    let (digest, length) = ArtifactDigest::of_reader(
+        hash_algorithm_from_arg(args.hash),
+        &mut BufReader::new(&mut input_file),
+    )
+    .map_err(|source| io_error(p.input, source))?;
     let rendered = digest.render();
     let claims = build_claims(p, args);
     let bytes = SignatureFile::sign_with(key.public_key(), digest, length, claims, |msg| {
