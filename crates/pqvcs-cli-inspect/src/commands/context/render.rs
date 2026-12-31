@@ -16,6 +16,14 @@ pub(crate) fn render_context_text(packet: &ContextPacket, style: Style) -> Strin
         packet.identity.workspace,
         packet.identity.working_copy_prefix,
     );
+    if !packet.paths.is_empty() {
+        let _ = writeln!(
+            out,
+            "{} {}",
+            style.header("paths:"),
+            packet.paths.join(", ")
+        );
+    }
 
     if let Some(agent) = &packet.agent {
         if let Some(run) = &agent.active_run {
@@ -39,6 +47,35 @@ pub(crate) fn render_context_text(packet: &ContextPacket, style: Style) -> Strin
                 agent.policy.deny_paths.join(", "),
                 agent.policy.on_scope_violation,
             );
+        }
+        if !agent.dead_runs.is_empty() {
+            let _ = writeln!(out, "  dead runs: {}", agent.dead_runs.len());
+            for run in &agent.dead_runs {
+                let _ = writeln!(
+                    out,
+                    "    {} (workspace: {}) -> {}",
+                    run.run_id_prefix, run.workspace, run.recovery,
+                );
+            }
+        }
+        if !agent.recent_runs.is_empty() {
+            let _ = writeln!(out, "  recent runs: {}", agent.recent_runs.len());
+            for run in &agent.recent_runs {
+                let exit = match run.exit_code {
+                    Some(code) => format!(" exit={code}"),
+                    None => String::new(),
+                };
+                let timeout = if run.timed_out { " [timed out]" } else { "" };
+                let desc = match &run.description {
+                    Some(d) if !d.is_empty() => format!("  {d}"),
+                    _ => String::new(),
+                };
+                let _ = writeln!(
+                    out,
+                    "    {} {}{exit}{timeout} (workspace: {}){desc}",
+                    run.run_id_prefix, run.status, run.workspace,
+                );
+            }
         }
     }
 
@@ -114,13 +151,38 @@ pub(crate) fn render_context_text(packet: &ContextPacket, style: Style) -> Strin
     }
 
     if let Some(ws) = &packet.workspaces {
-        let _ = writeln!(
-            out,
-            "{} {} workspace(s) (current: {})",
-            style.header("workspaces:"),
-            ws.workspaces.len(),
-            ws.current,
-        );
+        let stale_count = ws.workspaces.iter().filter(|w| w.stale).count();
+        if stale_count > 0 {
+            let _ = writeln!(
+                out,
+                "{} {} workspace(s) (current: {}, {} stale)",
+                style.header("workspaces:"),
+                ws.workspaces.len(),
+                ws.current,
+                stale_count,
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "{} {} workspace(s) (current: {})",
+                style.header("workspaces:"),
+                ws.workspaces.len(),
+                ws.current,
+            );
+        }
+        for item in &ws.workspaces {
+            if item.stale || !item.available {
+                let marker = if item.current { "*" } else { " " };
+                let mut tags = Vec::new();
+                if item.stale {
+                    tags.push("stale");
+                }
+                if !item.available {
+                    tags.push("unavailable");
+                }
+                let _ = writeln!(out, "  {marker} {} [{}]", item.name, tags.join(", "));
+            }
+        }
     }
 
     out
