@@ -4,11 +4,46 @@
 //! policy regressions are caught in cross-platform CI.
 
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use pqvcs_cli_core::prefs::{NetworkPolicy, SandboxMode};
 
 use super::SandboxConfig;
+
+/// Resolves `path` to its canonical real path when possible.
+///
+/// On macOS, `/var` -> `/private/var`, `/tmp` -> `/private/tmp`, and
+/// `/etc` -> `/private/etc` are symlinks, and Seatbelt evaluates rules
+/// against canonical real paths. If `path` does not yet exist on disk,
+/// this canonicalizes its deepest existing ancestor and re-appends the
+/// remaining path components.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn canonicalize_for_seatbelt(path: &Path) -> PathBuf {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return canon;
+    }
+    for ancestor in path.ancestors().skip(1) {
+        if let Ok(canon_anc) = std::fs::canonicalize(ancestor)
+            && let Ok(suffix) = path.strip_prefix(ancestor)
+        {
+            return canon_anc.join(suffix);
+        }
+    }
+    path.to_path_buf()
+}
+
+/// Returns the canonicalized path for `path`, plus the raw path when it differs
+/// (for example when an ancestor is a symlink such as `/var/folders/...` ->
+/// `/private/var/folders/...`).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn seatbelt_paths(path: &Path) -> Vec<PathBuf> {
+    let canon = canonicalize_for_seatbelt(path);
+    if canon == path {
+        vec![canon]
+    } else {
+        vec![canon, path.to_path_buf()]
+    }
+}
 
 /// Escapes a filesystem path for inclusion inside a Seatbelt SBPL string literal.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -24,6 +59,28 @@ fn sbpl_escape(path: &Path) -> String {
         }
     }
     out
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn push_subpaths(out: &mut String, seen: &mut Vec<String>, path: &Path) {
+    for resolved in seatbelt_paths(path) {
+        let escaped = sbpl_escape(&resolved);
+        if !seen.iter().any(|existing| existing == &escaped) {
+            let _ = writeln!(out, "  (subpath \"{escaped}\")");
+            seen.push(escaped);
+        }
+    }
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn push_deny_subpaths(out: &mut String, seen: &mut Vec<String>, path: &Path) {
+    for resolved in seatbelt_paths(path) {
+        let escaped = sbpl_escape(&resolved);
+        if !seen.iter().any(|existing| existing == &escaped) {
+            let _ = writeln!(out, "(deny file-read* file-write* (subpath \"{escaped}\"))");
+            seen.push(escaped);
+        }
+    }
 }
 
 /// Generates a macOS Seatbelt (SBPL) profile enforcing `config`.
@@ -45,6 +102,7 @@ pub(crate) fn generate_seatbelt_profile(config: &SandboxConfig, proxy_port: Opti
         }
         SandboxMode::Strict => {
             let _ = writeln!(s, "(allow file-read*");
+            let mut read_seen = Vec::new();
             for sys in [
                 "/usr",
                 "/bin",
@@ -58,18 +116,19 @@ pub(crate) fn generate_seatbelt_profile(config: &SandboxConfig, proxy_port: Opti
                 "/private/var/select",
             ] {
                 let _ = writeln!(s, "  (subpath \"{sys}\")");
+                read_seen.push(sys.to_owned());
             }
-            let _ = writeln!(s, "  (subpath \"{}\")", sbpl_escape(&config.workspace_root));
-            let _ = writeln!(s, "  (subpath \"{}\")", sbpl_escape(&config.repo_dir));
+            push_subpaths(&mut s, &mut read_seen, &config.workspace_root);
+            push_subpaths(&mut s, &mut read_seen, &config.repo_dir);
             if let Some(git_dir) = &config.git_dir {
-                let _ = writeln!(s, "  (subpath \"{}\")", sbpl_escape(git_dir));
+                push_subpaths(&mut s, &mut read_seen, git_dir);
             }
-            let _ = writeln!(s, "  (subpath \"{}\")", sbpl_escape(&config.temp_dir));
+            push_subpaths(&mut s, &mut read_seen, &config.temp_dir);
             for extra in &config.allow_read {
-                let _ = writeln!(s, "  (subpath \"{}\")", sbpl_escape(extra));
+                push_subpaths(&mut s, &mut read_seen, extra);
             }
             for extra in &config.allow_write {
-                let _ = writeln!(s, "  (subpath \"{}\")", sbpl_escape(extra));
+                push_subpaths(&mut s, &mut read_seen, extra);
             }
             let _ = writeln!(s, ")");
         }
@@ -78,33 +137,29 @@ pub(crate) fn generate_seatbelt_profile(config: &SandboxConfig, proxy_port: Opti
         }
     }
 
-    // Write policy: confined strictly to workspace root, repo_dir, temp_dir, /dev/null, and --allow-write.
+    // Write policy: confined strictly to workspace root, repo_dir, git_dir, temp_dir, /dev/null, and --allow-write.
     let _ = writeln!(s, "(allow file-write*");
-    let _ = writeln!(s, "  (subpath \"{}\")", sbpl_escape(&config.workspace_root));
-    let _ = writeln!(s, "  (subpath \"{}\")", sbpl_escape(&config.repo_dir));
+    let mut write_seen = Vec::new();
+    push_subpaths(&mut s, &mut write_seen, &config.workspace_root);
+    push_subpaths(&mut s, &mut write_seen, &config.repo_dir);
     if let Some(git_dir) = &config.git_dir {
-        let _ = writeln!(s, "  (subpath \"{}\")", sbpl_escape(git_dir));
+        push_subpaths(&mut s, &mut write_seen, git_dir);
     }
-    let _ = writeln!(s, "  (subpath \"{}\")", sbpl_escape(&config.temp_dir));
+    push_subpaths(&mut s, &mut write_seen, &config.temp_dir);
     let _ = writeln!(s, "  (literal \"/dev/null\")");
     let _ = writeln!(s, "  (literal \"/dev/tty\")");
     for extra in &config.allow_write {
-        let _ = writeln!(s, "  (subpath \"{}\")", sbpl_escape(extra));
+        push_subpaths(&mut s, &mut write_seen, extra);
     }
     let _ = writeln!(s, ")");
 
-    // Explicit denials (evaluated with highest specificity in Seatbelt when placed after allow):
-    let _ = writeln!(
-        s,
-        "(deny file-read* file-write* (subpath \"{}\"))",
-        sbpl_escape(&config.key_store_dir)
-    );
+    // Explicit denials MUST appear after all broad `(allow file-read*)` and
+    // `(allow file-write* ...)` rules because Seatbelt evaluates SBPL with
+    // last-match-wins precedence.
+    let mut deny_seen = Vec::new();
+    push_deny_subpaths(&mut s, &mut deny_seen, &config.key_store_dir);
     for denied in &config.deny_paths {
-        let _ = writeln!(
-            s,
-            "(deny file-read* file-write* (subpath \"{}\"))",
-            sbpl_escape(denied)
-        );
+        push_deny_subpaths(&mut s, &mut deny_seen, denied);
     }
 
     // Network policy:

@@ -23,7 +23,7 @@ use crate::prefs::{
 
 /// Minimal non-secret runtime variables preserved on Unix in sandboxed runs.
 #[cfg(unix)]
-const MINIMAL_RUNTIME_VARS: &[&str] = &[
+const UNIX_MINIMAL_RUNTIME_VARS: &[&str] = &[
     "PATH",
     "LANG",
     "LC_ALL",
@@ -38,27 +38,29 @@ const MINIMAL_RUNTIME_VARS: &[&str] = &[
 ];
 
 /// Minimal non-secret runtime variables preserved on Windows in sandboxed runs.
-#[cfg(windows)]
-const MINIMAL_RUNTIME_VARS: &[&str] = &[
+///
+/// Includes `LOCALAPPDATA` so child `ord` processes can resolve
+/// `default_key_dir()` when `ORD_KEY_DIR` is scrubbed (mirroring `HOME` on
+/// Unix), while `ORD_KEY_DIR` / `PQVCS_KEY_DIR` remain scrubbed and the device
+/// key store remains protected by the OS sandbox.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const WINDOWS_MINIMAL_RUNTIME_VARS: &[&str] = &[
     "PATH",
-    "Path",
     "PATHEXT",
     "SYSTEMROOT",
-    "SystemRoot",
     "WINDIR",
-    "windir",
     "COMSPEC",
-    "ComSpec",
     "OS",
     "NUMBER_OF_PROCESSORS",
     "PROCESSOR_ARCHITECTURE",
+    "LOCALAPPDATA",
     "ORD_NON_INTERACTIVE",
     "ORD_GIT_BIN",
 ];
 
 /// Fallback minimal runtime variables for other platforms.
 #[cfg(not(any(unix, windows)))]
-const MINIMAL_RUNTIME_VARS: &[&str] = &["PATH", "LANG", "TERM", "TZ"];
+const FALLBACK_MINIMAL_RUNTIME_VARS: &[&str] = &["PATH", "LANG", "TERM", "TZ"];
 
 /// Applies the `ORD_AGENT_*` run variables on top of an unconfined
 /// command's inherited environment (`--sandbox off`).
@@ -99,6 +101,24 @@ pub(crate) fn build_scrubbed_env(
     workspace_root: &Path,
     proxy_addr: Option<&str>,
 ) -> Vec<(String, OsString)> {
+    #[cfg(windows)]
+    {
+        build_scrubbed_env_windows(mode, allow_env, temp_dir, workspace_root, proxy_addr)
+    }
+    #[cfg(not(windows))]
+    {
+        build_scrubbed_env_unix(mode, allow_env, temp_dir, workspace_root, proxy_addr)
+    }
+}
+
+#[cfg(not(windows))]
+fn build_scrubbed_env_unix(
+    mode: SandboxMode,
+    allow_env: &[String],
+    temp_dir: &Path,
+    workspace_root: &Path,
+    proxy_addr: Option<&str>,
+) -> Vec<(String, OsString)> {
     let mut pairs: Vec<(String, OsString)> = Vec::new();
     let mut push_unique = |name: &str, value: OsString| {
         if let Some((_, existing)) = pairs.iter_mut().find(|(k, _)| k == name) {
@@ -108,14 +128,19 @@ pub(crate) fn build_scrubbed_env(
         }
     };
 
-    for &var in MINIMAL_RUNTIME_VARS {
+    #[cfg(unix)]
+    let runtime_vars = UNIX_MINIMAL_RUNTIME_VARS;
+    #[cfg(not(unix))]
+    let runtime_vars = FALLBACK_MINIMAL_RUNTIME_VARS;
+
+    for &var in runtime_vars {
         if let Some(val) = pqvcs_cli_core::env::var_os(var) {
             push_unique(var, val);
         }
     }
 
-    // Set HOME / USERPROFILE to a safe non-secret location in strict mode, or
-    // preserve HOME in workspace mode (the OS sandbox still blocks key store reads).
+    // Set HOME to a safe non-secret location in strict mode, or preserve HOME
+    // in workspace mode (the OS sandbox still blocks key store reads).
     #[cfg(unix)]
     {
         if mode == SandboxMode::Strict {
@@ -125,17 +150,7 @@ pub(crate) fn build_scrubbed_env(
         }
         push_unique("TMPDIR", temp_dir.as_os_str().to_os_string());
     }
-    #[cfg(windows)]
-    {
-        if mode == SandboxMode::Strict {
-            push_unique("USERPROFILE", workspace_root.as_os_str().to_os_string());
-        } else if let Some(profile) = pqvcs_cli_core::env::var_os("USERPROFILE") {
-            push_unique("USERPROFILE", profile);
-        }
-        push_unique("TEMP", temp_dir.as_os_str().to_os_string());
-        push_unique("TMP", temp_dir.as_os_str().to_os_string());
-    }
-    #[cfg(not(any(unix, windows)))]
+    #[cfg(not(unix))]
     {
         let _ = (mode, workspace_root);
         push_unique("TMPDIR", temp_dir.as_os_str().to_os_string());
@@ -147,6 +162,57 @@ pub(crate) fn build_scrubbed_env(
         push_unique("HTTPS_PROXY", url.clone());
         push_unique("http_proxy", url.clone());
         push_unique("https_proxy", url);
+    }
+
+    for name in allow_env {
+        if let Some(val) = pqvcs_cli_core::env::var_os(name) {
+            push_unique(name, val);
+        }
+    }
+
+    pairs
+}
+
+/// Computes the Windows scrubbed environment using case-insensitive key
+/// deduplication. Compiled on all platforms so Windows allowlist behavior is
+/// unit-tested in cross-platform CI.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn build_scrubbed_env_windows(
+    mode: SandboxMode,
+    allow_env: &[String],
+    temp_dir: &Path,
+    workspace_root: &Path,
+    proxy_addr: Option<&str>,
+) -> Vec<(String, OsString)> {
+    let mut pairs: Vec<(String, OsString)> = Vec::new();
+    let mut push_unique = |name: &str, value: OsString| {
+        if let Some((_, existing)) = pairs.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case(name)) {
+            *existing = value;
+        } else {
+            pairs.push((name.to_owned(), value));
+        }
+    };
+
+    for &var in WINDOWS_MINIMAL_RUNTIME_VARS {
+        if let Some(val) = pqvcs_cli_core::env::var_os(var) {
+            push_unique(var, val);
+        }
+    }
+
+    // Set USERPROFILE to a safe non-secret location in strict mode, or preserve
+    // USERPROFILE in workspace mode (the OS sandbox still blocks key store reads).
+    if mode == SandboxMode::Strict {
+        push_unique("USERPROFILE", workspace_root.as_os_str().to_os_string());
+    } else if let Some(profile) = pqvcs_cli_core::env::var_os("USERPROFILE") {
+        push_unique("USERPROFILE", profile);
+    }
+    push_unique("TEMP", temp_dir.as_os_str().to_os_string());
+    push_unique("TMP", temp_dir.as_os_str().to_os_string());
+
+    if let Some(addr) = proxy_addr {
+        let url = OsString::from(format!("http://{addr}"));
+        push_unique("HTTP_PROXY", url.clone());
+        push_unique("HTTPS_PROXY", url);
     }
 
     for name in allow_env {
