@@ -3,16 +3,33 @@
 
 .proofs-grid {
   display: grid;
-  grid-template-columns: 260px minmax(0, 1fr) 400px;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-3);
   align-items: start;
 }
-@media (min-width: 961px) { .proofs-grid { height: calc(var(--desktop-view-h) - 24px); max-height: calc(var(--desktop-view-h) - 24px); min-height: 0; align-items: stretch; overflow: hidden; } .proofs-grid > * { min-height: 0; max-height: 100%; overflow-y: auto; } }
 .log-grid {
   display: grid;
-  grid-template-columns: 240px minmax(0, 1fr) 380px;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-3);
   align-items: start;
+}
+@media (min-width: 961px) {
+  .proofs-grid {
+    grid-template-columns: 260px minmax(0, 1fr) 400px;
+    height: calc(var(--desktop-view-h) - 24px);
+    max-height: calc(var(--desktop-view-h) - 24px);
+    min-height: 0;
+    align-items: stretch;
+    overflow: hidden;
+  }
+  .proofs-grid > * {
+    min-height: 0;
+    max-height: 100%;
+    overflow-y: auto;
+  }
+  .log-grid {
+    grid-template-columns: 240px minmax(0, 1fr) 380px;
+  }
 }
 
 .filter-pill-list {
