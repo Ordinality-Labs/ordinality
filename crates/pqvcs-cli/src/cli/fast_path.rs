@@ -6,13 +6,20 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use super::{finish_exit_code, StartupPrefsMode, StartupState, StartupUiContext};
+use crate::commands::branch::{self, BranchArgs, BranchCommand, BranchListArgs};
 use crate::commands::config::{self, ConfigCommand, ConfigGetArgs, ConfigListArgs, ConfigPathArgs};
+use crate::commands::context;
+use crate::commands::diff::{self, DiffArgs};
+use crate::commands::log::{self, LogArgs};
+use crate::commands::show::{self, ShowArgs};
 use crate::commands::status::{self, StatusArgs};
 use crate::commands::version::{self, VersionArgs};
+use crate::commands::who::{self, WhoArgs};
 use crate::commands::{OutputBuffer, RunContext};
 use crate::term::{ColorChoice, Presentation, Verbosity};
 use crate::CliError;
 use pqvcs_cli_core::helpers;
+use pqvcs_cli_inspect::commands::context::ContextArgs;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum FastPathCommand {
@@ -33,6 +40,14 @@ pub(super) enum FastPathCommand {
         global: bool,
         local: bool,
     },
+    Who,
+    BranchList,
+    Diff,
+    Log {
+        count: Option<u64>,
+    },
+    Context,
+    Show,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,9 +77,14 @@ impl FastPath {
             | FastPathCommand::ConfigPath { .. }
             | FastPathCommand::ConfigGet { .. } => StartupPrefsMode::None,
             FastPathCommand::ConfigList { global: true, .. } => StartupPrefsMode::GlobalOnly,
-            FastPathCommand::Status { .. } | FastPathCommand::ConfigList { global: false, .. } => {
-                StartupPrefsMode::Repository
-            }
+            FastPathCommand::Status { .. }
+            | FastPathCommand::ConfigList { global: false, .. }
+            | FastPathCommand::Who
+            | FastPathCommand::BranchList
+            | FastPathCommand::Diff
+            | FastPathCommand::Log { .. }
+            | FastPathCommand::Context
+            | FastPathCommand::Show => StartupPrefsMode::Repository,
         }
     }
 
@@ -87,6 +107,12 @@ impl FastPath {
             FastPathCommand::ConfigList { .. } => "config list",
             FastPathCommand::ConfigPath { .. } => "config path",
             FastPathCommand::ConfigGet { .. } => "config get",
+            FastPathCommand::Who => "who",
+            FastPathCommand::BranchList => "branch list",
+            FastPathCommand::Diff => "diff",
+            FastPathCommand::Log { .. } => "log",
+            FastPathCommand::Context => "context",
+            FastPathCommand::Show => "show",
         })
     }
 }
@@ -98,6 +124,8 @@ struct SharedGlobalFlags {
     no_pager: bool,
     quiet: bool,
     verbose: bool,
+    change_dir: Vec<PathBuf>,
+    repository: Option<PathBuf>,
 }
 
 impl SharedGlobalFlags {
@@ -150,12 +178,66 @@ impl SharedGlobalFlags {
                 self.color = Some(ColorChoice::parse(val).ok_or(())?);
                 Ok(Some(idx.saturating_add(2)))
             }
+            "-C" => {
+                if self.repository.is_some() {
+                    return Err(());
+                }
+                let val = args
+                    .get(idx.saturating_add(1))
+                    .and_then(|a| a.to_str())
+                    .ok_or(())?;
+                if val.is_empty() || val.starts_with('-') {
+                    return Err(());
+                }
+                self.change_dir.push(PathBuf::from(val));
+                Ok(Some(idx.saturating_add(2)))
+            }
+            "-R" | "--repository" => {
+                if !self.change_dir.is_empty() || self.repository.is_some() {
+                    return Err(());
+                }
+                let val = args
+                    .get(idx.saturating_add(1))
+                    .and_then(|a| a.to_str())
+                    .ok_or(())?;
+                if val.is_empty() || val.starts_with('-') {
+                    return Err(());
+                }
+                self.repository = Some(PathBuf::from(val));
+                Ok(Some(idx.saturating_add(2)))
+            }
             _ => {
                 if let Some(rest) = text.strip_prefix("--color=") {
                     if self.color.is_some() {
                         return Err(());
                     }
                     self.color = Some(ColorChoice::parse(rest).ok_or(())?);
+                    Ok(Some(idx.saturating_add(1)))
+                } else if let Some(rest) = text.strip_prefix("-C") {
+                    if rest.is_empty() || rest.starts_with('-') || self.repository.is_some() {
+                        return Err(());
+                    }
+                    self.change_dir.push(PathBuf::from(rest));
+                    Ok(Some(idx.saturating_add(1)))
+                } else if let Some(rest) = text.strip_prefix("--repository=") {
+                    if rest.is_empty()
+                        || rest.starts_with('-')
+                        || !self.change_dir.is_empty()
+                        || self.repository.is_some()
+                    {
+                        return Err(());
+                    }
+                    self.repository = Some(PathBuf::from(rest));
+                    Ok(Some(idx.saturating_add(1)))
+                } else if let Some(rest) = text.strip_prefix("-R") {
+                    if rest.is_empty()
+                        || rest.starts_with('-')
+                        || !self.change_dir.is_empty()
+                        || self.repository.is_some()
+                    {
+                        return Err(());
+                    }
+                    self.repository = Some(PathBuf::from(rest));
                     Ok(Some(idx.saturating_add(1)))
                 } else {
                     Ok(None)
@@ -224,8 +306,6 @@ pub(super) fn match_fast_path(args: &[OsString]) -> Option<FastPath> {
     }
 
     let mut globals = SharedGlobalFlags::default();
-    let mut change_dir: Vec<PathBuf> = Vec::new();
-    let mut repository: Option<PathBuf> = None;
     let mut idx: usize = 0;
 
     while let Some(arg) = args.get(idx) {
@@ -234,62 +314,6 @@ pub(super) fn match_fast_path(args: &[OsString]) -> Option<FastPath> {
             continue;
         }
         let text = arg.to_str()?;
-        if text == "-C" {
-            if repository.is_some() {
-                return None;
-            }
-            let val = args.get(idx.saturating_add(1))?.to_str()?;
-            if val.is_empty() || val.starts_with('-') {
-                return None;
-            }
-            change_dir.push(PathBuf::from(val));
-            idx = idx.saturating_add(2);
-            continue;
-        }
-        if let Some(rest) = text.strip_prefix("-C") {
-            if rest.is_empty() || rest.starts_with('-') || repository.is_some() {
-                return None;
-            }
-            change_dir.push(PathBuf::from(rest));
-            idx = idx.saturating_add(1);
-            continue;
-        }
-        if text == "-R" || text == "--repository" {
-            if !change_dir.is_empty() || repository.is_some() {
-                return None;
-            }
-            let val = args.get(idx.saturating_add(1))?.to_str()?;
-            if val.is_empty() || val.starts_with('-') {
-                return None;
-            }
-            repository = Some(PathBuf::from(val));
-            idx = idx.saturating_add(2);
-            continue;
-        }
-        if let Some(rest) = text.strip_prefix("--repository=") {
-            if rest.is_empty()
-                || rest.starts_with('-')
-                || !change_dir.is_empty()
-                || repository.is_some()
-            {
-                return None;
-            }
-            repository = Some(PathBuf::from(rest));
-            idx = idx.saturating_add(1);
-            continue;
-        }
-        if let Some(rest) = text.strip_prefix("-R") {
-            if rest.is_empty()
-                || rest.starts_with('-')
-                || !change_dir.is_empty()
-                || repository.is_some()
-            {
-                return None;
-            }
-            repository = Some(PathBuf::from(rest));
-            idx = idx.saturating_add(1);
-            continue;
-        }
         if text.starts_with('-') {
             return None;
         }
@@ -300,10 +324,7 @@ pub(super) fn match_fast_path(args: &[OsString]) -> Option<FastPath> {
     let cmd = cmd_os.to_str()?;
     let command = match cmd {
         "version" => {
-            let mut tail_idx: usize = 0;
-            while tail_idx < tail.len() {
-                tail_idx = globals.try_consume(tail, tail_idx).ok()??;
-            }
+            consume_only_globals(tail, &mut globals)?;
             FastPathCommand::Version
         }
         "status" => {
@@ -325,6 +346,24 @@ pub(super) fn match_fast_path(args: &[OsString]) -> Option<FastPath> {
             FastPathCommand::Status { no_snapshot }
         }
         "config" => parse_config_fast_path(tail, &mut globals)?,
+        "who" => {
+            consume_only_globals(tail, &mut globals)?;
+            FastPathCommand::Who
+        }
+        "branch" | "bookmark" => parse_branch_fast_path(tail, &mut globals)?,
+        "diff" => {
+            consume_only_globals(tail, &mut globals)?;
+            FastPathCommand::Diff
+        }
+        "log" => parse_log_fast_path(tail, &mut globals)?,
+        "context" => {
+            consume_only_globals(tail, &mut globals)?;
+            FastPathCommand::Context
+        }
+        "show" => {
+            consume_only_globals(tail, &mut globals)?;
+            FastPathCommand::Show
+        }
         _ => return None,
     };
 
@@ -335,9 +374,85 @@ pub(super) fn match_fast_path(args: &[OsString]) -> Option<FastPath> {
         no_pager: globals.no_pager,
         quiet: globals.quiet,
         verbose: globals.verbose,
-        change_dir,
-        repository,
+        change_dir: globals.change_dir,
+        repository: globals.repository,
     })
+}
+
+fn consume_only_globals(tail: &[OsString], globals: &mut SharedGlobalFlags) -> Option<()> {
+    let mut tail_idx: usize = 0;
+    while tail_idx < tail.len() {
+        tail_idx = globals.try_consume(tail, tail_idx).ok()??;
+    }
+    Some(())
+}
+
+fn parse_branch_fast_path(
+    tail: &[OsString],
+    globals: &mut SharedGlobalFlags,
+) -> Option<FastPathCommand> {
+    let mut saw_list = false;
+    let mut idx: usize = 0;
+    while let Some(arg) = tail.get(idx) {
+        let text = arg.to_str()?;
+        // `BranchListArgs` defines its own `-v`/`--verbose` that shadows
+        // `GlobalArgs::verbose`, so fall back to `clap` whenever `list` is
+        // combined with `-v`/`--verbose`.
+        if saw_list && matches!(text, "-v" | "--verbose") {
+            return None;
+        }
+        if let Some(next_idx) = globals.try_consume(tail, idx).ok()? {
+            idx = next_idx;
+            continue;
+        }
+        if !saw_list && text == "list" {
+            if globals.verbose {
+                return None;
+            }
+            saw_list = true;
+            idx = idx.saturating_add(1);
+            continue;
+        }
+        return None;
+    }
+    Some(FastPathCommand::BranchList)
+}
+
+fn parse_log_fast_path(
+    tail: &[OsString],
+    globals: &mut SharedGlobalFlags,
+) -> Option<FastPathCommand> {
+    let mut count: Option<u64> = None;
+    let mut idx: usize = 0;
+    while let Some(arg) = tail.get(idx) {
+        if let Some(next_idx) = globals.try_consume(tail, idx).ok()? {
+            idx = next_idx;
+            continue;
+        }
+        let text = arg.to_str()?;
+        if text == "-n" {
+            if count.is_some() {
+                return None;
+            }
+            let val = tail.get(idx.saturating_add(1))?.to_str()?;
+            if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            count = Some(val.parse::<u64>().ok()?);
+            idx = idx.saturating_add(2);
+            continue;
+        }
+        if let Some(rest) = text.strip_prefix("-n") {
+            if count.is_some() || rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            count = Some(rest.parse::<u64>().ok()?);
+            idx = idx.saturating_add(1);
+            continue;
+        }
+        return None;
+    }
+    Some(FastPathCommand::Log { count })
 }
 
 enum ConfigSubcommand {
@@ -523,7 +638,76 @@ pub(super) fn run_fast_path(
                     .with_command_label("config"),
             )
         }
+        FastPathCommand::Who => {
+            log_working_directory(presentation, &base);
+            who::who(
+                &WhoArgs {
+                    revision: None,
+                    count: None,
+                    path: None,
+                },
+                &base
+                    .with_presentation(presentation)
+                    .with_command_label("who"),
+            )
+        }
+        FastPathCommand::BranchList => {
+            log_working_directory(presentation, &base);
+            branch::branch(
+                &BranchArgs {
+                    subcommand: Some(BranchCommand::List(BranchListArgs::default())),
+                },
+                &base
+                    .with_presentation(presentation)
+                    .with_command_label("branch"),
+            )
+        }
+        FastPathCommand::Diff => {
+            log_working_directory(presentation, &base);
+            diff::diff(
+                &DiffArgs::default(),
+                &base
+                    .with_presentation(presentation)
+                    .with_command_label("diff"),
+            )
+        }
+        FastPathCommand::Log { count } => {
+            log_working_directory(presentation, &base);
+            let mut args = LogArgs::default();
+            args.count = *count;
+            log::log(
+                &args,
+                &base
+                    .with_presentation(presentation)
+                    .with_command_label("log"),
+            )
+        }
+        FastPathCommand::Context => {
+            log_working_directory(presentation, &base);
+            context::context(
+                &ContextArgs::default(),
+                &base
+                    .with_presentation(presentation)
+                    .with_command_label("context"),
+            )
+        }
+        FastPathCommand::Show => {
+            log_working_directory(presentation, &base);
+            show::show(
+                &ShowArgs::default(),
+                &base
+                    .with_presentation(presentation)
+                    .with_command_label("show"),
+            )
+        }
     }
+}
+
+fn log_working_directory(presentation: Presentation, base: &RunContext) {
+    presentation.verbose(&format!(
+        "working directory: {}",
+        crate::display::escape(base.repo_dir().as_os_str().as_encoded_bytes())
+    ));
 }
 
 pub(super) fn execute_fast_path_binary(
