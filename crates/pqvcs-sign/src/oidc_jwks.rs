@@ -1,7 +1,7 @@
 //! OIDC JWKS discovery, per-issuer caching, and bounded file loaders for `oidc`.
 
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
@@ -13,8 +13,8 @@ use crate::https::{https_get_utf8, HttpsUrl};
 use crate::json::{parse_json, JsonValue};
 use crate::keys::{create_temp, sync_dir, KEY_DIR_NAME, KEY_DIR_VAR};
 use crate::oidc::{
-    JwtVerifyErr, OfflineJwks, ParsedJwt, MAX_OIDC_FILE_LEN, OIDC_CACHE_DIR, OIDC_FILE_READ_CAP,
-    OIDC_JWKS_FILE_VAR, TSA_CERT_FILE_VAR,
+    JwtVerifyErr, OfflineJwks, ParsedJwt, MAX_OIDC_FILE_LEN, OIDC_CACHE_DIR, OIDC_JWKS_FILE_VAR,
+    TSA_CERT_FILE_VAR,
 };
 use crate::regular_file::open_regular_file;
 use crate::rfc3161::{parse_tsa_certificates, TrustedTsaKeys};
@@ -443,7 +443,7 @@ pub(crate) fn load_trusted_tsa_keys(
 }
 
 pub(crate) fn read_bounded_bytes(path: &Path, label: &str) -> Result<Vec<u8>, ToolError> {
-    let mut file = open_regular_file(path).map_err(|e| match e {
+    let file = open_regular_file(path).map_err(|e| match e {
         ToolError::NotRegularFile(p) => {
             ToolError::OidcVerification(format!("{label} {} is not a regular file", p.display()))
         }
@@ -452,19 +452,17 @@ pub(crate) fn read_bounded_bytes(path: &Path, label: &str) -> Result<Vec<u8>, To
         }
         other => other,
     })?;
-    let mut bytes = Vec::new();
-    Read::take(&mut file, OIDC_FILE_READ_CAP)
-        .read_to_end(&mut bytes)
+    let max_bytes = u64::try_from(MAX_OIDC_FILE_LEN).unwrap_or(u64::MAX);
+    pqvcs_kernel::regular_file::read_bounded_from_file(file, None, max_bytes)
         .map_err(|source| {
             ToolError::OidcVerification(format!("{label} {}: {source}", path.display()))
-        })?;
-    if bytes.len() > MAX_OIDC_FILE_LEN {
-        return Err(ToolError::OidcVerification(format!(
-            "{label} {} is larger than 128 KiB",
-            path.display()
-        )));
-    }
-    Ok(bytes)
+        })?
+        .ok_or_else(|| {
+            ToolError::OidcVerification(format!(
+                "{label} {} is larger than 128 KiB",
+                path.display()
+            ))
+        })
 }
 
 pub(crate) fn read_bounded_utf8(path: &Path, label: &str) -> Result<String, ToolError> {
