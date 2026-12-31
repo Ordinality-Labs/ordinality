@@ -317,7 +317,7 @@
   }
 
   function syncDrawerTopOffset() {
-    var header = document.querySelector('header.topbar');
+    var header = document.querySelector('header.topbar, .workbench-subbar.unified-header');
     if (header) {
       var rect = header.getBoundingClientRect();
       if (rect.height > 0) {
@@ -418,7 +418,7 @@
       global.addEventListener('load', syncDrawerTopOffset);
       global.addEventListener('hashchange', syncDrawerTopOffset);
     }
-    var headerEl = document.querySelector('header.topbar');
+    var headerEl = document.querySelector('header.topbar, .workbench-subbar.unified-header');
     if (headerEl && typeof global.ResizeObserver === 'function') {
       var headerObserver = new global.ResizeObserver(function () {
         syncDrawerTopOffset();

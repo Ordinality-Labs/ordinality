@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 import { createLocalAssetsEnv, routeToPublicPath } from './assets_shim.mjs';
 import { runMinifySmoke } from './minify_smoke.mjs';
 import { runSandboxSmoke } from './sandbox_smoke.mjs';
@@ -75,10 +76,12 @@ assert.ok(Object.hasOwn(routes, '/llms-full.txt'), 'Worker routes manifest must 
 for (const bundledWorkbenchPath of [
   '/workbench/workbench-core.css',
   '/workbench/workbench-core.js',
+  '/workbench/chunks/cli-drawer.css',
   '/workbench/chunks/pr-workbench.css',
   '/workbench/chunks/workbench-views.css',
   '/workbench/chunks/workbench-agent-rehearsal.css',
   '/workbench/chunks/walkthrough-chrome.css',
+  '/workbench/chunks/app-view-adapters.js',
   '/workbench/chunks/hunk-patch-engine.js',
   '/workbench/chunks/proof-eval.js',
   '/workbench/chunks/view-conflict-resolver.js',
@@ -921,6 +924,30 @@ for (const localUrl of localDevUrls) {
   assert.equal(res.headers.get('Location'), null, `GET ${localUrl}: expected no redirect`);
 }
 
+const WORKBENCH_COLD_LOAD_GZIP_BUDGET = 102_400; // 100 KB
+const workbenchColdLoadPaths = [
+  '/workbench/',
+  '/workbench/workbench-core.css',
+  '/workbench/workbench-core.js',
+];
+const workbenchColdLoadGzipBreakdown = workbenchColdLoadPaths.map(routePath => {
+  const bytes = unhashedBodies.get(routePath);
+  assert.ok(bytes, `Missing response body for ${routePath}`);
+  const gzipBytes = gzipSync(bytes, { level: 6 }).byteLength;
+  return { routePath, gzipBytes };
+});
+const workbenchColdLoadGzipTotal = workbenchColdLoadGzipBreakdown.reduce(
+  (sum, item) => sum + item.gzipBytes,
+  0
+);
+const workbenchColdLoadBreakdownStr = workbenchColdLoadGzipBreakdown
+  .map(({ routePath, gzipBytes }) => `${routePath}=${gzipBytes}B`)
+  .join(', ');
+assert.ok(
+  workbenchColdLoadGzipTotal <= WORKBENCH_COLD_LOAD_GZIP_BUDGET,
+  `/workbench/ cold-load gzip (level 6) transfer size ${workbenchColdLoadGzipTotal}B exceeds ${WORKBENCH_COLD_LOAD_GZIP_BUDGET}B (100 KB) budget (${workbenchColdLoadBreakdownStr})`
+);
+
 const workbenchCoreCss = new TextDecoder().decode(unhashedBodies.get('/workbench/workbench-core.css'));
 runMinifySmoke({ coreCss: workbenchCoreCss, coreJs: workbenchCoreJs });
 await runSandboxSmoke(worker, origin, assetsEnv);
@@ -932,5 +959,5 @@ assert.equal(
 );
 
 console.log(
-  `Verified ${unhashedRoutes.length} routes, ${fingerprintedRoutes.length} fingerprinted immutable assets, ETag/304, Static Assets env.ASSETS binding, ${expectedRedirects.length} path redirects (GET/HEAD), ${packagedHtmlRoutes.length}/${sitemapRoutes.length} sitemap-parity HTML routes, ${expectedHttpRedirects.length} HTTP redirects, ${expectedWwwHttpsRedirects.length} HTTPS www redirects, ${collapsedOriginPathRedirects} single-hop origin+path redirects, ${localDevUrls.length} local dev hosts, 404/405 responses, link hygiene, security headers, and interactive sandbox state machines.`
+  `Verified ${unhashedRoutes.length} routes, ${fingerprintedRoutes.length} fingerprinted immutable assets, ETag/304, Static Assets env.ASSETS binding, /workbench/ cold-load gzip ${workbenchColdLoadGzipTotal}B/${WORKBENCH_COLD_LOAD_GZIP_BUDGET}B (${workbenchColdLoadBreakdownStr}), ${expectedRedirects.length} path redirects (GET/HEAD), ${packagedHtmlRoutes.length}/${sitemapRoutes.length} sitemap-parity HTML routes, ${expectedHttpRedirects.length} HTTP redirects, ${expectedWwwHttpsRedirects.length} HTTPS www redirects, ${collapsedOriginPathRedirects} single-hop origin+path redirects, ${localDevUrls.length} local dev hosts, 404/405 responses, link hygiene, security headers, and interactive sandbox state machines.`
 );
