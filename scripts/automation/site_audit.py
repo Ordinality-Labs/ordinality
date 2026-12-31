@@ -35,6 +35,8 @@ SITE_SOURCE_FILES: tuple[str, ...] = (
     "home.html",
     "workflow.html",
     "try.html",
+    "pricing.html",
+    "portal.html",
     "docs.html",
     "status.html",
     "layout.html",
