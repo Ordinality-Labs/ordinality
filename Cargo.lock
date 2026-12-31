@@ -869,7 +869,6 @@ dependencies = [
  "aws-lc-rs",
  "clap",
  "clap_complete",
- "clap_mangen",
  "hex",
  "libc",
  "pqvcs-cli-agent",
@@ -915,6 +914,15 @@ dependencies = [
  "pqvcs-kernel-test-support",
  "pqvcs-keystore",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "pqvcs-cli-assets"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "clap_mangen",
+ "pqvcs-cli",
 ]
 
 [[package]]
