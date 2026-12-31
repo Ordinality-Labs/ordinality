@@ -1650,6 +1650,25 @@ def audit_control_states_completeness(site_dir: Path) -> list[str]:
     return list(report["errors"])
 
 
+def audit_control_border_contrast_check(site_dir: Path) -> list[str]:
+    prototype_dir = site_dir.parent / "docs" / "prototypes"
+    tokens_path = prototype_dir / "tokens.css"
+    site_css_path = site_dir / "site.css"
+    if not tokens_path.exists():
+        return [f"control border contrast check: missing {tokens_path}"]
+    if not site_css_path.exists():
+        return [f"control border contrast check: missing {site_css_path}"]
+    if str(prototype_dir) not in sys.path:
+        sys.path.insert(0, str(prototype_dir))
+    from prototype_border_contrast_audit import audit_control_border_contrast  # type: ignore[import-not-found]
+
+    return audit_control_border_contrast(
+        tokens_path.read_text(encoding="utf-8"),
+        {"site/site.css": site_css_path.read_text(encoding="utf-8")},
+        required_selectors=(".history-item",),
+    )
+
+
 def _glob_matches(path: str, pattern: str) -> bool:
     """Match a POSIX repo path against a glob pattern supporting **, *, and ?."""
     parts: list[str] = ["^"]
@@ -2160,20 +2179,38 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
         else:
             restore_default = default_match.group(1)
 
+    config_storage_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/config/storage.rs"
     config_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/config.rs"
+    config_candidates = [p for p in (config_storage_rs, config_rs) if p.is_file()]
     valid_config_keys: set[str] = set()
-    if not config_rs.is_file():
+    if not config_candidates:
         errors.append(f"{config_rs}: missing Rust CLI config source for fixture 'config'")
     else:
-        config_text = config_rs.read_text(encoding="utf-8")
-        as_str_match = re.search(r"fn\s+as_str\s*\(\s*self\s*\)\s*->\s*&'static\s+str\s*\{", config_text)
-        if not as_str_match:
-            errors.append(f"{config_rs}: could not parse `ConfigKey::as_str` for fixture 'config'")
+        as_str_source: Path | None = None
+        as_str_text = ""
+        as_str_match: re.Match[str] | None = None
+        for candidate in config_candidates:
+            candidate_text = candidate.read_text(encoding="utf-8")
+            match = re.search(
+                r"fn\s+as_str\s*\(\s*self\s*\)\s*->\s*&'static\s+str\s*\{",
+                candidate_text,
+            )
+            if match:
+                as_str_source = candidate
+                as_str_text = candidate_text
+                as_str_match = match
+                break
+        if not as_str_match or as_str_source is None:
+            errors.append(
+                f"{config_candidates[0]}: could not parse `ConfigKey::as_str` for fixture 'config'"
+            )
         else:
-            as_str_body = _extract_rust_brace_block(config_text, as_str_match.end() - 1) or ""
+            as_str_body = _extract_rust_brace_block(as_str_text, as_str_match.end() - 1) or ""
             valid_config_keys = set(re.findall(r'Self::\w+\s*=>\s*"([^"]+)"', as_str_body))
             if not valid_config_keys:
-                errors.append(f"{config_rs}: extracted zero config keys from `ConfigKey::as_str`")
+                errors.append(
+                    f"{as_str_source}: extracted zero config keys from `ConfigKey::as_str`"
+                )
 
     version_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/version.rs"
     expected_version_fields: set[str] = set()
@@ -2532,6 +2569,7 @@ def run_audit(
         "tablist_aria": audit_tablist_aria(site_dir),
         "copy_and_snippets": audit_copy_and_snippets(site_dir),
         "control_states": audit_control_states_completeness(site_dir),
+        "control_border_contrast": audit_control_border_contrast_check(site_dir),
         "try_cli_sandbox": audit_try_cli_sandbox(site_dir, repo_root),
         "cli_sandbox_parity": audit_cli_sandbox_parity(site_dir, repo_root),
         "cli_fixtures_and_scopes": audit_cli_fixtures_and_scopes(site_dir),
