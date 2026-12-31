@@ -461,6 +461,12 @@
     return {
       exitCode: 0,
       mutated: true,
+      verb: verb,
+      revId: payload ? payload.revision : (ws.revisions[ws.selectedRevIndex] && ws.revisions[ws.selectedRevIndex].id) || null,
+      savedFiles: savedFiles,
+      selectedCount: selected.length,
+      remainingCount: remaining.length,
+      summaryLine: summaryLine,
       output: summaryLine + '\n' + JSON.stringify(payload),
       announcement: 'ord ' + verb + ' -p exited 0. ' + summaryLine
     };
@@ -505,6 +511,9 @@
     return {
       exitCode: 0,
       restored: true,
+      undoneCommand: entry.command,
+      revId: restoredRev.id,
+      summaryLine: summaryLine,
       output: summaryLine + '\n' + JSON.stringify(payload),
       announcement: 'ord undo exited 0. ' + summaryLine
     };
@@ -525,6 +534,30 @@
         syncUndoPatchButton(ws);
       }
       if (typeof ctx.notifyChange === 'function') ctx.notifyChange('patch');
+      if (
+        global.OrdShellBus &&
+        global.OrdShellBus.store &&
+        typeof global.OrdShellBus.store.dispatchWorkspaceMutation === 'function'
+      ) {
+        var verb = res.verb || patchMatch[1];
+        var patchTitle =
+          verb === 'save'
+            ? 'Partial Patch Saved (-p)'
+            : verb === 'split'
+              ? 'Partial Patch Split (-p)'
+              : 'Partial Patch Squashed (-p)';
+        var activeRev = ws.revisions[ws.selectedRevIndex];
+        global.OrdShellBus.store.dispatchWorkspaceMutation({
+          sourceView: 'working-copy',
+          sourceLabel: 'Working Copy',
+          revId: res.revId || (activeRev && activeRev.id) || null,
+          opType: 'patch_' + verb,
+          title: patchTitle,
+          paths: Array.isArray(res.savedFiles) && res.savedFiles.length > 0 ? res.savedFiles : ['src/auth/token.rs'],
+          summary: res.summaryLine || patchTitle,
+          opDescription: 'partial ' + verb + ' (' + (res.selectedCount || 1) + ' hunk' + ((res.selectedCount || 1) === 1 ? '' : 's') + ')'
+        });
+      }
     }
     if (typeof ctx.setCommandOutput === 'function') {
       ctx.setCommandOutput(res.output, res.exitCode, res.announcement);
@@ -547,6 +580,23 @@
         syncUndoPatchButton(ws);
       }
       if (typeof ctx.notifyChange === 'function') ctx.notifyChange('undo');
+      if (
+        global.OrdShellBus &&
+        global.OrdShellBus.store &&
+        typeof global.OrdShellBus.store.dispatchWorkspaceMutation === 'function'
+      ) {
+        var restoredRev = ws.revisions[ws.selectedRevIndex];
+        global.OrdShellBus.store.dispatchWorkspaceMutation({
+          sourceView: 'working-copy',
+          sourceLabel: 'Working Copy',
+          revId: res.revId || (restoredRev && restoredRev.id) || null,
+          opType: 'patch_undo',
+          title: 'Partial Patch Undone',
+          paths: ws.selectedFile ? [ws.selectedFile] : ['src/auth/token.rs'],
+          summary: res.summaryLine || 'Undid partial patch operation.',
+          opDescription: 'undo ' + (res.undoneCommand || 'partial patch')
+        });
+      }
     }
     if (typeof ctx.setCommandOutput === 'function') {
       ctx.setCommandOutput(res.output, res.exitCode, res.announcement);
