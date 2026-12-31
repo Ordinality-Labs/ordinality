@@ -48,10 +48,34 @@
       });
     }
 
+    function matchesAuthorFilterFallback(entry, actor, node, rawFilter) {
+      var filter = String(rawFilter || 'all').toLowerCase();
+      if (filter === 'all') return true;
+      if (filter === 'human' || filter === 'agent' || filter === 'bridge') {
+        return actor === filter;
+      }
+      var authorHaystack = [
+        actor,
+        node,
+        entry.author,
+        entry.signer,
+        entry.cardActorLabel,
+        entry.warrant && entry.warrant.assignee,
+        entry.subtitle
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return authorHaystack.indexOf(filter) !== -1;
+    }
+
     function matchesActionLogFilters(entry) {
       var actor = entry.actor || entry.actorType || 'human';
       var node = entry.node || entry.delegationNode || 'root';
-      var matchesActor = window.OrdCliDrawer.matchesAuthorFilter(entry, actor, node, state.actionLogFilter);
+      var matchesActor =
+        window.OrdCliDrawer && typeof window.OrdCliDrawer.matchesAuthorFilter === 'function'
+          ? window.OrdCliDrawer.matchesAuthorFilter(entry, actor, node, state.actionLogFilter)
+          : matchesAuthorFilterFallback(entry, actor, node, state.actionLogFilter);
       var matchesNode =
         state.actionLogNode === 'all' ||
         state.actionLogNode === 'root' ||
