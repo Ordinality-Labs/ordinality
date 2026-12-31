@@ -61,6 +61,9 @@ FENCE_OPEN_RE = re.compile(r"^\s*(`{3,}|~{3,})\s*([A-Za-z0-9_-]*)\s*$")
 SHELL_FENCE_LANGS = frozenset({"", "sh", "bash", "shell", "zsh"})
 ORD_HOSTED_ENROLL_RE = re.compile(r"\bord\s+hosted\s+enroll\b")
 CLIENT_CREDENTIALS_FLAG_RE = re.compile(r"(?:^|\s)--client-credentials(?:\s+|=)\S+")
+APPLIANCE_TLS_CA_PEM_RE = re.compile(r"\btls/ca\.pem\b")
+CURL_CMD_RE = re.compile(r"\bcurl\b")
+BARE_LOOPBACK_ADMIN_URL_RE = re.compile(r"https://127\.0\.0\.1:8448(?:/|\b)")
 HELM_UPGRADE_RE = re.compile(r"\bhelm\s+upgrade\b")
 HELM_REUSE_VALUES_RE = re.compile(r"(?:^|\s)--reuse-values(?:\s|$)")
 HELM_VALUES_FILE_RE = re.compile(r"(?:^|\s)(?:-f|--values)(?:\s+|=)\S+")
@@ -198,6 +201,29 @@ def check_appliance_enroll_credentials(repo_root: Path) -> list[str]:
     return violations
 
 
+def check_appliance_curl_tls_commands(repo_root: Path) -> list[str]:
+    """Verify deploy/appliance/README.md avoids nonexistent tls/ca.pem and bare loopback curl TLS."""
+    readme_path = repo_root / APPLIANCE_README_REL_PATH
+    if not readme_path.is_file():
+        return []
+    text = readme_path.read_text(encoding="utf-8")
+    violations: list[str] = []
+    for lineno, cmd in _iter_shell_commands(text):
+        if APPLIANCE_TLS_CA_PEM_RE.search(cmd):
+            violations.append(
+                f"{APPLIANCE_README_REL_PATH.as_posix()}:{lineno}: "
+                "shell snippet references nonexistent `tls/ca.pem`; "
+                "bootstrap writes `tls/ca.der` (convert DER to a temporary PEM file for `curl --cacert`)"
+            )
+        if CURL_CMD_RE.search(cmd) and BARE_LOOPBACK_ADMIN_URL_RE.search(cmd):
+            violations.append(
+                f"{APPLIANCE_README_REL_PATH.as_posix()}:{lineno}: "
+                "`curl` snippet targets bare `https://127.0.0.1:8448`, which fails TLS SAN verification; "
+                "use `https://appliance.ordinality.local:8448` with `--resolve appliance.ordinality.local:8448:127.0.0.1`"
+            )
+    return violations
+
+
 def check_helm_upgrade_commands(repo_root: Path) -> list[str]:
     """Verify every helm upgrade snippet in the Helm README sets required upgrade/install flags."""
     readme_path = repo_root / HELM_APPLIANCE_README_REL_PATH
@@ -233,6 +259,7 @@ def check_appliance_readme_path(repo_root: Path, rel_path: Path) -> list[str]:
         violations.append(f"{rel_path.as_posix()}:1: missing explicit early-preview disclaimer")
     if rel_path == APPLIANCE_README_REL_PATH:
         violations.extend(check_appliance_enroll_credentials(repo_root))
+        violations.extend(check_appliance_curl_tls_commands(repo_root))
     elif rel_path == HELM_APPLIANCE_README_REL_PATH:
         violations.extend(check_helm_upgrade_commands(repo_root))
     return violations
@@ -413,6 +440,7 @@ def scan_appliance_and_hosted(repo_root: Path) -> list[str]:
         *check_appliance_dockerfile_rust_pin(repo_root),
         *check_appliance_preview_disclaimer(repo_root),
         *check_appliance_enroll_credentials(repo_root),
+        *check_appliance_curl_tls_commands(repo_root),
         *check_helm_upgrade_commands(repo_root),
         *scan_cli_help_and_prototype_sources(repo_root),
         *scan_demo_contract_stdout(repo_root),
@@ -625,6 +653,66 @@ def make_appliance_honesty_test_case(scan_repository):
                     encoding="utf-8",
                 )
                 self.assertEqual(check_helm_upgrade_commands(root), [])
+                self.assertEqual(scan_repository(root), [])
+
+        def test_rejects_broken_appliance_curl_tls_snippets(self) -> None:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "deploy/appliance").mkdir(parents=True)
+                readme = root / "deploy/appliance/README.md"
+
+                # Nonexistent tls/ca.pem and bare loopback curl must both fail.
+                readme.write_text(
+                    "# Appliance\n\n> **Early developer preview.**\n\n"
+                    "```sh\n"
+                    "curl -sS --cacert /var/lib/ordinality/tls/ca.pem \\\n"
+                    "  https://127.0.0.1:8448/v1/admin/license-status\n"
+                    "```\n",
+                    encoding="utf-8",
+                )
+                violations = check_appliance_curl_tls_commands(root)
+                self.assertEqual(len(violations), 2, violations)
+                self.assertTrue(any("tls/ca.pem" in v for v in violations), violations)
+                self.assertTrue(any("https://127.0.0.1:8448" in v for v in violations), violations)
+                self.assertEqual(
+                    check_appliance_readme_path(root, APPLIANCE_README_REL_PATH),
+                    violations,
+                )
+                self.assertEqual(len(scan_repository(root)), 2)
+
+                # Bare curl to https://127.0.0.1:8448 without tls/ca.pem still fails.
+                readme.write_text(
+                    "# Appliance\n\n> **Early developer preview.**\n\n"
+                    "```sh\n"
+                    'curl -sS --cacert "${CA_PEM}" https://127.0.0.1:8448/v1/admin/license-status\n'
+                    "```\n",
+                    encoding="utf-8",
+                )
+                violations = check_appliance_curl_tls_commands(root)
+                self.assertEqual(len(violations), 1, violations)
+                self.assertIn("https://127.0.0.1:8448", violations[0])
+
+                # DER-to-PEM --resolve curl and pqvcs-appliance --admin-endpoint snippets pass.
+                readme.write_text(
+                    "# Appliance\n\n> **Early developer preview.**\n\n"
+                    "```sh\n"
+                    'CA_PEM="$(mktemp)"\n'
+                    'openssl x509 -inform DER -in /var/lib/ordinality/tls/ca.der -out "${CA_PEM}"\n'
+                    'curl -sS --cacert "${CA_PEM}" \\\n'
+                    "  --resolve appliance.ordinality.local:8448:127.0.0.1 \\\n"
+                    '  -H "Authorization: Bearer ${OPERATOR_TOKEN}" \\\n'
+                    "  https://appliance.ordinality.local:8448/v1/admin/license-status\n"
+                    'rm -f "${CA_PEM}"\n'
+                    "\n"
+                    "pqvcs-appliance repo-add \\\n"
+                    "  --admin-endpoint https://127.0.0.1:8448 \\\n"
+                    "  --server-name appliance.ordinality.local \\\n"
+                    "  --ca-cert ./ca.der\n"
+                    "```\n",
+                    encoding="utf-8",
+                )
+                self.assertEqual(check_appliance_curl_tls_commands(root), [])
+                self.assertEqual(check_appliance_readme_path(root, APPLIANCE_README_REL_PATH), [])
                 self.assertEqual(scan_repository(root), [])
 
     return ApplianceAndHostedHonestyTests
