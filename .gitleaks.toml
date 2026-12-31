@@ -220,6 +220,13 @@ commits = ["5e0945018feeb4155e2668d8f9fbd0f8a34d2a95"]
 paths = ['''^crates/pqvcs-hosted-service/tests/integration/unit/appliance_jwks_security\.rs$''']
 regexes = ['''^eyJhbGciOiJFUzI1NiJ9\.e30\.AA$''']
 
+[[rules.allowlists]]
+description = "Allowlist historical false-positive Python keyword arg near args.token_env in commit 24742f85"
+condition = "AND"
+commits = ["24742f85042bdc385cbfb8236b0f0d92001a0e11"]
+paths = ['''^scripts/automation/storefront_audit\.py$''']
+regexes = ['''^allow_anonymous=args\.allow_anonymous$''']
+
 [[rules]]
 id = "private-key"
 
