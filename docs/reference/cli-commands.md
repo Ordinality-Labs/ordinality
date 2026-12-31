@@ -95,7 +95,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 
 | Command | Description |
 | --- | --- |
-| `ord context` | Emit a read-only, budget-capped repository orientation packet covering status, diffstat, branches, recent log, agent guardrails, and workspaces (`--max-bytes`, `--log-limit`, `--section`, `--profile`, `--json`). |
+| `ord context` | Emit a read-only, budget-capped repository orientation packet covering status, diffstat, branches, recent log, agent guardrails, and workspaces (`--max-bytes`, `--log-limit`, `--section`, `--profile`, `--path`, `--json`). |
 | `ord show` | Inspect one revision's metadata, optional file stats, and unified patch (defaults to `@`). |
 | `ord range-diff` | Compare two revision ranges or a revision against its predecessor using `Change_ID`s. |
 | `ord log` | List revisions or signed operations. |
