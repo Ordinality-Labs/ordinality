@@ -318,7 +318,7 @@ fn path_report(
         repo.config().name_folding(),
     )?;
     let idx = super::open_index_read_only(repo)?;
-    super::warn_if_git_stale(ctx, repo, &idx);
+    let _ = super::warn_if_git_stale(ctx, repo, &idx);
     let mut listing = Listing::open_with_presentation(
         repo,
         &idx,
