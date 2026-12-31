@@ -65,6 +65,7 @@ from typing import Any
 
 from site_audit_links import (
     DEFAULT_EXTERNAL_LINK_TIMEOUT,
+    MAX_WORKER_BUNDLE_BYTES,
     _AnchorHrefParser,
     _build_worker_bundle,
     _extract_status_limitations_pairs,

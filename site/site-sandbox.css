@@ -63,7 +63,7 @@
   border-right: 1px solid var(--hairline);
 }
 .sandbox-label {
-  font: 600 .72rem/1.4 var(--font-mono);
+  font: 600 .75rem/1.4 var(--font-mono);
   letter-spacing: .1em;
   text-transform: uppercase;
   color: var(--ink-subtle);
@@ -101,7 +101,7 @@
 }
 .history-badge.is-selected { background: var(--cobalt); color: var(--panel) }
 .history-badge.is-applied { background: var(--ok-tint); border: 1px solid var(--ok-border); color: var(--ok) }
-.history-meta { font: .74rem/1.35 var(--font-mono); color: var(--ink-muted) }
+.history-meta { font: .75rem/1.35 var(--font-mono); color: var(--ink-muted) }
 .sandbox-actions {
   display: flex;
   flex-wrap: wrap;
