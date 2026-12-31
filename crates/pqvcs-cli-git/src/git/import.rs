@@ -1210,10 +1210,10 @@ pub fn prepare_import(
             });
         }
     }
-
     ImportCaches::save_slot_best_effort(&mut caches, repo);
     let view = super::tag::build_imported_view(
         repo,
+        object_store,
         cfg.object_format,
         &old_view,
         branches,
