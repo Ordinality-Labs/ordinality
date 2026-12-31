@@ -651,6 +651,8 @@ def extract_ord_commands_from_text(path: Path, text: str) -> list[tuple[int, str
                 continue
             if second.startswith("<") or second.startswith("..."):
                 continue
+            if re.match(r"^v?\d+\.\d+", second):
+                continue
             key = (line_no, seg)
             if key not in seen:
                 seen.add(key)

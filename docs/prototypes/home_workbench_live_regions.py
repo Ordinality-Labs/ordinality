@@ -63,7 +63,7 @@ def assert_aria_state_api_mounted(page, label: str) -> None:
 
 
 def verify_other_prototypes_live_regions(browser, port: int) -> None:
-    # A. HowItWorks.html
+    # A. HowItWorks.html (generated standalone workflow prototype)
     page = browser.new_page(viewport={"width": 1280, "height": 800})
     page_errors: list[str] = []
     console_errors: list[str] = []
@@ -73,57 +73,37 @@ def verify_other_prototypes_live_regions(browser, port: int) -> None:
         lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
     )
     page.goto(f"http://127.0.0.1:{port}/HowItWorks.html", wait_until="domcontentloaded")
-    assert_live_regions_mounted(page, "HowItWorks.html")
-    assert_aria_state_api_mounted(page, "HowItWorks.html")
 
-    # Active desktop & mobile navigation links expose aria-current="page"
     assert (
-        page.locator('nav[aria-label="Primary Navigation"] a[href="HowItWorks.html"]').get_attribute("aria-current")
-        == "page"
-    )
-    assert (
-        page.locator('nav[aria-label="Mobile Navigation"] a[href="HowItWorks.html"]').get_attribute("aria-current")
+        page.locator('header.masthead nav a[href="HowItWorks.html"]').get_attribute("aria-current")
         == "page"
     )
 
-    # Mobile menu disclosure attributes
-    mobile_btn = page.locator("#mobile-menu-btn")
-    assert mobile_btn.get_attribute("aria-expanded") == "false"
-    assert mobile_btn.get_attribute("aria-controls") == "mobile-menu"
-    assert page.locator("#mobile-menu").count() == 1
+    # Selective undo toggles applied state while preserving human feature
+    page.locator("#wf-apply-undo").click()
+    assert (page.locator("#wf-step4-badge").text_content() or "").strip() == "Applied"
+    assert page.locator("#wf-export-btn").is_visible()
 
-    # Stage cards initial and clicked aria-pressed state
-    assert page.locator('.stage-card[data-stage="1"]').get_attribute("aria-pressed") == "true"
-    assert page.locator('.stage-card[data-stage="2"]').get_attribute("aria-pressed") == "false"
-    page.locator('.stage-card[data-stage="2"]').click()
-    assert page.locator('.stage-card[data-stage="1"]').get_attribute("aria-pressed") == "false"
-    assert page.locator('.stage-card[data-stage="2"]').get_attribute("aria-pressed") == "true"
-    wait_for_live_text(page, "#ord-live-status", "Stage 02:")
+    # Signature profile selector and proof verification scenario toggles
+    assert page.locator("#wf-profile-composite").get_attribute("aria-pressed") == "true"
+    assert page.locator("#wf-profile-strict").get_attribute("aria-pressed") == "false"
+    page.locator("#wf-profile-strict").click()
+    assert page.locator("#wf-profile-strict").get_attribute("aria-pressed") == "true"
+    assert '"mldsa87-strict"' in (page.locator("#wf-proof-json").text_content() or "")
 
-    # Log filter buttons initial and clicked aria-pressed state
-    assert page.locator('.filter-btn[data-filter="all"]').get_attribute("aria-pressed") == "true"
-    assert page.locator('.filter-btn[data-filter="agent"]').get_attribute("aria-pressed") == "false"
-    page.locator('.filter-btn[data-filter="agent"]').click()
-    assert page.locator('.filter-btn[data-filter="all"]').get_attribute("aria-pressed") == "false"
-    assert page.locator('.filter-btn[data-filter="agent"]').get_attribute("aria-pressed") == "true"
-    wait_for_live_text(page, "#ord-live-status", "Showing 1 action for Agent Runs.")
+    page.locator("#wf-proof-tamper").click()
+    assert page.locator("#wf-proof-tamper").get_attribute("aria-pressed") == "true"
+    assert '"DIGEST_MISMATCH"' in (page.locator("#wf-proof-json").text_content() or "")
 
-    # Verify offline drawer disclosure attributes
-    verify_btn = page.locator("#verify-offline-btn")
-    assert verify_btn.get_attribute("aria-expanded") == "false"
-    assert verify_btn.get_attribute("aria-controls") == "verify-drawer"
-    verify_btn.click()
-    assert not page.locator("#verify-drawer").evaluate("el => el.classList.contains('hidden')")
-    assert verify_btn.get_attribute("aria-expanded") == "true"
-    wait_for_live_text(page, "#ord-live-status", "Offline receipt verified")
-    verify_btn.click()
-    assert page.locator("#verify-drawer").evaluate("el => el.classList.contains('hidden')")
-    assert verify_btn.get_attribute("aria-expanded") == "false"
+    page.locator("#wf-proof-scope").click()
+    assert page.locator("#wf-proof-scope").get_attribute("aria-pressed") == "true"
+    assert '"SCOPE_VIOLATION"' in (page.locator("#wf-proof-json").text_content() or "")
+
     assert not console_errors, f"HowItWorks.html console errors: {console_errors}"
     assert not page_errors, f"HowItWorks.html page errors: {page_errors}"
     page.close()
 
-    # B. TryIt.html
+    # B. TryIt.html (generated standalone try/install prototype)
     page = browser.new_page(viewport={"width": 1280, "height": 800})
     page_errors = []
     console_errors = []
@@ -133,50 +113,23 @@ def verify_other_prototypes_live_regions(browser, port: int) -> None:
         lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
     )
     page.goto(f"http://127.0.0.1:{port}/TryIt.html", wait_until="domcontentloaded")
-    assert_live_regions_mounted(page, "TryIt.html")
-    assert_aria_state_api_mounted(page, "TryIt.html")
-    assert page.locator("#qs-copy-btn").get_attribute("aria-label") is None
-    assert (page.locator("#qs-copy-btn").text_content() or "").strip() == "Copy"
 
-    # Active desktop & mobile navigation links expose aria-current="page"
     assert (
-        page.locator('nav[aria-label="Primary Navigation"] a[href="TryIt.html"]').get_attribute("aria-current")
-        == "page"
-    )
-    assert (
-        page.locator('nav[aria-label="Mobile Navigation"] a[href="TryIt.html"]').get_attribute("aria-current")
+        page.locator('header.masthead nav a[href="TryIt.html"]').get_attribute("aria-current")
         == "page"
     )
 
-    # Mobile menu disclosure attributes
-    assert page.locator("#mobile-menu-btn").get_attribute("aria-expanded") == "false"
-    assert page.locator("#mobile-menu-btn").get_attribute("aria-controls") == "mobile-menu"
+    # Install method tabs (prebuilt, container, source)
+    assert page.locator("#tab-prebuilt").get_attribute("aria-selected") == "true"
+    page.locator("#tab-container").click()
+    assert page.locator("#tab-container").get_attribute("aria-selected") == "true"
+    assert "ghcr.io/ordinality-labs/ordinality:preview" in (
+        page.locator("#panel-container").text_content() or ""
+    )
+    page.locator("#tab-source").click()
+    assert page.locator("#tab-source").get_attribute("aria-selected") == "true"
 
-    # Quickstart buttons aria-pressed on load and click
-    assert page.locator('.qs-tab[data-qs="install"]').get_attribute("aria-pressed") == "true"
-    assert page.locator('.qs-tab[data-qs="cli"]').get_attribute("aria-pressed") == "false"
-    page.locator('.qs-tab[data-qs="cli"]').click()
-    assert page.locator('.qs-tab[data-qs="install"]').get_attribute("aria-pressed") == "false"
-    assert page.locator('.qs-tab[data-qs="cli"]').get_attribute("aria-pressed") == "true"
-    page.locator('.qs-tab[data-qs="install"]').click()
-    assert page.locator('.qs-tab[data-qs="install"]').get_attribute("aria-pressed") == "true"
-
-    # FAQ accordion triggers expose aria-expanded and valid aria-controls panel IDs
-    acc_triggers = page.locator(".accordion-trigger")
-    assert acc_triggers.count() == 2
-    first_controls = acc_triggers.nth(0).get_attribute("aria-controls")
-    second_controls = acc_triggers.nth(1).get_attribute("aria-controls")
-    assert first_controls and page.locator(f"#{first_controls}").count() == 1
-    assert second_controls and page.locator(f"#{second_controls}").count() == 1
-    assert first_controls != second_controls
-    assert acc_triggers.nth(0).get_attribute("aria-expanded") == "true"
-    assert acc_triggers.nth(1).get_attribute("aria-expanded") == "false"
-    acc_triggers.nth(1).click()
-    assert acc_triggers.nth(1).get_attribute("aria-expanded") == "true"
-    assert not page.locator(f"#{second_controls}").evaluate("el => el.classList.contains('hidden')")
-    acc_triggers.nth(1).click()
-    assert acc_triggers.nth(1).get_attribute("aria-expanded") == "false"
-
+    # Copy button live status announcement on success and clipboard rejection
     page.evaluate(
         """() => {
             Object.defineProperty(navigator, 'clipboard', {
@@ -185,29 +138,14 @@ def verify_other_prototypes_live_regions(browser, port: int) -> None:
             });
         }"""
     )
-    page.locator("#qs-copy-btn").click()
-    wait_for_live_text(page, "#ord-live-status", "Commands copied to clipboard")
-
-    # Repeated click must clear then re-populate the polite region on the next animation frame
-    page.evaluate(
+    page.locator("#copy").click()
+    page.wait_for_function(
         """() => {
-            const status = document.querySelector('#ord-live-status');
-            window.__clearedBeforeRepopulate = false;
-            const obs = new MutationObserver(() => {
-                if (status.textContent === '') {
-                    window.__clearedBeforeRepopulate = true;
-                }
-            });
-            obs.observe(status, { childList: true, characterData: true, subtree: true });
-            window.__stopObs = () => obs.disconnect();
+            const note = document.querySelector('#panel-source [role="status"]');
+            return Boolean(note && note.textContent && note.textContent.includes('Copied to clipboard.'));
         }"""
     )
-    page.locator("#qs-copy-btn").click()
-    wait_for_live_text(page, "#ord-live-status", "Commands copied to clipboard")
-    cleared = page.evaluate("() => { window.__stopObs(); return window.__clearedBeforeRepopulate; }")
-    assert cleared, "TryIt.html: expected repeated copy to clear polite live region before re-writing"
 
-    # Clipboard rejection must announce via assertive alert region
     page.evaluate(
         """() => {
             Object.defineProperty(navigator, 'clipboard', {
@@ -216,8 +154,18 @@ def verify_other_prototypes_live_regions(browser, port: int) -> None:
             });
         }"""
     )
-    page.locator("#qs-copy-btn").click()
-    wait_for_live_text(page, "#ord-live-alert", "Unable to copy commands to clipboard.")
+    page.locator("#copy").click()
+    page.wait_for_function(
+        """() => {
+            const note = document.querySelector('#panel-source [role="status"]');
+            return Boolean(note && note.textContent && note.textContent.includes('Clipboard unavailable.'));
+        }"""
+    )
+
+    # Interactive CLI sandbox emits ordinality.cli.v1 JSON envelope
+    page.locator("#run-cmd-btn").click()
+    assert '"schema": "ordinality.cli.v1"' in (page.locator("#cmd-json-output").text_content() or "")
+
     assert not console_errors, f"TryIt.html console errors: {console_errors}"
     assert not page_errors, f"TryIt.html page errors: {page_errors}"
     page.close()

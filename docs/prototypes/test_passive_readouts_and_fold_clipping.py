@@ -136,40 +136,31 @@ def run_suite() -> None:
             assert "Exported" in (page.locator("#key-manifest-status").text_content() or "")
             assert page.evaluate("document.documentElement.scrollHeight") <= 800
 
-            # 5 & 6. HowItWorks.html: interactive Action Log preview cards & Under the Hood signature cards
+            # 5 & 6. HowItWorks.html: interactive selective undo & offline proof signature profile controls
             page.goto(f"http://127.0.0.1:{port}/HowItWorks.html", wait_until="load")
             assert page.evaluate("document.documentElement.scrollWidth") <= 1280
 
-            # Action Log #4092 detail toggle (click + keyboard)
-            btn_4092 = page.locator("#hiw-detail-4092-btn")
-            btn_4092.focus()
-            page.keyboard.press("Enter")
-            assert btn_4092.get_attribute("aria-expanded") == "true"
-            assert page.locator("#hiw-detail-4092").is_visible()
+            # Selective undo toggles applied state while preserving human feature
+            page.click("#wf-apply-undo")
+            assert (page.locator("#wf-step4-badge").text_content() or "").strip() == "Applied"
+            assert page.locator("#wf-export-btn").is_visible()
 
-            # Action Log #4091 inline dry-run & simulated undo + preserved deep links
-            assert page.locator('article[data-action-id="4091"] a[href="index.html#action-log"]').count() == 2
-            page.click("#hiw-dry-run-4091-btn")
-            assert page.locator("#hiw-dry-run-4091-btn").get_attribute("aria-expanded") == "true"
-            assert page.locator("#hiw-dry-run-4091").is_visible()
-            page.click("#hiw-apply-undo-4091-btn")
-            assert page.locator("#hiw-apply-undo-4091-btn").get_attribute("aria-pressed") == "true"
-            assert "Reverted (Simulated)" in (page.locator("#hiw-4091-status-label").text_content() or "")
-
-            # Action Log #4090 detail toggle
-            page.click("#hiw-detail-4090-btn")
-            assert page.locator("#hiw-detail-4090-btn").get_attribute("aria-expanded") == "true"
-            assert page.locator("#hiw-detail-4090").is_visible()
-
-            # Under the Hood signature profile selectors (keyboard + click)
-            strict_card = page.locator('.ord-sig-profile-card[data-sig-profile="strict"]')
-            strict_card.focus()
+            # Signature profile selector (keyboard + click) and ordinality.cli.v1 JSON preview
+            strict_btn = page.locator("#wf-profile-strict")
+            strict_btn.focus()
             page.keyboard.press("Space")
-            assert strict_card.get_attribute("aria-pressed") == "true"
-            assert page.locator("#sig-profile-cmd").text_content().strip() == "ord init --strict"
-            page.click("#sig-profile-verify-btn")
-            sig_out = page.locator("#sig-profile-output").text_content() or ""
-            assert '"schema":"ordinality.cli.v1"' in sig_out and '"accepted":true' in sig_out, sig_out
+            assert strict_btn.get_attribute("aria-pressed") == "true"
+            sig_out = page.locator("#wf-proof-json").text_content() or ""
+            assert '"schema": "ordinality.cli.v1"' in sig_out and '"ok": true' in sig_out, sig_out
+            assert '"mldsa87-strict"' in sig_out, sig_out
+
+            page.click("#wf-proof-tamper")
+            tamper_out = page.locator("#wf-proof-json").text_content() or ""
+            assert '"DIGEST_MISMATCH"' in tamper_out and '"ok": false' in tamper_out, tamper_out
+
+            page.click("#wf-proof-scope")
+            scope_out = page.locator("#wf-proof-json").text_content() or ""
+            assert '"SCOPE_VIOLATION"' in scope_out and '"ok": false' in scope_out, scope_out
 
             assert not console_errors, f"Console errors encountered: {console_errors}"
             assert not page_errors, f"Page errors encountered: {page_errors}"

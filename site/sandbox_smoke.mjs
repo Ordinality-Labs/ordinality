@@ -411,6 +411,38 @@ export async function runSandboxSmoke(worker, origin) {
     // Repeated clicks must not re-render or increment any counter
     verifyProofBtn.click();
     assert.equal(renderCount, 1, 'Disabled Verify change.ocp must not re-render on repeated clicks');
+
+    // Signature profile selector & ordinality.cli.v1 JSON preview
+    const proofJson = doc.getElementById('wf-proof-json');
+    const proofSig = doc.getElementById('wf-proof-sig');
+    const strictBtn = doc.getElementById('wf-profile-strict');
+    const tamperBtn = doc.getElementById('wf-proof-tamper');
+    const scopeBtn = doc.getElementById('wf-proof-scope');
+    assert.ok(proofJson, 'Missing #wf-proof-json readout');
+    const initialEnv = JSON.parse(proofJson.textContent);
+    assert.equal(initialEnv.schema, 'ordinality.cli.v1');
+    assert.equal(initialEnv.command, 'proof verify');
+    assert.equal(initialEnv.ok, true);
+    assert.equal(initialEnv.data.signature_profile, 'composite-mldsa87-p384');
+
+    strictBtn.click();
+    assert.equal(strictBtn.getAttribute('aria-pressed'), 'true');
+    assert.equal(proofSig.textContent, 'ML-DSA-87 (Strict)');
+    const strictEnv = JSON.parse(proofJson.textContent);
+    assert.equal(strictEnv.schema, 'ordinality.cli.v1');
+    assert.equal(strictEnv.data.signature_profile, 'mldsa87-strict');
+
+    tamperBtn.click();
+    const tamperEnv = JSON.parse(proofJson.textContent);
+    assert.equal(tamperEnv.schema, 'ordinality.cli.v1');
+    assert.equal(tamperEnv.ok, false);
+    assert.equal(tamperEnv.error.kind, 'DIGEST_MISMATCH');
+
+    scopeBtn.click();
+    const scopeEnv = JSON.parse(proofJson.textContent);
+    assert.equal(scopeEnv.schema, 'ordinality.cli.v1');
+    assert.equal(scopeEnv.ok, false);
+    assert.equal(scopeEnv.error.kind, 'SCOPE_VIOLATION');
   }
 
   // 2. /try/#commands CLI sandbox state machine & flag consistency
