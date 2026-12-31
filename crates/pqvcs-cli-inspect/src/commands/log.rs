@@ -727,7 +727,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             return Ok(render_export_format(&input, self));
         }
         let maps = (&branch_map, &tag_map, &conflict_by_rev, working_copy);
-        let tpl_state = query
+        let mut tpl_state = query
             .template
             .map(|t| self.prepare_template_state(t, ordered, changes, view, maps))
             .transpose()?;
@@ -749,7 +749,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                     .and_then(|s| rev_unique.get(s))
                     .copied()
                     .unwrap_or(MIN_UNIQUE_PREFIX);
-                if let Some((t, st)) = query.template.zip(tpl_state.as_ref()) {
+                if let Some((t, st)) = query.template.zip(tpl_state.as_mut()) {
                     let row = self.render_template(t, st, id, change, change_u, rev_u)?;
                     let _ = writeln!(out, "{row}");
                 } else {
@@ -823,7 +823,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 .and_then(|s| rev_unique.get(s))
                 .copied()
                 .unwrap_or(MIN_UNIQUE_PREFIX);
-            let row = match query.template.zip(tpl_state.as_ref()) {
+            let row = match query.template.zip(tpl_state.as_mut()) {
                 Some((t, st)) => self.render_template(t, st, id, change, change_u, rev_u)?,
                 None => self.revision_row_with_prefixes(
                     id,
