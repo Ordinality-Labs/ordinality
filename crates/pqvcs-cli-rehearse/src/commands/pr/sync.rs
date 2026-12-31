@@ -292,7 +292,7 @@ pub(super) fn sync(
             &mut provenance_renderer,
         )?;
         if base_changed || refresh.updated_body.is_some() {
-            if !adapter.capabilities().edit {
+            if !adapter.capabilities(&target).edit {
                 warnings.push(format!(
                     "skipped updating {} #{number} ({}): pr edit is not supported by the {} adapter",
                     target.kind.short_label(), item.head_ref, target.kind.as_str()
