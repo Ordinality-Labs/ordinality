@@ -681,8 +681,8 @@ class CiScopeWorkflowContractsTest(
             "scripts/sccache-probe.ps1",
             "scripts/aws-lc-prefix.py",
             "scripts/aws_lc_prefix.py",
-            "scripts/generate-firewall-graph.py",
-            "scripts/generate_firewall_graph.py",
+            "scripts/generate-firewall-graph.py", "scripts/generate_firewall_graph.py",
+            "scripts/partition-nextest-archive.py", "scripts/partition_nextest_archive.py",
             "actions/cargo-registry-cache/*",
             "actions/export-gha-cache-env/*",
             "actions/restore-aws-lc-prefix/*",
@@ -784,8 +784,8 @@ class CiScopeWorkflowContractsTest(
             "actions/setup-rust-toolchain/action.yml",
             "docs/m4/operations-guide.md",
             "rust-toolchain.toml",
-            "scripts/generate-firewall-graph.py",
-            "scripts/generate_firewall_graph.py",
+            "scripts/generate-firewall-graph.py", "scripts/generate_firewall_graph.py",
+            "scripts/partition-nextest-archive.py", "scripts/partition_nextest_archive.py",
         }
         actual_all_os_fallthrough: set[str] = set()
         for path, scoped in tracked_scopes.items():

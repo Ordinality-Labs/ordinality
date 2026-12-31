@@ -406,9 +406,33 @@ pub(crate) fn load_precomputed_test_list(
     })
 }
 
+pub(crate) fn required_binary_ids_for_listing<T: std::borrow::Borrow<OwnedListedTest>>(
+    precomputed: &PrecomputedTestList,
+    listing: &[T],
+) -> BTreeSet<String> {
+    let mut needed_pkg_bin: BTreeSet<(&str, &str)> = BTreeSet::new();
+    for entry in listing {
+        let entry = entry.borrow();
+        if let Some((binary_part, _)) = entry.test_id.split_once('$')
+            && let Some((pkg, bin)) = binary_part.split_once("::")
+        {
+            needed_pkg_bin.insert((pkg, bin));
+        }
+    }
+    let mut required = BTreeSet::new();
+    for (binary_id, suite_meta) in &precomputed.suites {
+        let pkg = binary_id.split("::").next().unwrap_or(binary_id.as_str());
+        if needed_pkg_bin.contains(&(pkg, suite_meta.binary_name.as_str())) {
+            required.insert(binary_id.clone());
+        }
+    }
+    required
+}
+
 pub(crate) fn validate_precomputed_list_against_archive(
     precomputed: &PrecomputedTestList,
     extracted_dir: &Path,
+    required_binary_ids: Option<&BTreeSet<String>>,
 ) -> Result<(), AdapterError> {
     let metadata_path = extracted_dir
         .join("target")
@@ -442,14 +466,18 @@ pub(crate) fn validate_precomputed_list_against_archive(
             )
         })?;
     for (binary_id, suite_meta) in &precomputed.suites {
+        let is_required = required_binary_ids.is_none_or(|set| set.contains(binary_id));
         let Some(archive_bin) = rust_binaries.get(binary_id) else {
-            return Err(evidence_error(
-                "test-list",
-                format!(
-                    "precomputed suite {binary_id} is absent from archive metadata {}",
-                    metadata_path.display()
-                ),
-            ));
+            if is_required {
+                return Err(evidence_error(
+                    "test-list",
+                    format!(
+                        "precomputed suite {binary_id} is absent from archive metadata {}",
+                        metadata_path.display()
+                    ),
+                ));
+            }
+            continue;
         };
         let archive_binary_name = archive_bin
             .get("binary-name")
