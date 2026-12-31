@@ -754,7 +754,7 @@ pub fn parse_envelope<T: DeserializeOwned>(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::parse_envelope;
     use crate::model::StatusData;
 
     #[test]
