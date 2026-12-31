@@ -181,7 +181,7 @@ pub(super) fn edit(args: &PrEditArgs, ctx: &RunContext) -> Result<(), CliError> 
     let overrides = args.overrides.to_overrides();
     let (target, _) = resolve_target_releasing_lock(ctx, &overrides)?;
     let adapter = adapter_for(target.kind);
-    require_capability(target.kind, adapter.capabilities().edit, "pr edit")?;
+    require_capability(target.kind, adapter.capabilities(&target).edit, "pr edit")?;
     let number = resolve_pr_number(args.number, ctx, adapter.as_ref(), &target)?;
     let request = EditChangeRequest {
         number,
@@ -399,7 +399,11 @@ pub(super) fn ready(args: &PrReadyArgs, ctx: &RunContext) -> Result<(), CliError
     let overrides = args.overrides.to_overrides();
     let (target, _) = resolve_target_releasing_lock(ctx, &overrides)?;
     let adapter = adapter_for(target.kind);
-    require_capability(target.kind, adapter.capabilities().draft_toggle, "pr ready")?;
+    require_capability(
+        target.kind,
+        adapter.capabilities(&target).draft_toggle,
+        "pr ready",
+    )?;
     let number = resolve_pr_number(args.number, ctx, adapter.as_ref(), &target)?;
     let request = ReadyChangeRequest {
         number,
