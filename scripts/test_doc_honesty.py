@@ -66,8 +66,8 @@ class DocHonestyRepositoryTests(unittest.TestCase):
             "docs/guides/integration-and-conflicts.md", "docs/guides/proofs-and-hosted.md",
             "docs/prototypes/README.md", "actions/sign/README.md", "actions/verify-proof/README.md",
             "actions/verify-provenance/README.md",
-            "deploy/appliance/README.md", "infra/pulumi/README.md", "sidecars/sentry-telemetry/README.md",
-            "editors/vscode/README.md", "editors/neovim/README.md", "site/README.md",
+            "deploy/appliance/README.md", "infra/pulumi/README.md", "sidecars/ord-mcp/README.md",
+            "sidecars/sentry-telemetry/README.md", "editors/vscode/README.md", "editors/neovim/README.md", "site/README.md",
         ):
             self.assertIn(Path(rel), files)
         for html_rel in (
@@ -110,11 +110,9 @@ class DocHonestyRepositoryTests(unittest.TestCase):
 
         readme_text = (REPO / "README.md").read_text(encoding="utf-8")
         for target in sorted(expected_targets):
-            self.assertIn(
-                target,
-                readme_text,
-                f"README.md must document shipped release target {target}",
-            )
+            self.assertIn(target, readme_text, f"README.md must document shipped release target {target}")
+        self.assertEqual(_appliance.extract_workflow_archive_prefixes(release_text), _appliance.extract_workflow_archive_prefixes(preview_text))
+        self.assertEqual(_appliance.check_release_and_sidecar_doc_parity(REPO), [])
 
     def test_strict_profile_row_has_no_cnsa_label(self) -> None:
         spec = (REPO / "docs/format-spec/03-keys-and-signatures.md").read_text(encoding="utf-8")
