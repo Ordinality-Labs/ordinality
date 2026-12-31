@@ -1,6 +1,6 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { formatRelativeTime } from "./formatting";
+import { formatRelativeTime, shortId } from "./formatting";
 import { OrdClient, OrdClientError } from "./ordClient";
 import {
   AgentRunSummary,
@@ -16,12 +16,6 @@ import {
 export const REV_SCHEME = "ordinality-rev";
 export const BLAME_SCHEME = "ordinality-blame";
 export const CONFLICT_SCHEME = "ordinality-conflict";
-
-function shortId(id: string, len = 8): string {
-  const colonIdx = id.indexOf(":");
-  const body = colonIdx >= 0 ? id.slice(colonIdx + 1) : id;
-  return body.length > len ? body.slice(0, len) : body;
-}
 
 function errorItem(err: unknown): vscode.TreeItem {
   const msg =
