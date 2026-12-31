@@ -30,6 +30,8 @@ use crate::wc::state::Entry;
 use crate::wc::state::PathState;
 use pqvcs_cli_core::error::CliError;
 #[cfg(target_os = "linux")]
+use pqvcs_kernel::atomic_rename::is_syncfs_unsupported;
+#[cfg(target_os = "linux")]
 use pqvcs_kernel::history::EntryKind;
 
 #[cfg(any(unix, test))]
@@ -114,16 +116,6 @@ pub(super) mod syncfs_hook;
 pub(super) enum SyncFsOutcome {
     Synced,
     Unsupported,
-}
-
-#[cfg(target_os = "linux")]
-fn is_syncfs_unsupported(err: &io::Error) -> bool {
-    matches!(
-        err.raw_os_error(),
-        Some(code)
-            if code == rustix::io::Errno::NOSYS.raw_os_error()
-                || code == rustix::io::Errno::PERM.raw_os_error()
-    )
 }
 
 #[derive(Default)]
