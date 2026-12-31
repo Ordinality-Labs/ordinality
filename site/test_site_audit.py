@@ -1140,6 +1140,20 @@ class SiteAuditTests(unittest.TestCase):
                 "\n".join(errors),
             )
 
+    def test_standalone_prototypes_audit_passes_and_rejects_drift(self) -> None:
+        self.assertEqual(site_audit.audit_standalone_prototypes(site_audit.SITE_DIR), [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            proto_dir = site_copy.parent / "docs" / "prototypes"
+            how_path = proto_dir / "HowItWorks.html"
+            how_path.write_text(
+                how_path.read_text(encoding="utf-8") + "\n<!-- stale prototype -->\n",
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_standalone_prototypes(site_copy, proto_dir)
+            self.assertTrue(any("out of sync with site/build.mjs" in e for e in errors), errors)
+
     @staticmethod
     def _minimal_png_header(width: int, height: int) -> bytes:
         return b"\x89PNG\r\n\x1a\n" + struct.pack(">I4sII", 13, b"IHDR", width, height) + b"\x08\x02\x00\x00\x00"
