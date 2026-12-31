@@ -1,11 +1,11 @@
-use std::fs;
-
 use pqvcs_kernel::encoding::Canonical;
+use std::fs;
 
 use super::{
     batch_worker_count, lpt_order, size_hint, validate_sig_dir, verify_batch_with_workers,
     verify_one, verify_one_with_parallelism, ArtifactDigest, BatchVerifyCache, FileVerifyOutcome,
-    JwksResolver, KeyId, Path, PathBuf, SignatureFile, VerifyArgs, VerifyContext, SIGNATURE_SUFFIX,
+    JwksResolver, KeyId, KeyIdArg, Path, PathBuf, SignatureFile, VerifyArgs, VerifyContext,
+    SIGNATURE_SUFFIX,
 };
 
 #[test]
@@ -110,7 +110,7 @@ fn backend_batch_verify_single_and_multi_worker_match_for_mixed_inputs() {
 
     let args = VerifyArgs {
         files: files.clone(),
-        keys: pins.clone(),
+        keys: pins.iter().map(|id| KeyIdArg(id.0)).collect(),
         key_files: Vec::new(),
         oidc_issuer: None,
         oidc_repo: None,
@@ -272,7 +272,7 @@ fn backend_batch_verify_large_files_last_and_non_regular_match_single_worker() {
     let files = vec![small_a, missing, subdir, small_d, large_e, large_f];
     let args = VerifyArgs {
         files: files.clone(),
-        keys: pins.clone(),
+        keys: pins.iter().map(|id| KeyIdArg(id.0)).collect(),
         key_files: Vec::new(),
         oidc_issuer: None,
         oidc_repo: None,
@@ -560,7 +560,7 @@ fn make_verify_args(
 ) -> VerifyArgs {
     VerifyArgs {
         files,
-        keys,
+        keys: keys.into_iter().map(|id| KeyIdArg(id.0)).collect(),
         key_files: Vec::new(),
         oidc_issuer: oidc_issuer.map(str::to_owned),
         oidc_repo: oidc_repo.map(str::to_owned),
@@ -570,7 +570,7 @@ fn make_verify_args(
         offline: true,
         ca_bundle: None,
         tlog_proof: None,
-        tlog_key,
+        tlog_key: tlog_key.map(|id| KeyIdArg(id.0)),
         tlog_root: None,
         tsa_cert: None,
         revocation_file: None,

@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use super::fast_path::{match_fast_path_with_env_and_tty, FastPath};
-
+use pqvcs_sign_cli_schema::KeyIdArg;
 fn match_fast_path(args: &[OsString]) -> Option<FastPath> {
     match_fast_path_with_env_and_tty(args, |_| None, || false, || false)
 }
@@ -403,7 +403,7 @@ fn fast_path_matches_verify_variants_and_rejects_invalid_or_unsupported() {
             FastPath::Verify { mode, args: parsed } => {
                 assert_eq!(mode, OutputMode::HUMAN);
                 assert_eq!(parsed.files, vec![PathBuf::from("release.tar.gz")]);
-                assert_eq!(parsed.keys, vec![key_a]);
+                assert_eq!(parsed.keys, vec![KeyIdArg(key_a.0)]);
                 assert!(parsed.key_files.is_empty());
                 assert!(!parsed.offline);
             }
@@ -435,7 +435,7 @@ fn fast_path_matches_verify_variants_and_rejects_invalid_or_unsupported() {
     match match_fast_path(&os_args(&batch_args)).expect("expected batch verify match") {
         FastPath::Verify { mode, args: parsed } => {
             assert_eq!(mode, OutputMode::JSON);
-            assert_eq!(parsed.keys, vec![key_a, key_b]);
+            assert_eq!(parsed.keys, vec![KeyIdArg(key_a.0), KeyIdArg(key_b.0)]);
             assert_eq!(
                 parsed.key_files,
                 vec![PathBuf::from("keys1.txt"), PathBuf::from("keys2.txt")]
