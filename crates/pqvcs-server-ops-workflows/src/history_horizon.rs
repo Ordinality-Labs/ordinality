@@ -18,8 +18,7 @@
 use std::fmt;
 
 use crate::checkpoint_validation::{
-    collect_cases, fmt_incomplete, incomplete_any, push_invalid_fact, CheckpointCase,
-    IncompleteCheckpoint,
+    collect_cases, fmt_incomplete, push_invalid_fact, CheckpointCase, CheckpointIncomplete,
 };
 use crate::unpublished_work::{HARD_MAX_COLD_BUNDLE_BYTES, HARD_MAX_JOURNAL_EVENTS};
 
@@ -284,59 +283,11 @@ pub struct HistoryHorizonExecution<'a> {
 }
 
 /// Classified qualification incompleteness.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct HistoryHorizonIncomplete {
-    /// Execution schema is not supported.
-    pub wrong_schema_version: bool,
-    /// Canonical cases absent from the evidence.
-    pub missing_cases: Vec<&'static str>,
-    /// Cases supplied more than once.
-    pub duplicate_cases: Vec<&'static str>,
-    /// Cases whose observation variant does not match the declared case.
-    pub mismatched_observations: Vec<&'static str>,
-    /// Case-specific fact violations, rendered as `case:field`.
-    pub invalid_facts: Vec<String>,
-}
+pub type HistoryHorizonIncomplete = CheckpointIncomplete;
 
 impl CheckpointCase for HorizonCase {
     fn id(self) -> &'static str {
         HorizonCase::id(self)
-    }
-}
-
-impl IncompleteCheckpoint for HistoryHorizonIncomplete {
-    fn wrong_schema_version(&self) -> bool {
-        self.wrong_schema_version
-    }
-
-    fn missing_cases(&self) -> &[&'static str] {
-        &self.missing_cases
-    }
-
-    fn duplicate_cases(&self) -> &[&'static str] {
-        &self.duplicate_cases
-    }
-
-    fn mismatched_observations(&self) -> &[&'static str] {
-        &self.mismatched_observations
-    }
-
-    fn invalid_facts(&self) -> &[String] {
-        &self.invalid_facts
-    }
-
-    fn missing_cases_mut(&mut self) -> &mut Vec<&'static str> {
-        &mut self.missing_cases
-    }
-
-    fn duplicate_cases_mut(&mut self) -> &mut Vec<&'static str> {
-        &mut self.duplicate_cases
-    }
-}
-
-impl HistoryHorizonIncomplete {
-    fn any(&self) -> bool {
-        incomplete_any(self)
     }
 }
 
