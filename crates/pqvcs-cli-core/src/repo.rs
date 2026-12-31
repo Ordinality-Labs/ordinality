@@ -501,18 +501,6 @@ fn probe_repo_dir_with<T>(
     })
 }
 
-#[cfg(windows)]
-fn probe_config_regular_metadata(path: &Path) -> io::Result<()> {
-    use std::os::windows::fs::MetadataExt;
-    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-
-    let metadata = fs::symlink_metadata(path)?;
-    if !metadata.is_file() || (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0) {
-        return Err(not_regular_file_error());
-    }
-    Ok(())
-}
-
 #[cfg(not(windows))]
 pub(crate) fn check_file_owner(
     path: &Path,
@@ -755,11 +743,15 @@ pub(crate) use self::owner::require_owner;
 use self::owner::set_init_metadata_owner;
 #[cfg(windows)]
 pub(crate) use self::owner::WindowsOwnerChecker;
+pub(crate) use self::owner::{
+    create_new_file_with_owner, set_metadata_entries_owner, set_metadata_entry_owner,
+};
 #[cfg(test)]
-use self::owner::{owner_is_trusted, set_owner_with};
+use self::owner::{
+    open_and_set_owner_with, owner_is_trusted, set_handle_owner_with, set_owner_with,
+};
 #[cfg(all(windows, test))]
 use self::owner::{security_handle, set_owner};
-pub(crate) use self::owner::{set_metadata_entries_owner, set_metadata_entry_owner};
 
 /// Performs the OS directory `sync_all` without recording in `dir_flush_log`.
 #[cfg(unix)]
