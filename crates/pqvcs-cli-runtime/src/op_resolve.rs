@@ -67,7 +67,7 @@ pub fn resolve_op_or_latest(idx: &OpIndex, spec: &str) -> Result<IndexedOp, CliE
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{resolve_op, CliError};
 
     #[test]
     fn resolve_op_returns_unknown_operation_for_bad_or_missing_prefix() {
