@@ -526,7 +526,7 @@ class CiScopeWorkflowContractsTest(
             ".github/ISSUE_TEMPLATE/bug_report.yml",
             ".github/ISSUE_TEMPLATE/config.yml",
             ".github/ISSUE_TEMPLATE/feature_request.yml",
-            ".github/badges/license-apache-2.0.svg", ".github/npm-tools/package.json",
+            ".github/badges/license-apache-2.0.svg", ".github/npm-tools/package.json", ".github/scip/js/tsconfig.json",
             "Dockerfile",
             ".dockerignore",
             ".devcontainer/devcontainer.json",

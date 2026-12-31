@@ -1,0 +1,25 @@
+{
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": false,
+    "noEmit": true,
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "node",
+    "skipLibCheck": true
+  },
+  "include": [
+    "../../../site/*.js",
+    "../../../site/*.mjs",
+    "../../../editors/vscode/media/commitGraph.js",
+    "../../../actions/export-gha-cache-env/index.js"
+  ],
+  "exclude": [
+    "../../../site/dist/**",
+    "../../../site/smoke.mjs",
+    "../../../site/sandbox_smoke.mjs",
+    "../../../site/minify_smoke.mjs",
+    "../../../site/smoke_redirects.mjs",
+    "../../../site/live_parity.mjs"
+  ]
+}
