@@ -22,7 +22,7 @@ use crate::forge::{
     ReviewFeedback,
 };
 use crate::git::binary::Git;
-use crate::json::{self, Json};
+use crate::json::{self, JsonObject, JsonSink};
 use crate::repo::LockMode;
 
 /// Aggregated CI check counts by normalized bucket.
@@ -70,20 +70,22 @@ impl CheckBucketSummary {
         self.fail > 0 || self.pending > 0 || self.cancel > 0
     }
 
-    pub(super) fn to_json(&self) -> Json {
-        self.to_json_with_status(self.overall_status())
+    pub(super) fn write_json<S: JsonSink>(&self, obj: &mut JsonObject<'_, S>) {
+        self.write_json_with_status(obj, self.overall_status());
     }
 
-    pub(super) fn to_json_with_status(&self, summary: &str) -> Json {
-        Json::Object(vec![
-            ("summary", Json::text(summary)),
-            ("total", Json::Number(self.total as u64)),
-            ("pass", Json::Number(self.pass as u64)),
-            ("fail", Json::Number(self.fail as u64)),
-            ("pending", Json::Number(self.pending as u64)),
-            ("skipping", Json::Number(self.skipping as u64)),
-            ("cancel", Json::Number(self.cancel as u64)),
-        ])
+    pub(super) fn write_json_with_status<S: JsonSink>(
+        &self,
+        obj: &mut JsonObject<'_, S>,
+        summary: &str,
+    ) {
+        obj.field_str("summary", summary);
+        obj.field_u64("total", self.total as u64);
+        obj.field_u64("pass", self.pass as u64);
+        obj.field_u64("fail", self.fail as u64);
+        obj.field_u64("pending", self.pending as u64);
+        obj.field_u64("skipping", self.skipping as u64);
+        obj.field_u64("cancel", self.cancel as u64);
     }
 }
 
@@ -212,61 +214,50 @@ pub(super) fn status_stack(args: &PrStatusArgs, ctx: &RunContext) -> Result<(), 
     }
 
     if ctx.is_json() {
-        let entries_json: Vec<Json> = rows
-            .iter()
-            .map(|row| {
-                let pr_json = match &row.pr {
-                    Some(view) => Json::Object(vec![
-                        ("number", Json::Number(view.number)),
-                        ("title", Json::text(&view.title)),
-                        ("state", Json::text(&view.state)),
-                        ("draft", Json::Bool(view.is_draft)),
-                        ("base_ref", Json::text(&view.base_ref)),
-                        ("head_ref", Json::text(&view.head_ref)),
-                        ("url", Json::text(&view.url)),
-                    ]),
-                    None => Json::Null,
-                };
-                let checks_json = if row.checks_available {
-                    row.checks.to_json()
-                } else {
-                    row.checks.to_json_with_status("unavailable")
-                };
-                Json::Object(vec![
-                    ("position", Json::Number(row.position as u64)),
-                    ("head_ref", Json::text(&row.entry.head_ref)),
-                    ("base_ref", Json::text(&row.entry.base_ref)),
-                    ("is_current", Json::Bool(row.is_current)),
-                    ("pr", pr_json),
-                    ("checks", checks_json),
-                    ("checks_supported", Json::Bool(row.checks_available)),
-                    ("reviews_supported", Json::Bool(row.reviews_available)),
-                    (
-                        "review_decision",
-                        row.review_decision
-                            .as_deref()
-                            .map_or(Json::Null, Json::text),
-                    ),
-                    (
-                        "unresolved_threads",
-                        Json::Number(row.unresolved_threads as u64),
-                    ),
-                    ("ready", Json::Bool(row.ready)),
-                ])
-            })
-            .collect();
-        let data = Json::Object(vec![
-            ("forge", Json::text(target.kind.as_str())),
-            ("repo", Json::text(target.repo_arg())),
-            ("trunk", Json::text(&trunk)),
-            (
-                "branch",
-                current_branch.as_deref().map_or(Json::Null, Json::text),
-            ),
-            ("stack", Json::Bool(true)),
-            ("entries", Json::Array(entries_json)),
-        ]);
-        ctx.print_stdout(&json::success("pr status", data))
+        let repo_arg = target.repo_arg();
+        json::print_success_stream(ctx, "pr status", |w| {
+            w.object(|obj| {
+                obj.field_str("forge", target.kind.as_str());
+                obj.field_str("repo", &repo_arg);
+                obj.field_str("trunk", &trunk);
+                obj.field_opt_str("branch", current_branch.as_deref());
+                obj.field_bool("stack", true);
+                obj.field_array("entries", |arr| {
+                    for row in &rows {
+                        arr.object(|o| {
+                            o.field_u64("position", row.position as u64);
+                            o.field_str("head_ref", &row.entry.head_ref);
+                            o.field_str("base_ref", &row.entry.base_ref);
+                            o.field_bool("is_current", row.is_current);
+                            match &row.pr {
+                                Some(view) => o.field_object("pr", |pr| {
+                                    pr.field_u64("number", view.number);
+                                    pr.field_str("title", &view.title);
+                                    pr.field_str("state", &view.state);
+                                    pr.field_bool("draft", view.is_draft);
+                                    pr.field_str("base_ref", &view.base_ref);
+                                    pr.field_str("head_ref", &view.head_ref);
+                                    pr.field_str("url", &view.url);
+                                }),
+                                None => o.field_null("pr"),
+                            }
+                            o.field_object("checks", |c| {
+                                if row.checks_available {
+                                    row.checks.write_json(c);
+                                } else {
+                                    row.checks.write_json_with_status(c, "unavailable");
+                                }
+                            });
+                            o.field_bool("checks_supported", row.checks_available);
+                            o.field_bool("reviews_supported", row.reviews_available);
+                            o.field_opt_str("review_decision", row.review_decision.as_deref());
+                            o.field_u64("unresolved_threads", row.unresolved_threads as u64);
+                            o.field_bool("ready", row.ready);
+                        });
+                    }
+                });
+            });
+        })
     } else {
         let style = ctx.presentation().style();
         let label = target.kind.short_label();
