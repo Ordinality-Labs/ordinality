@@ -31,6 +31,7 @@ use std::sync::Arc;
 use crate::daemon_config::{
     create_private_dir_all, hex_encode, read_bounded, write_immutable, write_private_atomic,
 };
+use crate::daemon_wire::{finish, malformed, pb, rb, rejected, rk, ru};
 use crate::ingress::canonical_scope_digest;
 
 /// Daemon discriminator accepted in `daemon`.
@@ -61,32 +62,6 @@ pub const ACTION_READ_JOURNAL: u64 = 5;
 pub const ACTION_PUT_FLOORS: u64 = 6;
 pub const ACTION_READ_FLOORS: u64 = 7;
 pub const ACTION_RESTORE_VERIFY: u64 = 8;
-
-fn malformed(field: &'static str) -> TransportError {
-    TransportError::MalformedFrame(field)
-}
-fn rejected(code: &'static str) -> TransportError {
-    TransportError::Rejected(code.to_owned())
-}
-fn pb(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), TransportError> {
-    put_b(out, bytes).map_err(|_| malformed("bytes"))
-}
-fn rb(reader: &mut Reader<'_>, field: &'static str) -> Result<Vec<u8>, TransportError> {
-    Ok(reader.b().map_err(|_| malformed(field))?.bytes.to_vec())
-}
-fn ru(reader: &mut Reader<'_>, field: &'static str) -> Result<u64, TransportError> {
-    reader.u64().map_err(|_| malformed(field))
-}
-fn rk(reader: &mut Reader<'_>, field: &'static str) -> Result<[u8; 48], TransportError> {
-    reader.k().map_err(|_| malformed(field))
-}
-fn finish(reader: &Reader<'_>, len: usize) -> Result<(), TransportError> {
-    if reader.pos() == len {
-        Ok(())
-    } else {
-        Err(malformed("trailing"))
-    }
-}
 
 fn response_start(action: u64) -> Vec<u8> {
     let mut out = Vec::from(BACKUP_RESPONSE_TAG);

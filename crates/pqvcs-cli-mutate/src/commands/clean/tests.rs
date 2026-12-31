@@ -1,7 +1,43 @@
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::{render_clean_human, total_candidate_bytes, CleanCandidate, CleanReason};
+use pqvcs_cli_core::wc::ignore::IgnoreRules;
+use pqvcs_cli_core::wc::portable::NameFolding;
+
+use super::{
+    render_clean_human, total_candidate_bytes, CleanCandidate, CleanReason, CleanWalker,
+    ProtectedPaths,
+};
 use crate::term::{strip_ansi, Style};
+
+static NEXT_TEST_DIR_ID: AtomicU64 = AtomicU64::new(0);
+
+struct TestDir(PathBuf);
+
+impl TestDir {
+    fn new(label: &str) -> Self {
+        let id = NEXT_TEST_DIR_ID.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "ord-clean-test-{label}-{}-{id}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create test temp dir");
+        Self(dir)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
 
 fn candidate(rel_path: &[u8], is_dir: bool, reason: CleanReason, bytes: u64) -> CleanCandidate {
     CleanCandidate {
@@ -94,4 +130,113 @@ fn total_candidate_bytes_saturates_without_overflow() {
         candidate(b"b", true, CleanReason::Ignored, 1024),
     ];
     assert_eq!(total_candidate_bytes(&candidates), u64::MAX);
+}
+
+fn build_walker(ignore_contents: &[u8]) -> CleanWalker {
+    let mut rules = IgnoreRules::with_ignore_case(false);
+    rules.add_file(b"", ignore_contents);
+    CleanWalker {
+        rules,
+        protected: ProtectedPaths::new(NameFolding::default()),
+        filters: Vec::new(),
+        folding: NameFolding::default(),
+        max_new: 0,
+        dry_run: true,
+        include_ignored: true,
+        include_too_large: false,
+        candidates: Vec::new(),
+        nested_repo_cache: HashMap::new(),
+        nested_repo_read_counts: HashMap::new(),
+    }
+}
+
+#[test]
+fn clean_walker_memoizes_nested_repo_scans_across_deep_ignored_tree() {
+    let tmp = TestDir::new("deep-memoize");
+    let root = tmp.path();
+    let depth = 50usize;
+    let siblings_per_level = 5usize;
+
+    let mut cur = root.join("deep");
+    fs::create_dir_all(&cur).unwrap();
+    for level in 0..depth {
+        for sib in 0..siblings_per_level {
+            let sib_dir = cur.join(format!("sib_{sib}")).join("sub").join("leaf");
+            fs::create_dir_all(&sib_dir).unwrap();
+            fs::write(sib_dir.join("junk.tmp"), "junk\n").unwrap();
+        }
+        cur = cur.join(format!("d{level:02}"));
+        fs::create_dir_all(&cur).unwrap();
+    }
+    let nested_git = cur.join(".git");
+    fs::create_dir_all(&nested_git).unwrap();
+    fs::write(nested_git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+
+    let mut walker = build_walker(b"deep/\n");
+    walker.walk_dir(root, b"", false).unwrap();
+
+    assert!(
+        !walker.nested_repo_read_counts.is_empty(),
+        "expected contains_nested_repo to scan ignored directories"
+    );
+    for (dir, &count) in &walker.nested_repo_read_counts {
+        assert_eq!(
+            count,
+            1,
+            "directory {} was scanned {count} times by contains_nested_repo",
+            dir.display()
+        );
+    }
+
+    // Every clean sibling directory at every level should be collapsed into a single directory candidate.
+    assert_eq!(walker.candidates.len(), depth * siblings_per_level);
+    assert!(walker.candidates.iter().all(|c| c.is_dir));
+    assert!(walker
+        .candidates
+        .iter()
+        .all(|c| !c.rel_path.ends_with(b".git")));
+}
+
+#[cfg(unix)]
+#[test]
+fn clean_walker_caches_unreadable_directory_as_fail_closed() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    struct RestorePerm(PathBuf);
+    impl Drop for RestorePerm {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    let tmp = TestDir::new("unreadable-memoize");
+    let root = tmp.path();
+    let unreadable = root.join("deep/a/b/locked");
+    fs::create_dir_all(&unreadable).unwrap();
+    fs::write(unreadable.join("secret.txt"), "keep\n").unwrap();
+    fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
+    let _restore = RestorePerm(unreadable.clone());
+
+    // Root bypasses mode 0o000; skip only when `read_dir` still succeeds.
+    if fs::read_dir(&unreadable).is_ok() {
+        return;
+    }
+
+    let mut walker = build_walker(b"deep/\n");
+    let err = walker
+        .walk_dir(root, b"", false)
+        .expect_err("walk_dir must fail closed and report I/O error on unreadable dir");
+    assert!(
+        err.to_string().contains("locked"),
+        "unexpected error: {err}"
+    );
+    assert_eq!(walker.nested_repo_cache.get(&unreadable), Some(&true));
+    for (dir, &count) in &walker.nested_repo_read_counts {
+        assert_eq!(
+            count,
+            1,
+            "directory {} was scanned {count} times by contains_nested_repo",
+            dir.display()
+        );
+    }
 }
