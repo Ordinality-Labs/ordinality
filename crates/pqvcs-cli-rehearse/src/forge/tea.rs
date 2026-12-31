@@ -1,20 +1,21 @@
-//! Gitea and Forgejo forge adapter backed by the `tea` CLI (`ORD_TEA`).
+//! Gitea and Forgejo forge adapter (native REST v1 HTTP with `tea` CLI fallback).
 
-use std::process::{Command, Stdio};
-
-use pqvcs_kernel::json::JsonValue as Value;
+use std::path::Path;
 
 use crate::error::CliError;
+use crate::forge::auth::{env_var_hint, resolve_auth, ForgeAuth};
+use crate::forge::gitea_http;
 use crate::forge::github::extract_trailing_number;
+use crate::forge::tea_parse::parse_tea_pr_view_json;
+pub(super) use crate::forge::tea_parse::{parse_tea_pr_list_json, parse_tea_reviews_json};
 use crate::forge::{
-    derive_decision_from_reviews, parse_forge_json, require_capability,
-    require_planned_op_capability, validate_branch_name, validate_handle, validate_label_name,
-    validate_list_state, validate_milestone, validate_pr_number, ChangeRequestSummary,
-    ChangeRequestView, CheckStatus, CloseChangeRequest, CreateChangeRequest, EditChangeRequest,
-    ForgeAdapter, ForgeCapabilities, ForgeKind, ForgeStatus, ForgeTarget, ListChangeRequestFilters,
-    MergeMethod, MergeRequestOptions, PlannedForgeOp, ReadyChangeRequest, ReopenChangeRequest,
-    ResolveThreadRequest, ReviewAction, ReviewEntry, ReviewFeedback, ReviewRequest,
-    ThreadReplyRequest, TopLevelComment,
+    require_capability, require_planned_op_capability, validate_branch_name, validate_handle,
+    validate_label_name, validate_list_state, validate_milestone, validate_pr_number,
+    ChangeRequestSummary, ChangeRequestView, CheckStatus, CloseChangeRequest, CreateChangeRequest,
+    EditChangeRequest, ForgeAdapter, ForgeCapabilities, ForgeKind, ForgeStatus, ForgeTarget,
+    ListChangeRequestFilters, MergeMethod, MergeRequestOptions, PlannedForgeOp, ReadyChangeRequest,
+    ReopenChangeRequest, ResolveThreadRequest, ReviewAction, ReviewFeedback, ReviewRequest,
+    ThreadReplyRequest,
 };
 
 /// Environment variable overriding the `tea` executable (used in tests and custom installs).
@@ -27,43 +28,55 @@ pub(crate) struct TeaAdapter {
 }
 
 impl TeaAdapter {
+    fn native_auth(&self, target: &ForgeTarget) -> Option<ForgeAuth> {
+        resolve_auth(self.kind, gitea_http::host_for(self.kind, target))
+    }
+
+    fn cli_fallback_unsupported(&self, operation: &str) -> CliError {
+        CliError::Forge(format!(
+            "{operation} is not supported by the {} adapter in `tea` CLI fallback mode; set {} or configure Git credentials to use native HTTP",
+            self.kind.as_str(),
+            env_var_hint(self.kind),
+        ))
+    }
+
     fn run(&self, args: &[String]) -> Result<String, CliError> {
-        let exe = crate::env::var_os(TEA_ENV).unwrap_or_else(|| "tea".into());
-        let mut command = Command::new(exe);
-        command
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        crate::env::apply_to_command(&mut command);
-        let output = command.output().map_err(|error| {
-            CliError::Forge(format!(
-                "tea could not be started: {}",
-                crate::display::escape(error.to_string().as_bytes())
-            ))
-        })?;
-        if !output.status.success() {
-            return Err(crate::forge::format_forge_command_failure(
-                "tea",
-                output.status,
-                &output.stderr,
-            ));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        self.run_in_dir(args, None)
+    }
+
+    fn run_in_dir(&self, args: &[String], working_dir: Option<&Path>) -> Result<String, CliError> {
+        crate::forge::runner::run_forge_command_in_dir(
+            &crate::forge::runner::TEA_SPEC,
+            args,
+            working_dir,
+        )
     }
 }
 
 impl ForgeAdapter for TeaAdapter {
-    fn capabilities(&self) -> ForgeCapabilities {
-        ForgeCapabilities {
-            checks: false,
-            reviews: true,
-            inline_comments: false,
-            thread_actions: false,
-            merge_queue: false,
-            draft_toggle: false,
-            diff: false,
-            edit: false,
+    fn capabilities(&self, target: &ForgeTarget) -> ForgeCapabilities {
+        if self.native_auth(target).is_some() {
+            ForgeCapabilities {
+                checks: true,
+                reviews: true,
+                inline_comments: true,
+                thread_actions: true,
+                merge_queue: false,
+                draft_toggle: true,
+                diff: true,
+                edit: true,
+            }
+        } else {
+            ForgeCapabilities {
+                checks: false,
+                reviews: true,
+                inline_comments: false,
+                thread_actions: false,
+                merge_queue: false,
+                draft_toggle: false,
+                diff: false,
+                edit: false,
+            }
         }
     }
 
@@ -74,6 +87,9 @@ impl ForgeAdapter for TeaAdapter {
         limit: usize,
         filters: &ListChangeRequestFilters,
     ) -> Result<Vec<ChangeRequestSummary>, CliError> {
+        if let Some(auth) = self.native_auth(target) {
+            return gitea_http::list(self.kind, target, &auth, state, limit, filters);
+        }
         target.validate()?;
         validate_list_state(state)?;
         filters.validate()?;
@@ -105,6 +121,9 @@ impl ForgeAdapter for TeaAdapter {
     }
 
     fn view(&self, target: &ForgeTarget, number: u64) -> Result<ChangeRequestView, CliError> {
+        if let Some(auth) = self.native_auth(target) {
+            return gitea_http::view(self.kind, target, &auth, number);
+        }
         target.validate()?;
         validate_pr_number(number)?;
         let args = build_view_args(target, number);
@@ -112,33 +131,50 @@ impl ForgeAdapter for TeaAdapter {
         parse_tea_pr_view_json(&stdout)
     }
 
-    fn diff(&self, _target: &ForgeTarget, _number: u64) -> Result<String, CliError> {
-        require_capability(self.kind, self.capabilities().diff, "pr diff").map(|()| String::new())
+    fn diff(&self, target: &ForgeTarget, number: u64) -> Result<String, CliError> {
+        let Some(auth) = self.native_auth(target) else {
+            return Err(self.cli_fallback_unsupported("pr diff"));
+        };
+        gitea_http::diff(self.kind, target, &auth, number)
     }
 
-    fn checkout(&self, target: &ForgeTarget, number: u64) -> Result<(), CliError> {
+    fn checkout(
+        &self,
+        target: &ForgeTarget,
+        number: u64,
+        working_dir: Option<&Path>,
+    ) -> Result<(), CliError> {
+        if let Some(auth) = self.native_auth(target) {
+            return gitea_http::checkout(self.kind, target, &auth, number, working_dir);
+        }
         target.validate()?;
         validate_pr_number(number)?;
         let args = build_checkout_args(target, number);
-        let _ = self.run(&args)?;
+        let _ = self.run_in_dir(&args, working_dir)?;
         Ok(())
     }
 
     fn checks(
         &self,
-        _target: &ForgeTarget,
-        _number: u64,
-        _required_only: bool,
+        target: &ForgeTarget,
+        number: u64,
+        required_only: bool,
     ) -> Result<Vec<CheckStatus>, CliError> {
-        require_capability(self.kind, self.capabilities().checks, "pr checks").map(|()| Vec::new())
+        let Some(auth) = self.native_auth(target) else {
+            return Err(self.cli_fallback_unsupported("pr checks"));
+        };
+        gitea_http::checks(self.kind, target, &auth, number, required_only)
     }
 
     fn create(
         &self,
         target: &ForgeTarget,
         request: &CreateChangeRequest,
-        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+        approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<ChangeRequestView, CliError> {
+        if let Some(auth) = self.native_auth(target) {
+            return gitea_http::create(self.kind, target, &auth, request, approval);
+        }
         target.validate()?;
         validate_branch_name(&request.base_ref)?;
         validate_branch_name(&request.head_ref)?;
@@ -181,23 +217,25 @@ impl ForgeAdapter for TeaAdapter {
 
     fn edit(
         &self,
-        _target: &ForgeTarget,
-        _request: &EditChangeRequest,
-        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+        target: &ForgeTarget,
+        request: &EditChangeRequest,
+        approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<ChangeRequestView, CliError> {
-        require_capability(self.kind, self.capabilities().edit, "pr edit")?;
-        Err(CliError::Forge(format!(
-            "pr edit is not supported by the {} adapter",
-            self.kind.as_str()
-        )))
+        let Some(auth) = self.native_auth(target) else {
+            return Err(self.cli_fallback_unsupported("pr edit"));
+        };
+        gitea_http::edit(self.kind, target, &auth, request, approval)
     }
 
     fn close(
         &self,
         target: &ForgeTarget,
         request: &CloseChangeRequest,
-        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+        approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<(), CliError> {
+        if let Some(auth) = self.native_auth(target) {
+            return gitea_http::close(self.kind, target, &auth, request, approval);
+        }
         target.validate()?;
         validate_pr_number(request.number)?;
         let args = build_close_args(target, request);
@@ -209,8 +247,11 @@ impl ForgeAdapter for TeaAdapter {
         &self,
         target: &ForgeTarget,
         request: &ReopenChangeRequest,
-        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+        approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<(), CliError> {
+        if let Some(auth) = self.native_auth(target) {
+            return gitea_http::reopen(self.kind, target, &auth, request, approval);
+        }
         target.validate()?;
         validate_pr_number(request.number)?;
         let args = build_reopen_args(target, request);
@@ -220,11 +261,14 @@ impl ForgeAdapter for TeaAdapter {
 
     fn ready(
         &self,
-        _target: &ForgeTarget,
-        _request: &ReadyChangeRequest,
-        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+        target: &ForgeTarget,
+        request: &ReadyChangeRequest,
+        approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<(), CliError> {
-        require_capability(self.kind, self.capabilities().draft_toggle, "pr ready")
+        let Some(auth) = self.native_auth(target) else {
+            return Err(self.cli_fallback_unsupported("pr ready"));
+        };
+        gitea_http::ready(self.kind, target, &auth, request, approval)
     }
 
     fn status(
@@ -232,6 +276,9 @@ impl ForgeAdapter for TeaAdapter {
         target: &ForgeTarget,
         current_branch: Option<&str>,
     ) -> Result<ForgeStatus, CliError> {
+        if let Some(auth) = self.native_auth(target) {
+            return gitea_http::status(self.kind, target, &auth, current_branch);
+        }
         target.validate()?;
         if let Some(branch) = current_branch {
             validate_branch_name(branch)?;
@@ -250,23 +297,18 @@ impl ForgeAdapter for TeaAdapter {
         &self,
         target: &ForgeTarget,
         request: &ReviewRequest,
-        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+        approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<(), CliError> {
+        if let Some(auth) = self.native_auth(target) {
+            return gitea_http::review(self.kind, target, &auth, request, approval);
+        }
         target.validate()?;
         validate_pr_number(request.number)?;
         if request.path.is_some() || request.line.is_some() {
-            require_capability(
-                self.kind,
-                self.capabilities().inline_comments,
-                "inline review comments",
-            )?;
+            return Err(self.cli_fallback_unsupported("inline review comments"));
         }
         if request.reply_to.is_some() || request.resolve.is_some() || request.unresolve.is_some() {
-            require_capability(
-                self.kind,
-                self.capabilities().thread_actions,
-                "review thread actions",
-            )?;
+            return Err(self.cli_fallback_unsupported("review thread actions"));
         }
         let args = build_review_args(target, request);
         let _ = self.run(&args)?;
@@ -274,6 +316,9 @@ impl ForgeAdapter for TeaAdapter {
     }
 
     fn reviews(&self, target: &ForgeTarget, number: u64) -> Result<ReviewFeedback, CliError> {
+        if let Some(auth) = self.native_auth(target) {
+            return gitea_http::reviews(self.kind, target, &auth, number);
+        }
         target.validate()?;
         validate_pr_number(number)?;
         let args = build_reviews_args(target, number);
@@ -283,45 +328,60 @@ impl ForgeAdapter for TeaAdapter {
 
     fn reply_thread(
         &self,
-        _target: &ForgeTarget,
-        _request: &ThreadReplyRequest,
-        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+        target: &ForgeTarget,
+        request: &ThreadReplyRequest,
+        approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<(), CliError> {
-        require_capability(self.kind, self.capabilities().thread_actions, "pr reply")
+        let Some(auth) = self.native_auth(target) else {
+            return Err(self.cli_fallback_unsupported("pr reply"));
+        };
+        gitea_http::reply_thread(self.kind, target, &auth, request, approval)
     }
 
     fn set_thread_resolved(
         &self,
-        _target: &ForgeTarget,
-        _request: &ResolveThreadRequest,
-        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+        target: &ForgeTarget,
+        request: &ResolveThreadRequest,
+        approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<(), CliError> {
-        require_capability(
-            self.kind,
-            self.capabilities().thread_actions,
-            "pr resolve-thread",
-        )
+        let Some(auth) = self.native_auth(target) else {
+            return Err(self.cli_fallback_unsupported("pr resolve-thread"));
+        };
+        gitea_http::set_thread_resolved(self.kind, target, &auth, request, approval)
     }
 
-    fn check_logs(&self, _target: &ForgeTarget, _check: &CheckStatus) -> Result<String, CliError> {
-        require_capability(
-            self.kind,
-            self.capabilities().checks,
-            "pr checks --failed-logs",
-        )
-        .map(|()| String::new())
+    fn check_logs(&self, target: &ForgeTarget, check: &CheckStatus) -> Result<String, CliError> {
+        target.validate()?;
+        if !check.url.is_empty() {
+            return Ok(format!(
+                "Status '{}' ({}): {}",
+                check.name, check.state, check.url
+            ));
+        }
+        Err(CliError::Forge(format!(
+            "{} commit status '{}' does not include a log URL",
+            self.kind.as_str(),
+            check.name
+        )))
     }
 
     fn merge(
         &self,
         target: &ForgeTarget,
         options: &MergeRequestOptions,
-        _approval: &pqvcs_cli_runtime::RemoteActionApproval,
+        approval: &pqvcs_cli_runtime::RemoteActionApproval,
     ) -> Result<(), CliError> {
+        if let Some(auth) = self.native_auth(target) {
+            return gitea_http::merge(self.kind, target, &auth, options, approval);
+        }
         target.validate()?;
         validate_pr_number(options.number)?;
         if options.queue {
-            require_capability(self.kind, self.capabilities().merge_queue, "merge queue")?;
+            require_capability(
+                self.kind,
+                self.capabilities(target).merge_queue,
+                "merge queue",
+            )?;
         }
         let args = build_merge_args(target, options);
         let _ = self.run(&args)?;
@@ -333,26 +393,64 @@ impl ForgeAdapter for TeaAdapter {
         target: &ForgeTarget,
         op: PlannedForgeOp<'_>,
     ) -> Result<Vec<String>, CliError> {
-        require_planned_op_capability(self.kind, self.capabilities(), &op)?;
+        require_planned_op_capability(self.kind, self.capabilities(target), &op)?;
+        let base = gitea_http::repo_api_base(self.kind, target);
         let mut argv = vec!["tea".to_owned()];
         match op {
             PlannedForgeOp::Create(req) => argv.extend(build_create_args(target, req)),
-            PlannedForgeOp::Edit(_) => {
-                return require_capability(self.kind, false, "pr edit").map(|()| Vec::new());
+            PlannedForgeOp::Edit(req) => {
+                return Ok(vec![
+                    "HTTP".into(),
+                    "PATCH".into(),
+                    format!("{base}/pulls/{}", req.number),
+                ]);
             }
             PlannedForgeOp::Checkout { number } => argv.extend(build_checkout_args(target, number)),
             PlannedForgeOp::Close(req) => argv.extend(build_close_args(target, req)),
             PlannedForgeOp::Reopen(req) => argv.extend(build_reopen_args(target, req)),
-            PlannedForgeOp::Ready(_) => {
-                return require_capability(self.kind, false, "pr ready").map(|()| Vec::new());
+            PlannedForgeOp::Ready(req) => {
+                return Ok(vec![
+                    "HTTP".into(),
+                    "PATCH".into(),
+                    format!("{base}/pulls/{}", req.number),
+                ]);
             }
-            PlannedForgeOp::Review(req) => argv.extend(build_review_args(target, req)),
-            PlannedForgeOp::ReplyThread(_) => {
-                return require_capability(self.kind, false, "pr reply").map(|()| Vec::new());
+            PlannedForgeOp::Review(req) => {
+                if req.path.is_some()
+                    || req.line.is_some()
+                    || req.reply_to.is_some()
+                    || req.resolve.is_some()
+                    || req.unresolve.is_some()
+                {
+                    return Ok(vec![
+                        "HTTP".into(),
+                        "POST".into(),
+                        format!("{base}/pulls/{}/reviews", req.number),
+                    ]);
+                }
+                argv.extend(build_review_args(target, req));
             }
-            PlannedForgeOp::ResolveThread(_) => {
-                return require_capability(self.kind, false, "pr resolve-thread")
-                    .map(|()| Vec::new());
+            PlannedForgeOp::ReplyThread(req) => {
+                return Ok(vec![
+                    "HTTP".into(),
+                    "POST".into(),
+                    format!("{base}/pulls/{}/reviews", req.number),
+                ]);
+            }
+            PlannedForgeOp::ResolveThread(req) => {
+                let action = if req.resolved {
+                    "dismissals"
+                } else {
+                    "undismissals"
+                };
+                return Ok(vec![
+                    "HTTP".into(),
+                    "POST".into(),
+                    format!(
+                        "{base}/pulls/{}/reviews/{}/{action}",
+                        req.number, req.thread_id
+                    ),
+                ]);
             }
             PlannedForgeOp::Merge(opts) => argv.extend(build_merge_args(target, opts)),
         }
@@ -532,250 +630,4 @@ fn filter_summaries(items: &mut Vec<ChangeRequestSummary>, filters: &ListChangeR
                     .is_some_and(|b| b.to_ascii_lowercase().contains(&needle))
         });
     }
-}
-
-pub(super) fn parse_tea_pr_list_json(stdout: &str) -> Result<Vec<ChangeRequestSummary>, CliError> {
-    let trimmed = stdout.trim();
-    if trimmed.is_empty() {
-        return Ok(Vec::new());
-    }
-    let value = parse_forge_json(trimmed)?;
-    let items = value
-        .as_array()
-        .ok_or_else(|| CliError::Forge("tea pulls list JSON was not an array".to_owned()))?;
-    let mut out = Vec::with_capacity(items.len());
-    for item in items {
-        let obj = item
-            .as_object()
-            .ok_or_else(|| CliError::Forge("tea pulls list item was not an object".to_owned()))?;
-        let number = obj
-            .get("index")
-            .or_else(|| obj.get("number"))
-            .and_then(Value::as_u64)
-            .ok_or_else(|| CliError::Forge("tea pulls list item missing index".to_owned()))?;
-        let author = obj
-            .get("user")
-            .or_else(|| obj.get("poster"))
-            .and_then(Value::as_object)
-            .and_then(|u| u.get("login").or_else(|| u.get("username")))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        let base_ref = obj
-            .get("base")
-            .and_then(Value::as_object)
-            .and_then(|b| b.get("ref"))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        let head_ref = obj
-            .get("head")
-            .and_then(Value::as_object)
-            .and_then(|h| h.get("ref"))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        let head_oid = obj
-            .get("head")
-            .and_then(Value::as_object)
-            .and_then(|h| h.get("sha"))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        out.push(ChangeRequestSummary {
-            number,
-            title: obj
-                .get("title")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned(),
-            state: obj
-                .get("state")
-                .and_then(Value::as_str)
-                .unwrap_or("open")
-                .to_ascii_uppercase(),
-            author,
-            base_ref,
-            head_ref,
-            head_oid,
-            url: obj
-                .get("html_url")
-                .or_else(|| obj.get("url"))
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned(),
-            body: obj.get("body").and_then(Value::as_str).map(str::to_owned),
-        });
-    }
-    Ok(out)
-}
-
-fn parse_tea_pr_view_json(stdout: &str) -> Result<ChangeRequestView, CliError> {
-    let trimmed = stdout.trim();
-    if trimmed.is_empty() {
-        return Err(CliError::Forge(
-            "tea returned empty output for pull request view".to_owned(),
-        ));
-    }
-    let value = parse_forge_json(trimmed)?;
-    let obj = value
-        .as_object()
-        .ok_or_else(|| CliError::Forge("tea pull view JSON was not an object".to_owned()))?;
-    let number = obj
-        .get("index")
-        .or_else(|| obj.get("number"))
-        .and_then(Value::as_u64)
-        .ok_or_else(|| CliError::Forge("tea pull view JSON missing index".to_owned()))?;
-    let author = obj
-        .get("user")
-        .or_else(|| obj.get("poster"))
-        .and_then(Value::as_object)
-        .and_then(|u| u.get("login").or_else(|| u.get("username")))
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    let base_ref = obj
-        .get("base")
-        .and_then(Value::as_object)
-        .and_then(|b| b.get("ref"))
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    let head_ref = obj
-        .get("head")
-        .and_then(Value::as_object)
-        .and_then(|h| h.get("ref"))
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    let head_oid = obj
-        .get("head")
-        .and_then(Value::as_object)
-        .and_then(|h| h.get("sha"))
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    Ok(ChangeRequestView {
-        number,
-        title: obj
-            .get("title")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
-        state: obj
-            .get("state")
-            .and_then(Value::as_str)
-            .unwrap_or("open")
-            .to_ascii_uppercase(),
-        author,
-        base_ref,
-        head_ref,
-        head_oid,
-        url: obj
-            .get("html_url")
-            .or_else(|| obj.get("url"))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
-        body: obj
-            .get("body")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
-        is_draft: obj.get("draft").and_then(Value::as_bool).unwrap_or(false),
-    })
-}
-
-fn normalize_tea_review_state(raw: &str) -> String {
-    match raw.trim().to_ascii_uppercase().as_str() {
-        "APPROVED" | "APPROVE" => "APPROVED".to_owned(),
-        "REQUEST_CHANGES" | "CHANGES_REQUESTED" | "REJECT" | "REJECTED" => {
-            "CHANGES_REQUESTED".to_owned()
-        }
-        "COMMENT" | "COMMENTED" => "COMMENTED".to_owned(),
-        "DISMISSED" => "DISMISSED".to_owned(),
-        "PENDING" => "PENDING".to_owned(),
-        other => other.to_owned(),
-    }
-}
-
-fn tea_login(obj: &std::collections::BTreeMap<String, Value>) -> String {
-    obj.get("user")
-        .or_else(|| obj.get("poster"))
-        .or_else(|| obj.get("author"))
-        .and_then(Value::as_object)
-        .and_then(|u| u.get("login").or_else(|| u.get("username")))
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned()
-}
-
-pub(super) fn parse_tea_reviews_json(stdout: &str) -> Result<ReviewFeedback, CliError> {
-    let trimmed = stdout.trim();
-    if trimmed.is_empty() {
-        return Ok(ReviewFeedback::default());
-    }
-    let value = parse_forge_json(trimmed)?;
-    let obj = value
-        .as_object()
-        .ok_or_else(|| CliError::Forge("tea pull comments JSON was not an object".to_owned()))?;
-
-    let mut reviews = Vec::new();
-    if let Some(raw_reviews) = obj.get("reviews").and_then(Value::as_array) {
-        for rev_obj in raw_reviews.iter().filter_map(Value::as_object) {
-            let raw_state = rev_obj
-                .get("state")
-                .and_then(Value::as_str)
-                .unwrap_or("COMMENTED");
-            reviews.push(ReviewEntry {
-                author: tea_login(rev_obj),
-                state: normalize_tea_review_state(raw_state),
-                body: rev_obj
-                    .get("body")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-                submitted_at: rev_obj
-                    .get("submitted_at")
-                    .or_else(|| rev_obj.get("created_at"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-            });
-        }
-    }
-
-    let mut comments = Vec::new();
-    if let Some(raw_comments) = obj.get("comments").and_then(Value::as_array) {
-        for c in raw_comments.iter().filter_map(Value::as_object) {
-            comments.push(TopLevelComment {
-                author: tea_login(c),
-                body: c
-                    .get("body")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-                created_at: c
-                    .get("created_at")
-                    .or_else(|| c.get("created"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-            });
-        }
-    }
-
-    let review_decision = obj
-        .get("review_decision")
-        .or_else(|| obj.get("reviewDecision"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .map(str::to_owned)
-        .or_else(|| derive_decision_from_reviews(&reviews));
-    Ok(ReviewFeedback {
-        review_decision,
-        reviews,
-        comments,
-        threads: Vec::new(),
-    })
 }

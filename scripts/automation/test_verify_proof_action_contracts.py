@@ -45,16 +45,16 @@ VERIFY_PROOF_CRATES = (
 )
 
 
-def _verify_proof_action_dir() -> Path:
+def _action_dir(action_name: str) -> Path:
     by_name = {p.parent.name: p.parent for p in ROOT.glob("actions/*/action.yml")}
-    return by_name["verify-proof"]
+    return by_name[action_name]
 
 
 class VerifyProofActionContractsTest(unittest.TestCase):
-    def test_verify_proof_action_deps_env_hash_and_build_stamp_react_to_compiler_env_and_cargo_config(self) -> None:
+    def _assert_ord_cli_action_env_hash_and_stamp_contract(self, action_name: str, target_dir: str) -> None:
         if shutil.which("bash") is None or shutil.which("sha256sum") is None:
             self.skipTest("bash and sha256sum required")
-        text = (_verify_proof_action_dir() / "action.yml").read_text(encoding="utf-8")
+        text = (_action_dir(action_name) / "action.yml").read_text(encoding="utf-8")
         steps = {step.name: step for step in extract_steps(text)}
         cache_keys_step = steps.get("Resolve cache keys and toolchain path")
         self.assertIsNotNone(cache_keys_step)
@@ -62,7 +62,7 @@ class VerifyProofActionContractsTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             repo = Path(tmpdir) / "repo"
-            action_dir = repo / "actions" / "verify-proof"
+            action_dir = repo / "actions" / action_name
             action_dir.mkdir(parents=True)
             (repo / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.100.1"\n', encoding="utf-8")
             (repo / "Cargo.lock").write_text("version = 4\n", encoding="utf-8")
@@ -125,7 +125,7 @@ class VerifyProofActionContractsTest(unittest.TestCase):
 
             # Seed a local ord binary and stamp for baseline, and verify local-bin-hit
             # matches baseline and invalidates when compiler env vars change.
-            profile_dir = runner_temp / "ord-verify-proof-target" / "release"
+            profile_dir = runner_temp / target_dir / "release"
             profile_dir.mkdir(parents=True)
             ord_bin = profile_dir / "ord"
             ord_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
@@ -144,7 +144,7 @@ class VerifyProofActionContractsTest(unittest.TestCase):
                 {"AWS_LC_SYS_STATIC": "1"},
                 {"AWS_LC_SYS_NO_JITTER_ENTROPY": "0"},
             ):
-                with self.subTest(env_override=env_override):
+                with self.subTest(action=action_name, env_override=env_override):
                     mutated = run_resolve(env_override)
                     self.assertNotEqual(mutated["deps-env-hash"], baseline["deps-env-hash"])
                     self.assertNotEqual(mutated["build-stamp"], baseline["build-stamp"])
@@ -156,6 +156,12 @@ class VerifyProofActionContractsTest(unittest.TestCase):
             self.assertNotEqual(cargo_toml_mutated["deps-env-hash"], baseline["deps-env-hash"])
             self.assertNotEqual(cargo_toml_mutated["build-stamp"], baseline["build-stamp"])
             self.assertEqual(cargo_toml_mutated["local-bin-hit"], "false")
+
+    def test_verify_proof_action_deps_env_hash_and_build_stamp_react_to_compiler_env_and_cargo_config(self) -> None:
+        self._assert_ord_cli_action_env_hash_and_stamp_contract("verify-proof", "ord-verify-proof-target")
+
+    def test_verify_provenance_action_deps_env_hash_and_build_stamp_react_to_compiler_env_and_cargo_config(self) -> None:
+        self._assert_ord_cli_action_env_hash_and_stamp_contract("verify-provenance", "ord-verify-provenance-target")
 
 
 if __name__ == "__main__":

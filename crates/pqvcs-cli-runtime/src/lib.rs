@@ -32,6 +32,10 @@ mod run_context_cache_tests;
 mod run_context_interactive_tests;
 pub mod term;
 pub mod trust;
+pub mod trust_anchors;
+#[cfg(test)]
+mod trust_anchors_tests;
+pub mod trust_manifest;
 
 pub use remote_gate::RemoteActionApproval;
 pub use run_context::{OutputBuffer, RunContext};

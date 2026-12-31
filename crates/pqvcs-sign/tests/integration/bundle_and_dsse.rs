@@ -24,13 +24,6 @@ fn parse_json(s: &str) -> Result<JsonValue, String> {
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
-fn binary() -> PathBuf {
-    std::env::var_os("NEXTEST_BIN_EXE_pqvcs-sign")
-        .or_else(|| std::env::var_os("CARGO_BIN_EXE_pqvcs-sign"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_pqvcs-sign")))
-}
-
 fn temp_dir(label: &str) -> PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!(
@@ -43,7 +36,7 @@ fn temp_dir(label: &str) -> PathBuf {
 }
 
 fn run_cli(args: &[&str]) -> Output {
-    Command::new(binary())
+    Command::new(crate::common::binary())
         .args(args)
         .env("NO_COLOR", "1")
         .output()

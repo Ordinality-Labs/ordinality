@@ -62,6 +62,8 @@ impl ShardTemplates {
                         include: Vec::new(),
                         allow_empty: true,
                         amend: false,
+                        fixup: None,
+                        squash: None,
                         no_rebase: false,
                         no_verify: false,
                         verbose: false,

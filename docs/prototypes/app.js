@@ -267,29 +267,22 @@
 
   function parseHashRoute(rawHash) {
     var cleaned = String(rawHash || '').replace(/^#/, '');
-    if (!cleaned) {
-      return { view: null, repo: null, rev: null };
-    }
+    if (!cleaned) return { view: null, repo: null, rev: null, unknownView: null, search: '' };
     var parts = cleaned.split('?');
-    var view = parts[0] || null;
-    var repo = null;
-    var rev = null;
+    var rawView = parts[0] || null;
+    var unknownView = rawView && ALL_VIEWS.indexOf(rawView) === -1 ? rawView : null;
+    var repo = null, rev = null;
     if (parts[1]) {
       var params = new URLSearchParams(parts[1]);
-      repo = params.get('repo');
-      rev = params.get('rev');
+      repo = params.get('repo'); rev = params.get('rev');
     }
-    return { view: view, repo: repo, rev: rev };
+    return { view: unknownView ? 'working-copy' : rawView, repo: repo, rev: rev, unknownView: unknownView, search: parts[1] || '' };
   }
 
   function serializeHashRoute(viewName) {
     var params = new URLSearchParams();
-    if (state.repoId) {
-      params.set('repo', state.repoId);
-    }
-    if (state.activeRevId) {
-      params.set('rev', state.activeRevId);
-    }
+    if (state.repoId) params.set('repo', state.repoId);
+    if (state.activeRevId) params.set('rev', state.activeRevId);
     var qs = params.toString();
     return '#' + viewName + (qs ? '?' + qs : '');
   }
@@ -368,10 +361,7 @@
         pccHash: linkedBundle ? linkedBundle.treeDigest : 'sha384:9f82c1e4...7b0a',
         sigStatus: 'Valid (Local Keyring)',
         verifiedAt: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
-        cliCmd:
-          'ord proof verify ' +
-          (linkedBundle ? linkedBundle.filePath : '.ord/proofs/' + proofId + '.ocp') +
-          ' --json',
+        cliCmd: window.OrdCliBuilders ? window.OrdCliBuilders.buildProofVerifyCommand({ bundle: linkedBundle, path: linkedBundle ? linkedBundle.filePath : '.ord/proofs/' + proofId + '.ocp', json: true }) : 'ord proof verify --trust-anchors .ord/signers ' + (linkedBundle ? linkedBundle.filePath : '.ord/proofs/' + proofId + '.ocp') + ' --json',
         rootHash: '0x' + id + 'a9c4e7f01b22d810',
         parent: '#4092 (Human Checkpoint)'
       },
@@ -524,25 +514,30 @@
     } else { viewSwitchToken += 1; }
     renderViewByName(viewName);
     if (VIEW_TITLES[viewName]) document.title = VIEW_TITLES[viewName];
-    if (updateHash !== false) window.history.replaceState(null, '', serializeHashRoute(viewName));
+    if (updateHash !== false) {
+      var nextHash = serializeHashRoute(viewName);
+      if (prevView !== viewName && window.location.hash !== nextHash) window.history.pushState({ view: viewName }, '', nextHash);
+      else if (window.location.hash !== nextHash) window.history.replaceState({ view: viewName }, '', nextHash);
+    }
     if (shouldRelocateFocus && incomingPanel && window.OrdFocusManager && window.OrdFocusManager.focusContainer) window.OrdFocusManager.focusContainer(incomingPanel, { focusTarget: opts.focusTarget });
     if (prevView !== viewName && !opts.silent && MORE_VIEWS.indexOf(viewName) !== -1) announceStatus('Switched view to ' + (VIEW_LABELS[viewName] || viewName) + '.');
   }
 
   function applyHashRoute(rawHash) {
     var parsed = parseHashRoute(rawHash);
-    if (parsed.repo) {
+    if (parsed.repo && parsed.repo !== state.repoId) {
       applyRepositoryState(parsed.repo, { silent: true, revId: parsed.rev });
-      if (window.OrdWorkingCopy && typeof window.OrdWorkingCopy.setRepo === 'function') {
-        window.OrdWorkingCopy.setRepo(parsed.repo, { silent: true });
-      }
-    } else if (parsed.rev) {
+      if (window.OrdWorkingCopy && typeof window.OrdWorkingCopy.setRepo === 'function') window.OrdWorkingCopy.setRepo(parsed.repo, { silent: true });
+    } else if (parsed.rev && parsed.rev !== state.activeRevId) {
       syncSharedRevisionContext(parsed.rev, {});
       renderActiveView();
     }
-    if (parsed.view) {
-      switchView(parsed.view, false, { silent: true });
-    }
+    if (parsed.unknownView) {
+      window.history.replaceState({ view: 'working-copy' }, '', '#working-copy' + (parsed.search ? '?' + parsed.search : ''));
+      if (state.activeView !== 'working-copy') switchView('working-copy', false, { silent: true });
+      announceStatus('Unknown view "' + parsed.unknownView + '"; showing Working Copy.');
+    } else if (parsed.view) { if (parsed.view !== state.activeView) switchView(parsed.view, false, { silent: true }); }
+    else if (state.activeView !== 'working-copy') switchView('working-copy', false, { silent: true });
   }
 
   /* ── Conflict Resolver Rendering ──────────────────────────────────────── */
@@ -1745,15 +1740,16 @@
         ? candidateInput
         : bundle.defaultOutOfScopePath || 'src/billing/charge.rs';
 
-    var envelopeOk = bundle.envelopeBytes <= 1048576;
+    var cliBuilders = window.OrdCliBuilders;
+    var pccMaxBytes = cliBuilders ? cliBuilders.PCC_MAX_BYTES : 268435456;
+    var envelopeOk = cliBuilders ? cliBuilders.isWithinEnvelopeLimit(bundle.envelopeBytes) : bundle.envelopeBytes <= pccMaxBytes;
     var checks = [];
 
     checks.push({
       key: 'envelope',
       name: 'Canonical .ocp envelope bounds',
       status: envelopeOk ? 'PASS' : 'REFUSED',
-      detail:
-        bundle.envelopeBytes.toLocaleString('en-US') + ' bytes <= 1,048,576 limit',
+      detail: cliBuilders ? cliBuilders.formatEnvelopeBoundsDetail(bundle.envelopeBytes) : bundle.envelopeBytes.toLocaleString('en-US') + ' bytes <= 268,435,456 limit (256 MiB)',
       refusal: envelopeOk
         ? null
         : {
@@ -2235,7 +2231,7 @@
     }
 
     if (!options || options.log !== false) {
-      appendCliLog('$ ord proof verify ' + bundle.filePath + ' --json', cliOut);
+      appendCliLog('$ ' + (window.OrdCliBuilders ? window.OrdCliBuilders.buildProofVerifyCommand({ bundle: bundle, json: true }) : 'ord proof verify --trust-anchors .ord/signers ' + bundle.filePath + ' --json'), cliOut);
       if (window.OrdLiveAnnouncer && typeof window.OrdLiveAnnouncer.announceStatus === 'function') {
         window.OrdLiveAnnouncer.announceStatus(cliOut);
       }
@@ -2320,8 +2316,7 @@
     });
 
     document.getElementById('proof-detail-title').textContent = selected.bundleId;
-    document.getElementById('proof-detail-cmd').textContent =
-      'ord proof verify ' + selected.filePath + ' --json';
+    var proofDetailCmdEl = document.getElementById('proof-detail-cmd'); proofDetailCmdEl.textContent = proofDetailCmdEl.title = window.OrdCliBuilders ? window.OrdCliBuilders.buildProofVerifyCommand({ bundle: selected, json: true }) : 'ord proof verify --trust-anchors .ord/signers ' + selected.filePath + ' --json';
     var verdictEl = document.getElementById('proof-detail-verdict');
     if (isDirty) {
       verdictEl.textContent = 'RE-VERIFY REQUIRED';
@@ -2822,9 +2817,7 @@
       sigVerdict = 'incomplete';
       sigStatusText = liveVer.badgeText + ' · MISSING_PARENT_OBJECT';
     }
-    var proofCliCmd = liveBundle
-      ? 'ord proof verify ' + liveBundle.filePath + ' --json'
-      : action.proof.cliCmd;
+    var proofCliCmd = liveBundle ? (window.OrdCliBuilders ? window.OrdCliBuilders.buildProofVerifyCommand({ bundle: liveBundle, json: true }) : 'ord proof verify --trust-anchors .ord/signers ' + liveBundle.filePath + ' --json') : action.proof.cliCmd;
 
     var setText = function (id, val) {
       var node = document.getElementById(id);
@@ -3474,9 +3467,9 @@
         if (shellBus.clearAllBanners) shellBus.clearAllBanners();
       }
       if (detail.revId) syncSharedRevisionContext(detail.revId, { fromWorkingCopy: true, revIndex: detail.revIndex });
+      if (shellBus.store) shellBus.store.reset(state, { reason: 'workspace-switch', repoId: repoId, workspaceName: nextWs });
       if (shellBus.setRepoWorkspace) shellBus.setRepoWorkspace(repoId, nextWs);
-      renderAll();
-      if (!cached && shellBus.registerAppBaseline) { shellBus.registerAppBaseline(repoId, nextWs, state); shellBus.updateHeaderIndicators(state); }
+      renderAll(); if (!cached && shellBus.registerAppBaseline) { shellBus.registerAppBaseline(repoId, nextWs, state); shellBus.updateHeaderIndicators(state); }
       window.history.replaceState(null, '', serializeHashRoute(state.activeView));
     });
 
@@ -3626,7 +3619,7 @@
             ' (ML-DSA-87 + ECDSA P-384 + SHA-384 + ACW ' +
             file.proof.warrantScope +
             ').';
-          appendCliLog('$ ord proof verify .ord/proofs/' + bundleId + '.ocp', fallbackOut);
+          appendCliLog('$ ' + (window.OrdCliBuilders ? window.OrdCliBuilders.buildProofVerifyCommand({ path: '.ord/proofs/' + bundleId + '.ocp', warranted: true }) : 'ord proof verify --trust-anchors .ord/signers --evaluation-time 1766332330 .ord/proofs/' + bundleId + '.ocp'), fallbackOut);
           announceStatus(fallbackOut);
           state.resolverProofStatus[bundleId] = {
             verdict: 'accepted',
@@ -4012,7 +4005,7 @@
             state.actionLogDryRunOpen = !state.actionLogDryRunOpen;
             renderActionLog();
             if (undoCfg) {
-              appendCliLog('$ ord undo --run ' + undoCfg.runId + ' --dry-run', undoCfg.dryRunMessage);
+              appendCliLog('$ ' + (window.OrdCliBuilders ? window.OrdCliBuilders.buildUndoRunCommand({ runId: undoCfg.runId, dryRun: true }) : 'ord undo --run ' + undoCfg.runId + ' --dry-run'), undoCfg.dryRunMessage);
             }
             return;
           }
@@ -4035,7 +4028,7 @@
               ? feedbackEl.textContent.trim()
               : (undoCfgConfirm ? undoCfgConfirm.confirmMessage : 'Executed ord undo');
             announceStatus(msg);
-            appendCliLog('$ ord undo --run ' + (undoCfgConfirm ? undoCfgConfirm.runId : '8f2a'), msg);
+            appendCliLog('$ ' + (window.OrdCliBuilders ? window.OrdCliBuilders.buildUndoRunCommand({ runId: undoCfgConfirm ? undoCfgConfirm.runId : '8f2a', yes: true }) : 'ord undo --run ' + (undoCfgConfirm ? undoCfgConfirm.runId : '8f2a') + ' --yes'), msg);
             return;
           }
           var card = target.closest('.action-card');
@@ -4085,9 +4078,7 @@
           if (!action) return;
           var proofCtx = getProofContextForAction(action);
           var bundle = proofCtx ? proofCtx.bundle : null;
-          var cliCmd = bundle
-            ? 'ord proof verify ' + bundle.filePath + ' --json'
-            : action.proof.cliCmd;
+          var cliCmd = bundle ? (window.OrdCliBuilders ? window.OrdCliBuilders.buildProofVerifyCommand({ bundle: bundle, json: true }) : 'ord proof verify --trust-anchors .ord/signers ' + bundle.filePath + ' --json') : action.proof.cliCmd;
           var verification = bundle ? evaluateProofBundle(bundle) : null;
           if (bundle && verification) {
             state.proofVerifications[bundle.bundleId] = verification;
@@ -4742,7 +4733,8 @@
       announceStatus('Prototype fixtures reset to initial state.');
     });
 
-    window.addEventListener('hashchange', function () { if (window.location.hash) applyHashRoute(window.location.hash); });
+    var onRouteEvent = function () { applyHashRoute(window.location.hash); };
+    window.addEventListener('hashchange', onRouteEvent); window.addEventListener('popstate', onRouteEvent);
   }
 
   function renderViewByName(viewName) {
@@ -4756,7 +4748,7 @@
     if (shellBus.updateHeaderIndicators) shellBus.updateHeaderIndicators(state);
   }
   function renderAll() { renderActiveView(); }
-  if (shellBus.store) shellBus.store.init(state, { recordActionLogEntry: recordActionLogEntry, renderView: renderViewByName });
+  if (shellBus.store) shellBus.store.init(state, { recordActionLogEntry: recordActionLogEntry, renderView: renderViewByName, syncSharedRevisionContext: syncSharedRevisionContext, updateHeaderIndicators: function () { if (shellBus.updateHeaderIndicators) shellBus.updateHeaderIndicators(state); } });
   window.OrdAppBridge = { appendCliLog: appendCliLog, announceStatus: announceStatus, announceAlert: announceAlert, getRepoId: function () { return state.repoId; }, getState: function () { return state; }, cliEnvelope: cliEnvelope, renderRehearsalMatrix: renderRehearsalMatrix, renderOfflineProofs: renderOfflineProofs, renderGitBridge: renderGitBridge, refreshIndicators: function () { if (shellBus.updateHeaderIndicators) shellBus.updateHeaderIndicators(state); } };
   var mainEl = document.getElementById('main-content');
   if (mainEl) {
@@ -4765,6 +4757,7 @@
   }
   wireEvents();
   if (window.location.hash) applyHashRoute(window.location.hash);
-  else { renderActiveView(); if (VIEW_TITLES[state.activeView]) document.title = VIEW_TITLES[state.activeView]; }
+  else renderActiveView();
+  if (VIEW_TITLES[state.activeView]) document.title = VIEW_TITLES[state.activeView];
   if (shellBus.registerAppBaseline) { shellBus.registerAppBaseline(state.repoId, state.activeWorkspaceName || 'default', state); shellBus.updateHeaderIndicators(state); }
 })();

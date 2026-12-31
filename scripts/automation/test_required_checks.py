@@ -21,6 +21,7 @@ try:
         assert_ruleset_apply_preflight_behavior,
         assert_ruleset_plan_preflight_behavior,
         extract_job_property,
+        extract_mergify_block,
         extract_mergify_check_names,
         extract_mergify_conditions,
         extract_mergify_queue_rules,
@@ -44,6 +45,7 @@ except ModuleNotFoundError:
         assert_ruleset_apply_preflight_behavior,
         assert_ruleset_plan_preflight_behavior,
         extract_job_property,
+        extract_mergify_block,
         extract_mergify_check_names,
         extract_mergify_conditions,
         extract_mergify_queue_rules,
@@ -105,8 +107,21 @@ class RequiredChecksContractTest(unittest.TestCase):
             list(EXPECTED_REQUIRED_CHECKS),
         )
 
-    def test_mergify_routes_core_paths_to_single_pr_batches(self) -> None:
+    def test_mergify_queue_batch_sizes_parallel_checks_and_core_routing(self) -> None:
         assert_mergify_queue_policy(self, MERGIFY_CONFIG.read_text(encoding="utf-8"))
+
+    def test_mergify_prioritizes_trunk_repairs(self) -> None:
+        text = MERGIFY_CONFIG.read_text(encoding="utf-8")
+        self.assertRegex(text, r"(?m)^priority_rules:\s*$")
+        rules = extract_mergify_block(text, "priority_rules")
+        self.assertRegex(
+            "\n".join(rules),
+            r"(?m)^  - name: trunk repair\n"
+            r"    conditions:\n"
+            r"      - label = trunk-fix\n"
+            r"    priority: high\n"
+            r"    allow_checks_interruption: true$",
+        )
 
     def test_workflow_job_names_match_mergify(self) -> None:
         mergify_text = MERGIFY_CONFIG.read_text(encoding="utf-8")

@@ -10,8 +10,6 @@
 
 use std::collections::VecDeque;
 use std::io;
-#[cfg(unix)]
-use std::os::fd::OwnedFd;
 #[cfg(test)]
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -27,8 +25,9 @@ use crate::wc::ignore::IgnoreRules;
 use crate::wc::state::{Entry, PathState, WcFingerprint};
 
 use super::batch::FileOutcome;
+use super::dir_fd::{DirAnchor, DirFdBudget, OwnedDirAnchor, SharedDirFd};
 use super::helpers::{DirListingEntry, Warning};
-use super::meta::{EntryMeta, LazyPath};
+use super::meta::{EntryMeta, LazyPath, PreReadBlob};
 use super::parallel_worker::{walk_dir_task, worker_loop};
 use super::paths::store_blob;
 use super::{Scan, ScanInput};
@@ -158,6 +157,16 @@ pub(super) struct DirResult {
     pub(super) metadata_log: Vec<PathBuf>,
 }
 
+/// Deferred dirty file or symlink entry replayed on the coordinator thread.
+pub(super) struct DirtyEntry {
+    pub(super) abs: PathBuf,
+    pub(super) anchor: OwnedDirAnchor,
+    pub(super) path: Vec<u8>,
+    pub(super) meta: EntryMeta,
+    pub(super) old_idx: Option<usize>,
+    pub(super) rec_idx: Option<usize>,
+}
+
 /// One deterministic event emitted by a worker during subtree traversal.
 pub(super) enum WalkEvent {
     /// Child directory or flat-directory chunk result to replay in-place.
@@ -186,12 +195,8 @@ pub(super) enum WalkEvent {
     /// Dirty small file already read into a canonical pre-prefixed `Blob`
     /// buffer on a worker thread, ready to enqueue into `small_batch`.
     PreReadFile {
-        encoded: Vec<u8>,
+        blob: PreReadBlob,
         path: Vec<u8>,
-        size: u64,
-        mtime: u64,
-        fingerprint: Option<WcFingerprint>,
-        kind: EntryKind,
         git_link_target: Option<ObjectId>,
         rec_idx: Option<usize>,
     },
@@ -203,21 +208,9 @@ pub(super) enum WalkEvent {
         mtime: u64,
     },
     /// Dirty, untracked, or non-fresh regular file to open/hash on coordinator.
-    DirtyFile {
-        abs: PathBuf,
-        path: Vec<u8>,
-        meta: EntryMeta,
-        old_idx: Option<usize>,
-        rec_idx: Option<usize>,
-    },
+    DirtyFile(DirtyEntry),
     /// Dirty, untracked, or non-fresh symlink to read_link/store on coordinator.
-    DirtySymlink {
-        abs: PathBuf,
-        path: Vec<u8>,
-        meta: EntryMeta,
-        old_idx: Option<usize>,
-        rec_idx: Option<usize>,
-    },
+    DirtySymlink(DirtyEntry),
     /// Watched path observed on disk.
     MarkSeen(Vec<u8>),
     /// Watched path vanished before being read.
@@ -233,6 +226,7 @@ pub(super) enum WalkEvent {
 pub(super) enum WorkItem {
     Dir {
         abs: PathBuf,
+        anchor: OwnedDirAnchor,
         rel: Vec<u8>,
         ignored: bool,
         in_scope: bool,
@@ -241,8 +235,7 @@ pub(super) enum WorkItem {
     },
     Chunk {
         abs: Arc<PathBuf>,
-        #[cfg(unix)]
-        dir_fd: Option<Arc<OwnedFd>>,
+        dir_fd: SharedDirFd,
         rel: Arc<Vec<u8>>,
         ignored: bool,
         in_scope: bool,
@@ -265,6 +258,7 @@ pub(super) struct WorkQueue {
     panicked: AtomicBool,
     preread_bytes: AtomicUsize,
     preread_budget: usize,
+    pub(super) fd_budget: DirFdBudget,
     #[cfg(test)]
     preread_files: AtomicUsize,
     #[cfg(test)]
@@ -286,6 +280,7 @@ impl WorkQueue {
             panicked: AtomicBool::new(false),
             preread_bytes: AtomicUsize::new(0),
             preread_budget: active_preread_budget(),
+            fd_budget: DirFdBudget::new(),
             #[cfg(test)]
             preread_files: AtomicUsize::new(0),
             #[cfg(test)]
@@ -537,7 +532,7 @@ impl<'a> Scan<'a> {
         }
 
         let res = if !should_enter_parallel(&self.input, worker_override, min_entries) {
-            self.walk(root, b"", false, initial_in_scope)
+            self.walk(root, DirAnchor::none(), b"", false, initial_in_scope)
         } else {
             self.walk_parallel(root, initial_in_scope, worker_override, min_entries)
         };
@@ -570,6 +565,7 @@ impl<'a> Scan<'a> {
             }
             let res = walk_dir_task(
                 root,
+                OwnedDirAnchor::none(),
                 b"",
                 false,
                 initial_in_scope,
@@ -656,6 +652,8 @@ impl<'a> Scan<'a> {
                 queue.preread_files.load(Ordering::Relaxed),
                 queue.preread_fallbacks.load(Ordering::Relaxed),
             );
+            #[cfg(unix)]
+            super::dir_fd::record_peak_retained_fds(queue.fd_budget.peak());
             log_guard.restore();
         }
 
@@ -749,12 +747,8 @@ impl<'a> Scan<'a> {
                     );
                 }
                 WalkEvent::PreReadFile {
-                    encoded,
+                    blob,
                     path,
-                    size,
-                    mtime,
-                    fingerprint,
-                    kind,
                     git_link_target,
                     rec_idx,
                 } => {
@@ -762,13 +756,13 @@ impl<'a> Scan<'a> {
                         .and_then(|i| self.input.old_state.records.get_index(i))
                         .map(|(_, r)| &r.state);
                     self.enqueue_small_file(
-                        encoded,
+                        blob.encoded,
                         FileOutcome {
                             path,
-                            size,
-                            mtime,
-                            fingerprint,
-                            kind,
+                            size: blob.size,
+                            mtime: blob.mtime,
+                            fingerprint: blob.fingerprint,
+                            kind: blob.kind,
                             git_link_target,
                             old_state,
                         },
@@ -794,25 +788,25 @@ impl<'a> Scan<'a> {
                         None,
                     );
                 }
-                WalkEvent::DirtyFile {
-                    abs,
-                    path,
-                    meta,
-                    old_idx,
-                    rec_idx,
-                } => {
-                    let lookup = self.input.lookup_from_indices(old_idx, rec_idx);
-                    self.file(LazyPath::Full(&abs), &path, &meta, lookup)?;
+                WalkEvent::DirtyFile(d) => {
+                    let lookup = self.input.lookup_from_indices(d.old_idx, d.rec_idx);
+                    self.file(
+                        LazyPath::Full(&d.abs),
+                        d.anchor.as_anchor(),
+                        &d.path,
+                        &d.meta,
+                        lookup,
+                    )?;
                 }
-                WalkEvent::DirtySymlink {
-                    abs,
-                    path,
-                    meta,
-                    old_idx,
-                    rec_idx,
-                } => {
-                    let lookup = self.input.lookup_from_indices(old_idx, rec_idx);
-                    self.symlink(LazyPath::Full(&abs), &path, &meta, lookup)?;
+                WalkEvent::DirtySymlink(d) => {
+                    let lookup = self.input.lookup_from_indices(d.old_idx, d.rec_idx);
+                    self.symlink(
+                        LazyPath::Full(&d.abs),
+                        d.anchor.as_anchor(),
+                        &d.path,
+                        &d.meta,
+                        lookup,
+                    )?;
                 }
                 WalkEvent::MarkSeen(path) => self.mark_seen(&path),
                 WalkEvent::UnmarkSeen(path) => self.unmark_seen(&path),

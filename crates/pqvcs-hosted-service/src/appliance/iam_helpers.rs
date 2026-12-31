@@ -54,6 +54,38 @@ pub(super) fn append_login_audit_best_effort(
     }
 }
 
+pub(super) fn append_appliance_governance_event(
+    appliance_dir: &Path,
+    now_ms: u64,
+    principal_identity: &str,
+    action: &str,
+    outcome: &str,
+) -> Result<(), String> {
+    let state = load_iam_state(appliance_dir)?;
+    append_appliance_governance_event_with_state(
+        appliance_dir,
+        &state,
+        now_ms,
+        principal_identity,
+        action,
+        outcome,
+    )
+}
+
+pub(super) fn append_appliance_governance_event_with_state(
+    appliance_dir: &Path,
+    state: &ApplianceIamState,
+    now_ms: u64,
+    principal_identity: &str,
+    action: &str,
+    outcome: &str,
+) -> Result<(), String> {
+    let scope_digest = primary_scope_digest(state)?;
+    let exporter = shared_audit_exporter(appliance_dir, &state.audit_jsonl_file)?;
+    exporter.append_governance_event(now_ms, principal_identity, &scope_digest, action, outcome)?;
+    Ok(())
+}
+
 pub(super) type RevokedCredentialsBatch = (Vec<String>, Vec<String>, Vec<String>);
 
 /// Revokes all active credentials in `state` matching any identifier in `targets`,

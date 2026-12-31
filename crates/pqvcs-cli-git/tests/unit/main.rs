@@ -26,6 +26,7 @@ mod git_refs;
 mod git_remotes;
 mod git_sparse_match;
 mod git_sync;
+mod git_tag;
 mod git_tracking;
 mod git_tree_summary_cache;
 mod git_validate;

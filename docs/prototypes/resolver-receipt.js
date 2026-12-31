@@ -96,7 +96,14 @@
 
       var proofCmdEl = document.getElementById('resolver-proof-cmd');
       if (proofCmdEl) {
-        proofCmdEl.textContent = 'ord proof verify ' + file.proof.filePath;
+        var cliBuilders = window.OrdCliBuilders;
+        proofCmdEl.textContent = cliBuilders
+          ? cliBuilders.buildProofVerifyCommand({
+              bundle: info.bundle || file.proof,
+              path: file.proof.filePath,
+              warranted: info.bundle ? cliBuilders.isBundleWarranted(info.bundle) : true
+            })
+          : 'ord proof verify --trust-anchors .ord/signers --evaluation-time 1766332330 ' + file.proof.filePath;
       }
       document.getElementById('resolver-proof-id').textContent = file.proof.bundleId;
       var sigEl = document.getElementById('resolver-proof-sig');

@@ -11,12 +11,12 @@ use crate::client::{ClientError, OrdClient, OrdSuccess, ProcessHandle};
 use crate::prompts::{self, PromptError};
 use crate::protocol::{
     negotiate_protocol_version, IncomingMessage, JsonRpcResponse, RequestId, ResourceContents,
-    ResourceDefinition, ResourceReadResult, ResourceTemplate, ToolCallResult, INTERNAL_ERROR,
-    INVALID_PARAMS, INVALID_REQUEST, JSONRPC_VERSION, METHOD_NOT_FOUND, PARSE_ERROR,
-    RESOURCE_NOT_FOUND,
+    ResourceDefinition, ResourceReadResult, ResourceTemplate, ToolAnnotations, ToolCallResult,
+    INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, JSONRPC_VERSION, METHOD_NOT_FOUND,
+    PARSE_ERROR, RESOURCE_NOT_FOUND,
 };
 use crate::resources;
-use crate::tools::{build_tool_invocation, catalog, ToolArgsError};
+use crate::tools::{build_tool_invocation, catalog, find_tool, ToolArgsError};
 use crate::workspace;
 
 /// Read-only MCP resource URI backed by `ord context --json`.
@@ -32,15 +32,53 @@ pub fn resource_template_catalog() -> Vec<ResourceTemplate> {
     resources::template_catalog()
 }
 
+/// Server-level tool capability filter enforced across `tools/list` and `tools/call`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CapabilityPolicy {
+    /// When `true`, only tools with `read_only_hint == true` are exposed and allowed.
+    pub read_only: bool,
+    /// When `true`, only tools with `open_world_hint == false` are exposed and allowed.
+    pub local_only: bool,
+}
+
+impl CapabilityPolicy {
+    pub(crate) fn allows(self, annotations: &ToolAnnotations) -> bool {
+        (!self.read_only || annotations.read_only_hint)
+            && (!self.local_only || !annotations.open_world_hint)
+    }
+
+    pub(crate) fn block_reason(
+        self,
+        tool_name: &str,
+        annotations: &ToolAnnotations,
+    ) -> Option<String> {
+        let blocked_mutation = self.read_only && !annotations.read_only_hint;
+        let blocked_open_world = self.local_only && annotations.open_world_hint;
+        match (blocked_mutation, blocked_open_world) {
+            (true, true) => Some(format!(
+                "tool `{tool_name}` is blocked by active server mode (`--read-only --local-only`)"
+            )),
+            (true, false) => Some(format!(
+                "tool `{tool_name}` is blocked by active server mode (`--read-only`)"
+            )),
+            (false, true) => Some(format!(
+                "tool `{tool_name}` is blocked by active server mode (`--local-only`)"
+            )),
+            (false, false) => None,
+        }
+    }
+}
+
 /// Stateful MCP JSON-RPC 2.0 server backed by an [`OrdClient`].
 pub struct McpServer {
     client: OrdClient,
+    policy: CapabilityPolicy,
 }
 
 impl McpServer {
-    /// Creates a new MCP server using the provided `ord` subprocess client.
-    pub fn new(client: OrdClient) -> Self {
-        Self { client }
+    /// Creates a new MCP server using the provided `ord` subprocess client and capability policy.
+    pub fn new(client: OrdClient, policy: CapabilityPolicy) -> Self {
+        Self { client, policy }
     }
 
     /// Runs the line-delimited JSON-RPC 2.0 server loop until `reader` reaches EOF.
@@ -147,7 +185,11 @@ impl McpServer {
                 }
                 "tools/list" => {
                     if let Some(id) = msg.id {
-                        let result = json!({ "tools": catalog() });
+                        let tools: Vec<_> = catalog()
+                            .into_iter()
+                            .filter(|tool| self.policy.allows(&tool.annotations))
+                            .collect();
+                        let result = json!({ "tools": tools });
                         write_response(&writer, &JsonRpcResponse::ok(id, result))?;
                     }
                 }
@@ -253,6 +295,14 @@ impl McpServer {
             write_response(writer, &resp)?;
             return Ok(None);
         };
+
+        if let Some(tool_def) = find_tool(tool_name)
+            && let Some(reason) = self.policy.block_reason(tool_name, &tool_def.annotations)
+        {
+            let resp = JsonRpcResponse::err(Some(id), INVALID_PARAMS, reason);
+            write_response(writer, &resp)?;
+            return Ok(None);
+        }
 
         let invocation = match build_tool_invocation(tool_name, params_obj.get("arguments")) {
             Ok(inv) => inv,

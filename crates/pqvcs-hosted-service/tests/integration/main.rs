@@ -2,6 +2,7 @@
 
 mod support;
 
+mod daemon_concurrency;
 mod exit_drill;
 mod lifecycle;
 mod m7_control_plane;

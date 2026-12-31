@@ -719,10 +719,7 @@ fn journal_appends_deltas_and_timestamp_only_without_flushing_dir_on_existing_jo
     loaded.save_with_delta_to(&dir.0, Some(&delta1)).unwrap();
     assert_eq!(fs::read(&base_path).unwrap(), base_bytes, "base untouched");
     assert!(jpath.exists(), "journal created");
-    assert!(
-        crate::repo::dir_flush_log::take().is_empty(),
-        "creating rebuildable journal cache must not perform blocking dir flush"
-    );
+    assert_eq!(crate::repo::dir_flush_log::take(), vec![dir.0.clone()]);
     let jlen_after_first = fs::metadata(&jpath).unwrap().len();
     assert_eq!(WcState::load_from(&base_path).unwrap(), loaded);
 
@@ -776,7 +773,7 @@ fn journal_compacts_on_frame_count_and_size_thresholds() {
         .unwrap();
     assert!(!jpath.exists(), "compaction removes journal");
     assert_ne!(fs::read(&base_path).unwrap(), base_bytes, "base compacted");
-    assert!(crate::repo::dir_flush_log::take().is_empty());
+    assert_eq!(crate::repo::dir_flush_log::take(), vec![dir.0.clone()]);
     assert_eq!(WcState::load_from(&base_path).unwrap(), loaded);
 
     // 2. Size threshold (> 10% of base file).

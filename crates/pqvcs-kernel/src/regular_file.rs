@@ -55,6 +55,36 @@ pub fn open_read_only(path: &Path) -> io::Result<File> {
     open(path, false)
 }
 
+/// Opens an existing regular file for reading without following symlinks or
+/// blocking on non-regular files such as FIFOs, returning both the opened
+/// [`File`] and the [`Metadata`] captured from the opened descriptor (`fstat`
+/// on Unix).
+pub fn open_read_only_with_metadata(path: &Path) -> io::Result<(File, Metadata)> {
+    open_with_metadata(path, false)
+}
+
+/// Opens an existing regular file named `name` relative to `dir_fd` for
+/// reading without following symlinks or blocking on non-regular files such as
+/// FIFOs, returning both the opened [`File`] and its post-open `fstat`
+/// [`Metadata`].
+#[cfg(unix)]
+pub fn open_read_only_at_with_metadata(
+    dir_fd: std::os::fd::BorrowedFd<'_>,
+    name: &std::ffi::OsStr,
+) -> io::Result<(File, Metadata)> {
+    use rustix::fs::{openat, Mode, OFlags};
+
+    let file = File::from(openat(
+        dir_fd,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
+    let metadata = file.metadata()?;
+    let is_regular = metadata.is_file();
+    require_regular(file, metadata, is_regular)
+}
+
 /// Reads an existing regular file up to `max_bytes` without following symlinks
 /// or blocking on non-regular files such as FIFOs.
 ///

@@ -3,7 +3,7 @@
 fn formats_multiline_sanitized_and_bounded_forge_stderr() {
     use std::os::unix::process::ExitStatusExt;
 
-    use super::{format_forge_command_failure, MAX_FORGE_STDERR_BYTES};
+    use super::runner::{format_forge_command_failure, MAX_FORGE_STDERR_BYTES};
 
     let status = std::process::ExitStatus::from_raw(4 << 8);
     let stderr = b"line one: \x1b[31mfailed\x1b[0m\n  \nline two: \xe2\x80\xaereason\r\n";

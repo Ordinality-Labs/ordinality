@@ -65,6 +65,7 @@ where
     }
 
     let env_snapshot = crate::env::snapshot_overrides();
+    let forge_hook_snapshot = crate::forge::runner::snapshot_test_hook();
     let next_index = AtomicUsize::new(0);
 
     let mut indexed_results: Vec<Option<Result<R, CliError>>> =
@@ -76,17 +77,20 @@ where
         let mut handles = Vec::with_capacity(worker_count);
         for _ in 0..worker_count {
             let env_snapshot_ref = &env_snapshot;
+            let forge_hook_snapshot_ref = &forge_hook_snapshot;
             let next_index_ref = &next_index;
             let op_ref = &op;
             let worker_tx = tx.clone();
             handles.push(scope.spawn(move || {
-                env_snapshot_ref.apply_scoped(|| loop {
-                    let idx = next_index_ref.fetch_add(1, Ordering::Relaxed);
-                    let Some(item) = items.get(idx) else {
-                        break;
-                    };
-                    let res = op_ref(item);
-                    let _ = worker_tx.send((idx, res));
+                env_snapshot_ref.apply_scoped(|| {
+                    forge_hook_snapshot_ref.apply_scoped(|| loop {
+                        let idx = next_index_ref.fetch_add(1, Ordering::Relaxed);
+                        let Some(item) = items.get(idx) else {
+                            break;
+                        };
+                        let res = op_ref(item);
+                        let _ = worker_tx.send((idx, res));
+                    })
                 })
             }));
         }

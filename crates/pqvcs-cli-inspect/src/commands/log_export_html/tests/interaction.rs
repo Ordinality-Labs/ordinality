@@ -87,3 +87,35 @@ fn html_supports_search_stepping_compare_trigger_theme_persistence_and_wc_jump()
         "#jump-wc must be omitted when no working-copy node is present"
     );
 }
+
+#[test]
+fn html_supports_range_swap_summary_copy_patch_splitter_and_kind_conflict_pills() {
+    let html = render_html(&rich_nodes());
+
+    // Range Compare banner wraps cleanly and provides Swap + Clear + A-vs-B summary with partial delta note.
+    assert!(html.contains(".range-banner-label { font-family: var(--mono); font-weight: 600; flex: 1 1 180px; min-width: 0; overflow-wrap: anywhere;"));
+    assert!(html.contains("swapBtn.id = 'swap-compare-btn'"));
+    assert!(html.contains("function swapCompare()"));
+    assert!(html.contains("function buildRangeSummary(nodeA, nodeB)"));
+    assert!(html.contains("card.id = 'range-summary-card'"));
+    assert!(html.contains("'RANGE SUMMARY (A VS B)'"));
+    assert!(html.contains("'Partial file delta (some files omitted from export)'"));
+
+    // Splitter drag, keyboard arrows, and window resize clamp.
+    assert!(html.contains("function setSidebarWidth(px)"));
+    assert!(html.contains("e.key === 'ArrowLeft'"));
+    assert!(html.contains("e.key === 'ArrowRight'"));
+    assert!(html.contains("window.addEventListener('resize'"));
+
+    // Copy Patch and Expand width toggle in buildPatchView.
+    assert!(html.contains("copyBtn.textContent = 'Copy Patch'"));
+    assert!(html.contains("expBtn.className = 'patch-expand-btn'"));
+    assert!(html.contains("copyText(String(patchText || ''), copyBtn)"));
+
+    // Interactive kind and conflict filter pills synchronized with legend and topbar conflict chip.
+    assert!(html.contains("kind-filter-pill"));
+    assert!(html.contains("conflict-filter-pill"));
+    assert!(html.contains("function toggleKindFilter(kind)"));
+    assert!(html.contains("function toggleConflictFilter()"));
+    assert!(!html.contains("function makeBadge("));
+}

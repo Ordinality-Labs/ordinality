@@ -77,6 +77,15 @@ pub struct McpSession {
 
 impl McpSession {
     pub fn spawn(ord_bin: &Path, repo_dir: &Path, extra_env: &[(&str, &str)]) -> Self {
+        Self::spawn_with_args(ord_bin, repo_dir, &[], extra_env)
+    }
+
+    pub fn spawn_with_args(
+        ord_bin: &Path,
+        repo_dir: &Path,
+        extra_args: &[&str],
+        extra_env: &[(&str, &str)],
+    ) -> Self {
         let mut cmd = Command::new(ord_mcp_binary());
         cmd.arg("--repo")
             .arg(repo_dir)
@@ -84,6 +93,7 @@ impl McpSession {
             .arg(ord_bin)
             .arg("--lock-timeout")
             .arg("5s")
+            .args(extra_args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

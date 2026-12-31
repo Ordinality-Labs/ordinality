@@ -7,17 +7,7 @@ use std::fs;
 
 use pqvcs_cli::term::strip_ansi;
 
-use pqvcs_cli_test_support::{text, OrdHarness};
-
-fn assert_ok(out: &std::process::Output, label: &str) {
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{label} failed:\nstdout: {}\nstderr: {}",
-        text(&out.stdout),
-        text(&out.stderr),
-    );
-}
+use pqvcs_cli_test_support::{assert_ok, text, OrdHarness};
 
 fn hosted_preview_args(extra: &[&str]) -> Vec<String> {
     let mut out = vec![

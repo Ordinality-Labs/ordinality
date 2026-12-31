@@ -255,6 +255,7 @@ pub(super) fn command_name(command: &Command) -> &'static str {
             WorkspaceCommand::Add(_) => "workspace add",
             WorkspaceCommand::List(_) => "workspace list",
             WorkspaceCommand::Root(_) => "workspace root",
+            WorkspaceCommand::Resolve(_) => "workspace resolve",
             WorkspaceCommand::Rename(_) => "workspace rename",
             WorkspaceCommand::Remove(_) => "workspace remove",
             WorkspaceCommand::Forget(_) => "workspace forget",

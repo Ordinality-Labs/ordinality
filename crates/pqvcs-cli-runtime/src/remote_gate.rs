@@ -37,14 +37,10 @@ impl RemoteActionApproval {
 pub fn resolve_remote_actions_policy(
     layered: &LayeredPreferences,
 ) -> Result<RemoteActionsPolicy, CliError> {
-    let mut policy = RemoteActionsPolicy::DEFAULT;
-    if let Some(val) = layered.global().get(&PrefKey::AgentRemoteActions) {
-        policy = RemoteActionsPolicy::parse_pref("agent.remote_actions", val)?;
+    if let Some((val, _)) = layered.configured_get(&PrefKey::AgentRemoteActions) {
+        return RemoteActionsPolicy::parse_pref("agent.remote_actions", val);
     }
-    if let Some(val) = layered.local().get(&PrefKey::AgentRemoteActions) {
-        policy = RemoteActionsPolicy::parse_pref("agent.remote_actions", val)?;
-    }
-    Ok(policy)
+    Ok(RemoteActionsPolicy::DEFAULT)
 }
 
 impl RunContext {

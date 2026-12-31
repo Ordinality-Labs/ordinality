@@ -774,4 +774,6 @@ pub fn format_duration_ms(ms: u64) -> String {
 #[cfg(test)]
 mod prefs_tests;
 #[cfg(test)]
+mod progress_delay_tests;
+#[cfg(test)]
 mod tests;

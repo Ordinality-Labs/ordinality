@@ -17,6 +17,57 @@ const SCIM_SCHEMA_SCHEMA: &str = "urn:ietf:params:scim:schemas:core:2.0:Schema";
 /// Maximum results per SCIM list page advertised in `ServiceProviderConfig`.
 pub(super) const SCIM_MAX_FILTER_RESULTS: usize = 200;
 
+#[derive(Debug, Clone)]
+pub(super) struct ScimUserView {
+    pub(super) id: String,
+    pub(super) external_id: Option<String>,
+    pub(super) user_name: String,
+    pub(super) display_name: Option<String>,
+    pub(super) email: Option<String>,
+    pub(super) active: bool,
+}
+
+impl ScimUserView {
+    pub(super) fn from_record(rec: &ScimUserRecord) -> Self {
+        Self {
+            id: rec.id.clone(),
+            external_id: rec.external_id.clone(),
+            user_name: rec.user_name.clone(),
+            display_name: rec.display_name.clone(),
+            email: rec.email.clone(),
+            active: rec.active,
+        }
+    }
+
+    pub(super) fn to_json(&self) -> Value {
+        let emails = match &self.email {
+            Some(email) => json!([{"value": email, "type": "work", "primary": true}]),
+            None => json!([]),
+        };
+        let mut obj = serde_json::Map::new();
+        obj.insert("schemas".to_owned(), json!([SCIM_USER_SCHEMA]));
+        obj.insert("id".to_owned(), Value::String(self.id.clone()));
+        obj.insert(
+            "externalId".to_owned(),
+            Value::String(self.external_id.clone().unwrap_or_else(|| self.id.clone())),
+        );
+        obj.insert("userName".to_owned(), Value::String(self.user_name.clone()));
+        if let Some(dn) = &self.display_name {
+            obj.insert("displayName".to_owned(), Value::String(dn.clone()));
+        }
+        obj.insert("active".to_owned(), Value::Bool(self.active));
+        obj.insert("emails".to_owned(), emails);
+        obj.insert(
+            "meta".to_owned(),
+            json!({
+                "resourceType": "User",
+                "location": format!("/scim/v2/Users/{}", percent_encode(&self.id)),
+            }),
+        );
+        Value::Object(obj)
+    }
+}
+
 /// Returns the RFC 7644 Section 4 `/ServiceProviderConfig` JSON document.
 #[must_use]
 pub(super) fn service_provider_config_json() -> Value {
@@ -538,55 +589,4 @@ pub(super) fn apply_user_patch_op(
 fn is_email_value_path(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     lower == "emails.value" || (lower.starts_with("emails[") && lower.ends_with("].value"))
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct ScimUserView {
-    pub(super) id: String,
-    pub(super) external_id: Option<String>,
-    pub(super) user_name: String,
-    pub(super) display_name: Option<String>,
-    pub(super) email: Option<String>,
-    pub(super) active: bool,
-}
-
-impl ScimUserView {
-    pub(super) fn from_record(rec: &ScimUserRecord) -> Self {
-        Self {
-            id: rec.id.clone(),
-            external_id: rec.external_id.clone(),
-            user_name: rec.user_name.clone(),
-            display_name: rec.display_name.clone(),
-            email: rec.email.clone(),
-            active: rec.active,
-        }
-    }
-
-    pub(super) fn to_json(&self) -> Value {
-        let emails = match &self.email {
-            Some(email) => json!([{"value": email, "type": "work", "primary": true}]),
-            None => json!([]),
-        };
-        let mut obj = serde_json::Map::new();
-        obj.insert("schemas".to_owned(), json!([SCIM_USER_SCHEMA]));
-        obj.insert("id".to_owned(), Value::String(self.id.clone()));
-        obj.insert(
-            "externalId".to_owned(),
-            Value::String(self.external_id.clone().unwrap_or_else(|| self.id.clone())),
-        );
-        obj.insert("userName".to_owned(), Value::String(self.user_name.clone()));
-        if let Some(dn) = &self.display_name {
-            obj.insert("displayName".to_owned(), Value::String(dn.clone()));
-        }
-        obj.insert("active".to_owned(), Value::Bool(self.active));
-        obj.insert("emails".to_owned(), emails);
-        obj.insert(
-            "meta".to_owned(),
-            json!({
-                "resourceType": "User",
-                "location": format!("/scim/v2/Users/{}", percent_encode(&self.id)),
-            }),
-        );
-        Value::Object(obj)
-    }
 }
