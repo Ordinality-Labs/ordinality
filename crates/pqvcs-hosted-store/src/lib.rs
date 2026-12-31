@@ -47,6 +47,8 @@ mod batch;
 #[cfg(feature = "postgres")]
 mod export_batch;
 #[cfg(feature = "postgres")]
+use export_batch::{decode_chunked_export_manifest, encode_chunked_export_manifest};
+#[cfg(feature = "postgres")]
 mod journal;
 #[cfg(feature = "postgres")]
 mod pool;
@@ -854,6 +856,24 @@ impl HostedArchiveStore for PgHostedStore {
     ) -> Result<Vec<u8>, StorageFailure> {
         self.ensure_scope(scope)?;
         self.read_package("published", id)
+    }
+    fn read_published_packages(
+        &mut self,
+        scope: &HostedScope,
+        ids: &[[u8; 48]],
+    ) -> Result<Vec<Vec<u8>>, StorageFailure> {
+        self.ensure_scope(scope)?;
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut paths = Vec::with_capacity(ids.len());
+        for id in ids {
+            let path = self.package_path("published", id)?;
+            check_file(&path)?;
+            paths.push(path.as_bytes());
+        }
+        let mut fresh = self.checkout()?;
+        export_batch::read_published_packages_batch(&mut fresh, &self.scope_key, &paths)
     }
     fn delete_package(&mut self, scope: &HostedScope, id: &[u8; 48]) -> Result<(), StorageFailure> {
         self.delete_package_impl(scope, id)
@@ -1773,73 +1793,6 @@ fn map_pg_error(error: postgres::Error) -> StorageFailure {
         };
     }
     UNAVAILABLE
-}
-
-#[cfg(feature = "postgres")]
-pub(crate) fn export_part_path(
-    export_digest: &[u8; 48],
-    part_index: u32,
-) -> Result<StoragePath, StorageFailure> {
-    let p = format!(
-        "archive/export/{}/part/{part_index:08}",
-        hex::encode(export_digest)
-    );
-    StoragePath::parse(p.as_bytes()).map_err(|_| StorageFailure::InvalidPath)
-}
-
-#[cfg(feature = "postgres")]
-fn encode_chunked_export_manifest(
-    total_len: u64,
-    whole_digest: [u8; 48],
-    chunk_digests: &[[u8; 48]],
-) -> Result<Vec<u8>, StorageFailure> {
-    let count = u32::try_from(chunk_digests.len()).map_err(|_| StorageFailure::BoundsExceeded)?;
-    if count == 0 {
-        return Err(StorageFailure::BoundsExceeded);
-    }
-    let mut out = Vec::with_capacity(
-        PG_CHUNKED_EXPORT_TAG.len() + 8 + 48 + 4 + chunk_digests.len().saturating_mul(48),
-    );
-    out.extend_from_slice(PG_CHUNKED_EXPORT_TAG);
-    out.extend_from_slice(&total_len.to_be_bytes());
-    out.extend_from_slice(&whole_digest);
-    out.extend_from_slice(&count.to_be_bytes());
-    for digest in chunk_digests {
-        out.extend_from_slice(digest);
-    }
-    Ok(out)
-}
-
-#[cfg(feature = "postgres")]
-struct ChunkedExportManifest {
-    total_len: u64,
-    whole_digest: [u8; 48],
-    chunk_digests: Vec<[u8; 48]>,
-}
-
-#[cfg(feature = "postgres")]
-fn decode_chunked_export_manifest(bytes: &[u8]) -> Result<ChunkedExportManifest, StorageFailure> {
-    let rest = bytes.strip_prefix(PG_CHUNKED_EXPORT_TAG).ok_or(CORRUPT)?;
-    if rest.len() < 8 + 48 + 4 {
-        return Err(CORRUPT);
-    }
-    let total_len = u64::from_be_bytes(rest[0..8].try_into().map_err(|_| CORRUPT)?);
-    let whole_digest: [u8; 48] = rest[8..56].try_into().map_err(|_| CORRUPT)?;
-    let count = u32::from_be_bytes(rest[56..60].try_into().map_err(|_| CORRUPT)?) as usize;
-    if count == 0 || rest.len() != 60usize.saturating_add(count.saturating_mul(48)) {
-        return Err(CORRUPT);
-    }
-    let mut chunk_digests = Vec::with_capacity(count);
-    for idx in 0..count {
-        let start = 60 + idx * 48;
-        let digest: [u8; 48] = rest[start..start + 48].try_into().map_err(|_| CORRUPT)?;
-        chunk_digests.push(digest);
-    }
-    Ok(ChunkedExportManifest {
-        total_len,
-        whole_digest,
-        chunk_digests,
-    })
 }
 
 #[cfg(test)]
