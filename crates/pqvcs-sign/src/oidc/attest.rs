@@ -19,7 +19,7 @@ use crate::error::ToolError;
 use crate::json::{self, Json};
 use crate::keys::{create_temp, select_signer_with_env_and_mode, sync_dir};
 use crate::oidc_jwks::{load_tsa_cert, read_bounded_bytes};
-use crate::output::{self, OutputFormat, OutputMode};
+use crate::output::{OutputFormat, OutputMode};
 use crate::rfc3161;
 
 pub(super) fn attest_oidc_with_mode(
@@ -222,14 +222,16 @@ pub(super) fn attest_oidc_with_mode(
         }
         OutputFormat::Quiet => Ok(()),
         OutputFormat::Json => {
-            let data = Json::Object(vec![
-                ("key_id", Json::text(key_id_hex)),
-                ("issuer", Json::text(parsed_jwt.issuer)),
-                ("repository", Json::opt_text(parsed_jwt.repository)),
-                ("attestation", Json::text(args.out.display().to_string())),
-                ("has_timestamp_token", Json::Bool(rfc3161_b64.is_some())),
-            ]);
-            output::write_raw_out(&json::success("key attest-oidc", data))
+            let attestation = args.out.display().to_string();
+            json::write_success_stream("key attest-oidc", |w| {
+                w.object(|obj| {
+                    obj.field_str("key_id", &key_id_hex);
+                    obj.field_str("issuer", &parsed_jwt.issuer);
+                    obj.field_opt_str("repository", parsed_jwt.repository.as_deref());
+                    obj.field_str("attestation", &attestation);
+                    obj.field_bool("has_timestamp_token", rfc3161_b64.is_some());
+                });
+            })
         }
     }
 }

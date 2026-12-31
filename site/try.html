@@ -90,12 +90,20 @@ docker run --rm --network=none ghcr.io/ordinality-labs/ordinality:preview ord-de
       <p role="status"></p>
     </div>
     <p>Optional fallback: build the container image locally from a repository checkout with <code>docker build -t ordinality-eval .</code> (pass <code>--build-arg ORD_OFFLINE_ONLY=true</code> for an offline-only image).</p>
-    <p>Or clone the repository and run the automated five-minute agent-proof demo locally:</p>
-    <div class="snippet" data-system="macos,linux">
-      <div class="row"><span class="micro">5-minute demo &middot; Linux &amp; macOS / Bash</span><button type="button" class="copy" aria-label="Copy Unix five-minute demo command" hidden>Copy</button></div>
+    <p>From a repository checkout, run the automated five-minute agent-proof demo locally (Linux uses <code>unshare</code> automatically; macOS lacks Linux <code>unshare</code>, so run the GHCR Docker <code>ord-demo</code> container above or supply a network-isolated runner via <code>--offline-runner</code> / <code>ORD_M5_OFFLINE_RUNNER</code>):</p>
+    <div class="snippet" data-system="linux">
+      <div class="row"><span class="micro">5-minute demo &middot; Linux / Bash</span><button type="button" class="copy" aria-label="Copy Linux five-minute demo command" hidden>Copy</button></div>
       <pre><code>git clone https://github.com/Ordinality-Labs/ordinality.git
 cd ordinality
 bash scripts/m5-demo-contract.sh</code></pre>
+      <p role="status"></p>
+    </div>
+    <div class="snippet" data-system="macos">
+      <div class="row"><span class="micro">5-minute demo &middot; macOS (Docker <code>ord-demo</code> or <code>--offline-runner</code>)</span><button type="button" class="copy" aria-label="Copy macOS five-minute demo command" hidden>Copy</button></div>
+      <pre><code>docker run --rm --network=none ghcr.io/ordinality-labs/ordinality:preview ord-demo
+# Or from a checkout with an isolated runner command:
+# git clone https://github.com/Ordinality-Labs/ordinality.git &amp;&amp; cd ordinality
+# bash scripts/m5-demo-contract.sh --offline-runner "&lt;isolated-runner-cmd&gt;"</code></pre>
       <p role="status"></p>
     </div>
     <div class="snippet" data-system="windows">
@@ -123,7 +131,7 @@ rustup toolchain install
 cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
       <p role="status" id="copy-note"></p>
     </div>
-    <p>Start each example below from the repository root (or set <code>ORD=ordinality</code> if installed via the collision-aware installer scripts or a prebuilt archive). You can also run <code>bash scripts/m5-demo-contract.sh</code> (Linux / macOS) or <code>pwsh scripts/m5-demo-contract.ps1</code> (Windows) from the repository root.</p>
+    <p>Start each example below from the repository root (or set <code>ORD=ordinality</code> if installed via the collision-aware installer scripts or a prebuilt archive). You can also run <code>bash scripts/m5-demo-contract.sh</code> (Linux), pass <code>--offline-runner</code> / <code>ORD_M5_OFFLINE_RUNNER</code> or use the GHCR Docker <code>ord-demo</code> container (macOS), or run <code>pwsh scripts/m5-demo-contract.ps1</code> (Windows) from the repository root.</p>
   </div>
 </section>
 <section class="paper" id="quickstart">
@@ -349,7 +357,7 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
         <button type="button" data-cmd="git-mapping" data-example="ord git mapping --json" data-note="Inspect the recorded mapping between Git commits and signed revisions.">git mapping</button>
       </div>
     </div>
-    <div class="example" aria-live="polite" aria-atomic="true">
+    <div class="example">
       <div class="example-bar">
         <code id="example">ord init</code>
         <div class="example-bar-actions">
@@ -360,6 +368,7 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
       </div>
       <p class="copy-status" role="status" id="example-copy-status"></p>
       <p id="note">Start a Git-colocated Ordinality repository beside .git. Pass --no-git for a standalone repository without Git.</p>
+      <p class="try-run-status" id="cmd-run-status" role="status"></p>
       <div class="try-sandbox-output" id="try-sandbox-output">
         <div class="try-output-pane">
           <div class="try-output-head">

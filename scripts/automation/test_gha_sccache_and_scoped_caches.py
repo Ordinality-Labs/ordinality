@@ -405,7 +405,7 @@ cat "{caches_file.as_posix()}"
                 self.assertLess(job_body.index("- name: Restore source mtimes from target cache"), job_body.index(f"- name: {restore_name}"), f"{job_name} must restore sidecar target cache after restoring target cache mtimes")
                 self.assertLess(job_body.index("- name: Configure sccache"), job_body.index("- name: Build ord CLI binary"), f"{job_name} must configure sccache before building ord CLI binary")
             elif job_name in ("linux_vscode_extension", "windows_vscode_extension", "macos_vscode_extension", "linux_e5", "linux_cli_smoke"):
-                prefix = ui_standalone_guards[job_name.split("_", 1)[0]] + {"linux_e5": " && needs.scope.outputs.binary_replay == 'true'", "linux_cli_smoke": " && needs.scope.outputs.cli_smoke == 'true'"}.get(job_name, "") + " && steps.ord_cache.outputs.cache-hit != 'true'"
+                prefix = ("((needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.cli_smoke == 'true') || (needs.scope.outputs.linux_rust == 'true' && needs.scope.outputs.linux_test_packages != 'workspace' && !contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-cli,')))" if job_name == "linux_cli_smoke" else ui_standalone_guards[job_name.split("_", 1)[0]] + {"linux_e5": " && needs.scope.outputs.binary_replay == 'true'"}.get(job_name, "")) + " && steps.ord_cache.outputs.cache-hit != 'true'"
                 expected_export_if = f"if: {prefix} && runner.environment == 'github-hosted' && steps.{cache_id}.outputs.cache-matched-key == ''"
                 expected_sccache_if = f"if: {prefix} && (runner.environment != 'github-hosted' || steps.{cache_id}.outputs.cache-matched-key == '')"
             else:
@@ -463,7 +463,7 @@ cat "{caches_file.as_posix()}"
         check_sh = CHECK_SH.read_text(encoding="utf-8")
         self.assertNotIn("prune_nextest_archive.py", check_sh)
         self.assertIn(
-            'cargo nextest archive --archive-file "$archive_file" --zstd-level 6 --locked --workspace "${ci_archive_exclude_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}',
+            'cargo nextest archive --archive-file "$archive_file" --zstd-level "$nextest_zstd_level" --locked "${ci_archive_pkg_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}',
             check_sh,
         )
         self.assertIn("ci_archive_target_args=(--tests)", check_sh)
@@ -823,11 +823,11 @@ cat "{caches_file.as_posix()}"
             ),
             (
                 ROOT / ".github" / "workflows" / "codeql.yml",
-                "python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --buildkit-max-mib 0",
+                'python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --expected-head "$EXPECTED_HEAD" --buildkit-max-mib 0',
             ),
             (
                 ROOT / ".github" / "workflows" / "bencher.yml",
-                "python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --buildkit-max-mib 0",
+                'python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --expected-head "$EXPECTED_HEAD" --buildkit-max-mib 0',
             ),
         ):
             self.assertIn(expected_cmd, workflow_path.read_text(encoding="utf-8"))
@@ -951,22 +951,22 @@ cat "{caches_file.as_posix()}"
             if runs_on and "macos" in runs_on.group(1).lower():
                 macos_jobs[job_name] = job_body
 
+        def _restore_keys(body: str) -> list[str]:
+            step = re.search(r"^      - name: Restore target cache\n(.*?)(?=^      - |\Z)", body, flags=re.M | re.S)
+            return re.findall(r"rust-target-[^\s]+", step.group(1)) if step else []
         self.assertIn("macos_build", macos_jobs)
-        build_keys = re.findall(r"rust-target-[^\s]+", macos_jobs["macos_build"])
-        self.assertEqual(len(build_keys), 7, "macos_build must define primary key + 6 restore-keys")
+        build_keys = _restore_keys(macos_jobs["macos_build"])
+        self.assertEqual(len(build_keys), 9, "macos_build must define primary key + 8 restore-keys")
         self.assertTrue(all(k.startswith("rust-target-macosbuild-") for k in build_keys))
         self.assertIn("- name: Save target cache", macos_jobs["macos_build"])
-
         restore_only_consumers: set[str] = set()
         for job_name, job_body in macos_jobs.items():
-            keys = re.findall(r"rust-target-[^\s]+", job_body)
-            if not keys:
-                continue
+            keys = _restore_keys(job_body)
+            if not keys: continue
             with self.subTest(job=job_name):
                 self.assertFalse(any(k.startswith("rust-target-build-") for k in keys), f"{job_name} uses nonexistent rust-target-build-")
                 if "- name: Save target cache" not in job_body:
-                    restore_only_consumers.add(job_name)
-                    self.assertEqual(keys, build_keys, f"{job_name} keys must match macos_build rust-target-macosbuild- keys")
+                    restore_only_consumers.add(job_name); self.assertEqual(keys, build_keys, f"{job_name} keys must match macos_build rust-target-macosbuild- keys")
         self.assertEqual(restore_only_consumers, {"macos_pr_core_build", "macos_ord_tui", "macos_vscode_extension"})
 
 

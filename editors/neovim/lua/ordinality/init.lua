@@ -791,6 +791,43 @@ function M.switch_async(target, switch_opts, opts, callback)
   end)
 end
 
+---@param on_select fun(rev: table)|nil
+---@param opts { repo_root?: string, limit?: integer, prompt?: string, env?: table }|nil
+---@return boolean, string|nil
+function M.pick_revision(on_select, opts)
+  local callback = on_select or function(rev)
+    if rev and rev.revision then
+      M.switch(rev.revision, { detach = true }, opts)
+    end
+  end
+  local ok, err = pickers.pick_revision(callback, opts)
+  if not ok and err then
+    vim.notify(err, vim.log.levels.ERROR)
+    return false, err
+  end
+  return ok, err
+end
+
+---@param on_select fun(rev: table)|nil
+---@param opts { repo_root?: string, limit?: integer, prompt?: string, env?: table }|nil
+---@param on_done fun(ok: boolean, err: string|nil)|nil
+---@return integer generation
+function M.pick_revision_async(on_select, opts, on_done)
+  local select_cb = on_select or function(rev)
+    if rev and rev.revision then
+      M.switch_async(rev.revision, { detach = true }, opts)
+    end
+  end
+  return pickers.pick_revision_async(select_cb, opts, function(ok, err)
+    if not ok and err and err ~= "stale" then
+      vim.notify(err, vim.log.levels.ERROR)
+    end
+    if on_done then
+      on_done(ok, err)
+    end
+  end)
+end
+
 ---@param undo_opts table|nil
 ---@param opts table|nil
 function M.undo(undo_opts, opts)

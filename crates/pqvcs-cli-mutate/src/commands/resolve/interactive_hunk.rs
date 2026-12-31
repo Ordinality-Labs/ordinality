@@ -14,7 +14,7 @@ use pqvcs_cli_core::wc::conflict::hunks as conflict_hunks;
 
 use super::super::editor;
 use super::super::RunContext;
-use super::hunk::{read_regular_conflict_file, side_arg_to_hunk_selector};
+use super::hunk::{format_hunk_error, read_regular_conflict_file, side_arg_to_hunk_selector};
 use super::interactive::{
     commit_wizard_resolution, is_conflict_changed_error, parse_wizard_side, style_preview,
     write_out,
@@ -293,12 +293,7 @@ fn apply_single_disk_hunk(
         hunk_index,
         side_arg_to_hunk_selector(side_arg),
     )
-    .map_err(|err| {
-        CliError::Resolve(format!(
-            "cannot resolve hunk {hunk_index} of {}: {err}",
-            escape(path)
-        ))
-    })?;
+    .map_err(|err| format_hunk_error(hunk_index, path, err))?;
     write_regular_file_nofollow(repo.root(), &abs, &replacement.bytes)?;
     Ok(replacement)
 }
@@ -330,7 +325,13 @@ pub(super) fn edit_conflict_file_in_editor(
                 escape(path)
             )));
         }
-        let spec = editor::resolve_editor_for_repo(&repo)?;
+        let spec = editor::resolve_interactive_editor_for_repo(
+            &repo,
+            ctx,
+            ctx.stdin_is_interactive(),
+            "ord resolve --interactive",
+            "pass '--side <SIDE>' or '--mark-resolved' to resolve without launching an editor",
+        )?;
         (spec, abs)
     };
 
@@ -352,9 +353,10 @@ pub(super) fn edit_conflict_file_in_editor(
 }
 
 fn spawn_editor_on_file(
-    spec: &editor::EditorCommand,
+    spec: &editor::InteractiveEditor,
     file_path: &std::path::Path,
 ) -> Result<(), CliError> {
+    let spec = spec.command();
     let mut cmd =
         pqvcs_cli_core::executable::command_for_script(&spec.program, None).map_err(|source| {
             CliError::Editor(format!(

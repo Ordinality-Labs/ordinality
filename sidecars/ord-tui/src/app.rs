@@ -9,6 +9,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app_mouse::MouseState;
 use crate::client::OrdClient;
+use crate::graph::GraphRow;
 use crate::keymap::{Action, Keymap};
 use crate::modal::ActiveModal;
 use crate::model::{
@@ -215,7 +216,7 @@ pub struct App {
     pub status_scroll: u16,
 
     pub log: LogData,
-    pub log_graph_prefixes: Vec<String>,
+    pub log_graph_prefixes: Vec<GraphRow>,
     pub log_selected: usize,
     pub log_scroll: u16,
     pub log_revset: Option<String>,

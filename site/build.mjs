@@ -1,9 +1,14 @@
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { gzipSync } from 'node:zlib';
-import { minifyCss, minifyJs } from './minify.mjs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+import { routeToPublicPath } from './assets_shim.mjs';
+import { minifyCss, minifyHtml, minifyJs } from './minify.mjs';
 
 const file = name => new URL(name, import.meta.url);
+const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 const read = name => readFileSync(file(name), 'utf8');
 const origin = 'https://ordinality.dev';
 const repo = 'https://github.com/Ordinality-Labs/ordinality';
@@ -55,14 +60,23 @@ const pages = [
     "Ordinality 0.1.0 project status for macOS, Linux, Windows, and draft format preview boundaries.",
     true]
 ];
+const repoDocEntries = [
+  ['Repository documentation index', `${docs}/index.md`, 'Repository documentation covering tutorials, CLI reference, Git colocation, proofs, and draft file formats.'],
+  ['Five-minute onboarding tutorial', `${docs}/guides/tutorial.md`, 'Step-by-step guide to initializing a repository and recording signed changes.'],
+  ['Five-minute proof demo', `${docs}/guides/five-minute-demo.md`, 'End-to-end demonstration of creating and verifying portable .ocp proof bundles offline.'],
+  ['CLI command reference', `${docs}/reference/cli-commands.md`, 'Reference for ord commands, flags, and ordinality.cli.v1 JSON envelopes.'],
+  ['Local CLI guide', `${docs}/m2/README.md`, 'Local history, agent runs, and selective undo guide.'],
+  ['Git colocation guide', `${docs}/m3/README.md`, 'Using ord init beside .git with ord git sync and ord git mapping.'],
+  ['Core format specification (DRAFT)', `${docs}/format-spec/README.md`, 'Unfrozen draft file format specification.'],
+  ['Interactive browser walkthrough', `${origin}${walkthrough}`, 'Zero-install client-side walkthrough built from docs/prototypes/.'],
+  ['GitHub repository', repo, 'Source code, releases, ord-tui sidecar, and editors/vscode extension.']
+];
 const layout = read('layout.html');
 const tokensCss = read('../docs/prototypes/tokens.css');
 const controlStatesCss = read('../docs/prototypes/control-states.css');
 const siteCss = read('site.css');
 const siteCssInlined = siteCss.replace(/@import\s+["']\.\/control-states\.css["'];\s*/g, '');
 const inlineStyles = `<style>${minifyCss(`${tokensCss}\n${controlStatesCss}\n${siteCssInlined}`)}</style>`;
-const INLINE_STYLE_MARKER = '\0__INLINE_STYLES__\0';
-const inlineStyleBuf = Buffer.from(inlineStyles, 'utf8');
 const cliFixturesRaw = read('cli-fixtures.json');
 const cliFixtures = JSON.parse(cliFixturesRaw);
 const initFixture = cliFixtures.init;
@@ -89,13 +103,10 @@ const escapeHtmlText = text =>
   String(text).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 const tryInitOk = initFixture.json?.ok ? 'ok: true' : 'ok: false';
 const tryInitJson = JSON.stringify(initFixture.json, null, 2);
-const textChunks = [];
-const textManifest = {};
-const binaryBlobs = {};
-const binaryManifest = {};
+const manifest = {};
+const publicFiles = new Map();
 const assetUrls = new Map();
 const workbenchAssetUrls = new Map();
-let textOffset = 0;
 
 function escapeHtmlAttr(value) {
   return String(value)
@@ -396,24 +407,16 @@ function fingerprintPath(path, hash) {
 
 function addText(path, type, content, immutable = false) {
   const mime = `${type}; charset=utf-8`;
-  const processed = type === 'text/css' ? minifyCss(content) : content;
-  const markerIdx = typeof processed === 'string' ? processed.indexOf(INLINE_STYLE_MARKER) : -1;
-  if (markerIdx !== -1) {
-    const beforeBuf = Buffer.from(processed.slice(0, markerIdx), 'utf8');
-    const afterBuf = Buffer.from(processed.slice(markerIdx + INLINE_STYLE_MARKER.length), 'utf8');
-    const fullBuf = Buffer.concat([beforeBuf, inlineStyleBuf, afterBuf]);
-    const hash = hashBuffer(fullBuf);
-    const offset = textOffset;
-    textChunks.push(beforeBuf, afterBuf);
-    textOffset += beforeBuf.byteLength + afterBuf.byteLength;
-    textManifest[path] = [mime, offset, fullBuf.byteLength, hash, immutable ? 1 : 0, beforeBuf.byteLength];
-    return { mime, hash, length: fullBuf.byteLength };
-  }
+  const processed =
+    type === 'text/css'
+      ? minifyCss(content)
+      : type === 'text/html'
+        ? minifyHtml(content)
+        : content;
   const buf = Buffer.from(processed, 'utf8');
   const hash = hashBuffer(buf);
-  textManifest[path] = [mime, textOffset, buf.byteLength, hash, immutable ? 1 : 0];
-  textChunks.push(buf);
-  textOffset += buf.byteLength;
+  manifest[path] = [mime, buf.byteLength, hash, immutable ? 1 : 0];
+  publicFiles.set(path, buf);
   return { mime, hash, length: buf.byteLength };
 }
 
@@ -422,24 +425,22 @@ function addStaticText(path, type, content, urlMap) {
   const processed = type === 'text/css' ? minifyCss(content) : content;
   const buf = Buffer.from(processed, 'utf8');
   const hash = hashBuffer(buf);
-  const offset = textOffset;
-  textChunks.push(buf);
-  textOffset += buf.byteLength;
   const fingerprinted = fingerprintPath(path, hash);
-  textManifest[fingerprinted] = [mime, offset, buf.byteLength, hash, 1];
-  textManifest[path] = [mime, offset, buf.byteLength, hash, 0];
+  manifest[fingerprinted] = [mime, buf.byteLength, hash, 1];
+  manifest[path] = [mime, buf.byteLength, hash, 0];
+  publicFiles.set(fingerprinted, buf);
+  publicFiles.set(path, buf);
   urlMap.set(path, fingerprinted);
   return fingerprinted;
 }
 
 function addStaticBinary(path, type, content, urlMap) {
   const hash = hashBuffer(content);
-  if (!Object.hasOwn(binaryBlobs, hash)) {
-    binaryBlobs[hash] = content.toString('base64');
-  }
   const fingerprinted = fingerprintPath(path, hash);
-  binaryManifest[fingerprinted] = [type, hash, content.byteLength, 1];
-  binaryManifest[path] = [type, hash, content.byteLength, 0];
+  manifest[fingerprinted] = [type, content.byteLength, hash, 1];
+  manifest[path] = [type, content.byteLength, hash, 0];
+  publicFiles.set(fingerprinted, content);
+  publicFiles.set(path, content);
   urlMap.set(path, fingerprinted);
   return fingerprinted;
 }
@@ -447,16 +448,13 @@ function addStaticBinary(path, type, content, urlMap) {
 addStaticText('/assets/tokens.css', 'text/css', tokensCss, assetUrls);
 addStaticText('/assets/control-states.css', 'text/css', controlStatesCss, assetUrls);
 addStaticText('/assets/site.css', 'text/css', siteCss, assetUrls);
-const inlineStyleSlice = [textOffset, inlineStyleBuf.byteLength];
-textChunks.push(inlineStyleBuf);
-textOffset += inlineStyleBuf.byteLength;
 const siteJsSource = read('site.js');
 const fixturePlaceholder = '/*__CLI_FIXTURES__*/ {}';
 if (!siteJsSource.includes(fixturePlaceholder)) {
   throw new Error('site/site.js missing /*__CLI_FIXTURES__*/ {} placeholder');
 }
 const siteJsBundled = siteJsSource.replace(fixturePlaceholder, JSON.stringify(cliFixtures));
-addStaticText('/assets/site.js', 'text/javascript', siteJsBundled, assetUrls);
+addStaticText('/assets/site.js', 'text/javascript', minifyJs(siteJsBundled, 'site.js'), assetUrls);
 addStaticText('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-icon.svg'), assetUrls);
 addStaticBinary('/assets/social.jpg', 'image/jpeg', readFileSync(file('social.jpg')), assetUrls);
 
@@ -466,6 +464,210 @@ function rewriteAssetRefs(html) {
     out = out.replaceAll(unhashed, fingerprinted);
   }
   return out;
+}
+function formatUtcDate(ms) {
+  return new Date(ms).toISOString().slice(0, 10);
+}
+function lastModDate(relPaths) {
+  const existing = relPaths.filter(rel => existsSync(new URL(rel, `file://${repoRoot}`)));
+  const candidates = existing.length > 0 ? existing : relPaths;
+  try {
+    const raw = execFileSync(
+      'git',
+      ['log', '-1', '--format=%ct', '--', ...candidates],
+      { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
+    ).trim();
+    if (/^\d+$/.test(raw)) {
+      return formatUtcDate(Number(raw) * 1000);
+    }
+  } catch {
+    // Fall through to SOURCE_DATE_EPOCH or source file mtime when Git history is unavailable.
+  }
+  const sourceDateEpoch = process.env.SOURCE_DATE_EPOCH?.trim();
+  if (sourceDateEpoch && /^\d+$/.test(sourceDateEpoch)) {
+    return formatUtcDate(Number(sourceDateEpoch) * 1000);
+  }
+  let latestMs = 0;
+  for (const rel of existing) {
+    const mtimeMs = statSync(new URL(rel, `file://${repoRoot}`)).mtimeMs;
+    if (mtimeMs > latestMs) latestMs = mtimeMs;
+  }
+  return formatUtcDate(latestMs || Date.now());
+}
+const htmlEntities = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  nbsp: ' ',
+  middot: '·',
+  mdash: '—',
+  ndash: '–',
+  rsquo: '’',
+  lsquo: '‘',
+  rdquo: '”',
+  ldquo: '“',
+  rarr: '→'
+};
+function decodeEntities(text) {
+  return text.replace(/&(?:#(\d+)|#x([0-9a-fA-F]+)|([a-zA-Z]+));/g, (match, dec, hex, named) => {
+    if (dec) return String.fromCodePoint(Number(dec));
+    if (hex) return String.fromCodePoint(Number.parseInt(hex, 16));
+    return Object.hasOwn(htmlEntities, named) ? htmlEntities[named] : match;
+  });
+}
+function resolveUrl(href) {
+  if (href.startsWith('/')) return `${origin}${href}`;
+  return href;
+}
+function htmlToMarkdown(html) {
+  const codeBlocks = [];
+  let text = html
+    .replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, '')
+    .replace(/<button\b[^>]*class="[^"]*\bcopy\b[^"]*"[^>]*>[\s\S]*?<\/button>/gi, '')
+    .replace(/<span\b[^>]*aria-hidden="true"[^>]*>[\s\S]*?<\/span>/gi, '')
+    .replace(/<pre\b[^>]*>\s*<code\b[^>]*>([\s\S]*?)<\/code>\s*<\/pre>/gi, (_, code) => {
+      const idx = codeBlocks.push(decodeEntities(code).replace(/\r\n/g, '\n').trimEnd()) - 1;
+      return `\n\n@@CODEBLOCK_${idx}@@\n\n`;
+    });
+
+  // Convert HTML tables to Markdown tables.
+  text = text.replace(/<table\b[^>]*>([\s\S]*?)<\/table>/gi, (_, tableHtml) => {
+    const captionMatch = tableHtml.match(/<caption\b[^>]*>([\s\S]*?)<\/caption>/i);
+    const rows = [];
+    for (const rowMatch of tableHtml.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)) {
+      const cells = [];
+      for (const cellMatch of rowMatch[1].matchAll(/<(?:th|td)\b[^>]*>([\s\S]*?)<\/(?:th|td)>/gi)) {
+        cells.push(inlineHtmlToMarkdown(cellMatch[1]).replace(/\|/g, '\\|'));
+      }
+      if (cells.length > 0) rows.push(cells);
+    }
+    const out = [];
+    if (captionMatch) {
+      const caption = inlineHtmlToMarkdown(captionMatch[1]);
+      if (caption) out.push(`**${caption}**`, '');
+    }
+    if (rows.length > 0) {
+      out.push(`| ${rows[0].join(' | ')} |`);
+      out.push(`| ${rows[0].map(() => '---').join(' | ')} |`);
+      for (const row of rows.slice(1)) {
+        out.push(`| ${row.join(' | ')} |`);
+      }
+    }
+    return `\n\n${out.join('\n')}\n\n`;
+  });
+
+  // Convert definition list pairs (<dt>/<dd>) to Markdown bullets.
+  text = text.replace(
+    /<dt\b[^>]*>([\s\S]*?)<\/dt>\s*<dd\b[^>]*>([\s\S]*?)<\/dd>/gi,
+    (_, dt, dd) => `\n- **${inlineHtmlToMarkdown(dt)}**: ${inlineHtmlToMarkdown(dd)}\n`
+  );
+
+  // Convert headings (shifted by 2 levels inside each page section).
+  text = text.replace(/<h([1-4])\b[^>]*>([\s\S]*?)<\/h\1>/gi, (_, level, inner) => {
+    const hashes = '#'.repeat(Math.min(6, Number(level) + 2));
+    return `\n\n${hashes} ${inlineHtmlToMarkdown(inner)}\n\n`;
+  });
+
+  // Convert list items.
+  text = text.replace(/<li\b[^>]*>([\s\S]*?)<\/li>/gi, (_, inner) => {
+    const item = inlineHtmlToMarkdown(inner);
+    return item ? `\n- ${item}` : '';
+  });
+
+  // Convert paragraphs and figure captions.
+  text = text.replace(/<(?:p|figcaption)\b[^>]*>([\s\S]*?)<\/(?:p|figcaption)>/gi, (_, inner) => {
+    const body = inlineHtmlToMarkdown(inner);
+    return body ? `\n\n${body}\n\n` : '';
+  });
+
+  // Convert remaining inline elements and strip residual block tags.
+  text = text
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:div|section|article|aside|figure|ul|ol|dl|noscript|button)>/gi, '\n')
+    .replace(/<a\b[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi, (_, href, label) => {
+      const cleanLabel = inlineHtmlToMarkdown(label);
+      return cleanLabel ? `[${cleanLabel}](${resolveUrl(href)})` : resolveUrl(href);
+    })
+    .replace(/<code\b[^>]*>([\s\S]*?)<\/code>/gi, (_, code) => `\`${decodeEntities(code).trim()}\``)
+    .replace(/<(?:strong|b)\b[^>]*>([\s\S]*?)<\/(?:strong|b)>/gi, (_, inner) => `**${inlineHtmlToMarkdown(inner)}**`)
+    .replace(/<em\b[^>]*>([\s\S]*?)<\/em>/gi, (_, inner) => `*${inlineHtmlToMarkdown(inner)}*`)
+    .replace(/<[^>]+>/g, ' ');
+
+  text = decodeEntities(text)
+    .split('\n')
+    .map(line => line.replace(/[ \t]+/g, ' ').trim())
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  return text.replace(/@@CODEBLOCK_(\d+)@@/g, (_, idx) => `\`\`\`\n${codeBlocks[Number(idx)]}\n\`\`\``);
+}
+function inlineHtmlToMarkdown(html) {
+  return decodeEntities(
+    html
+      .replace(/<a\b[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi, (_, href, label) => {
+        const cleanLabel = inlineHtmlToMarkdown(label);
+        return cleanLabel ? `[${cleanLabel}](${resolveUrl(href)})` : resolveUrl(href);
+      })
+      .replace(/<code\b[^>]*>([\s\S]*?)<\/code>/gi, (_, code) => `\`${decodeEntities(code).trim()}\``)
+      .replace(/<(?:strong|b)\b[^>]*>([\s\S]*?)<\/(?:strong|b)>/gi, (_, inner) => `**${inlineHtmlToMarkdown(inner)}**`)
+      .replace(/<em\b[^>]*>([\s\S]*?)<\/em>/gi, (_, inner) => `*${inlineHtmlToMarkdown(inner)}*`)
+      .replace(/<[^>]+>/g, ' ')
+  ).replace(/\s+/g, ' ').trim();
+}
+function buildLlmsTxt() {
+  const pageLinks = [
+    ...pages.map(([path, , title, description]) => `- [${title}](${origin}${path}): ${description}`),
+    `- [Ordinality Workbench](${origin}/workbench/): Interactive 12-view browser workbench running on local static fixtures modeled on ord CLI output.`
+  ];
+  const resourceLinks = [
+    ...repoDocEntries.map(([title, url, description]) => `- [${title}](${resolveUrl(url)}): ${description}`),
+    `- [Full site content](${origin}/llms-full.txt): Complete plain-text Markdown rendering of all public pages on ordinality.dev.`
+  ];
+  return [
+    '# Ordinality',
+    '',
+    `> ${pages[0][3]}`,
+    '',
+    '## Pages',
+    '',
+    ...pageLinks,
+    '',
+    '## Documentation & Resources',
+    '',
+    ...resourceLinks,
+    ''
+  ].join('\n');
+}
+function buildLlmsFullTxt(renderedPages) {
+  const sections = renderedPages.map(({ path, title, description, html }) => {
+    const mainMatch = html.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i);
+    const mainMarkdown = htmlToMarkdown(mainMatch ? mainMatch[1] : '');
+    return [
+      `## ${title}`,
+      '',
+      `URL: ${origin}${path}`,
+      '',
+      description,
+      '',
+      mainMarkdown
+    ].join('\n');
+  });
+  return [
+    '# Ordinality',
+    '',
+    `> ${pages[0][3]}`,
+    '',
+    `Site: ${origin}/`,
+    `Repository: ${repo}`,
+    `Documentation: ${docs}/index.md`,
+    `Walkthrough: ${resolveUrl(walkthrough)}`,
+    '',
+    sections.join('\n\n---\n\n'),
+    ''
+  ].join('\n');
 }
 function renderPage(path, id, title, description, ogType = '', ogImageAlt = '', interactive = false) {
   const nav = navItems.map(([href, label]) =>
@@ -519,15 +721,18 @@ function renderPage(path, id, title, description, ogType = '', ogImageAlt = '', 
     docs,
     walkthrough,
     seoHead,
-    styles: INLINE_STYLE_MARKER,
+    styles: inlineStyles,
     scripts,
     jsonld,
     main: mainHtml
   };
   return rewriteAssetRefs(layout.replace(/\{\{(\w+)\}\}/g, (_, key) => parts[key]));
 }
+const renderedPages = [];
 for (const [path, id, title, description, ogType, ogImageAlt, interactive] of pages) {
-  addText(path, 'text/html', renderPage(path, id, title, description, ogType, ogImageAlt, interactive));
+  const html = renderPage(path, id, title, description, ogType, ogImageAlt, interactive);
+  addText(path, 'text/html', html);
+  renderedPages.push({ path, id, title, description, html });
 }
 addText('/404.html', 'text/html', renderPage(
   '/404.html',
@@ -536,10 +741,8 @@ addText('/404.html', 'text/html', renderPage(
   'The requested page could not be found on ordinality.dev.'
 ));
 addText('/robots.txt', 'text/plain', `User-agent: *\nAllow: /\nSitemap: ${origin}/sitemap.xml\n`);
-addText('/sitemap.xml', 'application/xml', `<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-${[...pages.map(([path]) => path), '/workbench/'].map(path => `  <url><loc>${origin}${path}</loc></url>`).join('\n')}
-</urlset>`);
+addText('/llms.txt', 'text/plain', buildLlmsTxt());
+addText('/llms-full.txt', 'text/plain', buildLlmsFullTxt(renderedPages));
 
 // Bundle runtime /workbench/ core CSS, deferred core JS, and lazy view/fixture chunks
 // with content-hashed immutable URLs. Legacy standalone prototype HTML files
@@ -551,15 +754,25 @@ const readProto = name => readFileSync(new URL(name, protoDir), 'utf8');
 const workbenchCoreCssFiles = [
   'tokens.css',
   'styles.css',
-  'workbench-views.css',
   'workbench-layout.css',
-  'walkthrough-chrome.css',
-  'pr-workbench.css',
   'workbench-controls.css',
   'workbench-extensions.css',
-  'workbench-agent-rehearsal.css',
+  'cli-drawer-autocomplete.css',
   'interactive-readouts.css'
 ];
+
+const workbenchLazyCssChunks = {
+  'pr-workbench': ['pr-workbench.css'],
+  'workbench-views': [
+    'view-conflict-resolver.css',
+    'view-bridge-proofs.css',
+    'view-offline-proofs.css',
+    'view-more-secondary.css',
+    'workbench-views.css'
+  ],
+  'workbench-agent-rehearsal': ['workbench-agent-rehearsal.css'],
+  'walkthrough-chrome': ['walkthrough-chrome.css']
+};
 
 const workbenchCoreJsFiles = [
   'cli-envelope.js',
@@ -568,9 +781,9 @@ const workbenchCoreJsFiles = [
   'focus-manager.js',
   'aria-state.js',
   'keyboard-widgets.js',
+  'command-router-help.js',
   'command-router.js',
   'home-fixtures.js',
-  'hunk-patch-engine.js',
   'hunk-selection.js',
   'workbench-branches-history.js',
   'workbench-controls.js',
@@ -579,13 +792,42 @@ const workbenchCoreJsFiles = [
   'repo-fixtures.js',
   'shell-bus.js',
   'shell-state-cache.js',
-  'resolver-receipt.js',
-  'action-log-controls.js',
-  'app.js',
-  'workbench-extensions.js'
+  'app-view-adapters.js',
+  'app.js'
 ];
 
 const workbenchLazyChunks = {
+  'hunk-patch-engine': [
+    'hunk-patch-engine.js'
+  ],
+  'proof-eval': [
+    'fixtures-offline-proofs.js',
+    'view-offline-proofs-eval.js'
+  ],
+  'view-conflict-resolver': [
+    'fixtures-conflict-resolver.js',
+    'resolver-receipt.js',
+    'view-conflict-resolver.js'
+  ],
+  'view-git-bridge': [
+    'fixtures-git-bridge.js',
+    'view-git-bridge.js'
+  ],
+  'view-offline-proofs': [
+    'view-offline-proofs.js'
+  ],
+  'view-action-log': [
+    'fixtures-action-log.js',
+    'action-log-controls.js',
+    'view-action-log.js'
+  ],
+  'view-rehearsal-matrix': [
+    'fixtures-rehearsal.js',
+    'view-rehearsal-matrix.js'
+  ],
+  'workbench-extensions': [
+    'workbench-extensions.js'
+  ],
   'pr-workbench': [
     'pr-fixtures.js',
     'pr-workbench-comments.js',
@@ -593,14 +835,19 @@ const workbenchLazyChunks = {
     'pr-workbench.js'
   ],
   'view-agent-ops': [
+    'fixtures-agent-ops.js',
     'view-agent-controls.js',
+    'view-agent-cli.js',
     'view-agent-ops.js'
   ],
   'view-trust-hosted': [
+    'fixtures-trust-hosted.js',
     'view-trust-hosted-controls.js',
+    'view-trust-hosted-cli.js',
     'view-trust-hosted.js'
   ],
   'cli-drawer': [
+    'cli-drawer-autocomplete.js',
     'cli-drawer.js'
   ],
   'workbench-controls-cmds': [
@@ -614,9 +861,73 @@ const workbenchLazyChunks = {
     'repo-fixtures-core-sdk.js'
   ]
 };
+
+function prerenderInitialWorkingCopy() {
+  const sandbox = { window: null };
+  sandbox.window = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(readProto('cli-envelope.js'), sandbox, { filename: 'cli-envelope.js' });
+  vm.runInContext(readProto('home-fixtures.js'), sandbox, { filename: 'home-fixtures.js' });
+  const fixtures = sandbox.HOME_WORKBENCH_FIXTURES;
+  const repoId = fixtures.defaultRepoId || 'my-team/app-repo@main';
+  const repoData = fixtures.repoWorkspaces[repoId];
+  const revIdx = typeof repoData.defaultRevisionIndex === 'number' ? repoData.defaultRevisionIndex : fixtures.defaultRevisionIndex;
+  const rev = repoData.revisions[revIdx];
+  const fileOrder = repoData.fileOrder || fixtures.fileOrder;
+  const selectedFile = rev.defaultFile || fileOrder[0];
+  const entry = rev.files[selectedFile];
+  const hunksHtml = (entry.hunks || [])
+    .map((hunk, idx) => {
+      const statusBadgeId = idx === 0 ? ' id="hunk-status-badge"' : '';
+      const revertBtnId = idx === 0 ? ' id="btn-revert-hunk"' : '';
+      const linesWrapId = idx === 0 ? ' id="wc-diff-lines"' : '';
+      const selectCtrl =
+        hunk.status === 'modified'
+          ? `<label class="hunk-select-label"><input type="checkbox" class="hunk-select-checkbox" data-hunk-id="${escapeHtmlAttr(hunk.id)}" checked aria-label="Select hunk ${escapeHtmlAttr(hunk.header)} for patch operation">Select</label>`
+          : '';
+      const linesHtml = (hunk.lines || [])
+        .map(line => {
+          const oldCls = line.type === 'del' ? 'line-num is-del' : 'line-num';
+          const newCls = line.type === 'add' ? 'line-num is-add' : 'line-num';
+          const oldTxt = line.oldLine !== null ? String(line.oldLine) : '';
+          const newTxt = line.newLine !== null ? String(line.newLine) : '';
+          return `<div class="diff-line diff-line-${escapeHtmlAttr(line.type)}"><span class="${oldCls}">${oldTxt}</span><span class="${newCls}">${newTxt}</span><span class="line-code">${escapeHtmlText(line.text)}</span></div>`;
+        })
+        .join('');
+      return (
+        `<div class="hunk-block" data-hunk-id="${escapeHtmlAttr(hunk.id)}">` +
+        `<div class="hunk-header">` +
+        `<div class="hunk-header-left"><span class="hunk-range">${escapeHtmlText(hunk.header)}</span>` +
+        `<span class="hunk-status-pill is-${escapeHtmlAttr(hunk.status)}" data-hunk-status="${escapeHtmlAttr(hunk.status)}"${statusBadgeId}>${escapeHtmlText(hunk.status.toUpperCase())}</span></div>` +
+        `<div class="hunk-actions">${selectCtrl}<button type="button" class="btn-hunk btn-hunk-revert"${revertBtnId} data-hunk-action="revert">${hunk.status === 'reverted' ? 'Restore Hunk' : 'Revert Hunk'}</button></div>` +
+        `</div>` +
+        `<div class="diff-lines${hunk.status === 'reverted' ? ' is-reverted' : ''}"${linesWrapId}>${linesHtml}</div>` +
+        `</div>`
+      );
+    })
+    .join('');
+  const repoMeta = (fixtures.repositories || []).find(r => r.id === repoId) || {};
+  const changes = [];
+  const conflicts = [];
+  fileOrder.forEach(p => {
+    const f = rev.files[p];
+    if (!f) return;
+    if (f.status === 'M') changes.push({ path: p, kind: 'modified' });
+    else if (f.status === 'C') conflicts.push({ path: p, kind: 'content' });
+  });
+  const statusOutput = sandbox.OrdCliEnvelope.buildStatus({
+    working_copy: rev.changeId,
+    parent: (rev.parents && rev.parents[0]) || null,
+    branch: repoMeta.branch || repoData.branch || 'main',
+    changes,
+    conflicts
+  });
+  return { revId: rev.id, filePath: selectedFile, diffHtml: hunksHtml, statusOutput };
+}
+
 if (existsSync(new URL('index.html', protoDir))) {
   const coreCssRaw = workbenchCoreCssFiles
-    .map(name => readProto(name).replaceAll('@import "./tokens.css";', ''))
+    .map(name => readProto(name).replaceAll('@import "./tokens.css";', '').replaceAll('@import "./control-states.css";', ''))
     .join('\n');
   const coreCssUrl = addStaticText(
     '/workbench/workbench-core.css',
@@ -624,6 +935,19 @@ if (existsSync(new URL('index.html', protoDir))) {
     coreCssRaw,
     workbenchAssetUrls
   );
+
+  const styleUrlMap = {};
+  for (const [styleName, files] of Object.entries(workbenchLazyCssChunks)) {
+    const styleRaw = files
+      .map(name => readProto(name).replaceAll('@import "./tokens.css";', '').replaceAll('@import "./control-states.css";', ''))
+      .join('\n');
+    styleUrlMap[styleName] = addStaticText(
+      `/workbench/chunks/${styleName}.css`,
+      'text/css',
+      styleRaw,
+      workbenchAssetUrls
+    );
+  }
 
   const chunkUrlMap = {};
   for (const [chunkName, files] of Object.entries(workbenchLazyChunks)) {
@@ -636,7 +960,7 @@ if (existsSync(new URL('index.html', protoDir))) {
     );
   }
 
-  const chunkLoaderSnippet = `(function(global){'use strict';var CHUNKS=${JSON.stringify(chunkUrlMap)};var inflight=Object.create(null);var loaded=Object.create(null);function loadChunk(name){if(loaded[name])return Promise.resolve();if(inflight[name])return inflight[name];var url=CHUNKS[name];if(!url)return Promise.resolve();inflight[name]=new Promise(function(resolve,reject){var s=document.createElement('script');s.src=url;s.async=true;s.onload=function(){loaded[name]=true;resolve();};s.onerror=function(){delete inflight[name];reject(new Error('Failed to load workbench chunk: '+name));};document.head.appendChild(s);});return inflight[name];}global.OrdWorkbenchLoader={chunks:CHUNKS,loadChunk:loadChunk,isLoaded:function(name){return Boolean(loaded[name]);}};})(window);\n`;
+  const chunkLoaderSnippet = `(function(global){'use strict';var CHUNKS=${JSON.stringify(chunkUrlMap)};var STYLES=${JSON.stringify(styleUrlMap)};var inflight=Object.create(null);var loaded=Object.create(null);var styleInflight=Object.create(null);var styleLoaded=Object.create(null);function loadChunk(name){if(loaded[name])return Promise.resolve();if(inflight[name])return inflight[name];var url=CHUNKS[name];if(!url)return Promise.resolve();inflight[name]=new Promise(function(resolve,reject){var s=document.createElement('script');s.src=url;s.async=true;s.onload=function(){loaded[name]=true;resolve();};s.onerror=function(){delete inflight[name];reject(new Error('Failed to load workbench chunk: '+name));};document.head.appendChild(s);});return inflight[name];}function loadStyle(name){if(styleLoaded[name])return Promise.resolve();if(styleInflight[name])return styleInflight[name];var url=STYLES[name];if(!url)return Promise.resolve();styleInflight[name]=new Promise(function(resolve,reject){var l=document.createElement('link');l.rel='stylesheet';l.href=url;l.onload=function(){styleLoaded[name]=true;resolve();};l.onerror=function(){delete styleInflight[name];reject(new Error('Failed to load workbench style: '+name));};document.head.appendChild(l);});return styleInflight[name];}global.OrdWorkbenchLoader={chunks:CHUNKS,styles:STYLES,loadChunk:loadChunk,loadStyle:loadStyle,isLoaded:function(name){return Boolean(loaded[name]);},isStyleLoaded:function(name){return Boolean(styleLoaded[name]);}};})(window);\n`;
 
   const coreJsRaw =
     chunkLoaderSnippet + workbenchCoreJsFiles.map(name => `${readProto(name)}\n;`).join('\n');
@@ -648,6 +972,7 @@ if (existsSync(new URL('index.html', protoDir))) {
   );
 
   const rawIndexHtml = readProto('index.html');
+  const ssrInit = prerenderInitialWorkingCopy();
   const stylesheetRe = /\s*<link\s+rel="stylesheet"\s+href="\.\/[^"]+\.css"\s*>/g;
   const scriptRe = /\s*<script\s+src="\.\/[^"]+\.js"><\/script>/g;
   let coreCssInserted = false;
@@ -678,22 +1003,38 @@ if (existsSync(new URL('index.html', protoDir))) {
     '  <meta name="twitter:image:alt" content="Ordinality. Order matters. Verifiable version control for humans and coding agents.">'
   ].join('\n');
 
-  const bundledHtml = rewriteAssetRefs(
-    rawIndexHtml
-      .replace(/<title>[^<]*<\/title>/, workbenchHead)
-      .replace('</head>', `${buildWorkbenchJsonLd()}</head>`)
-      .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
-      .replaceAll('href="TryIt.html"', 'href="/try/"')
-      .replace(stylesheetRe, () => {
-        if (coreCssInserted) return '';
-        coreCssInserted = true;
-        return `\n  <link rel="stylesheet" href="${coreCssUrl}">`;
-      })
-      .replace(scriptRe, () => {
-        if (coreJsInserted) return '';
-        coreJsInserted = true;
-        return `\n  <script src="${coreJsUrl}" defer></script>`;
-      })
+  const diffContainerTarget = '<div class="unified-diff-view wb-2d-scroll" data-purpose="unified-diff-view" id="diff-container" tabindex="0" role="region" aria-label="File diff code"></div>';
+  const diffContainerPrerendered = `<div class="unified-diff-view wb-2d-scroll" data-purpose="unified-diff-view" id="diff-container" data-ssr-rev="${escapeHtmlAttr(ssrInit.revId)}" data-ssr-file="${escapeHtmlAttr(ssrInit.filePath)}" tabindex="0" role="region" aria-label="File diff for ${escapeHtmlAttr(ssrInit.filePath)} at ${escapeHtmlAttr(ssrInit.revId)}">${ssrInit.diffHtml}</div>`;
+  const cmdPreTarget = '<pre class="command-output-pre" id="command-output-pre" tabindex="0" role="region" aria-label="Command output"></pre>';
+  const cmdPrePrerendered = `<pre class="command-output-pre" id="command-output-pre" tabindex="0" role="region" aria-label="Command output">${escapeHtmlText(ssrInit.statusOutput)}</pre>`;
+  if (!rawIndexHtml.includes(diffContainerTarget) || !rawIndexHtml.includes(cmdPreTarget)) {
+    throw new Error('Failed to locate #diff-container or #command-output-pre in docs/prototypes/index.html for pre-rendering');
+  }
+
+  const bundledHtml = minifyHtml(
+    rewriteAssetRefs(
+      rawIndexHtml
+        .replace(/<title>[^<]*<\/title>/, workbenchHead)
+        .replace('</head>', `${buildWorkbenchJsonLd()}</head>`)
+        .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
+        .replaceAll('href="TryIt.html"', 'href="/try/"')
+        .replace(
+          '<a href="/how-it-works/">How It Works</a>\n            <a href="/try/">Try It</a>',
+          '<a href="/">Home</a>\n            <a href="/how-it-works/">How It Works</a>\n            <a href="/try/">Try It</a>\n            <a href="/docs/">Docs</a>\n            <a href="/status/">Status</a>'
+        )
+        .replace(diffContainerTarget, () => diffContainerPrerendered)
+        .replace(cmdPreTarget, () => cmdPrePrerendered)
+        .replace(stylesheetRe, () => {
+          if (coreCssInserted) return '';
+          coreCssInserted = true;
+          return `\n  <link rel="stylesheet" href="${coreCssUrl}">`;
+        })
+        .replace(scriptRe, () => {
+          if (coreJsInserted) return '';
+          coreJsInserted = true;
+          return `\n  <script src="${coreJsUrl}" defer></script>`;
+        })
+    )
   );
 
   if (!coreCssInserted || !coreJsInserted) {
@@ -705,18 +1046,35 @@ if (existsSync(new URL('index.html', protoDir))) {
   addText('/workbench/', 'text/html', bundledHtml);
 }
 
-const data = {
-  archive: gzipSync(Buffer.concat(textChunks), { level: 9 }).toString('base64'),
-  inlineStyle: inlineStyleSlice,
-  text: textManifest,
-  blobs: binaryBlobs,
-  binary: binaryManifest
-};
+const workbenchSourcePaths = [
+  'docs/prototypes/index.html',
+  ...workbenchCoreCssFiles.map(name => `docs/prototypes/${name}`),
+  ...Object.values(workbenchLazyCssChunks).flat().map(name => `docs/prototypes/${name}`),
+  ...workbenchCoreJsFiles.map(name => `docs/prototypes/${name}`),
+  ...Object.values(workbenchLazyChunks).flat().map(name => `docs/prototypes/${name}`)
+];
+const sitemapRoutes = [
+  ...pages.map(([path, id]) => [path, [`site/${id}.html`, 'site/layout.html']]),
+  ['/workbench/', workbenchSourcePaths]
+];
+addText('/sitemap.xml', 'application/xml', `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+${sitemapRoutes.map(([path, sources]) => `  <url><loc>${origin}${path}</loc><lastmod>${lastModDate(sources)}</lastmod></url>`).join('\n')}
+</urlset>`);
 
-// The live Worker serves an explicit asset map, not the workspace directory.
-mkdirSync(file('dist/'), { recursive: true });
+// The live Worker serves an explicit route manifest backed by Cloudflare Workers Static Assets.
+const distDir = fileURLToPath(file('dist/'));
+const publicDir = resolve(distDir, 'public');
+rmSync(publicDir, { recursive: true, force: true });
+mkdirSync(publicDir, { recursive: true });
+for (const [route, buf] of publicFiles) {
+  const outPath = resolve(publicDir, routeToPublicPath(route));
+  mkdirSync(dirname(outPath), { recursive: true });
+  writeFileSync(outPath, buf);
+}
+const handlerSource = minifyJs(read('handler.mjs'), 'handler.mjs', { isModule: true });
 writeFileSync(
   file('dist/worker.mjs'),
-  `${read('handler.mjs')}\nconst data=${JSON.stringify(data)};\nexport const routes=Object.fromEntries([...Object.entries(data.text),...Object.entries(data.binary)].map(([path,[type]])=>[path,type]));\nexport default createHandler(data);\n`
+  `${handlerSource}\nconst manifest=${JSON.stringify(manifest)};\nexport const routes=Object.fromEntries(Object.entries(manifest).map(([path,[type]])=>[path,type]));\nexport default createHandler(manifest);\n`
 );
-console.log('Packaged', [...Object.keys(textManifest), ...Object.keys(binaryManifest)].join(' '));
+console.log('Packaged', Object.keys(manifest).join(' '));

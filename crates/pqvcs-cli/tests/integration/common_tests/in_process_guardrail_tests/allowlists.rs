@@ -285,37 +285,14 @@ pub(super) const WORKFLOW_REPO_TEMPLATE_ALLOWLIST: &[(&str, &str)] = &[];
 
 /// Explicit allowlist of `cli_git_integration` module files permitted to
 /// construct process-local `RepoTemplate` instances.
-pub(super) const GIT_REPO_TEMPLATE_ALLOWLIST: &[(&str, &str)] = &[
-    (
-        "git_common.rs",
-        "unit tests exercising `RepoTemplate::sharing_keys` config-cache rebasing directly",
-    ),
-    (
-        "prop_git_clean.rs",
-        "per-shard ephemeral `RepoTemplate::new` for Git clean filter property tests",
-    ),
-];
+pub(super) const GIT_REPO_TEMPLATE_ALLOWLIST: &[(&str, &str)] = &[(
+    "git_common.rs",
+    "unit tests exercising `RepoTemplate::sharing_keys` config-cache rebasing directly",
+)];
 
 /// Explicit allowlist of `cli_verify_prop_integration` module files permitted
 /// to construct process-local `RepoTemplate` instances.
-pub(super) const VERIFY_PROP_REPO_TEMPLATE_ALLOWLIST: &[(&str, &str)] = &[
-    (
-        "prop_roundtrip.rs",
-        "per-shard ephemeral `RepoTemplate::new` paired with a per-shard generated device keypair",
-    ),
-    (
-        "prop_undo.rs",
-        "per-shard `RepoTemplate::sharing_keys` paired with a per-shard generated agent keypair",
-    ),
-    (
-        "prop_undo_run.rs",
-        "per-shard `RepoTemplate::sharing_keys` paired with a per-shard generated agent keypair",
-    ),
-    (
-        "prop_verify.rs",
-        "per-shard ephemeral `RepoTemplate::new` paired with per-shard generated default/strict device keypairs",
-    ),
-];
+pub(super) const VERIFY_PROP_REPO_TEMPLATE_ALLOWLIST: &[(&str, &str)] = &[];
 
 /// Explicit allowlist of `backend_integration` module files permitted to
 /// construct process-local `RepoTemplate` instances.

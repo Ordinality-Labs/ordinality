@@ -332,9 +332,9 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertIn("automation: ${{ steps.scope.outputs.automation }}", scope_body)
         self.assertIn("automation_modules: ${{ steps.scope.outputs.automation_modules }}", scope_body)
         self.assertIn("m8_lab: ${{ steps.scope.outputs.m8_lab }}", scope_body)
-        self.assertIn("fetch-depth: 1", scope_body)
-        self.assertIn("filter: blob:none", scope_body)
-        self.assertNotIn("fetch-depth: 0", scope_body)
+        for needle in ("fetch-depth: 0", "filter: blob:none", "sparse-checkout-cone-mode: false", "sparse-checkout: |", "scripts/", "Cargo.toml", "crates/*/Cargo.toml", "crates/*/src/lib.rs", ".github/workflows/check.yml"):
+            self.assertIn(needle, scope_body)
+        self.assertNotIn("fetch-depth: 1", scope_body)
         self.assertNotIn(
             "fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}",
             scope_body,
@@ -479,7 +479,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         upload_ord_step = upload_ord_match.group(1)
         self.assertIn("name: linux-ord-binary", upload_ord_step)
         self.assertIn("path: target/debug/ord", upload_ord_step)
-        self.assertNotIn("if:", upload_ord_step)
+        self.assertIn("if: needs.scope.outputs.linux_test_packages == 'workspace' || contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-cli,')", upload_ord_step)
 
         cli_smoke_body = self._extract_check_workflow_job_body(workflow_text, "linux_cli_smoke")
         cli_smoke_lines = {line.strip() for line in cli_smoke_body.splitlines()}
@@ -489,13 +489,15 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             "if: \"!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && ((needs.scope.outputs.linux_rust == 'true' && needs.linux_build.result == 'success') || (needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.cli_smoke == 'true'))\"",
             cli_smoke_lines,
         )
+        cli_smoke_standalone = (
+            "((needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.cli_smoke == 'true') || (needs.scope.outputs.linux_rust == 'true' && needs.scope.outputs.linux_test_packages != 'workspace' && !contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-cli,')))")
         self.assertIn(
             "      - name: Setup pinned Rust toolchain (standalone cli smoke)\n"
-            "        if: needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.cli_smoke == 'true' && steps.ord_cache.outputs.cache-hit != 'true'\n"
+            f"        if: {cli_smoke_standalone} && steps.ord_cache.outputs.cache-hit != 'true'\n"
             "        uses: ./actions/setup-rust-toolchain\n",
             cli_smoke_body,
         )
-        for job_name, scope_flag in (("linux_e5", "binary_replay"), ("linux_cli_smoke", "cli_smoke")):
+        for job_name, miss_prefix in (("linux_e5", "needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.binary_replay == 'true' && steps.ord_cache.outputs.cache-hit != 'true'"), ("linux_cli_smoke", f"{cli_smoke_standalone} && steps.ord_cache.outputs.cache-hit != 'true'")):
             with self.subTest(standalone_fallback_job=job_name):
                 job_body = self._extract_check_workflow_job_body(workflow_text, job_name)
                 env_header = job_body.split("    steps:\n", 1)[0]
@@ -505,8 +507,6 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
                     "CARGO_PROFILE_TEST_STRIP: symbols", "ORD_BUILD_COMMIT: ci-build",
                 ):
                     self.assertIn(env_line, env_header)
-                miss_prefix = (
-                    f"needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.{scope_flag} == 'true' && steps.ord_cache.outputs.cache-hit != 'true'")
                 for expected in (
                     f"      - name: Setup CI tools\n        if: {miss_prefix}\n        uses: ./actions/setup-ci-tools\n",
                     f"      - name: Restore target cache\n        id: target_cache\n        if: {miss_prefix} && runner.environment == 'github-hosted'\n",
@@ -521,7 +521,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
                 self.assertNotIn("- name: Save target cache", job_body)
         self.assertIn(
             "      - name: Build ord binary (standalone cli smoke)\n"
-            "        if: needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.cli_smoke == 'true' && steps.ord_cache.outputs.cache-hit != 'true'\n"
+            f"        if: {cli_smoke_standalone} && steps.ord_cache.outputs.cache-hit != 'true'\n"
             "        run: cargo build --locked -q -p pqvcs-cli --bin ord\n",
             cli_smoke_body,
         )
@@ -529,12 +529,12 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertNotIn("linux-nextest-archive", cli_smoke_body)
         self.assertIn(
             "      - name: Download Linux ord binary\n"
-            "        if: needs.scope.outputs.linux_rust == 'true'\n",
+            "        if: needs.scope.outputs.linux_rust == 'true' && (needs.scope.outputs.linux_test_packages == 'workspace' || contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-cli,'))\n",
             cli_smoke_body,
         )
         self.assertIn(
             "      - name: Verify downloaded ord binary\n"
-            "        if: needs.scope.outputs.linux_rust == 'true'\n",
+            "        if: needs.scope.outputs.linux_rust == 'true' && (needs.scope.outputs.linux_test_packages == 'workspace' || contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-cli,'))\n",
             cli_smoke_body,
         )
         self.assertIn("name: linux-ord-binary", cli_smoke_body)
@@ -624,9 +624,9 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
             if line.strip()
         }
         self.assertEqual(perm_lines, {"actions: read", "contents: read"})
-        self.assertIn("fetch-depth: 1", job_body)
-        self.assertIn("filter: blob:none", job_body)
-        self.assertNotIn("fetch-depth: 0", job_body)
+        for needle in ("fetch-depth: 0", "filter: blob:none", "sparse-checkout-cone-mode: false", "sparse-checkout: |", "scripts/", "Cargo.toml", "crates/*/Cargo.toml", "crates/*/src/lib.rs", ".github/workflows/check.yml"):
+            self.assertIn(needle, job_body)
+        self.assertNotIn("fetch-depth: 1", job_body)
 
         step_match = re.search(
             r"^      - name: Classify changed paths\n(.*?)(?=^      - |\Z)",
@@ -673,18 +673,14 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         )
         assert step_match is not None
         step_lines = [line.strip() for line in step_match.group(1).splitlines()]
-        self.assertIn(
-            "key: codeql-rust-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock', 'sidecars/sentry-telemetry/Cargo.lock') }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}",
-            step_lines,
-        )
-        self.assertIn(
-            "codeql-rust-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-",
-            step_lines,
-        )
-        self.assertNotIn(
-            "codeql-rust-target-${{ runner.os }}-${{ runner.arch }}-",
-            step_lines,
-        )
+        tc = "codeql-rust-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}"
+        lock = f"{tc}-${{{{ hashFiles('Cargo.lock', 'sidecars/sentry-telemetry/Cargo.lock') }}}}"
+        prune = f"{lock}-${{{{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}}}"
+        bucket = f"{prune}-${{{{ steps.cache_bucket.outputs.date }}}}"
+        self.assertIn(f"key: {bucket}-r${{{{ github.run_id }}}}-${{{{ github.run_attempt }}}}", step_lines)
+        for prefix in (f"{bucket}-", f"{prune}-", f"{lock}-", f"{tc}-"):
+            self.assertIn(prefix, step_lines)
+        self.assertNotIn("codeql-rust-target-${{ runner.os }}-${{ runner.arch }}-", step_lines)
 
     def test_codeql_config_excludes_non_production_ci_adapter_crates(self) -> None:
         config_lines = [
