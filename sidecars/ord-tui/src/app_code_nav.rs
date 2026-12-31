@@ -1,12 +1,238 @@
-//! Horizontal scrolling, wrap toggling, and hunk/conflict block jump helpers
-//! for code-centric panes (`Tab::Diff`, `Tab::Blame`, `Tab::Conflicts`).
+//! Horizontal scrolling, wrap toggling, hunk/conflict block jump helpers,
+//! and focus-aware in-pane search management for code and detail panes.
 
-use crate::app::{App, Tab};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+use crate::app::{App, PaneFocus, Tab};
+use crate::pane_search::{find_matches_in_lines, PaneSearchState, SearchMatch};
 
 /// Horizontal scroll column step for `h`/`l` and `Left`/`Right` in code views.
 const HSCROLL_STEP: u16 = 4;
 
 impl App {
+    /// Returns the in-pane search state for `tab`.
+    pub fn pane_search(&self, tab: Tab) -> &PaneSearchState {
+        &self.pane_searches[tab.index()]
+    }
+
+    /// Returns the in-pane search state for the currently active tab.
+    pub fn active_pane_search(&self) -> &PaneSearchState {
+        self.pane_search(self.active_tab)
+    }
+
+    /// Returns `true` when the active tab's inline search prompt is being edited.
+    pub fn pane_search_editing(&self) -> bool {
+        self.active_pane_search().editing
+    }
+
+    /// Returns `true` when the active tab has a non-empty in-pane search query.
+    pub fn has_active_pane_search(&self) -> bool {
+        self.active_pane_search().is_active()
+    }
+
+    /// Opens the inline in-pane search prompt for the active split tab without
+    /// changing `focused_pane`.
+    pub(crate) fn start_pane_search(&mut self) {
+        if !self.active_tab.is_split() {
+            return;
+        }
+        let tab = self.active_tab;
+        self.filter_editing = false;
+        self.pane_searches[tab.index()].editing = true;
+        if !self.pane_searches[tab.index()].query.is_empty() {
+            self.recompute_pane_search(tab, false);
+        }
+    }
+
+    /// Exits inline search editing across all tabs while preserving active queries.
+    pub(crate) fn stop_pane_search_editing(&mut self) {
+        for state in &mut self.pane_searches {
+            state.editing = false;
+        }
+    }
+
+    /// Clears the active in-pane search state for `tab`.
+    pub(crate) fn clear_pane_search(&mut self, tab: Tab) {
+        self.pane_searches[tab.index()].clear();
+    }
+
+    /// Handles keyboard input while the footer `SEARCH:` prompt is open.
+    pub(crate) fn handle_pane_search_key(&mut self, key: KeyEvent) {
+        let tab = self.active_tab;
+        match key.code {
+            KeyCode::Enter => {
+                self.pane_searches[tab.index()].editing = false;
+            }
+            KeyCode::Esc => {
+                self.pane_searches[tab.index()].clear();
+            }
+            KeyCode::Backspace => {
+                self.pane_searches[tab.index()].query.pop();
+                self.pane_searches[tab.index()].active_match = 0;
+                self.recompute_pane_search(tab, true);
+            }
+            KeyCode::Char(c)
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                self.pane_searches[tab.index()].query.push(c);
+                self.pane_searches[tab.index()].active_match = 0;
+                self.recompute_pane_search(tab, true);
+            }
+            _ => {}
+        }
+    }
+
+    /// Recomputes in-pane matches for `tab` from its current sanitized rendered
+    /// right-hand pane lines, optionally scrolling to the active match.
+    pub(crate) fn recompute_pane_search(&mut self, tab: Tab, scroll_to_match: bool) {
+        let query = self.pane_searches[tab.index()].query.clone();
+        if query.is_empty() {
+            let state = &mut self.pane_searches[tab.index()];
+            state.matches.clear();
+            state.active_match = 0;
+            return;
+        }
+        let lines = crate::ui::right_pane_lines_for_tab(self, tab);
+        let line_count = lines.len();
+        let matches = find_matches_in_lines(&lines, &query);
+        let state = &mut self.pane_searches[tab.index()];
+        state.line_count = line_count;
+        state.matches = matches;
+        if state.matches.is_empty() || state.active_match >= state.matches.len() {
+            state.active_match = 0;
+        }
+        let target = state.current_match();
+        if scroll_to_match && let Some(m) = target {
+            self.scroll_to_pane_match(tab, m, line_count, query.chars().count());
+        }
+    }
+
+    /// Resets match index to 0 and recomputes matches whenever the selected
+    /// file, revision, or right-pane content changes for `tab`.
+    pub(crate) fn refresh_pane_search_on_content_change(&mut self, tab: Tab) {
+        if self.pane_searches[tab.index()].query.is_empty() {
+            return;
+        }
+        self.pane_searches[tab.index()].active_match = 0;
+        self.recompute_pane_search(tab, false);
+    }
+
+    /// Steps forward to the next match (wrapping around) and scrolls it into view.
+    pub(crate) fn step_pane_search_next(&mut self) {
+        let tab = self.active_tab;
+        if self.pane_searches[tab.index()].query.is_empty() {
+            return;
+        }
+        let (target, line_count, query_chars) = {
+            let state = &mut self.pane_searches[tab.index()];
+            if state.matches.is_empty() {
+                return;
+            }
+            state.active_match = (state.active_match + 1) % state.matches.len();
+            (
+                state.current_match(),
+                state.line_count,
+                state.query.chars().count(),
+            )
+        };
+        if let Some(m) = target {
+            self.scroll_to_pane_match(tab, m, line_count, query_chars);
+        }
+    }
+
+    /// Steps backward to the previous match (wrapping around) and scrolls it into view.
+    pub(crate) fn step_pane_search_prev(&mut self) {
+        let tab = self.active_tab;
+        if self.pane_searches[tab.index()].query.is_empty() {
+            return;
+        }
+        let (target, line_count, query_chars) = {
+            let state = &mut self.pane_searches[tab.index()];
+            if state.matches.is_empty() {
+                return;
+            }
+            state.active_match = if state.active_match == 0 {
+                state.matches.len() - 1
+            } else {
+                state.active_match - 1
+            };
+            (
+                state.current_match(),
+                state.line_count,
+                state.query.chars().count(),
+            )
+        };
+        if let Some(m) = target {
+            self.scroll_to_pane_match(tab, m, line_count, query_chars);
+        }
+    }
+
+    fn right_pane_scroll_mut_for_tab(&mut self, tab: Tab) -> Option<&mut u16> {
+        match tab {
+            Tab::Status => Some(&mut self.status_scroll),
+            Tab::Log => Some(&mut self.log_scroll),
+            Tab::Diff => Some(&mut self.diff_scroll),
+            Tab::Blame => Some(&mut self.blame_scroll),
+            Tab::Conflicts => Some(&mut self.conflict_scroll),
+            Tab::Agents => Some(&mut self.agent_scroll),
+            Tab::ProofAndWaves => Some(&mut self.waves_scroll),
+            Tab::PullRequests => Some(&mut self.pr_scroll),
+            Tab::Workspaces => Some(&mut self.watch_scroll),
+            Tab::Oplog => Some(&mut self.oplog_scroll),
+            Tab::Evolog => None,
+        }
+    }
+
+    fn scroll_to_pane_match(
+        &mut self,
+        tab: Tab,
+        m: SearchMatch,
+        line_count: usize,
+        match_chars: usize,
+    ) {
+        let viewport = usize::from(self.viewport_height.get().max(1));
+        let max_scroll = line_count
+            .saturating_sub(viewport)
+            .min(usize::from(u16::MAX));
+        if let Some(scroll) = self.right_pane_scroll_mut_for_tab(tab) {
+            let cur = usize::from(*scroll);
+            if m.line < cur || m.line >= cur + viewport {
+                let target = m.line.saturating_sub(viewport / 4).min(max_scroll);
+                *scroll = target as u16;
+            }
+        }
+
+        if !self.wrap_code && matches!(tab, Tab::Diff | Tab::Blame) {
+            let pane_width = self
+                .mouse
+                .layout
+                .borrow()
+                .right_pane
+                .map_or(80usize, |r| usize::from(r.width.saturating_sub(2).max(1)));
+            let hscroll_slot = match tab {
+                Tab::Diff => &mut self.diff_hscroll,
+                Tab::Blame => &mut self.blame_hscroll,
+                _ => return,
+            };
+            let cur_h = usize::from(*hscroll_slot);
+            let match_end_col = m.col.saturating_add(match_chars.max(1));
+            if m.col < cur_h {
+                if match_end_col <= pane_width {
+                    *hscroll_slot = 0;
+                } else {
+                    *hscroll_slot = m.col.saturating_sub(4).min(usize::from(u16::MAX)) as u16;
+                }
+            } else if match_end_col > cur_h.saturating_add(pane_width) {
+                *hscroll_slot = m
+                    .col
+                    .saturating_sub(pane_width / 4)
+                    .min(usize::from(u16::MAX)) as u16;
+            }
+        }
+    }
+
     fn active_hscroll_mut(&mut self) -> Option<&mut u16> {
         match self.active_tab {
             Tab::Diff => Some(&mut self.diff_hscroll),
@@ -41,6 +267,7 @@ impl App {
 
     pub(crate) fn toggle_wrap_code(&mut self) {
         self.wrap_code = !self.wrap_code;
+        self.clear_cached_pane_scroll_bounds();
     }
 
     fn active_block_offsets(&self) -> Vec<u16> {
@@ -86,6 +313,37 @@ impl App {
         if self.active_tab == Tab::Conflicts {
             let cur = self.conflict_scroll;
             self.conflict_scroll = targets.iter().copied().rfind(|&t| t < cur).unwrap_or(first);
+        }
+    }
+
+    /// Returns whether the right pane of `tab` currently has focus.
+    pub(crate) fn is_right_pane_focused(&self) -> bool {
+        self.active_tab.is_split() && self.focused_pane == PaneFocus::Right
+    }
+
+    pub(crate) fn handle_filter_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Enter => {
+                self.filter_editing = false;
+            }
+            KeyCode::Esc => {
+                self.tab_filters[self.active_tab.index()].clear();
+                self.filter_editing = false;
+                self.on_filter_changed();
+            }
+            KeyCode::Backspace => {
+                self.tab_filters[self.active_tab.index()].pop();
+                self.on_filter_changed();
+            }
+            KeyCode::Char(c)
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                self.tab_filters[self.active_tab.index()].push(c);
+                self.on_filter_changed();
+            }
+            _ => {}
         }
     }
 }

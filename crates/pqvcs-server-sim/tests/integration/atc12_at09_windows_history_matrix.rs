@@ -14,11 +14,12 @@ use pqvcs_server_admission::real_process_recorder::{
     RealProcessCompletion, RealProcessRecorder, RealProcessWitness, WitnessBoundDimension,
 };
 use pqvcs_server_admission::windows_history_matrix::{
-    verify_windows_history_matrix, windows_matrix_fixture_digest, MatrixHostPlatform,
-    WindowsHistoryCaseEvidence, WindowsHistoryMatrixCase, WindowsHistoryMatrixErrorKind,
-    WindowsHistoryMatrixInput, WindowsMatrixAdapterFacts,
+    verify_windows_history_matrix, windows_matrix_fixture_digest, WindowsHistoryCaseEvidence,
+    WindowsHistoryMatrixCase, WindowsHistoryMatrixErrorKind, WindowsHistoryMatrixInput,
+    WindowsMatrixAdapterFacts,
 };
 use pqvcs_server_error::error::StorageFailure;
+use pqvcs_server_qualification::evidence_gate::HostPlatform;
 use pqvcs_server_sim::real_process_matrix::{
     capture_matrix_case_complete, capture_restart_fault_recovery, capture_restart_fault_writer,
     capture_restart_fault_writer_prefix, matrix_limits, matrix_metadata, matrix_paths,
@@ -110,10 +111,10 @@ fn preseed_restart_fault_prefix(target_root: &Path) {
 
 use pqvcs_server_sim_test_support::storage::read_all;
 
-fn host_platform() -> MatrixHostPlatform {
+fn host_platform() -> HostPlatform {
     match std::env::consts::OS {
-        "windows" => MatrixHostPlatform::Windows,
-        "linux" => MatrixHostPlatform::Linux,
+        "windows" => HostPlatform::Windows,
+        "linux" => HostPlatform::Linux,
         other => panic!("unsupported matrix host {other}"),
     }
 }
@@ -362,8 +363,8 @@ fn negative_matrix_mutants_fail_exactly() {
 
     let mut wrong_platform = baseline.clone();
     wrong_platform.rows[0].platform = match host_platform() {
-        MatrixHostPlatform::Linux => MatrixHostPlatform::Windows,
-        MatrixHostPlatform::Windows => MatrixHostPlatform::Linux,
+        HostPlatform::Linux => HostPlatform::Windows,
+        HostPlatform::Windows => HostPlatform::Linux,
     };
     let error =
         verify_windows_history_matrix(&wrong_platform).expect_err("wrong platform label refused");

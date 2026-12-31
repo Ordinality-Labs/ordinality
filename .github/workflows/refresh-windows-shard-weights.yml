@@ -173,14 +173,28 @@ jobs:
               fh.write("\n".join(lines))
           PY
 
+      - name: Check GitHub App credentials for Windows PR publication
+        id: app_credentials
+        if: steps.download.outputs.has_junits == 'true' && steps.refresh.outputs.drift_exceeded == 'true' && inputs.dry_run != true
+        shell: bash
+        env:
+          HAS_APP_ID: ${{ secrets.SHARD_WEIGHTS_APP_ID != '' }}
+          HAS_APP_PRIVATE_KEY: ${{ secrets.SHARD_WEIGHTS_APP_PRIVATE_KEY != '' }}
+        run: |
+          set -euo pipefail
+          if [[ "$HAS_APP_ID" == "true" && "$HAS_APP_PRIVATE_KEY" == "true" ]]; then
+            echo "has_app_credentials=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_app_credentials=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Mint GitHub App token for Windows PR publication
         id: app_token
         if: >-
           steps.download.outputs.has_junits == 'true' &&
           steps.refresh.outputs.drift_exceeded == 'true' &&
           inputs.dry_run != true &&
-          secrets.SHARD_WEIGHTS_APP_ID != '' &&
-          secrets.SHARD_WEIGHTS_APP_PRIVATE_KEY != ''
+          steps.app_credentials.outputs.has_app_credentials == 'true'
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ secrets.SHARD_WEIGHTS_APP_ID }}
@@ -232,6 +246,16 @@ jobs:
             ${{ steps.refresh.outputs.drift_report }}
           if-no-files-found: error
           retention-days: 14
+
+      - name: Alert and fail on Windows PR publication fallback
+        if: steps.publish.outputs.fallback_artifacts == 'true'
+        shell: bash
+        env:
+          MAX_DELTA: ${{ steps.refresh.outputs.max_abs_delta_secs }}
+        run: |
+          set -euo pipefail
+          echo "::error title=Windows shard weights PR publication fallback::Weight drift (${MAX_DELTA}s) exceeded threshold, but automated PR publication fell back to artifact 'windows-shard-weights-refresh'. Configure SHARD_WEIGHTS_APP_ID and SHARD_WEIGHTS_APP_PRIVATE_KEY (contents: write, pull-requests: write) to restore automated PRs."
+          exit 1
 
   refresh_linux:
     name: Refresh .config/linux-shard-weights.json from main JUnit artifacts
@@ -380,14 +404,28 @@ jobs:
               fh.write("\n".join(lines))
           PY
 
+      - name: Check GitHub App credentials for Linux PR publication
+        id: app_credentials
+        if: steps.download.outputs.has_junits == 'true' && steps.refresh.outputs.drift_exceeded == 'true' && inputs.dry_run != true
+        shell: bash
+        env:
+          HAS_APP_ID: ${{ secrets.SHARD_WEIGHTS_APP_ID != '' }}
+          HAS_APP_PRIVATE_KEY: ${{ secrets.SHARD_WEIGHTS_APP_PRIVATE_KEY != '' }}
+        run: |
+          set -euo pipefail
+          if [[ "$HAS_APP_ID" == "true" && "$HAS_APP_PRIVATE_KEY" == "true" ]]; then
+            echo "has_app_credentials=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_app_credentials=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Mint GitHub App token for Linux PR publication
         id: app_token
         if: >-
           steps.download.outputs.has_junits == 'true' &&
           steps.refresh.outputs.drift_exceeded == 'true' &&
           inputs.dry_run != true &&
-          secrets.SHARD_WEIGHTS_APP_ID != '' &&
-          secrets.SHARD_WEIGHTS_APP_PRIVATE_KEY != ''
+          steps.app_credentials.outputs.has_app_credentials == 'true'
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ secrets.SHARD_WEIGHTS_APP_ID }}
@@ -439,6 +477,16 @@ jobs:
             ${{ steps.refresh.outputs.drift_report }}
           if-no-files-found: error
           retention-days: 14
+
+      - name: Alert and fail on Linux PR publication fallback
+        if: steps.publish.outputs.fallback_artifacts == 'true'
+        shell: bash
+        env:
+          MAX_DELTA: ${{ steps.refresh.outputs.max_abs_delta_secs }}
+        run: |
+          set -euo pipefail
+          echo "::error title=Linux shard weights PR publication fallback::Weight drift (${MAX_DELTA}s) exceeded threshold, but automated PR publication fell back to artifact 'linux-shard-weights-refresh'. Configure SHARD_WEIGHTS_APP_ID and SHARD_WEIGHTS_APP_PRIVATE_KEY (contents: write, pull-requests: write) to restore automated PRs."
+          exit 1
 
   refresh_macos:
     name: Refresh .config/macos-shard-weights.json from main JUnit artifacts
@@ -587,14 +635,28 @@ jobs:
               fh.write("\n".join(lines))
           PY
 
+      - name: Check GitHub App credentials for macOS PR publication
+        id: app_credentials
+        if: steps.download.outputs.has_junits == 'true' && steps.refresh.outputs.drift_exceeded == 'true' && inputs.dry_run != true
+        shell: bash
+        env:
+          HAS_APP_ID: ${{ secrets.SHARD_WEIGHTS_APP_ID != '' }}
+          HAS_APP_PRIVATE_KEY: ${{ secrets.SHARD_WEIGHTS_APP_PRIVATE_KEY != '' }}
+        run: |
+          set -euo pipefail
+          if [[ "$HAS_APP_ID" == "true" && "$HAS_APP_PRIVATE_KEY" == "true" ]]; then
+            echo "has_app_credentials=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_app_credentials=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Mint GitHub App token for macOS PR publication
         id: app_token
         if: >-
           steps.download.outputs.has_junits == 'true' &&
           steps.refresh.outputs.drift_exceeded == 'true' &&
           inputs.dry_run != true &&
-          secrets.SHARD_WEIGHTS_APP_ID != '' &&
-          secrets.SHARD_WEIGHTS_APP_PRIVATE_KEY != ''
+          steps.app_credentials.outputs.has_app_credentials == 'true'
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ secrets.SHARD_WEIGHTS_APP_ID }}
@@ -646,3 +708,13 @@ jobs:
             ${{ steps.refresh.outputs.drift_report }}
           if-no-files-found: error
           retention-days: 14
+
+      - name: Alert and fail on macOS PR publication fallback
+        if: steps.publish.outputs.fallback_artifacts == 'true'
+        shell: bash
+        env:
+          MAX_DELTA: ${{ steps.refresh.outputs.max_abs_delta_secs }}
+        run: |
+          set -euo pipefail
+          echo "::error title=macOS shard weights PR publication fallback::Weight drift (${MAX_DELTA}s) exceeded threshold, but automated PR publication fell back to artifact 'macos-shard-weights-refresh'. Configure SHARD_WEIGHTS_APP_ID and SHARD_WEIGHTS_APP_PRIVATE_KEY (contents: write, pull-requests: write) to restore automated PRs."
+          exit 1

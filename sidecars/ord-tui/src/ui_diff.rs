@@ -11,10 +11,16 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, ListItem, Paragraph, Wrap};
 use ratatui::Frame;
 
-use crate::app::{App, Tab, TabLoadState};
+use crate::app::{App, PaneFocus, Tab, TabLoadState};
+use crate::pane_search::{append_search_title, highlight_lines_for_search, PaneSearchState};
 use crate::sanitize::{sanitize_code_line, sanitize_display};
 use crate::theme::Theme;
-use crate::ui::{clamp_scroll_offset, pane_block, render_vertical_scrollbar};
+use crate::ui::{clamp_scroll_offset, pane_block, pane_max_scroll, render_vertical_scrollbar};
+use crate::ui_modals::wrapped_lines_rows;
+use crate::ui_syntax::{
+    detect_language, highlight_change_line, highlight_context_line, highlight_intraline_line,
+    Language,
+};
 
 /// Formats an optional hunk selection badge (e.g., ` [2 sel]` or ` [2 hunk(s)]`).
 pub(crate) fn format_hunk_badge(count: usize, suffix: &str) -> String {
@@ -73,7 +79,7 @@ pub(crate) fn build_selected_diff_patch_lines(app: &App, theme: &Theme) -> Vec<L
                     focused_hunk: app.focused_diff_hunk_number(),
                     selected_hunks: app.diff_selected_hunks.get(&file.path),
                 };
-                style_patch_lines(patch, theme, state)
+                style_patch_lines(patch, Some(file.path.as_str()), theme, state)
             }
             None => vec![Line::from(if file.binary {
                 "Binary file changed"
@@ -112,19 +118,32 @@ pub(crate) fn build_code_paragraph<'a>(
     }
 }
 
-/// Renders a scrollable code pane with clamped vertical scroll and a vertical scrollbar.
+/// Renders a scrollable code pane with clamped vertical scroll, optional search
+/// match highlighting, and a vertical scrollbar.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_code_pane<'a>(
     frame: &mut Frame<'_>,
+    app: &App,
+    pane: PaneFocus,
     area: Rect,
     title: impl Into<Line<'a>>,
     lines: Vec<Line<'a>>,
     scroll: (u16, u16),
     wrap_code: bool,
-    focused: bool,
-    theme: &Theme,
+    search: Option<&PaneSearchState>,
 ) {
-    let content_len = lines.len();
+    let focused = app.focused_pane == pane;
+    let theme = &app.theme;
+    let lines = highlight_lines_for_search(lines, search, theme);
+    let title = append_search_title(title, search, theme);
+    let content_len = if wrap_code {
+        let inner_width = area.width.saturating_sub(2).max(1);
+        wrapped_lines_rows(&lines, inner_width)
+    } else {
+        lines.len()
+    };
+    let max_scroll = pane_max_scroll(content_len, area);
+    app.set_cached_pane_max_scroll(pane, max_scroll);
     let vscroll = clamp_scroll_offset(scroll.0, content_len, area);
     let widget = build_code_paragraph(
         lines,
@@ -276,13 +295,15 @@ pub(crate) fn hunk_line_offsets(patch: &str) -> Vec<u16> {
 }
 
 /// Converts a raw unified patch string into styled Ratatui [`Line`]s with
-/// distinct header styling, sanitized text, and bounded intraline emphasis on
-/// paired `-`/`+` runs.
+/// distinct header styling, sanitized text, language-aware syntax highlighting,
+/// and bounded intraline emphasis on paired `-`/`+` runs.
 pub(crate) fn style_patch_lines(
     patch: &str,
+    path: Option<&str>,
     theme: &Theme,
     hunk_state: HunkRenderState<'_>,
 ) -> Vec<Line<'static>> {
+    let language = path.and_then(|p| detect_language(p.as_bytes()));
     let mut out = Vec::new();
     let mut in_hunk = false;
     let mut hunk_index: usize = 0;
@@ -291,7 +312,7 @@ pub(crate) fn style_patch_lines(
 
     for line in patch.lines() {
         if in_hunk && is_file_diff_header(line) {
-            flush_diff_run(&mut out, &mut deleted, &mut added, theme);
+            flush_diff_run(&mut out, &mut deleted, &mut added, language, theme);
             in_hunk = false;
         }
 
@@ -325,7 +346,7 @@ pub(crate) fn style_patch_lines(
         }
 
         if line.starts_with("@@") {
-            flush_diff_run(&mut out, &mut deleted, &mut added, theme);
+            flush_diff_run(&mut out, &mut deleted, &mut added, language, theme);
             hunk_index += 1;
             out.push(render_hunk_header_line(line, hunk_index, hunk_state, theme));
         } else if line.starts_with("\\ ") {
@@ -339,7 +360,7 @@ pub(crate) fn style_patch_lines(
             }
         } else if let Some(rest) = line.strip_prefix('-') {
             if !added.is_empty() {
-                flush_diff_run(&mut out, &mut deleted, &mut added, theme);
+                flush_diff_run(&mut out, &mut deleted, &mut added, language, theme);
             }
             deleted.push(BufferedDiffLine {
                 body: sanitize_code_line(rest).into_owned(),
@@ -350,13 +371,17 @@ pub(crate) fn style_patch_lines(
                 body: sanitize_code_line(rest).into_owned(),
                 trailing_markers: Vec::new(),
             });
+        } else if let Some(rest) = line.strip_prefix(' ') {
+            flush_diff_run(&mut out, &mut deleted, &mut added, language, theme);
+            let sanitized = sanitize_code_line(rest);
+            out.push(highlight_context_line(&sanitized, language, theme));
         } else {
-            flush_diff_run(&mut out, &mut deleted, &mut added, theme);
+            flush_diff_run(&mut out, &mut deleted, &mut added, language, theme);
             out.push(Line::from(Span::raw(sanitize_code_line(line).into_owned())));
         }
     }
 
-    flush_diff_run(&mut out, &mut deleted, &mut added, theme);
+    flush_diff_run(&mut out, &mut deleted, &mut added, language, theme);
     out
 }
 
@@ -364,6 +389,7 @@ fn flush_diff_run(
     out: &mut Vec<Line<'static>>,
     deleted: &mut Vec<BufferedDiffLine>,
     added: &mut Vec<BufferedDiffLine>,
+    language: Option<Language>,
     theme: &Theme,
 ) {
     if deleted.is_empty() && added.is_empty() {
@@ -377,11 +403,23 @@ fn flush_diff_run(
 
     if !can_pair {
         for item in deleted.drain(..) {
-            out.push(whole_line('-', &item.body, deleted_base_style(theme)));
+            out.push(highlight_change_line(
+                '-',
+                &item.body,
+                deleted_base_style(theme),
+                language,
+                theme,
+            ));
             push_trailing_markers(out, item.trailing_markers, theme);
         }
         for item in added.drain(..) {
-            out.push(whole_line('+', &item.body, added_base_style(theme)));
+            out.push(highlight_change_line(
+                '+',
+                &item.body,
+                added_base_style(theme),
+                language,
+                theme,
+            ));
             push_trailing_markers(out, item.trailing_markers, theme);
         }
         return;
@@ -395,12 +433,25 @@ fn flush_diff_run(
         if old_item.body.len() <= MAX_INTRALINE_LINE_BYTES
             && new_item.body.len() <= MAX_INTRALINE_LINE_BYTES
         {
-            let (del_line, add_line) = render_intraline_pair(&old_item.body, &new_item.body, theme);
+            let (del_line, add_line) =
+                render_intraline_pair(&old_item.body, &new_item.body, language, theme);
             paired_del.push(del_line);
             paired_add.push(add_line);
         } else {
-            paired_del.push(whole_line('-', &old_item.body, deleted_base_style(theme)));
-            paired_add.push(whole_line('+', &new_item.body, added_base_style(theme)));
+            paired_del.push(highlight_change_line(
+                '-',
+                &old_item.body,
+                deleted_base_style(theme),
+                language,
+                theme,
+            ));
+            paired_add.push(highlight_change_line(
+                '+',
+                &new_item.body,
+                added_base_style(theme),
+                language,
+                theme,
+            ));
         }
     }
 
@@ -409,7 +460,13 @@ fn flush_diff_run(
         if let Some(rendered) = paired_del_iter.next() {
             out.push(rendered);
         } else {
-            out.push(whole_line('-', &item.body, deleted_base_style(theme)));
+            out.push(highlight_change_line(
+                '-',
+                &item.body,
+                deleted_base_style(theme),
+                language,
+                theme,
+            ));
         }
         push_trailing_markers(out, item.trailing_markers, theme);
     }
@@ -419,17 +476,16 @@ fn flush_diff_run(
         if let Some(rendered) = paired_add_iter.next() {
             out.push(rendered);
         } else {
-            out.push(whole_line('+', &item.body, added_base_style(theme)));
+            out.push(highlight_change_line(
+                '+',
+                &item.body,
+                added_base_style(theme),
+                language,
+                theme,
+            ));
         }
         push_trailing_markers(out, item.trailing_markers, theme);
     }
-}
-
-fn whole_line(prefix: char, sanitized_body: &str, style: Style) -> Line<'static> {
-    let mut full = String::with_capacity(1 + sanitized_body.len());
-    full.push(prefix);
-    full.push_str(sanitized_body);
-    Line::from(Span::styled(full, style))
 }
 
 fn push_trailing_markers(out: &mut Vec<Line<'static>>, markers: Vec<String>, theme: &Theme) {
@@ -548,26 +604,54 @@ fn match_tokens(old_tokens: &[&str], new_tokens: &[&str]) -> (Vec<bool>, Vec<boo
 fn render_intraline_pair(
     old_sanitized: &str,
     new_sanitized: &str,
+    language: Option<Language>,
     theme: &Theme,
 ) -> (Line<'static>, Line<'static>) {
     let old_tokens = tokenize_intraline(old_sanitized);
     let new_tokens = tokenize_intraline(new_sanitized);
     let (old_matched, new_matched) = match_tokens(&old_tokens, &new_tokens);
 
-    let del_line = build_intraline_line(
-        '-',
-        &old_tokens,
-        &old_matched,
-        deleted_base_style(theme),
-        deleted_emphasis_style(theme),
-    );
-    let add_line = build_intraline_line(
-        '+',
-        &new_tokens,
-        &new_matched,
-        added_base_style(theme),
-        added_emphasis_style(theme),
-    );
+    let (del_line, add_line) = if let Some(lang) = language {
+        (
+            highlight_intraline_line(
+                '-',
+                old_sanitized,
+                &old_tokens,
+                &old_matched,
+                lang,
+                deleted_base_style(theme),
+                deleted_emphasis_style(theme),
+                theme,
+            ),
+            highlight_intraline_line(
+                '+',
+                new_sanitized,
+                &new_tokens,
+                &new_matched,
+                lang,
+                added_base_style(theme),
+                added_emphasis_style(theme),
+                theme,
+            ),
+        )
+    } else {
+        (
+            build_intraline_line(
+                '-',
+                &old_tokens,
+                &old_matched,
+                deleted_base_style(theme),
+                deleted_emphasis_style(theme),
+            ),
+            build_intraline_line(
+                '+',
+                &new_tokens,
+                &new_matched,
+                added_base_style(theme),
+                added_emphasis_style(theme),
+            ),
+        )
+    };
     (del_line, add_line)
 }
 

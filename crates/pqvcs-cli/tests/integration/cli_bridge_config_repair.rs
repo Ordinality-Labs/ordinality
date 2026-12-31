@@ -1,31 +1,10 @@
 //! Integration tests for `.ord/git/config` corruption diagnostics and
 //! deterministic reconstruction in `ord doctor --fix` and `ord verify --repair`.
 
-use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
 
 use pqvcs_cli_test_support::git::{git, git_text, init_git, ok_ord_in_process, run_ord_in_process};
-use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
-
-fn snapshot_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
-    let mut out = BTreeMap::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        for entry in fs::read_dir(&dir).unwrap() {
-            let entry = entry.unwrap();
-            let path = entry.path();
-            let ft = entry.file_type().unwrap();
-            if ft.is_dir() {
-                stack.push(path);
-            } else if ft.is_file() {
-                let rel = path.strip_prefix(root).unwrap().to_path_buf();
-                out.insert(rel, fs::read(&path).unwrap());
-            }
-        }
-    }
-    out
-}
+use pqvcs_cli_test_support::{snapshot_tree, stderr, stdout, OrdHarness};
 
 fn setup_colocated_sha1(name: &str) -> OrdHarness {
     let ord = OrdHarness::shared(name);

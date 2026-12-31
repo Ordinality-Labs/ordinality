@@ -38,6 +38,7 @@ use pqvcs_server_proofs_change::offline_bundle::{
 use pqvcs_wire::hosted_enrollment::{EvidenceClass, HostedScope};
 use pqvcs_wire::sha384;
 
+mod deletion;
 mod delta;
 mod indexes;
 pub use delta::{
@@ -1043,29 +1044,34 @@ impl HostedArchiveService {
             ));
         }
         let input_digest = export_input_digest(scope, proof_ids)?;
-        let scope_entries = self.entries.get(scope);
-        if let Some(record) = self
+        let retry_record = match self
             .exports
             .get(scope)
             .and_then(|exports| exports.get(request_id.as_bytes()))
         {
-            if record.input_digest != input_digest {
+            Some(record) if record.input_digest != input_digest => {
                 return Ok(HostOutcome::Conflict);
             }
-            for proof_id in proof_ids {
-                if self.marker_expired(scope, proof_id) {
-                    return Ok(HostOutcome::RetentionExpired);
-                }
-                let Some(entry) = scope_entries.and_then(|entries| entries.get(proof_id)) else {
-                    return Ok(HostOutcome::Incomplete);
-                };
-                if Self::entry_expired(entry, now_ms) {
-                    return Ok(HostOutcome::RetentionExpired);
-                }
-                if entry.state == EntryState::Pending {
-                    return Ok(HostOutcome::Indeterminate);
-                }
+            other => other,
+        };
+        let scope_entries = self.entries.get(scope);
+        let mut ordered_entries = Vec::with_capacity(proof_ids.len());
+        for &proof_id in proof_ids {
+            if self.marker_expired(scope, &proof_id) {
+                return Ok(HostOutcome::RetentionExpired);
             }
+            let Some(entry) = scope_entries.and_then(|entries| entries.get(&proof_id)) else {
+                return Ok(HostOutcome::Incomplete);
+            };
+            if Self::entry_expired(entry, now_ms) {
+                return Ok(HostOutcome::RetentionExpired);
+            }
+            if entry.state == EntryState::Pending {
+                return Ok(HostOutcome::Indeterminate);
+            }
+            ordered_entries.push((proof_id, entry));
+        }
+        if let Some(record) = retry_record {
             let Ok(bytes) = store.read_export_package(scope, &record.receipt.export_digest) else {
                 return Ok(HostOutcome::Incomplete);
             };
@@ -1077,26 +1083,18 @@ impl HostedArchiveService {
                 bytes,
             }));
         }
-        let mut sets = Vec::new();
+        let ordered_ids: Vec<[u8; 48]> = ordered_entries.iter().map(|(id, _)| *id).collect();
+        let Ok(packages) = store.read_published_packages(scope, &ordered_ids) else {
+            return Ok(HostOutcome::Incomplete);
+        };
+        if packages.len() != ordered_entries.len() {
+            return Ok(HostOutcome::Incomplete);
+        }
+        let mut sets = Vec::with_capacity(ordered_entries.len());
         let mut aggregate_bytes = 0_u64;
         let mut object_count = 0_usize;
         let mut portable_names = BTreeSet::new();
-        for proof_id in proof_ids {
-            if self.marker_expired(scope, proof_id) {
-                return Ok(HostOutcome::RetentionExpired);
-            }
-            let Some(entry) = scope_entries.and_then(|entries| entries.get(proof_id)) else {
-                return Ok(HostOutcome::Incomplete);
-            };
-            if Self::entry_expired(entry, now_ms) {
-                return Ok(HostOutcome::RetentionExpired);
-            }
-            if entry.state == EntryState::Pending {
-                return Ok(HostOutcome::Indeterminate);
-            }
-            let Ok(package) = store.read_published_package(scope, proof_id) else {
-                return Ok(HostOutcome::Incomplete);
-            };
+        for ((proof_id, entry), package) in ordered_entries.into_iter().zip(packages) {
             if sha384(&package) != entry.package_digest {
                 return Ok(HostOutcome::Incomplete);
             }
@@ -1104,7 +1102,7 @@ impl HostedArchiveService {
                 return Ok(HostOutcome::Incomplete);
             };
             if proof.scope != *scope
-                || proof.proof_id != *proof_id
+                || proof.proof_id != proof_id
                 || proof.inventory_revision != entry.receipt.inventory_revision
                 || proof.expires_at_ms != entry.expires_at_ms
             {
@@ -1275,73 +1273,7 @@ impl HostedArchiveService {
         now_ms: u64,
         store: &mut dyn HostedArchiveStore,
     ) -> Result<DeletionReport, HostedArchiveError> {
-        let expired = self.expired_entries_for_scope(scope, now_ms);
-        let mut purged = Vec::with_capacity(expired.len());
-        let mut purged_proofs_meta = Vec::with_capacity(expired.len());
-        for (proof_id, expires_at_ms) in expired {
-            store.delete_package(scope, &proof_id)?;
-            let remove_entry_scope = if let Some(scope_entries) = self.entries.get_mut(scope) {
-                scope_entries.remove(&proof_id);
-                scope_entries.is_empty()
-            } else {
-                false
-            };
-            if remove_entry_scope {
-                self.entries.remove(scope);
-            }
-            self.unindex_entry(scope, proof_id, expires_at_ms);
-            self.remove_pending_entry(scope, proof_id);
-            self.pending_intakes.remove(&(scope.clone(), proof_id));
-            self.deletion_markers.insert(
-                (scope.clone(), proof_id),
-                DeletionMarker {
-                    expires_at_ms,
-                    deleted_at_ms: now_ms,
-                },
-            );
-            purged.push(proof_id);
-            purged_proofs_meta.push((proof_id, expires_at_ms));
-        }
-        let mut purged_exports = 0_usize;
-        if !purged.is_empty() {
-            let invalidated_exports = self.invalidated_exports_for_proofs(scope, &purged);
-            for (_, export_digest) in &invalidated_exports {
-                store.delete_export_package(scope, export_digest)?;
-                self.legacy_v1_exports
-                    .remove(&(scope.clone(), *export_digest));
-            }
-            let mut purged_export_requests = Vec::with_capacity(invalidated_exports.len());
-            let mut removed_exports = Vec::with_capacity(invalidated_exports.len());
-            let remove_export_scope = if let Some(scope_exports) = self.exports.get_mut(scope) {
-                for (req_id, _) in &invalidated_exports {
-                    if let Some(removed) = scope_exports.remove(req_id) {
-                        purged_exports = purged_exports.saturating_add(1);
-                        purged_export_requests.push(req_id.clone());
-                        removed_exports.push((req_id.clone(), removed.receipt.proof_ids));
-                    }
-                }
-                scope_exports.is_empty()
-            } else {
-                false
-            };
-            if remove_export_scope {
-                self.exports.remove(scope);
-            }
-            for (req_id, proof_ids) in &removed_exports {
-                self.unindex_export(scope, req_id, proof_ids);
-            }
-            self.record_mutation(scope, "archive-expiry-delete");
-            self.record_delta(HostedArchiveDelta::DeletionJob {
-                scope: scope.clone(),
-                deleted_at_ms: now_ms,
-                purged_proofs: purged_proofs_meta,
-                purged_export_requests,
-            });
-        }
-        Ok(DeletionReport {
-            purged_proof_ids: purged,
-            purged_exports,
-        })
+        self.run_deletion_job_impl(scope, now_ms, store)
     }
 
     /// Restores a cloned backup while preserving every current deletion

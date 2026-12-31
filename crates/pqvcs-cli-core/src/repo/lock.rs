@@ -103,19 +103,34 @@ pub(crate) fn open_or_create_lock_file(
     let (file, meta) = match open_file_nofollow(lock_path, access) {
         Ok(opened) => opened,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            match File::create_new(lock_path) {
-                Ok(created) => {
-                    created
-                        .sync_all()
-                        .map_err(|se| CliError::io(lock_path, se))?;
-                    drop(created);
-                    flush_dir(workspace_dir)?;
-                    if let Some(name) = lock_path.file_name().and_then(|n| n.to_str()) {
-                        super::set_metadata_entries_owner(workspace_dir, &[name])?;
+            #[cfg(windows)]
+            {
+                match super::create_new_file_with_owner(lock_path) {
+                    Ok(created) => {
+                        created
+                            .sync_all()
+                            .map_err(|se| CliError::io(lock_path, se))?;
+                        flush_dir(workspace_dir)?;
+                        return Ok(created);
                     }
+                    Err(CliError::Io { ref source, .. })
+                        if source.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(ce) => return Err(ce),
                 }
-                Err(ce) if ce.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(ce) => return Err(CliError::io(lock_path, ce)),
+            }
+            #[cfg(not(windows))]
+            {
+                match File::create_new(lock_path) {
+                    Ok(created) => {
+                        created
+                            .sync_all()
+                            .map_err(|se| CliError::io(lock_path, se))?;
+                        drop(created);
+                        flush_dir(workspace_dir)?;
+                    }
+                    Err(ce) if ce.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(ce) => return Err(CliError::io(lock_path, ce)),
+                }
             }
             open_file_nofollow(lock_path, access).map_err(|oe| CliError::io(lock_path, oe))?
         }
