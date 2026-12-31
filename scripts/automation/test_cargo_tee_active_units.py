@@ -41,6 +41,9 @@ class CargoTeeActiveUnitsTest(unittest.TestCase):
             with Path(os.environ["STUB_CARGO_LOG"]).open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(args) + "\\n")
 
+            if args and args[0].startswith("--color="):
+                args = args[1:]
+
             if args[:1] == ["metadata"]:
                 print(json.dumps({"packages": [{"name": "pqvcs-kernel"}]}))
                 sys.stderr.write("metadata stderr\\n")
@@ -174,6 +177,16 @@ class CargoTeeActiveUnitsTest(unittest.TestCase):
     )
     def test_posix_shell_tee_wrapper_streams_appends_and_propagates_exit_code(self) -> None:
         self._verify_wrapper([str(TEE_SH)], "sh")
+
+    @unittest.skipUnless(
+        os.name != "nt" and shutil.which("bash") is not None,
+        "scripts/cargo-tee-active-units.sh requires POSIX bash",
+    )
+    def test_posix_shell_tee_wrapper_records_nextest_color_prefixed_test(self) -> None:
+        self._verify_wrapper([str(TEE_SH), "--color=auto"], "sh-color")
+        calls = (self.tmp_root / "cargo-calls.jsonl").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(json.loads(calls[0]), ["--color=auto", "metadata", "--format-version", "1"])
+        self.assertEqual(json.loads(calls[1])[:2], ["--color=auto", "test"])
 
     def test_windows_cmd_wrapper_contract(self) -> None:
         text = TEE_CMD.read_text(encoding="utf-8")

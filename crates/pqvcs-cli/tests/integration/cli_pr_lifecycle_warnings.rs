@@ -6,9 +6,8 @@
 mod unix_pr_lifecycle_warning_tests {
     use std::ffi::OsStr;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
-    use std::path::PathBuf;
 
+    use pqvcs_cli_test_support::forge::{mock_forge_commands, ForgeCommandOutput};
     use pqvcs_cli_test_support::git::{
         colocated_with_bare_origin, colocated_with_remote, git_ok, ok_ord_in_process,
         run_ord_in_process_with_env,
@@ -25,36 +24,21 @@ mod unix_pr_lifecycle_warning_tests {
         run_ord_in_process_with_env(ord, &ord.work(), args, &env)
     }
 
-    fn write_executable(dir: &TestDir, name: &str, script: &str) -> PathBuf {
-        let path = dir.path().join(name);
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        path
-    }
-
     #[test]
     fn cli_pr_checkout_surfaces_colocated_sync_warnings_and_skips_no_repo() {
         let ord = colocated_with_remote("pr-checkout-warn", "git@github.com:acme/widgets.git");
-        let tools = TestDir::new_executable("pr-checkout-warn-tools");
-        let gh = write_executable(
-            &tools,
-            "fake-gh.sh",
-            r#"#!/bin/sh
-set -eu
-if [ "$1" = "pr" ] && [ "$2" = "checkout" ]; then
-  exit 0
-fi
-echo "unexpected gh args: $*" >&2
-exit 1
-"#,
-        );
+        let _forge = mock_forge_commands(|tool, args| {
+            assert_eq!(tool, "gh");
+            if args.first().map(String::as_str) == Some("pr")
+                && args.get(1).map(String::as_str) == Some("checkout")
+            {
+                return ForgeCommandOutput::ok("");
+            }
+            ForgeCommandOutput::err(1, format!("unexpected gh args: {}\n", args.join(" ")))
+        });
 
         // 1. Healthy colocated checkout reports colocated_synced: true and empty warnings.
-        let healthy = run_ord_with_env(
-            &ord,
-            &["pr", "checkout", "42", "--json"],
-            &[("ORD_GH", Some(gh.as_os_str()))],
-        );
+        let healthy = run_ord_with_env(&ord, &["pr", "checkout", "42", "--json"], &[]);
         assert!(
             healthy.status.success(),
             "stdout={} stderr={}",
@@ -87,10 +71,7 @@ exit 1
                 "--repo",
                 "acme/widgets",
             ],
-            &[
-                ("ORD_GH", Some(gh.as_os_str())),
-                ("ORD_GIT", Some(missing_git.as_os_str())),
-            ],
+            &[("ORD_GIT", Some(missing_git.as_os_str()))],
         );
         assert!(human_warn.status.success(), "{human_warn:?}");
         assert!(
@@ -114,10 +95,7 @@ exit 1
                 "--repo",
                 "acme/widgets",
             ],
-            &[
-                ("ORD_GH", Some(gh.as_os_str())),
-                ("ORD_GIT", Some(missing_git.as_os_str())),
-            ],
+            &[("ORD_GIT", Some(missing_git.as_os_str()))],
         );
         assert!(quiet_warn.status.success(), "{quiet_warn:?}");
         assert!(
@@ -138,10 +116,7 @@ exit 1
                 "acme/widgets",
                 "--json",
             ],
-            &[
-                ("ORD_GH", Some(gh.as_os_str())),
-                ("ORD_GIT", Some(missing_git.as_os_str())),
-            ],
+            &[("ORD_GIT", Some(missing_git.as_os_str()))],
         );
         assert!(json_warn.status.success(), "{json_warn:?}");
         let json_out = stdout(&json_warn);
@@ -173,7 +148,7 @@ exit 1
                 "--repo",
                 "acme/widgets",
             ],
-            &[("ORD_GH", Some(gh.as_os_str()))],
+            &[],
         );
         assert!(outside_human.status.success(), "{outside_human:?}");
         assert!(
@@ -194,7 +169,7 @@ exit 1
                 "acme/widgets",
                 "--json",
             ],
-            &[("ORD_GH", Some(gh.as_os_str()))],
+            &[],
         );
         assert!(outside_json.status.success(), "{outside_json:?}");
         let outside_out = stdout(&outside_json);
@@ -241,25 +216,21 @@ exit 1
             );
         }
 
-        let tools = TestDir::new_executable("pr-sync-warn-tools");
-        let gh = write_executable(
-            &tools,
-            "fake-gh.sh",
-            r#"#!/bin/sh
-set -eu
-if [ "$1" = "pr" ] && [ "$2" = "list" ]; then
-  exit 0
-fi
-echo "unexpected gh args: $*" >&2
-exit 1
-"#,
-        );
+        let _forge = mock_forge_commands(|tool, args| {
+            assert_eq!(tool, "gh");
+            if args.first().map(String::as_str) == Some("pr")
+                && args.get(1).map(String::as_str) == Some("list")
+            {
+                return ForgeCommandOutput::ok("");
+            }
+            ForgeCommandOutput::err(1, format!("unexpected gh args: {}\n", args.join(" ")))
+        });
 
         // 1. Local trunk `main` is currently checked out and behind `origin/main`.
         let human_checked_out = run_ord_with_env(
             &ord,
             &["pr", "sync", "--forge", "github", "--repo", "acme/widgets"],
-            &[("ORD_GH", Some(gh.as_os_str()))],
+            &[],
         );
         assert!(human_checked_out.status.success(), "{human_checked_out:?}");
         let err = stderr(&human_checked_out);
@@ -277,7 +248,7 @@ exit 1
                 "--repo",
                 "acme/widgets",
             ],
-            &[("ORD_GH", Some(gh.as_os_str()))],
+            &[],
         );
         assert!(quiet_checked_out.status.success(), "{quiet_checked_out:?}");
         assert!(
@@ -297,7 +268,7 @@ exit 1
                 "acme/widgets",
                 "--json",
             ],
-            &[("ORD_GH", Some(gh.as_os_str()))],
+            &[],
         );
         assert!(json_checked_out.status.success(), "{json_checked_out:?}");
         let json_out = stdout(&json_checked_out);
@@ -322,7 +293,7 @@ exit 1
                 "acme/widgets",
                 "--no-push",
             ],
-            &[("ORD_GH", Some(gh.as_os_str()))],
+            &[],
         );
         assert!(human_diverged.status.success(), "{human_diverged:?}");
         let div_err = stderr(&human_diverged);
@@ -341,7 +312,7 @@ exit 1
                 "--no-push",
                 "--json",
             ],
-            &[("ORD_GH", Some(gh.as_os_str()))],
+            &[],
         );
         assert!(json_diverged.status.success(), "{json_diverged:?}");
         let div_json = stdout(&json_diverged);
@@ -354,20 +325,17 @@ exit 1
     #[test]
     fn cli_pr_status_surfaces_repo_and_git_errors_and_skips_no_repo() {
         let ord = colocated_with_remote("pr-status-warn", "git@github.com:acme/widgets.git");
-        let tools = TestDir::new_executable("pr-status-warn-tools");
-        let gh = write_executable(
-            &tools,
-            "fake-gh.sh",
-            r#"#!/bin/sh
-set -eu
-if [ "$1" = "pr" ] && [ "$2" = "status" ]; then
-  printf '{"currentBranch":null,"createdBy":[],"needsReview":[]}\n'
-  exit 0
-fi
-echo "unexpected gh args: $*" >&2
-exit 1
-"#,
-        );
+        let _forge = mock_forge_commands(|tool, args| {
+            assert_eq!(tool, "gh");
+            if args.first().map(String::as_str) == Some("pr")
+                && args.get(1).map(String::as_str) == Some("status")
+            {
+                return ForgeCommandOutput::ok(
+                    "{\"currentBranch\":null,\"createdBy\":[],\"needsReview\":[]}\n",
+                );
+            }
+            ForgeCommandOutput::err(1, format!("unexpected gh args: {}\n", args.join(" ")))
+        });
 
         // 1. Unavailable Git in a colocated repo warns in human mode and JSON mode.
         let missing_git = ord.dir().join("missing-git");
@@ -381,10 +349,7 @@ exit 1
                 "--repo",
                 "acme/widgets",
             ],
-            &[
-                ("ORD_GH", Some(gh.as_os_str())),
-                ("ORD_GIT", Some(missing_git.as_os_str())),
-            ],
+            &[("ORD_GIT", Some(missing_git.as_os_str()))],
         );
         assert!(git_human.status.success(), "{git_human:?}");
         let git_err = stderr(&git_human);
@@ -402,10 +367,7 @@ exit 1
                 "acme/widgets",
                 "--json",
             ],
-            &[
-                ("ORD_GH", Some(gh.as_os_str())),
-                ("ORD_GIT", Some(missing_git.as_os_str())),
-            ],
+            &[("ORD_GIT", Some(missing_git.as_os_str()))],
         );
         assert!(git_json.status.success(), "{git_json:?}");
         let git_json_out = stdout(&git_json);
@@ -427,7 +389,7 @@ exit 1
                 "--repo",
                 "acme/widgets",
             ],
-            &[("ORD_GH", Some(gh.as_os_str()))],
+            &[],
         );
         assert!(repo_human.status.success(), "{repo_human:?}");
         let repo_err = stderr(&repo_human);
@@ -448,7 +410,7 @@ exit 1
                 "--repo",
                 "acme/widgets",
             ],
-            &[("ORD_GH", Some(gh.as_os_str()))],
+            &[],
         );
         assert!(repo_quiet.status.success(), "{repo_quiet:?}");
         assert!(
@@ -468,7 +430,7 @@ exit 1
                 "acme/widgets",
                 "--json",
             ],
-            &[("ORD_GH", Some(gh.as_os_str()))],
+            &[],
         );
         assert!(repo_json.status.success(), "{repo_json:?}");
         let repo_json_out = stdout(&repo_json);
@@ -490,7 +452,7 @@ exit 1
                 "--repo",
                 "acme/widgets",
             ],
-            &[("ORD_GH", Some(gh.as_os_str()))],
+            &[],
         );
         assert!(outside_human.status.success(), "{outside_human:?}");
         assert!(
@@ -510,7 +472,7 @@ exit 1
                 "acme/widgets",
                 "--json",
             ],
-            &[("ORD_GH", Some(gh.as_os_str()))],
+            &[],
         );
         assert!(outside_json.status.success(), "{outside_json:?}");
         let outside_out = stdout(&outside_json);
