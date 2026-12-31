@@ -2,7 +2,7 @@ mod common;
 
 use std::path::PathBuf;
 
-use common::render::render_at;
+use common::render::{render_at, render_buffer};
 use ord_tui::app::{App, Tab};
 use ord_tui::client::OrdClient;
 use ord_tui::model::{BlameData, BlameDelegator, BlameLine, BlameProvenance, FileListData};
@@ -240,10 +240,7 @@ fn render_blame_syntax_highlights_code_and_respects_fallbacks_and_sanitization()
                 content: content.to_owned(),
             }],
         };
-        let backend = TestBackend::new(160, 16);
-        let mut terminal = Terminal::new(backend).unwrap();
-        terminal.draw(|frame| ui::draw(frame, &app)).unwrap();
-        terminal.backend().buffer().clone()
+        render_buffer(&app, 160, 16)
     };
 
     let find_row = |buf: &ratatui::buffer::Buffer, needle: &str| -> (u16, String) {
