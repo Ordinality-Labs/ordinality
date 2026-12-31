@@ -16,6 +16,7 @@ The dependency walk starts at every workspace binary target:
     pqvcs-bench::pqvcs-bench
     pqvcs-bench::pqvcs-bench-compare
     pqvcs-build-firewall::pqvcs-build-firewall
+    pqvcs-cli-assets::pqvcs-cli-assets
     pqvcs-cli::ord
     pqvcs-cli::ord-fault
     pqvcs-e5-test-adapter::pqvcs-e5-test-adapter
