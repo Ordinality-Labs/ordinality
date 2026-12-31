@@ -1,7 +1,8 @@
 use pqvcs_server_error::error::StorageFailure;
 use pqvcs_server_foundation::config::ProfileSet;
 use pqvcs_server_foundation::rec_codec::{put_b, HashAlg, RecordErrorKind, SignedHeader, TypedId};
-use pqvcs_server_foundation::storage::{PublishMode, PublishReceipt, StorageFs, StoragePath};
+use pqvcs_server_foundation::storage::{PublishMode, StorageFs, StoragePath};
+use pqvcs_server_foundation_test_support::MockFloorFs;
 
 use pqvcs_server_foundation::config::Profile;
 use pqvcs_server_hosted_lifecycle::monitor_f3::{
@@ -23,136 +24,6 @@ fn id(fill: u8) -> TypedId {
     TypedId {
         alg: HashAlg::Sha384,
         digest: vec![fill; 48],
-    }
-}
-
-#[derive(Debug)]
-struct MemoryFile {
-    bytes: Vec<u8>,
-    generation: u64,
-    fence: pqvcs_server_foundation::storage::FenceToken,
-}
-
-#[derive(Debug, Default)]
-struct MemoryStorage {
-    files: std::collections::BTreeMap<StoragePath, MemoryFile>,
-    sync_failures: usize,
-}
-
-impl StorageFs for MemoryStorage {
-    fn read_at(
-        &mut self,
-        path: &StoragePath,
-        offset: u64,
-        buf: &mut [u8],
-    ) -> Result<usize, StorageFailure> {
-        let Some(file) = self.files.get(path) else {
-            return Err(StorageFailure::NotFound);
-        };
-        let start = usize::try_from(offset).map_err(|_| StorageFailure::OutOfRange)?;
-        if start > file.bytes.len() {
-            return Err(StorageFailure::OutOfRange);
-        }
-        let count = file.bytes.len().saturating_sub(start).min(buf.len());
-        let end = start.checked_add(count).ok_or(StorageFailure::OutOfRange)?;
-        buf[..count].copy_from_slice(&file.bytes[start..end]);
-        Ok(count)
-    }
-
-    fn stat(
-        &mut self,
-        path: &StoragePath,
-    ) -> Result<pqvcs_server_foundation::storage::StorageObjectMetadata, StorageFailure> {
-        let Some(file) = self.files.get(path) else {
-            return Err(StorageFailure::NotFound);
-        };
-        Ok(pqvcs_server_foundation::storage::StorageObjectMetadata {
-            generation: file.generation,
-            fence: file.fence,
-        })
-    }
-
-    fn create_exclusive(&mut self, path: &StoragePath, bytes: &[u8]) -> Result<(), StorageFailure> {
-        if self.files.contains_key(path) {
-            return Err(StorageFailure::AlreadyExists);
-        }
-        self.files.insert(
-            path.clone(),
-            MemoryFile {
-                bytes: bytes.to_vec(),
-                generation: 0,
-                fence: pqvcs_server_foundation::storage::FenceToken::new(0),
-            },
-        );
-        Ok(())
-    }
-
-    fn publish(
-        &mut self,
-        path: &StoragePath,
-        bytes: &[u8],
-        mode: PublishMode,
-    ) -> Result<PublishReceipt, StorageFailure> {
-        match mode {
-            PublishMode::NoReplace => {
-                if self.files.contains_key(path) {
-                    return Err(StorageFailure::AlreadyExists);
-                }
-                let receipt = PublishReceipt {
-                    generation: 0,
-                    fence: pqvcs_server_foundation::storage::FenceToken::new(0),
-                };
-                self.files.insert(
-                    path.clone(),
-                    MemoryFile {
-                        bytes: bytes.to_vec(),
-                        generation: receipt.generation,
-                        fence: receipt.fence,
-                    },
-                );
-                Ok(receipt)
-            }
-            PublishMode::ReplaceExpected { generation, fence } => {
-                let Some(file) = self.files.get(path) else {
-                    return Err(StorageFailure::NotFound);
-                };
-                if file.generation != generation {
-                    return Err(StorageFailure::GenerationMismatch {
-                        expected: generation,
-                        actual: file.generation,
-                    });
-                }
-                if file.fence != fence {
-                    return Err(StorageFailure::FenceMismatch {
-                        expected: fence.get(),
-                        actual: file.fence.get(),
-                    });
-                }
-                let receipt = PublishReceipt {
-                    generation: generation.saturating_add(1),
-                    fence: pqvcs_server_foundation::storage::FenceToken::new(
-                        generation.saturating_add(1),
-                    ),
-                };
-                self.files.insert(
-                    path.clone(),
-                    MemoryFile {
-                        bytes: bytes.to_vec(),
-                        generation: receipt.generation,
-                        fence: receipt.fence,
-                    },
-                );
-                Ok(receipt)
-            }
-        }
-    }
-
-    fn sync_dir(&mut self, _: &StoragePath) -> Result<(), StorageFailure> {
-        if self.sync_failures > 0 {
-            self.sync_failures = self.sync_failures.saturating_sub(1);
-            return Err(StorageFailure::Cancelled);
-        }
-        Ok(())
     }
 }
 
@@ -210,7 +81,7 @@ fn test_alert(pin: &MonitorF3Pin, fill: u8) -> F3Alert {
 fn reopen_rejects_retained_ack_that_names_a_different_alert() {
     let pin = test_pin();
     let paths = test_paths();
-    let mut storage = MemoryStorage::default();
+    let mut storage = MockFloorFs::new();
     let alert = test_alert(&pin, 0x42);
     let alert_bytes = alert.encode().expect("alert bytes");
     let alert_id = native_id(&test_digest, pin.native_hash, &alert_bytes).expect("alert id");
@@ -262,19 +133,15 @@ fn reopen_rejects_retained_ack_that_names_a_different_alert() {
 fn exact_pending_retry_rejects_same_receipt_with_different_state_bytes() {
     let pin = test_pin();
     let paths = test_paths();
-    let mut monitor = IndependentMonitorF3::bootstrap(
-        MemoryStorage::default(),
-        paths.clone(),
-        pin,
-        &ProfileSet::all(),
-    )
-    .expect("bootstrap monitor");
+    let mut monitor =
+        IndependentMonitorF3::bootstrap(MockFloorFs::new(), paths.clone(), pin, &ProfileSet::all())
+            .expect("bootstrap monitor");
     let initial_bytes = monitor
         .storage_mut()
-        .files
+        .objects
         .get(paths.state())
         .expect("initial state")
-        .bytes
+        .0
         .clone();
 
     monitor.storage_mut().sync_failures = 1;
@@ -285,20 +152,20 @@ fn exact_pending_retry_rejects_same_receipt_with_different_state_bytes() {
     assert_eq!(monitor.stale_cutoff_ms(), 0);
     let pending_bytes = monitor
         .storage_mut()
-        .files
+        .objects
         .get(paths.state())
         .expect("pending state")
-        .bytes
+        .0
         .clone();
     assert_ne!(pending_bytes, initial_bytes);
 
     {
         let file = monitor
             .storage_mut()
-            .files
+            .objects
             .get_mut(paths.state())
             .expect("state file");
-        file.bytes = initial_bytes;
+        file.0 = initial_bytes;
     }
     assert!(matches!(
         monitor.advance_stale_cutoff(100),
@@ -309,10 +176,10 @@ fn exact_pending_retry_rejects_same_receipt_with_different_state_bytes() {
     {
         let file = monitor
             .storage_mut()
-            .files
+            .objects
             .get_mut(paths.state())
             .expect("state file");
-        file.bytes = pending_bytes;
+        file.0 = pending_bytes;
     }
     monitor
         .advance_stale_cutoff(100)
