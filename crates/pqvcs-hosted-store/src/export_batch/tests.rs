@@ -1,5 +1,4 @@
 use super::*;
-use crate::{decode_chunked_export_manifest, encode_chunked_export_manifest};
 
 #[derive(Default)]
 struct MockStats {
@@ -8,6 +7,7 @@ struct MockStats {
     select_chunk_lengths_calls: usize,
     insert_objects_calls: usize,
     select_parts_calls: usize,
+    last_select_parts_len: usize,
 }
 
 impl MockStats {
@@ -31,6 +31,7 @@ struct MockExportDb {
     next_fence: u64,
     reverse_read_rows: bool,
     inject_extra_read_row: Option<(Vec<u8>, Vec<u8>, Vec<u8>)>,
+    duplicate_first_read_row: bool,
     stats: MockStats,
 }
 
@@ -42,6 +43,7 @@ impl MockExportDb {
             next_fence: 1,
             reverse_read_rows: false,
             inject_extra_read_row: None,
+            duplicate_first_read_row: false,
             stats: MockStats::default(),
         }
     }
@@ -133,6 +135,7 @@ impl ChunkedExportReadClient for MockExportDb {
         paths: &[Vec<u8>],
     ) -> Result<Vec<FetchedExportPartRow>, StorageFailure> {
         self.stats.select_parts_calls += 1;
+        self.stats.last_select_parts_len = paths.len();
         let mut rows = Vec::new();
         for p in paths {
             if let Some(obj) = self.objects.get(&(*scope_key, p.clone()))
@@ -143,6 +146,11 @@ impl ChunkedExportReadClient for MockExportDb {
         }
         if self.reverse_read_rows {
             rows.reverse();
+        }
+        if self.duplicate_first_read_row
+            && let Some(first) = rows.first().cloned()
+        {
+            rows.push(first);
         }
         if let Some(extra) = self.inject_extra_read_row.clone() {
             rows.push(extra);
@@ -464,5 +472,143 @@ fn regression_chunked_export_uses_bounded_batched_sql_not_per_chunk_loops() {
     assert_eq!(
         db.stats.select_parts_calls, 2,
         "expected 2 batched read SELECTs (16 MiB / 8 MiB) vs 64 per-chunk SELECTs"
+    );
+}
+
+fn seed_published_package(
+    db: &mut MockExportDb,
+    scope_key: [u8; 48],
+    proof_id: &[u8; 48],
+    body: Vec<u8>,
+) -> Vec<u8> {
+    let path = format!("archive/published/{}", hex::encode(proof_id)).into_bytes();
+    let digest = sha384(&body);
+    db.chunks.insert((scope_key, digest), body);
+    db.objects.insert(
+        (scope_key, path.clone()),
+        MockObjectRow {
+            digest,
+            _generation: 0u64.to_be_bytes(),
+            _fence: 1u64.to_be_bytes(),
+        },
+    );
+    path
+}
+
+#[test]
+fn read_published_packages_batch_reads_32_packages_in_one_query_with_strict_order() {
+    let scope_key = sha384(b"batch-published-scope");
+    let mut db = MockExportDb::new();
+    let mut paths = Vec::with_capacity(32);
+    let mut expected_bodies = Vec::with_capacity(32);
+
+    for i in 0..32u8 {
+        let mut proof_id = [0u8; 48];
+        proof_id[0] = i;
+        proof_id[47] = 31 - i;
+        let body = vec![i.wrapping_add(1); 128 + usize::from(i) * 7];
+        let path = seed_published_package(&mut db, scope_key, &proof_id, body.clone());
+        paths.push(path);
+        expected_bodies.push(body);
+    }
+
+    // Reversed DB row order must still return exact caller path order in 1 query.
+    db.reverse_read_rows = true;
+    let fetched = read_published_packages_batch(&mut db, &scope_key, &paths)
+        .expect("32-package batch read must succeed");
+    assert_eq!(
+        db.stats.select_parts_calls, 1,
+        "must issue exactly 1 batched SELECT query for 32 packages"
+    );
+    assert_eq!(db.stats.last_select_parts_len, 32);
+    assert_eq!(fetched, expected_bodies);
+
+    // Empty input returns empty Vec without issuing a query.
+    db.stats = MockStats::default();
+    let empty = read_published_packages_batch(&mut db, &scope_key, &[])
+        .expect("empty batch read must succeed");
+    assert!(empty.is_empty());
+    assert_eq!(db.stats.select_parts_calls, 0);
+
+    // Duplicate paths deduplicate the SQL query while returning one entry per caller item.
+    let dup_paths = vec![
+        paths[3].clone(),
+        paths[0].clone(),
+        paths[3].clone(),
+        paths[1].clone(),
+        paths[0].clone(),
+    ];
+    let dup_fetched = read_published_packages_batch(&mut db, &scope_key, &dup_paths)
+        .expect("duplicate path batch read must succeed");
+    assert_eq!(db.stats.select_parts_calls, 1);
+    assert_eq!(
+        db.stats.last_select_parts_len, 3,
+        "duplicate paths must be deduplicated before querying"
+    );
+    assert_eq!(
+        dup_fetched,
+        vec![
+            expected_bodies[3].clone(),
+            expected_bodies[0].clone(),
+            expected_bodies[3].clone(),
+            expected_bodies[1].clone(),
+            expected_bodies[0].clone(),
+        ]
+    );
+}
+
+#[test]
+fn read_published_packages_batch_maps_missing_and_corruption_errors() {
+    let scope_key = sha384(b"batch-published-errors");
+    let mut db = MockExportDb::new();
+    let mut paths = Vec::new();
+    let mut digests = Vec::new();
+    for i in 0..4u8 {
+        let proof_id = [i + 1; 48];
+        let body = format!("published-package-{i}").into_bytes();
+        digests.push(sha384(&body));
+        paths.push(seed_published_package(&mut db, scope_key, &proof_id, body));
+    }
+
+    // 1. Extra unrequested row fails closed with CORRUPT.
+    db.inject_extra_read_row = Some((
+        b"archive/published/unexpected".to_vec(),
+        sha384(b"extra").to_vec(),
+        b"extra".to_vec(),
+    ));
+    assert_eq!(
+        read_published_packages_batch(&mut db, &scope_key, &paths),
+        Err(CORRUPT)
+    );
+    db.inject_extra_read_row = None;
+
+    // 2. Duplicate row returned by DB fails closed with CORRUPT.
+    db.duplicate_first_read_row = true;
+    assert_eq!(
+        read_published_packages_batch(&mut db, &scope_key, &paths),
+        Err(CORRUPT)
+    );
+    db.duplicate_first_read_row = false;
+
+    // 3. Corrupted body (digest mismatch) fails closed with CORRUPT.
+    let orig = db
+        .chunks
+        .get(&(scope_key, digests[1]))
+        .expect("chunk 1")
+        .clone();
+    db.chunks
+        .get_mut(&(scope_key, digests[1]))
+        .expect("chunk 1")[0] ^= 0xFF;
+    assert_eq!(
+        read_published_packages_batch(&mut db, &scope_key, &paths),
+        Err(CORRUPT)
+    );
+    db.chunks.insert((scope_key, digests[1]), orig);
+
+    // 4. Missing path returns StorageFailure::NotFound.
+    db.objects.remove(&(scope_key, paths[2].clone()));
+    assert_eq!(
+        read_published_packages_batch(&mut db, &scope_key, &paths),
+        Err(StorageFailure::NotFound)
     );
 }
