@@ -1,6 +1,6 @@
 use super::{
     platform_matches, windows_matrix_fixture_bytes, windows_matrix_fixture_digest, HashAlg,
-    MatrixHostPlatform, WindowsHistoryMatrixCase, WINDOWS_MATRIX_CASE_COUNT,
+    HostPlatform, WindowsHistoryMatrixCase, WINDOWS_MATRIX_CASE_COUNT,
 };
 
 #[test]
@@ -22,14 +22,8 @@ fn fixture_manifest_is_deterministic_and_closed() {
 
 #[test]
 fn platform_labels_require_os_prefix() {
-    assert!(platform_matches(
-        b"windows-x86_64",
-        MatrixHostPlatform::Windows
-    ));
-    assert!(platform_matches(b"linux-x86_64", MatrixHostPlatform::Linux));
-    assert!(!platform_matches(
-        b"linux-x86_64",
-        MatrixHostPlatform::Windows
-    ));
-    assert!(!platform_matches(b"windows", MatrixHostPlatform::Windows));
+    assert!(platform_matches(b"windows-x86_64", HostPlatform::Windows));
+    assert!(platform_matches(b"linux-x86_64", HostPlatform::Linux));
+    assert!(!platform_matches(b"linux-x86_64", HostPlatform::Windows));
+    assert!(!platform_matches(b"windows", HostPlatform::Windows));
 }
