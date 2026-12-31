@@ -7,10 +7,9 @@ from pathlib import Path
 
 from scripts.ci_scope_graph import load_workspace_closures
 from scripts.automation.workflow_linker_hash_support import (
-    STATIC_DRIFT_REFRESH_JOBS,
-    assert_static_drift_refresh_duration_step,
-    static_drift_refresh_cache_clause,
-    static_drift_refresh_prepare_clause,
+    DRIFT_REFRESH_JOBS, STATIC_DRIFT_REFRESH_JOBS,
+    assert_static_drift_refresh_duration_step, drift_refresh_threshold_suffix,
+    static_drift_refresh_cache_clause, static_drift_refresh_prepare_clause,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -57,15 +56,15 @@ def assert_mtime_restore_contract(test_case: unittest.TestCase) -> None:
                 )
             elif job_name == "windows_e5":
                 expected_mtime_if = (
-                    "if: needs.windows_build.result != 'success' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''"
+                    "if: needs.windows_build.result != 'success' && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || steps.ord_cache.outputs.cache-hit != 'true') && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''"
                 )
             elif job_name in ("linux_ord_tui", "linux_ord_mcp", "linux_vscode_extension", "linux_e5", "linux_cli_smoke"):
-                scope_clause = {"linux_e5": " && needs.scope.outputs.binary_replay == 'true'", "linux_cli_smoke": " && needs.scope.outputs.cli_smoke == 'true'"}.get(job_name, "")
+                prefix = "((needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.cli_smoke == 'true') || (needs.scope.outputs.linux_rust == 'true' && needs.scope.outputs.linux_test_packages != 'workspace' && !contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-cli,')))" if job_name == "linux_cli_smoke" else f"needs.scope.outputs.linux_rust != 'true'{' && needs.scope.outputs.binary_replay == \'true\'' if job_name == 'linux_e5' else ''}"
                 expected_mtime_if = (
-                    f"if: needs.scope.outputs.linux_rust != 'true'{scope_clause} && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''")
+                    f"if: {prefix} && steps.ord_cache.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''")
             test_case.assertIn(expected_mtime_if, step_body)
-            refresh_suffix = " --refresh-threshold 15" if job_name in STATIC_DRIFT_REFRESH_JOBS else ""
-            if job_name in STATIC_DRIFT_REFRESH_JOBS:
+            refresh_suffix = drift_refresh_threshold_suffix(job_name)
+            if job_name in DRIFT_REFRESH_JOBS:
                 test_case.assertIn("id: restore_mtimes", step_body)
             if job_name in windows_jobs:
                 test_case.assertIn("shell: cmd", step_body)
@@ -117,7 +116,7 @@ def assert_secondary_jobs_restore_cargo_nextest_cache(
             if job_name == "windows_e5":
                 expected_job_step = (
                     "      - name: Setup CI tools\n"
-                    "        if: needs.windows_build.result != 'success'\n"
+                    "        if: needs.windows_build.result != 'success' && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || steps.ord_cache.outputs.cache-hit != 'true')\n"
                     "        uses: ./actions/setup-ci-tools\n"
                 )
             test_case.assertIn(expected_job_step, body)
@@ -275,8 +274,8 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
                 found_cache_key_prefix_jobs.add(job_id)
                 test_case.assertEqual(
                     prefix_match.group(1),
-                    restore_keys[0],
-                    f"{job_id} CACHE_KEY_PREFIX must match its first restore-key",
+                    restore_keys[1] if job_id in DRIFT_REFRESH_JOBS else restore_keys[0],
+                    f"{job_id} CACHE_KEY_PREFIX must match its pruner-scoped restore-key",
                 )
 
             save_match = re.search(
@@ -311,7 +310,7 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
                         f"{job_id} Save target cache must gate on {static_full_scope_guard}: {save_if}",
                     )
 
-                cache_gate = static_drift_refresh_cache_clause(job_id) if job_id in STATIC_DRIFT_REFRESH_JOBS else "steps.target_cache.outputs.cache-hit != 'true'"
+                cache_gate = static_drift_refresh_cache_clause(job_id) if job_id in DRIFT_REFRESH_JOBS else "steps.target_cache.outputs.cache-hit != 'true'"
                 main_prune_clause = f"github.event_name == 'push' && github.ref == 'refs/heads/main' && {AWS_LC_PREFIX_VALID_GUARD} && {cache_gate}"
                 if job_id in ("linux_static", "windows_static"):
                     main_prune_clause += f" && {static_full_scope_guard}"

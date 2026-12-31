@@ -140,6 +140,8 @@ pub mod op_type {
     pub const STASH_POP: u64 = 23;
     /// 24: `ord stash drop`.
     pub const STASH_DROP: u64 = 24;
+    /// 25: `ord op abandon` compacted log checkpoint.
+    pub const CHECKPOINT: u64 = 25;
 }
 
 /// The Op_ID of `op`: `alg` applied to its signed payload only, written as an

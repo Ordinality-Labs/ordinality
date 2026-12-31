@@ -46,6 +46,7 @@ _GATE_FAIL_ECHO_RE = re.compile(
 _GATE_LANE_VAR_OVERRIDES: dict[str, tuple[str, ...]] = {
     "sign_action": ("sign_action", "action_cold"),
     "verify_proof_action": ("verify_proof_action", "action_cold"),
+    "verify_provenance_action": ("verify_provenance_action", "action_cold"),
     "windows_secondary_fault": ("windows_fault",),
     "windows_secondary_no_default": ("windows_no_default",),
 }
@@ -84,6 +85,9 @@ def build_scope_output_flag_map(valid_scope_flags: frozenset[str]) -> dict[str, 
         "no_default_clippy": ("linux_rust", "linux_no_default"),
         "sign_https_clippy": ("linux_rust",),
         "firewall_provenance_clippy": ("linux_rust",),
+        "linux_test_packages": ("linux_rust",),
+        "linux_shard_matrix": ("linux_rust",),
+        "linux_shard_count": ("linux_rust",),
     }
 
 

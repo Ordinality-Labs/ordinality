@@ -390,7 +390,8 @@
     var closeBtn = document.getElementById('close-doctor-btn');
     var resetBtn = document.getElementById('reset-fixtures-btn');
 
-    if (toggleBtn && drawer) {
+    if (toggleBtn && drawer && toggleBtn.getAttribute('data-doctor-bound') !== 'true') {
+      toggleBtn.setAttribute('data-doctor-bound', 'true');
       toggleBtn.addEventListener('click', function () {
         setDrawerOpen(!drawer.classList.contains('is-open'));
       });

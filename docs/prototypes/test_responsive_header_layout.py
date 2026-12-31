@@ -139,8 +139,16 @@ def run_suite() -> None:
                 assert page.evaluate("() => document.activeElement && document.activeElement.id") == "toggle-doctor-btn"
                 page.close()
 
-            # 2. Narrow desktop widths (961px, 1024px, 1113px) and wide desktop (1440px): zero header overlap & height budget.
-            for width, height in ((961, 768), (1024, 768), (1113, 768), (1440, 900)):
+            # 2. Narrow desktop widths (961px, 1024px, 1100px, 1113px) and wide desktop (1280px, 1440px):
+            # zero header overlap, height budget, unclipped default command input, and compact two-row header.
+            for width, height in (
+                (961, 768),
+                (1024, 768),
+                (1100, 800),
+                (1113, 768),
+                (1280, 800),
+                (1440, 900),
+            ):
                 page = browser.new_page(viewport={"width": width, "height": height})
                 for view in ALL_VIEWS:
                     page.goto(f"{base_url}#{view}", wait_until="load")
@@ -153,6 +161,24 @@ def run_suite() -> None:
                     assert abs(header_h_px - int(info["headerHeight"])) <= 2, (
                         f"desktop {width}x{height} #{view}: --shell-header-h ({info['shellHeaderH']}) != headerHeight ({info['headerHeight']})"
                     )
+                    if width >= 1024:
+                        assert int(info["headerHeight"]) < 96, (
+                            f"desktop {width}x{height} #{view}: expected compact two-row header < 96px, got {info['headerHeight']}px"
+                        )
+                        cmd_metrics = page.evaluate(
+                            """() => {
+                                const inp = document.getElementById('command-palette-input');
+                                return inp ? {
+                                    value: inp.value,
+                                    clientWidth: inp.clientWidth,
+                                    scrollWidth: inp.scrollWidth,
+                                } : null;
+                            }"""
+                        )
+                        assert cmd_metrics is not None, f"desktop {width}x{height} #{view}: missing #command-palette-input"
+                        assert cmd_metrics["clientWidth"] >= cmd_metrics["scrollWidth"], (
+                            f"desktop {width}x{height} #{view}: command input clipped ({cmd_metrics})"
+                        )
                     budget = page.evaluate(
                         """() => {
                             const shell = document.querySelector('.app-shell');
@@ -238,6 +264,93 @@ def run_suite() -> None:
                     f"resize->{next_w}x{next_h}: drawer top {drawer_top} != header bottom {info['headerBottom']}"
                 )
             resize_page.close()
+
+            # 5. Conflict Resolver .file-header wraps cleanly at 1024x768 without clipping chip or hunk controls,
+            #    and preserves single-row alignment on wide desktop (1440x900).
+            resolver_page = browser.new_page(viewport={"width": 1024, "height": 768})
+            resolver_page.goto(f"{base_url}#conflict-resolver", wait_until="load")
+            resolver_page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+            file_header_js = """(selectors) => {
+                const header = document.querySelector('#view-conflict-resolver .file-header');
+                const left = header ? header.querySelector('.file-header-left') : null;
+                const right = header ? header.querySelector('.file-header-right') : null;
+                if (!header || !left || !right) return { error: 'missing .file-header structure' };
+                const hr = header.getBoundingClientRect();
+                const items = {};
+                for (const sel of selectors) {
+                    const el = header.querySelector(sel);
+                    if (!el) {
+                        items[sel] = { missing: true };
+                        continue;
+                    }
+                    const r = el.getBoundingClientRect();
+                    items[sel] = {
+                        clientWidth: el.clientWidth,
+                        scrollWidth: el.scrollWidth,
+                        withinHeader: r.left >= hr.left - 1 && r.right <= hr.right + 1,
+                    };
+                }
+                return {
+                    headerClientWidth: header.clientWidth,
+                    headerScrollWidth: header.scrollWidth,
+                    docOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+                    leftTop: Math.round(left.getBoundingClientRect().top),
+                    rightTop: Math.round(right.getBoundingClientRect().top),
+                    items,
+                };
+            }"""
+            base_selectors = [
+                "#resolver-file-path",
+                ".code-chip",
+                "#resolver-hunk-indicator",
+                "#resolver-hunk-lines",
+                "#prev-hunk-btn",
+                "#next-hunk-btn",
+                "#diff-sync-scroll-btn",
+                "#diff-wrap-btn",
+            ]
+            metrics_1024 = resolver_page.evaluate(file_header_js, base_selectors)
+            assert "error" not in metrics_1024, f"1024x768 #conflict-resolver: {metrics_1024}"
+            assert metrics_1024["headerScrollWidth"] <= metrics_1024["headerClientWidth"], (
+                f"1024x768 #conflict-resolver: .file-header horizontal overflow: {metrics_1024}"
+            )
+            assert not metrics_1024["docOverflow"], (
+                f"1024x768 #conflict-resolver: document horizontal overflow: {metrics_1024}"
+            )
+            for sel, item in metrics_1024["items"].items():
+                assert not item.get("missing"), f"1024x768 #conflict-resolver: missing {sel}"
+                assert item["clientWidth"] >= item["scrollWidth"], (
+                    f"1024x768 #conflict-resolver: {sel} clipped ({item})"
+                )
+                assert item["withinHeader"], f"1024x768 #conflict-resolver: {sel} overflows .file-header ({item})"
+
+            # Collapsing the right proof rail exposes #expand-proof-rail-btn without clipping any header control.
+            collapse_btn = resolver_page.locator("#collapse-proof-rail-btn")
+            if collapse_btn.is_visible():
+                collapse_btn.click()
+                resolver_page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+                metrics_collapsed = resolver_page.evaluate(
+                    file_header_js, base_selectors + ["#expand-proof-rail-btn"]
+                )
+                assert metrics_collapsed["headerScrollWidth"] <= metrics_collapsed["headerClientWidth"], (
+                    f"1024x768 #conflict-resolver (proof collapsed): .file-header overflow: {metrics_collapsed}"
+                )
+                for sel, item in metrics_collapsed["items"].items():
+                    assert item["clientWidth"] >= item["scrollWidth"], (
+                        f"1024x768 #conflict-resolver (proof collapsed): {sel} clipped ({item})"
+                    )
+                    assert item["withinHeader"], (
+                        f"1024x768 #conflict-resolver (proof collapsed): {sel} overflows .file-header ({item})"
+                    )
+
+            # Wide desktop (1440x900) preserves the single-row header layout.
+            resolver_page.set_viewport_size({"width": 1440, "height": 900})
+            resolver_page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+            metrics_1440 = resolver_page.evaluate(file_header_js, base_selectors)
+            assert abs(metrics_1440["leftTop"] - metrics_1440["rightTop"]) <= 4, (
+                f"1440x900 #conflict-resolver: expected single-row .file-header, got {metrics_1440}"
+            )
+            resolver_page.close()
 
             browser.close()
 

@@ -32,12 +32,12 @@ use super::local_metadata::inspect_local_metadata;
 use super::log::print as print_stdout;
 use super::undo::working_copy_tree;
 use super::verify::{diagnose_repo_with_len, verify_repo_with_progress, Summary, VerifyArgs};
-use super::verify_output::{render_styled, summary_json};
+use super::verify_output::{render_styled, write_summary_fields};
 use super::{open_index_write, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::load_view;
-use crate::json::{self, Json};
+use crate::json;
 use crate::keys::LazySigner;
 use crate::repo::{flush_dir, LockMode, Repo};
 use crate::wc::checkout;
@@ -153,17 +153,13 @@ pub(crate) fn repair(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError
                 return apply_local_metadata_repair(&repo, args, ctx, &issues);
             }
             if ctx.is_json() {
-                return print_stdout(
-                    &json::success(
-                        "verify",
-                        Json::Object(vec![
-                            ("status", Json::text("healthy")),
-                            ("repaired", Json::Bool(false)),
-                            ("summary", summary_json(&summary)),
-                        ]),
-                    ),
-                    ctx,
-                );
+                return json::print_success_stream(ctx, "verify", |w| {
+                    w.object(|obj| {
+                        obj.field_str("status", "healthy");
+                        obj.field_bool("repaired", false);
+                        obj.field_object("summary", |s| write_summary_fields(s, &summary));
+                    });
+                });
             }
             print_stdout("repository is already valid; nothing to repair\n", ctx)?;
             print_stdout(&render_styled(&summary, ctx.presentation().style()), ctx)
@@ -211,26 +207,21 @@ pub(crate) fn repair(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError
                 })?;
             progress.finish();
             if ctx.is_json() {
-                return print_stdout(
-                    &json::success(
-                        "verify",
-                        Json::Object(vec![
-                            ("status", Json::text("repaired")),
-                            ("repaired", Json::Bool(true)),
-                            ("corrupt_position", Json::Number(corrupt_position)),
-                            ("salvaged_operations", Json::Number(valid_ops)),
-                            ("valid_prefix_bytes", Json::Number(valid_prefix_bytes)),
-                            ("original_oplog_bytes", Json::Number(oplog_len)),
-                            ("last_valid_op", Json::text(last_valid_op.render())),
-                            (
-                                "backup_path",
-                                Json::text(escape(backup_dir.as_os_str().as_encoded_bytes())),
-                            ),
-                            ("summary", summary_json(&verified)),
-                        ]),
-                    ),
-                    ctx,
-                );
+                let last_valid_op_str = last_valid_op.render();
+                let backup_path = escape(backup_dir.as_os_str().as_encoded_bytes());
+                return json::print_success_stream(ctx, "verify", |w| {
+                    w.object(|obj| {
+                        obj.field_str("status", "repaired");
+                        obj.field_bool("repaired", true);
+                        obj.field_u64("corrupt_position", corrupt_position);
+                        obj.field_u64("salvaged_operations", valid_ops);
+                        obj.field_u64("valid_prefix_bytes", valid_prefix_bytes);
+                        obj.field_u64("original_oplog_bytes", oplog_len);
+                        obj.field_str("last_valid_op", &last_valid_op_str);
+                        obj.field_str("backup_path", &backup_path);
+                        obj.field_object("summary", |s| write_summary_fields(s, &verified));
+                    });
+                });
             }
 
             let mut out = format!(
@@ -277,18 +268,14 @@ fn repair_dry_run(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
                 return report_local_metadata_dry_run(ctx, &summary, &issues);
             }
             if ctx.is_json() {
-                return print_stdout(
-                    &json::success(
-                        "verify",
-                        Json::Object(vec![
-                            ("status", Json::text("healthy")),
-                            ("dry_run", Json::Bool(true)),
-                            ("salvageable", Json::Bool(false)),
-                            ("summary", summary_json(&summary)),
-                        ]),
-                    ),
-                    ctx,
-                );
+                return json::print_success_stream(ctx, "verify", |w| {
+                    w.object(|obj| {
+                        obj.field_str("status", "healthy");
+                        obj.field_bool("dry_run", true);
+                        obj.field_bool("salvageable", false);
+                        obj.field_object("summary", |s| write_summary_fields(s, &summary));
+                    });
+                });
             }
             print_stdout("repository is already valid; nothing to repair\n", ctx)?;
             print_stdout(&render_styled(&summary, ctx.presentation().style()), ctx)
@@ -306,22 +293,19 @@ fn repair_dry_run(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
             ..
         } => {
             if ctx.is_json() {
-                return print_stdout(
-                    &json::success(
-                        "verify",
-                        Json::Object(vec![
-                            ("status", Json::text("salvageable")),
-                            ("dry_run", Json::Bool(true)),
-                            ("salvageable", Json::Bool(true)),
-                            ("corrupt_position", Json::Number(corrupt_position)),
-                            ("salvaged_operations", Json::Number(valid_ops)),
-                            ("valid_prefix_bytes", Json::Number(valid_prefix_bytes)),
-                            ("original_oplog_bytes", Json::Number(oplog_len)),
-                            ("last_valid_op", Json::text(last_valid_op.render())),
-                        ]),
-                    ),
-                    ctx,
-                );
+                let last_valid_op_str = last_valid_op.render();
+                return json::print_success_stream(ctx, "verify", |w| {
+                    w.object(|obj| {
+                        obj.field_str("status", "salvageable");
+                        obj.field_bool("dry_run", true);
+                        obj.field_bool("salvageable", true);
+                        obj.field_u64("corrupt_position", corrupt_position);
+                        obj.field_u64("salvaged_operations", valid_ops);
+                        obj.field_u64("valid_prefix_bytes", valid_prefix_bytes);
+                        obj.field_u64("original_oplog_bytes", oplog_len);
+                        obj.field_str("last_valid_op", &last_valid_op_str);
+                    });
+                });
             }
             let out = format!(
                 "oplog corruption detected at operation {corrupt_position}\n\
