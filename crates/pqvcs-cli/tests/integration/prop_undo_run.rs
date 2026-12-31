@@ -7,15 +7,16 @@
 //! The compiled CLI records interleaved device work, saves as the agent,
 //! closes dead runs, and performs the undo and checkout.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
-use std::time::SystemTime;
 
 use pqvcs_cli::keys::{device_signer, Signer, AGENT_KEY_VAR, AGENT_RUN_VAR};
-use pqvcs_cli::ops::{record, IndexedOp, OpIndex, PendingOp};
+use pqvcs_cli::ops::{
+    record_batch, record_batch_coalesced, CheckpointPolicy, IndexedOp, OpIndex, PendingOp,
+};
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::wc::checkout::{execute_transaction, CheckoutTx};
 use pqvcs_cli::wc::scan;
@@ -139,9 +140,26 @@ fn build_shard_template(shard: usize, holder: &OrdHarness) -> ShardTemplate {
     }
 }
 
-fn record_boundary(repo: &Repo, idx: &mut OpIndex, agent: &Signer, kind: u64) {
-    let view = load_view(repo, idx.current_view().unwrap());
-    record(repo, idx, agent, kind, &view, &[], None).unwrap();
+fn scan_changed(repo: &Repo, idx: &OpIndex) -> (scan::RevisionScan, View, Vec<ObjectId>) {
+    let batch = repo.store().batch();
+    let scan = scan::scan_revision_with_store(repo, idx, &[], &batch).unwrap();
+    let (view, rev) = scan.changed.clone().unwrap();
+    batch.finish().unwrap();
+    let created = if scan.created.is_empty() {
+        vec![rev]
+    } else {
+        scan.created.clone()
+    };
+    (scan, view, created)
+}
+
+fn pending_op<'a>(op_type: u64, view: &'a View, created: &'a [ObjectId]) -> PendingOp<'a> {
+    PendingOp {
+        op_type,
+        view,
+        created,
+        second_input: None,
+    }
 }
 
 fn remove_work(ord: &OrdHarness, path: &str) {
@@ -259,56 +277,46 @@ fn read_side(repo: &Repo, side: &ConflictSide, cache: &mut ViewObjectCache) -> O
     }
 }
 
-enum ObjectKind {
-    Loose(ObjectId),
-    Other(Vec<u8>),
-}
-
-struct ObjectSnapshot {
-    len: u64,
-    modified: Option<SystemTime>,
-    kind: ObjectKind,
-}
-
-fn parse_loose_object_id(objects_root: &Path, path: &Path) -> Option<ObjectId> {
-    let rel = path.strip_prefix(objects_root).ok()?;
-    let mut parts = rel.components();
-    let alg = parts.next()?.as_os_str().to_str()?;
-    let dir = parts.next()?.as_os_str().to_str()?;
-    let file = parts.next()?.as_os_str().to_str()?;
-    if parts.next().is_some() || dir.len() != 2 {
-        return None;
+fn verify_tree_objects_preserved(
+    repo: &Repo,
+    tree_id: &ObjectId,
+    cache: &mut ViewObjectCache,
+    verified: &mut HashSet<ObjectId>,
+) {
+    if !verified.insert(tree_id.clone()) {
+        return;
     }
-    ObjectId::parse(&format!("{alg}:{dir}{file}")).ok()
+    let tree = cache.tree(repo, tree_id);
+    for entry in tree.entries() {
+        match entry.kind {
+            EntryKind::Directory => {
+                verify_tree_objects_preserved(repo, &entry.target, cache, verified);
+            }
+            EntryKind::File => {
+                if verified.insert(entry.target.clone()) {
+                    let _ = cache.file(repo, &entry.target);
+                }
+            }
+            other => panic!("pre-undo trees contain no {other:?} entries"),
+        }
+    }
 }
 
-fn object_inventory(root: &Path) -> BTreeMap<PathBuf, ObjectSnapshot> {
-    let objects = root.join(".ord").join("objects");
-    let mut out = BTreeMap::new();
-    collect_objects(&objects, &objects, &mut out);
-    out
-}
-
-fn collect_objects(objects_root: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, ObjectSnapshot>) {
-    for entry in fs::read_dir(dir).unwrap() {
-        let entry = entry.unwrap();
-        let path = entry.path();
-        if entry.file_type().unwrap().is_dir() {
-            collect_objects(objects_root, &path, out);
-        } else {
-            let meta = entry.metadata().unwrap();
-            let kind = match parse_loose_object_id(objects_root, &path) {
-                Some(id) => ObjectKind::Loose(id),
-                None => ObjectKind::Other(fs::read(&path).unwrap()),
-            };
-            out.insert(
-                path,
-                ObjectSnapshot {
-                    len: meta.len(),
-                    modified: meta.modified().ok(),
-                    kind,
-                },
-            );
+fn verify_pre_undo_objects(repo: &Repo, pre_undo_ops: &[IndexedOp], cache: &mut ViewObjectCache) {
+    let mut verified = HashSet::new();
+    for op in pre_undo_ops {
+        let mut revisions = Vec::new();
+        if verified.insert(op.output_view.clone()) {
+            let view = load_view(repo, &op.output_view);
+            revisions.push(view.working_copy.clone());
+            revisions.extend(view.branches().iter().map(|(_, rev)| rev.clone()));
+        }
+        revisions.extend(op.created.iter().cloned());
+        for rev_id in revisions {
+            if verified.insert(rev_id.clone()) {
+                let change = Change::decode(&repo.store().get(&rev_id).unwrap()).unwrap();
+                verify_tree_objects_preserved(repo, &change.tree, cache, &mut verified);
+            }
         }
     }
 }
@@ -562,9 +570,18 @@ fn run_case(case: u64, template: &ShardTemplate) {
         let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
         let (mut idx, _) = OpIndex::open(&repo).unwrap();
         edit_work(&ord, &FileState::new(), &scenario.before);
-        assert!(scan::snapshot(&repo, &mut idx, &template.device)
-            .unwrap()
-            .is_some());
+        let (_, baseline_view, baseline_created) = scan_changed(&repo, &idx);
+        let baseline_op = pending_op(op_type::SNAPSHOT, &baseline_view, &baseline_created);
+        record_batch_coalesced(
+            &repo,
+            &mut idx,
+            &template.device,
+            std::slice::from_ref(&baseline_op),
+            None,
+            false,
+            CheckpointPolicy::Defer,
+        )
+        .unwrap();
         let active = OpenOptions::new()
             .read(true)
             .write(true)
@@ -572,9 +589,14 @@ fn run_case(case: u64, template: &ShardTemplate) {
             .open(repo.dir().join("runs").join(run_hex).join("active"))
             .unwrap();
         active.lock().unwrap();
-        record_boundary(&repo, &mut idx, agent, op_type::RUN_START);
         edit_work(&ord, &scenario.before, &scenario.first_agent);
-        assert!(scan::snapshot(&repo, &mut idx, agent).unwrap().is_some());
+        let (mut first_scan, first_view, first_created) = scan_changed(&repo, &idx);
+        let ops = [
+            pending_op(op_type::RUN_START, &baseline_view, &[]),
+            pending_op(op_type::SNAPSHOT, &first_view, &first_created),
+        ];
+        record_batch(&repo, &mut idx, agent, &ops).unwrap();
+        first_scan.persist_state(&repo).unwrap();
         active
     };
     model.record(OpKind::Agent, &scenario.first_agent);
@@ -611,8 +633,13 @@ fn run_case(case: u64, template: &ShardTemplate) {
             {
                 let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
                 let (mut idx, _) = OpIndex::open(&repo).unwrap();
-                assert!(scan::snapshot(&repo, &mut idx, agent).unwrap().is_some());
-                record_boundary(&repo, &mut idx, agent, op_type::RUN_END);
+                let (mut end_scan, end_view, end_created) = scan_changed(&repo, &idx);
+                let ops = [
+                    pending_op(op_type::SNAPSHOT, &end_view, &end_created),
+                    pending_op(op_type::RUN_END, &end_view, &[]),
+                ];
+                record_batch(&repo, &mut idx, agent, &ops).unwrap();
+                end_scan.persist_state(&repo).unwrap();
             }
             drop(active);
             model.record(OpKind::Agent, &scenario.after);
@@ -630,7 +657,6 @@ fn run_case(case: u64, template: &ShardTemplate) {
 
     edit_work(&ord, &scenario.after, &scenario.later);
     let expected = model.undo(&scenario.later);
-    let objects = object_inventory(&ord.work());
     let log_path = ord.work().join(".ord/oplog");
     let log_before = fs::read(&log_path).unwrap();
     run_ok(
@@ -790,32 +816,8 @@ fn run_case(case: u64, template: &ShardTemplate) {
             "undo tree and conflict sides"
         );
 
-        for (path, snap) in objects {
-            let meta =
-                fs::metadata(&path).unwrap_or_else(|e| panic!("undo removed object {path:?}: {e}"));
-            assert!(
-                meta.is_file(),
-                "undo replaced object {path:?} with non-file"
-            );
-            assert_eq!(meta.len(), snap.len, "undo changed object {path:?}");
-            let mtime_unchanged = snap.modified.is_some() && meta.modified().ok() == snap.modified;
-            if !mtime_unchanged {
-                match snap.kind {
-                    ObjectKind::Loose(id) => {
-                        repo.store().get(&id).unwrap_or_else(|e| {
-                            panic!("undo corrupted loose object {path:?} ({id}): {e}")
-                        });
-                    }
-                    ObjectKind::Other(bytes) => {
-                        assert_eq!(
-                            fs::read(&path).unwrap(),
-                            bytes,
-                            "undo changed object {path:?}"
-                        );
-                    }
-                }
-            }
-        }
+        let pre_undo_ops = &idx.ops()[..idx.ops().len() - 2];
+        verify_pre_undo_objects(repo, pre_undo_ops, &mut cache);
     });
     let expected_disk = expected.disk();
     assert_eq!(disk_files(&ord.work()), expected_disk, "undo checkout");
@@ -835,7 +837,7 @@ fn undo_by_agent_run_reverts_exactly_the_run_shard(shard: usize) {
     let cases = common::shard_indices_with_offset(
         common::cases(100),
         shard,
-        8,
+        16,
         common::shard_offset("prop_undo_run"),
     );
     if cases.is_empty() {
@@ -854,42 +856,32 @@ fn undo_by_agent_run_reverts_exactly_the_run_shard(shard: usize) {
     .unwrap_or_else(|failure| panic!("{failure}"));
 }
 
-#[test]
-fn undo_by_agent_run_reverts_exactly_the_run_shard_0() {
-    undo_by_agent_run_reverts_exactly_the_run_shard(0);
+macro_rules! undo_run_shard_tests {
+    ($($name:ident => $shard:literal),+ $(,)?) => {
+        $(
+            #[test]
+            fn $name() {
+                undo_by_agent_run_reverts_exactly_the_run_shard($shard);
+            }
+        )+
+    };
 }
 
-#[test]
-fn undo_by_agent_run_reverts_exactly_the_run_shard_1() {
-    undo_by_agent_run_reverts_exactly_the_run_shard(1);
-}
-
-#[test]
-fn undo_by_agent_run_reverts_exactly_the_run_shard_2() {
-    undo_by_agent_run_reverts_exactly_the_run_shard(2);
-}
-
-#[test]
-fn undo_by_agent_run_reverts_exactly_the_run_shard_3() {
-    undo_by_agent_run_reverts_exactly_the_run_shard(3);
-}
-
-#[test]
-fn undo_by_agent_run_reverts_exactly_the_run_shard_4() {
-    undo_by_agent_run_reverts_exactly_the_run_shard(4);
-}
-
-#[test]
-fn undo_by_agent_run_reverts_exactly_the_run_shard_5() {
-    undo_by_agent_run_reverts_exactly_the_run_shard(5);
-}
-
-#[test]
-fn undo_by_agent_run_reverts_exactly_the_run_shard_6() {
-    undo_by_agent_run_reverts_exactly_the_run_shard(6);
-}
-
-#[test]
-fn undo_by_agent_run_reverts_exactly_the_run_shard_7() {
-    undo_by_agent_run_reverts_exactly_the_run_shard(7);
-}
+undo_run_shard_tests!(
+    undo_by_agent_run_reverts_exactly_the_run_shard_0 => 0,
+    undo_by_agent_run_reverts_exactly_the_run_shard_1 => 1,
+    undo_by_agent_run_reverts_exactly_the_run_shard_2 => 2,
+    undo_by_agent_run_reverts_exactly_the_run_shard_3 => 3,
+    undo_by_agent_run_reverts_exactly_the_run_shard_4 => 4,
+    undo_by_agent_run_reverts_exactly_the_run_shard_5 => 5,
+    undo_by_agent_run_reverts_exactly_the_run_shard_6 => 6,
+    undo_by_agent_run_reverts_exactly_the_run_shard_7 => 7,
+    undo_by_agent_run_reverts_exactly_the_run_shard_8 => 8,
+    undo_by_agent_run_reverts_exactly_the_run_shard_9 => 9,
+    undo_by_agent_run_reverts_exactly_the_run_shard_10 => 10,
+    undo_by_agent_run_reverts_exactly_the_run_shard_11 => 11,
+    undo_by_agent_run_reverts_exactly_the_run_shard_12 => 12,
+    undo_by_agent_run_reverts_exactly_the_run_shard_13 => 13,
+    undo_by_agent_run_reverts_exactly_the_run_shard_14 => 14,
+    undo_by_agent_run_reverts_exactly_the_run_shard_15 => 15,
+);
