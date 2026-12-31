@@ -3,21 +3,33 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-STATIC_DRIFT_REFRESH_JOBS = frozenset({
+BUILD_DRIFT_REFRESH_JOBS = frozenset({
     "linux_build",
-    "linux_static",
     "windows_build",
-    "windows_static",
     "macos_build",
+})
+STATIC_DRIFT_REFRESH_JOBS = frozenset({
+    "linux_static",
+    "windows_static",
     "macos_clippy",
 })
-WINDOWS_DAILY_BUCKET_RESTORE_JOBS = STATIC_DRIFT_REFRESH_JOBS | frozenset({
+DRIFT_REFRESH_JOBS = STATIC_DRIFT_REFRESH_JOBS | BUILD_DRIFT_REFRESH_JOBS
+WINDOWS_DAILY_BUCKET_RESTORE_JOBS = DRIFT_REFRESH_JOBS | frozenset({
     "windows_e5",
     "windows_pr_core_build",
     "windows_ord_tui",
     "windows_vscode_extension",
 })
 STATIC_DRIFT_REFRESH_SUFFIX = "${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml') }}-${{ needs.scope.outputs.cache_bucket }}-"
+
+
+def drift_refresh_threshold_suffix(job_id: str) -> str:
+    """Return the --refresh-threshold flag for drift-refreshed target-cache jobs."""
+    if job_id in STATIC_DRIFT_REFRESH_JOBS:
+        return " --refresh-threshold 15"
+    if job_id in BUILD_DRIFT_REFRESH_JOBS:
+        return " --refresh-threshold 40"
+    return ""
 
 
 def static_drift_refresh_cache_clause(job_id: str) -> str:
@@ -68,10 +80,15 @@ def static_drift_refresh_cache_clause(job_id: str) -> str:
         )
     else:
         raise ValueError(f"unsupported drift-refresh job: {job_id}")
+    if job_id in STATIC_DRIFT_REFRESH_JOBS:
+        return (
+            f"(!startsWith(steps.target_cache.outputs.cache-matched-key, {prefix_expr}) "
+            "|| steps.restore_mtimes.outputs.needs_refresh == 'true' "
+            "|| steps.static_checks.outputs.duration_refresh == 'true')"
+        )
     return (
         f"(!startsWith(steps.target_cache.outputs.cache-matched-key, {prefix_expr}) "
-        "|| steps.restore_mtimes.outputs.needs_refresh == 'true' "
-        "|| steps.static_checks.outputs.duration_refresh == 'true')"
+        "|| steps.restore_mtimes.outputs.needs_refresh == 'true')"
     )
 
 
