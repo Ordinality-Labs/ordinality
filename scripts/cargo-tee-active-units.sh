@@ -14,7 +14,11 @@ if [[ -z "$real_cargo" ]]; then
 fi
 
 active_units_file="${ORD_ACTIVE_UNITS_FILE:-}"
-if [[ "${1:-}" == "test" && -n "$active_units_file" ]]; then
+subcommand="${1:-}"
+if [[ "$subcommand" == --color=* ]]; then
+    subcommand="${2:-}"
+fi
+if [[ "$subcommand" == "test" && -n "$active_units_file" ]]; then
     mkdir -p "$(dirname "$active_units_file")"
     rc=0
     "$real_cargo" "$@" | tee -a "$active_units_file" || rc=$?
