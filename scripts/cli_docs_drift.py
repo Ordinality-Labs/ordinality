@@ -780,19 +780,10 @@ def plan_cli_docs_scope(changed_files: Sequence[str] | None) -> CliDocsCheckScop
     if not changed_files:
         return CliDocsCheckScope()
 
-    load_ord_full = False
-    load_ord_top_level = False
-    check_guides = False
-    check_all_extra_docs = False
+    load_ord_full = load_ord_top_level = check_guides = check_all_extra_docs = False
+    check_readme = check_cmd_ref = check_docs_readme = check_pqvcs_sign = False
+    check_actions = check_guide_detail = check_ord_tui = matched_any = False
     extra_docs_set: set[str] = set()
-    check_readme = False
-    check_cmd_ref = False
-    check_docs_readme = False
-    check_pqvcs_sign = False
-    check_actions = False
-    check_guide_detail = False
-    check_ord_tui = False
-    matched_any = False
 
     for raw in changed_files:
         p = raw.strip().replace("\\", "/")
@@ -849,16 +840,11 @@ def plan_cli_docs_scope(changed_files: Sequence[str] | None) -> CliDocsCheckScop
 
     extra_docs: tuple[str, ...] | None = None if check_all_extra_docs else tuple(sorted(extra_docs_set))
     return CliDocsCheckScope(
-        load_ord_full=load_ord_full,
-        load_ord_top_level=load_ord_top_level,
-        check_guides=check_guides,
-        check_extra_docs=extra_docs,
-        check_readme=check_readme,
-        check_cmd_ref=check_cmd_ref,
-        check_docs_readme=check_docs_readme,
-        check_pqvcs_sign=check_pqvcs_sign,
-        check_actions=check_actions,
-        check_guide_detail=check_guide_detail,
+        load_ord_full=load_ord_full, load_ord_top_level=load_ord_top_level,
+        check_guides=check_guides, check_extra_docs=extra_docs,
+        check_readme=check_readme, check_cmd_ref=check_cmd_ref,
+        check_docs_readme=check_docs_readme, check_pqvcs_sign=check_pqvcs_sign,
+        check_actions=check_actions, check_guide_detail=check_guide_detail,
         check_ord_tui=check_ord_tui,
     )
 
