@@ -1461,7 +1461,7 @@ fn merge_tty_abort_and_missing_editor_leave_oplog_unchanged() {
     use pqvcs_cli::commands::merge::{merge_with_terminal_for_test, MergeArgs};
     use pqvcs_cli::test_env::EnvGuard;
 
-    let ord = OrdHarness::new("merge-tty-abort");
+    let ord = OrdHarness::shared("merge-tty-abort");
     assert!(ord.run_in_process(["init", "--no-git"]).status.success());
 
     write_work(&ord, "shared.txt", b"a\nbase\nc\n");
