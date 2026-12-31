@@ -622,3 +622,122 @@ fn shard_overhead_secs_shifts_work_away_from_higher_overhead_shards() {
     );
     assert_eq!(shards[1].len(), 2);
 }
+
+#[test]
+fn binary_aware_grouping_keeps_small_binaries_atomic_and_splits_heavy_binaries() {
+    let mut weight_entries = String::new();
+    let mut tests = Vec::new();
+    for idx in 0..12 {
+        for t in 0..4 {
+            tests.push(listed(&format!(
+                "pqvcs-small-{idx:02}::bin_{idx:02}$unit::t{t}"
+            )));
+        }
+    }
+    for t in 0..8 {
+        if !weight_entries.is_empty() {
+            weight_entries.push(',');
+        }
+        weight_entries.push_str(&format!("\"pqvcs-heavy::heavy_bin$slow::t{t}\": 20.0"));
+        tests.push(listed(&format!("pqvcs-heavy::heavy_bin$slow::t{t}")));
+    }
+    let weights_json = format!(
+        "{{\"schema_version\": 1, \"default_weight_secs\": 0.1, \"test_weights_secs\": {{{weight_entries}}}}}"
+    );
+    let weights = ShardWeights::parse_json(&weights_json).expect("valid weights");
+
+    let shards = partition_all_shards(&tests, 4, Some(&weights));
+    assert_eq!(shards.len(), 4);
+
+    for idx in 0..12 {
+        let prefix = format!("pqvcs-small-{idx:02}::bin_{idx:02}$");
+        let holding: BTreeSet<usize> = shards
+            .iter()
+            .enumerate()
+            .filter(|(_, bucket)| bucket.iter().any(|t| t.test_id.starts_with(&prefix)))
+            .map(|(s, _)| s)
+            .collect();
+        assert_eq!(
+            holding.len(),
+            1,
+            "small binary {prefix} must stay atomic on 1 shard, landed on {holding:?}"
+        );
+    }
+    let heavy_shards: BTreeSet<usize> = shards
+        .iter()
+        .enumerate()
+        .filter(|(_, bucket)| {
+            bucket
+                .iter()
+                .any(|t| t.test_id.starts_with("pqvcs-heavy::heavy_bin$"))
+        })
+        .map(|(s, _)| s)
+        .collect();
+    assert_eq!(
+        heavy_shards.len(),
+        4,
+        "heavy binary must split across all 4 shards"
+    );
+}
+
+#[test]
+fn shard_scoped_archive_validation_accepts_subset_and_rejects_missing_required_binary() {
+    let dir = crate::TempDirGuard::create("pqvcs-shard-archive-validate").expect("temp dir");
+    let nextest_dir = dir.path().join("target").join("nextest");
+    std::fs::create_dir_all(&nextest_dir).expect("create nextest dir");
+    std::fs::write(
+        nextest_dir.join("binaries-metadata.json"),
+        r#"{"rust-binaries":{"pqvcs-kernel::pqvcs_kernel":{"binary-id":"pqvcs-kernel::pqvcs_kernel","binary-name":"pqvcs_kernel","binary-path":"target/debug/deps/pqvcs_kernel"}}}"#,
+    )
+    .expect("write metadata");
+
+    let list_path = dir.path().join("list.json");
+    std::fs::write(
+        &list_path,
+        r#"{
+            "test-count": 2,
+            "rust-suites": {
+                "pqvcs-kernel::pqvcs_kernel": {
+                    "package-name": "pqvcs-kernel",
+                    "binary-name": "pqvcs_kernel",
+                    "status": "listed",
+                    "testcases": { "unit::a": { "ignored": false, "filter-match": { "status": "matches" } } }
+                },
+                "pqvcs-cli::cli_bin": {
+                    "package-name": "pqvcs-cli",
+                    "binary-name": "cli_bin",
+                    "status": "listed",
+                    "testcases": { "unit::b": { "ignored": false, "filter-match": { "status": "matches" } } }
+                }
+            }
+        }"#,
+    )
+    .expect("write list json");
+
+    let plan = pqvcs_server_qualification::feature_qualification::m4_feature_qualification_ref()
+        .expect("canonical qualification")
+        .plan(pqvcs_server_qualification::feature_qualification::RunKind::DefaultWorkspace)
+        .expect("default workspace plan");
+    let precomputed =
+        crate::test_list::load_precomputed_test_list(&list_path, plan).expect("load list");
+
+    let only_kernel: BTreeSet<String> = ["pqvcs-kernel::pqvcs_kernel".to_owned()].into();
+    crate::test_list::validate_precomputed_list_against_archive(
+        &precomputed,
+        dir.path(),
+        Some(&only_kernel),
+    )
+    .expect("partitioned shard archive with required binary must pass");
+
+    let missing_cli: BTreeSet<String> = ["pqvcs-cli::cli_bin".to_owned()].into();
+    let err = crate::test_list::validate_precomputed_list_against_archive(
+        &precomputed,
+        dir.path(),
+        Some(&missing_cli),
+    )
+    .expect_err("shard archive missing required binary must fail closed");
+    assert!(
+        err.to_string().contains("pqvcs-cli::cli_bin"),
+        "unexpected error: {err}"
+    );
+}

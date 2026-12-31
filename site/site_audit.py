@@ -1221,10 +1221,13 @@ def audit_try_cli_sandbox(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[s
 
 
 PRIMARY_ROUTES = ("/", "/how-it-works/", "/try/", "/docs/", "/status/")
+INDEXABLE_ROUTES = PRIMARY_ROUTES + ("/workbench/",)
 TITLE_MAX_LEN = 60
 DESCRIPTION_MIN_LEN = 120
 DESCRIPTION_MAX_LEN = 155
 SOCIAL_IMAGE_DIMENSIONS = (1200, 630)
+LOGO_MIN_DIMENSION = 112
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _JPEG_SOF_MARKERS = frozenset({0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF})
 _JPEG_STANDALONE_MARKERS = frozenset({0x01, 0xD0, 0xD1, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7})
 
@@ -1261,6 +1264,20 @@ def _read_jpeg_dimensions(path: Path) -> tuple[int, int] | None:
             return (width, height)
         pos += seg_len
     return None
+
+
+def _read_png_dimensions(path: Path) -> tuple[int, int] | None:
+    """Return (width, height) for a PNG file using stdlib binary parsing, or None if invalid."""
+    data = path.read_bytes()
+    if len(data) < 24 or data[:8] != _PNG_SIGNATURE:
+        return None
+    chunk_len = struct.unpack(">I", data[8:12])[0]
+    if chunk_len != 13 or data[12:16] != b"IHDR":
+        return None
+    width, height = struct.unpack(">II", data[16:24])
+    if width <= 0 or height <= 0:
+        return None
+    return (width, height)
 
 
 class _HeadMetadataParser(HTMLParser):
@@ -1340,6 +1357,25 @@ def audit_metadata_and_social(site_dir: Path) -> list[str]:
                 f"got {dims[0]}x{dims[1]}"
             )
 
+    logo_path = site_dir / "ordinality-logo.png"
+    if not logo_path.is_file():
+        errors.append("missing site/ordinality-logo.png")
+    else:
+        logo_dims = _read_png_dimensions(logo_path)
+        if logo_dims is None:
+            errors.append("site/ordinality-logo.png: invalid PNG file")
+        else:
+            width, height = logo_dims
+            if width != height:
+                errors.append(
+                    f"site/ordinality-logo.png: expected square PNG logo, got {width}x{height}"
+                )
+            if width < LOGO_MIN_DIMENSION or height < LOGO_MIN_DIMENSION:
+                errors.append(
+                    f"site/ordinality-logo.png: expected at least {LOGO_MIN_DIMENSION}x{LOGO_MIN_DIMENSION} PNG, "
+                    f"got {width}x{height}"
+                )
+
     worker_path, _, build_errors = _build_worker_bundle(site_dir)
     if build_errors or worker_path is None:
         return errors + build_errors
@@ -1350,7 +1386,7 @@ const workerMod = await import(pathToFileURL(process.argv[1]).href);
 const { createLocalAssetsEnv } = await import(pathToFileURL(process.argv[2]).href);
 const assetsEnv = createLocalAssetsEnv(process.argv[3]);
 const worker = workerMod.default;
-const routes = ['/', '/how-it-works/', '/try/', '/docs/', '/status/', '/definitely-not-a-route'];
+const routes = ['/', '/how-it-works/', '/try/', '/docs/', '/status/', '/workbench/', '/definitely-not-a-route'];
 const pages = {};
 for (const route of routes) {
   const res = await worker.fetch(new Request('https://ordinality.dev' + route, { method: 'GET' }), assetsEnv);
@@ -1387,7 +1423,7 @@ console.log(JSON.stringify(pages));
     seen_og_alts: dict[str, str] = {}
     seen_twitter_alts: dict[str, str] = {}
 
-    for route in PRIMARY_ROUTES:
+    for route in INDEXABLE_ROUTES:
         entry = rendered.get(route) or {}
         html = str(entry.get("html", ""))
         parser = _HeadMetadataParser()
@@ -1421,7 +1457,7 @@ console.log(JSON.stringify(pages));
             else:
                 seen_descriptions[desc] = route
 
-        expected_og_type = "website" if route == "/" else "article"
+        expected_og_type = "website" if route in ("/", "/workbench/") else "article"
         og_type = parser.meta_by_property.get("og:type", "").strip()
         if og_type != expected_og_type:
             errors.append(f"{route}: expected og:type={expected_og_type!r}, got {og_type!r}")
@@ -1528,6 +1564,7 @@ def audit_build_and_worker(
         "/assets/site.css",
         "/assets/site.js",
         "/assets/ordinality-icon.svg",
+        "/assets/ordinality-logo.png",
         "/assets/social.jpg",
     ):
         if unhashed_asset in packaged_assets:
@@ -1568,7 +1605,7 @@ const ISO_LASTMOD_RE = /^\\d{4}-\\d{2}-\\d{2}(?:T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)
 let statusFaq = null;
 const IMMUTABLE_CC = 'public, max-age=31536000, immutable';
 const REDIRECT_CC = 'public, max-age=3600';
-const FINGERPRINTED_RE = /\\.[0-9a-f]{16}\\.(?:css|js|svg|jpg)$/;
+const FINGERPRINTED_RE = /\\.[0-9a-f]{16}\\.(?:css|js|svg|jpg|png)$/;
 
 function resolveFingerprinted(unhashedPath) {
   if (Object.hasOwn(assetRedirects, unhashedPath)) {
@@ -1583,8 +1620,8 @@ function resolveFingerprinted(unhashedPath) {
 
 const routeKeys = Object.keys(routes);
 const fingerprintedRouteKeys = routeKeys.filter(r => FINGERPRINTED_RE.test(r));
-if (routeKeys.length !== 40 || fingerprintedRouteKeys.length !== 27) {
-  errors.push(`routes manifest: expected 40 total routes (27 fingerprinted static), got ${routeKeys.length} total (${fingerprintedRouteKeys.length} fingerprinted)`);
+if (routeKeys.length !== 41 || fingerprintedRouteKeys.length !== 28) {
+  errors.push(`routes manifest: expected 41 total routes (28 fingerprinted static), got ${routeKeys.length} total (${fingerprintedRouteKeys.length} fingerprinted)`);
 }
 
 async function check(path, method = 'GET') {
@@ -1634,13 +1671,47 @@ function extractJsonLd(html) {
 }
 
 const expectedJsonLdTypes = {
-  '/': ['Organization', 'WebSite', 'SoftwareApplication'],
+  '/': ['Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
   '/how-it-works/': ['HowTo', 'BreadcrumbList'],
   '/try/': ['HowTo', 'BreadcrumbList'],
-  '/docs/': ['TechArticle', 'BreadcrumbList'],
+  '/docs/': ['TechArticle', 'BreadcrumbList', 'Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
   '/status/': ['FAQPage', 'BreadcrumbList'],
-  '/workbench/': ['WebApplication', 'BreadcrumbList']
+  '/workbench/': ['WebApplication', 'BreadcrumbList', 'Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode']
 };
+
+function nodeTypes(node) {
+  if (!node || typeof node !== 'object') return [];
+  const raw = node['@type'];
+  if (typeof raw === 'string') return [raw];
+  if (Array.isArray(raw)) return raw.filter(t => typeof t === 'string');
+  return [];
+}
+
+function hasType(node, typeName) {
+  return nodeTypes(node).includes(typeName);
+}
+
+function extractLogoUrl(logo) {
+  if (typeof logo === 'string') return logo;
+  if (logo && typeof logo === 'object' && typeof logo.url === 'string') return logo.url;
+  return '';
+}
+
+function collectIdRefs(value, out) {
+  if (Array.isArray(value)) {
+    for (const item of value) collectIdRefs(item, out);
+    return;
+  }
+  if (!value || typeof value !== 'object') return;
+  const keys = Object.keys(value);
+  if (keys.length === 1 && keys[0] === '@id' && typeof value['@id'] === 'string') {
+    out.push(value['@id']);
+    return;
+  }
+  for (const val of Object.values(value)) {
+    collectIdRefs(val, out);
+  }
+}
 
 function validateRouteJsonLd(route, html) {
   const blocks = extractJsonLd(html);
@@ -1665,14 +1736,53 @@ function validateRouteJsonLd(route, html) {
     errors.push(`${route}: JSON-LD @graph must be a non-empty array`);
     return;
   }
-  const types = new Set(doc['@graph'].map(node => node && node['@type']).filter(Boolean));
+  const types = new Set(doc['@graph'].flatMap(node => nodeTypes(node)));
   for (const expectedType of expectedJsonLdTypes[route]) {
     if (!types.has(expectedType)) {
       errors.push(`${route}: JSON-LD @graph missing @type ${expectedType}`);
     }
   }
+  const definedIds = new Set(
+    doc['@graph']
+      .map(node => (node && typeof node['@id'] === 'string' ? node['@id'] : ''))
+      .filter(Boolean)
+  );
+  const idRefs = [];
+  collectIdRefs(doc['@graph'], idRefs);
+  for (const refId of idRefs) {
+    if (!definedIds.has(refId)) {
+      errors.push(`${route}: unresolved JSON-LD @id reference ${refId}`);
+    }
+  }
+  for (const node of doc['@graph']) {
+    if (node && Object.hasOwn(node, 'codeRepository') && !hasType(node, 'SoftwareSourceCode')) {
+      errors.push(`${route}: JSON-LD node with codeRepository must include SoftwareSourceCode in @type`);
+    }
+    if (hasType(node, 'Organization')) {
+      const logoUrl = extractLogoUrl(node.logo);
+      if (!logoUrl) {
+        errors.push(`${route}: Organization missing logo URL`);
+      } else if (/\\.svg(?:$|[?#])/i.test(logoUrl)) {
+        errors.push(`${route}: Organization.logo must not use SVG URL (${logoUrl})`);
+      } else if (!/^https:\\/\\/ordinality\\.dev\\/assets\\/ordinality-logo\\.[0-9a-f]{16}\\.png$/.test(logoUrl)) {
+        errors.push(`${route}: Organization.logo must use fingerprinted PNG URL, got ${logoUrl}`);
+      }
+    }
+    if (hasType(node, 'WebApplication')) {
+      const offers = node.offers;
+      if (
+        !offers ||
+        typeof offers !== 'object' ||
+        offers['@type'] !== 'Offer' ||
+        offers.price === undefined ||
+        !offers.priceCurrency
+      ) {
+        errors.push(`${route}: WebApplication missing valid Offer in offers`);
+      }
+    }
+  }
   if (route === '/') {
-    const sw = doc['@graph'].find(node => node && node['@type'] === 'SoftwareApplication');
+    const sw = doc['@graph'].find(node => hasType(node, 'SoftwareApplication'));
     if (sw) {
       if (sw['@id'] !== 'https://ordinality.dev/#software') {
         errors.push(`/: unexpected SoftwareApplication @id ${sw['@id']}`);
@@ -1692,7 +1802,7 @@ function validateRouteJsonLd(route, html) {
     }
   }
   if (route === '/status/') {
-    const faq = doc['@graph'].find(node => node && node['@type'] === 'FAQPage');
+    const faq = doc['@graph'].find(node => hasType(node, 'FAQPage'));
     if (faq && Array.isArray(faq.mainEntity)) {
       statusFaq = faq.mainEntity.map(item => [
         String(item?.name || ''),
@@ -1725,12 +1835,12 @@ for (const route of ['/', '/how-it-works/', '/try/', '/docs/', '/status/']) {
   if (r.text.includes('name="robots" content="noindex"')) {
     errors.push(`${route}: indexable route must not emit noindex`);
   }
-  const hashedCsLinks = r.text.match(/href="\\/assets\\/control-states\\.[0-9a-f]{16}\\.css"/g) || [];
-  if (hashedCsLinks.length !== 1) {
-    errors.push(`${route}: expected exactly 1 hashed /assets/control-states.<hash>.css link, got ${hashedCsLinks.length}`);
+  const inlineStyleMatch = r.text.match(/<style>([\\s\\S]*?)<\\/style>/);
+  if (!inlineStyleMatch || !inlineStyleMatch[1].includes('--control-hover-bg')) {
+    errors.push(`${route}: expected inline <style> block containing shared control-states.css rules`);
   }
-  if (r.text.includes('href="/assets/control-states.css"')) {
-    errors.push(`${route}: must not reference unhashed /assets/control-states.css`);
+  if (/href="\\/assets\\/control-states(?:\\.[0-9a-f]{16})?\\.css"/.test(r.text)) {
+    errors.push(`${route}: must inline control-states.css instead of linking /assets/control-states*.css`);
   }
 }
 
@@ -1776,10 +1886,12 @@ if (!wbRoot.text.includes('<link rel="canonical" href="https://ordinality.dev/wo
 }
 for (const tag of [
   '<meta property="og:type" content="website">',
+  '<meta property="og:locale" content="en_US">',
   '<meta property="og:site_name" content="Ordinality">',
   '<meta property="og:url" content="https://ordinality.dev/workbench/">',
   '<meta property="og:title" content="Ordinality Workbench | Interactive browser walkthrough">',
   '<meta property="og:description" content="',
+  '<meta property="og:image:type" content="image/jpeg">',
   '<meta property="og:image:width" content="1200">',
   '<meta property="og:image:height" content="630">',
   '<meta property="og:image:alt" content="Ordinality. Order matters. Verifiable version control for humans and coding agents.">',
@@ -1842,6 +1954,7 @@ const expectedAssetAliases = [
   '/assets/site.css',
   '/assets/site.js',
   '/assets/ordinality-icon.svg',
+  '/assets/ordinality-logo.png',
   '/assets/social.jpg',
 ];
 for (const assetAlias of expectedAssetAliases) {
@@ -3122,6 +3235,47 @@ def audit_external_links(
     return errors
 
 
+def extract_wire_proof_refusal_codes(repo_root: Path = REPO_ROOT) -> tuple[set[str], list[str]]:
+    """Extract canonical wire proof refusal code strings from refusal.rs (`as_str`)."""
+    refusal_rs = repo_root / "crates/pqvcs-wire-proofs/src/change_proof/refusal.rs"
+    if not refusal_rs.is_file():
+        return set(), [f"{refusal_rs}: missing wire proof refusal source"]
+    text = refusal_rs.read_text(encoding="utf-8")
+    as_str_match = re.search(
+        r"pub\s+const\s+fn\s+as_str\s*\(\s*self\s*\)\s*->\s*&'static\s+str\s*\{",
+        text,
+    )
+    if not as_str_match:
+        return set(), [f"{refusal_rs}: could not locate `pub const fn as_str`"]
+    body = _extract_rust_brace_block(text, as_str_match.end() - 1)
+    if not body:
+        return set(), [f"{refusal_rs}: could not extract `as_str` match body"]
+    codes = set(re.findall(r'=>\s*"(ERR_[A-Z0-9_]+)"', body))
+    if not codes:
+        return set(), [f"{refusal_rs}: no ERR_* refusal codes extracted from `as_str`"]
+    return codes, []
+
+
+def audit_proof_refusal_codes(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[str]:
+    """Verify all proof verdict `code: "..."` strings in site/site.js match refusal.rs or OK."""
+    site_js_path = site_dir / "site.js"
+    if not site_js_path.is_file():
+        return ["missing site/site.js"]
+    valid_codes, errors = extract_wire_proof_refusal_codes(repo_root)
+    if errors:
+        return errors
+    allowed = valid_codes | {"OK"}
+    js_text = site_js_path.read_text(encoding="utf-8")
+    seen_codes = re.findall(r"""\bcode:\s*["']([^"']+)["']""", js_text)
+    for code in seen_codes:
+        if code not in allowed:
+            errors.append(
+                f"site/site.js: unknown proof refusal code {code!r} "
+                f"(must be 'OK' or a canonical code from crates/pqvcs-wire-proofs/src/change_proof/refusal.rs)"
+            )
+    return errors
+
+
 def run_audit(
     site_dir: Path = SITE_DIR,
     summary_md: Path | None = None,
@@ -3153,6 +3307,7 @@ def run_audit(
         checks["try_cli_sandbox"] = audit_try_cli_sandbox(site_dir, repo_root)
         checks["cli_sandbox_parity"] = audit_cli_sandbox_parity(site_dir, repo_root)
         checks["cli_fixtures_and_scopes"] = audit_cli_fixtures_and_scopes(site_dir)
+        checks["proof_refusal_codes"] = audit_proof_refusal_codes(site_dir, repo_root)
         checks["build_and_worker"] = audit_build_and_worker(site_dir)
         checks["metadata_and_social"] = audit_metadata_and_social(site_dir)
     if check_external_links:

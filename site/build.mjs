@@ -27,31 +27,38 @@ const pages = [
   ['/', 'home', "Ordinality | Verifiable VCS for humans and coding agents",
     "See what you and your coding agent changed, undo a single task cleanly, and share a signed verifiable record of the work with any reviewer.",
     'website',
-    "Ordinality social card: verifiable version control for humans and coding agents."],
+    "Ordinality social card: verifiable version control for humans and coding agents.",
+    true],
   ['/how-it-works/', 'workflow', "How Ordinality works | From snapshot to signed history",
     "Follow a dashboard update through signed saves, an agent run and a selective undo. See how a reviewer checks a change from a single file.",
     'article',
-    "How Ordinality works: trace signed snapshots, coding agent runs, selective undo, and proof verification."],
+    "How Ordinality works: trace signed snapshots, coding agent runs, selective undo, and proof verification.",
+    true],
   ['/try/', 'try', "Try Ordinality | Prebuilt binaries, installers, container",
     "Install Ordinality 0.1.0 preview on macOS, Linux, or Windows via prebuilt binaries, installer scripts, the GHCR container, or Cargo source.",
     'article',
-    "Try Ordinality 0.1.0 early developer preview on macOS, Linux, and Windows."],
+    "Try Ordinality 0.1.0 early developer preview on macOS, Linux, and Windows.",
+    true],
   ['/pricing/', 'pricing', "Pricing | Ordinality self-hosted licensing",
     "Compare Ordinality Community (Apache-2.0), 30-day Pilot trials, self-serve Team ($49/seat/mo annual), and Enterprise offline licensing.",
     'article',
-    "Ordinality pricing: Community, 30-day Pilot, self-serve Team, and Enterprise offline appliance tiers."],
+    "Ordinality pricing: Community, 30-day Pilot, self-serve Team, and Enterprise offline appliance tiers.",
+    true],
   ['/portal/', 'portal', "License portal | Ordinality",
     "Authenticate as an Ordinality billing owner to manage Stripe renewals and seat updates and download ML-DSA-87 signed offline license.txt artifacts.",
     'article',
-    "Ordinality license portal: manage Stripe renewals, seat updates, and ML-DSA-87 offline license downloads."],
+    "Ordinality license portal: manage Stripe renewals, seat updates, and ML-DSA-87 offline license downloads.",
+    true],
   ['/docs/', 'docs', "Ordinality docs | Guides, Git colocation, and proof tools",
     "Browse repository docs, built-in browser walkthrough, Git colocation and proof guides, ord-tui, editors/vscode, and draft format specs.",
     'article',
-    "Ordinality documentation covering guides, Git colocation, verifiable proofs, and developer tools."],
+    "Ordinality documentation covering guides, Git colocation, verifiable proofs, and developer tools.",
+    true],
   ['/status/', 'status', "Project status | Ordinality",
     "Ordinality 0.1.0 early developer preview status for macOS, Linux, and Windows: Git colocation, ord-tui, VS Code, and draft format limits.",
     'article',
-    "Ordinality 0.1.0 project status for macOS, Linux, Windows, and draft format preview boundaries."]
+    "Ordinality 0.1.0 project status for macOS, Linux, Windows, and draft format preview boundaries.",
+    true]
 ];
 const repoDocEntries = [
   ['Repository documentation index', `${docs}/index.md`, 'Repository documentation covering tutorials, CLI reference, Git colocation, proofs, and draft file formats.'],
@@ -65,6 +72,11 @@ const repoDocEntries = [
   ['GitHub repository', repo, 'Source code, releases, ord-tui sidecar, and editors/vscode extension.']
 ];
 const layout = read('layout.html');
+const tokensCss = read('../docs/prototypes/tokens.css');
+const controlStatesCss = read('../docs/prototypes/control-states.css');
+const siteCss = read('site.css');
+const siteCssInlined = siteCss.replace(/@import\s+["']\.\/control-states\.css["'];\s*/g, '');
+const inlineStyles = `<style>${minifyCss(`${tokensCss}\n${controlStatesCss}\n${siteCssInlined}`)}</style>`;
 const cliFixturesRaw = read('cli-fixtures.json');
 const cliFixtures = JSON.parse(cliFixturesRaw);
 const initFixture = cliFixtures.init;
@@ -166,49 +178,72 @@ function renderJsonLd(graph) {
   return `  <script type="application/ld+json">${payload}</script>\n`;
 }
 
+const homeDescription = pages[0][3];
+
+function canonicalOrganizationNode() {
+  return {
+    '@type': 'Organization',
+    '@id': `${origin}/#organization`,
+    name: 'Ordinality Labs',
+    url: `${origin}/`,
+    logo: {
+      '@type': 'ImageObject',
+      url: `${origin}/assets/ordinality-logo.png`,
+      width: 512,
+      height: 512
+    },
+    sameAs: [repo]
+  };
+}
+
+function canonicalWebsiteNode(description = homeDescription) {
+  return {
+    '@type': 'WebSite',
+    '@id': `${origin}/#website`,
+    url: `${origin}/`,
+    name: 'Ordinality',
+    description,
+    publisher: { '@id': `${origin}/#organization` },
+    inLanguage: 'en'
+  };
+}
+
+function canonicalSoftwareNode() {
+  return {
+    '@type': ['SoftwareApplication', 'SoftwareSourceCode'],
+    '@id': `${origin}/#software`,
+    name: 'Ordinality',
+    applicationCategory: 'DeveloperApplication',
+    operatingSystem: 'macOS, Linux, Windows',
+    softwareVersion: '0.1.0',
+    url: `${origin}/`,
+    downloadUrl: `${repo}/releases`,
+    codeRepository: repo,
+    license: `${repo}/blob/main/LICENSE`,
+    description: 'Local-first 0.1.0 early developer preview version control for humans and coding agents with signed history, selective undo, Git colocation, and offline proof verification.',
+    author: { '@id': `${origin}/#organization` },
+    publisher: { '@id': `${origin}/#organization` },
+    offers: {
+      '@type': 'Offer',
+      price: '0',
+      priceCurrency: 'USD'
+    }
+  };
+}
+
+function canonicalSiteEntities(websiteDescription = homeDescription) {
+  return [
+    canonicalOrganizationNode(),
+    canonicalWebsiteNode(websiteDescription),
+    canonicalSoftwareNode()
+  ];
+}
+
 function buildRouteJsonLd(path, title, description, mainHtml) {
   if (path === '/404.html') return '';
   const url = `${origin}${path}`;
   if (path === '/') {
-    return renderJsonLd([
-      {
-        '@type': 'Organization',
-        '@id': `${origin}/#organization`,
-        name: 'Ordinality Labs',
-        url: `${origin}/`,
-        logo: `${origin}/assets/ordinality-icon.svg`,
-        sameAs: [repo]
-      },
-      {
-        '@type': 'WebSite',
-        '@id': `${origin}/#website`,
-        url: `${origin}/`,
-        name: 'Ordinality',
-        description,
-        publisher: { '@id': `${origin}/#organization` },
-        inLanguage: 'en'
-      },
-      {
-        '@type': 'SoftwareApplication',
-        '@id': `${origin}/#software`,
-        name: 'Ordinality',
-        applicationCategory: 'DeveloperApplication',
-        operatingSystem: 'macOS, Linux, Windows',
-        softwareVersion: '0.1.0',
-        url: `${origin}/`,
-        downloadUrl: `${repo}/releases`,
-        codeRepository: repo,
-        license: `${repo}/blob/main/LICENSE`,
-        description: 'Local-first 0.1.0 early developer preview version control for humans and coding agents with signed history, selective undo, Git colocation, and offline proof verification.',
-        author: { '@id': `${origin}/#organization` },
-        publisher: { '@id': `${origin}/#organization` },
-        offers: {
-          '@type': 'Offer',
-          price: '0',
-          priceCurrency: 'USD'
-        }
-      }
-    ]);
+    return renderJsonLd(canonicalSiteEntities(description));
   }
   if (path === '/how-it-works/') {
     return renderJsonLd([
@@ -290,6 +325,7 @@ function buildRouteJsonLd(path, title, description, mainHtml) {
   }
   if (path === '/docs/') {
     return renderJsonLd([
+      ...canonicalSiteEntities(),
       {
         '@type': 'TechArticle',
         '@id': `${url}#article`,
@@ -334,6 +370,7 @@ function buildRouteJsonLd(path, title, description, mainHtml) {
   }
   if (path === '/portal/') {
     return renderJsonLd([
+      ...canonicalSiteEntities(),
       {
         '@type': 'WebPage',
         '@id': `${url}#webpage`,
@@ -366,6 +403,7 @@ function buildRouteJsonLd(path, title, description, mainHtml) {
 function buildWorkbenchJsonLd() {
   const url = `${origin}/workbench/`;
   return renderJsonLd([
+    ...canonicalSiteEntities(),
     {
       '@type': 'WebApplication',
       '@id': `${url}#app`,
@@ -375,6 +413,11 @@ function buildWorkbenchJsonLd() {
       operatingSystem: 'Any (Web Browser)',
       browserRequirements: 'Requires JavaScript',
       isAccessibleForFree: true,
+      offers: {
+        '@type': 'Offer',
+        price: '0',
+        priceCurrency: 'USD'
+      },
       description: 'Interactive 12-view client-side Ordinality workbench backed by local static fixtures modeled on ord CLI output, with no daemon or server required.',
       publisher: { '@id': `${origin}/#organization` },
       isPartOf: { '@id': `${origin}/#website` },
@@ -429,9 +472,9 @@ function addStaticBinary(path, type, content, urlMap) {
   return fingerprinted;
 }
 
-addStaticText('/assets/tokens.css', 'text/css', read('../docs/prototypes/tokens.css'), assetUrls);
-addStaticText('/assets/control-states.css', 'text/css', read('../docs/prototypes/control-states.css'), assetUrls);
-addStaticText('/assets/site.css', 'text/css', read('site.css'), assetUrls);
+addStaticText('/assets/tokens.css', 'text/css', tokensCss, assetUrls);
+addStaticText('/assets/control-states.css', 'text/css', controlStatesCss, assetUrls);
+addStaticText('/assets/site.css', 'text/css', siteCss, assetUrls);
 const siteJsSource = read('site.js');
 const fixturePlaceholder = '/*__CLI_FIXTURES__*/ {}';
 if (!siteJsSource.includes(fixturePlaceholder)) {
@@ -440,6 +483,7 @@ if (!siteJsSource.includes(fixturePlaceholder)) {
 const siteJsBundled = siteJsSource.replace(fixturePlaceholder, JSON.stringify(cliFixtures));
 addStaticText('/assets/site.js', 'text/javascript', minifyJs(siteJsBundled, 'site.js'), assetUrls);
 addStaticText('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-icon.svg'), assetUrls);
+addStaticBinary('/assets/ordinality-logo.png', 'image/png', readFileSync(file('ordinality-logo.png')), assetUrls);
 addStaticBinary('/assets/social.jpg', 'image/jpeg', readFileSync(file('social.jpg')), assetUrls);
 
 function rewriteAssetRefs(html) {
@@ -449,7 +493,6 @@ function rewriteAssetRefs(html) {
   }
   return out;
 }
-
 function formatUtcDate(ms) {
   return new Date(ms).toISOString().slice(0, 10);
 }
@@ -654,7 +697,7 @@ function buildLlmsFullTxt(renderedPages) {
     ''
   ].join('\n');
 }
-function renderPage(path, id, title, description, ogType = '', ogImageAlt = '') {
+function renderPage(path, id, title, description, ogType = '', ogImageAlt = '', interactive = false) {
   const nav = navItems.map(([href, label]) =>
     `<li><a href="${href}"${path === href ? ' aria-current="page"' : ''}>${label}</a></li>`).join('\n');
   const bodyClass = id === '404' ? 'not-found' : id;
@@ -694,6 +737,7 @@ function renderPage(path, id, title, description, ogType = '', ogImageAlt = '') 
       .replaceAll('{{try_init_json}}', escapeHtmlText(tryInitJson));
   }
   const jsonld = buildRouteJsonLd(path, title, description, mainHtml);
+  const scripts = interactive ? '\n  <script defer src="/assets/site.js"></script>' : '';
   const parts = {
     id: bodyClass,
     nav,
@@ -705,14 +749,16 @@ function renderPage(path, id, title, description, ogType = '', ogImageAlt = '') 
     docs,
     walkthrough,
     seoHead,
+    styles: inlineStyles,
+    scripts,
     jsonld,
     main: mainHtml
   };
   return rewriteAssetRefs(layout.replace(/\{\{(\w+)\}\}/g, (_, key) => parts[key]));
 }
 const renderedPages = [];
-for (const [path, id, title, description, ogType, ogImageAlt] of pages) {
-  const html = renderPage(path, id, title, description, ogType, ogImageAlt);
+for (const [path, id, title, description, ogType, ogImageAlt, interactive] of pages) {
+  const html = renderPage(path, id, title, description, ogType, ogImageAlt, interactive);
   addText(path, 'text/html', html);
   renderedPages.push({ path, id, title, description, html });
 }
@@ -962,7 +1008,7 @@ if (existsSync(new URL('index.html', protoDir))) {
 
   const workbenchTitle = 'Ordinality Workbench | Interactive browser walkthrough';
   const workbenchDescription =
-    'Explore Ordinality in your browser: inspect working-copy changes, review signed agent runs, try selective undo, and verify proofs in an interactive walkthrough.';
+    'Explore Ordinality in your browser: inspect working-copy diffs, review signed agent runs, try selective undo, and verify proofs interactively.';
   const workbenchHead = [
     `<title>${workbenchTitle}</title>`,
     `  <meta name="description" content="${workbenchDescription}">`,
@@ -970,11 +1016,13 @@ if (existsSync(new URL('index.html', protoDir))) {
     `  <link rel="canonical" href="${origin}/workbench/">`,
     '  <link rel="icon" href="/assets/ordinality-icon.svg" type="image/svg+xml">',
     '  <meta property="og:type" content="website">',
+    '  <meta property="og:locale" content="en_US">',
     '  <meta property="og:site_name" content="Ordinality">',
     `  <meta property="og:url" content="${origin}/workbench/">`,
     `  <meta property="og:title" content="${workbenchTitle}">`,
     `  <meta property="og:description" content="${workbenchDescription}">`,
     `  <meta property="og:image" content="${origin}/assets/social.jpg">`,
+    '  <meta property="og:image:type" content="image/jpeg">',
     '  <meta property="og:image:width" content="1200">',
     '  <meta property="og:image:height" content="630">',
     '  <meta property="og:image:alt" content="Ordinality. Order matters. Verifiable version control for humans and coding agents.">',
