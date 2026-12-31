@@ -81,6 +81,7 @@ def run_verification() -> None:
             page.close()
 
             _verify_workbench_cli_flags_hunk_sparse_and_proof_args(browser, port)
+            _verify_pr_commands_on_working_copy(browser, port)
             browser.close()
 
 
@@ -146,6 +147,74 @@ def _verify_workbench_cli_flags_hunk_sparse_and_proof_args(browser: object, port
         "ord resolve --mark-resolved " in c and "--hunk" not in c and "#" not in c
         for c in cmds
     ), cmds
+
+    assert not page_errors, f"Page errors: {page_errors}"
+    assert not console_errors, f"Console errors: {console_errors}"
+    page.close()
+
+
+def _verify_pr_commands_on_working_copy(browser: object, port: int) -> None:
+    page = browser.new_page(viewport={"width": 1280, "height": 800})  # type: ignore[attr-defined]
+    page_errors: list[str] = []
+    console_errors: list[str] = []
+    page.on("pageerror", lambda err: page_errors.append(str(err)))
+    page.on(
+        "console",
+        lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+    )
+
+    page.goto(f"http://127.0.0.1:{port}/index.html#working-copy", wait_until="load")
+    page.wait_for_selector("#view-working-copy.is-active")
+
+    # Simulate unloaded pr-workbench chunk with controllable OrdWorkbenchLoader
+    page.evaluate(
+        """() => {
+            window.__savedPrAdapter = window.OrdCommandRouter.getAdapter('pr-workbench');
+            window.OrdCommandRouter.registerAdapter('pr-workbench', {});
+            window.__resolvePrChunk = null;
+            window.OrdWorkbenchLoader = {
+                loadChunk: function (name) {
+                    return new Promise(function (resolve) {
+                        if (name === 'pr-workbench') {
+                            window.__resolvePrChunk = function () {
+                                window.OrdCommandRouter.registerAdapter('pr-workbench', window.__savedPrAdapter);
+                                resolve();
+                            };
+                        } else {
+                            resolve();
+                        }
+                    });
+                },
+            };
+        }"""
+    )
+
+    # Cold run: ord pr list shows transient loading message in #command-output-pre, then PR list output
+    page.locator("#command-palette-input").fill("ord pr list")
+    page.locator("#command-run-btn").click()
+    assert "Loading PR workbench..." in (page.locator("#command-output-pre").text_content() or "")
+    assert not page.locator("#cli-drawer").evaluate("el => el.classList.contains('is-open')")
+    assert page.locator("#view-working-copy").evaluate("el => el.classList.contains('is-active')")
+    assert page.evaluate("() => typeof window.__resolvePrChunk === 'function'")
+
+    page.evaluate("() => window.__resolvePrChunk()")
+    page.wait_for_function(
+        "() => (document.getElementById('command-output-pre')?.textContent || '').includes('1786')"
+    )
+    cold_out = page.locator("#command-output-pre").text_content() or ""
+    assert "1786" in cold_out and "Loading PR workbench..." not in cold_out, cold_out
+    assert page.locator("#cmd-status-code").text_content() == "exit 0"
+    assert not page.locator("#cli-drawer").evaluate("el => el.classList.contains('is-open')")
+    assert page.locator("#view-working-copy").evaluate("el => el.classList.contains('is-active')")
+
+    # Warm run: ord pr view 1786 updates #command-output-pre immediately and leaves #cli-drawer closed
+    page.locator("#command-palette-input").fill("ord pr view 1786")
+    page.locator("#command-run-btn").click()
+    warm_out = page.locator("#command-output-pre").text_content() or ""
+    assert "1786" in warm_out, f"Expected PR #1786 details in warm output, got: {warm_out}"
+    assert page.locator("#cmd-status-code").text_content() == "exit 0"
+    assert not page.locator("#cli-drawer").evaluate("el => el.classList.contains('is-open')")
+    assert page.locator("#view-working-copy").evaluate("el => el.classList.contains('is-active')")
 
     assert not page_errors, f"Page errors: {page_errors}"
     assert not console_errors, f"Console errors: {console_errors}"

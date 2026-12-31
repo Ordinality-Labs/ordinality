@@ -572,6 +572,13 @@ impl OpIndex {
                     .rev()
                     .find_map(|tail| tail.git_sync.clone())
                     .or_else(|| header.last_git_sync.clone());
+                let tail_git_sync_count = tail_ops
+                    .iter()
+                    .filter(|tail| tail.git_sync.is_some())
+                    .count();
+                let git_sync_count = usize::try_from(header.git_sync_count)
+                    .unwrap_or(usize::MAX)
+                    .saturating_add(tail_git_sync_count);
                 let total_op_count = header.op_count.saturating_add(tail_ops.len());
                 return Ok((
                     Self {
@@ -588,6 +595,7 @@ impl OpIndex {
                             has_rescue_ops,
                             current_view,
                             last_git_sync,
+                            git_sync_count,
                             total_op_count,
                             last_op: OnceLock::new(),
                             full: OnceLock::new(),
