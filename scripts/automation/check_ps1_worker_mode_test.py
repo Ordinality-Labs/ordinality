@@ -10,7 +10,7 @@ try:
     from scripts.automation.githooks_test_support import (
         resolve_preinstalled_rustup_toolchain,
     )
-    from scripts.automation.harness_helpers import write_stub_binary as _write_stub_binary
+    from scripts.automation.harness_helpers import write_stub_binary as _write_stub_binary, read_check_ps1_text
 except ModuleNotFoundError:
     from githooks_test_support import resolve_preinstalled_rustup_toolchain
     from harness_helpers import write_stub_binary as _write_stub_binary
@@ -87,13 +87,17 @@ def _build_worker_cargo_stub(real_cargo: str | None, preinstalled_tc: str | None
 
 class CheckPs1WorkerModeMixin:
     def test_check_ps1_worker_mode_declares_scoped_parallel_static_and_scope_graph_gating(self) -> None:
-        text = CHECK_PS1.read_text(encoding="utf-8")
+        text = read_check_ps1_text(CHECK_PS1)
         self.assertIn("ORD_WORKER_CHANGED_FILES_FILE", text)
         self.assertIn("ORD_WORKER_NEEDS_DEPS", text)
         self.assertIn("ORD_WORKER_CHECK_WORKFLOW_SCOPED", text)
+        self.assertIn("ORD_WORKER_CARGO_LOCK_INTERNAL_ONLY", text)
+        self.assertIn("ORD_WORKER_CARGO_LOCK_CRATES", text)
         self.assertIn("ORD_WORKER_SKIP_NAMING_GUARD", text)
         self.assertIn("scripts/ci-scope-graph.py --repo-root .", text)
         self.assertIn("--check-workflow-scoped", text)
+        self.assertIn("--cargo-lock-internal-only", text)
+        self.assertIn("--cargo-lock-crates", text)
         self.assertIn("scripts/check_fmt.py", text)
         self.assertIn('Args = (@("scripts/naming-guard.py", "--strict-baseline") + $existingArgs)', text)
         self.assertIn('Args = @("scripts/naming-guard.py", "--strict-baseline")', text)
@@ -142,7 +146,7 @@ class CheckPs1WorkerModeMixin:
     def test_check_ps1_local_pre_clippy_weights_follow_lpt_order_and_overlap_metadata(self) -> None:
         import re
 
-        text = CHECK_PS1.read_text(encoding="utf-8")
+        text = read_check_ps1_text(CHECK_PS1)
         local_start = text.index('    $runFormat = Test-StepEnabled "Format"')
         local_end = text.index("    function Invoke-BinaryConformanceSuites {", local_start)
         local_block = text[local_start:local_end]
@@ -266,6 +270,8 @@ class CheckPs1WorkerModeMixin:
             manifest_content: str | None = None,
             needs_deps: str | None = None,
             skip_naming_guard: str | None = None,
+            cargo_lock_internal_only: str | None = None,
+            cargo_lock_crates: str | None = None,
         ) -> tuple[subprocess.CompletedProcess[str], list[list[str]]]:
             if log_path.exists():
                 log_path.unlink()
@@ -280,6 +286,8 @@ class CheckPs1WorkerModeMixin:
             env.pop("ORD_WORKER_CHANGED_FILES_FILE", None)
             env.pop("ORD_WORKER_NEEDS_DEPS", None)
             env.pop("ORD_WORKER_SKIP_NAMING_GUARD", None)
+            env.pop("ORD_WORKER_CARGO_LOCK_INTERNAL_ONLY", None)
+            env.pop("ORD_WORKER_CARGO_LOCK_CRATES", None)
             if manifest_content is not None:
                 manifest_file = self.tmp_root / "ps1-changed-files.txt"
                 manifest_file.write_text(manifest_content, encoding="utf-8")
@@ -288,6 +296,10 @@ class CheckPs1WorkerModeMixin:
                 env["ORD_WORKER_NEEDS_DEPS"] = needs_deps
             if skip_naming_guard is not None:
                 env["ORD_WORKER_SKIP_NAMING_GUARD"] = skip_naming_guard
+            if cargo_lock_internal_only is not None:
+                env["ORD_WORKER_CARGO_LOCK_INTERNAL_ONLY"] = cargo_lock_internal_only
+            if cargo_lock_crates is not None:
+                env["ORD_WORKER_CARGO_LOCK_CRATES"] = cargo_lock_crates
             proc = subprocess.run(
                 [
                     "pwsh",
@@ -392,3 +404,41 @@ class CheckPs1WorkerModeMixin:
             any(c and c[0] == "clippy" and "pqvcs-server-hosted-lifecycle" in c for c in calls),
             calls,
         )
+
+        # 8. Internal-only Cargo.lock with both env vars scopes Clippy and skips unrelated passes.
+        lock_manifest = "Cargo.lock\ncrates/pqvcs-server-sim/src/lib.rs\n"
+        proc, calls = run_worker(
+            lock_manifest,
+            needs_deps="0",
+            cargo_lock_internal_only="1",
+            cargo_lock_crates="pqvcs-server-sim",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertFalse(any("pqvcs-build-firewall" in c for c in calls), calls)
+        self.assertTrue(
+            any(c and c[0] == "clippy" and "-p" in c and "pqvcs-server-sim" in c for c in calls),
+            calls,
+        )
+        self.assertFalse(any("--workspace" in c and c[0] == "clippy" for c in calls), calls)
+        self.assertFalse(any("fault-injection" in c for c in calls), calls)
+        self.assertFalse(any("--no-default-features" in c for c in calls), calls)
+
+        # 9. Cargo.lock fails closed when either env var is unset, 0, or empty.
+        for lock_flag, lock_crates in (
+            (None, None),
+            ("0", "pqvcs-server-sim"),
+            ("1", None),
+            ("1", ""),
+        ):
+            with self.subTest(lock_flag=lock_flag, lock_crates=lock_crates):
+                proc, calls = run_worker(
+                    lock_manifest,
+                    needs_deps="0",
+                    cargo_lock_internal_only=lock_flag,
+                    cargo_lock_crates=lock_crates,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertTrue(any("pqvcs-build-firewall" in c for c in calls), calls)
+                self.assertTrue(any("--workspace" in c and c[0] == "clippy" for c in calls), calls)
+                self.assertTrue(any("fault-injection" in c for c in calls), calls)
+                self.assertTrue(any("--no-default-features" in c for c in calls), calls)

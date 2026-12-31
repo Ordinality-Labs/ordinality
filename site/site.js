@@ -1,4 +1,5 @@
 const byId = id => document.getElementById(id);
+const cliFixtures = /*__CLI_FIXTURES__*/ {};
 
 function selector(container, select) {
   const group = document.querySelector(container);
@@ -214,13 +215,18 @@ if (byId('workflow-sandbox')) {
   const openFullLink = byId('wf-open-full');
   const applyUndoBtn = byId('wf-apply-undo');
   const verifyProofBtn = byId('wf-verify-proof');
+  const proofCardVerifyBtn = byId('wf-proof-verify');
+  const verifyProofBtns = [verifyProofBtn, proofCardVerifyBtn].filter(Boolean);
   const step4Title = byId('wf-step4-title');
   const step4Badge = byId('wf-step4-badge');
   const proofCard = byId('wf-proof-card');
   const proofChanged = byId('wf-proof-changed');
+  const proofSig = byId('wf-proof-sig');
   const proofIntact = byId('wf-proof-intact');
   const proofVerdict = byId('wf-proof-verdict');
-  const proofToggles = [...document.querySelectorAll('#wf-proof-card .proof-toggle')];
+  const proofJson = byId('wf-proof-json');
+  const proofToggles = [...document.querySelectorAll('#wf-proof-card [data-proof-mode]')];
+  const proofProfileToggles = [...document.querySelectorAll('#wf-proof-card [data-proof-profile]')];
   const tablist = document.querySelector('[data-sandbox-tabs="workflow"]');
 
   let currentStep = 3;
@@ -228,11 +234,77 @@ if (byId('workflow-sandbox')) {
   let undoApplied = false;
   let proofVerified = false;
   let proofMode = 'valid';
+  let proofProfile = 'composite';
+
+  const proofProfiles = {
+    composite: {
+      label: 'ML-DSA-87 + ECDSA P-384',
+      id: 'composite-mldsa87-p384'
+    },
+    strict: {
+      label: 'ML-DSA-87 (Strict)',
+      id: 'mldsa87-strict'
+    }
+  };
+
+  function buildProofEnvelope() {
+    const profile = proofProfiles[proofProfile] || proofProfiles.composite;
+    if (proofMode === 'tamper') {
+      return {
+        schema: 'ordinality.cli.v1',
+        command: 'proof verify',
+        ok: false,
+        error: {
+          kind: 'DIGEST_MISMATCH',
+          message: 'The recorded tree digest does not match the signed proof bundle.',
+          bundle: 'change.ocp',
+          signature_profile: profile.id,
+          verified_offline: false
+        }
+      };
+    }
+    if (proofMode === 'scope') {
+      return {
+        schema: 'ordinality.cli.v1',
+        command: 'proof verify',
+        ok: false,
+        error: {
+          kind: 'SCOPE_VIOLATION',
+          message: 'The recorded edit touched toolbar/Export.tsx outside the granted charts/** warrant.',
+          bundle: 'change.ocp',
+          signature_profile: profile.id,
+          expected_scope: 'charts/**',
+          verified_offline: false
+        }
+      };
+    }
+    return {
+      schema: 'ordinality.cli.v1',
+      command: 'proof verify',
+      ok: true,
+      data: {
+        accepted: true,
+        code: 'OK',
+        bundle: 'change.ocp',
+        signature_profile: profile.id,
+        run_id: '8f2a',
+        scope_match: true,
+        verified_offline: true
+      }
+    };
+  }
 
   function renderProofCard() {
+    const profile = proofProfiles[proofProfile] || proofProfiles.composite;
     proofToggles.forEach(btn => {
       btn.setAttribute('aria-pressed', String(btn.dataset.proofMode === proofMode));
     });
+    proofProfileToggles.forEach(btn => {
+      btn.setAttribute('aria-pressed', String(btn.dataset.proofProfile === proofProfile));
+    });
+    if (proofSig) {
+      proofSig.textContent = profile.label;
+    }
     if (proofCard) {
       proofCard.classList.toggle('is-error', proofMode !== 'valid');
       proofCard.classList.toggle('is-pending', proofMode === 'valid' && !proofVerified);
@@ -241,13 +313,13 @@ if (byId('workflow-sandbox')) {
       if (proofChanged) proofChanged.textContent = 'charts/Sales.tsx';
       if (proofIntact) proofIntact.textContent = '✗ Tampered (SHA-384 MISMATCH)';
       if (proofVerdict) {
-        proofVerdict.innerHTML = '<b>&#10007; Rejected (<code>accepted: false</code>, <code>code: "DIGEST_MISMATCH"</code>)</b> The recorded tree digest does not match the signed proof bundle.';
+        proofVerdict.innerHTML = '<b>&#10007; Rejected (<code>accepted: false</code>, <code>code: "ERR_PCC_DIGEST_MISMATCH"</code>)</b> The recorded tree digest does not match the signed proof bundle.';
       }
     } else if (proofMode === 'scope') {
       if (proofChanged) proofChanged.textContent = 'charts/Sales.tsx, toolbar/Export.tsx';
       if (proofIntact) proofIntact.textContent = '✗ Scope violation (toolbar/Export.tsx outside warrant)';
       if (proofVerdict) {
-        proofVerdict.innerHTML = '<b>&#10007; Rejected (<code>accepted: false</code>, <code>code: "SCOPE_VIOLATION"</code>)</b> The recorded edit touched a file outside the granted permission.';
+        proofVerdict.innerHTML = '<b>&#10007; Rejected (<code>accepted: false</code>, <code>code: "ERR_ACW_SCOPE"</code>)</b> The recorded edit touched a file outside the granted permission.';
       }
     } else {
       if (proofChanged) proofChanged.textContent = 'charts/Sales.tsx';
@@ -262,16 +334,19 @@ if (byId('workflow-sandbox')) {
           : '<b>Pending offline verification</b> Click <code>Verify change.ocp</code> to check signatures and permission scope offline.';
       }
     }
-    if (verifyProofBtn) {
-      const verifiedValid = proofVerified && proofMode === 'valid';
-      verifyProofBtn.disabled = verifiedValid;
-      verifyProofBtn.textContent = verifiedValid ? 'change.ocp Verified ✓' : 'Verify change.ocp';
+    if (proofJson) {
+      proofJson.textContent = JSON.stringify(buildProofEnvelope(), null, 2);
+    }
+    const verifiedValid = proofVerified && proofMode === 'valid';
+    for (const btn of verifyProofBtns) {
+      btn.disabled = verifiedValid;
+      btn.textContent = verifiedValid ? 'change.ocp Verified ✓' : 'Verify change.ocp';
     }
   }
 
   function renderWorkflow() {
     const step = steps[currentStep];
-    const isBars = step.chart === 'bar';
+    const isBars = currentStep === 3 ? undoApplied : step.chart === 'bar';
     barsGroup.toggleAttribute('hidden', !isBars);
     lineGroup.toggleAttribute('hidden', isBars);
     salesSvg.setAttribute(
@@ -302,14 +377,20 @@ if (byId('workflow-sandbox')) {
     const cmdText = currentStep === 3 && undoApplied
       ? '$ ord undo --run 8f2a --yes  # applied as op_94c1a8'
       : step.cmd;
-    const proofText = proofVerified ? 'Verified' : 'Pending offline check';
+    const [proofCls, proofText] = proofMode === 'tamper'
+      ? ['cli-error', 'Rejected (ERR_PCC_DIGEST_MISMATCH)']
+      : proofMode === 'scope'
+        ? ['cli-error', 'Rejected (ERR_ACW_SCOPE)']
+        : proofVerified
+          ? ['cli-ok', 'Verified']
+          : ['cli-pending', 'Pending offline check'];
 
     cliOutput.innerHTML = '';
     const lines = [
       ['cli-cmd', cmdText, ''],
       ['cli-val', step.reverts, 'Reverts: '],
       ['cli-val', step.preserves, 'Preserves: '],
-      [proofVerified ? 'cli-ok' : 'cli-pending', proofText, 'Proof change.ocp: ']
+      [proofCls, proofText, 'Proof change.ocp: ']
     ];
     for (const [cls, value, prefix] of lines) {
       const row = document.createElement('div');
@@ -349,18 +430,19 @@ if (byId('workflow-sandbox')) {
       head.className = 'lens-head';
       head.textContent = 'Offline Proof Inspector · change.ocp';
       lensPanel.append(head);
+      const profile = proofProfiles[proofProfile] || proofProfiles.composite;
       const changedLine = proofMode === 'scope'
         ? 'Changed paths: charts/Sales.tsx, toolbar/Export.tsx (run 8f2a)'
         : 'Changed paths: charts/Sales.tsx (run 8f2a)';
       const sigLine = proofMode === 'tamper'
-        ? 'Signature:     ML-DSA-87 + ECDSA P-384 · SHA-384 tree MISMATCH'
+        ? `Signature:     ${profile.label} · SHA-384 tree MISMATCH`
         : proofMode === 'valid' && !proofVerified
-          ? 'Signature:     ML-DSA-87 + ECDSA P-384 · pending offline check'
-          : 'Signature:     ML-DSA-87 + ECDSA P-384 · SHA-384 tree PASS';
+          ? `Signature:     ${profile.label} · pending offline check`
+          : `Signature:     ${profile.label} · SHA-384 tree PASS`;
       const verdictLine = proofMode === 'tamper'
-        ? 'Verdict:       accepted: false · code: "DIGEST_MISMATCH"'
+        ? 'Verdict:       accepted: false · code: "ERR_PCC_DIGEST_MISMATCH"'
         : proofMode === 'scope'
-          ? 'Verdict:       accepted: false · code: "SCOPE_VIOLATION"'
+          ? 'Verdict:       accepted: false · code: "ERR_ACW_SCOPE"'
           : proofVerified
             ? 'Verdict:       accepted: true · code: "OK" (Verified)'
             : 'Verdict:       pending — click "Verify change.ocp" to run offline check';
@@ -414,7 +496,7 @@ if (byId('workflow-sandbox')) {
     renderWorkflow();
   });
 
-  verifyProofBtn.addEventListener('click', () => {
+  function verifyProof() {
     if (proofVerified && proofMode === 'valid') return;
     proofMode = 'valid';
     proofVerified = true;
@@ -425,11 +507,22 @@ if (byId('workflow-sandbox')) {
       currentView = 'offline-proofs';
       renderWorkflow();
     }
-  });
+  }
+
+  for (const btn of verifyProofBtns) {
+    btn.addEventListener('click', verifyProof);
+  }
 
   proofToggles.forEach(btn => {
     btn.addEventListener('click', () => {
       proofMode = btn.dataset.proofMode || 'valid';
+      renderWorkflow();
+    });
+  });
+
+  proofProfileToggles.forEach(btn => {
+    btn.addEventListener('click', () => {
+      proofProfile = btn.dataset.proofProfile || 'composite';
       renderWorkflow();
     });
   });
@@ -463,8 +556,23 @@ if (byId('commands')) {
     button.addEventListener('click', () => selectSystem(button.value));
   }
 
-  const cliFixtures = /*__CLI_FIXTURES__*/ {};
+  const sandboxEvaluator = createTrySandboxEvaluator();
 
+  const setupTabs = document.querySelector('#build .setup-tabs');
+  const buildSystemPicker = document.querySelector('#build .system-picker');
+  function syncBuildSystemPicker(activeTab) {
+    if (!buildSystemPicker || !activeTab) return;
+    const panelId = activeTab.getAttribute('aria-controls');
+    const activePanel = panelId ? byId(panelId) : null;
+    const hasSystemSnippets = Boolean(activePanel && activePanel.querySelector('[data-system]'));
+    buildSystemPicker.hidden = activeTab.id === 'tab-source' || !hasSystemSnippets;
+  }
+  if (setupTabs && buildSystemPicker) {
+    setupTabs.addEventListener('tabchange', event => {
+      syncBuildSystemPicker(event.detail?.tab);
+    });
+    syncBuildSystemPicker(setupTabs.querySelector('[role="tab"][aria-selected="true"]'));
+  }
   const groups = document.querySelectorAll('.commands > div');
   const commands = [...document.querySelectorAll('.commands button')];
   const outputContainer = byId('try-sandbox-output');
@@ -472,19 +580,33 @@ if (byId('commands')) {
   const jsonOutput = byId('cmd-json-output');
   const statusPill = byId('cmd-status-pill');
   const jsonPill = byId('cmd-json-pill');
+  const runStatus = byId('cmd-run-status');
   const familyLink = byId('family-workbench-link');
   const runCmdBtn = byId('run-cmd-btn');
+  const resetSandboxBtn = byId('reset-sandbox-btn');
+  const outputCopyBtns = [
+    document.querySelector('.copy[data-copy-target="cmd-diff-output"]'),
+    document.querySelector('.copy[data-copy-target="cmd-json-output"]')
+  ].filter(Boolean);
   let activeButton = commands[0];
   const commandState = new Map();
 
-  function renderCommand(button) {
+  function renderCommand(button, execute = false) {
     activeButton = button;
     const cmdId = button.dataset.cmd;
-    const state = commandState.get(cmdId);
-    const hasRun = Boolean(state && state.executed);
+    if (execute) {
+      const prev = commandState.get(cmdId);
+      const runs = (prev?.runs || 0) + 1;
+      commandState.set(cmdId, { executed: true, runs, output: sandboxEvaluator.evaluateCommand(cmdId, true) });
+    }
+    const entry = commandState.get(cmdId);
+    const hasRun = Boolean(entry && entry.executed);
     byId('example').textContent = button.dataset.example;
     byId('note').textContent = button.dataset.note;
     if (outputContainer) outputContainer.classList.toggle('is-ready', !hasRun);
+    for (const copyBtn of outputCopyBtns) {
+      copyBtn.disabled = !hasRun;
+    }
     if (!hasRun) {
       if (statusPill) {
         statusPill.textContent = 'ready · not run';
@@ -500,32 +622,35 @@ if (byId('commands')) {
         jsonPill.textContent = 'ready';
         jsonPill.classList.remove('is-ok');
       }
+      if (runStatus) runStatus.textContent = '';
       if (runCmdBtn) runCmdBtn.textContent = 'Run command';
       return;
     }
-    const fx = cliFixtures[cmdId] || cliFixtures.status;
-    if (!fx) return;
-    if (statusPill) statusPill.textContent = fx.status;
-    if (diffOutput) diffOutput.textContent = fx.diff;
-    if (fx.json != null) {
-      if (jsonOutput) jsonOutput.textContent = JSON.stringify(fx.json, null, 2);
+    const out = entry.output;
+    if (!out) return;
+    if (statusPill) statusPill.textContent = out.status;
+    if (diffOutput) diffOutput.textContent = out.diff;
+    if (out.json != null) {
+      if (jsonOutput) jsonOutput.textContent = JSON.stringify(out.json, null, 2);
       if (jsonPill) {
-        const ok = Boolean(fx.json?.ok);
+        const ok = Boolean(out.json?.ok);
         jsonPill.textContent = ok ? 'ok: true' : 'ok: false';
         jsonPill.classList.toggle('is-ok', ok);
       }
     } else {
-      if (jsonOutput) jsonOutput.textContent = fx.jsonNotice || 'Plain-text output only: `--json` is not supported for this command.';
+      if (jsonOutput) jsonOutput.textContent = out.jsonNotice || 'Plain-text output only: `--json` is not supported for this command.';
       if (jsonPill) {
         jsonPill.textContent = 'no --json';
         jsonPill.classList.remove('is-ok');
       }
     }
+    const runs = entry.runs || 1;
+    if (runStatus) runStatus.textContent = `Ran ${button.dataset.example} · run #${runs}`;
     if (runCmdBtn) runCmdBtn.textContent = 'Run again';
   }
 
   const choose = selector('.commands', (_, button) => {
-    renderCommand(button);
+    renderCommand(button, false);
   });
   selector('.families', (index, button, initial) => {
     groups.forEach((group, i) => group.hidden = i !== index);
@@ -535,18 +660,24 @@ if (byId('commands')) {
     }
     if (!initial) choose(commands.indexOf(groups[index].querySelector('button')));
   });
+
   if (runCmdBtn) {
     runCmdBtn.addEventListener('click', () => {
-      const cmdId = activeButton.dataset.cmd;
-      commandState.set(cmdId, { executed: true });
-      renderCommand(activeButton);
+      renderCommand(activeButton, true);
+    });
+  }
+  if (resetSandboxBtn) {
+    resetSandboxBtn.addEventListener('click', () => {
+      sandboxEvaluator.reset();
+      commandState.clear();
+      renderCommand(activeButton, false);
     });
   }
 }
 
 for (const button of document.querySelectorAll('.copy')) {
   const targetId = button.dataset.copyTarget;
-  const block = button.closest('.snippet, .reference-example, .try-output-pane, .example');
+  const block = button.closest('.snippet, .fixture-card, .reference-example, .try-output-pane, .example');
   const code = targetId ? byId(targetId) : block?.querySelector('code');
   const statusId = button.dataset.copyStatus;
   const note = statusId ? byId(statusId) : block?.querySelector('[role="status"]');
@@ -555,21 +686,31 @@ for (const button of document.querySelectorAll('.copy')) {
   button.hidden = false;
   let timer;
   button.addEventListener('click', async () => {
+    if (button.disabled) return;
     clearTimeout(timer);
     try {
       await navigator.clipboard.writeText(code.textContent);
       button.textContent = 'Copied';
-      if (note) note.textContent = 'Copied to clipboard.';
+      if (note) {
+        note.classList.remove('is-error');
+        note.textContent = 'Copied to clipboard.';
+      }
     } catch {
       window.getSelection()?.selectAllChildren(code);
       button.textContent = 'Selected';
-      if (note) note.textContent = 'Clipboard unavailable. Copy the selected text manually.';
+      if (note) {
+        note.classList.add('is-error');
+        note.textContent = 'Clipboard unavailable. Copy the selected text manually.';
+      }
     }
     button.setAttribute('aria-label', label.replace('Copy', button.textContent));
     timer = setTimeout(() => {
       button.textContent = 'Copy';
       button.setAttribute('aria-label', label);
-      if (note) note.textContent = '';
+      if (note) {
+        note.classList.remove('is-error');
+        note.textContent = '';
+      }
     }, 4000);
   });
 }

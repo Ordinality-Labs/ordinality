@@ -96,7 +96,7 @@ body { display: flex; flex-direction: column; }
 .controls button { cursor: pointer; font-weight: 600; }
 .controls button:hover, .controls select:hover { background: var(--surface-subtle); border-color: var(--control-border-hover); }
 .zoom-group { display: inline-flex; align-items: center; flex-shrink: 0; }
-.zoom-group button { border-radius: 0; padding: 0 7px; } .zoom-group button + button { margin-left: -1px; }
+.zoom-group button { border-radius: 0; padding: 0 7px; } .zoom-group button + button { border-left: 0; }
 .zoom-group button:first-child { border-radius: var(--radius-sm) 0 0 var(--radius-sm); } .zoom-group button:last-child { border-radius: 0 var(--radius-sm) var(--radius-sm) 0; }
 .zoom-group button:focus-visible { position: relative; z-index: 1; }
 #shortcuts-toggle[aria-pressed="true"] { border-color: var(--accent); background: var(--card-selected-bg); }
@@ -306,7 +306,7 @@ pub(super) const JS: &str = r#"
   var SHORTCUTS_STORAGE_KEY = 'ord-dag-shortcuts-enabled', shortcutsEnabled = true;
   try { if (window.localStorage && window.localStorage.getItem(SHORTCUTS_STORAGE_KEY) === 'false') shortcutsEnabled = false; } catch (_err) {}
   function applyShortcutsState() {
-    if (shortcutsToggle) { shortcutsToggle.setAttribute('aria-pressed', shortcutsEnabled ? 'true' : 'false'); shortcutsToggle.textContent = 'Keys'; shortcutsToggle.setAttribute('aria-label', shortcutsEnabled ? 'Single-key shortcuts: On' : 'Single-key shortcuts: Off'); }
+    if (shortcutsToggle) { shortcutsToggle.setAttribute('aria-pressed', shortcutsEnabled ? 'true' : 'false'); shortcutsToggle.textContent = 'Keys'; shortcutsToggle.setAttribute('aria-label', shortcutsEnabled ? 'Keys: single-key shortcuts on' : 'Keys: single-key shortcuts off'); }
   }
   applyShortcutsState();
   if (shortcutsToggle) shortcutsToggle.addEventListener('click', function () {
@@ -556,15 +556,15 @@ pub(super) const JS: &str = r#"
     var copyBtn = document.createElement('button'); copyBtn.type = 'button'; copyBtn.className = 'copy-patch-btn'; copyBtn.textContent = 'Copy Patch';
     copyBtn.setAttribute('aria-label', 'Copy patch for ' + (filePath || 'file'));
     copyBtn.addEventListener('click', function () { copyText(String(patchText || ''), copyBtn); });
-    var expBtn = document.createElement('button'); expBtn.type = 'button'; expBtn.className = 'patch-expand-btn'; expBtn.textContent = patchExpanded ? 'Collapse' : 'Expand';
-    expBtn.setAttribute('aria-pressed', patchExpanded ? 'true' : 'false'); expBtn.setAttribute('aria-label', 'Toggle expanded patch width for ' + (filePath || 'file'));
+    var targetPath = filePath || 'file', expBtn = document.createElement('button'); expBtn.type = 'button'; expBtn.className = 'patch-expand-btn'; expBtn.setAttribute('data-patch-path', targetPath);
+    expBtn.textContent = patchExpanded ? 'Collapse' : 'Expand'; expBtn.setAttribute('aria-pressed', patchExpanded ? 'true' : 'false'); expBtn.setAttribute('aria-label', (patchExpanded ? 'Collapse' : 'Expand') + ' patch width for ' + targetPath);
     if (patchExpanded) box.classList.add('expanded');
     expBtn.addEventListener('click', function () {
       patchExpanded = !patchExpanded;
       if (patchExpanded) { savedSidebarWidth = sidebarWidth; setSidebarWidth(SIDEBAR_MAX); } else setSidebarWidth(savedSidebarWidth);
       var allPatches = detailBody ? detailBody.querySelectorAll('.file-patch') : [], allExp = detailBody ? detailBody.querySelectorAll('.patch-expand-btn') : [];
       for (var p = 0; p < allPatches.length; p++) allPatches[p].classList.toggle('expanded', patchExpanded);
-      for (var b = 0; b < allExp.length; b++) { allExp[b].textContent = patchExpanded ? 'Collapse' : 'Expand'; allExp[b].setAttribute('aria-pressed', patchExpanded ? 'true' : 'false'); }
+      for (var b = 0; b < allExp.length; b++) { var bPath = allExp[b].getAttribute('data-patch-path') || 'file', bAction = patchExpanded ? 'Collapse' : 'Expand'; allExp[b].textContent = bAction; allExp[b].setAttribute('aria-pressed', patchExpanded ? 'true' : 'false'); allExp[b].setAttribute('aria-label', bAction + ' patch width for ' + bPath); }
     });
     bar.appendChild(copyBtn); bar.appendChild(expBtn); box.appendChild(bar);
     var lines = String(patchText || '').replace(/\r\n/g, '\n').split('\n');
@@ -707,7 +707,7 @@ pub(super) const JS: &str = r#"
     if (node.hasConflict) {
       var confPill = document.createElement('button'); confPill.type = 'button';
       confPill.className = 'badge kind-conflicted filter-pill conflict-filter-pill';
-      confPill.textContent = 'conflict'; confPill.setAttribute('aria-label', 'Filter conflicted revisions');
+      confPill.textContent = 'conflict'; confPill.setAttribute('aria-label', 'Conflict, filter conflicted revisions');
       confPill.addEventListener('click', toggleConflictFilter);
       badges.appendChild(confPill);
     }
@@ -779,7 +779,7 @@ pub(super) const JS: &str = r#"
         if (f.patch) {
           patchEl = buildPatchView(f.patch, f.path);
           var patchBtn = document.createElement('button'); patchBtn.type = 'button'; patchBtn.className = 'file-patch-toggle';
-          patchBtn.setAttribute('aria-expanded', 'false'); patchBtn.setAttribute('aria-label', 'Toggle patch for ' + f.path); patchBtn.textContent = 'Diff';
+          patchBtn.setAttribute('aria-expanded', 'false'); patchBtn.setAttribute('aria-label', 'Diff for ' + f.path); patchBtn.textContent = 'Diff';
           patchBtn.addEventListener('click', function () { var open = patchEl.hidden; patchEl.hidden = !open; patchBtn.setAttribute('aria-expanded', open ? 'true' : 'false'); });
           row.appendChild(patchBtn);
         }

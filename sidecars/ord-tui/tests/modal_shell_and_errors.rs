@@ -3,61 +3,22 @@
 //! bounded error history + wrapped footer + interactive error inspector (`E`), and
 //! panic hook terminal restore ordering.
 
-use std::path::PathBuf;
+mod common;
+
 use std::sync::{Arc, Mutex};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::backend::TestBackend;
-use ratatui::Terminal;
+use crossterm::event::KeyCode;
 
+use common::input::{ctrl, key};
+use common::process::dummy_client;
+use common::render::render_safe_at as render_at;
 use ord_tui::app::{App, Banner, Tab, MAX_ERROR_HISTORY};
-use ord_tui::client::OrdClient;
 use ord_tui::modal::{
     ActiveModal, ConfirmAction, ConfirmModal, LoadingModal, PickerAction, PickerItem, PickerModal,
     PromptAction, TextPromptModal,
 };
-use ord_tui::sanitize::is_unsafe_display_char;
 use ord_tui::terminal::{chain_panic_hook, install_panic_hook, restore_terminal_with};
-use ord_tui::ui;
 use ord_tui::worker::CancelSlot;
-
-fn key(code: KeyCode) -> KeyEvent {
-    KeyEvent::new(code, KeyModifiers::NONE)
-}
-
-fn ctrl(c: char) -> KeyEvent {
-    KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
-}
-
-fn dummy_client() -> OrdClient {
-    OrdClient::new(
-        PathBuf::from("ord-nonexistent-for-modal-shell-test"),
-        PathBuf::from("/tmp/ord-tui-modal-shell-test"),
-        "5s".to_owned(),
-    )
-}
-
-fn render_at(app: &App, width: u16, height: u16) -> String {
-    let backend = TestBackend::new(width, height);
-    let mut terminal = Terminal::new(backend).expect("create test terminal");
-    terminal
-        .draw(|frame| ui::draw(frame, app))
-        .expect("draw frame");
-    let buffer = terminal.backend().buffer();
-    let mut out = String::new();
-    for y in 0..buffer.area.height {
-        for x in 0..buffer.area.width {
-            let sym = buffer[(x, y)].symbol();
-            assert!(
-                !sym.chars().any(is_unsafe_display_char),
-                "unsafe display char at ({x}, {y}): {sym:?}"
-            );
-            out.push_str(sym);
-        }
-        out.push('\n');
-    }
-    out
-}
 
 #[test]
 fn help_modal_at_80x24_scrolls_to_bottom_and_back_without_clipping() {

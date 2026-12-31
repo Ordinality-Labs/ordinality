@@ -2,13 +2,10 @@
 //! up unreachable objects and crash artifacts.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use clap::Args;
-use pqvcs_cli_core::helpers::{classify_metadata, dir_usage_no_follow, FsEntryKind};
+use pqvcs_cli_core::helpers::dir_usage_no_follow;
 
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::hash::ObjectId;
@@ -19,8 +16,9 @@ use pqvcs_kernel::store::{BatchWorkerPool, PreparedObject};
 use pqvcs_kernel::{DecodeError, KernelError};
 use pqvcs_kernel_store::{FsStore, PackConsolidationSummary, PackFileInfo, PackIndexSnapshot};
 
+mod checkpoint;
 mod compaction;
-mod guard;
+pub(in crate::commands) mod guard;
 mod order;
 mod render;
 
@@ -39,14 +37,15 @@ use crate::wc::state::WcState;
 use pqvcs_cli_runtime::term::ProgressReporter;
 
 mod temp_cleanup;
+#[cfg(test)]
+use temp_cleanup::parse_discarded_sidecar_ms;
 use temp_cleanup::{
-    list_abandoned_init_dirs, list_registered_repo_temp_files, remove_abandoned_init_dirs,
+    list_abandoned_init_dirs, list_aged_discarded_sidecars, list_registered_repo_temp_files,
+    remove_abandoned_init_dirs,
 };
 
 /// Default retention window (in days) for `<log>.discarded-<unix-ms>-<offset>` sidecars.
 pub const DEFAULT_KEEP_DISCARDED_DAYS: u64 = 7;
-
-const MS_PER_DAY: u64 = 86_400_000;
 
 /// Minimum number of unseen objects in a frontier batch before dispatching
 /// to the walk's reusable worker pool.
@@ -61,31 +60,24 @@ const OBJECT_WALK_BATCH_SIZE: usize = 64;
 const MAX_RETAINED_LOOSE_BYTES: usize = 8 * 1024 * 1024;
 
 /// Arguments of `ord gc`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct GcArgs {
     /// Scan reachability and crash artifacts under a read lock without modifying storage.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Verify every reachable leaf chunk payload (hash and canonical framing) instead of
     /// checking pack index and loose object existence.
-    #[arg(long)]
     pub verify: bool,
     /// Retain `.discarded-<unix-ms>-<offset>` log recovery sidecars newer than this many days
     /// (pass `0` to remove all discarded sidecars).
-    #[arg(
-        long = "keep-discarded-days",
-        value_name = "DAYS",
-        default_value_t = DEFAULT_KEEP_DISCARDED_DAYS
-    )]
     pub keep_discarded_days: u64,
     /// Force full consolidation of all reachable objects into a single packfile.
-    #[arg(long)]
     pub full: bool,
     /// Proceed even when local orphans or recovery markers exist (human-only;
     /// refused inside `ord agent` runs; writes a `RESCUE` (9) operation for
     /// unsaved working-copy files before pruning).
-    #[arg(long)]
     pub force: bool,
+    /// Compact `.ord/oplog` by abandoning operations older than `DATE` before scanning objects.
+    pub prune_ops_before: Option<String>,
 }
 
 /// Summary of what `ord gc` did (or would do under `--dry-run`).
@@ -93,6 +85,8 @@ pub struct GcArgs {
 pub struct GcSummary {
     /// Whether this was a read-only `--dry-run`.
     pub dry_run: bool,
+    /// Number of operations pruned by `--prune-ops-before`, if any.
+    pub ops_pruned: u64,
     /// Total distinct reachable objects verified during the oplog walk.
     pub reachable_objects: u64,
     /// Reachable loose objects packed (or to be packed).
@@ -188,13 +182,16 @@ fn gc_repo_with_key_store(
         rescued_revision,
     } = guard::evaluate_guard(repo, args, now_ms, key_store_dir)?;
 
+    let (ops_pruned, dry_run_cutoff) =
+        checkpoint::maybe_prune_ops(repo, args, now_ms, key_store_dir)?;
+
     if let Some(p) = progress.as_deref_mut() {
         p.phase("reading operation log...");
     }
 
     repo.verify_oplog_owner()?;
     let oplog_path = repo.dir().join("oplog");
-    let ops: Vec<LocalOperationRecord> = if args.dry_run {
+    let all_ops: Vec<LocalOperationRecord> = if args.dry_run {
         let (_log, _report, operations) = OpLogFile::open_read_only_with_operations(&oplog_path)
             .map_err(|e| match e {
                 KernelError::Io(source) => CliError::Io {
@@ -207,6 +204,15 @@ fn gc_repo_with_key_store(
     } else {
         let (_log, _report, operations) = OpLogFile::open_with_operations(&oplog_path)?;
         operations
+    };
+    let (ops, dry_run_boundary_view) = match dry_run_cutoff {
+        Some(c) if c > 0 && c <= all_ops.len() => (
+            all_ops.get(c..).unwrap_or(&[]),
+            all_ops
+                .get(c.saturating_sub(1))
+                .and_then(|op| op.outputs.first().cloned()),
+        ),
+        _ => (all_ops.as_slice(), None),
     };
 
     let (metadata_bytes_before, metadata_files_before) = dir_usage_no_follow(repo.dir())?;
@@ -229,7 +235,8 @@ fn gc_repo_with_key_store(
         retained_loose,
     } = collect_reachable(
         repo,
-        &ops,
+        ops,
+        dry_run_boundary_view.as_ref(),
         &loose_ids,
         &pack_snapshot,
         args.verify,
@@ -315,6 +322,7 @@ fn gc_repo_with_key_store(
 
         return Ok(GcSummary {
             dry_run: true,
+            ops_pruned,
             reachable_objects: to_u64(reachable.len()),
             packed_objects: planned_packed_objects,
             packed_uncompressed_bytes: planned_packed_uncompressed_bytes,
@@ -470,6 +478,7 @@ fn gc_repo_with_key_store(
 
     Ok(GcSummary {
         dry_run: false,
+        ops_pruned,
         reachable_objects: to_u64(reachable.len()),
         packed_objects,
         packed_uncompressed_bytes,
@@ -527,9 +536,11 @@ struct WalkEntry {
 /// `loose_ids` without reading or decompressing chunk payloads. Verified
 /// unpacked loose payloads are retained up to [`MAX_RETAINED_LOOSE_BYTES`]
 /// when `retain_loose` is `true`.
+#[allow(clippy::too_many_arguments)]
 fn collect_reachable(
     repo: &Repo,
     ops: &[LocalOperationRecord],
+    extra_boundary_view: Option<&ObjectId>,
     loose_ids: &Arc<HashSet<ObjectId>>,
     pack_snapshot: &PackIndexSnapshot,
     verify: bool,
@@ -575,6 +586,15 @@ fn collect_reachable(
         }
     }
 
+    if let Some(view_id) = extra_boundary_view {
+        enqueue(
+            &mut queue,
+            &mut seen,
+            view_id.clone(),
+            WalkContext::root((1, u64::MAX)),
+        );
+    }
+
     for (op_idx, op) in ops.iter().enumerate().rev() {
         let op_recency = (to_u64(op_idx).saturating_add(1), u64::MAX);
         for output in &op.outputs {
@@ -584,6 +604,9 @@ fn collect_reachable(
                 output.clone(),
                 WalkContext::root(op_recency),
             );
+        }
+        for root in checkpoint::checkpoint_extra_roots(repo, op)? {
+            enqueue(&mut queue, &mut seen, root, WalkContext::root(op_recency));
         }
     }
 
@@ -745,61 +768,6 @@ fn fetch_and_inspect_batch(
     .map_err(CliError::from)
 }
 
-/// Parses the `<unix-ms>` timestamp from `<log>.discarded-<unix-ms>-<offset>`.
-fn parse_discarded_sidecar_ms(file_name: &str) -> Option<u64> {
-    let (_, rest) = file_name.split_once(".discarded-")?;
-    let (ms_str, offset_str) = rest.split_once('-')?;
-    if ms_str.is_empty() || offset_str.is_empty() {
-        return None;
-    }
-    let ms: u64 = ms_str.parse().ok()?;
-    let _offset: u64 = offset_str.parse().ok()?;
-    Some(ms)
-}
-
-/// Lists `<log>.discarded-<unix-ms>-<offset>` sidecars in `repo_dir` eligible
-/// for deletion given `now_ms` and `keep_discarded_days`.
-fn list_aged_discarded_sidecars(
-    repo_dir: &Path,
-    now_ms: u64,
-    keep_discarded_days: u64,
-) -> Result<Vec<(PathBuf, u64)>, CliError> {
-    let retention_ms = keep_discarded_days.saturating_mul(MS_PER_DAY);
-    let mut out = Vec::new();
-    let entries = fs::read_dir(repo_dir).map_err(|source| CliError::Io {
-        path: repo_dir.to_path_buf(),
-        source,
-    })?;
-    for entry in entries {
-        let entry = entry.map_err(|source| CliError::Io {
-            path: repo_dir.to_path_buf(),
-            source,
-        })?;
-        let name = entry.file_name();
-        let Some(name_str) = name.to_str() else {
-            continue;
-        };
-        let Some(sidecar_ms) = parse_discarded_sidecar_ms(name_str) else {
-            continue;
-        };
-        let eligible =
-            keep_discarded_days == 0 || now_ms.saturating_sub(sidecar_ms) >= retention_ms;
-        if eligible {
-            let path = entry.path();
-            let meta = match entry.metadata() {
-                Ok(meta) => meta,
-                Err(source) if source.kind() == io::ErrorKind::NotFound => continue,
-                Err(source) => return Err(CliError::Io { path, source }),
-            };
-            if classify_metadata(&meta) == FsEntryKind::RealFile {
-                out.push((path, meta.len()));
-            }
-        }
-    }
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(out)
-}
-
 fn to_u64(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
@@ -895,3 +863,5 @@ mod tests {
         assert_eq!(chunks, vec![(chunk1, 10), (chunk2, 20)]);
     }
 }
+
+mod cli_args;

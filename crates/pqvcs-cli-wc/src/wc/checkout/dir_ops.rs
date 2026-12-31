@@ -6,20 +6,23 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 
+#[cfg(not(unix))]
+use pqvcs_cli_core::helpers::os_bytes;
 #[cfg(unix)]
 use rustix::fs::{statat, unlinkat, AtFlags, FileType};
 #[cfg(unix)]
 use rustix::io::Errno;
 
 #[cfg(unix)]
-use super::ancestors;
-#[cfg(unix)]
 use super::dir_cache::{abs_path_or_root, DirLookup, DirRead};
+#[cfg(unix)]
+use super::path_helpers::ancestors;
 #[cfg(any(unix, test))]
-use super::split_last;
-use super::{abs_path, os_name, CliError, Ctx, EmptyDirs, Listing};
+use super::path_helpers::split_last;
+use super::path_helpers::{abs_path, os_name};
 #[cfg(not(unix))]
-use super::{is_dir_link, is_real_dir, os_bytes, remove_entry};
+use super::path_helpers::{is_dir_link, is_real_dir, remove_entry};
+use super::{CliError, Ctx, EmptyDirs, Listing};
 
 impl<'a> Ctx<'a> {
     /// Notes `rel` (`b""` for the working-copy root) if it and every ancestor

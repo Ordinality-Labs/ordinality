@@ -923,7 +923,7 @@ mod tests {
         use pqvcs_cli::test_env::EnvGuard;
         use pqvcs_keystore::KeyStore;
 
-        let ord = OrdHarness::new("colocate-git-core-editor");
+        let ord = OrdHarness::shared("colocate-git-core-editor");
         pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["init"]);
 
         // Remove any config-cache written by `ord init` to verify read-only editor lookup.

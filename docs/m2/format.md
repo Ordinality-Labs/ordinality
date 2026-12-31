@@ -4,7 +4,7 @@
 
 This document defines the M2 history objects, the Operation_Log and the files next to it, so that an independent verifier can be written from it and the M1 format specification alone. M2 changes no M1 tag or encoding (M2 Requirement 2.1).
 
-Sources, highest first: the kernel code (`crates/pqvcs-kernel/src/history.rs`, `record/stored.rs`, `record/localop.rs`, `log/frames.rs`, `log/oplog.rs`, `object.rs`, plus packfile storage in `crates/pqvcs-kernel-store/src/pack.rs`, `pack/writer.rs`, `pack/delta.rs`), the golden vectors in `crates/pqvcs-kernel/vectors/history/` (checked by `crates/pqvcs-kernel/tests/integration/backend_golden_history.rs`), and the draft packfile golden vectors in `crates/pqvcs-kernel/vectors/pack/` (checked by `crates/pqvcs-kernel-store/tests/unit/golden_pack/mod.rs` against both the kernel store and an independent reference decoder). Historical requirement numbers such as "Requirement N.M" and "M1 Req. N.M" are internal milestone labels not shipped in this repository.
+Sources, highest first: the kernel code (`crates/pqvcs-kernel/src/history.rs`, `tag.rs`, `record/stored.rs`, `record/localop.rs`, `log/frames.rs`, `log/oplog.rs`, `object.rs`, plus packfile storage in `crates/pqvcs-kernel-store/src/pack.rs`, `pack/writer.rs`, `pack/delta.rs`), the golden vectors in `crates/pqvcs-kernel/vectors/history/` (checked by `crates/pqvcs-kernel/tests/integration/backend_golden_history.rs`, `backend_golden_view_v4.rs`, and `backend_golden_tag.rs`), and the draft packfile golden vectors in `crates/pqvcs-kernel/vectors/pack/` (checked by `crates/pqvcs-kernel-store/tests/unit/golden_pack/mod.rs` against both the kernel store and an independent reference decoder). Historical requirement numbers such as "Requirement N.M" and "M1 Req. N.M" are internal milestone labels not shipped in this repository.
 
 ## 1. Conventions
 
@@ -21,7 +21,7 @@ Everything uses the M1 canonical encoding ([01-encoding.md](../format-spec/01-en
 
 ## 2. Domain tags
 
-M2 adds ten tags to M1's table ([01-encoding.md, 1.3](../format-spec/01-encoding.md#13-domain-tags)), after the on-ramp's three (Requirement 2.1):
+M2 adds thirteen tags to M1's table ([01-encoding.md, 1.3](../format-spec/01-encoding.md#13-domain-tags)), after the on-ramp's three (Requirement 2.1):
 
 | Tag | Kind | Hashed? | Where it lives |
 | --- | --- | --- | --- |
@@ -39,9 +39,9 @@ M2 adds ten tags to M1's table ([01-encoding.md, 1.3](../format-spec/01-encoding
 | `pqvcs/publickey/v1` | Container | No | `.ord/signers/<Key_ID hex>` |
 | `pqvcs/wcstate/v1` | Container for a local cache, never exchanged | No | `.ord/wc-state` |
 
-The object store accepts Trees (`pqvcs/tree/v1`), Changes (`pqvcs/change/v1`), Views (`pqvcs/view/v1`, `pqvcs/view/v2`, `pqvcs/view/v3`) and Conflicts (`pqvcs/conflict/v1`, `pqvcs/conflict/v2`) as M2 object kinds in addition to M1's blobs, chunks and file manifests, and chooses the decoder by tag (Requirement 2.11). Unrecognized tags—including the three M2 containers and unsupported future versions such as `pqvcs/tree/v2`—return `UnknownRecord` from the object store. That is how an M2 reader fails cleanly on an unknown object kind (section 4).
+The object store accepts Trees (`pqvcs/tree/v1`), Changes (`pqvcs/change/v1`), Views (`pqvcs/view/v1`, `pqvcs/view/v2`, `pqvcs/view/v3`, `pqvcs/view/v4`), Tags (`pqvcs/tag/v1`), and Conflicts (`pqvcs/conflict/v1`, `pqvcs/conflict/v2`) as M2 object kinds in addition to M1's blobs, chunks and file manifests, and chooses the decoder by tag (Requirement 2.11). Unrecognized tags—including the three M2 containers, the `pqvcs/tag-sig/v1` signing payload, and unsupported future versions such as `pqvcs/tree/v2`—return `UnknownRecord` from the object store. That is how an M2 reader fails cleanly on an unknown object kind (section 4).
 
-None of the four object kinds is signed. Signed Operations (section 8) name them by Object_ID.
+Trees, Changes, Views, and Conflicts are unsigned; signed Operations (section 8) name them by Object_ID. Native Tag objects (`pqvcs/tag/v1`) may carry an optional embedded post-quantum device-key signature over `pqvcs/tag-sig/v1` (section 6).
 
 ## 3. Tree (`pqvcs/tree/v1`)
 
@@ -226,9 +226,9 @@ Vector `change.txt`, case `with-parent`: Change_ID `f0 f1 ... ff`, parent `root`
 kzkykxkwkvkuktkskrkqkpkoknkmklkk
 ```
 
-## 6. View (`pqvcs/view/v1`, `pqvcs/view/v2`, `pqvcs/view/v3`)
+## 6. View (`pqvcs/view/v1`, `pqvcs/view/v2`, `pqvcs/view/v3`, `pqvcs/view/v4`)
 
-The repository's state after an Operation. A View holds the `default` workspace's working-copy Revision, a sorted list of named branches, optionally a sorted list of lightweight tags, and optionally a non-empty sorted list of named secondary workspaces.
+The repository's state after an Operation. A View holds the `default` workspace's working-copy Revision, a sorted list of named branches, optionally a sorted list of tags, optionally a sorted list of named secondary workspaces, and optionally a non-empty sorted list of annotated/signed Tag object references.
 
 ### `pqvcs/view/v1`
 
@@ -415,6 +415,44 @@ Its SHA-384 Object_ID digest:
 8460c361177e742c8bf14223a8591ac81b7675c2718d2b505215170163d1a9be72ba4a0b4c6ccb290226b8b4e70caa0c
 ```
 
+### Native Tag (`pqvcs/tag/v1`) and Tag signing payload (`pqvcs/tag-sig/v1`)
+
+An annotated or natively signed tag object referenced from `pqvcs/view/v4`'s `tag_objects` list (`crates/pqvcs-kernel/src/tag.rs`). A `Tag` points at a `Change` Revision, records tagger metadata, optionally embeds a native post-quantum device-key signature over `pqvcs/tag-sig/v1`, and optionally preserves raw Git tag object bytes for byte-exact colocated Git re-export.
+
+#### `pqvcs/tag/v1`
+
+| # | Field | Encoding | Decoder checks |
+| --- | --- | --- | --- |
+| — | domain tag | `"pqvcs/tag/v1"` then `0x00` | |
+| 1 | `target` | Object_ID | well-formed Object_ID of either algorithm; target Revision (`Change`) |
+| 2 | `tagger` | `bytes` | arbitrary bytes (for example `"Name <email>"` or a signer label; may be empty) |
+| 3 | `time` | `u64` | client tag creation time in milliseconds since the Unix epoch, UTC |
+| 4 | `message` | `bytes` | tag annotation message bytes (may be empty) |
+| 5 | `signature` | presence flag `u64` (`0` or `1`); when `1`, followed by `SignedHeader` (H2–H4), `signer` (`bytes`), and `signature` (`bytes`) | flag MUST be `0` or `1` (`InvalidValue` otherwise). When `1`: `SignedHeader` MUST pass H2–H4 checks ([04-signed-records.md, 4.1](../format-spec/04-signed-records.md#41-signed-header)); `signer` MUST be exactly 48 bytes (a `Key_ID`); `signature` bytes MUST be non-empty (both `Tag::encode` and `Tag::decode` reject empty signature bytes) |
+| 6 | `git_tag_body` | presence flag `u64` (`0` or `1`); when `1`, followed by `body` (`bytes`) | flag MUST be `0` or `1` (`InvalidValue` otherwise). When `1`: `body` MUST be non-empty (both `Tag::encode` and `Tag::decode` reject an empty `git_tag_body`). Holds the raw Git tag object body (the bytes after `tag <len>\0`) |
+
+#### `pqvcs/tag-sig/v1`
+
+Canonical signing payload bound by an embedded `TagSignature` (`Tag::signing_payload`). It places `SignedHeader` immediately after the domain tag and intentionally excludes `git_tag_body` so colocated Git re-export metadata does not alter the signed tag payload.
+
+| # | Field | Encoding | Decoder / verifier checks |
+| --- | --- | --- | --- |
+| H1 | domain tag | `"pqvcs/tag-sig/v1"` then `0x00` | |
+| H2–H4 | `SignedHeader` | profile ID (`bytes`), algorithm ID (`bytes`), component Key_IDs (`list<bytes>`) | MUST pass H2–H4 checks ([04-signed-records.md, 4.1](../format-spec/04-signed-records.md#41-signed-header)) and equal `SignedHeader::for_key(pk)` |
+| 1 | `target` | Object_ID | same `target` Revision Object_ID as in `pqvcs/tag/v1` |
+| 2 | `tagger` | `bytes` | same `tagger` bytes as in `pqvcs/tag/v1` |
+| 3 | `time` | `u64` | same `time` as in `pqvcs/tag/v1` |
+| 4 | `message` | `bytes` | same `message` bytes as in `pqvcs/tag/v1` |
+
+To verify a signed `Tag` offline against a candidate `PublicKey` `pk` (`Tag::verify_signature`):
+
+1. Require `signature` to be present (`InvalidParams` if absent).
+2. Require `pk.key_id() == sig.signer` and `SignedHeader::for_key(pk) == sig.header` (`KeyIdMismatch` otherwise).
+3. Encode the `pqvcs/tag-sig/v1` signing payload from `(sig.header, target, tagger, time, message)`.
+4. Verify `sig.signature` over that payload using `pk` and `sig.header.alg`.
+
+#### Worked examples: `pqvcs/tag/v1` and `pqvcs/tag-sig/v1`
+
 Vector `tag.txt`, case `unsigned-with-git-body`: an unsigned native Tag object (`pqvcs/tag/v1`) referencing `root` with a preserved raw Git tag body.
 
 ```hex tag.txt unsigned-with-git-body encoding
@@ -433,6 +471,46 @@ Its SHA-384 Object_ID digest:
 
 ```hex tag.txt unsigned-with-git-body sha384
 96a7ea5413011b9ac6f3453da67b084a604b6ca685d578de5eb92c51207602885ddc5987b89ab6da40d04e281f332dd6
+```
+
+Vector `tag.txt`, case `signed-strict`: a signed native Tag object (`pqvcs/tag/v1`) using `pqvcs-profile-strict-v1` / `ML-DSA-87` and no `git_tag_body`. Its canonical signing payload (`pqvcs/tag-sig/v1`):
+
+```hex tag.txt signed-strict signing_payload
+70717663732f7461672d7369672f763100 ; H1 domain tag "pqvcs/tag-sig/v1", then 0x00
+00000017 {sig_profile}             ; H2 profile ID: enc("pqvcs-profile-strict-v1")
+00000009 {sig_alg}                 ; H3 algorithm ID: enc("ML-DSA-87")
+00000001                           ; H4 component Key_IDs: list of 1
+00000030 {sig_component_key_id}    ;   component Key_ID (48 bytes)
+00000006 736861333834              ; 1 target: enc("sha384")
+00000030 {target_digest}           ; 1 target: enc(digest), root
+00000015 {tagger}                  ; 2 tagger: enc("Bob <bob@example.com>")
+{time}                             ; 3 time: 1700000001000 ms UTC
+00000016 {message}                 ; 4 message: enc("Signed release v2.0.0\n")
+```
+
+Its canonical `pqvcs/tag/v1` encoding:
+
+```hex tag.txt signed-strict encoding
+70717663732f7461672f763100         ; domain tag "pqvcs/tag/v1", then 0x00
+00000006 736861333834              ; 1 target: enc("sha384")
+00000030 {target_digest}           ; 1 target: enc(digest), root
+00000015 {tagger}                  ; 2 tagger: enc("Bob <bob@example.com>")
+{time}                             ; 3 time: 1700000001000 ms UTC
+00000016 {message}                 ; 4 message: enc("Signed release v2.0.0\n")
+0000000000000001                   ; 5 signature flag: 1 (present)
+00000017 {sig_profile}             ;   H2 profile ID: enc("pqvcs-profile-strict-v1")
+00000009 {sig_alg}                 ;   H3 algorithm ID: enc("ML-DSA-87")
+00000001                           ;   H4 component Key_IDs: list of 1
+00000030 {sig_component_key_id}    ;     component Key_ID (48 bytes)
+00000030 {sig_signer}              ;   signer Key_ID (48 bytes)
+00000020 {sig_bytes}               ;   signature bytes (32 bytes synthetic)
+0000000000000000                   ; 6 git_tag_body flag: 0 (absent)
+```
+
+Its SHA-384 Object_ID digest:
+
+```hex tag.txt signed-strict sha384
+254bd761ad9798e978a426aefdfd9937e76c289ddf8e1d50229c9350bc9acf53912e9b822db9b2a8c64be374495ee48f
 ```
 
 ## 7. Conflict (`pqvcs/conflict/v1`, `pqvcs/conflict/v2`)
@@ -626,6 +704,7 @@ Every change to the repository's View is exactly one Operation (Requirement 5.1)
 | 22 | stash push | Device or Agent | [previous View] | [View, stashed Revision, new Working_Copy_Change Revision] |
 | 23 | stash pop | Device or Agent | [previous View, stash push Op_ID] | [View, new Revision] |
 | 24 | stash drop | Device or Agent | [current View, stash push Op_ID] | [current View (unchanged)] |
+| 25 | checkpoint | Device only | [] | [surviving View, OpCheckpointState Blob] |
 
 - **undo** records a View equal to the View before the undone Operation. An undo whose second input is itself an undo Operation is a redo: it clears the marks that undo set.
 - **rescue** records content found on disk that a Checkout didn't expect, before the Checkout replaces it, so no bytes are lost.
@@ -782,20 +861,20 @@ The frame that `OpLogFile::append` writes for it, 5,133 bytes, which `stored_rec
 
 When the Operation_Log is reopened, a reader reads frames from offset 0 (Requirement 4.3). A frame is **good** when its CRC32C matches and its body decodes as a Stored_Record of a Local_Operation_Record whose header algorithm equals the record's signature algorithm. Reading stops at the first frame that is not good, or when fewer than 4 bytes remain. The bytes after the last good frame are the **tail**.
 
-The reader first classifies what it stopped at, as M1's file log does:
+The reader first classifies what it stopped at using the shared frame-tail classification:
 
 - fewer than 4 bytes left, a length prefix that runs past the end of the file, or a complete last frame whose CRC32C fails: the tail is unacknowledged;
 - a frame that is not good, where every byte from the frame's first byte to the end of the file is zero: the tail is unacknowledged (a zero-filled tail);
 - any other frame that is not good: **corruption** of that frame (Requirement 4.6).
 
-M1's rule would then save any unacknowledged tail and cut it. For the Operation_Log, which is the commit point for every command, a damaged length prefix in a middle frame would cut off every later, acknowledged Operation. So the Operation_Log adds a **strict tail rule** before it accepts a tail (Requirement 4.9). The tail is corruption if either:
+M1's `FileLogStorage` grows files in pre-zeroed extents and opens with `TailRule::M1Preallocated` ([05-logs.md, 5.3](../format-spec/05-logs.md#53-log-file-file-backed-storage)), leaving trailing all-zero bytes intact without a sidecar or truncation and zeroing any torn final frame's non-zero prefix in place after copying it to a sidecar. In contrast, the M2 `Operation_Log` does not pre-allocate extents and opens with `TailRule::Strict`: because it is the commit point for every command, a damaged length prefix in a middle frame would otherwise discard every later, acknowledged Operation. So the Operation_Log adds a **strict tail rule** before it accepts an unacknowledged tail (Requirement 4.9). The tail is corruption if either:
 
 1. it is longer than `MAX_OP_RECORD` plus the 8 bytes of frame overhead, 65,544 bytes; or
 2. some offset inside it starts a frame with a non-empty body, whose length fits inside the tail and whose CRC32C is valid. Empty-body frames don't count, because their CRC32C is 0, so every 8 zero bytes of a zero-filled tail would look like one.
 
 On corruption, from either classification, the reader reports `Corrupt { index }`, where `index` is the number of good frames before the damage (the 0-based position of the first damaged frame), and copies, truncates and creates nothing.
 
-An accepted tail is copied to a sidecar file next to the log, named `<log file name>.discarded-<unix-ms>-<offset>` (so `oplog.discarded-<unix-ms>-<offset>`), where `<offset>` is the file length after recovery. The sidecar, and on platforms other than Windows its directory, is flushed before the log is truncated to its last good frame (Requirement 4.4). If the sidecar can't be written, the log is left unchanged and the I/O error returned (Requirement 4.5). If the name is taken, the writer tries later millisecond values.
+Under `TailRule::Strict`, an accepted tail is copied to a sidecar file next to the log, named `<log file name>.discarded-<unix-ms>-<offset>` (so `oplog.discarded-<unix-ms>-<offset>`), where `<offset>` is the file length after recovery. The sidecar, and on platforms other than Windows its directory, is flushed before the log is truncated to its last good frame (Requirement 4.4). If the sidecar can't be written, the log is left unchanged and the I/O error returned (Requirement 4.5). If the name is taken, the writer tries later millisecond values.
 
 Opening the log checks framing and decoding only. It doesn't verify signatures or chains; `ord verify` does (section 10).
 
@@ -846,27 +925,73 @@ The two composite cases hold the same key bytes bound to different algorithm IDs
 
 `.ord/runs/<Run_ID hex>/delegation` is a Stored_Record (section 9) whose payload is an M1 Delegation record ([04-signed-records.md, 4.6](../format-spec/04-signed-records.md#46-delegation-record)), signed by a device key. Its repository ID is the config's `repository` (Requirement 5.6). The agent-signed Operations of that run name its Entry_ID in field 4.
 
-### Run metadata files (`ord/run-meta/v1`)
+### Run metadata files (`ord/run-meta/v1` through `ord/run-meta/v7`)
 
-`.ord/runs/<Run_ID hex>/metadata` stores optional local, unsigned metadata for an agent run—its `-m` / `--message` task label, invoked command arguments, and child process exit status—without modifying signed `Local_Operation_Record` payloads. It is never exchanged, never hashed and never signed, and an independent verifier never needs it. Environment variables (including `ORD_AGENT_KEY`) are never written to this file.
+`.ord/runs/<Run_ID hex>/metadata` stores optional local, unsigned metadata for an agent run—its `-m` / `--message` task label, invoked command arguments, child process exit/timeout status, originating workspace name, local discarded and ephemeral-workspace flags, optional blast-radius budget caps, and OS sandbox metadata—without modifying signed `Local_Operation_Record` payloads. It is never exchanged, never hashed and never signed, and an independent verifier never needs it. Environment variables (including `ORD_AGENT_KEY`) are never written to this file.
 
-The layout implemented in `crates/pqvcs-cli-agent/src/commands/agent/metadata.rs` is a standalone bounded binary format (not an M1/M2 canonical record: presence flags are 1-byte `u8`, lengths and counts are 4-byte big-endian `u32`, and `exit_code` is a 4-byte big-endian two's-complement `i32`):
+The layout implemented in `crates/pqvcs-cli-engine/src/commands/run_meta.rs` (re-exported by `crates/pqvcs-cli-agent/src/commands/agent/metadata.rs`) is a standalone bounded binary format (not an M1/M2 canonical record: presence tags and booleans are 1-byte `u8`, byte lengths and counts are 4-byte big-endian `u32`, `exit_code` is a 4-byte big-endian two's-complement `i32`, and `timeout_ms` / budget cap fields are 8-byte big-endian `u64`):
 
-| # | Field | Encoding | Decoder checks |
+**Magic headers (16 bytes each):**
+
+| Version | Constant | Magic header (16 bytes) | Fields included |
 | --- | --- | --- | --- |
-| — | magic header | `"ord/run-meta/v1"` then `0x00` (16 bytes) | exact match |
-| 1 | description | `u8` tag (`0` absent; `1` present, then `u32` byte length, then UTF-8 bytes) | tag `0` or `1`; length `<= 4,096`; valid UTF-8 |
-| 2 | command | `u8` tag (`0` absent; `1` present, then `u32` arg count, then `count` items of (`u32` byte length, UTF-8 bytes)) | tag `0` or `1`; `count <= 1,024`; each arg valid UTF-8 |
-| 3 | exit_code | `u8` tag (`0` absent; `1` present, then `i32` big-endian) | tag `0` or `1`; EOF immediately after |
+| `v1` | `METADATA_MAGIC_V1` | `"ord/run-meta/v1"` then `0x00` | 1–3 (`description`, `command`, `exit_code`) |
+| `v2` | `METADATA_MAGIC_V2` | `"ord/run-meta/v2"` then `0x00` | 1–5 (adds `timed_out`, `timeout_ms`) |
+| `v3` | `METADATA_MAGIC_V3` | `"ord/run-meta/v3"` then `0x00` | 1–6 (adds `workspace_name`) |
+| `v4` | `METADATA_MAGIC_V4` | `"ord/run-meta/v4"` then `0x00` | 1–7 (adds `discarded`) |
+| `v5` | `METADATA_MAGIC_V5` | `"ord/run-meta/v5"` then `0x00` | 1–8 (adds `ephemeral_workspace`) |
+| `v6` | `METADATA_MAGIC_V6` | `"ord/run-meta/v6"` then `0x00` | 1–11 (adds `max_files`, `max_lines`, `max_bytes`) |
+| `v7` | `METADATA_MAGIC_V7` | `"ord/run-meta/v7"` then `0x00` | 1–14 (adds `sandbox_mode`, `sandbox_backend`, `network_policy`) |
+
+**Field layout:**
+
+| # | Field | Version | Encoding | Decoder checks |
+| --- | --- | --- | --- | --- |
+| — | magic header | `v1`–`v7` | `"ord/run-meta/v<N>"` then `0x00` (16 bytes) | exact match to `METADATA_MAGIC_V1`–`METADATA_MAGIC_V7` |
+| 1 | `description` | `v1`+ | `u8` tag (`0` absent; `1` present, then `u32` byte length, then UTF-8 bytes) | tag `0` or `1`; length `<= 4,096` (`MAX_RUN_MESSAGE_BYTES`); valid UTF-8 |
+| 2 | `command` | `v1`+ | `u8` tag (`0` absent; `1` present, then `u32` arg count, then `count` items of (`u32` byte length, UTF-8 bytes)) | tag `0` or `1`; `count <= 1,024` (`MAX_COMMAND_ARGS`); each arg valid UTF-8 |
+| 3 | `exit_code` | `v1`+ | `u8` tag (`0` absent; `1` present, then `i32` big-endian) | tag `0` or `1`; EOF immediately after in `v1` |
+| 4 | `timed_out` | `v2`+ | `u8` boolean (`0` false; `1` true) | `0` or `1` (defaults to `false` in `v1`) |
+| 5 | `timeout_ms` | `v2`+ | `u8` tag (`0` absent; `1` present, then `u64` big-endian milliseconds) | tag `0` or `1`; EOF immediately after in `v2` (defaults to absent in `v1`) |
+| 6 | `workspace_name` | `v3`+ | `u8` tag (`0` absent; `1` present, then `u32` byte length, then UTF-8 bytes) | tag `0` or `1`; length `<= 256` (`MAX_WORKSPACE_NAME_BYTES`); valid UTF-8; EOF immediately after in `v3` (defaults to absent in `v1`–`v2`) |
+| 7 | `discarded` | `v4`+ | `u8` boolean (`0` false; `1` true) | `0` or `1`; EOF immediately after in `v4` (defaults to `false` in `v1`–`v3`) |
+| 8 | `ephemeral_workspace` | `v5`+ | `u8` boolean (`0` false; `1` true) | `0` or `1`; EOF immediately after in `v5` (defaults to `false` in `v1`–`v4`) |
+| 9 | `max_files` | `v6`+ | `u8` tag (`0` absent; `1` present, then `u64` big-endian) | tag `0` or `1` (defaults to absent in `v1`–`v5`) |
+| 10 | `max_lines` | `v6`+ | `u8` tag (`0` absent; `1` present, then `u64` big-endian) | tag `0` or `1` (defaults to absent in `v1`–`v5`) |
+| 11 | `max_bytes` | `v6`+ | `u8` tag (`0` absent; `1` present, then `u64` big-endian) | tag `0` or `1`; EOF immediately after in `v6` (defaults to absent in `v1`–`v5`) |
+| 12 | `sandbox_mode` | `v7`+ | `u8` tag (`0` absent; `1` present, then `u32` byte length, then UTF-8 bytes) | tag `0` or `1`; length `<= 64` (`MAX_SANDBOX_TOKEN_BYTES`); valid UTF-8 (defaults to absent in `v1`–`v6`) |
+| 13 | `sandbox_backend` | `v7`+ | `u8` tag (`0` absent; `1` present, then `u32` byte length, then UTF-8 bytes) | tag `0` or `1`; length `<= 64` (`MAX_SANDBOX_TOKEN_BYTES`); valid UTF-8 (defaults to absent in `v1`–`v6`) |
+| 14 | `network_policy` | `v7`+ | `u8` tag (`0` absent; `1` present, then `u32` byte length, then UTF-8 bytes) | tag `0` or `1`; length `<= 64` (`MAX_SANDBOX_TOKEN_BYTES`); valid UTF-8; EOF immediately after in `v7` (defaults to absent in `v1`–`v6`) |
+
+After decoding the final field for the file's magic version (`exit_code` for `v1`, `timeout_ms` for `v2`, `workspace_name` for `v3`, `discarded` for `v4`, `ephemeral_workspace` for `v5`, `max_bytes` for `v6`, or `network_policy` for `v7`), the decoder enforces exact EOF and rejects any trailing bytes.
+
+**Lowest-version selection (`encode_run_metadata`):** writers emit the lowest format version that can represent the populated fields:
+
+1. `v7` if any of `sandbox_mode`, `sandbox_backend`, or `network_policy` is present;
+2. else `v6` if any of `max_files`, `max_lines`, or `max_bytes` is present;
+3. else `v5` if `ephemeral_workspace` is `true`;
+4. else `v4` if `discarded` is `true`;
+5. else `v3` if `workspace_name` is present;
+6. else `v2` if `timed_out` is `true` or `timeout_ms` is present;
+7. else `v1`.
 
 Size limits, writing, and defensive reading:
 
-- **File size limit (`MAX_METADATA_FILE_BYTES`)**: `65,536` bytes (64 KiB). Readers bound reads to 64 KiB and reject larger files. When encoding, if command arguments would exceed 64 KiB (after reserving 5 bytes for field 3 `exit_code`), the writer truncates trailing arguments on UTF-8 character boundaries so launching a command never fails due to metadata size limits.
+- **File size limit (`MAX_METADATA_FILE_BYTES`)**: `65,536` bytes (64 KiB). Readers bound reads to 64 KiB and reject larger files. When encoding `command` arguments, the writer reserves trailing space for all fields after field 2 so the encoded file never exceeds 64 KiB, truncating trailing arguments on UTF-8 character boundaries when needed so launching a command never fails due to metadata size limits. Letting `ws_reserve` be `1 + 4 + ws.len()` bytes when `workspace_name` is present (after truncating to `MAX_WORKSPACE_NAME_BYTES`) or `1` byte when absent, and `v7_reserve` be the sum of `1 + 4 + token.len()` (or `1` when absent) across `sandbox_mode`, `sandbox_backend`, and `network_policy` (each truncated to `MAX_SANDBOX_TOKEN_BYTES`), the versioned trailing reserve is:
+  - `v1`: `5` bytes (`exit_code`);
+  - `v2`: `15` bytes (`5` + `timed_out` + `timeout_ms`);
+  - `v3`: `15 + ws_reserve` bytes;
+  - `v4`: `15 + ws_reserve + 1` bytes (adds `discarded`);
+  - `v5`: `15 + ws_reserve + 2` bytes (adds `ephemeral_workspace`);
+  - `v6`: `15 + ws_reserve + 2 + 27` bytes (adds `max_files`, `max_lines`, `max_bytes`: `3 * (1 + 8)` bytes);
+  - `v7`: `15 + ws_reserve + 2 + 27 + v7_reserve` bytes (adds `sandbox_mode`, `sandbox_backend`, `network_policy`).
 - **Description limit (`MAX_RUN_MESSAGE_BYTES`)**: `4,096` UTF-8 bytes (truncated on a UTF-8 character boundary on write; rejected on decode if exceeded).
+- **Workspace name limit (`MAX_WORKSPACE_NAME_BYTES`)**: `256` UTF-8 bytes (truncated on a UTF-8 character boundary on write; rejected on decode if exceeded).
+- **Sandbox metadata token limit (`MAX_SANDBOX_TOKEN_BYTES`)**: `64` UTF-8 bytes (truncated on a UTF-8 character boundary on write; rejected on decode if exceeded).
 - **Command argument limit (`MAX_COMMAND_ARGS`)**: `1,024` arguments.
 - **Exit code**: preserves the child's signed `i32` exit code when available; on Unix signal termination, records `128 + signal`.
 - **Atomic writes**: written to a sibling temporary file (`metadata.tmp-<suffix>`), synced (`sync_all`), renamed into place, and the parent directory flushed.
-- **Defensive decode**: `decode_run_metadata` rejects wrong magic, invalid tags, invalid UTF-8, oversized files or fields, truncated input, and trailing bytes. `read_run_metadata` treats missing, unreadable, oversized, or malformed files as empty metadata so historical runs or damaged local files never break `ord agent list` or `ord agent show`.
+- **Defensive decode**: `decode_run_metadata` rejects wrong magic, invalid tags, invalid UTF-8, oversized files or fields, truncated input, and trailing bytes after the version's final field. `read_run_metadata` treats missing, unreadable, oversized, or malformed files as empty metadata so historical runs or damaged local files never break `ord agent list`, `ord agent show`, `ord agent watch`, or `ord workspace list --status`.
 
 ### WC_State (`pqvcs/wcstate/v1`)
 
@@ -1346,4 +1471,4 @@ Every `hex` and `text` worked example above is verified on every `cargo test` ru
 3. requires every `.txt` file in `crates/pqvcs-kernel/vectors/history/` and `crates/pqvcs-kernel/vectors/pack/` to appear in at least one verified worked example block;
 4. asserts that every M2 domain tag in `DomainTag::ALL` is documented in section 2's domain tag table, every `ConflictOrigin` code is documented in section 7, and every packfile magic version and `comp` mode defined in `crates/pqvcs-kernel-store/src/pack.rs` is documented in section 10.
 
-Separately, `crates/pqvcs-kernel/tests/integration/backend_golden_history.rs` verifies the kernel and reference encoders against all history object and operation vectors (`tree.txt`, `change.txt`, `view.txt`, `view-v2.txt`, `view-v3.txt`, `conflict.txt`, `conflict-v2.txt`, `operations.txt`, `stored-record.txt`, `public-key.txt`), `crates/pqvcs-kernel-store/tests/unit/golden_pack/` verifies the kernel store and an independent reference decoder against all packfile, index, and LEB128 delta vectors (`pack/pack-v1.txt`, `pack/pack-v2.txt`, `pack/pack-v3.txt`, `pack/delta.txt`), `crates/pqvcs-cli/tests/integration/golden_wc_state.rs` verifies `wc-state.txt` (including Unix fingerprints and optional `\0ORDWC\x01` on-disk Zstd framing) against `WcState::decode`, `WcState::encode`, `WcState::load_from_optional`, and `WcState::save_to`, and `crates/pqvcs-cli-runtime/tests/format_doc_m2_trust.rs` plus `crates/pqvcs-cli-inspect/tests/manifest_conformance.rs` verify the Section 10 `key-trust` and `format = 1` team signer manifest golden vectors (`crates/pqvcs-cli-runtime/vectors/key-trust.txt`, `crates/pqvcs-cli-runtime/vectors/team-manifest.manifest`) and specification conformance against `ScopeStore`, `TrustStore::merge`, `TrustManifest`, and `ord key import` / `export-manifest`.
+Separately, `crates/pqvcs-kernel/tests/integration/backend_golden_history.rs` verifies the kernel and reference encoders against all history object and operation vectors (`tree.txt`, `change.txt`, `view.txt`, `view-v2.txt`, `view-v3.txt`, `conflict.txt`, `conflict-v2.txt`, `operations.txt`, `stored-record.txt`, `public-key.txt`), `crates/pqvcs-kernel/tests/integration/backend_golden_view_v4.rs` verifies `view-v4.txt`, `crates/pqvcs-kernel/tests/integration/backend_golden_tag.rs` verifies `tag.txt` (including `pqvcs/tag/v1` and `pqvcs/tag-sig/v1`), `crates/pqvcs-kernel-store/tests/unit/golden_pack/` verifies the kernel store and an independent reference decoder against all packfile, index, and LEB128 delta vectors (`pack/pack-v1.txt`, `pack/pack-v2.txt`, `pack/pack-v3.txt`, `pack/delta.txt`), `crates/pqvcs-cli/tests/integration/golden_wc_state.rs` verifies `wc-state.txt` (including Unix fingerprints and optional `\0ORDWC\x01` on-disk Zstd framing) against `WcState::decode`, `WcState::encode`, `WcState::load_from_optional`, and `WcState::save_to`, and `crates/pqvcs-cli-runtime/tests/format_doc_m2_trust.rs` plus `crates/pqvcs-cli-inspect/tests/manifest_conformance.rs` verify the Section 10 `key-trust` and `format = 1` team signer manifest golden vectors (`crates/pqvcs-cli-runtime/vectors/key-trust.txt`, `crates/pqvcs-cli-runtime/vectors/team-manifest.manifest`) and specification conformance against `ScopeStore`, `TrustStore::merge`, `TrustManifest`, and `ord key import` / `export-manifest`.

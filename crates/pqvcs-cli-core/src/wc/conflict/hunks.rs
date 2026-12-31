@@ -214,7 +214,7 @@ impl fmt::Display for HunkError {
                 } else if *available == 0 {
                     write!(
                         f,
-                        "hunk {requested} is out of range: no conflict hunks remain on disk; refresh or run 'ord resolve --mark-resolved'"
+                        "hunk {requested} is out of range: no conflict hunks remain on disk; refresh or run 'ord resolve --mark-resolved -- <path>'"
                     )
                 } else {
                     let word = if *available == 1 { "hunk" } else { "hunks" };

@@ -3,7 +3,6 @@
 use std::io::{self, BufRead};
 use std::path::PathBuf;
 
-use clap::Args;
 use pqvcs_cli_wc::wc::overlay::ScanOverlayStore;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -17,7 +16,7 @@ pub(crate) use pqvcs_cli_engine::commands::restore_paths::{
     apply_restore_paths, resolve_restore_path, resolve_restore_paths, RestoreResolver,
 };
 
-use super::editor::resolve_editor_for_repo;
+use super::editor::resolve_interactive_editor_for_repo;
 use super::file_diff::hunk_select::{
     build_candidates, materialize_remaining_tree, materialize_selected_tree, prompt_select_hunks,
     HunkSelection, SelectedFile,
@@ -47,25 +46,19 @@ use super::RunContext;
 pub(crate) const RESTORE_JSON_SCHEMA: &str = "pqvcs/restore/v1";
 
 /// Arguments of `ord restore`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct RestoreArgs {
     /// The revision to take files from (default `@-`, the parent).
-    #[arg(long)]
     pub from: Option<String>,
     /// Allow restore during an active Git operation (overrides the Git-operation guard).
-    #[arg(short = 'f', long)]
     pub force: bool,
     /// Show what restore would change without modifying the repository or working copy.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Interactively select individual diff hunks to restore.
-    #[arg(short = 'p', long = "patch", conflicts_with = "hunks")]
     pub patch: bool,
     /// Non-interactively select hunks to restore (`<path>:<indices>`, e.g. `src/lib.rs:1,3`).
-    #[arg(long = "hunk", value_name = "SPEC", action = clap::ArgAction::Append)]
     pub hunks: Vec<String>,
     /// Expected working-copy tree hash (or prefix); fails with refresh hint if stale.
-    #[arg(long = "expected-tree", value_name = "TREE")]
     pub expected_tree: Option<String>,
     /// The paths to restore (default: every path).
     pub paths: Vec<PathBuf>,
@@ -160,7 +153,13 @@ fn restore_with_terminal_and_input(
             if candidates.is_empty() {
                 return write_stdout(ctx, "no changes to restore\n");
             }
-            let editor = resolve_editor_for_repo(&repo);
+            let editor = resolve_interactive_editor_for_repo(
+                &repo,
+                ctx,
+                is_terminal,
+                "ord restore -p/--patch",
+                "omit '-p'/'--patch' or pass explicit file paths to restore non-interactively",
+            );
             (candidates, current.tree, source_label, editor)
         };
         // `repo` and its read lock are dropped before interactive hunk prompting.
@@ -663,6 +662,70 @@ fn render_restore(paths: &[Vec<u8>], report: &CheckoutReport, style: Style) -> S
         ));
     }
     out
+}
+
+impl clap::Args for RestoreArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("from")
+                .long("from")
+                .value_name("FROM")
+                .help("The revision to take files from (default `@-`, the parent)"),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("force").short('f').long("force").help("Allow restore during an active Git operation (overrides the Git-operation guard)"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("dry_run").short('n').long("dry-run").help("Show what restore would change without modifying the repository or working copy"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("patch")
+                .short('p')
+                .long("patch")
+                .conflicts_with("hunks")
+                .help("Interactively select individual diff hunks to restore"),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::strings("hunks").long("hunk").action(clap::ArgAction::Append).value_name("SPEC").help("Non-interactively select hunks to restore (`<path>:<indices>`, e.g. `src/lib.rs:1,3`)"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("expected_tree")
+                .long("expected-tree")
+                .value_name("TREE")
+                .help(
+                    "Expected working-copy tree hash (or prefix); fails with refresh hint if stale",
+                ),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::paths("paths")
+                .num_args(0..)
+                .value_name("PATHS")
+                .help("The paths to restore (default: every path)"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for RestoreArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            from: pqvcs_cli_runtime::cli_args::take_opt(matches, "from")?,
+            force: pqvcs_cli_runtime::cli_args::take_flag(matches, "force"),
+            dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
+            patch: pqvcs_cli_runtime::cli_args::take_flag(matches, "patch"),
+            hunks: pqvcs_cli_runtime::cli_args::take_vec(matches, "hunks")?,
+            expected_tree: pqvcs_cli_runtime::cli_args::take_opt(matches, "expected_tree")?,
+            paths: pqvcs_cli_runtime::cli_args::take_vec(matches, "paths")?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

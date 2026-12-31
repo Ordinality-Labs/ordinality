@@ -75,7 +75,7 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
         )
         extracted = extract_ord_commands_from_text(Path("app.js"), bad_js)
         cmds = [cmd for _, cmd in extracted]
-        self.assertIn("ord proof verify --offline .ord/proofs/", cmds)
+        self.assertIn("ord proof verify --offline .ord/proofs/PLACEHOLDER.ocp", cmds)
         self.assertIn("ord status", cmds)
         self.assertIn("ord log --actor all", cmds)
         self.assertIn("ord undo --dry-run <op_id>", cmds)
@@ -90,10 +90,10 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
             self.assertEqual(report["error_count"], 4, report)
 
         good_js = (
-            "appendCliLog('$ ord proof verify .ord/proofs/' + bundleId + '.ocp', out);\n"
+            "appendCliLog('$ ord proof verify .ord/proofs/' + bundleId + '.ocp --trust-anchors .ord/signers', out);\n"
             "var help = 'Local prototype commands: ord status | ord log [--author all|human|agent|bridge] | "
             "ord undo [--dry-run] [--op <op_id>|--run <run_id>] | "
-            "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp';\n"
+            "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers';\n"
         )
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
@@ -122,7 +122,7 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
             "ord op diff --from op_91f1d0 --to op_91f4c2 --stat",
             "ord op diff --from op_91f1d0 --stat",
             "ord op diff --help",
-            "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json",
+            "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers --json",
             "ord proof verify --help",
             "ord blame src/auth/token.rs --json",
             "ord log --author agent",
@@ -288,6 +288,7 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
 
             good_tryit = (
                 "<pre>scripts/install-ord.sh --bin target/release/ord --alias-only &amp;&amp; ordinality version --json</pre>\n"
+                "<pre>bash scripts/install-ord.sh --alias-only</pre>\n"
                 "<script>\n"
                 "var qsRaw = {\n"
                 "  install: 'git clone https://example.invalid/repo.git\\ncargo build --release\\n./target/release/ord version --json',\n"
@@ -297,9 +298,19 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
                 "</script>\n"
             )
             (proto_dir / "TryIt.html").write_text(good_tryit, encoding="utf-8")
+            (proto_dir / "multiline.js").write_text(
+                "var cmd = 'ord proof verify ' +\n"
+                "  proofPath +\n"
+                "  ' --trust-anchors .ord/signers --json';\n",
+                encoding="utf-8",
+            )
             pass_report = audit_live_prototype_execution(stub_ord, prototype_dir=proto_dir, repo_root=repo_root)
             self.assertTrue(pass_report["passed"], pass_report)
             self.assertGreaterEqual(pass_report["executed_step_count"], 7)
+
+            combined_pass = audit_cli_commands(proto_dir, exec_ord_bin=stub_ord, repo_root=repo_root)
+            self.assertTrue(combined_pass["passed"], combined_pass)
+            self.assertTrue(combined_pass["live_execution"]["passed"], combined_pass)  # type: ignore[index]
 
             bad_tryit = good_tryit.replace(
                 "proof: 'ord init\\nprintf \"hi\\\\n\" > NOTES.md && ord proof create",
@@ -312,6 +323,118 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
                 any("nothing to save" in str(e["error"]) and e["file"] == "TryIt.html" for e in fail_report["errors"]),
                 fail_report,
             )
+
+    def test_shared_verifier_catches_all_six_blind_spot_classes_and_accepts_valid_inputs(self) -> None:
+        from scripts.cli_contract_audit import audit_directory
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            # 1. Clean fixture covering valid commands, concat chains, handler flags,
+            # canonical JSON envelope, inner proof schemas, and wire limits.
+            (tmp / "clean.js").write_text(
+                "const validConcat = 'ord resolve --take left --hunk ' + hId;\n"
+                "const validTemplate = `ord proof verify --trust-anchors .ord/signers ${bundle}`;\n"
+                "const validUndo = 'ord undo --run op_1234 --yes --json';\n"
+                "const validHelp = 'ord proof verify --help';\n"
+                "const validBareHelp = 'ord shelve show -h';\n"
+                "const validEnvelope = JSON.stringify({ schema: 'ordinality.cli.v1', command: 'status', ok: true, data: {} });\n"
+                "const validInner = { schema: 'pqvcs/change-proof/v1', alt: 'pqvcs/change-proof/v2' };\n"
+                "const validWire = 'PCC_MAX_BYTES = 268,435,456 and PCC_V2_MAX_BYTES = 16,777,216';\n"
+                "function handleLog(args) {\n"
+                "  var idx = args.indexOf('--author');\n"
+                "  return idx;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            clean_report = audit_directory(tmp)
+            self.assertTrue(clean_report["passed"], clean_report)
+
+            # 2. Negative fixtures covering all 6 blind-spot classes.
+            (tmp / "drifted.js").write_text(
+                # Class 2: Bare-command bypass (missing required positional/flags)
+                "const bareVerify = 'ord proof verify';\n"
+                "const bareShelve = 'ord shelve show';\n"
+                # Class 3: Full JS + concatenation & template literal with trailing bad flag & # hunk comment
+                "const concatBadFlag = 'ord log ' + '--actor' + ' agent';\n"
+                "const concatHunkComment = 'ord resolve --take left ' + file + ' # hunk 1';\n"
+                "const tmplBadFlag = `ord proof warrant --allow ${id}`;\n"
+                # Class 4: Imperative JS handler flag extraction
+                "function execCli(cmdHead, args) {\n"
+                "  if (cmdHead === 'log') {\n"
+                "    var a = args.indexOf('--actor');\n"
+                "    var n = args.indexOf('--node');\n"
+                "    return a + n;\n"
+                "  }\n"
+                "}\n"
+                # Class 5: JSON envelope drift, unsupported --json command, draft inner proof schema, wrong wire constant
+                "const badEnv = '{\"schema_version\":\"ordinality.cli.v1\",\"command\":\"status\",\"result\":{}}';\n"
+                "const missingOkEnv = '{\"schema\":\"ordinality.cli.v1\",\"command\":\"status\",\"data\":{}}';\n"
+                "const unsupportedJsonEnv = '{\"schema\":\"ordinality.cli.v1\",\"command\":\"completions\",\"ok\":true,\"data\":{}}';\n"
+                "const draftProofSchema = 'ord/proof-show/v1-draft';\n"
+                "const wrongWireLimit = bundle.envelopeBytes <= 1048576;\n"
+                # Class 6: Runtime constraints & hidden commands
+                "const verifyNoTrust = 'ord proof verify bundle.ocp';\n"
+                "const undoJsonNoYes = 'ord undo --run op_1234 --json';\n"
+                "const hiddenSparse = 'ord sparse list';\n"
+                "const hiddenRehearsePr = 'ord rehearse pr 1786';\n",
+                encoding="utf-8",
+            )
+            bad_report = audit_directory(tmp)
+            self.assertFalse(bad_report["passed"])
+            err_text = "\n".join(str(e.get("error", "")) for e in bad_report["errors"])
+            self.assertIn("missing required positional argument for `ord proof verify`", err_text)
+            self.assertIn("missing required positional argument for `ord shelve show`", err_text)
+            self.assertIn("unknown flag `--actor`", err_text)
+            self.assertIn("used instead of `--hunk <N>`", err_text)
+            self.assertIn("unknown flag `--allow`", err_text)
+            self.assertIn("imperative handler checks unknown flag `--actor`", err_text)
+            self.assertIn("imperative handler checks unknown flag `--node`", err_text)
+            self.assertIn("schema_version", err_text)
+            self.assertIn('missing `"ok"`', err_text)
+            self.assertIn("completions", err_text)
+            self.assertIn("ord/proof-show/v1-draft", err_text)
+            self.assertIn("1,048,576", err_text)
+            self.assertIn("requires `--trust-anchors <PATH>` or `--repo <PATH>`", err_text)
+            self.assertIn("requires `--yes`", err_text)
+            self.assertIn("hidden `ord` subcommand `sparse`", err_text)
+            self.assertIn("hidden `rehearse` subcommand `pr`", err_text)
+
+    def test_key_list_json_support_matches_metadata_rs(self) -> None:
+        from scripts.cli_contract_audit import audit_directory
+        from scripts.cli_contract_json import JsonContract, command_supports_json, load_json_contract
+
+        contract = load_json_contract()
+        self.assertIsNone(contract.key_json_allowed_subcommands)
+        self.assertTrue(command_supports_json(("key", "list"), set(), contract))
+        self.assertTrue(command_supports_json(("key", "trust"), set(), contract))
+        self.assertTrue(command_supports_json(("file", "show"), set(), contract))
+        self.assertFalse(command_supports_json(("completions",), set(), contract))
+        self.assertFalse(command_supports_json(("git", "lfs"), set(), contract))
+
+        restricted = JsonContract(
+            envelope_schema=contract.envelope_schema,
+            unsupported_json_commands=frozenset(),
+            key_json_allowed_subcommands=frozenset({"list"}),
+            split_patch_rejects_json=True,
+            proof_schemas=contract.proof_schemas,
+            warrant_schema=contract.warrant_schema,
+            pcc_max_bytes=contract.pcc_max_bytes,
+            pcc_v2_max_bytes=contract.pcc_v2_max_bytes,
+        )
+        self.assertTrue(command_supports_json(("key", "list"), set(), restricted))
+        self.assertFalse(command_supports_json(("key", "trust"), set(), restricted))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "key_list.js").write_text(
+                "const cmd = '$ ord key list --json';\n"
+                "function buildKeyList(keys) {\n"
+                "  return cliEnvelope('key list', { keys: keys });\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            report = audit_directory(tmp)
+            self.assertTrue(report["passed"], report["errors"])
 
     def test_workbench_cli_syntax_for_log_hunk_resolve_git_sparse_and_proof_verify(self) -> None:
         global_flags, commands = load_ord_cli_schema()
@@ -344,9 +467,11 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
         self.assertNotIn("git sparse", CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS)
 
         app_js = (PROTOTYPE_DIR / "app.js").read_text(encoding="utf-8")
-        self.assertIn("--take ' + choice + ' --hunk ' + hunk.index", app_js)
-        self.assertNotIn("# hunk ", app_js)
-        self.assertNotIn("# combined hunk ", app_js)
+        conflict_resolver_js = (PROTOTYPE_DIR / "view-conflict-resolver.js").read_text(encoding="utf-8")
+        self.assertIn("--take ' + choice + ' --hunk ' + hunk.index", conflict_resolver_js)
+        for source_text in (app_js, conflict_resolver_js):
+            self.assertNotIn("# hunk ", source_text)
+            self.assertNotIn("# combined hunk ", source_text)
 
         controls_js = (PROTOTYPE_DIR / "workbench-controls.js").read_text(encoding="utf-8")
         self.assertIn("ord git sparse init --no-cone", controls_js)
@@ -538,6 +663,48 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
             self.assertEqual(report["error_count"], 2, report)
             err_files = {e["file"] for e in report["errors"]}
             self.assertEqual(err_files, {"controls.js"}, report)
+
+    def test_prose_closing_quote_does_not_capture_trailing_does_not_support_flags(self) -> None:
+        from scripts.cli_contract_audit import audit_directory
+        from scripts.cli_contract_audit import extract_ord_commands_from_text as shared_extract
+
+        prose_js = (
+            "const msg1 = \"Error: 'ord split -p' does not support --json\";\n"
+            "const msg2 = 'Error: \"ord split -p\" does not support --json';\n"
+            "const msg3 = 'Error: `ord split -p` does not support --json';\n"
+            "const msg4 = 'Error: ord split -p does not support --json';\n"
+            "const msg5 = \"Run 'ord split -p' in interactive mode (not --json).\";\n"
+            "const msg6 = \"Use 'ord save -m \\\"fix bug\\\"' to record changes.\";\n"
+        )
+        for label, extractor in (
+            ("shared", shared_extract),
+            ("prototype_content", extract_ord_commands_from_text),
+        ):
+            with self.subTest(extractor=label):
+                cmds = [cmd for _, cmd in extractor(Path("hunk-patch-engine.js"), prose_js)]
+                self.assertFalse(any("--json" in c for c in cmds), cmds)
+                self.assertFalse(any("does not support" in c for c in cmds), cmds)
+                self.assertIn("ord split -p", cmds)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "hunk-patch-engine.js").write_text(prose_js, encoding="utf-8")
+            shared_report = audit_directory(tmp)
+            self.assertTrue(shared_report["passed"], shared_report)
+            content_report = audit_cli_commands(tmp)
+            self.assertTrue(content_report["passed"], content_report)
+
+            # Invalid flags inside the quoted command itself must still be caught.
+            (tmp / "bad-quoted.js").write_text(
+                "const bad1 = \"Run 'ord split -p --json' to test.\";\n"
+                "const bad2 = \"Run 'ord log --actor agent' to inspect.\";\n",
+                encoding="utf-8",
+            )
+            bad_report = audit_directory(tmp)
+            self.assertFalse(bad_report["passed"])
+            err_text = "\n".join(str(e.get("error", "")) for e in bad_report["errors"])
+            self.assertIn("does not support `--json`", err_text)
+            self.assertIn("unknown flag `--actor`", err_text)
 
 
 if __name__ == "__main__":

@@ -821,13 +821,14 @@
     "compile": "tsc -p ./",
     "compile:test": "tsc -p tsconfig.test.json",
     "watch": "tsc -watch -p ./",
-    "test": "npm run compile:test && node --test out-test/test/sharedHelpers.test.js out-test/test/ordClient.test.js out-test/test/executablePathScope.test.js out-test/test/multiRootScm.test.js out-test/test/extensionRuntime.test.js out-test/test/virtualDocumentErrors.test.js out-test/test/scmWorkflows.test.js out-test/test/scmToastActions.test.js out-test/test/inlineBlameProvenance.test.js out-test/test/inlineBlameHover.test.js out-test/test/revisionCommands.test.js out-test/test/recoveryAndDialogs.test.js out-test/test/cliContracts.test.js out-test/test/scopedRefresh.test.js out-test/test/gitAndWorkflowParity.test.js out-test/test/remoteAndPr.test.js out-test/test/conflictCodeLens.test.js out-test/test/multiSidedConflicts.test.js out-test/test/fileDecorationProvider.test.js out-test/test/logMenusAndPickers.test.js out-test/test/repoOwnershipEvologSwitch.test.js out-test/test/preconditionsAndWelcomeViews.test.js out-test/test/timelineAndHistory.test.js out-test/test/commitGraph.test.js out-test/test/evologExpansionAndMenus.test.js",
+    "test": "npm run compile:test && node --test out-test/test/sharedHelpers.test.js out-test/test/ordClient.test.js out-test/test/executablePathScope.test.js out-test/test/multiRootScm.test.js out-test/test/extensionRuntime.test.js out-test/test/virtualDocumentErrors.test.js out-test/test/scmWorkflows.test.js out-test/test/scmToastActions.test.js out-test/test/inlineBlameProvenance.test.js out-test/test/inlineBlameHover.test.js out-test/test/revisionCommands.test.js out-test/test/recoveryAndDialogs.test.js out-test/test/cliContracts.test.js out-test/test/scopedRefresh.test.js out-test/test/gitAndWorkflowParity.test.js out-test/test/remoteAndPr.test.js out-test/test/conflictCodeLens.test.js out-test/test/multiSidedConflicts.test.js out-test/test/fileDecorationProvider.test.js out-test/test/logMenusAndPickers.test.js out-test/test/repoOwnershipEvologSwitch.test.js out-test/test/preconditionsAndWelcomeViews.test.js out-test/test/timelineAndHistory.test.js out-test/test/commitGraph.test.js out-test/test/commitGraphRefFilter.test.js out-test/test/commitGraphProviderSync.test.js out-test/test/commitGraphWebviewSync.test.js out-test/test/evologExpansionAndMenus.test.js",
     "package": "npm run compile && npx --no-install vsce package"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
     "@types/vscode": "^1.85.0",
     "@vscode/vsce": "^4.1.1",
+    "ovsx": "0.10.10",
     "typescript": "^5.7.0"
   }
 }

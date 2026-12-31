@@ -51,6 +51,15 @@ fn snapshot_dir_tree(root: &Path) -> BTreeSet<(PathBuf, u64)> {
     out
 }
 
+/// Snapshot `.ord/` excluding the rebuildable `wc-state` / `wc-state.journal`
+/// stat cache, which `prepare()` may refresh before rejecting conflicting imports.
+fn snapshot_ord_without_wc_state(root: &Path) -> BTreeSet<(PathBuf, u64)> {
+    snapshot_dir_tree(root)
+        .into_iter()
+        .filter(|(rel, _)| rel != Path::new("wc-state") && rel != Path::new("wc-state.journal"))
+        .collect()
+}
+
 fn setup_pair_with_shared_base(prefix: &str) -> (OrdHarness, OrdHarness) {
     let alice = OrdHarness::new(&format!("{prefix}-alice"));
     ok(alice.run_in_process(["init", "--no-git"]));
@@ -420,10 +429,13 @@ fn v2_import_refuses_non_ff_hierarchy_and_tag_overwrite_conflicts_before_writing
 
     // 1. Branch hierarchy conflict (`feat-a/sub` collides with `feat-a`).
     ok(bob.run_in_process(["branch", "create", "feat-a/sub", "-r", "main"]));
-    let before = snapshot_dir_tree(&bob.work().join(".ord"));
+    let before = snapshot_ord_without_wc_state(&bob.work().join(".ord"));
     let res = bob.run_in_process(["bundle", "import", bundle_path.to_str().unwrap()]);
     assert!(!res.status.success(), "hierarchy conflict must fail");
-    assert_eq!(snapshot_dir_tree(&bob.work().join(".ord")), before);
+    assert_eq!(
+        snapshot_ord_without_wc_state(&bob.work().join(".ord")),
+        before
+    );
     ok(bob.run_in_process(["branch", "delete", "feat-a/sub"]));
 
     // 2. Non-fast-forward branch conflict (`feat-a` diverged on Bob).
@@ -431,25 +443,31 @@ fn v2_import_refuses_non_ff_hierarchy_and_tag_overwrite_conflicts_before_writing
     ok(bob.run_in_process(["switch", "feat-a"]));
     fs::write(bob.work().join("diverge.txt"), "divergent\n").unwrap();
     ok(bob.run_in_process(["save", "-m", "divergent"]));
-    let before = snapshot_dir_tree(&bob.work().join(".ord"));
+    let before = snapshot_ord_without_wc_state(&bob.work().join(".ord"));
     let res = bob.run_in_process(["bundle", "import", bundle_path.to_str().unwrap()]);
     assert!(
         !res.status.success(),
         "non-ff branch update must fail without --force"
     );
-    assert_eq!(snapshot_dir_tree(&bob.work().join(".ord")), before);
+    assert_eq!(
+        snapshot_ord_without_wc_state(&bob.work().join(".ord")),
+        before
+    );
 
     // 3. Existing tag overwrite conflict (`v1.0.0` points to `main` on Bob).
     ok(bob.run_in_process(["switch", "main"]));
     ok(bob.run_in_process(["branch", "delete", "feat-a"]));
     ok(bob.run_in_process(["tag", "set", "v1.0.0", "-r", "main"]));
-    let before = snapshot_dir_tree(&bob.work().join(".ord"));
+    let before = snapshot_ord_without_wc_state(&bob.work().join(".ord"));
     let res = bob.run_in_process(["bundle", "import", bundle_path.to_str().unwrap()]);
     assert!(
         !res.status.success(),
         "existing tag overwrite must fail without --force"
     );
-    assert_eq!(snapshot_dir_tree(&bob.work().join(".ord")), before);
+    assert_eq!(
+        snapshot_ord_without_wc_state(&bob.work().join(".ord")),
+        before
+    );
 
     // 4. With `--force`, existing tag overwrite succeeds atomically.
     ok(bob.run_in_process(["bundle", "import", bundle_path.to_str().unwrap(), "--force"]));
@@ -779,3 +797,4 @@ fn v2_import_with_branch_imports_tags_by_default_and_skips_with_no_tags() {
 }
 
 mod colocated;
+mod round_trip;

@@ -13,132 +13,32 @@ use std::fs::{self, OpenOptions};
 use std::path::Path;
 use std::rc::Rc;
 
-use pqvcs_cli::keys::{device_signer, Signer, AGENT_KEY_VAR, AGENT_RUN_VAR};
+use pqvcs_cli::keys::{AGENT_KEY_VAR, AGENT_RUN_VAR};
 use pqvcs_cli::ops::{
     record_batch, record_batch_coalesced, CheckpointPolicy, IndexedOp, OpIndex, PendingOp,
 };
 use pqvcs_cli::repo::{LockMode, Repo};
-use pqvcs_cli::wc::checkout::{execute_transaction, CheckoutTx};
 use pqvcs_cli::wc::scan;
 use pqvcs_kernel::chunk::read_file;
-use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::crypto::{KeyId, KeyPair, Profile, SecretText};
+use pqvcs_kernel::crypto::KeyId;
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{
-    Change, ChangeId, Conflict, ConflictOrigin, ConflictSide, EntryKind, Tree, View,
+    Change, Conflict, ConflictOrigin, ConflictSide, EntryKind, Tree, View,
 };
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
 use pqvcs_cli_test_support::fixture::{disk_files as read_disk_files, DiskSkip};
-use pqvcs_cli_test_support::git::RepoTemplate;
 use pqvcs_cli_test_support::reference::undo_run_model::{
     Conflict as ModelConflict, FileState, OpKind, ResultTree, Side, UndoRunModel,
 };
 use pqvcs_cli_test_support::{
-    self as common, agent_signer_with_key, inspect_read_only, join, key_store, load_view, run_ok,
-    write_work, OrdHarness, Rng,
+    self as common, inspect_read_only, join, load_view, run_ok, write_work, OrdHarness, Rng,
 };
 
-struct ShardTemplate {
-    repo: RepoTemplate,
-    initial: Vec<IndexedOp>,
-    device: Signer,
-    device_key: KeyId,
-    agent: Signer,
-    agent_secret_text: SecretText,
-    run: [u8; 16],
-    run_hex: String,
-}
-
-fn build_shard_template(shard: usize, holder: &OrdHarness) -> ShardTemplate {
-    let (_, agent_secret) = KeyPair::generate_exportable(Profile::Default).unwrap();
-    let agent_secret_text = agent_secret.to_text().unwrap();
-    let run = u128::from((shard as u64) + 1).to_le_bytes();
-    let run_hex = hex::encode(run);
-    let mut built = None;
-    let repo =
-        RepoTemplate::sharing_keys(&format!("prop-undo-run-template-{shard}"), holder, |ord| {
-            let repo = Repo::init(&ord.work(), HashAlgorithm::Sha384, Profile::Default).unwrap();
-            let (mut idx, _) = OpIndex::open(&repo).unwrap();
-            let key_store = key_store(ord);
-            let signer = device_signer(&repo, &key_store, &mut Vec::new()).unwrap();
-
-            let batch = repo.store().batch();
-            let empty_tree = batch.put(&Tree::empty().encode().unwrap()).unwrap();
-            let change = Change {
-                id: ChangeId::random().unwrap(),
-                parents: Vec::new(),
-                predecessors: Vec::new(),
-                tree: empty_tree.clone(),
-                description: Vec::new(),
-                time: SystemClock.now(),
-            };
-            let revision = batch.put(&change.encode().unwrap()).unwrap();
-            let view = View::new(revision.clone(), Vec::new()).unwrap();
-            batch.put(&view.encode().unwrap()).unwrap();
-            execute_transaction(
-                &repo,
-                &mut idx,
-                &signer,
-                CheckoutTx {
-                    from: &empty_tree,
-                    to: &empty_tree,
-                    ops: &[PendingOp {
-                        op_type: op_type::INIT,
-                        view: &view,
-                        created: std::slice::from_ref(&revision),
-                        second_input: None,
-                    }],
-                    batch: Some(batch),
-                    wc_state: None,
-                    cached_trees: None,
-                    head_transition: None,
-                    skip_checkout: true,
-                },
-            )
-            .unwrap();
-
-            let empty = FileState::new();
-            assert_eq!(disk_files(&ord.work()), empty, "disk after init");
-            let mut cache = ViewObjectCache::default();
-            assert_files_in_view(
-                &repo,
-                idx.current_view().unwrap(),
-                &empty,
-                &mut cache,
-                "init",
-            );
-            let initial = idx.ops().to_vec();
-            let [init] = initial.as_slice() else {
-                panic!("expected one init Operation");
-            };
-            let device_key = init.signer;
-            assert_op(init, op_type::INIT, device_key, None, None, 1);
-
-            let agent = agent_signer_with_key(
-                &repo,
-                &signer,
-                agent_secret.key_pair().unwrap(),
-                run,
-                b"local:undo-run-property",
-                true,
-            );
-            built = Some((initial, signer, device_key, agent));
-        });
-    let (initial, device, device_key, agent) = built.unwrap();
-    ShardTemplate {
-        repo,
-        initial,
-        device,
-        device_key,
-        agent,
-        agent_secret_text,
-        run,
-        run_hex,
-    }
-}
+mod template;
+use template::{build_shard_template, ShardTemplate};
 
 fn scan_changed(repo: &Repo, idx: &OpIndex) -> (scan::RevisionScan, View, Vec<ObjectId>) {
     let batch = repo.store().batch();
@@ -843,8 +743,7 @@ fn undo_by_agent_run_reverts_exactly_the_run_shard(shard: usize) {
     if cases.is_empty() {
         return;
     }
-    let holder = common::shared_keys();
-    let template = build_shard_template(shard, holder);
+    let template = build_shard_template();
     common::run_parallel(
         &cases,
         |case| format!("undo-by-run property case seed {case} failed"),

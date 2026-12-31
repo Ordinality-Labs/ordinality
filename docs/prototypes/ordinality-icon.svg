@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120" fill="#0F172A">
+  <title>Ordinality - Shear - Taper</title>
+  <g transform="rotate(-6 60 60)">
+  <path d="M22 92C7 72 12 43 30 26C42 15 57 12 70 15C45 20 19 43 27 74C45 58 64 36 81 18L101 13Z"/>
+  <g transform="rotate(180 60 60)"><path d="M22 92C7 72 12 43 30 26C42 15 57 12 70 15C45 20 19 43 27 74C45 58 64 36 81 18L101 13Z"/></g>
+  </g>
+</svg>

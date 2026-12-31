@@ -847,7 +847,7 @@ fn run_shim_update(race: &RaceGit, input: RaceEnv<'_>) -> Output {
 
 #[test]
 fn race_git_injects_once_across_update_ref_retries() {
-    let ord = OrdHarness::new("race-git-injects-once");
+    let ord = OrdHarness::shared("race-git-injects-once");
     init_git(&ord, "false");
     write(&ord, "story.txt", b"base\n");
     git_ok(&ord, &["add", "story.txt"]);

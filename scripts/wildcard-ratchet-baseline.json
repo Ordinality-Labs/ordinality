@@ -264,7 +264,6 @@
     "crates/pqvcs-wire/src/signer_roster.rs": 1,
     "crates/pqvcs-wire/src/wire.rs": 1,
     "sidecars/ord-tui/src/client.rs": 1,
-    "sidecars/ord-tui/src/graph.rs": 1,
     "sidecars/sentry-telemetry/src/config.rs": 1,
     "sidecars/sentry-telemetry/src/process.rs": 1,
     "sidecars/sentry-telemetry/src/redact.rs": 1,

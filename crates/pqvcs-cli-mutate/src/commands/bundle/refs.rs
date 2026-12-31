@@ -9,15 +9,15 @@ use pqvcs_cli_core::wc::portable::NameFolding;
 use pqvcs_cli_git::git::refs::txn::fold_ref_key;
 use pqvcs_kernel::crypto::{KeyId, PublicKey};
 use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::json::{JsonArray, JsonObject, JsonSink};
 use pqvcs_kernel::object::InspectedObject;
 
 use super::format::BundlePayload;
-use super::verify::{signers_to_json, BundleSignerRole, VerifiedBundle};
+use super::verify::{write_signers_json, BundleSignerRole, VerifiedBundle};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::git::refs::valid_ref_name;
 use crate::git::tag::detect_git_tag_signature_kind;
-use crate::json::Json;
 
 /// Maximum byte length accepted for any branch or tag name in a bundle.
 pub(super) const MAX_REF_NAME_LEN: usize = 1024;
@@ -203,45 +203,32 @@ pub(super) fn validate_tag_objects_subset(
     Ok(())
 }
 
-/// Renders packaged branches as a JSON array.
-pub(super) fn branches_to_json(branches: &[(Vec<u8>, ObjectId)]) -> Json {
-    Json::Array(
-        branches
-            .iter()
-            .map(|(name, target)| {
-                Json::Object(vec![
-                    ("name", Json::text(escape(name))),
-                    ("target", Json::text(target.render())),
-                ])
-            })
-            .collect(),
-    )
+/// Writes packaged branches into a JSON array.
+pub(super) fn write_branches_json<S: JsonSink>(
+    arr: &mut JsonArray<'_, S>,
+    branches: &[(Vec<u8>, ObjectId)],
+) {
+    for (name, target) in branches {
+        arr.object(|o| {
+            o.field_str("name", &escape(name));
+            o.field_str("target", &target.render());
+        });
+    }
 }
 
-/// Renders verified packaged tags as a JSON array.
-pub(super) fn tags_to_json(tags: &[VerifiedBundleTag]) -> Json {
-    Json::Array(
-        tags.iter()
-            .map(|tag| {
-                Json::Object(vec![
-                    ("name", Json::text(escape(&tag.name))),
-                    ("target", Json::text(tag.target.render())),
-                    ("kind", Json::text(tag.kind.as_str())),
-                    (
-                        "tag_object",
-                        tag.tag_object
-                            .as_ref()
-                            .map_or(Json::Null, |id| Json::text(id.render())),
-                    ),
-                    (
-                        "signer_key_id",
-                        tag.signer_key_id
-                            .map_or(Json::Null, |k| Json::text(hex::encode(k.as_bytes()))),
-                    ),
-                ])
-            })
-            .collect(),
-    )
+/// Writes verified packaged tags into a JSON array.
+pub(super) fn write_tags_json<S: JsonSink>(arr: &mut JsonArray<'_, S>, tags: &[VerifiedBundleTag]) {
+    for tag in tags {
+        let tag_object_str = tag.tag_object.as_ref().map(ObjectId::render);
+        let signer_key_str = tag.signer_key_id.map(|k| hex::encode(k.as_bytes()));
+        arr.object(|o| {
+            o.field_str("name", &escape(&tag.name));
+            o.field_str("target", &tag.target.render());
+            o.field_str("kind", tag.kind.as_str());
+            o.field_opt_str("tag_object", tag_object_str.as_deref());
+            o.field_opt_str("signer_key_id", signer_key_str.as_deref());
+        });
+    }
 }
 
 /// Verifies packaged `Tag` objects, target matching, and native PQ tag
@@ -343,71 +330,57 @@ pub(super) fn verify_packaged_tags(
     Ok((verified_tags, tag_signers))
 }
 
-/// Renders a verified bundle summary as JSON for `ord bundle verify --json`.
-pub(super) fn verified_bundle_json(path: &Path, verified: &VerifiedBundle) -> Json {
-    Json::Object(vec![
-        ("version", Json::text(verified.version.as_str())),
-        (
-            "path",
-            Json::text(escape(path.as_os_str().as_encoded_bytes())),
-        ),
-        ("digest", Json::text(verified.payload_digest.render())),
-        ("hash", Json::text(verified.payload.hash_alg.name())),
-        (
-            "profile",
-            Json::text(String::from_utf8_lossy(verified.payload.profile.id()).into_owned()),
-        ),
-        (
-            "source_repository",
-            Json::text(hex::encode(verified.payload.source_repo)),
-        ),
-        (
-            "revset",
-            Json::text(escape(verified.payload.revset.as_bytes())),
-        ),
-        (
-            "exporter_key_id",
-            Json::text(hex::encode(verified.exporter_key_id.as_bytes())),
-        ),
-        ("signing_time", Json::Number(verified.signing_time)),
-        (
-            "bases",
-            Json::Array(
-                verified
-                    .payload
-                    .bases
-                    .iter()
-                    .map(|id| Json::text(id.render()))
-                    .collect(),
-            ),
-        ),
-        (
-            "tips",
-            Json::Array(
-                verified
-                    .payload
-                    .tips
-                    .iter()
-                    .map(|id| Json::text(id.render()))
-                    .collect(),
-            ),
-        ),
-        ("branches", branches_to_json(&verified.payload.branches)),
-        ("tags", tags_to_json(&verified.verified_tags)),
-        (
-            "revisions",
-            Json::Number(u64::try_from(verified.payload.revisions.len()).unwrap_or(u64::MAX)),
-        ),
-        (
-            "objects",
-            Json::Number(u64::try_from(verified.payload.objects.len()).unwrap_or(u64::MAX)),
-        ),
-        (
-            "operations",
-            Json::Number(u64::try_from(verified.payload.operations.len()).unwrap_or(u64::MAX)),
-        ),
-        ("signers", signers_to_json(&verified.signers)),
-    ])
+/// Writes a verified bundle summary as JSON fields for `ord bundle verify --json`.
+pub(super) fn write_verified_bundle_json<S: JsonSink>(
+    obj: &mut JsonObject<'_, S>,
+    path: &Path,
+    verified: &VerifiedBundle,
+) {
+    obj.field_str("version", verified.version.as_str());
+    obj.field_str("path", &escape(path.as_os_str().as_encoded_bytes()));
+    obj.field_str("digest", &verified.payload_digest.render());
+    obj.field_str("hash", verified.payload.hash_alg.name());
+    obj.field_str(
+        "profile",
+        &String::from_utf8_lossy(verified.payload.profile.id()),
+    );
+    obj.field_str(
+        "source_repository",
+        &hex::encode(verified.payload.source_repo),
+    );
+    obj.field_str("revset", &escape(verified.payload.revset.as_bytes()));
+    obj.field_str(
+        "exporter_key_id",
+        &hex::encode(verified.exporter_key_id.as_bytes()),
+    );
+    obj.field_u64("signing_time", verified.signing_time);
+    obj.field_array("bases", |a| {
+        for id in &verified.payload.bases {
+            a.str(&id.render());
+        }
+    });
+    obj.field_array("tips", |a| {
+        for id in &verified.payload.tips {
+            a.str(&id.render());
+        }
+    });
+    obj.field_array("branches", |a| {
+        write_branches_json(a, &verified.payload.branches)
+    });
+    obj.field_array("tags", |a| write_tags_json(a, &verified.verified_tags));
+    obj.field_u64(
+        "revisions",
+        u64::try_from(verified.payload.revisions.len()).unwrap_or(u64::MAX),
+    );
+    obj.field_u64(
+        "objects",
+        u64::try_from(verified.payload.objects.len()).unwrap_or(u64::MAX),
+    );
+    obj.field_u64(
+        "operations",
+        u64::try_from(verified.payload.operations.len()).unwrap_or(u64::MAX),
+    );
+    obj.field_array("signers", |a| write_signers_json(a, &verified.signers));
 }
 
 /// Renders a verified bundle summary for human terminal output.

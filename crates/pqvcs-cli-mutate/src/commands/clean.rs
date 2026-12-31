@@ -9,7 +9,6 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use clap::Args;
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::helpers::{
     classify_metadata, classify_metadata_at, dir_usage_no_follow, load_view,
@@ -33,22 +32,17 @@ use crate::json;
 use crate::term::{format_bytes, Style};
 
 /// Arguments of `ord clean`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct CleanArgs {
     /// Preview candidate paths without deleting anything (default when `--force` is omitted).
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Actually delete matching untracked files and directories from disk.
-    #[arg(short = 'f', long)]
     pub force: bool,
     /// Clean ignored untracked files and directories.
-    #[arg(long)]
     pub ignored: bool,
     /// Clean untracked files larger than `max_new_file_size`.
-    #[arg(long = "too-large")]
     pub too_large: bool,
     /// Optional path prefixes to restrict cleaning.
-    #[arg(value_name = "PATH")]
     pub paths: Vec<PathBuf>,
 }
 
@@ -93,7 +87,7 @@ impl ProtectedPaths {
 
     fn insert(&mut self, path: Vec<u8>) {
         if self.folding.any() {
-            self.folded.insert(fold_path(self.folding, &path));
+            self.folded.insert(self.folding.path_key(&path));
         }
         self.exact.insert(path);
     }
@@ -102,7 +96,7 @@ impl ProtectedPaths {
         if self.exact.contains(path) {
             return true;
         }
-        self.folding.any() && self.folded.contains(&fold_path(self.folding, path))
+        self.folding.any() && self.folded.contains(&self.folding.path_key(path))
     }
 
     fn any_under(&self, dir: &[u8]) -> bool {
@@ -110,7 +104,7 @@ impl ProtectedPaths {
             return true;
         }
         if self.folding.any() {
-            let key = fold_path(self.folding, dir);
+            let key = self.folding.path_key(dir);
             return any_prefix_in_set(&self.folded, &key);
         }
         false
@@ -513,17 +507,6 @@ fn load_protected_paths(
     Ok(protected)
 }
 
-fn fold_path(folding: NameFolding, path: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(path.len());
-    for (i, comp) in path.split(|&b| b == b'/').enumerate() {
-        if i > 0 {
-            out.push(b'/');
-        }
-        out.extend_from_slice(&folding.key(comp));
-    }
-    out
-}
-
 fn any_prefix_in_set(set: &BTreeSet<Vec<u8>>, dir: &[u8]) -> bool {
     if set.contains(dir) {
         return true;
@@ -656,3 +639,58 @@ fn emit_clean_output(
 
 #[cfg(test)]
 mod tests;
+
+impl clap::Args for CleanArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("dry_run").short('n').long("dry-run").help("Preview candidate paths without deleting anything (default when `--force` is omitted)"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("force")
+                .short('f')
+                .long("force")
+                .help("Actually delete matching untracked files and directories from disk"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("ignored")
+                .long("ignored")
+                .help("Clean ignored untracked files and directories"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("too_large")
+                .long("too-large")
+                .help("Clean untracked files larger than `max_new_file_size`"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::paths("paths")
+                .num_args(0..)
+                .value_name("PATH")
+                .help("Optional path prefixes to restrict cleaning"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for CleanArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
+            force: pqvcs_cli_runtime::cli_args::take_flag(matches, "force"),
+            ignored: pqvcs_cli_runtime::cli_args::take_flag(matches, "ignored"),
+            too_large: pqvcs_cli_runtime::cli_args::take_flag(matches, "too_large"),
+            paths: pqvcs_cli_runtime::cli_args::take_vec(matches, "paths")?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}

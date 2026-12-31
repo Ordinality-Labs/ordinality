@@ -50,11 +50,11 @@ class IncidentContractOracleTests(unittest.TestCase):
     def _copy_validation_surface(self, root: Path) -> None:
         contract = json.loads((REPO / "docs/m7/incident-contract.json").read_text(encoding="utf-8"))
         (root / "docs/m7").mkdir(parents=True)
-        (root / "crates/pqvcs-server-hosted-ops/src").mkdir(parents=True)
+        (root / "crates/pqvcs-server-hosted-ops/src/hosted_incident").mkdir(parents=True)
         (root / "crates/pqvcs-server-hosted-ops/tests/unit/hosted_incident").mkdir(parents=True)
         (root / "scripts").mkdir()
         (root / "docs/m7/incident-contract.json").write_text(json.dumps(contract), encoding="utf-8")
-        for source, target in [
+        pairs = [
             (REPO / "crates/pqvcs-server-hosted-ops/src/hosted_incident.rs", root / "crates/pqvcs-server-hosted-ops/src/hosted_incident.rs"),
             (
                 REPO / "crates/pqvcs-server-hosted-ops/tests/unit/hosted_incident/part_1.rs",
@@ -63,7 +63,10 @@ class IncidentContractOracleTests(unittest.TestCase):
             (REPO / "docs/m7/incident-response-runbook.md", root / "docs/m7/incident-response-runbook.md"),
             (REPO / "docs/m7/operations-contract.json", root / "docs/m7/operations-contract.json"),
             (ORACLE_PATH, root / "scripts/m7_incident_contract.py"),
-        ]:
+        ]
+        for sub in sorted((REPO / "crates/pqvcs-server-hosted-ops/src/hosted_incident").glob("*.rs")):
+            pairs.append((sub, root / "crates/pqvcs-server-hosted-ops/src/hosted_incident" / sub.name))
+        for source, target in pairs:
             target.write_bytes(source.read_bytes())
 
     def test_tampered_severity_clock_is_detected(self) -> None:

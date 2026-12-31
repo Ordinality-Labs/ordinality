@@ -18,7 +18,7 @@ from pathlib import Path
 from unittest import mock
 
 try:
-    from scripts.automation.harness_helpers import write_stub_binary as _write_stub_binary
+    from scripts.automation.harness_helpers import write_stub_binary as _write_stub_binary, read_check_ps1_text
 except ModuleNotFoundError:
     from harness_helpers import write_stub_binary as _write_stub_binary
 
@@ -492,7 +492,7 @@ class CiBuildOverlapContractTest(unittest.TestCase):
         self.tmp_root = Path(self.tmp.name)
 
     def test_check_ps1_ci_build_runs_firewall_graph_synchronously_after_archive(self) -> None:
-        text = CHECK_PS1.read_text(encoding="utf-8")
+        text = read_check_ps1_text(CHECK_PS1)
         end = text.index("} elseif ($CiStatic) {")
         start = text.rindex("if ($CiBuild) {", 0, end)
         block = text[start:end]

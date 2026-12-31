@@ -198,7 +198,7 @@ fn evolog_traces_rewrites_across_save_restore_and_rebase_with_stat_and_json() {
 
 #[test]
 fn evolog_handles_predecessor_cycles_without_looping_or_panicking() {
-    let ord = OrdHarness::new("evolog-cycle");
+    let ord = OrdHarness::shared("evolog-cycle");
     let repo = Repo::init(&ord.work(), HashAlgorithm::Sha384, Profile::Default).unwrap();
     let (mut idx, _) = OpIndex::open(&repo).unwrap();
     let key_dir = ord.key_dir();
@@ -340,7 +340,7 @@ fn op_log_matches_log_ops_and_supports_json() {
 
 #[test]
 fn op_show_and_op_diff_inspect_init_branches_undone_and_stats() {
-    let ord = OrdHarness::new("op-show-diff");
+    let ord = OrdHarness::shared("op-show-diff");
     let repo = Repo::init(&ord.work(), HashAlgorithm::Sha384, Profile::Default).unwrap();
     let (mut idx, _) = OpIndex::open(&repo).unwrap();
     let key_dir = ord.key_dir();

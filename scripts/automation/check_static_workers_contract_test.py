@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from scripts.automation.harness_helpers import copy_check_sh, read_check_ps1_text, read_check_sh_text
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECK_SH = ROOT / "scripts" / "check.sh"
@@ -23,7 +24,7 @@ def _extract_block(text: str, start_marker: str, end_marker: str) -> str:
 
 class CheckStaticWorkersContractMixin:
     def test_check_sh_ci_static_omits_duplicate_automation_tests_and_pairs_steps(self) -> None:
-        text = CHECK_SH.read_text(encoding="utf-8")
+        text = read_check_sh_text(CHECK_SH)
         ci_static_block = _extract_block(
             text,
             'if [[ -n "$ci_static" ]]; then',
@@ -56,7 +57,7 @@ class CheckStaticWorkersContractMixin:
             'export ORD_WILDCARD_REEXPORTS_RC_PATH="$static_tmp/wildcard_reexports.rc"',
             'export ORD_PYTHON_IMPORTS_RECEIPT="$static_python_imports_receipt"',
             'export ORD_PYTHON_IMPORTS_RC_PATH="$static_tmp/python_imports.rc"',
-            'scripts/check-wildcard-reexports.py --check-slack --receipt-path "$static_wildcard_receipt"',
+            'scripts/check-wildcard-reexports.py --receipt-path "$static_wildcard_receipt"',
             'scripts/check-python-imports.py --receipt-path "$static_python_imports_receipt"',
         ):
             self.assertIn(token, ci_static_block)
@@ -108,7 +109,7 @@ class CheckStaticWorkersContractMixin:
         )
 
     def test_check_sh_local_path_retains_automation_tests_and_pairs_steps(self) -> None:
-        text = CHECK_SH.read_text(encoding="utf-8")
+        text = read_check_sh_text(CHECK_SH)
         local_tail_block = _extract_block(
             text,
             'local_tmp="$(mktemp -d "${local_tmp_base%/}/ord-local-tail-XXXXXX")"',
@@ -145,7 +146,7 @@ class CheckStaticWorkersContractMixin:
         self.assertEqual(set(launched), set(flushed))
 
     def test_check_ps1_ci_static_delegates_os_independent_checks_and_scopes_clippy(self) -> None:
-        text = CHECK_PS1.read_text(encoding="utf-8")
+        text = read_check_ps1_text(CHECK_PS1)
         ci_static_block = _extract_block(
             text,
             "    if ($CiStatic) {\n",
@@ -183,8 +184,8 @@ class CheckStaticWorkersContractMixin:
         self.assertIn('-ScopeFault, -ScopeNoDefault, -ScopeSignHttps, and -ScopeClippyPackages require -CiStatic.', text)
 
     def test_check_scripts_omit_hosted_client_and_reuse_default_workspace_e5_evidence(self) -> None:
-        sh_text = CHECK_SH.read_text(encoding="utf-8")
-        ps1_text = CHECK_PS1.read_text(encoding="utf-8")
+        sh_text = read_check_sh_text(CHECK_SH)
+        ps1_text = read_check_ps1_text(CHECK_PS1)
         for token in ("-p pqvcs-hosted-client --lib", "run_hosted_client_lib_tests_rc"):
             self.assertNotIn(token, sh_text)
         for token in ("-p pqvcs-hosted-client --lib", "HostedClientTests", "Invoke-HostedClientLibTests"):
@@ -195,7 +196,7 @@ class CheckStaticWorkersContractMixin:
         self.assertIn("pqvcs-e5-test-adapter -- --from-evidence $e5ListPath $e5ExecutionPath", ps1_text)
 
     def test_check_sh_compile_only_fault_injection_scopes_to_pqvcs_cli_fault_integration(self) -> None:
-        text = CHECK_SH.read_text(encoding="utf-8")
+        text = read_check_sh_text(CHECK_SH)
         nextest_line = next(
             (
                 line.strip()
@@ -221,7 +222,7 @@ class CheckStaticWorkersContractMixin:
 
     def test_check_sh_local_python_static_checks_run_in_parallel_and_pair_flushes(self) -> None:
         block = _extract_block(
-            CHECK_SH.read_text(encoding="utf-8"),
+            read_check_sh_text(CHECK_SH),
             'local_static_tmp="$(mktemp -d "${local_static_tmp_base%/}/ord-local-static-XXXXXX")"',
             'if [[ "$local_fg_rc" -ne 0 ]]; then',
         )
@@ -234,7 +235,7 @@ class CheckStaticWorkersContractMixin:
         self.assertIn('--verify-parity --parity-receipt "$local_static_fmt_receipt"', block)
 
     def test_check_ps1_record_cargo_json_units_and_local_overlap_contracts(self) -> None:
-        text = CHECK_PS1.read_text(encoding="utf-8")
+        text = read_check_ps1_text(CHECK_PS1)
 
         record_block = _extract_block(
             text,
@@ -257,15 +258,14 @@ class CheckStaticWorkersContractMixin:
         self.assertNotIn('if (Test-StepEnabled "CargoDeny") {', text)
 
     def test_check_scripts_invoke_worker_plan_once_without_inline_reimport(self) -> None:
-        for script_path in (CHECK_SH, CHECK_PS1):
-            text = script_path.read_text(encoding="utf-8")
+        for text in (read_check_sh_text(CHECK_SH), read_check_ps1_text(CHECK_PS1)):
             self.assertIn("scripts/ci-scope-graph.py --repo-root . --worker-plan", text)
             self.assertNotIn('spec_from_file_location("ci_scope_graph"', text)
 
     def test_check_scripts_do_not_inject_ord_build_commit_for_clippy_invocations(self) -> None:
         sh_lines = [
             line
-            for line in CHECK_SH.read_text(encoding="utf-8").splitlines()
+            for line in read_check_sh_text(CHECK_SH).splitlines()
             if "cargo clippy " in line and "printf " not in line and not line.lstrip().startswith("#")
         ]
         self.assertEqual(len(sh_lines), 15, sh_lines)
@@ -273,7 +273,7 @@ class CheckStaticWorkersContractMixin:
             self.assertNotIn("ORD_BUILD_COMMIT", line)
             self.assertIn('env RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy ', line)
 
-        ps1_text = CHECK_PS1.read_text(encoding="utf-8")
+        ps1_text = read_check_ps1_text(CHECK_PS1)
         wrapper_block = _extract_block(
             ps1_text,
             "    function Invoke-WithoutRustcWrapper([scriptblock]$cmd) {",
@@ -283,7 +283,7 @@ class CheckStaticWorkersContractMixin:
         self.assertIn('$env:RUSTC_WRAPPER = ""; $env:CARGO_BUILD_RUSTC_WRAPPER = ""', wrapper_block)
 
     def test_local_full_modes_have_automation_and_static_guard_unit_test_parity(self) -> None:
-        sh_text = CHECK_SH.read_text(encoding="utf-8")
+        sh_text = read_check_sh_text(CHECK_SH)
         sh_pre_clippy = _extract_block(
             sh_text,
             'local_static_tmp="$(mktemp -d "${local_static_tmp_base%/}/ord-local-static-XXXXXX")"',
@@ -297,7 +297,7 @@ class CheckStaticWorkersContractMixin:
 
         for token in (
             'scripts/check-python-imports.py --receipt-path "$local_static_python_imports_receipt"',
-            'scripts/check-wildcard-reexports.py --check-slack --receipt-path "$local_static_wildcard_receipt"',
+            'scripts/check-wildcard-reexports.py --receipt-path "$local_static_wildcard_receipt"',
         ):
             self.assertIn(token, sh_pre_clippy)
 
@@ -311,7 +311,7 @@ class CheckStaticWorkersContractMixin:
         ):
             self.assertIn(token, sh_local_tail)
 
-        ps1_text = CHECK_PS1.read_text(encoding="utf-8")
+        ps1_text = read_check_ps1_text(CHECK_PS1)
         ps1_gating = _extract_block(
             ps1_text,
             "    $ciStepOwner = @{",
@@ -327,7 +327,7 @@ class CheckStaticWorkersContractMixin:
             "    function Invoke-BinaryConformanceSuites {",
         )
         for token in (
-            '"scripts/check-wildcard-reexports.py", "--check-slack", "--receipt-path", $localStaticWildcardReceiptPath',
+            '"scripts/check-wildcard-reexports.py", "--receipt-path", $localStaticWildcardReceiptPath',
             '"scripts/check-python-imports.py", "--receipt-path", $localStaticPythonImportsReceiptPath',
             '"scripts/check-feature-parity.py", "--metadata-path", $localStaticMetadataPath',
         ):
@@ -430,7 +430,7 @@ class CheckStaticWorkersContractMixin:
         contributing_checks_block = _extract_block(
             contributing_text,
             "### Individual guardrails",
-            "### Standalone `ord-tui` and VS Code extension checks",
+            "### Standalone `ord-tui`, `ord-mcp`, and VS Code extension checks",
         )
         for guard_script in documented_guards:
             self.assertIn(
@@ -458,7 +458,7 @@ class CheckStaticWorkersContractMixin:
             (repo / "scripts").mkdir(parents=True)
             (repo / ".config").mkdir(parents=True)
             check_sh_copy = repo / "scripts" / "check.sh"
-            shutil.copy2(CHECK_SH, check_sh_copy)
+            copy_check_sh(CHECK_SH, check_sh_copy)
             check_sh_copy.chmod(0o755)
             (repo / "scripts" / "cargo-env.sh").write_text("", encoding="utf-8")
             (repo / ".config" / "linux-shard-weights.json").write_text("{}\n", encoding="utf-8")

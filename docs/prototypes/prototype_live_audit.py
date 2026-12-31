@@ -26,6 +26,9 @@ _SKIP_COMMAND_PREFIXES = (
 )
 _RUN_PREFIX_RE = re.compile(r"^([0-9a-fA-F]{4,})\b")
 _TARGET_ORD_RE = re.compile(r"(?:\./)?target/release/ord\b")
+_INSTALL_ORD_SOURCE_FLAG_RE = re.compile(
+    r"(?:^|\s)(?:--bin(?:=|\s|$)|--from-source(?:\s|$)|--help(?:\s|$)|-h(?:\s|$))"
+)
 
 
 def _unescape_js_literal(raw: str) -> str:
@@ -312,9 +315,10 @@ def audit_live_prototype_execution(
 
             cmd_to_run = _TARGET_ORD_RE.sub(lambda _: quoted_bin, raw_cmd)
             prefix_flag = "" if "--prefix" in cmd_to_run else f" --prefix {shlex.quote(str(prefix_dir))}"
+            bin_flag = "" if _INSTALL_ORD_SOURCE_FLAG_RE.search(cmd_to_run) else f" --bin {quoted_bin}"
             cmd_to_run = cmd_to_run.replace(
                 "scripts/install-ord.sh",
-                f"{quoted_installer}{prefix_flag}",
+                f"{quoted_installer}{prefix_flag}{bin_flag}",
                 1,
             )
 

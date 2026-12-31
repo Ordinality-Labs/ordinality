@@ -609,6 +609,23 @@ pub trait HostedArchiveStore: std::fmt::Debug {
         scope: &pqvcs_wire::hosted_enrollment::HostedScope,
         proof_id: &[u8; 48],
     ) -> Result<Vec<u8>, StorageFailure>;
+    /// Independently reads multiple complete published packages in caller order.
+    ///
+    /// Implementations may batch the underlying storage reads on a single
+    /// connection. Returns one entry per requested `proof_id` in the exact
+    /// order provided, including when `proof_ids` is empty or contains
+    /// duplicates.
+    fn read_published_packages(
+        &mut self,
+        scope: &pqvcs_wire::hosted_enrollment::HostedScope,
+        proof_ids: &[[u8; 48]],
+    ) -> Result<Vec<Vec<u8>>, StorageFailure> {
+        let mut out = Vec::with_capacity(proof_ids.len());
+        for proof_id in proof_ids {
+            out.push(self.read_published_package(scope, proof_id)?);
+        }
+        Ok(out)
+    }
     /// Purges the package for an approved expiry deletion job.
     fn delete_package(
         &mut self,
