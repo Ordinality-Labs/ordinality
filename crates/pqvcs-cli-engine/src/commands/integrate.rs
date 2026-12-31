@@ -23,10 +23,6 @@ use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge::{self, TreeMergeResult};
 use pqvcs_cli_wc::wc::resolution_cache::ResolutionCache;
 
-/// Maximum recursion depth for virtual merge-base construction during
-/// criss-cross merges before falling back to deterministic LCA selection.
-const MAX_VIRTUAL_BASE_DEPTH: usize = 8;
-
 /// Wrapper ordering [`ObjectId`] values deterministically by digest bytes.
 #[derive(Clone, PartialEq, Eq)]
 struct DigestOrder(ObjectId);
@@ -581,88 +577,8 @@ pub fn dedup_preserving_order(ids: Vec<ObjectId>) -> Vec<ObjectId> {
     out
 }
 
-/// Computes the lowest common ancestors (maximal common ancestors) of `a` and
-/// `b`, sorted deterministically.
-fn find_lcas(
-    store: &dyn ObjectStore,
-    a: &ObjectId,
-    b: &ObjectId,
-) -> Result<Vec<ObjectId>, CliError> {
-    let anc_a = revset::ancestors_of_with(store, [a.clone()])?;
-    let anc_b = revset::ancestors_of_with(store, [b.clone()])?;
-    let common: HashSet<ObjectId> = anc_a.intersection(&anc_b).cloned().collect();
-    if common.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    // Any node in `common` that is a parent of another node in `common` is a
-    // strict ancestor of another common ancestor, so it is not minimal/lowest.
-    let mut non_lca = HashSet::new();
-    for rev in &common {
-        let change = load_change(store, rev)?;
-        for parent in change.parents {
-            if common.contains(&parent) {
-                non_lca.insert(parent);
-            }
-        }
-    }
-
-    let mut lcas: Vec<ObjectId> = common.difference(&non_lca).cloned().collect();
-    lcas.sort_by(|x, y| x.digest().cmp(y.digest()));
-    Ok(lcas)
-}
-
-/// Computes the merge-base [`Tree`] for two revisions `a` and `b`.
-///
-/// - 0 LCAs (disjoint histories): returns the empty tree.
-/// - 1 LCA: returns that LCA's tree.
-/// - Multiple LCAs (criss-cross merge): constructs a bounded recursive virtual
-///   merge base across the LCAs so edits are never silently dropped; falls back
-///   to deterministic selection if recursion exceeds `MAX_VIRTUAL_BASE_DEPTH`.
-pub fn merge_base_tree(
-    cache: &mut TreeCache<'_>,
-    hash_alg: HashAlgorithm,
-    a: &ObjectId,
-    b: &ObjectId,
-) -> Result<ObjectId, CliError> {
-    merge_base_tree_depth(cache, hash_alg, a, b, 0)
-}
-
-fn merge_base_tree_depth(
-    cache: &mut TreeCache<'_>,
-    hash_alg: HashAlgorithm,
-    a: &ObjectId,
-    b: &ObjectId,
-    depth: usize,
-) -> Result<ObjectId, CliError> {
-    let store = cache.store();
-    let lcas = find_lcas(store, a, b)?;
-    let Some(first) = lcas.first() else {
-        return empty_tree_id(store);
-    };
-    if lcas.len() == 1 || depth >= MAX_VIRTUAL_BASE_DEPTH {
-        return Ok(load_change(store, first)?.tree);
-    }
-
-    let mut acc_tree = load_change(store, first)?.tree;
-    let mut acc_rev = first.clone();
-    for next_lca in lcas.iter().skip(1) {
-        let sub_base =
-            merge_base_tree_depth(cache, hash_alg, &acc_rev, next_lca, depth.saturating_add(1))?;
-        let next_tree = load_change(cache.store(), next_lca)?.tree;
-        let merged = tree_merge::merge_trees_deterministic(
-            cache,
-            hash_alg,
-            &sub_base,
-            &acc_tree,
-            &next_tree,
-            ConflictOrigin::Merge,
-        )?;
-        acc_tree = merged.tree;
-        acc_rev = next_lca.clone();
-    }
-    Ok(acc_tree)
-}
+mod merge_base;
+pub use self::merge_base::merge_base_tree;
 
 /// Computes the effective combined [`Tree`] of a parent list `parents`:
 /// - 0 parents: empty tree
@@ -674,25 +590,24 @@ pub fn parents_tree(
     parents: &[ObjectId],
     origin: ConflictOrigin,
 ) -> Result<TreeMergeResult, CliError> {
-    let store = cache.store();
     match parents {
         [] => Ok(TreeMergeResult {
-            tree: empty_tree_id(store)?,
+            tree: empty_tree_id(cache.store())?,
             conflicts: Vec::new(),
             auto_resolved: Vec::new(),
         }),
         [only] => Ok(TreeMergeResult {
-            tree: load_change(store, only)?.tree,
+            tree: cache.load_change_cached(only)?.tree.clone(),
             conflicts: Vec::new(),
             auto_resolved: Vec::new(),
         }),
         [first, rest @ ..] => {
-            let mut acc_tree = load_change(store, first)?.tree;
+            let mut acc_tree = cache.load_change_cached(first)?.tree.clone();
             let mut acc_conflicts = Vec::new();
             let mut prev_rev = first.clone();
             for next in rest {
                 let base = merge_base_tree(cache, hash_alg, &prev_rev, next)?;
-                let next_tree = load_change(cache.store(), next)?.tree;
+                let next_tree = cache.load_change_cached(next)?.tree.clone();
                 let merged = tree_merge::merge_trees_deterministic(
                     cache, hash_alg, &base, &acc_tree, &next_tree, origin,
                 )?;
@@ -806,5 +721,7 @@ pub fn replay_revision_with_cache(
     Ok((new_id, conflicts, auto_resolved))
 }
 
+#[cfg(test)]
+mod merge_base_tests;
 #[cfg(test)]
 mod tests;
