@@ -1,6 +1,6 @@
 //! `ord resolve` — inspect and resolve conflicts in the working copy or a targeted revision.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 #[cfg(test)]
 use std::io;
@@ -30,10 +30,10 @@ use crate::repo::{LockMode, Repo};
 use crate::wc::checkout::{self, CheckoutReport};
 use crate::wc::conflict;
 use crate::wc::file_kind::{self, ConflictSideKinds};
-use crate::wc::portable::{is_hfs_repository_alias, NameFolding};
+use crate::wc::portable::is_hfs_repository_alias;
 use crate::wc::scan;
 use crate::wc::state::{mtime_ns, Entry, PathState, WcState};
-use crate::wc::tree::{build_tree, flatten, join, EmptyDirs};
+use crate::wc::tree::{build_tree, join, CachedTrees, TreeCache};
 
 use super::integrate::{after_snapshot, resolve_single, rev_prefix};
 use super::rebase::format_auto_resolved_summary;
@@ -345,7 +345,6 @@ struct TargetRevision {
     rev_id: ObjectId,
     is_wc: bool,
     change: Change,
-    flat: BTreeMap<Vec<u8>, Entry>,
 }
 
 struct RewritePlan {
@@ -362,10 +361,15 @@ struct PreparedResolution {
     resolved_details: Vec<(Vec<u8>, String)>,
     cache_entries: Vec<cache::PendingCacheEntry>,
     rewrite: RewritePlan,
+    cached_trees: CachedTrees,
 }
 
 use format::{
     format_conflict_entry, render_conflict_list, render_partial_tool_summary, render_resolved,
+};
+use tree_lookup::{
+    collect_all_conflict_paths, not_conflicted_error_in_tree, open_tree_cache,
+    open_tree_cache_for_root, resolve_conflict_path_in_tree, resolve_target_conflicts,
 };
 
 fn list_conflicts(ctx: &RunContext, rev_expr: Option<&str>, as_json: bool) -> Result<(), CliError> {
@@ -376,14 +380,21 @@ fn list_conflicts(ctx: &RunContext, rev_expr: Option<&str>, as_json: bool) -> Re
     let repo = ctx.open_repo(LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
     let target = load_target_revision(&repo, &idx, rev_expr)?;
-    let conflicts = conflict_entries(&target.flat);
+    let mut cache = open_tree_cache(&repo, repo.store());
+    let conflict_paths = collect_all_conflict_paths(&mut cache, &target.change.tree)?;
     let wc_state = if target.is_wc {
         Some(WcState::load(&repo)?)
     } else {
         None
     };
-    let mut items = Vec::with_capacity(conflicts.len());
-    for (path, entry) in &conflicts {
+    let mut items = Vec::with_capacity(conflict_paths.len());
+    for path in &conflict_paths {
+        let Some(entry) = cache
+            .entry_at(&target.change.tree, path)?
+            .filter(|e| e.kind == EntryKind::Conflict)
+        else {
+            continue;
+        };
         let conflict = load_conflict(&repo, &entry.target)?;
         let summary = conflict::summarize_multi(repo.store(), &conflict)?;
         let modified = match &wc_state {
@@ -475,11 +486,13 @@ fn extract_side(
         ));
     };
     let target = load_target_revision(&repo, &idx, rev_expr)?;
-    let conflicts = conflict_entries(&target.flat);
-    let resolved = resolve_conflict_path(&conflicts, req_path, repo.config().name_folding())?;
-    let entry = conflicts
-        .get(&resolved)
-        .ok_or_else(|| not_conflicted_error(req_path, &conflicts))?;
+    let mut cache = open_tree_cache(&repo, repo.store());
+    let (resolved, entry) = resolve_conflict_path_in_tree(
+        &mut cache,
+        &target.change.tree,
+        req_path,
+        repo.config().name_folding(),
+    )?;
     let conflict = load_conflict(&repo, &entry.target)?;
     let side = select_side(&conflict, side_arg, &resolved)?;
     let side_label = side_arg.label_for_origin(conflict.origin);
@@ -588,26 +601,20 @@ fn apply_resolution(
         )));
     }
 
-    let pre_conflicts = conflict_entries(&pre_target.flat);
+    let mut pre_cache = open_tree_cache_for_root(
+        &repo,
+        repo.store(),
+        &pre_target.change.tree,
+        bridge.take_cached_trees(),
+    );
     let folding = repo.config().name_folding();
-    let resolved_paths = if all {
-        if pre_conflicts.is_empty() {
-            return Err(CliError::Resolve(
-                "there are no conflicted paths to resolve".to_owned(),
-            ));
-        }
-        pre_conflicts.keys().cloned().collect::<Vec<_>>()
-    } else {
-        let mut out = Vec::with_capacity(paths.len());
-        let mut seen = BTreeSet::new();
-        for req in &paths {
-            let resolved = resolve_conflict_path(&pre_conflicts, req, folding)?;
-            if seen.insert(resolved.clone()) {
-                out.push(resolved);
-            }
-        }
-        out
-    };
+    let pre_resolved = resolve_target_conflicts(
+        &mut pre_cache,
+        &pre_target.change.tree,
+        all,
+        &paths,
+        folding,
+    )?;
 
     // Validate conflict sides / markers before snapshotting unrelated edits so
     // a refused resolution records no operation at all.
@@ -615,15 +622,12 @@ fn apply_resolution(
         ResolutionMode::MarkResolved {
             allow_markers: false,
         } => {
-            for path in &resolved_paths {
+            for (path, _) in &pre_resolved {
                 check_disk_markers(&repo, path)?;
             }
         }
         ResolutionMode::Take(side_arg) => {
-            for path in &resolved_paths {
-                let entry = pre_conflicts
-                    .get(path)
-                    .ok_or_else(|| not_conflicted_error(path, &pre_conflicts))?;
+            for (path, entry) in &pre_resolved {
                 let conflict = load_conflict(&repo, &entry.target)?;
                 let _ = select_side(&conflict, side_arg, path)?;
             }
@@ -632,6 +636,9 @@ fn apply_resolution(
             allow_markers: true,
         } => {}
     }
+
+    let resolved_paths: Vec<Vec<u8>> = pre_resolved.into_iter().map(|(p, _)| p).collect();
+    bridge.set_cached_trees(pre_cache.into_cached_trees());
 
     let report = scan::snapshot_preserving_conflicts_with_context(
         &repo,
@@ -653,42 +660,54 @@ fn apply_resolution(
         } else {
             load_revision_by_id(&repo, &idx, &pre_target.rev_id)?
         };
-        let conflicts = conflict_entries(&target.flat);
         let wc_state = match (mode, bridge.wc_state()) {
             (ResolutionMode::MarkResolved { .. }, Some(state)) => state.clone(),
             (ResolutionMode::MarkResolved { .. }, None) => WcState::load(&repo)?,
             (ResolutionMode::Take(_), _) => WcState::default(),
         };
+        let cached_trees = bridge.take_cached_trees();
 
-        let mut target_flat = target.flat;
         let mut resolved_details = Vec::with_capacity(resolved_paths.len());
         let mut cache_entries = Vec::with_capacity(resolved_paths.len());
-        let rewrite = repo.with_store_batch(|batch| {
+        let (rewrite, cached_trees) = repo.with_store_batch(|batch| {
+            let mut cache =
+                open_tree_cache_for_root(&repo, batch, &target.change.tree, cached_trees);
+            let mut changes: BTreeMap<Vec<u8>, Option<Entry>> = BTreeMap::new();
             for path in &resolved_paths {
-                let entry = conflicts
-                    .get(path)
-                    .ok_or_else(|| not_conflicted_error(path, &conflicts))?;
+                let entry = match cache.entry_at(&target.change.tree, path)? {
+                    Some(entry) if entry.kind == EntryKind::Conflict => entry,
+                    _ => {
+                        return Err(not_conflicted_error_in_tree(
+                            &mut cache,
+                            &target.change.tree,
+                            path,
+                        )?);
+                    }
+                };
                 let conflict = load_conflict(&repo, &entry.target)?;
-                let how = match mode {
+                let (resolved_entry, how) = match mode {
                     ResolutionMode::Take(side_arg) => {
                         let side = select_side(&conflict, side_arg, path)?;
-                        apply_conflict_side(batch, &mut target_flat, path, side)?;
-                        format!("took {}", side_arg.label_for_origin(conflict.origin))
+                        let resolved = apply_conflict_side(batch, side)?;
+                        (
+                            resolved,
+                            format!("took {}", side_arg.label_for_origin(conflict.origin)),
+                        )
                     }
                     ResolutionMode::MarkResolved { allow_markers } => {
-                        apply_disk_state(
+                        let resolved = apply_disk_state(
                             &repo,
                             batch,
-                            &mut target_flat,
                             path,
                             &conflict,
                             &wc_state,
                             allow_markers,
                         )?;
-                        "marked resolved".to_owned()
+                        (resolved, "marked resolved".to_owned())
                     }
                 };
-                let cached = cache::extract_cached_resolution(batch, &target_flat, path)?;
+                let cached = cache::extract_cached_resolution(resolved_entry.as_ref());
+                changes.insert(path.clone(), resolved_entry);
                 cache_entries.push(cache::PendingCacheEntry {
                     conflict,
                     path: path.clone(),
@@ -697,20 +716,23 @@ fn apply_resolution(
                 resolved_details.push((path.clone(), how));
             }
 
-            let target_tree = build_tree(batch, &target_flat)?;
-            rewrite_and_replay_in(
+            let target_tree = cache.patch_tree(batch, &target.change.tree, &changes)?;
+            let rewrite = rewrite_and_replay_in(
                 &repo,
                 batch,
+                &mut cache,
                 &target.view,
                 &target.rev_id,
                 &target.change,
                 target_tree,
-            )
+            )?;
+            Ok((rewrite, cache.into_cached_trees()))
         })?;
         Ok(PreparedResolution {
             resolved_details,
             cache_entries,
             rewrite,
+            cached_trees,
         })
     })();
 
@@ -718,16 +740,24 @@ fn apply_resolution(
         resolved_details,
         cache_entries,
         rewrite,
+        cached_trees,
     } = result.map_err(|err| after_snapshot(snapshot_op.as_ref(), err))?;
 
-    let (op, checkout_report) = execute_rewrite_tx(&repo, &mut idx, &signer, &rewrite, &mut bridge)
-        .map_err(|err| {
-            if matches!(err, CliError::RecordedThenFailed { .. }) {
-                err
-            } else {
-                after_snapshot(snapshot_op.as_ref(), err)
-            }
-        })?;
+    let (op, checkout_report) = execute_rewrite_tx(
+        &repo,
+        &mut idx,
+        &signer,
+        &rewrite,
+        Some(cached_trees),
+        &mut bridge,
+    )
+    .map_err(|err| {
+        if matches!(err, CliError::RecordedThenFailed { .. }) {
+            err
+        } else {
+            after_snapshot(snapshot_op.as_ref(), err)
+        }
+    })?;
     cache::record_entries_best_effort(&repo, &cache_entries);
 
     if as_json {
@@ -814,36 +844,30 @@ fn apply_tool_workflow(
             prepare_before_snapshot_allowing_rebase(&repo, &mut idx, &signer, &verified)?;
 
         let pre_target = load_target_revision(&repo, &idx, rev_expr)?;
-        let pre_conflicts = conflict_entries(&pre_target.flat);
+        let mut pre_cache = open_tree_cache_for_root(
+            &repo,
+            repo.store(),
+            &pre_target.change.tree,
+            bridge.take_cached_trees(),
+        );
         let folding = repo.config().name_folding();
-        let resolved_paths = if all {
-            if pre_conflicts.is_empty() {
-                return Err(CliError::Resolve(
-                    "there are no conflicted paths to resolve".to_owned(),
-                ));
-            }
-            pre_conflicts.keys().cloned().collect::<Vec<_>>()
-        } else {
-            let mut out = Vec::with_capacity(paths.len());
-            let mut seen = BTreeSet::new();
-            for req in &paths {
-                let resolved = resolve_conflict_path(&pre_conflicts, req, folding)?;
-                if seen.insert(resolved.clone()) {
-                    out.push(resolved);
-                }
-            }
-            out
-        };
+        let pre_resolved = resolve_target_conflicts(
+            &mut pre_cache,
+            &pre_target.change.tree,
+            all,
+            &paths,
+            folding,
+        )?;
 
         // Validate every targeted conflict is a text file before snapshotting
         // unrelated edits so non-text conflicts fail without mutating history.
-        for path in &resolved_paths {
-            let entry = pre_conflicts
-                .get(path)
-                .ok_or_else(|| not_conflicted_error(path, &pre_conflicts))?;
+        for (path, entry) in &pre_resolved {
             let conflict = load_conflict(&repo, &entry.target)?;
             validate_tool_conflict(repo.store(), path, &conflict)?;
         }
+
+        let resolved_paths: Vec<Vec<u8>> = pre_resolved.into_iter().map(|(p, _)| p).collect();
+        bridge.set_cached_trees(pre_cache.into_cached_trees());
 
         let report = scan::snapshot_preserving_conflicts_with_context(
             &repo,
@@ -858,7 +882,14 @@ fn apply_tool_workflow(
         )?;
         print_snapshot_warnings(ctx, &report);
         let target_rev = if pre_target.is_wc {
-            load_target_revision(&repo, &idx, None)?.rev_id
+            let view_id = idx
+                .current_view()
+                .cloned()
+                .ok_or(KernelError::InvalidParams(
+                    "resolve needs the init operation first",
+                ))?;
+            let view = View::decode(&repo.store().get(&view_id)?).map_err(KernelError::from)?;
+            repo.workspace_working_copy(&view)?.clone()
         } else {
             pre_target.rev_id
         };
@@ -955,9 +986,9 @@ fn prepare_tool_file(
     let repo = ctx.open_repo(LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
     let target = load_revision_by_id(&repo, &idx, target_rev)?;
-    let entry = target
-        .flat
-        .get(path)
+    let mut cache = open_tree_cache(&repo, repo.store());
+    let entry = cache
+        .entry_at(&target.change.tree, path)?
         .filter(|e| e.kind == EntryKind::Conflict);
     let Some(entry) = entry else {
         return Err(CliError::Resolve(format!(
@@ -965,7 +996,7 @@ fn prepare_tool_file(
             escape(path)
         )));
     };
-    let conflict_id = entry.target.clone();
+    let conflict_id = entry.target;
     let conflict = load_conflict(&repo, &conflict_id)?;
     validate_tool_conflict(repo.store(), path, &conflict)?;
 
@@ -1042,54 +1073,64 @@ fn commit_tool_resolution(
         }
         load_revision_by_id(&repo, &idx, target_rev)?
     };
-    match target.flat.get(path) {
-        Some(entry) if entry.kind == EntryKind::Conflict => {
-            if &entry.target != expected_conflict_id {
+    let cached_trees = bridge.take_cached_trees();
+    let (rewrite, file_target, cached_trees) = repo.with_store_batch(|batch| {
+        let mut cache =
+            open_tree_cache_for_root(&repo, batch, &target.change.tree, cached_trees);
+        match cache.entry_at(&target.change.tree, path)? {
+            Some(entry) if entry.kind == EntryKind::Conflict => {
+                if &entry.target != expected_conflict_id {
+                    return Err(CliError::Resolve(format!(
+                        "cannot commit merge for {}: conflict changed while the merge tool was open; run 'ord resolve --list' and re-run the merge tool",
+                        escape(path)
+                    )));
+                }
+            }
+            _ => {
                 return Err(CliError::Resolve(format!(
-                    "cannot commit merge for {}: conflict changed while the merge tool was open; run 'ord resolve --list' and re-run the merge tool",
+                    "cannot commit merge for {}: conflict was already resolved or modified by another command while the merge tool was open; run 'ord status' to inspect the working copy",
                     escape(path)
                 )));
             }
         }
-        _ => {
-            return Err(CliError::Resolve(format!(
-                "cannot commit merge for {}: conflict was already resolved or modified by another command while the merge tool was open; run 'ord status' to inspect the working copy",
-                escape(path)
-            )));
-        }
-    }
 
-    let conflict = load_conflict(&repo, expected_conflict_id)?;
-    let mut target_flat = target.flat;
-    let (rewrite, file_target) = repo.with_store_batch(|batch| {
         let file_target = store_file(
             batch,
             repo.config().hash,
             merged_bytes,
             &ChunkerParams::default(),
         )?;
-        target_flat.insert(
+        let mut changes = BTreeMap::new();
+        changes.insert(
             path.to_vec(),
-            Entry {
+            Some(Entry {
                 kind: resolved_kind,
                 target: file_target.clone(),
-            },
+            }),
         );
 
-        let target_tree = build_tree(batch, &target_flat)?;
+        let target_tree = cache.patch_tree(batch, &target.change.tree, &changes)?;
         let rewrite = rewrite_and_replay_in(
             &repo,
             batch,
+            &mut cache,
             &target.view,
             &target.rev_id,
             &target.change,
             target_tree,
         )?;
-        Ok((rewrite, file_target))
+        Ok((rewrite, file_target, cache.into_cached_trees()))
     })?;
 
-    let (op, checkout_report) =
-        execute_rewrite_tx(&repo, &mut idx, &signer, &rewrite, &mut bridge)?;
+    let conflict = load_conflict(&repo, expected_conflict_id)?;
+    let (op, checkout_report) = execute_rewrite_tx(
+        &repo,
+        &mut idx,
+        &signer,
+        &rewrite,
+        Some(cached_trees),
+        &mut bridge,
+    )?;
     cache::record_entries_best_effort(
         &repo,
         &[cache::PendingCacheEntry {
@@ -1119,6 +1160,7 @@ fn execute_rewrite_tx(
     idx: &mut OpIndex,
     signer: &(impl crate::keys::SignerProvider + ?Sized),
     rewrite: &RewritePlan,
+    cached_trees: Option<CachedTrees>,
     bridge: &mut super::BridgeContext,
 ) -> Result<(ObjectId, Option<checkout::CheckoutReport>), CliError> {
     let needs_checkout = rewrite.old_wc_tree != rewrite.new_wc_tree;
@@ -1129,6 +1171,7 @@ fn execute_rewrite_tx(
     };
     let batch = repo.store().batch();
     batch.put(&rewrite.next_view.encode()?)?;
+    let tx_cached_trees = cached_trees.or_else(|| bridge.take_cached_trees());
     let tx_result = checkout::execute_transaction(
         repo,
         idx,
@@ -1144,7 +1187,7 @@ fn execute_rewrite_tx(
             }],
             batch: Some(batch),
             wc_state: bridge.take_wc_state(),
-            cached_trees: bridge.take_cached_trees(),
+            cached_trees: tx_cached_trees,
             head_transition: None,
             skip_checkout: !needs_checkout,
         },
@@ -1153,7 +1196,9 @@ fn execute_rewrite_tx(
         bridge.set_wc_state(wc_state);
     }
     if let Some(cached_trees) = tx_result.cached_trees {
-        bridge.set_cached_trees(cached_trees);
+        let cache = TreeCache::with_cached_trees(repo.store(), cached_trees);
+        cache.persist_local_stats(repo);
+        bridge.set_cached_trees(cache.into_cached_trees());
     }
     Ok((tx_result.op, needs_checkout.then_some(tx_result.report)))
 }
@@ -1210,23 +1255,12 @@ fn load_revision_by_id_in(
 ) -> Result<TargetRevision, CliError> {
     let is_wc = rev_id == repo.workspace_working_copy(&view)?;
     let change = Change::decode(&store.get(rev_id)?).map_err(KernelError::from)?;
-    let root = Tree::decode(&store.get(&change.tree)?).map_err(KernelError::from)?;
-    let mut flat = BTreeMap::new();
-    flatten(store, &root, &mut flat, None, EmptyDirs::Keep)?;
     Ok(TargetRevision {
         view,
         rev_id: rev_id.clone(),
         is_wc,
         change,
-        flat,
     })
-}
-
-fn conflict_entries(flat: &BTreeMap<Vec<u8>, Entry>) -> BTreeMap<Vec<u8>, Entry> {
-    flat.iter()
-        .filter(|(_, entry)| entry.kind == EntryKind::Conflict)
-        .map(|(path, entry)| (path.clone(), entry.clone()))
-        .collect()
 }
 
 fn load_conflict(repo: &Repo, id: &ObjectId) -> Result<MultiConflict, CliError> {
@@ -1299,40 +1333,6 @@ fn select_side<'a>(
     }
 }
 
-fn resolve_conflict_path(
-    conflicts: &BTreeMap<Vec<u8>, Entry>,
-    path: &[u8],
-    folding: NameFolding,
-) -> Result<Vec<u8>, CliError> {
-    if conflicts.contains_key(path) {
-        return Ok(path.to_vec());
-    }
-    if folding.any() && !path.is_empty() {
-        let key = |p: &[u8]| {
-            p.split(|&b| b == b'/')
-                .map(|c| folding.key(c))
-                .collect::<Vec<_>>()
-        };
-        let wanted = key(path);
-        let matches: Vec<&Vec<u8>> = conflicts.keys().filter(|c| key(c) == wanted).collect();
-        match matches.as_slice() {
-            [only] => return Ok((*only).clone()),
-            [] => {}
-            _ => {
-                return Err(CliError::AmbiguousPath(path.to_vec()));
-            }
-        }
-    }
-    Err(not_conflicted_error(path, conflicts))
-}
-
-fn not_conflicted_error(path: &[u8], conflicts: &BTreeMap<Vec<u8>, Entry>) -> CliError {
-    CliError::NotConflicted {
-        path: escape(path),
-        conflicted: conflicts.keys().map(|p| escape(p)).collect(),
-    }
-}
-
 fn load_tool_side_bytes(
     store: &dyn ObjectStore,
     side: &pqvcs_kernel::history::ConflictSide,
@@ -1348,35 +1348,22 @@ fn load_tool_side_bytes(
 
 fn apply_conflict_side(
     store: &dyn ObjectStore,
-    target_flat: &mut BTreeMap<Vec<u8>, Entry>,
-    path: &[u8],
     side: &pqvcs_kernel::history::ConflictSide,
-) -> Result<(), CliError> {
-    target_flat.remove(path);
+) -> Result<Option<Entry>, CliError> {
     match (side.kind, &side.target) {
-        (None, None) => Ok(()),
+        (None, None) => Ok(None),
         (Some(EntryKind::Directory), Some(tree_id)) => {
             // Validate the stored tree before inserting it into the target tree.
             let _ = Tree::decode(&store.get(tree_id)?).map_err(KernelError::from)?;
-            target_flat.insert(
-                path.to_vec(),
-                Entry {
-                    kind: EntryKind::Directory,
-                    target: tree_id.clone(),
-                },
-            );
-            Ok(())
+            Ok(Some(Entry {
+                kind: EntryKind::Directory,
+                target: tree_id.clone(),
+            }))
         }
-        (Some(kind), Some(target)) if kind != EntryKind::Conflict => {
-            target_flat.insert(
-                path.to_vec(),
-                Entry {
-                    kind,
-                    target: target.clone(),
-                },
-            );
-            Ok(())
-        }
+        (Some(kind), Some(target)) if kind != EntryKind::Conflict => Ok(Some(Entry {
+            kind,
+            target: target.clone(),
+        })),
         _ => Err(CliError::Resolve("invalid conflict side".to_owned())),
     }
 }
@@ -1404,16 +1391,14 @@ use cache::{flatten_conflict_dir_sides, ConflictDirSides};
 fn apply_disk_state(
     repo: &Repo,
     store: &dyn ObjectStore,
-    target_flat: &mut BTreeMap<Vec<u8>, Entry>,
     path: &[u8],
     conflict: &MultiConflict,
     wc_state: &WcState,
     allow_markers: bool,
-) -> Result<(), CliError> {
+) -> Result<Option<Entry>, CliError> {
     apply_disk_state_for_platform(
         repo,
         store,
-        target_flat,
         path,
         conflict,
         wc_state,
@@ -1426,17 +1411,15 @@ fn apply_disk_state(
 fn apply_disk_state_for_platform(
     repo: &Repo,
     store: &dyn ObjectStore,
-    target_flat: &mut BTreeMap<Vec<u8>, Entry>,
     path: &[u8],
     conflict: &MultiConflict,
     wc_state: &WcState,
     allow_markers: bool,
     is_unix: bool,
-) -> Result<(), CliError> {
-    target_flat.remove(path);
+) -> Result<Option<Entry>, CliError> {
     let abs = disk_path(repo.root(), path)?;
     let Some(meta) = symlink_metadata_checked(repo.root(), &abs)? else {
-        return Ok(());
+        return Ok(None);
     };
     match classify_metadata_at(&abs, &meta) {
         FsEntryKind::Symlink => {
@@ -1448,19 +1431,15 @@ fn apply_disk_state_for_platform(
                 KernelError::InvalidParams("symlink target is not valid Unicode on this platform"),
             ))?;
             let target = store_file(store, repo.config().hash, &bytes, &ChunkerParams::default())?;
-            target_flat.insert(
-                path.to_vec(),
-                Entry {
-                    kind: EntryKind::Symlink,
-                    target,
-                },
-            );
-            Ok(())
+            Ok(Some(Entry {
+                kind: EntryKind::Symlink,
+                target,
+            }))
         }
         FsEntryKind::RealFile => {
             let bytes = match read_regular_file_nofollow_leaf(&abs)? {
                 RegularFileRead::Bytes(bytes) => bytes,
-                RegularFileRead::NotFound => return Ok(()),
+                RegularFileRead::NotFound => return Ok(None),
                 RegularFileRead::NotRegular => {
                     return Err(CliError::Resolve(format!(
                         "cannot mark {} resolved: unsupported file type on disk",
@@ -1479,21 +1458,30 @@ fn apply_disk_state_for_platform(
                 wc_state.records.get(path).map(|r| &r.state),
             )?;
             let target = store_file(store, repo.config().hash, &bytes, &ChunkerParams::default())?;
-            target_flat.insert(path.to_vec(), Entry { kind, target });
-            Ok(())
+            Ok(Some(Entry { kind, target }))
         }
         FsEntryKind::RealDir => {
             let dir_sides = flatten_conflict_dir_sides(store, path, conflict)?;
+            let mut sub_flat = BTreeMap::new();
             scan_dir_into_flat(
                 repo,
                 store,
                 &abs,
                 path,
+                b"",
                 wc_state,
                 &dir_sides,
                 is_unix,
-                target_flat,
-            )
+                &mut sub_flat,
+            )?;
+            if sub_flat.is_empty() {
+                return Ok(None);
+            }
+            let dir_id = build_tree(store, &sub_flat)?;
+            Ok(Some(Entry {
+                kind: EntryKind::Directory,
+                target: dir_id,
+            }))
         }
         FsEntryKind::ReparsePoint | FsEntryKind::Other => Err(CliError::Resolve(format!(
             "cannot mark {} resolved: unsupported file type on disk",
@@ -1507,7 +1495,8 @@ fn scan_dir_into_flat(
     repo: &Repo,
     store: &dyn ObjectStore,
     dir: &Path,
-    prefix: &[u8],
+    repo_prefix: &[u8],
+    sub_prefix: &[u8],
     wc_state: &WcState,
     dir_sides: &ConflictDirSides,
     is_unix: bool,
@@ -1545,7 +1534,8 @@ fn scan_dir_into_flat(
     children.sort_by(|a, b| a.0.cmp(&b.0));
 
     for (name, child_abs) in children {
-        let child_rel = join(prefix, &name);
+        let child_repo_rel = join(repo_prefix, &name);
+        let child_sub_rel = join(sub_prefix, &name);
         let meta = fs::symlink_metadata(&child_abs).map_err(|source| CliError::Io {
             path: child_abs.clone(),
             source,
@@ -1564,7 +1554,7 @@ fn scan_dir_into_flat(
                 let target =
                     store_file(store, repo.config().hash, &bytes, &ChunkerParams::default())?;
                 out.insert(
-                    child_rel,
+                    child_sub_rel,
                     Entry {
                         kind: EntryKind::Symlink,
                         target,
@@ -1579,17 +1569,25 @@ fn scan_dir_into_flat(
                 let kind = file_kind::classify_resolved_file_for_platform(
                     is_unix,
                     file_kind::owner_exec_bit(&meta),
-                    &child_rel,
-                    dir_sides.side_kinds(&child_rel),
-                    wc_state.records.get(&child_rel).map(|r| &r.state),
+                    &child_repo_rel,
+                    dir_sides.side_kinds(&child_repo_rel),
+                    wc_state.records.get(&child_repo_rel).map(|r| &r.state),
                 )?;
                 let target =
                     store_file(store, repo.config().hash, &bytes, &ChunkerParams::default())?;
-                out.insert(child_rel, Entry { kind, target });
+                out.insert(child_sub_rel, Entry { kind, target });
             }
             FsEntryKind::RealDir => {
                 scan_dir_into_flat(
-                    repo, store, &child_abs, &child_rel, wc_state, dir_sides, is_unix, out,
+                    repo,
+                    store,
+                    &child_abs,
+                    &child_repo_rel,
+                    &child_sub_rel,
+                    wc_state,
+                    dir_sides,
+                    is_unix,
+                    out,
                 )?;
             }
             FsEntryKind::ReparsePoint | FsEntryKind::Other => {}
@@ -1620,6 +1618,7 @@ use interactive::{resolve_interactive, show_conflicts};
 mod json_output;
 mod preview_style;
 mod tool_mode;
+mod tree_lookup;
 use tool_mode::{resolve_configured_tool, resolve_tool_entry_kind, validate_tool_conflict};
 #[cfg(test)]
 mod tests;
