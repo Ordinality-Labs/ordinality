@@ -654,6 +654,14 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
       assert.ok(jsonPill.classList.contains('is-ok'), `${cmdName} pill must have is-ok`);
     }
     assert.match(byCmd('proof-warrant').dataset.note, /--output/, 'proof-warrant note must reference --output');
+
+    // Non-JSON command (bare `ord agent`) displays no --json pill and plain-text notice
+    familyBtns[1].click();
+    byCmd('agent').click();
+    runCmdBtn.click();
+    assert.equal(jsonPill.textContent, 'no --json', 'agent must display no --json pill');
+    assert.ok(!jsonPill.classList.contains('is-ok'), 'agent pill must not have is-ok');
+    assert.match(jsonOutput.textContent, /Plain-text output only/, 'agent must display plain-text notice');
   }
 
   // 3. /try/ clipboard fallback error class & 4-second reset handling

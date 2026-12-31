@@ -93,6 +93,7 @@ from site_audit_metadata import (
     audit_tablist_aria,
 )
 from site_audit_sandbox import (
+    _FIXTURE_RUST_FIELD_SPECS,
     _CliSandboxParityParser,
     _TryCommandsParser,
     _extract_cli_fixtures,

@@ -9,6 +9,12 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
+from site_audit_fixture_specs import (
+    _FIXTURE_RUST_FIELD_SPECS,
+    _parse_manual_clap_args_flags,
+    audit_fixture_fields_and_refusal_codes,
+)
+
 SITE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SITE_DIR.parent
 
@@ -156,10 +162,10 @@ def audit_cli_fixtures_and_scopes(site_dir: Path) -> list[str]:
     if restore_block is None:
         errors.append(f"{fixtures_source}: missing 'restore' fixture")
     else:
-        if re.search(r"""['"]?default_source['"]?\s*:\s*['"]HEAD['"]""", restore_block):
-            errors.append(f"{fixtures_source}: restore fixture sets default_source to 'HEAD' instead of '@-'")
-        if not re.search(r"""['"]?default_source['"]?\s*:\s*['"]@-['"]""", restore_block):
-            errors.append(f"{fixtures_source}: restore fixture missing default_source: '@-'")
+        if re.search(r"""['"]?from['"]?\s*:\s*['"]HEAD['"]""", restore_block):
+            errors.append(f"{fixtures_source}: restore fixture sets from to 'HEAD' instead of '@-'")
+        if not re.search(r"""['"]?from['"]?\s*:\s*['"]@-['"]""", restore_block):
+            errors.append(f"{fixtures_source}: restore fixture missing from: '@-'")
         if re.search(r"(?<!\[)<path>\.\.\.", restore_block, re.IGNORECASE):
             errors.append(f"{fixtures_source}: restore fixture marks <path>... required instead of optional [<PATH>...]")
         elif not re.search(r"\[<path>\.\.\.\]", restore_block, re.IGNORECASE):
@@ -433,6 +439,9 @@ def _parse_clap_struct_flags(
                     flags.add(f"-{explicit_short.group(1)}")
                 elif re.search(r"\bshort\b", combined):
                     flags.add(f"-{field_name[0]}")
+
+    if len(flags) <= 2:
+        flags.update(_parse_manual_clap_args_flags(rust_file, text, struct_name, _extract_rust_brace_block))
 
     if len(flags) <= 2:
         return set(), [
@@ -728,15 +737,15 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
                         f"(not in {struct_name})"
                     )
 
-    # 7. Validate restore default_source against RestoreArgs.
+    # 7. Validate restore `from` against RestoreArgs.
     restore_fx = fixtures.get("restore")
     if restore_default and isinstance(restore_fx, dict) and isinstance(restore_fx.get("json"), dict):
         restore_data = restore_fx["json"].get("data")
         if isinstance(restore_data, dict):
-            actual_default = restore_data.get("default_source")
-            if actual_default != restore_default:
+            actual_from = restore_data.get("from")
+            if actual_from != restore_default:
                 errors.append(
-                    f"site/site.js: fixture 'restore' default_source={actual_default!r}, "
+                    f"site/site.js: fixture 'restore' from={actual_from!r}, "
                     f"expected {restore_default!r}"
                 )
 
@@ -773,5 +782,13 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
                 errors.append(
                     f"site/site.js: fixture 'version' has fabricated fields not in version.rs: {', '.join(extra)}"
                 )
+
+    # 10 & 11. Validate fixture `data` keys against Rust CLI `--json` emitters
+    # and proof refusal codes in site/site.js against RefusalCode::as_str.
+    errors.extend(
+        audit_fixture_fields_and_refusal_codes(
+            repo_root, site_js_path, fixtures, _extract_rust_brace_block
+        )
+    )
 
     return errors

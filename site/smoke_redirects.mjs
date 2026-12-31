@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { gzipSync } from 'node:zlib';
 
 const EXPECTED_HSTS = 'max-age=31536000; includeSubDomains';
 const EXPECTED_PERMISSIONS_POLICY = 'camera=(), microphone=(), geolocation=(), payment=(), usb=()';
@@ -321,4 +322,30 @@ export function runStatusSandboxSmoke(doc) {
   for (const item of caveats) {
     assert.equal(item.hidden, false, 'All 5 FAQ limitations must stay visible');
   }
+}
+
+export function assertWorkbenchColdLoadBudget({
+  bodiesByRoute,
+  workbenchCoreCssPath,
+  workbenchCoreJsPath,
+  budgetBytes = 102_400
+}) {
+  const entries = [
+    ['/workbench/', '/workbench/'],
+    ['/workbench/workbench-core.css', workbenchCoreCssPath],
+    ['/workbench/workbench-core.js', workbenchCoreJsPath]
+  ];
+  const breakdown = entries.map(([label, routePath]) => {
+    const bytes = bodiesByRoute.get(routePath);
+    assert.ok(bytes, `Missing response body for ${routePath}`);
+    const gzipBytes = gzipSync(bytes, { level: 6 }).byteLength;
+    return { routePath: label, gzipBytes };
+  });
+  const totalBytes = breakdown.reduce((sum, item) => sum + item.gzipBytes, 0);
+  const breakdownStr = breakdown.map(({ routePath, gzipBytes }) => `${routePath}=${gzipBytes}B`).join(', ');
+  assert.ok(
+    totalBytes <= budgetBytes,
+    `/workbench/ cold-load gzip (level 6) transfer size ${totalBytes}B exceeds ${budgetBytes}B (100 KB) budget (${breakdownStr})`
+  );
+  return { totalBytes, budgetBytes, breakdownStr };
 }

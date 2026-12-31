@@ -1,7 +1,6 @@
 //! `ord cherry-pick <REV>... [--no-commit] [--force] [--dry-run]` — replays
 //! selected revisions linearly onto the active branch or working copy.
 
-use clap::Args;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -36,22 +35,17 @@ use pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled;
 pub(crate) const CHERRY_PICK_JSON_SCHEMA: &str = "pqvcs/cherry-pick/v1";
 
 /// Arguments of `ord cherry-pick`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct CherryPickArgs {
     /// Revision(s) or revset(s) to cherry-pick linearly in argument order.
-    #[arg(value_name = "REV", required = true, num_args = 1..)]
     pub revisions: Vec<String>,
     /// Apply changes to the working copy without creating new commits or advancing branches.
-    #[arg(long)]
     pub no_commit: bool,
     /// Allow cherry-pick during an active Git operation (overrides the Git-operation guard).
-    #[arg(short = 'f', long)]
     pub force: bool,
     /// Show what cherry-pick would change without modifying the repository or working copy.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Disable automatic replay of cached conflict resolutions from `.ord/resolution-cache/`.
-    #[arg(long = "no-reuse-resolutions")]
     pub no_reuse_resolutions: bool,
 }
 
@@ -551,3 +545,49 @@ fn compute_cherry_pick(
 
 #[cfg(test)]
 mod tests;
+
+impl clap::Args for CherryPickArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::strings("revisions")
+                .required(true)
+                .value_name("REV")
+                .num_args(1..)
+                .help("Revision(s) or revset(s) to cherry-pick linearly in argument order"),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("no_commit").long("no-commit").help("Apply changes to the working copy without creating new commits or advancing branches"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("force").short('f').long("force").help("Allow cherry-pick during an active Git operation (overrides the Git-operation guard)"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("dry_run").short('n').long("dry-run").help("Show what cherry-pick would change without modifying the repository or working copy"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("no_reuse_resolutions").long("no-reuse-resolutions").help("Disable automatic replay of cached conflict resolutions from `.ord/resolution-cache/`"));
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for CherryPickArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            revisions: pqvcs_cli_runtime::cli_args::take_vec(matches, "revisions")?,
+            no_commit: pqvcs_cli_runtime::cli_args::take_flag(matches, "no_commit"),
+            force: pqvcs_cli_runtime::cli_args::take_flag(matches, "force"),
+            dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
+            no_reuse_resolutions: pqvcs_cli_runtime::cli_args::take_flag(
+                matches,
+                "no_reuse_resolutions",
+            ),
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}

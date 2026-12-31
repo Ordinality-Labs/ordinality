@@ -14,11 +14,9 @@ use std::io::{self, IsTerminal as _, Write as _};
 use std::process::ExitCode;
 
 use clap::error::ErrorKind;
-use clap::{
-    Arg, ArgAction, Args, Command as ClapCommand, CommandFactory, FromArgMatches, Parser,
-    Subcommand,
-};
+use clap::{Arg, ArgAction, Args, Command as ClapCommand, CommandFactory, FromArgMatches};
 
+pub(crate) mod args_helper;
 mod fast_path;
 mod fast_path_sign;
 mod scan;
@@ -42,22 +40,13 @@ use crate::verify::{self, InspectArgs, VerifyArgs};
 use crate::version;
 
 /// Global flags accepted before or after any `pqvcs-sign` subcommand.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub(crate) struct GlobalArgs {
     /// Write one minified JSON envelope (`ordinality.sign.v1`) instead of human prose.
-    #[arg(long, global = true, conflicts_with = "quiet")]
     pub(crate) json: bool,
     /// Suppress standard output on success.
-    #[arg(short = 'q', long, global = true, conflicts_with = "json")]
     pub(crate) quiet: bool,
     /// When to emit ANSI color in human-readable output.
-    #[arg(
-        long = "color",
-        value_enum,
-        default_value_t = ColorChoice::Auto,
-        value_name = "WHEN",
-        global = true
-    )]
     pub(crate) color: ColorChoice,
 }
 
@@ -67,23 +56,13 @@ const CLI_LONG_ABOUT: &str = "\
 Signs release files and CI artifacts with post-quantum signatures, and verifies them against Key_IDs a project publishes.
 
 Early developer preview: supports local software keys, native OS keychain storage (macOS Keychain, Linux Secret Service, Windows Credential Manager), native PKCS#11 module loading (`cryptoki`, requires `--features pkcs11`) and helper bridges (`PQVCS_PKCS11_HELPER`), native HTTPS cloud KMS signers (AWS KMS SigV4, GCP KMS, Azure Key Vault) plus custom proxy/helper bridges (`PQVCS_KMS_ENDPOINT` / `PQVCS_KMS_HELPER`), online HTTPS or offline OIDC JWKS verification with interactive PKCE login, Rekor v1 and custom transparency log inclusion proofs (`--tlog-url` / `--tlog-key` / `--tlog-root`), built-in RFC 3161 TSA requests (`--tsa-url`) and verification, and forge-compatible OpenSSH `SSHSIG` / dual `.pqsig` Git commit signing; makes no FIPS or CNSA 2.0 certification claims. Standard prebuilt release binaries, Homebrew packages, the evaluation container, and `actions/sign` include `https-transport`; default `cargo build -p pqvcs-sign` builds and `pqvcs-sign-offline` archives are offline-only for HTTPS (rebuild with `--features https-transport` for online cloud KMS, `PQVCS_KMS_ENDPOINT`, online OIDC JWKS discovery, `--tlog-url`, and `--tsa-url`, or pass `--oidc-jwks` / `--offline` for offline OIDC verification).";
-#[derive(Debug, Parser)]
-#[command(
-    name = "pqvcs-sign",
-    about = CLI_ABOUT,
-    long_about = CLI_LONG_ABOUT,
-    disable_version_flag = true,
-    arg_required_else_help = true
-)]
+#[derive(Debug)]
 pub(crate) struct Cli {
     /// Print the version, the build kind, the composite algorithm ID, and HTTPS transport status.
-    #[arg(short = 'V', long)]
     pub(crate) version: bool,
     /// Global output and color flags.
-    #[command(flatten)]
     pub(crate) global: GlobalArgs,
     /// The selected subcommand.
-    #[command(subcommand)]
     pub(crate) command: Option<Command>,
 }
 
@@ -95,7 +74,7 @@ impl Cli {
 }
 
 /// Top-level `pqvcs-sign` subcommands.
-#[derive(Debug, Subcommand)]
+#[derive(Debug)]
 pub(crate) enum Command {
     /// Sign files: writes <file>.pqsig for each one.
     Sign(SignArgs),
@@ -785,3 +764,5 @@ mod fast_path_tests;
 mod inspect_help_tests;
 #[cfg(test)]
 mod tests;
+
+mod cli_args;

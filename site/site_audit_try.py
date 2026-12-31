@@ -454,10 +454,10 @@ def audit_try_cli_sandbox(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[s
                 if not isinstance(data.get("entries"), list):
                     errors.append(f"{label}: ord git mapping must emit data.entries list")
             elif key == "restore":
-                default_source = data.get("default_source")
-                if default_source is not None and default_source != "@-":
+                restore_from = data.get("from")
+                if restore_from is not None and restore_from != "@-":
                     errors.append(
-                        f"{label}: restore default_source must be '@-', got {default_source!r}"
+                        f"{label}: restore from must be '@-', got {restore_from!r}"
                     )
             elif key == "agent":
                 scopes = data.get("scope")
