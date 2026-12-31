@@ -805,7 +805,7 @@ enum PathChangeKind {
 
 #[derive(Debug)]
 pub(crate) struct PathChange {
-    path: Vec<u8>,
+    pub(crate) path: Vec<u8>,
     kind: PathChangeKind,
 }
 
