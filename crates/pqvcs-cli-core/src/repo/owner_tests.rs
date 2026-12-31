@@ -1,7 +1,7 @@
 use super::tests::TestDir;
 use super::{
-    fs, io, is_clean_absolute_path, set_owner_with, CliError, Duration, File, HashAlgorithm,
-    LockMode, Ordering, Path, Profile, Repo,
+    fs, io, is_clean_absolute_path, open_and_set_owner_with, set_handle_owner_with, set_owner_with,
+    CliError, Duration, File, HashAlgorithm, LockMode, Ordering, Path, Profile, Repo,
 };
 #[cfg(windows)]
 use super::{
@@ -589,5 +589,173 @@ fn write_workspace_pointer_assigns_the_current_user_as_metadata_owner() {
     assert!(
         owner_sid_is(&secondary_ord.join("workspace"), user).unwrap(),
         ".ord/workspace"
+    );
+}
+
+#[test]
+fn open_and_set_owner_returns_handle_and_handles_dacl_fallback_and_already_exists() {
+    let path = Path::new("lock");
+
+    // Direct handle normalization skips write when owner matches and writes when it differs.
+    let mut writes = 0usize;
+    set_handle_owner_with(
+        path,
+        &42u32,
+        &"user",
+        |h| {
+            assert_eq!(*h, 42);
+            Ok(Some("user"))
+        },
+        |_, _| {
+            writes += 1;
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(writes, 0);
+
+    let mut wrote_handle = None;
+    set_handle_owner_with(
+        path,
+        &43u32,
+        &"user",
+        |h| {
+            assert_eq!(*h, 43);
+            Ok(Some("admins"))
+        },
+        |h, target| {
+            assert_eq!(*target, "user");
+            wrote_handle = Some(*h);
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(wrote_handle, Some(43));
+
+    // PermissionDenied on WRITE_OWNER falls back to READ_CONTROL and returns the fallback handle.
+    let fallback_handle = open_and_set_owner_with(
+        path,
+        &"user",
+        |_| Err(io::Error::new(io::ErrorKind::PermissionDenied, "blocked")),
+        |_| Ok(99u32),
+        |h| {
+            assert_eq!(*h, 99);
+            Ok(Some("user"))
+        },
+        |_, _| unreachable!(),
+    )
+    .unwrap();
+    assert_eq!(fallback_handle, 99);
+
+    // Concurrent AlreadyExists during fallback retry propagates AlreadyExists so callers can reopen.
+    let err = open_and_set_owner_with(
+        path,
+        &"user",
+        |_| Err(io::Error::new(io::ErrorKind::PermissionDenied, "blocked")),
+        |_| Err(io::Error::new(io::ErrorKind::AlreadyExists, "raced")),
+        |_: &u32| unreachable!(),
+        |_, _| unreachable!(),
+    )
+    .unwrap_err();
+    assert!(matches!(
+        err,
+        CliError::Io { path: err_path, source }
+            if err_path == path && source.kind() == io::ErrorKind::AlreadyExists
+    ));
+}
+
+#[cfg(windows)]
+#[test]
+fn recreating_missing_lock_file_reuses_created_handle_without_security_reopens() {
+    let dir = TestDir::new();
+    let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let ord_dir = repo.dir().to_path_buf();
+    let lock_path = ord_dir.join("lock");
+    drop(repo);
+
+    let user = crate::windows_owner::current_process_sid().unwrap();
+
+    // Direct open_or_create_lock_file on missing lock opens zero dedicated security handles.
+    fs::remove_file(&lock_path).unwrap();
+    security_handle_log::reset();
+    let mut owner_checks = 0usize;
+    let created = super::lock::open_or_create_lock_file(
+        &ord_dir,
+        &lock_path,
+        FileAccess::ReadWrite,
+        &mut |_, _| {
+            owner_checks += 1;
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        security_handle_log::count(),
+        0,
+        "creating a missing lock file must not reopen .ord or .ord/lock via security_handle"
+    );
+    assert_eq!(
+        owner_checks, 0,
+        "creating a missing lock file must not repeat check_owner after handle normalization"
+    );
+    drop(created);
+    assert!(owner_sid_is(&lock_path, user).unwrap(), ".ord/lock");
+
+    // Full Repo::open recreating missing .ord/lock uses only 2 security handles (.ord + oplog).
+    fs::remove_file(&lock_path).unwrap();
+    security_handle_log::reset();
+    let reopened = Repo::open(&dir.0, LockMode::Write).unwrap();
+    assert_eq!(
+        security_handle_log::count(),
+        2,
+        "Repo::open recreating .ord/lock should open only .ord + oplog security handles"
+    );
+    drop(reopened);
+    assert!(owner_sid_is(&lock_path, user).unwrap(), ".ord/lock");
+}
+
+#[cfg(windows)]
+#[test]
+fn init_secondary_workspace_does_not_reopen_primary_dir_for_oplog_lock() {
+    let dir = TestDir::new();
+    let primary_root = dir.0.join("primary");
+    let ws1_root = dir.0.join("ws1");
+    let ws2_root = dir.0.join("ws2");
+    fs::create_dir_all(&primary_root).unwrap();
+    fs::create_dir_all(&ws1_root).unwrap();
+    fs::create_dir_all(&ws2_root).unwrap();
+
+    let primary = Repo::init(&primary_root, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let primary_dir = primary.dir().to_path_buf();
+    let oplog_lock_path = primary_dir.join(crate::repo_workspace::OPLOG_LOCK_FILE);
+    drop(primary);
+
+    let user = crate::windows_owner::current_process_sid().unwrap();
+    let initial_rev = pqvcs_kernel::hash::ObjectId::of_encoded(HashAlgorithm::Sha384, b"ws-init");
+
+    // First secondary workspace creates primary `.ord/oplog.lock` on its own handle:
+    // 5 temp metadata entries + 4 validate_repo_owner + 3 secondary Repo::open = 12.
+    assert!(!oplog_lock_path.exists());
+    security_handle_log::reset();
+    let ws1 = Repo::init_secondary_workspace(&ws1_root, "ws1", &primary_dir, &initial_rev).unwrap();
+    let first_handles = security_handle_log::count();
+    drop(ws1);
+    assert_eq!(
+        first_handles, 12,
+        "init_secondary_workspace must not reopen primary_dir or oplog.lock via security_handle"
+    );
+    assert!(
+        owner_sid_is(&oplog_lock_path, user).unwrap(),
+        ".ord/oplog.lock"
+    );
+
+    // Second secondary workspace sees existing `.ord/oplog.lock` and uses the exact same count.
+    security_handle_log::reset();
+    let ws2 = Repo::init_secondary_workspace(&ws2_root, "ws2", &primary_dir, &initial_rev).unwrap();
+    let second_handles = security_handle_log::count();
+    drop(ws2);
+    assert_eq!(
+        second_handles, first_handles,
+        "creating oplog.lock must add zero dedicated security handles compared to existing oplog.lock"
     );
 }
