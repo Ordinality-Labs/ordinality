@@ -26,10 +26,8 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::LazyLock;
 
 use pqvcs_cli::git::objects::LooseWriter;
-use pqvcs_cli::repo::Repo;
 use pqvcs_cli::CliError;
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
@@ -39,16 +37,17 @@ use pqvcs_kernel::git::{
 };
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, TreeEntry, View};
-use pqvcs_kernel::record::{
-    op_type, LocalOperationRecord, PublicKeyFile, SignedRecord, StoredRecord,
-};
+use pqvcs_kernel::record::{op_type, LocalOperationRecord, SignedRecord, StoredRecord};
 use pqvcs_kernel_store::FsStore;
 use proptest::prelude::*;
 use proptest::test_runner::{RngSeed, TestRunner};
 
 use pqvcs_cli_test_support::fixture::{copy_dir_linking_objects, frames, verify_at, write_frames};
-use pqvcs_cli_test_support::git::{git_executable, verify_git_version};
-use pqvcs_cli_test_support::{checked_action as git_ok, TestDir};
+use pqvcs_cli_test_support::git::git_executable;
+use pqvcs_cli_test_support::TestDir;
+
+mod template;
+use template::{shared_fixture, shared_git_template};
 
 const CASES: u32 = 100;
 const ALG: HashAlgorithm = HashAlgorithm::Sha384;
@@ -812,107 +811,6 @@ fn run_case(
     }
 
     Ok(())
-}
-
-/// A pre-initialized `.git` directory and constant `0x5a` submodule tree
-/// cached once per object format per test binary.
-struct GitTemplate {
-    _dir: TestDir,
-    git_dir: PathBuf,
-    submodule: GitId,
-    tree_id: GitId,
-}
-
-impl GitTemplate {
-    fn new(format: ObjectFormat) -> Self {
-        verify_git_version();
-        let name = match format {
-            ObjectFormat::Sha1 => "prop-git-verify-git-sha1",
-            ObjectFormat::Sha256 => "prop-git-verify-git-sha256",
-        };
-        let dir = TestDir::new(name);
-        let work = dir.path().join("work");
-        fs::create_dir_all(&work).unwrap();
-
-        let mut init = vec!["init", "--quiet", "--template="];
-        if format == ObjectFormat::Sha256 {
-            init.push("--object-format=sha256");
-        }
-        git_ok(git_in(dir.path(), &work, &init), "git init");
-        fs::OpenOptions::new()
-            .append(true)
-            .open(work.join(".git/config"))
-            .expect("open template .git/config")
-            .write_all(b"\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n")
-            .expect("append template .git/config");
-
-        let submodule = GitId::new(format, &vec![0x5a; format.digest_len()]).unwrap();
-        let spec = format!("160000 commit {}\tsub\n", hex::encode(submodule.bytes()));
-        let out = git_ok(
-            git_stdin_in(dir.path(), &work, &["mktree"], spec.as_bytes()),
-            "git mktree",
-        );
-        let tree_hex = String::from_utf8(out).unwrap().trim().to_owned();
-        let tree_id = GitId::new(format, &hex::decode(&tree_hex).unwrap()).unwrap();
-
-        // Check `git_object_id` parity against `git hash-object -t commit` once per ObjectFormat.
-        let root_body = commit_body(&tree_id, &[], Some(ChangeId([0x11; 16])), b"root\n");
-        let root_id = git_object_id(format, GitObjectType::Commit, &root_body);
-        let child_body = commit_body(&tree_id, std::slice::from_ref(&root_id), None, b"child\n");
-        let child_id = git_object_id(format, GitObjectType::Commit, &child_body);
-        let args = ["hash-object", "-t", "commit", "--stdin"];
-        for (body, expected) in [(&root_body, &root_id), (&child_body, &child_id)] {
-            let out = git_ok(
-                git_stdin_in(dir.path(), &work, &args, body),
-                "git hash-object",
-            );
-            assert_eq!(
-                String::from_utf8(out).unwrap().trim(),
-                hex::encode(expected.bytes())
-            );
-        }
-
-        Self {
-            _dir: dir,
-            git_dir: work.join(".git"),
-            submodule,
-            tree_id,
-        }
-    }
-}
-
-fn shared_git_template(format: ObjectFormat) -> &'static GitTemplate {
-    static SHA1: LazyLock<GitTemplate> = LazyLock::new(|| GitTemplate::new(ObjectFormat::Sha1));
-    static SHA256: LazyLock<GitTemplate> = LazyLock::new(|| GitTemplate::new(ObjectFormat::Sha256));
-    match format {
-        ObjectFormat::Sha1 => &SHA1,
-        ObjectFormat::Sha256 => &SHA256,
-    }
-}
-
-/// A keypair and `.ord` skeleton made once per test binary: copies of it are
-/// byte-identical to what `Repo::init` and the first recorded Operation would
-/// persist, without repeating key generation or durable-write cost per shard.
-fn shared_fixture() -> &'static (KeyPair, TestDir, PathBuf, Vec<u8>) {
-    static FIXTURE: LazyLock<(KeyPair, TestDir, PathBuf, Vec<u8>)> = LazyLock::new(|| {
-        let key = KeyPair::generate(PROFILE).unwrap();
-        let dir = TestDir::new("prop-git-verify-template");
-        let ord_dir = dir.path().join(".ord");
-        let repository = {
-            let repo = Repo::init(dir.path(), ALG, PROFILE).unwrap();
-            repo.config().repository.to_vec()
-        };
-        let signers = ord_dir.join("signers");
-        fs::create_dir_all(&signers).unwrap();
-        let encoded = PublicKeyFile {
-            key: key.public().clone(),
-        }
-        .encode()
-        .unwrap();
-        fs::write(signers.join(hex::encode(key.key_id().as_bytes())), encoded).unwrap();
-        (key, dir, ord_dir, repository)
-    });
-    &FIXTURE
 }
 
 const VERIFY_SHARD_SEEDS: [u64; 8] = [
