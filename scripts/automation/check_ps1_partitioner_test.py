@@ -19,31 +19,113 @@ class CheckPs1PartitionerModelingMixin:
         self.assertIn("function Resolve-WindowsShardRunnerThreads", text)
         self.assertIn("m7_probe_overhead_secs", text)
         self.assertIn("$shardHasM7Probe = [bool[]]::new($shardCount + 1)", text)
+        self.assertIn("$shardIdleGapStarts = [object[]]::new($shardCount + 1)", text)
+        self.assertIn("$shardIdleGapEnds = [object[]]::new($shardCount + 1)", text)
         self.assertIn(
             "$startTime = if ($minGlobalVal -gt $minGroupVal) { $minGlobalVal } else { $minGroupVal }",
             text,
         )
-        self.assertIn("$shardGlobalSlots[$bestShard][$bestGlobalIdx] = $bestFinishTime", text)
-        self.assertIn("$grpArr[$bestGroupIdx] = $bestFinishTime", text)
+        self.assertIn("$simGapStarts.Add($minGlobalVal)", text)
+        self.assertIn("$simGapEnds.Add($startTime)", text)
+        self.assertIn("$shardIdleGapStarts[$bestShard] = $bestSimGapStarts", text)
+        self.assertIn("$shardIdleGapEnds[$bestShard] = $bestSimGapEnds", text)
+        self.assertIn("$shardGlobalSlots[$bestShard] = $bestSimGlobal", text)
+        self.assertIn("$grpArr[$minGroupIdx] = $finishTime", text)
         self.assertIn(
-            "$candM7Overhead = if ($shardHasM7Probe[$s] -or $requiresM7Probe) { $m7ProbeOverheadMs } else { [long]0 }",
+            "$(if ($simM7) { $m7ProbeOverheadMs } else { [long]0 })",
             text,
         )
 
-        # Both 8-shard call sites must explicitly pass -runnerThreads.
+        # All Resolve-WindowsShardPartition call sites (shard runs + -CiBuild -ShardPlanJson) must pass -runnerThreads.
         call_sites = re.findall(r"Resolve-WindowsShardPartition\s+[^\n]+", text)
-        self.assertEqual(len(call_sites), 2, call_sites)
+        self.assertEqual(len(call_sites), 3, call_sites)
         for call in call_sites:
             self.assertIn("-runnerThreads", call, call)
+
+    def test_lpt_idle_slot_backfill_and_coupled_queueing_model(self) -> None:
+        def simulate_shard(
+            tests: list[tuple[int, str]],
+            *,
+            runner_threads: int = 4,
+            group_limit: int = 3,
+        ) -> tuple[int, list[tuple[int, int]]]:
+            global_slots = [0] * runner_threads
+            group_slots = [0] * group_limit
+            gaps: list[tuple[int, int]] = []
+            makespan = 0
+            for weight, group in sorted(tests, key=lambda item: (-item[0], 0 if item[1] else 1)):
+                min_g_idx = min(range(runner_threads), key=lambda i: global_slots[i])
+                min_g_val = global_slots[min_g_idx]
+                min_grp_idx = 0
+                min_grp_val = 0
+                if group:
+                    min_grp_idx = min(range(group_limit), key=lambda i: group_slots[i])
+                    min_grp_val = group_slots[min_grp_idx]
+                    start = max(min_g_val, min_grp_val)
+                else:
+                    start = min_g_val
+                finish = start + weight
+                gap_idx = -1
+                for gi, (g_start, g_end) in enumerate(gaps):
+                    cand_start = max(g_start, min_grp_val) if group else g_start
+                    cand_finish = cand_start + weight
+                    if cand_finish <= g_end and cand_finish < finish:
+                        start, finish, gap_idx = cand_start, cand_finish, gi
+                if gap_idx >= 0:
+                    orig_start, orig_end = gaps[gap_idx]
+                    has_before = start > orig_start
+                    has_after = finish < orig_end
+                    if has_before and has_after:
+                        gaps[gap_idx] = (orig_start, start)
+                        gaps.insert(gap_idx + 1, (finish, orig_end))
+                    elif has_before:
+                        gaps[gap_idx] = (orig_start, start)
+                    elif has_after:
+                        gaps[gap_idx] = (finish, orig_end)
+                    else:
+                        gaps.pop(gap_idx)
+                else:
+                    if start > min_g_val:
+                        gaps.append((min_g_val, start))
+                    global_slots[min_g_idx] = finish
+                if group:
+                    group_slots[min_grp_idx] = finish
+                makespan = max(makespan, finish)
+            return makespan, gaps
+
+        # 4 grouped 60s (max-threads=3) + 4 ungrouped 40s + 1 ungrouped 20s on 4 threads:
+        # Grouped #4 leaves idle gap [0, 60); ungrouped 40s fills [0, 40) and 20s fills [40, 60).
+        makespan_backfill, remaining_gaps = simulate_shard(
+            [(60, "g")] * 4 + [(40, "")] * 4 + [(20, "")],
+            runner_threads=4,
+        )
+        self.assertEqual(makespan_backfill, 120)
+        self.assertEqual(remaining_gaps, [])
+
+        # On 2 threads, 4*60 + 4*40 + 20 packs as [220, 200] -> makespan 220s.
+        makespan_2t, _ = simulate_shard(
+            [(60, "g")] * 4 + [(40, "")] * 4 + [(20, "")],
+            runner_threads=2,
+        )
+        self.assertEqual(makespan_2t, 220)
+
+        # Coupled queueing preserved: 4 ungrouped 70s + 4 grouped 60s on 4 threads -> 190s
+        # (uncoupled tracking would falsely predict 130s).
+        makespan_coupled, coupled_gaps = simulate_shard(
+            [(70, "")] * 4 + [(60, "g")] * 4,
+            runner_threads=4,
+        )
+        self.assertEqual(makespan_coupled, 190)
+        self.assertEqual(coupled_gaps, [(70, 130)])
 
     @unittest.skipUnless(shutil.which("pwsh"), "pwsh is required to execute scripts/check.ps1")
     def test_coupled_group_global_slot_scheduling_prevents_hidden_queueing(self) -> None:
         # 32 grouped 60s tests (windows-subprocess-heavy, max-threads=3) + 32 ungrouped 40s tests
-        # across 8 shards (4 grouped + 4 ungrouped per shard) on a 4-thread runner:
-        # - Uncoupled slot tracking falsely leaves global slot 3 at 60s after the 4th grouped test,
-        #   predicting a 120s makespan.
-        # - Coupled scheduling sets both global slot 3 and group slot 0 to finishTime=120s on the
-        #   4th grouped test, so the 4th ungrouped 40s test finishes at 140s.
+        # + 8 ungrouped 20s tests across 8 shards (4 grouped + 4 ungrouped 40s + 1 ungrouped 20s
+        # per shard) on a 4-thread runner:
+        # - Grouped #4 starts at 60s and finishes at 120s on global slot 3, preserving idle gap [0, 60).
+        # - One ungrouped 40s test backfills [0, 40) and the ungrouped 20s test backfills [40, 60),
+        #   so all 4 threads stay utilized and makespan is 120s (instead of 140s without backfill).
         m = {"ignored": False, "filter-match": {"status": "matches"}}
         payload = {
             "rust-suites": {
@@ -53,7 +135,8 @@ class CheckPs1PartitionerModelingMixin:
                     "status": "listed",
                     "testcases": {
                         **{f"prop_git_export::grouped_{i}": m for i in range(32)},
-                        **{f"cli_git_import::ungrouped_{i}": m for i in range(32)},
+                        **{f"cli_status::ungrouped_{i}": m for i in range(32)},
+                        **{f"cli_log::filler_{i}": m for i in range(8)},
                     },
                 }
             }
@@ -68,7 +151,8 @@ class CheckPs1PartitionerModelingMixin:
                     "shard_overhead_secs": {"1": 0.0},
                     "module_weights_secs": {
                         "pqvcs-cli::prop_git_export": 60.0,
-                        "pqvcs-cli::cli_git_import": 40.0,
+                        "pqvcs-cli::cli_status": 40.0,
+                        "pqvcs-cli::cli_log": 20.0,
                     },
                     "test_weights_secs": {},
                 }
@@ -90,9 +174,9 @@ class CheckPs1PartitionerModelingMixin:
                 runner_threads=4,
             )
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-            self.assertIn("est. 140s; spread est. 0s across 8 shards", proc.stdout)
+            self.assertIn("est. 120s; spread est. 0s across 8 shards", proc.stdout)
 
-        # With explicit runner_threads=2, 4*60s + 4*40s across 2 threads -> makespan = 200s.
+        # With explicit runner_threads=2, 4*60s + 4*40s + 20s across 2 threads -> makespan = 220s.
         proc_2t = self._run_shard(
             bin_dir,
             self.tmp_root / "coupled-2t-shard-1.jsonl",
@@ -103,7 +187,52 @@ class CheckPs1PartitionerModelingMixin:
             runner_threads=2,
         )
         self.assertEqual(proc_2t.returncode, 0, proc_2t.stdout + proc_2t.stderr)
-        self.assertIn("est. 200s; spread est. 0s across 8 shards", proc_2t.stdout)
+        self.assertIn("est. 220s; spread est. 0s across 8 shards", proc_2t.stdout)
+
+        # Coupled queueing remains enforced when heavier ungrouped tests run first:
+        # 32 ungrouped 70s + 32 grouped 60s across 8 shards on 4 threads -> 190s makespan.
+        coupled_payload = {
+            "rust-suites": {
+                "pqvcs-cli::cli_core_integration": {
+                    "package-name": "pqvcs-cli",
+                    "binary-id": "pqvcs-cli::cli_core_integration",
+                    "status": "listed",
+                    "testcases": {
+                        **{f"cli_status::heavy_{i}": m for i in range(32)},
+                        **{f"prop_git_export::grouped_{i}": m for i in range(32)},
+                    },
+                }
+            }
+        }
+        coupled_weights = self.tmp_root / "coupled-heavy-weights.json"
+        coupled_weights.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "default_weight_secs": 0.25,
+                    "m7_probe_overhead_secs": 0.0,
+                    "shard_overhead_secs": {"1": 0.0},
+                    "module_weights_secs": {
+                        "pqvcs-cli::cli_status": 70.0,
+                        "pqvcs-cli::prop_git_export": 60.0,
+                    },
+                    "test_weights_secs": {},
+                }
+            ),
+            encoding="utf-8",
+        )
+        bin_dir2, _log_path2, capture_dir2 = self._install_shard_stubs(coupled_payload)
+        proc_coupled = self._run_shard(
+            bin_dir2,
+            self.tmp_root / "coupled-heavy-shard-1.jsonl",
+            capture_dir2 / "coupled-heavy-shard-1.toml",
+            1,
+            archive_path=archive_path,
+            weights_file=coupled_weights,
+            runner_threads=4,
+        )
+        self.assertEqual(proc_coupled.returncode, 0, proc_coupled.stdout + proc_coupled.stderr)
+        self.assertIn("est. 190s; spread est. 0s across 8 shards", proc_coupled.stdout)
 
     @unittest.skipUnless(shutil.which("pwsh"), "pwsh is required to execute scripts/check.ps1")
     def test_m7_probe_overhead_is_charged_once_per_shard(self) -> None:

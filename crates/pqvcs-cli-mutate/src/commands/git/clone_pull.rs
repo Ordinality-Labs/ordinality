@@ -18,15 +18,14 @@ use crate::bridge_context::DesiredHead;
 use crate::display::escape;
 use crate::git::binary::Git;
 use crate::git::drift::ref_for_branch;
-use crate::head::{self, LocalHead};
+use crate::head::{self, HeadTransition, LocalHead};
 use crate::helpers::{load_view, remove_dir_tree_no_follow};
 use crate::keys::{ensure_key_store_outside_repo, LazySigner};
-use crate::ops::record;
+use crate::ops::PendingOp;
 use crate::repo::{LockMode, Repo};
 use crate::revset;
-use crate::wc::checkout;
+use crate::wc::checkout::{self, CheckoutTx};
 use crate::CliError;
-use clap::Args;
 use pqvcs_cli_git::git::remotes::{
     collect_trunk_revs, is_excluded_trunk, observe_all_upstreams, resolve_remote_trunk,
 };
@@ -43,58 +42,44 @@ use std::ffi::OsStr;
 use std::path::PathBuf;
 
 /// Arguments of `ord clone` / `ord git clone`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct CloneArgs {
     /// Remote repository URL or local path to clone.
     pub url: String,
     /// Target directory to clone into (defaults to the repository name derived from URL).
     pub directory: Option<PathBuf>,
     /// Branch to check out after cloning.
-    #[arg(short = 'b', long = "branch", value_name = "BRANCH")]
     pub branch: Option<String>,
     /// Create a shallow clone with history truncated to the specified number of commits.
-    #[arg(long, value_name = "DEPTH")]
     pub depth: Option<u32>,
     /// Create a partial clone omitting objects matching the Git filter spec (e.g. `blob:none`, `tree:0`).
-    #[arg(long, value_name = "SPEC")]
     pub filter: Option<String>,
     /// Initialize a sparse checkout with only root-level files populated initially.
-    #[arg(long)]
     pub sparse: bool,
     /// Clone only the history leading to the tip of a single branch.
-    #[arg(long = "single-branch")]
     pub single_branch: bool,
     /// Initialize and clone submodules recursively.
-    #[arg(long)]
     pub recursive: bool,
 }
 
 /// Arguments of `ord pull` / `ord git pull`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct PullArgs {
     /// Rebase local commits onto the upstream branch when diverged.
-    #[arg(long, conflicts_with_all = ["ff_only", "merge"])]
     pub rebase: bool,
     /// Create a native merge revision when local and upstream branches have diverged.
-    #[arg(long, conflicts_with_all = ["rebase", "ff_only", "stack"])]
     pub merge: bool,
     /// Refuse to rebase or merge; fail if a fast-forward is not possible (default).
-    #[arg(long, conflicts_with_all = ["rebase", "merge", "stack"])]
     pub ff_only: bool,
     /// Fetch trunk and restack all local branches in the current stack onto trunk.
-    #[arg(long, conflicts_with_all = ["merge", "ff_only"])]
     pub stack: bool,
     /// Prune stale remote-tracking refs and remove local branches whose upstream is gone and merged into trunk.
-    #[arg(long)]
     pub prune: bool,
     /// Allow pull during an active Git operation or with unsaved working-copy edits.
-    #[arg(long)]
     pub force: bool,
     /// Show what pull would change without fetching or modifying the repository or working copy.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Disable automatic replay of cached conflict resolutions from `.ord/resolution-cache/`.
-    #[arg(long = "no-reuse-resolutions")]
     pub no_reuse_resolutions: bool,
     /// Remote name to fetch from (defaults to the current branch's configured remote or `origin`).
     pub remote: Option<String>,
@@ -485,10 +470,9 @@ pub(super) fn pull(
         );
     };
 
-    let local_rev = view.branch(current_branch.as_bytes()).cloned();
-    if local_rev.as_ref() == Some(&upstream_rev) {
+    let up_to_date = |rev: &ObjectId| {
         let out = if ctx.is_json() {
-            let rev_str = upstream_rev.render();
+            let rev_str = rev.render();
             json_output::format_pull_json(
                 json_cmd,
                 "up_to_date",
@@ -501,11 +485,15 @@ pub(super) fn pull(
         } else {
             "Already up to date.\n".to_owned()
         };
-        return Ok(PullOutcome {
+        PullOutcome {
             output: Some(out),
             changed: false,
             recorded_op: None,
-        });
+        }
+    };
+    let local_rev = view.branch(current_branch.as_bytes()).cloned();
+    if local_rev.as_ref() == Some(&upstream_rev) {
+        return Ok(up_to_date(&upstream_rev));
     }
 
     let upstream_ancestors = revset::ancestors_of(&repo, [upstream_rev.clone()])?;
@@ -516,25 +504,7 @@ pub(super) fn pull(
     if let Some(local) = &local_rev {
         let local_ancestors = revset::ancestors_of(&repo, [local.clone()])?;
         if local_ancestors.contains(&upstream_rev) {
-            let out = if ctx.is_json() {
-                let rev_str = local.render();
-                json_output::format_pull_json(
-                    json_cmd,
-                    "up_to_date",
-                    false,
-                    &remote,
-                    &current_branch,
-                    &upstream_ref,
-                    Some(&rev_str),
-                )
-            } else {
-                "Already up to date.\n".to_owned()
-            };
-            return Ok(PullOutcome {
-                output: Some(out),
-                changed: false,
-                recorded_op: None,
-            });
+            return Ok(up_to_date(local));
         }
     }
 
@@ -545,58 +515,62 @@ pub(super) fn pull(
         branches.retain(|(name, _)| name.as_slice() != current_branch.as_bytes());
         branches.push((current_branch.as_bytes().to_vec(), upstream_rev.clone()));
         let before_head = head::read(&repo)?;
-        let (target_tree, new_wc_rev, next_view) = repo.with_store_batch(|batch| {
-            let target_tree = super::monorepo_sync::hydrate_in_cone_promisor_tree(
-                &repo,
-                batch,
-                &upstream_change.tree,
-            )?;
-            let new_wc_change = Change {
-                id: ChangeId::random()?,
-                parents: vec![upstream_rev.clone()],
-                predecessors: vec![active_wc.clone()],
-                tree: target_tree.clone(),
-                description: Vec::new(),
-                time: now,
-            };
-            let new_wc_rev = batch.put(&new_wc_change.encode()?)?;
-            let next_view =
-                repo.with_workspace_revision(&view.with_branches(branches)?, new_wc_rev.clone())?;
-            Ok((target_tree, new_wc_rev, next_view))
-        })?;
+        let batch = repo.store().batch();
+        let target_tree = super::monorepo_sync::hydrate_in_cone_promisor_tree(
+            &repo,
+            &batch,
+            &upstream_change.tree,
+        )?;
+        let new_wc_change = Change {
+            id: ChangeId::random()?,
+            parents: vec![upstream_rev.clone()],
+            predecessors: vec![active_wc.clone()],
+            tree: target_tree.clone(),
+            description: Vec::new(),
+            time: now,
+        };
+        let new_wc_rev = batch.put(&new_wc_change.encode()?)?;
+        let next_view =
+            repo.with_workspace_revision(&view.with_branches(branches)?, new_wc_rev.clone())?;
+        let _ = batch.put(&next_view.encode()?)?;
 
-        let needs_checkout = current_wc.tree != target_tree;
-        if needs_checkout {
-            checkout::begin(&repo, &current_wc.tree, &target_tree)?;
+        let skip_checkout = current_wc.tree == target_tree;
+        if !skip_checkout {
+            progress.phase("updating working copy...");
         }
-        let op = record(
+        let tx_res = checkout::execute_transaction(
             &repo,
             &mut idx,
-            signer.resolve()?,
-            op_type::SWITCH,
-            &next_view,
-            std::slice::from_ref(&new_wc_rev),
-            None,
+            &signer,
+            CheckoutTx {
+                from: &current_wc.tree,
+                to: &target_tree,
+                ops: &[PendingOp {
+                    op_type: op_type::SWITCH,
+                    view: &next_view,
+                    created: std::slice::from_ref(&new_wc_rev),
+                    second_input: None,
+                }],
+                batch: Some(batch),
+                wc_state: bridge.take_wc_state(),
+                cached_trees: bridge.take_cached_trees(),
+                head_transition: Some(HeadTransition {
+                    before: before_head,
+                    next: LocalHead::Attached(current_branch.as_bytes().to_vec()),
+                }),
+                skip_checkout,
+            },
         )?;
-        head::write_transition(
-            &repo,
-            &op,
-            before_head,
-            &LocalHead::Attached(current_branch.as_bytes().to_vec()),
-        )?;
+        if let Some(wc_state) = tx_res.wc_state {
+            bridge.set_wc_state(wc_state);
+        }
+        if let Some(cached_trees) = tx_res.cached_trees {
+            bridge.set_cached_trees(cached_trees);
+        }
+        let op = tx_res.op;
         bridge.set_desired_head(DesiredHead::Attached(ref_for_branch(
             current_branch.as_bytes(),
         )));
-
-        if needs_checkout {
-            progress.phase("updating working copy...");
-            checkout::checkout(&repo, &mut idx, &signer, &current_wc.tree, &target_tree).map_err(
-                |source| CliError::RecordedThenFailed {
-                    op: id_prefix(&op),
-                    source: Box::new(source),
-                },
-            )?;
-        }
         progress.finish();
         super::super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)).map_err(
             |source| CliError::RecordedThenFailed {
@@ -911,3 +885,5 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<(),
         }
     })
 }
+
+mod cli_args;

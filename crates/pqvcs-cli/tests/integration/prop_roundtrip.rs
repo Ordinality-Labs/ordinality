@@ -17,7 +17,6 @@ use pqvcs_cli::wc::portable::windows_name_problem;
 use pqvcs_cli::wc::scan::snapshot_with;
 use pqvcs_cli::wc::state;
 use pqvcs_kernel::chunk::{read_file, CHUNK_THRESHOLD};
-use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, View};
@@ -29,6 +28,8 @@ use proptest::strategy::ValueTree;
 use proptest::test_runner::RngSeed;
 
 use pqvcs_cli_test_support::{fixture::copy_dir_linking_objects, git::RepoTemplate, TestDir};
+
+mod template;
 
 /// A file entry without directories: its kind and bytes (a symlink's bytes are
 /// its target). Paths are `/`-separated bytes, as in the Tree format.
@@ -282,41 +283,46 @@ fn backdate_file(file: &fs::File) {
 
 /// Backdates regular files written by Checkout and updates WC_State metadata so
 /// subsequent scans exercise the WC_State fast path instead of rehashing.
-fn backdate_checked_out_files(repo: &Repo, written: &[Vec<u8>]) {
+fn backdate_checked_out_files(repo: &Repo, wc_state: Option<state::WcState>, written: &[Vec<u8>]) {
     if written.is_empty() {
         return;
     }
-    let mut wc = state::WcState::load(repo).unwrap();
+    let mut wc = wc_state.unwrap_or_else(|| state::WcState::load(repo).unwrap());
     let mut min_written_ns = 0u64;
     let mut updated = false;
     for path in written {
+        let Some(rec) = wc.records.get_mut(path).filter(|r| {
+            matches!(
+                r.state,
+                state::PathState::Normal(state::Entry {
+                    kind: EntryKind::File | EntryKind::Executable,
+                    ..
+                }) | state::PathState::SymlinkAsFile { .. }
+            )
+        }) else {
+            continue;
+        };
         let text = std::str::from_utf8(path).unwrap();
         let abs = disk_path(repo.root(), text);
-        if !fs::symlink_metadata(&abs).unwrap().file_type().is_file() {
-            continue;
-        }
         let handle = fs::OpenOptions::new().write(true).open(&abs).unwrap();
         backdate_file(&handle);
+        let meta = handle.metadata().unwrap();
         drop(handle);
-        let meta = fs::symlink_metadata(&abs).unwrap();
         let mtime = state::mtime_ns(&meta);
-        let fp = state::fingerprint_of_path(&abs);
-        if let Some(rec) = wc.records.get_mut(path) {
-            rec.mtime_ns = mtime;
-            rec.fingerprint = fp;
-            let mut needed = mtime.saturating_add(state::FAST_PATH_MARGIN_NS);
-            if let Some(state::WcFingerprint::Unix { ctime_ns, .. }) = fp {
-                needed =
-                    needed.max(ctime_ns.saturating_add(state::FINGERPRINT_FAST_PATH_MARGIN_NS));
-            }
-            min_written_ns = min_written_ns.max(needed);
-            let candidate_ms = wc.written_ms.max(needed.div_ceil(1_000_000));
-            assert!(
-                state::WcState::is_fresh_at(candidate_ms, rec, meta.len(), mtime, fp),
-                "backdated checkout record for {text} missed WC_State fast path"
-            );
-            updated = true;
+        let fp = state::fingerprint_of_metadata(&meta).or_else(|| state::fingerprint_of_path(&abs));
+        rec.mtime_ns = mtime;
+        rec.fingerprint = fp;
+        let mut needed = mtime.saturating_add(state::FAST_PATH_MARGIN_NS);
+        if let Some(state::WcFingerprint::Unix { ctime_ns, .. }) = fp {
+            needed = needed.max(ctime_ns.saturating_add(state::FINGERPRINT_FAST_PATH_MARGIN_NS));
         }
+        min_written_ns = min_written_ns.max(needed);
+        let candidate_ms = wc.written_ms.max(needed.div_ceil(1_000_000));
+        assert!(
+            state::WcState::is_fresh_at(candidate_ms, rec, meta.len(), mtime, fp),
+            "backdated checkout record for {text} missed WC_State fast path"
+        );
+        updated = true;
     }
     if updated {
         wc.written_ms = wc.written_ms.max(min_written_ns.div_ceil(1_000_000));
@@ -397,7 +403,7 @@ fn commit_tx(
     (from, to): (&ObjectId, &ObjectId),
     init: Option<&[u8]>,
     skip_checkout: bool,
-) -> CheckoutReport {
+) -> (CheckoutReport, Option<state::WcState>) {
     let batch = f.repo.store().batch();
     let (op_type, predecessors) = if let Some(bytes) = init {
         batch.put(bytes).unwrap();
@@ -434,9 +440,9 @@ fn commit_tx(
         head_transition: None,
         skip_checkout,
     };
-    execute_transaction(&f.repo, &mut f.idx, f.device, tx)
-        .unwrap()
-        .report
+    let result = execute_transaction(&f.repo, &mut f.idx, f.device, tx).unwrap();
+    assert!(skip_checkout || !marker_path(&f.repo).exists());
+    (result.report, result.wc_state)
 }
 
 fn open_fixture<'a>(_dir: Option<TestDir>, repo: Repo, device: &'a Signer) -> Fixture<'a> {
@@ -462,13 +468,6 @@ fn current_tree(f: &Fixture<'_>) -> ObjectId {
     Change::decode(&f.repo.store().get(&view.working_copy).unwrap())
         .unwrap()
         .tree
-}
-
-fn restore_and_checkout(f: &mut Fixture<'_>, from: &ObjectId, to: &ObjectId) -> CheckoutReport {
-    let report = commit_tx(f, (from, to), None, false);
-    assert!(!marker_path(&f.repo).exists());
-    backdate_checked_out_files(&f.repo, &report.written);
-    report
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -858,7 +857,8 @@ fn run_roundtrip_case(case: RoundtripCase, tpl: &RepoTemplate, device: &Signer, 
     let empty_tree = ObjectId::of_encoded(HashAlgorithm::Sha384, &Tree::empty().encode().unwrap());
     commit_tx(&mut f, (&target_tree, &empty_tree), None, true);
 
-    let report = restore_and_checkout(&mut f, &empty_tree, &target_tree);
+    let (report, wc_state) = commit_tx(&mut f, (&empty_tree, &target_tree), None, false);
+    backdate_checked_out_files(&f.repo, wc_state, &report.written);
     assert_no_checkout_problems(&report);
     assert!(report.removed.is_empty(), "removed: {:?}", report.removed);
     let written: BTreeSet<Vec<u8>> = report.written.into_iter().collect();
@@ -882,7 +882,7 @@ fn run_roundtrip_case(case: RoundtripCase, tpl: &RepoTemplate, device: &Signer, 
     assert_eq!(current_tree(&f), target_tree);
 
     // A no-op Checkout touches no path at all.
-    let report = restore_and_checkout(&mut f, &target_tree, &target_tree);
+    let (report, _) = commit_tx(&mut f, (&target_tree, &target_tree), None, false);
     assert_no_checkout_problems(&report);
     assert!(report.written.is_empty(), "written: {:?}", report.written);
     assert!(report.removed.is_empty(), "removed: {:?}", report.removed);
@@ -910,7 +910,7 @@ fn run_roundtrip_case(case: RoundtripCase, tpl: &RepoTemplate, device: &Signer, 
     );
 
     // Checking the original Tree back out changes only that same path.
-    let report = restore_and_checkout(&mut f, &mutated_tree, &target_tree);
+    let (report, _) = commit_tx(&mut f, (&mutated_tree, &target_tree), None, false);
     assert_no_checkout_problems(&report);
     let touched: BTreeSet<Vec<u8>> = report.written.into_iter().chain(report.removed).collect();
     assert_eq!(
@@ -951,14 +951,7 @@ fn snapshot_and_checkout_round_trip_shard(shard: usize) {
     if shard_case_count(shard) == 0 {
         return;
     }
-    let device = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
-    let template = RepoTemplate::new("roundtrip-template", |ord| {
-        let repo = Repo::init(&ord.work(), HashAlgorithm::Sha384, Profile::Default).unwrap();
-        let empty_bytes = Tree::empty().encode().unwrap();
-        let empty = ObjectId::of_encoded(HashAlgorithm::Sha384, &empty_bytes);
-        let mut f = open_fixture(None, repo, &device);
-        commit_tx(&mut f, (&empty, &empty), Some(&empty_bytes), true);
-    });
+    let (template, device) = template::cached_template();
     let coverage = Coverage::default();
     prop::test_runner::TestRunner::new(roundtrip_config(shard))
         .run(&roundtrip_case(), |case| {

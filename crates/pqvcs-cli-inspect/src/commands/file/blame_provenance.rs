@@ -236,7 +236,7 @@ pub(crate) fn resolve_blame_provenance<S: ObjectStore>(
     BlameProvenance {
         signer_kind: BlameSignerKind::Human,
         key_id: Some(op.signer),
-        is_local_device: listing.you.as_ref() == Some(&op.signer),
+        is_local_device: listing.you() == Some(&op.signer),
         label: trust.label(&op.signer).map(str::to_owned),
         trusted,
         revoked,

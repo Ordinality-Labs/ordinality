@@ -272,6 +272,85 @@ fn interactive_wizard_steps_through_multi_hunk_file_and_marks_resolved() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn interactive_hunk_stepper_rejects_symlinked_ancestor_and_leaf_symlink() {
+    use std::os::unix::fs::symlink;
+
+    let (work, _keys, _env, ctx) = setup_repo_with_conflicts("interactive-hunk-symlinks", vec![]);
+    let base = b"top\nbase1\nctx1\nctx2\nctx3\nbase2\nbottom\n";
+    let ours = b"top\nours1\nctx1\nctx2\nctx3\nours2\nbottom\n";
+    let theirs = b"top\ntheirs1\nctx1\nctx2\nctx3\ntheirs2\nbottom\n";
+    seed_conflict_file(&work.path, b"sub/notes.txt", ours, base, theirs);
+
+    let external_payload = b"<<<<<<< ours\nours1\n||||||| base\nbase1\n=======\ntheirs1\n>>>>>>> theirs\nmid\n<<<<<<< ours\nours2\n||||||| base\nbase2\n=======\ntheirs2\n>>>>>>> theirs\n";
+    let external_dir = work.path.parent().unwrap().join("interactive-external-dir");
+    let _ = fs::remove_dir_all(&external_dir);
+    fs::create_dir_all(&external_dir).unwrap();
+    let external_file = external_dir.join("notes.txt");
+    fs::write(&external_file, external_payload).unwrap();
+
+    // 1. Symlinked ancestor must be rejected by interactive hunk inspection.
+    fs::remove_dir_all(work.path.join("sub")).unwrap();
+    symlink(&external_dir, work.path.join("sub")).unwrap();
+
+    let mut input = Cursor::new(b"h\no\nq\n" as &[u8]);
+    let mut output = Vec::new();
+    let err = resolve_interactive_in(&ctx, false, &[], &mut input, &mut output, true).unwrap_err();
+    assert!(err.to_string().contains("symlink"), "{err}");
+    assert_eq!(fs::read(&external_file).unwrap(), external_payload);
+
+    // 2. Leaf symlink under real directories must not offer hunk stepping and
+    //    must leave the external target untouched.
+    fs::remove_file(work.path.join("sub")).unwrap();
+    fs::create_dir_all(work.path.join("sub")).unwrap();
+    symlink(&external_file, work.path.join("sub/notes.txt")).unwrap();
+
+    let mut input = Cursor::new(b"h\nq\n" as &[u8]);
+    let mut output = Vec::new();
+    resolve_interactive_in(&ctx, false, &[], &mut input, &mut output, true).unwrap();
+    let text = String::from_utf8(output).unwrap();
+    assert!(!text.contains("h=hunks"), "{text}");
+    assert_eq!(fs::read(&external_file).unwrap(), external_payload);
+
+    // 3. Direct hunk stepper invocation on a leaf symlink must fail without
+    //    reading or overwriting the external target.
+    let (rev_id, conflict_id, summary) = {
+        let repo = Repo::open(&work.path, LockMode::Read).unwrap();
+        let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
+        let wc = load_working_copy(&repo, &idx).unwrap();
+        let mut cache = TreeCache::new(repo.store());
+        let entry = cache
+            .entry_at(&wc.change.tree, b"sub/notes.txt")
+            .unwrap()
+            .unwrap();
+        let conflict = crate::commands::resolve::load_conflict(&repo, &entry.target).unwrap();
+        let summary = crate::wc::conflict::summarize_multi(repo.store(), &conflict).unwrap();
+        (wc.rev_id, entry.target.clone(), summary)
+    };
+    let mut step_in = Cursor::new(b"o\nq\n" as &[u8]);
+    let mut step_out = Vec::new();
+    let step_err = crate::commands::resolve::interactive_hunk::run_hunk_stepper(
+        &ctx,
+        false,
+        &rev_id,
+        b"sub/notes.txt",
+        &conflict_id,
+        &summary,
+        &mut step_in,
+        &mut step_out,
+    )
+    .err()
+    .expect("run_hunk_stepper must reject leaf symlink");
+    assert!(
+        step_err.to_string().contains("regular text files"),
+        "{step_err}"
+    );
+    assert_eq!(fs::read(&external_file).unwrap(), external_payload);
+
+    let _ = fs::remove_dir_all(&external_dir);
+}
+
 #[test]
 fn resolve_take_both_hunk_and_interactive_stepper_produce_identical_bytes() {
     let base = b"header\r\nbase1\r\nmid1\r\nmid2\r\nmid3\r\nbase2\r\nfooter\r\n";

@@ -38,7 +38,7 @@ class StaticClippyScopeGraphTest(unittest.TestCase):
             self.graph, ["crates/pqvcs-cli/src/lib.rs"]
         )
         self.assertFalse(cli_plan.fail_closed)
-        self.assertEqual(cli_plan.packages, ("pqvcs-cli", "pqvcs-cli-test-support"))
+        self.assertEqual(cli_plan.packages, ("pqvcs-cli", "pqvcs-cli-assets", "pqvcs-cli-test-support"))
         self.assertFalse(cli_plan.no_default_clippy)
         self.assertFalse(cli_plan.sign_https_clippy)
         self.assertFalse(cli_plan.firewall_provenance_clippy)
@@ -57,6 +57,7 @@ class StaticClippyScopeGraphTest(unittest.TestCase):
             (
                 "pqvcs-cli",
                 "pqvcs-cli-agent",
+                "pqvcs-cli-assets",
                 "pqvcs-cli-git",
                 "pqvcs-cli-inspect",
                 "pqvcs-cli-mutate",
@@ -130,7 +131,7 @@ class StaticClippyScopeGraphTest(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         parsed = dict(line.split("=", 1) for line in proc.stdout.splitlines() if "=" in line)
-        self.assertEqual(parsed["static_clippy_packages"], "pqvcs-cli,pqvcs-cli-test-support")
+        self.assertEqual(parsed["static_clippy_packages"], "pqvcs-cli,pqvcs-cli-assets,pqvcs-cli-test-support")
         self.assertEqual(parsed["no_default_clippy"], "false")
         self.assertEqual(parsed["sign_https_clippy"], "false")
         self.assertEqual(parsed["firewall_provenance_clippy"], "false")
@@ -161,7 +162,7 @@ class CiScopeStaticClippyIntegrationTest(CiScopeTestBase):
             mode="check",
             include_metadata=True,
         )
-        self.assertEqual(pr_out["static_clippy_packages"], "pqvcs-cli,pqvcs-cli-test-support")
+        self.assertEqual(pr_out["static_clippy_packages"], "pqvcs-cli,pqvcs-cli-assets,pqvcs-cli-test-support")
         self.assertEqual(pr_out["no_default_clippy"], "false")
         self.assertEqual(pr_out["sign_https_clippy"], "false")
         self.assertEqual(pr_out["firewall_provenance_clippy"], "false")
@@ -496,7 +497,7 @@ class StaticClippyWorkflowContractTest(unittest.TestCase):
         assert tested_match is not None
         macos_tested_env = " ".join(tested_match.group(1).split())
         all_macos_crates = re.findall(r"-p ([A-Za-z0-9_-]+)", macos_tested_env)
-        self.assertEqual(len(all_macos_crates), 37)
+        self.assertEqual(len(all_macos_crates), 38)
 
         job_match = re.search(
             r"^  macos_clippy:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
@@ -596,23 +597,23 @@ class StaticClippyWorkflowContractTest(unittest.TestCase):
             self.assertNotIn("pqvcs-kernel", calls[0])
             self.assertIn("https-transport", calls[1])
 
-            # 4. Workspace / cache_pruning run with CARGO_ACTIVE_UNITS_FILE lints all 37 crates + sign https-transport.
+            # 4. Workspace / cache_pruning run with CARGO_ACTIVE_UNITS_FILE lints all 38 crates + sign https-transport.
             units_file = tmp / "macos-active-units.jsonl"
             proc, calls = run_step("workspace", "true", active_units=units_file)
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             self.assertEqual(len(calls), 2, calls)
-            self.assertEqual(calls[0].count("-p"), 37, calls[0])
+            self.assertEqual(calls[0].count("-p"), 38, calls[0])
             self.assertIn("--message-format=json-render-diagnostics", calls[0])
             self.assertIn("--message-format=json-render-diagnostics", calls[1])
             self.assertEqual(len(units_file.read_text(encoding="utf-8").splitlines()), 2)
 
-            # 5. Empty or malformed scope flags fail closed to all 37 MACOS_TESTED_PACKAGES + sign https-transport.
+            # 5. Empty or malformed scope flags fail closed to all 38 MACOS_TESTED_PACKAGES + sign https-transport.
             for bad_pkgs, bad_sign in (("", ""), ("pqvcs-cli bad", "bogus"), ("pqvcs-cli,", "invalid")):
                 with self.subTest(bad_pkgs=bad_pkgs, bad_sign=bad_sign):
                     proc, calls = run_step(bad_pkgs, bad_sign)
                     self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                     self.assertEqual(len(calls), 2, calls)
-                    self.assertEqual(calls[0].count("-p"), 37, calls[0])
+                    self.assertEqual(calls[0].count("-p"), 38, calls[0])
                     self.assertIn("https-transport", calls[1])
 
 

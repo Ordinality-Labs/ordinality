@@ -248,7 +248,7 @@ pub(super) fn try_fast_import(
 ) -> FastImportAttempt {
     if !has_publish
         && let Some(sync) = effective_sync
-        && let Some((_, latest_sync_id)) = idx.git_sync_entries().last()
+        && let Some(latest_sync_id) = idx.last_git_sync()
         && let Some(raw_tag_oids) = super::ref_state_cache::validate_with_raw_tags(
             repo,
             latest_sync_id,
@@ -335,7 +335,7 @@ pub fn observe_git_state(
 
     if matches!(config.ref_storage, RefStorage::Files)
         && let Ok(Some(bridge_cfg)) = bridge.bridge_config(repo)
-        && let Some((_, latest_sync_id)) = idx.git_sync_entries().last()
+        && let Some(latest_sync_id) = idx.last_git_sync()
         && let Some(raw_tag_oids) = super::ref_state_cache::validate_with_raw_tags(
             repo,
             latest_sync_id,

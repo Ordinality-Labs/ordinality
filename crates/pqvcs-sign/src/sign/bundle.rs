@@ -2,7 +2,7 @@
 //! `pqvcs-sign sign --bundle`.
 
 use std::ffi::OsString;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -24,7 +24,7 @@ use crate::json::{self, parse_json};
 use crate::keys::{create_temp, profile_name};
 use crate::output::{BatchOut, OutputFormat, OutputMode};
 use crate::regular_file::open_regular_file;
-use crate::sign::{BatchPlan, Plan, SignArgs};
+use crate::sign::{hash_algorithm_from_arg, BatchPlan, Plan, SignArgs};
 use crate::sign_plan::{build_claims, io_error, report_batch_failure, shell_quote, verify_options};
 use crate::tlog::{submit_statement_to_tlog, TlogSubmissionContext};
 use crate::verify::lpt_order;
@@ -58,6 +58,7 @@ type BundleStageOutput = (
 /// (`ordinality.bundle.v1`) per input file.
 pub(super) fn sign_bundles(
     plans: &[BatchPlan<'_>],
+    mut single_input_file: Option<File>,
     key: &dyn SignerBackend,
     args: &SignArgs,
     tlog_url: Option<&str>,
@@ -81,8 +82,14 @@ pub(super) fn sign_bundles(
             VerifyScratch::new().map_err(|e| ToolError::Verify(ArtifactError::BadSignature(e)))?;
         for bp in plans {
             let p = &bp.plan;
-            let (rendered_digest, sig_bytes) =
-                sign_and_verify_bundle_input(p, key, &parsed_key, &mut scratch, args)?;
+            let (rendered_digest, sig_bytes) = sign_and_verify_bundle_input(
+                p,
+                single_input_file.take(),
+                key,
+                &parsed_key,
+                &mut scratch,
+                args,
+            )?;
 
             let mut vm: BundleVerificationMaterial = base_vm.clone();
             if let (Some(url), Some(ctx)) = (tlog_url, tlog_ctx.as_ref()) {
@@ -599,21 +606,22 @@ fn stage_bundle_worker(
         let Some(bp) = plans.get(orig_idx) else {
             continue;
         };
-        let outcome = sign_and_verify_bundle_input(&bp.plan, key, parsed_key, &mut scratch, args)
-            .and_then(|(digest, sig_bytes)| {
-                if let Some(tx) = &tlog_tx {
-                    let _ = tx.send(PipelinedTlogJob {
-                        orig_idx,
-                        sig_bytes: sig_bytes.clone(),
-                    });
-                    Ok(BundleWorkerItem::AwaitingTlog { digest, sig_bytes })
-                } else {
-                    let bundle = PqBundle::from_signature(sig_bytes, base_vm.clone());
-                    let tmp =
-                        stage_bundle_file(&bp.plan, &bundle.to_json_string(), defer_file_sync)?;
-                    Ok(BundleWorkerItem::Staged(StagedBundle { tmp, digest }))
-                }
-            });
+        let outcome =
+            sign_and_verify_bundle_input(&bp.plan, None, key, parsed_key, &mut scratch, args)
+                .and_then(|(digest, sig_bytes)| {
+                    if let Some(tx) = &tlog_tx {
+                        let _ = tx.send(PipelinedTlogJob {
+                            orig_idx,
+                            sig_bytes: sig_bytes.clone(),
+                        });
+                        Ok(BundleWorkerItem::AwaitingTlog { digest, sig_bytes })
+                    } else {
+                        let bundle = PqBundle::from_signature(sig_bytes, base_vm.clone());
+                        let tmp =
+                            stage_bundle_file(&bp.plan, &bundle.to_json_string(), defer_file_sync)?;
+                        Ok(BundleWorkerItem::Staged(StagedBundle { tmp, digest }))
+                    }
+                });
         results.push((orig_idx, outcome));
     }
     results
@@ -621,15 +629,21 @@ fn stage_bundle_worker(
 
 fn sign_and_verify_bundle_input(
     p: &Plan<'_>,
+    preopened_input: Option<File>,
     key: &dyn SignerBackend,
     parsed_key: &ParsedVerifyKey,
     scratch: &mut VerifyScratch,
     args: &SignArgs,
 ) -> Result<(String, Vec<u8>), ToolError> {
-    let mut input_file = open_regular_file(p.input)?;
-    let (digest, length) =
-        ArtifactDigest::of_reader(args.hash.into(), &mut BufReader::new(&mut input_file))
-            .map_err(|source| io_error(p.input, source))?;
+    let mut input_file = match preopened_input {
+        Some(file) => file,
+        None => open_regular_file(p.input)?,
+    };
+    let (digest, length) = ArtifactDigest::of_reader(
+        hash_algorithm_from_arg(args.hash),
+        &mut BufReader::new(&mut input_file),
+    )
+    .map_err(|source| io_error(p.input, source))?;
     let rendered_digest = digest.render();
     let claims = build_claims(p, args);
     let sig_bytes = SignatureFile::sign_with(key.public_key(), digest, length, claims, |msg| {

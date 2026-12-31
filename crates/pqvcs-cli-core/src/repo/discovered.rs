@@ -13,8 +13,8 @@ use super::require_owner;
 use super::WindowsOwnerChecker;
 use super::{
     check_file_owner, check_oplog_owner, lock, normalize_cwd, open_file_nofollow, probe_repo_dir,
-    FileAccess, LockMode, OpenedRepoFiles, OplogCheck, OwnerCheckSubject, Repo,
-    DEFAULT_WORKSPACE_NAME, REPO_DIR,
+    read_config_from_file, Config, FileAccess, LockMode, OpenedRepoFiles, OplogCheck,
+    OwnerCheckSubject, Repo, DEFAULT_WORKSPACE_NAME, REPO_DIR,
 };
 use crate::error::CliError;
 
@@ -303,6 +303,126 @@ impl Repo {
             command,
             &mut check_owner,
         )
+    }
+
+    /// Reads and parses `.ord/config` for an already-discovered repository
+    /// without opening or acquiring `.ord/lock`, while preserving all
+    /// ownership, symlink, and secondary-workspace security checks.
+    ///
+    /// When `verified` is `Some`, consumes the one-shot discovery handoff to
+    /// skip repeated owner-context lookup, `.ord` probes, `.ord/workspace`
+    /// reads, and `.ord` / `.ord/config` ownership checks. When `None`, falls
+    /// back to full root verification at `discovered.root`.
+    pub fn read_discovered_config(
+        discovered: &DiscoveredRepo,
+        verified: Option<VerifiedRepoDiscovery>,
+    ) -> Result<Config, CliError> {
+        if let Some(verified) = verified {
+            #[cfg(unix)]
+            let uid = verified.owner.uid;
+            #[cfg(unix)]
+            let mut check_owner =
+                |path: &Path, metadata: &fs::Metadata| require_owner(path, metadata, uid);
+            #[cfg(windows)]
+            let checker = verified.owner.checker.clone();
+            #[cfg(windows)]
+            let mut check_owner = |path: &Path, file: &File| checker.check_handle(path, file);
+            #[cfg(not(any(unix, windows)))]
+            let mut check_owner = |_: &Path, _: &fs::Metadata| Ok(());
+
+            return Self::read_discovered_config_with_checker(
+                discovered,
+                Some(verified),
+                &mut check_owner,
+            );
+        }
+
+        #[cfg(unix)]
+        let uid = rustix::process::geteuid().as_raw();
+        #[cfg(unix)]
+        let mut check_owner =
+            |path: &Path, metadata: &fs::Metadata| require_owner(path, metadata, uid);
+        #[cfg(windows)]
+        let checker = WindowsOwnerChecker::current_process();
+        #[cfg(windows)]
+        let mut check_owner = |path: &Path, file: &File| checker.check_handle(path, file);
+        #[cfg(not(any(unix, windows)))]
+        let mut check_owner = |_: &Path, _: &fs::Metadata| Ok(());
+
+        Self::read_discovered_config_with_checker(discovered, None, &mut check_owner)
+    }
+
+    fn read_discovered_config_with_checker(
+        discovered: &DiscoveredRepo,
+        verified: Option<VerifiedRepoDiscovery>,
+        check_owner: &mut impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
+    ) -> Result<Config, CliError> {
+        if let Some(verified) = verified {
+            let config_path = discovered.repo_dir.join("config");
+            let config_file = match verified.config_file {
+                Some(file) => file,
+                None => {
+                    let (file, meta) = match open_file_nofollow(&config_path, FileAccess::Read) {
+                        Ok(opened) => opened,
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                            return match Self::try_read_config_at_root(
+                                &discovered.root,
+                                check_owner,
+                            )? {
+                                Some(config) => Ok(config),
+                                None => Err(CliError::NoRepository),
+                            };
+                        }
+                        Err(e) => return Err(CliError::io(config_path.as_path(), e)),
+                    };
+                    check_file_owner(&config_path, &file, &meta, check_owner)?;
+                    file
+                }
+            };
+            return read_config_from_file(&config_path, config_file);
+        }
+
+        match Self::try_read_config_at_root(&discovered.root, check_owner)? {
+            Some(config) => Ok(config),
+            None => Err(CliError::NoRepository),
+        }
+    }
+
+    fn try_read_config_at_root(
+        root: &Path,
+        check_owner: &mut impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
+    ) -> Result<Option<Config>, CliError> {
+        let dir = root.join(REPO_DIR);
+        let Some(dir_subject) = probe_repo_dir(&dir) else {
+            return Ok(None);
+        };
+        if let Some(res) = crate::repo_workspace::try_discover_secondary_workspace_dir(
+            &dir,
+            &dir_subject,
+            check_owner,
+        ) {
+            let (pointer, config_file) = res?;
+            let config_path = pointer.primary.join("config");
+            return read_config_from_file(&config_path, config_file).map(Some);
+        }
+        let config_path = dir.join("config");
+        let (config_file, config_meta) = match open_file_nofollow(&config_path, FileAccess::Read) {
+            Ok(opened) => opened,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_none()) {
+                    return Ok(None);
+                }
+                check_owner(&dir, &dir_subject)?;
+                return Err(CliError::io(config_path.as_path(), e));
+            }
+            Err(e) => {
+                check_owner(&dir, &dir_subject)?;
+                return Err(CliError::io(config_path.as_path(), e));
+            }
+        };
+        check_owner(&dir, &dir_subject)?;
+        check_file_owner(&config_path, &config_file, &config_meta, check_owner)?;
+        read_config_from_file(&config_path, config_file).map(Some)
     }
 
     fn open_discovered_with_checker(

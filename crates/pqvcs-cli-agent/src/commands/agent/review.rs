@@ -11,13 +11,12 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
-use std::io::{BufRead, IsTerminal};
+use std::io::BufRead;
 use std::path::PathBuf;
 
-use clap::Args;
 use pqvcs_cli_engine::commands::bisect::refuse_bisect_in_progress;
 use pqvcs_cli_engine::commands::editor::{
-    prompt_message_with, resolve_editor_for_repo, EditorCommand,
+    prompt_message_with, resolve_interactive_editor_for_repo, InteractiveEditor,
 };
 use pqvcs_cli_engine::commands::file_diff::hunk_select::{
     build_candidates, materialize_selected_tree, prompt_select_hunks, FileDiffCandidate,
@@ -57,25 +56,19 @@ const DRIFT_MESSAGE: &str =
     "working copy or repository state changed during interactive review; please retry";
 
 /// Arguments of `ord agent review`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct AgentReviewArgs {
     /// The finished agent run to review (a Run_ID hex prefix).
-    #[arg(value_name = "PREFIX")]
     pub run: String,
     /// Exclude these file or directory paths from review.
-    #[arg(long = "exclude", value_name = "PATH")]
     pub exclude: Vec<PathBuf>,
     /// Promote the accepted working-copy state into a described `SAVE` revision.
-    #[arg(long)]
     pub save: bool,
     /// Save message for the promoted revision (implies `--save`).
-    #[arg(short = 'm', long = "message", value_name = "TEXT")]
     pub message: Option<String>,
     /// List reviewable files and change counts without modifying `.ord/` or the working copy.
-    #[arg(short = 'n', long = "dry-run")]
     pub dry_run: bool,
     /// Limit review to these file or directory paths.
-    #[arg(value_name = "PATH")]
     pub paths: Vec<PathBuf>,
 }
 
@@ -89,13 +82,13 @@ struct PrePromptState {
     view_id: Option<ObjectId>,
     ops_len: usize,
     wc_tree: ObjectId,
-    editor: Result<EditorCommand, CliError>,
+    editor: Result<InteractiveEditor, CliError>,
 }
 
 /// Runs `ord agent review` using standard input.
 pub(super) fn agent_review(args: &AgentReviewArgs, ctx: &RunContext) -> Result<(), CliError> {
     let stdin = std::io::stdin();
-    let is_terminal = stdin.is_terminal();
+    let is_terminal = ctx.stdin_is_interactive();
     let mut locked = stdin.lock();
     agent_review_with_terminal_and_input(args, ctx, is_terminal, &mut locked)
 }
@@ -126,16 +119,18 @@ fn agent_review_with_terminal_and_input(
             ));
         }
         if ctx.is_json() {
-            return Err(CliError::Editor(
-                "ord agent review requires an interactive terminal (use --dry-run with --json)"
-                    .to_owned(),
+            return Err(CliError::interactive_required(
+                "ord agent review requires an interactive terminal (use --dry-run with --json)",
+                "pass '--dry-run' to inspect reviewable changes without interactive prompts",
             ));
         }
-        if !is_terminal {
-            return Err(CliError::Editor(
-                "ord agent review requires an interactive terminal".to_owned(),
-            ));
-        }
+        ctx.require_interactive(is_terminal, "ord agent review")
+            .map_err(|err| {
+                CliError::interactive_required(
+                    err.to_string(),
+                    "pass '--dry-run' to inspect reviewable changes without interactive prompts",
+                )
+            })?;
     }
 
     let pre = {
@@ -211,7 +206,13 @@ fn agent_review_with_terminal_and_input(
         let view_id = idx.current_view().cloned();
         let ops_len = idx.ops().len();
         let wc_tree = scan_current_wc_tree(&repo, &idx)?;
-        let editor = resolve_editor_for_repo(&repo);
+        let editor = resolve_interactive_editor_for_repo(
+            &repo,
+            ctx,
+            is_terminal,
+            "ord agent review",
+            "pass '-m <MESSAGE>' or '--dry-run' to avoid launching an editor",
+        );
 
         PrePromptState {
             start,
@@ -699,4 +700,68 @@ fn render_dry_run(
         }
     }
     write_stdout(ctx, &out)
+}
+
+impl clap::Args for AgentReviewArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("run")
+                .required(true)
+                .value_name("PREFIX")
+                .help("The finished agent run to review (a Run_ID hex prefix)"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::paths("exclude")
+                .long("exclude")
+                .value_name("PATH")
+                .help("Exclude these file or directory paths from review"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("save")
+                .long("save")
+                .help("Promote the accepted working-copy state into a described `SAVE` revision"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("message")
+                .short('m')
+                .long("message")
+                .value_name("TEXT")
+                .help("Save message for the promoted revision (implies `--save`)"),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("dry_run").short('n').long("dry-run").help("List reviewable files and change counts without modifying `.ord/` or the working copy"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::paths("paths")
+                .num_args(0..)
+                .value_name("PATH")
+                .help("Limit review to these file or directory paths"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for AgentReviewArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            run: pqvcs_cli_runtime::cli_args::take_req(matches, "run")?,
+            exclude: pqvcs_cli_runtime::cli_args::take_vec(matches, "exclude")?,
+            save: pqvcs_cli_runtime::cli_args::take_flag(matches, "save"),
+            message: pqvcs_cli_runtime::cli_args::take_opt(matches, "message")?,
+            dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
+            paths: pqvcs_cli_runtime::cli_args::take_vec(matches, "paths")?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+import contextlib
+import io
 import json
 import subprocess
 import tempfile
@@ -213,22 +215,25 @@ class PublishShardWeightsPrTest(unittest.TestCase):
                 return _completed(cmd, returncode=1, stderr="HTTP 403")
             raise AssertionError(f"Unexpected command during fallback: {cmd}")
 
-        action = mod.publish_shard_weights_pr(
-            manifest=".config/windows-shard-weights.json",
-            branch="chore/refresh-windows-shard-weights",
-            commit_message="chore(ci): refresh windows shard weights",
-            pr_title="chore(ci): refresh Windows shard weights (max drift 63.735s)",
-            pr_body="body",
-            repo="Ordinality-Labs/ordinality",
-            app_token="",
-            github_token="ghs_read_only",
-            drift_report="/tmp/windows-shard-weights-drift.json",
-            artifact_name="windows-shard-weights-refresh",
-            github_output=self.gh_output,
-            github_step_summary=self.gh_summary,
-            runner=runner,
-        )
+        stdout_buf = io.StringIO()
+        with contextlib.redirect_stdout(stdout_buf):
+            action = mod.publish_shard_weights_pr(
+                manifest=".config/windows-shard-weights.json",
+                branch="chore/refresh-windows-shard-weights",
+                commit_message="chore(ci): refresh windows shard weights",
+                pr_title="chore(ci): refresh Windows shard weights (max drift 63.735s)",
+                pr_body="body",
+                repo="Ordinality-Labs/ordinality",
+                app_token="",
+                github_token="ghs_read_only",
+                drift_report="/tmp/windows-shard-weights-drift.json",
+                artifact_name="windows-shard-weights-refresh",
+                github_output=self.gh_output,
+                github_step_summary=self.gh_summary,
+                runner=runner,
+            )
         self.assertEqual(action, "artifact_fallback")
+        self.assertIn("::warning title=Shard weights PR publication fallback::", stdout_buf.getvalue())
         self.assertFalse(any(cmd[:2] == ["git", "push"] for cmd in calls))
         self.assertFalse(any(cmd[:2] == ["git", "commit"] for cmd in calls))
         self.assertEqual(
@@ -461,6 +466,38 @@ class PublishShardWeightsPrTest(unittest.TestCase):
             mod.publish_shard_weights_pr = original
         self.assertEqual(rc, 0)
 
+    def test_cli_main_fail_on_fallback_returns_nonzero(self) -> None:
+        def fake_publish(**kwargs: object) -> str:
+            _ = kwargs
+            return "artifact_fallback"
+
+        original = mod.publish_shard_weights_pr
+        mod.publish_shard_weights_pr = fake_publish  # type: ignore[assignment]
+        stderr_buf = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(stderr_buf):
+                rc = mod.main(
+                    [
+                        "--manifest",
+                        ".config/windows-shard-weights.json",
+                        "--branch",
+                        "chore/refresh-windows-shard-weights",
+                        "--commit-message",
+                        "chore(ci): refresh windows shard weights",
+                        "--pr-title",
+                        "chore(ci): refresh Windows shard weights",
+                        "--pr-body",
+                        "body",
+                        "--repo",
+                        "Ordinality-Labs/ordinality",
+                        "--fail-on-fallback",
+                    ]
+                )
+        finally:
+            mod.publish_shard_weights_pr = original
+        self.assertEqual(rc, 1)
+        self.assertIn("::error title=Shard weights PR publication fallback::", stderr_buf.getvalue())
+
     def test_workflow_gates_app_token_via_env_step_output_without_secrets_in_if(self) -> None:
         workflow_path = (
             Path(__file__).resolve().parents[2]
@@ -470,25 +507,32 @@ class PublishShardWeightsPrTest(unittest.TestCase):
         )
         text = workflow_path.read_text(encoding="utf-8")
 
-        self.assertEqual(text.count("id: app_credentials"), 2)
+        self.assertEqual(text.count("id: app_credentials"), 3)
         self.assertEqual(
             text.count("HAS_APP_ID: ${{ secrets.SHARD_WEIGHTS_APP_ID != '' }}"),
-            2,
+            3,
         )
         self.assertEqual(
             text.count(
                 "HAS_APP_PRIVATE_KEY: ${{ secrets.SHARD_WEIGHTS_APP_PRIVATE_KEY != '' }}"
             ),
-            2,
+            3,
         )
         self.assertEqual(
             text.count("steps.app_credentials.outputs.has_app_credentials == 'true'"),
-            2,
+            3,
         )
+        self.assertEqual(
+            text.count("steps.publish.outputs.fallback_artifacts == 'true'"),
+            6,
+        )
+        self.assertIn("Alert and fail on Windows PR publication fallback", text)
+        self.assertIn("Alert and fail on Linux PR publication fallback", text)
+        self.assertIn("Alert and fail on macOS PR publication fallback", text)
 
         # Execute the embedded bash gate snippet for all 4 credential combinations.
         parts = text.split("id: app_credentials")
-        self.assertEqual(len(parts), 3)
+        self.assertEqual(len(parts), 4)
         for job_idx, part in enumerate(parts[1:], start=1):
             step_block = part.split("- name: Mint GitHub App token", 1)[0]
             script = step_block.split("run: |\n", 1)[1]
@@ -521,6 +565,69 @@ class PublishShardWeightsPrTest(unittest.TestCase):
                         out_file.read_text(encoding="utf-8").strip(),
                         expected,
                     )
+
+    def test_publish_supports_multiple_manifests_in_single_pr(self) -> None:
+        calls: list[list[str]] = []
+        manifests = [
+            "scripts/file-size-ratchet-baseline.json",
+            "scripts/wildcard-ratchet-baseline.json",
+            "scripts/visibility-ratchet-baseline.json",
+        ]
+
+        def runner(
+            cmd: Sequence[str],
+            env: Mapping[str, str] | None,
+        ) -> subprocess.CompletedProcess[str]:
+            _ = env
+            cmd_list = list(cmd)
+            calls.append(cmd_list)
+            if cmd_list[:3] == ["git", "diff", "--quiet"]:
+                return _completed(cmd, returncode=1)
+            if cmd_list[:2] == ["git", "ls-remote"]:
+                return _completed(cmd, stdout="")
+            if cmd_list[:3] == ["gh", "pr", "list"]:
+                return _completed(cmd, stdout="")
+            return _completed(cmd)
+
+        action = mod.publish_shard_weights_pr(
+            manifest=manifests,
+            branch="chore/compact-ratchet-baselines",
+            commit_message="chore(ci): compact ratchet baselines",
+            pr_title="chore(ci): compact ratchet baselines",
+            pr_body="Automated compaction",
+            repo="Ordinality-Labs/ordinality",
+            app_token="ghs_app_token_123",
+            github_output=self.gh_output,
+            runner=runner,
+        )
+        self.assertEqual(action, "created")
+        self.assertIn(["git", "diff", "--quiet", "--", *manifests], calls)
+        self.assertIn(["git", "add", *manifests], calls)
+        self.assertEqual(self._parse_outputs()["pr_action"], "created")
+
+    def test_compact_ratchet_baselines_workflow_contract(self) -> None:
+        workflow_path = (
+            Path(__file__).resolve().parents[2]
+            / ".github"
+            / "workflows"
+            / "compact-ratchet-baselines.yml"
+        )
+        text = workflow_path.read_text(encoding="utf-8")
+        for expected in (
+            "schedule:",
+            "workflow_dispatch:",
+            "python3 scripts/check-file-size-ratchet.py --tighten-baseline",
+            "python3 scripts/check-wildcard-reexports.py --tighten-baseline",
+            "python3 scripts/check-visibility-ratchet.py --tighten-baseline",
+            "scripts/automation/publish_shard_weights_pr.py",
+            "--manifest scripts/file-size-ratchet-baseline.json",
+            "--manifest scripts/wildcard-ratchet-baseline.json",
+            "--manifest scripts/visibility-ratchet-baseline.json",
+            "--branch chore/compact-ratchet-baselines",
+            "id: app_credentials",
+            "steps.app_credentials.outputs.has_app_credentials == 'true'",
+        ):
+            self.assertIn(expected, text)
 
 
 if __name__ == "__main__":

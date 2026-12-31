@@ -122,3 +122,79 @@ class GitFileSizeRatchetTests(unittest.TestCase):
             "baseline of 820 lines",
             self.check("--baseline", str(self.root / BASELINE), root=export, status=1),
         )
+
+    def check_pr_mode(self, *args: str, status: int = 0, root: Path | None = None) -> str:
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--root", str(root or self.root), *args],
+            cwd=self.root.parent,
+            capture_output=True,
+            text=True,
+        )
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, status, output)
+        return output
+
+    def test_pr_mode_allows_deleting_or_shrinking_allowlisted_file_without_baseline_edit(self) -> None:
+        # Shrinking below 800 lines passes without modifying the baseline.
+        self.write(self.root, PROTOTYPE, "".join(self.lines[:750]))
+        self.commit("shrink prototype below 800 without editing baseline")
+        self.check_pr_mode("--base-ref", "HEAD^1")
+        self.check_pr_mode()
+
+        # Deleting an allowlisted file passes without modifying the baseline.
+        self.git("rm", str(PROTOTYPE))
+        self.commit("delete allowlisted file without editing baseline")
+        self.check_pr_mode("--base-ref", "HEAD^1")
+        self.check_pr_mode()
+
+        # Explicit --tighten-baseline compacts the stale entry.
+        self.check_pr_mode("--tighten-baseline")
+        self.assertEqual(json.loads((self.root / BASELINE).read_text())["allowlist"], {})
+
+    def test_pr_mode_blocks_regrowth_above_base_ref_and_cap_increases(self) -> None:
+        self.write(self.root, PROTOTYPE, "".join(self.lines[:-10]))
+        self.commit("shrink prototype to 810 without editing baseline")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+        # Regrowing from 810 -> 815 fails even though recorded JSON cap is 820.
+        self.write(self.root, PROTOTYPE, "".join(self.lines[:-5]))
+        self.commit("regrow prototype to 815")
+        self.assertIn(
+            "baseline of 810 lines (+5 lines)",
+            self.check_pr_mode("--base-ref", "HEAD^1", status=1),
+        )
+        self.assertIn("baseline of 810 lines", self.check_pr_mode(status=1))
+
+        # Partially lowering the JSON cap to 815 still fails against base-ref 810.
+        self.write(self.root, BASELINE, self.baseline(815))
+        self.assertIn(
+            "baseline of 810 lines (+5 lines)",
+            self.check_pr_mode("--base-ref", "HEAD^1", status=1),
+        )
+
+        # Raising a baseline cap above base commit is rejected even if file stays <= 810.
+        self.write(self.root, PROTOTYPE, "".join(self.lines[:-10]))
+        self.write(self.root, BASELINE, self.baseline(825))
+        self.assertIn(
+            "allowlist cap increased from 820 to 825 lines",
+            self.check_pr_mode("--base-ref", "HEAD^1", status=1),
+        )
+
+        # Adding a new allowlist entry relative to base commit is rejected.
+        self.write(
+            self.root,
+            BASELINE,
+            json.dumps({"max_lines": 800, "allowlist": {PROTOTYPE.as_posix(): 820, "docs/prototypes/new.js": 850}}),
+        )
+        self.assertIn(
+            "new allowlist entry (cap 850 lines)",
+            self.check_pr_mode("--base-ref", "HEAD^1", status=1),
+        )
+
+    def test_pr_mode_shallow_checkout_falls_back_cleanly_to_recorded_caps(self) -> None:
+        shallow = self.root.parent / "shallow-pr"
+        self.git("clone", "--depth", "1", self.root.as_uri(), str(shallow))
+        self.write(shallow, PROTOTYPE, "".join(self.lines[:-5]))
+        self.check_pr_mode(root=shallow)
+        self.write(shallow, PROTOTYPE, "".join(self.lines) + "// over\n")
+        self.assertIn("baseline of 820 lines", self.check_pr_mode(root=shallow, status=1))

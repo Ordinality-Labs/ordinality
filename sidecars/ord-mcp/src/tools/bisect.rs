@@ -5,7 +5,8 @@ use serde_json::{json, Map, Value};
 use crate::protocol::ToolDefinition;
 
 use super::{
-    mutation_annotations, opt_bool, opt_str, opt_str_list, read_only_annotations, ToolArgsError,
+    mutation_annotations, open_world_mutation_annotations, opt_bool, opt_str, opt_str_list,
+    read_only_annotations, ToolArgsError,
 };
 
 /// Read-only bisect inspection tools.
@@ -120,7 +121,7 @@ pub(super) fn mutation_tools() -> Vec<ToolDefinition> {
                 },
                 "additionalProperties": false
             }),
-            annotations: mutation_annotations("Run Automated Bisect", true, false),
+            annotations: open_world_mutation_annotations("Run Automated Bisect", true, false),
         },
         ToolDefinition {
             name: "ord_bisect_reset".to_owned(),

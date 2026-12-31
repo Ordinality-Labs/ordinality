@@ -20,11 +20,11 @@
 //! This command reads; it does not verify. A tampered Operation_Log can name
 //! a signer it was not signed by, and `ord verify` is what finds that.
 
+use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-use clap::Args;
 use pqvcs_cli_git::git::mapping::{Mapping, MappingCacheReader};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{default_composite_algorithm, KeyId, Profile, SigAlgorithm};
@@ -48,7 +48,7 @@ use crate::diff_search::DiffFilter;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::ops::{IndexedOp, OpIndex};
-use crate::prefs::{LogTemplate, PrefKey};
+use crate::prefs::LogTemplate;
 use crate::repo::{LockMode, Repo};
 use crate::revset::{self, DateBound};
 use crate::term::{
@@ -62,6 +62,7 @@ mod follow;
 mod format;
 mod git_lookup;
 mod line_range;
+mod prefs;
 mod stream;
 mod template;
 
@@ -88,117 +89,59 @@ pub(crate) use crate::term::{CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
 const MAX_STAT_BLOB_BYTES: usize = 1024 * 1024;
 
 /// Arguments of `ord log`.
-#[derive(Debug, Args)]
-#[command(after_help = LOG_AFTER_HELP)]
+#[derive(Debug, Default)]
 pub struct LogArgs {
     /// Show at most this many entries.
-    #[arg(short = 'n')]
     pub count: Option<u64>,
     /// List Operations instead of Revisions.
-    #[arg(
-        long,
-        conflicts_with_all = ["ignore_all_space", "ignore_space_change", "ignore_blank_lines"]
-    )]
     pub ops: bool,
     /// Revision or revset expression to list (defaults to `@`).
-    #[arg(
-        short = 'r',
-        long = "revision",
-        value_name = "REV",
-        conflicts_with = "ops"
-    )]
     pub revision: Option<String>,
     /// Show revisions reachable from `@`, local branches, tags, and remote branches.
-    #[arg(long, conflicts_with = "ops")]
     pub all: bool,
     /// Print flat revision lines without the DAG graph.
-    #[arg(long = "no-graph", conflicts_with = "ops")]
     pub no_graph: bool,
     /// Graph connector and glyph style (`auto`, `unicode`, or `ascii`).
-    #[arg(
-        long = "graph-style",
-        value_enum,
-        default_value_t = GraphStyleArg::Auto,
-        conflicts_with_all = ["ops", "json"]
-    )]
     pub graph_style: GraphStyleArg,
     /// Output format (`text`, `dot`, `mermaid`, or `html`).
-    #[arg(
-        long = "format",
-        value_enum,
-        default_value_t = LogFormat::Text,
-        conflicts_with = "ops"
-    )]
     pub format: LogFormat,
     /// Show only revisions whose description contains TEXT.
-    #[arg(long, value_name = "TEXT", conflicts_with = "ops")]
     pub grep: Option<String>,
     /// Show only revisions that change the occurrence count of literal TEXT in a changed text file.
-    #[arg(short = 'S', value_name = "TEXT", conflicts_with = "ops")]
     pub pickaxe: Option<String>,
     /// Show only revisions with an inserted or deleted line matching REGEX in a changed text file.
-    #[arg(short = 'G', value_name = "REGEX", conflicts_with = "ops")]
     pub diff_regex: Option<String>,
     /// Show only revisions or operations whose signer (or Git author) contains TEXT.
-    #[arg(long, value_name = "TEXT")]
     pub author: Option<String>,
     /// Format each revision using TEMPLATE (overrides `log.template`).
-    #[arg(
-        short = 'T',
-        long = "template",
-        value_name = "TEMPLATE",
-        conflicts_with_all = ["ops", "json"]
-    )]
     pub template: Option<String>,
     /// With `--ops`, show only operations of this type (e.g. `rebase`, `save`, `run start`).
-    #[arg(long = "op-type", value_name = "TYPE", requires = "ops")]
     pub op_type: Option<String>,
     /// Show only entries at or after this UTC date/time or relative duration (e.g. `2026-12-01`, `7d`).
-    #[arg(long, value_name = "DATE")]
     pub since: Option<String>,
     /// Show only entries at or before this UTC date/time or relative duration.
-    #[arg(long, value_name = "DATE")]
     pub until: Option<String>,
     /// Show per-revision changed-file statistics.
-    #[arg(long, conflicts_with = "ops")]
     pub stat: bool,
     /// Show per-revision changed paths with status codes (A/M/D/C).
-    #[arg(long = "name-status", conflicts_with = "ops")]
     pub name_status: bool,
     /// Show unified diff patches for each listed revision.
-    #[arg(short = 'p', long = "patch", conflicts_with = "ops")]
     pub patch: bool,
     /// Suppress diff patch output (useful with `-L`).
-    #[arg(short = 's', long = "no-patch", conflicts_with_all = ["ops", "patch"])]
     pub no_patch: bool,
     /// Trace the evolution of a line range (`START,END:FILE`, `START,+COUNT:FILE`) or function (`:FUNC:FILE`).
-    #[arg(short = 'L', value_name = "RANGE:FILE", conflicts_with = "ops")]
     pub line_ranges: Vec<String>,
     /// Reverse output order (oldest first).
-    #[arg(long)]
     pub reverse: bool,
     /// Follow file history across renames (requires a single PATH).
-    #[arg(long, conflicts_with = "ops")]
     pub follow: bool,
     /// Detect renamed files (optional similarity percentage 0..=100, default 50).
-    #[arg(
-        short = 'M',
-        long = "find-renames",
-        value_name = "PERCENT",
-        num_args = 0..=1,
-        default_missing_value = "50",
-        value_parser = clap::value_parser!(u8).range(0..=100),
-        conflicts_with = "ops"
-    )]
     pub find_renames: Option<u8>,
     /// Cryptographically verify each revision's creator operation signature and agent delegation chain.
-    #[arg(long = "show-signature", conflicts_with = "ops")]
     pub show_signature: bool,
     /// Whitespace-ignoring diff flags.
-    #[command(flatten)]
     pub(crate) whitespace: DiffWhitespaceArgs,
     /// Show only revisions where at least one of these paths changed.
-    #[arg(value_name = "PATH", conflicts_with = "ops")]
     pub paths: Vec<PathBuf>,
 }
 
@@ -288,7 +231,6 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         return print_paged(&text, ctx);
     }
 
-    let prefs = ctx.layered_preferences(Some(repo.dir()))?;
     let (render_options, patch_mode) = if ctx.is_json() {
         (RenderOptions::ascii_plain(), PatchRenderMode::Raw)
     } else {
@@ -302,28 +244,16 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         );
         (opts, mode)
     };
-    let configured_revset = prefs
-        .configured_get(&PrefKey::LogDefaultRevset)
-        .map(|(v, _)| v.to_owned());
+    let resolved_prefs = prefs::resolve_log_prefs(args, ctx, repo.dir())?;
     let effective_revision = match args.revision.as_deref() {
         Some(rev) => Some(rev),
-        None if !args.all => configured_revset.as_deref(),
+        None if !args.all => resolved_prefs.configured_revset.as_deref(),
         None => None,
-    };
-    let revset_aliases = effective_revision.is_some().then(|| prefs.revset_aliases());
-    let template = if ctx.is_json() {
-        None
-    } else if let Some(raw) = args.template.as_deref() {
-        Some(LogTemplate::resolve_cli(raw, &prefs.template_aliases())?)
-    } else if let Some((raw, _)) = prefs.configured_get(&PrefKey::LogTemplate) {
-        Some(LogTemplate::resolve_config(raw, &prefs.template_aliases())?)
-    } else {
-        None
     };
     let query = RevisionQuery {
         limit,
         revision: effective_revision,
-        revset_aliases: revset_aliases.as_ref(),
+        revset_aliases: resolved_prefs.revset_aliases.as_ref(),
         all: args.all,
         no_graph: args.no_graph,
         format: args.format,
@@ -331,7 +261,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         grep: args.grep.as_deref(),
         diff_filter: diff_filter.as_ref(),
         author: args.author.as_deref(),
-        template: template.as_ref(),
+        template: resolved_prefs.template.as_ref(),
         since_ms,
         until_ms,
         stat: args.stat,
@@ -472,16 +402,21 @@ enum MappingReaderState {
     Unavailable,
 }
 
+type FindYouFn<'a> = Box<dyn FnOnce(&Repo) -> Option<KeyId> + 'a>;
+
 /// A repository opened for listing: the replayed Operation_Log, plus lazily
 /// loaded per-operation details (Delegation and outputs) fetched on demand.
 pub(crate) struct Listing<'a, S: ObjectStore = FsStore> {
     pub(crate) repo: &'a Repo,
     pub(crate) store: &'a S,
     pub(crate) idx: &'a OpIndex,
-    /// This computer's Device_Key, when it has one.
-    pub(crate) you: Option<KeyId>,
-    /// Merged user-global and repo-local signer labels and trust state.
-    trust: TrustStore,
+    /// Deferred loader for this computer's Device_Key, invoked at most once.
+    find_you: Cell<Option<FindYouFn<'a>>>,
+    /// This computer's Device_Key, resolved lazily on first access.
+    you: OnceCell<Option<KeyId>>,
+    /// Merged user-global and repo-local signer labels and trust state,
+    /// resolved lazily on first access.
+    trust: OnceCell<TrustStore>,
     /// Lazy per-operation cryptographic verifier used when `--show-signature` is enabled.
     sig_verifier: OpSigVerifier,
     /// Lazily loaded per-position Delegation Entry_ID and outputs.
@@ -518,7 +453,7 @@ impl<'a> Listing<'a, FsStore> {
     pub(crate) fn open(
         repo: &'a Repo,
         idx: &'a OpIndex,
-        find_you: impl FnOnce(&Repo) -> Option<KeyId>,
+        find_you: impl FnOnce(&Repo) -> Option<KeyId> + 'a,
     ) -> Result<Self, CliError> {
         Self::open_with_store(repo, repo.store(), idx, find_you)
     }
@@ -528,7 +463,7 @@ impl<'a> Listing<'a, FsStore> {
     pub(crate) fn open_with_presentation(
         repo: &'a Repo,
         idx: &'a OpIndex,
-        find_you: impl FnOnce(&Repo) -> Option<KeyId>,
+        find_you: impl FnOnce(&Repo) -> Option<KeyId> + 'a,
         presentation: Presentation,
     ) -> Result<Self, CliError> {
         Self::open_with_store_and_presentation(repo, repo.store(), idx, find_you, presentation)
@@ -541,27 +476,27 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         repo: &'a Repo,
         store: &'a S,
         idx: &'a OpIndex,
-        find_you: impl FnOnce(&Repo) -> Option<KeyId>,
+        find_you: impl FnOnce(&Repo) -> Option<KeyId> + 'a,
     ) -> Result<Self, CliError> {
         Self::open_with_store_and_presentation(repo, store, idx, find_you, Presentation::plain())
     }
 
     /// Opens a listing backed by `store` with explicit terminal presentation
-    /// settings without eagerly reading Git objects.
+    /// settings without eagerly reading Git objects, trust stores, or device keys.
     pub(crate) fn open_with_store_and_presentation(
         repo: &'a Repo,
         store: &'a S,
         idx: &'a OpIndex,
-        find_you: impl FnOnce(&Repo) -> Option<KeyId>,
+        find_you: impl FnOnce(&Repo) -> Option<KeyId> + 'a,
         presentation: Presentation,
     ) -> Result<Self, CliError> {
-        let trust = TrustStore::load_merged_or_warn(repo);
         Ok(Self {
             repo,
             store,
             idx,
-            you: find_you(repo),
-            trust,
+            find_you: Cell::new(Some(Box::new(find_you))),
+            you: OnceCell::new(),
+            trust: OnceCell::new(),
             sig_verifier: OpSigVerifier::default(),
             details: HashMap::new(),
             workloads: HashMap::new(),
@@ -608,11 +543,6 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
     /// The resolved terminal presentation settings for this listing.
     pub(crate) fn presentation(&self) -> Presentation {
         self.presentation
-    }
-
-    /// The merged `TrustStore` loaded for this listing.
-    pub(crate) fn trust(&self) -> &TrustStore {
-        &self.trust
     }
 
     /// Reference timestamp in milliseconds since Unix epoch for relative times.
@@ -738,7 +668,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             return Ok(render_export_format(&input, self));
         }
         let maps = (&branch_map, &tag_map, &conflict_by_rev, working_copy);
-        let tpl_state = query
+        let mut tpl_state = query
             .template
             .map(|t| self.prepare_template_state(t, ordered, changes, view, maps))
             .transpose()?;
@@ -760,7 +690,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                     .and_then(|s| rev_unique.get(s))
                     .copied()
                     .unwrap_or(MIN_UNIQUE_PREFIX);
-                if let Some((t, st)) = query.template.zip(tpl_state.as_ref()) {
+                if let Some((t, st)) = query.template.zip(tpl_state.as_mut()) {
                     let row = self.render_template(t, st, id, change, change_u, rev_u)?;
                     let _ = writeln!(out, "{row}");
                 } else {
@@ -834,7 +764,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 .and_then(|s| rev_unique.get(s))
                 .copied()
                 .unwrap_or(MIN_UNIQUE_PREFIX);
-            let row = match query.template.zip(tpl_state.as_ref()) {
+            let row = match query.template.zip(tpl_state.as_mut()) {
                 Some((t, st)) => self.render_template(t, st, id, change, change_u, rev_u)?,
                 None => self.revision_row_with_prefixes(
                     id,
@@ -958,13 +888,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             show_signature,
         } = decorations;
         let (time, signer, tag) = self.revision_origin(id, change);
-        let trust_and_sig = self.sig_verifier.evaluate(
-            self.repo,
-            self.idx,
-            &self.trust,
-            self.idx.creator(id),
-            show_signature,
-        );
+        let trust_and_sig = self.evaluate_trust_and_sig(self.idx.creator(id), show_signature);
         let style = self.presentation.style();
         let time_mode = self.presentation.time;
         let now_ms = self.now_ms;
@@ -1039,6 +963,16 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         Ok(row)
     }
 
+    /// The rescue / run-closed operation tag for a Revision without computing
+    /// its signer label.
+    pub(super) fn revision_tag(&self, id: &ObjectId) -> &'static str {
+        match self.idx.creator(id).map(|op| op.op_type) {
+            Some(op_type::RESCUE) => " [rescue]",
+            Some(op_type::RUN_CLOSED) => " [run closed]",
+            _ => "",
+        }
+    }
+
     /// The signer label of a Revision (without needing its `Change` object).
     fn revision_signer(&mut self, id: &ObjectId) -> String {
         match self.idx.creator(id) {
@@ -1076,8 +1010,8 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             };
         }
         let key = hex_prefix(op.signer.as_bytes(), HEX_PREFIX);
-        let is_you = self.you.as_ref() == Some(&op.signer);
-        if let Some(label) = self.trust.label(&op.signer) {
+        let is_you = self.you() == Some(&op.signer);
+        if let Some(label) = self.trust().label(&op.signer) {
             let escaped = escape(label.as_bytes());
             if is_you {
                 format!("you ({escaped}) {key}")
@@ -1147,3 +1081,5 @@ mod json_output;
 mod local_trust;
 #[cfg(test)]
 mod tests;
+
+mod cli_args;

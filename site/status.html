@@ -17,12 +17,128 @@
     </caption>
     <thead><tr><th scope="col">Capability</th><th scope="col">What you can try</th></tr></thead>
     <tbody>
-      <tr><th scope="row">Git colocation</th><td>Run <code>ord init</code> beside <code>.git</code> with <code>ord git sync</code> and <code>ord git mapping --json</code>, or pass <code>--no-git</code> for standalone use</td></tr>
-      <tr><th scope="row">Signed history</th><td>Save files on macOS, Linux, or Windows and verify signed operation history offline</td></tr>
-      <tr><th scope="row">Agent runs &amp; selective undo</th><td>Scope coding agents with <code>ord agent --scope</code> / <code>--deny-path</code> and roll back a run with <code>ord undo --run</code></td></tr>
-      <tr><th scope="row">Offline change proofs</th><td>Create and verify portable <code>.ocp</code> proof bundles offline with <code>ord proof verify</code></td></tr>
-      <tr><th scope="row">Release artifact signing</th><td>Sign and verify build artifacts with <code>pqvcs-sign</code> and the <code>actions/sign</code> workflow action</td></tr>
+      <tr>
+        <th scope="row">Git colocation</th>
+        <td>
+          <div>Run <code>ord init</code> beside <code>.git</code> with <code>ord git sync</code> and <code>ord git mapping --json</code>, or pass <code>--no-git</code> for standalone use</div>
+          <div class="capability-actions">
+            <button type="button" class="pill-control capability-probe" data-probe-cmd="git-mapping" data-probe-cli="ord git mapping --json" aria-expanded="false" aria-controls="probe-panel-git">Try probe</button>
+            <a class="inline capability-wb-link" href="/workbench/#git-bridge">Open Git Bridge <span aria-hidden="true">&#8599;</span></a>
+          </div>
+          <div class="probe-readout" id="probe-panel-git" hidden>
+            <div class="probe-head">
+              <code class="probe-cmd">$ ord git mapping --json</code>
+              <div class="probe-head-right">
+                <span class="fixture-status" data-probe-status></span>
+                <div class="fixture-format-group" role="group" aria-label="Output format for Git colocation probe">
+                  <button type="button" class="pill-control fixture-format" data-format="text" aria-pressed="true">Text</button>
+                  <button type="button" class="pill-control fixture-format" data-format="json" aria-pressed="false">JSON</button>
+                </div>
+              </div>
+            </div>
+            <pre class="fixture-pre" data-probe-text></pre>
+            <pre class="fixture-pre" data-probe-json hidden></pre>
+          </div>
+        </td>
+      </tr>
+      <tr>
+        <th scope="row">Signed history</th>
+        <td>
+          <div>Save files on macOS, Linux, or Windows and verify signed operation history offline</div>
+          <div class="capability-actions">
+            <button type="button" class="pill-control capability-probe" data-probe-cmd="who" data-probe-cli="ord who charts/Sales.tsx" aria-expanded="false" aria-controls="probe-panel-history">Try probe</button>
+            <a class="inline capability-wb-link" href="/workbench/#key-trust-blame">Open Key Trust &amp; Blame <span aria-hidden="true">&#8599;</span></a>
+          </div>
+          <div class="probe-readout" id="probe-panel-history" hidden>
+            <div class="probe-head">
+              <code class="probe-cmd">$ ord who charts/Sales.tsx</code>
+              <div class="probe-head-right">
+                <span class="fixture-status" data-probe-status></span>
+                <div class="fixture-format-group" role="group" aria-label="Output format for Signed history probe">
+                  <button type="button" class="pill-control fixture-format" data-format="text" aria-pressed="true">Text</button>
+                  <button type="button" class="pill-control fixture-format" data-format="json" aria-pressed="false">JSON</button>
+                </div>
+              </div>
+            </div>
+            <pre class="fixture-pre" data-probe-text></pre>
+            <pre class="fixture-pre" data-probe-json hidden></pre>
+          </div>
+        </td>
+      </tr>
+      <tr>
+        <th scope="row">Agent runs &amp; selective undo</th>
+        <td>
+          <div>Scope coding agents with <code>ord agent --scope &lt;glob&gt; -- &lt;cmd&gt;</code> / <code>--deny-path</code> and roll back a run with <code>ord undo --run &lt;run-id&gt; --dry-run</code></div>
+          <div class="capability-actions">
+            <button type="button" class="pill-control capability-probe" data-probe-cmd="undo" data-probe-cli="ord undo --run 8f2a --dry-run" aria-expanded="false" aria-controls="probe-panel-undo">Try probe</button>
+            <a class="inline capability-wb-link" href="/workbench/#action-log">Open Action Log <span aria-hidden="true">&#8599;</span></a>
+          </div>
+          <div class="probe-readout" id="probe-panel-undo" hidden>
+            <div class="probe-head">
+              <code class="probe-cmd">$ ord undo --run 8f2a --dry-run</code>
+              <div class="probe-head-right">
+                <span class="fixture-status" data-probe-status></span>
+                <div class="fixture-format-group" role="group" aria-label="Output format for Agent runs probe">
+                  <button type="button" class="pill-control fixture-format" data-format="text" aria-pressed="true">Text</button>
+                  <button type="button" class="pill-control fixture-format" data-format="json" aria-pressed="false">JSON</button>
+                </div>
+              </div>
+            </div>
+            <pre class="fixture-pre" data-probe-text></pre>
+            <pre class="fixture-pre" data-probe-json hidden></pre>
+          </div>
+        </td>
+      </tr>
+      <tr>
+        <th scope="row">Offline change proofs</th>
+        <td>
+          <div>Create and verify portable <code>.ocp</code> proof bundles offline with <code>ord proof verify &lt;proof.ocp&gt; --trust-anchors &lt;dir&gt;</code></div>
+          <div class="capability-actions">
+            <button type="button" class="pill-control capability-probe" data-probe-cmd="proof-verify" data-probe-cli="ord proof verify change.ocp --trust-anchors signers" aria-expanded="false" aria-controls="probe-panel-proof">Try probe</button>
+            <a class="inline capability-wb-link" href="/workbench/#offline-proofs">Open Offline Proofs <span aria-hidden="true">&#8599;</span></a>
+          </div>
+          <div class="probe-readout" id="probe-panel-proof" hidden>
+            <div class="probe-head">
+              <code class="probe-cmd">$ ord proof verify change.ocp --trust-anchors signers</code>
+              <div class="probe-head-right">
+                <span class="fixture-status" data-probe-status></span>
+                <div class="fixture-format-group" role="group" aria-label="Output format for Offline change proofs probe">
+                  <button type="button" class="pill-control fixture-format" data-format="text" aria-pressed="true">Text</button>
+                  <button type="button" class="pill-control fixture-format" data-format="json" aria-pressed="false">JSON</button>
+                </div>
+              </div>
+            </div>
+            <pre class="fixture-pre" data-probe-text></pre>
+            <pre class="fixture-pre" data-probe-json hidden></pre>
+          </div>
+        </td>
+      </tr>
+      <tr>
+        <th scope="row">Release artifact signing</th>
+        <td>
+          <div>Sign and verify build artifacts with <code>pqvcs-sign</code> and the <code>actions/sign</code> workflow action</div>
+          <div class="capability-actions">
+            <button type="button" class="pill-control capability-probe" data-probe-cmd="verify" data-probe-cli="ord verify --json" aria-expanded="false" aria-controls="probe-panel-signing">Try probe</button>
+            <a class="inline capability-wb-link" href="/workbench/#key-trust-blame">Open Key Trust &amp; Blame <span aria-hidden="true">&#8599;</span></a>
+          </div>
+          <div class="probe-readout" id="probe-panel-signing" hidden>
+            <div class="probe-head">
+              <code class="probe-cmd">$ ord verify --json</code>
+              <div class="probe-head-right">
+                <span class="fixture-status" data-probe-status></span>
+                <div class="fixture-format-group" role="group" aria-label="Output format for Release artifact signing probe">
+                  <button type="button" class="pill-control fixture-format" data-format="text" aria-pressed="true">Text</button>
+                  <button type="button" class="pill-control fixture-format" data-format="json" aria-pressed="false">JSON</button>
+                </div>
+              </div>
+            </div>
+            <pre class="fixture-pre" data-probe-text></pre>
+            <pre class="fixture-pre" data-probe-json hidden></pre>
+          </div>
+        </td>
+      </tr>
       <tr><th scope="row">Interactive TUI (<code>ord-tui</code>)</th><td>Run the standalone Ratatui terminal UI backed by <code>ord --json</code> (<a href="{{repo}}/blob/main/sidecars/ord-tui/README.md"><code>sidecars/ord-tui</code> &#8599;</a>)</td></tr>
+      <tr><th scope="row">MCP stdio server (<code>ord-mcp</code>)</th><td>Run the standalone local-first MCP JSON-RPC 2.0 server over <code>stdio</code> backed by <code>ord --json</code> (<a href="{{repo}}/blob/main/sidecars/ord-mcp/README.md"><code>sidecars/ord-mcp</code> &#8599;</a>)</td></tr>
       <tr><th scope="row">VS Code extension (<code>editors/vscode</code>)</th><td>Use the native multi-root VS Code Source Control provider and inline diffs (<a href="{{repo}}/blob/main/editors/vscode/README.md"><code>editors/vscode</code> &#8599;</a>)</td></tr>
       <tr><th scope="row">Repository docs &amp; walkthrough (<code>docs/prototypes/</code>)</th><td>Browse the <a href="{{docs}}/index.md">repository documentation &#8599;</a> or launch the <a href="{{walkthrough}}">built-in browser walkthrough &#8594;</a></td></tr>
     </tbody>
@@ -30,24 +146,42 @@
   <aside class="panel limitations" aria-labelledby="limitations-heading">
     <div class="micro kicker">Preview &amp; compliance limitations</div>
     <h2 id="limitations-heading">What this preview <em>is not.</em></h2>
+    <div class="status-profile-bar" id="status-profile-controls">
+      <div class="status-control-group">
+        <span class="micro status-group-label">Platform</span>
+        <div class="status-btn-row" role="group" aria-label="Target platform">
+          <button type="button" class="pill-control status-choice" data-status-platform="macos" aria-pressed="true">macOS</button>
+          <button type="button" class="pill-control status-choice" data-status-platform="linux" aria-pressed="false">Linux</button>
+          <button type="button" class="pill-control status-choice" data-status-platform="windows" aria-pressed="false">Windows</button>
+        </div>
+      </div>
+      <div class="status-control-group">
+        <span class="micro status-group-label">Signature profile</span>
+        <div class="status-btn-row" role="group" aria-label="Signature profile">
+          <button type="button" class="pill-control status-choice" data-status-profile="composite" aria-pressed="true">Composite ML-DSA-87 + P-384</button>
+          <button type="button" class="pill-control status-choice" data-status-profile="strict" aria-pressed="false">Strict ML-DSA-87</button>
+        </div>
+      </div>
+    </div>
+    <p class="readiness-note" id="status-readiness-summary" role="status" aria-live="polite">macOS + Composite ML-DSA-87 + P-384: Clear Gatekeeper quarantine for ad-hoc signed archives; device keys remain software-only and formats are unfrozen drafts.</p>
     <dl>
-      <div>
+      <div data-caveat-id="preview">
         <dt>Early developer preview (0.1.0)</dt>
         <dd>Default <code>ord</code> is local-first software with zero hosted network calls and no background daemon. Prebuilt <code>v0.1.0-preview.N</code> archives (including ad-hoc signed / unsigned macOS binaries, not Apple Developer notarized) and GHCR evaluation containers are for evaluation only&mdash;not a numbered stable release or compatibility promise.</dd>
       </div>
-      <div>
+      <div data-caveat-id="draft-formats">
         <dt>Unfrozen draft file formats</dt>
         <dd>File formats are drafts and are not frozen; any byte layout may still change before a 1.0 release. See the <a href="{{docs}}/format-spec/README.md">draft format specification</a>.</dd>
       </div>
-      <div>
+      <div data-caveat-id="macos-signing">
         <dt>macOS binary signing</dt>
         <dd>Prebuilt macOS archives (Apple Silicon <code>aarch64-apple-darwin</code> and Intel <code>x86_64-apple-darwin</code>) are ad-hoc signed / unsigned and not Apple Developer notarized, so Gatekeeper may require clearing quarantine attributes or allowing execution in Privacy &amp; Security.</dd>
       </div>
-      <div>
+      <div data-caveat-id="software-keys">
         <dt>Software-only device keys</dt>
         <dd>Device keys are software keys protected by OS filesystem permissions and disk encryption, not hardware-backed keys.</dd>
       </div>
-      <div>
+      <div data-caveat-id="compliance">
         <dt>No CNSA 2.0 or FIPS compliance</dt>
         <dd>Neither the default composite signature profile (ML-DSA-87 + ECDSA P-384) nor the strict ML-DSA-87 profile is represented as CNSA 2.0 compliant, and no FIPS-validated build or cryptographic certification is offered.</dd>
       </div>

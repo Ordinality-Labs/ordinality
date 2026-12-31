@@ -1,0 +1,468 @@
+//! Persistent idempotency, customer subscription, issued license artifact,
+//! Pilot rate-limiting, and signed portal session token store.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use aws_lc_rs::{constant_time, hmac};
+use serde_json::{json, Value};
+
+use crate::appliance::write_file_atomic;
+
+use super::{BillingError, CustomerSubscriptionRecord, IssuedLicenseRecord};
+
+#[derive(Debug, Default)]
+struct BillingState {
+    /// Stripe webhook `event.id` -> issued `license_id` for idempotent retries.
+    processed_events: BTreeMap<String, String>,
+    /// `tenant_id_hex` -> customer/subscription binding.
+    customers: BTreeMap<String, CustomerSubscriptionRecord>,
+    /// `license_id` -> signed `license.txt` artifact.
+    licenses: BTreeMap<String, IssuedLicenseRecord>,
+    /// Normalized work email -> last Pilot issuance timestamp (ms).
+    pilot_by_email_ms: BTreeMap<String, u64>,
+    /// `tenant_id_hex` -> last Pilot issuance timestamp (ms).
+    pilot_by_tenant_ms: BTreeMap<String, u64>,
+    /// Monotonic counter for deterministic unique license IDs.
+    next_seq: u64,
+}
+
+/// Thread-safe store for billing state with optional atomic JSON persistence.
+pub struct BillingStore {
+    state_file: Option<PathBuf>,
+    inner: Mutex<BillingState>,
+}
+
+impl BillingStore {
+    /// Opens an in-memory or file-backed billing store.
+    pub fn open(state_file: Option<PathBuf>) -> Result<Self, BillingError> {
+        let state = match &state_file {
+            Some(path) if path.is_file() => load_state_file(path)?,
+            _ => BillingState::default(),
+        };
+        Ok(Self {
+            state_file,
+            inner: Mutex::new(state),
+        })
+    }
+
+    pub(super) fn lookup_processed_event(&self, event_id: &str) -> Option<String> {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.processed_events.get(event_id).cloned()
+    }
+
+    pub(super) fn check_pilot_rate_limit(
+        &self,
+        email: &str,
+        tenant_id_hex: &str,
+        now_ms: u64,
+        cooldown_ms: u64,
+    ) -> Result<(), BillingError> {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(prev) = guard.pilot_by_email_ms.get(email)
+            && now_ms.saturating_sub(*prev) < cooldown_ms
+        {
+            return Err(BillingError::RateLimited(
+                "a 30-day Pilot license was already issued for this work email recently".to_owned(),
+            ));
+        }
+        if let Some(prev) = guard.pilot_by_tenant_ms.get(tenant_id_hex)
+            && now_ms.saturating_sub(*prev) < cooldown_ms
+        {
+            return Err(BillingError::RateLimited(
+                "a 30-day Pilot license was already issued for this tenant ID recently".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn next_license_id(&self, prefix: &str) -> String {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.next_seq = guard.next_seq.saturating_add(1);
+        format!("lic_{prefix}_{:06}", guard.next_seq)
+    }
+
+    pub(super) fn record_pilot_issuance(
+        &self,
+        record: IssuedLicenseRecord,
+        now_ms: u64,
+    ) -> Result<(), BillingError> {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .pilot_by_email_ms
+            .insert(record.billing_email.clone(), now_ms);
+        guard
+            .pilot_by_tenant_ms
+            .insert(record.tenant_id_hex.clone(), now_ms);
+        let customer = CustomerSubscriptionRecord {
+            tenant_id_hex: record.tenant_id_hex.clone(),
+            billing_email: record.billing_email.clone(),
+            stripe_customer_id: guard
+                .customers
+                .get(&record.tenant_id_hex)
+                .and_then(|c| c.stripe_customer_id.clone()),
+            stripe_subscription_id: guard
+                .customers
+                .get(&record.tenant_id_hex)
+                .and_then(|c| c.stripe_subscription_id.clone()),
+            tier: record.tier.clone(),
+            max_seats: record.max_seats,
+            max_repos: record.max_repos,
+            latest_license_id: record.license_id.clone(),
+        };
+        guard
+            .customers
+            .insert(record.tenant_id_hex.clone(), customer);
+        guard.licenses.insert(record.license_id.clone(), record);
+        self.persist_locked(&guard)
+    }
+
+    pub(super) fn record_stripe_issuance(
+        &self,
+        event_id: String,
+        record: IssuedLicenseRecord,
+        stripe_customer_id: Option<String>,
+        stripe_subscription_id: Option<String>,
+    ) -> Result<(), BillingError> {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let prev = guard.customers.get(&record.tenant_id_hex).cloned();
+        let customer = CustomerSubscriptionRecord {
+            tenant_id_hex: record.tenant_id_hex.clone(),
+            billing_email: if record.billing_email.is_empty() {
+                prev.as_ref()
+                    .map(|p| p.billing_email.clone())
+                    .unwrap_or_default()
+            } else {
+                record.billing_email.clone()
+            },
+            stripe_customer_id: stripe_customer_id
+                .or_else(|| prev.as_ref().and_then(|p| p.stripe_customer_id.clone())),
+            stripe_subscription_id: stripe_subscription_id
+                .or_else(|| prev.as_ref().and_then(|p| p.stripe_subscription_id.clone())),
+            tier: record.tier.clone(),
+            max_seats: record.max_seats,
+            max_repos: record.max_repos,
+            latest_license_id: record.license_id.clone(),
+        };
+        guard
+            .processed_events
+            .insert(event_id, record.license_id.clone());
+        guard
+            .customers
+            .insert(record.tenant_id_hex.clone(), customer);
+        guard.licenses.insert(record.license_id.clone(), record);
+        self.persist_locked(&guard)
+    }
+
+    pub(super) fn find_customer_by_tenant(
+        &self,
+        tenant_id_hex: &str,
+    ) -> Option<CustomerSubscriptionRecord> {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.customers.get(tenant_id_hex).cloned()
+    }
+
+    pub(super) fn find_customer_by_subscription(
+        &self,
+        subscription_id: &str,
+    ) -> Option<CustomerSubscriptionRecord> {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .customers
+            .values()
+            .find(|c| c.stripe_subscription_id.as_deref() == Some(subscription_id))
+            .cloned()
+    }
+
+    pub(super) fn find_customer_by_stripe_id(
+        &self,
+        customer_id: &str,
+    ) -> Option<CustomerSubscriptionRecord> {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .customers
+            .values()
+            .find(|c| c.stripe_customer_id.as_deref() == Some(customer_id))
+            .cloned()
+    }
+
+    pub(super) fn list_licenses_for_tenant(&self, tenant_id_hex: &str) -> Vec<IssuedLicenseRecord> {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut items: Vec<_> = guard
+            .licenses
+            .values()
+            .filter(|rec| rec.tenant_id_hex == tenant_id_hex)
+            .cloned()
+            .collect();
+        items.sort_by(|a, b| {
+            b.issued_at_ms
+                .cmp(&a.issued_at_ms)
+                .then(b.license_id.cmp(&a.license_id))
+        });
+        items
+    }
+
+    pub(super) fn get_license_for_tenant(
+        &self,
+        tenant_id_hex: &str,
+        license_id: &str,
+    ) -> Option<IssuedLicenseRecord> {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .licenses
+            .get(license_id)
+            .filter(|rec| rec.tenant_id_hex == tenant_id_hex)
+            .cloned()
+    }
+
+    fn persist_locked(&self, state: &BillingState) -> Result<(), BillingError> {
+        let Some(path) = &self.state_file else {
+            return Ok(());
+        };
+        let payload = serialize_state(state);
+        let bytes = serde_json::to_vec_pretty(&payload)
+            .map_err(|err| BillingError::Upstream(format!("encode billing state: {err}")))?;
+        write_file_atomic(path, &bytes, true)
+            .map_err(|err| BillingError::Upstream(format!("persist billing state: {err}")))
+    }
+}
+
+/// Signs a stateless HMAC-SHA256 portal bearer token bound to `(email, tenant, exp_secs)`.
+pub(super) fn sign_portal_token(
+    secret: &str,
+    email: &str,
+    tenant_id_hex: &str,
+    exp_secs: u64,
+) -> String {
+    let payload = format!("{email}|{tenant_id_hex}|{exp_secs}");
+    let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
+    let sig = hmac::sign(&key, payload.as_bytes());
+    format!(
+        "{}.{}",
+        hex::encode(payload.as_bytes()),
+        hex::encode(sig.as_ref())
+    )
+}
+
+/// Verifies a portal bearer token and returns `(email, tenant_id_hex)`.
+pub(super) fn verify_portal_token(
+    secret: &str,
+    token: &str,
+    now_secs: u64,
+) -> Result<(String, String), BillingError> {
+    let trimmed = token
+        .trim()
+        .strip_prefix("Bearer ")
+        .or_else(|| token.trim().strip_prefix("bearer "))
+        .unwrap_or(token.trim())
+        .trim();
+    let Some((payload_hex, sig_hex)) = trimmed.split_once('.') else {
+        return Err(BillingError::Unauthorized(
+            "malformed portal session token".to_owned(),
+        ));
+    };
+    let payload_bytes = hex::decode(payload_hex)
+        .map_err(|_| BillingError::Unauthorized("invalid portal token payload".to_owned()))?;
+    let sig_bytes = hex::decode(sig_hex)
+        .map_err(|_| BillingError::Unauthorized("invalid portal token signature".to_owned()))?;
+    let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
+    let expected = hmac::sign(&key, &payload_bytes);
+    if constant_time::verify_slices_are_equal(&sig_bytes, expected.as_ref()).is_err() {
+        return Err(BillingError::Unauthorized(
+            "portal session token signature invalid".to_owned(),
+        ));
+    }
+    let payload_str = String::from_utf8(payload_bytes)
+        .map_err(|_| BillingError::Unauthorized("portal token payload not UTF-8".to_owned()))?;
+    let mut parts = payload_str.split('|');
+    let email = parts.next().unwrap_or_default().to_owned();
+    let tenant = parts.next().unwrap_or_default().to_owned();
+    let exp_secs: u64 = parts
+        .next()
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| BillingError::Unauthorized("portal token missing expiry".to_owned()))?;
+    if now_secs > exp_secs {
+        return Err(BillingError::Unauthorized(
+            "portal session token has expired".to_owned(),
+        ));
+    }
+    Ok((email, tenant))
+}
+
+fn serialize_state(state: &BillingState) -> Value {
+    let customers: Vec<Value> = state
+        .customers
+        .values()
+        .map(|c| {
+            json!({
+                "tenant_id_hex": c.tenant_id_hex,
+                "billing_email": c.billing_email,
+                "stripe_customer_id": c.stripe_customer_id,
+                "stripe_subscription_id": c.stripe_subscription_id,
+                "tier": c.tier,
+                "max_seats": c.max_seats,
+                "max_repos": c.max_repos,
+                "latest_license_id": c.latest_license_id,
+            })
+        })
+        .collect();
+    let licenses: Vec<Value> = state
+        .licenses
+        .values()
+        .map(|l| {
+            json!({
+                "license_id": l.license_id,
+                "tenant_id_hex": l.tenant_id_hex,
+                "billing_email": l.billing_email,
+                "tier": l.tier,
+                "max_seats": l.max_seats,
+                "max_repos": l.max_repos,
+                "issued_at_ms": l.issued_at_ms,
+                "expires_at_ms": l.expires_at_ms,
+                "source_event": l.source_event,
+                "license_text": l.license_text,
+            })
+        })
+        .collect();
+    json!({
+        "schema": "pqvcs/billing-state/v1",
+        "next_seq": state.next_seq,
+        "processed_events": state.processed_events,
+        "pilot_by_email_ms": state.pilot_by_email_ms,
+        "pilot_by_tenant_ms": state.pilot_by_tenant_ms,
+        "customers": customers,
+        "licenses": licenses,
+    })
+}
+
+fn load_state_file(path: &Path) -> Result<BillingState, BillingError> {
+    let bytes = fs::read(path)
+        .map_err(|err| BillingError::Upstream(format!("read billing state: {err}")))?;
+    let val: Value = serde_json::from_slice(&bytes)
+        .map_err(|err| BillingError::Upstream(format!("parse billing state: {err}")))?;
+    let mut state = BillingState {
+        next_seq: val.get("next_seq").and_then(Value::as_u64).unwrap_or(0),
+        ..BillingState::default()
+    };
+    if let Some(obj) = val.get("processed_events").and_then(Value::as_object) {
+        for (k, v) in obj {
+            if let Some(s) = v.as_str() {
+                state.processed_events.insert(k.clone(), s.to_owned());
+            }
+        }
+    }
+    if let Some(obj) = val.get("pilot_by_email_ms").and_then(Value::as_object) {
+        for (k, v) in obj {
+            if let Some(n) = v.as_u64() {
+                state.pilot_by_email_ms.insert(k.clone(), n);
+            }
+        }
+    }
+    if let Some(obj) = val.get("pilot_by_tenant_ms").and_then(Value::as_object) {
+        for (k, v) in obj {
+            if let Some(n) = v.as_u64() {
+                state.pilot_by_tenant_ms.insert(k.clone(), n);
+            }
+        }
+    }
+    if let Some(arr) = val.get("customers").and_then(Value::as_array) {
+        for item in arr {
+            if let (Some(tenant), Some(email), Some(tier), Some(latest)) = (
+                item.get("tenant_id_hex").and_then(Value::as_str),
+                item.get("billing_email").and_then(Value::as_str),
+                item.get("tier").and_then(Value::as_str),
+                item.get("latest_license_id").and_then(Value::as_str),
+            ) {
+                state.customers.insert(
+                    tenant.to_owned(),
+                    CustomerSubscriptionRecord {
+                        tenant_id_hex: tenant.to_owned(),
+                        billing_email: email.to_owned(),
+                        stripe_customer_id: item
+                            .get("stripe_customer_id")
+                            .and_then(Value::as_str)
+                            .map(ToOwned::to_owned),
+                        stripe_subscription_id: item
+                            .get("stripe_subscription_id")
+                            .and_then(Value::as_str)
+                            .map(ToOwned::to_owned),
+                        tier: tier.to_owned(),
+                        max_seats: item.get("max_seats").and_then(Value::as_u64).unwrap_or(1),
+                        max_repos: item.get("max_repos").and_then(Value::as_u64).unwrap_or(1),
+                        latest_license_id: latest.to_owned(),
+                    },
+                );
+            }
+        }
+    }
+    if let Some(arr) = val.get("licenses").and_then(Value::as_array) {
+        for item in arr {
+            if let (Some(id), Some(tenant), Some(email), Some(tier), Some(text)) = (
+                item.get("license_id").and_then(Value::as_str),
+                item.get("tenant_id_hex").and_then(Value::as_str),
+                item.get("billing_email").and_then(Value::as_str),
+                item.get("tier").and_then(Value::as_str),
+                item.get("license_text").and_then(Value::as_str),
+            ) {
+                state.licenses.insert(
+                    id.to_owned(),
+                    IssuedLicenseRecord {
+                        license_id: id.to_owned(),
+                        tenant_id_hex: tenant.to_owned(),
+                        billing_email: email.to_owned(),
+                        tier: tier.to_owned(),
+                        max_seats: item.get("max_seats").and_then(Value::as_u64).unwrap_or(1),
+                        max_repos: item.get("max_repos").and_then(Value::as_u64).unwrap_or(1),
+                        issued_at_ms: item
+                            .get("issued_at_ms")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0),
+                        expires_at_ms: item
+                            .get("expires_at_ms")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0),
+                        source_event: item
+                            .get("source_event")
+                            .and_then(Value::as_str)
+                            .unwrap_or("unknown")
+                            .to_owned(),
+                        license_text: text.to_owned(),
+                    },
+                );
+            }
+        }
+    }
+    Ok(state)
+}

@@ -253,15 +253,17 @@ impl BridgeContextGitExt for BridgeContext {
 
     fn set_mapping(&mut self, idx: &OpIndex, mapping: Mapping) {
         let state = state_mut(self);
-        let syncs = idx.git_syncs();
-        state.mapping = Some((syncs.len(), syncs.last().cloned(), mapping));
+        state.mapping = Some((idx.git_sync_count(), idx.last_git_sync().cloned(), mapping));
         state.sync_point = None;
     }
 
     fn set_sync_point(&mut self, idx: &OpIndex, sync_point: GitSyncRecord) {
         let state = state_mut(self);
-        let syncs = idx.git_syncs();
-        state.sync_point = Some((syncs.len(), syncs.last().cloned(), sync_point));
+        state.sync_point = Some((
+            idx.git_sync_count(),
+            idx.last_git_sync().cloned(),
+            sync_point,
+        ));
     }
 
     fn sync_point(&self, idx: &OpIndex) -> Option<&GitSyncRecord> {
@@ -269,14 +271,13 @@ impl BridgeContextGitExt for BridgeContext {
             return mapping.sync_point();
         }
         let (count, last, sync_point) = state_ref(self)?.sync_point.as_ref()?;
-        let syncs = idx.git_syncs();
-        (*count == syncs.len() && last.as_ref() == syncs.last()).then_some(sync_point)
+        (*count == idx.git_sync_count() && last.as_ref() == idx.last_git_sync())
+            .then_some(sync_point)
     }
 
     fn mapping(&self, idx: &OpIndex) -> Option<&Mapping> {
         let (count, last, mapping) = state_ref(self)?.mapping.as_ref()?;
-        let syncs = idx.git_syncs();
-        (*count == syncs.len() && last.as_ref() == syncs.last()).then_some(mapping)
+        (*count == idx.git_sync_count() && last.as_ref() == idx.last_git_sync()).then_some(mapping)
     }
 
     fn take_mapping(&mut self, idx: &OpIndex) -> Option<Mapping> {

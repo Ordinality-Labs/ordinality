@@ -8,7 +8,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
 
-use clap::Args;
 use pqvcs_cli_core::head::{self, LocalHead};
 use pqvcs_cli_engine::commands::integrate::{
     dedup_preserving_order, load_change, load_change_cached, load_current_view,
@@ -55,28 +54,21 @@ use crate::ops::record;
 use crate::repo::LockMode;
 
 /// Arguments of `ord pr sync`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct PrSyncArgs {
     /// Override the trunk / base branch (defaults to remote trunk or `main`).
-    #[arg(long, value_name = "BRANCH")]
     pub base: Option<String>,
     /// Skip pushing rebased branches to the Git remote.
-    #[arg(long)]
     pub no_push: bool,
     /// Print planned sync actions without fetching, mutating branches, pushing, or editing PRs.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Disable automatic replay of cached conflict resolutions from `.ord/resolution-cache/`.
-    #[arg(long = "no-reuse-resolutions")]
     pub no_reuse_resolutions: bool,
     /// Attach or refresh offline-verified Markdown provenance summaries on open pull/merge requests.
-    #[arg(long)]
     pub refresh_provenance: bool,
     /// Evaluate only the repository-local trust store when refreshing provenance.
-    #[arg(long)]
     pub local_trust_only: bool,
     /// Shared forge overrides.
-    #[command(flatten)]
     pub overrides: ForgeOverrideArgs,
 }
 
@@ -292,7 +284,7 @@ pub(super) fn sync(
             &mut provenance_renderer,
         )?;
         if base_changed || refresh.updated_body.is_some() {
-            if !adapter.capabilities().edit {
+            if !adapter.capabilities(&target).edit {
                 warnings.push(format!(
                     "skipped updating {} #{number} ({}): pr edit is not supported by the {} adapter",
                     target.kind.short_label(), item.head_ref, target.kind.as_str()
@@ -837,3 +829,5 @@ pub(super) fn plan_branch_replay(
     }
     Ok(Some(to_replay))
 }
+
+mod cli_args;

@@ -158,7 +158,7 @@ fn resolve_with_metadata_using_aliases(
     expr: &str,
     aliases: &mut alias_source::AliasSource<'_>,
 ) -> Result<ResolvedRevision, CliError> {
-    let remotes = current_remote_branches(repo, store, idx)?;
+    let mut remotes = alias_source::RemoteBranchSource::lazy(repo, store, idx);
     let mut seen = BTreeSet::new();
     let mut cache = HashMap::new();
     alias_source::resolve_with_aliases_cached(
@@ -167,7 +167,7 @@ fn resolve_with_metadata_using_aliases(
         repo.workspace_name().as_bytes(),
         idx,
         view,
-        &remotes,
+        &mut remotes,
         expr,
         aliases,
         &mut seen,
@@ -192,35 +192,35 @@ use suggest::unknown_revision_with_suggestion;
 fn resolve_exact_base(
     workspace_name: &[u8],
     view: Option<&View>,
-    remotes: &BTreeMap<Vec<u8>, ObjectId>,
+    remotes: &mut alias_source::RemoteBranchSource<'_>,
     name: &str,
-) -> Option<ObjectId> {
+) -> Result<Option<ObjectId>, CliError> {
     if let Some(remote_name) = name
         .strip_prefix("remote:")
         .or_else(|| name.strip_prefix("refs/remotes/"))
     {
-        return remotes.get(remote_name.as_bytes()).cloned();
+        return Ok(remotes.get_or_load()?.get(remote_name.as_bytes()).cloned());
     }
     if let Some(view) = view {
         if name == "@" {
-            return view.workspace(workspace_name).cloned();
+            return Ok(view.workspace(workspace_name).cloned());
         }
         if let Some(tag_name) = name.strip_prefix("tag:") {
-            return view.tag(tag_name.as_bytes()).cloned();
+            return Ok(view.tag(tag_name.as_bytes()).cloned());
         }
         if let Some(rev) = view
             .branch(name.as_bytes())
             .or_else(|| view.tag(name.as_bytes()))
         {
-            return Some(rev.clone());
+            return Ok(Some(rev.clone()));
         }
         if let Some(ws_name) = name.strip_suffix('@')
             && !ws_name.is_empty()
         {
-            return view.workspace(ws_name.as_bytes()).cloned();
+            return Ok(view.workspace(ws_name.as_bytes()).cloned());
         }
     }
-    remotes.get(name.as_bytes()).cloned()
+    Ok(remotes.get_or_load()?.get(name.as_bytes()).cloned())
 }
 
 /// Strips a trailing `~N` offset with `N >= 1` (ASCII digits only).
@@ -487,7 +487,9 @@ pub use ancestors::{
 };
 mod date;
 pub use date::{parse_date_spec, DateBound, DateSpec};
+pub use parity::resolve_immutable_heads_with_cached;
 mod stream;
+mod stream_planner;
 pub use stream::{
     make_topo_key, plan_log_stream, LazyRevsetStream, LogStreamPlan, StreamStep, TopoKey,
 };
@@ -612,37 +614,32 @@ pub fn resolve_set_with_cached(
     ctx: &mut impl RevsetContext,
     cache: &mut HashMap<ObjectId, Change>,
 ) -> Result<HashSet<ObjectId>, CliError> {
-    let remotes = current_remote_branches(repo, store, idx)?;
+    let mut remotes = alias_source::RemoteBranchSource::lazy(repo, store, idx);
     let aliases = if alias_source::can_resolve_set_without_aliases(
         expr,
         repo.workspace_name().as_bytes(),
         view,
-        &remotes,
-    ) {
+        &mut remotes,
+    )? {
         BTreeMap::new()
     } else {
         LayeredPreferences::load(Some(repo.dir()))?.revset_aliases()
     };
     let mut seen = BTreeSet::new();
-    let ast = parse_revset_with_aliases(expr, view, &remotes, &aliases, &mut seen, 0)?;
+    let ast = parse_revset_with_aliases(expr, view, &mut remotes, &aliases, &mut seen, 0)?;
     let revset_prefs = RevsetPrefs::load_if_needed(repo.dir(), &ast)?;
-    let mut eval = Evaluator {
+    let mut eval = Evaluator::new(
+        repo,
         store,
-        hash: repo.config().hash,
-        folding: repo.config().name_folding(),
-        workspace_name: repo.workspace_name().as_bytes(),
         idx,
         view,
-        remotes: &remotes,
+        &mut remotes,
         ctx,
-        aliases: &aliases,
+        &aliases,
         revset_prefs,
-        config_depth: 0,
-        all_cache: None,
-        changes: cache,
-        children_cache: None,
-        now_ms: SystemClock.now(),
-    };
+        cache,
+        SystemClock.now(),
+    );
     eval.eval(&ast)
 }
 
@@ -659,19 +656,29 @@ pub fn resolve_log_set(
 ) -> Result<HashSet<ObjectId>, CliError> {
     let store = repo.store();
     let view = current_view_from(store, idx)?;
-    let remotes = current_remote_branches(repo, store, idx)?;
+    let mut remotes = alias_source::RemoteBranchSource::lazy(repo, store, idx);
     let aliases = if alias_source::can_resolve_set_without_aliases(
         expr,
         repo.workspace_name().as_bytes(),
         view.as_ref(),
-        &remotes,
-    ) {
+        &mut remotes,
+    )? {
         BTreeMap::new()
     } else {
         LayeredPreferences::load(Some(repo.dir()))?.revset_aliases()
     };
     let mut cache = HashMap::new();
-    resolve_log_set_cached(repo, store, idx, expr, &aliases, ctx, &mut cache)
+    resolve_log_set_cached_with_remotes(
+        repo,
+        store,
+        idx,
+        view.as_ref(),
+        &mut remotes,
+        expr,
+        &aliases,
+        ctx,
+        &mut cache,
+    )
 }
 
 /// Evaluates a revset expression for `ord log -r`, populating `cache` with
@@ -686,31 +693,51 @@ pub fn resolve_log_set_cached(
     cache: &mut HashMap<ObjectId, Change>,
 ) -> Result<HashSet<ObjectId>, CliError> {
     let view = current_view_from(store, idx)?;
-    let remotes = current_remote_branches(repo, store, idx)?;
+    let mut remotes = alias_source::RemoteBranchSource::lazy(repo, store, idx);
+    resolve_log_set_cached_with_remotes(
+        repo,
+        store,
+        idx,
+        view.as_ref(),
+        &mut remotes,
+        expr,
+        aliases,
+        ctx,
+        cache,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_log_set_cached_with_remotes(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    idx: &OpIndex,
+    view: Option<&View>,
+    remotes: &mut alias_source::RemoteBranchSource<'_>,
+    expr: &str,
+    aliases: &BTreeMap<String, String>,
+    ctx: &mut impl RevsetContext,
+    cache: &mut HashMap<ObjectId, Change>,
+) -> Result<HashSet<ObjectId>, CliError> {
     let mut seen = BTreeSet::new();
-    let ast = parse_revset_with_aliases(expr, view.as_ref(), &remotes, aliases, &mut seen, 0)?;
+    let ast = parse_revset_with_aliases(expr, view, remotes, aliases, &mut seen, 0)?;
     let effective = match ast {
         RevsetExpr::Symbol(sym) => RevsetExpr::Ancestors(Box::new(RevsetExpr::Symbol(sym))),
         other => other,
     };
     let revset_prefs = RevsetPrefs::load_if_needed(repo.dir(), &effective)?;
-    let mut eval = Evaluator {
+    let mut eval = Evaluator::new(
+        repo,
         store,
-        hash: repo.config().hash,
-        folding: repo.config().name_folding(),
-        workspace_name: repo.workspace_name().as_bytes(),
         idx,
-        view: view.as_ref(),
-        remotes: &remotes,
+        view,
+        remotes,
         ctx,
         aliases,
         revset_prefs,
-        config_depth: 0,
-        all_cache: None,
-        changes: cache,
-        children_cache: None,
-        now_ms: SystemClock.now(),
-    };
+        cache,
+        SystemClock.now(),
+    );
     eval.eval(&effective)
 }
 
@@ -763,7 +790,7 @@ enum RevsetExpr {
 fn parse_revset_with_aliases(
     input: &str,
     view: Option<&View>,
-    remotes: &BTreeMap<Vec<u8>, ObjectId>,
+    remotes: &mut alias_source::RemoteBranchSource<'_>,
     aliases: &BTreeMap<String, String>,
     seen: &mut BTreeSet<String>,
     depth: usize,
@@ -781,7 +808,7 @@ fn parse_revset_with_aliases(
     // Exact branch or remote ref name (or offset on one) takes priority over
     // operator ambiguity and revset aliases so names containing `-`, `~`,
     // `/`, `:` resolve cleanly.
-    if is_exact_ref_or_offset(view, remotes, trimmed) {
+    if alias_source::is_exact_ref_or_offset(view, remotes, trimmed)? {
         return Ok(RevsetExpr::Symbol(trimmed.to_owned()));
     }
     let mut parser = Parser {
@@ -809,63 +836,20 @@ fn parse_revset_with_aliases(
     Ok(expr)
 }
 
-/// Whether `word` is an exact branch or remote-tracking ref name (or followed
-/// by `-` / `~N` / `^` / `^N` parent offsets).
-fn is_exact_ref_or_offset(
-    view: Option<&View>,
-    remotes: &BTreeMap<Vec<u8>, ObjectId>,
-    word: &str,
-) -> bool {
-    let mut remaining = word;
-    loop {
-        let is_branch = view.is_some_and(|v| v.branch(remaining.as_bytes()).is_some());
-        let is_remote = remotes.contains_key(remaining.as_bytes())
-            || remaining
-                .strip_prefix("remote:")
-                .or_else(|| remaining.strip_prefix("refs/remotes/"))
-                .is_some_and(|r| remotes.contains_key(r.as_bytes()));
-        if is_branch || is_remote {
-            return true;
-        }
-        if let Some(prefix) = remaining.strip_suffix('-') {
-            if prefix.is_empty() {
-                return false;
-            }
-            remaining = prefix;
-            continue;
-        }
-        if let Some((prefix, _)) = strip_tilde_offset(remaining) {
-            if prefix.is_empty() {
-                return false;
-            }
-            remaining = prefix;
-            continue;
-        }
-        if let Some((prefix, _)) = strip_caret_offset(remaining) {
-            if prefix.is_empty() {
-                return false;
-            }
-            remaining = prefix;
-            continue;
-        }
-        return false;
-    }
-}
-
 /// A parsed string argument paired with its `[start, end)` byte span in the source.
 type SpannedString = (String, usize, usize);
 
-struct Parser<'a> {
+struct Parser<'a, 'r, 'b> {
     source: &'a str,
     offset: usize,
     view: Option<&'a View>,
-    remotes: &'a BTreeMap<Vec<u8>, ObjectId>,
+    remotes: &'r mut alias_source::RemoteBranchSource<'b>,
     aliases: &'a BTreeMap<String, String>,
     seen: &'a mut BTreeSet<String>,
     depth: usize,
 }
 
-impl<'a> Parser<'a> {
+impl<'a> Parser<'a, '_, '_> {
     fn rest(&self) -> &'a str {
         self.source.get(self.offset..).unwrap_or("")
     }
@@ -1084,7 +1068,7 @@ impl<'a> Parser<'a> {
             .source
             .get(word_start..word_start.saturating_add(full_len))
             && full_word.contains("::")
-            && is_exact_ref_or_offset(self.view, self.remotes, full_word)
+            && alias_source::is_exact_ref_or_offset(self.view, self.remotes, full_word)?
         {
             self.offset = word_start.saturating_add(full_len);
             return Ok(RevsetExpr::Symbol(full_word.to_owned()));
@@ -1110,13 +1094,13 @@ impl<'a> Parser<'a> {
         }
 
         // Exact branch or remote ref name (or + parent offset) wins before splitting on `~`.
-        if is_exact_ref_or_offset(self.view, self.remotes, word) {
+        if alias_source::is_exact_ref_or_offset(self.view, self.remotes, word)? {
             self.offset = word_end;
             return Ok(RevsetExpr::Symbol(word.to_owned()));
         }
 
         // Expand exact revset alias (when not shadowed by a branch, tag, or remote ref).
-        if resolve_exact_base(View::DEFAULT_WORKSPACE, self.view, self.remotes, word).is_none()
+        if resolve_exact_base(View::DEFAULT_WORKSPACE, self.view, self.remotes, word)?.is_none()
             && let Some(target) = self.aliases.get(word)
         {
             if !self.seen.insert(word.to_owned()) {
@@ -1439,14 +1423,15 @@ fn find_diff_tilde(word: &str) -> Option<usize> {
     None
 }
 
-struct Evaluator<'a, C: RevsetContext> {
+struct Evaluator<'a, 'r, 'b, C: RevsetContext> {
+    repo: &'a Repo,
     store: &'a dyn ObjectStore,
     hash: HashAlgorithm,
     folding: crate::wc::portable::NameFolding,
     workspace_name: &'a [u8],
     idx: &'a OpIndex,
     view: Option<&'a View>,
-    remotes: &'a BTreeMap<Vec<u8>, ObjectId>,
+    remotes: &'r mut alias_source::RemoteBranchSource<'b>,
     ctx: &'a mut C,
     aliases: &'a BTreeMap<String, String>,
     revset_prefs: RevsetPrefs,
@@ -1454,16 +1439,17 @@ struct Evaluator<'a, C: RevsetContext> {
     all_cache: Option<HashSet<ObjectId>>,
     changes: &'a mut HashMap<ObjectId, Change>,
     children_cache: Option<HashMap<ObjectId, Vec<ObjectId>>>,
+    commit_graph: Option<pqvcs_cli_core::commit_graph::CommitGraphCache>,
     now_ms: u64,
 }
 
-impl<C: RevsetContext> Evaluator<'_, C> {
+impl<C: RevsetContext> Evaluator<'_, '_, '_, C> {
     fn all(&mut self) -> Result<HashSet<ObjectId>, CliError> {
         if let Some(cached) = &self.all_cache {
             return Ok(cached.clone());
         }
-        let set =
-            all_reachable_with_remotes_cached(self.store, self.view, self.remotes, self.changes)?;
+        let remotes = self.remotes.get_or_load()?;
+        let set = all_reachable_with_remotes_cached(self.store, self.view, remotes, self.changes)?;
         self.all_cache = Some(set.clone());
         Ok(set)
     }
@@ -1797,21 +1783,7 @@ impl<C: RevsetContext> Evaluator<'_, C> {
                 Ok(matched)
             }
             RevsetExpr::Range { from, to } => {
-                let upper = match to {
-                    Some(sub) => {
-                        let roots = self.eval(sub)?;
-                        ancestors_of_cached(self.store, roots, self.changes)?
-                    }
-                    None => self.all()?,
-                };
-                let lower = match from {
-                    Some(sub) => {
-                        let roots = self.eval(sub)?;
-                        ancestors_of_cached(self.store, roots, self.changes)?
-                    }
-                    None => HashSet::new(),
-                };
-                Ok(upper.into_iter().filter(|id| !lower.contains(id)).collect())
+                parity::eval_range(self, from.as_deref(), to.as_deref())
             }
             RevsetExpr::DagRange { from, to } => {
                 parity::eval_dag_range(self, from.as_deref(), to.as_deref())
@@ -1856,3 +1828,5 @@ impl<C: RevsetContext> Evaluator<'_, C> {
 mod ancestors_tests;
 #[cfg(test)]
 mod backend_tests;
+#[cfg(test)]
+mod stream_tests;

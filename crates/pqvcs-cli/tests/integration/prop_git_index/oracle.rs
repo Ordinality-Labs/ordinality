@@ -5,8 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
-use pqvcs_cli::git::objects::parse_tree;
+use pqvcs_cli::git::index::dirc::{self, DircEntry, StatFields};
 use pqvcs_cli::git::objects::zlib::read_loose_zlib;
+use pqvcs_cli::git::objects::{parse_tree, LooseWriter};
 use pqvcs_cli_test_support::git::git_ok;
 use pqvcs_cli_test_support::OrdHarness;
 use pqvcs_kernel::git::{git_index_checksum, parse_commit_body, GitObjectType, ObjectFormat};
@@ -376,4 +377,81 @@ fn read_head_and_tree_git(ord: &OrdHarness) -> (String, String, TreeEntries) {
 
 pub(super) fn head_and_tree_entries(ord: &OrdHarness) -> (String, String, TreeEntries) {
     read_head_and_tree_in_process(ord).unwrap_or_else(|| read_head_and_tree_git(ord))
+}
+
+fn stat_fields_for_metadata(meta: &fs::Metadata) -> StatFields {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        StatFields {
+            ctime_sec: u32::try_from(meta.ctime()).unwrap_or(0),
+            ctime_nsec: u32::try_from(meta.ctime_nsec()).unwrap_or(0),
+            mtime_sec: u32::try_from(meta.mtime()).unwrap_or(0),
+            mtime_nsec: u32::try_from(meta.mtime_nsec()).unwrap_or(0),
+            dev: meta.dev() as u32,
+            ino: meta.ino() as u32,
+            uid: meta.uid(),
+            gid: meta.gid(),
+            file_size: meta.size() as u32,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        meta.modified()
+            .ok()
+            .and_then(|mtime| dirc::stat_fields_from_mtime(mtime, meta.len()))
+            .unwrap_or_default()
+    }
+}
+
+/// Stages regular-file upserts and path removals into `.git/objects` and
+/// `.git/index` in process while preserving all existing `skip_worktree` flags.
+pub(super) fn stage_index_edits_in_process(
+    ord: &OrdHarness,
+    upserts: &[(&str, &[u8])],
+    removals: &[&str],
+) {
+    let mut state = read_index_state(ord).expect("read existing index before staging");
+    let work = ord.work();
+    let git_dir = work.join(".git");
+    let writer = LooseWriter::new(git_dir.join("objects"), ObjectFormat::Sha1);
+
+    for &(path, bytes) in upserts {
+        let id = writer
+            .write(GitObjectType::Blob, bytes)
+            .expect("write staged loose blob");
+        let oid: [u8; 20] = id.bytes().try_into().expect("sha1 blob oid");
+        state.entries.insert(path.to_owned(), (0o100644, oid));
+        state.skip_worktree.remove(path);
+    }
+    writer.flush().expect("flush staged loose blobs");
+
+    for &path in removals {
+        state.entries.remove(path);
+        state.skip_worktree.remove(path);
+    }
+
+    let mut dirc_entries = Vec::with_capacity(state.entries.len());
+    for (path, (mode, oid)) in state.entries {
+        let skip_worktree = state.skip_worktree.contains(&path);
+        let stat = if skip_worktree {
+            StatFields::default()
+        } else {
+            fs::symlink_metadata(work.join(&path))
+                .ok()
+                .map(|meta| stat_fields_for_metadata(&meta))
+                .unwrap_or_default()
+        };
+        dirc_entries.push(DircEntry {
+            stat,
+            mode,
+            oid: oid.to_vec(),
+            skip_worktree,
+            path: path.into_bytes(),
+        });
+    }
+
+    let index_bytes =
+        dirc::serialize_dirc(ObjectFormat::Sha1, &dirc_entries).expect("serialize staged index");
+    fs::write(git_dir.join("index"), index_bytes).expect("write staged .git/index");
 }

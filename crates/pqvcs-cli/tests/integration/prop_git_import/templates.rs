@@ -1,10 +1,15 @@
+use std::collections::HashMap;
+
 use pqvcs_cli::commands::save::SaveArgs;
 use pqvcs_cli_test_support::fixture::copy_dir_linking_objects;
 use pqvcs_cli_test_support::git::{
-    git_ok, init_git, rebase_config_cache_paths, GitProbe, RepoTemplate,
+    git_ok, init_git, read_loose_objects_in_process, rebase_config_cache_paths, GitProbe,
+    RepoTemplate,
 };
 
 use super::{head_hex, write_worktree, BASE_CONTENT};
+
+pub(super) type LooseObjectMap = HashMap<String, (String, Vec<u8>)>;
 
 pub(super) struct ShardTemplates {
     pub(super) raw: RepoTemplate,
@@ -12,6 +17,9 @@ pub(super) struct ShardTemplates {
     pub(super) exported: RepoTemplate,
     pub(super) base_tip: String,
     pub(super) exported_tip: String,
+    pub(super) raw_objects: LooseObjectMap,
+    pub(super) imported_objects: LooseObjectMap,
+    pub(super) exported_objects: LooseObjectMap,
 }
 
 fn encode_string(value: &String) -> Vec<u8> {
@@ -62,6 +70,8 @@ impl ShardTemplates {
                         include: Vec::new(),
                         allow_empty: true,
                         amend: false,
+                        fixup: None,
+                        squash: None,
                         no_rebase: false,
                         no_verify: false,
                         verbose: false,
@@ -76,12 +86,22 @@ impl ShardTemplates {
             decode_string,
         );
 
+        let raw_objects = read_loose_objects_in_process(&raw.work().join(".git"))
+            .expect("prop-git-import-raw template has only loose Git objects");
+        let imported_objects = read_loose_objects_in_process(&imported.work().join(".git"))
+            .expect("prop-git-import-imported template has only loose Git objects");
+        let exported_objects = read_loose_objects_in_process(&exported.work().join(".git"))
+            .expect("prop-git-import-exported template has only loose Git objects");
+
         Self {
             raw,
             imported,
             exported,
             base_tip,
             exported_tip,
+            raw_objects,
+            imported_objects,
+            exported_objects,
         }
     }
 }

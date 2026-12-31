@@ -14,7 +14,7 @@ use pqvcs_cli_test_support::git_in_process::{
     init_default_in_process, save_message_in_process, write_loose_branch,
 };
 use pqvcs_cli_test_support::m9_support::{digest_diff, tree_digest};
-use pqvcs_cli_test_support::{shared_keys, OrdHarness};
+use pqvcs_cli_test_support::OrdHarness;
 
 fn stdout(out: &Output) -> String {
     String::from_utf8(out.stdout.clone()).unwrap()
@@ -45,16 +45,19 @@ static FOUR_BRANCHES_REPO: OnceLock<(RepoTemplate, String)> = OnceLock::new();
 /// `b.txt`. Returns the harness and the commit's Git id.
 fn base_repo(name: &str) -> (OrdHarness, String) {
     let (template, base) = BASE_REPO.get_or_init(|| {
-        let mut base = String::new();
-        let template = RepoTemplate::sharing_keys("m9-pairs-template", shared_keys(), |ord| {
-            init_git(ord, "false");
-            init_default_in_process(ord);
-            fs::write(ord.work().join("a.txt"), lines(&[])).unwrap();
-            fs::write(ord.work().join("b.txt"), b"b\n").unwrap();
-            save_message_in_process(ord, "base", false);
-            base = git_text(ord, &["rev-parse", "HEAD"]);
-        });
-        (template, base)
+        RepoTemplate::cached_with_metadata(
+            "cli-rehearse-pairs-base",
+            |ord| {
+                init_git(ord, "false");
+                init_default_in_process(ord);
+                fs::write(ord.work().join("a.txt"), lines(&[])).unwrap();
+                fs::write(ord.work().join("b.txt"), b"b\n").unwrap();
+                save_message_in_process(ord, "base", false);
+                git_text(ord, &["rev-parse", "HEAD"])
+            },
+            |base| base.as_bytes().to_vec(),
+            |bytes| String::from_utf8(bytes.to_vec()).unwrap(),
+        )
     });
     (template.instantiate(name), base.clone())
 }
@@ -62,17 +65,21 @@ fn base_repo(name: &str) -> (OrdHarness, String) {
 /// A colocated repository pre-populated with `four_branches` (`f1`..`f4`).
 fn four_branches_repo(name: &str) -> (OrdHarness, String) {
     let (template, base) = FOUR_BRANCHES_REPO.get_or_init(|| {
-        let mut base = String::new();
-        let template = RepoTemplate::sharing_keys("m9-pairs-four-template", shared_keys(), |ord| {
-            init_git(ord, "false");
-            init_default_in_process(ord);
-            fs::write(ord.work().join("a.txt"), lines(&[])).unwrap();
-            fs::write(ord.work().join("b.txt"), b"b\n").unwrap();
-            save_message_in_process(ord, "base", false);
-            base = git_text(ord, &["rev-parse", "HEAD"]);
-            four_branches(ord, &base);
-        });
-        (template, base)
+        RepoTemplate::cached_with_metadata(
+            "cli-rehearse-pairs-four",
+            |ord| {
+                init_git(ord, "false");
+                init_default_in_process(ord);
+                fs::write(ord.work().join("a.txt"), lines(&[])).unwrap();
+                fs::write(ord.work().join("b.txt"), b"b\n").unwrap();
+                save_message_in_process(ord, "base", false);
+                let base = git_text(ord, &["rev-parse", "HEAD"]);
+                four_branches(ord, &base);
+                base
+            },
+            |base| base.as_bytes().to_vec(),
+            |bytes| String::from_utf8(bytes.to_vec()).unwrap(),
+        )
     });
     (template.instantiate(name), base.clone())
 }
