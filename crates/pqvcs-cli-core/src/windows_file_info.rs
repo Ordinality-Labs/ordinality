@@ -14,7 +14,7 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 
-use windows_sys::Win32::Foundation::FILETIME;
+use windows_sys::Win32::Foundation::{ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, FILETIME};
 use windows_sys::Win32::Storage::FileSystem::{
     FileAttributeTagInfo, FileBasicInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
     GetFileType, SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DEVICE,
@@ -161,8 +161,9 @@ fn open_entry_no_follow(path: &Path) -> io::Result<File> {
 /// Queries the `(volume_serial, file_index)` identity of an open disk handle
 /// via `GetFileType` and `GetFileInformationByHandle`.
 ///
-/// Returns `Ok(None)` when the handle is not `FILE_TYPE_DISK` or reports a zero
-/// `volume_serial` or `file_index`.
+/// Returns `Ok(None)` when the handle is not `FILE_TYPE_DISK`, reports a zero
+/// `volume_serial` or `file_index`, or resides on a filesystem that does not
+/// support `GetFileInformationByHandle`.
 fn query_entry_id(file: &File) -> io::Result<Option<(u32, u64)>> {
     let handle = file.as_raw_handle();
     // SAFETY: `handle` is borrowed from a live `std::fs::File` for the
@@ -177,7 +178,16 @@ fn query_entry_id(file: &File) -> io::Result<Option<(u32, u64)>> {
     // points to writable storage for `BY_HANDLE_FILE_INFORMATION`.
     let ok = unsafe { GetFileInformationByHandle(handle, info.as_mut_ptr()) };
     if ok == 0 {
-        return Err(io::Error::last_os_error());
+        let err = io::Error::last_os_error();
+        if err.kind() == io::ErrorKind::Unsupported
+            || matches!(
+                err.raw_os_error().and_then(|code| u32::try_from(code).ok()),
+                Some(ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED)
+            )
+        {
+            return Ok(None);
+        }
+        return Err(err);
     }
     // SAFETY: `GetFileInformationByHandle` returned non-zero and initialized
     // `info`.
@@ -200,8 +210,9 @@ fn query_entry_id(file: &File) -> io::Result<Option<(u32, u64)>> {
 /// reuse a file index between the two queries.
 ///
 /// Returns `Ok(false)` when either path is `NotFound`, either handle is not
-/// `FILE_TYPE_DISK`, or either entry reports a zero `volume_serial` or
-/// `file_index`.
+/// `FILE_TYPE_DISK`, either entry reports a zero `volume_serial` or
+/// `file_index`, or the filesystem does not support
+/// `GetFileInformationByHandle`.
 pub fn same_entry_no_follow(a: &Path, b: &Path) -> io::Result<bool> {
     let (file_a, file_b) = match (open_entry_no_follow(a), open_entry_no_follow(b)) {
         (Ok(a), Ok(b)) => (a, b),

@@ -14,7 +14,7 @@ use serde::Serialize;
 use ord_tui::app::App;
 use ord_tui::cli::Args;
 use ord_tui::client::OrdClient;
-use ord_tui::terminal::{install_panic_hook, TerminalGuard};
+use ord_tui::terminal::{install_panic_hook, write_osc52, TerminalGuard};
 use ord_tui::ui;
 
 const VERSION_SCHEMA: &str = "ordinality.tui.v1";
@@ -45,8 +45,10 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
 
+    let config_result = ord_tui::config::load_config(args.config.as_deref());
     let client = OrdClient::new(ord_bin, args.repo, args.lock_timeout);
     let mut app = App::new(client, args.proof);
+    app.apply_config(config_result);
     app.set_mouse_capture_enabled(enable_mouse);
 
     const POLL_TICK: Duration = Duration::from_millis(50);
@@ -78,6 +80,21 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
                     needs_redraw = true;
                 }
                 _ => {}
+            }
+            if let Some(text) = app.take_pending_clipboard()
+                && let Err(err) = write_osc52(&text)
+            {
+                app.record_error(
+                    app.active_tab,
+                    format!("failed to copy to clipboard via OSC 52: {err}"),
+                    None,
+                );
+                app.banner = Some(ord_tui::app::Banner {
+                    is_error: true,
+                    message: format!("failed to copy to clipboard via OSC 52: {err}"),
+                    hint: None,
+                });
+                needs_redraw = true;
             }
             if let Err(err) = guard.set_mouse_capture(app.mouse_capture_enabled()) {
                 app.set_mouse_capture_enabled(guard.mouse_captured());
