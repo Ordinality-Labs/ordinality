@@ -5,7 +5,13 @@ use std::path::Path;
 
 use pqvcs_cli::ops::open_index_read_only;
 use pqvcs_cli::repo::{LockMode, Repo};
-use pqvcs_cli_test_support::{set_case_insensitive, stderr, stdout, OrdHarness};
+use pqvcs_cli::wc::state::WcState;
+use pqvcs_cli_core::wc::tree::{tree_stats_from_sorted_leaf_paths, TreeStatsIndex};
+use pqvcs_cli_test_support::git::{git_ok, init_git_on_branch, ok_ord_in_process};
+use pqvcs_cli_test_support::{
+    current_view, inspect, load as get, set_case_insensitive, stderr, stdout, OrdHarness,
+};
+use pqvcs_kernel::history::Change;
 use pqvcs_kernel::record::op_type;
 
 fn init_no_git(name: &str) -> OrdHarness {
@@ -346,4 +352,169 @@ fn untrack_and_track_work_with_parallel_scanner_over_256_files() {
     let listed = stdout(&list);
     assert!(!listed.lines().any(|l| l == ".env"));
     assert!(listed.lines().any(|l| l == "big.bin"));
+}
+
+#[test]
+fn untrack_in_sparse_colocated_repo_preserves_unsynced_state_and_detects_later_deletion() {
+    let ord = OrdHarness::shared("file-untrack-sparse-colocated");
+    init_git_on_branch(&ord, "main");
+
+    fs::create_dir_all(ord.work().join("in")).unwrap();
+    fs::create_dir_all(ord.work().join("sparse_dir")).unwrap();
+    fs::write(ord.work().join("in/keep.txt"), "keep\n").unwrap();
+    fs::write(ord.work().join("sparse_dir/secret.txt"), "secret\n").unwrap();
+    fs::write(ord.work().join("ignored.log"), "log\n").unwrap();
+    fs::write(ord.work().join(".gitignore"), "*.log\n").unwrap();
+    git_ok(
+        &ord,
+        &[
+            "add",
+            "-f",
+            "in/keep.txt",
+            "sparse_dir/secret.txt",
+            "ignored.log",
+            ".gitignore",
+        ],
+    );
+    git_ok(&ord, &["commit", "-m", "initial"]);
+
+    git_ok(&ord, &["sparse-checkout", "set", "--cone", "in"]);
+    assert!(
+        !ord.work().join("sparse_dir/secret.txt").exists(),
+        "sparse-checkout should omit sparse_dir/secret.txt from disk"
+    );
+
+    ok_ord_in_process(&ord, &["init"]);
+    ok_ord_in_process(&ord, &["status"]);
+
+    {
+        let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
+        let wc_before = WcState::load(&repo).unwrap();
+        assert_eq!(
+            wc_before.base_tree, None,
+            "sparse-excluded working copy should leave WcState.base_tree unbound"
+        );
+    }
+
+    let untrack = ord.run_in_process(["file", "untrack", "ignored.log"]);
+    assert_eq!(untrack.status.code(), Some(0), "{}", stderr(&untrack));
+    assert!(ord.work().join("ignored.log").exists());
+
+    {
+        let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
+        let wc_after = WcState::load(&repo).unwrap();
+        assert_eq!(
+            wc_after.base_tree, None,
+            "untrack must not bind base_tree when WcState was not synchronized"
+        );
+        assert_eq!(wc_after.summary_flags, 0);
+        assert_eq!(wc_after.base_tree_stats, None);
+    }
+
+    git_ok(&ord, &["sparse-checkout", "disable"]);
+    assert!(
+        ord.work().join("sparse_dir/secret.txt").exists(),
+        "disabling sparse-checkout should materialize sparse_dir/secret.txt"
+    );
+
+    fs::remove_file(ord.work().join("sparse_dir/secret.txt")).unwrap();
+
+    let status = ord.run_in_process(["status", "--json"]);
+    assert_eq!(status.status.code(), Some(0), "{}", stderr(&status));
+    let status_out = stdout(&status);
+    assert!(
+        status_out.contains("{\"path\":\"sparse_dir/secret.txt\",\"kind\":\"deleted\"}"),
+        "expected status to detect deletion of sparse_dir/secret.txt:\n{status_out}"
+    );
+}
+
+#[test]
+fn untrack_refreshes_wc_state_stats_summary_flags_and_tree_stats_cache() {
+    let ord = init_no_git("file-untrack-refresh-metadata");
+    let long_ignored = "very_long_ignored_secret_filename.env";
+    fs::write(ord.work().join("keep.txt"), "hello\n").unwrap();
+    fs::write(ord.work().join(long_ignored), "SECRET=1\n").unwrap();
+
+    let save = ord.run_in_process(["save", "-m", "initial"]);
+    assert_eq!(save.status.code(), Some(0), "{}", stderr(&save));
+
+    fs::write(ord.work().join(".gitignore"), "*.env\n").unwrap();
+    let st_before = ord.run_in_process(["status"]);
+    assert_eq!(st_before.status.code(), Some(0), "{}", stderr(&st_before));
+
+    let expected_before_stats = tree_stats_from_sorted_leaf_paths([
+        b".gitignore".as_slice(),
+        b"keep.txt".as_slice(),
+        long_ignored.as_bytes(),
+    ])
+    .unwrap();
+    let expected_after_stats =
+        tree_stats_from_sorted_leaf_paths([b".gitignore".as_slice(), b"keep.txt".as_slice()])
+            .unwrap();
+
+    let (wc_before_flags, wc_before_stats) = {
+        let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
+        let wc = WcState::load(&repo).unwrap();
+        assert!(wc.base_tree.is_some());
+        assert_eq!(wc.base_tree_stats, Some(expected_before_stats));
+        (wc.summary_flags, wc.base_tree_stats)
+    };
+
+    let untrack = ord.run_in_process(["file", "untrack", long_ignored]);
+    assert_eq!(untrack.status.code(), Some(0), "{}", stderr(&untrack));
+    assert!(ord.work().join(long_ignored).exists());
+
+    let post_untrack_tree = inspect(&ord, |repo, idx| {
+        let view = current_view(repo, idx);
+        let change: Change = get(repo, &view.working_copy);
+        change.tree
+    });
+
+    {
+        let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
+        let wc_after = WcState::load(&repo).unwrap();
+        assert_eq!(wc_after.base_tree.as_ref(), Some(&post_untrack_tree));
+        assert_eq!(wc_after.base_tree_stats, Some(expected_after_stats));
+        assert_ne!(wc_after.base_tree_stats, wc_before_stats);
+        assert_eq!(
+            wc_after.summary_flags,
+            wc_after.summary_flags_from_records(false)
+        );
+        assert_ne!(
+            wc_after.summary_flags, wc_before_flags,
+            "summary_flags max-path-length should shrink after untracking a longer filename"
+        );
+    }
+
+    // Subsequent edit + status must propagate the smaller post-untrack tree stats
+    // rather than stale pre-untrack counts into WcState and .ord/tree-stats.cache.
+    fs::write(ord.work().join("keep.txt"), "updated\n").unwrap();
+    let st_after = ord.run_in_process(["status"]);
+    assert_eq!(st_after.status.code(), Some(0), "{}", stderr(&st_after));
+
+    let post_edit_tree = inspect(&ord, |repo, idx| {
+        let view = current_view(repo, idx);
+        let change: Change = get(repo, &view.working_copy);
+        change.tree
+    });
+    assert_ne!(post_edit_tree, post_untrack_tree);
+
+    {
+        let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
+        let wc_edit = WcState::load(&repo).unwrap();
+        assert_eq!(wc_edit.base_tree.as_ref(), Some(&post_edit_tree));
+        assert_eq!(wc_edit.base_tree_stats, Some(expected_after_stats));
+    }
+
+    let mut index = TreeStatsIndex::load_from(&ord.work().join(".ord/tree-stats.cache"), 65_536);
+    assert_eq!(
+        index.get(&post_untrack_tree),
+        Some(expected_after_stats),
+        "post-untrack tree stats in .ord/tree-stats.cache should reflect 2-file tree"
+    );
+    assert_eq!(
+        index.get(&post_edit_tree),
+        Some(expected_after_stats),
+        "post-edit tree stats in .ord/tree-stats.cache should reflect 2-file tree"
+    );
 }
