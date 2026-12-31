@@ -149,11 +149,6 @@ pub struct ToolCallResult {
 }
 
 impl ToolCallResult {
-    /// Wraps a successful `ordinality.cli.v1` envelope as MCP tool output without `structuredContent`.
-    pub fn from_success(success: &OrdSuccess) -> Self {
-        Self::from_success_with_structured(success, false)
-    }
-
     /// Wraps a successful `ordinality.cli.v1` envelope as MCP tool output, optionally
     /// populating `structuredContent` for MCP `2025-06-18` clients.
     pub fn from_success_with_structured(success: &OrdSuccess, include_structured: bool) -> Self {
@@ -171,12 +166,6 @@ impl ToolCallResult {
             structured_content,
             is_error: Some(false),
         }
-    }
-
-    /// Wraps a [`ClientError`] as a structured MCP tool error (`isError: true`)
-    /// preserving `error.kind`, `error.message`, and `error.hint` without `structuredContent`.
-    pub fn from_client_error(err: &ClientError) -> Self {
-        Self::from_client_error_with_structured(err, false)
     }
 
     /// Wraps a [`ClientError`] as a structured MCP tool error (`isError: true`),
