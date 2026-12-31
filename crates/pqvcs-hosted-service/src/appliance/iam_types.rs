@@ -236,53 +236,7 @@ impl ScimUserRecord {
         }
         false
     }
-}
 
-/// Pre-indexed identity lookup sets built in O(U) from `state.scim_users`
-/// to match [`ScimUserRecord::matches_identity`] in O(1) per credential.
-pub(super) struct ScimUserIdentityIndex<'a> {
-    exact_ids: HashSet<&'a str>,
-    ascii_lower_identities: HashSet<String>,
-}
-
-impl<'a> ScimUserIdentityIndex<'a> {
-    pub(super) fn from_records(records: &'a [ScimUserRecord]) -> Self {
-        let cap = records.len().saturating_mul(2);
-        let mut exact_ids = HashSet::with_capacity(cap);
-        let mut ascii_lower_identities = HashSet::with_capacity(cap);
-        for rec in records {
-            exact_ids.insert(rec.id.as_str());
-            if let Some(ext) = rec.external_id.as_deref() {
-                exact_ids.insert(ext);
-            }
-            ascii_lower_identities.insert(rec.user_name.to_ascii_lowercase());
-            if let Some(em) = rec.email.as_deref() {
-                ascii_lower_identities.insert(em.to_ascii_lowercase());
-            }
-        }
-        Self {
-            exact_ids,
-            ascii_lower_identities,
-        }
-    }
-
-    #[must_use]
-    pub(super) fn matches_identity(&self, subject: &str, email: Option<&str>) -> bool {
-        if self.exact_ids.contains(subject)
-            || self
-                .ascii_lower_identities
-                .contains(&subject.to_ascii_lowercase())
-        {
-            return true;
-        }
-        email.is_some_and(|em| {
-            self.ascii_lower_identities
-                .contains(&em.to_ascii_lowercase())
-        })
-    }
-}
-
-impl ScimUserRecord {
     /// Serializes this SCIM user record to JSON.
     #[must_use]
     pub fn to_json(&self) -> Value {
@@ -326,6 +280,60 @@ impl ScimUserRecord {
                 .and_then(Value::as_u64)
                 .unwrap_or(0),
         })
+    }
+}
+
+/// Hash-indexed view of SCIM user identifiers for O(1) amortized identity matching.
+#[derive(Debug, Default)]
+pub(super) struct ScimUserIdentityIndex<'a> {
+    exact_ids: HashSet<&'a str>,
+    lower_identities: HashSet<String>,
+}
+
+impl<'a> ScimUserIdentityIndex<'a> {
+    /// Builds an identity index in a single pass over `records`.
+    #[must_use]
+    pub(super) fn from_records(records: &'a [ScimUserRecord]) -> Self {
+        Self::from_users(records)
+    }
+
+    /// Builds an identity index in a single pass over `users`.
+    #[must_use]
+    pub(super) fn from_users(users: impl IntoIterator<Item = &'a ScimUserRecord>) -> Self {
+        let iter = users.into_iter();
+        let (lower_bound, _) = iter.size_hint();
+        let cap = lower_bound.saturating_mul(2);
+        let mut exact_ids = HashSet::with_capacity(cap);
+        let mut lower_identities = HashSet::with_capacity(cap);
+        for user in iter {
+            exact_ids.insert(user.id.as_str());
+            if let Some(ext) = user.external_id.as_deref() {
+                exact_ids.insert(ext);
+            }
+            lower_identities.insert(user.user_name.to_ascii_lowercase());
+            if let Some(em) = user.email.as_deref() {
+                lower_identities.insert(em.to_ascii_lowercase());
+            }
+        }
+        Self {
+            exact_ids,
+            lower_identities,
+        }
+    }
+
+    /// Returns `true` when any indexed SCIM user matches `subject` or `email`
+    /// under the same rules as [`ScimUserRecord::matches_identity`].
+    #[must_use]
+    pub(super) fn matches_identity(&self, subject: &str, email: Option<&str>) -> bool {
+        if self.exact_ids.contains(subject) {
+            return true;
+        }
+        if self.lower_identities.is_empty() {
+            return false;
+        }
+        self.lower_identities
+            .contains(&subject.to_ascii_lowercase())
+            || email.is_some_and(|em| self.lower_identities.contains(&em.to_ascii_lowercase()))
     }
 }
 

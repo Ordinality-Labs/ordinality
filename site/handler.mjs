@@ -1,4 +1,4 @@
-// build.mjs passes the deduplicated gzip blobs and route metadata into createHandler(data).
+// build.mjs passes { archive, text, blobs, binary } into createHandler(data).
 export const redirects = {
   '/Home.html': '/workbench/#working-copy',
   '/HowItWorks.html': '/how-it-works/',
@@ -7,6 +7,64 @@ export const redirects = {
   '/workbench/HowItWorks.html': '/how-it-works/',
   '/workbench/TryIt.html': '/try/'
 };
+
+let cachedArchiveKey = null;
+let cachedArchiveBytes = null;
+let cachedArchivePromise = null;
+const cachedBinaryAssets = new Map();
+
+function decodeBase64(payload) {
+  const raw = atob(payload);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) {
+    bytes[i] = raw.charCodeAt(i);
+  }
+  return bytes;
+}
+
+async function getTextArchive(archive) {
+  if (cachedArchiveKey === archive && cachedArchiveBytes !== null) {
+    return cachedArchiveBytes;
+  }
+  if (cachedArchiveKey === archive && cachedArchivePromise !== null) {
+    return cachedArchivePromise;
+  }
+  cachedArchiveKey = archive;
+  cachedArchiveBytes = null;
+  if (!archive) {
+    cachedArchiveBytes = new Uint8Array(0);
+    cachedArchivePromise = null;
+    return cachedArchiveBytes;
+  }
+  const promise = (async () => {
+    const stream = new Response(decodeBase64(archive)).body.pipeThrough(new DecompressionStream('gzip'));
+    const decoded = new Uint8Array(await new Response(stream).arrayBuffer());
+    if (cachedArchiveKey === archive) {
+      cachedArchiveBytes = decoded;
+      cachedArchivePromise = null;
+    }
+    return decoded;
+  })();
+  cachedArchivePromise = promise;
+  try {
+    return await promise;
+  } catch (err) {
+    if (cachedArchivePromise === promise) {
+      cachedArchivePromise = null;
+    }
+    throw err;
+  }
+}
+
+function getBinaryAsset(key, payload) {
+  let cached = cachedBinaryAssets.get(key);
+  if (cached && cached.payload === payload) {
+    return cached.bytes;
+  }
+  const bytes = decodeBase64(payload);
+  cachedBinaryAssets.set(key, { payload, bytes });
+  return bytes;
+}
 
 function withSearch(target, search) {
   if (!search) return target;
@@ -30,62 +88,10 @@ function matchesIfNoneMatch(headerValue, etag) {
   return false;
 }
 
-function acceptsGzip(header) {
-  if (!header) return false;
-  for (const part of header.split(',')) {
-    const [encoding, ...params] = part.trim().toLowerCase().split(';');
-    if (encoding.trim() !== 'gzip') continue;
-    const qParam = params.map(p => p.trim()).find(p => p.startsWith('q='));
-    if (!qParam) return true;
-    const q = Number.parseFloat(qParam.slice(2));
-    return !Number.isNaN(q) && q > 0;
-  }
-  return false;
-}
-
-function decodeBase64(b64) {
-  const binary = atob(b64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return bytes;
-}
-
 export function createHandler(data) {
-  const { blobs, routes } = data;
-  const gzipCache = new Map();
-  const decodedCache = new Map();
-  const pendingDecodes = new Map();
-
-  function getGzipBytes(hash) {
-    let bytes = gzipCache.get(hash);
-    if (!bytes) {
-      bytes = decodeBase64(blobs[hash][0]);
-      gzipCache.set(hash, bytes);
-    }
-    return bytes;
-  }
-
-  async function decodeBlob(hash) {
-    const cached = decodedCache.get(hash);
-    if (cached) return cached;
-    let pending = pendingDecodes.get(hash);
-    if (!pending) {
-      pending = (async () => {
-        const compressed = getGzipBytes(hash);
-        const stream = new Response(compressed).body.pipeThrough(new DecompressionStream('gzip'));
-        const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
-        decodedCache.set(hash, bytes);
-        return bytes;
-      })().finally(() => {
-        pendingDecodes.delete(hash);
-      });
-      pendingDecodes.set(hash, pending);
-    }
-    return pending;
-  }
-
+  const textRoutes = data.text ?? {};
+  const binaryBlobs = data.blobs ?? {};
+  const binaryRoutes = data.binary ?? {};
   return {
     async fetch(request) {
       const { protocol, hostname, pathname, search } = new URL(request.url);
@@ -116,11 +122,13 @@ export function createHandler(data) {
       const indexTarget = pathname.endsWith('/index.html')
         ? pathname.slice(0, -'index.html'.length)
         : null;
+      const hasRoute = routePath =>
+        Object.hasOwn(textRoutes, routePath) || Object.hasOwn(binaryRoutes, routePath);
       const redirectTarget = Object.hasOwn(redirects, pathname)
         ? redirects[pathname]
-        : indexTarget && Object.hasOwn(routes, indexTarget)
+        : indexTarget && hasRoute(indexTarget)
           ? indexTarget
-          : Object.hasOwn(routes, pathname + '/')
+          : hasRoute(pathname + '/')
             ? pathname + '/'
             : null;
       if (redirectTarget) {
@@ -129,40 +137,43 @@ export function createHandler(data) {
         return new Response(null, { status: 308, headers });
       }
       const head = request.method === 'HEAD';
-      const found = pathname !== '/404.html' && Object.hasOwn(routes, pathname);
+      const assetKey = pathname;
+      if (assetKey !== '/404.html' && Object.hasOwn(binaryRoutes, assetKey)) {
+        const [type, hash, byteLength, immutable] = binaryRoutes[assetKey];
+        const etag = `"${hash}"`;
+        const cacheControl = immutable ? 'public, max-age=31536000, immutable' : 'no-cache';
+        headers.set('ETag', etag);
+        headers.set('Cache-Control', cacheControl);
+        if (matchesIfNoneMatch(request.headers.get('If-None-Match'), etag)) {
+          return new Response(null, { status: 304, headers });
+        }
+        headers.set('Content-Type', type);
+        headers.set('Content-Length', String(byteLength));
+        const body = head ? null : getBinaryAsset(hash, binaryBlobs[hash]);
+        return new Response(body, { status: 200, headers });
+      }
+
+      const found = assetKey !== '/404.html' && Object.hasOwn(textRoutes, assetKey);
       if (!found) headers.set('X-Robots-Tag', 'noindex');
-      const gzip = acceptsGzip(request.headers.get('Accept-Encoding'));
       if (!found) {
-        const [type, hash, byteLength] = routes['/404.html'];
+        const [type, offset, byteLength] = textRoutes['/404.html'];
         headers.set('Content-Type', type);
         headers.set('Cache-Control', 'no-store');
-        headers.set('Vary', 'Accept-Encoding');
-        if (gzip) {
-          headers.set('Content-Encoding', 'gzip');
-          headers.set('Content-Length', String(blobs[hash][1]));
-          return new Response(head ? null : getGzipBytes(hash), { status: 404, headers });
-        }
         headers.set('Content-Length', String(byteLength));
-        const body = head ? null : await decodeBlob(hash);
+        const body = head ? null : (await getTextArchive(data.archive)).subarray(offset, offset + byteLength);
         return new Response(body, { status: 404, headers });
       }
-      const [type, hash, byteLength, immutable] = routes[pathname];
+      const [type, offset, byteLength, hash, immutable] = textRoutes[assetKey];
       const etag = `"${hash}"`;
       const cacheControl = immutable ? 'public, max-age=31536000, immutable' : 'no-cache';
       headers.set('ETag', etag);
       headers.set('Cache-Control', cacheControl);
-      headers.set('Vary', 'Accept-Encoding');
       if (matchesIfNoneMatch(request.headers.get('If-None-Match'), etag)) {
         return new Response(null, { status: 304, headers });
       }
       headers.set('Content-Type', type);
-      if (gzip) {
-        headers.set('Content-Encoding', 'gzip');
-        headers.set('Content-Length', String(blobs[hash][1]));
-        return new Response(head ? null : getGzipBytes(hash), { status: 200, headers });
-      }
       headers.set('Content-Length', String(byteLength));
-      const body = head ? null : await decodeBlob(hash);
+      const body = head ? null : (await getTextArchive(data.archive)).subarray(offset, offset + byteLength);
       return new Response(body, { status: 200, headers });
     }
   };
