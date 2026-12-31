@@ -48,6 +48,7 @@ mod cli_log_export;
 mod cli_log_template_presets;
 mod cli_log_who;
 mod cli_message_composer;
+mod cli_op_abandon;
 mod cli_output_styling;
 mod cli_path_resolution;
 mod cli_preferences;

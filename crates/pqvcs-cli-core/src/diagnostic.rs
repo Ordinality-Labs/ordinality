@@ -167,6 +167,14 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             msg.clone(),
             "run 'ord doctor' to inspect blocking items, or re-run 'ord gc --force' outside an agent run",
         ),
+        CliError::AgentOpAbandon => CliDiagnostic::with_hint(
+            "refusing 'ord op abandon' inside an agent run; checkpoints require a device key",
+            "re-run 'ord op abandon' outside the agent run (use '--dry-run' to preview without mutating)",
+        ),
+        CliError::OpAbandonBlocked(msg) => CliDiagnostic::with_hint(
+            msg.clone(),
+            "resolve the blocking agent runs, stashes, or orphans above, or re-run with '--force' outside an agent run",
+        ),
         CliError::HookFailed {
             stage,
             hook,
@@ -943,28 +951,9 @@ fn format_not_conflicted(path: &str, conflicted: &[String]) -> String {
     }
 }
 
-fn is_corrupt_shelf_message(msg: &str) -> bool {
-    msg.contains("damaged shelf")
-        || msg.contains("unsupported shelf manifest")
-        || msg.contains("is not valid UTF-8")
-        || msg.contains("exceeds maximum size")
-        || msg.contains("unexpected non-file entry in shelves")
-        || msg.contains("unexpected non-directory shelves path")
-}
-
-fn untrusted_signer_hint(key_ids: &[String]) -> String {
-    match key_ids.first() {
-        Some(first) if key_ids.len() == 1 => {
-            format!("verify the key ID out of band, then run 'ord key trust {first}'")
-        }
-        _ => {
-            "verify each key ID out of band, then trust it with 'ord key trust <key-id>'".to_owned()
-        }
-    }
-}
-
 use helpers::{
     format_agent_scope_hint, format_agent_scope_summary, format_io_summary, io_recovery_hint,
+    is_corrupt_shelf_message, untrusted_signer_hint,
 };
 
 mod artifact;

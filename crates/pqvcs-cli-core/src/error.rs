@@ -152,6 +152,14 @@ pub enum CliError {
     /// `ord gc` refused to prune because locally-only promised work or active recovery markers exist.
     #[error("{0}")]
     GcBlocked(String),
+    /// `ord op abandon` or `ord op abandon --force` was invoked inside an `ord agent` session.
+    #[error(
+        "refusing 'ord op abandon' inside an agent run; checkpoints require a device key and cannot be signed by an agent key; re-run outside the agent run"
+    )]
+    AgentOpAbandon,
+    /// `ord op abandon` refused to prune because open agent runs, active stashes, or blocking orphans exist.
+    #[error("{0}")]
+    OpAbandonBlocked(String),
     /// A lifecycle hook could not be validated, started, timed out, or exited non-zero.
     #[error(
         "{} hook '{}' failed: {}",
@@ -654,6 +662,8 @@ impl CliError {
             Self::AgentGcForce => "agent_gc_force",
             Self::AgentCleanForce => "agent_clean_force",
             Self::GcBlocked(_) => "gc_blocked_by_orphans",
+            Self::AgentOpAbandon => "agent_op_abandon",
+            Self::OpAbandonBlocked(_) => "op_abandon_blocked",
             Self::HookFailed { .. } => "hook_failed",
             Self::Proof(_) => "proof_error",
             Self::WitnessTrustAnchors(_) => "witness_trust_anchors_error",
@@ -752,39 +762,8 @@ fn format_ambiguous_operation(prefix: &str, candidates: &[String]) -> String {
     }
 }
 
-fn format_locked(
-    waited: Duration,
-    holder_pid: Option<u32>,
-    holder_command: Option<&str>,
-    holder_timestamp: Option<u64>,
-) -> String {
-    let waited_text = if waited < Duration::from_secs(1) {
-        format!("{}ms", waited.as_millis())
-    } else {
-        format!("{:.1}s", waited.as_secs_f64())
-    };
-    let mut holder_parts = Vec::new();
-    if let Some(pid) = holder_pid {
-        holder_parts.push(format!("pid {pid}"));
-    }
-    if let Some(cmd) = holder_command.filter(|c| !c.is_empty()) {
-        holder_parts.push(format!(
-            "command '{}'",
-            crate::display::escape(cmd.as_bytes())
-        ));
-    }
-    if let Some(ts) = holder_timestamp {
-        holder_parts.push(format!("since unix {ts}"));
-    }
-    if holder_parts.is_empty() {
-        format!("the repository is locked by another ord process (waited {waited_text})")
-    } else {
-        format!(
-            "the repository is locked by another ord process (waited {waited_text}; held by {})",
-            holder_parts.join(", ")
-        )
-    }
-}
+mod format;
+use format::{format_agent_scope_violation, format_locked};
 
 fn format_not_conflicted(path: &str, conflicted: &[String]) -> String {
     if conflicted.is_empty() {
@@ -795,47 +774,6 @@ fn format_not_conflicted(path: &str, conflicted: &[String]) -> String {
             conflicted.join(", ")
         )
     }
-}
-
-fn format_agent_scope_violation(
-    paths: &[String],
-    allow_patterns: &[String],
-    deny_patterns: &[String],
-    disposition: ScopeViolationDisposition,
-) -> String {
-    let rejected = if paths.is_empty() {
-        "(unknown path)".to_owned()
-    } else {
-        paths.join(", ")
-    };
-    let allow = if allow_patterns.is_empty() {
-        "(none)".to_owned()
-    } else {
-        allow_patterns.join(", ")
-    };
-    let mut details = format!("allowed: {allow}");
-    if !deny_patterns.is_empty() {
-        details.push_str("; denied: ");
-        details.push_str(&deny_patterns.join(", "));
-    }
-    let hint = match disposition {
-        ScopeViolationDisposition::Reverted => {
-            "rejected path(s) were automatically reverted to their pre-run state; pass '--on-scope-violation keep' to inspect them".to_owned()
-        }
-        ScopeViolationDisposition::PendingRevert => {
-            "ord agent will automatically revert rejected path(s) when this run closes; pass '--on-scope-violation keep' to inspect them".to_owned()
-        }
-        ScopeViolationDisposition::Kept => match paths.first() {
-            Some(first) if paths.len() == 1 => {
-                format!("rejected path(s) kept on disk; run 'ord restore {first}'")
-            }
-            Some(first) => format!(
-                "rejected path(s) kept on disk; run 'ord restore {first}' (or restore each out-of-scope path)"
-            ),
-            None => "rejected path(s) kept on disk; run 'ord restore <path>'".to_owned(),
-        },
-    };
-    format!("path(s) out of delegation scope: {rejected} ({details}; hint: {hint})")
 }
 
 #[cfg(test)]

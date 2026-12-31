@@ -177,3 +177,60 @@ fn scan_dir_for_prefixes(
     }
     Ok(())
 }
+
+const MS_PER_DAY: u64 = 86_400_000;
+
+/// Parses the `<unix-ms>` timestamp from `<log>.discarded-<unix-ms>-<offset>`.
+pub(super) fn parse_discarded_sidecar_ms(file_name: &str) -> Option<u64> {
+    let (_, rest) = file_name.split_once(".discarded-")?;
+    let (ms_str, offset_str) = rest.split_once('-')?;
+    if ms_str.is_empty() || offset_str.is_empty() {
+        return None;
+    }
+    let ms: u64 = ms_str.parse().ok()?;
+    let _offset: u64 = offset_str.parse().ok()?;
+    Some(ms)
+}
+
+/// Lists `<log>.discarded-<unix-ms>-<offset>` sidecars in `repo_dir` eligible
+/// for deletion given `now_ms` and `keep_discarded_days`.
+pub(super) fn list_aged_discarded_sidecars(
+    repo_dir: &Path,
+    now_ms: u64,
+    keep_discarded_days: u64,
+) -> Result<Vec<(PathBuf, u64)>, CliError> {
+    let retention_ms = keep_discarded_days.saturating_mul(MS_PER_DAY);
+    let mut out = Vec::new();
+    let entries = fs::read_dir(repo_dir).map_err(|source| CliError::Io {
+        path: repo_dir.to_path_buf(),
+        source,
+    })?;
+    for entry in entries {
+        let entry = entry.map_err(|source| CliError::Io {
+            path: repo_dir.to_path_buf(),
+            source,
+        })?;
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        let Some(sidecar_ms) = parse_discarded_sidecar_ms(name_str) else {
+            continue;
+        };
+        let eligible =
+            keep_discarded_days == 0 || now_ms.saturating_sub(sidecar_ms) >= retention_ms;
+        if eligible {
+            let path = entry.path();
+            let meta = match entry.metadata() {
+                Ok(meta) => meta,
+                Err(source) if source.kind() == io::ErrorKind::NotFound => continue,
+                Err(source) => return Err(CliError::Io { path, source }),
+            };
+            if classify_metadata(&meta) == FsEntryKind::RealFile {
+                out.push((path, meta.len()));
+            }
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
