@@ -117,7 +117,7 @@ In Ordinality, every state change is recorded as a signed operation in
 | `git branch -u <upstream> [<branch>]` | `ord branch track <upstream> [<branch>]` | Configures `branch.<name>.remote` and `branch.<name>.merge` in colocated `.git/config`, recording a signed branch operation and local tracking transition restored by `ord undo` and `ord redo`. |
 | `git branch --unset-upstream [<branch>]` | `ord branch untrack [<branch>]` | Clears upstream tracking config for a branch in colocated `.git/config`, recording a signed branch operation and local tracking transition restored by `ord undo` and `ord redo`. |
 | `git switch <branch>` / `git checkout -b <name> --track <upstream>` | `ord switch <branch>` / `ord switch -c <name> --track <upstream>` | Updates working copy, `.ord/head`, colocated Git `HEAD`, and optional upstream tracking (alias `checkout`). |
-| `git tag <name>` | `ord tag set <name>` | Creates lightweight tags synced with `refs/tags/*`. |
+| `git tag <name>` / `git tag -a <name>` / `git tag -s <name>` | `ord tag set <name> [-a\|-m <msg>\|-s]` | Creates lightweight, annotated (`-a`/`-m`), and post-quantum signed (`-s`) tags synced with `refs/tags/*`; inspect with `ord tag show` and verify with `ord tag verify`. |
 | `git stash push` / `git stash pop` | `ord stash push` / `ord stash pop` | Signed stashes (`push`, `list`, `show`, `apply`, `pop`, `drop`, `clear`); see also `ord shelve`. |
 
 ### History rewriting and conflict resolution

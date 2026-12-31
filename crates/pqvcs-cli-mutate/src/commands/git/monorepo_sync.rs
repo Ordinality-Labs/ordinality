@@ -1,22 +1,23 @@
 //! Monorepo sync helpers: opt-in LFS/submodule auto-sync after `ord switch` /
 //! `ord pull`, and batched in-cone `GitPromisorRef` hydration for checkout.
 
-use std::collections::HashSet;
 use std::ffi::OsStr;
 
 use clap::{Args, Subcommand};
 use pqvcs_cli_git::git::config::{find_and_read, find_and_read_read_only, FoundGitConfig};
-use pqvcs_cli_git::git::index::sparse_paths;
 use pqvcs_cli_git::git::promisor::{
     collect_promisor_entries_in_tree, hydrate_promisor_entries, rewrite_tree_with_replacements,
 };
+use pqvcs_cli_git::git::sparse_match::SparseCheckoutMatcher;
+use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use super::{find_checked_git, run_git_interactive};
+use super::{find_checked_git, open_write, run_git_interactive};
 use crate::commands::RunContext;
 use crate::error::CliError;
+use crate::git::GitUnavailablePolicy;
 use crate::repo::{LockMode, Repo};
 
 pub(super) fn validate_filter_spec(spec: &str) -> Result<(), CliError> {
@@ -145,6 +146,79 @@ pub(crate) fn maybe_auto_sync_for_ctx(ctx: &RunContext) -> Result<(), CliError> 
             run_git_interactive(ctx, &git, &args, false)?;
         }
     }
+
+    let (repo, mut idx, key_store) = open_write(ctx)?;
+    let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
+    let (report, _import_summary, mut bridge) = super::super::prepare_sync(
+        &repo,
+        &mut idx,
+        &signer,
+        &signer,
+        GitUnavailablePolicy::Fail,
+    )?;
+    if !ctx.is_json() {
+        super::super::save::print_snapshot_warnings(ctx, &report);
+    }
+    let _export_summary = super::super::finish_sync_with_context(
+        &repo,
+        &mut idx,
+        &signer,
+        Some(&mut bridge),
+        GitUnavailablePolicy::Fail,
+    )?;
+    Ok(())
+}
+
+/// Runs post-lock auto-sync and then emits deferred stdout, wrapping any
+/// failure in [`CliError::RecordedThenFailed`] for `op`.
+pub(crate) fn auto_sync_and_write_stdout(
+    ctx: &RunContext,
+    op: &ObjectId,
+    output: &str,
+) -> Result<(), CliError> {
+    let op_id = super::super::save::id_prefix(op);
+    maybe_auto_sync_for_ctx(ctx).map_err(|source| CliError::RecordedThenFailed {
+        op: op_id.clone(),
+        source: Box::new(source),
+    })?;
+    super::super::save::write_stdout(ctx, output).map_err(|source| CliError::RecordedThenFailed {
+        op: op_id,
+        source: Box::new(source),
+    })
+}
+
+/// Executes `ord pull` / `ord git pull`, deferring stdout emission until
+/// opt-in auto-sync and Ordinality re-sync complete (skipped on dry runs and
+/// `up_to_date` pulls).
+pub(super) fn run_pull(
+    args: &super::PullArgs,
+    ctx: &RunContext,
+    json_cmd: &str,
+) -> Result<(), CliError> {
+    let outcome = super::clone_pull::pull(args, ctx, json_cmd)?;
+    if !args.dry_run
+        && outcome.changed
+        && let Err(source) = maybe_auto_sync_for_ctx(ctx)
+    {
+        return Err(match outcome.recorded_op {
+            Some(op) => CliError::RecordedThenFailed {
+                op,
+                source: Box::new(source),
+            },
+            None => source,
+        });
+    }
+    if let Some(output) = outcome.output
+        && let Err(source) = super::super::save::write_stdout(ctx, &output)
+    {
+        return Err(match outcome.recorded_op {
+            Some(op) => CliError::RecordedThenFailed {
+                op,
+                source: Box::new(source),
+            },
+            None => source,
+        });
+    }
     Ok(())
 }
 
@@ -173,16 +247,25 @@ pub(crate) fn hydrate_in_cone_promisor_tree(
     if !cfg.is_partial_clone() {
         return Ok(tree_id.clone());
     }
-    let skip_worktree: HashSet<Vec<u8>> = sparse_paths(&git, &cfg)?.into_iter().collect();
-    let entries = collect_promisor_entries_in_tree(
-        store,
-        tree_id,
-        |path| !skip_worktree.contains(path),
-        |_| true,
-    )?;
+    let matcher = SparseCheckoutMatcher::load(&git, &cfg)?;
+    let entries =
+        collect_promisor_entries_in_tree(store, tree_id, |path| matcher.matches(path), |_| true)?;
     if entries.is_empty() {
         return Ok(tree_id.clone());
     }
     let replacements = hydrate_promisor_entries(repo, store, &git, &cfg, Some(tree_id), &entries)?;
     rewrite_tree_with_replacements(store, tree_id, &replacements)
+}
+
+pub(crate) fn trees_eq(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    old: &ObjectId,
+    new: &ObjectId,
+) -> Result<bool, CliError> {
+    pqvcs_cli_git::git::promisor::trees_promisor_equivalent(repo, store, old, new)
+}
+
+pub(crate) fn wc_trees_eq(repo: &Repo, old: &ObjectId, new: &ObjectId) -> Result<bool, CliError> {
+    trees_eq(repo, repo.store(), old, new)
 }

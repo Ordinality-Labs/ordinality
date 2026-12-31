@@ -1,10 +1,18 @@
-//! Single-file `.pqbundle` signing pipeline for `pqvcs-sign sign --bundle`.
+//! Single-file and parallel batch `.pqbundle` signing pipeline for
+//! `pqvcs-sign sign --bundle`.
 
-use std::io::BufReader;
-use std::path::Path;
+use std::ffi::OsString;
+use std::fs::{self, OpenOptions};
+use std::io::{BufReader, Seek, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
 
-use pqvcs_kernel::artifact::{verify_artifact, ArtifactDigest, SignatureFile};
+use pqvcs_kernel::artifact::{
+    verify_artifact_with_parsed_key, ArtifactDigest, ParsedVerifyKey, SignatureFile, VerifyScratch,
+};
 use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::error::{ArtifactError, SigError};
 use pqvcs_keystore::SignerBackend;
 
 use crate::bundle::{
@@ -13,12 +21,38 @@ use crate::bundle::{
 use crate::display::escape;
 use crate::error::ToolError;
 use crate::json::{self, parse_json};
-use crate::keys::profile_name;
+use crate::keys::{create_temp, profile_name};
 use crate::output::{BatchOut, OutputFormat, OutputMode};
 use crate::regular_file::open_regular_file;
-use crate::sign::{BatchPlan, SignArgs};
-use crate::sign_plan::{build_claims, io_error, shell_quote, verify_options};
+use crate::sign::{BatchPlan, Plan, SignArgs};
+use crate::sign_plan::{build_claims, io_error, report_batch_failure, shell_quote, verify_options};
 use crate::tlog::{submit_statement_to_tlog, TlogSubmissionContext};
+use crate::verify::lpt_order;
+
+use super::staging::place_staged;
+use super::sync;
+use super::tlog_batch::{
+    join_pipelined_tlog_workers, spawn_pipelined_tlog_workers, PipelinedTlogJob, TlogPipeline,
+    TlogSubmissionOutcome,
+};
+
+struct StagedBundle {
+    tmp: PathBuf,
+    digest: String,
+}
+
+enum BundleWorkerItem {
+    /// `tlog_url` is unset: `.pqbundle` temp file was staged by the worker.
+    Staged(StagedBundle),
+    /// `tlog_url` is set: `.pqsig` was signed, self-verified, and dispatched
+    /// to pipelined tlog workers; `.pqbundle` is staged once its proof arrives.
+    AwaitingTlog { digest: String, sig_bytes: Vec<u8> },
+}
+
+type BundleStageOutput = (
+    Vec<Result<BundleWorkerItem, ToolError>>,
+    Option<Vec<TlogSubmissionOutcome>>,
+);
 
 /// Signs every planned artifact and writes one self-contained `.pqbundle`
 /// (`ordinality.bundle.v1`) per input file.
@@ -35,69 +69,57 @@ pub(super) fn sign_bundles(
         args.revocation_file.as_deref(),
         args.timestamp_token.as_deref(),
     )?;
-    let tlog_ctx = tlog_url.map(|_| TlogSubmissionContext::default());
+    let parsed_key = ParsedVerifyKey::from_public_key(key.public_key());
     let key_id_hex = hex::encode(key.key_id().as_bytes());
     let mut out = BatchOut::default();
     let mut bundles: Vec<&Path> = Vec::with_capacity(plans.len());
     let mut json_entries: Vec<(&Path, &Path, String)> = Vec::with_capacity(plans.len());
 
-    for bp in plans {
-        let p = &bp.plan;
-        let mut input_file = open_regular_file(p.input)?;
-        let (digest, length) =
-            ArtifactDigest::of_reader(args.hash.into(), &mut BufReader::new(&mut input_file))
-                .map_err(|source| io_error(p.input, source))?;
-        let rendered_digest = digest.render();
-        let claims = build_claims(p, args);
-        let sig_bytes =
-            SignatureFile::sign_with(key.public_key(), digest, length, claims, |msg| {
-                key.sign(msg)
-            })?
-            .encode()?;
+    if plans.len() <= 1 {
+        let tlog_ctx = tlog_url.map(|_| TlogSubmissionContext::default());
+        let mut scratch =
+            VerifyScratch::new().map_err(|e| ToolError::Verify(ArtifactError::BadSignature(e)))?;
+        for bp in plans {
+            let p = &bp.plan;
+            let (rendered_digest, sig_bytes) =
+                sign_and_verify_bundle_input(p, key, &parsed_key, &mut scratch, args)?;
 
-        // Self-verify the signed `.pqsig` bytes against a fresh read of the artifact.
-        let pins = [key.key_id()];
-        let opts = verify_options(p, args, &pins);
-        let verify_file = open_regular_file(p.input)?;
-        verify_artifact(&sig_bytes, &mut BufReader::new(verify_file), &opts)?;
-
-        let mut vm: BundleVerificationMaterial = base_vm.clone();
-        if let (Some(url), Some(ctx)) = (tlog_url, tlog_ctx.as_ref()) {
-            let (proof_json, _verified) =
-                submit_statement_to_tlog(url, &sig_bytes, args.ca_bundle.as_deref(), ctx)?;
-            let proof_val = parse_json(&proof_json)
-                .map_err(|e| ToolError::Bundle(format!("invalid tlog proof JSON: {e}")))?;
-            vm.tlog_proof = Some(proof_val);
-        }
-
-        let bundle = PqBundle::from_signature(sig_bytes, vm);
-        write_bundle_atomic(&p.out, &bundle.to_json_string(), args.force)?;
-
-        bundles.push(&p.out);
-        match mode.format() {
-            OutputFormat::Human => {
-                let style = mode.stdout_style();
-                out.line(format_args!("{} {}", style.ok("signed"), p.input.display()));
-                out.line(format_args!(
-                    "  {} {rendered_digest}",
-                    style.label("digest")
-                ));
-                out.line(format_args!(
-                    "  {} {}",
-                    style.label("key"),
-                    style.key_id(&key_id_hex)
-                ));
-                out.line(format_args!(
-                    "  {} {}",
-                    style.label("bundle"),
-                    p.out.display()
-                ));
+            let mut vm: BundleVerificationMaterial = base_vm.clone();
+            if let (Some(url), Some(ctx)) = (tlog_url, tlog_ctx.as_ref()) {
+                let (proof_json, _verified) =
+                    submit_statement_to_tlog(url, &sig_bytes, args.ca_bundle.as_deref(), ctx)?;
+                let proof_val = parse_json(&proof_json)
+                    .map_err(|e| ToolError::Bundle(format!("invalid tlog proof JSON: {e}")))?;
+                vm.tlog_proof = Some(proof_val);
             }
-            OutputFormat::Json => {
-                json_entries.push((p.input, p.out.as_path(), rendered_digest));
-            }
-            OutputFormat::Quiet => {}
+
+            let bundle = PqBundle::from_signature(sig_bytes, vm);
+            write_bundle_atomic(&p.out, &bundle.to_json_string(), args.force)?;
+
+            bundles.push(&p.out);
+            emit_bundle_signed(
+                mode,
+                &mut out,
+                &mut json_entries,
+                p,
+                &rendered_digest,
+                &key_id_hex,
+            );
         }
+    } else {
+        sign_bundles_batch(
+            plans,
+            key,
+            &parsed_key,
+            &base_vm,
+            args,
+            tlog_url,
+            mode,
+            &key_id_hex,
+            &mut out,
+            &mut bundles,
+            &mut json_entries,
+        )?;
     }
 
     let upload_command = args.tag.as_ref().map(|tag| {
@@ -149,4 +171,530 @@ pub(super) fn sign_bundles(
         }
     }
     Ok(())
+}
+
+fn emit_bundle_signed<'a>(
+    mode: OutputMode,
+    out: &mut BatchOut,
+    json_entries: &mut Vec<(&'a Path, &'a Path, String)>,
+    p: &'a Plan<'a>,
+    rendered_digest: &str,
+    key_id_hex: &str,
+) {
+    match mode.format() {
+        OutputFormat::Human => {
+            let style = mode.stdout_style();
+            out.line(format_args!("{} {}", style.ok("signed"), p.input.display()));
+            out.line(format_args!(
+                "  {} {rendered_digest}",
+                style.label("digest")
+            ));
+            out.line(format_args!(
+                "  {} {}",
+                style.label("key"),
+                style.key_id(key_id_hex)
+            ));
+            out.line(format_args!(
+                "  {} {}",
+                style.label("bundle"),
+                p.out.display()
+            ));
+        }
+        OutputFormat::Json => {
+            json_entries.push((p.input, p.out.as_path(), rendered_digest.to_owned()));
+        }
+        OutputFormat::Quiet => {}
+    }
+}
+
+/// Parallel `.pqbundle` staging (optionally pipelined with transparency log
+/// HTTP submission) followed by Phase 1 `syncfs(2)`, sequential ordered
+/// placement, and Phase 2 deduplicated directory synchronization.
+#[allow(clippy::too_many_arguments)]
+fn sign_bundles_batch<'a>(
+    plans: &'a [BatchPlan<'a>],
+    key: &dyn SignerBackend,
+    parsed_key: &ParsedVerifyKey,
+    base_vm: &BundleVerificationMaterial,
+    args: &SignArgs,
+    tlog_url: Option<&str>,
+    mode: OutputMode,
+    key_id_hex: &str,
+    out: &mut BatchOut,
+    bundles: &mut Vec<&'a Path>,
+    json_entries: &mut Vec<(&'a Path, &'a Path, String)>,
+) -> Result<(), ToolError> {
+    let tlog_ctx = tlog_url.map(|_| TlogSubmissionContext::default());
+    let tlog_pipeline = tlog_url
+        .zip(tlog_ctx.as_ref())
+        .map(|(url, ctx)| TlogPipeline {
+            url,
+            ca_bundle: args.ca_bundle.as_deref(),
+            ctx,
+        });
+    let defer_file_sync = sync::use_linux_syncfs(plans.len());
+    let (worker_items, tlog_outcomes) = stage_bundle_batch(
+        plans,
+        key,
+        parsed_key,
+        base_vm,
+        args,
+        tlog_pipeline,
+        defer_file_sync,
+    );
+
+    let mut valid_prefix: Vec<(usize, &'a BatchPlan<'a>, StagedBundle)> =
+        Vec::with_capacity(plans.len());
+    let mut failed_at: Option<(usize, ToolError)> = None;
+
+    match tlog_outcomes {
+        None => {
+            let mut iter = plans.iter().enumerate().zip(worker_items);
+            while let Some(((i, bp), stage_result)) = iter.next() {
+                match stage_result {
+                    Ok(BundleWorkerItem::Staged(item)) => valid_prefix.push((i, bp, item)),
+                    Ok(BundleWorkerItem::AwaitingTlog { .. }) => {
+                        cleanup_remaining_worker_items(iter);
+                        failed_at = Some((
+                            i,
+                            ToolError::Bundle("unexpected un-staged bundle item".to_owned()),
+                        ));
+                        break;
+                    }
+                    Err(e) => {
+                        cleanup_remaining_worker_items(iter);
+                        failed_at = Some((i, e));
+                        break;
+                    }
+                }
+            }
+        }
+        Some(outcomes) => {
+            for ((i, bp), (stage_result, tlog_result)) in plans
+                .iter()
+                .enumerate()
+                .zip(worker_items.into_iter().zip(outcomes))
+            {
+                let (digest, sig_bytes) = match stage_result {
+                    Ok(BundleWorkerItem::AwaitingTlog { digest, sig_bytes }) => (digest, sig_bytes),
+                    Ok(BundleWorkerItem::Staged(item)) => {
+                        let _ = fs::remove_file(&item.tmp);
+                        failed_at = Some((
+                            i,
+                            ToolError::Bundle("unexpected pre-staged bundle item".to_owned()),
+                        ));
+                        break;
+                    }
+                    Err(e) => {
+                        failed_at = Some((i, e));
+                        break;
+                    }
+                };
+                let (proof_json, _verified) = match tlog_result {
+                    Ok(res) => res,
+                    Err(e) => {
+                        failed_at = Some((i, e));
+                        break;
+                    }
+                };
+                let proof_val = match parse_json(&proof_json) {
+                    Ok(val) => val,
+                    Err(e) => {
+                        failed_at = Some((
+                            i,
+                            ToolError::Bundle(format!("invalid tlog proof JSON: {e}")),
+                        ));
+                        break;
+                    }
+                };
+                let mut vm = base_vm.clone();
+                vm.tlog_proof = Some(proof_val);
+                let bundle = PqBundle::from_signature(sig_bytes, vm);
+                match stage_bundle_file(&bp.plan, &bundle.to_json_string(), defer_file_sync) {
+                    Ok(tmp) => valid_prefix.push((i, bp, StagedBundle { tmp, digest })),
+                    Err(e) => {
+                        failed_at = Some((i, e));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut signed: Vec<&'a Path> = Vec::with_capacity(valid_prefix.len());
+
+    // Phase 1: when per-file sync_all was deferred for Linux batch syncfs,
+    // flush all unique mounts (falling back to bounded-parallel sync_all on
+    // ENOSYS/EPERM) before placing any staged .pqbundle into its final path.
+    let mut syncfs_supported = defer_file_sync;
+    if defer_file_sync && !valid_prefix.is_empty() {
+        let phase1_items: Vec<(&Path, &Path)> = valid_prefix
+            .iter()
+            .map(|(_, bp, item)| (bp.plan.dir.as_path(), item.tmp.as_path()))
+            .collect();
+        match sync::sync_staged_files_phase1(&phase1_items, true) {
+            Ok(used_syncfs) => {
+                syncfs_supported = used_syncfs;
+            }
+            Err((failed_pos, path, source)) => {
+                let failed_input = valid_prefix
+                    .get(failed_pos)
+                    .or_else(|| valid_prefix.first())
+                    .map(|(_, bp, _)| bp.plan.input)
+                    .unwrap_or_else(|| Path::new(""));
+                cleanup_staged_bundles(valid_prefix.into_iter().map(|(_, _, item)| item));
+                let not_signed: Vec<&Path> = plans.iter().map(|bp| bp.plan.input).collect();
+                return Err(report_batch_failure(
+                    mode,
+                    failed_input,
+                    io_error(&path, source),
+                    &signed,
+                    &[],
+                    &not_signed,
+                ));
+            }
+        }
+    }
+
+    struct PublishedBundle<'a> {
+        plan: &'a Plan<'a>,
+        digest: String,
+        dir_group: usize,
+    }
+    struct DirGroup<'a> {
+        canonical_dir: &'a Path,
+        dir: &'a Path,
+        first_input: &'a Path,
+        first_out: &'a Path,
+    }
+
+    let mut published: Vec<PublishedBundle<'a>> = Vec::with_capacity(valid_prefix.len());
+    let mut dir_groups: Vec<DirGroup<'a>> = Vec::new();
+    let mut prefix_iter = valid_prefix.into_iter();
+    while let Some((i, bp, staged_item)) = prefix_iter.next() {
+        if let Err(e) = place_staged(&bp.plan, args.force, &staged_item.tmp) {
+            cleanup_staged_bundles(prefix_iter.map(|(_, _, item)| item));
+            failed_at = Some((i, e));
+            break;
+        }
+        let dir_group = match dir_groups
+            .iter()
+            .position(|g| g.canonical_dir == bp.canonical_dir.as_path())
+        {
+            Some(idx) => idx,
+            None => {
+                let idx = dir_groups.len();
+                dir_groups.push(DirGroup {
+                    canonical_dir: bp.canonical_dir.as_path(),
+                    dir: bp.plan.dir.as_path(),
+                    first_input: bp.plan.input,
+                    first_out: bp.plan.out.as_path(),
+                });
+                idx
+            }
+        };
+        published.push(PublishedBundle {
+            plan: &bp.plan,
+            digest: staged_item.digest,
+            dir_group,
+        });
+    }
+
+    // Phase 2: check thread-local directory-sync test hooks on the main thread
+    // first, then flush remaining unique mounts with syncfs(2) or bounded-parallel
+    // sync_dir fallback.
+    let dir_paths: Vec<&Path> = dir_groups.iter().map(|g| g.dir).collect();
+    let try_phase2_syncfs = syncfs_supported && sync::use_linux_syncfs(published.len());
+    let dir_errors = sync::sync_published_dirs_phase2(&dir_paths, try_phase2_syncfs);
+
+    let mut dir_synced: Vec<bool> = Vec::with_capacity(dir_groups.len());
+    let mut first_sync_err: Option<(&'a Path, ToolError)> = None;
+    for (group, err) in dir_groups.iter().zip(dir_errors) {
+        match err {
+            None => dir_synced.push(true),
+            Some(source) => {
+                dir_synced.push(false);
+                if first_sync_err.is_none() {
+                    first_sync_err = Some((
+                        group.first_input,
+                        ToolError::PublicationUncertain {
+                            path: group.first_out.to_path_buf(),
+                            source,
+                        },
+                    ));
+                }
+            }
+        }
+    }
+
+    let mut uncertain: Vec<&'a Path> = Vec::new();
+    for item in published {
+        if dir_synced.get(item.dir_group).copied().unwrap_or(false) {
+            emit_bundle_signed(mode, out, json_entries, item.plan, &item.digest, key_id_hex);
+            signed.push(item.plan.input);
+            bundles.push(&item.plan.out);
+        } else {
+            uncertain.push(item.plan.input);
+        }
+    }
+
+    if let Some((i, e)) = failed_at {
+        let failed_input = plans
+            .get(i)
+            .map(|bp| bp.plan.input)
+            .unwrap_or_else(|| Path::new(""));
+        let not_signed: Vec<&Path> = plans
+            .get(i..)
+            .unwrap_or_default()
+            .iter()
+            .map(|bp| bp.plan.input)
+            .collect();
+        return Err(report_batch_failure(
+            mode,
+            failed_input,
+            e,
+            &signed,
+            &uncertain,
+            &not_signed,
+        ));
+    }
+
+    if let Some((failed_input, e)) = first_sync_err {
+        return Err(report_batch_failure(
+            mode,
+            failed_input,
+            e,
+            &signed,
+            &uncertain,
+            &[],
+        ));
+    }
+
+    Ok(())
+}
+
+fn stage_bundle_batch(
+    plans: &[BatchPlan<'_>],
+    key: &dyn SignerBackend,
+    parsed_key: &ParsedVerifyKey,
+    base_vm: &BundleVerificationMaterial,
+    args: &SignArgs,
+    tlog: Option<TlogPipeline<'_>>,
+    defer_file_sync: bool,
+) -> BundleStageOutput {
+    let workers = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1)
+        .min(plans.len())
+        .max(1);
+    let order = lpt_order(plans.iter().map(|bp| bp.size));
+    let next = AtomicUsize::new(0);
+    let (worker_results, tlog_outcomes) = std::thread::scope(|scope| {
+        let (tlog_tx, tlog_handles) = match tlog {
+            Some(pipeline) => {
+                let (tx, handles) = spawn_pipelined_tlog_workers(scope, pipeline, plans.len());
+                (Some(tx), Some(handles))
+            }
+            None => (None, None),
+        };
+        let handles: Vec<_> = (0..workers.saturating_sub(1))
+            .map(|_| {
+                let order = &order;
+                let next = &next;
+                let tx = tlog_tx.clone();
+                scope.spawn(move || {
+                    stage_bundle_worker(
+                        plans,
+                        order,
+                        next,
+                        key,
+                        parsed_key,
+                        base_vm,
+                        args,
+                        tx,
+                        defer_file_sync,
+                    )
+                })
+            })
+            .collect();
+        let mut all = Vec::with_capacity(workers);
+        // Move the main thread's SyncSender into stage_bundle_worker so every
+        // sender clone is dropped once signing workers finish, closing the channel.
+        all.push(stage_bundle_worker(
+            plans,
+            &order,
+            &next,
+            key,
+            parsed_key,
+            base_vm,
+            args,
+            tlog_tx,
+            defer_file_sync,
+        ));
+        for handle in handles {
+            match handle.join() {
+                Ok(res) => all.push(res),
+                Err(payload) => std::panic::resume_unwind(payload),
+            }
+        }
+        let outcomes =
+            tlog_handles.map(|handles| join_pipelined_tlog_workers(plans.len(), handles));
+        (all, outcomes)
+    });
+
+    let mut slots: Vec<Option<Result<BundleWorkerItem, ToolError>>> =
+        std::iter::repeat_with(|| None).take(plans.len()).collect();
+    for batch in worker_results {
+        for (orig_idx, outcome) in batch {
+            if let Some(slot) = slots.get_mut(orig_idx) {
+                *slot = Some(outcome);
+            }
+        }
+    }
+    let items = slots
+        .into_iter()
+        .map(|slot| {
+            slot.unwrap_or(Err(ToolError::Verify(ArtifactError::BadSignature(
+                SigError::Malformed,
+            ))))
+        })
+        .collect();
+    (items, tlog_outcomes)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stage_bundle_worker(
+    plans: &[BatchPlan<'_>],
+    order: &[usize],
+    next: &AtomicUsize,
+    key: &dyn SignerBackend,
+    parsed_key: &ParsedVerifyKey,
+    base_vm: &BundleVerificationMaterial,
+    args: &SignArgs,
+    tlog_tx: Option<mpsc::SyncSender<PipelinedTlogJob>>,
+    defer_file_sync: bool,
+) -> Vec<(usize, Result<BundleWorkerItem, ToolError>)> {
+    let mut results = Vec::new();
+    let mut scratch = match VerifyScratch::new() {
+        Ok(s) => s,
+        Err(e) => {
+            loop {
+                let pos = next.fetch_add(1, Ordering::Relaxed);
+                let Some(&orig_idx) = order.get(pos) else {
+                    break;
+                };
+                results.push((
+                    orig_idx,
+                    Err(ToolError::Verify(ArtifactError::BadSignature(e.clone()))),
+                ));
+            }
+            return results;
+        }
+    };
+    loop {
+        let pos = next.fetch_add(1, Ordering::Relaxed);
+        let Some(&orig_idx) = order.get(pos) else {
+            break;
+        };
+        let Some(bp) = plans.get(orig_idx) else {
+            continue;
+        };
+        let outcome = sign_and_verify_bundle_input(&bp.plan, key, parsed_key, &mut scratch, args)
+            .and_then(|(digest, sig_bytes)| {
+                if let Some(tx) = &tlog_tx {
+                    let _ = tx.send(PipelinedTlogJob {
+                        orig_idx,
+                        sig_bytes: sig_bytes.clone(),
+                    });
+                    Ok(BundleWorkerItem::AwaitingTlog { digest, sig_bytes })
+                } else {
+                    let bundle = PqBundle::from_signature(sig_bytes, base_vm.clone());
+                    let tmp =
+                        stage_bundle_file(&bp.plan, &bundle.to_json_string(), defer_file_sync)?;
+                    Ok(BundleWorkerItem::Staged(StagedBundle { tmp, digest }))
+                }
+            });
+        results.push((orig_idx, outcome));
+    }
+    results
+}
+
+fn sign_and_verify_bundle_input(
+    p: &Plan<'_>,
+    key: &dyn SignerBackend,
+    parsed_key: &ParsedVerifyKey,
+    scratch: &mut VerifyScratch,
+    args: &SignArgs,
+) -> Result<(String, Vec<u8>), ToolError> {
+    let mut input_file = open_regular_file(p.input)?;
+    let (digest, length) =
+        ArtifactDigest::of_reader(args.hash.into(), &mut BufReader::new(&mut input_file))
+            .map_err(|source| io_error(p.input, source))?;
+    let rendered_digest = digest.render();
+    let claims = build_claims(p, args);
+    let sig_bytes = SignatureFile::sign_with(key.public_key(), digest, length, claims, |msg| {
+        key.sign(msg)
+    })?
+    .encode()?;
+
+    // Self-verify the signed `.pqsig` bytes against a rewound read of the artifact.
+    let pins = [key.key_id()];
+    let opts = verify_options(p, args, &pins);
+    input_file
+        .rewind()
+        .map_err(|source| io_error(p.input, source))?;
+    verify_artifact_with_parsed_key(
+        &sig_bytes,
+        &mut BufReader::new(&mut input_file),
+        &opts,
+        parsed_key,
+        scratch,
+    )?;
+    Ok((rendered_digest, sig_bytes))
+}
+
+fn stage_bundle_file(
+    p: &Plan<'_>,
+    json_text: &str,
+    defer_file_sync: bool,
+) -> Result<PathBuf, ToolError> {
+    let mut prefix = OsString::from(".");
+    prefix.push(p.out.file_name().unwrap_or_default());
+    let (tmp, file) = create_temp(&p.dir, &prefix, |path| {
+        OpenOptions::new().write(true).create_new(true).open(path)
+    });
+    let mut file = file.map_err(|source| io_error(&tmp, source))?;
+    let write_res = if defer_file_sync {
+        file.write_all(json_text.as_bytes())
+    } else {
+        file.write_all(json_text.as_bytes())
+            .and_then(|()| file.sync_all())
+    };
+    if let Err(source) = write_res {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(io_error(&tmp, source));
+    }
+    Ok(tmp)
+}
+
+fn cleanup_remaining_worker_items<'a>(
+    iter: impl Iterator<
+        Item = (
+            (usize, &'a BatchPlan<'a>),
+            Result<BundleWorkerItem, ToolError>,
+        ),
+    >,
+) {
+    for (_, stage_result) in iter {
+        if let Ok(BundleWorkerItem::Staged(item)) = stage_result {
+            let _ = fs::remove_file(&item.tmp);
+        }
+    }
+}
+
+fn cleanup_staged_bundles(items: impl IntoIterator<Item = StagedBundle>) {
+    for item in items {
+        let _ = fs::remove_file(&item.tmp);
+    }
 }
