@@ -3,40 +3,37 @@ import * as vscode from "vscode";
 import { showMutationToast } from "./dialogFormatting";
 import type { RepoClientResolver } from "./extension";
 import { OrdClient } from "./ordClient";
+import { toPosixRepoRelative } from "./paths";
 import { pickOperation } from "./pickers";
 import {
   ConflictTreeItem,
   OpLogTreeItem,
   StatusChangeTreeItem,
 } from "./providers";
-import { BranchDelta, DryRunWcChange, DryRunWcSummary } from "./types";
-import { makeConflictSideUri, openThreeWayMergeOrDiff } from "./scmCommands";
+import {
+  BranchDelta,
+  DryRunWcChange,
+  DryRunWcSummary,
+  ResolveConflict,
+} from "./types";
+import {
+  extractMultiSides,
+  isMultiSidedConflict,
+  makeConflictSideUri,
+  openThreeWayMergeOrDiff,
+  pickAndDiffConflictSides,
+} from "./scmCommands";
+import {
+  buildResolveConflictQuickPickItems,
+  type NormalizedResolveChoice,
+  type ResolveConflictAction,
+  type ResolveConflictSide,
+} from "./conflictResolutionHelpers";
+export type {
+  ResolveConflictAction,
+  ResolveConflictSide,
+} from "./conflictResolutionHelpers";
 import { WorkspaceManager } from "./workspaceManager";
-
-export type ResolveConflictSide =
-  | "current"
-  | "before"
-  | "after"
-  | "ours"
-  | "theirs"
-  | "base"
-  | `side-${number}`
-  | `base-${number}`;
-
-export type ResolveConflictAction =
-  | ResolveConflictSide
-  | "merge"
-  | "diff"
-  | "mark-resolved"
-  | {
-      mode: "merge" | "diff" | "take" | "mark-resolved";
-      side?: ResolveConflictSide;
-    };
-
-interface NormalizedResolveChoice {
-  mode: "merge" | "diff" | "take" | "mark-resolved";
-  side?: ResolveConflictSide;
-}
 
 const VALID_RESOLVE_SIDES: ReadonlySet<string> = new Set([
   "current",
@@ -137,22 +134,6 @@ function formatBranchDeltasPreview(branches: BranchDelta[]): string[] {
     lines.push(`  ... and ${branches.length - shown.length} more branch(es)`);
   }
   return lines;
-}
-
-function toPosixRepoRelative(
-  repoRoot: string,
-  fsPath: string
-): string | undefined {
-  const relNative = path.relative(repoRoot, fsPath);
-  if (
-    !relNative ||
-    relNative === "." ||
-    relNative.startsWith("..") ||
-    path.isAbsolute(relNative)
-  ) {
-    return undefined;
-  }
-  return relNative.split(path.sep).join("/");
 }
 
 async function resolveFileTarget(
@@ -515,7 +496,8 @@ export function registerRecoveryCommands(
         relPathArg?: string,
         repoRootArg?: string,
         preselectedAction?: ResolveConflictAction,
-        hunkIndexArg?: number
+        hunkIndexArg?: number,
+        availableSidesArg?: readonly string[]
       ) => {
         if (!vscode.workspace.isTrusted) {
           await resolveRepoClient();
@@ -525,6 +507,8 @@ export function registerRecoveryCommands(
         let repoRoot: string | undefined;
         let relPath: string | undefined;
         let client: OrdClient | undefined;
+        let conflictEntry: ResolveConflict | undefined =
+          target instanceof ConflictTreeItem ? target.conflict : undefined;
 
         if (
           typeof target === "string" &&
@@ -577,6 +561,9 @@ export function registerRecoveryCommands(
               )
             ) {
               relPath = activeEditorFile.relPath;
+              conflictEntry = conflictList.conflicts.find(
+                (c) => c.path === activeEditorFile.relPath
+              );
             } else {
               const pickedFile = await vscode.window.showQuickPick(
                 conflictList.conflicts.map((c) => ({
@@ -586,6 +573,7 @@ export function registerRecoveryCommands(
                       ? `${c.kind} (modified)`
                       : c.kind,
                   relPath: c.path,
+                  conflict: c,
                 })),
                 { placeHolder: "Select a conflicted file to resolve" }
               );
@@ -593,6 +581,7 @@ export function registerRecoveryCommands(
                 return;
               }
               relPath = pickedFile.relPath;
+              conflictEntry = pickedFile.conflict;
             }
           } catch (err) {
             showError(err);
@@ -609,58 +598,39 @@ export function registerRecoveryCommands(
         }
 
         const preselected = normalizePreselectedResolveAction(preselectedAction);
-        const scopeLabel =
-          validHunk !== undefined ? `hunk ${validHunk}` : "whole file";
-        const hunkFlagHint =
-          validHunk !== undefined ? ` --hunk ${validHunk}` : "";
+        const needsMetadata =
+          !preselected || preselected.mode === "diff" || preselected.mode === "merge";
+        if (
+          needsMetadata &&
+          !conflictEntry &&
+          !isMultiSidedConflict(undefined, availableSidesArg)
+        ) {
+          try {
+            const conflictList = await client.conflicts();
+            conflictEntry = conflictList.conflicts.find((c) => c.path === relPath);
+          } catch {
+            // Best-effort metadata inspection; fall back to standard 2-sided options.
+          }
+        }
+
+        const isMultiSided = isMultiSidedConflict(conflictEntry, availableSidesArg);
+        const multiSides = isMultiSided
+          ? extractMultiSides(conflictEntry, availableSidesArg, validHunk)
+          : [];
+        const quickPickItems = buildResolveConflictQuickPickItems(
+          isMultiSided,
+          multiSides,
+          validHunk
+        );
+
         const picked: NormalizedResolveChoice | undefined =
           preselected ??
-          (await vscode.window.showQuickPick(
-            [
-              {
-                label: "Open 3-Way Merge View",
-                description: "Open conflict sides in VS Code merge editor",
-                mode: "merge" as const,
-                side: undefined,
-              },
-              {
-                label: "Compare Conflict Sides (Diff)",
-                description: "Diff current (ours) against before (theirs)",
-                mode: "diff" as const,
-                side: undefined,
-              },
-              {
-                label: `Take current (ours) — ${scopeLabel}`,
-                description: `ord resolve --take current${hunkFlagHint}`,
-                mode: "take" as const,
-                side: "current" as const,
-              },
-              {
-                label: `Take before (theirs) — ${scopeLabel}`,
-                description: `ord resolve --take before${hunkFlagHint}`,
-                mode: "take" as const,
-                side: "before" as const,
-              },
-              {
-                label: `Take after (base) — ${scopeLabel}`,
-                description: `ord resolve --take after${hunkFlagHint}`,
-                mode: "take" as const,
-                side: "after" as const,
-              },
-              {
-                label: "Mark resolved (use file on disk)",
-                description: "ord resolve --mark-resolved",
-                mode: "mark-resolved" as const,
-                side: undefined,
-              },
-            ],
-            {
-              placeHolder:
-                validHunk !== undefined
-                  ? `Resolve hunk ${validHunk} in ${relPath}`
-                  : `Resolve whole-file conflict in ${relPath}`,
-            }
-          ));
+          (await vscode.window.showQuickPick(quickPickItems, {
+            placeHolder:
+              validHunk !== undefined
+                ? `Resolve hunk ${validHunk} in ${relPath}`
+                : `Resolve whole-file conflict in ${relPath}`,
+          }));
         if (!picked) {
           return;
         }
@@ -670,11 +640,20 @@ export function registerRecoveryCommands(
             await openThreeWayMergeOrDiff(
               repoRoot,
               relPath,
-              path.join(repoRoot, relPath)
+              path.join(repoRoot, relPath),
+              {
+                client,
+                conflict: conflictEntry,
+                availableSides: availableSidesArg,
+              }
             );
             return;
           }
           if (picked.mode === "diff") {
+            if (isMultiSided) {
+              await pickAndDiffConflictSides(repoRoot, relPath, multiSides);
+              return;
+            }
             const currentUri = makeConflictSideUri(repoRoot, relPath, "current");
             const otherUri = makeConflictSideUri(repoRoot, relPath, "before");
             await vscode.commands.executeCommand(

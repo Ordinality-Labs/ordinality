@@ -83,6 +83,30 @@ pub(crate) fn render_oplog(frame: &mut Frame<'_>, app: &App, area: Rect) {
         pane_block(list_title, app.focused_pane == PaneFocus::Left, theme),
     );
 
+    let detail_lines = build_oplog_detail_lines(app, theme);
+
+    let detail_title = if app.is_oplog_detail_loading() {
+        " Operation Details [Loading...] "
+    } else {
+        " Operation Details "
+    };
+    render_detail_paragraph(
+        frame,
+        app,
+        PaneFocus::Right,
+        panes[1],
+        detail_title,
+        detail_lines,
+        app.oplog_scroll,
+        Some(app.pane_search(Tab::Oplog)),
+    );
+}
+
+/// Builds all sanitized lines for the `Tab::Oplog` right-hand detail pane.
+pub(crate) fn build_oplog_detail_lines<'a>(
+    app: &'a App,
+    theme: &crate::theme::Theme,
+) -> Vec<Line<'a>> {
     let mut detail_lines = Vec::new();
     if let Some(detail) = &app.oplog_detail {
         let entry = &detail.entry;
@@ -204,19 +228,5 @@ pub(crate) fn render_oplog(frame: &mut Frame<'_>, app: &App, area: Rect) {
     } else {
         detail_lines.push(Line::from("Select an operation to inspect details."));
     }
-
-    let detail_title = if app.is_oplog_detail_loading() {
-        " Operation Details [Loading...] "
-    } else {
-        " Operation Details "
-    };
-    render_detail_paragraph(
-        frame,
-        panes[1],
-        detail_title,
-        detail_lines,
-        app.oplog_scroll,
-        app.focused_pane == PaneFocus::Right,
-        theme,
-    );
+    detail_lines
 }

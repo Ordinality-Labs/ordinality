@@ -455,15 +455,7 @@ fn run_race(
     let race = RaceGit::new(&prepared.ord, &template.race_git);
     let save_args = SaveArgs {
         message: (Some(prepared.subject.clone())).into(),
-        include: Vec::new(),
-        allow_empty: false,
-        amend: false,
-        no_rebase: false,
-        no_verify: false,
-        verbose: false,
-        patch: false,
-        dry_run: false,
-        paths: Vec::new(),
+        ..Default::default()
     };
     let race_env = RaceEnv {
         ord: &prepared.ord,
@@ -855,7 +847,7 @@ fn run_shim_update(race: &RaceGit, input: RaceEnv<'_>) -> Output {
 
 #[test]
 fn race_git_injects_once_across_update_ref_retries() {
-    let ord = OrdHarness::new("race-git-injects-once");
+    let ord = OrdHarness::shared("race-git-injects-once");
     init_git(&ord, "false");
     write(&ord, "story.txt", b"base\n");
     git_ok(&ord, &["add", "story.txt"]);

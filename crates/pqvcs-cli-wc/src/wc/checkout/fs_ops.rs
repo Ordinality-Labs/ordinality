@@ -25,13 +25,13 @@ use rustix::io::Errno;
 
 #[cfg(not(target_os = "linux"))]
 use super::dir_cache::note_ancestor_lookup;
+#[cfg(unix)]
 use super::dir_cache::note_file_read;
 #[cfg(unix)]
 use super::dir_cache::{
-    abs_path_or_root, is_non_dir_errno, stat_exec_bit, stat_of_unix, DirLookup,
+    abs_path_or_root, is_non_dir_errno, stat_exec_bit, stat_of_unix, DirLookup, FileFingerprint,
+    PrepassFile,
 };
-#[cfg(any(unix, windows))]
-use super::dir_cache::{FileFingerprint, PrepassFile};
 use super::{
     abs_path, fault, is_busy, remove_entry, set_exec, state, wait_for_retry, CliError, Ctx, Disk,
     Entry, ObjectId, ObjectStore, Point, BACKOFF_MS,
@@ -99,65 +99,10 @@ impl<'a> Ctx<'a> {
             if self.is_alias(path)? {
                 return Ok(Disk::Alias);
             }
-            if allow_settled
-                && let Some(disk) = Self::try_settled_prepass_windows(
-                    self.repo,
-                    self.prepass_pack_snapshot.as_ref(),
-                    &self.old,
-                    self.observed_ns,
-                    &mut self.prepass_files,
-                    &abs,
-                    path,
-                )?
+            if let Some(disk) =
+                self.try_inspect_windows_regular_file_with_store(store, &abs, path, allow_settled)?
             {
                 return Ok(disk);
-            }
-            match pqvcs_cli_core::windows_file_info::open_regular_file_read_nofollow(&abs) {
-                Ok(Some((file, info))) => {
-                    let stat = Stat {
-                        kind: 1,
-                        len: info.size,
-                        mtime: info.mtime_ns,
-                        readonly: info.is_readonly(),
-                    };
-                    let fp = FileFingerprint::from_windows_info(&info);
-                    note_file_read();
-                    let content = Self::store_regular_file_reader(
-                        store,
-                        self.repo.config().hash,
-                        &self.params,
-                        &self.old,
-                        path,
-                        stat.len,
-                        stat.mtime,
-                        file,
-                    )?;
-                    let disk = Disk::File {
-                        stat,
-                        content,
-                        exec: false,
-                    };
-                    if matches!(
-                        disk,
-                        Disk::File {
-                            content: Some(_),
-                            ..
-                        }
-                    ) {
-                        let observed_ns = self.observed_ns;
-                        self.prepass_files.insert(
-                            path.to_vec(),
-                            PrepassFile {
-                                fingerprint: fp,
-                                observed_ns,
-                                disk: disk.clone(),
-                            },
-                        );
-                    }
-                    return Ok(disk);
-                }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Disk::Absent),
-                Ok(None) | Err(_) => {}
             }
         }
         let m = match fs::symlink_metadata(&abs) {
@@ -189,7 +134,14 @@ impl<'a> Ctx<'a> {
             FsEntryKind::RealFile => Disk::File {
                 stat,
                 content: if with_content {
-                    self.content_with_store(store, path, &abs, &m, false)?
+                    #[cfg(windows)]
+                    {
+                        Self::recorded_content_in(&self.old, path, stat.len, stat.mtime, false)
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        self.content_with_store(store, path, &abs, &m, false)?
+                    }
                 } else {
                     None
                 },
