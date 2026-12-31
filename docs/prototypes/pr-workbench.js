@@ -63,7 +63,7 @@
 
   function mountPrWorkbenchShell() {
     var root = document.getElementById('pr-workbench-root');
-    if (!root || root.children.length > 0) return;
+    if (!root || root.querySelector('.pr-workbench-grid')) return;
     root.innerHTML =
       '<div class="pr-workbench-grid wb-grid">' +
         '<aside class="card" aria-label="Pull requests list">' +
