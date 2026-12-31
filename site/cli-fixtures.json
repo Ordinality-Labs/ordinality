@@ -271,10 +271,19 @@
     }
   },
   "proof-protect": {
-    "status": "read-only · help",
+    "status": "protected · protected.ocp",
     "diff": "Usage: ord proof protect <PROOF> --descriptor <PATH> --reconciliation <PATH> --evaluation-time <MS> --trust-anchors <PATH> --output <PATH>\nComposes an offline protected v2 proof from local witness evidence.",
-    "json": null,
-    "jsonNotice": "Plain-text output only: `ord proof protect` does not support `--json`.\nVerify the resulting bundle with `ord proof verify <bundle> --trust-anchors <path> --json`."
+    "json": {
+      "schema": "ordinality.cli.v1",
+      "command": "proof protect",
+      "ok": true,
+      "data": {
+        "output_path": "protected.ocp",
+        "bytes_written": 4096,
+        "evaluation_time": 1735689600000,
+        "strict_witness": true
+      }
+    }
   },
   "config": {
     "status": "local · .ord/config",
