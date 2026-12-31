@@ -71,6 +71,7 @@ pub(super) fn side_arg_to_hunk_selector(side: ConflictSideArg) -> conflict_hunks
         ConflictSideArg::Before => conflict_hunks::HunkSideSelector::Other,
         ConflictSideArg::AddIndex(idx) => conflict_hunks::HunkSideSelector::AddIndex(idx),
         ConflictSideArg::BaseIndex(idx) => conflict_hunks::HunkSideSelector::BaseIndex(idx),
+        ConflictSideArg::Both => conflict_hunks::HunkSideSelector::Both,
     }
 }
 

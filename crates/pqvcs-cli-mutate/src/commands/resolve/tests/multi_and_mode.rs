@@ -189,37 +189,52 @@ fn wizard_prompt_and_unrecognized_action_message_agree_on_h_and_r() {
     for (label, summary) in summaries {
         for allow_mark_resolved in [false, true] {
             for allow_hunks in [false, true] {
-                let prompt = interactive::wizard_prompt_with_options(
-                    &summary,
-                    allow_mark_resolved,
-                    allow_hunks,
-                );
-                let fallback = interactive::unrecognized_action_message(
-                    &summary,
-                    allow_mark_resolved,
-                    allow_hunks,
-                );
+                for allow_edit in [false, true] {
+                    let prompt = interactive::wizard_prompt_with_options(
+                        &summary,
+                        allow_mark_resolved,
+                        allow_hunks,
+                        allow_edit,
+                        crate::term::Style::plain(),
+                    );
+                    let fallback = interactive::unrecognized_action_message(
+                        &summary,
+                        allow_mark_resolved,
+                        allow_hunks,
+                        allow_edit,
+                    );
 
-                assert_eq!(
-                    prompt.contains("h=hunks"),
-                    allow_hunks,
-                    "{label} (r={allow_mark_resolved}, h={allow_hunks}): prompt={prompt:?}"
-                );
-                assert_eq!(
-                    fallback.contains("p, h, "),
-                    allow_hunks,
-                    "{label} (r={allow_mark_resolved}, h={allow_hunks}): fallback={fallback:?}"
-                );
-                assert_eq!(
-                    prompt.contains("r=mark-resolved"),
-                    allow_mark_resolved,
-                    "{label} (r={allow_mark_resolved}, h={allow_hunks}): prompt={prompt:?}"
-                );
-                assert_eq!(
-                    fallback.contains("m, r, s"),
-                    allow_mark_resolved,
-                    "{label} (r={allow_mark_resolved}, h={allow_hunks}): fallback={fallback:?}"
-                );
+                    assert_eq!(
+                        prompt.contains("h=hunks"),
+                        allow_hunks,
+                        "{label} (r={allow_mark_resolved}, h={allow_hunks}, e={allow_edit}): prompt={prompt:?}"
+                    );
+                    assert_eq!(
+                        fallback.contains("p, h, "),
+                        allow_hunks,
+                        "{label} (r={allow_mark_resolved}, h={allow_hunks}, e={allow_edit}): fallback={fallback:?}"
+                    );
+                    assert_eq!(
+                        prompt.contains("e=edit"),
+                        allow_edit,
+                        "{label} (r={allow_mark_resolved}, h={allow_hunks}, e={allow_edit}): prompt={prompt:?}"
+                    );
+                    assert_eq!(
+                        fallback.contains("m, e, "),
+                        allow_edit,
+                        "{label} (r={allow_mark_resolved}, h={allow_hunks}, e={allow_edit}): fallback={fallback:?}"
+                    );
+                    assert_eq!(
+                        prompt.contains("r=mark-resolved"),
+                        allow_mark_resolved,
+                        "{label} (r={allow_mark_resolved}, h={allow_hunks}, e={allow_edit}): prompt={prompt:?}"
+                    );
+                    assert_eq!(
+                        fallback.contains(", r, s"),
+                        allow_mark_resolved,
+                        "{label} (r={allow_mark_resolved}, h={allow_hunks}, e={allow_edit}): fallback={fallback:?}"
+                    );
+                }
             }
         }
     }
