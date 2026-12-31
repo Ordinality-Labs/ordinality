@@ -11,9 +11,15 @@ import unittest
 from pathlib import Path
 
 try:
-    from scripts.automation.harness_helpers import write_stub_binary as _write_stub_binary
+    from scripts.automation.harness_helpers import (
+        read_check_ps1_text,
+        write_stub_binary as _write_stub_binary,
+    )
 except ModuleNotFoundError:
-    from harness_helpers import write_stub_binary as _write_stub_binary
+    from harness_helpers import (
+        read_check_ps1_text,
+        write_stub_binary as _write_stub_binary,
+    )
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECK_PS1 = ROOT / "scripts" / "check.ps1"
@@ -21,17 +27,17 @@ CHECK_PS1 = ROOT / "scripts" / "check.ps1"
 
 class CheckPs1NoticeParityMixin:
     def test_check_ps1_wires_third_party_notice_check_in_ci_static_and_local_full(self) -> None:
-        text = CHECK_PS1.read_text(encoding="utf-8")
+        text = read_check_ps1_text(CHECK_PS1)
         self.assertIn('ThirdPartyNotice = "static"', text)
 
-        ci_static_start = text.index("    if ($CiStatic) {\n")
-        ci_static_end = text.index("    if ($Worker) {\n", ci_static_start)
+        ci_static_start = text.index("if ($CiStatic) {\n")
+        ci_static_end = text.index("if ($Worker) {\n", ci_static_start)
         ci_static_block = text[ci_static_start:ci_static_end]
         self.assertIn('Test-StepEnabled "ThirdPartyNotice"', ci_static_block)
         self.assertIn("scripts/update-third-party-notice.py --check", ci_static_block)
 
-        local_start = text.index('    $runFormat = Test-StepEnabled "Format"')
-        local_end = text.index("    function Invoke-BinaryConformanceSuites {", local_start)
+        local_start = text.index('$runFormat = Test-StepEnabled "Format"')
+        local_end = text.index("function Invoke-BinaryConformanceSuites {", local_start)
         local_block = text[local_start:local_end]
         self.assertIn('$runThirdPartyNotice = Test-StepEnabled "ThirdPartyNotice"', local_block)
         self.assertIn('"third-party NOTICE freshness"', local_block)
