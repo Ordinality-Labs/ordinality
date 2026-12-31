@@ -1,11 +1,12 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use pqvcs_sign_cli_schema::{parse_digest, parse_key_id};
+
 use super::fast_path::{match_fast_path_with_env_and_tty, FastPath};
 use super::{parse_cli_from, Command};
 use crate::git_signer::GitSignFormat;
 use crate::output::OutputMode;
-use crate::verify::{parse_digest, parse_key_id};
 
 fn match_fast_path(args: &[OsString]) -> Option<FastPath> {
     match_fast_path_with_env_and_tty(args, |_| None, || false, || false)
