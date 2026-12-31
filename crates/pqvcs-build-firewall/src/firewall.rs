@@ -788,7 +788,7 @@ fn allowed_trust_workspace_dependency(trust: &str, d: &str) -> bool {
         && (d == trust
             || d == "pqvcs-path-guard"
             || (trust != "pqvcs-kernel" && matches!(d, "pqvcs-kernel" | "pqvcs-platform-signers"))
-            || (trust == "pqvcs-sign" && d == "pqvcs-keystore"))
+            || (trust == "pqvcs-sign" && matches!(d, "pqvcs-keystore" | "pqvcs-sign-cli-schema")))
 }
 
 fn check_trust_boundaries(

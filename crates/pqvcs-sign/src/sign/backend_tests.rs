@@ -1,17 +1,16 @@
-use pqvcs_kernel::artifact::{read_signature_file, VerifyOptions};
-use pqvcs_kernel::crypto::KeyPair;
-#[cfg(target_os = "linux")]
-use pqvcs_kernel::error::ArtifactError;
-
 #[cfg(unix)]
 use super::File;
 use super::{
     fs, io, name_bytes, open_regular_file, plan, sign_batch, sign_one, sign_with_env_and_mode,
     verify_artifact, BatchOut, BufReader, HashArg, OsString, OutputMode, Path, PathBuf, Plan,
-    Profile, SignArgs, ToolError, SIGNATURE_SUFFIX,
+    SignArgs, ToolError, SIGNATURE_SUFFIX,
 };
 #[cfg(target_os = "linux")]
 use super::{write_and_place, ArtifactDigest, Canonical, OpenOptions, SignatureFile};
+use pqvcs_kernel::artifact::{read_signature_file, VerifyOptions};
+use pqvcs_kernel::crypto::{KeyPair, Profile};
+#[cfg(target_os = "linux")]
+use pqvcs_kernel::error::ArtifactError;
 
 pub(super) fn args(force: bool) -> SignArgs {
     SignArgs {
@@ -184,8 +183,9 @@ fn a_hard_link_failure_is_no_hard_links() {
     let (key, _) = KeyPair::generate_exportable(Profile::Strict).unwrap();
     let args = args(false);
     let mut input_file = open_regular_file(p.input).unwrap();
+    let alg = super::hash_algorithm_from_arg(args.hash);
     let (digest, length) =
-        ArtifactDigest::of_reader(args.hash.into(), &mut BufReader::new(&mut input_file)).unwrap();
+        ArtifactDigest::of_reader(alg, &mut BufReader::new(&mut input_file)).unwrap();
     let bytes = SignatureFile::sign(
         &key,
         digest,
