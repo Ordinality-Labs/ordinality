@@ -1910,6 +1910,25 @@ def audit_control_states_completeness(site_dir: Path) -> list[str]:
     return list(report["errors"])
 
 
+def audit_control_border_contrast_check(site_dir: Path) -> list[str]:
+    prototype_dir = site_dir.parent / "docs" / "prototypes"
+    tokens_path = prototype_dir / "tokens.css"
+    site_css_path = site_dir / "site.css"
+    if not tokens_path.exists():
+        return [f"control border contrast check: missing {tokens_path}"]
+    if not site_css_path.exists():
+        return [f"control border contrast check: missing {site_css_path}"]
+    if str(prototype_dir) not in sys.path:
+        sys.path.insert(0, str(prototype_dir))
+    from prototype_border_contrast_audit import audit_control_border_contrast  # type: ignore[import-not-found]
+
+    return audit_control_border_contrast(
+        tokens_path.read_text(encoding="utf-8"),
+        {"site/site.css": site_css_path.read_text(encoding="utf-8")},
+        required_selectors=(".history-item",),
+    )
+
+
 def _glob_matches(path: str, pattern: str) -> bool:
     """Match a POSIX repo path against a glob pattern supporting **, *, and ?."""
     parts: list[str] = ["^"]
@@ -2795,6 +2814,7 @@ def run_audit(
         "tablist_aria": audit_tablist_aria(site_dir),
         "copy_and_snippets": audit_copy_and_snippets(site_dir),
         "control_states": audit_control_states_completeness(site_dir),
+        "control_border_contrast": audit_control_border_contrast_check(site_dir),
         "try_cli_sandbox": audit_try_cli_sandbox(site_dir, repo_root),
         "cli_sandbox_parity": audit_cli_sandbox_parity(site_dir, repo_root),
         "cli_fixtures_and_scopes": audit_cli_fixtures_and_scopes(site_dir),

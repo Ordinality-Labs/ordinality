@@ -889,6 +889,27 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any("/workbench/: unresolved JSON-LD @id reference https://ordinality.dev/#software" in e for e in errors), errors)
             self.assertTrue(any("/workbench/: WebApplication missing valid Offer in offers" in e for e in errors), errors)
 
+    def test_control_border_contrast_passes_on_repo_and_rejects_low_contrast_history_item(self) -> None:
+        self.assertEqual(site_audit.audit_control_border_contrast_check(site_audit.SITE_DIR), [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site.css"
+            original = css.read_text(encoding="utf-8")
+            target = "  border: 1px solid var(--control-border);\n  border-left: 3px solid transparent;"
+            self.assertIn(target, original)
+            css.write_text(
+                original.replace(
+                    target,
+                    "  border: 1px solid var(--hairline);\n  border-left: 3px solid transparent;",
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_control_border_contrast_check(site_copy)
+            self.assertGreaterEqual(len(errors), 3, errors)
+            self.assertTrue(all(".history-item" in err for err in errors), errors)
+
 
 class LiveSiteAuditTests(unittest.TestCase):
     def test_live_audit_fails_on_stale_december_site(self) -> None:
