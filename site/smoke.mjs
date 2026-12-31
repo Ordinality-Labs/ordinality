@@ -128,6 +128,16 @@ const expectedRoutes = [...unhashedRoutes, ...fingerprintedRoutes];
 assert.ok(unhashedRoutes.length > 0, 'Worker routes manifest must include unhashed servable routes.');
 assert.ok(fingerprintedRoutes.length > 0, 'Worker routes manifest must include fingerprinted static routes.');
 
+const interactiveMarketingRoutes = new Set([
+  '/',
+  '/how-it-works/',
+  '/try/',
+  '/pricing/',
+  '/portal/',
+  '/docs/',
+  '/status/',
+]);
+
 const expectedJsonLdTypes = {
   '/': ['Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
   '/how-it-works/': ['HowTo', 'BreadcrumbList'],
@@ -279,6 +289,7 @@ const expectedSocialBytes = readFileSync(new URL('./social.jpg', import.meta.url
 
 for (const [path, expectedType] of expectedRoutes) {
   const isHtml = expectedType.startsWith('text/html');
+  const hasSiteJs = interactiveMarketingRoutes.has(path);
   const isFingerprinted = FINGERPRINTED_ASSET_RE.test(path);
   const expectedCacheControl = isFingerprinted ? IMMUTABLE_CC : 'no-cache';
   const getRes = await worker.fetch(new Request(`${origin}${path}`, { method: 'GET' }), assetsEnv);
@@ -450,6 +461,28 @@ for (const [path, expectedType] of expectedRoutes) {
       );
       assert.ok(!html.includes('href="index.html"'), 'GET /workbench/: unrewritten href="index.html" found');
       assert.ok(!html.includes('href="index.html#'), 'GET /workbench/: unrewritten href="index.html# found');
+    } else {
+      assert.match(html, /<style>[\s\S]+<\/style>/, `GET ${path}: missing inline <style> block`);
+      assert.ok(
+        !/href="\/assets\/(?:tokens|control-states|site)(?:\.[0-9a-f]{16})?\.css"/.test(html),
+        `GET ${path}: unexpected external stylesheet link`
+      );
+      assert.ok(
+        !html.includes('@import "./control-states.css"'),
+        `GET ${path}: unexpected @import "./control-states.css" in inline <style>`
+      );
+      if (hasSiteJs) {
+        assert.match(
+          html,
+          /<script defer src="\/assets\/site\.[0-9a-f]{16}\.js"><\/script>/,
+          `GET ${path}: expected fingerprinted /assets/site.<hash>.js script tag`
+        );
+      } else {
+        assert.ok(
+          !/\/assets\/site(?:\.[0-9a-f]{16})?\.js/.test(html),
+          `GET ${path}: unexpected /assets/site.js reference on static route`
+        );
+      }
     }
   } else if (path === '/sitemap.xml') {
     const xml = new TextDecoder().decode(bytes);
@@ -507,7 +540,7 @@ const fingerprintedRefs = new Set([
   ...[...workbenchHtml.matchAll(/\/(?:assets|workbench)\/[a-z0-9-]+\.[0-9a-f]{16}\.(?:css|js|svg|jpg|png)/g)].map(m => m[0]),
   ...[...workbenchCoreJs.matchAll(/\/workbench\/chunks\/[a-z0-9-]+\.[0-9a-f]{16}\.(?:js|css)/g)].map(m => m[0]),
 ]);
-assert.ok(fingerprintedRefs.size >= 14, `Expected fingerprinted static URLs in HTML and chunk loader, found ${fingerprintedRefs.size}`);
+assert.ok(fingerprintedRefs.size >= 12, `Expected fingerprinted static URLs in HTML and chunk loader, found ${fingerprintedRefs.size}`);
 assert.ok(
   !/(?:href|src)="\.\/[^"]+\.(?:css|js)"/.test(workbenchHtml),
   'Found unhashed CSS/JS asset reference in /workbench/ HTML'
@@ -670,6 +703,19 @@ for (const notFoundPath of ['/no-such-route', '/404.html', '/missing/index.html'
   assert.ok(!notFoundHtml.includes('rel="canonical"'), `GET ${notFoundPath}: must not emit rel="canonical"`);
   assert.ok(!notFoundHtml.includes('og:'), `GET ${notFoundPath}: must not emit og: tags`);
   assert.ok(!notFoundHtml.includes('twitter:'), `GET ${notFoundPath}: must not emit twitter: tags`);
+  assert.match(notFoundHtml, /<style>[\s\S]+<\/style>/, `GET ${notFoundPath}: missing inline <style> block`);
+  assert.ok(
+    !/href="\/assets\/(?:tokens|control-states|site)(?:\.[0-9a-f]{16})?\.css"/.test(notFoundHtml),
+    `GET ${notFoundPath}: unexpected external stylesheet link`
+  );
+  assert.ok(
+    !notFoundHtml.includes('@import "./control-states.css"'),
+    `GET ${notFoundPath}: unexpected @import "./control-states.css" in inline <style>`
+  );
+  assert.ok(
+    !/\/assets\/site(?:\.[0-9a-f]{16})?\.js/.test(notFoundHtml),
+    `GET ${notFoundPath}: unexpected /assets/site.js reference`
+  );
   for (const recoveryHref of ['/', '/docs/', '/try/', '/workbench/']) {
     assert.ok(
       notFoundHtml.includes(`href="${recoveryHref}"`),
