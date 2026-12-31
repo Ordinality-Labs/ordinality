@@ -292,7 +292,7 @@ def copy_hook_support_into(
         ("scripts/naming-guard.py", real_naming_guard),
         ("scripts/check-action-pins.py", real_action_pins),
         ("scripts/automation/run_tests.py", real_automation_runner),
-        ("scripts/check-cli-docs-coverage.py", False),
+        ("scripts/check-cli-docs-coverage.py", False), ("scripts/check-python-imports.py", False),
         ("docs/prototypes/prototype_audit.py", False),
     ):
         target = repo / relative
@@ -327,20 +327,20 @@ def copy_hook_support_into(
     )
 
 
-def resolve_preinstalled_rustup_toolchain() -> str | None:
-    """Return an already-installed rustup toolchain name without triggering downloads.
+_RUSTUP_TOOLCHAIN_CACHE: dict[tuple[str, str, str], str | None] = {}
 
-    Running ``cargo metadata`` or ``rustfmt`` inside ``ROOT`` from parallel test
-    workers when ``rust-toolchain.toml`` pins a toolchain that is not yet
-    installed (such as ``linux_automation`` on a fresh GitHub Actions runner)
-    causes concurrent ``rustup`` downloads to race in
-    ``$RUSTUP_HOME/downloads/*.partial``.
-    """
-    if os.environ.get("RUSTUP_TOOLCHAIN"):
+
+def resolve_preinstalled_rustup_toolchain() -> str | None:
+    """Return an already-installed rustup toolchain name without triggering downloads."""
+    toolchain_env = os.environ.get("RUSTUP_TOOLCHAIN", "")
+    if toolchain_env:
         return None
     rustup = shutil.which("rustup")
     if not rustup:
         return None
+    cache_key = (os.environ.get("RUSTUP_HOME", ""), toolchain_env, rustup)
+    if cache_key in _RUSTUP_TOOLCHAIN_CACHE:
+        return _RUSTUP_TOOLCHAIN_CACHE[cache_key]
     proc = subprocess.run(
         [rustup, "toolchain", "list"],
         cwd=tempfile.gettempdir(),
@@ -348,21 +348,21 @@ def resolve_preinstalled_rustup_toolchain() -> str | None:
         text=True,
         check=False,
     )
-    if proc.returncode != 0:
-        return None
-    installed: list[str] = []
-    default_tc: str | None = None
-    for raw in proc.stdout.splitlines():
-        line = raw.strip()
-        if not line or line.startswith("no installed toolchains"):
-            continue
-        name = line.split()[0]
-        installed.append(name)
-        if "(default)" in line or ", default)" in line:
-            default_tc = name
-    if not installed:
-        return None
-    return default_tc or installed[0]
+    result: str | None = None
+    if proc.returncode == 0:
+        installed, default_tc = [], None
+        for raw in proc.stdout.splitlines():
+            line = raw.strip()
+            if not line or line.startswith("no installed toolchains"):
+                continue
+            name = line.split()[0]
+            installed.append(name)
+            if "(default)" in line or ", default)" in line:
+                default_tc = name
+        if installed:
+            result = default_tc or installed[0]
+    _RUSTUP_TOOLCHAIN_CACHE[cache_key] = result
+    return result
 
 
 def cargo_stub_script(
