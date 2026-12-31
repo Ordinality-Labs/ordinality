@@ -12,25 +12,25 @@ from pathlib import Path
 try:
     from scripts.automation.githooks_binary_replay_test import PrePushBinaryReplayHooksMixin
     from scripts.automation.githooks_parallel_test import ParallelPrePushHooksMixin
+    from scripts.automation.githooks_python_imports_test import PrePushPythonImportsHooksMixin
     from scripts.automation.githooks_visual_tools_test import PrePushVisualToolsHooksMixin
     from scripts.automation.githooks_workflow_diff_test import PrePushWorkflowDiffHooksMixin
     from scripts.automation.githooks_test_support import (
         BAD_EMAIL, BAD_LINUX_HOME, GitHooksTestBase, NOOP_UNITTEST_FAIL_STUB, NOOP_UNITTEST_STUB,
-        NOREPLY_EMAIL, PINNED_SHA, ROOT, ZERO_OID,
-        git, make_standalone_minimal_path, posix_arg_log_stub, posix_exit_stub,
-        setup_standalone_packages, shell_path,
+        NOREPLY_EMAIL, PINNED_SHA, ROOT, ZERO_OID, git, make_standalone_minimal_path,
+        posix_arg_log_stub, posix_exit_stub, setup_standalone_packages, shell_path,
         with_hook_git_env, write_executable, write_npm_stub, write_sidecar_cargo_stub, write_text,
     )
 except ModuleNotFoundError:
     from githooks_binary_replay_test import PrePushBinaryReplayHooksMixin
     from githooks_parallel_test import ParallelPrePushHooksMixin
+    from githooks_python_imports_test import PrePushPythonImportsHooksMixin
     from githooks_visual_tools_test import PrePushVisualToolsHooksMixin
     from githooks_workflow_diff_test import PrePushWorkflowDiffHooksMixin
     from githooks_test_support import (
         BAD_EMAIL, BAD_LINUX_HOME, GitHooksTestBase, NOOP_UNITTEST_FAIL_STUB, NOOP_UNITTEST_STUB,
-        NOREPLY_EMAIL, PINNED_SHA, ROOT, ZERO_OID,
-        git, make_standalone_minimal_path, posix_arg_log_stub, posix_exit_stub,
-        setup_standalone_packages, shell_path,
+        NOREPLY_EMAIL, PINNED_SHA, ROOT, ZERO_OID, git, make_standalone_minimal_path,
+        posix_arg_log_stub, posix_exit_stub, setup_standalone_packages, shell_path,
         with_hook_git_env, write_executable, write_npm_stub, write_sidecar_cargo_stub, write_text,
     )
 
@@ -39,7 +39,7 @@ class PrePushHooksTest(
     PrePushBinaryReplayHooksMixin,
     ParallelPrePushHooksMixin,
     PrePushVisualToolsHooksMixin,
-    PrePushWorkflowDiffHooksMixin,
+    PrePushPythonImportsHooksMixin, PrePushWorkflowDiffHooksMixin,
     GitHooksTestBase,
 ):
     def test_pre_push_classifies_the_source_path_of_a_rename_for_an_existing_ref(self):

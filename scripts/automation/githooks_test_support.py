@@ -208,6 +208,7 @@ def copy_hook_support_into(
         ("scripts/automation/run_tests.py", real_automation_runner),
         ("scripts/staged_rustfmt.py", real_staged_rustfmt),
         ("scripts/check-cli-docs-coverage.py", False),
+        ("scripts/check-python-imports.py", False),
         ("docs/prototypes/prototype_audit.py", False),
     ):
         target = repo / relative
