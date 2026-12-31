@@ -286,6 +286,13 @@ body { display: flex; flex-direction: column; }
   .sidebar { border-left: none; border-top: 1px solid var(--border); min-height: 220px; }
   .shortcut-guide { position: fixed; top: 12px; right: 12px; left: 12px; width: auto; max-width: none; max-height: calc(100vh - 24px); }
 }
+@media print {
+  html, body { height: auto; overflow: visible; }
+  .workspace { display: block; grid-template-columns: 1fr; height: auto; min-height: 0; overflow: visible; }
+  .viewport, #dag-svg { height: auto; overflow: visible; }
+  .sidebar { border-left: none; border-top: 1px solid var(--border); overflow: visible; }
+  .controls, .legend, .shortcut-guide, .cli-actions, .conflict-chip { display: none; }
+}
 "#;
 
 pub(super) const JS: &str = r#"
@@ -297,7 +304,7 @@ pub(super) const JS: &str = r#"
   var svg = $('dag-svg'), canvas = $('dag-canvas'), viewport = $('dag-viewport'), runFilter = $('run-filter');
   var searchInput = $('search-input'), matchCountEl = $('match-count'), conflictBtn = $('conflict-filter');
   var legendBtns = document.querySelectorAll('.legend-btn'), zoomLabel = $('zoom-label'), btnReset = $('zoom-reset');
-  var shortcutsToggle = $('shortcuts-toggle'), themeToggle = $('theme-toggle'), helpToggle = $('help-toggle');
+  var shortcutsToggle = $('shortcuts-toggle'), exportSvgBtn = $('export-svg'), themeToggle = $('theme-toggle'), helpToggle = $('help-toggle');
   var helpClose = $('help-close'), shortcutGuide = $('shortcut-guide'), detailPanel = $('detail-panel');
   var detailHeading = $('detail-heading'), detailBody = $('detail-body'), statusEl = $('dag-status'), statusTimer = null;
   if (!svg || !canvas || !viewport) return;
@@ -312,100 +319,105 @@ pub(super) const JS: &str = r#"
   var activeKind = '', conflictOnly = false, matchedMap = {};
   var THEME_STORAGE_KEY = 'ord-dag-theme', themeModes = ['auto', 'light', 'dark'], themeIdx = 0;
   var themeLabels = { auto: 'Theme: Auto', light: 'Theme: Light', dark: 'Theme: Dark' };
-  try {
-    var savedTheme = window.localStorage && window.localStorage.getItem(THEME_STORAGE_KEY);
-    var savedThemeIdx = themeModes.indexOf(savedTheme);
-    if (savedThemeIdx !== -1) themeIdx = savedThemeIdx;
-  } catch (_err) {}
-
+  try { var savedThemeIdx = themeModes.indexOf(window.localStorage && window.localStorage.getItem(THEME_STORAGE_KEY)); if (savedThemeIdx !== -1) themeIdx = savedThemeIdx; } catch (_err) {}
   function applyTheme(mode) {
     document.documentElement.setAttribute('data-theme', mode);
-    if (themeToggle) {
-      var label = themeLabels[mode] || 'Theme: Auto';
-      themeToggle.textContent = 'Theme';
-      themeToggle.setAttribute('aria-label', label);
-      themeToggle.title = label + ' (click to cycle)';
-    }
+    if (themeToggle) { var label = themeLabels[mode] || 'Theme: Auto'; themeToggle.textContent = 'Theme'; themeToggle.setAttribute('aria-label', label); themeToggle.title = label + ' (click to cycle)'; }
   }
   applyTheme(themeModes[themeIdx]);
   if (themeToggle) themeToggle.addEventListener('click', function () {
-    themeIdx = (themeIdx + 1) % themeModes.length;
-    applyTheme(themeModes[themeIdx]);
+    themeIdx = (themeIdx + 1) % themeModes.length; applyTheme(themeModes[themeIdx]);
     try { if (window.localStorage) window.localStorage.setItem(THEME_STORAGE_KEY, themeModes[themeIdx]); } catch (_err) {}
   });
-
   var SHORTCUTS_STORAGE_KEY = 'ord-dag-shortcuts-enabled', shortcutsEnabled = true;
-  try {
-    if (window.localStorage && window.localStorage.getItem(SHORTCUTS_STORAGE_KEY) === 'false') shortcutsEnabled = false;
-  } catch (_err) {}
+  try { if (window.localStorage && window.localStorage.getItem(SHORTCUTS_STORAGE_KEY) === 'false') shortcutsEnabled = false; } catch (_err) {}
   function applyShortcutsState() {
-    if (shortcutsToggle) {
-      shortcutsToggle.setAttribute('aria-pressed', shortcutsEnabled ? 'true' : 'false');
-      shortcutsToggle.textContent = 'Keys';
-      shortcutsToggle.setAttribute('aria-label', shortcutsEnabled ? 'Single-key shortcuts: On' : 'Single-key shortcuts: Off');
-    }
+    if (shortcutsToggle) { shortcutsToggle.setAttribute('aria-pressed', shortcutsEnabled ? 'true' : 'false'); shortcutsToggle.textContent = 'Keys'; shortcutsToggle.setAttribute('aria-label', shortcutsEnabled ? 'Single-key shortcuts: On' : 'Single-key shortcuts: Off'); }
   }
   applyShortcutsState();
   if (shortcutsToggle) shortcutsToggle.addEventListener('click', function () {
-    shortcutsEnabled = !shortcutsEnabled;
-    applyShortcutsState();
+    shortcutsEnabled = !shortcutsEnabled; applyShortcutsState();
     try { if (window.localStorage) window.localStorage.setItem(SHORTCUTS_STORAGE_KEY, shortcutsEnabled ? 'true' : 'false'); } catch (_err) {}
   });
-
   function applyTransform() {
     canvas.setAttribute('transform', 'translate(' + tx + ' ' + ty + ') scale(' + scale + ')');
     var pct = Math.round(scale * 100) + '%';
     if (zoomLabel) zoomLabel.textContent = pct;
     if (btnReset) btnReset.setAttribute('aria-label', 'Reset zoom, ' + pct);
   }
-
   function computeFitScale(rect) {
     if (!rect || !rect.width || !rect.height) return 1;
-    var availW = Math.max(1, rect.width - VIEW_PAD * 2);
-    var availH = Math.max(1, rect.height - VIEW_PAD * 2);
-    var sx = availW / naturalW;
-    var sy = availH / naturalH;
-    return Math.min(1, Math.max(ABS_MIN_SCALE, Math.min(sx, sy)));
+    var availW = Math.max(1, rect.width - VIEW_PAD * 2), availH = Math.max(1, rect.height - VIEW_PAD * 2);
+    return Math.min(1, Math.max(ABS_MIN_SCALE, Math.min(availW / naturalW, availH / naturalH)));
   }
-
-  function minScale(rect) {
-    var fit = computeFitScale(rect || viewport.getBoundingClientRect());
-    return Math.min(BASE_MIN_SCALE, fit);
-  }
-
+  function minScale(rect) { return Math.min(BASE_MIN_SCALE, computeFitScale(rect || viewport.getBoundingClientRect())); }
   function fitView() {
     var rect = viewport.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
-    scale = computeFitScale(rect);
-    tx = Math.max(VIEW_PAD, (rect.width - naturalW * scale) / 2);
-    ty = Math.max(VIEW_PAD, (rect.height - naturalH * scale) / 2);
-    applyTransform();
+    scale = computeFitScale(rect); tx = Math.max(VIEW_PAD, (rect.width - naturalW * scale) / 2); ty = Math.max(VIEW_PAD, (rect.height - naturalH * scale) / 2); applyTransform();
   }
-
   function zoomAt(factor, anchorX, anchorY) {
-    var rect = viewport.getBoundingClientRect();
-    var floor = minScale(rect);
-    var nextScale = Math.min(MAX_SCALE, Math.max(floor, scale * factor));
+    var rect = viewport.getBoundingClientRect(), floor = minScale(rect), nextScale = Math.min(MAX_SCALE, Math.max(floor, scale * factor));
     if (rect.width && rect.height) {
-      var ax = typeof anchorX === 'number' ? anchorX : rect.width / 2;
-      var ay = typeof anchorY === 'number' ? anchorY : rect.height / 2;
-      var ratio = nextScale / scale;
-      tx = ax - (ax - tx) * ratio;
-      ty = ay - (ay - ty) * ratio;
+      var ax = typeof anchorX === 'number' ? anchorX : rect.width / 2, ay = typeof anchorY === 'number' ? anchorY : rect.height / 2, ratio = nextScale / scale;
+      tx = ax - (ax - tx) * ratio; ty = ay - (ay - ty) * ratio;
     }
-    scale = nextScale;
-    applyTransform();
+    scale = nextScale; applyTransform();
   }
-
   function zoomBy(factor) { zoomAt(factor); }
-
   function resetView() {
     var rect = viewport.getBoundingClientRect();
-    scale = 1;
-    tx = rect.width ? Math.max(VIEW_PAD, (rect.width - naturalW) / 2) : 0;
-    ty = VIEW_PAD;
-    applyTransform();
+    scale = 1; tx = rect.width ? Math.max(VIEW_PAD, (rect.width - naturalW) / 2) : 0; ty = VIEW_PAD; applyTransform();
   }
+  function buildStandaloneSvgCss(tok) {
+    var rules = [
+      '.card-link{stroke:' + tok('--card-link') + '}.glyph-wc{fill:' + tok('--glyph-wc-bg') + ';stroke:' + tok('--glyph-wc-stroke') + '}.glyph-text-wc{fill:' + tok('--glyph-wc-text') + '}',
+      '.glyph-conflict{fill:' + tok('--glyph-conflict-bg') + ';stroke:' + tok('--glyph-conflict-stroke') + '}.glyph-text-conflict{fill:' + tok('--glyph-conflict-text') + '}',
+      '.glyph-agent{fill:' + tok('--glyph-agent-bg') + '}.glyph-regular{fill:' + tok('--card-bg') + '}.node-focus-ring{fill:none;stroke:none}',
+      '.node-card{fill:' + tok('--card-bg') + ';stroke:' + tok('--card-border-regular') + '}.dag-node.kind-working-copy .node-card{stroke:' + tok('--card-border-wc') + '}',
+      '.dag-node.kind-conflicted .node-card{stroke:' + tok('--card-border-conflict') + '}.dag-node.kind-agent .node-card{stroke:' + tok('--card-border-agent') + '}.dag-node.kind-regular .node-card{stroke:' + tok('--card-border-regular') + '}',
+      '.run-cluster-pill-text{fill:' + tok('--run-pill-fg') + '}.run-cluster-pill[aria-pressed="true"] .run-cluster-pill-bg{stroke:' + tok('--text') + ';stroke-width:2}',
+      '.card-change{fill:' + tok('--text') + '}.card-rev{fill:' + tok('--muted') + '}.card-desc{fill:' + tok('--desc-text') + '}.card-desc-empty{fill:' + tok('--desc-empty') + '}',
+      '.card-refs-conflict{fill:' + tok('--ref-conflict') + '}.card-refs-agent{fill:' + tok('--badge-agent-fg') + '}.card-refs-default{fill:' + tok('--ref-default') + '}'
+    ];
+    for (var i = 0; i < 6; i++) {
+      var ra = tok('--run-accent-' + i), lc = tok('--lane-color-' + i), rp = tok('--run-pill-bg-' + i);
+      rules.push('.run-cluster-frame.run-accent-' + i + ',.dag-edge.run-accent-' + i + ',.node-glyph.run-accent-' + i + '{stroke:' + ra + '}.dag-edge.lane-color-' + i + ',.node-glyph.lane-color-' + i + '{stroke:' + lc + '}');
+      rules.push('.glyph-dot.run-accent-' + i + ',.card-refs.run-accent-' + i + '{fill:' + ra + '}.glyph-dot.lane-color-' + i + '{fill:' + lc + '}.run-cluster-pill.run-accent-' + i + '{fill:' + rp + '}');
+    }
+    rules.push(
+      '.dag-node.selected .node-card{stroke:' + (tok('--accent') || tok('--cobalt')) + ';stroke-width:2.4;fill:' + tok('--card-selected-bg') + '}',
+      '.dag-node.compare .node-card{stroke:' + tok('--compare-accent') + ';stroke-width:2.4;stroke-dasharray:6 3;fill:' + tok('--compare-bg') + '}',
+      '.dag-node.lineage-ancestor .node-card{stroke:' + tok('--lineage-ancestor') + ';stroke-width:2;fill:' + tok('--lineage-ancestor-bg') + '}',
+      '.dag-node.lineage-descendant .node-card{stroke:' + tok('--lineage-descendant') + ';stroke-width:2;fill:' + tok('--lineage-descendant-bg') + '}',
+      '.dag-edge.lineage-ancestor{stroke:' + tok('--lineage-ancestor') + ';stroke-width:3}.dag-edge.lineage-descendant{stroke:' + tok('--lineage-descendant') + ';stroke-width:3}',
+      '.dag-edge.lineage-dimmed{opacity:0.22}.dag-edge.dimmed,.run-cluster.dimmed{opacity:0.14}.dag-node.dimmed .node-card{stroke-dasharray:4 3}',
+      '.dag-node.lineage-dimmed .node-card,.dag-node.dimmed .node-card,.dag-node.lineage-dimmed .node-glyph,.dag-node.dimmed .node-glyph{fill:' + tok('--card-dimmed-bg') + ';stroke:' + tok('--card-dimmed-border') + '}',
+      '.dag-node.lineage-dimmed .card-change,.dag-node.dimmed .card-change,.dag-node.lineage-dimmed .glyph-text,.dag-node.dimmed .glyph-text{fill:' + tok('--card-dimmed-text') + '}',
+      '.dag-node.lineage-dimmed .card-rev,.dag-node.dimmed .card-rev,.dag-node.lineage-dimmed .card-desc,.dag-node.dimmed .card-desc,.dag-node.lineage-dimmed .card-desc-empty,.dag-node.dimmed .card-desc-empty,.dag-node.lineage-dimmed .card-refs,.dag-node.dimmed .card-refs{fill:' + tok('--card-dimmed-muted') + '}',
+      '.dag-node.lineage-dimmed .glyph-dot,.dag-node.dimmed .glyph-dot{fill:' + tok('--card-dimmed-border') + '}'
+    );
+    return rules.join('\n');
+  }
+  function exportStandaloneSvg() {
+    var svgNs = 'http://www.w3.org/2000/svg', clone = svg.cloneNode(true);
+    clone.setAttribute('xmlns', svgNs); clone.setAttribute('viewBox', '0 0 ' + naturalW + ' ' + naturalH);
+    clone.setAttribute('width', String(naturalW)); clone.setAttribute('height', String(naturalH));
+    var clonedCanvas = clone.querySelector('#dag-canvas');
+    if (clonedCanvas) clonedCanvas.removeAttribute('transform');
+    var cs = window.getComputedStyle(document.documentElement), tok = function (n) { return (cs.getPropertyValue(n) || '').trim(); };
+    var styleEl = document.createElementNS(svgNs, 'style'), bgRect = document.createElementNS(svgNs, 'rect');
+    styleEl.textContent = buildStandaloneSvgCss(tok);
+    bgRect.setAttribute('x', '0'); bgRect.setAttribute('y', '0'); bgRect.setAttribute('width', String(naturalW)); bgRect.setAttribute('height', String(naturalH)); bgRect.setAttribute('fill', tok('--bg'));
+    var first = clone.firstChild; clone.insertBefore(styleEl, first); clone.insertBefore(bgRect, first);
+    var xml = new XMLSerializer().serializeToString(clone), blob = new Blob([xml], { type: 'image/svg+xml;charset=utf-8' });
+    var url = URL.createObjectURL(blob), filename = isEvolog ? 'ordinality-evolog-dag.svg' : 'ordinality-dag.svg';
+    var a = document.createElement('a'); a.href = url; a.download = filename;
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 0);
+    announceStatus('Downloaded ' + filename);
+  }
+  if (exportSvgBtn) exportSvgBtn.addEventListener('click', exportStandaloneSvg);
 
   function centerNode(idx) {
     var node = nodes[idx];
@@ -451,39 +463,27 @@ pub(super) const JS: &str = r#"
   }
 
   function announceStatus(msg) {
-    if (!statusEl) return;
-    if (statusTimer) clearTimeout(statusTimer);
-    statusEl.textContent = '';
-    statusTimer = setTimeout(function () {
-      statusEl.textContent = msg;
-      statusTimer = null;
-    }, 20);
+    if (!statusEl) return; if (statusTimer) clearTimeout(statusTimer); statusEl.textContent = '';
+    statusTimer = setTimeout(function () { statusEl.textContent = msg; statusTimer = null; }, 20);
   }
-
   var FILE_STATUS_LABELS = { A: 'Added', M: 'Modified', D: 'Deleted', C: 'Conflicted' };
   function makeFileStatusBadge(status) {
-    var word = FILE_STATUS_LABELS[status] || status;
-    var badge = document.createElement('span');
+    var word = FILE_STATUS_LABELS[status] || status, badge = document.createElement('span');
     badge.className = 'badge file-status file-status-' + status; badge.title = word;
     var vis = document.createElement('span'); vis.setAttribute('aria-hidden', 'true'); vis.textContent = status;
     var sr = document.createElement('span'); sr.className = 'sr-only'; sr.textContent = word;
-    badge.appendChild(vis); badge.appendChild(sr);
-    return badge;
+    badge.appendChild(vis); badge.appendChild(sr); return badge;
   }
   function showCopied(btn) {
-    if (!btn) return;
-    if (btn._copyTimer) clearTimeout(btn._copyTimer);
+    if (!btn) return; if (btn._copyTimer) clearTimeout(btn._copyTimer);
     btn.textContent = 'Copied'; btn.classList.add('copied');
     var lbl = btn.getAttribute('aria-label');
     announceStatus(lbl ? lbl.replace(/^Copy\s+/i, '') + ' copied to clipboard' : 'Copied to clipboard');
     btn._copyTimer = setTimeout(function () { btn.textContent = 'Copy'; btn.classList.remove('copied'); btn._copyTimer = null; }, 1500);
   }
-
   function fallbackCopy(text) {
-    var ta = document.createElement('textarea');
-    ta.value = text; ta.setAttribute('readonly', '');
-    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
-    document.body.appendChild(ta); ta.focus(); ta.select();
+    var ta = document.createElement('textarea'); ta.value = text; ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0'; document.body.appendChild(ta); ta.focus(); ta.select();
     try { document.execCommand('copy'); } catch (_err) {}
     document.body.removeChild(ta);
   }
