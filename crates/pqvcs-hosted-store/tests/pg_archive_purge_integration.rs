@@ -7,6 +7,7 @@
 //! PQVCS_TEST_PG_CA_PEM="/tmp/pg_ha_test/certs/ca.crt" \
 //! cargo test --locked -p pqvcs-hosted-store --features postgres --test pg_archive_purge_integration -- --ignored --nocapture --test-threads=1
 //! ```
+#![cfg(feature = "postgres")]
 
 use std::env;
 use std::fs;
