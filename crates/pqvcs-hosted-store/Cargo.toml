@@ -34,6 +34,10 @@ name = "m8_transaction_live_postgres"
 required-features = ["postgres"]
 
 [[test]]
+name = "pg_archive_purge_integration"
+required-features = ["postgres"]
+
+[[test]]
 name = "pg_chunked_export_integration"
 required-features = ["postgres"]
 
