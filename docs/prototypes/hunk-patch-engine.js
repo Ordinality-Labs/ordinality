@@ -148,7 +148,74 @@
     return firstMod || currentFile || (fileOrder && fileOrder[0]) || '';
   }
 
-  function executePatchCommand(verb, ctx) {
+  function hasJsonFlag(cleaned) {
+    return /(?:^|\s)--json(?:\s|$)/.test(String(cleaned || ''));
+  }
+
+  function stripJsonFlag(cleaned) {
+    return String(cleaned || '')
+      .replace(/(?:^|\s)--json(?=\s|$)/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function buildPatchJsonErrorResult(verb) {
+    var env = global.OrdCliEnvelope;
+    var output = '';
+    var announcement = '';
+    if (verb === 'split') {
+      output =
+        env && typeof env.cliEnvelope === 'function'
+          ? env.cliEnvelope('split -p', null, { pretty: true })
+          : "'ord split -p' does not support --json output";
+      announcement = 'ord split -p --json exited 1. ord split -p does not support --json output.';
+    } else if (verb === 'save') {
+      output =
+        env && typeof env.cliErrorEnvelope === 'function'
+          ? env.cliErrorEnvelope(
+              'save',
+              'editor_error',
+              'ord save -p/--patch cannot be combined with --json',
+              "omit '-p'/'--patch' or pass explicit file paths to save non-interactively",
+              { pretty: true }
+            )
+          : 'ord save -p/--patch cannot be combined with --json';
+      announcement = 'ord save -p --json exited 1. ord save -p/--patch cannot be combined with --json.';
+    } else {
+      output =
+        env && typeof env.cliErrorEnvelope === 'function'
+          ? env.cliErrorEnvelope(
+              'squash',
+              'interactive_required',
+              'ord squash -p/--patch requires an interactive terminal',
+              "omit '-p'/'--patch' or pass explicit file paths to squash non-interactively",
+              { pretty: true }
+            )
+          : 'ord squash -p/--patch requires an interactive terminal';
+      announcement = 'ord squash -p --json exited 1. ord squash -p/--patch requires an interactive terminal.';
+    }
+    return {
+      exitCode: 1,
+      mutated: false,
+      output: output,
+      announcement: announcement
+    };
+  }
+
+  function countModifiedFiles(rev, fileOrder) {
+    var count = 0;
+    (fileOrder || []).forEach(function (filePath) {
+      var entry = rev && rev.files ? rev.files[filePath] : null;
+      if (entry && entry.status === 'M') count += 1;
+    });
+    return count;
+  }
+
+  function executePatchCommand(verb, ctx, options) {
+    var asJson = Boolean((options && options.asJson) || (ctx && ctx.asJson));
+    if (asJson) {
+      return buildPatchJsonErrorResult(verb);
+    }
     var ws = ctx && ctx.ws ? ctx.ws : null;
     var rev = ctx && ctx.rev ? ctx.rev : ws ? ws.revisions[ws.selectedRevIndex] : null;
     var fileOrder = (ctx && ctx.fileOrder) || (ws && ws.fileOrder) || [];
@@ -194,14 +261,6 @@
     var savedFiles = Object.keys(savedFilesSet);
 
     if (!ws || !Array.isArray(ws.revisions)) {
-      var fallbackPayload = {
-        command: 'ord ' + verb + ' -p',
-        revision: rev.id,
-        selected_hunks: selectedList,
-        remaining_modified_hunks: remainingList,
-        remaining_hunks: remaining.length,
-        lock_free_patch_select: true
-      };
       var fallbackSummary =
         (verb === 'save' ? 'Saved' : verb === 'split' ? 'Split' : 'Squashed') +
         ' ' +
@@ -218,7 +277,7 @@
       return {
         exitCode: 0,
         mutated: false,
-        output: fallbackSummary + '\n' + JSON.stringify(fallbackPayload),
+        output: fallbackSummary,
         announcement: 'ord ' + verb + ' -p exited 0. ' + fallbackSummary
       };
     }
@@ -253,7 +312,6 @@
     var nextRevisions = cloneValue(ws.revisions);
     var activeRev = nextRevisions[ws.selectedRevIndex];
     var summaryLine = '';
-    var payload = null;
 
     if (verb === 'save') {
       var snapNum = ws.nextSnapshotNumber;
@@ -308,17 +366,6 @@
         cleanNote +
         remNote +
         ').';
-      payload = {
-        command: 'ord save -p',
-        previous_revision: activeRev.id,
-        new_revision: newId,
-        revision: newId,
-        saved_files: savedFiles,
-        selected_hunks: selectedList,
-        remaining_modified_hunks: remainingList,
-        remaining_hunks: remaining.length,
-        lock_free_patch_select: true
-      };
     } else if (verb === 'split') {
       var firstNum = ws.nextSnapshotNumber;
       var secondNum = ws.nextSnapshotNumber + 1;
@@ -385,16 +432,6 @@
         ' in ' +
         secondId +
         ').';
-      payload = {
-        command: 'ord split -p',
-        previous_revision: activeRev.id,
-        split_revisions: [firstId, secondId],
-        revision: secondId,
-        selected_hunks: selectedList,
-        remaining_modified_hunks: remainingList,
-        remaining_hunks: remaining.length,
-        lock_free_patch_select: true
-      };
     } else {
       var targetParent = resolveMutableParent(activeRev, nextRevisions);
       selected.forEach(function (item) {
@@ -442,15 +479,6 @@
         ' modified in ' +
         activeRev.id +
         ').';
-      payload = {
-        command: 'ord squash -p',
-        revision: activeRev.id,
-        target_parent_revision: targetParent.id,
-        selected_hunks: selectedList,
-        remaining_modified_hunks: remainingList,
-        remaining_hunks: remaining.length,
-        lock_free_patch_select: true
-      };
     }
 
     ensureUndoStack(ws).push(undoSnapshot);
@@ -462,23 +490,29 @@
       exitCode: 0,
       mutated: true,
       verb: verb,
-      revId: payload ? payload.revision : (ws.revisions[ws.selectedRevIndex] && ws.revisions[ws.selectedRevIndex].id) || null,
+      revId: (ws.revisions[ws.selectedRevIndex] && ws.revisions[ws.selectedRevIndex].id) || null,
       savedFiles: savedFiles,
       selectedCount: selected.length,
       remainingCount: remaining.length,
       summaryLine: summaryLine,
-      output: summaryLine + '\n' + JSON.stringify(payload),
+      output: summaryLine,
       announcement: 'ord ' + verb + ' -p exited 0. ' + summaryLine
     };
   }
 
-  function executeUndoPatch(ws) {
+  function executeUndoPatch(ws, options) {
+    var asJson = Boolean(options && options.asJson);
+    var env = global.OrdCliEnvelope;
     var stack = ensureUndoStack(ws);
     if (stack.length === 0) {
+      var emptyMsg = 'No patch operation to undo in the active workspace.';
       return {
         exitCode: 1,
         restored: false,
-        output: 'No patch operation to undo in the active workspace.',
+        output:
+          asJson && env && typeof env.cliErrorEnvelope === 'function'
+            ? env.cliErrorEnvelope('undo', 'unknown_operation', emptyMsg, '', { pretty: true })
+            : emptyMsg,
         announcement: 'No patch operation to undo.'
       };
     }
@@ -502,28 +536,49 @@
       ', ' +
       ws.revisions.length +
       ' revisions).';
-    var payload = {
-      command: 'ord undo',
-      undone_command: entry.command,
-      restored_revision: restoredRev.id,
-      revision_count: ws.revisions.length
-    };
+    var output = summaryLine;
+    if (asJson && env && typeof env.cliEnvelope === 'function') {
+      var revNum = String(restoredRev.id || '').replace(/^#/, '') || '0';
+      var writtenCount = countModifiedFiles(restoredRev, ws.fileOrder);
+      output = env.cliEnvelope(
+        'undo',
+        {
+          schema: 'pqvcs/undo/v1',
+          mode: 'op',
+          dry_run: false,
+          op_id: 'op_undo_' + revNum,
+          target_op_id: 'op_' + entry.verb + '_' + String(entry.previousNextSnapshotNumber || 0),
+          target_op_type: entry.verb,
+          working_copy: restoredRev.changeId || restoredRev.id,
+          checkout: {
+            written: writtenCount,
+            removed: 0,
+            rescued: 0,
+            unmaterialized: 0,
+            pending: 0
+          }
+        },
+        { pretty: true }
+      );
+    }
     return {
       exitCode: 0,
       restored: true,
       undoneCommand: entry.command,
       revId: restoredRev.id,
       summaryLine: summaryLine,
-      output: summaryLine + '\n' + JSON.stringify(payload),
+      output: output,
       announcement: 'ord undo exited 0. ' + summaryLine
     };
   }
 
   function tryRunPatchCommand(cleaned, ctx, updateSummaryFn) {
-    var patchMatch = String(cleaned || '').match(/^ord\s+(save|split|squash)\s+(?:-p|--patch|-i|--interactive)\b/);
+    var asJson = hasJsonFlag(cleaned);
+    var withoutJson = stripJsonFlag(cleaned);
+    var patchMatch = withoutJson.match(/^ord\s+(save|split|squash)\s+(?:-p|--patch|-i|--interactive)\b/);
     if (!patchMatch) return false;
     var ws = ctx.ws;
-    var res = executePatchCommand(patchMatch[1], ctx);
+    var res = executePatchCommand(patchMatch[1], ctx, { asJson: asJson });
     if (res.mutated) {
       if (typeof ctx.renderDagAndScrubber === 'function') ctx.renderDagAndScrubber();
       if (typeof ctx.renderFileTree === 'function') ctx.renderFileTree();
@@ -566,10 +621,12 @@
   }
 
   function tryUndoPatch(cleaned, ctx, updateSummaryFn) {
-    if (cleaned !== 'ord undo') return false;
+    var asJson = hasJsonFlag(cleaned);
+    var withoutJson = stripJsonFlag(cleaned);
+    if (withoutJson !== 'ord undo') return false;
     var ws = ctx && ctx.ws;
     if (!ws || !Array.isArray(ws.patchUndoStack) || ws.patchUndoStack.length === 0) return false;
-    var res = executeUndoPatch(ws);
+    var res = executeUndoPatch(ws, { asJson: asJson });
     if (res.restored) {
       if (typeof ctx.renderDagAndScrubber === 'function') ctx.renderDagAndScrubber();
       if (typeof ctx.renderFileTree === 'function') ctx.renderFileTree();
