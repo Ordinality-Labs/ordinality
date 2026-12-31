@@ -18,7 +18,7 @@ use pqvcs_kernel::history::{Change, ChangeId, ConflictOrigin};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
-use super::editor::{prompt_message_with, resolve_interactive_editor_for_repo};
+use super::editor::{prompt_message_with, resolve_scripted_or_interactive_editor_for_repo};
 use super::integrate::{after_snapshot, load_change, load_current_view, parents_tree, rev_prefix};
 use super::rebase::{
     format_auto_resolved_summary, format_rebase_summary, replay_revision_with_cache, RebaseArgs,
@@ -483,7 +483,7 @@ fn execute_todo_state(
                     cached_trees = Some(exported);
                     let new_change = load_change(repo.store(), &new_id)?;
                     let spec = if is_reword {
-                        Some(resolve_interactive_editor_for_repo(
+                        Some(resolve_scripted_or_interactive_editor_for_repo(
                             &repo,
                             ctx,
                             ctx.stdin_is_interactive(),
@@ -615,7 +615,7 @@ fn execute_todo_state(
                     } else {
                         format!("{prev_msg}\n\n{src_msg}")
                     };
-                    let spec = resolve_interactive_editor_for_repo(
+                    let spec = resolve_scripted_or_interactive_editor_for_repo(
                         &repo,
                         ctx,
                         ctx.stdin_is_interactive(),

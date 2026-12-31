@@ -59,7 +59,7 @@ fn parse_rebase_json(raw: &str) -> JsonValue {
 
 #[test]
 fn continue_blocks_unresolved_conflicts_and_resumes_after_resolve() {
-    let ord = OrdHarness::new("rebase-continue-conflict-guard");
+    let ord = OrdHarness::shared("rebase-continue-conflict-guard");
     init_repo(&ord);
 
     write(&ord, "shared.txt", b"base\n");
@@ -152,7 +152,7 @@ LINE_C=$(grep "commit C" "$FILE" | head -n 1)
 
 #[test]
 fn continue_preserves_describe_updates_with_and_without_file_edits() {
-    let ord = OrdHarness::new("rebase-continue-describe");
+    let ord = OrdHarness::shared("rebase-continue-describe");
     init_repo(&ord);
 
     write(&ord, "base.txt", b"base\n");
@@ -221,7 +221,7 @@ LINE_2=$(grep "original two" "$FILE" | head -n 1 | sed 's/^pick /edit /')
 
 #[test]
 fn interactive_rebase_json_covers_edit_pause_abort_and_completion_conflicts() {
-    let ord = OrdHarness::new("rebase-interactive-json");
+    let ord = OrdHarness::shared("rebase-interactive-json");
     init_repo(&ord);
 
     write(&ord, "base.txt", b"base\n");
@@ -348,7 +348,7 @@ LINE_2=$(grep "step 2" "$FILE" | head -n 1)
 
 #[test]
 fn active_rebase_guards_block_mutating_commands_and_allow_pause_safe_commands() {
-    let ord = OrdHarness::new("rebase-active-guards");
+    let ord = OrdHarness::shared("rebase-active-guards");
     init_repo(&ord);
 
     write(&ord, "base.txt", b"base\n");

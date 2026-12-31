@@ -131,17 +131,16 @@
   }
 
   function buildRepoSelections(data, proofState) {
-    var firstBridge = data.bridgeRevisions[0];
-    var pairKeys = Object.keys(data.rehearsal.pairMatrix || {});
-    var diffKeys = Object.keys(data.opDiffEvolog.diffs || {});
-    var blameKeys = Object.keys(data.keyTrustBlame.blameFiles || {});
-    var provKeys = Object.keys(data.keyTrustBlame.provenanceByRevset || {});
+    var bridgeRevs = data.bridgeRevisions || [], firstBridge = bridgeRevs[0];
+    var reh = data.rehearsal || {}, pairKeys = Object.keys(reh.pairMatrix || {});
+    var opDiff = data.opDiffEvolog || {}, diffKeys = Object.keys(opDiff.diffs || {}), opOps = opDiff.operations || [];
+    var ktb = data.keyTrustBlame || {}, blameKeys = Object.keys(ktb.blameFiles || {}), provKeys = Object.keys(ktb.provenanceByRevset || {});
     var defaultRev = data.defaultRevId || (data.actionLogOrder && data.actionLogOrder[0]) || '4091';
-    var nextRelease =
-      data.hostedPolicy.policyReleases.find(function (r) {
-        return !r.activated;
-      }) || data.hostedPolicy.policyReleases[0];
-    var maxActionId = (data.actionLog || []).reduce(function (acc, entry) {
+    var policyReleases = (data.hostedPolicy && data.hostedPolicy.policyReleases) || [];
+    var nextRelease = policyReleases.find(function (r) { return !r.activated; }) || policyReleases[0];
+    var conflicts = data.conflicts || [], proofBundles = data.proofBundles || [], actionLog = data.actionLog || [];
+    var ag = data.agentGuardrails || {}, agRuns = ag.runs || [];
+    var maxActionId = actionLog.reduce(function (acc, entry) {
       var num = parseInt(entry.id, 10);
       return !isNaN(num) && num > acc ? num : acc;
     }, 4092);
@@ -149,15 +148,15 @@
       activeRevId: defaultRev,
       data: data,
       nextActionLogId: maxActionId + 1,
-      selectedConflictId: data.conflicts[0] ? data.conflicts[0].id : '',
+      selectedConflictId: conflicts[0] ? conflicts[0].id : '',
       selectedHunkIndex: 0,
       resolverProofStatus: {},
       selectedBridgeId: firstBridge ? firstBridge.changeId : '',
       selectedBridgeRefFilter: null,
-      selectedBridgeFilePath: firstBridge && firstBridge.files[0] ? firstBridge.files[0].path : '',
+      selectedBridgeFilePath: firstBridge && firstBridge.files && firstBridge.files[0] ? firstBridge.files[0].path : '',
       selectedTreeSide: 'ord',
       bridgeInspectorMode: 'dry-run',
-      selectedProofId: data.proofBundles[0] ? data.proofBundles[0].bundleId : '',
+      selectedProofId: proofBundles[0] ? proofBundles[0].bundleId : '',
       trustedSigners: proofState.trustedSigners,
       proofFaults: proofState.proofFaults,
       proofScopeInputs: proofState.proofScopeInputs,
@@ -166,7 +165,7 @@
       proofHighlightKey: proofState.proofHighlightKey,
       selectedLogActor: 'all',
       selectedDelegationNode: 'all',
-      selectedOpId: data.actionLog[0] ? data.actionLog[0].opId : '',
+      selectedOpId: actionLog[0] ? actionLog[0].opId : '',
       actionLogFilter: 'all',
       actionLogNode: 'all',
       actionLogSelectedId: defaultRev,
@@ -175,16 +174,16 @@
       actionLogUndoConfirmed: false,
       actionLogVerifyCount: 0,
       rehearsalSelectedPair: pairKeys[0] || '',
-      rehearsalLastCmd: '$ ord rehearse pairs --base ' + data.rehearsal.base + ' --json',
+      rehearsalLastCmd: '$ ord rehearse pairs --base ' + (reh.base || 'main') + ' --json',
       rehearsalLastJson: '',
       rehearsalJsonExpanded: false,
       revealedFields: {},
       agentStatusFilter: 'all',
-      selectedAgentRun: data.agentGuardrails.runs[0] ? data.agentGuardrails.runs[0].prefix : '',
+      selectedAgentRun: agRuns[0] ? agRuns[0].prefix : '',
       agentPaneMode: 'diff',
       agentScopeFilter: '',
-      selectedAgentProfile: data.agentGuardrails.activeProfile || 'default',
-      selectedOpLogId: data.opDiffEvolog.operations[0] ? data.opDiffEvolog.operations[0].op_id : '',
+      selectedAgentProfile: ag.activeProfile || 'default',
+      selectedOpLogId: opOps[0] ? opOps[0].op_id : '',
       selectedOpDiffRange: diffKeys[0] || '',
       opDiffReversed: false,
       opDiffBranchFilter: '',
@@ -195,10 +194,7 @@
       selectedBlameRev: '',
       blameSignerFilter: '',
       selectedProvenanceRevset: provKeys[0] || 'main..@',
-      selectedKeyShortId:
-        data.keyTrustBlame && data.keyTrustBlame.keys && data.keyTrustBlame.keys[0]
-          ? data.keyTrustBlame.keys[0].short_id
-          : '',
+      selectedKeyShortId: ktb.keys && ktb.keys[0] ? ktb.keys[0].short_id : '',
       keyLabelDraft: '',
       keyRevokeReasonDraft: '',
       keyManifestDryRun: false,
@@ -973,6 +969,7 @@
 
   global.OrdShellBus = {
     cloneRepoFixtures: cloneRepoFixtures,
+    normalizeActionLog: normalizeActionLog,
     syncSelectOptions: syncSelectOptions,
     buildRepoSelections: buildRepoSelections,
     renderActionLogRepoStructure: renderActionLogRepoStructure,

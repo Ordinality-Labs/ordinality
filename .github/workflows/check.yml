@@ -165,8 +165,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.gate.outputs.skip != 'true'
         with:
-          fetch-depth: 1
+          fetch-depth: 0
           filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            scripts/
+            Cargo.toml
+            crates/*/Cargo.toml
+            crates/*/src/lib.rs
+            .github/workflows/check.yml
       - name: Classify changed paths
         id: scope
         if: steps.gate.outputs.skip != 'true'
@@ -570,14 +577,45 @@ jobs:
           mkdir -p target-appliance
           rm -f "${RUNNER_TEMP}/appliance-active-units.jsonl"
           python3 scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target-appliance --marker "${RUNNER_TEMP}/appliance-target-cache-marker.json"
+      - name: Restore Bookworm builder-base image cache
+        id: appliance_builder_base_cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/appliance-builder-base.tar.zst
+          key: appliance-builder-base-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('deploy/appliance/Dockerfile') }}
+      - name: Load or build Bookworm builder-base image
+        env:
+          CACHE_HIT: ${{ steps.appliance_builder_base_cache.outputs.cache-hit }}
+          PREPARE_CACHE_SAVE: ${{ runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.appliance_builder_base_cache.outputs.cache-hit != 'true' }}
+        run: |
+          set -euo pipefail
+          cache_tar="${RUNNER_TEMP}/appliance-builder-base.tar.zst"
+          loaded=false
+          if [[ "${CACHE_HIT}" == "true" && -s "$cache_tar" ]]; then
+            echo "Loading cached Bookworm builder-base image from ${cache_tar}"
+            if zstd -dc "$cache_tar" | docker load && docker image inspect ordinality-appliance-builder:ci >/dev/null 2>&1; then
+              loaded=true
+            else
+              echo "::warning::Failed to load cached Bookworm builder-base image; rebuilding from Dockerfile"
+            fi
+          fi
+          if [[ "$loaded" != "true" ]]; then
+            echo "Building Bookworm builder-base image from deploy/appliance/Dockerfile"
+            docker build \
+              -f deploy/appliance/Dockerfile \
+              --target builder-base \
+              -t ordinality-appliance-builder:ci \
+              .
+            if [[ "${PREPARE_CACHE_SAVE}" == "true" ]]; then
+              echo "Compressing Bookworm builder-base image to ${cache_tar}"
+              rm -f "$cache_tar"
+              docker save ordinality-appliance-builder:ci | zstd -T0 -3 -o "$cache_tar"
+            fi
+          fi
       - name: Build appliance binaries in Bookworm container
         run: |
           set -euo pipefail
-          rust_image="$(sed -n 's/^ARG RUST_IMAGE=//p' deploy/appliance/Dockerfile | head -n 1)"
-          if [ -z "$rust_image" ]; then
-            echo "Failed to extract RUST_IMAGE from deploy/appliance/Dockerfile" >&2
-            exit 1
-          fi
           mkdir -p "${HOME}/.cargo/registry" "${HOME}/.cargo/git" target-appliance dist-appliance-ci
           rm -f "${RUNNER_TEMP}/appliance-active-units.jsonl"
           docker run --rm \
@@ -590,13 +628,8 @@ jobs:
             -w /src \
             -e "HOST_UID=$(id -u)" \
             -e "HOST_GID=$(id -g)" \
-            "$rust_image" \
+            ordinality-appliance-builder:ci \
             bash -euo pipefail -c '
-              apt-get update && apt-get install -y --no-install-recommends \
-                cmake \
-                clang \
-                pkg-config \
-                libssl-dev
               mkdir -p /tmp/cargo-home
               chown "${HOST_UID}:${HOST_GID}" /tmp/cargo-home
               setpriv --reuid="${HOST_UID}" --regid="${HOST_GID}" --clear-groups \
@@ -721,6 +754,13 @@ jobs:
         with:
           path: target-appliance
           key: ${{ steps.appliance_target_cache.outputs.cache-primary-key }}
+      - name: Save Bookworm builder-base image cache
+        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.appliance_builder_base_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/appliance-builder-base.tar.zst
+          key: ${{ steps.appliance_builder_base_cache.outputs.cache-primary-key }}
 
   linux_build:
     name: check (linux build)
