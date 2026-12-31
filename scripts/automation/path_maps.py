@@ -558,10 +558,12 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/stitch_loop_sync_scip_test.py": ("test_stitch_loop_sync_hardening",),
     "scripts/automation/verify_wif_github_vars.py": ("test_verify_wif_github_vars",),
     "scripts/generate_cli_fixtures.py": ("test_generate_cli_fixtures",),
+    "scripts/generate_try_fixtures.py": ("test_site_try_smoke",),
     "scripts/site_try_smoke.py": ("test_site_try_smoke",),
     "site/cli-fixtures.json": ("test_generate_cli_fixtures", "test_site_audit"),
     "site/docs.html": ("test_site_try_smoke", "test_site_audit"),
     "site/try.html": ("test_site_try_smoke", "test_site_audit", "test_generate_cli_fixtures"),
+    "site/try-fixtures.generated.json": ("test_site_try_smoke", "test_site_audit"),
     "scripts/automation/site_audit.py": ("test_site_audit", "test_storefront_audit"),
     "scripts/automation/storefront_audit.py": (
         "test_storefront_audit",

@@ -45,11 +45,11 @@ export function writeStandalonePrototypes({
   docs,
   siteCssInlined,
   siteJsBundled,
-  initFixture,
-  tryInitOk,
-  tryInitJson,
+  tryInitStatusHtml,
+  tryInitDiffHtml,
+  tryInitJsonPillHtml,
+  tryInitJsonHtml,
   escapeHtmlAttr,
-  escapeHtmlText,
   expandDocsLinks
 }) {
   if (process.env.ORD_SKIP_STANDALONE_WRITE === '1') {
@@ -86,10 +86,10 @@ export function writeStandalonePrototypes({
       .replaceAll('{{walkthrough}}', 'index.html#working-copy');
     if (id === 'try') {
       mainHtml = mainHtml
-        .replaceAll('{{try_init_status}}', escapeHtmlText(initFixture.status))
-        .replaceAll('{{try_init_diff}}', escapeHtmlText(initFixture.diff))
-        .replaceAll('{{try_init_ok}}', escapeHtmlText(tryInitOk))
-        .replaceAll('{{try_init_json}}', escapeHtmlText(tryInitJson));
+        .replaceAll('{{try_init_status}}', () => tryInitStatusHtml)
+        .replaceAll('{{try_init_diff}}', () => tryInitDiffHtml)
+        .replaceAll('{{try_init_json_pill}}', () => tryInitJsonPillHtml)
+        .replaceAll('{{try_init_json}}', () => tryInitJsonHtml);
     }
     mainHtml = rewriteStandaloneLinks(mainHtml, { origin, docs, repo });
 

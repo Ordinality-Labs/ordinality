@@ -451,7 +451,7 @@ class SiteAuditTests(unittest.TestCase):
     def test_rejects_legacy_schema_version_and_result_in_fixtures(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
-            fixtures_path = site_copy / "cli-fixtures.json"
+            fixtures_path = site_copy / "try-fixtures.generated.json"
             fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
             init_json = fixtures["init"]["json"]
             init_json["schema_version"] = init_json.pop("schema")
@@ -465,7 +465,7 @@ class SiteAuditTests(unittest.TestCase):
     def test_rejects_nonexistent_cli_flag_in_fixture_usage(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
-            fixtures_path = site_copy / "cli-fixtures.json"
+            fixtures_path = site_copy / "try-fixtures.generated.json"
             fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
             fixtures["proof-warrant"]["diff"] = (
                 "Usage: ord proof warrant --run <RUN_ID> --allow <glob> --out allowed.acw\n"
@@ -479,7 +479,7 @@ class SiteAuditTests(unittest.TestCase):
     def test_rejects_out_of_scope_agent_success_fixture(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
-            fixtures_path = site_copy / "cli-fixtures.json"
+            fixtures_path = site_copy / "try-fixtures.generated.json"
             fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
             fixtures["agent"]["json"] = {
                 "schema": "ordinality.cli.v1",
@@ -500,7 +500,7 @@ class SiteAuditTests(unittest.TestCase):
     def test_accepts_agent_refusal_error_envelope(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
-            fixtures_path = site_copy / "cli-fixtures.json"
+            fixtures_path = site_copy / "try-fixtures.generated.json"
             fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
             fixtures["agent"]["json"] = {
                 "schema": "ordinality.cli.v1",
@@ -536,12 +536,15 @@ class SiteAuditTests(unittest.TestCase):
             )
 
             errors = site_audit.audit_try_cli_sandbox(site_copy)
-            self.assertTrue(any("does not match site/cli-fixtures.json[init]" in e for e in errors), errors)
+            self.assertTrue(
+                any("does not match site/try-fixtures.generated.json[init]" in e for e in errors),
+                errors,
+            )
 
     def test_rejects_wrong_restore_default_and_git_mapping_key(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
-            fixtures_path = site_copy / "cli-fixtures.json"
+            fixtures_path = site_copy / "try-fixtures.generated.json"
             fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
             fixtures["restore"]["json"] = {
                 "schema": "ordinality.cli.v1",
@@ -565,15 +568,13 @@ class SiteAuditTests(unittest.TestCase):
     def test_rejects_invalid_proof_warrant_and_protect_flags(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
-            fixtures_path = site_copy / "cli-fixtures.json"
+            fixtures_path = site_copy / "try-fixtures.generated.json"
             fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
             fixtures["proof-warrant"]["diff"] = (
-                "Usage: ord proof warrant --run <full-run-id> --allow <glob> --out allowed.acw\n"
-                "Issues a warrant."
+                "Usage: ord proof warrant --run <full-run-id> --allow <glob> --out allowed.acw"
             )
             fixtures["proof-protect"]["diff"] = (
-                "Usage: ord proof protect --bundle change.ocp --out protected.ocp\n"
-                "Composes an offline protected v2 proof."
+                "Usage: ord proof protect --bundle change.ocp --out protected.ocp"
             )
             fixtures_path.write_text(json.dumps(fixtures, indent=2), encoding="utf-8")
             errors = site_audit.audit_cli_fixtures_and_scopes(site_copy)
@@ -585,18 +586,15 @@ class SiteAuditTests(unittest.TestCase):
     def test_rejects_restore_head_from_and_required_path(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
-            fixtures_path = site_copy / "cli-fixtures.json"
+            fixtures_path = site_copy / "try-fixtures.generated.json"
             fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
-            fixtures["restore"]["json"] = {
-                "schema": "ordinality.cli.v1",
-                "command": "restore",
-                "ok": True,
-                "data": {"from": "HEAD"},
-            }
-            fixtures["restore"]["diff"] = fixtures["restore"]["diff"].replace("[<PATH>...]", "<path>...", 1)
+            fixtures["restore"]["diff"] = (
+                "Usage: ord restore [OPTIONS] <path>...\n"
+                "  --from <FROM>  The revision to take files from (default `HEAD`)"
+            )
             fixtures_path.write_text(json.dumps(fixtures, indent=2), encoding="utf-8")
             errors = site_audit.audit_cli_fixtures_and_scopes(site_copy)
-            self.assertTrue(any("from to 'HEAD'" in e for e in errors), errors)
+            self.assertTrue(any("sets default to 'HEAD'" in e for e in errors), errors)
             self.assertTrue(any("marks <path>... required" in e for e in errors), errors)
 
     def test_rejects_out_of_scope_agent_paths(self) -> None:
@@ -609,14 +607,15 @@ class SiteAuditTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            fixtures_path = site_copy / "cli-fixtures.json"
+            fixtures_path = site_copy / "try-fixtures.generated.json"
             fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
-            fixtures["agent"]["diff"] = fixtures["agent"]["diff"].replace(
-                "agent-runner-04, scope: charts/**", "agent-runner-04, scope: src/**", 1
+            fixtures["agent-show"]["diff"] = fixtures["agent-show"]["diff"].replace(
+                "scope:      charts/**", "scope:      src/**", 1
             )
+            fixtures["agent-show"]["json"]["data"]["scope"] = ["src/**"]
             fixtures_path.write_text(json.dumps(fixtures, indent=2), encoding="utf-8")
             errors = site_audit.audit_cli_fixtures_and_scopes(site_copy)
-            self.assertTrue(any("agent fixture diff scope" in e for e in errors), errors)
+            self.assertTrue(any("agent-show fixture diff scope" in e for e in errors), errors)
             self.assertTrue(any("site/try.html: agent example --scope" in e for e in errors), errors)
 
     def test_rejects_unscoped_workflow_step2_and_unconfirmed_undo(self) -> None:
@@ -670,11 +669,14 @@ class SiteAuditTests(unittest.TestCase):
                 try_html.read_text(encoding="utf-8").replace("{{try_init_json}}", legacy_init, 1),
                 encoding="utf-8",
             )
-            fixtures_path = site_copy / "cli-fixtures.json"
+            fixtures_path = site_copy / "try-fixtures.generated.json"
             fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
-            status_json = fixtures["status"]["json"]
-            status_json["schema_version"] = status_json.pop("schema")
-            status_json["result"] = status_json.pop("data")
+            fixtures["status"]["json"] = {
+                "schema_version": "ordinality.cli.v1",
+                "command": "status",
+                "ok": True,
+                "result": {},
+            }
             fixtures_path.write_text(json.dumps(fixtures, indent=2), encoding="utf-8")
             errors = site_audit.audit_cli_sandbox_parity(site_copy, site_audit.REPO_ROOT)
             self.assertTrue(any("site/try.html" in e and "schema_version" in e for e in errors), errors)
@@ -685,15 +687,13 @@ class SiteAuditTests(unittest.TestCase):
     def test_rejects_fabricated_flags_in_sandbox(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
-            fixtures_path = site_copy / "cli-fixtures.json"
+            fixtures_path = site_copy / "try-fixtures.generated.json"
             fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
             fixtures["proof-warrant"]["diff"] = (
-                "Usage: ord proof warrant --run <RUN_ID> --allow <glob> --out allowed.acw\n"
-                "Issues a device-signed capability warrant authorizing an agent run."
+                "Usage: ord proof warrant --run <RUN_ID> --allow <glob> --out allowed.acw"
             )
             fixtures["proof-protect"]["diff"] = (
-                "Usage: ord proof protect --bundle change.ocp --out protected.ocp\n"
-                "Composes an offline protected v2 proof from local witness evidence."
+                "Usage: ord proof protect --bundle change.ocp --out protected.ocp"
             )
             fixtures_path.write_text(json.dumps(fixtures, indent=2), encoding="utf-8")
             errors = site_audit.audit_cli_sandbox_parity(site_copy, site_audit.REPO_ROOT)
@@ -704,13 +704,9 @@ class SiteAuditTests(unittest.TestCase):
     def test_rejects_invalid_refs_ord_namespace_in_sandbox(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
-            fixtures_path = site_copy / "cli-fixtures.json"
+            fixtures_path = site_copy / "try-fixtures.generated.json"
             fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
-            fixtures["git-mapping"]["diff"] = fixtures["git-mapping"]["diff"].replace(
-                "refs/ord/parked/main/1",
-                "refs/ord/heads/main",
-                1,
-            )
+            fixtures["git-mapping"]["diff"] += "\nrefs/ord/heads/main"
             fixtures_path.write_text(json.dumps(fixtures, indent=2), encoding="utf-8")
             errors = site_audit.audit_cli_sandbox_parity(site_copy, site_audit.REPO_ROOT)
             self.assertTrue(
@@ -721,7 +717,7 @@ class SiteAuditTests(unittest.TestCase):
     def test_rejects_json_envelope_on_non_json_command(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
-            fixtures_path = site_copy / "cli-fixtures.json"
+            fixtures_path = site_copy / "try-fixtures.generated.json"
             fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
             fixtures["agent"]["json"] = {
                 "schema": "ordinality.cli.v1",
@@ -739,9 +735,8 @@ class SiteAuditTests(unittest.TestCase):
     def test_rejects_invalid_config_key_and_version_field(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
-            fixtures_path = site_copy / "cli-fixtures.json"
+            fixtures_path = site_copy / "try-fixtures.generated.json"
             fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
-            fixtures["config"]["json"]["data"].pop("profile", None)
             fixtures["config"]["json"]["data"]["signature.profile"] = "composite-mldsa87-p384"
             fixtures["version"]["json"]["data"].pop("commit", None)
             fixtures["version"]["json"]["data"]["formats_frozen"] = False

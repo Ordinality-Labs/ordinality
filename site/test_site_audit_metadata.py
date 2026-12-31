@@ -513,14 +513,14 @@ class SiteAuditMetadataTests(unittest.TestCase):
     def test_rejects_nonexistent_fixture_data_keys(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
-            fixtures_path = site_copy / "cli-fixtures.json"
+            fixtures_path = site_copy / "try-fixtures.generated.json"
             fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
             fixtures["init"]["json"]["data"]["repo_root"] = ".ord"
             fixtures["restore"]["json"] = {
                 "schema": "ordinality.cli.v1",
                 "command": "restore",
                 "ok": True,
-                "data": {"default_source": "@-"},
+                "data": {"from": "@-", "default_source": "@-"},
             }
             fixtures["proof-verify"]["json"]["data"]["scope_match"] = True
             fixtures["proof-warrant"]["json"] = {
@@ -546,6 +546,8 @@ class SiteAuditMetadataTests(unittest.TestCase):
             fake_repo = Path(tmp) / "repo"
             required_rels = {
                 "crates/pqvcs-cli-runtime/src/json.rs",
+                "crates/pqvcs-cli/src/cli.rs",
+                "crates/pqvcs-cli/src/cli/cli_args.rs",
                 "crates/pqvcs-cli/src/cli/metadata.rs",
                 "crates/pqvcs-cli-proof/src/commands/proof_create.rs",
                 "crates/pqvcs-cli-proof/src/commands/proof_create/cli_args.rs",
@@ -578,7 +580,7 @@ class SiteAuditMetadataTests(unittest.TestCase):
 
             self.assertEqual(site_audit.audit_cli_sandbox_parity(site_copy, fake_repo), [])
 
-            fixtures_path = site_copy / "cli-fixtures.json"
+            fixtures_path = site_copy / "try-fixtures.generated.json"
             fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
             fixtures["config"]["json"]["data"]["unknown_key"] = True
             fixtures_path.write_text(json.dumps(fixtures, indent=2), encoding="utf-8")
@@ -617,7 +619,7 @@ class SiteAuditMetadataTests(unittest.TestCase):
     def test_rejects_json_envelope_on_help_command(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
-            fixtures_path = site_copy / "cli-fixtures.json"
+            fixtures_path = site_copy / "try-fixtures.generated.json"
             fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
             for cmd in ("restore", "proof-warrant"):
                 fixtures[cmd]["json"] = {
@@ -636,6 +638,35 @@ class SiteAuditMetadataTests(unittest.TestCase):
                 any("fixture 'proof-warrant'" in e and "--help" in e for e in errors),
                 errors,
             )
+
+    def test_try_fixtures_audit_passes_on_repo(self) -> None:
+        errors = site_audit.audit_try_fixtures(site_audit.SITE_DIR)
+        self.assertEqual(errors, [])
+
+    def test_try_fixtures_rejects_missing_key_and_drifted_envelope(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            fixtures_path = site_copy / "try-fixtures.generated.json"
+            fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
+            fixtures.pop("git-mapping")
+            fixtures["init"]["json"] = {
+                "schema_version": "ordinality.cli.v1",
+                "command": "init",
+                "ok": True,
+                "result": {"repo_root": ".ord"},
+            }
+            fixtures["agent"]["json"] = {
+                "schema": "ordinality.cli.v1",
+                "command": "agent",
+                "ok": True,
+                "data": {},
+            }
+            fixtures_path.write_text(json.dumps(fixtures, indent=2), encoding="utf-8")
+            errors = site_audit.audit_try_fixtures(site_copy)
+            self.assertTrue(any("missing button keys" in e for e in errors), errors)
+            self.assertTrue(any("schema_version" in e for e in errors), errors)
+            self.assertTrue(any("result" in e for e in errors), errors)
+            self.assertTrue(any("non-JSON command must have json: null" in e for e in errors), errors)
 
 
 if __name__ == "__main__":

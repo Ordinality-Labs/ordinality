@@ -1,5 +1,6 @@
 const byId = id => document.getElementById(id);
-const cliFixtures = /*__CLI_FIXTURES__*/ {};
+// Populated at build time by site/build.mjs from site/try-fixtures.generated.json.
+const cliFixtures = /*__TRY_CLI_FIXTURES__*/ {};
 
 function selector(container, select) {
   const group = document.querySelector(container);
@@ -556,8 +557,6 @@ if (byId('commands')) {
     button.addEventListener('click', () => selectSystem(button.value));
   }
 
-  const sandboxEvaluator = createTrySandboxEvaluator();
-
   const setupTabs = document.querySelector('#build .setup-tabs');
   const buildSystemPicker = document.querySelector('#build .system-picker');
   function syncBuildSystemPicker(activeTab) {
@@ -597,7 +596,7 @@ if (byId('commands')) {
     if (execute) {
       const prev = commandState.get(cmdId);
       const runs = (prev?.runs || 0) + 1;
-      commandState.set(cmdId, { executed: true, runs, output: sandboxEvaluator.evaluateCommand(cmdId, true) });
+      commandState.set(cmdId, { executed: true, runs });
     }
     const entry = commandState.get(cmdId);
     const hasRun = Boolean(entry && entry.executed);
@@ -626,23 +625,20 @@ if (byId('commands')) {
       if (runCmdBtn) runCmdBtn.textContent = 'Run command';
       return;
     }
-    const out = entry.output;
-    if (!out) return;
-    if (statusPill) statusPill.textContent = out.status;
-    if (diffOutput) diffOutput.textContent = out.diff;
-    if (out.json != null) {
-      if (jsonOutput) jsonOutput.textContent = JSON.stringify(out.json, null, 2);
-      if (jsonPill) {
-        const ok = Boolean(out.json?.ok);
-        jsonPill.textContent = ok ? 'ok: true' : 'ok: false';
-        jsonPill.classList.toggle('is-ok', ok);
-      }
-    } else {
-      if (jsonOutput) jsonOutput.textContent = out.jsonNotice || 'Plain-text output only: `--json` is not supported for this command.';
-      if (jsonPill) {
-        jsonPill.textContent = 'no --json';
-        jsonPill.classList.remove('is-ok');
-      }
+    const fx = cliFixtures[cmdId] || cliFixtures.init || cliFixtures.status;
+    if (!fx) return;
+    if (statusPill) statusPill.textContent = fx.status;
+    if (diffOutput) diffOutput.textContent = fx.diff;
+    const hasJson = fx.json !== null && fx.json !== undefined;
+    if (jsonOutput) {
+      jsonOutput.textContent = hasJson
+        ? JSON.stringify(fx.json, null, 2)
+        : (fx.json_text || fx.jsonNotice || 'Plain-text output (no JSON envelope).');
+    }
+    if (jsonPill) {
+      const ok = hasJson && Boolean(fx.json?.ok);
+      jsonPill.textContent = fx.json_pill || (hasJson ? (ok ? 'ok: true' : 'ok: false') : 'plain text');
+      jsonPill.classList.toggle('is-ok', ok);
     }
     const runs = entry.runs || 1;
     if (runStatus) runStatus.textContent = `Ran ${button.dataset.example} · run #${runs}`;
@@ -668,7 +664,6 @@ if (byId('commands')) {
   }
   if (resetSandboxBtn) {
     resetSandboxBtn.addEventListener('click', () => {
-      sandboxEvaluator.reset();
       commandState.clear();
       renderCommand(activeButton, false);
     });
