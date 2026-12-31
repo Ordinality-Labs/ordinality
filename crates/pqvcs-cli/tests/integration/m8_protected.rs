@@ -11,7 +11,7 @@ use pqvcs_cli::InProcessOutput;
 use pqvcs_cli_test_support::{binary, OrdHarness, TestDir};
 use pqvcs_wire_proofs::change_proof::{self, PccValue, RecordKind};
 
-fn compose_with_ord(
+pub(crate) fn compose_with_ord(
     v1_proof: &Path,
     artifact: &Path,
     signer_anchors: &Path,
@@ -370,7 +370,7 @@ fn prepare_case_from(
     )
 }
 
-fn prepare_case_shared(
+pub(crate) fn prepare_case_shared(
     dir: &TestDir,
     name: &str,
     self_contained: bool,
