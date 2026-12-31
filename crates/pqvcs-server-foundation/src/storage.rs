@@ -10,6 +10,9 @@ use crate::seams::{AdapterKind, SeamAdapter};
 use pqvcs_server_error::error::{
     BackendError, BackendErrorKind, DomainError, RefusalReason, StorageFailure,
 };
+use std::cmp::Ordering;
+use std::fmt;
+use std::sync::{Arc, LazyLock};
 
 mod bounded_read;
 use bounded_read::read_object_bounded_default;
@@ -29,22 +32,32 @@ pub const MAX_STORAGE_PATH_BYTES: usize = 1024;
 /// Default maximum object size accepted by [`BoundedStorageFs`].
 pub const DEFAULT_MAX_OBJECT_BYTES: usize = 16_777_216;
 
+static EMPTY_STORAGE_PATH_BYTES: LazyLock<Arc<[u8]>> = LazyLock::new(|| Arc::from([]));
+
 /// A relative storage path made of nonempty non-traversing byte segments.
 ///
 /// The empty path is the storage root and is valid for `sync_dir` only. File
 /// operations validate that the path is not root at the adapter boundary.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone)]
 pub struct StoragePath {
-    segments: Vec<Vec<u8>>,
-    encoded_len: usize,
+    /// NUL-separated segment bytes. Because valid segments forbid NUL and all
+    /// bytes below `0x20`, lexicographic comparison over `active_bytes()` is
+    /// identical to segment-by-segment lexicographic comparison.
+    bytes: Arc<[u8]>,
+    /// Active prefix length in `bytes`, allowing zero-allocation `parent()`.
+    len: usize,
 }
 
 impl StoragePath {
+    fn active_bytes(&self) -> &[u8] {
+        self.bytes.get(..self.len).unwrap_or(&self.bytes)
+    }
+
     /// The storage root.
     pub fn root() -> Self {
         Self {
-            segments: Vec::new(),
-            encoded_len: 0,
+            bytes: Arc::clone(&EMPTY_STORAGE_PATH_BYTES),
+            len: 0,
         }
     }
 
@@ -60,7 +73,7 @@ impl StoragePath {
         if bytes.len() > MAX_STORAGE_PATH_BYTES {
             return Err(DomainError::refused(RefusalReason::InvalidStoragePath));
         }
-        let mut segments = Vec::new();
+        let mut segment_count = 0usize;
         for segment in bytes.split(|byte| *byte == b'/') {
             if segment.is_empty()
                 || segment == b"."
@@ -72,62 +85,95 @@ impl StoragePath {
             {
                 return Err(DomainError::refused(RefusalReason::InvalidStoragePath));
             }
-            segments.push(segment.to_vec());
-            if segments.len() > MAX_STORAGE_SEGMENTS {
+            segment_count = segment_count.saturating_add(1);
+            if segment_count > MAX_STORAGE_SEGMENTS {
                 return Err(DomainError::refused(RefusalReason::InvalidStoragePath));
             }
         }
-        Ok(Self::from_valid_segments(segments))
-    }
-
-    fn from_valid_segments(segments: Vec<Vec<u8>>) -> Self {
-        let segment_bytes = segments
+        let flat: Arc<[u8]> = bytes
             .iter()
-            .fold(0usize, |total, segment| total.saturating_add(segment.len()));
-        let separators = segments.len().saturating_sub(1);
-        Self {
-            segments,
-            encoded_len: segment_bytes.saturating_add(separators),
-        }
+            .map(|&byte| if byte == b'/' { 0 } else { byte })
+            .collect();
+        Ok(Self {
+            bytes: flat,
+            len: bytes.len(),
+        })
     }
 
     /// Whether this is the storage root.
     pub fn is_root(&self) -> bool {
-        self.segments.is_empty()
+        self.len == 0
     }
 
     /// Path segments in order.
     pub fn segments(&self) -> impl Iterator<Item = &[u8]> + '_ {
-        self.segments.iter().map(Vec::as_slice)
+        self.active_bytes()
+            .split(|byte| *byte == 0)
+            .filter(|segment| !segment.is_empty())
     }
 
     /// Encoded relative-path length in bytes.
     pub const fn encoded_len(&self) -> usize {
-        self.encoded_len
+        self.len
     }
 
     /// The parent directory, or root when this path has no parent.
     pub fn parent(&self) -> Self {
-        let mut segments = self.segments.clone();
-        segments.pop();
-        Self::from_valid_segments(segments)
+        match self.active_bytes().iter().rposition(|byte| *byte == 0) {
+            Some(sep_index) => Self {
+                bytes: Arc::clone(&self.bytes),
+                len: sep_index,
+            },
+            None => Self::root(),
+        }
     }
 
     /// Whether `self` begins with all segments of `prefix`.
     pub fn starts_with(&self, prefix: &Self) -> bool {
-        self.segments.starts_with(&prefix.segments)
+        if prefix.is_root() {
+            return true;
+        }
+        let self_bytes = self.active_bytes();
+        let prefix_bytes = prefix.active_bytes();
+        self_bytes.starts_with(prefix_bytes)
+            && (self_bytes.len() == prefix_bytes.len()
+                || self_bytes.get(prefix_bytes.len()) == Some(&0))
     }
 
     /// Encodes the path with `/` separators. The root encodes as empty bytes.
     pub fn as_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.encoded_len);
-        for (index, segment) in self.segments.iter().enumerate() {
-            if index != 0 {
-                out.push(b'/');
-            }
-            out.extend_from_slice(segment);
-        }
-        out
+        self.active_bytes()
+            .iter()
+            .map(|&byte| if byte == 0 { b'/' } else { byte })
+            .collect()
+    }
+}
+
+impl PartialEq for StoragePath {
+    fn eq(&self, other: &Self) -> bool {
+        self.active_bytes() == other.active_bytes()
+    }
+}
+
+impl Eq for StoragePath {}
+
+impl PartialOrd for StoragePath {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for StoragePath {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.active_bytes().cmp(other.active_bytes())
+    }
+}
+
+impl fmt::Debug for StoragePath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StoragePath")
+            .field("bytes", &self.active_bytes())
+            .finish()
     }
 }
 
@@ -739,5 +785,7 @@ pub trait HostedArchiveStore: std::fmt::Debug {
 
 #[cfg(test)]
 mod bounded_read_tests;
+#[cfg(test)]
+mod path_tests;
 #[cfg(test)]
 mod tests;
