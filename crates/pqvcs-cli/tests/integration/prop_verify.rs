@@ -33,7 +33,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel_store::FsStore;
 
 use pqvcs_cli_test_support::fixture::{
-    copy_dir_linking_objects, frames, verify_at, write_frames, Hist, Item,
+    copy_dir_linking_objects, frames, verify_at, write_frames, DeferredBatch, Hist, Item,
 };
 use pqvcs_cli_test_support::git::RepoTemplate;
 use pqvcs_cli_test_support::TestDir;
@@ -72,7 +72,7 @@ fn verify_config(shard: usize, test_name: &'static str) -> ProptestConfig {
 
 /// Every object reachable from `roots` that isn't in `seen` yet, added to it.
 /// Panics if one is missing or doesn't hash to its ID. An independent walk:
-/// it decodes by trying each kind, not by `check_object`.
+/// it dispatches by canonical domain tag prefix, not by `check_object`.
 fn reach(store: &FsStore, roots: &[ObjectId], seen: &mut HashSet<ObjectId>) -> Vec<ObjectId> {
     let mut new = Vec::new();
     let mut stack: Vec<ObjectId> = roots.to_vec();
@@ -84,23 +84,39 @@ fn reach(store: &FsStore, roots: &[ObjectId], seen: &mut HashSet<ObjectId>) -> V
             .get(&id)
             .unwrap_or_else(|e| panic!("{} not stored: {e}", id.render()));
         new.push(id);
-        if let Ok(v) = View::decode(&bytes) {
-            stack.push(v.working_copy.clone());
-            stack.extend(v.branches().iter().map(|(_, r)| r.clone()));
-        } else if let Ok(c) = Change::decode(&bytes) {
-            stack.extend(c.parents);
-            stack.extend(c.predecessors);
-            stack.push(c.tree);
-        } else if let Ok(t) = Tree::decode(&bytes) {
-            stack.extend(t.entries().iter().map(|e| e.target.clone()));
-        } else if let Ok(c) = Conflict::decode(&bytes) {
-            stack.extend(
-                [c.base, c.current, c.other]
-                    .into_iter()
-                    .filter_map(|s| s.target),
-            );
-        } else if let Ok(m) = FileManifest::decode(&bytes) {
-            stack.extend(m.chunks.into_iter().map(|(id, _)| id));
+        let tag = bytes
+            .iter()
+            .position(|&b| b == 0)
+            .and_then(|nul| std::str::from_utf8(&bytes[..nul]).ok());
+        match tag {
+            Some("pqvcs/view/v1" | "pqvcs/view/v2" | "pqvcs/view/v3" | "pqvcs/view/v4") => {
+                let v = View::decode(&bytes).unwrap();
+                stack.push(v.working_copy.clone());
+                stack.extend(v.branches().iter().map(|(_, r)| r.clone()));
+            }
+            Some("pqvcs/change/v1") => {
+                let c = Change::decode(&bytes).unwrap();
+                stack.extend(c.parents);
+                stack.extend(c.predecessors);
+                stack.push(c.tree);
+            }
+            Some("pqvcs/tree/v1") => {
+                let t = Tree::decode(&bytes).unwrap();
+                stack.extend(t.entries().iter().map(|e| e.target.clone()));
+            }
+            Some("pqvcs/conflict/v1" | "pqvcs/conflict/v2") => {
+                let c = Conflict::decode(&bytes).unwrap();
+                stack.extend(
+                    [c.base, c.current, c.other]
+                        .into_iter()
+                        .filter_map(|s| s.target),
+                );
+            }
+            Some("pqvcs/manifest/v1") => {
+                let m = FileManifest::decode(&bytes).unwrap();
+                stack.extend(m.chunks.into_iter().map(|(id, _)| id));
+            }
+            _ => {}
         }
     }
     new
@@ -158,32 +174,45 @@ fn cmd() -> impl Strategy<Value = Cmd> {
     ]
 }
 
-/// Records one command; init is already there.
-fn command(h: &mut Hist, c: &Cmd, undos: &mut Vec<ObjectId>) {
-    match c {
-        Cmd::Snapshot(it) => {
-            h.snapshot(it);
+/// Records all commands after init, batching consecutive non-undo commands into
+/// a single store batch and deferred-checkpoint oplog batch.
+fn record_commands(h: &mut Hist, cmds: &[Cmd]) {
+    let mut undos = Vec::new();
+    let mut i = 0;
+    while i < cmds.len() {
+        let is_undo_or_redo = matches!(&cmds[i], Cmd::Undo(_))
+            || (matches!(&cmds[i], Cmd::Redo(_, _)) && !undos.is_empty());
+        if !is_undo_or_redo {
+            h.run_deferred_batch(|b: &mut DeferredBatch<'_>| {
+                while i < cmds.len() {
+                    match &cmds[i] {
+                        Cmd::Snapshot(it) => b.snapshot(it),
+                        Cmd::Save(msg) => b.save(msg),
+                        Cmd::Restore(it) => b.snapshot_as(op_type::RESTORE, it),
+                        Cmd::Rescue(c) => b.rescue(c),
+                        Cmd::Redo(_, c) if undos.is_empty() => b.rescue(c),
+                        Cmd::Undo(_) | Cmd::Redo(_, _) => break,
+                    }
+                    i += 1;
+                }
+            });
+            continue;
         }
-        Cmd::Save(msg) => {
-            h.save(msg);
-        }
-        Cmd::Restore(it) => {
-            h.snapshot_as(None, op_type::RESTORE, it);
-        }
-        Cmd::Undo(it) => match h.undo() {
-            Some(u) => undos.push(u),
-            None => {
-                h.snapshot(it);
+        match &cmds[i] {
+            Cmd::Undo(it) => match h.undo_deferred() {
+                Some(u) => undos.push(u),
+                None => {
+                    h.run_deferred_batch(|b| b.snapshot(it));
+                }
+            },
+            Cmd::Redo(idx, _) => {
+                let target = idx.get(&undos).clone();
+                let u = h.undo_op_deferred(&target);
+                undos.push(u);
             }
-        },
-        Cmd::Redo(i, _) if !undos.is_empty() => {
-            let target = i.get(undos).clone();
-            let u = h.undo_op(&target);
-            undos.push(u);
+            _ => unreachable!(),
         }
-        Cmd::Redo(_, c) | Cmd::Rescue(c) => {
-            h.rescue(c);
-        }
+        i += 1;
     }
 }
 
@@ -384,18 +413,15 @@ fn run_case(case: &Case, template_ord: &Path, signer: Signer, tamper_key: &Publi
     copy_dir_linking_objects(template_ord, &root.join(".ord"));
     let mut h = Hist::open_with_signer(&root, profile, signer);
 
-    // Generate, checking after each Operation that everything it references
-    // is stored.
-    let mut undos = Vec::new();
+    // Generate history, then walk all operations in one pass to verify every
+    // referenced object is stored and record its first reaching operation.
+    let n_commands = case.cmds.len();
+    record_commands(&mut h, &case.cmds);
     let mut seen = HashSet::new();
     let mut first_reach: HashMap<ObjectId, usize> = HashMap::new();
-    let n_commands = case.cmds.len();
-    for k in 0..=n_commands {
-        if k > 0 {
-            command(&mut h, &case.cmds[k - 1], &mut undos);
-        }
-        let op = h.idx().ops().last().unwrap().clone();
-        let mut roots = vec![op.output_view.clone()];
+    for op in h.idx().ops() {
+        let mut roots = Vec::with_capacity(1 + op.created.len());
+        roots.push(op.output_view.clone());
         roots.extend(op.created.iter().cloned());
         for id in reach(h.repo().store(), &roots, &mut seen) {
             first_reach.insert(id, op.position);
@@ -418,6 +444,7 @@ fn run_case(case: &Case, template_ord: &Path, signer: Signer, tamper_key: &Publi
     // first input, and each record's previous hash is its predecessor's
     // payload hash (the zero hash first), never covering the signature.
     let oplog = h.ord().join("oplog");
+    let original_oplog = std::fs::read(&oplog).unwrap();
     let bodies = frames(&oplog);
     assert_eq!(bodies.len(), n);
     let decoded: Vec<_> = bodies.iter().map(|b| decode(b)).collect();
@@ -435,11 +462,9 @@ fn run_case(case: &Case, template_ord: &Path, signer: Signer, tamper_key: &Publi
         }
     }
 
-    // verify_at opens read-only. Reuse one private copy per history, replacing
-    // the entire log for each variant and restoring each other file after use.
-    let to = dir.path().join("tampered");
-    copy_dir_linking_objects(&root, &to);
-    let log = to.join(".ord/oplog");
+    // verify_at opens read-only. Tamper directly in `root`, keeping the
+    // original oplog and target object bytes in memory so each check leaves a
+    // clean state for the next one without cloning the repository.
 
     // 1. One changed byte in one Operation's payload.
     {
@@ -449,9 +474,9 @@ fn run_case(case: &Case, template_ord: &Path, signer: Signer, tamper_key: &Publi
         let i = p.flip_byte.index(stored.payload.len());
         stored.payload[i] ^= 1 << p.flip_bit;
         b[k] = stored.encode().unwrap();
-        write_frames(&log, &b);
+        write_frames(&oplog, &b);
         assert_eq!(
-            failure(verify_at(&to), "payload byte"),
+            failure(verify_at(&root), "payload byte"),
             k as u64,
             "byte {i} of op {k}"
         );
@@ -463,9 +488,9 @@ fn run_case(case: &Case, template_ord: &Path, signer: Signer, tamper_key: &Publi
         let j = i + 1 + p.swap_j.index(n - 1 - i);
         let mut b = bodies.clone();
         b.swap(i, j);
-        write_frames(&log, &b);
+        write_frames(&oplog, &b);
         assert_eq!(
-            failure(verify_at(&to), "swap"),
+            failure(verify_at(&root), "swap"),
             i as u64,
             "swap {i} and {j}"
         );
@@ -476,9 +501,9 @@ fn run_case(case: &Case, template_ord: &Path, signer: Signer, tamper_key: &Publi
         let k = p.remove.index(n - 1);
         let mut b = bodies.clone();
         b.remove(k);
-        write_frames(&log, &b);
+        write_frames(&oplog, &b);
         assert_eq!(
-            failure(verify_at(&to), "removed op"),
+            failure(verify_at(&root), "removed op"),
             k as u64,
             "removed {k}"
         );
@@ -487,8 +512,8 @@ fn run_case(case: &Case, template_ord: &Path, signer: Signer, tamper_key: &Publi
     // 4. The signer file changed: another key, cut short, one byte flipped,
     // or removed. Its first Operation is init.
     {
-        std::fs::copy(&oplog, &log).unwrap();
-        let repo = pqvcs_cli::repo::Repo::open(&to, pqvcs_cli::repo::LockMode::Read).unwrap();
+        std::fs::write(&oplog, &original_oplog).unwrap();
+        let repo = pqvcs_cli::repo::Repo::open(&root, pqvcs_cli::repo::LockMode::Read).unwrap();
         let path = signer_path(&repo, &device_id);
         drop(repo);
         let good = std::fs::read(&path).unwrap();
@@ -510,7 +535,7 @@ fn run_case(case: &Case, template_ord: &Path, signer: Signer, tamper_key: &Publi
             _ => std::fs::remove_file(&path).unwrap(),
         }
         assert_eq!(
-            failure(verify_at(&to), "signer file"),
+            failure(verify_at(&root), "signer file"),
             0,
             "signer change {how}"
         );
@@ -524,29 +549,26 @@ fn run_case(case: &Case, template_ord: &Path, signer: Signer, tamper_key: &Publi
         ids.sort_by_key(|id| id.render());
         let id = (*p.object.get(&ids)).clone();
         let expected = first_reach[&id] as u64;
-        let store = FsStore::new(to.join(".ord"), hash);
+        let store = FsStore::new(root.join(".ord"), hash);
         let path = store.object_path(&id);
+        let good = std::fs::read(&path).unwrap();
         if p.object_remove {
             std::fs::remove_file(&path).unwrap();
         } else {
-            let mut bytes = std::fs::read(&path).unwrap();
+            let mut bytes = good.clone();
             let i = p.object_byte.index(bytes.len());
             bytes[i] ^= 1 << p.object_bit;
-            // Unlink before writing so we never mutate the hardlinked original in `root`.
+            // Unlink before writing so we never mutate a hardlinked template object.
             std::fs::remove_file(&path).unwrap();
             std::fs::write(&path, bytes).unwrap();
         }
         assert_eq!(
-            failure(verify_at(&to), "object"),
+            failure(verify_at(&root), "object"),
             expected,
             "object {}",
             id.render()
         );
-        let original = FsStore::new(root.join(".ord"), hash);
-        let _ = std::fs::remove_file(&path);
-        if std::fs::hard_link(original.object_path(&id), &path).is_err() {
-            std::fs::copy(original.object_path(&id), &path).unwrap();
-        }
+        std::fs::write(&path, &good).unwrap();
     }
 
     // 6. Another valid signature on the same payload still passes (E1).
@@ -557,8 +579,8 @@ fn run_case(case: &Case, template_ord: &Path, signer: Signer, tamper_key: &Publi
         assert_eq!(again.payload, signed.payload);
         let mut b = bodies.clone();
         b[k] = StoredRecord::from_signed(&again).encode().unwrap();
-        write_frames(&log, &b);
-        let s = verify_at(&to).unwrap_or_else(|e| panic!("re-signed op {k} fails: {e}"));
+        write_frames(&oplog, &b);
+        let s = verify_at(&root).unwrap_or_else(|e| panic!("re-signed op {k} fails: {e}"));
         assert_eq!(s.operations as usize, n);
     }
 
