@@ -3,15 +3,18 @@
 //! and interactive rebase `--exec`.
 
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::path::PathBuf;
+use std::process::Output;
 use std::time::{Duration, SystemTime};
 
 use pqvcs_cli::head::{self, LocalHead};
 use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::wc::state::WcState;
-use pqvcs_cli_test_support::git::{ok_ord_in_process, ok_ord_in_process_in, run_ord_in_process_in};
+use pqvcs_cli_test_support::git::{
+    cloned_bare_remote_with_seed, git_in_dir, ok_ord_in_process, ok_ord_in_process_in,
+    run_ord_in_process, run_ord_in_process_in,
+};
 use pqvcs_cli_test_support::OrdHarness;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -27,21 +30,8 @@ fn stderr(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
-fn git_in(dir: &Path, args: &[&str]) {
-    let out = Command::new("git")
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?} failed: {}",
-        stderr(&out)
-    );
-}
-
 fn run_ord(ord: &OrdHarness, args: &[&str]) -> Output {
-    ord.run_in_process(args.iter().copied())
+    run_ord_in_process(ord, args)
 }
 
 fn object_path(ord: &OrdHarness, id: &ObjectId) -> PathBuf {
@@ -55,48 +45,13 @@ fn object_path(ord: &OrdHarness, id: &ObjectId) -> PathBuf {
         .join(rest)
 }
 
-fn cloned_bare_remote_with_seed(label: &str) -> (OrdHarness, PathBuf, PathBuf) {
-    let ord = OrdHarness::shared(label);
-    let base = ord.dir().join("remotes");
-    let bare = base.join("origin.git");
-    let seed = base.join("seed");
-    fs::create_dir_all(&bare).unwrap();
-    fs::create_dir_all(&seed).unwrap();
-
-    git_in(&bare, &["init", "--bare", "-b", "main"]);
-    git_in(&seed, &["init", "-b", "main"]);
-    git_in(&seed, &["config", "user.name", "Seed User"]);
-    git_in(&seed, &["config", "user.email", "seed@ordinality.dev"]);
-    fs::write(seed.join("base.txt"), b"base\n").unwrap();
-    git_in(&seed, &["add", "base.txt"]);
-    git_in(&seed, &["commit", "-m", "initial"]);
-    git_in(&seed, &["remote", "add", "origin", bare.to_str().unwrap()]);
-    git_in(&seed, &["push", "-u", "origin", "main"]);
-
-    let dest = ord.work();
-    if dest.exists() {
-        fs::remove_dir_all(&dest).unwrap();
-    }
-    let out = Command::new(pqvcs_cli_test_support::binary())
-        .args(["clone", bare.to_str().unwrap(), dest.to_str().unwrap()])
-        .env("PQVCS_KEY_DIR", ord.key_dir())
-        .env("PQVCS_SIGN_KEY_DIR", ord.sign_key_dir())
-        .env("ORD_CONFIG_HOME", ord.dir().join("config-home"))
-        .env_remove("ORD_AGENT_RUN")
-        .env_remove("ORD_AGENT_KEY")
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "clone failed: {}", stderr(&out));
-    (ord, bare, seed)
-}
-
 fn read_local_head(ord: &OrdHarness) -> Option<LocalHead> {
     let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
     head::read(&repo).unwrap()
 }
 
 #[cfg(unix)]
-fn write_exec_script(dir: &Path, name: &str, body: &str) -> PathBuf {
+fn write_exec_script(dir: &std::path::Path, name: &str, body: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
 
     let path = dir.join(name);
@@ -110,9 +65,9 @@ fn fast_forward_pull_attached_detached_same_tree_noop_and_recorded_failure() {
     // 1. Attached fast-forward: tree-changing commit followed by empty (same-tree) commit.
     let (ord, _bare, seed) = cloned_bare_remote_with_seed("tx-pull-attached");
     fs::write(seed.join("remote.txt"), b"hello remote\n").unwrap();
-    git_in(&seed, &["add", "remote.txt"]);
-    git_in(&seed, &["commit", "-m", "add remote file"]);
-    git_in(&seed, &["push", "origin", "main"]);
+    git_in_dir(&seed, &ord, &["add", "remote.txt"]);
+    git_in_dir(&seed, &ord, &["commit", "-m", "add remote file"]);
+    git_in_dir(&seed, &ord, &["push", "origin", "main"]);
 
     let ff = run_ord(&ord, &["pull", "--ff-only"]);
     assert!(ff.status.success(), "{}", stderr(&ff));
@@ -126,8 +81,12 @@ fn fast_forward_pull_attached_detached_same_tree_noop_and_recorded_failure() {
     );
 
     // Same-tree empty commit on remote exercises `skip_checkout: true` in `execute_transaction`.
-    git_in(&seed, &["commit", "--allow-empty", "-m", "empty upstream"]);
-    git_in(&seed, &["push", "origin", "main"]);
+    git_in_dir(
+        &seed,
+        &ord,
+        &["commit", "--allow-empty", "-m", "empty upstream"],
+    );
+    git_in_dir(&seed, &ord, &["push", "origin", "main"]);
     let noop_ff = run_ord(&ord, &["pull", "--ff-only", "--json"]);
     assert!(noop_ff.status.success(), "{}", stderr(&noop_ff));
     let noop_json = stdout(&noop_ff);
@@ -149,9 +108,9 @@ fn fast_forward_pull_attached_detached_same_tree_noop_and_recorded_failure() {
     assert_eq!(read_local_head(&ord_det), Some(LocalHead::Detached));
 
     fs::write(seed_det.join("det.txt"), b"detached update\n").unwrap();
-    git_in(&seed_det, &["add", "det.txt"]);
-    git_in(&seed_det, &["commit", "-m", "detached upstream"]);
-    git_in(&seed_det, &["push", "origin", "main"]);
+    git_in_dir(&seed_det, &ord_det, &["add", "det.txt"]);
+    git_in_dir(&seed_det, &ord_det, &["commit", "-m", "detached upstream"]);
+    git_in_dir(&seed_det, &ord_det, &["push", "origin", "main"]);
 
     let det_ff = run_ord(&ord_det, &["pull", "--ff-only", "origin", "main"]);
     assert!(det_ff.status.success(), "{}", stderr(&det_ff));
@@ -161,11 +120,12 @@ fn fast_forward_pull_attached_detached_same_tree_noop_and_recorded_failure() {
     );
     assert_eq!(read_local_head(&ord_det), Some(LocalHead::Detached));
 
-    git_in(
+    git_in_dir(
         &seed_det,
+        &ord_det,
         &["commit", "--allow-empty", "-m", "empty detached upstream"],
     );
-    git_in(&seed_det, &["push", "origin", "main"]);
+    git_in_dir(&seed_det, &ord_det, &["push", "origin", "main"]);
     let det_noop = run_ord(&ord_det, &["pull", "--ff-only", "--json", "origin", "main"]);
     assert!(det_noop.status.success(), "{}", stderr(&det_noop));
     let det_json = stdout(&det_noop);
@@ -180,9 +140,13 @@ fn fast_forward_pull_attached_detached_same_tree_noop_and_recorded_failure() {
     // 3. Post-record checkout failure on fast-forward pull wraps in `RecordedThenFailed`.
     let (ord_err, _bare_err, seed_err) = cloned_bare_remote_with_seed("tx-pull-recorded-fail");
     fs::write(seed_err.join("corrupt.txt"), b"missing blob payload\n").unwrap();
-    git_in(&seed_err, &["add", "corrupt.txt"]);
-    git_in(&seed_err, &["commit", "-m", "commit with blob to corrupt"]);
-    git_in(&seed_err, &["push", "origin", "main"]);
+    git_in_dir(&seed_err, &ord_err, &["add", "corrupt.txt"]);
+    git_in_dir(
+        &seed_err,
+        &ord_err,
+        &["commit", "-m", "commit with blob to corrupt"],
+    );
+    git_in_dir(&seed_err, &ord_err, &["push", "origin", "main"]);
 
     let fetch = run_ord(&ord_err, &["git", "fetch"]);
     assert!(fetch.status.success(), "{}", stderr(&fetch));
