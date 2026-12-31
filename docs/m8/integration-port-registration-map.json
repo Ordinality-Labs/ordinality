@@ -58,7 +58,7 @@
         "role": "security-policy",
         "required": true,
         "bytes": 5181,
-        "sha384": "sha384:4360466068444b5defaef966ad0005f670dd30c9b720f8ef9bfbc9e6c91e7f97b0a7cfa1dfb0ba85ee3ec41025508fbe",
+        "sha384": "sha384:e957a1a7ec47469ff1f8809d179f3162d38ae97f0f345731e7c8c289868728b08a042a8f3d2b5559c8d8c3cf6952a254",
         "notes": "cargo-deny license, source, advisory and secondary-crypto policy"
       },
       {
@@ -269,8 +269,8 @@
         "path": "crates/pqvcs-hosted-service/Cargo.toml",
         "role": "workspace-member-manifest",
         "required": true,
-        "bytes": 2020,
-        "sha384": "sha384:3e0874c6c7be6b94d22d80e36f29bc38e4dc4a20544ce0e54d1478ccb915f4957150c3cd390aaa1fc84ca7d63177ca5c",
+        "bytes": 2129,
+        "sha384": "sha384:40e09b9657f71939fcc351afa759712745db14038c1e7af78f49e9f68d08ba055fead82bafa72de9855d5a46171d2f1b",
         "notes": "integrator-owned manifest for pqvcs-hosted-service"
       },
       {
@@ -704,7 +704,7 @@
       "pin": {
         "path": "deny.toml",
         "bytes": 5181,
-        "sha384": "sha384:4360466068444b5defaef966ad0005f670dd30c9b720f8ef9bfbc9e6c91e7f97b0a7cfa1dfb0ba85ee3ec41025508fbe"
+        "sha384": "sha384:e957a1a7ec47469ff1f8809d179f3162d38ae97f0f345731e7c8c289868728b08a042a8f3d2b5559c8d8c3cf6952a254"
       }
     },
     "cryptoProviders": [

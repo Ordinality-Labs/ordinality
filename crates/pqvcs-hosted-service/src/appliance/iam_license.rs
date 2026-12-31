@@ -149,6 +149,11 @@ fn evict_verified_license(cache_key: &Path) {
     }
 }
 
+pub(super) fn evict_verified_license_for(appliance_dir: &Path) {
+    let key = canonical_appliance_dir(appliance_dir);
+    evict_verified_license(&key);
+}
+
 /// Counts distinct active seats across active provisioned SCIM users and active
 /// (non-revoked and non-expired) issued credentials at `now_ms`.
 pub(crate) fn count_active_oidc_seats(state: &ApplianceIamState, now_ms: u64) -> u64 {
