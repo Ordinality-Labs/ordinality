@@ -23,16 +23,16 @@ class CheckPs1PartitionerModelingMixin:
             "$startTime = if ($minGlobalVal -gt $minGroupVal) { $minGlobalVal } else { $minGroupVal }",
             text,
         )
-        self.assertIn("$shardGlobalSlots[$bestShard][$bestGlobalIdx] = $bestFinishTime", text)
-        self.assertIn("$grpArr[$bestGroupIdx] = $bestFinishTime", text)
+        self.assertIn("$shardGlobalSlots[$bestShard] = $bestSimGlobal", text)
+        self.assertIn("$grpArr[$minGroupIdx] = $finishTime", text)
         self.assertIn(
-            "$candM7Overhead = if ($shardHasM7Probe[$s] -or $requiresM7Probe) { $m7ProbeOverheadMs } else { [long]0 }",
+            "$(if ($simM7) { $m7ProbeOverheadMs } else { [long]0 })",
             text,
         )
 
-        # Both 8-shard call sites must explicitly pass -runnerThreads.
+        # All Resolve-WindowsShardPartition call sites (shard runs + -CiBuild -ShardPlanJson) must pass -runnerThreads.
         call_sites = re.findall(r"Resolve-WindowsShardPartition\s+[^\n]+", text)
-        self.assertEqual(len(call_sites), 2, call_sites)
+        self.assertEqual(len(call_sites), 3, call_sites)
         for call in call_sites:
             self.assertIn("-runnerThreads", call, call)
 
