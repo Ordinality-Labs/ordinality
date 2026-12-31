@@ -7,7 +7,7 @@
 //! material (Requirement 7.9), and escape terminal control bytes in both
 //! `summary` and `hint` (Requirement 18.3).
 
-use pqvcs_kernel::error::{DecodeError, DelegationError, KernelError, ProofError, SigError};
+use pqvcs_kernel::error::{DecodeError, DelegationError, KernelError, SigError};
 use pqvcs_keystore::KeyStoreError;
 
 use crate::diag::closest_match;
@@ -17,8 +17,8 @@ use crate::prefs::{PrefKey, STORAGE_KEY_NAMES};
 
 use helpers::{
     containing_dir, escape_path, escape_truncated, format_agent_scope_hint,
-    format_agent_scope_summary, format_io_summary, format_not_conflicted, io_recovery_hint,
-    is_corrupt_shelf_message, key_state_label, no_location_hint, profile_label,
+    format_agent_scope_summary, format_io_summary, format_not_conflicted, format_proof_diagnostic,
+    io_recovery_hint, is_corrupt_shelf_message, key_state_label, no_location_hint, profile_label,
     untrusted_signer_hint,
 };
 
@@ -166,6 +166,14 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
         CliError::GcBlocked(msg) => CliDiagnostic::with_hint(
             msg.clone(),
             "run 'ord doctor' to inspect blocking items, or re-run 'ord gc --force' outside an agent run",
+        ),
+        CliError::AgentOpAbandon => CliDiagnostic::with_hint(
+            "refusing 'ord op abandon' inside an agent run; checkpoints require a device key",
+            "re-run 'ord op abandon' outside the agent run (use '--dry-run' to preview without mutating)",
+        ),
+        CliError::OpAbandonBlocked(msg) => CliDiagnostic::with_hint(
+            msg.clone(),
+            "resolve the blocking agent runs, stashes, or orphans above, or re-run with '--force' outside an agent run",
         ),
         CliError::HookFailed {
             stage,
@@ -887,31 +895,6 @@ fn format_delegation_diagnostic(error: &DelegationError) -> CliDiagnostic {
         DelegationError::Missing => CliDiagnostic::with_hint(
             "required agent delegation record is missing",
             "run 'ord agent list' or start a new 'ord agent -- <command>' session",
-        ),
-    }
-}
-
-fn format_proof_diagnostic(error: &ProofError) -> CliDiagnostic {
-    match error {
-        ProofError::IndexOutOfRange { index, size } => CliDiagnostic::with_hint(
-            format!("proof entry index {index} is outside the log of size {size}"),
-            "run 'ord verify' or regenerate the proof bundle with 'ord proof create'",
-        ),
-        ProofError::InvalidSizes { old, new } => CliDiagnostic::with_hint(
-            format!("invalid proof log sizes ({old} to {new})"),
-            "regenerate the proof bundle with 'ord proof create'",
-        ),
-        ProofError::WrongLength => CliDiagnostic::with_hint(
-            "Merkle proof has an unexpected number of hashes",
-            "regenerate or re-download the proof bundle and retry verification",
-        ),
-        ProofError::HashLength => CliDiagnostic::with_hint(
-            "proof hash has an invalid length for the hash algorithm",
-            "regenerate or re-download the proof bundle and retry verification",
-        ),
-        ProofError::RootMismatch => CliDiagnostic::with_hint(
-            "proof root hash does not match the expected log root",
-            "the proof bundle does not match the repository history; run 'ord verify'",
         ),
     }
 }

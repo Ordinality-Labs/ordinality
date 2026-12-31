@@ -239,11 +239,12 @@
     return null;
   }
 
-  function appendCliLog(cmd, out, exitCode) {
+  function appendCliLog(cmd, out, exitCode, meta) {
     var entryId = 'cli-' + state.cliLogNextId;
     state.cliLogNextId += 1;
     var code = typeof exitCode === 'number' ? exitCode : 0;
-    state.cliLog.unshift({ id: entryId, cmd: cmd, out: out, exitCode: code, isError: code !== 0 });
+    var adapterLabel = (meta && meta.adapterLabel) || (window.OrdCommandRouter && typeof window.OrdCommandRouter.resolveAdapterLabel === 'function' ? window.OrdCommandRouter.resolveAdapterLabel(cmd, { activeView: state.activeView }) : '');
+    state.cliLog.unshift({ id: entryId, cmd: cmd, out: out, exitCode: code, isError: code !== 0, adapterLabel: adapterLabel });
     renderCliDrawer();
   }
 
@@ -516,6 +517,7 @@
       });
     } else { viewSwitchToken += 1; }
     renderViewByName(viewName);
+    if (cliDrawerModule && typeof cliDrawerModule.renderQuickChips === 'function') cliDrawerModule.renderQuickChips();
     if (VIEW_TITLES[viewName]) document.title = VIEW_TITLES[viewName];
     if (updateHash !== false) {
       var nextHash = serializeHashRoute(viewName);
@@ -770,6 +772,7 @@
     }
     return agentOpsViews;
   }
+  if (window.OrdAgentOpsViews) ensureAgentOpsViews();
   function renderAgentGuardrails() { return runLazyView(['view-agent-ops'], ['workbench-views', 'workbench-agent-rehearsal'], ensureAgentOpsViews, 'renderAgentGuardrails', 'agent-guardrails', arguments); }
   function renderOpDiffEvolog() { return runLazyView(['view-agent-ops'], ['workbench-views', 'workbench-agent-rehearsal'], ensureAgentOpsViews, 'renderOpDiffEvolog', 'op-diff-evolog', arguments); }
 
@@ -780,8 +783,11 @@
     }
     return trustHostedViews;
   }
+  if (window.OrdTrustHostedViews) ensureTrustHostedViews();
   function renderKeyTrustBlame() { return runLazyView(['view-trust-hosted'], ['workbench-views'], ensureTrustHostedViews, 'renderKeyTrustBlame', 'key-trust-blame', arguments); }
   function renderHostedPolicy() { return runLazyView(['view-trust-hosted'], ['workbench-views'], ensureTrustHostedViews, 'renderHostedPolicy', 'hosted-policy-gates', arguments); }
+
+  if (window.OrdAppViewAdapters && typeof window.OrdAppViewAdapters.register === 'function') window.OrdAppViewAdapters.register({ getState: function () { return state; }, renderConflictResolver: renderConflictResolver, renderGitBridge: renderGitBridge, renderConflictQueue: renderConflictQueue, getParkedCount: getParkedCount });
 
   var openCliDrawerRef = null;
   var cliDrawerModule = null;
@@ -1314,29 +1320,23 @@
       });
     }
     if (cliClearBtn) {
-      cliClearBtn.addEventListener('click', function () {
-        state.cliLog = [];
-        renderCliDrawer();
-        announceStatus('Cleared ord CLI command log.');
-      });
+      cliClearBtn.addEventListener('click', function () { state.cliLog = []; renderCliDrawer(); announceStatus('Cleared ord CLI command log.'); });
     }
-    document.querySelectorAll('#cli-quick-chips .cli-chip-btn').forEach(function (chip) {
-      chip.addEventListener('click', function () {
-        var cmd = chip.getAttribute('data-quick-cmd');
-        if (cliCommandInput) {
-          cliCommandInput.value = cmd;
-        }
-        executeCliCommand(cmd);
-      });
+    var cliQuickChips = document.getElementById('cli-quick-chips');
+    if (cliQuickChips) cliQuickChips.addEventListener('click', function (e) {
+      var chip = e.target && e.target.closest ? e.target.closest('.cli-chip-btn') : null;
+      if (!chip) return;
+      var cmd = chip.getAttribute('data-quick-cmd');
+      if (cliCommandInput) cliCommandInput.value = cmd;
+      executeCliCommand(cmd);
     });
-    if (cliCommandForm && cliCommandInput) {
-      cliCommandForm.addEventListener('submit', function (e) {
-        e.preventDefault();
-        var raw = cliCommandInput.value;
-        cliCommandInput.value = '';
-        executeCliCommand(raw);
-      });
-    }
+    if (cliCommandForm && cliCommandInput) cliCommandForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var raw = cliCommandInput.value;
+      cliCommandInput.value = '';
+      if (cliDrawerModule && typeof cliDrawerModule.closeAutocomplete === 'function') cliDrawerModule.closeAutocomplete();
+      executeCliCommand(raw);
+    });
 
     toggleSettingsBtn.addEventListener('click', function () {
       if (settingsPopover.classList.contains('is-open')) closeSettingsPopover(); else openSettingsPopover();
