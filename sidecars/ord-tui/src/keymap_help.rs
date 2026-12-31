@@ -106,9 +106,15 @@ impl Keymap {
                 "Toggle code line wrapping",
             ),
             row(
-                self.label(Action::Filter),
+                format!(
+                    "{} | {} / {} / {}",
+                    self.label(Action::Filter),
+                    self.label(Action::PaneSearch),
+                    self.label(Action::SearchNext),
+                    self.label(Action::SearchPrev),
+                ),
                 &format!(
-                    "Filter active list (Log `{}`: revset `ord log -r`)",
+                    "Filter (`{}`: `ord log -r`) | Right pane search / next / prev",
                     self.label(Action::LogRevset)
                 ),
             ),

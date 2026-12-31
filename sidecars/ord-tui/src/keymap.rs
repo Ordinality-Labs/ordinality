@@ -47,6 +47,9 @@ pub enum Action {
     Activate,
     LogRevset,
     Filter,
+    PaneSearch,
+    SearchNext,
+    SearchPrev,
     OpenBlame,
     OpenEvolog,
     ScrollLeft,
@@ -131,6 +134,9 @@ impl Action {
             "activate" => Some(Self::Activate),
             "log_revset" => Some(Self::LogRevset),
             "filter" => Some(Self::Filter),
+            "pane_search" | "search" => Some(Self::PaneSearch),
+            "search_next" => Some(Self::SearchNext),
+            "search_prev" => Some(Self::SearchPrev),
             "open_blame" | "blame" => Some(Self::OpenBlame),
             "open_evolog" | "evolog" => Some(Self::OpenEvolog),
             "scroll_left" => Some(Self::ScrollLeft),
@@ -533,6 +539,9 @@ impl Default for Keymap {
                 Action::Filter,
                 &[KeyBinding::char('/'), KeyBinding::char('f')],
             ),
+            (Action::PaneSearch, &[KeyBinding::char('/')]),
+            (Action::SearchNext, &[KeyBinding::char('n')]),
+            (Action::SearchPrev, &[KeyBinding::char('N')]),
             (Action::OpenBlame, &[KeyBinding::char('b')]),
             (Action::OpenEvolog, &[KeyBinding::char('e')]),
             (
@@ -643,6 +652,15 @@ impl Keymap {
             }
         }
         best.map(|(_, action)| action)
+    }
+
+    /// Returns `true` if `event` matches any configured binding for `action`.
+    pub fn matches_action(&self, event: KeyEvent, action: Action) -> bool {
+        let needle = KeyBinding::from_event(event);
+        if needle.is_emergency_exit() {
+            return false;
+        }
+        self.bindings_for(action).contains(&needle)
     }
 
     /// Returns the configured bindings for `action`.
