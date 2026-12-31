@@ -215,6 +215,30 @@ class PrototypeSiteAuditTest(unittest.TestCase):
         self.assertEqual(len(errors), 1, errors)
         self.assertIn(".al-workbench-grid", errors[0])
 
+    def test_standalone_prototypes_reject_drift_and_homebrew_leaks(self) -> None:
+        from docs.prototypes.prototype_site_audit import audit_standalone_prototypes
+
+        self.assertEqual(
+            audit_standalone_prototypes(SITE_DIR, PROTOTYPE_DIR, EXTERNAL_CDN_PATTERNS),
+            [],
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            proto_copy = tmp_root / "prototypes"
+            proto_copy.mkdir()
+            for name in ("HowItWorks.html", "TryIt.html"):
+                shutil.copy2(PROTOTYPE_DIR / name, proto_copy / name)
+            try_path = proto_copy / "TryIt.html"
+            try_path.write_text(
+                try_path.read_text(encoding="utf-8")
+                + "\n<!-- drifted -->\n<pre><code>brew install ordinality</code></pre>\n",
+                encoding="utf-8",
+            )
+            errors = audit_standalone_prototypes(SITE_DIR, proto_copy, EXTERNAL_CDN_PATTERNS)
+            self.assertTrue(any("drifted from site/build.mjs" in err for err in errors), errors)
+            self.assertTrue(any("copyable Homebrew command" in err for err in errors), errors)
+
 
 if __name__ == "__main__":
     unittest.main()
