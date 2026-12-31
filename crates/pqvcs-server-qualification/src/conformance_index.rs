@@ -23,6 +23,8 @@ use std::sync::LazyLock;
 
 use pqvcs_server_error::error::RefusalReason;
 
+use crate::validation;
+
 /// Schema/version identifier for this in-core index.
 pub const REGISTRY_SCHEMA_VERSION: &str = "m4-conformance-index/v1";
 /// Schema version of the pre-code registry inventory this index validates.
@@ -494,24 +496,6 @@ impl ConformanceManifest {
     }
 }
 
-fn ascii_text(text: &'static str) -> bool {
-    !text.is_empty() && text.bytes().all(|b| b.is_ascii() && !b.is_ascii_control())
-}
-
-fn pin_hex(text: &'static str) -> bool {
-    matches!(text.len(), 40 | 64)
-        && text
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-fn artifact_hex(text: &'static str) -> bool {
-    text.len() == 64
-        && text
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
 /// Compile a closed manifest from a registry-key inventory, fixture rows and
 /// producer pins.  Inputs are consumed only by reference and no state changes.
 pub fn compile_manifest(
@@ -526,7 +510,7 @@ pub fn compile_manifest(
     };
     let mut keys = BTreeSet::new();
     for key in registry_keys {
-        if !ascii_text(key.record_type) || !ascii_text(key.variant) {
+        if !validation::ascii_text(key.record_type) || !validation::ascii_text(key.variant) {
             report.invalid_pins.push("registry-key-text");
         }
         if !keys.insert(*key) {
@@ -536,11 +520,13 @@ pub fn compile_manifest(
 
     let mut producers = BTreeMap::new();
     for producer in producer_pins {
-        if !ascii_text(producer.id)
-            || !ascii_text(producer.implementation)
-            || !ascii_text(producer.version)
-            || !pin_hex(producer.implementation_pin)
-            || !pin_hex(producer.input_pin)
+        if !validation::ascii_text(producer.id)
+            || !validation::ascii_text(producer.implementation)
+            || !validation::ascii_text(producer.version)
+            || !(validation::valid_object_id(producer.implementation_pin)
+                || validation::valid_sha256(producer.implementation_pin))
+            || !(validation::valid_object_id(producer.input_pin)
+                || validation::valid_sha256(producer.input_pin))
         {
             report.invalid_pins.push(producer.id);
         }
@@ -561,9 +547,9 @@ pub fn compile_manifest(
         if row.evidence != row.key.activation.required_evidence() {
             report.wrong_evidence.push(row.key);
         }
-        if !ascii_text(row.producer)
-            || !ascii_text(row.artifact)
-            || !artifact_hex(row.artifact_sha256)
+        if !validation::ascii_text(row.producer)
+            || !validation::ascii_text(row.artifact)
+            || !validation::valid_sha256(row.artifact_sha256)
         {
             report.invalid_pins.push(row.artifact);
         }
