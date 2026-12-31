@@ -470,6 +470,7 @@ type GitObjectReader<'a> =
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_imported_view(
     repo: &pqvcs_cli_core::repo::Repo,
+    object_store: &dyn pqvcs_kernel::store::ObjectStore,
     format: ObjectFormat,
     old_view: &pqvcs_kernel::history::View,
     branches: std::collections::BTreeMap<Vec<u8>, pqvcs_kernel::hash::ObjectId>,
@@ -479,7 +480,7 @@ pub(crate) fn build_imported_view(
     read_object: GitObjectReader<'_>,
 ) -> Result<pqvcs_kernel::history::View, CliError> {
     let tag_objects =
-        import_tag_objects(repo.store(), format, old_view, &tags, state, read_object)?;
+        import_tag_objects(object_store, format, old_view, &tags, state, read_object)?;
     Ok(pqvcs_kernel::history::View::new_with_tag_objects(
         old_view.default_working_copy().clone(),
         branches.into_iter().collect(),
@@ -509,6 +510,28 @@ fn import_tag_objects(
             .filter(|(name, _)| tags.contains_key(name.as_slice()))
             .cloned()
             .collect();
+    let prefetched: Option<std::collections::HashMap<pqvcs_kernel::hash::ObjectId, Vec<u8>>> =
+        if tag_objects.is_empty() {
+            None
+        } else {
+            let ids: Vec<&pqvcs_kernel::hash::ObjectId> = tag_objects.values().collect();
+            object_store
+                .get_batch(&ids)
+                .ok()
+                .filter(|blobs| blobs.len() == ids.len())
+                .map(|blobs| ids.into_iter().cloned().zip(blobs).collect())
+        };
+    let load_existing = |id: &pqvcs_kernel::hash::ObjectId| -> Option<Tag> {
+        if let Some(map) = &prefetched {
+            map.get(id).and_then(|bytes| Tag::decode(bytes).ok())
+        } else {
+            object_store
+                .get(id)
+                .ok()
+                .and_then(|bytes| Tag::decode(&bytes).ok())
+        }
+    };
+    let mut pending_puts: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
     for (tag_name, target_rev) in tags {
         let mut ref_name = Vec::with_capacity(10usize.saturating_add(tag_name.len()));
         ref_name.extend_from_slice(b"refs/tags/");
@@ -516,8 +539,7 @@ fn import_tag_objects(
         if let Some(raw_tag_git_id) = state.raw_tag_oids.get(&ref_name) {
             let already_matches = tag_objects
                 .get(tag_name)
-                .and_then(|id| object_store.get(id).ok())
-                .and_then(|bytes| Tag::decode(&bytes).ok())
+                .and_then(&load_existing)
                 .is_some_and(|existing| {
                     existing.target == *target_rev
                         && existing.git_tag_body.as_deref().is_some_and(|body| {
@@ -547,21 +569,26 @@ fn import_tag_objects(
                     signature: None,
                     git_tag_body: Some(body),
                 };
-                let tag_obj_id = object_store.put(&kernel_tag.encode()?)?;
-                tag_objects.insert(tag_name.clone(), tag_obj_id);
+                pending_puts.push((tag_name.clone(), kernel_tag.encode()?));
             }
         } else if let Some(existing_id) = tag_objects.get(tag_name) {
-            let keep = object_store
-                .get(existing_id)
-                .ok()
-                .and_then(|bytes| Tag::decode(&bytes).ok())
-                .is_some_and(|existing| {
-                    existing.target == *target_rev
-                        && (existing.git_tag_body.is_none() || !state.refs.contains_key(&ref_name))
-                });
+            let keep = load_existing(existing_id).is_some_and(|existing| {
+                existing.target == *target_rev
+                    && (existing.git_tag_body.is_none() || !state.refs.contains_key(&ref_name))
+            });
             if !keep {
                 tag_objects.remove(tag_name);
             }
+        }
+    }
+    if !pending_puts.is_empty() {
+        let payloads: Vec<&[u8]> = pending_puts
+            .iter()
+            .map(|(_, bytes)| bytes.as_slice())
+            .collect();
+        let put_ids = object_store.put_batch(&payloads)?;
+        for ((tag_name, _), tag_obj_id) in pending_puts.into_iter().zip(put_ids) {
+            tag_objects.insert(tag_name, tag_obj_id);
         }
     }
     Ok(tag_objects.into_iter().collect())
