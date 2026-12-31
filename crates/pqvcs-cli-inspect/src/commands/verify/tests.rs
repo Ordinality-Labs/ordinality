@@ -653,4 +653,88 @@ fn verify_repo_reports_corrupt_frame_bad_signature_and_broken_chain_positions() 
     );
 }
 
+#[test]
+fn enforce_trust_policy_handles_fail_on_revoked_and_trusted_only_combinations() {
+    use super::{signatures, ObjectKindCounts, SignerKind, Summary, VerifiedSigner};
+    use pqvcs_kernel::crypto::KeyId;
+    use pqvcs_kernel::log::ReadReport;
+
+    let key = |byte: u8| KeyId::from_slice(&[byte; KeyId::LEN]).unwrap();
+    let make_summary = |signers: Vec<VerifiedSigner>| Summary {
+        operations: 1,
+        signers,
+        objects: 0,
+        object_counts: ObjectKindCounts::default(),
+        not_decoded: 0,
+        report: ReadReport {
+            unrecovered_tail_bytes: 0,
+            unrecovered_tail_offset: 0,
+        },
+    };
+
+    let untrusted_device = VerifiedSigner {
+        key_id: key(0x11),
+        kind: SignerKind::Device,
+        delegator: None,
+        label: Some("external".to_owned()),
+        trusted: false,
+        revoked: false,
+        revocation_reason: None,
+    };
+    let revoked_device = VerifiedSigner {
+        key_id: key(0x22),
+        kind: SignerKind::Device,
+        delegator: None,
+        label: Some("stolen".to_owned()),
+        trusted: false,
+        revoked: true,
+        revocation_reason: Some("lost laptop".to_owned()),
+    };
+    let revoked_agent = VerifiedSigner {
+        key_id: key(0x33),
+        kind: SignerKind::Agent {
+            run: vec![0xaa; 16],
+        },
+        delegator: Some(key(0x44)),
+        label: Some("compromised-dev".to_owned()),
+        trusted: false,
+        revoked: true,
+        revocation_reason: Some("offboarded".to_owned()),
+    };
+
+    // Untrusted-only summary passes default and --fail-on-revoked, fails --trusted-only.
+    let untrusted_only = make_summary(vec![untrusted_device.clone()]);
+    signatures::enforce_trust_policy(&untrusted_only, false, false).unwrap();
+    signatures::enforce_trust_policy(&untrusted_only, false, true).unwrap();
+    let err = signatures::enforce_trust_policy(&untrusted_only, true, false).unwrap_err();
+    assert!(
+        matches!(err, CliError::UntrustedSigner { ref key_ids } if key_ids == &[hex::encode([0x11; KeyId::LEN])]),
+        "unexpected error: {err:?}"
+    );
+
+    // Mixed revoked + untrusted passes default, fails with RevokedSigner under --fail-on-revoked,
+    // --trusted-only, and both (revoked always reported first).
+    let mixed = make_summary(vec![
+        untrusted_device,
+        revoked_device.clone(),
+        revoked_device,
+        revoked_agent,
+    ]);
+    signatures::enforce_trust_policy(&mixed, false, false).unwrap();
+    for (trusted_only, fail_on_revoked) in [(false, true), (true, false), (true, true)] {
+        let err =
+            signatures::enforce_trust_policy(&mixed, trusted_only, fail_on_revoked).unwrap_err();
+        let expected_dev = format!("{} (lost laptop)", hex::encode([0x22; KeyId::LEN]));
+        let expected_delegator = format!("{} (offboarded)", hex::encode([0x44; KeyId::LEN]));
+        assert!(
+            matches!(
+                err,
+                CliError::RevokedSigner { ref entries }
+                    if entries == &[expected_dev, expected_delegator]
+            ),
+            "unexpected error for ({trusted_only}, {fail_on_revoked}): {err:?}"
+        );
+    }
+}
+
 mod batch;
