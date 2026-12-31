@@ -4,7 +4,7 @@
 
 This document defines the M2 history objects, the Operation_Log and the files next to it, so that an independent verifier can be written from it and the M1 format specification alone. M2 changes no M1 tag or encoding (M2 Requirement 2.1).
 
-Sources, highest first: the kernel code (`crates/pqvcs-kernel/src/history.rs`, `record/stored.rs`, `record/localop.rs`, `log/frames.rs`, `log/oplog.rs`, `object.rs`, plus packfile storage in `crates/pqvcs-kernel-store/src/pack.rs`, `pack/writer.rs`, `pack/delta.rs`), the golden vectors in `crates/pqvcs-kernel/vectors/history/` (checked by `crates/pqvcs-kernel/tests/integration/backend_golden_history.rs`), and the draft packfile golden vectors in `crates/pqvcs-kernel/vectors/pack/` (checked by `crates/pqvcs-kernel-store/tests/integration/golden_pack/mod.rs` against both the kernel store and an independent reference decoder). Historical requirement numbers such as "Requirement N.M" and "M1 Req. N.M" are internal milestone labels not shipped in this repository.
+Sources, highest first: the kernel code (`crates/pqvcs-kernel/src/history.rs`, `record/stored.rs`, `record/localop.rs`, `log/frames.rs`, `log/oplog.rs`, `object.rs`, plus packfile storage in `crates/pqvcs-kernel-store/src/pack.rs`, `pack/writer.rs`, `pack/delta.rs`), the golden vectors in `crates/pqvcs-kernel/vectors/history/` (checked by `crates/pqvcs-kernel/tests/integration/backend_golden_history.rs`), and the draft packfile golden vectors in `crates/pqvcs-kernel/vectors/pack/` (checked by `crates/pqvcs-kernel-store/tests/unit/golden_pack/mod.rs` against both the kernel store and an independent reference decoder). Historical requirement numbers such as "Requirement N.M" and "M1 Req. N.M" are internal milestone labels not shipped in this repository.
 
 ## 1. Conventions
 
@@ -782,20 +782,20 @@ The frame that `OpLogFile::append` writes for it, 5,133 bytes, which `stored_rec
 
 When the Operation_Log is reopened, a reader reads frames from offset 0 (Requirement 4.3). A frame is **good** when its CRC32C matches and its body decodes as a Stored_Record of a Local_Operation_Record whose header algorithm equals the record's signature algorithm. Reading stops at the first frame that is not good, or when fewer than 4 bytes remain. The bytes after the last good frame are the **tail**.
 
-The reader first classifies what it stopped at, as M1's file log does:
+The reader first classifies what it stopped at using the shared frame-tail classification:
 
 - fewer than 4 bytes left, a length prefix that runs past the end of the file, or a complete last frame whose CRC32C fails: the tail is unacknowledged;
 - a frame that is not good, where every byte from the frame's first byte to the end of the file is zero: the tail is unacknowledged (a zero-filled tail);
 - any other frame that is not good: **corruption** of that frame (Requirement 4.6).
 
-M1's rule would then save any unacknowledged tail and cut it. For the Operation_Log, which is the commit point for every command, a damaged length prefix in a middle frame would cut off every later, acknowledged Operation. So the Operation_Log adds a **strict tail rule** before it accepts a tail (Requirement 4.9). The tail is corruption if either:
+M1's `FileLogStorage` grows files in pre-zeroed extents and opens with `TailRule::M1Preallocated` ([05-logs.md, 5.3](../format-spec/05-logs.md#53-log-file-file-backed-storage)), leaving trailing all-zero bytes intact without a sidecar or truncation and zeroing any torn final frame's non-zero prefix in place after copying it to a sidecar. In contrast, the M2 `Operation_Log` does not pre-allocate extents and opens with `TailRule::Strict`: because it is the commit point for every command, a damaged length prefix in a middle frame would otherwise discard every later, acknowledged Operation. So the Operation_Log adds a **strict tail rule** before it accepts an unacknowledged tail (Requirement 4.9). The tail is corruption if either:
 
 1. it is longer than `MAX_OP_RECORD` plus the 8 bytes of frame overhead, 65,544 bytes; or
 2. some offset inside it starts a frame with a non-empty body, whose length fits inside the tail and whose CRC32C is valid. Empty-body frames don't count, because their CRC32C is 0, so every 8 zero bytes of a zero-filled tail would look like one.
 
 On corruption, from either classification, the reader reports `Corrupt { index }`, where `index` is the number of good frames before the damage (the 0-based position of the first damaged frame), and copies, truncates and creates nothing.
 
-An accepted tail is copied to a sidecar file next to the log, named `<log file name>.discarded-<unix-ms>-<offset>` (so `oplog.discarded-<unix-ms>-<offset>`), where `<offset>` is the file length after recovery. The sidecar, and on platforms other than Windows its directory, is flushed before the log is truncated to its last good frame (Requirement 4.4). If the sidecar can't be written, the log is left unchanged and the I/O error returned (Requirement 4.5). If the name is taken, the writer tries later millisecond values.
+Under `TailRule::Strict`, an accepted tail is copied to a sidecar file next to the log, named `<log file name>.discarded-<unix-ms>-<offset>` (so `oplog.discarded-<unix-ms>-<offset>`), where `<offset>` is the file length after recovery. The sidecar, and on platforms other than Windows its directory, is flushed before the log is truncated to its last good frame (Requirement 4.4). If the sidecar can't be written, the log is left unchanged and the I/O error returned (Requirement 4.5). If the name is taken, the writer tries later millisecond values.
 
 Opening the log checks framing and decoding only. It doesn't verify signatures or chains; `ord verify` does (section 10).
 
@@ -1009,7 +1009,7 @@ An independent verifier never needs this file.
 
 ### Local label and trust store (`key-trust`, draft)
 
-Local signer labels and trust decisions are stored in a line-based UTF-8 text file implemented in `crates/pqvcs-cli-runtime/src/trust.rs`. This is a draft, non-frozen early-preview format; it is never exchanged, hashed, or signed, and an independent verifier never needs it.
+Local signer labels, trust decisions, and revocations are stored in a line-based UTF-8 text file implemented in `crates/pqvcs-cli-runtime/src/trust.rs`. This is a draft, non-frozen early-preview format; it is never exchanged, hashed, or signed, and an independent verifier never needs it.
 
 Two store paths are read and merged:
 
@@ -1018,22 +1018,120 @@ Two store paths are read and merged:
 
 Size limits and framing:
 
-- Maximum file size: `1,048,576` bytes (1 MiB). Larger files are refused unread.
-- Maximum label length: `256` UTF-8 bytes (and non-empty).
+- Maximum file size: `1,048,576` bytes (1 MiB, `MAX_TRUST_STORE_LEN`). Larger files are refused unread.
+- Maximum label length: `256` UTF-8 bytes (`MAX_LABEL_LEN`, non-empty: 1 to 256 decoded bytes).
+- Maximum revocation reason length: `256` UTF-8 bytes (`MAX_REASON_LEN`, non-empty: 1 to 256 decoded bytes).
 - First line (required): exact header `format = 1`. Empty files or any other header line are rejected.
-- Subsequent lines: empty lines are ignored on read. Each non-empty entry line has two or three single-space-delimited fields:
+- Subsequent lines: empty lines are ignored on read. Each non-empty entry line has two, three, or four single-space-delimited fields:
 
 ```text
-<Key_ID hex> <trust> [<label hex>]
+<Key_ID hex> <trust> [<label hex> | -] [<reason hex>]
 ```
 
 - `<Key_ID hex>`: 96 ASCII hex digits (lowercase when written; case-insensitive on read). Duplicate `Key_ID` entries in the same file are rejected.
-- `<trust>`: one of `trusted`, `untrusted`, or `unset`.
-- `<label hex>`: optional hex-encoded UTF-8 label (1 to 256 decoded bytes). Lines with more than three space-delimited fields are rejected.
+- `<trust>`: one of `trusted`, `untrusted`, `unset`, or `revoked`.
+- `<label hex>` / `-`: optional hex-encoded UTF-8 label (1 to 256 decoded bytes). When `<trust>` is `revoked` and a fourth `<reason hex>` field is present without a label, column 3 MUST be the literal `-` placeholder. Using `-` in column 3 when `<trust>` is not `revoked`, or when `<trust>` is `revoked` without a fourth `<reason hex>` field, is rejected.
+- `<reason hex>`: optional fourth field, hex-encoded UTF-8 revocation reason (1 to 256 decoded bytes). Allowed **only** when `<trust>` is `revoked`; rejected when `<trust>` is `trusted`, `untrusted`, or `unset`. Lines with more than four space-delimited fields are rejected.
 
-Writers serialize entries in deterministic sorted `Key_ID` order, omit entries that have neither a label nor a trust flag, and replace the file atomically (sibling temporary file, `sync_all`, rename, and parent directory flush).
+The four valid `revoked` column forms are:
 
-Precedence: when both files are loaded, repo-local entries override user-global entries per field (`label` and `trusted`) for the same `Key_ID`. A repo-local `untrusted` state explicitly overrides a user-global `trusted` state, whereas `unset` inherits the user-global trust state (defaulting to untrusted if absent in both scopes).
+- `<Key_ID hex> revoked` — revoked, no label, no reason
+- `<Key_ID hex> revoked <label hex>` — revoked with label, no reason
+- `<Key_ID hex> revoked - <reason hex>` — revoked without label, with reason
+- `<Key_ID hex> revoked <label hex> <reason hex>` — revoked with both label and reason
+
+Writers serialize entries in deterministic sorted `Key_ID` order, omit entries that have neither a label, a trust flag, nor a revocation (`is_empty()`), and replace the file atomically (sibling temporary file, `sync_all`, rename, and parent directory flush).
+
+Precedence (`TrustStore::merge`): when both files are loaded, repo-local entries override user-global entries for the same `Key_ID` per the following rules:
+
+- `label`: a repo-local `label` overrides the user-global `label`; if omitted in repo-local, the user-global `label` is inherited.
+- `revoked`, `trusted`, and `revocation_reason` (evaluated in order):
+  1. If the repo-local entry is `revoked`, the merged entry is `revoked = true`, `trusted = false`, and uses the repo-local `revocation_reason` if present or falls back to the user-global `revocation_reason`.
+  2. Otherwise, if the repo-local entry sets an explicit trust flag (`trusted` or `untrusted`), it overrides both the user-global trust state **and** any user-global revocation (`revoked = false`, `revocation_reason = None`): repo-local `trusted` explicitly trusts the key for that repository, and repo-local `untrusted` explicitly marks it untrusted without revocation.
+  3. Otherwise (the repo-local entry is `unset`, such as a label-only override), it inherits the user-global `trusted`, `revoked`, and `revocation_reason` verbatim (so global revocation and its reason are preserved; if absent in both scopes, the key defaults to untrusted and not revoked).
+- Whenever the resolved entry has `revoked = true`, `trusted` is always `false`. Both `revoked` keys and keys explicitly marked `untrusted` in the winning scope are treated as excluded signers (`is_excluded_signer`).
+
+#### Worked example: `key-trust`
+
+Golden vector `crates/pqvcs-cli-runtime/vectors/key-trust.txt` showing `trusted`, `untrusted`, `unset`, and all four `revoked` column forms in canonical sorted `Key_ID` order:
+
+```text
+format = 1
+111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111 trusted 616c6963652d6c6170746f70
+222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222 untrusted
+333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333 unset 65787465726e616c2d7265766965776572
+444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444444 revoked
+555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555 revoked 6f6c642d63692d626f74
+666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666666 revoked - 636f6d70726f6d69736564206b6579
+777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777777 revoked 626f622d6f6c64 6c6f7374206c6170746f70
+```
+
+### Team signer manifest (`format = 1`, draft)
+
+Teams exchange signer identities, active/revoked status, and optional `pqvcs/publickey/v1` public keys using a deterministic plain-text manifest implemented by `TrustManifest` in `crates/pqvcs-cli-runtime/src/trust_manifest.rs` (and exposed through `ord key export-manifest` and `ord key import` in `crates/pqvcs-cli-inspect/src/commands/key/manifest.rs`). This is a draft, non-frozen early-preview format; it is not hashed or signed by M2 itself.
+
+File handling, size limits, and secret-key guard:
+
+- Must be a valid UTF-8 regular file; symlinks are rejected unread (`TrustManifest::load`).
+- Maximum manifest file size: `4,194,304` bytes (4 MiB, `MAX_MANIFEST_LEN`). Larger files are refused unread.
+- Maximum public key size: `16,384` bytes (16 KiB, `MAX_MANIFEST_PUBLIC_KEY_LEN`), enforced both on external `public_key_path` files and on decoded inline `public_key` payloads (at most `32,768` hex characters).
+- **Secret-key marker rejection:** any manifest whose UTF-8 text contains `pqvcs-secret-key-v1:` or `pqvcs/secretkey` anywhere (including inside `#` comments) MUST be rejected.
+
+Framing, comments, and sections:
+
+- Line-oriented UTF-8 text. Leading and trailing whitespace on each line is trimmed before inspection.
+- Blank lines and `#`-prefixed comment lines are ignored.
+- The first non-blank, non-comment line MUST be the exact header `format = 1`. Empty or comment-only files and any other header are rejected.
+- After the header, zero or more `[signer]` sections follow. Any `key = value` line appearing before the first `[signer]` header is rejected.
+- Inside a `[signer]` section, each non-blank, non-comment line has the form `key = value` (split on the first `=`, with both key and value trimmed). Unknown field names, duplicate fields within a section, and duplicate `key_id` values across sections are rejected.
+
+`[signer]` fields:
+
+| Field | Required? | Encoding and validation |
+| --- | --- | --- |
+| `key_id` | Yes | 96 ASCII hex digits (lowercase when rendered; case-insensitive on read). Must be unique across the manifest. |
+| `label` | Yes | Non-empty UTF-8 string of 1 to `256` bytes (`MAX_LABEL_LEN`). |
+| `status` | No (default `active`) | `active` or `revoked`. Any other value is rejected. |
+| `reason` | No (`revoked` only) | Non-empty UTF-8 revocation reason of 1 to `256` bytes (`MAX_REASON_LEN`). Rejected whenever `status` is `active` (explicit or defaulted). |
+| `public_key` | No (mutually exclusive with `public_key_path`) | Non-empty hex-encoded canonical `pqvcs/publickey/v1` bytes (up to `16,384` decoded bytes / `32,768` hex characters). |
+| `public_key_path` | No (mutually exclusive with `public_key`) | Non-empty, NUL-free relative path to a `pqvcs/publickey/v1` file resolved relative to the manifest's parent directory. |
+
+Path traversal, symlink, and `Key_ID` verification rules:
+
+- `public_key` and `public_key_path` are mutually exclusive; specifying both or repeating either in the same `[signer]` section is rejected.
+- `public_key_path` MUST be relative and MUST NOT contain `..` parent-directory components, root/prefix components, or NUL bytes. When resolving `public_key_path` on disk (`TrustManifest::resolve_public_key`), every path component and the target file MUST NOT be a symlink, and the target MUST be a regular file of at most `16,384` bytes (`MAX_MANIFEST_PUBLIC_KEY_LEN`).
+- Whenever a public key is attached (inline or via `public_key_path`), resolving it decodes the bytes as canonical `pqvcs/publickey/v1` (`PublicKeyFile::decode`) and verifies that the decoded key's `Key_ID` equals the section's `key_id`. Invalid encodings or `Key_ID` mismatches are rejected.
+
+Deterministic rendering and control-character sanitization:
+
+- `TrustManifest::render` emits `format = 1\n`, followed for each entry in ascending `Key_ID` order by a blank line, `[signer]\n`, `key_id = <lowercase hex>\n`, `label = <sanitized>\n`, `status = <active|revoked>\n`, optional `reason = <sanitized>\n` (only when `status` is `revoked`), and optional `public_key = <lowercase hex>\n` or `public_key_path = <rel>\n`.
+- Both `label` and `reason` pass through `sanitize_manifest_line` on render: strings whose bytes are all `>= 0x20` and `!= 0x7f` are emitted verbatim, while strings containing ASCII control characters (such as `\n`, `\r`, `\x1b`, or `\x7f`) are escaped via `display::escape` so control characters cannot inject synthetic `[signer]` sections or fields.
+
+#### Worked example: team signer manifest
+
+Golden vector `crates/pqvcs-cli-runtime/vectors/team-manifest.manifest` (with inline `public_key` abbreviated below to its canonical `pqvcs/publickey/v1` prefix `{composite-rfc-bound}`; the full 5,488-hex-character `public_key` lives in the fixture file alongside `crates/pqvcs-cli-runtime/vectors/keys/strict-signer.pub`):
+
+```text
+format = 1
+
+[signer]
+key_id = 102888b4ce720ccb88dbe1bb63896d0c77504ff27911573a5cebd0482d6ed88faccfa67cbc0bb3cd472c5adaf68022b6
+label = alice-laptop
+status = active
+public_key = {composite-rfc-bound}
+
+[signer]
+key_id = 4e5859bce2977f8937d496d48484c197d85ba17dd7b9aa1a3ec2c8ee78786101464b43d30069b63847b96ae8ac363394
+label = carol-release
+status = active
+public_key_path = keys/strict-signer.pub
+
+[signer]
+key_id = cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+label = bob-old
+status = revoked
+reason = lost laptop
+```
 
 ### Packfiles and indexes (`.ord/objects/packs/`, DRAFT)
 
@@ -1248,4 +1346,4 @@ Every `hex` and `text` worked example above is verified on every `cargo test` ru
 3. requires every `.txt` file in `crates/pqvcs-kernel/vectors/history/` and `crates/pqvcs-kernel/vectors/pack/` to appear in at least one verified worked example block;
 4. asserts that every M2 domain tag in `DomainTag::ALL` is documented in section 2's domain tag table, every `ConflictOrigin` code is documented in section 7, and every packfile magic version and `comp` mode defined in `crates/pqvcs-kernel-store/src/pack.rs` is documented in section 10.
 
-Separately, `crates/pqvcs-kernel/tests/integration/backend_golden_history.rs` verifies the kernel and reference encoders against all history object and operation vectors (`tree.txt`, `change.txt`, `view.txt`, `view-v2.txt`, `view-v3.txt`, `conflict.txt`, `conflict-v2.txt`, `operations.txt`, `stored-record.txt`, `public-key.txt`), `crates/pqvcs-kernel-store/tests/integration/golden_pack/` verifies the kernel store and an independent reference decoder against all packfile, index, and LEB128 delta vectors (`pack/pack-v1.txt`, `pack/pack-v2.txt`, `pack/pack-v3.txt`, `pack/delta.txt`), and `crates/pqvcs-cli/tests/integration/golden_wc_state.rs` verifies `wc-state.txt` (including Unix fingerprints and optional `\0ORDWC\x01` on-disk Zstd framing) against `WcState::decode`, `WcState::encode`, `WcState::load_from_optional`, and `WcState::save_to`.
+Separately, `crates/pqvcs-kernel/tests/integration/backend_golden_history.rs` verifies the kernel and reference encoders against all history object and operation vectors (`tree.txt`, `change.txt`, `view.txt`, `view-v2.txt`, `view-v3.txt`, `conflict.txt`, `conflict-v2.txt`, `operations.txt`, `stored-record.txt`, `public-key.txt`), `crates/pqvcs-kernel-store/tests/unit/golden_pack/` verifies the kernel store and an independent reference decoder against all packfile, index, and LEB128 delta vectors (`pack/pack-v1.txt`, `pack/pack-v2.txt`, `pack/pack-v3.txt`, `pack/delta.txt`), `crates/pqvcs-cli/tests/integration/golden_wc_state.rs` verifies `wc-state.txt` (including Unix fingerprints and optional `\0ORDWC\x01` on-disk Zstd framing) against `WcState::decode`, `WcState::encode`, `WcState::load_from_optional`, and `WcState::save_to`, and `crates/pqvcs-cli-runtime/tests/format_doc_m2_trust.rs` plus `crates/pqvcs-cli-inspect/tests/manifest_conformance.rs` verify the Section 10 `key-trust` and `format = 1` team signer manifest golden vectors (`crates/pqvcs-cli-runtime/vectors/key-trust.txt`, `crates/pqvcs-cli-runtime/vectors/team-manifest.manifest`) and specification conformance against `ScopeStore`, `TrustStore::merge`, `TrustManifest`, and `ord key import` / `export-manifest`.

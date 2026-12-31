@@ -365,16 +365,15 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
             }
         }
         ConfigScope::Local => {
-            let repo = ctx.open_repo_without_oplog_check(LockMode::Read)?;
-            let cfg = repo.config();
-            let local_prefs = load_local_preferences(ctx, repo.dir())?;
+            let (repo_dir, cfg) = ctx.read_repo_config()?;
+            let local_prefs = load_local_preferences(ctx, &repo_dir)?;
             if ctx.is_json() {
                 json::print_success_stream(ctx, "config list", |w| {
                     w.object(|obj| {
-                        write_storage_fields(obj, cfg);
+                        write_storage_fields(obj, &cfg);
                         obj.field_array("entries", |arr| {
                             for key in ALL_STORAGE_KEYS {
-                                arr.object(|entry| write_storage_entry(entry, key, cfg));
+                                arr.object(|entry| write_storage_entry(entry, key, &cfg));
                             }
                             for (key, value) in local_prefs.iter() {
                                 arr.object(|entry| {
@@ -393,7 +392,7 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
                 })
             } else {
                 let mut out = String::new();
-                append_rendered_storage_entries(&mut out, cfg, None, style);
+                append_rendered_storage_entries(&mut out, &cfg, None, style);
                 for (key, value) in local_prefs.iter() {
                     append_config_entry(&mut out, &key.as_key_string(), value, None, style);
                 }
@@ -401,17 +400,16 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
             }
         }
         ConfigScope::Auto => {
-            let repo = ctx.open_repo_without_oplog_check(LockMode::Read)?;
-            let cfg = repo.config();
-            let layered = ctx.layered_preferences(Some(repo.dir()))?;
+            let (repo_dir, cfg) = ctx.read_repo_config()?;
+            let layered = ctx.layered_preferences(Some(&repo_dir))?;
             let pref_entries = layered.effective_entries();
             if ctx.is_json() {
                 json::print_success_stream(ctx, "config list", |w| {
                     w.object(|obj| {
-                        write_storage_fields(obj, cfg);
+                        write_storage_fields(obj, &cfg);
                         obj.field_array("entries", |arr| {
                             for key in ALL_STORAGE_KEYS {
-                                arr.object(|entry| write_storage_entry(entry, key, cfg));
+                                arr.object(|entry| write_storage_entry(entry, key, &cfg));
                             }
                             for (key, value, src_scope) in &pref_entries {
                                 arr.object(|entry| {
@@ -424,7 +422,7 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
                 })
             } else {
                 let mut out = String::new();
-                append_rendered_storage_entries(&mut out, cfg, Some(&PrefScope::Repo), style);
+                append_rendered_storage_entries(&mut out, &cfg, Some(&PrefScope::Repo), style);
                 for (key, value, src_scope) in pref_entries {
                     append_config_entry(&mut out, &key, &value, Some(&src_scope), style);
                 }
@@ -448,13 +446,12 @@ fn get(args: &ConfigGetArgs, ctx: &RunContext) -> Result<(), CliError> {
                 "repository storage config keys are not available in --global or conditional scope",
             ));
         }
-        let repo = ctx.open_repo_without_oplog_check(LockMode::Read)?;
-        let cfg = repo.config();
+        let (_, cfg) = ctx.read_repo_config()?;
         if ctx.is_json() {
             return json::print_success_stream(ctx, "config get", |w| {
                 w.object(|obj| {
                     obj.field_str("key", key.as_str());
-                    key.write_json_field(obj, "value", cfg);
+                    key.write_json_field(obj, "value", &cfg);
                     obj.field_bool("mutable", key.is_mutable());
                     if scope == ConfigScope::Local {
                         obj.field_str("scope", PrefScope::Repo.as_str());
@@ -462,7 +459,7 @@ fn get(args: &ConfigGetArgs, ctx: &RunContext) -> Result<(), CliError> {
                 });
             });
         }
-        let line = format!("{}\n", key.format_value(cfg));
+        let line = format!("{}\n", key.format_value(&cfg));
         return super::log::print(&line, ctx);
     }
 

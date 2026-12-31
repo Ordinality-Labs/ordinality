@@ -51,13 +51,14 @@ class WindowsShardWeightsManifestTest(unittest.TestCase):
         m7_overhead = data.get("m7_probe_overhead_secs")
         self.assertIsInstance(m7_overhead, (int, float))
         self.assertTrue(math.isfinite(m7_overhead) and m7_overhead >= 0.0)
+        self.assertEqual(m7_overhead, 5.0)
         overhead = data["shard_overhead_secs"]
         self.assertIn("1", overhead)
         self.assertEqual(overhead["1"], 0.0)
 
         mod = _load_update_module()
         self.assertEqual(mod.DEFAULT_SHARD_OVERHEAD_SECS, {"1": 0.0})
-        self.assertEqual(mod.DEFAULT_M7_PROBE_OVERHEAD_SECS, 8.0)
+        self.assertEqual(mod.DEFAULT_M7_PROBE_OVERHEAD_SECS, 5.0)
 
         module_weights = data["module_weights_secs"]
         test_weights = data["test_weights_secs"]
@@ -112,7 +113,7 @@ class WindowsShardWeightsManifestTest(unittest.TestCase):
             "Extracted crate pqvcs-kernel-store must have calibrated test weights",
         )
         self.assertIn(
-            "pqvcs-kernel-store::integration::prop_store::prop_6_store_round_trip_and_idempotence",
+            "pqvcs-kernel-store::unit::prop_store::prop_6_store_round_trip_and_idempotence",
             test_weights,
         )
 
@@ -299,7 +300,7 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         manifest = json.loads(out_path.read_text(encoding="utf-8"))
         self.assertEqual(manifest["schema_version"], 1)
-        self.assertEqual(manifest["m7_probe_overhead_secs"], 8.0)
+        self.assertEqual(manifest["m7_probe_overhead_secs"], 5.0)
 
         drift = json.loads(drift_report.read_text(encoding="utf-8"))
         self.assertEqual(drift["max_abs_delta_secs"], 7.5)
@@ -426,6 +427,8 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
             "scripts/automation/publish_shard_weights_pr.py",
             "actions/upload-artifact@",
             "steps.publish.outputs.fallback_artifacts == 'true'",
+            "Alert and fail on Windows PR publication fallback",
+            "::error title=Windows shard weights PR publication fallback::",
         ):
             self.assertIn(needle, text)
         self.assertNotIn("cron: '37 6 * * 1'", text)
@@ -563,6 +566,8 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
             "chore/refresh-linux-shard-weights",
             "-type f -name '*.xml' -print -quit",
             "linux-shard-weights-refresh",
+            "Alert and fail on Linux PR publication fallback",
+            "::error title=Linux shard weights PR publication fallback::",
         ):
             self.assertIn(needle, text)
         self.assertEqual(text.count("actions/create-github-app-token@"), 2)

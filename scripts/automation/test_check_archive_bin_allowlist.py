@@ -204,7 +204,7 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
         self.assertNotIn("load_ci_archive_target_args", check_sh)
         self.assertIn("scripts/check-archive-bin-allowlist.py", check_sh)
         self.assertIn(
-            'cargo nextest archive --archive-file "$archive_file" --zstd-level 6 --locked --workspace "${ci_archive_exclude_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}',
+            'cargo nextest archive --archive-file "$archive_file" --zstd-level 6 --locked "${ci_archive_pkg_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}',
             check_sh,
         )
 
@@ -216,17 +216,25 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
             'Invoke-NextestArchive "cargo nextest archive" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + @("--workspace") + $ciArchiveExcludeArgs + $archiveTargetArgs + $featureArgs)',
             check_ps1,
         )
+        self.assertIn('$prCoreTargetArgs = @("--tests")', check_ps1)
+        self.assertNotIn("--print-bins", check_ps1)
         self.assertIn(
             'Invoke-NextestArchive "cargo nextest archive (Windows PR core crates)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $prCorePackages + $prCoreTargetArgs + $featureArgs)',
             check_ps1,
         )
 
         workflow = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn("macos_target_args=(--tests)", workflow)
+        self.assertIn("macos_pr_core_target_args=(--tests)", workflow)
+        self.assertNotIn("--print-bins", workflow)
         self.assertIn(
             'cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level 6 --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"',
             workflow,
         )
-        self.assertIn('scripts/check-archive-bin-allowlist.py --print-bins "${macos_pkgs[@]}"', workflow)
+        self.assertIn(
+            'cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-pr-core-archive.tar.zst" --zstd-level 6 --locked "${macos_pr_core_pkgs[@]}" "${macos_pr_core_target_args[@]}"',
+            workflow,
+        )
 
 
 if __name__ == "__main__":

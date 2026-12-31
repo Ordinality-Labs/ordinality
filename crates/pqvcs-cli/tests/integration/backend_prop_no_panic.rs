@@ -11,280 +11,18 @@ use std::path::PathBuf;
 use std::process::Output;
 use std::sync::LazyLock;
 
-use pqvcs_cli::keys::{
-    delegation_path, publish_delegation, signer_path, Signer, LOCAL_WORKLOAD_PREFIX,
-};
-use pqvcs_cli::ops::{record, OpIndex};
-use pqvcs_cli::repo::{Config, Repo};
+use pqvcs_cli::repo::Config;
 use pqvcs_cli::wc::state::WcState;
-use pqvcs_cli::wc::{checkout, scan};
-use pqvcs_kernel::chunk::{store_file, ChunkerParams};
-use pqvcs_kernel::crypto::{default_composite_algorithm, KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{
-    Change, ChangeId, Conflict, ConflictOrigin, ConflictSide, EntryKind, Tree, TreeEntry, View,
-};
+use pqvcs_kernel::history::{Change, Conflict, Tree, View};
 use pqvcs_kernel::log::OpLogFile;
 use pqvcs_kernel::object::{check_object, Blob, Chunk, FileManifest};
-use pqvcs_kernel::record::{
-    op_type, ActionType, DelegationRecord, DelegationScope, LocalOperationRecord, PublicKeyFile,
-    SignedRecord, StoredRecord,
-};
-use pqvcs_kernel::store::ObjectStore;
-use pqvcs_keystore::{device_entry_name, KeyStore};
+use pqvcs_kernel::record::{DelegationRecord, LocalOperationRecord, PublicKeyFile, StoredRecord};
 
 use pqvcs_cli_test_support::{OrdHarness, Rng};
 
-const HASH: HashAlgorithm = HashAlgorithm::Sha384;
-const PROFILE: Profile = Profile::Default;
-const SMALL_CONTENT: &[u8] = b"small file for no-panic fixture\n";
-
-#[derive(Debug, Clone, Default)]
-struct TargetPaths {
-    signer: PathBuf,
-    delegation: PathBuf,
-    active: PathBuf,
-    object_view: PathBuf,
-    object_change: PathBuf,
-    object_tree: PathBuf,
-    object_blob: PathBuf,
-    object_manifest: PathBuf,
-    object_chunk: PathBuf,
-    object_conflict: PathBuf,
-}
-
-struct Template {
-    ord: OrdHarness,
-    paths: TargetPaths,
-    valid_targets: [Vec<u8>; TARGETS.len()],
-}
-
-impl Template {
-    fn valid_bytes(&self, target: Target) -> &[u8] {
-        &self.valid_targets[target.index()]
-    }
-}
-
-fn object_rel(repo: &Repo, id: &ObjectId) -> PathBuf {
-    repo.store()
-        .object_path(id)
-        .strip_prefix(repo.dir())
-        .unwrap()
-        .to_path_buf()
-}
-
-fn build_template() -> Template {
-    let ord = OrdHarness::new("no-panic-template");
-    let repo = Repo::init(&ord.work(), HASH, PROFILE).unwrap();
-    let (mut idx, _) = OpIndex::open(&repo).unwrap();
-    let entry = device_entry_name(default_composite_algorithm());
-    let (secret, _) = KeyStore::file(ord.key_dir())
-        .load_or_create(entry, PROFILE)
-        .unwrap();
-    let device = Signer::Device(secret.key_pair().unwrap());
-
-    let blob_id = repo
-        .store()
-        .put(
-            &Blob {
-                content: SMALL_CONTENT.to_vec(),
-            }
-            .encode()
-            .unwrap(),
-        )
-        .unwrap();
-
-    // A real chunked file, so the object corpus has manifests and chunks a
-    // checkout command genuinely traverses.
-    let big_len = (1 << 20) + 257;
-    let mut big = Vec::with_capacity(big_len);
-    while big.len() < big_len {
-        big.extend_from_slice(b"0123456789abcdef");
-    }
-    big.truncate(big_len);
-    let manifest_id = store_file(repo.store(), HASH, &big, &ChunkerParams::default()).unwrap();
-    let manifest = FileManifest::decode(&repo.store().get(&manifest_id).unwrap()).unwrap();
-    let chunk_id = manifest.chunks[0].0.clone();
-
-    // Store every M2 history object kind, including a valid conflict object.
-    let conflict = Conflict {
-        origin: ConflictOrigin::UndoRun,
-        base: ConflictSide::entry(EntryKind::File, blob_id.clone()),
-        current: ConflictSide::entry(EntryKind::File, blob_id.clone()),
-        other: ConflictSide::absent(),
-    };
-    let conflict_id = repo.store().put(&conflict.encode().unwrap()).unwrap();
-
-    let tree = Tree::new(vec![
-        TreeEntry {
-            name: b"file.txt".to_vec(),
-            kind: EntryKind::File,
-            target: blob_id.clone(),
-        },
-        TreeEntry {
-            name: b"big.bin".to_vec(),
-            kind: EntryKind::File,
-            target: manifest_id.clone(),
-        },
-    ])
-    .unwrap();
-    let tree_id = repo.store().put(&tree.encode().unwrap()).unwrap();
-    let change = Change {
-        id: ChangeId::random().unwrap(),
-        parents: vec![],
-        predecessors: vec![],
-        tree: tree_id.clone(),
-        description: b"no-panic fixture".to_vec(),
-        time: 1,
-    };
-    let change_id = repo.store().put(&change.encode().unwrap()).unwrap();
-    let view = View::new(change_id.clone(), vec![]).unwrap();
-    record(
-        &repo,
-        &mut idx,
-        &device,
-        op_type::INIT,
-        &view,
-        std::slice::from_ref(&change_id),
-        None,
-    )
-    .unwrap();
-
-    // Scan a matching working copy so `.ord/wc-state` is a real non-empty
-    // WC_State file rather than only an empty encoding.
-    fs::write(ord.work().join("file.txt"), SMALL_CONTENT).unwrap();
-    fs::write(ord.work().join("big.bin"), &big).unwrap();
-    scan::snapshot(&repo, &mut idx, &device).unwrap();
-
-    // Add a Conflict entry after the scan, so the current View genuinely has
-    // one even though the working-copy cache has no conflict record for it.
-    // Restoring that path therefore exercises Conflict object decoding.
-    let conflict_tree = Tree::new(vec![
-        TreeEntry {
-            name: b"file.txt".to_vec(),
-            kind: EntryKind::File,
-            target: blob_id.clone(),
-        },
-        TreeEntry {
-            name: b"big.bin".to_vec(),
-            kind: EntryKind::File,
-            target: manifest_id.clone(),
-        },
-        TreeEntry {
-            name: b"conflicted.txt".to_vec(),
-            kind: EntryKind::Conflict,
-            target: conflict_id.clone(),
-        },
-    ])
-    .unwrap();
-    let conflict_tree_id = repo.store().put(&conflict_tree.encode().unwrap()).unwrap();
-    let conflict_change = Change {
-        id: ChangeId::random().unwrap(),
-        parents: vec![change_id.clone()],
-        predecessors: vec![],
-        tree: conflict_tree_id.clone(),
-        description: b"add conflict fixture".to_vec(),
-        time: 2,
-    };
-    let conflict_change_id = repo
-        .store()
-        .put(&conflict_change.encode().unwrap())
-        .unwrap();
-    let conflict_view = View::new(conflict_change_id.clone(), vec![]).unwrap();
-    record(
-        &repo,
-        &mut idx,
-        &device,
-        op_type::SNAPSHOT,
-        &conflict_view,
-        std::slice::from_ref(&conflict_change_id),
-        None,
-    )
-    .unwrap();
-
-    // A dead agent run: real delegation and active files in `.ord/runs`.
-    let run = [0x42; 16];
-    let agent_key = KeyPair::generate(PROFILE).unwrap();
-    let now = pqvcs_kernel::clock::Clock::now(&pqvcs_kernel::clock::SystemClock);
-    let delegation_record = DelegationRecord {
-        delegator: device.key().key_id(),
-        agent_public_key: agent_key.public().clone(),
-        workload: [LOCAL_WORKLOAD_PREFIX, b"no-panic"].concat(),
-        agent_run: run.to_vec(),
-        scopes: vec![DelegationScope {
-            repository: repo.config().repository.to_vec(),
-            patterns: vec![b"**".to_vec()],
-            actions: ActionType::ALL.to_vec(),
-        }],
-        not_before: now.saturating_sub(1_000),
-        expiry: now.saturating_add(3_600_000),
-    };
-    let delegation = SignedRecord::sign(&delegation_record, device.key(), PROFILE).unwrap();
-    publish_delegation(&repo, &run, &delegation, device.key().public()).unwrap();
-    let active = repo
-        .dir()
-        .join("runs")
-        .join(hex::encode(run))
-        .join("active");
-    fs::write(&active, b"").unwrap();
-    let current_view_id = idx.current_view().unwrap().clone();
-    let current_view = View::decode(&repo.store().get(&current_view_id).unwrap()).unwrap();
-    let agent = Signer::Agent {
-        key: agent_key,
-        delegation: delegation.clone(),
-        delegation_id: delegation.entry_id(HASH),
-        run,
-    };
-    record(
-        &repo,
-        &mut idx,
-        &agent,
-        op_type::RUN_START,
-        &current_view,
-        &[],
-        None,
-    )
-    .unwrap();
-
-    // A valid interrupted-checkout marker. It names the same Tree twice, so
-    // an unmutated marker is a harmless no-op checkout.
-    checkout::begin(&repo, &conflict_tree_id, &conflict_tree_id).unwrap();
-
-    let paths = TargetPaths {
-        signer: signer_path(&repo, &device.key().key_id())
-            .strip_prefix(repo.dir())
-            .unwrap()
-            .to_path_buf(),
-        delegation: delegation_path(&repo, &run)
-            .strip_prefix(repo.dir())
-            .unwrap()
-            .to_path_buf(),
-        active: active.strip_prefix(repo.dir()).unwrap().to_path_buf(),
-        object_view: object_rel(&repo, idx.current_view().unwrap()),
-        object_change: object_rel(&repo, &conflict_change_id),
-        object_tree: object_rel(&repo, &conflict_tree_id),
-        object_blob: object_rel(&repo, &blob_id),
-        object_manifest: object_rel(&repo, &manifest_id),
-        object_chunk: object_rel(&repo, &chunk_id),
-        object_conflict: object_rel(&repo, &conflict_id),
-    };
-
-    drop(idx);
-    drop(repo);
-    let template_ord_dir = ord.work().join(".ord");
-    let valid_targets = TARGETS.map(|target| {
-        let rel = target.rel(&paths);
-        fs::read(template_ord_dir.join(&rel)).unwrap_or_else(|e| {
-            panic!("template repository file {} is missing: {e}", rel.display())
-        })
-    });
-    Template {
-        ord,
-        paths,
-        valid_targets,
-    }
-}
+mod template;
+use template::{build_template, TargetPaths, Template};
 
 fn golden_encodings() -> &'static [Vec<u8>] {
     static GOLDEN: LazyLock<Vec<Vec<u8>>> = LazyLock::new(|| {
@@ -542,12 +280,8 @@ fn input_for(seed: u64, valid: &[u8]) -> Vec<u8> {
 }
 
 fn instantiate(t: &Template, seed: u64, input: &[u8], target: Target) -> OrdHarness {
-    let ord = OrdHarness::sharing_keys("no-panic-case", &t.ord);
+    let ord = t.template.instantiate("no-panic-case");
     let ord_root = ord.work().join(".ord");
-    pqvcs_cli_test_support::fixture::copy_dir_linking_objects(
-        &t.ord.work().join(".ord"),
-        &ord_root,
-    );
     let path = ord_root.join(target.rel(&t.paths));
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     match fs::remove_file(&path) {
@@ -719,7 +453,7 @@ fn run_no_panic_shard(shard: usize) {
             worker.join().unwrap();
         }
     });
-    let template_ord_dir = template.ord.work().join(".ord");
+    let template_ord_dir = template.template.work().join(".ord");
     for target in TARGETS {
         let path = template_ord_dir.join(target.rel(&template.paths));
         let after = fs::read(&path).unwrap_or_else(|e| {
