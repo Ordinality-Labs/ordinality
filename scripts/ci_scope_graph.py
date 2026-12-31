@@ -187,7 +187,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     ".github/dependabot.yml",
     ".github/hooks/*",
     ".github/ISSUE_TEMPLATE/*",
-    ".github/badges/*", ".github/npm-tools/*",
+    ".github/badges/*", ".github/npm-tools/*", ".github/scip/*",
     ".gitleaks.toml",
     "infra/pulumi/*",
     "scripts/install-ord.ps1",
