@@ -88,6 +88,7 @@ crates/pqvcs-server-proofs-aux/
 crates/pqvcs-server-hosted-types/
 crates/pqvcs-server-concealment/
 crates/pqvcs-sign-assets/
+crates/pqvcs-cli-assets/
 crates/pqvcs-server-ops/
 crates/pqvcs-server-proofs/
 crates/pqvcs-server-hosted/
