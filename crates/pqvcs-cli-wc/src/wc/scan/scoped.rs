@@ -29,7 +29,7 @@ use super::helpers::{build_watch_seen, RevisionScan, SnapshotReport, Warning};
 use super::input::ScanInput;
 use super::old_tree::{collect_added_paths, store_changed_view, OldTree};
 use super::parallel;
-use super::paths::{folded_path_key, resolve_include_path};
+use super::paths::resolve_include_path;
 use super::Scan;
 
 /// Read-only scoped working-copy scan used when `path_scope` is non-empty and
@@ -74,7 +74,7 @@ pub(super) fn scan_revision_read_only_scoped(
     let scope_folded: Vec<Vec<u8>> = if folding.any() {
         normalized_scope
             .iter()
-            .map(|p| folded_path_key(folding, p))
+            .map(|p| folding.path_key(p))
             .collect()
     } else {
         Vec::new()
@@ -110,7 +110,7 @@ pub(super) fn scan_revision_read_only_scoped(
         git_rules
             .sparse
             .iter()
-            .map(|p| folded_path_key(folding, p))
+            .map(|p| folding.path_key(p))
             .collect()
     } else {
         BTreeSet::new()
