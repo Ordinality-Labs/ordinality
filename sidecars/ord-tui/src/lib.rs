@@ -22,6 +22,8 @@ mod client_remote;
 mod client_tests;
 pub mod config;
 pub mod graph;
+#[cfg(test)]
+mod graph_tests;
 pub mod keymap;
 mod keymap_help;
 pub mod modal;
@@ -42,6 +44,9 @@ pub mod ui;
 mod ui_blame;
 mod ui_conflicts;
 mod ui_diff;
+mod ui_log;
+#[cfg(test)]
+mod ui_log_tests;
 pub mod ui_modals;
 mod ui_oplog;
 mod ui_pr;
