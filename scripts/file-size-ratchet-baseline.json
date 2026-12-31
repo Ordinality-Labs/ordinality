@@ -494,7 +494,7 @@
     "crates/pqvcs-hosted-service/tests/integration/unit/daemon_backup.rs": 906,
     "crates/pqvcs-hosted-store/src/recovery/tests.rs": 943,
     "crates/pqvcs-hosted-store/tests/pg_pool_integration.rs": 978,
-    "crates/pqvcs-kernel-store/tests/integration/golden_pack/mod.rs": 951,
+    "crates/pqvcs-kernel-store/tests/unit/golden_pack/mod.rs": 951,
     "crates/pqvcs-kernel-store/tests/unit/store_fs/part_1.rs": 839,
     "crates/pqvcs-kernel-store/tests/unit/store_pack.rs": 944,
     "crates/pqvcs-kernel-store/tests/unit/store_pack_cache.rs": 937,
