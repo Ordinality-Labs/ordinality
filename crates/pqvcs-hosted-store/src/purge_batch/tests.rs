@@ -5,7 +5,7 @@ use pqvcs_server_error::StorageFailure;
 use super::{
     archive_package_path, purge_archive_batch_with, ArchivePurgeTx, ARCHIVE_PURGE_BATCH_MAX_ROWS,
 };
-use crate::export_part_path;
+use crate::export_batch::export_part_path;
 
 #[derive(Default)]
 struct MockPurgeStats {
