@@ -365,6 +365,8 @@ class BaselineDriver:
             "agent",
             "--name",
             "m6-baseline",
+            "--sandbox",
+            "off",
             "--",
             sys.executable,
             str(helper),
