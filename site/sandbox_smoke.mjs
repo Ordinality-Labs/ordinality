@@ -324,14 +324,18 @@ async function fetchText(worker, origin, path, env) {
   return res.text();
 }
 
-export async function runSandboxSmoke(worker, origin, env) {
-  const [workflowHtml, tryHtml, docsHtml, statusHtml, siteJs] = await Promise.all([
+export async function runSandboxSmoke(worker, origin, env, routes = null) {
+  const [workflowHtml, tryHtml, docsHtml, statusHtml] = await Promise.all([
     fetchText(worker, origin, '/how-it-works/', env),
     fetchText(worker, origin, '/try/', env),
     fetchText(worker, origin, '/docs/', env),
-    fetchText(worker, origin, '/status/', env),
-    fetchText(worker, origin, '/assets/site.js', env)
+    fetchText(worker, origin, '/status/', env)
   ]);
+  const siteJsPath =
+    (routes && Object.keys(routes).find(p => /^\/assets\/site\.[0-9a-f]{16}\.js$/.test(p))) ||
+    workflowHtml.match(/\/assets\/site\.[0-9a-f]{16}\.js/)?.[0];
+  assert.ok(siteJsPath, 'Could not resolve fingerprinted /assets/site.<hash>.js path from routes manifest');
+  const siteJs = await fetchText(worker, origin, siteJsPath, env);
 
   assert.match(workflowHtml, /<noscript>[\s\S]*Workflow summary:/i, '/how-it-works/ must preserve <noscript> fallback');
   assert.match(tryHtml, /<noscript>[\s\S]*command guides/i, '/try/ must preserve <noscript> fallback');

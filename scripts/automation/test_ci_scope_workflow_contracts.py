@@ -612,16 +612,16 @@ class CiScopeWorkflowContractsTest(
         artifact_out = self.run_classify_stdin("artifacts/m5-handoff/m5-handoff-packet.schema.json\n", mode="check", include_metadata=True)
         self.assertEqual({k: artifact_out[k] for k in ("rust", "linux_rust", "windows_rust", "static_scripts")}, {"rust": "true", "linux_rust": "true", "windows_rust": "true", "static_scripts": "false"})
 
-        for sidecar_manifest in ("sidecars/sentry-telemetry/Cargo.toml", "sidecars/sentry-telemetry/Cargo.lock"):
+        for sidecar_manifest, expected_tier in (("sidecars/sentry-telemetry/Cargo.toml", "automation"), ("sidecars/sentry-telemetry/Cargo.lock", "docs")):
             with self.subTest(sidecar_manifest=sidecar_manifest):
                 out = self.run_classify_stdin(f"{sidecar_manifest}\n", mode="check", include_metadata=True)
-                self.assertEqual({k: out[k] for k in ("sentry_sidecar", "docs_static", "deps", "rust", "linux_rust", "windows_rust", "macos_rust", "tier")}, {"sentry_sidecar": "true", "docs_static": "true", "deps": "false", "rust": "false", "linux_rust": "false", "windows_rust": "false", "macos_rust": "false", "tier": "docs"})
+                self.assertEqual({k: out[k] for k in ("sentry_sidecar", "docs_static", "deps", "rust", "linux_rust", "windows_rust", "macos_rust", "tier")}, {"sentry_sidecar": "true", "docs_static": "true", "deps": "false", "rust": "false", "linux_rust": "false", "windows_rust": "false", "macos_rust": "false", "tier": expected_tier})
                 self.assertEqual(self.classify_graph_in_process(["crates/pqvcs-bench/src/lib.rs", sidecar_manifest]), {"fault": "false", "no_default": "false", "e5": "false", "doctest": "false"})
 
-        for ord_tui_path in ("sidecars/ord-tui/src/main.rs", "sidecars/ord-tui/Cargo.toml", "sidecars/ord-tui/Cargo.lock"):
+        for ord_tui_path, expected_tier in (("sidecars/ord-tui/src/main.rs", "docs"), ("sidecars/ord-tui/Cargo.toml", "automation"), ("sidecars/ord-tui/Cargo.lock", "docs")):
             with self.subTest(ord_tui_path=ord_tui_path):
                 out_check = self.run_classify_stdin(f"{ord_tui_path}\n", mode="check", include_metadata=True)
-                self.assertEqual({k: out_check[k] for k in ("docs_static", "static_scripts", "deps", "rust", "linux_rust", "windows_rust", "macos_rust", "tier")}, {"docs_static": "true", "static_scripts": "false", "deps": "false", "rust": "false", "linux_rust": "false", "windows_rust": "false", "macos_rust": "false", "tier": "docs"})
+                self.assertEqual({k: out_check[k] for k in ("docs_static", "static_scripts", "deps", "rust", "linux_rust", "windows_rust", "macos_rust", "tier")}, {"docs_static": "true", "static_scripts": "false", "deps": "false", "rust": "false", "linux_rust": "false", "windows_rust": "false", "macos_rust": "false", "tier": expected_tier})
                 out_codeql = self.run_classify_stdin(f"{ord_tui_path}\n", mode="codeql", include_metadata=True)
                 self.assertEqual({k: out_codeql[k] for k in ("rust", "linux_rust", "windows_rust", "deps")}, {"rust": "true", "linux_rust": "true", "windows_rust": "true", "deps": "false"})
                 self.assertEqual(self.classify_graph_in_process(["crates/pqvcs-bench/src/lib.rs", ord_tui_path]), {"fault": "false", "no_default": "false", "e5": "false", "doctest": "false"})

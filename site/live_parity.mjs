@@ -155,6 +155,10 @@ async function loadPackagedWorker(skipBuild) {
   const workerMod = await import(pathToFileURL(workerPath).href);
   const workerRedirects =
     workerMod.redirects && typeof workerMod.redirects === 'object' ? workerMod.redirects : {};
+  const assetRedirects =
+    workerMod.assetRedirects && typeof workerMod.assetRedirects === 'object'
+      ? workerMod.assetRedirects
+      : {};
   if (!workerMod.routes || typeof workerMod.routes !== 'object') {
     throw new Error('Built site/dist/worker.mjs must export a routes manifest.');
   }
@@ -198,7 +202,6 @@ async function loadPackagedWorker(skipBuild) {
       body,
     });
   }
-
   const sitemapPaths = [...assets.values()]
     .filter(asset => asset.route !== '/404.html' && normalizeContentType(asset.mime).startsWith('text/html'))
     .map(asset => asset.route);
@@ -206,6 +209,7 @@ async function loadPackagedWorker(skipBuild) {
   const directoryRoutes = [...assets.keys()].filter(route => route !== '/404.html' && route.endsWith('/'));
   const pathRedirects = [
     ...Object.entries(workerRedirects),
+    ...Object.entries(assetRedirects),
     ...directoryRoutes.filter(route => route !== '/').map(route => [route.slice(0, -1), route]),
     ...directoryRoutes.map(route => [`${route}index.html`, route]),
   ];
