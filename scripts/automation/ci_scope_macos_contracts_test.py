@@ -180,7 +180,7 @@ class CiScopeMacosContractsMixin:
         default_member_crates = tuple(
             member.split("/", 1)[1] for member in cargo_manifest["workspace"]["default-members"]
         )
-        self.assertEqual(len(default_member_crates), 36)
+        self.assertEqual(len(default_member_crates), 37)
         workflow_header = workflow_text.split("\njobs:\n", 1)[0]
         self.assertEqual(workflow_text.count("MACOS_TESTED_PACKAGES:"), 1)
         self.assertIn("MACOS_TESTED_PACKAGES:", workflow_header)
