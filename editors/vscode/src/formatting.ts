@@ -4,6 +4,41 @@ const SECS_PER_DAY = 86_400;
 const SECS_PER_30_DAYS = 2_592_000;
 
 /**
+ * Truncates a revision or change ID to at most `len` characters, stripping any
+ * leading scheme/prefix before the first `:` (for example `sha256:abcdef...`).
+ */
+export function shortId(id: string, len = 8): string {
+  const colonIdx = id.indexOf(":");
+  const body = colonIdx >= 0 ? id.slice(colonIdx + 1) : id;
+  return body.length > len ? body.slice(0, len) : body;
+}
+
+/**
+ * Normalizes a Unix epoch timestamp (milliseconds, or seconds if in
+ * `[1e9, 1e11)`) or an ISO-8601 fallback string to Unix epoch milliseconds.
+ * Returns `0` if neither input yields a valid timestamp.
+ */
+export function normalizeTimestampMs(
+  epochTime?: number | null,
+  fallbackIso?: string
+): number {
+  if (typeof epochTime === "number" && Number.isFinite(epochTime) && epochTime > 0) {
+    // Ordinality CLI emits Unix epoch milliseconds (e.g. 1700000000000),
+    // but handle Unix seconds gracefully if provided.
+    return epochTime >= 1_000_000_000 && epochTime < 100_000_000_000
+      ? epochTime * 1000
+      : epochTime;
+  }
+  if (fallbackIso) {
+    const parsed = Date.parse(fallbackIso);
+    if (Number.isFinite(parsed)) {
+      return parsed;
+    }
+  }
+  return 0;
+}
+
+/**
  * Formats a numeric Unix epoch timestamp (milliseconds, or seconds if in
  * `[1e9, 1e11)`) into a concise relative age string matching Ordinality's CLI
  * conventions (`just now`, `5m ago`, `2h ago`, `3d ago`, or `YYYY-MM-DD`).
@@ -15,23 +50,12 @@ export function formatRelativeTime(
   fallbackIso?: string,
   nowMs: number = Date.now()
 ): string {
-  let targetMs: number | undefined;
+  const targetMs = normalizeTimestampMs(epochTime, fallbackIso);
 
-  if (typeof epochTime === "number" && Number.isFinite(epochTime) && epochTime > 0) {
-    // Ordinality CLI emits Unix epoch milliseconds (e.g. 1700000000000),
-    // but handle Unix seconds gracefully if provided.
-    targetMs =
-      epochTime >= 1_000_000_000 && epochTime < 100_000_000_000
-        ? epochTime * 1000
-        : epochTime;
-  } else if (fallbackIso) {
-    const parsed = Date.parse(fallbackIso);
-    if (Number.isFinite(parsed)) {
-      targetMs = parsed;
-    }
-  }
-
-  if (targetMs === undefined || !Number.isFinite(targetMs)) {
+  if (
+    !Number.isFinite(targetMs) ||
+    (targetMs === 0 && !(fallbackIso && Date.parse(fallbackIso) === 0))
+  ) {
     return fallbackIso ?? "";
   }
 
