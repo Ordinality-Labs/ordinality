@@ -796,8 +796,8 @@ def verify_chrome_consolidation_and_mobile_drawer(
         metrics = wp.evaluate(
             """() => ({
                 walkthroughBarCount: document.querySelectorAll('.ord-walkthrough-bar').length,
-                headerHeight: document.querySelector('.ord-header').getBoundingClientRect().height,
-                footerDisclosure: Boolean(document.querySelector('footer.ord-footer[data-prototype-disclosure="static-preview"]')),
+                headerHeight: document.querySelector('header.masthead').getBoundingClientRect().height,
+                footerDisclosure: Boolean(document.querySelector('footer[data-prototype-disclosure="static-preview"]')),
                 pageOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
             })"""
         )
