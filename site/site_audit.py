@@ -103,6 +103,7 @@ from site_audit_try import (
     _load_prototype_cli_audit,
     _path_matches_scope_glob,
     _validate_cli_v1_envelope,
+    audit_copy_and_snippets,
     audit_try_cli_sandbox,
 )
 
@@ -375,11 +376,11 @@ def audit_mobile_css(site_dir: Path) -> list[str]:
     blocks = _extract_media_blocks(css_text)
     narrow_index: int | None = None
     narrow_nav_ok = False
-    mobile_38rem_body: str | None = None
+    mobile_38rem_bodies: list[str] = []
 
     for i, (query, body) in enumerate(blocks):
         if "(max-width: 38rem)" in query:
-            mobile_38rem_body = body
+            mobile_38rem_bodies.append(body)
         elif "(max-width: 36rem)" in query:
             nav_match = re.search(r"\bnav\s+ul\s*\{([^}]*)\}", body)
             if nav_match:
@@ -430,9 +431,10 @@ def audit_mobile_css(site_dir: Path) -> list[str]:
         if re.search(r"\boverflow-wrap\s*:\s*anywhere\b", avail_decls):
             errors.append("site/site.css: .availability :is(th, td) must use overflow-wrap: break-word instead of anywhere")
 
-    if mobile_38rem_body is None:
+    if not mobile_38rem_bodies:
         errors.append("site/site.css: missing @media (max-width: 38rem) block")
     else:
+        mobile_38rem_body = "\n".join(mobile_38rem_bodies)
         if re.search(r"\.availability\s+th:first-child\s*\{[^}]*width\s*:\s*\d+%", mobile_38rem_body):
             errors.append(
                 "site/site.css: @media (max-width: 38rem) must stack .availability rows instead of setting a narrow th:first-child percentage width"
@@ -629,6 +631,7 @@ def run_audit(
         "docs_links": audit_docs_links(site_dir, summary_md),
         "mobile_css": audit_mobile_css(site_dir),
         "tablist_aria": audit_tablist_aria(site_dir),
+        "copy_and_snippets": audit_copy_and_snippets(site_dir),
         "control_states": audit_control_states_completeness(site_dir),
         "try_cli_sandbox": audit_try_cli_sandbox(site_dir, repo_root),
         "cli_sandbox_parity": audit_cli_sandbox_parity(site_dir, repo_root),

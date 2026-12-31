@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html as html_lib
 import importlib.util
 import json
 import re
@@ -384,5 +385,82 @@ def audit_try_cli_sandbox(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[s
                 )
         if uses_placeholders and "cli-fixtures.json" not in build_text:
             errors.append("site/build.mjs: must read cli-fixtures.json to populate try.html placeholders")
+
+    return errors
+
+
+def audit_copy_and_snippets(site_dir: Path) -> list[str]:
+    errors: list[str] = []
+    try_path = site_dir / "try.html"
+    docs_path = site_dir / "docs.html"
+    js_path = site_dir / "site.js"
+    for path in (try_path, docs_path, js_path):
+        if not path.is_file():
+            return [f"missing site/{path.name}"]
+
+    try_html = try_path.read_text(encoding="utf-8")
+    docs_html = docs_path.read_text(encoding="utf-8")
+    js_text = js_path.read_text(encoding="utf-8")
+
+    build_match = re.search(r'<section[^>]*\bid="build"[^>]*>.*?</section>', try_html, flags=re.DOTALL)
+    if not build_match or "system-picker" not in build_match.group(0):
+        errors.append("site/try.html: #build missing .system-picker control")
+
+    snippet_re = re.compile(
+        r'<div[^>]*class="[^"]*\bsnippet\b[^"]*"[^>]*>.*?<pre><code[^>]*>(.*?)</code></pre>',
+        flags=re.DOTALL,
+    )
+    for idx, raw_code in enumerate(snippet_re.findall(try_html), start=1):
+        code = html_lib.unescape(raw_code)
+        if "<tag>" in code or "<target>" in code:
+            errors.append(f"site/try.html: snippet #{idx} contains unquoted <tag>/<target> placeholder")
+        if "scripts/install-ord.sh" in code and "scripts/install-ord.ps1" in code:
+            errors.append(f"site/try.html: snippet #{idx} mixes POSIX and PowerShell installer commands")
+        if re.search(r"\bdocker\s+run\b[^\n]*-it\b", code) and len(re.findall(r"\bdocker\s+run\b", code)) > 1:
+            errors.append(f"site/try.html: snippet #{idx} bundles interactive docker run -it with other docker commands")
+        if re.search(r"scripts/(install-ord|m5-demo-contract)\.", code) and "git clone" not in code:
+            errors.append(f"site/try.html: snippet #{idx} invokes repository script without git clone")
+
+    for section_id, posix_var, ps_var in (
+        ("quickstart", "DEMO", "$Demo"),
+        ("verify", "CHECK", "$Check"),
+    ):
+        sec_match = re.search(rf'<section[^>]*\bid="{section_id}"[^>]*>.*?</section>', try_html, flags=re.DOTALL)
+        if not sec_match:
+            errors.append(f"site/try.html: missing #{section_id} section")
+            continue
+        sec_snippets = [html_lib.unescape(c) for c in snippet_re.findall(sec_match.group(0))]
+        if len(sec_snippets) != 3:
+            errors.append(f"site/try.html: #{section_id} expected 3 platform snippets, found {len(sec_snippets)}")
+            continue
+        for code in sec_snippets:
+            if "mktemp -d" in code:
+                if f'echo "${posix_var}"' not in code:
+                    errors.append(f'site/try.html: #{section_id} POSIX snippet missing echo "${posix_var}"')
+                if f"trap 'rm -rf \"${posix_var}\"' EXIT" not in code:
+                    errors.append(f"site/try.html: #{section_id} POSIX snippet missing EXIT cleanup trap")
+            elif "Join-Path $env:TEMP" in code:
+                if f"Write-Output {ps_var}" not in code:
+                    errors.append(f"site/try.html: #{section_id} Windows snippet missing Write-Output {ps_var}")
+                if not re.search(rf"finally\s*\{{[^}}]*Remove-Item[^}}]*{re.escape(ps_var)}", code, flags=re.DOTALL):
+                    errors.append(f"site/try.html: #{section_id} Windows snippet missing Remove-Item cleanup in finally")
+
+    for target_id in ("example", "cmd-diff-output", "cmd-json-output"):
+        if not re.search(rf'class="(?:[^"]*\s)?copy(?:\s[^"]*)?"[^>]*data-copy-target="{target_id}"', try_html):
+            errors.append(f'site/try.html: missing .copy button targeting #{target_id}')
+
+    fig_re = re.compile(r'<figure[^>]*class="[^"]*\breference-example\b[^"]*"[^>]*>(.*?)</figure>', flags=re.DOTALL)
+    for idx, fig_body in enumerate(fig_re.findall(docs_html), start=1):
+        if "<code" not in fig_body:
+            continue
+        if not re.search(r'class="(?:[^"]*\s)?copy(?:\s[^"]*)?"', fig_body):
+            errors.append(f"site/docs.html: .reference-example code block #{idx} missing .copy button")
+        if 'role="status"' not in fig_body:
+            errors.append(f'site/docs.html: .reference-example code block #{idx} missing role="status" element')
+
+    if "dataset.system.split(',')" not in js_text and 'dataset.system.split(",")' not in js_text:
+        errors.append("site/site.js: selectSystem does not support comma-separated data-system values")
+    if "copyTarget" not in js_text:
+        errors.append("site/site.js: clipboard controller missing data-copy-target support")
 
     return errors

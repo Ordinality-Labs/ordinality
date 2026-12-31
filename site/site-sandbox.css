@@ -203,6 +203,57 @@
 .sandbox-noscript p { max-width: none; font-size: var(--text-base) }
 
 /* Upgraded /try/ interactive CLI sandbox */
+.explorer { margin-top: var(--space-6); padding: var(--space-7) }
+.families {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-bottom: 1px solid var(--hairline);
+  gap: var(--space-2);
+}
+.families button {
+  min-height: 2.75rem;
+  padding-bottom: var(--space-3);
+  color: var(--ink-muted);
+  font: 600 .9375rem/1.3 var(--font-sans);
+  border-bottom: 2px solid transparent;
+}
+.families button:hover:not(:disabled):not([aria-disabled="true"]) { color: var(--ink) }
+.families button[aria-pressed="true"] {
+  color: var(--cobalt);
+  border-color: var(--cobalt);
+}
+.commands > div { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-block: var(--space-5); min-height: 2.5rem }
+.commands button {
+  font: .875rem var(--font-mono);
+  padding: var(--space-2) var(--space-3-5);
+  min-height: 2.5rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--control-border);
+  background: var(--panel);
+  color: var(--ink);
+}
+.commands button:hover:not(:disabled):not([aria-disabled="true"]) { border-color: var(--cobalt); color: var(--cobalt) }
+.commands button[aria-pressed="true"] {
+  background: var(--cobalt);
+  border-color: var(--cobalt);
+  color: var(--panel);
+}
+.example {
+  padding: var(--space-5);
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+}
+.example code {
+  display: block;
+  color: var(--ink);
+  font-size: var(--text-lg);
+  font-weight: 500;
+}
+.example code::before { content: "$ "; color: var(--ink-subtle) }
+.example p { margin-top: var(--space-2-5); font-size: var(--text-base); max-width: 68ch; min-height: 3em }
+.example .copy-status { margin-top: 0; min-height: 0; font-size: var(--text-md); color: var(--ok); font-weight: 500 }
+
 .example-bar {
   display: flex;
   flex-wrap: wrap;
@@ -234,6 +285,12 @@
   padding-bottom: var(--space-2-5);
   margin-bottom: var(--space-2-5);
   border-bottom: 1px solid var(--hairline);
+}
+.try-output-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
 }
 .try-status-pill {
   font: 500 .75rem/1.2 var(--font-mono);
@@ -272,4 +329,12 @@
 
 @media (max-width: 54rem) {
   .workflow-intro { flex-direction: column; align-items: flex-start; gap: var(--space-3) }
+}
+
+@media (max-width: 38rem) {
+  .explorer { padding: var(--space-5) }
+  .families { gap: var(--space-1) }
+  .families button { font-size: var(--text-md); padding-bottom: var(--space-2) }
+  .commands button { padding: var(--space-2) var(--space-2-5); font-size: var(--text-md) }
+  .example { padding: var(--space-4) }
 }
