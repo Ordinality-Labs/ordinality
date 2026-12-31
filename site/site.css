@@ -497,6 +497,7 @@ p + .textlink { margin-top: var(--space-3) }
 /* Try Page — Setup Tabs, Code Snippets, Command Explorer */
 .switch {
   display: inline-flex;
+  flex-wrap: wrap;
   padding: var(--space-1);
   background: var(--surface-low);
   border: 1px solid var(--control-border);
@@ -1603,6 +1604,8 @@ p + .textlink { margin-top: var(--space-3) }
   .build, .explorer, .limitations, .status-next { padding: var(--space-5) }
   .setup-tabs { display: flex; width: 100%; gap: var(--space-1) }
   .setup-tabs button { flex: 1 1 auto; padding: var(--space-2) var(--space-3); font-size: var(--text-md) }
+  .system-picker { display: flex; width: 100%; gap: var(--space-1) }
+  .system-picker button { flex: 1 1 auto; padding: var(--space-2) var(--space-2-5); font-size: var(--text-md); min-height: 2.75rem }
   .snippet { --pad: .95rem }
   .snippet pre { font-size: var(--text-md); line-height: 1.6 }
   .families { gap: var(--space-1) }
