@@ -6,7 +6,7 @@ use pqvcs_cli_core::env::EnvGuard;
 use pqvcs_cli_core::prefs::{NetworkPolicy, SandboxMode};
 
 use super::env::{build_scrubbed_env, build_scrubbed_env_windows};
-use super::macos::{canonicalize_for_seatbelt, generate_seatbelt_profile};
+use super::macos::generate_seatbelt_profile;
 use super::proxy::{host_is_allowed, AllowlistProxy};
 use super::{
     extract_concrete_deny_paths, probe_sandbox_backend, SandboxBackend, SandboxConfig,
@@ -178,6 +178,8 @@ fn seatbelt_profile_places_key_store_deny_after_broad_allow_rules() {
 #[test]
 fn seatbelt_canonicalizes_symlinked_paths_including_nonexistent_children() {
     use std::os::unix::fs::symlink;
+
+    use super::macos::canonicalize_for_seatbelt;
 
     struct TempDirGuard(PathBuf);
     impl Drop for TempDirGuard {
