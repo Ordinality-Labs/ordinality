@@ -96,7 +96,7 @@ except ModuleNotFoundError:
     )
 
 CI_SCOPE_FIXTURE_MODULES: frozenset[str] = frozenset(
-    (*CI_SCOPE_MODULES, "test_ci_scope_push_doctest")
+    (*CI_SCOPE_MODULES, "test_ci_scope_push_doctest", "test_ci_scope_sentry_sidecar", "test_windows_secondary_sharding")
 )
 
 
