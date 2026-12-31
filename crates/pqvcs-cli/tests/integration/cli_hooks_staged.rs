@@ -180,6 +180,8 @@ mod unix_tests {
             allow_empty: false,
             no_verify: false,
             amend: false,
+            fixup: None,
+            squash: None,
             no_rebase: false,
             verbose: false,
             patch: true,
