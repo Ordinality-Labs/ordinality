@@ -53,6 +53,7 @@ mod cli_message_composer;
 mod cli_output_styling;
 mod cli_path_resolution;
 mod cli_preferences;
+mod cli_preferences_conditional;
 mod cli_preferences_perf;
 mod cli_preferences_ui_diff;
 mod cli_presentation;
