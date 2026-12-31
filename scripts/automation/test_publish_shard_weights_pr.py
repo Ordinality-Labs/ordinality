@@ -507,31 +507,32 @@ class PublishShardWeightsPrTest(unittest.TestCase):
         )
         text = workflow_path.read_text(encoding="utf-8")
 
-        self.assertEqual(text.count("id: app_credentials"), 2)
+        self.assertEqual(text.count("id: app_credentials"), 3)
         self.assertEqual(
             text.count("HAS_APP_ID: ${{ secrets.SHARD_WEIGHTS_APP_ID != '' }}"),
-            2,
+            3,
         )
         self.assertEqual(
             text.count(
                 "HAS_APP_PRIVATE_KEY: ${{ secrets.SHARD_WEIGHTS_APP_PRIVATE_KEY != '' }}"
             ),
-            2,
+            3,
         )
         self.assertEqual(
             text.count("steps.app_credentials.outputs.has_app_credentials == 'true'"),
-            2,
+            3,
         )
         self.assertEqual(
             text.count("steps.publish.outputs.fallback_artifacts == 'true'"),
-            4,
+            6,
         )
         self.assertIn("Alert and fail on Windows PR publication fallback", text)
         self.assertIn("Alert and fail on Linux PR publication fallback", text)
+        self.assertIn("Alert and fail on macOS PR publication fallback", text)
 
         # Execute the embedded bash gate snippet for all 4 credential combinations.
         parts = text.split("id: app_credentials")
-        self.assertEqual(len(parts), 3)
+        self.assertEqual(len(parts), 4)
         for job_idx, part in enumerate(parts[1:], start=1):
             step_block = part.split("- name: Mint GitHub App token", 1)[0]
             script = step_block.split("run: |\n", 1)[1]
