@@ -101,35 +101,58 @@ docker compose -f deploy/appliance/docker-compose.yml exec hosted-service \
   pqvcs-appliance license-status \
     --appliance-dir /var/lib/ordinality
 
-# Remote operator HTTPS inspection (Bearer token = hex of secrets/operator.secret):
+# Remote operator HTTPS inspection (Bearer token = hex of secrets/operator.secret;
+# curl requires PEM CA input and a hostname matching the service TLS SAN):
 OPERATOR_TOKEN="$(xxd -p -c 256 /var/lib/ordinality/secrets/operator.secret)"
-curl -sS --cacert /var/lib/ordinality/tls/ca.pem \
+CA_PEM="$(mktemp)"
+openssl x509 -inform DER -in /var/lib/ordinality/tls/ca.der -out "${CA_PEM}"
+curl -sS --cacert "${CA_PEM}" \
+  --resolve appliance.ordinality.local:8448:127.0.0.1 \
   -H "Authorization: Bearer ${OPERATOR_TOKEN}" \
-  https://127.0.0.1:8448/v1/admin/license-status
+  https://appliance.ordinality.local:8448/v1/admin/license-status
+rm -f "${CA_PEM}"
 ```
 
-Add `--json` for machine-readable CLI output. To request an offline Pilot
-trial or Team/Enterprise license, email
+Add `--json` for machine-readable CLI output. To obtain an automated 30-day
+Pilot trial or purchase a self-serve Team license ($49/seat/month billed
+annually, up to 50 seats and 50 repos), visit
+**`https://ordinality.dev/pricing/`**. Existing billing owners can renew,
+expand seats via Stripe Customer Portal, and download signed `license.txt`
+artifacts at **`https://ordinality.dev/portal/`**. For custom Enterprise
+contracts (50+ seats, air-gapped procurement, or SLAs), email
 `enterprise@ordinality.dev` with the structured checklist in
-[SUPPORT.md](../../SUPPORT.md) (organization name, target tier, air-gap
-environment details, 32-char hex tenant ID from `iam-state.json`, and
-seat/repository counts). To upgrade a local evaluation instance to a commercial
-license without rebuilding images, replace
-`/var/lib/ordinality/license.txt` with your vendor-signed license, remove
-`issuerPublicKeyFile` (or replace `/var/lib/ordinality/keys/license-issuer.pub`
-with the vendor root key), and switch `deploymentMode` / `deployment_mode` from
-`self-hosted-local-evaluation` to `self-hosted-single-tenant` in
-`service-config.json` and `daemons/*.conf` when restarting the appliance
-services.
+[SUPPORT.md](../../SUPPORT.md).
 
-To renew or expand quotas with **zero downtime**, replace
-`/var/lib/ordinality/license.txt` atomically on disk (or send `SIGHUP` to
-`pqvcs-m8-production-service`). `pqvcs-m8-production-service` and all three
-enterprise daemons (`witness-operator`, `backup-custody`, `telemetry`) validate
-the candidate ML-DSA-87 signature and tenant binding and atomically swap the
-active license in memory without restarting any process. If a candidate file is
-corrupted, tampered, or bound to the wrong tenant, the reloader logs the exact
-`ERR_LICENSE_*` diagnostic and preserves the last valid license in memory.
+To install a newly downloaded license—or promote a `--local-evaluation-pilot`
+appliance to production `self-hosted-single-tenant` mode without rebuilding
+images—use `pqvcs-appliance license-install` locally or remotely via
+`PUT /v1/admin/license`:
+
+```sh
+# Local installation (and optional promotion from local evaluation to production):
+pqvcs-appliance license-install \
+  --license-file /path/to/license.txt \
+  --appliance-dir /var/lib/ordinality \
+  --promote-production
+
+# Remote zero-downtime hot reload via authenticated HTTPS PUT /v1/admin/license:
+pqvcs-appliance license-install \
+  --license-file /path/to/license.txt \
+  --admin-endpoint https://127.0.0.1:8448 \
+  --ca-cert /var/lib/ordinality/tls/ca.der \
+  --admin-token-file /var/lib/ordinality/secrets/operator.secret
+```
+
+You can also renew or expand quotas with **zero downtime** by replacing
+`/var/lib/ordinality/license.txt` atomically on disk (or sending `SIGHUP` to
+`pqvcs-m8-production-service`). `PUT /v1/admin/license`, `pqvcs-appliance license-install`,
+`pqvcs-m8-production-service`, and all three enterprise daemons
+(`witness-operator`, `backup-custody`, `telemetry`) validate the candidate
+ML-DSA-87 signature and tenant binding via `SharedLicenseGate` before swapping
+the active license atomically. If a candidate file is corrupted, tampered, or
+bound to the wrong tenant, `PUT /v1/admin/license` returns HTTP 400 with the
+exact `ERR_LICENSE_*` diagnostic and leaves the previously active license
+completely untouched.
 
 ### Expiration and Portable Evidence Retention
 

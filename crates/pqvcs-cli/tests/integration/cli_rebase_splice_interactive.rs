@@ -650,7 +650,7 @@ fn interactive_rebase_refuses_dry_run_merge_commits_and_non_tty_without_editor()
 #[cfg(unix)]
 #[test]
 fn interactive_rebase_reorder_reword_squash_fixup_drop_json_and_undo() {
-    let ord = OrdHarness::new("rebase-i-full");
+    let ord = OrdHarness::shared("rebase-i-full");
     init_repo(&ord);
 
     write_work(&ord, "base.txt", b"base\n");
@@ -803,7 +803,7 @@ fn interactive_rebase_reorder_reword_squash_fixup_drop_json_and_undo() {
 #[cfg(unix)]
 #[test]
 fn interactive_rebase_source_flag_preserves_conflicts_atomically() {
-    let ord = OrdHarness::new("rebase-i-conflicts");
+    let ord = OrdHarness::shared("rebase-i-conflicts");
     init_repo(&ord);
 
     write_work(&ord, "shared.txt", b"line1\n");
@@ -853,7 +853,7 @@ fn interactive_rebase_source_flag_preserves_conflicts_atomically() {
 #[cfg(unix)]
 #[test]
 fn interactive_rebase_aborts_cleanly_with_zero_mutations() {
-    let ord = OrdHarness::new("rebase-i-abort");
+    let ord = OrdHarness::shared("rebase-i-abort");
     init_repo(&ord);
 
     write_work(&ord, "base.txt", b"base\n");

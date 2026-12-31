@@ -35,6 +35,8 @@ SITE_SOURCE_FILES: tuple[str, ...] = (
     "home.html",
     "workflow.html",
     "try.html",
+    "pricing.html",
+    "portal.html",
     "docs.html",
     "status.html",
     "layout.html",
@@ -169,6 +171,7 @@ def check_site_content(site_dir: Path = DEFAULT_SITE_DIR) -> list[str]:
             ('data-system="windows"', "Windows quickstart/verify snippet"),
             ("ord init", "Git-colocated ord init command"),
             ("--no-git", "standalone --no-git option"),
+            ("ord-mcp", "ord-mcp prebuilt archive reference"),
         ):
             if needle not in try_html:
                 findings.append(f"site/try.html: missing {desc} ({needle!r})")
@@ -199,6 +202,7 @@ def check_site_content(site_dir: Path = DEFAULT_SITE_DIR) -> list[str]:
             ("Windows", "Windows platform coverage"),
             ("ord-tui", "ord-tui reference"),
             ("ord-mcp", "ord-mcp reference"),
+            ("sidecars/ord-mcp/README.md", "ord-mcp sidecar README link"),
             ("editors/vscode", "editors/vscode reference"),
             ("docs/prototypes/", "docs/prototypes/ reference"),
         ):
@@ -217,6 +221,7 @@ def check_site_content(site_dir: Path = DEFAULT_SITE_DIR) -> list[str]:
         for needle, desc in (
             ("ord-tui", "ord-tui reference"),
             ("ord-mcp", "ord-mcp reference"),
+            ("sidecars/ord-mcp/README.md", "ord-mcp sidecar README link"),
             ("editors/vscode", "editors/vscode reference"),
             ("docs/prototypes/", "docs/prototypes/ reference"),
         ):

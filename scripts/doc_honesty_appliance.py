@@ -12,26 +12,23 @@ import tempfile
 import unittest
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+try:
+    from scripts import doc_honesty_onboarding as _onboarding
+except ModuleNotFoundError:
+    import doc_honesty_onboarding as _onboarding  # type: ignore[import-not-found,no-redef]
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
+scan_onboarding_hygiene = _onboarding.scan_onboarding_hygiene
 APPLIANCE_README_REL_PATH = Path("deploy/appliance/README.md")
 HELM_APPLIANCE_README_REL_PATH = Path("deploy/helm/ordinality-appliance/README.md")
-APPLIANCE_PREVIEW_README_REL_PATHS = (
-    APPLIANCE_README_REL_PATH,
-    HELM_APPLIANCE_README_REL_PATH,
-)
+APPLIANCE_PREVIEW_README_REL_PATHS = (APPLIANCE_README_REL_PATH, HELM_APPLIANCE_README_REL_PATH)
 APPLIANCE_DOCKERFILE_REL_PATH = Path("deploy/appliance/Dockerfile")
 RUST_TOOLCHAIN_REL_PATH = Path("rust-toolchain.toml")
 PROTOTYPE_INDEX_REL_PATH = Path("docs/prototypes/index.html")
 DEMO_CONTRACT_REL_PATH = Path("docs/m5/demo_contract.py")
-CLI_HELP_SOURCE_FILES = tuple(
-    Path(p)
-    for p in (
-        "crates/pqvcs-cli/src/cli.rs",
-        "crates/pqvcs-cli/src/cli/help.rs",
-        "crates/pqvcs-cli/src/cli/dispatch.rs",
-        "crates/pqvcs-cli-hosted/src/hosted.rs",
-    )
+CLI_HELP_SOURCE_FILES = (
+    Path("crates/pqvcs-cli/src/cli.rs"), Path("crates/pqvcs-cli/src/cli/help.rs"),
+    Path("crates/pqvcs-cli/src/cli/dispatch.rs"), Path("crates/pqvcs-cli-hosted/src/hosted.rs"),
 )
 
 EARLY_PREVIEW_DISCLAIMER_RE = re.compile(r"\bearly\s+(?:developer\s+)?preview\b", re.IGNORECASE)
@@ -57,16 +54,13 @@ HTML_TAG_RE = re.compile(r"<[^>]+>")
 DEMO_DEMAND_TEST_RE = re.compile(r"\bdemand-test\b", re.IGNORECASE)
 DEMO_PRODUCTION_EVIDENCE_RE = re.compile(r"\bproduction\s+evidence\b", re.IGNORECASE)
 DEMO_MILESTONE_LABEL_RE = re.compile(r"\bM[1-9]\b")
-ORD_MCP_README_REL_PATH = Path("sidecars/ord-mcp/README.md")
-ORD_MCP_ENTRY_POINT_FILES = (Path("README.md"), Path("docs/README.md"), Path("CONTRIBUTING.md"))
-INTERNAL_M8_SERVICE_RE = re.compile(r"\bpqvcs-m8-[a-z0-9-]*\b", re.IGNORECASE)
-LEGACY_PQVCS_KEY_DIR_RE = re.compile(r"\bPQVCS_KEY_DIR\b")
-BREW_INSTALL_ORDINALITY_RE = re.compile(r"\bbrew\s+install\s+ordinality(?![-/\w])", re.IGNORECASE)
-BREW_TAP_ORDINALITY_RE = re.compile(r"\bbrew\s+tap\s+Ordinality-Labs/tap\b", re.IGNORECASE)
 FENCE_OPEN_RE = re.compile(r"^\s*(`{3,}|~{3,})\s*([A-Za-z0-9_-]*)\s*$")
 SHELL_FENCE_LANGS = frozenset({"", "sh", "bash", "shell", "zsh"})
 ORD_HOSTED_ENROLL_RE = re.compile(r"\bord\s+hosted\s+enroll\b")
 CLIENT_CREDENTIALS_FLAG_RE = re.compile(r"(?:^|\s)--client-credentials(?:\s+|=)\S+")
+APPLIANCE_TLS_CA_PEM_RE = re.compile(r"\btls/ca\.pem\b")
+CURL_CMD_RE = re.compile(r"\bcurl\b")
+BARE_LOOPBACK_ADMIN_URL_RE = re.compile(r"https://127\.0\.0\.1:8448(?:/|\b)")
 HELM_UPGRADE_RE = re.compile(r"\bhelm\s+upgrade\b")
 HELM_REUSE_VALUES_RE = re.compile(r"(?:^|\s)--reuse-values(?:\s|$)")
 HELM_VALUES_FILE_RE = re.compile(r"(?:^|\s)(?:-f|--values)(?:\s+|=)\S+")
@@ -204,6 +198,29 @@ def check_appliance_enroll_credentials(repo_root: Path) -> list[str]:
     return violations
 
 
+def check_appliance_curl_tls_commands(repo_root: Path) -> list[str]:
+    """Verify deploy/appliance/README.md avoids nonexistent tls/ca.pem and bare loopback curl TLS."""
+    readme_path = repo_root / APPLIANCE_README_REL_PATH
+    if not readme_path.is_file():
+        return []
+    text = readme_path.read_text(encoding="utf-8")
+    violations: list[str] = []
+    for lineno, cmd in _iter_shell_commands(text):
+        if APPLIANCE_TLS_CA_PEM_RE.search(cmd):
+            violations.append(
+                f"{APPLIANCE_README_REL_PATH.as_posix()}:{lineno}: "
+                "shell snippet references nonexistent `tls/ca.pem`; "
+                "bootstrap writes `tls/ca.der` (convert DER to a temporary PEM file for `curl --cacert`)"
+            )
+        if CURL_CMD_RE.search(cmd) and BARE_LOOPBACK_ADMIN_URL_RE.search(cmd):
+            violations.append(
+                f"{APPLIANCE_README_REL_PATH.as_posix()}:{lineno}: "
+                "`curl` snippet targets bare `https://127.0.0.1:8448`, which fails TLS SAN verification; "
+                "use `https://appliance.ordinality.local:8448` with `--resolve appliance.ordinality.local:8448:127.0.0.1`"
+            )
+    return violations
+
+
 def check_helm_upgrade_commands(repo_root: Path) -> list[str]:
     """Verify every helm upgrade snippet in the Helm README sets required upgrade/install flags."""
     readme_path = repo_root / HELM_APPLIANCE_README_REL_PATH
@@ -239,6 +256,7 @@ def check_appliance_readme_path(repo_root: Path, rel_path: Path) -> list[str]:
         violations.append(f"{rel_path.as_posix()}:1: missing explicit early-preview disclaimer")
     if rel_path == APPLIANCE_README_REL_PATH:
         violations.extend(check_appliance_enroll_credentials(repo_root))
+        violations.extend(check_appliance_curl_tls_commands(repo_root))
     elif rel_path == HELM_APPLIANCE_README_REL_PATH:
         violations.extend(check_helm_upgrade_commands(repo_root))
     return violations
@@ -413,78 +431,24 @@ def scan_demo_contract_stdout(repo_root: Path) -> list[str]:
     return violations
 
 
-def scan_onboarding_hygiene(rel_path: str, text: str) -> list[str]:
-    """Check public onboarding, guide, support, and prototype docs for internal leaks and Homebrew tap parity."""
-    violations: list[str] = []
-    check_m8_label = (
-        rel_path in ("README.md", "SUPPORT.md", "docs/prototypes/README.md", "docs/m2/README.md", "docs/m3/README.md")
-        or rel_path.startswith(("docs/guides/", "docs/onramp/"))
-    )
-    check_legacy_key_dir = (
-        rel_path in ("README.md", "docs/README.md", "SUPPORT.md", "docs/prototypes/README.md")
-        or rel_path.startswith(("docs/guides/", "docs/onramp/"))
-    )
-    first_tap_pos: int | None = None
-    tap_match = BREW_TAP_ORDINALITY_RE.search(text)
-    if tap_match is not None:
-        first_tap_pos = tap_match.start()
-
-    offset = 0
-    for lineno, line in enumerate(text.splitlines(keepends=True), start=1):
-        if check_m8_label:
-            m8_match = INTERNAL_M8_SERVICE_RE.search(line)
-            if m8_match:
-                violations.append(
-                    f"{rel_path}:{lineno}: internal milestone service name `{m8_match.group(0)}` in public doc"
-                )
-        if check_legacy_key_dir and LEGACY_PQVCS_KEY_DIR_RE.search(line):
-            violations.append(
-                f"{rel_path}:{lineno}: legacy `PQVCS_KEY_DIR` in public doc; use `ORD_KEY_DIR`"
-            )
-        install_match = BREW_INSTALL_ORDINALITY_RE.search(line)
-        if install_match is not None:
-            install_abs_pos = offset + install_match.start()
-            if first_tap_pos is None or first_tap_pos > install_abs_pos:
-                violations.append(
-                    f"{rel_path}:{lineno}: mentions `brew install ordinality` without preceding `brew tap Ordinality-Labs/tap`"
-                )
-        offset += len(line)
-    return violations
-
-
-def check_ord_mcp_entry_points(repo_root: Path) -> list[str]:
-    """Verify top-level entry points reference sidecars/ord-mcp/README.md when present."""
-    if not (repo_root / ORD_MCP_README_REL_PATH).is_file():
-        return []
-    violations: list[str] = []
-    for rel in ORD_MCP_ENTRY_POINT_FILES:
-        abs_path = repo_root / rel
-        if abs_path.is_file():
-            content = abs_path.read_text(encoding="utf-8")
-            if "sidecars/ord-mcp/README.md" not in content:
-                violations.append(
-                    f"{rel.as_posix()}:1: omits link to `sidecars/ord-mcp/README.md` while the ord-mcp sidecar is present"
-                )
-    return violations
-
-
 def scan_appliance_and_hosted(repo_root: Path) -> list[str]:
     """Run all repository-level appliance, onboarding, and hosted CLI/prototype honesty checks."""
     return [
         *check_appliance_dockerfile_rust_pin(repo_root),
         *check_appliance_preview_disclaimer(repo_root),
         *check_appliance_enroll_credentials(repo_root),
+        *check_appliance_curl_tls_commands(repo_root),
         *check_helm_upgrade_commands(repo_root),
         *scan_cli_help_and_prototype_sources(repo_root),
         *scan_demo_contract_stdout(repo_root),
-        *check_ord_mcp_entry_points(repo_root),
+        *_onboarding.check_ord_mcp_entry_points(repo_root),
     ]
 
 
 def make_appliance_honesty_test_case(scan_repository):
     """Build a unittest.TestCase covering appliance pin, preview, and CLI help honesty."""
 
-    class ApplianceAndHostedHonestyTests(unittest.TestCase):
+    class ApplianceAndHostedHonestyTests(_onboarding.make_onboarding_honesty_test_case(scan_repository)):
         def test_enforces_appliance_dockerfile_rust_pin_parity(self) -> None:
             with tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
@@ -602,71 +566,6 @@ def make_appliance_honesty_test_case(scan_repository):
                 )
                 self.assertEqual(scan_repository(root), [])
 
-        def test_entry_points_index_ord_mcp_readme(self) -> None:
-            self.assertTrue((REPO_ROOT / ORD_MCP_README_REL_PATH).is_file())
-            for rel in ORD_MCP_ENTRY_POINT_FILES:
-                content = (REPO_ROOT / rel).read_text(encoding="utf-8")
-                self.assertIn("sidecars/ord-mcp/README.md", content, f"{rel.as_posix()} must link to sidecars/ord-mcp/README.md")
-            with tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                (root / "sidecars/ord-mcp").mkdir(parents=True)
-                (root / "docs").mkdir(parents=True)
-                (root / ORD_MCP_README_REL_PATH).write_text("# ord-mcp\n", encoding="utf-8")
-                (root / "README.md").write_text("# Ordinality\n", encoding="utf-8")
-                (root / "docs/README.md").write_text("# Docs\n", encoding="utf-8")
-                (root / "CONTRIBUTING.md").write_text("# Contributing\n", encoding="utf-8")
-                violations = scan_repository(root)
-                for rel in ORD_MCP_ENTRY_POINT_FILES:
-                    self.assertTrue(any(v.startswith(f"{rel.as_posix()}:1:") and "sidecars/ord-mcp/README.md" in v for v in violations), violations)
-
-        def test_rejects_internal_milestone_labels_and_pqvcs_key_dir_in_public_docs(self) -> None:
-            with tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                for rel_dir in ("docs/guides", "docs/prototypes", "docs/m8"):
-                    (root / rel_dir).mkdir(parents=True)
-                (root / "SUPPORT.md").write_text(
-                    "Runs `pqvcs-m8-production-service` while M8 external rollout gates remain closed.\n"
-                    "Set `PQVCS_KEY_DIR` before starting.\n",
-                    encoding="utf-8",
-                )
-                (root / "docs/prototypes/README.md").write_text(
-                    "Built for M9 with `pqvcs-m8-production-service` and `PQVCS_KEY_DIR`.\n", encoding="utf-8"
-                )
-                (root / "docs/guides/five-minute-demo.md").write_text(
-                    "Points `PQVCS_KEY_DIR` at a temporary directory.\n", encoding="utf-8"
-                )
-                # Archived internal milestone docs remain unaffected.
-                (root / "docs/m8/notes.md").write_text(
-                    "M8 gate notes for `pqvcs-m8-production-service` and `PQVCS_KEY_DIR`.\n", encoding="utf-8"
-                )
-                violations = scan_repository(root)
-                for prefix, needle in (
-                    ("SUPPORT.md:1:", "M1"),
-                    ("SUPPORT.md:1:", "pqvcs-m8-production-service"),
-                    ("SUPPORT.md:2:", "PQVCS_KEY_DIR"),
-                    ("docs/prototypes/README.md:1:", "M1"),
-                    ("docs/prototypes/README.md:1:", "pqvcs-m8-production-service"),
-                    ("docs/prototypes/README.md:1:", "PQVCS_KEY_DIR"),
-                    ("docs/guides/five-minute-demo.md:1:", "PQVCS_KEY_DIR"),
-                ):
-                    self.assertTrue(any(v.startswith(prefix) and needle in v for v in violations), f"expected {prefix} containing {needle!r} in {violations}")
-                self.assertFalse(any(v.startswith("docs/m8/") for v in violations), violations)
-
-        def test_rejects_brew_install_ordinality_without_preceding_tap(self) -> None:
-            with tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                (root / "sidecars/ord-tui").mkdir(parents=True)
-                (root / "packaging/homebrew").mkdir(parents=True)
-                (root / "packaging/homebrew/ordinality.rb.tmpl").write_text("# formula\n", encoding="utf-8")
-                tui_readme = root / "sidecars/ord-tui/README.md"
-                tui_readme.write_text("```bash\nbrew install ordinality\n```\n", encoding="utf-8")
-                violations = scan_repository(root)
-                self.assertTrue(any(v.startswith("sidecars/ord-tui/README.md:2:") and "brew tap Ordinality-Labs/tap" in v for v in violations), violations)
-                tui_readme.write_text("```bash\nbrew tap Ordinality-Labs/tap\nbrew install ordinality\n```\n", encoding="utf-8")
-                self.assertEqual(scan_repository(root), [])
-                tui_readme.write_text("```bash\nbrew install Ordinality-Labs/tap/ordinality\n```\n", encoding="utf-8")
-                self.assertEqual(scan_repository(root), [])
-
         def test_requires_client_credentials_in_appliance_enroll_snippet(self) -> None:
             with tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
@@ -754,7 +653,133 @@ def make_appliance_honesty_test_case(scan_repository):
                 self.assertEqual(check_helm_upgrade_commands(root), [])
                 self.assertEqual(scan_repository(root), [])
 
+        def test_rejects_missing_sidecar_readme_or_release_archive_prefix_in_docs(self) -> None:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                for rel in (".github/workflows", "docs", "sidecars/ord-mcp", "sidecars/ord-tui"):
+                    (root / rel).mkdir(parents=True)
+                for sc in ("ord-mcp", "ord-tui"):
+                    (root / f"sidecars/{sc}/README.md").write_text(f"# {sc}\n", encoding="utf-8")
+                wf_body = "".join(f'tar -czf "dist/{p}-${{TAG}}-${{TARGET}}.tar.gz" {p}\n' for p in ("ord", "pqvcs-sign", "ord-tui", "ord-mcp"))
+                for wf in ("release.yml", "preview-release.yml"):
+                    (root / ".github/workflows" / wf).write_text(wf_body, encoding="utf-8")
+                (root / "README.md").write_text("Ships `ord-<tag>-<target>`, `pqvcs-sign-<tag>-<target>`, `ord-tui-<tag>-<target>`.\n- [TUI](sidecars/ord-tui/README.md)\n", encoding="utf-8")
+                (root / "docs/README.md").write_text("- [TUI](../sidecars/ord-tui/README.md)\n", encoding="utf-8")
+                (root / "docs/index.md").write_text("- [TUI](https://github.com/Ordinality-Labs/ordinality/blob/main/sidecars/ord-tui/README.md)\n", encoding="utf-8")
+                violations = check_release_and_sidecar_doc_parity(root)
+                self.assertTrue(any("ord-mcp-<tag>-<target>" in v for v in violations), violations)
+                for doc in ("README.md", "docs/README.md", "docs/index.md"):
+                    self.assertTrue(any("sidecars/ord-mcp/README.md" in v and doc in v for v in violations), violations)
+                (root / "README.md").write_text("Ships `ord-<tag>-<target>`, `pqvcs-sign-<tag>-<target>`, `ord-tui-<tag>-<target>`, `ord-mcp-<tag>-<target>`.\n- [TUI](sidecars/ord-tui/README.md)\n- [MCP](sidecars/ord-mcp/README.md)\n", encoding="utf-8")
+                (root / "docs/README.md").write_text("- [TUI](../sidecars/ord-tui/README.md)\n- [MCP](../sidecars/ord-mcp/README.md)\n", encoding="utf-8")
+                (root / "docs/index.md").write_text("- [TUI](https://github.com/Ordinality-Labs/ordinality/blob/main/sidecars/ord-tui/README.md)\n- [MCP](https://github.com/Ordinality-Labs/ordinality/blob/main/sidecars/ord-mcp/README.md)\n", encoding="utf-8")
+                self.assertEqual(check_release_and_sidecar_doc_parity(root), [])
+
+        def test_rejects_broken_appliance_curl_tls_snippets(self) -> None:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "deploy/appliance").mkdir(parents=True)
+                readme = root / "deploy/appliance/README.md"
+
+                # Nonexistent tls/ca.pem and bare loopback curl must both fail.
+                readme.write_text(
+                    "# Appliance\n\n> **Early developer preview.**\n\n"
+                    "```sh\n"
+                    "curl -sS --cacert /var/lib/ordinality/tls/ca.pem \\\n"
+                    "  https://127.0.0.1:8448/v1/admin/license-status\n"
+                    "```\n",
+                    encoding="utf-8",
+                )
+                violations = check_appliance_curl_tls_commands(root)
+                self.assertEqual(len(violations), 2, violations)
+                self.assertTrue(any("tls/ca.pem" in v for v in violations), violations)
+                self.assertTrue(any("https://127.0.0.1:8448" in v for v in violations), violations)
+                self.assertEqual(
+                    check_appliance_readme_path(root, APPLIANCE_README_REL_PATH),
+                    violations,
+                )
+                self.assertEqual(len(scan_repository(root)), 2)
+
+                # Bare curl to https://127.0.0.1:8448 without tls/ca.pem still fails.
+                readme.write_text(
+                    "# Appliance\n\n> **Early developer preview.**\n\n"
+                    "```sh\n"
+                    'curl -sS --cacert "${CA_PEM}" https://127.0.0.1:8448/v1/admin/license-status\n'
+                    "```\n",
+                    encoding="utf-8",
+                )
+                violations = check_appliance_curl_tls_commands(root)
+                self.assertEqual(len(violations), 1, violations)
+                self.assertIn("https://127.0.0.1:8448", violations[0])
+
+                # DER-to-PEM --resolve curl and pqvcs-appliance --admin-endpoint snippets pass.
+                readme.write_text(
+                    "# Appliance\n\n> **Early developer preview.**\n\n"
+                    "```sh\n"
+                    'CA_PEM="$(mktemp)"\n'
+                    'openssl x509 -inform DER -in /var/lib/ordinality/tls/ca.der -out "${CA_PEM}"\n'
+                    'curl -sS --cacert "${CA_PEM}" \\\n'
+                    "  --resolve appliance.ordinality.local:8448:127.0.0.1 \\\n"
+                    '  -H "Authorization: Bearer ${OPERATOR_TOKEN}" \\\n'
+                    "  https://appliance.ordinality.local:8448/v1/admin/license-status\n"
+                    'rm -f "${CA_PEM}"\n'
+                    "\n"
+                    "pqvcs-appliance repo-add \\\n"
+                    "  --admin-endpoint https://127.0.0.1:8448 \\\n"
+                    "  --server-name appliance.ordinality.local \\\n"
+                    "  --ca-cert ./ca.der\n"
+                    "```\n",
+                    encoding="utf-8",
+                )
+                self.assertEqual(check_appliance_curl_tls_commands(root), [])
+                self.assertEqual(check_appliance_readme_path(root, APPLIANCE_README_REL_PATH), [])
+                self.assertEqual(scan_repository(root), [])
+
     return ApplianceAndHostedHonestyTests
+
+
+_WORKFLOW_ARCHIVE_PREFIX_RE = re.compile(
+    r"(?<![a-z0-9-])([a-z][a-z0-9-]*)-(?:\$\{?TAG\}?|\$\(\$env:TAG\)|\$Tag)-"
+    r"(?:\$\{?TARGET\}?|\$Target|(?:x86_64|aarch64)-[a-z0-9-]+|<target>)\.(?:tar\.gz|zip)"
+)
+
+
+def extract_workflow_archive_prefixes(workflow_text: str) -> set[str]:
+    """Extract shipped cross-platform binary archive prefixes from a release workflow."""
+    return {
+        m.group(1)
+        for line in workflow_text.splitlines()
+        if not line.lstrip().startswith("#")
+        for m in _WORKFLOW_ARCHIVE_PREFIX_RE.finditer(line)
+        if not m.group(1).endswith("-offline")
+    }
+
+
+def check_release_and_sidecar_doc_parity(repo_root: Path) -> list[str]:
+    """Verify shipped release archive prefixes and sidecars/*/README.md are documented."""
+    violations: list[str] = []
+    prefixes: set[str] = set()
+    for wf_rel in (".github/workflows/release.yml", ".github/workflows/preview-release.yml"):
+        wf_path = repo_root / wf_rel
+        if wf_path.is_file():
+            prefixes.update(extract_workflow_archive_prefixes(wf_path.read_text(encoding="utf-8")))
+    readme_path = repo_root / "README.md"
+    if prefixes and readme_path.is_file():
+        readme_text = readme_path.read_text(encoding="utf-8")
+        violations.extend(
+            f"README.md must document shipped release archive `{p}-<tag>-<target>`"
+            for p in sorted(prefixes)
+            if f"{p}-<tag>-<target>" not in readme_text
+        )
+    sidecars_dir = repo_root / "sidecars"
+    if sidecars_dir.is_dir():
+        sidecar_rels = [p.relative_to(repo_root).as_posix() for p in sorted(sidecars_dir.glob("*/README.md"))]
+        for doc_rel in ("README.md", "docs/README.md", "docs/index.md"):
+            doc_path = repo_root / doc_rel
+            if doc_path.is_file():
+                doc_text = doc_path.read_text(encoding="utf-8")
+                violations.extend(f"{doc_rel} must link sidecar README `{sc}`" for sc in sidecar_rels if sc not in doc_text)
+    return violations
 
 
 def main() -> int:

@@ -103,27 +103,34 @@ class SiteAuditSyntheticTests(unittest.TestCase):
             )
             findings = site_audit.check_site_content(site_dir)
             joined = "\n".join(findings)
-            for expected in ("ord-tui", "ord-mcp", "editors/vscode", "docs/prototypes/", "repository docs link", "/workbench/ walkthrough link"):
+            for expected in (
+                "ord-tui",
+                "ord-mcp",
+                "sidecars/ord-mcp/README.md",
+                "editors/vscode",
+                "docs/prototypes/",
+                "repository docs link",
+                "/workbench/ walkthrough link",
+            ):
                 self.assertIn(expected, joined)
 
-    def test_rejects_missing_ord_mcp_in_docs_and_status(self) -> None:
+    def test_rejects_missing_ord_mcp_across_try_docs_and_status(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_dir = _copy_site_tree(Path(tmp))
-            for name in ("docs.html", "status.html"):
-                path = site_dir / name
-                path.write_text(
-                    path.read_text(encoding="utf-8").replace("ord-mcp", "removed-sidecar"),
+            for page in ("try.html", "docs.html", "status.html"):
+                page_path = site_dir / page
+                page_path.write_text(
+                    page_path.read_text(encoding="utf-8")
+                    .replace("sidecars/ord-mcp/README.md", "sidecars/removed/README.md")
+                    .replace("ord-mcp", "ord-removed"),
                     encoding="utf-8",
                 )
             findings = site_audit.check_site_content(site_dir)
-            self.assertTrue(
-                any("site/docs.html:" in item and "ord-mcp" in item for item in findings),
-                findings,
-            )
-            self.assertTrue(
-                any("site/status.html:" in item and "ord-mcp" in item for item in findings),
-                findings,
-            )
+            self.assertTrue(any("site/try.html" in f and "ord-mcp" in f for f in findings), findings)
+            self.assertTrue(any("site/docs.html" in f and "ord-mcp" in f for f in findings), findings)
+            self.assertTrue(any("site/docs.html" in f and "sidecars/ord-mcp/README.md" in f for f in findings), findings)
+            self.assertTrue(any("site/status.html" in f and "ord-mcp" in f for f in findings), findings)
+            self.assertTrue(any("site/status.html" in f and "sidecars/ord-mcp/README.md" in f for f in findings), findings)
 
     def test_rejects_bare_m5_demo_contract_labeled_for_macos_in_try_html(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

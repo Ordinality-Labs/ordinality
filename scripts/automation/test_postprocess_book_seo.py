@@ -150,17 +150,24 @@ class PostprocessBookSeoTest(unittest.TestCase):
 
         return book_dir
 
-    def test_all_23_summary_chapters_receive_unique_descriptions_and_seo_metadata(self) -> None:
+    def test_all_summary_chapters_receive_unique_descriptions_and_seo_metadata(self) -> None:
         chapters = _summary_chapter_pairs()
-        self.assertEqual(len(chapters), 23, "Expected 23 chapters in docs/SUMMARY.md")
+        self.assertGreaterEqual(len(chapters), 24, "Expected at least 24 chapters in docs/SUMMARY.md")
+        prototype_chapters = sum(1 for _, rel_md in chapters if rel_md.startswith("prototypes/"))
+        non_prototype_chapters = len(chapters) - prototype_chapters
+        self.assertGreater(
+            non_prototype_chapters,
+            0,
+            "Expected at least one non-prototype chapter in docs/SUMMARY.md",
+        )
 
         with tempfile.TemporaryDirectory() as td:
             book_dir = self._build_synthetic_book(Path(td), stage_prototypes=False)
             summary = postprocess_book_seo.postprocess_book_seo(book_dir, book_toml=BOOK_TOML)
-            # 22 non-prototype chapters + 1 prototypes/index.html
-            self.assertEqual(summary.chapter_pages, 22)
-            self.assertEqual(summary.prototype_pages, 1)
-            self.assertEqual(summary.sitemap_urls, 22)
+            # All non-prototype SUMMARY.md chapters + staged prototypes/index.html
+            self.assertEqual(summary.chapter_pages, non_prototype_chapters)
+            self.assertEqual(summary.prototype_pages, prototype_chapters)
+            self.assertEqual(summary.sitemap_urls, non_prototype_chapters)
 
             descriptions: dict[str, str] = {}
             for _, rel_md in chapters:
@@ -189,14 +196,27 @@ class PostprocessBookSeoTest(unittest.TestCase):
                 else:
                     self.assertEqual(ld["@type"], "TechArticle")
 
+            self.assertIn("format-spec/bundle.html", descriptions.values())
+
     def test_staged_book_generates_robots_sitemap_noindex_and_prototype_canonicals(self) -> None:
+        chapters = _summary_chapter_pairs()
+        self.assertGreaterEqual(len(chapters), 24, "Expected at least 24 chapters in docs/SUMMARY.md")
+        prototype_chapters = sum(1 for _, rel_md in chapters if rel_md.startswith("prototypes/"))
+        non_prototype_chapters = len(chapters) - prototype_chapters
+        self.assertGreater(
+            non_prototype_chapters,
+            0,
+            "Expected at least one non-prototype chapter in docs/SUMMARY.md",
+        )
+        redirects = check_book_links.load_book_redirects(BOOK_TOML)
+
         with tempfile.TemporaryDirectory() as td:
             book_dir = self._build_synthetic_book(Path(td), stage_prototypes=True)
             summary = postprocess_book_seo.postprocess_book_seo(book_dir, book_toml=BOOK_TOML)
-            self.assertEqual(summary.chapter_pages, 22)
+            self.assertEqual(summary.chapter_pages, non_prototype_chapters)
             self.assertEqual(summary.prototype_pages, 4)
-            self.assertEqual(summary.noindex_pages, 7)  # print.html, 404.html, 5 redirects
-            self.assertEqual(summary.sitemap_urls, 22)
+            self.assertEqual(summary.noindex_pages, 2 + len(redirects))  # print.html, 404.html, redirects
+            self.assertEqual(summary.sitemap_urls, non_prototype_chapters)
 
             # Verify robots.txt
             robots = (book_dir / "robots.txt").read_text(encoding="utf-8")
@@ -207,7 +227,7 @@ class PostprocessBookSeoTest(unittest.TestCase):
             root_el = ET.fromstring(sitemap_text)
             ns = {"sm": "http://www.sitemaps.org/schemas/sitemap/0.9"}
             locs = [el.text for el in root_el.findall(".//sm:url/sm:loc", ns)]
-            self.assertEqual(len(locs), 22)
+            self.assertEqual(len(locs), non_prototype_chapters)
             self.assertIn("https://ordinality-labs.github.io/ordinality/", locs)
             self.assertIn("https://ordinality-labs.github.io/ordinality/guides/tutorial.html", locs)
             for forbidden in ("print.html", "404.html", "README.html", "prototypes/"):
@@ -230,7 +250,7 @@ class PostprocessBookSeoTest(unittest.TestCase):
             seo_errors = check_book_links.check_book_seo(
                 book_dir,
                 site_url="/ordinality/",
-                redirects=check_book_links.load_book_redirects(BOOK_TOML),
+                redirects=redirects,
             )
             self.assertEqual(seo_errors, [], [e.format() for e in seo_errors])
 

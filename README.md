@@ -98,7 +98,7 @@ undid agent run ab448baf0a2f36173dba134322695475
 
 ## Install prebuilt binaries
 
-Tagged GitHub Releases and `v0.1.0-preview.N` prereleases publish `ord-<tag>-<target>`, `pqvcs-sign-<tag>-<target>`, and `ord-tui-<tag>-<target>` archives for all 6 targets alongside the `ordinality-vscode-<tag>.vsix` VS Code extension package, all covered by `SHA256SUMS` and GitHub build provenance attestations (`actions/attest-build-provenance`):
+Tagged GitHub Releases and `v0.1.0-preview.N` prereleases publish `ord-<tag>-<target>`, `pqvcs-sign-<tag>-<target>`, `ord-tui-<tag>-<target>`, and `ord-mcp-<tag>-<target>` archives for all 6 targets alongside the `ordinality-vscode-<tag>.vsix` VS Code extension package, all covered by `SHA256SUMS` and GitHub build provenance attestations (`actions/attest-build-provenance`):
 
 - **Linux:** `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` (`.tar.gz`)
 - **macOS:** Apple Silicon `aarch64-apple-darwin` and Intel `x86_64-apple-darwin` (`.tar.gz`; ad-hoc signed / unsigned—not Apple Developer signed or notarized, so Gatekeeper may require clearing quarantine attributes or allowing execution in Privacy & Security)
@@ -110,7 +110,7 @@ Homebrew installation via `Ordinality-Labs/tap` (`brew tap Ordinality-Labs/tap &
 
 ### Collision-aware installer scripts (Linux, macOS, and Windows)
 
-To avoid shadowing an unrelated `ord` on `PATH`, install the explicit `ordinality` alias (verifies `SHA256SUMS` and `ord version --json`):
+To avoid shadowing an unrelated `ord` on `PATH`, install the explicit `ordinality` alias (verifies `SHA256SUMS` and `ord version --json`; pass `--with-mcp` on Linux/macOS or `-WithMcp` on Windows to also install `ord-mcp`, or `--with-sign`/`-WithSign` and `--with-tui`/`-WithTui` for `pqvcs-sign` and `ord-tui`):
 
 ```console
 scripts/install-ord.sh --alias-only       # Linux / macOS
@@ -185,7 +185,7 @@ Browse the [documentation hub](docs/README.md) or jump directly to a guide:
 ## Repository layout
 
 - `crates/` — Cargo workspace crates (`pqvcs-kernel` trust kernel, `pqvcs-cli` / `ord`, `pqvcs-sign`, Git bridge, proof codecs, and internal test/simulation crates). See [`docs/agent-context/architecture.md`](docs/agent-context/architecture.md) for the complete crate inventory.
-- `sidecars/` — Standalone opt-in companion workspaces (`sidecars/ord-tui/` Ratatui TUI, `sidecars/ord-mcp/` MCP stdio server, and `sidecars/sentry-telemetry/` isolated telemetry wrapper).
+- `sidecars/` — Standalone opt-in companion workspaces (`sidecars/ord-tui/` Ratatui TUI, `sidecars/ord-mcp/` local-first MCP stdio server, and `sidecars/sentry-telemetry/` isolated telemetry wrapper).
 - `editors/` — Editor integrations (`editors/vscode/` native multi-root VS Code Source Control extension with Timeline, Source Control Graph, and Commit Graph webview; `editors/neovim/` Neovim 0.10+ Lua plugin over `ord --json`).
 - `examples/` — Runnable sandbox demo (`examples/parallel-agents-demo/`) and starter GitHub Actions workflows (`examples/ci/`).
 - `docs/` — Public user guides, CLI reference, draft format specifications, and interactive prototypes.

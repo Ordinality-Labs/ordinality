@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import sys
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -39,6 +41,7 @@ class ActiveCargoUnits:
     unhashed_targets: set[tuple[str, str]] = field(default_factory=set)
     top_level_names: set[str] = field(default_factory=set)
     example_names: set[str] = field(default_factory=set)
+    only_empty_inputs: bool = False
 
     def __bool__(self) -> bool:
         return bool(
@@ -188,10 +191,12 @@ def load_active_units(paths: list[Path]) -> ActiveCargoUnits:
     unhashed_targets: set[tuple[str, str]] = set()
     top_level_names: set[str] = set()
     example_names: set[str] = set()
+    only_empty_inputs = bool(paths)
     for path in paths:
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError as exc:
+            only_empty_inputs = False
             print(
                 f"prune-target-cache: warning: could not read active-units file {path} ({exc}).",
                 file=sys.stderr,
@@ -202,6 +207,7 @@ def load_active_units(paths: list[Path]) -> ActiveCargoUnits:
             line = raw_line.strip()
             if not line:
                 continue
+            only_empty_inputs = False
             if line.startswith("{"):
                 try:
                     record = json.loads(line)
@@ -278,6 +284,7 @@ def load_active_units(paths: list[Path]) -> ActiveCargoUnits:
         unhashed_targets=unhashed_targets,
         top_level_names=top_level_names,
         example_names=example_names,
+        only_empty_inputs=only_empty_inputs,
     )
 
 
@@ -470,3 +477,144 @@ def write_restore_mtimes_github_output(
             f"prune-target-cache: warning: failed to write GitHub output {resolved} ({exc}); continuing.",
             file=sys.stderr,
         )
+
+
+def write_duration_refresh_github_output(
+    output_path: Path | None,
+    *,
+    elapsed_seconds: float,
+    min_duration_seconds: float | None,
+    allow_refresh: bool = True,
+) -> bool:
+    """Append build-duration refresh metrics to a GitHub Actions output file."""
+    duration_refresh = (
+        allow_refresh
+        and min_duration_seconds is not None
+        and elapsed_seconds >= min_duration_seconds
+    )
+    resolved = output_path
+    if resolved is None and min_duration_seconds is not None:
+        env_out = os.environ.get("GITHUB_OUTPUT", "").strip()
+        if env_out:
+            resolved = Path(env_out)
+    if resolved is None:
+        return duration_refresh
+    payload = (
+        f"elapsed_seconds={elapsed_seconds:.2f}\n"
+        f"duration_refresh={'true' if duration_refresh else 'false'}\n"
+    )
+    try:
+        with resolved.open("a", encoding="utf-8") as fh:
+            fh.write(payload)
+    except OSError as exc:
+        print(
+            f"prune-target-cache: warning: failed to write GitHub output {resolved} ({exc}); continuing.",
+            file=sys.stderr,
+        )
+    return duration_refresh
+
+
+def load_marker(marker_path: Path | None) -> tuple[float | None, bool]:
+    if marker_path is None or not marker_path.is_file():
+        return None, False
+    try:
+        data = json.loads(marker_path.read_text(encoding="utf-8"))
+        raw_start = data["build_start"]
+        if isinstance(raw_start, bool):
+            return None, False
+        build_start = float(raw_start)
+        if not math.isfinite(build_start):
+            return None, False
+        atime_supported = bool(data.get("atime_supported", False))
+        return build_start, atime_supported
+    except (OSError, ValueError, KeyError, TypeError):
+        return None, False
+
+
+def check_duration_refresh(
+    marker_path: Path | None,
+    min_duration_seconds: float,
+    github_output: Path | None = None,
+    *,
+    now: float | None = None,
+) -> int:
+    """Evaluate elapsed build seconds from `marker_path` and emit `duration_refresh` (fail-open)."""
+    build_start, _atime_supported = load_marker(marker_path)
+    if build_start is None:
+        print(
+            f"prune-target-cache: marker unavailable at {marker_path}; defaulting duration_refresh=false.",
+            file=sys.stderr,
+        )
+        write_duration_refresh_github_output(
+            github_output,
+            elapsed_seconds=0.0,
+            min_duration_seconds=min_duration_seconds,
+            allow_refresh=False,
+        )
+        return 0
+
+    current_time = time.time() if now is None else now
+    if not math.isfinite(current_time):
+        print(
+            "prune-target-cache: warning: non-finite current time; defaulting duration_refresh=false.",
+            file=sys.stderr,
+        )
+        write_duration_refresh_github_output(
+            github_output,
+            elapsed_seconds=0.0,
+            min_duration_seconds=min_duration_seconds,
+            allow_refresh=False,
+        )
+        return 0
+
+    elapsed = current_time - build_start
+    if elapsed < 0.0:
+        print(
+            f"prune-target-cache: warning: negative elapsed duration ({elapsed:.2f}s) from {marker_path}; "
+            "defaulting duration_refresh=false.",
+            file=sys.stderr,
+        )
+        write_duration_refresh_github_output(
+            github_output,
+            elapsed_seconds=0.0,
+            min_duration_seconds=min_duration_seconds,
+            allow_refresh=False,
+        )
+        return 0
+
+    duration_refresh = write_duration_refresh_github_output(
+        github_output,
+        elapsed_seconds=elapsed,
+        min_duration_seconds=min_duration_seconds,
+        allow_refresh=True,
+    )
+    print(
+        f"prune-target-cache: elapsed {elapsed:.2f}s since build_start "
+        f"(threshold={min_duration_seconds:g}s, duration_refresh={'true' if duration_refresh else 'false'})"
+    )
+    return 0
+
+
+def validate_cli_args(parser: Any, args: Any) -> None:
+    if args.skip_atime_rewind and not args.prepare:
+        parser.error("--skip-atime-rewind requires --prepare")
+    if args.dry_run and (args.prepare or args.restore_mtimes or args.check_duration):
+        parser.error("--dry-run cannot be combined with --prepare, --restore-mtimes, or --check-duration")
+    if args.check_duration and (args.prepare or args.restore_mtimes):
+        parser.error("--check-duration cannot be combined with --prepare or --restore-mtimes")
+    if args.check_duration and args.marker is None:
+        parser.error("--check-duration requires --marker PATH")
+    if args.check_duration and args.min_duration_seconds is None:
+        parser.error("--check-duration requires --min-duration-seconds SECONDS")
+    if args.min_duration_seconds is not None and not args.check_duration:
+        parser.error("--min-duration-seconds requires --check-duration")
+    if args.min_duration_seconds is not None and (not math.isfinite(args.min_duration_seconds) or args.min_duration_seconds < 0):
+        parser.error("--min-duration-seconds must be a finite number >= 0")
+    if args.prepare and args.marker is None:
+        parser.error("--prepare requires --marker PATH")
+    if args.refresh_threshold is not None and not args.restore_mtimes:
+        parser.error("--refresh-threshold requires --restore-mtimes")
+    if args.github_output is not None and not (args.restore_mtimes or args.check_duration):
+        parser.error("--github-output requires --restore-mtimes or --check-duration")
+    if args.refresh_threshold is not None and args.refresh_threshold < 0:
+        parser.error("--refresh-threshold must be >= 0")
