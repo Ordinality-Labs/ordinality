@@ -1096,7 +1096,7 @@ pub fn export_with_context(
 
 /// Export bookmarks and HEAD to Git with an explicit unavailability policy,
 /// reusing cached [`BridgeContext`] state when available.
-pub fn export_with_context_and_policy(
+pub(crate) fn export_with_context_and_policy(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),

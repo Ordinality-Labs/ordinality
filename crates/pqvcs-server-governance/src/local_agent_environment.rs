@@ -38,13 +38,13 @@ pub const AGENT_KEY_VAR: &str = "ORD_AGENT_KEY";
 /// Exact secret-key text prefix produced by the local key codec.
 pub const AGENT_KEY_PREFIX: &[u8] = b"pqvcs-secret-key-v1:";
 /// Maximum accepted bytes in one configured path.
-pub const MAX_ENV_PATH_BYTES: usize = 4_096;
+pub(crate) const MAX_ENV_PATH_BYTES: usize = 4_096;
 /// Maximum number of executable search directories.
 pub const MAX_EXECUTABLE_DIRS: usize = 64;
 /// Maximum bytes in the locale value.
-pub const MAX_LOCALE_BYTES: usize = 128;
+pub(crate) const MAX_LOCALE_BYTES: usize = 128;
 /// Maximum bytes in the encoded agent key value.
-pub const MAX_AGENT_KEY_BYTES: usize = 1_024;
+pub(crate) const MAX_AGENT_KEY_BYTES: usize = 1_024;
 /// Maximum number of requested pass-through variables inspected before refusal.
 pub const MAX_PASS_THROUGH_REQUESTS: usize = 64;
 /// Windows' maximum environment block size in UTF-16 code units. Reserve space

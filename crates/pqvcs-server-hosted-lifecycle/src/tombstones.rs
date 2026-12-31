@@ -45,11 +45,11 @@ use pqvcs_server_ops_core::redaction::{CopyRow, Redaction};
 use pqvcs_server_proofs_core::proof_preimage::NativeHasher;
 
 /// Internal storage tag for a tombstone log image.
-pub const TOMBSTONE_LOG_TAG: &[u8] = b"TMS1";
+pub(crate) const TOMBSTONE_LOG_TAG: &[u8] = b"TMS1";
 /// Maximum number of framed tombstone entries in one regional log.
-pub const MAX_TOMBSTONE_ENTRIES: usize = MAX_LIST_ITEMS;
+pub(crate) const MAX_TOMBSTONE_ENTRIES: usize = MAX_LIST_ITEMS;
 /// Maximum tombstone log image size accepted by this module.
-pub const MAX_TOMBSTONE_LOG_BYTES: usize = 16_777_216;
+pub(crate) const MAX_TOMBSTONE_LOG_BYTES: usize = 16_777_216;
 
 const EMPTY_PIN_CONTEXT: &[u8] = b"pqvcs/tombstone-empty/1\0";
 const ENTRY_PIN_CONTEXT: &[u8] = b"pqvcs/tombstone-entry/1\0";

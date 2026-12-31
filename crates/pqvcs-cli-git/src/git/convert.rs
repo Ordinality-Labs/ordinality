@@ -179,7 +179,7 @@ fn is_git_lfs_process_command(cmd: &[u8]) -> bool {
 /// Reports whether the named Git filter is configured as a standard Git LFS
 /// clean/process command under `cfg.filters`.
 #[doc(hidden)]
-pub fn is_standard_git_lfs_clean_filter(name: &[u8], cfg: &GitConfig) -> bool {
+pub(crate) fn is_standard_git_lfs_clean_filter(name: &[u8], cfg: &GitConfig) -> bool {
     if name.is_empty() {
         return false;
     }

@@ -287,7 +287,7 @@ pub fn run_command(command: &[OsString], limits: CaptureLimits) -> io::Result<Co
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{io, join_capture, run_command, spawn_tee, CaptureLimits, OsString};
 
     fn limits(tail_bytes: usize, line_limit: usize, line_bytes: usize) -> CaptureLimits {
         CaptureLimits {

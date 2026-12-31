@@ -14,7 +14,7 @@ use pqvcs_server_error::error::{DomainError, RefusalReason};
 const LITERAL_PREFIX: &[u8] = b"pqvcs/";
 
 #[doc(hidden)]
-pub fn parse_reserved_tag<T: Copy>(
+pub(crate) fn parse_reserved_tag<T: Copy>(
     all: &[T],
     tag_of: fn(T) -> &'static str,
     text: &str,

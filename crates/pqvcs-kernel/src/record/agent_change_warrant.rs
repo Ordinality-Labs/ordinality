@@ -40,7 +40,7 @@ use crate::record::action::{decode_key_id, ActionType};
 use crate::record::{Signable, SignedRecord};
 
 /// Exact length of an Ordinality repository ID in bytes.
-pub const REPOSITORY_ID_LEN: usize = 16;
+pub(crate) const REPOSITORY_ID_LEN: usize = 16;
 /// Shortest permitted warrant nonce in bytes.
 pub const MIN_NONCE_LEN: usize = 16;
 /// Longest permitted warrant nonce in bytes.

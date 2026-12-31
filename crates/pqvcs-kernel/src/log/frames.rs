@@ -207,7 +207,7 @@ pub(crate) struct ReadPrefix<T> {
 
 /// The number of frames, as a frame index.
 #[doc(hidden)]
-pub fn frame_index(frames: &[Frame]) -> u64 {
+pub(crate) fn frame_index(frames: &[Frame]) -> u64 {
     u64::try_from(frames.len()).unwrap_or(u64::MAX)
 }
 

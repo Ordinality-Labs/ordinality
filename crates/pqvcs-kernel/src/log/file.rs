@@ -57,7 +57,7 @@ use crate::regular_file;
 const INITIAL_EXTENT_SIZE: u64 = 1024 * 1024;
 
 /// Default maximum pre-zeroed extent size for [`FileLogStorage`] (8 MiB).
-pub const DEFAULT_EXTENT_SIZE: u64 = 8 * 1024 * 1024;
+pub(crate) const DEFAULT_EXTENT_SIZE: u64 = 8 * 1024 * 1024;
 
 /// Policy for sizing pre-zeroed extents when growing a [`FileLogStorage`] file.
 #[derive(Debug, Clone, Copy)]

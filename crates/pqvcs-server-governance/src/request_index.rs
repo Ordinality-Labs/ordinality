@@ -28,13 +28,13 @@ use pqvcs_server_ops::cas::{CasError, CasNonce, CasStore, ObjectHasher};
 /// Public HTTP status fixed by the approved mapping for a token/payload mismatch.
 pub const TOKEN_PAYLOAD_MISMATCH_HTTP_STATUS: u16 = 422;
 /// Length of a client-selected request idempotency token in bytes.
-pub const REQUEST_TOKEN_LEN: usize = 16;
+pub(crate) const REQUEST_TOKEN_LEN: usize = 16;
 /// Length of each stable scope identifier in bytes.
-pub const REQUEST_SCOPE_ID_LEN: usize = 16;
+pub(crate) const REQUEST_SCOPE_ID_LEN: usize = 16;
 /// Default maximum canonical payload bytes hashed for lookup.
-pub const DEFAULT_REQUEST_INDEX_MAX_PAYLOAD_BYTES: usize = MAX_RECORD_BYTES;
+pub(crate) const DEFAULT_REQUEST_INDEX_MAX_PAYLOAD_BYTES: usize = MAX_RECORD_BYTES;
 /// Default maximum preserved signed-intent bytes.
-pub const DEFAULT_REQUEST_INDEX_MAX_INTENT_BYTES: usize = MAX_RECORD_BYTES;
+pub(crate) const DEFAULT_REQUEST_INDEX_MAX_INTENT_BYTES: usize = MAX_RECORD_BYTES;
 
 const KEY_TAG: &[u8] = b"pqvcs/request-index/key/v1\0";
 const PAYLOAD_TAG: &[u8] = b"pqvcs/request-index/payload/v1\0";

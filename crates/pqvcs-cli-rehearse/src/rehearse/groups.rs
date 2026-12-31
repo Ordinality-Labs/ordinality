@@ -520,7 +520,7 @@ fn next_permutation(slice: &mut [usize]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{deterministic_orders, enumerate_groups, BTreeSet, PairClass, PairRow};
 
     #[test]
     fn default_orders_puts_each_candidate_last_once() {

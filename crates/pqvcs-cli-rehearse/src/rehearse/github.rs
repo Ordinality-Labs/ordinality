@@ -179,7 +179,7 @@ fn unescape_tsv_field(field: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{parse_pr_view_tsv, validate_pr_number, validate_repo};
 
     #[test]
     fn validates_repo_and_pr_number() {

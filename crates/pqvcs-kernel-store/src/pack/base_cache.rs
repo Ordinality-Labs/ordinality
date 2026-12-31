@@ -221,7 +221,7 @@ impl DeltaBaseCache {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Arc, DeltaBaseCache, PoisonError, MAX_CACHED_BASE_BYTES};
     use std::collections::HashSet;
 
     impl DeltaBaseCache {

@@ -43,11 +43,11 @@ use pqvcs_server_proofs_custody::intake_fence::Signed;
 /// Exact unexpected-key acknowledgement signing context.
 pub const F3_ACK_CONTEXT: &[u8] = b"ord/f3-ack/1\0";
 /// Maximum number of live and cleared alert entries in one monitor state.
-pub const MAX_F3_ALERTS: usize = 1_024;
+pub(crate) const MAX_F3_ALERTS: usize = 1_024;
 /// Maximum exact signed evidence bytes carried by one alert.
-pub const MAX_F3_EVIDENCE_BYTES: usize = MAX_RECORD_BYTES;
+pub(crate) const MAX_F3_EVIDENCE_BYTES: usize = MAX_RECORD_BYTES;
 /// Maximum exact acknowledgement or recovery evidence bytes.
-pub const MAX_F3_CLEARANCE_BYTES: usize = MAX_RECORD_BYTES;
+pub(crate) const MAX_F3_CLEARANCE_BYTES: usize = MAX_RECORD_BYTES;
 
 #[doc(hidden)]
 pub const ALERT_TAG: &[u8] = b"pqvcs/monitor-f3/alert/v1\0";

@@ -40,7 +40,7 @@ use pqvcs_server_qualification::decoder_corpus::m4_decoder_corpus;
 pub const EVIDENCE_OPERATIONS_CHECKPOINT_SCHEMA_VERSION: &str =
     "m4-evidence-operations-checkpoint/v1";
 /// Stable machine-readable error code for incomplete checkpoint evidence.
-pub const ERR_EVIDENCE_OPERATIONS_CHECKPOINT_INCOMPLETE: &str =
+pub(crate) const ERR_EVIDENCE_OPERATIONS_CHECKPOINT_INCOMPLETE: &str =
     "ERR_EVIDENCE_OPERATIONS_CHECKPOINT_INCOMPLETE";
 /// Schema/version identifier for Python/independent-reader evidence.
 pub const INDEPENDENT_READER_EVIDENCE_SCHEMA_VERSION: &str =
@@ -72,9 +72,9 @@ pub const REQUIRED_MATRIX_INCONCLUSIVE_ROWS: u64 = 1;
 /// Canonical number of history-horizon qualification cases.
 pub const REQUIRED_HORIZON_CASES: u64 = 8;
 /// Maximum bounded text field length accepted in checkpoint evidence.
-pub const MAX_CHECKPOINT_TEXT_LEN: usize = 256;
+pub(crate) const MAX_CHECKPOINT_TEXT_LEN: usize = 256;
 /// Maximum number of unresolved-items rows accepted in one register.
-pub const MAX_UNRESOLVED_ITEMS: usize = 4096;
+pub(crate) const MAX_UNRESOLVED_ITEMS: usize = 4096;
 /// Canonical unresolved evidence rows that remain open at this checkpoint.
 pub const REQUIRED_UNRESOLVED_ITEM_IDS: [&str; 4] = [
     "EV-FORMAL-RERUN",

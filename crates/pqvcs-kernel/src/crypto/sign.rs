@@ -165,7 +165,7 @@ pub fn verify_with(
 
 /// [`verify_signature`] over borrowed signature bytes with an explicit backend.
 #[doc(hidden)]
-pub fn verify_with_bytes(
+pub(crate) fn verify_with_bytes(
     backend: &dyn MlDsaBackend,
     pk: &PublicKey,
     payload: &[u8],
@@ -390,7 +390,7 @@ impl ParsedVerifyKey {
 #[derive(Clone, Copy)]
 #[allow(missing_debug_implementations)]
 #[doc(hidden)]
-pub struct SigTask<'a> {
+pub(crate) struct SigTask<'a> {
     pub(crate) key: &'a ParsedVerifyKey,
     pub(crate) payload: &'a [u8],
     pub(crate) signature: &'a Signature,
