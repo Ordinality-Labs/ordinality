@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import live_audit
 import site_audit
 
 
@@ -25,17 +26,13 @@ class SiteAuditTests(unittest.TestCase):
             site_copy,
             ignore=shutil.ignore_patterns("dist", "__pycache__", "*.pyc"),
         )
-        summary_copy = root / "docs" / "SUMMARY.md"
-        summary_copy.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(site_audit.REPO_ROOT / "docs" / "SUMMARY.md", summary_copy)
-        tokens_copy = root / "docs" / "prototypes" / "tokens.css"
-        tokens_copy.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(site_audit.REPO_ROOT / "docs" / "prototypes" / "tokens.css", tokens_copy)
-        wb_layout_copy = root / "docs" / "prototypes" / "workbench-layout.css"
-        shutil.copy2(site_audit.REPO_ROOT / "docs" / "prototypes" / "workbench-layout.css", wb_layout_copy)
-        wb_ext_copy = root / "docs" / "prototypes" / "workbench-extensions.css"
-        shutil.copy2(site_audit.REPO_ROOT / "docs" / "prototypes" / "workbench-extensions.css", wb_ext_copy)
-        return site_copy, summary_copy
+        docs_copy = root / "docs"
+        shutil.copytree(
+            site_audit.REPO_ROOT / "docs",
+            docs_copy,
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+        )
+        return site_copy, docs_copy / "SUMMARY.md"
 
     def test_rejects_false_1_0_claim_and_stale_commit_hash(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -65,6 +62,7 @@ class SiteAuditTests(unittest.TestCase):
             errors = site_audit.audit_docs_links(site_copy, summary_copy)
             self.assertTrue(any("ordinality-labs.github.io" in e for e in errors), errors)
             self.assertTrue(any("not found in docs/SUMMARY.md" in e for e in errors), errors)
+            self.assertTrue(any("targets missing file docs/does-not-exist.md" in e for e in errors), errors)
 
     def test_external_link_check_passes_on_200_and_fails_on_404(self) -> None:
         build_errors = site_audit.audit_build_and_worker(site_audit.SITE_DIR)
@@ -254,6 +252,91 @@ class SiteAuditTests(unittest.TestCase):
             errors = site_audit.audit_tablist_aria(site_copy)
             self.assertTrue(any('aria-controls="missing-panel"' in e for e in errors), errors)
             self.assertTrue(any('aria-labelledby="missing-tab"' in e for e in errors), errors)
+
+    def test_metadata_and_social_passes_on_repo(self) -> None:
+        errors = site_audit.audit_metadata_and_social(site_audit.SITE_DIR)
+        self.assertEqual(errors, [])
+
+    def test_rejects_over_budget_title(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            build_mjs = site_copy / "build.mjs"
+            text = build_mjs.read_text(encoding="utf-8")
+            build_mjs.write_text(
+                text.replace(
+                    '"Project status | Ordinality"',
+                    '"Project status | Ordinality early developer preview platform matrix and limitations"',
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_metadata_and_social(site_copy)
+            self.assertTrue(any("/status/: <title> exceeds 60 chars" in e for e in errors), errors)
+
+    def test_rejects_over_and_under_budget_descriptions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            build_mjs = site_copy / "build.mjs"
+            text = build_mjs.read_text(encoding="utf-8")
+            over_budget = (
+                '"Ordinality 0.1.0 early developer preview status on macOS, Linux, and Windows, '
+                "covering Git colocation, ord-tui, editors/vscode, docs/prototypes/, and draft format "
+                'and compliance limitations."'
+            )
+            under_budget = '"Too short description for the home page."'
+            text = text.replace(
+                '"Ordinality 0.1.0 early developer preview status for macOS, Linux, and Windows: Git colocation, ord-tui, VS Code, and draft format limits."',
+                over_budget,
+                1,
+            ).replace(
+                '"See what you and your coding agent changed, undo a single task cleanly, and share a signed verifiable record of the work with any reviewer."',
+                under_budget,
+                1,
+            )
+            build_mjs.write_text(text, encoding="utf-8")
+            errors = site_audit.audit_metadata_and_social(site_copy)
+            self.assertTrue(any('/status/: <meta name="description"> must be 120-155 chars' in e for e in errors), errors)
+            self.assertTrue(any('/: <meta name="description"> must be 120-155 chars' in e for e in errors), errors)
+
+    def test_rejects_missing_open_graph_tags(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            build_mjs = site_copy / "build.mjs"
+            text = build_mjs.read_text(encoding="utf-8")
+            build_mjs.write_text(
+                text.replace("        '<meta property=\"og:locale\" content=\"en_US\">',\n", "")
+                .replace("        '<meta property=\"og:image:type\" content=\"image/jpeg\">',\n", "")
+                .replace('        `<meta property="og:image:alt" content="${escapedOgImageAlt}">`,\n', ""),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_metadata_and_social(site_copy)
+            self.assertTrue(any("og:locale" in e for e in errors), errors)
+            self.assertTrue(any("og:image:type" in e for e in errors), errors)
+            self.assertTrue(any("missing og:image:alt" in e for e in errors), errors)
+
+    def test_rejects_invalid_social_card_dimensions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            # Minimal valid JPEG SOI + SOF0 segment declaring 640x480 dimensions.
+            bad_jpeg = b"\xff\xd8\xff\xc0\x00\x0b\x08\x01\xe0\x02\x80\x03\x01\x11\x00\xff\xd9"
+            (site_copy / "social.jpg").write_bytes(bad_jpeg)
+            errors = site_audit.audit_metadata_and_social(site_copy)
+            self.assertTrue(any("expected 1200x630 JPEG, got 640x480" in e for e in errors), errors)
+
+    def test_rejects_missing_jsonld_slot_in_layout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            proto_src = site_audit.REPO_ROOT / "docs" / "prototypes"
+            proto_dst = site_copy.parent / "docs" / "prototypes"
+            for name in ("index.html", "app.js"):
+                shutil.copy2(proto_src / name, proto_dst / name)
+            layout = site_copy / "layout.html"
+            layout.write_text(
+                layout.read_text(encoding="utf-8").replace("{{jsonld}}", ""),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_build_and_worker(site_copy)
+            self.assertTrue(any("expected 1 JSON-LD script block, got 0" in e for e in errors), errors)
 
     def test_try_cli_sandbox_passes_on_repo(self) -> None:
         errors = site_audit.audit_try_cli_sandbox(site_audit.SITE_DIR)
@@ -589,6 +672,131 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any('GET 404: must not emit rel="canonical"' in e for e in errors), errors)
             self.assertTrue(any("GET 404: must not emit og: tags" in e for e in errors), errors)
             self.assertTrue(any("GET 404: must not emit twitter: tags" in e for e in errors), errors)
+
+
+    def test_rejects_incomplete_sitemap(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            proto_dst = Path(tmp) / "docs" / "prototypes"
+            proto_dst.mkdir(parents=True, exist_ok=True)
+            for name in ("index.html", "tokens.css", "app.js"):
+                shutil.copy2(site_audit.REPO_ROOT / "docs" / "prototypes" / name, proto_dst / name)
+            build_mjs = site_copy / "build.mjs"
+            build_mjs.write_text(
+                build_mjs.read_text(encoding="utf-8").replace(", '/workbench/'", ""),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_build_and_worker(site_copy)
+            self.assertIn(
+                "missing expected route https://ordinality.dev/workbench/",
+                "\n".join(errors),
+            )
+
+
+class LiveSiteAuditTests(unittest.TestCase):
+    def test_live_audit_fails_on_stale_december_site(self) -> None:
+        stale_pages = {
+            "https://ordinality.dev/": (200, "text/html; charset=utf-8", "<!doctype html><p>Home</p>"),
+            "https://ordinality.dev/status/": (
+                200,
+                "text/html; charset=utf-8",
+                "<!doctype html><p>Snapshot 65a673b8: 1.0 format approved on 2026-12-20.</p>",
+            ),
+            "https://ordinality.dev/try/": (
+                200,
+                "text/html; charset=utf-8",
+                "<!doctype html><pre>ord proof verify change.ocp</pre>",
+            ),
+            "https://ordinality.dev/docs/": (
+                200,
+                "text/html; charset=utf-8",
+                '<!doctype html><a href="https://ordinality-labs.github.io/ordinality/">Docs</a>',
+            ),
+            "https://ordinality.dev/workbench/": (404, "text/plain", "Not found"),
+            "https://ordinality.dev/security/": (404, "text/plain", "Not found"),
+        }
+
+        def fake_fetch(url: str, method: str = "GET", timeout: float = 15.0):
+            return stale_pages.get(url, (404, "text/plain", "Not found"))
+
+        findings = live_audit.audit_live_site(
+            fetcher=fake_fetch,
+            link_checker=lambda url: (False, "HTTP 404") if "github.io" in url else (True, "HTTP 200"),
+        )
+        joined = "\n".join(findings)
+        self.assertIn("1.0 format approved", joined)
+        self.assertIn("65a673b8", joined)
+        self.assertIn("--trust-anchors", joined)
+        self.assertIn("/workbench/", joined)
+        self.assertIn("styled text/html 404", joined)
+        self.assertIn("ordinality-labs.github.io", joined)
+
+    def test_live_audit_passes_on_updated_worker_responses(self) -> None:
+        fresh_pages = {
+            "https://ordinality.dev/": (
+                200,
+                "text/html; charset=utf-8",
+                '<!doctype html><a href="https://github.com/Ordinality-Labs/ordinality">GitHub</a>',
+            ),
+            "https://ordinality.dev/status/": (
+                200,
+                "text/html; charset=utf-8",
+                '<!doctype html><p>Early developer preview</p>'
+                '<a href="https://github.com/Ordinality-Labs/ordinality/blob/main/docs/index.md">Docs</a>',
+            ),
+            "https://ordinality.dev/try/": (
+                200,
+                "text/html; charset=utf-8",
+                "<!doctype html><pre>ord proof verify change.ocp --trust-anchors signers --json</pre>",
+            ),
+            "https://ordinality.dev/docs/": (
+                200,
+                "text/html; charset=utf-8",
+                '<!doctype html><a href="/workbench/">Workbench</a>'
+                '<a href="https://github.com/Ordinality-Labs/ordinality/blob/main/docs/guides/tutorial.md">Tutorial</a>',
+            ),
+            "https://ordinality.dev/workbench/": (200, "text/html; charset=utf-8", "<!doctype html><p>WB</p>"),
+            "https://ordinality.dev/security/": (
+                404,
+                "text/html; charset=utf-8",
+                "<!doctype html><h1>Page not found.</h1>",
+            ),
+        }
+
+        def fake_fetch(url: str, method: str = "GET", timeout: float = 15.0):
+            return fresh_pages[url]
+
+        probed: list[str] = []
+
+        def fake_link_checker(url: str) -> tuple[bool, str]:
+            probed.append(url)
+            return True, "HTTP 200"
+
+        findings = live_audit.audit_live_site(fetcher=fake_fetch, link_checker=fake_link_checker)
+        self.assertEqual(findings, [])
+        self.assertEqual(
+            probed,
+            [
+                "https://github.com/Ordinality-Labs/ordinality",
+                "https://github.com/Ordinality-Labs/ordinality/blob/main/docs/index.md",
+                "https://github.com/Ordinality-Labs/ordinality/blob/main/docs/guides/tutorial.md",
+            ],
+        )
+
+    def test_rendered_external_links_reports_non_2xx_and_passes_on_200(self) -> None:
+        ok_findings = live_audit.audit_rendered_external_links(
+            site_audit.SITE_DIR,
+            link_checker=lambda url: (True, "HTTP 200"),
+        )
+        self.assertEqual(ok_findings, [])
+
+        bad_findings = live_audit.audit_rendered_external_links(
+            site_audit.SITE_DIR,
+            link_checker=lambda url: (False, "HTTP 404") if url.endswith("/docs/index.md") else (True, "HTTP 200"),
+        )
+        self.assertEqual(len(bad_findings), 1, bad_findings)
+        self.assertIn("docs/index.md", bad_findings[0])
+        self.assertIn("HTTP 404", bad_findings[0])
 
 
 if __name__ == "__main__":

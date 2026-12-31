@@ -66,6 +66,43 @@ def run_verification(screenshots_dir: Path | None = None) -> None:
             assert "watch" in (page.locator("#agent-action-feedback").text_content() or "").lower()
             assert_no_horizontal_overflow(page, "#agent-guardrails (watch)", max_overflow_px=0)
 
+            # Switch to Compare Runs mode, inspect overlap, dry-run, and promote winner
+            page.locator("#agent-mode-compare-btn").click()
+            assert page.locator(".agent-compare-overlap").is_visible()
+            assert page.locator(".agent-compare-diff-grid .agent-compare-diff-panel").count() == 2
+            assert page.locator("#agent-promote-footer").is_visible()
+            assert "ord agent compare" in (page.locator("#agent-pane-cmd").text_content() or "")
+            assert_no_horizontal_overflow(page, "#agent-guardrails (compare)", max_overflow_px=0)
+
+            if screenshots_dir is not None:
+                page.screenshot(path=str(screenshots_dir / "agent-guardrails-compare.png"))
+
+            # Verify active run cannot be promoted when added to comparison
+            page.locator('input[data-agent-compare-check="dc1b867b"]').check()
+            assert page.locator(".agent-compare-pair-tabs button").count() == 2
+            page.locator("#agent-promote-winner-select").select_option("dc1b867b")
+            assert page.locator("#agent-promote-submit-btn").is_disabled()
+            page.locator('input[data-agent-compare-check="dc1b867b"]').uncheck()
+
+            # Dry run promotion (strictly read-only)
+            page.locator("#agent-promote-winner-select").select_option("4e10a7b2")
+            assert not page.locator("#agent-promote-submit-btn").is_disabled()
+            page.locator("#agent-promote-message-input").fill("promote lint-fix winner")
+            page.locator("#agent-promote-keep-ws").check()
+            page.locator("#agent-promote-dry-run-btn").click()
+            assert "Dry-run preview" in (page.locator("#agent-action-feedback").text_content() or "")
+            assert "discarded" not in (
+                page.locator('#agent-run-list [data-agent-run="9c3f11d0"]').text_content() or ""
+            )
+
+            # Real promotion marks losing run as discarded
+            page.locator("#agent-promote-submit-btn").click()
+            assert "Promoted 4e10a7b2" in (page.locator("#agent-action-feedback").text_content() or "")
+            assert "discarded" in (
+                page.locator('#agent-run-list [data-agent-run="9c3f11d0"]').text_content() or ""
+            )
+            assert_no_horizontal_overflow(page, "#agent-guardrails (promoted)", max_overflow_px=0)
+
             # 2. PR Workbench: inline comments viewer & composer (ord pr comments)
             page.goto(f"http://127.0.0.1:{port}/index.html#pr-workbench", wait_until="load")
             assert page.locator("#view-pr-workbench.is-active").is_visible()
@@ -81,12 +118,32 @@ def run_verification(screenshots_dir: Path | None = None) -> None:
             if screenshots_dir is not None:
                 page.screenshot(path=str(screenshots_dir / "pr-workbench-comments.png"))
 
-            # 3. Rehearsal Matrix: Synthesize Plan (ord rehearse plan)
+            # 3. Rehearsal Matrix: Synthesize Plan (ord rehearse plan) & Wave Landing (ord merge --from-rehearsal)
             page.goto(f"http://127.0.0.1:{port}/index.html#rehearsal-matrix", wait_until="load")
             assert page.locator("#view-rehearsal-matrix.is-active").is_visible()
             page.locator("#rehearsal-synthesize-plan-btn").click()
             assert page.locator("#rehearsal-plan-preview").is_visible()
             assert page.locator(".rehearsal-plan-steps li").count() >= 2
+            assert page.locator('[data-rehearsal-wave-land="2"]').is_disabled()
+            assert page.locator('[data-rehearsal-wave-resolve="2"]').is_visible()
+
+            # Toggle Strict Drift and Dry Run Wave 1 (read-only)
+            page.locator("#rehearsal-strict-drift-toggle").check()
+            page.locator('[data-rehearsal-wave-dry-run="1"]').click()
+            dry_cmd = page.locator("#rehearsal-cli-cmd").text_content() or ""
+            assert "ord merge --from-rehearsal" in dry_cmd
+            assert "--wave 1" in dry_cmd
+            assert "--strict-all-candidates" in dry_cmd
+            assert "--dry-run" in dry_cmd
+            assert "(landed)" not in (page.locator("#rehearsal-candidate-list").text_content() or "")
+
+            # Land Wave 1 and verify candidate state updates to landed
+            page.locator('[data-rehearsal-wave-land="1"]').click()
+            land_cmd = page.locator("#rehearsal-cli-cmd").text_content() or ""
+            assert "ord merge --from-rehearsal" in land_cmd
+            assert "--wave 1" in land_cmd
+            assert "--dry-run" not in land_cmd
+            assert "(landed)" in (page.locator("#rehearsal-candidate-list").text_content() or "")
             assert_no_horizontal_overflow(page, "#rehearsal-matrix (plan)", max_overflow_px=0)
 
             if screenshots_dir is not None:
@@ -171,12 +228,153 @@ def run_verification(screenshots_dir: Path | None = None) -> None:
             page.locator("#toggle-cli-btn").click()
             assert page.locator("#cli-drawer.is-open").is_visible()
             assert page.locator("#cli-log-entries .cli-entry").count() >= 5
+            page.close()
+
+            # 9. Fresh-page check: proof verify args, git sparse, log flags, and resolve --hunk
+            _verify_cli_flags_hunk_sparse_and_proof_args(
+                browser, port, console_errors, page_errors
+            )
+
+            # 9. Workbench runtime rejects invalid `ord log` flags and emits
+            #    valid hunk, `ord git sparse`, and `ord proof verify` args.
+            runtime_page = browser.new_page(viewport={"width": 1280, "height": 900})
+            runtime_page.on(
+                "console",
+                lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+            )
+            runtime_page.on("pageerror", lambda err: page_errors.append(str(err)))
+            runtime_page.goto(f"http://127.0.0.1:{port}/index.html#working-copy", wait_until="load")
+
+            # Working Copy proof verify verb button carries active bundle + trust anchors
+            proof_btn = runtime_page.locator(".ord-verb-btn[data-ord-cmd^='ord proof verify ']")
+            assert (
+                proof_btn.get_attribute("data-ord-cmd")
+                == "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers"
+            )
+            runtime_page.locator("#repo-selector").select_option("my-team/core-sdk@main")
+            assert (
+                proof_btn.get_attribute("data-ord-cmd")
+                == "ord proof verify .ord/proofs/pcc_2203c9e1.ocp --trust-anchors .ord/signers"
+            )
+            runtime_page.locator("#repo-selector").select_option("my-team/app-repo@main")
+
+            # Sparse controls emit public `ord git sparse` commands
+            runtime_page.locator("#sparse-edit-toggle").click()
+            runtime_page.locator("#sparse-list-btn").click()
+            runtime_page.locator("#toggle-cli-btn").click()
+            cli_entries = runtime_page.locator("#cli-log-entries").text_content() or ""
+            assert "ord git sparse list" in cli_entries
+
+            # CLI drawer rejects `ord log --actor` and `--node`, accepts `--author`
+            runtime_page.locator("#cli-command-input").fill("ord log --actor agent")
+            runtime_page.locator("#cli-run-btn").click()
+            actor_out = runtime_page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+            assert "error: unknown flag `--actor`" in actor_out
+            assert "--author" in actor_out
+
+            runtime_page.locator("#cli-command-input").fill("ord log --node 4091")
+            runtime_page.locator("#cli-run-btn").click()
+            node_out = runtime_page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+            assert "error: unknown flag `--node`" in node_out
+
+            runtime_page.locator("#cli-command-input").fill("ord log --author agent")
+            runtime_page.locator("#cli-run-btn").click()
+            author_out = runtime_page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+            assert "error: unknown flag" not in author_out
+
+            # Conflict resolver emits `--hunk <N>` on `--take` and no `--hunk`/comment on `--mark-resolved`
+            runtime_page.locator("#close-cli-btn").click()
+            runtime_page.locator('button.nav-tab[data-view="conflict-resolver"]').click()
+            runtime_page.locator('#hunk-actions button[data-choice="ours"]').click()
+            runtime_page.locator('#hunk-actions button[data-choice="both"]').click()
+            runtime_page.locator("#toggle-cli-btn").click()
+            cmds = [
+                (runtime_page.locator("#cli-log-entries .cli-entry .cli-entry-cmd").nth(i).text_content() or "").strip()
+                for i in range(runtime_page.locator("#cli-log-entries .cli-entry .cli-entry-cmd").count())
+            ]
+            assert any("ord resolve --take ours --hunk 1 " in c and "#" not in c for c in cmds), cmds
+            assert any(
+                "ord resolve --mark-resolved " in c and "--hunk" not in c and "#" not in c
+                for c in cmds
+            ), cmds
+            runtime_page.close()
 
             browser.close()
 
     assert not console_errors, f"Console errors: {console_errors}"
     assert not page_errors, f"Page errors: {page_errors}"
     print("PASS: All interactive CLI workbench controls verified end-to-end with zero overflow.")
+
+
+def _verify_cli_flags_hunk_sparse_and_proof_args(
+    browser,
+    port: int,
+    console_errors: list[str],
+    page_errors: list[str],
+) -> None:
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    page.on(
+        "console",
+        lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+    )
+    page.on("pageerror", lambda err: page_errors.append(str(err)))
+    try:
+        page.goto(f"http://127.0.0.1:{port}/index.html#working-copy", wait_until="load")
+
+        # 1. Working Copy proof verify verb button carries active bundle + trust anchors
+        proof_btn = page.locator(".ord-verb-btn[data-ord-cmd^='ord proof verify ']")
+        assert (
+            proof_btn.get_attribute("data-ord-cmd")
+            == "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers"
+        )
+        page.locator("#repo-selector").select_option("my-team/core-sdk@main")
+        assert (
+            proof_btn.get_attribute("data-ord-cmd")
+            == "ord proof verify .ord/proofs/pcc_2203c9e1.ocp --trust-anchors .ord/signers"
+        )
+        page.locator("#repo-selector").select_option("my-team/app-repo@main")
+
+        # 2. Sparse controls emit public `ord git sparse` commands
+        page.locator("#sparse-edit-toggle").click()
+        page.locator("#sparse-list-btn").click()
+        page.locator("#toggle-cli-btn").click()
+        cli_entries = page.locator("#cli-log-entries").text_content() or ""
+        assert "ord git sparse list" in cli_entries
+
+        # 3. CLI drawer rejects `ord log --actor` and `--node`, accepts `--author`
+        page.locator("#cli-command-input").fill("ord log --actor agent")
+        page.locator("#cli-run-btn").click()
+        actor_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+        assert "error: unknown flag `--actor`" in actor_out
+        assert "--author" in actor_out
+
+        page.locator("#cli-command-input").fill("ord log --node 4091")
+        page.locator("#cli-run-btn").click()
+        node_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+        assert "error: unknown flag `--node`" in node_out
+
+        page.locator("#cli-command-input").fill("ord log --author agent")
+        page.locator("#cli-run-btn").click()
+        author_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+        assert "error: unknown flag" not in author_out
+
+        # 4. Conflict resolver emits `--hunk <N>` on `--take` and no `--hunk`/comment on `--mark-resolved`
+        page.locator("#close-cli-btn").click()
+        page.locator('button.nav-tab[data-view="conflict-resolver"]').click()
+        page.locator('#hunk-actions button[data-choice="ours"]').click()
+        page.locator('#hunk-actions button[data-choice="both"]').click()
+        page.locator("#toggle-cli-btn").click()
+        cmds = [
+            (page.locator("#cli-log-entries .cli-entry .cli-entry-cmd").nth(i).text_content() or "").strip()
+            for i in range(page.locator("#cli-log-entries .cli-entry .cli-entry-cmd").count())
+        ]
+        assert any("ord resolve --take ours --hunk 1 " in c and "#" not in c for c in cmds), cmds
+        assert any(
+            "ord resolve --mark-resolved " in c and "--hunk" not in c and "#" not in c
+            for c in cmds
+        ), cmds
+    finally:
+        page.close()
 
 
 def main() -> None:
