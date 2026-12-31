@@ -258,8 +258,8 @@ class SiteAuditMetadataTests(unittest.TestCase):
     def test_rejects_workbench_metadata_regressions(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
-            build_mjs = site_copy / "build.mjs"
-            text = build_mjs.read_text(encoding="utf-8")
+            build_workbench_mjs = site_copy / "build_workbench.mjs"
+            text = build_workbench_mjs.read_text(encoding="utf-8")
             updated = (
                 text.replace(
                     "'Explore Ordinality in your browser: inspect working-copy diffs, review signed agent runs, try selective undo, and verify proofs interactively.'",
@@ -271,7 +271,7 @@ class SiteAuditMetadataTests(unittest.TestCase):
                 .replace("    '  <meta property=\"og:type\" content=\"website\">',\n", "    '  <meta property=\"og:type\" content=\"article\">',\n", 1)
             )
             self.assertNotEqual(text, updated)
-            build_mjs.write_text(updated, encoding="utf-8")
+            build_workbench_mjs.write_text(updated, encoding="utf-8")
             errors = site_audit.audit_metadata_and_social(site_copy)
             self.assertTrue(any('/workbench/: <meta name="description"> must be 120-155 chars' in e for e in errors), errors)
             self.assertTrue(any("/workbench/: expected og:type='website'" in e for e in errors), errors)
@@ -453,6 +453,40 @@ class SiteAuditMetadataTests(unittest.TestCase):
                 any('missing scoped .directory li a > span[aria-hidden="true"]' in e for e in unscoped_errors),
                 unscoped_errors,
             )
+
+
+    def _copy_site_with_prototypes(self, tmp: str) -> Path:
+        site_copy, _ = self._copy_site(tmp)
+        proto_copy = Path(tmp) / "docs" / "prototypes"
+        shutil.copytree(
+            site_audit.REPO_ROOT / "docs" / "prototypes",
+            proto_copy,
+            dirs_exist_ok=True,
+            ignore=shutil.ignore_patterns("__pycache__", "*.py", "*.pyc"),
+        )
+        return site_copy
+
+    def test_rejects_missing_security_headers_in_handler(self) -> None:
+        header_cases = [
+            ("headers.set('Strict-Transport-Security', STRICT_TRANSPORT_SECURITY);", "strict-transport-security"),
+            ("'Content-Security-Policy': isWorkbench ? WORKBENCH_CSP : defaultCsp,", "content-security-policy"),
+            ("'Permissions-Policy': PERMISSIONS_POLICY,", "permissions-policy"),
+            ("'X-Frame-Options': 'DENY',", "x-frame-options"),
+            ("'X-Content-Type-Options': 'nosniff',", "x-content-type-options"),
+            ("'Referrer-Policy': 'strict-origin-when-cross-origin'", "referrer-policy"),
+        ]
+        for snippet, expected_header in header_cases:
+            with self.subTest(missing=expected_header), tempfile.TemporaryDirectory() as tmp:
+                site_copy = self._copy_site_with_prototypes(tmp)
+                handler = site_copy / "handler.mjs"
+                original = handler.read_text(encoding="utf-8")
+                self.assertIn(snippet, original)
+                handler.write_text(original.replace(snippet, ""), encoding="utf-8")
+                errors = site_audit.audit_build_and_worker(site_copy)
+                self.assertTrue(
+                    any(expected_header in e.lower() for e in errors),
+                    f"Expected missing {expected_header} error, got: {errors}",
+                )
 
 
 if __name__ == "__main__":
