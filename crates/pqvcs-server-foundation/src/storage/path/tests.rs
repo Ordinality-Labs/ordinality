@@ -1,4 +1,5 @@
-use super::{StoragePath, MAX_STORAGE_PATH_BYTES, MAX_STORAGE_SEGMENTS, MAX_STORAGE_SEGMENT_BYTES};
+use super::StoragePath;
+use crate::storage::{MAX_STORAGE_PATH_BYTES, MAX_STORAGE_SEGMENTS, MAX_STORAGE_SEGMENT_BYTES};
 use pqvcs_server_error::error::{DomainError, RefusalReason};
 use std::cmp::Ordering;
 use std::sync::Arc;
