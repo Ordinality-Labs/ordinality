@@ -1087,6 +1087,7 @@ dependencies = [
  "pqvcs-kernel-test-support",
  "pqvcs-proof-verifier",
  "pqvcs-wire-proofs",
+ "rustls",
 ]
 
 [[package]]
