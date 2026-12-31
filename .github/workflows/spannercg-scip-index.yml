@@ -122,14 +122,26 @@ jobs:
         with:
           lockfile: ${{ matrix.lockfile }}
 
-      - name: Cache Cargo target for rust-analyzer SCIP
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore Cargo target cache for rust-analyzer SCIP
+        id: scip_rust_target_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ matrix.target_dir }}
-          key: scip-cargo-target-${{ matrix.target }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles(matrix.lockfile) }}
+          key: scip-cargo-target-${{ matrix.target }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles(matrix.lockfile) }}-${{ hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py') }}
           restore-keys: |
             scip-cargo-target-${{ matrix.target }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
             scip-cargo-target-${{ matrix.target }}-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Restore source mtimes from target cache
+        shell: bash
+        run: python3 scripts/prune-target-cache.py --restore-mtimes --target "${{ matrix.target_dir }}" --repo .
+
+      - name: Prepare target cache pruning
+        if: >-
+          github.ref == 'refs/heads/main' &&
+          steps.scip_rust_target_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: python3 scripts/prune-target-cache.py --prepare --target "${{ matrix.target_dir }}" --marker "${RUNNER_TEMP}/scip-target-cache-marker-${{ matrix.target }}.json"
 
       - name: Install rust-analyzer component for SCIP generation
         shell: bash
@@ -165,6 +177,24 @@ jobs:
               exit 1
               ;;
           esac
+
+      - name: Prune stale target artifacts
+        if: >-
+          github.ref == 'refs/heads/main' &&
+          steps.scip_rust_target_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: python3 scripts/prune-target-cache.py --target "${{ matrix.target_dir }}" --marker "${RUNNER_TEMP}/scip-target-cache-marker-${{ matrix.target }}.json" --repo .
+
+      - name: Save Cargo target cache for rust-analyzer SCIP
+        id: save_target_cache
+        if: >-
+          github.ref == 'refs/heads/main' &&
+          steps.scip_rust_target_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ${{ matrix.target_dir }}
+          key: ${{ steps.scip_rust_target_cache.outputs.cache-primary-key }}
 
       - name: Upload Rust SCIP artifact (${{ matrix.target }})
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -439,3 +469,27 @@ jobs:
                   )
               )
           PY
+
+  prune_caches:
+    name: prune caches
+    needs: [gate, index_rust, index_python, index_typescript, publish]
+    if: always() && !cancelled() && github.repository == 'Ordinality-Labs/ordinality' && needs.gate.outputs.enabled == 'true' && github.ref == 'refs/heads/main'
+    concurrency:
+      group: prune-target-caches-${{ github.ref }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Prune superseded caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EXPECTED_HEAD: ${{ github.sha }}
+        run: python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --expected-head "$EXPECTED_HEAD" --buildkit-max-mib 0

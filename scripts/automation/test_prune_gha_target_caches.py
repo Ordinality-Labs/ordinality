@@ -390,85 +390,22 @@ cat "{caches_file.as_posix()}"
             (3009, 530, "cargo-nextest-Linux-X64-0.9.152"),
         ]
         caches = [
-            {
-                "id": cid,
-                "ref": f"refs/pull/{pr_num}/merge",
-                "key": key,
-                "created_at": "2026-12-18T00:00:00Z",
-                "last_accessed_at": "2026-12-18T00:00:00Z",
-                "size_in_bytes": 10_485_760,
-            }
+            self._cache_entry(cid, f"refs/pull/{pr_num}/merge", key, "2026-12-18T00:00:00Z", "2026-12-18T00:00:00Z", 10_485_760)
             for cid, pr_num, key in stale_pr_entries
         ]
         caches.extend(
             [
                 # Two orphaned v0-rust-shard-* entries on main (> 5 days inactive -> expire)
-                {
-                    "id": 12462751431,
-                    "ref": "refs/heads/main",
-                    "key": "v0-rust-shard-Linux-X64-oldlock1",
-                    "created_at": "2026-12-14T00:00:00Z",
-                    "last_accessed_at": "2026-12-15T00:00:00Z",
-                    "size_in_bytes": 68_262_297,
-                },
-                {
-                    "id": 12462766988,
-                    "ref": "refs/heads/main",
-                    "key": "v0-rust-shard-Windows-X64-oldlock1",
-                    "created_at": "2026-12-14T00:00:00Z",
-                    "last_accessed_at": "2026-12-15T06:00:00Z",
-                    "size_in_bytes": 68_262_297,
-                },
+                self._cache_entry(12462751431, "refs/heads/main", "v0-rust-shard-Linux-X64-oldlock1", "2026-12-14T00:00:00Z", "2026-12-15T00:00:00Z", 68_262_297),
+                self._cache_entry(12462766988, "refs/heads/main", "v0-rust-shard-Windows-X64-oldlock1", "2026-12-14T00:00:00Z", "2026-12-15T06:00:00Z", 68_262_297),
                 # Active managed cache on main (1 day old -> keep)
-                {
-                    "id": 4001,
-                    "ref": "refs/heads/main",
-                    "key": "v0-rust-cargo-registry-Linux-X64-tc1-lock2",
-                    "created_at": "2026-12-20T00:00:00Z",
-                    "last_accessed_at": "2026-12-20T12:00:00Z",
-                    "size_in_bytes": 140_000_000,
-                },
+                self._cache_entry(4001, "refs/heads/main", "v0-rust-cargo-registry-Linux-X64-tc1-lock2", "2026-12-20T00:00:00Z", "2026-12-20T12:00:00Z", 140_000_000),
                 # Old pinned tool caches on main (30 days old -> NEVER delete)
-                {
-                    "id": 4002,
-                    "ref": "refs/heads/main",
-                    "key": "cargo-nextest-Linux-X64-0.9.152",
-                    "created_at": "2026-11-20T00:00:00Z",
-                    "last_accessed_at": "2026-11-20T00:00:00Z",
-                    "size_in_bytes": 10_485_760,
-                },
-                {
-                    "id": 4003,
-                    "ref": "refs/heads/main",
-                    "key": "rust-toolchain-Linux-X64-1.100.1",
-                    "created_at": "2026-11-20T00:00:00Z",
-                    "last_accessed_at": "2026-11-20T00:00:00Z",
-                    "size_in_bytes": 200_000_000,
-                },
-                {
-                    "id": 4004,
-                    "ref": "refs/heads/main",
-                    "key": "mold-Linux-X64-3.0.0",
-                    "created_at": "2026-11-20T00:00:00Z",
-                    "last_accessed_at": "2026-11-20T00:00:00Z",
-                    "size_in_bytes": 20_000_000,
-                },
-                {
-                    "id": 4005,
-                    "ref": "refs/heads/main",
-                    "key": "cargo-deny-Linux-X64-0.22.3",
-                    "created_at": "2026-11-20T00:00:00Z",
-                    "last_accessed_at": "2026-11-20T00:00:00Z",
-                    "size_in_bytes": 15_000_000,
-                },
-                {
-                    "id": 4006,
-                    "ref": "refs/heads/main",
-                    "key": "gitleaks-cache-Linux-X64-8.24.3",
-                    "created_at": "2026-11-20T00:00:00Z",
-                    "last_accessed_at": "2026-11-20T00:00:00Z",
-                    "size_in_bytes": 10_000_000,
-                },
+                self._cache_entry(4002, "refs/heads/main", "cargo-nextest-Linux-X64-0.9.152", "2026-11-20T00:00:00Z", "2026-11-20T00:00:00Z", 10_485_760),
+                self._cache_entry(4003, "refs/heads/main", "rust-toolchain-Linux-X64-1.100.1", "2026-11-20T00:00:00Z", "2026-11-20T00:00:00Z", 200_000_000),
+                self._cache_entry(4004, "refs/heads/main", "mold-Linux-X64-3.0.0", "2026-11-20T00:00:00Z", "2026-11-20T00:00:00Z", 20_000_000),
+                self._cache_entry(4005, "refs/heads/main", "cargo-deny-Linux-X64-0.22.3", "2026-11-20T00:00:00Z", "2026-11-20T00:00:00Z", 15_000_000),
+                self._cache_entry(4006, "refs/heads/main", "gitleaks-cache-Linux-X64-8.24.3", "2026-11-20T00:00:00Z", "2026-11-20T00:00:00Z", 10_000_000),
             ]
         )
 
@@ -974,6 +911,69 @@ cat "{caches_file.as_posix()}"
         self.assertEqual(self.run_script(val_cfg, "--expected-head", "not-a-sha").returncode, 2)
         self.assertEqual(self.run_script(val_cfg, "--ref", "", "--expected-head", head_new).returncode, 2)
         self.assertEqual(val_cfg["calls"], [])
+
+    def test_classify_and_prune_scip_target_and_cli_caches(self) -> None:
+        mod = _load_prune_gha_module()
+        self.assertIn("scip-cargo-target", mod.FAMILY_ORDER)
+        self.assertIn("scip-cli", mod.FAMILY_ORDER)
+        self.assertNotIn("scip-cargo-target", mod.AGE_ONLY_FAMILIES)
+        self.assertNotIn("scip-cli", mod.AGE_ONLY_FAMILIES)
+        for key, expected in (
+            ("scip-cargo-target-rust-root-Linux-X64-tc1-lock1-prune1", ("scip-cargo-target", "scip-cargo-target-rust-root-Linux-X64")),
+            ("scip-cargo-target-rust-ord-mcp-Linux-X64-tc1-lock1", ("scip-cargo-target", "scip-cargo-target-rust-ord-mcp-Linux-X64")),
+            ("scip-cargo-target-rust-ord-tui-Linux-X64-tc1-lock1-prune1", ("scip-cargo-target", "scip-cargo-target-rust-ord-tui-Linux-X64")),
+            ("scip-cargo-target-rust-sentry-telemetry-Linux-X64-tc1-lock1-prune1", ("scip-cargo-target", "scip-cargo-target-rust-sentry-telemetry-Linux-X64")),
+            ("scip-python-cli-Linux-X64-node22-0.6.8", ("scip-cli", "scip-python-cli-Linux-X64")),
+            ("scip-typescript-cli-Linux-X64-node22-0.6.2", ("scip-cli", "scip-typescript-cli-Linux-X64")),
+            ("spannercg-cli-Linux-X64-node22-0.1.19", ("scip-cli", "spannercg-cli-Linux-X64")),
+        ):
+            self.assertEqual(mod.classify_cache_key(key), expected, key)
+        for unmanaged in (
+            "scip-cargo-target-rust-root-Linux-X64",
+            "scip-cargo-target-rust-root-Linux-X64-",
+            "scip-cargo-target-Linux-X64-tc1",
+            "scip-cargo-target--Linux-X64-tc1",
+            "scip-python-cli-Linux-X64",
+            "scip-python-cli-Linux-X64-",
+            "scip-typescript-cli-Linux-X64",
+            "spannercg-cli-Linux-X64",
+            "scip-other-cli-Linux-X64-node22-1.0.0",
+        ):
+            self.assertIsNone(mod.classify_cache_key(unmanaged), unmanaged)
+
+        caches = [
+            # All four SCIP Rust targets on main -> keep newest per target, delete superseded lockfile/toolchain/prune entries
+            self._cache_entry(9401, "refs/heads/main", "scip-cargo-target-rust-root-Linux-X64-tc1-lock1", "2026-12-28T01:00:00Z", "2026-12-28T01:00:00Z", 200_000_000),
+            self._cache_entry(9402, "refs/heads/main", "scip-cargo-target-rust-root-Linux-X64-tc1-lock2-prune1", "2026-12-29T01:00:00Z", "2026-12-29T01:00:00Z", 180_000_000),
+            self._cache_entry(9403, "refs/heads/main", "scip-cargo-target-rust-ord-mcp-Linux-X64-tc1-lock1-prune1", "2026-12-28T02:00:00Z", "2026-12-28T02:00:00Z", 110_000_000),
+            self._cache_entry(9404, "refs/heads/main", "scip-cargo-target-rust-ord-mcp-Linux-X64-tc2-lock1-prune1", "2026-12-29T02:00:00Z", "2026-12-29T02:00:00Z", 105_000_000),
+            self._cache_entry(9405, "refs/heads/main", "scip-cargo-target-rust-ord-tui-Linux-X64-tc1-lock1-prune1", "2026-12-28T03:00:00Z", "2026-12-28T03:00:00Z", 120_000_000),
+            self._cache_entry(9406, "refs/heads/main", "scip-cargo-target-rust-ord-tui-Linux-X64-tc1-lock2-prune2", "2026-12-29T03:00:00Z", "2026-12-29T03:00:00Z", 115_000_000),
+            self._cache_entry(9407, "refs/heads/main", "scip-cargo-target-rust-sentry-telemetry-Linux-X64-tc1-lock1-prune1", "2026-12-28T04:00:00Z", "2026-12-28T04:00:00Z", 95_000_000),
+            self._cache_entry(9408, "refs/heads/main", "scip-cargo-target-rust-sentry-telemetry-Linux-X64-tc1-lock2-prune1", "2026-12-29T04:00:00Z", "2026-12-29T04:00:00Z", 90_000_000),
+            # All three SCIP/SpannerCG CLIs on main -> keep newest version per CLI, delete superseded versions
+            self._cache_entry(9411, "refs/heads/main", "scip-python-cli-Linux-X64-node22-0.6.7", "2026-12-28T01:00:00Z", "2026-12-28T01:00:00Z", 30_000_000),
+            self._cache_entry(9412, "refs/heads/main", "scip-python-cli-Linux-X64-node22-0.6.8", "2026-12-29T01:00:00Z", "2026-12-29T01:00:00Z", 31_000_000),
+            self._cache_entry(9413, "refs/heads/main", "scip-typescript-cli-Linux-X64-node22-0.6.1", "2026-12-28T01:00:00Z", "2026-12-28T01:00:00Z", 25_000_000),
+            self._cache_entry(9414, "refs/heads/main", "scip-typescript-cli-Linux-X64-node22-0.6.2", "2026-12-29T01:00:00Z", "2026-12-29T01:00:00Z", 26_000_000),
+            self._cache_entry(9415, "refs/heads/main", "spannercg-cli-Linux-X64-node22-0.1.18", "2026-12-28T01:00:00Z", "2026-12-28T01:00:00Z", 22_000_000),
+            self._cache_entry(9416, "refs/heads/main", "spannercg-cli-Linux-X64-node22-0.1.19", "2026-12-29T01:00:00Z", "2026-12-29T01:00:00Z", 23_349_830),
+            # Unmanaged pinned tool cache remains untouched
+            self._cache_entry(9499, "refs/heads/main", "rust-toolchain-Linux-X64-1.100.1", "2026-11-01T00:00:00Z", "2026-11-01T00:00:00Z", 200_000_000),
+        ]
+        now_iso = "2026-12-29T12:00:00Z"
+        plan = mod.plan_cache_pruning(caches, target_ref="refs/heads/main", keep=1, now=mod.parse_iso_timestamp(now_iso))
+        self.assertEqual({e["id"] for e in plan.kept}, {9402, 9404, 9406, 9408, 9412, 9414, 9416})
+        self.assertEqual({a.entry["id"] for a in plan.to_delete}, {9401, 9403, 9405, 9407, 9411, 9413, 9415})
+        self.assertEqual({a.entry["id"] for a in plan.to_delete if a.family == "scip-cargo-target"}, {9401, 9403, 9405, 9407})
+        self.assertEqual({a.entry["id"] for a in plan.to_delete if a.family == "scip-cli"}, {9411, 9413, 9415})
+
+        env, deleted_log = self.make_gh_stub(caches)
+        live = self.run_script(env, "--ref", "refs/heads/main", "--keep", "1", "--now", now_iso)
+        self.assertEqual(live.returncode, 0, live.stdout + live.stderr)
+        self.assertIn("family=scip-cargo-target: keeping 4 (", live.stdout)
+        self.assertIn("family=scip-cli: keeping 3 (", live.stdout)
+        self.assertEqual(set(deleted_log.read_text(encoding="utf-8").splitlines()), {"9401", "9403", "9405", "9407", "9411", "9413", "9415"})
 
 if __name__ == "__main__":
     unittest.main()
