@@ -498,6 +498,28 @@ class SiteAuditTests(unittest.TestCase):
         )
         return site_copy
 
+    def test_rejects_missing_security_headers_in_handler(self) -> None:
+        header_cases = [
+            ("headers.set('Strict-Transport-Security', STRICT_TRANSPORT_SECURITY);", "strict-transport-security"),
+            ("'Content-Security-Policy': isWorkbench ? WORKBENCH_CSP : defaultCsp,", "content-security-policy"),
+            ("'Permissions-Policy': PERMISSIONS_POLICY,", "permissions-policy"),
+            ("'X-Frame-Options': 'DENY',", "x-frame-options"),
+            ("'X-Content-Type-Options': 'nosniff',", "x-content-type-options"),
+            ("'Referrer-Policy': 'strict-origin-when-cross-origin'", "referrer-policy"),
+        ]
+        for snippet, expected_header in header_cases:
+            with self.subTest(missing=expected_header), tempfile.TemporaryDirectory() as tmp:
+                site_copy = self._copy_site_with_prototypes(tmp)
+                handler = site_copy / "handler.mjs"
+                original = handler.read_text(encoding="utf-8")
+                self.assertIn(snippet, original)
+                handler.write_text(original.replace(snippet, ""), encoding="utf-8")
+                errors = site_audit.audit_build_and_worker(site_copy)
+                self.assertTrue(
+                    any(expected_header in e.lower() for e in errors),
+                    f"Expected missing {expected_header} error, got: {errors}",
+                )
+
     def test_build_and_worker_passes_without_git_history(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy = self._copy_site_with_prototypes(tmp)
@@ -561,7 +583,18 @@ class SiteAuditTests(unittest.TestCase):
         worker_path = site_audit.SITE_DIR / "dist" / "worker.mjs"
         self.assertLessEqual(worker_path.stat().st_size, site_audit.MAX_WORKER_BUNDLE_BYTES)
         worker_source = worker_path.read_text(encoding="utf-8")
-        self.assertIn('"/assets/tokens.css":', worker_source)
+        manifest_marker = "\nconst manifest="
+        m_start = worker_source.index(manifest_marker) + len(manifest_marker)
+        m_end = worker_source.index(";\nexport ", m_start)
+        manifest = json.loads(worker_source[m_start:m_end])
+        redirects_marker = "\nexport const assetRedirects="
+        r_start = worker_source.index(redirects_marker) + len(redirects_marker)
+        r_end = worker_source.index(";\nexport ", r_start)
+        asset_redirects = json.loads(worker_source[r_start:r_end])
+        tokens_target = asset_redirects["/assets/tokens.css"]
+        self.assertIn(tokens_target, manifest)
+        self.assertNotIn("/assets/tokens.css", manifest)
+        self.assertEqual(len(manifest), 41)
         self.assertNotIn('"/workbench/tokens.css":', worker_source)
         for legacy in ("Home.html", "HowItWorks.html", "TryIt.html"):
             self.assertNotIn(f'"/workbench/{legacy}":', worker_source)
