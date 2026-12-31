@@ -28,6 +28,8 @@ mod early_error;
 mod early_error_tests;
 mod fast_path;
 #[cfg(test)]
+mod fast_path_read_tests;
+#[cfg(test)]
 mod fast_path_tests;
 mod help;
 #[cfg(test)]
@@ -408,7 +410,11 @@ fn startup_prefs_mode(command: &Command) -> StartupPrefsMode {
             | ConfigCommand::Path(_),
         ) => StartupPrefsMode::None,
         Command::Init(_) | Command::Clone(_) => StartupPrefsMode::GlobalOnly,
-        Command::Config(ConfigCommand::List(args)) if args.global => StartupPrefsMode::GlobalOnly,
+        Command::Config(ConfigCommand::List(args))
+            if args.global || args.when_path.is_some() || args.when_remote.is_some() =>
+        {
+            StartupPrefsMode::GlobalOnly
+        }
         _ => StartupPrefsMode::Repository,
     }
 }
@@ -418,9 +424,13 @@ fn is_directory_free_global_config(cli: &Cli) -> bool {
         return false;
     }
     match &cli.command {
-        Command::Config(ConfigCommand::List(a)) => a.global,
+        Command::Config(ConfigCommand::List(a)) => {
+            a.global || a.when_path.is_some() || a.when_remote.is_some()
+        }
         Command::Config(ConfigCommand::Path(a)) => a.global,
-        Command::Config(ConfigCommand::Get(a)) => a.global,
+        Command::Config(ConfigCommand::Get(a)) => {
+            a.global || a.when_path.is_some() || a.when_remote.is_some()
+        }
         _ => false,
     }
 }

@@ -195,11 +195,11 @@ pub(crate) fn render_log(frame: &mut Frame<'_>, app: &App, area: Rect) {
 
     render_detail_paragraph(
         frame,
+        app,
+        PaneFocus::Right,
         panes[1],
         " Revision Details ",
         detail_lines,
         app.log_scroll,
-        app.focused_pane == PaneFocus::Right,
-        theme,
     );
 }

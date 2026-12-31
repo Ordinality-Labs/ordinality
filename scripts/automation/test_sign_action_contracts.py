@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -154,7 +155,7 @@ class SignActionContractsTest(unittest.TestCase):
             runner_temp = Path(tmpdir) / "runner-temp"
             runner_temp.mkdir()
 
-            def run_resolve(extra_env: dict[str, str] | None = None) -> str:
+            def run_resolve(extra_env: dict[str, str] | None = None) -> dict[str, str]:
                 out_file = Path(tmpdir) / "github_output"
                 out_file.write_text("", encoding="utf-8")
                 env = {
@@ -181,19 +182,34 @@ class SignActionContractsTest(unittest.TestCase):
                 )
                 digest = outputs["deps-env-hash"]
                 self.assertRegex(digest, r"^[0-9a-f]{64}$")
-                return digest
+                self.assertTrue(outputs["build-stamp"].endswith(f":{digest}"))
+                return outputs
 
             # Missing .cargo/config.toml succeeds with empty sentinel.
             without_config = run_resolve()
 
-            # Adding .cargo/config.toml changes deps-env-hash.
+            # Adding .cargo/config.toml changes both deps-env-hash and build-stamp.
             (repo / ".cargo").mkdir()
             (repo / ".cargo" / "config.toml").write_text("[env]\nAWS_LC_SYS_NO_JITTER_ENTROPY = \"1\"\n", encoding="utf-8")
             baseline = run_resolve()
-            self.assertNotEqual(baseline, without_config)
-            self.assertEqual(baseline, run_resolve())
+            self.assertNotEqual(baseline["deps-env-hash"], without_config["deps-env-hash"])
+            self.assertNotEqual(baseline["build-stamp"], without_config["build-stamp"])
+            repeat = run_resolve()
+            self.assertEqual(baseline["deps-env-hash"], repeat["deps-env-hash"])
+            self.assertEqual(baseline["build-stamp"], repeat["build-stamp"])
 
-            # Mutating each tracked compiler env var changes deps-env-hash.
+            # Seed a local pqvcs-sign binary and stamp for baseline, and verify local-bin-hit
+            # matches baseline and invalidates when compiler env vars change.
+            profile_dir = runner_temp / "pqvcs-sign-target" / "release"
+            profile_dir.mkdir(parents=True)
+            sign_bin = profile_dir / "pqvcs-sign"
+            sign_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            sign_bin.chmod(sign_bin.stat().st_mode | stat.S_IXUSR)
+            (profile_dir / "pqvcs-sign.cache-stamp").write_text(f"{baseline['build-stamp']}\n", encoding="utf-8")
+            self.assertEqual(run_resolve()["local-bin-hit"], "true")
+
+            # Mutating each tracked compiler env var changes deps-env-hash, build-stamp,
+            # and invalidates local-bin-hit.
             for env_override in (
                 {"RUSTFLAGS": "-C target-cpu=native"},
                 {"CARGO_ENCODED_RUSTFLAGS": "-C\x1ftarget-cpu=native"},
@@ -204,11 +220,17 @@ class SignActionContractsTest(unittest.TestCase):
                 {"AWS_LC_SYS_NO_JITTER_ENTROPY": "0"},
             ):
                 with self.subTest(env_override=env_override):
-                    self.assertNotEqual(run_resolve(env_override), baseline)
+                    mutated = run_resolve(env_override)
+                    self.assertNotEqual(mutated["deps-env-hash"], baseline["deps-env-hash"])
+                    self.assertNotEqual(mutated["build-stamp"], baseline["build-stamp"])
+                    self.assertEqual(mutated["local-bin-hit"], "false")
 
-            # Mutating Cargo.toml changes deps-env-hash.
+            # Mutating Cargo.toml changes deps-env-hash, build-stamp, and invalidates local-bin-hit.
             (repo / "Cargo.toml").write_text("[workspace]\n[profile.release]\nlto = \"thin\"\n", encoding="utf-8")
-            self.assertNotEqual(run_resolve(), baseline)
+            cargo_toml_mutated = run_resolve()
+            self.assertNotEqual(cargo_toml_mutated["deps-env-hash"], baseline["deps-env-hash"])
+            self.assertNotEqual(cargo_toml_mutated["build-stamp"], baseline["build-stamp"])
+            self.assertEqual(cargo_toml_mutated["local-bin-hit"], "false")
 
 
 if __name__ == "__main__":

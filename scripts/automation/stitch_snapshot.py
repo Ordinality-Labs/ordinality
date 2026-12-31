@@ -645,7 +645,7 @@ def build_snapshot(
         _cleanup_procs(status_proc, log_proc, ls_proc, ord_version_proc, ord_status_proc)
 
     payload: dict[str, Any] = {
-        "schema": SNAPSHOT_SCHEMA, "collectedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "schema": SNAPSHOT_SCHEMA, "collectedAt": datetime.datetime.now(datetime.UTC).isoformat(),
         "repo": DEFAULT_REPO_NAME, "git": git, "crates": _summarize_crates(crates) if compact else crates, "topDocs": top_docs,
         "docsIndex": dir_indexes["docs"], "artifactsIndex": dir_indexes["artifacts"],
         "workflowsIndex": dir_indexes[".github/workflows"], "scriptsIndex": dir_indexes["scripts"],

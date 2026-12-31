@@ -1,6 +1,5 @@
 //! Human-readable formatting helpers for `ord resolve`.
 
-use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use crate::display::escape;
@@ -11,12 +10,9 @@ use crate::wc::checkout::CheckoutReport;
 use crate::wc::conflict;
 use crate::wc::state::WcState;
 
-use super::super::save::paths_for_repo;
 use super::super::{open_index_read_only, RunContext};
-use super::{
-    conflict_entries, is_conflict_modified_on_disk, load_conflict, load_target_revision,
-    resolve_conflict_path,
-};
+use super::tree_lookup::{open_tree_cache, resolve_optional_list_conflicts};
+use super::{is_conflict_modified_on_disk, load_conflict, load_target_revision};
 
 pub(super) fn render_conflict_list(
     ctx: &RunContext,
@@ -27,35 +23,19 @@ pub(super) fn render_conflict_list(
     let repo = ctx.open_repo(LockMode::Read)?;
     let idx = open_index_read_only(&repo)?;
     let target = load_target_revision(&repo, &idx, rev_expr)?;
-    let conflicts = conflict_entries(&target.flat);
-    if conflicts.is_empty() {
+    let mut cache = open_tree_cache(&repo, repo.store());
+    let target_entries =
+        resolve_optional_list_conflicts(&repo, ctx, &mut cache, &target.change.tree, raw_paths)?;
+    if target_entries.is_empty() {
         return Ok(format_no_conflicts(style));
     }
-    let target_paths = if raw_paths.is_empty() {
-        conflicts.keys().cloned().collect::<Vec<_>>()
-    } else {
-        let paths = paths_for_repo(&repo, ctx.work_dir(), raw_paths)?;
-        let folding = repo.config().name_folding();
-        let mut out = Vec::with_capacity(paths.len());
-        let mut seen = BTreeSet::new();
-        for req in &paths {
-            let resolved = resolve_conflict_path(&conflicts, req, folding)?;
-            if seen.insert(resolved.clone()) {
-                out.push(resolved);
-            }
-        }
-        out
-    };
     let wc_state = if target.is_wc {
         Some(WcState::load(&repo)?)
     } else {
         None
     };
     let mut out = String::new();
-    for path in target_paths {
-        let Some(entry) = conflicts.get(&path) else {
-            continue;
-        };
+    for (path, entry) in target_entries {
         let conflict = load_conflict(&repo, &entry.target)?;
         let summary = conflict::summarize_multi(repo.store(), &conflict)?;
         let modified = match &wc_state {

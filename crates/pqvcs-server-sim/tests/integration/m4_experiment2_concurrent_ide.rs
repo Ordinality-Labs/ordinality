@@ -1,15 +1,15 @@
 use std::collections::BTreeSet;
 
 use pqvcs_server_hosted::client_land_sync;
+use pqvcs_server_qualification::evidence_gate::HostPlatform;
 use pqvcs_server_qualification::m4_experiment2::{
     check_experiment2_row, classify_repository_path, evaluate_matrix, evaluate_pass_bar,
     required_matrix_expectations, AttemptKey, ClientOutcomeKind, ClientResult, EvidenceDigests,
-    Experiment2Error, Experiment2Row, ExperimentPlatform, ExperimentProvenance, ExperimentTopology,
-    IdeKind, LandAttemptRecord, LandFact, LocalOperationLane, LocalOperationObservation,
-    MatrixRowStatus, MeasurementEvidence, PassBarMeasurement, PathAccess, PathActor,
-    PathObservation, RepositoryArea, SpanMeasurement, M2_RESTORE_OPERATION_TYPE,
-    M3_GIT_EXPORT_OPERATION_TYPE, NH13_SPAN_NAMES, TIER2_PASS_BAR_ELAPSED_MS,
-    TIER2_PASS_BAR_ENTRIES,
+    Experiment2Error, Experiment2Row, ExperimentProvenance, ExperimentTopology, IdeKind,
+    LandAttemptRecord, LandFact, LocalOperationLane, LocalOperationObservation, MatrixRowStatus,
+    MeasurementEvidence, PassBarMeasurement, PathAccess, PathActor, PathObservation,
+    RepositoryArea, SpanMeasurement, M2_RESTORE_OPERATION_TYPE, M3_GIT_EXPORT_OPERATION_TYPE,
+    NH13_SPAN_NAMES, TIER2_PASS_BAR_ELAPSED_MS, TIER2_PASS_BAR_ENTRIES,
 };
 
 fn digest(fill: u8) -> [u8; 48] {
@@ -64,7 +64,7 @@ fn attempt(writer: u32, repo: [u8; 16], path: &[u8], fill: u8) -> LandAttemptRec
     }
 }
 
-fn row(platform: ExperimentPlatform, ide: IdeKind, topology: ExperimentTopology) -> Experiment2Row {
+fn row(platform: HostPlatform, ide: IdeKind, topology: ExperimentTopology) -> Experiment2Row {
     let repo = [0x42; 16];
     let other_repo = [0x43; 16];
     let mut attempts = match topology {
@@ -158,11 +158,11 @@ fn m4e2_complete_linux_windows_matrix_is_platform_separated() {
 #[test]
 fn m4e2_windows_path_semantics_and_restore_lane_boundary() {
     assert_eq!(
-        classify_repository_path(ExperimentPlatform::Windows, br"repo\.ORD\oplog"),
+        classify_repository_path(HostPlatform::Windows, br"repo\.ORD\oplog"),
         RepositoryArea::OrdOperationLog
     );
     assert_eq!(
-        classify_repository_path(ExperimentPlatform::Linux, br"repo\.ORD\oplog"),
+        classify_repository_path(HostPlatform::Linux, br"repo\.ORD\oplog"),
         RepositoryArea::WorkingTree
     );
     assert_eq!(
@@ -171,7 +171,7 @@ fn m4e2_windows_path_semantics_and_restore_lane_boundary() {
     );
 
     let mut restore = row(
-        ExperimentPlatform::Windows,
+        HostPlatform::Windows,
         IdeKind::VsCode,
         ExperimentTopology::SingleMainDisjointPaths,
     );
@@ -200,7 +200,7 @@ fn m4e2_windows_path_semantics_and_restore_lane_boundary() {
 #[test]
 fn m4e2_exact_retry_converges_and_conflict_is_refused() {
     let mut exact = row(
-        ExperimentPlatform::Linux,
+        HostPlatform::Linux,
         IdeKind::JetBrains,
         ExperimentTopology::SingleMainDisjointPaths,
     );
@@ -216,7 +216,7 @@ fn m4e2_exact_retry_converges_and_conflict_is_refused() {
     check_experiment2_row(&exact).expect("byte-exact retry converges after transport failure");
 
     let mut conflict = row(
-        ExperimentPlatform::Linux,
+        HostPlatform::Linux,
         IdeKind::JetBrains,
         ExperimentTopology::SingleMainDisjointPaths,
     );
@@ -240,7 +240,7 @@ fn m4e2_exact_retry_converges_and_conflict_is_refused() {
 #[test]
 fn m4e2_success_requires_exact_witnessed_finality() {
     let mut premature = row(
-        ExperimentPlatform::Windows,
+        HostPlatform::Windows,
         IdeKind::JetBrains,
         ExperimentTopology::SingleMainDisjointPaths,
     );

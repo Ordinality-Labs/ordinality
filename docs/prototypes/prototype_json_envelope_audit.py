@@ -50,7 +50,7 @@ _FORBIDDEN_DRIFT_PATTERNS: tuple[tuple[str, re.Pattern[str], frozenset[str]], ..
     (
         "bare_pr_or_cmd_json_output",
         re.compile(
-            r"renderOutput\s*\([^,]+,\s*\{\s*(?:status|pr|created|merged|closed|ready|draft|rehearsed|active|enabled|patterns|healthy)\s*:"
+            r"(?:renderOutput|(?:ctx\.)?setOutput)\s*\([^,]+,\s*\{"
         ),
         frozenset(),
     ),
@@ -62,6 +62,16 @@ _FORBIDDEN_DRIFT_PATTERNS: tuple[tuple[str, re.Pattern[str], frozenset[str]], ..
     (
         "key_trust_logged_as_key_list",
         re.compile(r"ord key (?:un)?trust[^\n]{0,120}cliEnvelope\(\s*['\"]key list['\"]"),
+        frozenset(),
+    ),
+    (
+        "fabricated_proof_verify_contract",
+        re.compile(r"pqvcs/proof-verify/v1"),
+        frozenset(),
+    ),
+    (
+        "fabricated_max_envelope_bytes",
+        re.compile(r"\bmax_envelope_bytes\b"),
         frozenset(),
     ),
 )
@@ -118,9 +128,67 @@ if (ps) {
   assert(!('diagnosticOnly' in ps.data) && !('evidenceStatuses' in ps.data), 'proof show must not emit camelCase fields');
 }
 
+const EVIDENCE_KEYS = ['repository', 'proposal', 'policy', 'warrant', 'authorization', 'integration', 'durability', 'publication'];
+const BUDGET_KEYS = ['max_bytes', 'max_framed_items', 'max_paths', 'max_objects', 'max_path_bytes', 'max_path_segment_bytes', 'max_nesting', 'max_proof_path_nodes', 'max_proof_work'];
+const DOCTOR_COUNT_KEYS = ['dead_agent_run', 'unsaved_files', 'unpublished_revision', 'interrupted_checkout', 'interrupted_git_export', 'parked_git_commit', 'stale_lock_or_root', 'stale_git_tracking'];
+const FORBIDDEN_DOCTOR_KEYS = ['strict', 'fix', 'dry_run', 'repaired_count', 'orphan_count'];
+
+function assertEvidenceMap(ev, label, expectedStatus) {
+  assert(ev && typeof ev === 'object', `${label}: evidence must be an object`);
+  for (const k of EVIDENCE_KEYS) {
+    assert(ev && ev[k] && typeof ev[k] === 'object' && typeof ev[k].status === 'string', `${label}: evidence.${k} must be { status } object`);
+    if (expectedStatus) {
+      assert(ev[k].status === expectedStatus, `${label}: evidence.${k}.status must be ${expectedStatus}, got ${ev[k].status}`);
+    }
+  }
+}
+
+function assertResourceBudget(budget, label) {
+  assert(budget && typeof budget === 'object', `${label}: resource_budget must be an object`);
+  for (const k of BUDGET_KEYS) {
+    assert(typeof budget[k] === 'number', `${label}: resource_budget.${k} must be a number`);
+  }
+  assert(!('max_envelope_bytes' in budget) && !('network_calls' in budget), `${label}: resource_budget must not contain fabricated keys`);
+}
+
+function assertProofInput(inp, label) {
+  assert(inp && typeof inp === 'object', `${label}: input must be an object`);
+  assert(typeof inp.format === 'string' && inp.format.startsWith('pqvcs/change-proof/'), `${label}: input.format mismatch (${inp.format})`);
+  assert(inp.canonical === true, `${label}: input.canonical must be true`);
+  assert(typeof inp.digest_basis === 'string' && inp.digest_basis.startsWith('pqvcs/change-proof/'), `${label}: input.digest_basis mismatch (${inp.digest_basis})`);
+  assert(!('version' in inp) && !('profile' in inp), `${label}: input must not contain fabricated version/profile keys`);
+}
+
 const pv = parseEnv(env.buildProofVerify({ accepted: true }), 'proof verify');
 if (pv) {
-  assert(pv.data.contract === 'pqvcs/proof-verify/v1' && pv.data.accepted === true && pv.data.status === 'accepted', 'proof verify missing canonical fields');
+  assert(pv.data.contract === 'pqvcs/read-only-verifier-contract/v1', `proof verify contract mismatch (${pv.data.contract})`);
+  assert(pv.data.accepted === true && pv.data.status === 'accepted' && pv.data.code === 'OK', 'proof verify accepted status/code mismatch');
+  assert(typeof pv.data.proof_digest === 'string' && typeof pv.data.capsule_digest === 'string', 'proof verify missing proof_digest/capsule_digest');
+  assertEvidenceMap(pv.data.evidence, 'proof verify accepted', 'verified');
+  assert(pv.data.verifier_status && pv.data.verifier_status.integrity === 'verified' && pv.data.verifier_status.authorization === 'verified' && typeof pv.data.verifier_status.witness_quorum === 'string', 'proof verify missing verifier_status');
+  assert(Array.isArray(pv.data.missing_dependencies), 'proof verify missing_dependencies must be array');
+  assertResourceBudget(pv.data.resource_budget, 'proof verify accepted');
+  assert('evaluation_time' in pv.data, 'proof verify missing evaluation_time');
+  assertProofInput(pv.data.input, 'proof verify accepted');
+}
+
+const pvr = parseEnv(env.buildProofVerify({ accepted: false }), 'proof verify', false);
+if (pvr) {
+  assert(pvr.error.kind === 'proof_refused', `proof verify refusal error.kind must be proof_refused, got ${pvr.error.kind}`);
+  assert(typeof pvr.error.message === 'string' && pvr.error.message.length > 0, 'proof verify refusal missing error.message');
+  assert(pvr.error.contract === 'pqvcs/read-only-verifier-contract/v1', `proof verify refusal contract mismatch (${pvr.error.contract})`);
+  assert(pvr.error.accepted === false && pvr.error.status === 'refused', 'proof verify refusal accepted/status mismatch');
+  assert(/^ERR_(?:PCC|ACW)_[A-Z0-9_]+$/.test(pvr.error.code), `proof verify refusal code must be canonical ERR_PCC_* or ERR_ACW_*, got ${pvr.error.code}`);
+  assert(typeof pvr.error.field === 'string' && pvr.error.field.length > 0, 'proof verify refusal missing field');
+  assert('path' in pvr.error, 'proof verify refusal missing path');
+  assert(typeof pvr.error.next_action === 'string' && pvr.error.next_action.length > 0, 'proof verify refusal missing next_action');
+  assertEvidenceMap(pvr.error.evidence, 'proof verify refused');
+  assert(Array.isArray(pvr.error.missing_dependencies), 'proof verify refusal missing_dependencies must be array');
+  assertResourceBudget(pvr.error.resource_budget, 'proof verify refused');
+  assert('evaluation_time' in pvr.error, 'proof verify refusal missing evaluation_time');
+  assertProofInput(pvr.error.input, 'proof verify refused');
+  assert('offset' in pvr.error, 'proof verify refusal missing offset');
+  assert('cause' in pvr.error, 'proof verify refusal missing cause');
 }
 
 const pc = parseEnv(env.buildProofCreate({ proof_path: '.ord/proofs/p.ocp' }), 'proof create');
@@ -142,7 +210,45 @@ if (rpl) {
 }
 
 const doc = parseEnv(env.buildDoctor({ healthy: true, checks: [] }), 'doctor');
-if (doc) assert(doc.data.schema === 'ordinality.doctor.v1', 'doctor schema mismatch');
+if (doc) {
+  assert(doc.data.schema === 'ordinality.doctor.v1', 'doctor schema mismatch');
+  assert(typeof doc.data.healthy === 'boolean', 'doctor missing healthy');
+  assert(typeof doc.data.in_repository === 'boolean', 'doctor missing in_repository');
+  assert(typeof doc.data.blocking_gc === 'boolean', 'doctor missing blocking_gc');
+  assert(Array.isArray(doc.data.orphans), 'doctor missing orphans array');
+  assert(Array.isArray(doc.data.checks), 'doctor missing checks array');
+  assert('git_version' in doc.data, 'doctor missing git_version');
+  for (const badKey of FORBIDDEN_DOCTOR_KEYS) {
+    assert(!(badKey in doc.data), `doctor must not emit fabricated key ${badKey}`);
+  }
+}
+
+const docFull = parseEnv(
+  env.buildDoctor({
+    healthy: true,
+    in_repository: true,
+    blocking_gc: false,
+    root: '/repo',
+    colocated: true,
+    counts: {},
+    orphans: [],
+    checks: [],
+    git_version: 'git version 2.45.0',
+    repair: { dry_run: true, cancelled: false, planned: [], repaired: [], skipped: [] }
+  }),
+  'doctor'
+);
+if (docFull) {
+  assert(docFull.data.root === '/repo' && docFull.data.colocated === true, 'doctor full missing root/colocated');
+  assert(docFull.data.counts && typeof docFull.data.counts === 'object', 'doctor full missing counts');
+  for (const ck of DOCTOR_COUNT_KEYS) {
+    assert(typeof docFull.data.counts[ck] === 'number', `doctor full missing counts.${ck}`);
+  }
+  assert(docFull.data.repair && typeof docFull.data.repair.dry_run === 'boolean' && typeof docFull.data.repair.cancelled === 'boolean' && Array.isArray(docFull.data.repair.planned) && Array.isArray(docFull.data.repair.repaired) && Array.isArray(docFull.data.repair.skipped), 'doctor full missing repair fields');
+  for (const badKey of FORBIDDEN_DOCTOR_KEYS) {
+    assert(!(badKey in docFull.data), `doctor full must not emit fabricated key ${badKey}`);
+  }
+}
 
 const ver = parseEnv(env.buildVerify({ operations: 4, signers: [] }), 'verify');
 if (ver) assert(ver.data.operations === 4 && Array.isArray(ver.data.signers), 'verify missing operations/signers');

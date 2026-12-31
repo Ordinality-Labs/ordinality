@@ -144,6 +144,8 @@
   function parseUndoArgs(args) {
     var list = Array.isArray(args) ? args : [];
     var dryRun = false;
+    var yes = false;
+    var json = false;
     var explicitTarget = false;
     var targetKind = null;
     var targetToken = null;
@@ -154,6 +156,16 @@
 
       if (arg === '--dry-run' || arg === '-n') {
         dryRun = true;
+        continue;
+      }
+
+      if (arg === '--yes' || arg === '-y') {
+        yes = true;
+        continue;
+      }
+
+      if (arg === '--json') {
+        json = true;
         continue;
       }
 
@@ -231,6 +243,8 @@
     return {
       ok: true,
       dryRun: dryRun,
+      yes: yes,
+      json: json,
       explicitTarget: explicitTarget,
       targetKind: targetKind,
       targetToken: targetToken
@@ -251,14 +265,18 @@
     var ctx = cliAdapter && typeof cliAdapter.getHelpContext === 'function' ? cliAdapter.getHelpContext() : {};
     var proofPath = ctx.proofPath || '.ord/proofs/pcc_8f2a9c41.ocp';
     var repoName = ctx.repoName || 'my-team/app-repo';
+    var sampleProofCmd =
+      global.OrdCliBuilders && typeof global.OrdCliBuilders.buildProofVerifyCommand === 'function'
+        ? global.OrdCliBuilders.buildProofVerifyCommand({ bundle: ctx.proofBundle || null, path: proofPath })
+        : 'ord proof verify --trust-anchors .ord/signers ' + proofPath;
     return [
       'Supported ord commands:',
       '  ord status | ord status --json',
       '  ord diff',
       '  ord save | ord save -p | ord split -p | ord squash -p | ord absorb --dry-run',
-      '  ord undo --dry-run --run 8f2a | ord undo --op op_91f4c2',
+      '  ord undo --dry-run --run 8f2a | ord undo --run 8f2a --yes | ord undo --op op_91f4c2',
       '  ord log [--author all|human|agent|bridge]',
-      '  ord proof verify ' + proofPath + ' --trust-anchors .ord/signers',
+      '  ' + sampleProofCmd,
       '  ord stash list | ord shelve show wip-hunks | ord git sparse list | ord bisect status | ord workspace list',
       '  ord pr list | ord pr view 1786',
       '  ord clone https://github.com/' + repoName + '.git | ord pull --dry-run',
@@ -456,6 +474,16 @@
       if (targetIdx === -1) {
         var notFoundMsg = 'error: no revision or action log operation matched undo target "' + undoParsed.targetToken + '".';
         return { output: notFoundMsg, exitCode: 1, announcement: notFoundMsg, isError: true };
+      }
+    }
+    if (undoParsed && undoParsed.targetKind === 'run' && global.OrdCliBuilders) {
+      var undoCheck = global.OrdCliBuilders.evaluateUndoRunInvocation(cleaned);
+      if (!undoCheck.ok) {
+        var needsYesMsg = 'REFUSED (exit 1): ' + undoCheck.code + ' — ' + undoCheck.message;
+        return { output: needsYesMsg, exitCode: 1, announcement: needsYesMsg, isError: true };
+      }
+      if (undoCheck.requiresConfirmation) {
+        return { output: undoCheck.message, exitCode: 0, announcement: undoCheck.message, isError: false };
       }
     }
     var targetRev = ws.revisions[targetIdx];

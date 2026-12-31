@@ -797,73 +797,72 @@
       return payload;
     }
 
-    function dispatchWorkingCopyHunk(payload) {
+    function dispatchWorkspaceMutation(payload) {
       if (!appState || !appState.data) return null;
-      var opts = payload || {};
-      var isRestore = opts.action === 'restore';
-      var filePath = opts.filePath || 'src/auth/token.rs';
-      var hunkHeader = opts.hunkHeader || '@@ hunk @@';
-      var sourceView = opts.sourceView || 'working-copy';
-
+      var opts = payload || {}, sourceView = opts.sourceView || appState.activeView || 'working-copy';
+      var opType = opts.opType || 'workspace_mutation', cleanRev = '';
+      if (opts.revId) { cleanRev = String(opts.revId).replace(/^#/, ''); }
+      else if (opts.bumpRev) { var curMatch = String(appState.activeRevId || '').match(/(\d+)/); cleanRev = String(curMatch ? parseInt(curMatch[1], 10) + 1 : 4092); }
+      var revWithHash = cleanRev ? '#' + cleanRev : '';
+      var resolveText = function (val, fallback) { return typeof val === 'function' ? val(revWithHash, cleanRev) : (val !== undefined && val !== null ? String(val) : fallback); };
+      var title = resolveText(opts.title, 'Workspace Mutation'), summary = resolveText(opts.summary, title);
+      var summaryHtml = resolveText(opts.summaryHtml, '<span class="actor-human">' + escapeHtml(opts.sourceLabel || 'Workspace') + '</span> ' + escapeHtml(summary));
+      var opDescription = resolveText(opts.opDescription, summary);
+      var paths = Array.isArray(opts.paths) && opts.paths.length > 0 ? opts.paths : ['src/auth/token.rs'];
       var actionEntry = null;
       if (typeof hooks.recordActionLogEntry === 'function') {
-        var title = isRestore ? 'Hunk Restored' : 'Hunk Reverted';
-        var verb = isRestore ? 'restored hunk in' : 'reverted hunk in';
-        actionEntry = hooks.recordActionLogEntry({
-          title: title,
-          actor: 'human',
-          node: defaultHumanNode(),
-          paths: [filePath],
-          summary: (isRestore ? 'Restored hunk ' : 'Reverted hunk ') + hunkHeader + ' in ' + filePath,
-          summaryHtml:
-            '<span class="actor-human">Working Copy</span> ' +
-            escapeHtml(verb) +
-            ' <span class="summary-mono">' +
-            escapeHtml(filePath) +
-            '</span>',
-          impacted: true,
-          skipRender: true
-        });
+        var actionPayload = { title: title, actor: opts.actor || 'human', node: opts.node || defaultHumanNode(), paths: paths, summary: summary, summaryHtml: summaryHtml, impacted: true, skipRender: true };
+        if (opts.stats) actionPayload.stats = opts.stats;
+        if (Array.isArray(opts.files) && opts.files.length > 0) actionPayload.files = opts.files;
+        if (cleanRev && !opts.skipSyncRev) {
+          var existingAction = (appState.data.actionLog || []).some(function (entry) { return String(entry.id || '').replace(/^#/, '') === cleanRev; });
+          if (!existingAction) {
+            actionPayload.id = cleanRev;
+            var parsedRevNum = parseInt(cleanRev, 10);
+            if (!isNaN(parsedRevNum) && (!appState.nextActionLogId || appState.nextActionLogId <= parsedRevNum)) appState.nextActionLogId = parsedRevNum + 1;
+          }
+        }
+        actionEntry = hooks.recordActionLogEntry(actionPayload);
         if (actionEntry) impactedActionIds[actionEntry.id] = true;
       }
-
       var opRecord = null;
       if (appState.data.opDiffEvolog && Array.isArray(appState.data.opDiffEvolog.operations)) {
-        var opId = 'op_' + (actionEntry ? actionEntry.id : Date.now().toString(16).slice(-4)) + (isRestore ? 'rs' : 'rv');
-        opRecord = {
-          op_id: opId,
-          op_type: isRestore ? 'restore_hunk' : 'revert_hunk',
-          timestamp: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
-          signer: activeDeviceLabel(),
-          working_copy: actionEntry ? actionEntry.changeId : 'ord-change-wc',
-          description: (isRestore ? 'restore hunk ' : 'revert hunk ') + hunkHeader + ' in ' + filePath,
-          impacted: true
-        };
-        appState.data.opDiffEvolog.operations.unshift(opRecord);
+        var opsList = appState.data.opDiffEvolog.operations, suffix = opts.opIdSuffix || String(opType).replace(/[^a-z0-9]/gi, '').slice(0, 2) || 'mu';
+        var baseOpId = 'op_' + (actionEntry ? actionEntry.id : Date.now().toString(16).slice(-4)) + suffix;
+        var opId = opsList.some(function (o) { return o.op_id === baseOpId; }) ? baseOpId + opsList.length : baseOpId;
+        opRecord = { op_id: opId, op_type: opType, timestamp: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'), signer: activeDeviceLabel(), working_copy: actionEntry ? actionEntry.changeId : (cleanRev ? 'ord-change-' + cleanRev : 'ord-change-wc'), description: opDescription, impacted: true };
+        opsList.unshift(opRecord);
         impactedOpIds[opId] = true;
       }
-
-      if (sourceView !== 'action-log' && actionEntry) {
-        markViewImpact('action-log', 'info');
+      if (!opts.skipSyncRev) {
+        if (cleanRev && typeof hooks.syncSharedRevisionContext === 'function') hooks.syncSharedRevisionContext(cleanRev, { fromWorkingCopy: sourceView === 'working-copy' });
+        if (actionEntry) { appState.actionLogSelectedId = actionEntry.id; appState.selectedOpId = actionEntry.opId; appState.actionLogFileIndex = 0; }
+        if (typeof hooks.updateHeaderIndicators === 'function') hooks.updateHeaderIndicators(appState);
+        else if (global.OrdShellBus && typeof global.OrdShellBus.updateHeaderIndicators === 'function') global.OrdShellBus.updateHeaderIndicators(appState);
       }
-      if (sourceView !== 'op-diff-evolog' && opRecord) {
-        markViewImpact('op-diff-evolog', 'info');
-      }
-
+      if (sourceView !== 'action-log' && actionEntry) markViewImpact('action-log', opts.severity || 'info');
+      if (sourceView !== 'op-diff-evolog' && opRecord) markViewImpact('op-diff-evolog', opts.severity || 'info');
       scheduleRender(['action-log', 'op-diff-evolog']);
-
-      var eventPayload = {
-        action: isRestore ? 'restore' : 'revert',
-        filePath: filePath,
-        hunkHeader: hunkHeader,
-        hunkId: opts.hunkId || null,
-        revId: opts.revId || null,
-        actionEntry: actionEntry,
-        opRecord: opRecord,
-        sourceView: sourceView
-      };
-      emit('working-copy:hunk-mutated', eventPayload);
+      var eventPayload = { opType: opType, revId: revWithHash || null, cleanRev: cleanRev || null, title: title, summary: summary, paths: paths, actionEntry: actionEntry, opRecord: opRecord, sourceView: sourceView };
+      if (!opts.suppressEvent) emit('workspace:mutated', eventPayload);
       return eventPayload;
+    }
+
+    function dispatchWorkingCopyHunk(payload) {
+      if (!appState || !appState.data) return null;
+      var opts = payload || {}, isRestore = opts.action === 'restore';
+      var filePath = opts.filePath || 'src/auth/token.rs', hunkHeader = opts.hunkHeader || '@@ hunk @@', sourceView = opts.sourceView || 'working-copy';
+      var verb = isRestore ? 'restored hunk in' : 'reverted hunk in';
+      var res = dispatchWorkspaceMutation({
+        sourceView: sourceView, sourceLabel: 'Working Copy', revId: opts.revId || null, skipSyncRev: true, suppressEvent: true,
+        opType: isRestore ? 'restore_hunk' : 'revert_hunk', opIdSuffix: isRestore ? 'rs' : 'rv',
+        title: isRestore ? 'Hunk Restored' : 'Hunk Reverted', paths: [filePath],
+        summary: (isRestore ? 'Restored hunk ' : 'Reverted hunk ') + hunkHeader + ' in ' + filePath,
+        summaryHtml: '<span class="actor-human">Working Copy</span> ' + escapeHtml(verb) + ' <span class="summary-mono">' + escapeHtml(filePath) + '</span>',
+        opDescription: (isRestore ? 'restore hunk ' : 'revert hunk ') + hunkHeader + ' in ' + filePath
+      });
+      var eventPayload = { action: isRestore ? 'restore' : 'revert', filePath: filePath, hunkHeader: hunkHeader, hunkId: opts.hunkId || null, revId: opts.revId || null, actionEntry: res ? res.actionEntry : null, opRecord: res ? res.opRecord : null, sourceView: sourceView };
+      emit('working-copy:hunk-mutated', eventPayload); return eventPayload;
     }
 
     function init(nextState, nextHooks) {
@@ -901,6 +900,7 @@
       getHostedSyncStatus: getHostedSyncStatus,
       setHostedSyncEnabled: setHostedSyncEnabled,
       dispatchWorkingCopyHunk: dispatchWorkingCopyHunk,
+      dispatchWorkspaceMutation: dispatchWorkspaceMutation,
       markViewImpact: markViewImpact,
       clearViewImpact: clearViewImpact,
       syncNavImpactBadges: syncNavImpactBadges,

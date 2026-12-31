@@ -7,7 +7,7 @@ mod common;
 use std::fs;
 
 use ord_mcp::client::OrdClient;
-use ord_mcp::server::McpServer;
+use ord_mcp::server::{CapabilityPolicy, McpServer};
 use serde_json::{json, Value};
 
 use common::{init_repo_and_keys, ord_binary, parse_tool_payload, run_ord};
@@ -24,7 +24,7 @@ fn large_ord_diff_exceeding_stdout_budget_returns_structured_budget_exceeded_err
     fs::write(repo.join("large.txt"), &content).unwrap();
 
     let client = OrdClient::new(ord, repo.clone(), "10s".to_owned()).with_max_stdout_bytes(4096);
-    let server = McpServer::new(client);
+    let server = McpServer::new(client, CapabilityPolicy::default());
 
     struct SharedWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
     impl std::io::Write for SharedWriter {

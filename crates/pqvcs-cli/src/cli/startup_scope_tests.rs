@@ -69,6 +69,8 @@ fn config_list_and_get_reuse_cached_global_and_local_preferences_and_surface_err
         &ConfigCommand::List(ConfigListArgs {
             global: true,
             local: false,
+            when_path: None,
+            when_remote: None,
         }),
         &global_ctx,
     )
@@ -81,6 +83,8 @@ fn config_list_and_get_reuse_cached_global_and_local_preferences_and_surface_err
             key: "user.name".to_owned(),
             global: true,
             local: false,
+            when_path: None,
+            when_remote: None,
         }),
         &global_ctx,
     )
@@ -130,6 +134,8 @@ fn config_list_and_get_reuse_cached_global_and_local_preferences_and_surface_err
         &ConfigCommand::List(ConfigListArgs {
             global: false,
             local: true,
+            when_path: None,
+            when_remote: None,
         }),
         &local_ctx,
     )
@@ -142,6 +148,8 @@ fn config_list_and_get_reuse_cached_global_and_local_preferences_and_surface_err
             key: "diff.context".to_owned(),
             global: false,
             local: true,
+            when_path: None,
+            when_remote: None,
         }),
         &local_ctx,
     )

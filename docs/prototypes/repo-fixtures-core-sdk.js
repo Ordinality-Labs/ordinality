@@ -33,8 +33,8 @@
       warrantTag: 'Warrant #w-22',
       impactSummary: '2 files restored, #2202 preserved',
       dryRunMessage: 'Dry-run ready: 2 files restored (crates/sdk/src/signer.rs, crates/sdk/src/verify.rs), #2202 preserved.',
-      confirmMessage: 'Executed: ord undo --run 2203 (2 files restored, #2202 preserved)',
-      feedbackMessage: 'OK: Executed ord undo --run 2203 (2 files restored, #2202 preserved)',
+      confirmMessage: 'Executed: ' + (global.OrdCliBuilders ? global.OrdCliBuilders.buildUndoRunCommand({ runId: '2203', yes: true }) : 'ord undo --run 2203 --yes') + ' (2 files restored, #2202 preserved)',
+      feedbackMessage: 'OK: Executed ' + (global.OrdCliBuilders ? global.OrdCliBuilders.buildUndoRunCommand({ runId: '2203', yes: true }) : 'ord undo --run 2203 --yes') + ' (2 files restored, #2202 preserved)',
       files: [
         { op: 'revert', label: 'crates/sdk/src/signer.rs', keep: false },
         { op: 'revert', label: 'crates/sdk/src/verify.rs', keep: false },
@@ -60,7 +60,7 @@
           pccHash: 'sha384:2203c9e1...8a4f',
           sigStatus: 'Valid (Local Keyring)',
           verifiedAt: '2026-12-23T16:18:10Z',
-          cliCmd: 'ord proof verify .ord/proofs/2203.ocp --json',
+          cliCmd: global.OrdCliBuilders ? global.OrdCliBuilders.buildProofVerifyCommand({ path: '.ord/proofs/2203.ocp', warranted: true, json: true }) : 'ord proof verify --trust-anchors .ord/signers --evaluation-time 1766332330 .ord/proofs/2203.ocp --json',
           rootHash: '0x2203c9e14a7b8012d9e0',
           parent: '#2202 (SHA-384 Streamer)'
         },
@@ -114,7 +114,7 @@
           pccHash: 'sha384:2202a7f4...3c11',
           sigStatus: 'Valid (Local Keyring)',
           verifiedAt: '2026-12-23T16:00:42Z',
-          cliCmd: 'ord proof verify .ord/proofs/2202.ocp --json',
+          cliCmd: global.OrdCliBuilders ? global.OrdCliBuilders.buildProofVerifyCommand({ path: '.ord/proofs/2202.ocp', warranted: false, json: true }) : 'ord proof verify --trust-anchors .ord/signers .ord/proofs/2202.ocp --json',
           rootHash: '0x2202a7f491e0bc44d218',
           parent: '#2201 (SDK Init)'
         },
@@ -155,7 +155,7 @@
           pccHash: 'sha384:2201e3b8...6d20',
           sigStatus: 'Valid (Local Keyring)',
           verifiedAt: '2026-12-23T15:37:15Z',
-          cliCmd: 'ord proof verify .ord/proofs/2201.ocp --json',
+          cliCmd: global.OrdCliBuilders ? global.OrdCliBuilders.buildProofVerifyCommand({ path: '.ord/proofs/2201.ocp', warranted: false, json: true }) : 'ord proof verify --trust-anchors .ord/signers .ord/proofs/2201.ocp --json',
           rootHash: '0x2201e3b877a4d2c91b00',
           parent: 'Git HEAD (refs/heads/main)'
         },

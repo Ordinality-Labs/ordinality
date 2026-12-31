@@ -235,49 +235,101 @@
     return cliEnvelope('proof show', buildProofShowData(input), options);
   }
 
+  var PROOF_VERIFY_CONTRACT = 'pqvcs/read-only-verifier-contract/v1';
+  var EVIDENCE_CATEGORIES = ['repository', 'proposal', 'policy', 'warrant', 'authorization', 'integration', 'durability', 'publication'];
+  var PROOF_BUDGET_DEFAULTS = {
+    max_bytes: 268435456, max_framed_items: 65536, max_paths: 4096,
+    max_objects: 4096, max_path_bytes: 4096, max_path_segment_bytes: 255,
+    max_nesting: 32, max_proof_path_nodes: 64, max_proof_work: 65536
+  };
+
+  function buildProofResourceBudget(override) {
+    var b = override && typeof override === 'object' ? override : {};
+    var out = {};
+    Object.keys(PROOF_BUDGET_DEFAULTS).forEach(function (k) {
+      out[k] = typeof b[k] === 'number' ? b[k] : PROOF_BUDGET_DEFAULTS[k];
+    });
+    return out;
+  }
+
+  function buildProofInput(src) {
+    var inp = src.input && typeof src.input === 'object' ? src.input : {};
+    var isV2 = src.version === 'v2' || inp.format === 'pqvcs/change-proof/v2';
+    return {
+      format: typeof inp.format === 'string' ? inp.format : (isV2 ? 'pqvcs/change-proof/v2' : 'pqvcs/change-proof/v1'),
+      canonical: inp.canonical !== undefined ? Boolean(inp.canonical) : true,
+      digest_basis: typeof inp.digest_basis === 'string' ? inp.digest_basis : (isV2 ? 'pqvcs/change-proof/envelope-digest/v2' : 'pqvcs/change-proof/envelope-transport-digest/v1')
+    };
+  }
+
+  function refusalEvidenceStatuses(field) {
+    var f = String(field || '');
+    if (f.indexOf('header.') === 0 || f.indexOf('envelope.') === 0) return EVIDENCE_CATEGORIES.map(function () { return 'not_checked'; });
+    if (f.indexOf('capsule.') === 0 || f.indexOf('result.') === 0) return EVIDENCE_CATEGORIES.map(function () { return 'verified'; });
+    var idx = EVIDENCE_CATEGORIES.findIndex(function (cat) { return f.indexOf(cat + '.') === 0; });
+    return EVIDENCE_CATEGORIES.map(function (_cat, i) { return idx === -1 ? 'not_checked' : (i < idx ? 'verified' : (i === idx ? 'refused' : 'not_checked')); });
+  }
+
+  function buildProofEvidence(override, defaultStatuses) {
+    var evSrc = override && typeof override === 'object' ? override : {};
+    var out = {};
+    EVIDENCE_CATEGORIES.forEach(function (cat, i) {
+      var val = evSrc[cat];
+      var status = (val && typeof val === 'object' && typeof val.status === 'string') ? val.status : (typeof val === 'string' ? val : defaultStatuses[i]);
+      out[cat] = { status: status };
+    });
+    return out;
+  }
+
   function buildProofVerifyData(input) {
     var src = input || {};
     var accepted = src.accepted !== undefined ? Boolean(src.accepted) : true;
-    var status = src.status || (accepted ? 'accepted' : 'refused');
-    var code = src.code || (accepted ? 'OK' : 'REFUSED');
-    var evState = accepted ? 'verified' : 'refused';
+    var budget = buildProofResourceBudget(src.resource_budget);
+    var inputMeta = buildProofInput(src);
+    var evalTime = src.evaluation_time !== undefined ? src.evaluation_time : null;
+    var missingDeps = Array.isArray(src.missing_dependencies) ? src.missing_dependencies : [];
+    if (!accepted) {
+      var code = typeof src.code === 'string' && /^ERR_(?:PCC|ACW)_[A-Z0-9_]+$/.test(src.code) ? src.code : 'ERR_PCC_ACTION_SIGNATURE_INVALID';
+      var field = typeof src.field === 'string' && src.field.length > 0 ? src.field : 'authorization.signature';
+      var refusal = {
+        contract: PROOF_VERIFY_CONTRACT, accepted: false, status: 'refused',
+        code: code, field: field, path: src.path !== undefined ? src.path : null
+      };
+      if (code === 'ERR_ACW_SCOPE') {
+        refusal.rule = 'canonical-path-coverage';
+        refusal.expected_scope = Array.isArray(src.expected_scope) ? src.expected_scope.slice().sort() : [];
+      }
+      refusal.next_action = typeof src.next_action === 'string' && src.next_action.length > 0 ? src.next_action : 'resign-action';
+      if (typeof src.next_action_detail === 'string' && src.next_action_detail.length > 0) refusal.next_action_detail = src.next_action_detail;
+      refusal.evidence = buildProofEvidence(src.evidence, refusalEvidenceStatuses(field));
+      refusal.missing_dependencies = missingDeps;
+      refusal.resource_budget = budget;
+      refusal.evaluation_time = evalTime;
+      refusal.input = inputMeta;
+      refusal.offset = typeof src.offset === 'number' ? src.offset : null;
+      refusal.cause = src.cause !== undefined ? src.cause : null;
+      return refusal;
+    }
     return {
-      contract: src.contract || 'pqvcs/proof-verify/v1',
-      accepted: accepted,
-      status: status,
-      code: code,
+      contract: PROOF_VERIFY_CONTRACT, accepted: true, status: 'accepted', code: src.code || 'OK',
       proof_digest: src.proof_digest || 'sha384:4c8b19f2e10a77d4910e22b38c1a5f90',
       capsule_digest: src.capsule_digest || 'sha384:7a91c4e0b82d33e2801f55a91d2c7e04',
-      evidence: src.evidence || {
-        repository: evState,
-        proposal: evState,
-        policy: evState,
-        warrant: evState,
-        authorization: evState,
-        integration: evState,
-        durability: evState,
-        publication: evState
-      },
-      verifier_status: src.verifier_status || {
-        integrity: accepted ? 'verified' : 'refused',
-        authorization: accepted ? 'verified' : 'refused',
-        witness_quorum: src.witness_quorum || 'not_required'
-      },
-      missing_dependencies: Array.isArray(src.missing_dependencies) ? src.missing_dependencies : [],
-      resource_budget: src.resource_budget || {
-        max_envelope_bytes: 1048576,
-        network_calls: 0
-      },
-      evaluation_time: src.evaluation_time !== undefined ? src.evaluation_time : null,
-      input: src.input || {
-        version: 'v1',
-        profile: src.profile || 'ML-DSA-87 + ECDSA P-384'
-      }
+      evidence: buildProofEvidence(src.evidence, EVIDENCE_CATEGORIES.map(function () { return 'verified'; })),
+      verifier_status: src.verifier_status || { integrity: 'verified', authorization: 'verified', witness_quorum: src.witness_quorum || 'not_required' },
+      missing_dependencies: missingDeps, resource_budget: budget, evaluation_time: evalTime, input: inputMeta
     };
   }
 
   function buildProofVerify(input, options) {
-    return cliEnvelope('proof verify', buildProofVerifyData(input), options);
+    var src = input || {};
+    var data = buildProofVerifyData(src);
+    if (!data.accepted) {
+      var message = src.message || ('proof refused: ' + data.code + ' at ' + data.field +
+        (typeof data.path === 'string' && data.path.length > 0 ? ' (path: ' + data.path + ')' : '') +
+        (typeof data.next_action_detail === 'string' && data.next_action_detail.length > 0 ? ' (' + data.next_action_detail + ')' : ''));
+      return serialize({ schema: SCHEMA, command: 'proof verify', ok: false, error: Object.assign({ kind: 'proof_refused', message: message }, data) }, options);
+    }
+    return cliEnvelope('proof verify', data, options);
   }
 
   function buildProofCreateData(input) {
@@ -390,18 +442,37 @@
     return cliEnvelope('pr ' + sub, data || {}, options);
   }
 
+  function buildDoctorCounts(counts) {
+    var c = counts && typeof counts === 'object' ? counts : {};
+    return {
+      dead_agent_run: Number(c.dead_agent_run) || 0, unsaved_files: Number(c.unsaved_files) || 0,
+      unpublished_revision: Number(c.unpublished_revision) || 0, interrupted_checkout: Number(c.interrupted_checkout) || 0,
+      interrupted_git_export: Number(c.interrupted_git_export) || 0, parked_git_commit: Number(c.parked_git_commit) || 0,
+      stale_lock_or_root: Number(c.stale_lock_or_root) || 0, stale_git_tracking: Number(c.stale_git_tracking) || 0
+    };
+  }
+
   function buildDoctorData(input) {
     var src = input || {};
-    return {
-      schema: 'ordinality.doctor.v1',
-      strict: Boolean(src.strict),
-      fix: Boolean(src.fix),
-      dry_run: Boolean(src.dry_run),
-      healthy: Boolean(src.healthy),
-      repaired_count: Number(src.repaired_count) || 0,
-      checks: Array.isArray(src.checks) ? src.checks : [],
-      orphan_count: Number(src.orphan_count) || 0
-    };
+    var inRepo = src.in_repository !== undefined ? Boolean(src.in_repository) : true;
+    var orphans = Array.isArray(src.orphans) ? src.orphans : [];
+    var blockingGc = src.blocking_gc !== undefined ? Boolean(src.blocking_gc) : orphans.some(function (item) { return Boolean(item && item.blocks_gc); });
+    var out = { schema: 'ordinality.doctor.v1', healthy: Boolean(src.healthy), in_repository: inRepo, blocking_gc: blockingGc };
+    if (inRepo && src.root !== undefined && src.root !== null) out.root = String(src.root);
+    if (inRepo && src.colocated !== undefined) out.colocated = Boolean(src.colocated);
+    if (inRepo && src.counts && typeof src.counts === 'object') out.counts = buildDoctorCounts(src.counts);
+    out.orphans = orphans;
+    out.checks = Array.isArray(src.checks) ? src.checks : [];
+    out.git_version = src.git_version !== undefined ? src.git_version : null;
+    if (src.repair && typeof src.repair === 'object') {
+      out.repair = {
+        dry_run: Boolean(src.repair.dry_run), cancelled: Boolean(src.repair.cancelled),
+        planned: Array.isArray(src.repair.planned) ? src.repair.planned : [],
+        repaired: Array.isArray(src.repair.repaired) ? src.repair.repaired : [],
+        skipped: Array.isArray(src.repair.skipped) ? src.repair.skipped : []
+      };
+    }
+    return out;
   }
 
   function buildDoctor(input, options) {

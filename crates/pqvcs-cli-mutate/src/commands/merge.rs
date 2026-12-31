@@ -507,6 +507,7 @@ fn prepare_merge_prompt(
     let hash_alg = repo.config().hash;
     let mut cache = TreeCache::new(store);
     cache.load_local_stats(repo);
+    cache.load_commit_graph(repo);
 
     let (parents, single_arg_mode) = resolve_merge_parents(store, active_wc, &wc_change, resolved)?;
 
@@ -632,6 +633,7 @@ fn compute_merge(
     let now = SystemClock.now();
     let mut cache = TreeCache::new(store);
     cache.load_local_stats(repo);
+    cache.load_commit_graph(repo);
 
     // Determine the parent list to merge.
     let (parents, single_arg_mode) = resolve_merge_parents(store, active_wc, &wc_change, resolved)?;

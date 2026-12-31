@@ -510,3 +510,231 @@ fn workspace_lifecycle_and_sparse_isolation_in_colocated_repo() {
 
     ok_ord_in_process(&ord, &["verify"]);
 }
+
+#[test]
+fn workspace_resolve_found_stale_missing_and_unknown_json() {
+    let ord = OrdHarness::shared("ws-resolve-json");
+    ok_ord_in_process(&ord, &["init", "--no-git"]);
+
+    fs::write(ord.work().join("file.txt"), b"v1\n").unwrap();
+    ok_ord_in_process(&ord, &["save", "-m", "v1"]);
+
+    let ws_a = ord.work().parent().unwrap().join("ws-resolve-a");
+    ok_ord_in_process(
+        &ord,
+        &[
+            "workspace",
+            "add",
+            ws_a.to_str().unwrap(),
+            "--name",
+            "alpha",
+        ],
+    );
+
+    // 1. Default workspace resolves cleanly.
+    let def_json = stdout(&ok_ord_in_process(
+        &ord,
+        &["workspace", "resolve", "default", "--json"],
+    ));
+    assert!(
+        def_json.contains("\"command\":\"workspace resolve\"")
+            && def_json.contains("\"name\":\"default\"")
+            && def_json.contains("\"found\":true")
+            && def_json.contains("\"available\":true")
+            && def_json.contains("\"stale\":false"),
+        "{def_json}"
+    );
+
+    // 2. Secondary workspace resolves cleanly.
+    let alpha_json = stdout(&ok_ord_in_process(
+        &ord,
+        &["workspace", "resolve", "alpha", "--json"],
+    ));
+    assert!(
+        alpha_json.contains("\"name\":\"alpha\"")
+            && alpha_json.contains("\"found\":true")
+            && alpha_json.contains("\"available\":true")
+            && alpha_json.contains("\"stale\":false")
+            && alpha_json.contains("\"unavailable_reason\":null")
+            && alpha_json.contains("\"registered_workspaces\":[]"),
+        "{alpha_json}"
+    );
+
+    // 3. Unknown workspace returns found:false with sorted registered_workspaces.
+    let unknown_json = stdout(&ok_ord_in_process(
+        &ord,
+        &["workspace", "resolve", "does-not-exist", "--json"],
+    ));
+    assert!(
+        unknown_json.contains("\"name\":\"does-not-exist\"")
+            && unknown_json.contains("\"found\":false")
+            && unknown_json.contains("\"path\":null")
+            && unknown_json.contains("\"available\":false")
+            && unknown_json.contains("\"registered_workspaces\":[\"default\",\"alpha\"]"),
+        "{unknown_json}"
+    );
+
+    // 4. Stale secondary workspace reports stale:true and available:false in O(1).
+    ok_ord_in_process(
+        &ord,
+        &["describe", "-r", "alpha@", "-m", "rewritten from primary"],
+    );
+    let stale_json = stdout(&ok_ord_in_process(
+        &ord,
+        &["workspace", "resolve", "alpha", "--json"],
+    ));
+    assert!(
+        stale_json.contains("\"name\":\"alpha\"")
+            && stale_json.contains("\"found\":true")
+            && stale_json.contains("\"available\":false")
+            && stale_json.contains("\"stale\":true")
+            && stale_json.contains("update-stale"),
+        "{stale_json}"
+    );
+
+    // 5. Missing workspace directory reports found:true, available:false, stale:false.
+    fs::remove_dir_all(&ws_a).unwrap();
+    let missing_json = stdout(&ok_ord_in_process(
+        &ord,
+        &["workspace", "resolve", "alpha", "--json"],
+    ));
+    assert!(
+        missing_json.contains("\"name\":\"alpha\"")
+            && missing_json.contains("\"found\":true")
+            && missing_json.contains("\"available\":false")
+            && missing_json.contains("\"stale\":false")
+            && missing_json.contains("does not exist"),
+        "{missing_json}"
+    );
+}
+
+#[test]
+fn workspace_resolve_text_mode_returns_cli_errors_and_keeps_stdout_clean() {
+    let ord = OrdHarness::shared("ws-resolve-text");
+    ok_ord_in_process(&ord, &["init", "--no-git"]);
+
+    fs::write(ord.work().join("file.txt"), b"v1\n").unwrap();
+    ok_ord_in_process(&ord, &["save", "-m", "v1"]);
+
+    let ws_a = ord.work().parent().unwrap().join("ws-resolve-text-a");
+    ok_ord_in_process(
+        &ord,
+        &[
+            "workspace",
+            "add",
+            ws_a.to_str().unwrap(),
+            "--name",
+            "alpha",
+        ],
+    );
+
+    // 1. Available workspaces print only the bare path to stdout and exit 0.
+    let def_out = ok_ord_in_process(&ord, &["workspace", "resolve", "default"]);
+    assert!(
+        stderr(&def_out).is_empty(),
+        "unexpected stderr: {}",
+        stderr(&def_out)
+    );
+    let def_stdout = stdout(&def_out);
+    assert!(def_stdout.ends_with('\n'), "{def_stdout:?}");
+    assert_eq!(
+        canonical_root(Path::new(def_stdout.trim_end_matches(['\r', '\n']))),
+        canonical_root(&ord.work())
+    );
+
+    let alpha_out = ok_ord_in_process(&ord, &["workspace", "resolve", "alpha"]);
+    assert!(
+        stderr(&alpha_out).is_empty(),
+        "unexpected stderr: {}",
+        stderr(&alpha_out)
+    );
+    let alpha_stdout = stdout(&alpha_out);
+    assert!(alpha_stdout.ends_with('\n'), "{alpha_stdout:?}");
+    assert_eq!(
+        canonical_root(Path::new(alpha_stdout.trim_end_matches(['\r', '\n']))),
+        canonical_root(&ws_a)
+    );
+
+    // 2. Missing workspace exits non-zero with empty stdout and stderr diagnostic.
+    let missing_out = run_ord_in_process(&ord, &["workspace", "resolve", "does-not-exist"]);
+    assert_eq!(missing_out.status.code(), Some(1));
+    assert!(
+        stdout(&missing_out).is_empty(),
+        "expected empty stdout, got: {}",
+        stdout(&missing_out)
+    );
+    let missing_err = stderr(&missing_out);
+    assert!(
+        missing_err.contains("workspace 'does-not-exist' not found")
+            && missing_err.contains("ord workspace list"),
+        "{missing_err}"
+    );
+
+    // 3. Stale secondary workspace exits non-zero with StaleWorkspace diagnostic on stderr.
+    ok_ord_in_process(
+        &ord,
+        &["describe", "-r", "alpha@", "-m", "rewritten from primary"],
+    );
+    let stale_out = run_ord_in_process(&ord, &["workspace", "resolve", "alpha"]);
+    assert_eq!(stale_out.status.code(), Some(1));
+    assert!(
+        stdout(&stale_out).is_empty(),
+        "expected empty stdout, got: {}",
+        stdout(&stale_out)
+    );
+    let stale_err = stderr(&stale_out);
+    assert!(
+        stale_err.contains("workspace 'alpha' working copy is stale")
+            && stale_err.contains("ord workspace update-stale"),
+        "{stale_err}"
+    );
+
+    // 4. Missing workspace directory exits non-zero with empty stdout and reason on stderr.
+    fs::remove_dir_all(&ws_a).unwrap();
+    let missing_dir_out = run_ord_in_process(&ord, &["workspace", "resolve", "alpha"]);
+    assert_eq!(missing_dir_out.status.code(), Some(1));
+    assert!(
+        stdout(&missing_dir_out).is_empty(),
+        "expected empty stdout, got: {}",
+        stdout(&missing_dir_out)
+    );
+    let missing_dir_err = stderr(&missing_dir_out);
+    assert!(
+        missing_dir_err.contains("workspace 'alpha' is unavailable:")
+            && missing_dir_err.contains("does not exist"),
+        "{missing_dir_err}"
+    );
+
+    // 5. Unregistered workspace root exits non-zero with empty stdout and reason on stderr.
+    pqvcs_cli_core::workspace_registry::remove_workspace_root(&ord.work().join(".ord"), "alpha")
+        .unwrap();
+    let unreg_out = run_ord_in_process(&ord, &["workspace", "resolve", "alpha"]);
+    assert_eq!(unreg_out.status.code(), Some(1));
+    assert!(
+        stdout(&unreg_out).is_empty(),
+        "expected empty stdout, got: {}",
+        stdout(&unreg_out)
+    );
+    let unreg_err = stderr(&unreg_out);
+    assert!(
+        unreg_err.contains("workspace 'alpha' is unavailable:")
+            && unreg_err.contains("not registered"),
+        "{unreg_err}"
+    );
+
+    // 6. JSON mode still exits 0 with structured envelope on stdout and empty stderr.
+    let unreg_json_out = ok_ord_in_process(&ord, &["workspace", "resolve", "alpha", "--json"]);
+    assert!(
+        stderr(&unreg_json_out).is_empty(),
+        "unexpected stderr: {}",
+        stderr(&unreg_json_out)
+    );
+    let unreg_json = stdout(&unreg_json_out);
+    assert!(
+        unreg_json.contains("\"command\":\"workspace resolve\"")
+            && unreg_json.contains("\"found\":true")
+            && unreg_json.contains("\"available\":false")
+            && unreg_json.contains("not registered"),
+        "{unreg_json}"
+    );
+}

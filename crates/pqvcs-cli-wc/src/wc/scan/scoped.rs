@@ -15,6 +15,7 @@ use pqvcs_cli_core::wc::GitWcRules;
 use pqvcs_kernel::chunk::ChunkerParams;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
@@ -36,20 +37,27 @@ use super::Scan;
 pub(super) fn scan_revision_read_only_scoped(
     repo: &Repo,
     idx: &OpIndex,
+    explicit_view: Option<(&ObjectId, &View)>,
     include: &[Vec<u8>],
     path_scope: &[Vec<u8>],
     scan_store: &dyn ObjectStore,
     git_rules: GitWcRules,
 ) -> Result<RevisionScan, CliError> {
     let started = SystemClock.now();
-    let view_id = idx
-        .current_view()
-        .cloned()
-        .ok_or(KernelError::InvalidParams(
-            "snapshot needs the init operation first",
-        ))?;
-    let view = View::decode(&scan_store.get(&view_id)?).map_err(KernelError::from)?;
-    let ws_rev = repo.checked_workspace_working_copy(&view)?.clone();
+    let view = match explicit_view {
+        Some((_, view)) => view.clone(),
+        None => {
+            let view_id = idx
+                .current_view()
+                .cloned()
+                .ok_or(KernelError::InvalidParams(
+                    "snapshot needs the init operation first",
+                ))?;
+            View::decode(&scan_store.get(&view_id)?).map_err(KernelError::from)?
+        }
+    };
+    let (ws_rev, local_wc_rev) =
+        super::helpers::checked_workspace_working_copy_with_wc_rev(repo, &view)?;
     let old_rev = Change::decode(&scan_store.get(&ws_rev)?).map_err(KernelError::from)?;
     let base_tree_id = &old_rev.tree;
 
@@ -209,5 +217,6 @@ pub(super) fn scan_revision_read_only_scoped(
         report,
         snapshot_tree: None,
         pending_tree_stats: tree_cache.take_dirty_records(),
+        observed_wc_rev: Some(local_wc_rev),
     })
 }

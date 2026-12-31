@@ -832,7 +832,7 @@ class CheckFmtUnitTests(unittest.TestCase):
             for rel in (
                 "scripts/privacy-guard.py",
                 "scripts/naming-guard.py",
-                "scripts/check-action-pins.py",
+                "scripts/check-action-pins.py", "scripts/check-python-imports.py",
                 "scripts/automation/run_tests.py",
             ):
                 p = repo / rel
