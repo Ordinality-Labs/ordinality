@@ -785,6 +785,10 @@ if (existsSync(new URL('index.html', protoDir))) {
         .replace('</head>', `${buildWorkbenchJsonLd()}</head>`)
         .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
         .replaceAll('href="TryIt.html"', 'href="/try/"')
+        .replace(
+          '<a href="/how-it-works/">How It Works</a>\n            <a href="/try/">Try It</a>',
+          '<a href="/">Home</a>\n            <a href="/how-it-works/">How It Works</a>\n            <a href="/try/">Try It</a>\n            <a href="/docs/">Docs</a>\n            <a href="/status/">Status</a>'
+        )
         .replace(diffContainerTarget, () => diffContainerPrerendered)
         .replace(cmdPreTarget, () => cmdPrePrerendered)
         .replace(stylesheetRe, () => {
