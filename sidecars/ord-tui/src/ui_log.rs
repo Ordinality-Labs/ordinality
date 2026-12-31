@@ -15,6 +15,7 @@ use crate::theme::Theme;
 use crate::ui::{
     format_list_title, pane_block, render_detail_paragraph, render_tab_list, split_horizontal,
 };
+use crate::ui_detail_lines::build_log_detail_lines;
 
 fn graph_cell_span(cell: GraphCell, theme: &Theme) -> Span<'static> {
     match cell {
@@ -157,42 +158,7 @@ pub(crate) fn render_log(frame: &mut Frame<'_>, app: &App, area: Rect) {
         pane_block(list_title, app.focused_pane == PaneFocus::Left, theme),
     );
 
-    let mut detail_lines = Vec::new();
-    if let Some(rev) = app.selected_log_revision() {
-        detail_lines.push(Line::from(vec![
-            Span::styled("Change ID: ", Style::default().fg(theme.accent)),
-            Span::raw(sanitize_display(&rev.change_id)),
-        ]));
-        detail_lines.push(Line::from(vec![
-            Span::styled("Revision:  ", Style::default().fg(theme.accent)),
-            Span::raw(sanitize_display(&rev.revision)),
-        ]));
-        detail_lines.push(Line::from(vec![
-            Span::styled("Signer:    ", Style::default().fg(theme.accent)),
-            Span::raw(sanitize_display(&rev.signer)),
-        ]));
-        detail_lines.push(Line::from(vec![
-            Span::styled("Timestamp: ", Style::default().fg(theme.accent)),
-            Span::raw(sanitize_display(&rev.timestamp)),
-        ]));
-        if let Some(run) = &rev.agent_run {
-            detail_lines.push(Line::from(vec![
-                Span::styled("Agent Run: ", Style::default().fg(theme.warning)),
-                Span::raw(sanitize_display(short_id(run, 12))),
-            ]));
-        }
-        detail_lines.push(Line::from(""));
-        if rev.description.is_empty() {
-            detail_lines.push(Line::from("(no description)"));
-        } else {
-            for desc_line in rev.description.lines() {
-                detail_lines.push(Line::from(sanitize_display(desc_line)));
-            }
-        }
-    } else {
-        detail_lines.push(Line::from("No revisions found."));
-    }
-
+    let detail_lines = build_log_detail_lines(app, theme);
     render_detail_paragraph(
         frame,
         app,
@@ -201,5 +167,6 @@ pub(crate) fn render_log(frame: &mut Frame<'_>, app: &App, area: Rect) {
         " Revision Details ",
         detail_lines,
         app.log_scroll,
+        Some(app.pane_search(Tab::Log)),
     );
 }

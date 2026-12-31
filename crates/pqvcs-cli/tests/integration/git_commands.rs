@@ -21,7 +21,7 @@ use pqvcs_cli_test_support::git::{
     colocated_with_save_repo, disable_git_maintenance_at, git_executable, init_git, isolate_git,
     ok_ord_in_process, RepoTemplate,
 };
-use pqvcs_cli_test_support::{binary, shared_keys, OrdHarness};
+use pqvcs_cli_test_support::{binary, OrdHarness};
 
 pub(crate) fn run_ord(ord: &OrdHarness, args: &[&str]) -> Output {
     pqvcs_cli_test_support::git::run_ord_in_process(ord, args)
@@ -456,32 +456,28 @@ fn colocated_with_backend(name: &str, ref_format: &str) -> OrdHarness {
         other => panic!("unexpected ref_format: {other}"),
     };
     cell.get_or_init(|| {
-        RepoTemplate::sharing_keys(
-            &format!("git-commands-{ref_format}-template"),
-            shared_keys(),
-            |ord| {
-                git_ok(
-                    ord,
-                    &[
-                        "init",
-                        "--quiet",
-                        "--template=",
-                        &format!("--ref-format={ref_format}"),
-                        "-b",
-                        "main",
-                    ],
-                );
-                append_git_config(
-                    ord,
-                    "\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[core]\n\tautocrlf = false\n",
-                );
-                fs::write(ord.work().join("note.txt"), b"one\n").unwrap();
-                git_ok(ord, &["add", "note.txt"]);
-                git_ok(ord, &["commit", "-q", "-m", "one"]);
-                pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["init"]);
-                pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["git", "sync"]);
-            },
-        )
+        RepoTemplate::cached(&format!("git-commands-{ref_format}"), |ord| {
+            git_ok(
+                ord,
+                &[
+                    "init",
+                    "--quiet",
+                    "--template=",
+                    &format!("--ref-format={ref_format}"),
+                    "-b",
+                    "main",
+                ],
+            );
+            append_git_config(
+                ord,
+                "\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[core]\n\tautocrlf = false\n",
+            );
+            fs::write(ord.work().join("note.txt"), b"one\n").unwrap();
+            git_ok(ord, &["add", "note.txt"]);
+            git_ok(ord, &["commit", "-q", "-m", "one"]);
+            pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["init"]);
+            pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["git", "sync"]);
+        })
     })
     .instantiate(name)
 }
