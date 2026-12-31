@@ -411,3 +411,113 @@ fn crash_recovery_never_truncates_checkpointed_snapshot_or_non_snapshot_op() {
     assert_eq!(save_report.discarded_tail_bytes, 0);
     assert_eq!(idx_after_save_open.ops().len(), save_op_count);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn failed_coalesced_snapshot_cleans_up_staged_wc_state_without_mutating_state_or_journal() {
+    use crate::wc::state::{self, WcState};
+    use pqvcs_cli_core::oplog_syncfs_hook;
+
+    let has_wc_state_temps = |ws_dir: &std::path::Path| -> bool {
+        fs::read_dir(ws_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|entry| {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                name.starts_with("wc-state.tmp-") || name.starts_with("wc-state.journal.tmp-")
+            })
+    };
+
+    let mut f = setup();
+    for i in 0..60usize {
+        write(&f, &format!("f{i:03}.txt"), format!("seed-{i}").as_bytes());
+    }
+    snap(&mut f);
+    // Start from a clean base `.ord/wc-state` with no journal.
+    WcState::load(&f.repo).unwrap().save(&f.repo).unwrap();
+
+    let base_path = state::path(&f.repo);
+    let jpath = state::journal_path(&f.repo);
+    let prior_base = fs::read(&base_path).unwrap();
+    assert!(!jpath.exists());
+
+    // 1. Staged new-journal write: failing record_batch_coalesced_with_op_ids
+    //    must clean up the staged temp file and leave base & journal untouched.
+    write(&f, "f000.txt", b"edit-1");
+    oplog_syncfs_hook::fail_with_errno(rustix::io::Errno::IO.raw_os_error());
+    let err = snapshot_with_rules_and_options(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        &[],
+        &[],
+        GitWcRules::default(),
+        None,
+        false,
+        true,
+    )
+    .unwrap_err();
+    let _ = err;
+    oplog_syncfs_hook::reset();
+    assert!(
+        !has_wc_state_temps(f.repo.workspace_dir()),
+        "staged wc-state temp file must be removed when oplog commit fails"
+    );
+    assert_eq!(fs::read(&base_path).unwrap(), prior_base);
+    assert!(!jpath.exists());
+
+    // 2. Successful snapshot creates `.ord/wc-state.journal`, then a failed
+    //    in-place journal append must leave both base and journal untouched.
+    let mut f2 = setup();
+    for i in 0..60usize {
+        write(&f2, &format!("f{i:03}.txt"), format!("seed-{i}").as_bytes());
+    }
+    snap(&mut f2);
+    WcState::load(&f2.repo).unwrap().save(&f2.repo).unwrap();
+
+    let base_path2 = state::path(&f2.repo);
+    let jpath2 = state::journal_path(&f2.repo);
+    let prior_base2 = fs::read(&base_path2).unwrap();
+
+    write(&f2, "f000.txt", b"edit-1");
+    let (ok_report, _, _) = snapshot_with_rules_and_options(
+        &f2.repo,
+        &mut f2.idx,
+        &f2.device,
+        &[],
+        &[],
+        GitWcRules::default(),
+        None,
+        false,
+        true,
+    )
+    .unwrap();
+    assert!(ok_report.op.is_some());
+    assert!(jpath2.exists());
+    let prior_journal = fs::read(&jpath2).unwrap();
+
+    write(&f2, "f001.txt", b"edit-2");
+    oplog_syncfs_hook::fail_with_errno(rustix::io::Errno::IO.raw_os_error());
+    let err = snapshot_with_rules_and_options(
+        &f2.repo,
+        &mut f2.idx,
+        &f2.device,
+        &[],
+        &[],
+        GitWcRules::default(),
+        None,
+        false,
+        true,
+    )
+    .unwrap_err();
+    let _ = err;
+    oplog_syncfs_hook::reset();
+    assert!(!has_wc_state_temps(f2.repo.workspace_dir()));
+    assert_eq!(fs::read(&base_path2).unwrap(), prior_base2);
+    assert_eq!(
+        fs::read(&jpath2).unwrap(),
+        prior_journal,
+        "failed oplog append must never mutate active .ord/wc-state.journal"
+    );
+}
