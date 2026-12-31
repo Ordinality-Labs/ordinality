@@ -1,12 +1,11 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { formatRelativeTime } from "./formatting";
+import { formatRelativeTime, shortId } from "./formatting";
 import { OrdClient } from "./ordClient";
 import {
   LogFileTreeItem,
   errorItem,
   resolveProviderRepoKey,
-  shortId,
 } from "./providerHelpers";
 import { EvologEntry } from "./types";
 

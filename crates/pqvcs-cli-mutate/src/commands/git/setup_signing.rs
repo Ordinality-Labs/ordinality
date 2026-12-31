@@ -165,22 +165,73 @@ fn encode_openssh_ed25519_private_key(
     Ok(format!("{OPENSSH_KEY_BEGIN}\n{body}\n{OPENSSH_KEY_END}\n"))
 }
 
+#[cfg(any(windows, test))]
+fn resolve_actual_file_name(path: &Path) -> PathBuf {
+    let Some(target_name) = path.file_name() else {
+        return path.to_path_buf();
+    };
+    let Some(parent) = path.parent() else {
+        return path.to_path_buf();
+    };
+    let search_dir = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    let Ok(entries) = fs::read_dir(search_dir) else {
+        return path.to_path_buf();
+    };
+    let target_str = target_name.to_string_lossy();
+    let mut case_insensitive_match = None;
+    for entry in entries.flatten() {
+        let candidate = entry.file_name();
+        if candidate == target_name {
+            return path.to_path_buf();
+        }
+        if case_insensitive_match.is_none()
+            && candidate
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&target_str)
+        {
+            case_insensitive_match = Some(candidate);
+        }
+    }
+    match case_insensitive_match {
+        Some(actual_name) if parent.as_os_str().is_empty() => PathBuf::from(actual_name),
+        Some(actual_name) => parent.join(actual_name),
+        None => path.to_path_buf(),
+    }
+}
+
+fn finalize_resolved_program(path: &Path) -> PathBuf {
+    let stripped = strip_windows_verbatim_prefix(path);
+    #[cfg(windows)]
+    {
+        resolve_actual_file_name(&stripped)
+    }
+    #[cfg(not(windows))]
+    {
+        stripped.into_owned()
+    }
+}
+
 fn detect_pqvcs_sign_program(explicit: Option<&Path>, cwd: &Path) -> PathBuf {
     if let Some(p) = explicit {
-        let resolved =
-            resolve_executable(p.as_os_str(), Some(cwd)).unwrap_or_else(|| p.to_path_buf());
-        return strip_windows_verbatim_prefix(&resolved).into_owned();
+        return match resolve_executable(p.as_os_str(), Some(cwd)) {
+            Some(resolved) => finalize_resolved_program(&resolved),
+            None => strip_windows_verbatim_prefix(p).into_owned(),
+        };
     }
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
         let sibling = dir.join("pqvcs-sign");
         if let Some(resolved) = resolve_executable(sibling.as_os_str(), None) {
-            return strip_windows_verbatim_prefix(&resolved).into_owned();
+            return finalize_resolved_program(&resolved);
         }
     }
     if let Some(resolved) = resolve_executable(OsStr::new("pqvcs-sign"), Some(cwd)) {
-        return strip_windows_verbatim_prefix(&resolved).into_owned();
+        return finalize_resolved_program(&resolved);
     }
     PathBuf::from("pqvcs-sign")
 }

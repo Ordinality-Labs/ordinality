@@ -381,6 +381,7 @@ def serve_tcp(bind_addr: str, *, auth_token: str = "") -> int:
     server.bind((host, port))
     bound_host, bound_port = server.getsockname()
     server.listen(16)
+    server.settimeout(0.2)
     stop_event = threading.Event()
 
     def _watch_stdin() -> None:
@@ -389,6 +390,10 @@ def serve_tcp(bind_addr: str, *, auth_token: str = "") -> int:
         except OSError:
             pass
         stop_event.set()
+        try:
+            server.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
         try:
             server.close()
         except OSError:
@@ -403,9 +408,12 @@ def serve_tcp(bind_addr: str, *, auth_token: str = "") -> int:
         while not stop_event.is_set():
             try:
                 conn, _addr = server.accept()
+            except TimeoutError:
+                continue
             except OSError:
                 break
             try:
+                conn.settimeout(None)
                 conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             except OSError:
                 pass

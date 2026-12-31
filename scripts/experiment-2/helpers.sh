@@ -138,17 +138,6 @@ prepare_diverged() {
     git commit -q -m 'main commit'
 }
 
-prepare_conflict() {
-    git checkout -q -b topic
-    printf 'topic side\n' > conflict.txt
-    git add conflict.txt
-    git commit -q -m 'topic conflict'
-    git checkout -q main
-    printf 'main side\n' > conflict.txt
-    git add conflict.txt
-    git commit -q -m 'main conflict'
-}
-
 prepare_tag() {
     git tag -a -m 'release v1' v1 HEAD
 }
