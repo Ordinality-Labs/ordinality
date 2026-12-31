@@ -108,14 +108,23 @@ impl App {
                                 "Second revision: {} ({})",
                                 plan.second_change_prefix, plan.second_revision_prefix
                             ),
-                            format!("Paths: {}", options.paths.join(", ")),
                         ];
+                        if !options.hunks.is_empty() {
+                            lines.push(format!("Hunks: {}", options.hunks.join(", ")));
+                        }
+                        if !options.paths.is_empty() {
+                            lines.push(format!("Paths: {}", options.paths.join(", ")));
+                        }
                         if !plan.conflicts.is_empty() {
                             lines.push(format!(
                                 "Warning: {} replayed revision(s) would conflict.",
                                 plan.conflicts.len()
                             ));
                         }
+                        crate::app_hunks::append_preview_diff_lines(
+                            &mut lines,
+                            plan.preview_diff.as_deref(),
+                        );
                         self.modal = Some(ActiveModal::Confirm(ConfirmModal {
                             title: " Confirm Split ".to_owned(),
                             header: format!(
