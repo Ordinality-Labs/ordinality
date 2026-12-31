@@ -718,6 +718,20 @@ class SiteAuditTests(unittest.TestCase):
                 "\n".join(errors),
             )
 
+    def test_standalone_prototypes_audit_passes_and_rejects_drift(self) -> None:
+        self.assertEqual(site_audit.audit_standalone_prototypes(site_audit.SITE_DIR), [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            proto_dir = site_copy.parent / "docs" / "prototypes"
+            how_path = proto_dir / "HowItWorks.html"
+            how_path.write_text(
+                how_path.read_text(encoding="utf-8") + "\n<!-- stale prototype -->\n",
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_standalone_prototypes(site_copy, proto_dir)
+            self.assertTrue(any("out of sync with site/build.mjs" in e for e in errors), errors)
+
 
 class LiveSiteAuditTests(unittest.TestCase):
     def test_live_audit_fails_on_stale_december_site(self) -> None:
