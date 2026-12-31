@@ -347,6 +347,7 @@ impl App {
             && left.contains(pos)
         {
             self.filter_editing = false;
+            self.stop_pane_search_editing();
             if self.active_tab.is_split() {
                 self.focused_pane = PaneFocus::Left;
             }
@@ -385,6 +386,7 @@ impl App {
             && right.contains(pos)
         {
             self.filter_editing = false;
+            self.stop_pane_search_editing();
             if self.active_tab.is_split() {
                 self.focused_pane = PaneFocus::Right;
             }
