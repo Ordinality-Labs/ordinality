@@ -418,7 +418,7 @@
     "crates/pqvcs-cli/tests/integration/cli_bisect.rs": 1000,
     "crates/pqvcs-cli/tests/integration/cli_branch_switch.rs": 960,
     "crates/pqvcs-cli/tests/integration/cli_context_and_config.rs": 993,
-    "crates/pqvcs-cli/tests/integration/cli_daily_vcs.rs": 925,
+    "crates/pqvcs-cli/tests/integration/cli_daily_vcs.rs": 923,
     "crates/pqvcs-cli/tests/integration/cli_diff.rs": 952,
     "crates/pqvcs-cli/tests/integration/cli_doctor_gc.rs": 999,
     "crates/pqvcs-cli/tests/integration/cli_doctor_local_metadata.rs": 871,
