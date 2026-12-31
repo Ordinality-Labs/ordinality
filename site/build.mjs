@@ -466,6 +466,7 @@ const workbenchCoreCssFiles = [
 
 const workbenchCoreJsFiles = [
   'cli-envelope.js',
+  'ord-cli-builders.js',
   'live-announcer.js',
   'focus-manager.js',
   'aria-state.js',

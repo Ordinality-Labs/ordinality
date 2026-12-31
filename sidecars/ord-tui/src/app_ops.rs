@@ -1,8 +1,6 @@
 //! Git sync, history/clean workflows (`merge`, `split`, `revert`, `clean`),
 //! Stash workflows, and Operation Log (`op log`, `op show`, `op restore`) handlers for [`App`].
 
-use crossterm::event::KeyCode;
-
 use crate::app::{App, Tab};
 use crate::client::ClientError;
 use crate::client_ext::SplitOptions;
@@ -284,6 +282,8 @@ impl App {
                     revision: Some(revision),
                     message: None,
                     paths,
+                    hunks: Vec::new(),
+                    expected_tree: None,
                     dry_run: true,
                 });
             }
@@ -444,34 +444,6 @@ impl App {
                     " Dropping Stash ",
                     message,
                 );
-            }
-            _ => {}
-        }
-    }
-
-    pub(crate) fn handle_ops_key(&mut self, code: KeyCode) {
-        match code {
-            KeyCode::Char('y') if self.active_tab == Tab::PullRequests => {
-                self.request_pr_sync_preview();
-            }
-            KeyCode::Char('y') => self.open_git_menu(),
-            KeyCode::Char('z') if matches!(self.active_tab, Tab::Status | Tab::Log) => {
-                self.open_stash_menu();
-            }
-            KeyCode::Char('M') if self.active_tab == Tab::PullRequests => {
-                self.request_pr_ready_preview();
-            }
-            KeyCode::Char('M') if matches!(self.active_tab, Tab::Status | Tab::Log) => {
-                self.open_merge_prompt();
-            }
-            KeyCode::Char('L') if matches!(self.active_tab, Tab::Status | Tab::Log) => {
-                self.open_split_prompt();
-            }
-            KeyCode::Char('v') if matches!(self.active_tab, Tab::Status | Tab::Log) => {
-                self.preview_revert_selected();
-            }
-            KeyCode::Char('X') if self.active_tab == Tab::Status => {
-                self.open_clean_mode_picker();
             }
             _ => {}
         }
