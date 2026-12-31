@@ -418,11 +418,22 @@ p + .textlink { margin-top: var(--space-3) }
   letter-spacing: -.015em;
   color: var(--ink);
 }
+.proof-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2-5);
+  margin-top: var(--space-4);
+}
 .proof-controls {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
-  margin-top: var(--space-4);
+}
+.proof-toolbar .sandbox-btn {
+  min-height: 2.25rem;
+  padding: var(--space-1-5) var(--space-3-5);
 }
 .proof-toggle {
   display: inline-flex;
@@ -936,6 +947,7 @@ p + .textlink { margin-top: var(--space-3) }
 .sandbox-cli .cli-val { color: var(--ink) }
 .sandbox-cli .cli-ok { color: var(--ok); font-weight: 600 }
 .sandbox-cli .cli-pending { color: var(--ink-muted); font-weight: 600 }
+.sandbox-cli .cli-error { color: var(--del-fg); font-weight: 600 }
 .sandbox-noscript { padding: var(--space-4) var(--space-6); border-top: 1px solid var(--hairline); background: var(--surface) }
 .sandbox-noscript p { max-width: none; font-size: var(--text-base) }
 

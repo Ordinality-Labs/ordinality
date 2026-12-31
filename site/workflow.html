@@ -73,14 +73,14 @@
               <span aria-hidden="true">&#8595;</span> Export CSV
             </button>
           </div>
-          <svg class="sales-svg" id="wf-sales-svg" role="img" aria-label="Monthly sales, January to June, bar chart" viewBox="0 0 540 205">
+          <svg class="sales-svg" id="wf-sales-svg" role="img" aria-label="Monthly sales, January to June, line chart" viewBox="0 0 540 205">
             <g class="sales-grid">
               <line x1="0" y1="16" x2="540" y2="16"/>
               <line x1="0" y1="64" x2="540" y2="64"/>
               <line x1="0" y1="112" x2="540" y2="112"/>
               <line x1="0" y1="160" x2="540" y2="160"/>
             </g>
-            <g id="wf-chart-bars" fill="currentColor">
+            <g id="wf-chart-bars" fill="currentColor" hidden>
               <rect x="24" y="102" width="42" height="58" rx="3"/>
               <rect x="114" y="67" width="42" height="93" rx="3"/>
               <rect x="204" y="90" width="42" height="70" rx="3"/>
@@ -88,7 +88,7 @@
               <rect x="384" y="58" width="42" height="102" rx="3"/>
               <rect x="474" y="16" width="42" height="144" rx="3"/>
             </g>
-            <g id="wf-chart-line" hidden>
+            <g id="wf-chart-line">
               <polyline points="45,102 135,67 225,90 315,38 405,58 495,16" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/>
               <circle cx="45" cy="102" r="6" fill="currentColor"/>
               <circle cx="135" cy="67" r="6" fill="currentColor"/>
@@ -136,10 +136,13 @@
   </div>
   <figure class="proof-file panel is-pending" id="wf-proof-card">
     <figcaption class="row"><span>Offline proof check</span><code>change.ocp</code></figcaption>
-    <div class="proof-controls" role="group" aria-label="Proof verification scenarios">
-      <button type="button" class="proof-toggle" id="wf-proof-valid" data-proof-mode="valid" aria-pressed="true">Valid bundle</button>
-      <button type="button" class="proof-toggle" id="wf-proof-tamper" data-proof-mode="tamper" aria-pressed="false">Tamper digest</button>
-      <button type="button" class="proof-toggle" id="wf-proof-scope" data-proof-mode="scope" aria-pressed="false">Scope mismatch</button>
+    <div class="proof-toolbar">
+      <div class="proof-controls" role="group" aria-label="Proof verification scenarios">
+        <button type="button" class="proof-toggle" id="wf-proof-valid" data-proof-mode="valid" aria-pressed="true">Valid bundle</button>
+        <button type="button" class="proof-toggle" id="wf-proof-tamper" data-proof-mode="tamper" aria-pressed="false">Tamper digest</button>
+        <button type="button" class="proof-toggle" id="wf-proof-scope" data-proof-mode="scope" aria-pressed="false">Scope mismatch</button>
+      </div>
+      <button type="button" class="sandbox-btn outline" id="wf-proof-verify">Verify change.ocp</button>
     </div>
     <dl>
       <div><dt>Allowed scope</dt><dd id="wf-proof-allowed">charts/** (allowed.acw)</dd></div>
