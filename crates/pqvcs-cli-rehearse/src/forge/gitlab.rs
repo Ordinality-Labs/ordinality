@@ -1,7 +1,5 @@
 //! GitLab forge adapter with native HTTPS REST v4 transport and `glab` CLI (`ORD_GLAB`) fallback.
 
-use std::process::{Command, Stdio};
-
 use crate::error::CliError;
 use crate::forge::auth::{resolve_auth, ForgeAuth};
 use crate::forge::github::extract_trailing_number;
@@ -42,30 +40,14 @@ impl GitLabAdapter {
     }
 
     fn run(&self, args: &[String]) -> Result<String, CliError> {
-        let exe = crate::env::var_os(GLAB_ENV).unwrap_or_else(|| "glab".into());
-        let mut command = Command::new(exe);
-        command
-            .args(args)
-            .env("GLAB_NO_PROMPT", "1")
-            .env("NO_PROMPT", "1")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        crate::env::apply_to_command(&mut command);
-        let output = command.output().map_err(|error| {
-            CliError::Forge(format!(
-                "glab could not be started: {}",
-                crate::display::escape(error.to_string().as_bytes())
-            ))
-        })?;
-        if !output.status.success() {
-            return Err(crate::forge::format_forge_command_failure(
-                "glab",
-                output.status,
-                &output.stderr,
-            ));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        const SPEC: crate::forge::runner::ForgeCommandSpec<'static> =
+            crate::forge::runner::ForgeCommandSpec {
+                tool: "glab",
+                env_var: GLAB_ENV,
+                default_exe: "glab",
+                extra_env: &[("GLAB_NO_PROMPT", "1"), ("NO_PROMPT", "1")],
+            };
+        crate::forge::runner::run_forge_command(&SPEC, args)
     }
 }
 

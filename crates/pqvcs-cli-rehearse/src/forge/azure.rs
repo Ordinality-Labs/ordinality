@@ -1,8 +1,5 @@
 //! Azure DevOps Repos forge adapter (native REST 7.1 HTTP with `az` CLI fallback).
 
-use std::io::Write;
-use std::process::{Command, Stdio};
-
 use crate::error::CliError;
 use crate::forge::auth::{resolve_auth, ForgeAuth};
 use crate::forge::azure_api::{
@@ -50,45 +47,17 @@ impl AzureDevOpsAdapter {
         args: &[String],
         stdin_payload: Option<&str>,
     ) -> Result<String, CliError> {
-        let exe = crate::env::var_os(AZ_ENV).unwrap_or_else(|| "az".into());
-        let mut command = Command::new(exe);
-        command
-            .args(args)
-            .env("AZURE_CORE_NO_COLOR", "1")
-            .env("AZURE_CORE_ONLY_SHOW_ERRORS", "true")
-            .stdin(if stdin_payload.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        crate::env::apply_to_command(&mut command);
-        let mut child = command.spawn().map_err(|error| {
-            CliError::Forge(format!(
-                "az could not be started: {}",
-                crate::display::escape(error.to_string().as_bytes())
-            ))
-        })?;
-        if let Some(payload) = stdin_payload
-            && let Some(mut stdin) = child.stdin.take()
-        {
-            let _ = stdin.write_all(payload.as_bytes());
-        }
-        let output = child.wait_with_output().map_err(|error| {
-            CliError::Forge(format!(
-                "az could not be started: {}",
-                crate::display::escape(error.to_string().as_bytes())
-            ))
-        })?;
-        if !output.status.success() {
-            return Err(crate::forge::format_forge_command_failure(
-                "az",
-                output.status,
-                &output.stderr,
-            ));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        const SPEC: crate::forge::runner::ForgeCommandSpec<'static> =
+            crate::forge::runner::ForgeCommandSpec {
+                tool: "az",
+                env_var: AZ_ENV,
+                default_exe: "az",
+                extra_env: &[
+                    ("AZURE_CORE_NO_COLOR", "1"),
+                    ("AZURE_CORE_ONLY_SHOW_ERRORS", "true"),
+                ],
+            };
+        crate::forge::runner::run_forge_command_with_stdin(&SPEC, args, stdin_payload)
     }
 }
 

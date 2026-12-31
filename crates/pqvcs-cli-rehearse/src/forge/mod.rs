@@ -42,6 +42,9 @@ mod remote_tests;
 pub(crate) mod reviews;
 #[cfg(test)]
 mod reviews_tests;
+pub(crate) mod runner;
+#[cfg(test)]
+mod runner_tests;
 pub(crate) mod tea;
 mod tea_parse;
 #[cfg(test)]
@@ -57,12 +60,14 @@ pub(crate) use self::reviews::{
     derive_decision_from_reviews, InlineComment, InlineThread, ReviewEntry, ReviewFeedback,
     TopLevelComment,
 };
+#[cfg(any(test, debug_assertions))]
+pub use self::runner::test_hook;
 pub use self::validate::validate_pr_number;
 pub(crate) use self::validate::{
-    format_forge_command_failure, validate_branch_name, validate_handle, validate_host,
-    validate_label_name, validate_line_number, validate_list_state, validate_milestone,
-    validate_numeric_id, validate_remote_name, validate_repo_path, validate_review_path,
-    validate_search_query, validate_thread_id,
+    validate_branch_name, validate_handle, validate_host, validate_label_name,
+    validate_line_number, validate_list_state, validate_milestone, validate_numeric_id,
+    validate_remote_name, validate_repo_path, validate_review_path, validate_search_query,
+    validate_thread_id, MAX_FORGE_STDERR_BYTES,
 };
 
 use clap::ValueEnum;
