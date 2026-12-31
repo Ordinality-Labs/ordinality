@@ -93,10 +93,11 @@ fn user_cache_hits_across_cold_starts_and_invalidates_on_env_and_binary_changes(
     assert_eq!(fourth.version(), (2, 41, 0));
     assert_eq!(spawn_count(&log_a), 2);
 
-    // 5. Changing PATHEXT with a different binary invalidates verbatim cache.
+    // 5. Changing PATHEXT with a different binary invalidates verbatim cache
+    //    (keep .BAT so fake_git's git.bat remains resolvable on Windows).
     env.remove("ORD_GIT");
     env.set("PATH", &bin_b);
-    env.set("PATHEXT", ".EXE");
+    env.set("PATHEXT", ".EXE;.BAT");
     clear_process_caches();
     let fifth = Git::find(&root).unwrap();
     assert_eq!(fifth.version(), (2, 42, 3));
