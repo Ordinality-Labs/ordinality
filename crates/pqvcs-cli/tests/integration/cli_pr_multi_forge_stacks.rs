@@ -9,7 +9,7 @@ mod unix_pr_multi_forge_stack_tests {
     use std::sync::{Arc, Mutex};
 
     use pqvcs_cli_test_support::forge::{
-        arg_value, has_flag, mock_forge_commands, ForgeCommandOutput,
+        arg_value, current_stdin, has_flag, mock_forge_commands, ForgeCommandOutput,
     };
     use pqvcs_cli_test_support::git::{
         colocated_with_two_branch_stack_bare_origin, rewrite_origin_url, run_ord_with_env,
@@ -129,10 +129,14 @@ mod unix_pr_multi_forge_stack_tests {
             if a0 == Some("devops") && a1 == Some("invoke") {
                 let resource = arg_value(args, "--resource").unwrap_or("");
                 let method = arg_value(args, "--http-method").unwrap_or("GET");
-                if let Some(in_file) = arg_value(args, "--in-file")
-                    && let Ok(payload) = fs::read_to_string(in_file)
-                {
-                    log_inner.lock().unwrap().push(format!("PAYLOAD:{payload}"));
+                if let Some(in_file) = arg_value(args, "--in-file") {
+                    if in_file == "-" {
+                        if let Some(payload) = current_stdin() {
+                            log_inner.lock().unwrap().push(format!("PAYLOAD:{payload}"));
+                        }
+                    } else if let Ok(payload) = fs::read_to_string(in_file) {
+                        log_inner.lock().unwrap().push(format!("PAYLOAD:{payload}"));
+                    }
                 }
                 return match (resource, method) {
                     ("pullRequestStatuses", "GET") => ForgeCommandOutput::ok(

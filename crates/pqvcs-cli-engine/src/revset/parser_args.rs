@@ -3,7 +3,7 @@
 use super::{Parser, SpannedString};
 use crate::error::CliError;
 
-impl Parser<'_> {
+impl Parser<'_, '_, '_> {
     /// Parses a single quoted or unquoted text argument up to `)`, returning
     /// `(value, arg_start, arg_end)`.
     pub(super) fn parse_string_arg(

@@ -4,8 +4,9 @@
 Verifies:
   1. Canonical interactive state tokens exist in `docs/prototypes/tokens.css`.
   2. Shared control primitives (`.btn`, `.tab`, `.pill-control`, `.icon-btn`, `.input-control`)
-     are defined in `docs/prototypes/control-states.css` and imported by `site/site.css`,
-     `docs/prototypes/styles.css`, and `docs/prototypes/walkthrough-chrome.css`.
+     are defined in `docs/prototypes/control-states.css` using zero-specificity `:where()`
+     selectors, linked via `site/layout.html` (not `@import`ed in `site/site.css`), and
+     imported by `docs/prototypes/styles.css` and `docs/prototypes/walkthrough-chrome.css`.
   3. Every interactive control across `site/site.css` and `docs/prototypes/*.css` defines or
      inherits all four explicit visual states:
        - hover (`:hover`)
@@ -208,8 +209,35 @@ def _expand_is_where(selector: str) -> list[str]:
     return expanded
 
 
+def _is_zero_specificity_selector(selector: str) -> bool:
+    """Return True iff selector has (0,0,0) specificity (composed solely of :where(...) groups, no :is())."""
+    s = selector.strip()
+    if not s or ":is(" in s:
+        return False
+    pos = 0
+    n = len(s)
+    while pos < n:
+        while pos < n and s[pos].isspace():
+            pos += 1
+        if pos >= n:
+            break
+        if not s.startswith(":where(", pos):
+            return False
+        pos += len(":where(")
+        depth = 1
+        while pos < n and depth > 0:
+            if s[pos] == "(":
+                depth += 1
+            elif s[pos] == ")":
+                depth -= 1
+            pos += 1
+        if depth != 0:
+            return False
+    return True
+
+
 def _parse_css_rules(css_text: str) -> list[tuple[str, str]]:
-    """Parse CSS rules (recursing into @media/@supports) returning (selector_header, body) pairs."""
+    """Parse CSS rules (recursing into @media/@supports/@layer) returning (selector_header, body) pairs."""
     cleaned = _CSS_COMMENT_RE.sub("", css_text)
     rules: list[tuple[str, str]] = []
     n = len(cleaned)
@@ -237,7 +265,7 @@ def _parse_css_rules(css_text: str) -> list[tuple[str, str]]:
                 elif cleaned[j] == "}":
                     depth -= 1
                 j += 1
-            if header.startswith("@media") or header.startswith("@supports"):
+            if header.startswith("@media") or header.startswith("@supports") or header.startswith("@layer"):
                 walk(brace + 1, j - 1)
             elif not header.startswith("@"):
                 rules.append((header, cleaned[brace + 1 : j - 1]))
@@ -364,9 +392,37 @@ def audit_control_states(
 
     if not control_states_path.is_file():
         errors.append("missing docs/prototypes/control-states.css")
+    else:
+        for header, _body in _parse_css_rules(control_states_path.read_text(encoding="utf-8")):
+            for raw_sel in _split_top_level(header, ","):
+                if not _is_zero_specificity_selector(raw_sel):
+                    snippet = " ".join(raw_sel.split())[:80]
+                    errors.append(
+                        f"docs/prototypes/control-states.css: selector must use zero-specificity :where(): {snippet}"
+                    )
+
+    site_layout_path = site_dir / "layout.html"
+    if not site_layout_path.is_file():
+        errors.append("missing site/layout.html")
+    else:
+        layout_text = site_layout_path.read_text(encoding="utf-8")
+        controls_pos = layout_text.find('href="/assets/control-states.css"')
+        site_pos = layout_text.find('href="/assets/site.css"')
+        if controls_pos == -1:
+            errors.append('site/layout.html: must link shared /assets/control-states.css')
+        elif site_pos != -1 and controls_pos > site_pos:
+            errors.append('site/layout.html: /assets/control-states.css must load before /assets/site.css')
+
+    if not site_css_path.is_file():
+        errors.append("missing site/site.css")
+    else:
+        site_imports = _IMPORT_RE.findall(_CSS_COMMENT_RE.sub("", site_css_path.read_text(encoding="utf-8")))
+        if any(imp.endswith("control-states.css") for imp in site_imports):
+            errors.append(
+                "site/site.css: must not @import control-states.css (already linked via site/layout.html)"
+            )
 
     for importer_label, importer_path in (
-        ("site/site.css", site_css_path),
         ("docs/prototypes/styles.css", styles_path),
         ("docs/prototypes/walkthrough-chrome.css", walkthrough_path),
     ):

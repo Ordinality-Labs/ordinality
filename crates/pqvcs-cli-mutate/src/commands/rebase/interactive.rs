@@ -21,7 +21,7 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, ChangeId, ConflictOrigin, View};
 use pqvcs_kernel::store::ObjectStore;
 
-use super::super::editor::{self, EditorCommand};
+use super::super::editor::{self, InteractiveEditor};
 use super::super::integrate::{
     after_snapshot, dedup_preserving_order, descendants_of, ensure_no_existing_conflicts,
     load_change, load_current_view, parents_tree, reachable_children, resolve_single, rev_prefix,
@@ -70,7 +70,7 @@ const REBASE_INTERACTIVE_HINT: &str = "run 'ord rebase' without '-i'/'--interact
 /// Snapshot of the interactive rebase scope collected under `LockMode::Read`
 /// before releasing all locks to run the external editor.
 struct PreparedInteractive {
-    editor_spec: Option<EditorCommand>,
+    editor_spec: Option<InteractiveEditor>,
     autosquash: bool,
     original_base: Option<ObjectId>,
     target_base: Option<ObjectId>,
@@ -132,7 +132,7 @@ pub(in crate::commands) fn rebase_interactive_with_terminal(
         refuse_git_in_progress(&repo, args.force)?;
 
         let editor_spec = if args.interactive {
-            Some(editor::resolve_interactive_editor_for_repo(
+            Some(editor::resolve_scripted_or_interactive_editor_for_repo(
                 &repo,
                 ctx,
                 is_terminal,
@@ -519,7 +519,7 @@ fn pop_trailing_empty_wc(
 /// Groups validated non-pausing todo steps into execution units and prompts the
 /// user's editor for any `reword` or `squash` descriptions (called while unlocked).
 fn build_execution_groups(
-    editor_spec: Option<&EditorCommand>,
+    editor_spec: Option<&InteractiveEditor>,
     steps: &[TodoStep],
     desc_by_rev: &HashMap<ObjectId, Vec<u8>>,
 ) -> Result<Vec<ExecutionGroup>, CliError> {

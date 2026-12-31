@@ -25,6 +25,10 @@ import { InlineBlameController } from "./inlineBlame";
 import { OrdClient } from "./ordClient";
 import { pickRevision } from "./pickers";
 import {
+  buildOpenDiffSpec,
+  inferChangeKindFromDecorations,
+} from "./providerHelpers";
+import {
   AgentRunTreeItem,
   AgentsTreeProvider,
   BLAME_SCHEME,
@@ -335,9 +339,10 @@ export function activate(context: vscode.ExtensionContext): void {
           relPath = repoRoot
             ? path.relative(repoRoot, absPath).split(path.sep).join("/")
             : path.basename(absPath);
-          if (!changeKind && absPathOrState.decorations?.strikeThrough) {
-            changeKind = "deleted";
-          }
+          changeKind = inferChangeKindFromDecorations(
+            changeKind,
+            absPathOrState.decorations
+          );
         } else {
           void vscode.window.showInformationMessage(
             "Select a changed file in the Ordinality view to open a diff."
@@ -345,27 +350,13 @@ export function activate(context: vscode.ExtensionContext): void {
           return;
         }
 
-        const query = repoRoot
-          ? `rev=@-&repo=${encodeURIComponent(repoRoot)}`
-          : "rev=@-";
-        const baseUri = vscode.Uri.from({
-          scheme: REV_SCHEME,
-          path: `/${relPath}`,
-          query,
-        });
-        const isDeleted = changeKind === "deleted";
-        const workingUri = isDeleted
-          ? vscode.Uri.from({
-              scheme: REV_SCHEME,
-              path: `/${relPath}`,
-              query: repoRoot
-                ? `empty=1&repo=${encodeURIComponent(repoRoot)}`
-                : "empty=1",
-            })
-          : vscode.Uri.file(absPath);
-        const title = isDeleted
-          ? `${relPath} (@- ↔ Deleted)`
-          : `${relPath} (@- ↔ Working Copy)`;
+        const { baseUri, workingUri, title } = buildOpenDiffSpec(
+          REV_SCHEME,
+          absPath,
+          relPath,
+          repoRoot,
+          changeKind
+        );
         await vscode.commands.executeCommand(
           "vscode.diff",
           baseUri,

@@ -28,9 +28,10 @@ use crate::term::format_utc_time;
 use crate::wc::tree::TreeCache;
 
 /// Graph connector and glyph style for `ord log`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum GraphStyleArg {
     /// Use Unicode box-drawing connectors on an interactive terminal when `NO_COLOR` is unset, otherwise ASCII.
+    #[default]
     Auto,
     /// Always use Unicode box-drawing connectors and glyphs.
     Unicode,
@@ -39,9 +40,10 @@ pub enum GraphStyleArg {
 }
 
 /// Output format for `ord log`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum LogFormat {
     /// Human-readable terminal listing with optional DAG graph.
+    #[default]
     Text,
     /// Graphviz DOT digraph export.
     Dot,

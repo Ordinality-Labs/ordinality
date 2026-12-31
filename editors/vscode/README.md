@@ -1,5 +1,12 @@
 # Ordinality VS Code Extension
 
+> **Early developer preview.** This Visual Studio Code extension is early
+> developer preview software under active development—not a production release,
+> a production-readiness claim, or a compatibility promise. File formats are
+> drafts and not frozen, neither the default composite profile nor the strict
+> ML-DSA-87 profile is represented as CNSA 2.0 compliant, and no FIPS-validated
+> build or cryptographic certification is offered.
+
 Reference Visual Studio Code extension for [Ordinality](https://github.com/Ordinality-Labs/ordinality).
 
 ## Features

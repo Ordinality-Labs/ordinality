@@ -82,20 +82,15 @@ type SetSecurityInfoFn = unsafe extern "system" fn(
 #[cfg(test)]
 type ConvertStringSidToSidWFn = unsafe extern "system" fn(PCWSTR, *mut PSID) -> BOOL;
 
-/// Dynamically resolved `ADVAPI32.dll` function table.
-pub(super) struct Advapi32Api {
+/// Dynamically resolved `ADVAPI32.dll` function table for read, token, and SID
+/// operations.
+pub(super) struct Advapi32ReadApi {
     pub(super) open_process_token: OpenProcessTokenFn,
     pub(super) is_valid_sid: IsValidSidFn,
     pub(super) get_length_sid: GetLengthSidFn,
     pub(super) copy_sid: CopySidFn,
     pub(super) equal_sid: EqualSidFn,
     pub(super) get_token_information: GetTokenInformationFn,
-    pub(super) initialize_security_descriptor: InitializeSecurityDescriptorFn,
-    pub(super) set_security_descriptor_owner: SetSecurityDescriptorOwnerFn,
-    pub(super) set_security_descriptor_dacl: SetSecurityDescriptorDaclFn,
-    pub(super) set_security_descriptor_control: SetSecurityDescriptorControlFn,
-    pub(super) initialize_acl: InitializeAclFn,
-    pub(super) add_access_allowed_ace: AddAccessAllowedAceFn,
     pub(super) get_security_info: GetSecurityInfoFn,
     pub(super) get_security_descriptor_owner: GetSecurityDescriptorOwnerFn,
     pub(super) get_security_descriptor_dacl: GetSecurityDescriptorDaclFn,
@@ -103,13 +98,40 @@ pub(super) struct Advapi32Api {
     pub(super) get_ace: GetAceFn,
     #[cfg(test)]
     pub(super) get_security_descriptor_control: GetSecurityDescriptorControlFn,
-    pub(super) set_security_info: SetSecurityInfoFn,
     #[cfg(test)]
     pub(super) convert_string_sid_to_sid_w: ConvertStringSidToSidWFn,
 }
 
-static ADVAPI32_API: OnceLock<Advapi32Api> = OnceLock::new();
-static ADVAPI32_API_INIT: Mutex<()> = Mutex::new(());
+/// Dynamically resolved `ADVAPI32.dll` function table for ACL creation and
+/// mutation, loaded lazily only when creating private files (or in tests).
+pub(super) struct Advapi32WriteApi {
+    pub(super) initialize_security_descriptor: InitializeSecurityDescriptorFn,
+    pub(super) set_security_descriptor_owner: SetSecurityDescriptorOwnerFn,
+    pub(super) set_security_descriptor_dacl: SetSecurityDescriptorDaclFn,
+    pub(super) set_security_descriptor_control: SetSecurityDescriptorControlFn,
+    pub(super) initialize_acl: InitializeAclFn,
+    pub(super) add_access_allowed_ace: AddAccessAllowedAceFn,
+    pub(super) set_security_info: SetSecurityInfoFn,
+}
+
+#[derive(Clone, Copy)]
+struct LoadedModule(HMODULE);
+
+// SAFETY: `advapi32.dll` is loaded once for the lifetime of the process via
+// `LoadLibraryExW` and never unloaded, so its `HMODULE` is safe to share
+// across threads for `GetProcAddress` lookups.
+unsafe impl Send for LoadedModule {}
+// SAFETY: `GetProcAddress` is thread-safe on a permanently loaded `HMODULE`.
+unsafe impl Sync for LoadedModule {}
+
+static ADVAPI32_MODULE: OnceLock<LoadedModule> = OnceLock::new();
+static ADVAPI32_MODULE_INIT: Mutex<()> = Mutex::new(());
+
+static ADVAPI32_READ_API: OnceLock<Advapi32ReadApi> = OnceLock::new();
+static ADVAPI32_READ_API_INIT: Mutex<()> = Mutex::new(());
+
+static ADVAPI32_WRITE_API: OnceLock<Advapi32WriteApi> = OnceLock::new();
+static ADVAPI32_WRITE_API_INIT: Mutex<()> = Mutex::new(());
 
 /// UTF-16 NUL-terminated `"advapi32.dll"` for `LoadLibraryExW`.
 const ADVAPI32_DLL_WIDE: &[u16] = &[
@@ -145,7 +167,16 @@ unsafe fn resolve_raw_proc(
     Ok(proc_addr)
 }
 
-fn load_advapi32_api() -> io::Result<Advapi32Api> {
+fn advapi32_module() -> io::Result<HMODULE> {
+    if let Some(module) = ADVAPI32_MODULE.get() {
+        return Ok(module.0);
+    }
+    let _guard = ADVAPI32_MODULE_INIT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(module) = ADVAPI32_MODULE.get() {
+        return Ok(module.0);
+    }
     // SAFETY: `ADVAPI32_DLL_WIDE` is a NUL-terminated UTF-16 string and
     // `LOAD_LIBRARY_SEARCH_SYSTEM32` restricts resolution to System32.
     let module = unsafe {
@@ -158,60 +189,55 @@ fn load_advapi32_api() -> io::Result<Advapi32Api> {
     if module.is_null() {
         return Err(io::Error::last_os_error());
     }
-    macro_rules! resolve {
-        ($name:literal, $ty:ty) => {{
-            let raw = resolve_raw_proc(module, $name)?;
-            transmute::<unsafe extern "system" fn() -> isize, $ty>(raw)
-        }};
-    }
+    Ok(ADVAPI32_MODULE.get_or_init(|| LoadedModule(module)).0)
+}
+
+macro_rules! resolve_proc {
+    ($module:expr, $name:literal, $ty:ty) => {{
+        let raw = resolve_raw_proc($module, $name)?;
+        transmute::<unsafe extern "system" fn() -> isize, $ty>(raw)
+    }};
+}
+
+fn load_advapi32_read_api() -> io::Result<Advapi32ReadApi> {
+    let module = advapi32_module()?;
     // SAFETY: `module` is a valid loaded handle for `advapi32.dll` (never
     // unloaded for process lifetime) and every target function pointer type
     // matches the exact `windows-sys` declaration for the named export.
     unsafe {
-        Ok(Advapi32Api {
-            open_process_token: resolve!(c"OpenProcessToken", OpenProcessTokenFn),
-            is_valid_sid: resolve!(c"IsValidSid", IsValidSidFn),
-            get_length_sid: resolve!(c"GetLengthSid", GetLengthSidFn),
-            copy_sid: resolve!(c"CopySid", CopySidFn),
-            equal_sid: resolve!(c"EqualSid", EqualSidFn),
-            get_token_information: resolve!(c"GetTokenInformation", GetTokenInformationFn),
-            initialize_security_descriptor: resolve!(
-                c"InitializeSecurityDescriptor",
-                InitializeSecurityDescriptorFn
+        Ok(Advapi32ReadApi {
+            open_process_token: resolve_proc!(module, c"OpenProcessToken", OpenProcessTokenFn),
+            is_valid_sid: resolve_proc!(module, c"IsValidSid", IsValidSidFn),
+            get_length_sid: resolve_proc!(module, c"GetLengthSid", GetLengthSidFn),
+            copy_sid: resolve_proc!(module, c"CopySid", CopySidFn),
+            equal_sid: resolve_proc!(module, c"EqualSid", EqualSidFn),
+            get_token_information: resolve_proc!(
+                module,
+                c"GetTokenInformation",
+                GetTokenInformationFn
             ),
-            set_security_descriptor_owner: resolve!(
-                c"SetSecurityDescriptorOwner",
-                SetSecurityDescriptorOwnerFn
-            ),
-            set_security_descriptor_dacl: resolve!(
-                c"SetSecurityDescriptorDacl",
-                SetSecurityDescriptorDaclFn
-            ),
-            set_security_descriptor_control: resolve!(
-                c"SetSecurityDescriptorControl",
-                SetSecurityDescriptorControlFn
-            ),
-            initialize_acl: resolve!(c"InitializeAcl", InitializeAclFn),
-            add_access_allowed_ace: resolve!(c"AddAccessAllowedAce", AddAccessAllowedAceFn),
-            get_security_info: resolve!(c"GetSecurityInfo", GetSecurityInfoFn),
-            get_security_descriptor_owner: resolve!(
+            get_security_info: resolve_proc!(module, c"GetSecurityInfo", GetSecurityInfoFn),
+            get_security_descriptor_owner: resolve_proc!(
+                module,
                 c"GetSecurityDescriptorOwner",
                 GetSecurityDescriptorOwnerFn
             ),
-            get_security_descriptor_dacl: resolve!(
+            get_security_descriptor_dacl: resolve_proc!(
+                module,
                 c"GetSecurityDescriptorDacl",
                 GetSecurityDescriptorDaclFn
             ),
-            get_acl_information: resolve!(c"GetAclInformation", GetAclInformationFn),
-            get_ace: resolve!(c"GetAce", GetAceFn),
+            get_acl_information: resolve_proc!(module, c"GetAclInformation", GetAclInformationFn),
+            get_ace: resolve_proc!(module, c"GetAce", GetAceFn),
             #[cfg(test)]
-            get_security_descriptor_control: resolve!(
+            get_security_descriptor_control: resolve_proc!(
+                module,
                 c"GetSecurityDescriptorControl",
                 GetSecurityDescriptorControlFn
             ),
-            set_security_info: resolve!(c"SetSecurityInfo", SetSecurityInfoFn),
             #[cfg(test)]
-            convert_string_sid_to_sid_w: resolve!(
+            convert_string_sid_to_sid_w: resolve_proc!(
+                module,
                 c"ConvertStringSidToSidW",
                 ConvertStringSidToSidWFn
             ),
@@ -219,16 +245,78 @@ fn load_advapi32_api() -> io::Result<Advapi32Api> {
     }
 }
 
-pub(super) fn advapi32() -> io::Result<&'static Advapi32Api> {
-    if let Some(api) = ADVAPI32_API.get() {
+fn load_advapi32_write_api() -> io::Result<Advapi32WriteApi> {
+    let module = advapi32_module()?;
+    // SAFETY: `module` is a valid loaded handle for `advapi32.dll` (never
+    // unloaded for process lifetime) and every target function pointer type
+    // matches the exact `windows-sys` declaration for the named export.
+    unsafe {
+        Ok(Advapi32WriteApi {
+            initialize_security_descriptor: resolve_proc!(
+                module,
+                c"InitializeSecurityDescriptor",
+                InitializeSecurityDescriptorFn
+            ),
+            set_security_descriptor_owner: resolve_proc!(
+                module,
+                c"SetSecurityDescriptorOwner",
+                SetSecurityDescriptorOwnerFn
+            ),
+            set_security_descriptor_dacl: resolve_proc!(
+                module,
+                c"SetSecurityDescriptorDacl",
+                SetSecurityDescriptorDaclFn
+            ),
+            set_security_descriptor_control: resolve_proc!(
+                module,
+                c"SetSecurityDescriptorControl",
+                SetSecurityDescriptorControlFn
+            ),
+            initialize_acl: resolve_proc!(module, c"InitializeAcl", InitializeAclFn),
+            add_access_allowed_ace: resolve_proc!(
+                module,
+                c"AddAccessAllowedAce",
+                AddAccessAllowedAceFn
+            ),
+            set_security_info: resolve_proc!(module, c"SetSecurityInfo", SetSecurityInfoFn),
+        })
+    }
+}
+
+pub(super) fn advapi32_read() -> io::Result<&'static Advapi32ReadApi> {
+    if let Some(api) = ADVAPI32_READ_API.get() {
         return Ok(api);
     }
-    let _guard = ADVAPI32_API_INIT
+    let _guard = ADVAPI32_READ_API_INIT
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(api) = ADVAPI32_API.get() {
+    if let Some(api) = ADVAPI32_READ_API.get() {
         return Ok(api);
     }
-    let api = load_advapi32_api()?;
-    Ok(ADVAPI32_API.get_or_init(|| api))
+    let api = load_advapi32_read_api()?;
+    Ok(ADVAPI32_READ_API.get_or_init(|| api))
+}
+
+pub(super) fn advapi32_write() -> io::Result<&'static Advapi32WriteApi> {
+    if let Some(api) = ADVAPI32_WRITE_API.get() {
+        return Ok(api);
+    }
+    let _guard = ADVAPI32_WRITE_API_INIT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(api) = ADVAPI32_WRITE_API.get() {
+        return Ok(api);
+    }
+    let api = load_advapi32_write_api()?;
+    Ok(ADVAPI32_WRITE_API.get_or_init(|| api))
+}
+
+#[cfg(test)]
+pub(super) fn advapi32_read_is_initialized() -> bool {
+    ADVAPI32_READ_API.get().is_some()
+}
+
+#[cfg(test)]
+pub(super) fn advapi32_write_is_initialized() -> bool {
+    ADVAPI32_WRITE_API.get().is_some()
 }

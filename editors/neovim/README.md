@@ -1,5 +1,12 @@
 # Ordinality Neovim Plugin (`ordinality.nvim`)
 
+> **Early developer preview.** This Neovim plugin is early developer preview
+> software under active development—not a production release, a
+> production-readiness claim, or a compatibility promise. File formats are
+> drafts and not frozen, neither the default composite profile nor the strict
+> ML-DSA-87 profile is represented as CNSA 2.0 compliant, and no FIPS-validated
+> build or cryptographic certification is offered.
+
 Dependency-light Neovim 0.10+ Lua plugin for [Ordinality](https://github.com/Ordinality-Labs/ordinality), backed strictly by `ord --json` (`ordinality.cli.v1`) using standard `vim.system` and `vim.json` APIs.
 
 ## Requirements
@@ -61,7 +68,7 @@ ln -s /path/to/ordinality/editors/neovim ~/.local/share/nvim/site/pack/ordinalit
 
 ## Statusline Integration
 
-The plugin maintains an asynchronously refreshed per-buffer working-copy cache (`BufEnter`, `BufWritePost`, and Ordinality write commands):
+The plugin maintains an asynchronously refreshed, repository-keyed working-copy cache (debounced on `BufEnter` for file buffers, and refreshed on `BufWritePost` and Ordinality mutations):
 
 ```lua
 -- Never spawns a subprocess during statusline redraws:

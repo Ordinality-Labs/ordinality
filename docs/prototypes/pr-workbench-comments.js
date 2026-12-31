@@ -246,7 +246,7 @@
         var activeResolveIdx = existingResolveBtns.indexOf(document.activeElement);
         ctx.preserveFocus(listEl, function () {
           if (visible.length === 0) {
-            listEl.innerHTML = '<div class="text-muted" style="font-size: 11.5px;">No matching review comments.</div>';
+            listEl.innerHTML = '<div class="text-muted" style="font-size: var(--text-xs);">No matching review comments.</div>';
           } else {
             listEl.innerHTML = visible.map(function (c) {
               var replies = Array.isArray(c.replies) ? c.replies : [];

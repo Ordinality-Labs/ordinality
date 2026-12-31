@@ -888,7 +888,6 @@ dependencies = [
  "aws-lc-rs",
  "clap",
  "clap_complete",
- "clap_mangen",
  "hex",
  "libc",
  "pqvcs-cli-agent",
@@ -934,6 +933,15 @@ dependencies = [
  "pqvcs-kernel-test-support",
  "pqvcs-keystore",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "pqvcs-cli-assets"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "clap_mangen",
+ "pqvcs-cli",
 ]
 
 [[package]]
@@ -1087,6 +1095,7 @@ dependencies = [
  "pqvcs-kernel-test-support",
  "pqvcs-proof-verifier",
  "pqvcs-wire-proofs",
+ "rustls",
 ]
 
 [[package]]
@@ -1381,6 +1390,7 @@ dependencies = [
  "pqvcs-server-concealment",
  "pqvcs-server-error",
  "pqvcs-server-foundation",
+ "pqvcs-server-foundation-test-support",
  "pqvcs-server-governance",
  "pqvcs-server-hosted-types",
  "pqvcs-server-identity",
@@ -1412,6 +1422,14 @@ version = "0.1.0"
 dependencies = [
  "pqvcs-server-error",
  "pqvcs-wire",
+]
+
+[[package]]
+name = "pqvcs-server-foundation-test-support"
+version = "0.1.0"
+dependencies = [
+ "pqvcs-server-error",
+ "pqvcs-server-foundation",
 ]
 
 [[package]]
@@ -1555,6 +1573,7 @@ dependencies = [
  "aws-lc-rs",
  "pqvcs-server-error",
  "pqvcs-server-foundation",
+ "pqvcs-server-foundation-test-support",
  "pqvcs-server-identity",
  "pqvcs-server-ops-core",
  "pqvcs-server-proofs-core",
@@ -1614,6 +1633,7 @@ dependencies = [
  "aws-lc-rs",
  "pqvcs-server-error",
  "pqvcs-server-foundation",
+ "pqvcs-server-foundation-test-support",
  "pqvcs-server-identity",
  "pqvcs-server-ops-core",
  "pqvcs-server-proofs-change",

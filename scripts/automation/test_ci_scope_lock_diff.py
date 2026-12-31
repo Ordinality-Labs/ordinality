@@ -286,6 +286,7 @@ class CiScopeLockDiffIntegrationTest(CiScopeTestBase):
         )
         stdin_out = parse_kv(stdin_proc.stdout)
         self.assertEqual(stdin_out["cargo_lock_internal_only"], "true")
+        self.assertEqual(stdin_out["cargo_lock_crates"], "pqvcs-cli-rehearse")
         self.assertEqual(stdin_out["deps"], "true")
         self.assertEqual(stdin_out["sign_action"], "false")
         self.assertEqual(stdin_out["action_cold"], "false")
@@ -343,6 +344,7 @@ class CiScopeLockDiffIntegrationTest(CiScopeTestBase):
         )
         staged_out = parse_kv(proc.stdout)
         self.assertEqual(staged_out["cargo_lock_internal_only"], "true")
+        self.assertEqual(staged_out["cargo_lock_crates"], "pqvcs-cli-rehearse")
         self.assertEqual(staged_out["rust"], "true")
         self.assertEqual(staged_out["deps"], "true")
         self.assertEqual(staged_out["sign_action"], "false")
@@ -371,6 +373,7 @@ class CiScopeLockDiffIntegrationTest(CiScopeTestBase):
         )
         alt_out = parse_kv(alt_proc.stdout)
         self.assertEqual(alt_out["cargo_lock_internal_only"], "false")
+        self.assertEqual(alt_out["cargo_lock_crates"], "")
         self.assertEqual(alt_out["sign_action"], "true")
         self.assertEqual(alt_out["action_cold"], "true")
         self.assertEqual(alt_out["appliance_container"], "true")
@@ -444,6 +447,55 @@ class CiScopeLockDiffIntegrationTest(CiScopeTestBase):
         # Without cargo_lock_internal_only, Cargo.lock still fails closed.
         default_plan = graph_mod.compute_worker_plan(repo, ["Cargo.lock"])
         self.assertTrue(default_plan.fail_closed)
+
+        # WorkerPlanTcpHelper parses and forwards --cargo-lock-internal-only and --cargo-lock-crates
+        # with byte-for-byte parity against scripts/ci-scope-graph.py --worker-plan.
+        import socket
+
+        graph = graph_mod.load_workspace_graph(repo)
+        tcp_helper = helper_mod.WorkerPlanTcpHelper(graph, repo_root=repo)
+        self.addCleanup(tcp_helper.close)
+        host, port_raw = tcp_helper.addr.rsplit(":", 1)
+
+        def query_tcp(argv: list[str], paths: list[str]) -> tuple[str, str]:
+            with socket.create_connection((host, int(port_raw)), timeout=5.0) as sock:
+                payload = [tcp_helper.token, str(len(argv)), *argv, *paths, f"__ORD_END_{tcp_helper.token}__"]
+                sock.sendall(("\n".join(payload) + "\n").encode("utf-8"))
+                data = b""
+                while chunk := sock.recv(4096):
+                    data += chunk
+            rc_line, _, body = data.decode("utf-8").partition("\n")
+            return rc_line, body
+
+        rc_scoped, body_scoped = query_tcp(
+            [
+                "scripts/ci-scope-graph.py",
+                "--repo-root",
+                str(repo),
+                "--worker-plan",
+                "--cargo-lock-internal-only",
+                "--cargo-lock-crates",
+                "pqvcs-cli-rehearse",
+            ],
+            ["Cargo.lock"],
+        )
+        self.assertEqual(rc_scoped, "0")
+        self.assertEqual(body_scoped, cli_proc.stdout)
+
+        cli_fc_proc = subprocess.run(
+            [sys.executable, str(GRAPH_HELPER), "--repo-root", str(repo), "--worker-plan"],
+            input="Cargo.lock\n",
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        rc_fc, body_fc = query_tcp(
+            ["scripts/ci-scope-graph.py", "--repo-root", str(repo), "--worker-plan"],
+            ["Cargo.lock"],
+        )
+        self.assertEqual(rc_fc, "0")
+        self.assertEqual(body_fc, cli_fc_proc.stdout)
+        self.assertEqual(parse_kv(body_fc)["FAIL_CLOSED"], "1")
 
     @unittest.skipIf(os.name == "nt", "POSIX restricted PATH test")
     def test_classify_stdin_succeeds_under_restricted_path_without_dirname_or_grep(self):

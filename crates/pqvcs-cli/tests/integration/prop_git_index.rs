@@ -27,7 +27,7 @@ use pqvcs_cli_test_support::{self as common, inspect_read_only_clean, load, OrdH
 
 use self::oracle::{
     head_and_tree_entries, head_and_tree_git, read_head_and_tree_in_process, read_index_in_process,
-    read_index_state, skip_paths_git, staged_diff_git, TreeEntries,
+    read_index_state, skip_paths_git, stage_index_edits_in_process, staged_diff_git, TreeEntries,
 };
 
 const EDIT: &str = "edit.txt";
@@ -468,19 +468,19 @@ fn run_case(case: &Case, templates: &ShardTemplates) -> Result<(), TestCaseError
 
     let mut staged = base.clone();
     if case.staging != Staging::OldHead {
-        let bytes = format!("staged edit {:016x}\n", case.seed).into_bytes();
-        write(&ord, EDIT, &bytes);
-        staged.insert(EDIT.to_owned(), bytes);
-        let mut paths = vec!["add", "--", EDIT];
+        let edit = format!("staged edit {:016x}\n", case.seed).into_bytes();
+        write(&ord, EDIT, &edit);
+        staged.insert(EDIT.to_owned(), edit.clone());
         if case.change_paths {
-            let bytes = format!("staged addition {:016x}\n", case.seed).into_bytes();
-            write(&ord, ADD, &bytes);
+            let add = format!("staged addition {:016x}\n", case.seed).into_bytes();
+            write(&ord, ADD, &add);
             fs::remove_file(ord.work().join(REMOVE)).unwrap();
-            staged.insert(ADD.to_owned(), bytes);
+            staged.insert(ADD.to_owned(), add.clone());
             staged.remove(REMOVE);
-            paths.extend([ADD, REMOVE]);
+            stage_index_edits_in_process(&ord, &[(EDIT, &edit), (ADD, &add)], &[REMOVE]);
+        } else {
+            stage_index_edits_in_process(&ord, &[(EDIT, &edit)], &[]);
         }
-        git_ok(&ord, &paths);
     }
     if case.staging != Staging::WorkingCopy {
         write(

@@ -15,6 +15,7 @@ use pqvcs_cli_core::wc::GitWcRules;
 use pqvcs_kernel::chunk::ChunkerParams;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
@@ -28,7 +29,7 @@ use super::helpers::{build_watch_seen, RevisionScan, SnapshotReport, Warning};
 use super::input::ScanInput;
 use super::old_tree::{collect_added_paths, store_changed_view, OldTree};
 use super::parallel;
-use super::paths::{folded_path_key, resolve_include_path};
+use super::paths::resolve_include_path;
 use super::Scan;
 
 /// Read-only scoped working-copy scan used when `path_scope` is non-empty and
@@ -36,19 +37,25 @@ use super::Scan;
 pub(super) fn scan_revision_read_only_scoped(
     repo: &Repo,
     idx: &OpIndex,
+    explicit_view: Option<(&ObjectId, &View)>,
     include: &[Vec<u8>],
     path_scope: &[Vec<u8>],
     scan_store: &dyn ObjectStore,
     git_rules: GitWcRules,
 ) -> Result<RevisionScan, CliError> {
     let started = SystemClock.now();
-    let view_id = idx
-        .current_view()
-        .cloned()
-        .ok_or(KernelError::InvalidParams(
-            "snapshot needs the init operation first",
-        ))?;
-    let view = View::decode(&scan_store.get(&view_id)?).map_err(KernelError::from)?;
+    let view = match explicit_view {
+        Some((_, view)) => view.clone(),
+        None => {
+            let view_id = idx
+                .current_view()
+                .cloned()
+                .ok_or(KernelError::InvalidParams(
+                    "snapshot needs the init operation first",
+                ))?;
+            View::decode(&scan_store.get(&view_id)?).map_err(KernelError::from)?
+        }
+    };
     let (ws_rev, local_wc_rev) =
         super::helpers::checked_workspace_working_copy_with_wc_rev(repo, &view)?;
     let old_rev = Change::decode(&scan_store.get(&ws_rev)?).map_err(KernelError::from)?;
@@ -67,7 +74,7 @@ pub(super) fn scan_revision_read_only_scoped(
     let scope_folded: Vec<Vec<u8>> = if folding.any() {
         normalized_scope
             .iter()
-            .map(|p| folded_path_key(folding, p))
+            .map(|p| folding.path_key(p))
             .collect()
     } else {
         Vec::new()
@@ -103,7 +110,7 @@ pub(super) fn scan_revision_read_only_scoped(
         git_rules
             .sparse
             .iter()
-            .map(|p| folded_path_key(folding, p))
+            .map(|p| folding.path_key(p))
             .collect()
     } else {
         BTreeSet::new()

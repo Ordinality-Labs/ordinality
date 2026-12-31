@@ -833,7 +833,7 @@ fn status_recovers_incomplete_uncheckpointed_trailing_snapshot() {
     use pqvcs_kernel::store::ObjectStore;
 
     for zero_length in [false, true] {
-        let ord = OrdHarness::new(&format!("status-crash-recover-zero-{zero_length}"));
+        let ord = OrdHarness::shared(&format!("status-crash-recover-zero-{zero_length}"));
         init(&ord);
         fs::write(ord.work().join("base.txt"), b"base\n").unwrap();
         let out = ord.run_in_process(["status"]);

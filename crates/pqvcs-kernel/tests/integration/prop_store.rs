@@ -1,7 +1,7 @@
 //! Property tests for [`MemoryStore`] (design.md Property 6).
 //!
 //! Filesystem-backed `FsStore` / `FsStoreBatch` property tests live in
-//! `crates/pqvcs-kernel-store/tests/integration/prop_store.rs`.
+//! `crates/pqvcs-kernel-store/tests/unit/prop_store.rs`.
 
 use crate::reference;
 use crate::spec_records::alg_name;

@@ -28,10 +28,14 @@ mod early_error;
 mod early_error_tests;
 mod fast_path;
 #[cfg(test)]
+mod fast_path_read_tests;
+#[cfg(test)]
 mod fast_path_tests;
 mod help;
 #[cfg(test)]
 mod help_topic_tests;
+#[cfg(test)]
+mod hint_guard_source_tests;
 #[cfg(test)]
 mod hint_guard_tests;
 mod in_process;
@@ -507,7 +511,6 @@ fn run_with_sinks(
         return version::version(a, &ctx);
     }
     if let Command::Completions(a) = &cli.command
-        && a.man_dir.is_none()
         && cli.global.change_dir.is_empty()
         && cli.global.repository.is_none()
         && preloaded_ctx.is_none()

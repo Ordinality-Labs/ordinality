@@ -3,9 +3,37 @@ local highlights = require("ordinality.highlights")
 
 local M = {}
 
+---@type table<string, integer>
+local ui_generations = {}
+
+---@param key string
+---@return integer
+local function next_generation(key)
+  local gen = (ui_generations[key] or 0) + 1
+  ui_generations[key] = gen
+  return gen
+end
+
 M.namespace = vim.api.nvim_create_namespace("ordinality_ui")
 
 highlights.setup()
+
+---@param lines string[]|nil
+---@return string[]
+local function normalize_lines(lines)
+  local normalized = {}
+  for _, line in ipairs(lines or {}) do
+    local text = tostring(line):gsub("\r\n", "\n")
+    if text:find("\n", 1, true) then
+      for _, part in ipairs(vim.split(text, "\n", { plain = true })) do
+        table.insert(normalized, part)
+      end
+    else
+      table.insert(normalized, text)
+    end
+  end
+  return normalized
+end
 
 ---@param v any
 ---@return boolean
@@ -133,17 +161,18 @@ end
 function M.open_scratch_window(title, lines, opts)
   opts = opts or {}
   highlights.setup()
+  local safe_lines = normalize_lines(lines)
   local bufnr = vim.api.nvim_create_buf(false, true)
   vim.bo[bufnr].buftype = "nofile"
   vim.bo[bufnr].bufhidden = "wipe"
   vim.bo[bufnr].swapfile = false
   vim.bo[bufnr].filetype = opts.filetype or "ordinality"
-  vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
+  vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, safe_lines)
   vim.bo[bufnr].modifiable = false
 
   local winid
   if opts.floating ~= false then
-    local layout = compute_float_layout(#lines)
+    local layout = compute_float_layout(#safe_lines)
     winid = vim.api.nvim_open_win(bufnr, true, {
       relative = layout.relative,
       width = layout.width,
@@ -316,28 +345,19 @@ local function create_managed_window(spec)
   return controller
 end
 
---- Open a side-by-side diff between `from_rev` (or empty) and `to_rev` (or working copy) for `rel_path`.
----@param repo_root string
 ---@param rel_path string
 ---@param from_rev string|nil
 ---@param to_rev string|nil
----@param opts { env?: table }|nil
----@return integer left_buf, integer right_buf
-function M.open_file_diff(repo_root, rel_path, from_rev, to_rev, opts)
-  local left_lines = {}
-  if from_rev and from_rev ~= "" then
-    left_lines = cli.file_show(rel_path, from_rev, { repo_root = repo_root, env = opts and opts.env })
-  end
-
-  local right_lines = {}
-  if to_rev and to_rev ~= "" then
-    right_lines = cli.file_show(rel_path, to_rev, { repo_root = repo_root, env = opts and opts.env })
-  else
-    local abs_path = repo_root .. "/" .. rel_path
-    if vim.fn.filereadable(abs_path) == 1 then
-      right_lines = vim.fn.readfile(abs_path)
-    end
-  end
+---@param left_lines string[]
+---@param right_lines string[]
+---@param opts { from_path?: string, to_path?: string, skip_left?: boolean, skip_right?: boolean }|nil
+---@return integer left_buf, integer right_buf, nil
+local function open_file_diff_buffers(rel_path, from_rev, to_rev, left_lines, right_lines, opts)
+  opts = opts or {}
+  local from_path = opts.from_path or rel_path
+  local to_path = opts.to_path or rel_path
+  local skip_left = opts.skip_left == true
+  local skip_right = opts.skip_right == true
 
   vim.cmd("tabnew")
   local diff_tab = vim.api.nvim_get_current_tabpage()
@@ -347,22 +367,25 @@ function M.open_file_diff(repo_root, rel_path, from_rev, to_rev, opts)
   vim.bo[left_buf].swapfile = false
   vim.api.nvim_buf_set_lines(left_buf, 0, -1, false, left_lines)
   vim.bo[left_buf].modifiable = false
-  pcall(vim.api.nvim_buf_set_name, left_buf, string.format("ord://%s/%s", from_rev or "empty", rel_path))
+  local left_label = (not skip_left and from_rev and from_rev ~= "" and from_rev) or "empty"
+  pcall(vim.api.nvim_buf_set_name, left_buf, string.format("ord://%s/%s", left_label, from_path or rel_path))
   vim.cmd("diffthis")
 
-  vim.cmd("vnew")
+  vim.cmd("rightbelow vnew")
   local right_buf = vim.api.nvim_get_current_buf()
   vim.bo[right_buf].buftype = "nofile"
   vim.bo[right_buf].bufhidden = "wipe"
   vim.bo[right_buf].swapfile = false
   vim.api.nvim_buf_set_lines(right_buf, 0, -1, false, right_lines)
   vim.bo[right_buf].modifiable = false
-  pcall(vim.api.nvim_buf_set_name, right_buf, string.format("ord://%s/%s", to_rev or "working-copy", rel_path))
+  local right_label = skip_right and "empty" or (to_rev and to_rev ~= "" and to_rev) or "working-copy"
+  pcall(vim.api.nvim_buf_set_name, right_buf, string.format("ord://%s/%s", right_label, to_path or rel_path))
   vim.cmd("diffthis")
 
-  local detected_ft = vim.filetype.match({ filename = rel_path, buf = right_buf })
-    or vim.filetype.match({ filename = rel_path, buf = left_buf })
-    or vim.filetype.match({ filename = rel_path })
+  local ft_path = to_path or from_path or rel_path
+  local detected_ft = vim.filetype.match({ filename = ft_path, buf = right_buf })
+    or vim.filetype.match({ filename = ft_path, buf = left_buf })
+    or vim.filetype.match({ filename = ft_path })
   if is_non_empty_str(detected_ft) then
     pcall(function()
       vim.bo[left_buf].filetype = detected_ft
@@ -399,7 +422,159 @@ function M.open_file_diff(repo_root, rel_path, from_rev, to_rev, opts)
     })
   end
 
-  return left_buf, right_buf
+  return left_buf, right_buf, nil
+end
+
+--- Open a side-by-side diff between `from_rev` (or empty) and `to_rev` (or working copy) for `rel_path`.
+--- Supports distinct `opts.from_path` / `opts.to_path` for renames and skips missing sides for added/deleted files.
+---@param repo_root string
+---@param rel_path string
+---@param from_rev string|nil
+---@param to_rev string|nil
+---@param opts { env?: table, from_path?: string, to_path?: string, status?: string, kind?: string }|nil
+---@return integer|nil left_buf, integer|nil right_buf, string|nil err
+function M.open_file_diff(repo_root, rel_path, from_rev, to_rev, opts)
+  opts = opts or {}
+  local status = opts.status or opts.kind
+  local from_path = (type(opts.from_path) == "string" and opts.from_path ~= "" and opts.from_path) or rel_path
+  local to_path = (type(opts.to_path) == "string" and opts.to_path ~= "" and opts.to_path) or rel_path
+  local skip_left = status == "added"
+  local skip_right = status == "deleted"
+
+  local left_lines = {}
+  if not skip_left and from_rev and from_rev ~= "" and from_path and from_path ~= "" then
+    local lines, err = cli.file_show(from_path, from_rev, { repo_root = repo_root, env = opts.env })
+    if err then
+      vim.notify(err, vim.log.levels.ERROR)
+      return nil, nil, err
+    end
+    left_lines = lines or {}
+  end
+
+  local right_lines = {}
+  if not skip_right then
+    if to_rev and to_rev ~= "" then
+      if to_path and to_path ~= "" then
+        local lines, err = cli.file_show(to_path, to_rev, { repo_root = repo_root, env = opts.env })
+        if err then
+          vim.notify(err, vim.log.levels.ERROR)
+          return nil, nil, err
+        end
+        right_lines = lines or {}
+      end
+    elseif to_path and to_path ~= "" then
+      local abs_path = repo_root .. "/" .. to_path
+      if vim.fn.filereadable(abs_path) == 1 then
+        right_lines = vim.fn.readfile(abs_path)
+      end
+    end
+  end
+
+  return open_file_diff_buffers(rel_path, from_rev, to_rev, left_lines, right_lines, {
+    from_path = from_path,
+    to_path = to_path,
+    skip_left = skip_left,
+    skip_right = skip_right,
+  })
+end
+
+--- Open a side-by-side diff asynchronously without blocking Neovim.
+--- Supports distinct `opts.from_path` / `opts.to_path` for renames and skips missing sides for added/deleted files.
+---@param repo_root string
+---@param rel_path string
+---@param from_rev string|nil
+---@param to_rev string|nil
+---@param opts { env?: table, from_path?: string, to_path?: string, status?: string, kind?: string }|nil
+---@param callback fun(left_buf: integer|nil, right_buf: integer|nil, err: string|nil)|nil
+---@return integer generation
+function M.open_file_diff_async(repo_root, rel_path, from_rev, to_rev, opts, callback)
+  opts = opts or {}
+  local expected_gen = next_generation("diff")
+  local cli_opts = { repo_root = repo_root, env = opts.env }
+  local status = opts.status or opts.kind
+  local from_path = (type(opts.from_path) == "string" and opts.from_path ~= "" and opts.from_path) or rel_path
+  local to_path = (type(opts.to_path) == "string" and opts.to_path ~= "" and opts.to_path) or rel_path
+  local skip_left = status == "added"
+  local skip_right = status == "deleted"
+  local need_left = not skip_left
+    and type(from_rev) == "string"
+    and from_rev ~= ""
+    and type(from_path) == "string"
+    and from_path ~= ""
+  local need_right = not skip_right
+    and type(to_rev) == "string"
+    and to_rev ~= ""
+    and type(to_path) == "string"
+    and to_path ~= ""
+  local pending = (need_left and 1 or 0) + (need_right and 1 or 0)
+  local left_lines = {}
+  local right_lines = {}
+  local first_err = nil
+
+  if not skip_right and not need_right and type(to_path) == "string" and to_path ~= "" then
+    local abs_path = repo_root .. "/" .. to_path
+    if vim.fn.filereadable(abs_path) == 1 then
+      right_lines = vim.fn.readfile(abs_path)
+    end
+  end
+
+  local function finish()
+    if ui_generations.diff ~= expected_gen then
+      if callback then
+        callback(nil, nil, "stale")
+      end
+      return
+    end
+    if first_err then
+      vim.notify(first_err, vim.log.levels.ERROR)
+      if callback then
+        callback(nil, nil, first_err)
+      end
+      return
+    end
+    local left_buf, right_buf = open_file_diff_buffers(rel_path, from_rev, to_rev, left_lines, right_lines, {
+      from_path = from_path,
+      to_path = to_path,
+      skip_left = skip_left,
+      skip_right = skip_right,
+    })
+    if callback then
+      callback(left_buf, right_buf, nil)
+    end
+  end
+
+  if pending == 0 then
+    vim.schedule(finish)
+    return expected_gen
+  end
+
+  local function step()
+    pending = pending - 1
+    if pending == 0 then
+      finish()
+    end
+  end
+
+  if need_left then
+    cli.file_show_async(from_path, from_rev, cli_opts, function(lines, err)
+      if err and not first_err then
+        first_err = err
+      end
+      left_lines = lines or {}
+      step()
+    end)
+  end
+  if need_right then
+    cli.file_show_async(to_path, to_rev, cli_opts, function(lines, err)
+      if err and not first_err then
+        first_err = err
+      end
+      right_lines = lines or {}
+      step()
+    end)
+  end
+
+  return expected_gen
 end
 
 ---@param data table
@@ -471,24 +646,12 @@ local function render_status_lines(data)
   return lines, marks, line_to_change
 end
 
---- Render working copy status in a floating window.
+---@param repo_root string
+---@param initial_data table|nil
 ---@param opts { repo_root?: string, env?: table, async?: boolean }|nil
----@return integer|nil bufnr, integer|nil winid, string|nil err
-function M.open_status(opts)
-  local repo_root = (opts and opts.repo_root) or cli.find_repo_root()
-  if not repo_root then
-    return nil, nil, "Not inside an Ordinality (.ord) repository."
-  end
+---@return integer bufnr, integer winid
+local function open_status_window(repo_root, initial_data, opts)
   local cli_opts = { repo_root = repo_root, env = opts and opts.env }
-
-  local initial_data = nil
-  if not (opts and opts.async) then
-    local data, err = cli.status(cli_opts)
-    if err or not data then
-      return nil, nil, err or "Failed to query ord status."
-    end
-    initial_data = data
-  end
 
   local controller = create_managed_window({
     title = "Ordinality Status",
@@ -532,7 +695,12 @@ function M.open_status(opts)
     local row = controller.current_row()
     local entry = row and controller.state.line_map[row]
     if entry then
-      M.open_file_diff(repo_root, entry.path, "@-", nil, opts)
+      local diff_opts = vim.tbl_extend("force", opts or {}, { status = entry.kind })
+      if opts and opts.async then
+        M.open_file_diff_async(repo_root, entry.path, "@-", nil, diff_opts)
+      else
+        M.open_file_diff(repo_root, entry.path, "@-", nil, diff_opts)
+      end
     end
   end, { buffer = bufnr, silent = true, desc = "Open diff for changed file" })
 
@@ -579,7 +747,67 @@ function M.open_status(opts)
     end)
   end, { buffer = bufnr, silent = true, desc = "Undo last operation and refresh status" })
 
-  return controller.bufnr, controller.winid, nil
+  return controller.bufnr, controller.winid
+end
+
+--- Render working copy status in a floating window.
+---@param opts { repo_root?: string, env?: table, async?: boolean }|nil
+---@return integer|nil bufnr, integer|nil winid, string|nil err
+function M.open_status(opts)
+  local repo_root = (opts and opts.repo_root) or cli.find_repo_root()
+  if not repo_root then
+    return nil, nil, "Not inside an Ordinality (.ord) repository."
+  end
+  local cli_opts = { repo_root = repo_root, env = opts and opts.env }
+
+  local initial_data = nil
+  if not (opts and opts.async) then
+    local data, err = cli.status(cli_opts)
+    if err or not data then
+      return nil, nil, err or "Failed to query ord status."
+    end
+    initial_data = data
+  end
+
+  local bufnr, winid = open_status_window(repo_root, initial_data, opts)
+  return bufnr, winid, nil
+end
+
+--- Render working copy status asynchronously in a floating window.
+---@param opts { repo_root?: string, env?: table }|nil
+---@param callback fun(bufnr: integer|nil, winid: integer|nil, err: string|nil)|nil
+---@return integer|nil generation
+function M.open_status_async(opts, callback)
+  local repo_root = (opts and opts.repo_root) or cli.find_repo_root()
+  if not repo_root then
+    if callback then
+      vim.schedule(function()
+        callback(nil, nil, "Not inside an Ordinality (.ord) repository.")
+      end)
+    end
+    return nil
+  end
+  local expected_gen = next_generation("status")
+  local async_opts = vim.tbl_extend("force", opts or {}, { async = true })
+  cli.status_async({ repo_root = repo_root, env = opts and opts.env }, function(data, err)
+    if ui_generations.status ~= expected_gen then
+      if callback then
+        callback(nil, nil, "stale")
+      end
+      return
+    end
+    if err or not data then
+      if callback then
+        callback(nil, nil, err or "Failed to query ord status.")
+      end
+      return
+    end
+    local bufnr, winid = open_status_window(repo_root, data, async_opts)
+    if callback then
+      callback(bufnr, winid, nil)
+    end
+  end)
+  return expected_gen
 end
 
 ---@param rel_path string
@@ -601,6 +829,7 @@ local function render_file_history_lines(rel_path, data)
     table.insert(lines, empty_line)
     table.insert(marks, { #lines - 1, 0, #empty_line, "OrdinalityDim" })
   else
+    local current_path = rel_path
     for _, rev in ipairs(revisions) do
       local marker = rev.working_copy and "@" or (rev.has_conflict and "x" or "o")
       local marker_hl = rev.working_copy and "OrdinalityWorkingCopy"
@@ -614,6 +843,25 @@ local function render_file_history_lines(rel_path, data)
       local chg = cli.short_id(rev.change_id, 8)
       local date_str = (type(rev.timestamp) == "string" and rev.timestamp:sub(1, 10)) or ""
       local signer_str = string.format("%-18s", (is_non_empty_str(rev.signer) and rev.signer or ""):sub(1, 18))
+      local file_entry = (type(rev.files) == "table" and rev.files[1]) or nil
+      local status = (file_entry and is_non_empty_str(file_entry.status)) and file_entry.status or nil
+      local entry_path = (file_entry and is_non_empty_str(file_entry.path)) and file_entry.path or nil
+      local entry_old_path = (file_entry and is_non_empty_str(file_entry.old_path)) and file_entry.old_path or nil
+
+      local to_path = entry_path or current_path
+      local from_path = entry_old_path or to_path
+      if status == "added" then
+        from_path = nil
+      elseif status == "deleted" then
+        to_path = nil
+      end
+
+      if entry_old_path then
+        current_path = entry_old_path
+      elseif entry_path then
+        current_path = entry_path
+      end
+
       local line = string.format("%s %s  %s  %s  %s", marker, chg, date_str, signer_str, first_line)
       table.insert(lines, line)
 
@@ -633,7 +881,12 @@ local function render_file_history_lines(rel_path, data)
         table.insert(marks, { row0, pos, pos + #first_line, "OrdinalityDim" })
       end
 
-      line_to_rev[#lines] = rev
+      line_to_rev[#lines] = {
+        rev = rev,
+        from_path = from_path,
+        to_path = to_path,
+        status = status,
+      }
     end
   end
 
@@ -645,35 +898,14 @@ local function render_file_history_lines(rel_path, data)
   return lines, marks, line_to_rev
 end
 
---- Render per-file rename-following history (`ord log --follow --json`) in a floating window.
----@param file_path string|nil
+---@param repo_root string
+---@param rel_path string
+---@param query table
+---@param initial_data table|nil
 ---@param opts { repo_root?: string, limit?: integer, env?: table, async?: boolean }|nil
----@return integer|nil bufnr, integer|nil winid, string|nil err
-function M.open_file_history(file_path, opts)
-  local target = file_path or vim.api.nvim_buf_get_name(0)
-  if target == "" then
-    return nil, nil, "No file path provided for history."
-  end
-  local repo_root = (opts and opts.repo_root) or cli.find_repo_root(target)
-  if not repo_root then
-    return nil, nil, "File is not inside an Ordinality (.ord) repository."
-  end
-  local rel_path = cli.rel_path(repo_root, target) or target
-  local query = {
-    paths = { rel_path },
-    follow = true,
-    limit = (opts and opts.limit) or 50,
-  }
+---@return integer bufnr, integer winid
+local function open_file_history_window(repo_root, rel_path, query, initial_data, opts)
   local cli_opts = { repo_root = repo_root, env = opts and opts.env }
-
-  local initial_data = nil
-  if not (opts and opts.async) then
-    local data, err = cli.log(query, cli_opts)
-    if err or not data then
-      return nil, nil, err or "Failed to load file history."
-    end
-    initial_data = data
-  end
 
   local controller = create_managed_window({
     title = "Ordinality File History",
@@ -698,7 +930,8 @@ function M.open_file_history(file_path, opts)
       return rel_path
     end,
     get_yank_value = function(row, line_map)
-      local rev = line_map[row]
+      local entry = line_map[row]
+      local rev = entry and entry.rev
       if rev then
         return rev.change_id or rev.revision
       end
@@ -708,14 +941,113 @@ function M.open_file_history(file_path, opts)
 
   vim.keymap.set("n", "<CR>", function()
     local row = controller.current_row()
-    local rev = row and controller.state.line_map[row]
-    if rev then
-      local parent_rev = (rev.parents and rev.parents[1]) or nil
-      M.open_file_diff(repo_root, rel_path, parent_rev, rev.revision, opts)
+    local entry = row and controller.state.line_map[row]
+    if entry and entry.rev then
+      local parent_rev = (entry.rev.parents and entry.rev.parents[1]) or nil
+      local diff_opts = vim.tbl_extend("force", opts or {}, {
+        from_path = entry.from_path,
+        to_path = entry.to_path,
+        status = entry.status,
+      })
+      local target_path = entry.to_path or entry.from_path or rel_path
+      if opts and opts.async then
+        M.open_file_diff_async(repo_root, target_path, parent_rev, entry.rev.revision, diff_opts)
+      else
+        M.open_file_diff(repo_root, target_path, parent_rev, entry.rev.revision, diff_opts)
+      end
     end
   end, { buffer = controller.bufnr, silent = true, desc = "Open revision diff for file" })
 
-  return controller.bufnr, controller.winid, nil
+  return controller.bufnr, controller.winid
+end
+
+--- Render per-file rename-following history (`ord log --follow --json`) in a floating window.
+---@param file_path string|nil
+---@param opts { repo_root?: string, limit?: integer, env?: table, async?: boolean }|nil
+---@return integer|nil bufnr, integer|nil winid, string|nil err
+function M.open_file_history(file_path, opts)
+  local target = file_path or vim.api.nvim_buf_get_name(0)
+  if target == "" then
+    return nil, nil, "No file path provided for history."
+  end
+  local repo_root = (opts and opts.repo_root) or cli.find_repo_root(target)
+  if not repo_root then
+    return nil, nil, "File is not inside an Ordinality (.ord) repository."
+  end
+  local rel_path = cli.rel_path(repo_root, target) or target
+  local query = {
+    paths = { rel_path },
+    follow = true,
+    name_status = true,
+    limit = (opts and opts.limit) or 50,
+  }
+  local cli_opts = { repo_root = repo_root, env = opts and opts.env }
+
+  local initial_data = nil
+  if not (opts and opts.async) then
+    local data, err = cli.log(query, cli_opts)
+    if err or not data then
+      return nil, nil, err or "Failed to load file history."
+    end
+    initial_data = data
+  end
+
+  local bufnr, winid = open_file_history_window(repo_root, rel_path, query, initial_data, opts)
+  return bufnr, winid, nil
+end
+
+--- Render per-file rename-following history asynchronously in a floating window.
+---@param file_path string|nil
+---@param opts { repo_root?: string, limit?: integer, env?: table }|nil
+---@param callback fun(bufnr: integer|nil, winid: integer|nil, err: string|nil)|nil
+---@return integer|nil generation
+function M.open_file_history_async(file_path, opts, callback)
+  local target = file_path or vim.api.nvim_buf_get_name(0)
+  if target == "" then
+    if callback then
+      vim.schedule(function()
+        callback(nil, nil, "No file path provided for history.")
+      end)
+    end
+    return nil
+  end
+  local repo_root = (opts and opts.repo_root) or cli.find_repo_root(target)
+  if not repo_root then
+    if callback then
+      vim.schedule(function()
+        callback(nil, nil, "File is not inside an Ordinality (.ord) repository.")
+      end)
+    end
+    return nil
+  end
+  local rel_path = cli.rel_path(repo_root, target) or target
+  local query = {
+    paths = { rel_path },
+    follow = true,
+    name_status = true,
+    limit = (opts and opts.limit) or 50,
+  }
+  local expected_gen = next_generation("file_history")
+  local async_opts = vim.tbl_extend("force", opts or {}, { async = true })
+  cli.log_async(query, { repo_root = repo_root, env = opts and opts.env }, function(data, err)
+    if ui_generations.file_history ~= expected_gen then
+      if callback then
+        callback(nil, nil, "stale")
+      end
+      return
+    end
+    if err or not data then
+      if callback then
+        callback(nil, nil, err or "Failed to load file history.")
+      end
+      return
+    end
+    local bufnr, winid = open_file_history_window(repo_root, rel_path, query, data, async_opts)
+    if callback then
+      callback(bufnr, winid, nil)
+    end
+  end)
+  return expected_gen
 end
 
 ---@param rev table
@@ -743,7 +1075,7 @@ local function render_revision_details_lines(rev, shown)
     table.insert(lines, "(no description)")
     table.insert(marks, { #lines - 1, 0, #lines[#lines], "OrdinalityDim" })
   else
-    for _, desc_line in ipairs(vim.split(raw_desc, "\n", { plain = true })) do
+    for _, desc_line in ipairs(vim.split(raw_desc:gsub("\r\n", "\n"), "\n", { plain = true })) do
       table.insert(lines, desc_line)
     end
   end
@@ -779,25 +1111,13 @@ local function render_revision_details_lines(rev, shown)
   return lines, marks, line_to_file
 end
 
---- Open interactive Revision Details window for `rev`, allowing `<CR>` diff drill-down.
 ---@param rev table
+---@param repo_root string
+---@param initial_data table|nil
 ---@param opts { repo_root?: string, env?: table, origin_win?: integer, parent_win?: integer, async?: boolean }|nil
----@return integer|nil bufnr, integer|nil winid, string|nil err
-function M.open_revision_details(rev, opts)
-  local repo_root = (opts and opts.repo_root) or cli.find_repo_root()
-  if not repo_root then
-    return nil, nil, "Not inside an Ordinality (.ord) repository."
-  end
+---@return integer bufnr, integer winid
+local function open_revision_details_window(rev, repo_root, initial_data, opts)
   local cli_opts = { repo_root = repo_root, env = opts and opts.env }
-
-  local initial_data = nil
-  if not (opts and opts.async) then
-    local shown, show_err = cli.show(rev.revision, cli_opts)
-    if show_err or not shown then
-      return nil, nil, show_err or "Failed to show revision."
-    end
-    initial_data = shown
-  end
 
   local controller = create_managed_window({
     title = "Revision Details",
@@ -843,10 +1163,43 @@ function M.open_revision_details(rev, opts)
     local parent_rev = (rev.parents and rev.parents[1])
       or (shown and shown.parents and shown.parents[1])
       or nil
-    M.open_file_diff(repo_root, f.path, parent_rev, rev.revision, opts)
+    local diff_opts = vim.tbl_extend("force", opts or {}, {
+      status = f.change,
+      from_path = is_non_empty_str(f.old_path) and f.old_path or nil,
+      to_path = f.path,
+    })
+    if opts and opts.async then
+      M.open_file_diff_async(repo_root, f.path, parent_rev, rev.revision, diff_opts)
+    else
+      M.open_file_diff(repo_root, f.path, parent_rev, rev.revision, diff_opts)
+    end
   end, { buffer = controller.bufnr, silent = true, desc = "Open side-by-side diff for changed file" })
 
-  return controller.bufnr, controller.winid, nil
+  return controller.bufnr, controller.winid
+end
+
+--- Open interactive Revision Details window for `rev`, allowing `<CR>` diff drill-down.
+---@param rev table
+---@param opts { repo_root?: string, env?: table, origin_win?: integer, parent_win?: integer, async?: boolean }|nil
+---@return integer|nil bufnr, integer|nil winid, string|nil err
+function M.open_revision_details(rev, opts)
+  local repo_root = (opts and opts.repo_root) or cli.find_repo_root()
+  if not repo_root then
+    return nil, nil, "Not inside an Ordinality (.ord) repository."
+  end
+  local cli_opts = { repo_root = repo_root, env = opts and opts.env }
+
+  local initial_data = nil
+  if not (opts and opts.async) then
+    local shown, show_err = cli.show(rev.revision, cli_opts)
+    if show_err or not shown then
+      return nil, nil, show_err or "Failed to show revision."
+    end
+    initial_data = shown
+  end
+
+  local bufnr, winid = open_revision_details_window(rev, repo_root, initial_data, opts)
+  return bufnr, winid, nil
 end
 
 ---@param data table
@@ -938,29 +1291,13 @@ local function render_log_lines(data)
   return lines, marks, line_to_rev
 end
 
---- Render repository revision log with compact DAG prefixes and ref badges.
+---@param repo_root string
+---@param query table
+---@param initial_data table|nil
 ---@param opts { repo_root?: string, limit?: integer, revision?: string, env?: table, async?: boolean }|nil
----@return integer|nil bufnr, integer|nil winid, string|nil err
-function M.open_log(opts)
-  local repo_root = (opts and opts.repo_root) or cli.find_repo_root()
-  if not repo_root then
-    return nil, nil, "Not inside an Ordinality (.ord) repository."
-  end
-  local query = {
-    all = not (opts and opts.revision),
-    revision = opts and opts.revision,
-    limit = (opts and opts.limit) or 50,
-  }
+---@return integer bufnr, integer winid
+local function open_log_window(repo_root, query, initial_data, opts)
   local cli_opts = { repo_root = repo_root, env = opts and opts.env }
-
-  local initial_data = nil
-  if not (opts and opts.async) then
-    local data, err = cli.log(query, cli_opts)
-    if err or not data then
-      return nil, nil, err or "Failed to load revision log."
-    end
-    initial_data = data
-  end
 
   local controller = create_managed_window({
     title = "Ordinality Log",
@@ -994,12 +1331,28 @@ function M.open_log(opts)
     if not rev then
       return
     end
-    local _, _, detail_err = M.open_revision_details(rev, {
+    local detail_opts = {
       repo_root = repo_root,
       env = opts and opts.env,
       origin_win = controller.origin_win,
       parent_win = controller.winid,
-    })
+      async = opts and opts.async,
+    }
+    if opts and opts.async then
+      local expected_show_gen = next_generation("show")
+      cli.show_async(rev.revision, cli_opts, function(shown, show_err)
+        if ui_generations.show ~= expected_show_gen then
+          return
+        end
+        if show_err or not shown then
+          vim.notify(show_err or "Failed to show revision", vim.log.levels.ERROR)
+          return
+        end
+        open_revision_details_window(rev, repo_root, shown, detail_opts)
+      end)
+      return
+    end
+    local _, _, detail_err = M.open_revision_details(rev, detail_opts)
     if detail_err then
       vim.notify(detail_err, vim.log.levels.ERROR)
     end
@@ -1051,7 +1404,77 @@ function M.open_log(opts)
     end)
   end, { buffer = bufnr, silent = true, desc = "Describe selected revision and refresh log" })
 
-  return controller.bufnr, controller.winid, nil
+  return controller.bufnr, controller.winid
+end
+
+--- Render repository revision log with compact DAG prefixes and ref badges.
+---@param opts { repo_root?: string, limit?: integer, revision?: string, env?: table, async?: boolean }|nil
+---@return integer|nil bufnr, integer|nil winid, string|nil err
+function M.open_log(opts)
+  local repo_root = (opts and opts.repo_root) or cli.find_repo_root()
+  if not repo_root then
+    return nil, nil, "Not inside an Ordinality (.ord) repository."
+  end
+  local query = {
+    all = not (opts and opts.revision),
+    revision = opts and opts.revision,
+    limit = (opts and opts.limit) or 50,
+  }
+  local cli_opts = { repo_root = repo_root, env = opts and opts.env }
+
+  local initial_data = nil
+  if not (opts and opts.async) then
+    local data, err = cli.log(query, cli_opts)
+    if err or not data then
+      return nil, nil, err or "Failed to load revision log."
+    end
+    initial_data = data
+  end
+
+  local bufnr, winid = open_log_window(repo_root, query, initial_data, opts)
+  return bufnr, winid, nil
+end
+
+--- Render repository revision log asynchronously in a floating window.
+---@param opts { repo_root?: string, limit?: integer, revision?: string, env?: table }|nil
+---@param callback fun(bufnr: integer|nil, winid: integer|nil, err: string|nil)|nil
+---@return integer|nil generation
+function M.open_log_async(opts, callback)
+  local repo_root = (opts and opts.repo_root) or cli.find_repo_root()
+  if not repo_root then
+    if callback then
+      vim.schedule(function()
+        callback(nil, nil, "Not inside an Ordinality (.ord) repository.")
+      end)
+    end
+    return nil
+  end
+  local query = {
+    all = not (opts and opts.revision),
+    revision = opts and opts.revision,
+    limit = (opts and opts.limit) or 50,
+  }
+  local expected_gen = next_generation("log")
+  local async_opts = vim.tbl_extend("force", opts or {}, { async = true })
+  cli.log_async(query, { repo_root = repo_root, env = opts and opts.env }, function(data, err)
+    if ui_generations.log ~= expected_gen then
+      if callback then
+        callback(nil, nil, "stale")
+      end
+      return
+    end
+    if err or not data then
+      if callback then
+        callback(nil, nil, err or "Failed to load revision log.")
+      end
+      return
+    end
+    local bufnr, winid = open_log_window(repo_root, query, data, async_opts)
+    if callback then
+      callback(bufnr, winid, nil)
+    end
+  end)
+  return expected_gen
 end
 
 --- Format a dry-run undo payload (`ord undo --dry-run --json`) into a concise summary string.
@@ -1084,22 +1507,10 @@ function M.format_undo_preview(preview)
   return string.format("undo %s (%s) — %d file(s): %s", op_id, op_type, total, detail)
 end
 
---- Preview an undo via `ord undo --dry-run --json` and confirm with `vim.ui.select` before mutating.
----@param undo_opts { op?: string }|nil
----@param opts { repo_root?: string, env?: table }|nil
----@param on_done fun(data: table|nil, err: string|nil, cancelled: boolean)|nil
----@return table|nil preview, string|nil err
-function M.confirm_undo(undo_opts, opts, on_done)
-  undo_opts = undo_opts or {}
-  local preview, err = cli.undo({ op = undo_opts.op, dry_run = true }, opts)
-  if err or not preview then
-    vim.notify(err or "Failed to preview undo.", vim.log.levels.ERROR)
-    if on_done then
-      on_done(nil, err or "Failed to preview undo.", false)
-    end
-    return nil, err or "Failed to preview undo."
-  end
-
+---@param preview table
+---@param on_confirm fun()
+---@param on_cancel fun()
+local function prompt_undo_confirmation(preview, on_confirm, on_cancel)
   local summary = M.format_undo_preview(preview)
   local choices = {
     { id = "confirm", label = "Confirm: " .. summary },
@@ -1124,11 +1535,30 @@ function M.confirm_undo(undo_opts, opts, on_done)
   }, function(choice)
     if not choice or choice.id ~= "confirm" then
       vim.notify("Ordinality: undo cancelled.", vim.log.levels.INFO)
-      if on_done then
-        on_done(nil, nil, true)
-      end
+      on_cancel()
       return
     end
+    on_confirm()
+  end)
+end
+
+--- Preview an undo via `ord undo --dry-run --json` and confirm with `vim.ui.select` before mutating.
+---@param undo_opts { op?: string }|nil
+---@param opts { repo_root?: string, env?: table }|nil
+---@param on_done fun(data: table|nil, err: string|nil, cancelled: boolean)|nil
+---@return table|nil preview, string|nil err
+function M.confirm_undo(undo_opts, opts, on_done)
+  undo_opts = undo_opts or {}
+  local preview, err = cli.undo({ op = undo_opts.op, dry_run = true }, opts)
+  if err or not preview then
+    vim.notify(err or "Failed to preview undo.", vim.log.levels.ERROR)
+    if on_done then
+      on_done(nil, err or "Failed to preview undo.", false)
+    end
+    return nil, err or "Failed to preview undo."
+  end
+
+  prompt_undo_confirmation(preview, function()
     local data, apply_err = cli.undo({ op = undo_opts.op }, opts)
     if apply_err then
       vim.notify(apply_err, vim.log.levels.ERROR)
@@ -1141,26 +1571,66 @@ function M.confirm_undo(undo_opts, opts, on_done)
     if on_done then
       on_done(data, nil, false)
     end
+  end, function()
+    if on_done then
+      on_done(nil, nil, true)
+    end
   end)
 
   return preview, nil
 end
 
---- Render repository operation log (`ord op log --json`) in a floating browser.
---- Pressing `<CR>` previews and confirms `ord undo --op <id>`.
----@param opts { repo_root?: string, limit?: integer, env?: table, on_undo?: fun(data: table) }|nil
----@return integer|nil bufnr, integer|nil winid, string|nil err
-function M.open_ops(opts)
-  local repo_root = (opts and opts.repo_root) or cli.find_repo_root()
-  if not repo_root then
-    return nil, nil, "Not inside an Ordinality (.ord) repository."
-  end
-  local cli_opts = { repo_root = repo_root, env = opts and opts.env }
-  local data, err = cli.op_log({ limit = (opts and opts.limit) or 50 }, cli_opts)
-  if err or not data then
-    return nil, nil, err or "Failed to load operation log."
-  end
+--- Preview and confirm an undo asynchronously without blocking Neovim.
+---@param undo_opts { op?: string }|nil
+---@param opts { repo_root?: string, env?: table }|nil
+---@param on_done fun(data: table|nil, err: string|nil, cancelled: boolean)|nil
+---@return integer generation
+function M.confirm_undo_async(undo_opts, opts, on_done)
+  undo_opts = undo_opts or {}
+  local expected_gen = next_generation("confirm_undo")
+  cli.undo_async({ op = undo_opts.op, dry_run = true }, opts, function(preview, err)
+    if ui_generations.confirm_undo ~= expected_gen then
+      if on_done then
+        on_done(nil, "stale", false)
+      end
+      return
+    end
+    if err or not preview then
+      vim.notify(err or "Failed to preview undo.", vim.log.levels.ERROR)
+      if on_done then
+        on_done(nil, err or "Failed to preview undo.", false)
+      end
+      return
+    end
+    prompt_undo_confirmation(preview, function()
+      cli.undo_async({ op = undo_opts.op }, opts, function(data, apply_err)
+        if apply_err then
+          vim.notify(apply_err, vim.log.levels.ERROR)
+          if on_done then
+            on_done(nil, apply_err, false)
+          end
+          return
+        end
+        vim.notify("Ordinality: undo completed.", vim.log.levels.INFO)
+        if on_done then
+          on_done(data, nil, false)
+        end
+      end)
+    end, function()
+      if on_done then
+        on_done(nil, nil, true)
+      end
+    end)
+  end)
+  return expected_gen
+end
 
+---@param repo_root string
+---@param data table
+---@param opts { repo_root?: string, limit?: integer, env?: table, on_undo?: fun(data: table), async?: boolean }|nil
+---@return integer bufnr, integer winid
+local function render_ops_window(repo_root, data, opts)
+  local cli_opts = { repo_root = repo_root, env = opts and opts.env }
   local lines = {
     "Ordinality Operations",
     string.rep("─", 76),
@@ -1188,24 +1658,88 @@ function M.open_ops(opts)
 
   local bufnr, winid = M.open_scratch_window("Ordinality Operations", lines, { filetype = "ordinality-ops" })
   vim.keymap.set("n", "<CR>", function()
+    if not vim.api.nvim_win_is_valid(winid) then
+      return
+    end
     local row = vim.api.nvim_win_get_cursor(winid)[1]
     local op = line_to_op[row]
     if not op or not op.op_id then
       return
     end
-    M.confirm_undo({ op = op.op_id }, cli_opts, function(undo_data, undo_err, cancelled)
+    local function handle_undo(undo_data, undo_err, cancelled)
       if not cancelled and not undo_err and undo_data then
         if opts and type(opts.on_undo) == "function" then
-          opts.on_undo(undo_data)
+          opts.on_undo(undo_data, repo_root)
         end
         if vim.api.nvim_win_is_valid(winid) then
           vim.api.nvim_win_close(winid, true)
         end
       end
-    end)
+    end
+    if opts and opts.async then
+      M.confirm_undo_async({ op = op.op_id }, cli_opts, handle_undo)
+    else
+      M.confirm_undo({ op = op.op_id }, cli_opts, handle_undo)
+    end
   end, { buffer = bufnr, silent = true, desc = "Preview and undo selected operation" })
 
+  return bufnr, winid
+end
+
+--- Render repository operation log (`ord op log --json`) in a floating browser.
+--- Pressing `<CR>` previews and confirms `ord undo --op <id>`.
+---@param opts { repo_root?: string, limit?: integer, env?: table, on_undo?: fun(data: table) }|nil
+---@return integer|nil bufnr, integer|nil winid, string|nil err
+function M.open_ops(opts)
+  local repo_root = (opts and opts.repo_root) or cli.find_repo_root()
+  if not repo_root then
+    return nil, nil, "Not inside an Ordinality (.ord) repository."
+  end
+  local cli_opts = { repo_root = repo_root, env = opts and opts.env }
+  local data, err = cli.op_log({ limit = (opts and opts.limit) or 50 }, cli_opts)
+  if err or not data then
+    return nil, nil, err or "Failed to load operation log."
+  end
+  local bufnr, winid = render_ops_window(repo_root, data, opts)
   return bufnr, winid, nil
+end
+
+--- Render repository operation log asynchronously in a floating browser.
+---@param opts { repo_root?: string, limit?: integer, env?: table, on_undo?: fun(data: table) }|nil
+---@param callback fun(bufnr: integer|nil, winid: integer|nil, err: string|nil)|nil
+---@return integer|nil generation
+function M.open_ops_async(opts, callback)
+  local repo_root = (opts and opts.repo_root) or cli.find_repo_root()
+  if not repo_root then
+    if callback then
+      vim.schedule(function()
+        callback(nil, nil, "Not inside an Ordinality (.ord) repository.")
+      end)
+    end
+    return nil
+  end
+  local expected_gen = next_generation("ops")
+  local cli_opts = { repo_root = repo_root, env = opts and opts.env }
+  local async_opts = vim.tbl_extend("force", opts or {}, { async = true })
+  cli.op_log_async({ limit = (opts and opts.limit) or 50 }, cli_opts, function(data, err)
+    if ui_generations.ops ~= expected_gen then
+      if callback then
+        callback(nil, nil, "stale")
+      end
+      return
+    end
+    if err or not data then
+      if callback then
+        callback(nil, nil, err or "Failed to load operation log.")
+      end
+      return
+    end
+    local bufnr, winid = render_ops_window(repo_root, data, async_opts)
+    if callback then
+      callback(bufnr, winid, nil)
+    end
+  end)
+  return expected_gen
 end
 
 return M

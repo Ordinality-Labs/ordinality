@@ -5,9 +5,8 @@ use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::GitWcRules;
-use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, View};
+use pqvcs_kernel::history::View;
 use pqvcs_kernel::store::ObjectStore;
 
 use crate::wc::state::WcState;
@@ -16,7 +15,7 @@ use crate::wc::tree::SnapshotTreeState;
 use super::helpers::{RevisionScan, SnapshotReport};
 use super::{
     parallel, scan_revision_with_store_and_rules_configured,
-    scan_revision_with_store_and_rules_inner,
+    scan_revision_with_store_and_rules_inner, ExplicitView, ScanTimestamp,
 };
 
 /// Reads the working copy and records a snapshot Operation if it changed
@@ -98,7 +97,7 @@ pub fn snapshot_with_rules_and_options(
         &[],
         preserve_conflicts,
         &batch,
-        None,
+        ScanTimestamp::Now,
         git_rules,
         cached_wc_state,
         check_portability,
@@ -215,7 +214,7 @@ fn scan_revision_with_rules_options(
         &[],
         preserve_conflicts,
         &batch,
-        None,
+        ScanTimestamp::Now,
         git_rules,
         cached_wc_state,
         check_portability,
@@ -274,32 +273,76 @@ pub fn scan_revision_with_store_scoped(
     scan_store: &dyn ObjectStore,
     git_rules: GitWcRules,
 ) -> Result<RevisionScan, CliError> {
-    if !path_scope.is_empty() && !path_scope.iter().any(Vec::is_empty) {
-        return super::scoped::scan_revision_read_only_scoped(
-            repo, idx, include, path_scope, scan_store, git_rules,
-        );
-    }
-    let change_time = idx
-        .current_view()
-        .and_then(|view_id| scan_store.get(view_id).ok())
-        .and_then(|bytes| View::decode(&bytes).ok())
-        .and_then(|view| repo.checked_workspace_working_copy(&view).ok().cloned())
-        .and_then(|ws_rev| scan_store.get(&ws_rev).ok())
-        .and_then(|bytes| Change::decode(&bytes).ok())
-        .map(|old_rev| old_rev.time);
-    scan_revision_with_store_and_rules_inner(
+    scan_revision_with_store_scoped_inner(
+        repo, idx, None, include, path_scope, scan_store, git_rules,
+    )
+}
+
+/// [`scan_revision_with_store_scoped`] reusing an already-decoded persisted
+/// [`View`] while still validating `.ord/wc-rev` via
+/// [`Repo::checked_workspace_working_copy`].
+#[allow(clippy::too_many_arguments)]
+pub fn scan_revision_with_store_scoped_from_view(
+    repo: &Repo,
+    idx: &OpIndex,
+    view_id: &ObjectId,
+    view: &View,
+    include: &[Vec<u8>],
+    path_scope: &[Vec<u8>],
+    scan_store: &dyn ObjectStore,
+    git_rules: GitWcRules,
+) -> Result<RevisionScan, CliError> {
+    scan_revision_with_store_scoped_inner(
         repo,
         idx,
+        Some((view_id, view)),
+        include,
+        path_scope,
+        scan_store,
+        git_rules,
+    )
+}
+
+fn scan_revision_with_store_scoped_inner(
+    repo: &Repo,
+    idx: &OpIndex,
+    explicit_view: Option<(&ObjectId, &View)>,
+    include: &[Vec<u8>],
+    path_scope: &[Vec<u8>],
+    scan_store: &dyn ObjectStore,
+    git_rules: GitWcRules,
+) -> Result<RevisionScan, CliError> {
+    if !path_scope.is_empty() && !path_scope.iter().any(Vec::is_empty) {
+        return super::scoped::scan_revision_read_only_scoped(
+            repo,
+            idx,
+            explicit_view,
+            include,
+            path_scope,
+            scan_store,
+            git_rules,
+        );
+    }
+    let explicit_view = match explicit_view {
+        Some((view_id, view)) => ExplicitView::Checked { view_id, view },
+        None => ExplicitView::LoadCurrent,
+    };
+    scan_revision_with_store_and_rules_configured(
+        repo,
+        idx,
+        explicit_view,
         include,
         path_scope,
         &[],
         scan_store,
-        change_time,
+        ScanTimestamp::PreserveExisting,
         git_rules,
         None,
         true,
         false,
         None,
+        None,
+        parallel::PARALLEL_MIN_ENTRIES,
     )
 }
 
@@ -350,7 +393,7 @@ pub fn scan_revision_with_store_and_rules_options(
         &[],
         preserve_conflicts,
         scan_store,
-        change_time,
+        ScanTimestamp::from_optional(change_time),
         git_rules,
         cached_wc_state,
         true,
@@ -380,12 +423,15 @@ pub fn scan_revision_with_store_from_view(
     scan_revision_with_store_and_rules_configured(
         repo,
         idx,
-        Some((starting_view_id, starting_view)),
+        ExplicitView::Staged {
+            view_id: starting_view_id,
+            view: starting_view,
+        },
         include,
         &[],
         preserve_conflicts,
         scan_store,
-        change_time,
+        ScanTimestamp::from_optional(change_time),
         git_rules,
         cached_wc_state,
         check_portability,
@@ -413,7 +459,7 @@ pub fn scan_revision_with_store_against_tree(
         &[],
         &[],
         scan_store,
-        None,
+        ScanTimestamp::Now,
         git_rules,
         Some(WcState::default()),
         true,
@@ -437,7 +483,7 @@ pub fn scan_revision_with_store_for_status(
         &[],
         &[],
         scan_store,
-        None,
+        ScanTimestamp::Now,
         git_rules,
         None,
         false,

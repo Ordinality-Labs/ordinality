@@ -136,7 +136,7 @@ fn init_strict_sha512_writes_those_config_values() {
 
 #[test]
 fn init_in_an_existing_repository_refuses_and_changes_nothing() {
-    let ord = OrdHarness::new("init-twice");
+    let ord = OrdHarness::shared("init-twice");
     let first = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(first.status.code(), Some(0), "{}", text(&first.stderr));
     let config_path = ord.work().join(".ord/config");
@@ -229,7 +229,7 @@ fn init_refuses_when_key_store_is_inside_working_copy() {
 
 #[test]
 fn init_imports_existing_git_history_before_the_first_snapshot() {
-    let ord = OrdHarness::new("init-git-history-import");
+    let ord = OrdHarness::shared("init-git-history-import");
     init_git(&ord, "false");
     fs::write(ord.work().join("tracked.txt"), b"tracked\n").unwrap();
     for args in [
@@ -291,7 +291,7 @@ fn init_imports_existing_git_history_before_the_first_snapshot() {
 
 #[test]
 fn init_colocated_reports_active_status_and_next_steps() {
-    let ord = OrdHarness::new("init-colocated-stdout");
+    let ord = OrdHarness::shared("init-colocated-stdout");
     let out = run_ord_in_process(&ord, &["init"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let out_text = text(&out.stdout);

@@ -28,7 +28,7 @@ use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::git::binary::Git;
-use crate::json::{self, Json};
+use crate::json::{self, JsonObject, JsonSink};
 use crate::keys::ensure_key_store_outside_repo;
 use crate::prefs::{global_preferences_path, LayeredPreferences, PrefKey};
 use crate::repo::{LockProbeStatus, Repo};
@@ -233,12 +233,12 @@ pub(crate) fn collect_diagnostics(
                             ),
                         });
                     }
-                    Some(first) if first.op_type != op_type::INIT => {
+                    Some(f) if !matches!(f.op_type, op_type::INIT | op_type::CHECKPOINT) => {
                         checks.push(DoctorCheck {
                             name: "repository",
                             status: CheckStatus::Error,
                             message: format!(
-                                "repository at {root_display}: first operation in log is not INIT; run 'ord verify --repair --dry-run' or 'ord verify --repair'"
+                                "repository at {root_display}: first operation in log is not INIT or CHECKPOINT; run 'ord verify --repair --dry-run' or 'ord verify --repair'"
                             ),
                         });
                     }
@@ -526,51 +526,47 @@ fn emit_report(
     let healthy = env_healthy && orphan_report.is_none_or(OrphanReport::is_clean);
     let should_fail = !env_healthy || (strict && !healthy);
     if ctx.is_json() {
-        let items: Vec<Json> = checks
-            .iter()
-            .map(|c| {
-                Json::Object(vec![
-                    ("name", Json::text(c.name)),
-                    ("status", Json::text(c.status.as_str())),
-                    ("message", Json::text(c.message.clone())),
-                ])
-            })
-            .collect();
-        let mut fields = match orphan_report {
-            Some(report) => {
-                let root_display = escape(report.root.as_os_str().as_encoded_bytes());
-                vec![
-                    ("schema", Json::text(DOCTOR_PAYLOAD_SCHEMA)),
-                    ("healthy", Json::Bool(healthy)),
-                    ("in_repository", Json::Bool(true)),
-                    ("blocking_gc", Json::Bool(report.has_blocking_items())),
-                    ("root", Json::text(&root_display)),
-                    ("colocated", Json::Bool(report.colocated)),
-                    ("counts", orphan_counts_json(report)),
-                    (
-                        "orphans",
-                        Json::Array(report.items.iter().map(|i| i.to_json()).collect()),
-                    ),
-                    ("checks", Json::Array(items)),
-                ]
-            }
-            None => vec![
-                ("schema", Json::text(DOCTOR_PAYLOAD_SCHEMA)),
-                ("healthy", Json::Bool(healthy)),
-                ("in_repository", Json::Bool(snapshot.in_repository)),
-                ("blocking_gc", Json::Bool(false)),
-                ("orphans", Json::Array(Vec::new())),
-                ("checks", Json::Array(items)),
-            ],
-        };
-        fields.push((
-            "git_version",
-            Json::opt_text(snapshot.git_version.as_deref()),
-        ));
-        if let Some(summary) = repair_summary {
-            fields.push(("repair", summary.to_json()));
-        }
-        ctx.print_stdout(&json::success("doctor", Json::Object(fields)))?;
+        json::print_success_stream(ctx, "doctor", |w| {
+            w.object(|obj| {
+                obj.field_str("schema", DOCTOR_PAYLOAD_SCHEMA);
+                obj.field_bool("healthy", healthy);
+                match orphan_report {
+                    Some(report) => {
+                        let root_display = escape(report.root.as_os_str().as_encoded_bytes());
+                        obj.field_bool("in_repository", true);
+                        obj.field_bool("blocking_gc", report.has_blocking_items());
+                        obj.field_str("root", &root_display);
+                        obj.field_bool("colocated", report.colocated);
+                        obj.field_object("counts", |counts| {
+                            OrphanCounts::from_report(report).write_json(counts);
+                        });
+                        obj.field_array("orphans", |arr| {
+                            for item in &report.items {
+                                arr.object(|o| item.write_json(o));
+                            }
+                        });
+                    }
+                    None => {
+                        obj.field_bool("in_repository", snapshot.in_repository);
+                        obj.field_bool("blocking_gc", false);
+                        obj.field_array("orphans", |_| {});
+                    }
+                }
+                obj.field_array("checks", |arr| {
+                    for c in checks {
+                        arr.object(|o| {
+                            o.field_str("name", c.name);
+                            o.field_str("status", c.status.as_str());
+                            o.field_str("message", &c.message);
+                        });
+                    }
+                });
+                obj.field_opt_str("git_version", snapshot.git_version.as_deref());
+                if let Some(summary) = repair_summary {
+                    obj.field_object("repair", |r| summary.write_json(r));
+                }
+            });
+        })?;
         return if should_fail {
             Err(CliError::DoctorExit { exit_code: 1 })
         } else {
@@ -718,27 +714,31 @@ pub(crate) fn render(
     out
 }
 
-pub(crate) fn orphan_counts_json(report: &OrphanReport) -> Json {
-    let count = |class| Json::Number(report.count_by_class(class));
-    Json::Object(vec![
-        ("dead_agent_run", count(OrphanClass::DeadAgentRun)),
-        ("unsaved_files", count(OrphanClass::UnsavedFiles)),
-        (
-            "unpublished_revision",
-            count(OrphanClass::UnpublishedRevision),
-        ),
-        (
-            "interrupted_checkout",
-            count(OrphanClass::InterruptedCheckout),
-        ),
-        (
-            "interrupted_git_export",
-            count(OrphanClass::InterruptedGitExport),
-        ),
-        ("parked_git_commit", count(OrphanClass::ParkedGitCommit)),
-        ("stale_lock_or_root", count(OrphanClass::StaleLockOrRoot)),
-        ("stale_git_tracking", count(OrphanClass::StaleGitTracking)),
-    ])
+const ORPHAN_COUNT_FIELDS: [(OrphanClass, &str); 8] = [
+    (OrphanClass::DeadAgentRun, "dead_agent_run"),
+    (OrphanClass::UnsavedFiles, "unsaved_files"),
+    (OrphanClass::UnpublishedRevision, "unpublished_revision"),
+    (OrphanClass::InterruptedCheckout, "interrupted_checkout"),
+    (OrphanClass::InterruptedGitExport, "interrupted_git_export"),
+    (OrphanClass::ParkedGitCommit, "parked_git_commit"),
+    (OrphanClass::StaleLockOrRoot, "stale_lock_or_root"),
+    (OrphanClass::StaleGitTracking, "stale_git_tracking"),
+];
+
+/// Per-class orphan item counts shared by `ord doctor` and `ord bugreport`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct OrphanCounts([u64; 8]);
+
+impl OrphanCounts {
+    pub(crate) fn from_report(report: &OrphanReport) -> Self {
+        Self(ORPHAN_COUNT_FIELDS.map(|(class, _)| report.count_by_class(class)))
+    }
+
+    pub(crate) fn write_json<S: JsonSink>(&self, obj: &mut JsonObject<'_, S>) {
+        for ((_, name), count) in ORPHAN_COUNT_FIELDS.iter().zip(self.0) {
+            obj.field_u64(name, count);
+        }
+    }
 }
 
 #[cfg(test)]

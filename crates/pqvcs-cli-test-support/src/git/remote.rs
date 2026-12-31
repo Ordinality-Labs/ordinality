@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
-use crate::fixture::copy_dir_linking_objects;
 use crate::git::disk_cache::cached_repo_template;
 use crate::git::{
     append_git_config, append_git_config_at, disable_git_maintenance_at, git_executable, git_ok,
@@ -166,7 +165,7 @@ pub fn colocated_with_bare_origin(name: &str) -> (OrdHarness, PathBuf) {
     });
     let ord = template.instantiate_raw(name);
     let bare = ord.dir().join("origin.git");
-    copy_dir_linking_objects(&template.ord().dir().join("origin.git"), &bare);
+    template.copy_dir(&template.ord().dir().join("origin.git"), &bare);
     rewrite_origin_url(&ord.work(), &bare);
     rebase_config_cache(template.ord(), &ord);
     (ord, bare)
@@ -175,7 +174,7 @@ pub fn colocated_with_bare_origin(name: &str) -> (OrdHarness, PathBuf) {
 fn instantiate_bare_origin_template(template: &RepoTemplate, name: &str) -> (OrdHarness, PathBuf) {
     let ord = template.instantiate_raw(name);
     let bare = ord.dir().join("origin.git");
-    copy_dir_linking_objects(&template.ord().dir().join("origin.git"), &bare);
+    template.copy_dir(&template.ord().dir().join("origin.git"), &bare);
     rewrite_origin_url(&ord.work(), &bare);
     rebase_config_cache(template.ord(), &ord);
     (ord, bare)
@@ -302,8 +301,8 @@ pub fn colocated_with_bare_remote(name: &str) -> (OrdHarness, PathBuf, PathBuf) 
     let ord = template.instantiate_raw(name);
     let bare = ord.dir().join("remote.git");
     let peer = ord.dir().join("peer");
-    copy_dir_linking_objects(&template.ord().dir().join("remote.git"), &bare);
-    copy_dir_linking_objects(&template.ord().dir().join("peer"), &peer);
+    template.copy_dir(&template.ord().dir().join("remote.git"), &bare);
+    template.copy_dir(&template.ord().dir().join("peer"), &peer);
     rewrite_origin_url(&ord.work(), &bare);
     rewrite_origin_url(&peer, &bare);
     rebase_config_cache(template.ord(), &ord);
@@ -339,7 +338,7 @@ pub fn bare_remote_with_seed(name: &str) -> (OrdHarness, PathBuf, PathBuf) {
     let ord = template.instantiate(name);
     let bare = ord.dir().join("origin.git");
     let seed = ord.work();
-    copy_dir_linking_objects(&template.ord().dir().join("origin.git"), &bare);
+    template.copy_dir(&template.ord().dir().join("origin.git"), &bare);
     rewrite_origin_url(&seed, &bare);
     (ord, bare, seed)
 }
@@ -393,8 +392,8 @@ pub fn cloned_bare_remote_with_seed(name: &str) -> (OrdHarness, PathBuf, PathBuf
     let ord = template.instantiate_raw(name);
     let bare = ord.dir().join("origin.git");
     let seed = ord.dir().join("seed");
-    copy_dir_linking_objects(&template.ord().dir().join("origin.git"), &bare);
-    copy_dir_linking_objects(&template.ord().dir().join("seed"), &seed);
+    template.copy_dir(&template.ord().dir().join("origin.git"), &bare);
+    template.copy_dir(&template.ord().dir().join("seed"), &seed);
     rewrite_origin_url(&ord.work(), &bare);
     rewrite_origin_url(&seed, &bare);
     rebase_config_cache(template.ord(), &ord);
@@ -500,8 +499,8 @@ pub fn promisor_sparse_remote(name: &str) -> (OrdHarness, PathBuf, PathBuf) {
     let ord = template.instantiate_raw(name);
     let bare = ord.dir().join("upstream.git");
     let seed = ord.dir().join("seed");
-    copy_dir_linking_objects(&template.ord().dir().join("upstream.git"), &bare);
-    copy_dir_linking_objects(&template.ord().dir().join("seed"), &seed);
+    template.copy_dir(&template.ord().dir().join("upstream.git"), &bare);
+    template.copy_dir(&template.ord().dir().join("seed"), &seed);
     rewrite_origin_file_url(&ord.work(), &bare);
     rewrite_origin_url(&seed, &bare);
     rebase_config_cache(template.ord(), &ord);

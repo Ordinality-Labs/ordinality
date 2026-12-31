@@ -1,0 +1,76 @@
+name: Trunk Fix Labeler
+
+on:
+  workflow_run:
+    workflows:
+      - check
+      - Privacy Guard
+      - Gitleaks
+    types:
+      - completed
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Evaluate main status and candidate PRs without mutating labels or comments
+        required: false
+        type: boolean
+        default: true
+      max_labeled:
+        description: Maximum concurrent open PRs allowed to carry trunk-fix
+        required: false
+        type: string
+        default: "3"
+      max_changed_files:
+        description: Maximum changed files allowed for automated repair eligibility
+        required: false
+        type: string
+        default: "25"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trunk-fix-labeler
+  cancel-in-progress: false
+
+jobs:
+  label-trunk-fix:
+    name: Reconcile trunk-fix priority labels
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion != 'cancelled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+      checks: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Reconcile trunk-fix labels
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_MAX_LABELED: ${{ inputs.max_labeled }}
+          INPUT_MAX_CHANGED_FILES: ${{ inputs.max_changed_files }}
+        run: |
+          set -euo pipefail
+          args=(
+            --repo "${GITHUB_REPOSITORY}"
+            --run-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            --step-summary "${GITHUB_STEP_SUMMARY}"
+          )
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            if [ "${INPUT_DRY_RUN}" = "true" ]; then
+              args+=(--dry-run)
+            fi
+            if [ -n "${INPUT_MAX_LABELED}" ]; then
+              args+=(--max-labeled "${INPUT_MAX_LABELED}")
+            fi
+            if [ -n "${INPUT_MAX_CHANGED_FILES}" ]; then
+              args+=(--max-changed-files "${INPUT_MAX_CHANGED_FILES}")
+            fi
+          fi
+          python3 scripts/automation/trunk_fix_labeler.py "${args[@]}"
