@@ -901,7 +901,7 @@ main[tabindex="-1"]:focus-visible {
   display: inline-flex;
   align-items: center;
   font-family: var(--font-mono);
-  font-size: var(--text-2xs);
+  font-size: var(--text-xs);
   line-height: 1.2;
   font-weight: 700;
   letter-spacing: 0.04em;
