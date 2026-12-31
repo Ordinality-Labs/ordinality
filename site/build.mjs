@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
-import { minifyCss, minifyJs } from './minify.mjs';
+import { prerenderInitialWorkingCopy } from './build_workbench.mjs';
+import { minifyCss, minifyHtml, minifyJs } from './minify.mjs';
 
 const file = name => new URL(name, import.meta.url);
 const read = name => readFileSync(file(name), 'utf8');
@@ -520,15 +521,24 @@ const readProto = name => readFileSync(new URL(name, protoDir), 'utf8');
 const workbenchCoreCssFiles = [
   'tokens.css',
   'styles.css',
-  'workbench-views.css',
   'workbench-layout.css',
-  'walkthrough-chrome.css',
-  'pr-workbench.css',
   'workbench-controls.css',
   'workbench-extensions.css',
-  'workbench-agent-rehearsal.css',
   'interactive-readouts.css'
 ];
+
+const workbenchLazyCssChunks = {
+  'pr-workbench': ['pr-workbench.css'],
+  'workbench-views': [
+    'view-conflict-resolver.css',
+    'view-bridge-proofs.css',
+    'view-offline-proofs.css',
+    'view-more-secondary.css',
+    'workbench-views.css'
+  ],
+  'workbench-agent-rehearsal': ['workbench-agent-rehearsal.css'],
+  'walkthrough-chrome': ['walkthrough-chrome.css']
+};
 
 const workbenchCoreJsFiles = [
   'cli-envelope.js',
@@ -539,7 +549,6 @@ const workbenchCoreJsFiles = [
   'keyboard-widgets.js',
   'command-router.js',
   'home-fixtures.js',
-  'hunk-patch-engine.js',
   'hunk-selection.js',
   'workbench-branches-history.js',
   'workbench-controls.js',
@@ -548,13 +557,41 @@ const workbenchCoreJsFiles = [
   'repo-fixtures.js',
   'shell-bus.js',
   'shell-state-cache.js',
-  'resolver-receipt.js',
-  'action-log-controls.js',
-  'app.js',
-  'workbench-extensions.js'
+  'app.js'
 ];
 
 const workbenchLazyChunks = {
+  'hunk-patch-engine': [
+    'hunk-patch-engine.js'
+  ],
+  'proof-eval': [
+    'fixtures-offline-proofs.js',
+    'view-offline-proofs-eval.js'
+  ],
+  'view-conflict-resolver': [
+    'fixtures-conflict-resolver.js',
+    'resolver-receipt.js',
+    'view-conflict-resolver.js'
+  ],
+  'view-git-bridge': [
+    'fixtures-git-bridge.js',
+    'view-git-bridge.js'
+  ],
+  'view-offline-proofs': [
+    'view-offline-proofs.js'
+  ],
+  'view-action-log': [
+    'fixtures-action-log.js',
+    'action-log-controls.js',
+    'view-action-log.js'
+  ],
+  'view-rehearsal-matrix': [
+    'fixtures-rehearsal.js',
+    'view-rehearsal-matrix.js'
+  ],
+  'workbench-extensions': [
+    'workbench-extensions.js'
+  ],
   'pr-workbench': [
     'pr-fixtures.js',
     'pr-workbench-comments.js',
@@ -562,10 +599,12 @@ const workbenchLazyChunks = {
     'pr-workbench.js'
   ],
   'view-agent-ops': [
+    'fixtures-agent-ops.js',
     'view-agent-controls.js',
     'view-agent-ops.js'
   ],
   'view-trust-hosted': [
+    'fixtures-trust-hosted.js',
     'view-trust-hosted-controls.js',
     'view-trust-hosted.js'
   ],
@@ -583,9 +622,10 @@ const workbenchLazyChunks = {
     'repo-fixtures-core-sdk.js'
   ]
 };
+
 if (existsSync(new URL('index.html', protoDir))) {
   const coreCssRaw = workbenchCoreCssFiles
-    .map(name => readProto(name).replaceAll('@import "./tokens.css";', ''))
+    .map(name => readProto(name).replaceAll('@import "./tokens.css";', '').replaceAll('@import "./control-states.css";', ''))
     .join('\n');
   const coreCssUrl = addStaticText(
     '/workbench/workbench-core.css',
@@ -593,6 +633,19 @@ if (existsSync(new URL('index.html', protoDir))) {
     coreCssRaw,
     workbenchAssetUrls
   );
+
+  const styleUrlMap = {};
+  for (const [styleName, files] of Object.entries(workbenchLazyCssChunks)) {
+    const styleRaw = files
+      .map(name => readProto(name).replaceAll('@import "./tokens.css";', '').replaceAll('@import "./control-states.css";', ''))
+      .join('\n');
+    styleUrlMap[styleName] = addStaticText(
+      `/workbench/chunks/${styleName}.css`,
+      'text/css',
+      styleRaw,
+      workbenchAssetUrls
+    );
+  }
 
   const chunkUrlMap = {};
   for (const [chunkName, files] of Object.entries(workbenchLazyChunks)) {
@@ -605,7 +658,7 @@ if (existsSync(new URL('index.html', protoDir))) {
     );
   }
 
-  const chunkLoaderSnippet = `(function(global){'use strict';var CHUNKS=${JSON.stringify(chunkUrlMap)};var inflight=Object.create(null);var loaded=Object.create(null);function loadChunk(name){if(loaded[name])return Promise.resolve();if(inflight[name])return inflight[name];var url=CHUNKS[name];if(!url)return Promise.resolve();inflight[name]=new Promise(function(resolve,reject){var s=document.createElement('script');s.src=url;s.async=true;s.onload=function(){loaded[name]=true;resolve();};s.onerror=function(){delete inflight[name];reject(new Error('Failed to load workbench chunk: '+name));};document.head.appendChild(s);});return inflight[name];}global.OrdWorkbenchLoader={chunks:CHUNKS,loadChunk:loadChunk,isLoaded:function(name){return Boolean(loaded[name]);}};})(window);\n`;
+  const chunkLoaderSnippet = `(function(global){'use strict';var CHUNKS=${JSON.stringify(chunkUrlMap)};var STYLES=${JSON.stringify(styleUrlMap)};var inflight=Object.create(null);var loaded=Object.create(null);var styleInflight=Object.create(null);var styleLoaded=Object.create(null);function loadChunk(name){if(loaded[name])return Promise.resolve();if(inflight[name])return inflight[name];var url=CHUNKS[name];if(!url)return Promise.resolve();inflight[name]=new Promise(function(resolve,reject){var s=document.createElement('script');s.src=url;s.async=true;s.onload=function(){loaded[name]=true;resolve();};s.onerror=function(){delete inflight[name];reject(new Error('Failed to load workbench chunk: '+name));};document.head.appendChild(s);});return inflight[name];}function loadStyle(name){if(styleLoaded[name])return Promise.resolve();if(styleInflight[name])return styleInflight[name];var url=STYLES[name];if(!url)return Promise.resolve();styleInflight[name]=new Promise(function(resolve,reject){var l=document.createElement('link');l.rel='stylesheet';l.href=url;l.onload=function(){styleLoaded[name]=true;resolve();};l.onerror=function(){delete styleInflight[name];reject(new Error('Failed to load workbench style: '+name));};document.head.appendChild(l);});return styleInflight[name];}global.OrdWorkbenchLoader={chunks:CHUNKS,styles:STYLES,loadChunk:loadChunk,loadStyle:loadStyle,isLoaded:function(name){return Boolean(loaded[name]);},isStyleLoaded:function(name){return Boolean(styleLoaded[name]);}};})(window);\n`;
 
   const coreJsRaw =
     chunkLoaderSnippet + workbenchCoreJsFiles.map(name => `${readProto(name)}\n;`).join('\n');
@@ -617,6 +670,7 @@ if (existsSync(new URL('index.html', protoDir))) {
   );
 
   const rawIndexHtml = readProto('index.html');
+  const ssrInit = prerenderInitialWorkingCopy({ readProto, escapeHtmlAttr, escapeHtmlText });
   const stylesheetRe = /\s*<link\s+rel="stylesheet"\s+href="\.\/[^"]+\.css"\s*>/g;
   const scriptRe = /\s*<script\s+src="\.\/[^"]+\.js"><\/script>/g;
   let coreCssInserted = false;
@@ -647,22 +701,34 @@ if (existsSync(new URL('index.html', protoDir))) {
     '  <meta name="twitter:image:alt" content="Ordinality. Order matters. Verifiable version control for humans and coding agents.">'
   ].join('\n');
 
-  const bundledHtml = rewriteAssetRefs(
-    rawIndexHtml
-      .replace(/<title>[^<]*<\/title>/, workbenchHead)
-      .replace('</head>', `${buildWorkbenchJsonLd()}</head>`)
-      .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
-      .replaceAll('href="TryIt.html"', 'href="/try/"')
-      .replace(stylesheetRe, () => {
-        if (coreCssInserted) return '';
-        coreCssInserted = true;
-        return `\n  <link rel="stylesheet" href="${coreCssUrl}">`;
-      })
-      .replace(scriptRe, () => {
-        if (coreJsInserted) return '';
-        coreJsInserted = true;
-        return `\n  <script src="${coreJsUrl}" defer></script>`;
-      })
+  const diffContainerTarget = '<div class="unified-diff-view wb-2d-scroll" data-purpose="unified-diff-view" id="diff-container" tabindex="0" role="region" aria-label="File diff code"></div>';
+  const diffContainerPrerendered = `<div class="unified-diff-view wb-2d-scroll" data-purpose="unified-diff-view" id="diff-container" data-ssr-rev="${escapeHtmlAttr(ssrInit.revId)}" data-ssr-file="${escapeHtmlAttr(ssrInit.filePath)}" tabindex="0" role="region" aria-label="File diff for ${escapeHtmlAttr(ssrInit.filePath)} at ${escapeHtmlAttr(ssrInit.revId)}">${ssrInit.diffHtml}</div>`;
+  const cmdPreTarget = '<pre class="command-output-pre" id="command-output-pre" tabindex="0" role="region" aria-label="Command output"></pre>';
+  const cmdPrePrerendered = `<pre class="command-output-pre" id="command-output-pre" tabindex="0" role="region" aria-label="Command output">${escapeHtmlText(ssrInit.statusOutput)}</pre>`;
+  if (!rawIndexHtml.includes(diffContainerTarget) || !rawIndexHtml.includes(cmdPreTarget)) {
+    throw new Error('Failed to locate #diff-container or #command-output-pre in docs/prototypes/index.html for pre-rendering');
+  }
+
+  const bundledHtml = minifyHtml(
+    rewriteAssetRefs(
+      rawIndexHtml
+        .replace(/<title>[^<]*<\/title>/, workbenchHead)
+        .replace('</head>', `${buildWorkbenchJsonLd()}</head>`)
+        .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
+        .replaceAll('href="TryIt.html"', 'href="/try/"')
+        .replace(diffContainerTarget, () => diffContainerPrerendered)
+        .replace(cmdPreTarget, () => cmdPrePrerendered)
+        .replace(stylesheetRe, () => {
+          if (coreCssInserted) return '';
+          coreCssInserted = true;
+          return `\n  <link rel="stylesheet" href="${coreCssUrl}">`;
+        })
+        .replace(scriptRe, () => {
+          if (coreJsInserted) return '';
+          coreJsInserted = true;
+          return `\n  <script src="${coreJsUrl}" defer></script>`;
+        })
+    )
   );
 
   if (!coreCssInserted || !coreJsInserted) {

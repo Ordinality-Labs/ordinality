@@ -373,8 +373,9 @@ fn hydrate_in_cone_promisor_entries(
     if entries.is_empty() {
         return Ok(());
     }
-    let _replacements =
-        hydrate_promisor_entries(repo, repo.store(), git, cfg, Some(tree_id), &entries)?;
+    let _replacements = repo.with_store_batch(|batch| {
+        hydrate_promisor_entries(repo, batch, git, cfg, Some(tree_id), &entries)
+    })?;
 
     let mut wc_state = WcState::load(repo)?;
     let mut updated = false;

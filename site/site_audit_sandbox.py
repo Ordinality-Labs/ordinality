@@ -486,8 +486,6 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
             supports_body = _extract_rust_brace_block(meta_text, supports_match.end() - 1) or ""
             if re.search(r"Command::Agent\([^)]*\)\s+if\s+[^=]*subcommand\.is_none\(\)\s*=>\s*false", supports_body):
                 non_json_cmds.add("agent")
-            if re.search(r"Command::Proof\(ProofCommand::Protect\(_\)\)\s*=>\s*false", supports_body):
-                non_json_cmds.add("proof-protect")
             if not non_json_cmds:
                 errors.append(
                     f"{metadata_rs}: could not detect non-JSON commands in `supports_json`"
@@ -523,36 +521,45 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
         else:
             restore_default = default_match.group(1)
 
-    config_storage_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/config/storage.rs"
     config_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/config.rs"
-    config_candidates = [path for path in (config_storage_rs, config_rs) if path.is_file()]
+    config_dir = repo_root / "crates/pqvcs-cli-inspect/src/commands/config"
+    config_sources: list[Path] = []
+    if config_rs.is_file():
+        config_sources.append(config_rs)
+    if config_dir.is_dir():
+        config_sources.extend(sorted(p for p in config_dir.rglob("*.rs") if p.is_file()))
     valid_config_keys: set[str] = set()
-    if not config_candidates:
-        errors.append(
-            f"{config_storage_rs} (or {config_rs}): missing Rust CLI config source for fixture 'config'"
-        )
+    if not config_sources:
+        errors.append(f"{config_rs}: missing Rust CLI config source for fixture 'config'")
     else:
-        matched_config_rs: Path | None = None
-        as_str_body = ""
-        for candidate in config_candidates:
-            config_text = candidate.read_text(encoding="utf-8")
-            as_str_match = re.search(
-                r"fn\s+as_str\s*\(\s*self\s*\)\s*->\s*&'static\s+str\s*\{", config_text
-            )
-            if as_str_match:
-                matched_config_rs = candidate
-                as_str_body = _extract_rust_brace_block(config_text, as_str_match.end() - 1) or ""
+        as_str_source: Path | None = None
+        as_str_body: str | None = None
+        as_str_re = re.compile(r"fn\s+as_str\s*\(\s*self\s*\)\s*->\s*&'static\s+str\s*\{")
+        for src_path in config_sources:
+            src_text = src_path.read_text(encoding="utf-8")
+            for impl_match in re.finditer(r"impl\s+ConfigKey\s*\{", src_text):
+                impl_body = _extract_rust_brace_block(src_text, impl_match.end() - 1) or ""
+                as_str_match = as_str_re.search(impl_body)
+                if as_str_match:
+                    as_str_source = src_path
+                    as_str_body = _extract_rust_brace_block(impl_body, as_str_match.end() - 1) or ""
+                    break
+            if as_str_body is not None:
                 break
-        if matched_config_rs is None:
-            errors.append(
-                f"{config_candidates[0]}: could not parse `ConfigKey::as_str` for fixture 'config'"
-            )
+        if as_str_body is None:
+            for src_path in config_sources:
+                src_text = src_path.read_text(encoding="utf-8")
+                as_str_match = as_str_re.search(src_text)
+                if as_str_match:
+                    as_str_source = src_path
+                    as_str_body = _extract_rust_brace_block(src_text, as_str_match.end() - 1) or ""
+                    break
+        if as_str_body is None:
+            errors.append(f"{config_rs}: could not parse `ConfigKey::as_str` for fixture 'config'")
         else:
             valid_config_keys = set(re.findall(r'Self::\w+\s*=>\s*"([^"]+)"', as_str_body))
             if not valid_config_keys:
-                errors.append(
-                    f"{matched_config_rs}: extracted zero config keys from `ConfigKey::as_str`"
-                )
+                errors.append(f"{as_str_source}: extracted zero config keys from `ConfigKey::as_str`")
 
     version_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/version.rs"
     expected_version_fields: set[str] = set()

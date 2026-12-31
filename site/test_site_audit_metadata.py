@@ -98,6 +98,76 @@ class SiteAuditMetadataTests(unittest.TestCase):
             errors = site_audit.audit_metadata_and_social(site_copy)
             self.assertTrue(any("expected 1200x630 JPEG, got 640x480" in e for e in errors), errors)
 
+    def test_rejects_404_missing_noindex_and_leaked_seo_tags(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            proto_src = site_audit.REPO_ROOT / "docs" / "prototypes"
+            proto_dst = Path(tmp) / "docs" / "prototypes"
+            for asset in proto_src.iterdir():
+                if asset.suffix in {".html", ".css", ".js"}:
+                    shutil.copy2(asset, proto_dst / asset.name)
+            handler = site_copy / "handler.mjs"
+            handler.write_text(
+                handler.read_text(encoding="utf-8").replace(
+                    "if (!found) headers.set('X-Robots-Tag', 'noindex');\n", ""
+                ),
+                encoding="utf-8",
+            )
+            build = site_copy / "build.mjs"
+            build.write_text(
+                build.read_text(encoding="utf-8").replace(
+                    "id === '404'", "false"
+                ),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_build_and_worker(site_copy)
+            self.assertTrue(any("GET 404: expected X-Robots-Tag: noindex" in e for e in errors), errors)
+            self.assertTrue(any("HEAD 404: expected X-Robots-Tag: noindex" in e for e in errors), errors)
+            self.assertTrue(any("GET /404.html: expected X-Robots-Tag: noindex" in e for e in errors), errors)
+            self.assertTrue(any("GET 404: missing noindex robots meta tag" in e for e in errors), errors)
+            self.assertTrue(any('GET 404: must not emit rel="canonical"' in e for e in errors), errors)
+            self.assertTrue(any("GET 404: must not emit og: tags" in e for e in errors), errors)
+            self.assertTrue(any("GET 404: must not emit twitter: tags" in e for e in errors), errors)
+
+    def test_rejects_incomplete_sitemap(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            proto_dst = Path(tmp) / "docs" / "prototypes"
+            proto_dst.mkdir(parents=True, exist_ok=True)
+            for name in ("index.html", "tokens.css", "app.js"):
+                shutil.copy2(site_audit.REPO_ROOT / "docs" / "prototypes" / name, proto_dst / name)
+            build_mjs = site_copy / "build.mjs"
+            build_mjs.write_text(
+                build_mjs.read_text(encoding="utf-8").replace(", '/workbench/'", ""),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_build_and_worker(site_copy)
+            self.assertIn(
+                "missing expected route https://ordinality.dev/workbench/",
+                "\n".join(errors),
+            )
+
+    def test_control_border_contrast_passes_on_repo_and_rejects_low_contrast_history_item(self) -> None:
+        self.assertEqual(site_audit.audit_control_border_contrast_check(site_audit.SITE_DIR), [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site-sandbox.css"
+            original = css.read_text(encoding="utf-8")
+            target = "  border: 1px solid var(--control-border);\n  border-left: 3px solid transparent;"
+            self.assertIn(target, original)
+            css.write_text(
+                original.replace(
+                    target,
+                    "  border: 1px solid var(--hairline);\n  border-left: 3px solid transparent;",
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_control_border_contrast_check(site_copy)
+            self.assertGreaterEqual(len(errors), 3, errors)
+            self.assertTrue(all(".history-item" in err for err in errors), errors)
+
 
 if __name__ == "__main__":
     unittest.main()

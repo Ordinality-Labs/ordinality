@@ -48,8 +48,8 @@ if ($Worker) {
             $manifestText = [IO.File]::ReadAllText($workerChangedFilesFile)
             $workerPlanLines = @(& {
                 $PSNativeCommandUseErrorActionPreference = $false
-                $workerWorkflowScopedArgs = if ($env:ORD_WORKER_CHECK_WORKFLOW_SCOPED -eq "1") { @("--check-workflow-scoped") } else { @() }
-                $manifestText | & $pythonCommand scripts/ci-scope-graph.py --repo-root . --worker-plan @workerWorkflowScopedArgs 2>$null
+                $workerPlanArgs = @(if ($env:ORD_WORKER_CHECK_WORKFLOW_SCOPED -eq "1") { "--check-workflow-scoped" }; if ($env:ORD_WORKER_CARGO_LOCK_INTERNAL_ONLY -eq "1" -and -not [string]::IsNullOrEmpty($env:ORD_WORKER_CARGO_LOCK_CRATES)) { "--cargo-lock-internal-only"; "--cargo-lock-crates"; $env:ORD_WORKER_CARGO_LOCK_CRATES })
+                $manifestText | & $pythonCommand scripts/ci-scope-graph.py --repo-root . --worker-plan @workerPlanArgs 2>$null
             })
             $workerPlanOk = ($LASTEXITCODE -eq 0)
         } catch {

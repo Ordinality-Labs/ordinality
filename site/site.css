@@ -3,8 +3,6 @@
  * Strict flat zero-clutter aesthetic: zero gradients, zero shadows, zero animations.
  */
 
-@import "./control-states.css";
-
 :root {
   --gutter: var(--space-6);
   --space: calc(var(--space-12) + var(--space-2));
@@ -497,6 +495,7 @@ p + .textlink { margin-top: var(--space-3) }
 /* Try Page — Setup Tabs, Code Snippets, Command Explorer */
 .switch {
   display: inline-flex;
+  flex-wrap: wrap;
   padding: var(--space-1);
   background: var(--surface-low);
   border: 1px solid var(--control-border);

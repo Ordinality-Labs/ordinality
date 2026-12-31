@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use pqvcs_cli::commands::verify::Summary;
 use pqvcs_cli::keys::{signer_path, Signer};
 use pqvcs_cli::CliError;
-use pqvcs_kernel::crypto::{KeyPair, Profile, PublicKey};
+use pqvcs_kernel::crypto::{Profile, PublicKey};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, Conflict, Tree, View};
@@ -31,6 +31,7 @@ use pqvcs_kernel::record::{
 };
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel_store::FsStore;
+use pqvcs_keystore::KeyStore;
 
 use pqvcs_cli_test_support::fixture::{
     copy_dir_linking_objects, frames, verify_at, write_frames, DeferredBatch, Hist, Item,
@@ -315,25 +316,18 @@ fn decode(body: &[u8]) -> (SignedRecord<LocalOperationRecord>, LocalOperationRec
 struct ShardKeys {
     default_signer: Option<Signer>,
     strict_signer: Option<Signer>,
-    default_tamper: PublicKey,
-    strict_tamper: PublicKey,
+    default_tamper: Option<PublicKey>,
+    strict_tamper: Option<PublicKey>,
     templates: [Option<RepoTemplate>; 4],
 }
 
 impl ShardKeys {
     fn new() -> Self {
-        let default_signer = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
-        let strict_signer = Signer::Device(KeyPair::generate(Profile::Strict).unwrap());
-        let default_tamper = KeyPair::generate(Profile::Default)
-            .unwrap()
-            .public()
-            .clone();
-        let strict_tamper = KeyPair::generate(Profile::Strict).unwrap().public().clone();
         Self {
-            default_signer: Some(default_signer),
-            strict_signer: Some(strict_signer),
-            default_tamper,
-            strict_tamper,
+            default_signer: None,
+            strict_signer: None,
+            default_tamper: None,
+            strict_tamper: None,
             templates: [None, None, None, None],
         }
     }
@@ -347,10 +341,62 @@ impl ShardKeys {
         }
     }
 
-    fn clear_profile_templates(&mut self, profile: Profile) {
-        for hash in HashAlgorithm::ALL {
-            self.templates[Self::template_slot(hash, profile)] = None;
+    fn template_key(hash: HashAlgorithm, profile: Profile) -> &'static str {
+        match (hash, profile) {
+            (HashAlgorithm::Sha384, Profile::Default) => "prop-verify-sha384-default",
+            (HashAlgorithm::Sha384, Profile::Strict) => "prop-verify-sha384-strict",
+            (HashAlgorithm::Sha512, Profile::Default) => "prop-verify-sha512-default",
+            (HashAlgorithm::Sha512, Profile::Strict) => "prop-verify-sha512-strict",
         }
+    }
+
+    fn signer_entry(profile: Profile) -> &'static str {
+        match profile {
+            Profile::Default => "prop-verify-default",
+            Profile::Strict => "prop-verify-strict",
+        }
+    }
+
+    fn tamper_entry(profile: Profile) -> &'static str {
+        match profile {
+            Profile::Default => "prop-verify-default-tamper",
+            Profile::Strict => "prop-verify-strict-tamper",
+        }
+    }
+
+    fn ensure_primary_template(&mut self, profile: Profile) {
+        let primary_slot = Self::template_slot(HashAlgorithm::Sha384, profile);
+        if self.templates[primary_slot].is_none() {
+            let signer_entry = Self::signer_entry(profile);
+            let tamper_entry = Self::tamper_entry(profile);
+            let template =
+                RepoTemplate::cached(Self::template_key(HashAlgorithm::Sha384, profile), |ord| {
+                    let ks = KeyStore::file(ord.key_dir());
+                    let (key, _) = ks.load_or_create_key_pair(signer_entry, profile).unwrap();
+                    ks.load_or_create_key_pair(tamper_entry, profile).unwrap();
+                    let mut h = Hist::new_with_signer(
+                        &ord.work(),
+                        HashAlgorithm::Sha384,
+                        profile,
+                        Signer::Device(key),
+                    );
+                    h.init();
+                    h.close();
+                });
+            self.templates[primary_slot] = Some(template);
+        }
+    }
+
+    fn load_signer_from_primary(&mut self, profile: Profile) -> Signer {
+        self.ensure_primary_template(profile);
+        let primary = self.templates[Self::template_slot(HashAlgorithm::Sha384, profile)]
+            .as_ref()
+            .unwrap();
+        let key = KeyStore::file(primary.key_dir())
+            .load_key_pair(Self::signer_entry(profile))
+            .unwrap()
+            .unwrap();
+        Signer::Device(key)
     }
 
     fn take_signer(&mut self, profile: Profile) -> Signer {
@@ -361,8 +407,7 @@ impl ShardKeys {
         if let Some(signer) = slot.take() {
             return signer;
         }
-        self.clear_profile_templates(profile);
-        Signer::Device(KeyPair::generate(profile).unwrap())
+        self.load_signer_from_primary(profile)
     }
 
     fn put_signer(&mut self, profile: Profile, signer: Signer) {
@@ -374,33 +419,54 @@ impl ShardKeys {
     }
 
     fn template_ord(&mut self, hash: HashAlgorithm, profile: Profile) -> PathBuf {
-        let signer_missing = match profile {
-            Profile::Default => self.default_signer.is_none(),
-            Profile::Strict => self.strict_signer.is_none(),
-        };
-        if signer_missing {
-            self.clear_profile_templates(profile);
-        }
+        self.ensure_primary_template(profile);
         let slot = Self::template_slot(hash, profile);
         if self.templates[slot].is_none() {
-            let signer = self.take_signer(profile);
-            let mut reclaimed = None;
-            let template = RepoTemplate::new("prop-verify-template", |ord| {
-                let mut h = Hist::new_with_signer(&ord.work(), hash, profile, signer);
-                h.init();
-                h.close();
-                reclaimed = Some(h.into_signer());
-            });
-            self.put_signer(profile, reclaimed.unwrap());
+            let primary_slot = Self::template_slot(HashAlgorithm::Sha384, profile);
+            let signer_entry = Self::signer_entry(profile);
+            let template = RepoTemplate::cached_sharing_keys(
+                Self::template_key(hash, profile),
+                self.templates[primary_slot].as_ref().unwrap(),
+                |ord| {
+                    let key = KeyStore::file(ord.key_dir())
+                        .load_key_pair(signer_entry)
+                        .unwrap()
+                        .unwrap();
+                    let mut h =
+                        Hist::new_with_signer(&ord.work(), hash, profile, Signer::Device(key));
+                    h.init();
+                    h.close();
+                },
+            );
             self.templates[slot] = Some(template);
         }
         self.templates[slot].as_ref().unwrap().work().join(".ord")
     }
 
-    fn tamper_key(&self, profile: Profile) -> &PublicKey {
+    fn tamper_key(&mut self, profile: Profile) -> &PublicKey {
+        let tamper_missing = match profile {
+            Profile::Default => self.default_tamper.is_none(),
+            Profile::Strict => self.strict_tamper.is_none(),
+        };
+        if tamper_missing {
+            self.ensure_primary_template(profile);
+            let primary = self.templates[Self::template_slot(HashAlgorithm::Sha384, profile)]
+                .as_ref()
+                .unwrap();
+            let pub_key = KeyStore::file(primary.key_dir())
+                .load_key_pair(Self::tamper_entry(profile))
+                .unwrap()
+                .unwrap()
+                .public()
+                .clone();
+            match profile {
+                Profile::Default => self.default_tamper = Some(pub_key),
+                Profile::Strict => self.strict_tamper = Some(pub_key),
+            }
+        }
         match profile {
-            Profile::Default => &self.default_tamper,
-            Profile::Strict => &self.strict_tamper,
+            Profile::Default => self.default_tamper.as_ref().unwrap(),
+            Profile::Strict => self.strict_tamper.as_ref().unwrap(),
         }
     }
 }
@@ -517,13 +583,13 @@ fn run_case(case: &Case, template_ord: &Path, signer: Signer, tamper_key: &Publi
         let path = signer_path(&repo, &device_id);
         drop(repo);
         let good = std::fs::read(&path).unwrap();
+        // Unlink before writing so we never mutate a hardlinked template signer file.
+        std::fs::remove_file(&path).unwrap();
         let how = p.signer_how;
         match how {
             0 => {
-                let file = PublicKeyFile {
-                    key: tamper_key.clone(),
-                };
-                std::fs::write(&path, file.encode().unwrap()).unwrap();
+                let key = tamper_key.clone();
+                std::fs::write(&path, PublicKeyFile { key }.encode().unwrap()).unwrap();
             }
             1 => std::fs::write(&path, &good[..p.signer_at.index(good.len())]).unwrap(),
             2 => {
@@ -532,7 +598,7 @@ fn run_case(case: &Case, template_ord: &Path, signer: Signer, tamper_key: &Publi
                 bad[i] ^= 1 << p.signer_bit;
                 std::fs::write(&path, bad).unwrap();
             }
-            _ => std::fs::remove_file(&path).unwrap(),
+            _ => {}
         }
         assert_eq!(
             failure(verify_at(&root), "signer file"),

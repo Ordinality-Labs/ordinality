@@ -321,6 +321,20 @@ for (const route of ['/', '/how-it-works/', '/try/', '/docs/', '/status/']) {
   if (r.text.includes('name="robots" content="noindex"')) {
     errors.push(`${route}: indexable route must not emit noindex`);
   }
+  const hashedCsLinks = r.text.match(/href="\\/assets\\/control-states\\.[0-9a-f]{16}\\.css"/g) || [];
+  if (hashedCsLinks.length !== 1) {
+    errors.push(`${route}: expected exactly 1 hashed /assets/control-states.<hash>.css link, got ${hashedCsLinks.length}`);
+  }
+  if (r.text.includes('href="/assets/control-states.css"')) {
+    errors.push(`${route}: must not reference unhashed /assets/control-states.css`);
+  }
+}
+
+const siteCssRes = await check('/assets/site.css', 'GET');
+if (siteCssRes.status !== 200) {
+  errors.push(`GET /assets/site.css: expected 200, got ${siteCssRes.status}`);
+} else if (/@import\\s+(?:url\\()?["'][^"']*control-states\\.css["']\\)?/.test(siteCssRes.text)) {
+  errors.push('GET /assets/site.css: must not @import control-states.css');
 }
 
 const wbRoot = await check('/workbench/', 'GET');

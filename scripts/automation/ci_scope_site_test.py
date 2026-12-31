@@ -46,13 +46,37 @@ class SiteCiScopeMixin:
                 for key in ("rust", "rust_compile", "linux_rust", "windows_rust", "macos_rust"):
                     self.assertEqual(out[key], "false", f"expected {key}=false for {path}")
 
+        for path in (
+            "crates/pqvcs-cli-runtime/src/json.rs",
+            "crates/pqvcs-cli/src/cli/metadata.rs",
+            "crates/pqvcs-cli-proof/src/commands/proof_create.rs",
+            "crates/pqvcs-cli-proof/src/commands/proof_protect.rs",
+            "crates/pqvcs-cli-mutate/src/commands/restore.rs",
+            "crates/pqvcs-cli-inspect/src/commands/config.rs",
+            "crates/pqvcs-cli-inspect/src/commands/config/storage.rs",
+            "crates/pqvcs-cli-inspect/src/commands/config/sub/keys.rs",
+            "crates/pqvcs-cli-inspect/src/commands/version.rs",
+            "crates/pqvcs-kernel/src/git.rs",
+            "crates/pqvcs-cli-git/src/git/drift.rs",
+        ):
+            with self.subTest(site_parity_rust_path=path):
+                out = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
+                self.assertEqual(out["site"], "true", f"expected site=true for {path}")
+                self.assertEqual(out["rust"], "true", f"expected rust=true for {path}")
+
         self.assertEqual(
             self.run_classify_stdin(".github/workflows/check.yml\n", mode="check", include_metadata=True)["site"],
             "true",
         )
         for mode in ("check", "codeql"):
             self.assertEqual(self.run_classify_stdin("", mode=mode, include_metadata=True)["site"], "true")
-        for path in ("docs/onramp/README.md", "CONTRIBUTING.md", "crates/pqvcs-cli/src/main.rs", "scripts/check.sh"):
+        for path in (
+            "docs/onramp/README.md",
+            "CONTRIBUTING.md",
+            "crates/pqvcs-cli/src/main.rs",
+            "crates/pqvcs-cli-inspect/src/lib.rs",
+            "scripts/check.sh",
+        ):
             with self.subTest(unrelated_path=path):
                 self.assertEqual(
                     self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)["site"],
