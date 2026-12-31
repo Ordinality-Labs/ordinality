@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io::{self, BufRead, IsTerminal, Write as _};
+use std::io::{self, BufRead, Write as _};
 use std::path::PathBuf;
 
 use clap::Args;
@@ -664,9 +664,8 @@ pub(super) fn end_run_with_context(
                         ScopeViolationAction::Revert => ScopePromptDecision::Revert,
                         ScopeViolationAction::Keep => ScopePromptDecision::Keep,
                         ScopeViolationAction::Prompt => {
-                            let interactive = ctx.is_some_and(|c| {
-                                !c.is_json() && c.is_interactive(io::stdin().is_terminal())
-                            });
+                            let interactive =
+                                ctx.is_some_and(|c| !c.is_json() && c.stdin_is_interactive());
                             if let (true, Some(run_ctx), Some((new_view, _))) =
                                 (interactive, ctx, &scan.changed)
                             {

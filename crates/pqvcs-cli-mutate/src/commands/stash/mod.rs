@@ -19,7 +19,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::dry_run::{render_dry_run_preview, run_dry_run};
-use super::editor::resolve_editor_for_repo;
+use super::editor::resolve_interactive_editor_for_repo;
 use super::file_diff::hunk_select::{
     build_candidates, materialize_remaining_tree, materialize_selected_tree, prompt_select_hunks,
     HunkSelection,
@@ -275,23 +275,15 @@ fn push_with_terminal_and_input(
             }
             let paths = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
             let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
-            let simulated_view = if idx.current_view().is_some() {
-                let scan = crate::wc::scan::scan_revision_with_store(&repo, &idx, &[], &overlay)?;
-                scan.changed.map(|(view, _)| view)
+            let view_id = idx.current_view().ok_or(KernelError::InvalidParams(
+                "stash requires the init operation first",
+            ))?;
+            let view = if let Some((v, _)) =
+                crate::wc::scan::scan_revision_with_store(&repo, &idx, &[], &overlay)?.changed
+            {
+                v
             } else {
-                None
-            };
-            let view = match simulated_view {
-                Some(v) => v,
-                None => {
-                    let view_id = idx
-                        .current_view()
-                        .cloned()
-                        .ok_or(KernelError::InvalidParams(
-                            "stash requires the init operation first",
-                        ))?;
-                    load_view(&overlay, &view_id)?
-                }
+                load_view(&overlay, view_id)?
             };
             let current = load_change(&overlay, repo.workspace_working_copy(&view)?)?;
             let empty_tree = ObjectId::of_encoded(repo.config().hash, &Tree::empty().encode()?);
@@ -309,7 +301,13 @@ fn push_with_terminal_and_input(
             if candidates.is_empty() {
                 return Err(CliError::Stash("no local changes to stash".to_owned()));
             }
-            let editor = resolve_editor_for_repo(&repo);
+            let editor = resolve_interactive_editor_for_repo(
+                &repo,
+                ctx,
+                is_terminal,
+                "ord stash push -p/--patch",
+                "omit '-p'/'--patch' or pass explicit file paths to stash non-interactively",
+            );
             (candidates, current.tree, editor)
         };
         // `repo` and its read lock are dropped before interactive hunk prompting.
