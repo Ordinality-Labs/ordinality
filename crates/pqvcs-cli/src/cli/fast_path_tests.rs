@@ -515,7 +515,7 @@ fn fast_path_falls_through_for_flags_help_and_extra_args() {
         &["status", "--help"],
         &["status", "--no-snapshot", "--no-snapshot"],
         &["status", "--json", "--json"],
-        &["status", "-C", "."],
+        &["status", "-C", ".", "-R", "."],
         &["-q", "status", "--json"],
         &["--json", "status", "--quiet"],
         &["-q", "-v", "status"],
