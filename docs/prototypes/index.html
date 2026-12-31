@@ -19,7 +19,7 @@
       <!-- Row 1: Wordmark, Tools & Compact Action Controls -->
       <div class="header-row-1">
         <div class="header-row-1-left wb-topbar-group">
-          <a class="wordmark brand" href="#working-copy"><svg class="wordmark-icon" aria-hidden="true" viewBox="0 0 120 120" width="22" height="22" fill="currentColor"><g transform="rotate(-6 60 60)"><path d="M22 92C7 72 12 43 30 26C42 15 57 12 70 15C45 20 19 43 27 74C45 58 64 36 81 18L101 13Z"></path><g transform="rotate(180 60 60)"><path d="M22 92C7 72 12 43 30 26C42 15 57 12 70 15C45 20 19 43 27 74C45 58 64 36 81 18L101 13Z"></path></g></g></svg><span>Ordinality</span></a>
+          <a class="wordmark brand" href="/"><img class="wordmark-icon" src="./ordinality-icon.svg" width="22" height="22" alt=""><span>Ordinality</span></a>
         </div>
         <div class="mobile-nav-drawer-tools">
           <div class="repo-selector-wrap">
@@ -279,12 +279,12 @@
                 <button type="button" class="hunk-nav-btn" id="next-hunk-btn" title="Next hunk">Next</button>
                 <span class="header-divider" aria-hidden="true"></span>
                 <button type="button" class="header-toggle-btn is-active" id="diff-sync-scroll-btn" aria-pressed="true" title="Synchronize horizontal scroll across all three diff columns">Sync Scroll</button>
-                <button type="button" class="header-toggle-btn" id="diff-wrap-btn" aria-pressed="false" title="Toggle soft line wrap in 3-way diff columns">Wrap</button>
+                <button type="button" class="header-toggle-btn is-active" id="diff-wrap-btn" aria-pressed="true" title="Toggle soft line wrap in 3-way diff columns">Wrap</button>
                 <button type="button" class="header-toggle-btn" id="expand-proof-rail-btn" aria-controls="resolver-proof-rail" aria-expanded="true" hidden title="Show Offline Proof &amp; Receipt rail">Proof</button>
               </div>
             </div>
             <!-- 3-Way Code Comparison Grid -->
-            <div class="diff-grid wb-grid" id="resolver-diff-grid"></div>
+            <div class="diff-grid wb-grid is-wrapped" id="resolver-diff-grid"></div>
             <!-- Per-Hunk Direct Manipulation Toolbar -->
             <div class="hunk-toolbar">
               <h2 class="section-label" id="hunk-toolbar-label">Hunk 1 Resolution:</h2>
