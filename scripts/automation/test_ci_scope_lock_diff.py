@@ -445,6 +445,56 @@ class CiScopeLockDiffIntegrationTest(CiScopeTestBase):
         default_plan = graph_mod.compute_worker_plan(repo, ["Cargo.lock"])
         self.assertTrue(default_plan.fail_closed)
 
+    @unittest.skipIf(os.name == "nt", "POSIX restricted PATH test")
+    def test_classify_stdin_succeeds_under_restricted_path_without_dirname_or_grep(self):
+        repo, base_sha, base_lock = self._init_lock_workspace_repo()
+        new_lock = self._mutate_internal_lock_entry(base_lock, "pqvcs-cli-rehearse", "pqvcs-bench")
+        (repo / "Cargo.lock").write_text(new_lock, encoding="utf-8")
+        git(repo, "add", "Cargo.lock")
+        git(repo, "commit", "-m", "internal lock edit")
+        head_sha = git(repo, "rev-parse", "HEAD")
+
+        restricted_bin = Path(tempfile.mkdtemp(prefix="ord-ci-scope-min-path-"))
+        self.addCleanup(shutil.rmtree, restricted_bin, True)
+        for tool in ("git", "bash", "sh", "tr", "cat", "uname"):
+            found = shutil.which(tool)
+            self.assertIsNotNone(found)
+            os.symlink(found, restricted_bin / tool)
+        py_wrapper = restricted_bin / "python3"
+        py_wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
+        py_wrapper.chmod(0o755)
+        env = {"PATH": str(restricted_bin)}
+
+        for changed_input, expected_rust, expected_lock_only in (
+            ("deny.toml\n", "false", "false"),
+            ("Cargo.lock\n", "true", "true"),
+        ):
+            with self.subTest(changed_input=changed_input.strip()):
+                proc = subprocess.run(
+                    [
+                        str(restricted_bin / "bash"),
+                        str(SCRIPT),
+                        "--classify-stdin",
+                        "--base-sha",
+                        base_sha,
+                        "--head-sha",
+                        head_sha,
+                        "--diff-mode",
+                        "two-dot",
+                    ],
+                    cwd=repo,
+                    input=changed_input,
+                    capture_output=True,
+                    text=True,
+                    env=env,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertEqual(proc.stderr, "")
+                kv = parse_kv(proc.stdout)
+                self.assertEqual(kv["rust"], expected_rust)
+                self.assertEqual(kv["cargo_lock_internal_only"], expected_lock_only)
+
 
 if __name__ == "__main__":
     unittest.main()

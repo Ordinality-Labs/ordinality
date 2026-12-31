@@ -342,6 +342,8 @@ _resolve_py_bin() {
     if [[ -n "${CI_SCOPE_PYTHON:-}" && -f "${CI_SCOPE_PYTHON}" && -x "${CI_SCOPE_PYTHON}" ]]; then printf '%s\n' "$CI_SCOPE_PYTHON"
     else command -v python3 2>/dev/null || command -v python 2>/dev/null || true; fi
 }
+_resolve_script_dir() { local _s="${BASH_SOURCE[0]}" _d="."; case "$_s" in */*) _d="${_s%/*}"; _d="${_d:-/}" ;; esac; (cd -- "$_d" && pwd); }
+_drop_exact_line() { local _o="" _l; while IFS= read -r _l || [[ -n "$_l" ]]; do _l="${_l%$'\r'}"; [[ "$_l" == "$2" ]] || _o+="${_l}"$'\n'; done <<< "$1"; printf '%s' "${_o%$'\n'}"; }
 _helper_state=0; _helper_pid=""; _helper_dir=""; _helper_in_fd=7; _helper_out_fd=8
 _json_esc() {
     _esc_out="${1//\\/\\\\}"; _esc_out="${_esc_out//\"/\\\"}"
@@ -412,7 +414,7 @@ _apply_lock_diff_out() {
     done <<< "$1"
     if [[ "$_fc" == "false" && "$_tc" =~ ^[a-z0-9][a-z0-9_-]*(,[a-z0-9][a-z0-9_-]*)*$ ]]; then
         cargo_lock_internal_only=true; cargo_lock_crates="$_tc"
-        classify_input="$(printf '%s\n' "$classify_input" | tr -d '\r' | grep -Fxv "Cargo.lock" || true)"
+        classify_input="$(_drop_exact_line "$classify_input" "Cargo.lock")"
     fi
 }
 _stdin_diff_call() {
@@ -422,29 +424,31 @@ _stdin_diff_call() {
         if [[ "$stdin_staged" == true ]]; then _json_esc "${GIT_INDEX_FILE:-}"; _req="{\"op\":\"${_op}\",\"repo_root\":\"${_jr}\",\"staged\":true,\"git_index_file\":\"${_esc_out}\"}"
         else _json_esc "$stdin_base_sha"; local _jb="$_esc_out"; _json_esc "$stdin_head_sha"; local _jh="$_esc_out"; _json_esc "$stdin_diff_mode"; _req="{\"op\":\"${_op}\",\"repo_root\":\"${_jr}\",\"base_sha\":\"${_jb}\",\"head_sha\":\"${_jh}\",\"diff_mode\":\"${_esc_out}\"}"; fi
         _helper_call "$_req" && _stdin_diff_out="$_helper_kv"
-    elif [[ -n "$py_bin" && -f "${script_dir}/${_py_file}" ]]; then
-        local -a _args=(--repo-root "$PWD")
-        if [[ "$stdin_staged" == true ]]; then _args+=(--staged); else _args+=(--base-sha "$stdin_base_sha" --head-sha "$stdin_head_sha" --diff-mode "$stdin_diff_mode"); fi
-        _stdin_diff_out="$("$py_bin" "${script_dir}/${_py_file}" "${_args[@]}" 2>/dev/null || true)"
+    else
+        script_dir="${script_dir:-$(_resolve_script_dir)}"; py_bin="${py_bin:-$(_resolve_py_bin)}"
+        if [[ -n "$py_bin" && -f "${script_dir}/${_py_file}" ]]; then
+            local -a _args=(--repo-root "$PWD")
+            if [[ "$stdin_staged" == true ]]; then _args+=(--staged); else _args+=(--base-sha "$stdin_base_sha" --head-sha "$stdin_head_sha" --diff-mode "$stdin_diff_mode"); fi
+            _stdin_diff_out="$("$py_bin" "${script_dir}/${_py_file}" "${_args[@]}" 2>/dev/null || true)"
+        fi
     fi
 }
 if [[ "$classify_stdin" == true ]]; then
     check_workflow_scoped=false; cargo_lock_internal_only=false; cargo_lock_crates=""
     if input="$(cat)"; then
-        classify_input="$input"; wf_linux_rust=false; wf_windows_rust=false; wf_macos_rust=false; wf_flags=()
+        classify_input="$input"; _norm_input="${input//$'\r'/}"; wf_linux_rust=false; wf_windows_rust=false; wf_macos_rust=false; wf_flags=()
         if [[ "$mode" == "check" && ( "$stdin_staged" == true || ( -n "$stdin_base_sha" && -n "$stdin_head_sha" ) ) ]]; then
-            script_dir="${script_dir:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)}"; py_bin="${py_bin:-$(_resolve_py_bin)}"
-            if printf '%s\n' "$input" | tr -d '\r' | grep -Fxq ".github/workflows/check.yml"; then
+            if [[ $'\n'"${_norm_input}"$'\n' == *$'\n'".github/workflows/check.yml"$'\n'* ]]; then
                 _stdin_diff_call "workflow_diff" "ci_scope_workflow_diff.py"
                 if [[ -n "$_stdin_diff_out" ]]; then
                     wf_fail_closed=true
                     while IFS='=' read -r k v; do
                         v="${v%$'\r'}"; if [[ "$k" == "fail_closed" ]]; then wf_fail_closed="$v"; elif [[ "$v" == "true" && "$k" =~ ^[a-z0-9_]+$ ]]; then wf_flags+=("$k"); fi
                     done <<< "$_stdin_diff_out"
-                    if [[ "$wf_fail_closed" == "false" ]]; then check_workflow_scoped=true; classify_input="$(printf '%s\n' "$classify_input" | tr -d '\r' | grep -Fxv ".github/workflows/check.yml" || true)"; fi
+                    if [[ "$wf_fail_closed" == "false" ]]; then check_workflow_scoped=true; classify_input="$(_drop_exact_line "$classify_input" ".github/workflows/check.yml")"; fi
                 fi
             fi
-            if printf '%s\n' "$input" | tr -d '\r' | grep -Fxq "Cargo.lock"; then
+            if [[ $'\n'"${_norm_input}"$'\n' == *$'\n'"Cargo.lock"$'\n'* ]]; then
                 _stdin_diff_call "lock_diff" "ci_scope_lock_diff.py"
                 [[ -n "$_stdin_diff_out" ]] && _apply_lock_diff_out "$_stdin_diff_out"
             fi
@@ -784,7 +788,7 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
         fi
     fi
 
-    script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"; py_bin="$(_resolve_py_bin)"
+    script_dir="$(_resolve_script_dir)"; py_bin="$(_resolve_py_bin)"
     check_workflow_scoped=false; check_workflow_changed=false; wf_scope_automation_all=false; cargo_lock_internal_only=false; cargo_lock_crates=""
     if [[ "$diff_resolved" != true ]]; then
         set_fail_closed_scope_defaults
@@ -792,8 +796,8 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
         if [[ -z "${changed//[[:space:]]/}" ]]; then
             reset_scope_flags
         else
-            classify_input="$changed"
-            if printf '%s\n' "$changed" | grep -Fxq ".github/workflows/check.yml"; then
+            classify_input="$changed"; _norm_changed="${changed//$'\r'/}"
+            if [[ $'\n'"${_norm_changed}"$'\n' == *$'\n'".github/workflows/check.yml"$'\n'* ]]; then
                 check_workflow_changed=true
                 if [[ "$mode" == "check" && "$can_diff" == true ]]; then
                     _json_esc "$PWD"; _j_root="$_esc_out"; _json_esc "$BASE_SHA"; _j_base="$_esc_out"; _json_esc "$HEAD_SHA"; _j_head="$_esc_out"; _json_esc "${EVENT_NAME:-}"; _j_ev="$_esc_out"
@@ -805,12 +809,12 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
                             elif [[ "$v" == "true" && "$k" =~ ^[a-z0-9_]+$ ]]; then printf -v "wf_scope_${k}" '%s' true; fi
                         done <<< "$_helper_kv"
                         if [[ "$wf_fail_closed" == "false" ]]; then
-                            check_workflow_scoped=true; classify_input="$(printf '%s\n' "$classify_input" | grep -Fxv ".github/workflows/check.yml" || true)"
+                            check_workflow_scoped=true; classify_input="$(_drop_exact_line "$classify_input" ".github/workflows/check.yml")"
                         fi
                     fi
                 fi
             fi
-            if [[ "$mode" == "check" && "$can_diff" == true ]] && printf '%s\n' "$changed" | grep -Fxq "Cargo.lock"; then
+            if [[ "$mode" == "check" && "$can_diff" == true && $'\n'"${_norm_changed}"$'\n' == *$'\n'"Cargo.lock"$'\n'* ]]; then
                 _json_esc "$PWD"; _j_root="$_esc_out"; _json_esc "$BASE_SHA"; _j_base="$_esc_out"; _json_esc "$HEAD_SHA"; _j_head="$_esc_out"; _json_esc "${EVENT_NAME:-}"; _j_ev="$_esc_out"; _json_esc "${CI_SCOPE_GRAPH_CACHE_FILE:-}"; _j_cache="$_esc_out"
                 _helper_call "{\"op\":\"lock_diff\",\"repo_root\":\"${_j_root}\",\"base_sha\":\"${_j_base}\",\"head_sha\":\"${_j_head}\",\"event_name\":\"${_j_ev}\",\"graph_cache_file\":\"${_j_cache}\"}" && _apply_lock_diff_out "$_helper_kv"
             fi
@@ -851,7 +855,7 @@ if [[ "$mode" == "check" && "$deps" == "true" ]]; then
 fi
 
 if [[ "$mode" == "check" ]]; then
-    script_dir="${script_dir:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)}"
+    script_dir="${script_dir:-$(_resolve_script_dir)}"
     py_bin="${py_bin:-$(_resolve_py_bin)}"
     check_workflow_scoped="${check_workflow_scoped:-false}"; check_workflow_changed="${check_workflow_changed:-false}"; wf_scope_automation_all="${wf_scope_automation_all:-false}"
     if [[ "$automation" != "true" ]]; then
