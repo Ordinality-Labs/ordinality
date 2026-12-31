@@ -110,7 +110,7 @@
         <button type="button" class="cli-chip-btn" data-quick-cmd="ord status">ord status</button>
         <button type="button" class="cli-chip-btn" data-quick-cmd="ord log --author agent">ord log --author agent</button>
         <button type="button" class="cli-chip-btn" data-quick-cmd="ord undo --dry-run">ord undo --dry-run</button>
-        <button type="button" class="cli-chip-btn" data-quick-cmd="ord proof verify .ord/proofs/pcc_8f2a9c41.ocp">ord proof verify .ord/proofs/pcc_8f2a9c41.ocp</button>
+        <button type="button" class="cli-chip-btn" data-quick-cmd="ord proof verify --trust-anchors .ord/signers --evaluation-time 1797868330 .ord/proofs/pcc_8f2a9c41.ocp">ord proof verify --trust-anchors .ord/signers .ord/proofs/pcc_8f2a9c41.ocp</button>
       </div>
       <div class="cli-drawer-body" id="cli-log-entries" tabindex="0" role="region" aria-label="ord CLI command log output"></div>
       <form class="cli-command-form" id="cli-command-form" autocomplete="off">
@@ -314,7 +314,7 @@
                 <button type="button" class="btn btn-sm" id="collapse-proof-rail-btn" aria-controls="resolver-proof-rail" aria-expanded="true" title="Hide Proof Rail">Collapse</button>
               </div>
               <div class="proof-cmd-strip">
-                <span class="code-chip" id="resolver-proof-cmd">ord proof verify .ord/proofs/pcc_8f2a9c41.ocp</span>
+                <span class="code-chip" id="resolver-proof-cmd">ord proof verify --trust-anchors .ord/signers --evaluation-time 1797868330 .ord/proofs/pcc_8f2a9c41.ocp</span>
                 <div class="proof-rail-actions">
                   <button type="button" class="btn btn-sm" id="resolver-reverify-proof-btn">Re-verify Offline</button>
                   <button type="button" class="btn btn-sm" id="resolver-open-proofs-btn">Open in Offline Proofs</button>
@@ -529,7 +529,7 @@
               <div class="card-header">
                 <div class="file-header-left">
                   <h2 class="panel-heading" id="proof-detail-title">pcc_8f2a9c41</h2>
-                  <span class="code-chip" id="proof-detail-cmd">ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json</span>
+                  <span class="code-chip" id="proof-detail-cmd">ord proof verify --trust-anchors .ord/signers --evaluation-time 1797868330 .ord/proofs/pcc_8f2a9c41.ocp --json</span>
                 </div>
                 <span class="badge badge-ok badge-mono" id="proof-detail-verdict">ACCEPTED (EXIT 0)</span>
               </div>
@@ -704,7 +704,7 @@
                       </button>
                     </div>
                     <div class="undo-feedback is-hidden" id="undo-feedback">
-                      OK: Executed ord undo --run 8f2a (2 files restored, #4092 preserved)
+                      OK: Executed ord undo --run 8f2a --yes (2 files restored, #4092 preserved)
                     </div>
                   </div>
                 </div>
@@ -827,7 +827,7 @@
                     </p>
                   </div>
                   <button class="btn-outline" id="reverify-proof-btn" type="button">
-                    Run ord proof verify
+                    Run ord proof verify --trust-anchors .ord/signers bundle.ocp
                   </button>
                 </div>
 
@@ -846,7 +846,7 @@
                   </div>
                   <div class="checklist-row">
                     <dt>Verification Command</dt>
-                    <dd id="proof-cli-cmd">ord proof verify .ord/proofs/4091.ocp --json</dd>
+                    <dd id="proof-cli-cmd">ord proof verify --trust-anchors .ord/signers --evaluation-time 1797868330 .ord/proofs/4091.ocp --json</dd>
                   </div>
                   <div class="checklist-row">
                     <dt>Root Hash</dt>
@@ -1297,9 +1297,9 @@
           <span>Interactive browser walkthrough using simulated local fixtures — no live backend, daemon, or server is connected.</span>
         </p>
         <div class="shell-footer-links">
-          <a href="index.html">Unified Shell</a>
-          <a href="index.html#action-log">Action Log</a>
-          <a href="index.html#working-copy">Working Copy</a>
+          <a href="#working-copy">Unified Shell</a>
+          <a href="#action-log">Action Log</a>
+          <a href="#working-copy">Working Copy</a>
           <a href="HowItWorks.html">How It Works</a>
           <a href="TryIt.html">Try It</a>
           <a href="https://github.com/Ordinality-Labs/ordinality">GitHub: Ordinality-Labs/ordinality</a>
@@ -1307,7 +1307,7 @@
       </div>
     </footer>
   </div>
-  <script src="./cli-envelope.js"></script><script src="./live-announcer.js"></script><script src="./focus-manager.js"></script><script src="./aria-state.js"></script>
+  <script src="./cli-envelope.js"></script><script src="./ord-cli-builders.js"></script><script src="./live-announcer.js"></script><script src="./focus-manager.js"></script><script src="./aria-state.js"></script>
   <script src="./keyboard-widgets.js"></script><script src="./command-router.js"></script>
   <script src="./home-fixtures.js"></script>
   <script src="./hunk-patch-engine.js"></script><script src="./hunk-selection.js"></script><script src="./repo-doctor.js"></script><script src="./workbench-branches-history.js"></script><script src="./workbench-controls-cmds.js"></script><script src="./workbench-controls.js"></script>
