@@ -180,6 +180,17 @@ class CargoTeeActiveUnitsTest(unittest.TestCase):
     def test_posix_shell_tee_wrapper_streams_appends_and_propagates_exit_code(self) -> None:
         self._verify_wrapper([str(TEE_SH)], "sh")
 
+    @unittest.skipUnless(
+        os.name != "nt" and shutil.which("bash") is not None,
+        "scripts/cargo-tee-active-units.sh requires POSIX bash",
+    )
+    def test_posix_shell_tee_wrapper_records_nextest_color_prefixed_test(self) -> None:
+        self._verify_wrapper([str(TEE_SH)], "sh-color")
+        calls = [json.loads(line) for line in (self.tmp_root / "cargo-calls.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(calls[1], ["--color=auto", "metadata", "--format-version=1"])
+        self.assertEqual(calls[3][:2], ["--color=auto", "test"])
+        self.assertEqual(calls[4][:3], ["--color", "always", "test"])
+
     def test_windows_cmd_wrapper_contract(self) -> None:
         text = TEE_CMD.read_text(encoding="utf-8")
         self.assertIn("ORD_REAL_CARGO", text)
