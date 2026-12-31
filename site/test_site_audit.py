@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -19,6 +20,15 @@ class SiteAuditTests(unittest.TestCase):
     def test_repo_site_passes_full_audit(self) -> None:
         report = site_audit.run_audit()
         self.assertTrue(report["passed"], f"Expected site audit to pass, got errors: {report['errors']}")
+        self.assertIn("metadata_and_social", report["checks"])
+
+    def test_skip_build_runs_static_checks_without_build_and_worker(self) -> None:
+        report = site_audit.run_audit(skip_build=True)
+        self.assertTrue(report["passed"], f"Expected static site audit to pass, got errors: {report['errors']}")
+        self.assertNotIn("build_and_worker", report["checks"])
+        self.assertNotIn("metadata_and_social", report["checks"])
+        self.assertIn("docs_links", report["checks"])
+        self.assertIn("status_and_honesty", report["checks"])
 
     def _copy_site(self, tmp: str) -> tuple[Path, Path]:
         root = Path(tmp)
@@ -314,6 +324,26 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any("missing .availability td a:hover rule" in e for e in errors), errors)
             self.assertTrue(any("missing .availability td a code rule" in e for e in errors), errors)
 
+    def test_rejects_workflow_heading_token_regression_and_mobile_override(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site.css"
+            text = css.read_text(encoding="utf-8")
+            updated = text.replace(
+                ".workflow-intro h1 { font-size: var(--text-heading-xl);",
+                ".workflow-intro h1 { font-size: var(--text-heading-lg);",
+                1,
+            ).replace(
+                ".intro:not(.workflow-intro) h1, .hero h1",
+                ".intro h1, .hero h1",
+                1,
+            )
+            self.assertNotEqual(text, updated)
+            css.write_text(updated, encoding="utf-8")
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(any(".workflow-intro h1 must use var(--text-heading-xl)" in e for e in errors), errors)
+            self.assertTrue(any("scope .intro:not(.workflow-intro) h1" in e for e in errors), errors)
+
     def test_rejects_unwrapped_switch_control(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
@@ -468,6 +498,47 @@ class SiteAuditTests(unittest.TestCase):
         )
         return site_copy
 
+    def test_rejects_missing_security_headers_in_handler(self) -> None:
+        header_cases = [
+            ("headers.set('Strict-Transport-Security', STRICT_TRANSPORT_SECURITY);", "strict-transport-security"),
+            ("'Content-Security-Policy': isWorkbench ? WORKBENCH_CSP : defaultCsp,", "content-security-policy"),
+            ("'Permissions-Policy': PERMISSIONS_POLICY,", "permissions-policy"),
+            ("'X-Frame-Options': 'DENY',", "x-frame-options"),
+            ("'X-Content-Type-Options': 'nosniff',", "x-content-type-options"),
+            ("'Referrer-Policy': 'strict-origin-when-cross-origin'", "referrer-policy"),
+        ]
+        for snippet, expected_header in header_cases:
+            with self.subTest(missing=expected_header), tempfile.TemporaryDirectory() as tmp:
+                site_copy = self._copy_site_with_prototypes(tmp)
+                handler = site_copy / "handler.mjs"
+                original = handler.read_text(encoding="utf-8")
+                self.assertIn(snippet, original)
+                handler.write_text(original.replace(snippet, ""), encoding="utf-8")
+                errors = site_audit.audit_build_and_worker(site_copy)
+                self.assertTrue(
+                    any(expected_header in e.lower() for e in errors),
+                    f"Expected missing {expected_header} error, got: {errors}",
+                )
+
+    def test_build_and_worker_passes_without_git_history(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy = self._copy_site_with_prototypes(tmp)
+            errors = site_audit.audit_build_and_worker(site_copy)
+            self.assertEqual(errors, [])
+
+    def test_rejects_legacy_no_referrer_header(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy = self._copy_site_with_prototypes(tmp)
+            handler = site_copy / "handler.mjs"
+            handler.write_text(
+                handler.read_text(encoding="utf-8").replace(
+                    "strict-origin-when-cross-origin", "no-referrer"
+                ),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_build_and_worker(site_copy)
+            self.assertTrue(any("Referrer-Policy" in e for e in errors), errors)
+
     def test_rejects_packaged_html_route_missing_from_sitemap(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy = self._copy_site_with_prototypes(tmp)
@@ -512,7 +583,18 @@ class SiteAuditTests(unittest.TestCase):
         worker_path = site_audit.SITE_DIR / "dist" / "worker.mjs"
         self.assertLessEqual(worker_path.stat().st_size, site_audit.MAX_WORKER_BUNDLE_BYTES)
         worker_source = worker_path.read_text(encoding="utf-8")
-        self.assertIn('"/assets/tokens.css":', worker_source)
+        manifest_marker = "\nconst manifest="
+        m_start = worker_source.index(manifest_marker) + len(manifest_marker)
+        m_end = worker_source.index(";\nexport ", m_start)
+        manifest = json.loads(worker_source[m_start:m_end])
+        redirects_marker = "\nexport const assetRedirects="
+        r_start = worker_source.index(redirects_marker) + len(redirects_marker)
+        r_end = worker_source.index(";\nexport ", r_start)
+        asset_redirects = json.loads(worker_source[r_start:r_end])
+        tokens_target = asset_redirects["/assets/tokens.css"]
+        self.assertIn(tokens_target, manifest)
+        self.assertNotIn("/assets/tokens.css", manifest)
+        self.assertEqual(len(manifest), 41)
         self.assertNotIn('"/workbench/tokens.css":', worker_source)
         for legacy in ("Home.html", "HowItWorks.html", "TryIt.html"):
             self.assertNotIn(f'"/workbench/{legacy}":', worker_source)
@@ -1028,6 +1110,34 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any("proof_create.rs" in e and "proof-warrant" in e for e in errors), errors)
             self.assertTrue(any("config.rs" in e and "config" in e for e in errors), errors)
 
+    def test_proof_refusal_codes_passes_on_repo(self) -> None:
+        codes, errors = site_audit.extract_wire_proof_refusal_codes(site_audit.REPO_ROOT)
+        self.assertEqual(errors, [])
+        self.assertIn("ERR_PCC_DIGEST_MISMATCH", codes)
+        self.assertIn("ERR_ACW_SCOPE", codes)
+        self.assertEqual(
+            site_audit.audit_proof_refusal_codes(site_audit.SITE_DIR, site_audit.REPO_ROOT),
+            [],
+        )
+
+    def test_proof_refusal_codes_rejects_fabricated_codes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            js_path = site_copy / "site.js"
+            js_text = js_path.read_text(encoding="utf-8")
+            js_text = js_text.replace("ERR_PCC_DIGEST_MISMATCH", "DIGEST_MISMATCH", 1)
+            js_text = js_text.replace("ERR_ACW_SCOPE", "SCOPE_VIOLATION", 1)
+            js_path.write_text(js_text, encoding="utf-8")
+            errors = site_audit.audit_proof_refusal_codes(site_copy, site_audit.REPO_ROOT)
+            self.assertTrue(any("DIGEST_MISMATCH" in e for e in errors), errors)
+            self.assertTrue(any("SCOPE_VIOLATION" in e for e in errors), errors)
+
+    def test_proof_refusal_codes_reports_missing_refusal_rs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            errors = site_audit.audit_proof_refusal_codes(site_copy, Path(tmp))
+            self.assertTrue(any("refusal.rs" in e for e in errors), errors)
+
     def test_rejects_404_missing_noindex_and_leaked_seo_tags(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy = self._copy_site_with_prototypes(tmp)
@@ -1064,7 +1174,9 @@ class SiteAuditTests(unittest.TestCase):
                 shutil.copy2(site_audit.REPO_ROOT / "docs" / "prototypes" / name, proto_dst / name)
             build_mjs = site_copy / "build.mjs"
             build_mjs.write_text(
-                build_mjs.read_text(encoding="utf-8").replace(", '/workbench/'", ""),
+                build_mjs.read_text(encoding="utf-8").replace(
+                    "  ['/workbench/', workbenchSourcePaths]", ""
+                ),
                 encoding="utf-8",
             )
             errors = site_audit.audit_build_and_worker(site_copy)
@@ -1072,6 +1184,108 @@ class SiteAuditTests(unittest.TestCase):
                 "missing expected route https://ordinality.dev/workbench/",
                 "\n".join(errors),
             )
+
+    def test_standalone_prototypes_audit_passes_and_rejects_drift(self) -> None:
+        self.assertEqual(site_audit.audit_standalone_prototypes(site_audit.SITE_DIR), [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            proto_dir = site_copy.parent / "docs" / "prototypes"
+            how_path = proto_dir / "HowItWorks.html"
+            how_path.write_text(
+                how_path.read_text(encoding="utf-8") + "\n<!-- stale prototype -->\n",
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_standalone_prototypes(site_copy, proto_dir)
+            self.assertTrue(any("out of sync with site/build.mjs" in e for e in errors), errors)
+
+    @staticmethod
+    def _minimal_png_header(width: int, height: int) -> bytes:
+        return b"\x89PNG\r\n\x1a\n" + struct.pack(">I4sII", 13, b"IHDR", width, height) + b"\x08\x02\x00\x00\x00"
+
+    def test_rejects_invalid_non_square_and_undersized_png_logo(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            logo_path = site_copy / "ordinality-logo.png"
+
+            logo_path.write_bytes(b"not-a-png")
+            errors = site_audit.audit_metadata_and_social(site_copy)
+            self.assertTrue(any("site/ordinality-logo.png: invalid PNG file" in e for e in errors), errors)
+
+            logo_path.write_bytes(self._minimal_png_header(200, 120))
+            errors = site_audit.audit_metadata_and_social(site_copy)
+            self.assertTrue(any("expected square PNG logo, got 200x120" in e for e in errors), errors)
+
+            logo_path.write_bytes(self._minimal_png_header(64, 64))
+            errors = site_audit.audit_metadata_and_social(site_copy)
+            self.assertTrue(any("expected at least 112x112 PNG, got 64x64" in e for e in errors), errors)
+
+    def test_rejects_workbench_metadata_regressions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            build_mjs = site_copy / "build.mjs"
+            text = build_mjs.read_text(encoding="utf-8")
+            updated = (
+                text.replace(
+                    "'Explore Ordinality in your browser: inspect working-copy diffs, review signed agent runs, try selective undo, and verify proofs interactively.'",
+                    "'Explore Ordinality in your browser: inspect working-copy changes, review signed agent runs, try selective undo, and verify proofs in an interactive walkthrough.'",
+                    1,
+                )
+                .replace("    '  <meta property=\"og:locale\" content=\"en_US\">',\n", "", 1)
+                .replace("    '  <meta property=\"og:image:type\" content=\"image/jpeg\">',\n", "", 1)
+                .replace("    '  <meta property=\"og:type\" content=\"website\">',\n", "    '  <meta property=\"og:type\" content=\"article\">',\n", 1)
+            )
+            self.assertNotEqual(text, updated)
+            build_mjs.write_text(updated, encoding="utf-8")
+            errors = site_audit.audit_metadata_and_social(site_copy)
+            self.assertTrue(any('/workbench/: <meta name="description"> must be 120-155 chars' in e for e in errors), errors)
+            self.assertTrue(any("/workbench/: expected og:type='website'" in e for e in errors), errors)
+            self.assertTrue(any("/workbench/: expected og:locale='en_US'" in e for e in errors), errors)
+            self.assertTrue(any("/workbench/: expected og:image:type='image/jpeg'" in e for e in errors), errors)
+
+    def test_rejects_jsonld_svg_logo_and_mistyped_code_repository(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            build_mjs = site_copy / "build.mjs"
+            text = build_mjs.read_text(encoding="utf-8")
+            updated = (
+                text.replace(
+                    "url: `${origin}/assets/ordinality-logo.png`,",
+                    "url: `${origin}/assets/ordinality-icon.svg`,",
+                    1,
+                )
+                .replace(
+                    "'@type': ['SoftwareApplication', 'SoftwareSourceCode'],",
+                    "'@type': 'SoftwareApplication',",
+                    1,
+                )
+            )
+            self.assertNotEqual(text, updated)
+            build_mjs.write_text(updated, encoding="utf-8")
+            errors = site_audit.audit_build_and_worker(site_copy)
+            self.assertTrue(any("Organization.logo must not use SVG URL" in e for e in errors), errors)
+            self.assertTrue(any("codeRepository must include SoftwareSourceCode" in e for e in errors), errors)
+
+    def test_rejects_unresolved_jsonld_id_refs_and_missing_webapplication_offers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            build_mjs = site_copy / "build.mjs"
+            text = build_mjs.read_text(encoding="utf-8")
+            updated = (
+                text.replace("      ...canonicalSiteEntities(),\n", "")
+                .replace("    ...canonicalSiteEntities(),\n", "")
+                .replace(
+                    "      offers: {\n        '@type': 'Offer',\n        price: '0',\n        priceCurrency: 'USD'\n      },\n",
+                    "",
+                    1,
+                )
+            )
+            self.assertNotEqual(text, updated)
+            build_mjs.write_text(updated, encoding="utf-8")
+            errors = site_audit.audit_build_and_worker(site_copy)
+            self.assertTrue(any("/docs/: unresolved JSON-LD @id reference https://ordinality.dev/#organization" in e for e in errors), errors)
+            self.assertTrue(any("/workbench/: unresolved JSON-LD @id reference https://ordinality.dev/#software" in e for e in errors), errors)
+            self.assertTrue(any("/workbench/: WebApplication missing valid Offer in offers" in e for e in errors), errors)
 
     def test_control_border_contrast_passes_on_repo_and_rejects_low_contrast_history_item(self) -> None:
         self.assertEqual(site_audit.audit_control_border_contrast_check(site_audit.SITE_DIR), [])
@@ -1099,6 +1313,7 @@ class LiveSiteAuditTests(unittest.TestCase):
     def test_live_audit_fails_on_stale_december_site(self) -> None:
         stale_pages = {
             "https://ordinality.dev/": (200, "text/html; charset=utf-8", "<!doctype html><p>Home</p>"),
+            "https://ordinality.dev/how-it-works/": (200, "text/html; charset=utf-8", "<!doctype html><p>How it works</p>"),
             "https://ordinality.dev/status/": (
                 200,
                 "text/html; charset=utf-8",
@@ -1139,6 +1354,11 @@ class LiveSiteAuditTests(unittest.TestCase):
                 200,
                 "text/html; charset=utf-8",
                 '<!doctype html><a href="https://github.com/Ordinality-Labs/ordinality">GitHub</a>',
+            ),
+            "https://ordinality.dev/how-it-works/": (
+                200,
+                "text/html; charset=utf-8",
+                "<!doctype html><p>How Ordinality works</p>",
             ),
             "https://ordinality.dev/status/": (
                 200,
@@ -1183,6 +1403,44 @@ class LiveSiteAuditTests(unittest.TestCase):
                 "https://github.com/Ordinality-Labs/ordinality/blob/main/docs/README.md",
                 "https://github.com/Ordinality-Labs/ordinality/blob/main/docs/guides/tutorial.md",
             ],
+        )
+
+    def test_live_audit_fails_on_broken_how_it_works_route(self) -> None:
+        base_pages = {
+            "https://ordinality.dev/": (200, "text/html; charset=utf-8", "<!doctype html><p>Home</p>"),
+            "https://ordinality.dev/how-it-works/": (200, "text/html; charset=utf-8", "<!doctype html><p>How</p>"),
+            "https://ordinality.dev/status/": (200, "text/html; charset=utf-8", "<!doctype html><p>Status</p>"),
+            "https://ordinality.dev/try/": (
+                200,
+                "text/html; charset=utf-8",
+                "<!doctype html><pre>ord proof verify change.ocp --trust-anchors signers</pre>",
+            ),
+            "https://ordinality.dev/docs/": (200, "text/html; charset=utf-8", "<!doctype html><p>Docs</p>"),
+            "https://ordinality.dev/workbench/": (200, "text/html; charset=utf-8", "<!doctype html><p>WB</p>"),
+            "https://ordinality.dev/security/": (404, "text/html; charset=utf-8", "<!doctype html><h1>404</h1>"),
+        }
+
+        missing_pages = {**base_pages, "https://ordinality.dev/how-it-works/": (404, "text/html; charset=utf-8", "404")}
+        missing_findings = live_audit.audit_live_site(
+            fetcher=lambda url, method="GET", timeout=15.0: missing_pages[url],
+            check_external_links=False,
+        )
+        self.assertTrue(
+            any("/how-it-works/: expected HTTP 200, got HTTP 404" in f for f in missing_findings),
+            missing_findings,
+        )
+
+        wrong_ct_pages = {
+            **base_pages,
+            "https://ordinality.dev/how-it-works/": (200, "text/plain; charset=utf-8", "plain text"),
+        }
+        wrong_ct_findings = live_audit.audit_live_site(
+            fetcher=lambda url, method="GET", timeout=15.0: wrong_ct_pages[url],
+            check_external_links=False,
+        )
+        self.assertTrue(
+            any("/how-it-works/: expected text/html Content-Type" in f for f in wrong_ct_findings),
+            wrong_ct_findings,
         )
 
     def test_rendered_external_links_reports_non_2xx_and_passes_on_200(self) -> None:

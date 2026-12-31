@@ -412,8 +412,11 @@ processes.
 
 Prebuilt binaries are published alongside `ord` for Linux, macOS, and Windows:
 
-- **Homebrew (macOS and Linux)** — `ord-mcp` is installed automatically with the
-  `ordinality` formula:
+- **Homebrew (macOS and Linux, numbered stable releases only)** — `ord-mcp` is
+  installed automatically with the `ordinality` formula on numbered stable
+  releases published by `.github/workflows/release.yml` (`Ordinality-Labs/tap`
+  is not populated for `v0.1.0-preview.N` prereleases; preview users should use
+  the installer scripts or GitHub Release archives below):
 
   ```console
   $ brew install Ordinality-Labs/tap/ordinality
@@ -453,6 +456,9 @@ flags when launching `ord-mcp`:
 
 - `--read-only`: expose and allow only read-only tools (`readOnlyHint == true`).
 - `--local-only`: expose and allow only local tools (`openWorldHint == false`).
+- `--toolset <profile>`: expose and allow only tools belonging to the selected
+  composable toolset profile (`core`, `inspect`, `mutate`, `agent`, `pr`, or
+  `full`; repeatable or comma-separated; defaults to `full`).
 
 In addition to the default repository resources (`ord://context`, `ord://status`,
 `ord://branches`, `ord://conflicts`, `ord://agent/policy`, `ord://log/recent`),

@@ -277,7 +277,7 @@ enum Command {
     Absorb(AbsorbArgs),
     /// Format matching files across mutable revisions in one signed operation.
     Fix(FixArgs),
-    /// Partition a revision into two sequential revisions by path.
+    /// Partition a revision into two sequential revisions by path or hunk.
     Split(SplitArgs),
     /// Remove revisions from the active history and reparent their children.
     Abandon(AbandonArgs),
@@ -511,7 +511,6 @@ fn run_with_sinks(
         return version::version(a, &ctx);
     }
     if let Command::Completions(a) = &cli.command
-        && a.man_dir.is_none()
         && cli.global.change_dir.is_empty()
         && cli.global.repository.is_none()
         && preloaded_ctx.is_none()
