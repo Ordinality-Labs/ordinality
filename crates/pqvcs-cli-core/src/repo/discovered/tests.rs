@@ -99,10 +99,9 @@ fn open_discovered_primary_workspace_reuses_verified_handoff_without_reprobing()
         !checked_paths.contains(&expected_dir),
         "opening with verified handoff must not re-check .ord owner: {checked_paths:?}"
     );
-    #[cfg(not(windows))]
     assert!(
         !checked_paths.contains(&expected_dir.join("config")),
-        "Unix verified handoff should reuse opened .ord/config handle: {checked_paths:?}"
+        "verified handoff should reuse opened .ord/config handle: {checked_paths:?}"
     );
     assert!(
         checked_paths.contains(&expected_dir.join("lock")),

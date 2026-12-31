@@ -18,7 +18,7 @@ use crate::wc::checkout::sync::syncfs_dir;
 use crate::wc::checkout::{
     is_real_dir, marker_path, plan, remove_marker, Action, CheckoutReport, Ctx, MarkerDirty,
 };
-use crate::wc::state::{Entry, WcState, WcStateDelta};
+use crate::wc::state::{Entry, StagedWcState, WcState, WcStateDelta};
 use crate::wc::tree::CachedTrees;
 
 impl<'a> Ctx<'a> {
@@ -94,12 +94,18 @@ pub(in crate::wc::checkout) fn finalize_coalesced(
     let (report, mut next, delta, cached_trees, idx) =
         ctx.into_report_and_state(synced.then_some(to), to_saw_empty_dir);
 
+    let needs_wc_state_save = delta.is_some() || !next.has_on_disk_base();
+    let mut staged_wc_state: Option<StagedWcState> = None;
+
     #[cfg(target_os = "linux")]
     let can_coalesce_syncfs = expected_dev.is_some() && all_on_expected_dev;
 
     #[cfg(target_os = "linux")]
     if can_coalesce_syncfs {
         coalesced.hooks.before_final_syncfs(repo, idx, &next)?;
+        if needs_wc_state_save {
+            staged_wc_state = next.stage_with_delta(repo, delta.as_ref())?;
+        }
 
         let ws_dir =
             File::open(repo.workspace_dir()).map_err(|e| CliError::io(repo.workspace_dir(), e))?;
@@ -110,7 +116,11 @@ pub(in crate::wc::checkout) fn finalize_coalesced(
                     pqvcs_cli_core::repo::dir_flush_log::record(dir);
                 }
 
-                if delta.is_some() || !next.has_on_disk_base() {
+                let mut needs_ws_dir_flush = false;
+                if let Some(staged) = staged_wc_state.take() {
+                    staged.commit_nosync(&mut next)?;
+                    needs_ws_dir_flush = true;
+                } else if needs_wc_state_save {
                     next.save_with_delta(repo, delta.as_ref())?;
                 }
                 if let Some(head) = coalesced.staged_head {
@@ -120,6 +130,9 @@ pub(in crate::wc::checkout) fn finalize_coalesced(
                     if repo.dir() != repo.workspace_dir() {
                         flush_dir(repo.dir())?;
                     }
+                } else if needs_ws_dir_flush {
+                    remove_marker_nosync(repo)?;
+                    flush_dir(repo.workspace_dir())?;
                 } else {
                     remove_marker(repo)?;
                 }
@@ -137,7 +150,8 @@ pub(in crate::wc::checkout) fn finalize_coalesced(
                 ) =>
             {
                 // Fall through to `flush_surviving_dirs_fallback` before
-                // committing `.ord/head` and removing `.ord/checkout-pending`.
+                // syncing and committing `.ord/wc-state`, `.ord/head`, and
+                // removing `.ord/checkout-pending`.
             }
             Err(err) => return Err(CliError::io(repo.workspace_dir(), err)),
         }
@@ -150,9 +164,20 @@ pub(in crate::wc::checkout) fn finalize_coalesced(
     //    checkout marker so WC mutations are durable prior to marker removal.
     flush_surviving_dirs_fallback(&surviving, &sync_pool)?;
 
-    // 2. Persist `.ord/wc-state` (rebuildable cache, no fsync).
-    if delta.is_some() || !next.has_on_disk_base() {
-        next.save_with_delta(repo, delta.as_ref())?;
+    // 2. Sync and commit `.ord/wc-state` (or append + `sync_data` on an
+    //    existing journal) before sharing the single `flush_dir` below.
+    let mut needs_ws_dir_flush = false;
+    if needs_wc_state_save {
+        if staged_wc_state.is_none() {
+            staged_wc_state = next.stage_with_delta(repo, delta.as_ref())?;
+        }
+        if let Some(staged) = staged_wc_state.take() {
+            staged.sync_file()?;
+            staged.commit_nosync(&mut next)?;
+            needs_ws_dir_flush = true;
+        } else {
+            next.save_with_delta(repo, delta.as_ref())?;
+        }
     }
 
     // 3. Commit `.ord/head` (syncing its temp file first if needed) and remove
@@ -167,6 +192,9 @@ pub(in crate::wc::checkout) fn finalize_coalesced(
         if repo.dir() != repo.workspace_dir() {
             flush_dir(repo.dir())?;
         }
+    } else if needs_ws_dir_flush {
+        remove_marker_nosync(repo)?;
+        flush_dir(repo.workspace_dir())?;
     } else {
         remove_marker(repo)?;
     }
@@ -285,10 +313,11 @@ pub(in crate::wc::checkout) fn write_entries_with_prestaged(
         return ctx.write_entries(writes, actions);
     }
 
-    let mut remaining_start = 0usize;
-    for (idx, (path, entry)) in writes.iter().enumerate() {
+    let mut unstaged: Vec<(Vec<u8>, Entry)> = Vec::new();
+    for (path, entry) in writes {
         let Some(mut prepared) = pre_staged.remove(path) else {
-            break;
+            unstaged.push((path.clone(), entry.clone()));
+            continue;
         };
         match actions.get(path) {
             Some(Action::Proceed) => {
@@ -308,16 +337,16 @@ pub(in crate::wc::checkout) fn write_entries_with_prestaged(
                 ctx.path_done()?;
             }
         }
-        remaining_start = idx.saturating_add(1);
     }
 
-    if let Some(rest) = writes.get(remaining_start..)
-        && !rest.is_empty()
-    {
-        // Drop any unconsumed pre-staged temp files before `ctx.write_entries`
-        // stages with the same checkout nonce so temp names cannot collide.
-        *pre_staged = PreStagedWrites::default();
-        ctx.write_entries(rest, actions)?;
+    // Drop any unconsumed pre-staged temp files before `ctx.write_entries`
+    // stages with the same checkout nonce so temp names cannot collide.
+    *pre_staged = PreStagedWrites::default();
+    if !unstaged.is_empty() {
+        ctx.write_entries(&unstaged, actions)?;
     }
     Ok(())
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod wc_state_tests;
