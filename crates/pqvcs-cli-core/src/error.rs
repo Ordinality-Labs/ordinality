@@ -424,7 +424,12 @@ pub enum CliError {
     /// An agent operation attempted to modify paths outside its signed delegation scope.
     #[error(
         "{}",
-        format_agent_scope_violation(.paths, .allow_patterns, .deny_patterns, *.disposition)
+        crate::diagnostic::helpers::format_agent_scope_violation(
+            .paths,
+            .allow_patterns,
+            .deny_patterns,
+            *.disposition
+        )
     )]
     AgentScopeViolation {
         /// Escaped repository-relative paths rejected by the delegation scope.
@@ -434,6 +439,35 @@ pub enum CliError {
         /// Escaped active deny patterns from the delegation scope.
         deny_patterns: Vec<String>,
         /// What happened (or will happen) on disk to the rejected paths.
+        disposition: ScopeViolationDisposition,
+    },
+    /// An agent run exceeded one or more configured blast-radius limits at run close.
+    #[error(
+        "{}",
+        crate::diagnostic::helpers::format_agent_blast_radius_violation(
+            *.changed_files,
+            *.max_files,
+            *.changed_lines,
+            *.max_lines,
+            *.diff_bytes,
+            *.max_bytes,
+            *.disposition,
+        )
+    )]
+    AgentBlastRadiusViolation {
+        /// Total changed files measured between pre-run and post-run trees.
+        changed_files: u64,
+        /// Configured file-count limit, if any.
+        max_files: Option<u64>,
+        /// Total added and deleted lines across regular text files.
+        changed_lines: u64,
+        /// Configured line-churn limit, if any.
+        max_lines: Option<u64>,
+        /// Total diff byte size measured between pre-run and post-run trees.
+        diff_bytes: u64,
+        /// Configured diff byte-size limit, if any.
+        max_bytes: Option<u64>,
+        /// What happened on disk to the run's changes.
         disposition: ScopeViolationDisposition,
     },
     /// `ord agent` was given arguments it refuses.
@@ -711,6 +745,7 @@ impl CliError {
             Self::AgentRunBoundary(_) => "agent_run_boundary",
             Self::AgentTimeout { .. } => "agent_timeout",
             Self::AgentScopeViolation { .. } => "agent_scope_violation",
+            Self::AgentBlastRadiusViolation { .. } => "agent_blast_radius_violation",
             Self::BadAgentArgs(_) => "invalid_agent_arguments",
             Self::UnknownAgentProfile(_) => "unknown_agent_profile",
             Self::NeedsYes => "confirmation_required",
@@ -795,47 +830,6 @@ fn format_not_conflicted(path: &str, conflicted: &[String]) -> String {
             conflicted.join(", ")
         )
     }
-}
-
-fn format_agent_scope_violation(
-    paths: &[String],
-    allow_patterns: &[String],
-    deny_patterns: &[String],
-    disposition: ScopeViolationDisposition,
-) -> String {
-    let rejected = if paths.is_empty() {
-        "(unknown path)".to_owned()
-    } else {
-        paths.join(", ")
-    };
-    let allow = if allow_patterns.is_empty() {
-        "(none)".to_owned()
-    } else {
-        allow_patterns.join(", ")
-    };
-    let mut details = format!("allowed: {allow}");
-    if !deny_patterns.is_empty() {
-        details.push_str("; denied: ");
-        details.push_str(&deny_patterns.join(", "));
-    }
-    let hint = match disposition {
-        ScopeViolationDisposition::Reverted => {
-            "rejected path(s) were automatically reverted to their pre-run state; pass '--on-scope-violation keep' to inspect them".to_owned()
-        }
-        ScopeViolationDisposition::PendingRevert => {
-            "ord agent will automatically revert rejected path(s) when this run closes; pass '--on-scope-violation keep' to inspect them".to_owned()
-        }
-        ScopeViolationDisposition::Kept => match paths.first() {
-            Some(first) if paths.len() == 1 => {
-                format!("rejected path(s) kept on disk; run 'ord restore {first}'")
-            }
-            Some(first) => format!(
-                "rejected path(s) kept on disk; run 'ord restore {first}' (or restore each out-of-scope path)"
-            ),
-            None => "rejected path(s) kept on disk; run 'ord restore <path>'".to_owned(),
-        },
-    };
-    format!("path(s) out of delegation scope: {rejected} ({details}; hint: {hint})")
 }
 
 #[cfg(test)]
