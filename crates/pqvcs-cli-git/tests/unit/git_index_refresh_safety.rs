@@ -11,10 +11,10 @@ use pqvcs_cli_git::git::config::{AutoCrlf, Eol, GitConfig, RefStorage};
 use pqvcs_cli_git::git::index::dirc::{self, StatFields};
 use pqvcs_cli_git::git::index::refresh::{refresh_zeroed_entries, TargetedRefresh};
 
-struct Scratch {
-    root: PathBuf,
+pub(crate) struct Scratch {
+    pub(crate) root: PathBuf,
     home: PathBuf,
-    work: PathBuf,
+    pub(crate) work: PathBuf,
 }
 
 impl Scratch {
@@ -34,7 +34,7 @@ impl Scratch {
         Self { root, home, work }
     }
 
-    fn git_dir(&self) -> PathBuf {
+    pub(crate) fn git_dir(&self) -> PathBuf {
         self.work.join(".git")
     }
 }
@@ -79,13 +79,13 @@ fn run_git(scratch: &Scratch, args: &[&str]) -> Output {
     command.output().unwrap()
 }
 
-fn git_ok(scratch: &Scratch, args: &[&str]) -> Output {
+pub(crate) fn git_ok(scratch: &Scratch, args: &[&str]) -> Output {
     let out = run_git(scratch, args);
     assert!(out.status.success(), "git {args:?}: {out:?}");
     out
 }
 
-fn init_scratch(name: &str) -> Option<(Scratch, Git)> {
+pub(crate) fn init_scratch(name: &str) -> Option<(Scratch, Git)> {
     let scratch = Scratch::new(name);
     let init = run_git(&scratch, &["init", "--quiet", "--template=", "-b", "main"]);
     if !init.status.success() {
@@ -96,7 +96,7 @@ fn init_scratch(name: &str) -> Option<(Scratch, Git)> {
     Some((scratch, git))
 }
 
-fn commit_bytes(scratch: &Scratch, rel: &str, bytes: &[u8]) {
+pub(crate) fn commit_bytes(scratch: &Scratch, rel: &str, bytes: &[u8]) {
     let target = scratch.work.join(rel);
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent).unwrap();
@@ -106,12 +106,12 @@ fn commit_bytes(scratch: &Scratch, rel: &str, bytes: &[u8]) {
     git_ok(scratch, &["commit", "-q", "-m", "commit"]);
 }
 
-fn head_hex(scratch: &Scratch) -> String {
+pub(crate) fn head_hex(scratch: &Scratch) -> String {
     let out = git_ok(scratch, &["rev-parse", "HEAD"]);
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
-fn make_cfg() -> GitConfig {
+pub(crate) fn make_cfg() -> GitConfig {
     GitConfig {
         autocrlf: AutoCrlf::False,
         eol: Eol::Native,
@@ -144,7 +144,7 @@ fn make_cfg() -> GitConfig {
     }
 }
 
-fn prepare_zeroed_index(scratch: &Scratch, base_rev: &str, target_rev: &str) -> Vec<u8> {
+pub(crate) fn prepare_zeroed_index(scratch: &Scratch, base_rev: &str, target_rev: &str) -> Vec<u8> {
     git_ok(scratch, &["read-tree", "--reset", base_rev]);
     git_ok(scratch, &["read-tree", "--reset", target_rev]);
     fs::read(scratch.git_dir().join("index")).unwrap()
@@ -767,107 +767,6 @@ fn ignorecase_scoped_collisions_absent_attributes_and_exact_case_verification() 
             outcome_buf,
             TargetedRefresh::FallbackToGit,
             "refresh_zeroed_entries must fall back for {label}"
-        );
-    }
-}
-
-#[test]
-fn ignorecase_worktree_gitattributes_refresh_preserves_symlink_and_exact_stat_guards() {
-    use pqvcs_cli_git::git::attributes::take_disk_attribute_reads;
-
-    let Some((scratch, git)) = init_scratch("ignorecase-worktree-attrs") else {
-        return;
-    };
-    git_ok(&scratch, &["config", "--local", "core.ignorecase", "true"]);
-    commit_bytes(&scratch, "base.txt", b"base\n");
-    let first = head_hex(&scratch);
-
-    commit_bytes(&scratch, "Sub/.gitattributes", b"*.txt text\n");
-    commit_bytes(&scratch, "Sub/crlf.txt", b"hello\r\n");
-    let second = head_hex(&scratch);
-
-    let mut cfg = make_cfg();
-    cfg.ignorecase = true;
-
-    // 1. Subdirectory `.gitattributes` applies under `core.ignorecase = true`
-    //    and refreshes the CRLF working-tree file cleanly in process.
-    let mut buf = prepare_zeroed_index(&scratch, &first, &second);
-    let _ = take_disk_attribute_reads();
-    let outcome = refresh_zeroed_entries(
-        &git,
-        &cfg,
-        &mut buf,
-        SystemTime::now() + Duration::from_secs(5),
-    );
-    assert_eq!(outcome, TargetedRefresh::Updated);
-    let reads = take_disk_attribute_reads();
-    assert!(
-        reads >= 2,
-        "expected root + Sub/.gitattributes reads, got {reads}"
-    );
-    fs::write(scratch.git_dir().join("index"), &buf).unwrap();
-    let status = String::from_utf8(
-        git_ok(&scratch, &["status", "--porcelain", "--untracked-files=no"]).stdout,
-    )
-    .unwrap();
-    assert!(status.is_empty(), "expected clean status, got: {status}");
-
-    // 2. Exact-case regular-file stat verification stays intact when on-disk
-    //    directory casing differs from the index path.
-    fs::remove_dir_all(scratch.work.join("Sub")).unwrap();
-    fs::create_dir_all(scratch.work.join("sub")).unwrap();
-    fs::write(scratch.work.join("sub/.gitattributes"), b"*.txt text\n").unwrap();
-    fs::write(scratch.work.join("sub/crlf.txt"), b"hello\r\n").unwrap();
-
-    let mut buf = prepare_zeroed_index(&scratch, &first, &second);
-    let outcome = refresh_zeroed_entries(
-        &git,
-        &cfg,
-        &mut buf,
-        SystemTime::now() + Duration::from_secs(5),
-    );
-    // On case-sensitive FS, tracked `Sub/.gitattributes` is missing -> FallbackToGit.
-    // On case-insensitive FS, attribute probe succeeds via `WorktreeResolver(_, false)`
-    // while exact-case stat check leaves `Sub/crlf.txt` zeroed -> Unchanged.
-    assert!(
-        matches!(
-            outcome,
-            TargetedRefresh::Unchanged | TargetedRefresh::FallbackToGit
-        ),
-        "case-mismatched regular file must never be stamped: {outcome:?}"
-    );
-    let parsed = dirc::parse_dirc(ObjectFormat::Sha1, &buf).unwrap();
-    let entry = parsed
-        .entries
-        .iter()
-        .find(|e| e.path.as_ref() == b"Sub/crlf.txt")
-        .unwrap();
-    assert_eq!(entry.stat, StatFields::default());
-
-    // 3. Symlink ancestor containment stays enforced for attribute probes under ignorecase.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::symlink;
-
-        let outside = scratch.root.join("outside-ignorecase");
-        fs::create_dir_all(&outside).unwrap();
-        fs::write(outside.join(".gitattributes"), b"*.txt text\n").unwrap();
-        fs::write(outside.join("crlf.txt"), b"hello\r\n").unwrap();
-
-        fs::remove_dir_all(scratch.work.join("sub")).unwrap();
-        symlink(&outside, scratch.work.join("Sub")).unwrap();
-
-        let mut buf = prepare_zeroed_index(&scratch, &first, &second);
-        let outcome = refresh_zeroed_entries(
-            &git,
-            &cfg,
-            &mut buf,
-            SystemTime::now() + Duration::from_secs(5),
-        );
-        assert_eq!(
-            outcome,
-            TargetedRefresh::FallbackToGit,
-            "tracked .gitattributes behind symlink ancestor must still fall back under ignorecase"
         );
     }
 }
