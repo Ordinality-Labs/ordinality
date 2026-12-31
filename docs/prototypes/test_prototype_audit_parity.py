@@ -430,7 +430,10 @@ class PrototypeAuditParityTest(unittest.TestCase):
     def test_workbench_control_border_contrast_audit_and_regressions(self) -> None:
         tokens_path = PROTOTYPES_DIR / "tokens.css"
         tokens_text = tokens_path.read_text(encoding="utf-8")
-        extensions_text = (PROTOTYPES_DIR / "workbench-extensions.css").read_text(encoding="utf-8")
+        style_sources = {
+            "workbench-extensions.css": (PROTOTYPES_DIR / "workbench-extensions.css").read_text(encoding="utf-8"),
+            "pr-workbench-readouts.css": (PROTOTYPES_DIR / "pr-workbench-readouts.css").read_text(encoding="utf-8"),
+        }
 
         # --control-border meets WCAG 2.2 SC 1.4.11 (>= 3.0:1) on light surfaces.
         token_report = audit_token_contrast(
@@ -447,19 +450,25 @@ class PrototypeAuditParityTest(unittest.TestCase):
         self.assertAlmostEqual(contrast_ratio("#64748B", "#FFFFFF"), 4.76, places=2)
         self.assertAlmostEqual(contrast_ratio("#64748B", "#F8FAFC"), 4.55, places=2)
 
-        # Shipped workbench-extensions.css passes control border contrast checks
-        # and does not flag static containers using var(--border).
-        self.assertEqual(audit_control_border_contrast(tokens_text, extensions_text), [])
+        # Shipped workbench-extensions.css and pr-workbench-readouts.css pass
+        # control border contrast checks and do not flag static containers using var(--border).
+        self.assertEqual(audit_control_border_contrast(tokens_text, style_sources), [])
 
         # Reverting any of the three interactive selectors to var(--border-strong) must fail.
-        for selector in (".pr-comments-input", ".wc-ref-input", ".wc-history-popover"):
-            block_start = extensions_text.index(f"{selector} {{")
-            block_end = extensions_text.index("}", block_start)
-            bad_block = extensions_text[block_start:block_end].replace(
+        for stylesheet, selector in (
+            ("pr-workbench-readouts.css", ".pr-comments-input"),
+            ("workbench-extensions.css", ".wc-ref-input"),
+            ("workbench-extensions.css", ".wc-history-popover"),
+        ):
+            source_css = style_sources[stylesheet]
+            block_start = source_css.index(f"{selector} {{")
+            block_end = source_css.index("}", block_start)
+            bad_block = source_css[block_start:block_end].replace(
                 "var(--control-border)", "var(--border-strong)", 1
             )
-            regressed_css = extensions_text[:block_start] + bad_block + extensions_text[block_end:]
-            errors = audit_control_border_contrast(tokens_text, regressed_css)
+            regressed_sources = dict(style_sources)
+            regressed_sources[stylesheet] = source_css[:block_start] + bad_block + source_css[block_end:]
+            errors = audit_control_border_contrast(tokens_text, regressed_sources)
             self.assertGreaterEqual(len(errors), 3, f"expected contrast failure for {selector}: {errors}")
             self.assertTrue(all(selector in err for err in errors), errors)
             self.assertTrue(all("--border-strong" in err for err in errors), errors)

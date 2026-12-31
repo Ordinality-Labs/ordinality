@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 import { createLocalAssetsEnv, routeToPublicPath } from './assets_shim.mjs';
 import { runMinifySmoke } from './minify_smoke.mjs';
 import { runSandboxSmoke } from './sandbox_smoke.mjs';
@@ -89,10 +90,12 @@ const expectedAssetAliases = [
 const removedWorkbenchAliases = [
   '/workbench/workbench-core.css',
   '/workbench/workbench-core.js',
+  '/workbench/chunks/cli-drawer.css',
   '/workbench/chunks/pr-workbench.css',
   '/workbench/chunks/workbench-views.css',
   '/workbench/chunks/workbench-agent-rehearsal.css',
   '/workbench/chunks/walkthrough-chrome.css',
+  '/workbench/chunks/app-view-adapters.js',
   '/workbench/chunks/hunk-patch-engine.js',
   '/workbench/chunks/proof-eval.js',
   '/workbench/chunks/view-conflict-resolver.js',
@@ -110,7 +113,7 @@ const removedWorkbenchAliases = [
   '/workbench/chunks/repo-fixtures-core-sdk.js',
 ];
 
-assert.equal(Object.keys(routes).length, 41, 'Worker routes manifest must contain 41 routes (13 non-static + 28 fingerprinted static).');
+assert.equal(Object.keys(routes).length, 43, 'Worker routes manifest must contain 43 routes (13 non-static + 30 fingerprinted static).');
 assert.ok(Object.hasOwn(routes, '/'), 'Worker routes manifest must include /.');
 assert.ok(Object.hasOwn(routes, '/workbench/'), 'Worker routes manifest must include /workbench/.');
 assert.ok(Object.hasOwn(routes, '/404.html'), 'Worker routes manifest must include /404.html.');
@@ -198,7 +201,7 @@ const fingerprintedRoutes = allRoutes
   .sort(([a], [b]) => (a === socialFingerprintedPath ? -1 : b === socialFingerprintedPath ? 1 : 0));
 const expectedRoutes = [...fingerprintedRoutes, ...nonStaticRoutes];
 assert.equal(nonStaticRoutes.length, 12, 'Worker routes manifest must include 12 non-404 non-static routes.');
-assert.equal(fingerprintedRoutes.length, 28, 'Worker routes manifest must include 28 fingerprinted static routes.');
+assert.equal(fingerprintedRoutes.length, 30, 'Worker routes manifest must include 30 fingerprinted static routes.');
 for (const [path] of nonStaticRoutes) {
   assert.ok(
     !path.startsWith('/assets/') && !path.startsWith('/workbench/workbench-core') && !path.startsWith('/workbench/chunks/'),
@@ -998,6 +1001,30 @@ for (const localUrl of localDevUrls) {
   assert.equal(res.headers.get('Location'), null, `GET ${localUrl}: expected no redirect`);
 }
 
+const WORKBENCH_COLD_LOAD_GZIP_BUDGET = 102_400; // 100 KB
+const workbenchColdLoadEntries = [
+  ['/workbench/', '/workbench/'],
+  ['/workbench/workbench-core.css', workbenchCoreCssPath],
+  ['/workbench/workbench-core.js', workbenchCoreJsPath],
+];
+const workbenchColdLoadGzipBreakdown = workbenchColdLoadEntries.map(([label, routePath]) => {
+  const bytes = bodiesByRoute.get(routePath);
+  assert.ok(bytes, `Missing response body for ${routePath}`);
+  const gzipBytes = gzipSync(bytes, { level: 6 }).byteLength;
+  return { routePath: label, gzipBytes };
+});
+const workbenchColdLoadGzipTotal = workbenchColdLoadGzipBreakdown.reduce(
+  (sum, item) => sum + item.gzipBytes,
+  0
+);
+const workbenchColdLoadBreakdownStr = workbenchColdLoadGzipBreakdown
+  .map(({ routePath, gzipBytes }) => `${routePath}=${gzipBytes}B`)
+  .join(', ');
+assert.ok(
+  workbenchColdLoadGzipTotal <= WORKBENCH_COLD_LOAD_GZIP_BUDGET,
+  `/workbench/ cold-load gzip (level 6) transfer size ${workbenchColdLoadGzipTotal}B exceeds ${WORKBENCH_COLD_LOAD_GZIP_BUDGET}B (100 KB) budget (${workbenchColdLoadBreakdownStr})`
+);
+
 const workbenchCoreCss = new TextDecoder().decode(bodiesByRoute.get(workbenchCoreCssPath));
 runMinifySmoke({ coreCss: workbenchCoreCss, coreJs: workbenchCoreJs });
 await runSandboxSmoke(worker, origin, assetsEnv, routes);
@@ -1009,5 +1036,5 @@ assert.equal(
 );
 
 console.log(
-  `Verified ${nonStaticRoutes.length} non-static routes, ${fingerprintedRoutes.length} fingerprinted immutable assets, ETag/304, Static Assets env.ASSETS binding, ${expectedRedirects.length} path redirects (GET/HEAD), ${packagedHtmlRoutes.length}/${sitemapRoutes.length} sitemap-parity HTML routes, ${expectedHttpRedirects.length} HTTP redirects, ${expectedWwwHttpsRedirects.length} HTTPS www redirects, ${collapsedOriginPathRedirects} single-hop origin+path redirects, ${localDevUrls.length} local dev hosts, 404/405 responses, link hygiene, security headers, and interactive sandbox state machines.`
+  `Verified ${nonStaticRoutes.length} non-static routes, ${fingerprintedRoutes.length} fingerprinted immutable assets, ETag/304, Static Assets env.ASSETS binding, /workbench/ cold-load gzip ${workbenchColdLoadGzipTotal}B/${WORKBENCH_COLD_LOAD_GZIP_BUDGET}B (${workbenchColdLoadBreakdownStr}), ${expectedRedirects.length} path redirects (GET/HEAD), ${packagedHtmlRoutes.length}/${sitemapRoutes.length} sitemap-parity HTML routes, ${expectedHttpRedirects.length} HTTP redirects, ${expectedWwwHttpsRedirects.length} HTTPS www redirects, ${collapsedOriginPathRedirects} single-hop origin+path redirects, ${localDevUrls.length} local dev hosts, 404/405 responses, link hygiene, security headers, and interactive sandbox state machines.`
 );
