@@ -4,7 +4,7 @@
 use std::fs;
 use std::process::Command;
 
-use pqvcs_cli_test_support::{stderr, stdout, OrdHarness, TestDir};
+use pqvcs_cli_test_support::{binary, stderr, stdout, OrdHarness, TestDir};
 
 #[test]
 fn cli_config_crud_for_when_path_and_when_remote_outside_repo_and_json() {
@@ -173,7 +173,7 @@ fn end_to_end_when_path_inherits_identity_deny_paths_and_key_dir_without_local_p
     .unwrap();
 
     let run_ord = |cwd: &std::path::Path, args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_ord"))
+        Command::new(binary())
             .current_dir(cwd)
             .args(args)
             .env("HOME", &home)
