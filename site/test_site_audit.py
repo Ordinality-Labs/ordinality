@@ -594,7 +594,7 @@ class SiteAuditTests(unittest.TestCase):
         tokens_target = asset_redirects["/assets/tokens.css"]
         self.assertIn(tokens_target, manifest)
         self.assertNotIn("/assets/tokens.css", manifest)
-        self.assertEqual(len(manifest), 41)
+        self.assertEqual(len(manifest), 43)
         self.assertNotIn('"/workbench/tokens.css":', worker_source)
         for legacy in ("Home.html", "HowItWorks.html", "TryIt.html"):
             self.assertNotIn(f'"/workbench/{legacy}":', worker_source)
@@ -809,14 +809,14 @@ class SiteAuditTests(unittest.TestCase):
             site_copy, _ = self._copy_site(tmp)
             fixtures_path = site_copy / "cli-fixtures.json"
             fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
-            fixtures["restore"]["json"]["data"]["default_source"] = "HEAD"
+            fixtures["restore"]["json"]["data"]["from"] = "HEAD"
             fixtures["git-mapping"]["json"]["data"] = {
                 "mappings": [{"ord_ref": "refs/ord/heads/main", "git_ref": "refs/heads/main"}]
             }
             fixtures_path.write_text(json.dumps(fixtures, indent=2), encoding="utf-8")
 
             errors = site_audit.audit_try_cli_sandbox(site_copy)
-            self.assertTrue(any("default_source must be '@-'" in e for e in errors), errors)
+            self.assertTrue(any("from must be '@-'" in e for e in errors), errors)
             self.assertTrue(any("data.entries" in e for e in errors), errors)
 
     def test_cli_fixtures_and_scopes_passes_on_repo(self) -> None:
@@ -843,16 +843,16 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any("proof-protect fixture uses nonexistent --bundle" in e for e in errors), errors)
             self.assertTrue(any("proof-protect fixture uses nonexistent --out" in e for e in errors), errors)
 
-    def test_rejects_restore_head_default_source_and_required_path(self) -> None:
+    def test_rejects_restore_head_from_and_required_path(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
             fixtures_path = site_copy / "cli-fixtures.json"
             fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
-            fixtures["restore"]["json"]["data"]["default_source"] = "HEAD"
+            fixtures["restore"]["json"]["data"]["from"] = "HEAD"
             fixtures["restore"]["diff"] = fixtures["restore"]["diff"].replace("[<PATH>...]", "<path>...", 1)
             fixtures_path.write_text(json.dumps(fixtures, indent=2), encoding="utf-8")
             errors = site_audit.audit_cli_fixtures_and_scopes(site_copy)
-            self.assertTrue(any("default_source to 'HEAD'" in e for e in errors), errors)
+            self.assertTrue(any("from to 'HEAD'" in e for e in errors), errors)
             self.assertTrue(any("marks <path>... required" in e for e in errors), errors)
 
     def test_rejects_out_of_scope_agent_paths(self) -> None:
@@ -1007,11 +1007,51 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any("fixture 'version'" in e and "commit" in e for e in errors), errors)
             self.assertTrue(any("fixture 'version'" in e and "formats_frozen" in e for e in errors), errors)
 
+    def test_rejects_unknown_refusal_code_in_site_js(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            site_js = site_copy / "site.js"
+            text = site_js.read_text(encoding="utf-8")
+            updated = text.replace("ERR_PCC_DIGEST_MISMATCH", "DIGEST_MISMATCH", 1).replace(
+                "ERR_ACW_SCOPE", "SCOPE_VIOLATION", 1
+            )
+            self.assertNotEqual(text, updated)
+            site_js.write_text(updated, encoding="utf-8")
+            errors = site_audit.audit_cli_sandbox_parity(site_copy, site_audit.REPO_ROOT)
+            self.assertTrue(
+                any("site/site.js" in e and "'DIGEST_MISMATCH'" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(
+                any("site/site.js" in e and "'SCOPE_VIOLATION'" in e for e in errors),
+                errors,
+            )
+
+    def test_rejects_nonexistent_fixture_data_keys(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            fixtures_path = site_copy / "cli-fixtures.json"
+            fixtures = json.loads(fixtures_path.read_text(encoding="utf-8"))
+            fixtures["init"]["json"]["data"]["repo_root"] = ".ord"
+            fixtures["restore"]["json"]["data"]["default_source"] = "@-"
+            fixtures["proof-verify"]["json"]["data"]["scope_match"] = True
+            fixtures["proof-warrant"]["json"]["data"]["scope_globs"] = ["charts/**"]
+            fixtures["proof-create"]["json"]["data"]["bundle"] = "change.ocp"
+            fixtures["git-colocate"]["json"]["data"]["tracked_refs"] = ["refs/heads/main"]
+            fixtures_path.write_text(json.dumps(fixtures, indent=2), encoding="utf-8")
+            errors = site_audit.audit_cli_sandbox_parity(site_copy, site_audit.REPO_ROOT)
+            self.assertTrue(any("fixture 'init'" in e and "'repo_root'" in e for e in errors), errors)
+            self.assertTrue(any("fixture 'restore'" in e and "'default_source'" in e for e in errors), errors)
+            self.assertTrue(any("fixture 'proof-verify'" in e and "'scope_match'" in e for e in errors), errors)
+            self.assertTrue(any("fixture 'proof-warrant'" in e and "'scope_globs'" in e for e in errors), errors)
+            self.assertTrue(any("fixture 'proof-create'" in e and "'bundle'" in e for e in errors), errors)
+            self.assertTrue(any("fixture 'git-colocate'" in e and "'tracked_refs'" in e for e in errors), errors)
+
     def test_cli_sandbox_parity_discovers_config_keys_in_config_module_tree(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
             fake_repo = Path(tmp) / "repo"
-            for rel in (
+            required_rels = {
                 "crates/pqvcs-cli-runtime/src/json.rs",
                 "crates/pqvcs-cli/src/cli/metadata.rs",
                 "crates/pqvcs-cli-proof/src/commands/proof_create.rs",
@@ -1020,7 +1060,12 @@ class SiteAuditTests(unittest.TestCase):
                 "crates/pqvcs-cli-inspect/src/commands/version.rs",
                 "crates/pqvcs-kernel/src/git.rs",
                 "crates/pqvcs-cli-git/src/git/drift.rs",
-            ):
+                "crates/pqvcs-wire-proofs/src/change_proof/refusal.rs",
+            }
+            for specs in site_audit._FIXTURE_RUST_FIELD_SPECS.values():
+                for rel, *_ in specs:
+                    required_rels.add(rel)
+            for rel in sorted(required_rels):
                 dst = fake_repo / rel
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(site_audit.REPO_ROOT / rel, dst)
@@ -1139,6 +1184,20 @@ class SiteAuditTests(unittest.TestCase):
                 "missing expected route https://ordinality.dev/workbench/",
                 "\n".join(errors),
             )
+
+    def test_standalone_prototypes_audit_passes_and_rejects_drift(self) -> None:
+        self.assertEqual(site_audit.audit_standalone_prototypes(site_audit.SITE_DIR), [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            proto_dir = site_copy.parent / "docs" / "prototypes"
+            how_path = proto_dir / "HowItWorks.html"
+            how_path.write_text(
+                how_path.read_text(encoding="utf-8") + "\n<!-- stale prototype -->\n",
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_standalone_prototypes(site_copy, proto_dir)
+            self.assertTrue(any("out of sync with site/build.mjs" in e for e in errors), errors)
 
     @staticmethod
     def _minimal_png_header(width: int, height: int) -> bytes:
