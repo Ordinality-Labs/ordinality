@@ -49,35 +49,30 @@ fn count_dirty_candidates(root: &DirResult, records: &WcRecords) -> (u64, u64) {
                         stack.push(child);
                     }
                 }
-                WalkEvent::PreReadFile {
-                    size,
-                    mtime,
-                    rec_idx,
-                    ..
-                } if changed(*rec_idx, *size, *mtime) => {
+                WalkEvent::PreReadFile { blob, rec_idx, .. }
+                    if changed(*rec_idx, blob.size, blob.mtime) =>
+                {
                     count = count.saturating_add(1);
-                    bytes = bytes.saturating_add(*size);
+                    bytes = bytes.saturating_add(blob.size);
                 }
                 WalkEvent::PreReadSymlink {
                     path, size, mtime, ..
                 } if changed(records.index_of(path), *size, *mtime) => {
                     count = count.saturating_add(1);
                 }
-                WalkEvent::DirtyFile { meta, rec_idx, .. }
-                    if changed(*rec_idx, meta.len(), meta.mtime_ns()) =>
-                {
+                WalkEvent::DirtyFile(d) if changed(d.rec_idx, d.meta.len(), d.meta.mtime_ns()) => {
                     count = count.saturating_add(1);
-                    bytes = bytes.saturating_add(meta.len());
+                    bytes = bytes.saturating_add(d.meta.len());
                 }
-                WalkEvent::DirtySymlink { meta, rec_idx, .. }
-                    if changed(*rec_idx, meta.len(), meta.mtime_ns()) =>
+                WalkEvent::DirtySymlink(d)
+                    if changed(d.rec_idx, d.meta.len(), d.meta.mtime_ns()) =>
                 {
                     count = count.saturating_add(1);
                 }
                 WalkEvent::PreReadFile { .. }
                 | WalkEvent::PreReadSymlink { .. }
-                | WalkEvent::DirtyFile { .. }
-                | WalkEvent::DirtySymlink { .. }
+                | WalkEvent::DirtyFile(_)
+                | WalkEvent::DirtySymlink(_)
                 | WalkEvent::FreshUnchanged { .. }
                 | WalkEvent::FreshFile { .. }
                 | WalkEvent::FreshSymlink { .. }

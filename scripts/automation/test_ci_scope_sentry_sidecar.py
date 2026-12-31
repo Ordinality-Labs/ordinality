@@ -221,17 +221,7 @@ class SentrySidecarCiScopeTest(CiScopeTestBase):
             [item.strip() for item in windows_needs.group(1).split(",")],
         )
 
-        linux_gate_match = re.search(
-            r"^      - name: Require Linux checks to pass\n.*?^        run: \|\n(.*?)(?=^      - |\Z)",
-            linux_body,
-            flags=re.MULTILINE | re.DOTALL,
-        )
-        self.assertIsNotNone(linux_gate_match)
-        assert linux_gate_match is not None
-        linux_gate_script = "\n".join(
-            line[10:] if line.startswith(" " * 10) else line
-            for line in linux_gate_match.group(1).splitlines()
-        )
+        linux_gate_script = self.extract_linux_gate_script(linux_body)
 
         windows_gate_match = re.search(
             r"^      - name: Require Windows checks to pass\n.*?^        run: \|\n(.*?)(?=^      - |\Z)",
