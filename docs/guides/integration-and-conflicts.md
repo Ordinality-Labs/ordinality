@@ -346,32 +346,39 @@ Revisions matching `immutable()` are refused before mutating any state. Symlinks
 
 ---
 
-### `ord squash [-r <rev> | --from <rev> --into <dest>] [-m <message>] [--dry-run] [--force] [<path>...]`
+### `ord squash [-r <rev> | --from <rev> --into <dest>] [-m <message>] [-p | --patch] [--hunk <SPEC>...] [--expected-tree <TREE>] [-n | --dry-run] [--force] [<path>...]`
 
-Folds all or selected path changes from a source revision into a destination revision (defaulting to squashing `@` into `@-`), recording both prior revisions in `Change.predecessors` and replaying descendants with conflict preservation.
+Folds all or selected path or hunk changes from a source revision into a destination revision (defaulting to squashing `@` into `@-`), recording both prior revisions in `Change.predecessors` and replaying descendants with conflict preservation.
 
 Arguments and flags:
 
 - `-r <rev>` / `--revision <rev>`: source revision to squash into its parent (cannot be combined with `--from` or `--into`).
 - `--from <rev>` / `--into <dest>`: explicit source and destination revisions.
 - `-m <message>` / `--message <message>`: description for the resulting destination revision.
+- `-p` / `--patch` (aliases `-i` / `--interactive`): interactively select individual hunks to squash (conflicts with `--hunk`).
+- `--hunk <SPEC>`: non-interactively select hunks to squash (`<path>:<indices>`, for example `src/lib.rs:1,3`; repeatable; conflicts with `-p`/`--patch`).
+- `--expected-tree <TREE>`: expected source revision tree hash (or prefix); fails with a refresh hint if stale.
 - `<path>...`: optional paths to squash; remaining changes stay in the source revision.
 - `-n` / `--dry-run`: preview the rewrite without modifying the repository or working copy.
 - `--force`: allow squashing while a colocated Git operation is in progress.
 
 ---
 
-### `ord split [-r <rev>] [-m <message>] [--dry-run] [--force] [<path>...]`
+### `ord split [-r <rev>] [-m <message>] [-p | --patch] [--hunk <SPEC>...] [--expected-tree <TREE>] [-n | --dry-run] [--force] [--json] [<path>...]`
 
-Splits a revision (defaulting to `@`) into two sequential revisions by path: the first revision keeps the original `Change_ID` with the selected paths, and the second revision receives a new `Change_ID` with the remaining changes. Descendants are replayed onto the second revision.
+Splits a revision (defaulting to `@`) into two sequential revisions by path or hunk: the first revision keeps the original `Change_ID` with the selected paths or hunks, and the second revision receives a new `Change_ID` with the remaining changes. Descendants are replayed onto the second revision.
 
 Arguments and flags:
 
 - `-r <rev>` / `--revision <rev>`: revision to split (default `@`).
 - `-m <message>` / `--message <message>`: description for the first split revision.
+- `-p` / `--patch` (aliases `-i` / `--interactive`): interactively select hunks for the first revision (conflicts with `--hunk`).
+- `--hunk <SPEC>`: non-interactively select hunks (`<path>:<indices>`, for example `src/lib.rs:1,3` or `1-2`; repeatable; conflicts with `-p`/`--patch`).
+- `--expected-tree <TREE>`: expected target revision tree hash (or prefix); fails with a refresh hint if stale.
 - `<path>...`: paths to place into the first revision.
 - `-n` / `--dry-run`: preview the rewrite without modifying the repository or working copy.
 - `--force`: allow splitting while a colocated Git operation is in progress.
+- `--json`: emit a single `ordinality.cli.v1` JSON envelope (`"command":"split"`) for non-interactive path or `--hunk` splits (supported whenever `-p`/`--patch` is not set).
 
 ---
 
