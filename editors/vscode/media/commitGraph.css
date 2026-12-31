@@ -135,12 +135,18 @@ body {
   background: var(--ord-hover);
 }
 
+.graph-row:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder, var(--vscode-list-focusOutline, #007fd4));
+  outline-offset: -1px;
+}
+
 .graph-row.selected {
   background: var(--ord-selected);
   color: var(--ord-selected-fg);
 }
 
 .graph-row.selected .row-meta,
+.graph-row.selected .row-time,
 .graph-row.selected .row-change-id {
   color: var(--ord-selected-fg);
   opacity: 0.9;
@@ -168,37 +174,68 @@ body {
 .badge {
   display: inline-flex;
   align-items: center;
-  padding: 1px 5px;
+  padding: 1px 6px;
   border-radius: 999px;
+  border: 1px solid transparent;
   font-size: 10px;
   font-weight: 600;
   line-height: 1.4;
   white-space: nowrap;
 }
 
+.badge-clickable {
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.badge-clickable:hover {
+  filter: brightness(1.1);
+}
+
+.badge-clickable:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder, #007fd4);
+  outline-offset: 1px;
+}
+
+.badge-active {
+  box-shadow: 0 0 0 1px var(--vscode-focusBorder, currentColor);
+}
+
 .badge-wc {
-  background: #1f6feb;
-  color: #ffffff;
+  background: var(--vscode-badge-background, #007acc);
+  color: var(--vscode-badge-foreground, #ffffff);
+  border-color: var(--vscode-contrastBorder, transparent);
 }
 
 .badge-branch {
-  background: #238636;
-  color: #ffffff;
+  color: var(--vscode-charts-green, #388a34);
+  border-color: var(--vscode-charts-green, #388a34);
+  background: color-mix(in srgb, var(--vscode-charts-green, #388a34) 16%, var(--vscode-editor-background, transparent));
 }
 
 .badge-remote {
-  background: #6e40c9;
-  color: #ffffff;
+  color: var(--vscode-charts-purple, #b180d7);
+  border-color: var(--vscode-charts-purple, #b180d7);
+  background: color-mix(in srgb, var(--vscode-charts-purple, #b180d7) 16%, var(--vscode-editor-background, transparent));
 }
 
 .badge-tag {
-  background: #9e6a03;
-  color: #ffffff;
+  color: var(--vscode-charts-yellow, #cca700);
+  border-color: var(--vscode-charts-yellow, #cca700);
+  background: color-mix(in srgb, var(--vscode-charts-yellow, #cca700) 16%, var(--vscode-editor-background, transparent));
 }
 
 .badge-conflict {
-  background: #da3633;
-  color: #ffffff;
+  color: var(--vscode-errorForeground, #f14c4c);
+  border-color: var(--vscode-errorForeground, #f14c4c);
+  background: color-mix(in srgb, var(--vscode-errorForeground, #f14c4c) 16%, var(--vscode-editor-background, transparent));
+}
+
+.graph-row.selected .badge-branch,
+.graph-row.selected .badge-remote,
+.graph-row.selected .badge-tag,
+.graph-row.selected .badge-conflict {
+  background: var(--vscode-editor-background, var(--ord-bg));
 }
 
 .row-subject {
@@ -210,10 +247,18 @@ body {
 }
 
 .row-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   flex: 0 0 auto;
   font-size: 11px;
   color: var(--ord-muted);
   white-space: nowrap;
+}
+
+.row-time,
+.detail-time {
+  opacity: 0.9;
 }
 
 .footer-bar {
@@ -332,19 +377,20 @@ body {
 }
 
 .file-kind-added {
-  color: #3fb950;
+  color: var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-charts-green, #388a34));
 }
 
 .file-kind-deleted {
-  color: #f85149;
+  color: var(--vscode-gitDecoration-deletedResourceForeground, var(--vscode-charts-red, #f14c4c));
 }
 
 .file-kind-modified {
-  color: #d29922;
+  color: var(--vscode-gitDecoration-modifiedResourceForeground, var(--vscode-charts-yellow, #cca700));
 }
 
-.file-kind-renamed {
-  color: #58a6ff;
+.file-kind-renamed,
+.file-kind-copied {
+  color: var(--vscode-gitDecoration-renamedResourceForeground, var(--vscode-charts-blue, #3794ff));
 }
 
 .file-path {
