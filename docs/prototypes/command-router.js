@@ -6,45 +6,73 @@
 
   var EMPTY_USAGE_MESSAGE = 'Usage: ord <status|diff|save|undo|log|proof verify|help>';
 
-  var WORKING_COPY_VERBS = {
-    diff: true,
-    save: true,
-    split: true,
-    squash: true,
-    absorb: true,
-    rebase: true,
-    'range-diff': true,
-    doctor: true,
-    stash: true,
-    shelve: true,
-    sparse: true,
-    bisect: true,
-    workspace: true,
-    branch: true,
-    switch: true,
-    tag: true,
-    'cherry-pick': true,
-    revert: true,
-    abandon: true,
-    describe: true,
-    restore: true,
-    verify: true,
-    init: true,
-    who: true,
-    version: true
-  };
-
-  var PR_VERBS = {
-    pr: true,
-    rehearse: true
-  };
-
-  var SHELL_ONLY_VERBS = {
-    clone: true,
-    pull: true
-  };
-
   var adapters = Object.create(null);
+  var adapterOrder = [];
+  var verbRoutes = Object.create(null);
+  var subcommandRoutes = Object.create(null);
+  var sharedVerbAdapters = Object.create(null);
+
+  function addUnique(list, item) {
+    if (list.indexOf(item) === -1) list.push(item);
+  }
+
+  function removeAdapterFromIndex(name) {
+    Object.keys(verbRoutes).forEach(function (verb) {
+      verbRoutes[verb] = verbRoutes[verb].filter(function (n) { return n !== name; });
+      if (verbRoutes[verb].length === 0) delete verbRoutes[verb];
+    });
+    Object.keys(subcommandRoutes).forEach(function (key) {
+      subcommandRoutes[key] = subcommandRoutes[key].filter(function (n) { return n !== name; });
+      if (subcommandRoutes[key].length === 0) delete subcommandRoutes[key];
+    });
+    Object.keys(sharedVerbAdapters).forEach(function (verb) {
+      sharedVerbAdapters[verb] = sharedVerbAdapters[verb].filter(function (n) { return n !== name; });
+      if (sharedVerbAdapters[verb].length === 0) delete sharedVerbAdapters[verb];
+    });
+  }
+
+  function indexAdapter(name, adapter) {
+    removeAdapterFromIndex(name);
+    if (adapterOrder.indexOf(name) === -1) {
+      adapterOrder.push(name);
+    }
+    var verbs = Array.isArray(adapter.verbs) ? adapter.verbs : [];
+    verbs.forEach(function (v) {
+      var key = String(v || '').trim().toLowerCase();
+      if (!key) return;
+      if (!verbRoutes[key]) verbRoutes[key] = [];
+      addUnique(verbRoutes[key], name);
+    });
+    var sharedVerbs = Array.isArray(adapter.sharedVerbs) ? adapter.sharedVerbs : [];
+    sharedVerbs.forEach(function (v) {
+      var key = String(v || '').trim().toLowerCase();
+      if (!key) return;
+      if (!sharedVerbAdapters[key]) sharedVerbAdapters[key] = [];
+      addUnique(sharedVerbAdapters[key], name);
+    });
+    var routes = Array.isArray(adapter.routes) ? adapter.routes : [];
+    routes.forEach(function (route) {
+      var verb = '';
+      var sub = '';
+      if (typeof route === 'string') {
+        var parts = route.trim().toLowerCase().split(/\s+/);
+        verb = parts[0] || '';
+        sub = parts[1] || '';
+      } else if (route && typeof route === 'object') {
+        verb = String(route.verb || '').trim().toLowerCase();
+        sub = String(route.subcommand || '').trim().toLowerCase();
+      }
+      if (!verb) return;
+      if (sub) {
+        var pairKey = verb + ' ' + sub;
+        if (!subcommandRoutes[pairKey]) subcommandRoutes[pairKey] = [];
+        addUnique(subcommandRoutes[pairKey], name);
+      } else {
+        if (!verbRoutes[verb]) verbRoutes[verb] = [];
+        addUnique(verbRoutes[verb], name);
+      }
+    });
+  }
 
   function tokenize(raw) {
     var src = String(raw || '');
@@ -240,30 +268,221 @@
   function registerAdapter(name, adapter) {
     if (!name || !adapter) return;
     adapters[name] = adapter;
+    indexAdapter(name, adapter);
   }
 
   function getAdapter(name) {
     return adapters[name] || null;
   }
 
+  function listAdapters() {
+    return adapterOrder
+      .filter(function (name) { return Boolean(adapters[name]); })
+      .map(function (name) {
+        var adapter = adapters[name];
+        return {
+          name: name,
+          label: adapter.label || name,
+          view: adapter.view || name,
+          verbs: Array.isArray(adapter.verbs) ? adapter.verbs.slice() : [],
+          routes: Array.isArray(adapter.routes) ? adapter.routes.slice() : []
+        };
+      });
+  }
+
+  function getAdapterLabel(name) {
+    var adapter = getAdapter(name);
+    if (!adapter) return '';
+    return adapter.label || name;
+  }
+
+  function pickRegisteredAdapter(candidateNames, activeView) {
+    if (!candidateNames || candidateNames.length === 0) return null;
+    if (candidateNames.length === 1) return candidateNames[0];
+    if (activeView) {
+      for (var i = 0; i < candidateNames.length; i += 1) {
+        var cand = adapters[candidateNames[i]];
+        if (cand && cand.view === activeView) return candidateNames[i];
+      }
+    }
+    return candidateNames[0];
+  }
+
+  function resolveRoute(parsedOrVerb, argsOrOpts, maybeOpts) {
+    var parsed = parsedOrVerb;
+    var opts = argsOrOpts;
+    if (typeof parsedOrVerb === 'string') {
+      parsed = {
+        isEmpty: !parsedOrVerb,
+        verb: String(parsedOrVerb || '').toLowerCase(),
+        args: Array.isArray(argsOrOpts) ? argsOrOpts : []
+      };
+      opts = maybeOpts || {};
+    }
+    if (!parsed || parsed.isEmpty || !parsed.verb) return null;
+    var activeView = opts && opts.activeView ? opts.activeView : '';
+    var sub = parsed.args && parsed.args.length > 0 ? String(parsed.args[0] || '').toLowerCase() : '';
+    if (sub && sub.charAt(0) !== '-') {
+      var pairKey = parsed.verb + ' ' + sub;
+      var subCandidates = subcommandRoutes[pairKey];
+      var subMatch = pickRegisteredAdapter(subCandidates, activeView);
+      if (subMatch && adapters[subMatch]) {
+        return {
+          name: subMatch,
+          label: adapters[subMatch].label || subMatch,
+          view: adapters[subMatch].view || subMatch,
+          adapter: adapters[subMatch],
+          matchKind: 'subcommand'
+        };
+      }
+    }
+    var verbCandidates = verbRoutes[parsed.verb];
+    var verbMatch = pickRegisteredAdapter(verbCandidates, activeView);
+    if (verbMatch && adapters[verbMatch]) {
+      return {
+        name: verbMatch,
+        label: adapters[verbMatch].label || verbMatch,
+        view: adapters[verbMatch].view || verbMatch,
+        adapter: adapters[verbMatch],
+        matchKind: 'verb'
+      };
+    }
+    return null;
+  }
+
+  function resolveAdapterLabel(rawCmd, opts) {
+    var parsed = typeof rawCmd === 'string' ? parseCommand(rawCmd) : rawCmd;
+    if (!parsed || parsed.isEmpty) return '';
+    if (parsed.verb === 'help') return 'CLI Drawer';
+    if (parsed.verb === 'undo') {
+      var activeView = opts && opts.activeView ? opts.activeView : '';
+      return activeView === 'working-copy' ? getAdapterLabel('working-copy') || 'Working Copy' : 'Action Log';
+    }
+    if (parsed.verb === 'status') {
+      var statusView = opts && opts.activeView ? opts.activeView : '';
+      return statusView === 'working-copy' ? getAdapterLabel('working-copy') || 'Working Copy' : 'CLI Drawer';
+    }
+    if (parsed.verb === 'log') return 'Action Log';
+    if (parsed.verb === 'proof') return 'Offline Proofs';
+    var route = resolveRoute(parsed, opts);
+    if (route) return route.adapter.label || route.name;
+    return '';
+  }
+
   function buildHelpOutput() {
     var cliAdapter = getAdapter('cli-drawer');
     var ctx = cliAdapter && typeof cliAdapter.getHelpContext === 'function' ? cliAdapter.getHelpContext() : {};
-    var proofPath = ctx.proofPath || '.ord/proofs/pcc_8f2a9c41.ocp';
-    var repoName = ctx.repoName || 'my-team/app-repo';
-    return [
-      'Supported ord commands:',
-      '  ord status | ord status --json',
-      '  ord diff',
-      '  ord save | ord save -p | ord split -p | ord squash -p | ord absorb --dry-run',
-      '  ord undo --dry-run --run 8f2a | ord undo --op op_91f4c2',
-      '  ord log [--author all|human|agent|bridge]',
-      '  ord proof verify ' + proofPath + ' --trust-anchors .ord/signers',
-      '  ord stash list | ord shelve show wip-hunks | ord git sparse list | ord bisect status | ord workspace list',
-      '  ord pr list | ord pr view 1786',
-      '  ord clone https://github.com/' + repoName + '.git | ord pull --dry-run',
-      '  help'
-    ].join('\n');
+    var lines = ['Supported ord commands:'];
+    var grouped = Object.create(null);
+    var groupOrder = [];
+
+    adapterOrder.forEach(function (name) {
+      var adapter = adapters[name];
+      if (!adapter) return;
+      var label = adapter.label || name;
+      var helpLines = [];
+      if (typeof adapter.help === 'function') {
+        helpLines = adapter.help(ctx) || [];
+      } else if (Array.isArray(adapter.help)) {
+        helpLines = adapter.help;
+      } else if (Array.isArray(adapter.verbs) && adapter.verbs.length > 0) {
+        helpLines = [adapter.verbs.map(function (v) { return 'ord ' + v; }).join(' | ')];
+      }
+      if (!helpLines || helpLines.length === 0) return;
+      if (!grouped[label]) {
+        grouped[label] = [];
+        groupOrder.push(label);
+      }
+      helpLines.forEach(function (line) {
+        if (line && grouped[label].indexOf(line) === -1) {
+          grouped[label].push(line);
+        }
+      });
+    });
+
+    if (groupOrder.length === 0) {
+      var proofPath = ctx.proofPath || '.ord/proofs/pcc_8f2a9c41.ocp';
+      var repoName = ctx.repoName || 'my-team/app-repo';
+      return [
+        'Supported ord commands:',
+        '  ord status | ord status --json',
+        '  ord diff',
+        '  ord save | ord save -p | ord split -p | ord squash -p | ord absorb --dry-run',
+        '  ord undo --dry-run --run 8f2a | ord undo --op op_91f4c2',
+        '  ord log [--author all|human|agent|bridge]',
+        '  ord proof verify ' + proofPath + ' --trust-anchors .ord/signers',
+        '  ord stash list | ord shelve show wip-hunks | ord git sparse list | ord bisect status | ord workspace list',
+        '  ord pr list | ord pr view 1786',
+        '  ord clone https://github.com/' + repoName + '.git | ord pull --dry-run',
+        '  help'
+      ].join('\n');
+    }
+
+    groupOrder.forEach(function (label) {
+      lines.push('  [' + label + ']');
+      grouped[label].forEach(function (entry) {
+        lines.push('    ' + entry);
+      });
+    });
+    lines.push('  help');
+    return lines.join('\n');
+  }
+
+  function getAutocompleteSuggestions(rawQuery, activeView, limit) {
+    var cliAdapter = getAdapter('cli-drawer');
+    var ctx = cliAdapter && typeof cliAdapter.getHelpContext === 'function' ? cliAdapter.getHelpContext() : {};
+    var query = String(rawQuery || '').trim().replace(/^\$\s*/, '').toLowerCase();
+    var maxItems = typeof limit === 'number' && limit > 0 ? limit : 8;
+    var allItems = [];
+    var seen = Object.create(null);
+
+    adapterOrder.forEach(function (name) {
+      var adapter = adapters[name];
+      if (!adapter) return;
+      var label = adapter.label || name;
+      var view = adapter.view || name;
+      var rawSuggestions =
+        typeof adapter.suggestions === 'function'
+          ? adapter.suggestions(ctx)
+          : Array.isArray(adapter.suggestions)
+            ? adapter.suggestions
+            : [];
+      rawSuggestions.forEach(function (item) {
+        var cmd = typeof item === 'string' ? item : item && item.cmd ? item.cmd : '';
+        if (!cmd || seen[cmd]) return;
+        seen[cmd] = true;
+        allItems.push({
+          cmd: cmd,
+          label: (item && item.label) || label,
+          view: (item && item.view) || view,
+          adapterName: name
+        });
+      });
+    });
+
+    var filtered = allItems.filter(function (item) {
+      if (!query || query === 'ord') return true;
+      var cmdLower = item.cmd.toLowerCase();
+      var labelLower = item.label.toLowerCase();
+      if (cmdLower.indexOf(query) !== -1 || labelLower.indexOf(query) !== -1) return true;
+      var noPrefix = query.indexOf('ord ') === 0 ? query.slice(4).trim() : query;
+      if (!noPrefix) return true;
+      return cmdLower.indexOf(noPrefix) !== -1 || labelLower.indexOf(noPrefix) !== -1;
+    });
+
+    filtered.sort(function (a, b) {
+      var aActive = activeView && a.view === activeView ? 0 : 1;
+      var bActive = activeView && b.view === activeView ? 0 : 1;
+      if (aActive !== bActive) return aActive - bActive;
+      if (query && query !== 'ord') {
+        var aStarts = a.cmd.toLowerCase().indexOf(query) === 0 ? 0 : 1;
+        var bStarts = b.cmd.toLowerCase().indexOf(query) === 0 ? 0 : 1;
+        if (aStarts !== bStarts) return aStarts - bStarts;
+      }
+      return 0;
+    });
+
+    return filtered.slice(0, maxItems);
   }
 
   function announceResult(result) {
@@ -292,7 +511,9 @@
       announcement: raw.announcement !== undefined ? raw.announcement : raw.output || '',
       isError: isError,
       syncWorkingCopy: Boolean(raw.syncWorkingCopy),
-      skipCliLog: Boolean(raw.skipCliLog)
+      skipCliLog: Boolean(raw.skipCliLog),
+      adapterName: raw.adapterName || '',
+      adapterLabel: raw.adapterLabel || ''
     };
   }
 
@@ -309,6 +530,8 @@
     var isWorkingCopyContext = activeView === 'working-copy' && surface !== 'cli-drawer';
 
     var rawResult = null;
+    var matchedAdapterName = '';
+    var matchedAdapterLabel = '';
 
     if (parsed.isEmpty) {
       rawResult = {
@@ -320,6 +543,8 @@
       };
     } else if (parsed.verb === 'help') {
       var helpText = buildHelpOutput();
+      matchedAdapterName = 'cli-drawer';
+      matchedAdapterLabel = 'CLI Drawer';
       rawResult = {
         output: helpText,
         exitCode: 0,
@@ -330,6 +555,8 @@
     } else if (parsed.verb === 'undo') {
       var undoParsed = parseUndoArgs(parsed.args);
       if (!undoParsed.ok) {
+        matchedAdapterName = isWorkingCopyContext ? 'working-copy' : 'cli-drawer';
+        matchedAdapterLabel = isWorkingCopyContext ? getAdapterLabel('working-copy') || 'Working Copy' : 'Action Log';
         rawResult = {
           output: undoParsed.error,
           exitCode: 1,
@@ -338,32 +565,20 @@
           syncWorkingCopy: activeView === 'working-copy'
         };
       } else if (isWorkingCopyContext && wcAdapter && typeof wcAdapter.executeUndo === 'function') {
+        matchedAdapterName = 'working-copy';
+        matchedAdapterLabel = wcAdapter.label || 'Working Copy';
         rawResult = wcAdapter.executeUndo(parsed, undoParsed);
         if (rawResult) rawResult.syncWorkingCopy = true;
       } else if (cliAdapter && typeof cliAdapter.executeUndo === 'function') {
+        matchedAdapterName = 'cli-drawer';
+        matchedAdapterLabel = 'Action Log';
         rawResult = cliAdapter.executeUndo(parsed, undoParsed);
         if (rawResult && activeView === 'working-copy') rawResult.syncWorkingCopy = true;
       } else if (wcAdapter && typeof wcAdapter.executeUndo === 'function') {
+        matchedAdapterName = 'working-copy';
+        matchedAdapterLabel = wcAdapter.label || 'Working Copy';
         rawResult = wcAdapter.executeUndo(parsed, undoParsed);
         if (rawResult) rawResult.syncWorkingCopy = true;
-      }
-    } else if (WORKING_COPY_VERBS[parsed.verb] || (parsed.verb === 'git' && parsed.args[0] === 'sparse')) {
-      if (wcAdapter && typeof wcAdapter.execute === 'function') {
-        rawResult = wcAdapter.execute(parsed, { activeView: activeView, surface: surface });
-        if (rawResult) rawResult.syncWorkingCopy = true;
-      }
-    } else if (PR_VERBS[parsed.verb]) {
-      if (prAdapter && typeof prAdapter.execute === 'function') {
-        rawResult = prAdapter.execute(parsed, { activeView: activeView, surface: surface });
-      } else if (global.OrdWorkbenchLoader) {
-        global.OrdWorkbenchLoader.loadChunk('pr-workbench').then(function () {
-          if (getAdapter('pr-workbench')) dispatch(rawInput, opts);
-        });
-        return normalizeResult({ output: 'Loading PR workbench...', exitCode: 0, announcement: false, isError: false, skipCliLog: true }, parsed);
-      }
-    } else if (SHELL_ONLY_VERBS[parsed.verb]) {
-      if (cliAdapter && typeof cliAdapter.execute === 'function') {
-        rawResult = cliAdapter.execute(parsed, { activeView: activeView, surface: surface });
       }
     } else if (parsed.verb === 'status' || parsed.verb === 'log' || parsed.verb === 'proof') {
       var hasActionLogFilterFlag =
@@ -372,14 +587,52 @@
           return a === '--author' || a.indexOf('--author=') === 0 || a === '--actor' || a === '--node';
         });
       if (isWorkingCopyContext && !hasActionLogFilterFlag && wcAdapter && typeof wcAdapter.execute === 'function') {
+        matchedAdapterName = 'working-copy';
+        matchedAdapterLabel = wcAdapter.label || 'Working Copy';
         rawResult = wcAdapter.execute(parsed, { activeView: activeView, surface: surface });
         if (rawResult) rawResult.syncWorkingCopy = true;
       } else if (cliAdapter && typeof cliAdapter.execute === 'function') {
+        matchedAdapterName = 'cli-drawer';
+        matchedAdapterLabel =
+          parsed.verb === 'log' ? 'Action Log' : parsed.verb === 'proof' ? 'Offline Proofs' : 'CLI Drawer';
         rawResult = cliAdapter.execute(parsed, { activeView: activeView, surface: surface });
         if (rawResult && activeView === 'working-copy') rawResult.syncWorkingCopy = true;
       } else if (wcAdapter && typeof wcAdapter.execute === 'function') {
+        matchedAdapterName = 'working-copy';
+        matchedAdapterLabel = wcAdapter.label || 'Working Copy';
         rawResult = wcAdapter.execute(parsed, { activeView: activeView, surface: surface });
         if (rawResult) rawResult.syncWorkingCopy = true;
+      }
+    } else {
+      var route = resolveRoute(parsed, { activeView: activeView, surface: surface });
+      if (route && typeof route.adapter.execute === 'function') {
+        matchedAdapterName = route.name;
+        matchedAdapterLabel = route.adapter.label || route.name;
+        rawResult = route.adapter.execute(parsed, { activeView: activeView, surface: surface, route: route });
+        if (rawResult && route.name === 'working-copy') {
+          rawResult.syncWorkingCopy = true;
+        }
+      } else if (
+        (parsed.verb === 'pr' || parsed.verb === 'rehearse') &&
+        (!prAdapter || typeof prAdapter.execute !== 'function') &&
+        global.OrdWorkbenchLoader
+      ) {
+        global.OrdWorkbenchLoader.loadChunk('pr-workbench').then(function () {
+          var loaded = getAdapter('pr-workbench');
+          if (loaded && typeof loaded.execute === 'function') dispatch(rawInput, opts);
+        });
+        return normalizeResult(
+          {
+            output: 'Loading PR workbench...',
+            exitCode: 0,
+            announcement: false,
+            isError: false,
+            skipCliLog: true,
+            adapterName: 'pr-workbench',
+            adapterLabel: parsed.verb === 'rehearse' ? 'Rehearsal Matrix' : 'Pull Requests'
+          },
+          parsed
+        );
       }
     }
 
@@ -395,6 +648,9 @@
       };
     }
 
+    if (!rawResult.adapterName && matchedAdapterName) rawResult.adapterName = matchedAdapterName;
+    if (!rawResult.adapterLabel && matchedAdapterLabel) rawResult.adapterLabel = matchedAdapterLabel;
+
     var result = normalizeResult(rawResult, parsed);
 
     if (result.syncWorkingCopy && wcAdapter && typeof wcAdapter.syncOutput === 'function') {
@@ -402,7 +658,10 @@
     }
 
     if (!opts.skipCliLog && !result.skipCliLog && cliAdapter && typeof cliAdapter.appendCliLog === 'function') {
-      cliAdapter.appendCliLog(result.cmd, result.output, result.exitCode);
+      cliAdapter.appendCliLog(result.cmd, result.output, result.exitCode, {
+        adapterName: result.adapterName,
+        adapterLabel: result.adapterLabel
+      });
     }
 
     if (surface === 'palette' && activeView !== 'working-copy' && cliAdapter && typeof cliAdapter.openDrawer === 'function') {
@@ -509,8 +768,27 @@
   function registerPrAdapter(cliRunner) {
     if (!cliRunner) return;
     registerAdapter('pr-workbench', {
+      label: 'Pull Requests',
+      view: 'pr-workbench',
+      verbs: ['pr', 'rehearse'],
+      help: [
+        'ord pr list | ord pr view 1786 | ord pr checks 1786',
+        'ord rehearse inventory | ord rehearse pairs --base main --json | ord rehearse plan --base main --json'
+      ],
+      suggestions: [
+        { cmd: 'ord pr list', label: 'Pull Requests', view: 'pr-workbench' },
+        { cmd: 'ord pr view 1786', label: 'Pull Requests', view: 'pr-workbench' },
+        { cmd: 'ord rehearse pairs --base main --json', label: 'Rehearsal Matrix', view: 'rehearsal-matrix' },
+        { cmd: 'ord rehearse plan --base main --json', label: 'Rehearsal Matrix', view: 'rehearsal-matrix' }
+      ],
       execute: function (parsed) {
-        prCapture = { output: '', exitCode: 0, announcement: '', isError: false };
+        prCapture = {
+          output: '',
+          exitCode: 0,
+          announcement: '',
+          isError: false,
+          adapterLabel: parsed.verb === 'rehearse' ? 'Rehearsal Matrix' : 'Pull Requests'
+        };
         var captured = prCapture;
         try {
           cliRunner.executeCommand(parsed.normalizedCmd || parsed.cleaned);
@@ -522,6 +800,24 @@
     });
   }
 
+  // Register declarative metadata for the lazy-loaded PR / Rehearsal workbench chunk
+  // so `help` and CLI autocomplete advertise `ord pr` and `ord rehearse` before first chunk load.
+  registerAdapter('pr-workbench', {
+    label: 'Pull Requests',
+    view: 'pr-workbench',
+    verbs: ['pr', 'rehearse'],
+    help: [
+      'ord pr list | ord pr view 1786 | ord pr checks 1786',
+      'ord rehearse inventory | ord rehearse pairs --base main --json | ord rehearse plan --base main --json'
+    ],
+    suggestions: [
+      { cmd: 'ord pr list', label: 'Pull Requests', view: 'pr-workbench' },
+      { cmd: 'ord pr view 1786', label: 'Pull Requests', view: 'pr-workbench' },
+      { cmd: 'ord rehearse pairs --base main --json', label: 'Rehearsal Matrix', view: 'rehearsal-matrix' },
+      { cmd: 'ord rehearse plan --base main --json', label: 'Rehearsal Matrix', view: 'rehearsal-matrix' }
+    ]
+  });
+
   global.OrdCommandRouter = {
     EMPTY_USAGE_MESSAGE: EMPTY_USAGE_MESSAGE,
     tokenize: tokenize,
@@ -529,6 +825,10 @@
     parseUndoArgs: parseUndoArgs,
     registerAdapter: registerAdapter,
     getAdapter: getAdapter,
+    listAdapters: listAdapters,
+    resolveRoute: resolveRoute,
+    resolveAdapterLabel: resolveAdapterLabel,
+    getAutocompleteSuggestions: getAutocompleteSuggestions,
     buildHelpOutput: buildHelpOutput,
     executeWorkingCopyUndo: executeWorkingCopyUndo,
     capturePrOutput: capturePrOutput,
