@@ -744,6 +744,63 @@ class MacosWeightedShardTest(unittest.TestCase):
                 self.assertNotEqual(bad_res.returncode, 0)
                 self.assertIn("error:", bad_res.stderr)
 
+    def test_ignore_manifest_shard_overheads_for_two_shard_pr_core(self) -> None:
+        weights = mws.load_shard_weights(MACOS_WEIGHTS_FILE)
+        self.assertIn(4, weights.shard_overhead_ms)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            list_path = tmp_path / "list.json"
+            list_path.write_text(json.dumps(_make_test_list_payload(self._sample_suites())), encoding="utf-8")
+            tests = mws.load_nextest_list(list_path)
+
+            def _run_two_shard_cli(shard_idx: str, out_name: str, *extra: str) -> subprocess.CompletedProcess[str]:
+                cmd = [
+                    sys.executable, str(CLI_SHIM),
+                    "--test-list-json", str(list_path), "--weights-file", str(MACOS_WEIGHTS_FILE),
+                    *extra, "--shard", shard_idx, "--shard-count", "2",
+                    "--base-config", str(BASE_NEXTEST_CONFIG), "--output-config", str(tmp_path / out_name),
+                ]
+                return subprocess.run(cmd, capture_output=True, text=True, check=False)
+
+            # Default behavior fails closed when manifest overhead index (4) exceeds shard_count (2).
+            with self.assertRaises(mws.ShardSelectionError):
+                mws.partition_tests_lpt(tests, 2, weights)
+            fail_cli = _run_two_shard_cli("1", "fail-shard-1.toml")
+            self.assertNotEqual(fail_cli.returncode, 0)
+            self.assertIn("outside valid range 1..2", fail_cli.stderr)
+
+            # Ignoring manifest overheads succeeds for 2 shards (with runner_concurrency=3) and 100% coverage.
+            plan = mws.partition_tests_lpt(
+                tests, 2, weights, ignore_manifest_shard_overheads=True, runner_concurrency=3
+            )
+            all_assigned = [t.test_id for bucket in plan.buckets for t in bucket]
+            self.assertEqual(len(all_assigned), len(tests))
+            self.assertEqual(set(all_assigned), {t.test_id for t in tests})
+
+            for shard_idx in ("1", "2"):
+                out_name = f"pr-core-shard-{shard_idx}.toml"
+                ok_cli = _run_two_shard_cli(
+                    shard_idx, out_name, "--ignore-manifest-shard-overheads", "--runner-concurrency", "3"
+                )
+                self.assertEqual(ok_cli.returncode, 0, ok_cli.stdout + ok_cli.stderr)
+                self.assertIn(f"macos weighted shard {shard_idx}/2:", ok_cli.stdout)
+                self.assertTrue((tmp_path / out_name).is_file())
+
+            # Explicit CLI overrides still apply and fail closed when combined with --ignore-manifest-shard-overheads.
+            plan_override = mws.partition_tests_lpt(
+                tests, 2, weights, shard_overhead_ms={2: 20_000}, ignore_manifest_shard_overheads=True
+            )
+            self.assertLess(len(plan_override.buckets[1]), len(plan_override.buckets[0]))
+            with self.assertRaises(mws.ShardSelectionError):
+                mws.partition_tests_lpt(
+                    tests, 2, weights, shard_overhead_ms={3: 5_000}, ignore_manifest_shard_overheads=True
+                )
+            oob_cli = _run_two_shard_cli(
+                "1", "oob-shard-1.toml", "--ignore-manifest-shard-overheads", "--shard-overhead-secs", "3=5.0"
+            )
+            self.assertNotEqual(oob_cli.returncode, 0)
+            self.assertIn("outside valid range 1..2", oob_cli.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
