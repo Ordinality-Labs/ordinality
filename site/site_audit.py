@@ -1098,6 +1098,8 @@ function validateRouteJsonLd(route, html) {
     }
   }
 }
+
+const expectedSitemapRoutes = Object.keys(expectedJsonLdTypes);
 for (const route of ['/', '/how-it-works/', '/try/', '/docs/', '/status/']) {
   const r = await check(route, 'GET');
   if (route === '/') homeHtml = r.text;
@@ -1336,6 +1338,11 @@ if (sitemap.status !== 200) errors.push(`GET /sitemap.xml: expected 200, got ${s
 if (sitemap.cc !== NO_CACHE) errors.push(`GET /sitemap.xml: expected cache-control ${NO_CACHE}, got ${sitemap.cc}`);
 checkSecurityHeaders(sitemap, 'GET /sitemap.xml');
 if (sitemap.text.includes('404')) errors.push('GET /sitemap.xml: must not include 404 route');
+for (const route of expectedSitemapRoutes) {
+  if (!sitemap.text.includes(`<loc>https://ordinality.dev${route}</loc>`)) {
+    errors.push(`GET /sitemap.xml: missing expected route https://ordinality.dev${route}`);
+  }
+}
 const sitemapUrls = [...sitemap.text.matchAll(/<url>([\\s\\S]*?)<\\/url>/g)];
 if (sitemapUrls.length < 6) {
   errors.push(`GET /sitemap.xml: expected at least 6 <url> entries, got ${sitemapUrls.length}`);

@@ -77,6 +77,8 @@ const expectedJsonLdTypes = {
   '/workbench/': ['WebApplication', 'BreadcrumbList'],
 };
 
+const indexableHtmlPaths = Object.keys(expectedJsonLdTypes);
+
 function extractJsonLdBlocks(html) {
   return [...html.matchAll(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)].map(
     match => match[1]
@@ -305,7 +307,13 @@ for (const [path, expectedType] of expectedRoutes) {
     }
   } else if (path === '/sitemap.xml') {
     const xml = new TextDecoder().decode(bytes);
-    assert.ok(!xml.includes('/404.html'), 'GET /sitemap.xml: must not include /404.html');
+    for (const route of indexableHtmlPaths) {
+      assert.ok(
+        xml.includes(`<loc>${origin}${route}</loc>`),
+        `GET /sitemap.xml: missing <loc>${origin}${route}</loc>`
+      );
+    }
+    assert.ok(!xml.includes('404'), 'GET /sitemap.xml: must not include 404 route');
     const urls = [...xml.matchAll(/<url>([\s\S]*?)<\/url>/g)];
     assert.ok(urls.length >= 6, `GET /sitemap.xml: expected at least 6 <url> entries, got ${urls.length}`);
     for (const [, entry] of urls) {
