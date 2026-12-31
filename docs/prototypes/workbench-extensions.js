@@ -269,21 +269,54 @@
                 : null;
             newRev = (mutation && mutation.revId) || '#4092';
           }
-          var payloadData = {
-            from_rehearsal: planPath,
-            wave: waveNum,
-            base: base,
-            candidates: candidateIds,
-            strict_all_candidates: Boolean(st.rehearsalStrictDrift),
-            drift_check: 'passed',
+          var candidateSet = {};
+          candidateIds.forEach(function (id) { candidateSet[id] = true; });
+          var conflictPaths = [];
+          var autoResolvedPaths = [];
+          Object.keys(reh.pairMatrix || {}).forEach(function (key) {
+            var pair = reh.pairMatrix[key];
+            if (!pair) return;
+            var involvesWave = candidateSet[pair.a] || candidateSet[pair.b];
+            if (!involvesWave) return;
+            if (pair.class === 'conflict' && targetWave.conflicts > 0) {
+              var paths = Array.isArray(pair.conflicts) && pair.conflicts.length > 0
+                ? pair.conflicts.map(function (c) { return c.path; }).filter(Boolean)
+                : (pair.shared_paths || []);
+              paths.forEach(function (p) {
+                if (conflictPaths.indexOf(p) === -1) conflictPaths.push(p);
+              });
+            } else if (pair.class === 'clean_overlap') {
+              (pair.shared_paths || []).forEach(function (p) {
+                if (autoResolvedPaths.indexOf(p) === -1) autoResolvedPaths.push(p);
+              });
+            }
+          });
+          var conflictsArr = targetWave.conflicts > 0
+            ? [{
+                revision: candidateIds[0] || ('wave-' + waveNum),
+                paths: conflictPaths.length > 0 ? conflictPaths : ['src/auth/token.rs']
+              }]
+            : [];
+          var mergeSummary = isDryRun
+            ? 'would merge wave ' + waveNum + ' (' + candidateIds.join(', ') + ') onto ' + base
+            : 'merged wave ' + waveNum + ' (' + candidateIds.join(', ') + ') onto ' + base;
+          var mergeInput = {
             dry_run: Boolean(isDryRun),
-            conflicts: targetWave.conflicts,
-            status: isDryRun ? (targetWave.conflicts > 0 ? 'blocked' : 'clean') : 'landed',
-            workspace_revision: newRev
+            up_to_date: false,
+            summary: mergeSummary,
+            conflicts: conflictsArr,
+            auto_resolved: autoResolvedPaths
           };
-          var payload = typeof b.cliEnvelope === 'function'
-            ? b.cliEnvelope('merge', payloadData)
-            : JSON.stringify(payloadData, null, 2);
+          if (isDryRun) {
+            mergeInput.working_copy_changes = autoResolvedPaths.map(function (p) {
+              return { action: 'restore', path: p };
+            });
+          } else {
+            mergeInput.op_id = 'op_merge_wave_' + waveNum;
+            mergeInput.working_copy = newRev || ('ord-change-wave-' + waveNum);
+            mergeInput.created_revisions = [mergeInput.working_copy];
+          }
+          var payload = global.OrdCliEnvelope.buildMerge(mergeInput);
           st.rehearsalLastCmd = cmd;
           st.rehearsalLastJson = payload;
           var msg = isDryRun
