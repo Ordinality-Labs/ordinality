@@ -31,7 +31,7 @@ pub(crate) const HOSTED_ENROLLMENT_TEMP_PREFIX: &str = "hosted-enrollment.tmp-";
 /// Prefix for atomic `.ord/opindex.cache` staging files.
 pub(crate) const OPINDEX_CACHE_TEMP_PREFIX: &str = "opindex.cache.tmp-";
 /// Prefix for atomic `.ord/oplog` compaction staging files.
-pub const OPLOG_COMPACT_TEMP_PREFIX: &str = pqvcs_kernel::log::OPLOG_COMPACT_TEMP_PREFIX;
+pub(crate) const OPLOG_COMPACT_TEMP_PREFIX: &str = pqvcs_kernel::log::OPLOG_COMPACT_TEMP_PREFIX;
 /// Prefix for atomic `.ord/commit-graph.cache` staging files.
 pub(crate) const COMMIT_GRAPH_CACHE_TEMP_PREFIX: &str = "commit-graph.cache.tmp-";
 /// Prefix for atomic `.ord/tree-stats.cache` staging files.

@@ -23,7 +23,7 @@ pub mod delegation;
 pub mod hosted_policy;
 pub mod identity;
 pub mod localop;
-pub mod op_checkpoint;
+mod op_checkpoint;
 pub mod stored;
 pub mod warrant_enforcement;
 
@@ -42,7 +42,6 @@ pub use identity::{ApprovalRecord, ApproverRole, IdentityChange, IdentityRecord}
 pub use localop::{op_id, op_type, previous_operation_hash, LocalOperationRecord};
 pub use op_checkpoint::{
     CheckpointAgentRun, CheckpointPrunedRef, CheckpointStash, OpCheckpointState,
-    OP_CHECKPOINT_MAGIC,
 };
 pub use stored::{PublicKeyFile, StoredRecord};
 pub use warrant_enforcement::{

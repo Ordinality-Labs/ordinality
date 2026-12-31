@@ -15,7 +15,7 @@ use crate::record::action::decode_key_id;
 
 /// Magic header prefix inside [`Blob::content`] identifying an encoded
 /// [`OpCheckpointState`] v1 payload.
-pub const OP_CHECKPOINT_MAGIC: &[u8] = b"ord/op-checkpoint/v1\0";
+const OP_CHECKPOINT_MAGIC: &[u8] = b"ord/op-checkpoint/v1\0";
 
 /// An active stash entry preserved across a forced checkpoint boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
