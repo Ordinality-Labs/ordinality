@@ -1516,6 +1516,20 @@ for (const route of ['/', '/how-it-works/', '/try/', '/docs/', '/status/']) {
   if (r.text.includes('name="robots" content="noindex"')) {
     errors.push(`${route}: indexable route must not emit noindex`);
   }
+  const hashedCsLinks = r.text.match(/href="\\/assets\\/control-states\\.[0-9a-f]{16}\\.css"/g) || [];
+  if (hashedCsLinks.length !== 1) {
+    errors.push(`${route}: expected exactly 1 hashed /assets/control-states.<hash>.css link, got ${hashedCsLinks.length}`);
+  }
+  if (r.text.includes('href="/assets/control-states.css"')) {
+    errors.push(`${route}: must not reference unhashed /assets/control-states.css`);
+  }
+}
+
+const siteCssRes = await check('/assets/site.css', 'GET');
+if (siteCssRes.status !== 200) {
+  errors.push(`GET /assets/site.css: expected 200, got ${siteCssRes.status}`);
+} else if (/@import\\s+(?:url\\()?["'][^"']*control-states\\.css["']\\)?/.test(siteCssRes.text)) {
+  errors.push('GET /assets/site.css: must not @import control-states.css');
 }
 
 const wbRoot = await check('/workbench/', 'GET');
@@ -2337,8 +2351,6 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
             supports_body = _extract_rust_brace_block(meta_text, supports_match.end() - 1) or ""
             if re.search(r"Command::Agent\([^)]*\)\s+if\s+[^=]*subcommand\.is_none\(\)\s*=>\s*false", supports_body):
                 non_json_cmds.add("agent")
-            if re.search(r"Command::Proof\(ProofCommand::Protect\(_\)\)\s*=>\s*false", supports_body):
-                non_json_cmds.add("proof-protect")
             if not non_json_cmds:
                 errors.append(
                     f"{metadata_rs}: could not detect non-JSON commands in `supports_json`"
@@ -2374,25 +2386,45 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
         else:
             restore_default = default_match.group(1)
 
-    config_storage_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/config/storage.rs"
-    config_rs = (
-        config_storage_rs
-        if config_storage_rs.is_file()
-        else repo_root / "crates/pqvcs-cli-inspect/src/commands/config.rs"
-    )
+    config_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/config.rs"
+    config_dir = repo_root / "crates/pqvcs-cli-inspect/src/commands/config"
+    config_sources: list[Path] = []
+    if config_rs.is_file():
+        config_sources.append(config_rs)
+    if config_dir.is_dir():
+        config_sources.extend(sorted(p for p in config_dir.rglob("*.rs") if p.is_file()))
     valid_config_keys: set[str] = set()
-    if not config_rs.is_file():
+    if not config_sources:
         errors.append(f"{config_rs}: missing Rust CLI config source for fixture 'config'")
     else:
-        config_text = config_rs.read_text(encoding="utf-8")
-        as_str_match = re.search(r"fn\s+as_str\s*\(\s*self\s*\)\s*->\s*&'static\s+str\s*\{", config_text)
-        if not as_str_match:
+        as_str_source: Path | None = None
+        as_str_body: str | None = None
+        as_str_re = re.compile(r"fn\s+as_str\s*\(\s*self\s*\)\s*->\s*&'static\s+str\s*\{")
+        for src_path in config_sources:
+            src_text = src_path.read_text(encoding="utf-8")
+            for impl_match in re.finditer(r"impl\s+ConfigKey\s*\{", src_text):
+                impl_body = _extract_rust_brace_block(src_text, impl_match.end() - 1) or ""
+                as_str_match = as_str_re.search(impl_body)
+                if as_str_match:
+                    as_str_source = src_path
+                    as_str_body = _extract_rust_brace_block(impl_body, as_str_match.end() - 1) or ""
+                    break
+            if as_str_body is not None:
+                break
+        if as_str_body is None:
+            for src_path in config_sources:
+                src_text = src_path.read_text(encoding="utf-8")
+                as_str_match = as_str_re.search(src_text)
+                if as_str_match:
+                    as_str_source = src_path
+                    as_str_body = _extract_rust_brace_block(src_text, as_str_match.end() - 1) or ""
+                    break
+        if as_str_body is None:
             errors.append(f"{config_rs}: could not parse `ConfigKey::as_str` for fixture 'config'")
         else:
-            as_str_body = _extract_rust_brace_block(config_text, as_str_match.end() - 1) or ""
             valid_config_keys = set(re.findall(r'Self::\w+\s*=>\s*"([^"]+)"', as_str_body))
             if not valid_config_keys:
-                errors.append(f"{config_rs}: extracted zero config keys from `ConfigKey::as_str`")
+                errors.append(f"{as_str_source}: extracted zero config keys from `ConfigKey::as_str`")
 
     version_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/version.rs"
     expected_version_fields: set[str] = set()
