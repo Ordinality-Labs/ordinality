@@ -2886,7 +2886,7 @@ fn macos_rejects_non_utf8_names_as_not_utf8_while_linux_allows_raw_bytes() {
         assert!(os_name_for_unix(b".git", false).is_none());
     }
 }
-
+mod dirty_dir_tracking_tests;
 mod prepass_tests;
 #[cfg(windows)]
 mod same_entry_tests;
