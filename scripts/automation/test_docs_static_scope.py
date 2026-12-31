@@ -90,6 +90,7 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
             "scripts/test_doc_honesty.py",
             "scripts/doc_honesty_scanner.py",
             "scripts/doc_honesty_appliance.py",
+            "scripts/doc_honesty_homebrew.py",
             "scripts/doc_honesty_onboarding.py",
             "scripts/check-cli-docs-coverage.py",
             "scripts/cli_docs_parity.py",
@@ -559,7 +560,6 @@ class DocsStaticPrePushHookTest(githooks_test_support.GitHooksTestBase):
                 "doc_honesty_changed:README.md",
                 "cli_docs:--changed-files README.md",
                 "prototype_audit:--readme-anchors-only",
-                "prototype_audit",
             },
         )
         self.assertLess(

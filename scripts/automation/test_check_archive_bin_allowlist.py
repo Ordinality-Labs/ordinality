@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 import tempfile
@@ -204,7 +205,7 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
         self.assertNotIn("load_ci_archive_target_args", check_sh)
         self.assertIn("scripts/check-archive-bin-allowlist.py", check_sh)
         self.assertIn(
-            'cargo nextest archive --archive-file "$archive_file" --zstd-level 6 --locked "${ci_archive_pkg_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}',
+            'cargo nextest archive --archive-file "$archive_file" --zstd-level "$nextest_zstd_level" --locked "${ci_archive_pkg_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}',
             check_sh,
         )
 
@@ -213,13 +214,13 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
         self.assertNotIn('$archiveTargetArgs = @("--lib", "--tests")', check_ps1)
         self.assertIn("scripts/check-archive-bin-allowlist.py", check_ps1)
         self.assertIn(
-            'Invoke-NextestArchive "cargo nextest archive" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + @("--workspace") + $ciArchiveExcludeArgs + $archiveTargetArgs + $featureArgs)',
+            'Invoke-NextestArchive "cargo nextest archive" (@("--archive-file", $ArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + @("--workspace") + $ciArchiveExcludeArgs + $archiveTargetArgs + $featureArgs)',
             check_ps1,
         )
         self.assertIn('$prCoreTargetArgs = @("--tests")', check_ps1)
         self.assertNotIn("--print-bins", check_ps1)
         self.assertIn(
-            'Invoke-NextestArchive "cargo nextest archive (Windows PR core crates)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $prCorePackages + $prCoreTargetArgs + $featureArgs)',
+            'Invoke-NextestArchive "cargo nextest archive (Windows PR core crates)" (@("--archive-file", $ArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + $prCorePackages + $prCoreTargetArgs + $featureArgs)',
             check_ps1,
         )
 
@@ -228,13 +229,160 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
         self.assertIn("macos_pr_core_target_args=(--tests)", workflow)
         self.assertNotIn("--print-bins", workflow)
         self.assertIn(
-            'cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level 6 --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"',
+            'cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level "${ORD_NEXTEST_ZSTD_LEVEL:-1}" --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"',
             workflow,
         )
         self.assertIn(
-            'cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-pr-core-archive.tar.zst" --zstd-level 6 --locked "${macos_pr_core_pkgs[@]}" "${macos_pr_core_target_args[@]}"',
+            'cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-pr-core-archive.tar.zst" --zstd-level "${ORD_NEXTEST_ZSTD_LEVEL:-1}" --locked "${macos_pr_core_pkgs[@]}" "${macos_pr_core_target_args[@]}"',
             workflow,
         )
+
+    def test_print_crate_deps_and_verify_shard_manifest_fail_closed(self) -> None:
+        deps_res = self._run_guard(ROOT, "--print-crate-deps")
+        self.assertEqual(deps_res.returncode, 0, deps_res.stderr)
+        deps = json.loads(deps_res.stdout)
+        self.assertIsInstance(deps, dict)
+        # pqvcs-cli invokes ord and test_git_shim shims transitively.
+        self.assertIn("ord", deps.get("pqvcs-cli", []))
+        self.assertIn("fake_git", deps.get("pqvcs-cli", []))
+        self.assertIn("pqvcs-sign", deps.get("pqvcs-sign", []))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ok_manifest = Path(tmp) / "ok.json"
+            ok_manifest.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "shards": {
+                            "1": {
+                                "packages": ["pqvcs-cli"],
+                                "packaged_bins": deps["pqvcs-cli"],
+                            },
+                            "2": {
+                                "packages": ["pqvcs-sign"],
+                                "packaged_bins": sorted(set(deps["pqvcs-sign"]) | {"ord"}),
+                                "extra_bins": ["ord"],
+                            },
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            ok_res = self._run_guard(ROOT, "--verify-shard-manifest", str(ok_manifest))
+            self.assertEqual(ok_res.returncode, 0, ok_res.stderr)
+
+            bad_manifest = Path(tmp) / "bad.json"
+            bad_manifest.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "shards": {
+                            "1": {
+                                "packages": ["pqvcs-cli"],
+                                "packaged_bins": ["ord"],
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            bad_res = self._run_guard(ROOT, "--verify-shard-manifest", str(bad_manifest))
+            self.assertEqual(bad_res.returncode, 1)
+            self.assertIn("is missing required binary", bad_res.stderr)
+
+    def test_crate_deps_do_not_leak_dependency_tests_or_transitive_dev_deps(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / ".config").mkdir(parents=True, exist_ok=True)
+            (repo / ".config" / "nextest-archive-bins.txt").write_text(
+                "lib-bin\ndep-test-bin\ntransitive-dev-bin\n",
+                encoding="utf-8",
+            )
+            # transitive-dev crate only references transitive-dev-bin in tests/.
+            tdev = repo / "crates" / "transitive-dev"
+            (tdev / "src").mkdir(parents=True)
+            (tdev / "tests").mkdir(parents=True)
+            (tdev / "Cargo.toml").write_text(
+                '[package]\nname = "transitive-dev"\nversion = "0.1.0"\nedition = "2021"\n'
+                '[[bin]]\nname = "transitive-dev-bin"\npath = "src/main.rs"\ntest = false\n',
+                encoding="utf-8",
+            )
+            (tdev / "src" / "lib.rs").write_text("pub fn ok() {}\n", encoding="utf-8")
+            (tdev / "tests" / "smoke.rs").write_text(
+                '#[test]\nfn t() { let _ = env!("CARGO_BIN_EXE_transitive-dev-bin"); }\n',
+                encoding="utf-8",
+            )
+            # helper-lib references lib-bin in src/, dep-test-bin in tests/, and dev-depends on transitive-dev.
+            helper = repo / "crates" / "helper-lib"
+            (helper / "src").mkdir(parents=True)
+            (helper / "tests").mkdir(parents=True)
+            (helper / "Cargo.toml").write_text(
+                '[package]\nname = "helper-lib"\nversion = "0.1.0"\nedition = "2021"\n'
+                '[dev-dependencies]\ntransitive-dev = { path = "../transitive-dev" }\n'
+                '[[bin]]\nname = "lib-bin"\npath = "src/lib_bin.rs"\ntest = false\n'
+                '[[bin]]\nname = "dep-test-bin"\npath = "src/dep_test_bin.rs"\ntest = false\n',
+                encoding="utf-8",
+            )
+            (helper / "src" / "lib.rs").write_text(
+                'pub fn run() { let _ = std::env::var_os("NEXTEST_BIN_EXE_lib-bin"); }\n',
+                encoding="utf-8",
+            )
+            (helper / "tests" / "smoke.rs").write_text(
+                '#[test]\nfn t() { let _ = std::env::var_os("NEXTEST_BIN_EXE_dep-test-bin"); }\n',
+                encoding="utf-8",
+            )
+            # app dev-depends on helper-lib.
+            app = repo / "crates" / "app"
+            (app / "src").mkdir(parents=True)
+            (app / "Cargo.toml").write_text(
+                '[package]\nname = "app"\nversion = "0.1.0"\nedition = "2021"\n'
+                '[dev-dependencies]\nhelper-lib = { path = "../helper-lib" }\n',
+                encoding="utf-8",
+            )
+            (app / "src" / "lib.rs").write_text("pub fn ok() {}\n", encoding="utf-8")
+
+            res = self._run_guard(repo, "--print-crate-deps")
+            self.assertEqual(res.returncode, 0, res.stderr)
+            deps = json.loads(res.stdout)
+            # app inherits helper-lib's src/ reference (lib-bin), but NOT helper-lib's tests/ or dev-deps.
+            self.assertEqual(deps.get("app"), ["lib-bin"])
+            self.assertEqual(deps.get("helper-lib"), ["dep-test-bin", "lib-bin"])
+            self.assertEqual(deps.get("transitive-dev"), ["transitive-dev-bin"])
+
+    def test_macos_tested_packages_required_bins_are_all_built_by_macos_print_bins(self) -> None:
+        workflow = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        lines = workflow.splitlines()
+        pkg_args: list[str] = []
+        in_block = False
+        for line in lines:
+            if "MACOS_TESTED_PACKAGES:" in line:
+                in_block = True
+                continue
+            if in_block:
+                stripped = line.strip()
+                if stripped.startswith("-p "):
+                    pkg_args.extend(stripped.split())
+                else:
+                    break
+        self.assertTrue(pkg_args, "failed to parse MACOS_TESTED_PACKAGES from check.yml")
+
+        built_res = self._run_guard(ROOT, "--print-bins", *pkg_args)
+        self.assertEqual(built_res.returncode, 0, built_res.stderr)
+        built_bins = set(built_res.stdout.splitlines())
+
+        deps_res = self._run_guard(ROOT, "--print-crate-deps")
+        self.assertEqual(deps_res.returncode, 0, deps_res.stderr)
+        deps = json.loads(deps_res.stdout)
+
+        macos_pkg_names = [pkg_args[i + 1] for i in range(0, len(pkg_args) - 1, 2) if pkg_args[i] == "-p"]
+        self.assertIn("pqvcs-hosted-service", macos_pkg_names)
+        for pkg in macos_pkg_names:
+            missing = sorted(set(deps.get(pkg, [])) - built_bins)
+            self.assertEqual(
+                missing,
+                [],
+                f"MACOS_TESTED_PACKAGES crate `{pkg}` requires binaries absent from macOS archive: {missing}",
+            )
 
 
 if __name__ == "__main__":
