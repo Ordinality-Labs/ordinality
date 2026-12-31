@@ -52,7 +52,7 @@
     "crates/pqvcs-cli-git/src/git/worktree_resolver.rs": 948,
     "crates/pqvcs-cli-hosted/src/hosted.rs": 952,
     "crates/pqvcs-cli-hosted/src/hosted_online.rs": 888,
-    "crates/pqvcs-cli-inspect/src/commands/config.rs": 893,
+    "crates/pqvcs-cli-inspect/src/commands/config.rs": 890,
     "crates/pqvcs-cli-inspect/src/commands/doctor.rs": 805,
     "crates/pqvcs-cli-inspect/src/commands/doctor/repair.rs": 857,
     "crates/pqvcs-cli-inspect/src/commands/file.rs": 942,
