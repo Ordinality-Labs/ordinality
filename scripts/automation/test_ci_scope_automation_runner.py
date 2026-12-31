@@ -519,7 +519,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 [
                     "test_aws_lc_prefix",
                     "test_check_archive_bin_allowlist",
-                    "test_ci_scope_action_cold",
+                    "test_ci_scope_action_cold", "test_ci_scope_linux_pr",
                     "test_ci_scope_push_doctest",
                     "test_ci_scope_secondary_lanes", "test_ci_scope_static_clippy",
                     "test_ci_scope_visual_tools",
@@ -622,7 +622,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_ci_scope_action_cold",
                     "test_ci_scope_appliance_container",
                     "test_ci_scope_automation_runner",
-                    "test_ci_scope_gha_events", "test_ci_scope_lock_diff",
+                    "test_ci_scope_gha_events", "test_ci_scope_linux_pr", "test_ci_scope_lock_diff",
                     "test_ci_scope_push_doctest",
                     "test_ci_scope_secondary_lanes", "test_ci_scope_static_clippy",
                     "test_ci_scope_treeless_fallback",
@@ -664,7 +664,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 [
                     "test_check_archive_bin_allowlist",
                     "test_check_debuginfo", "test_check_scope_e5",
-                    "test_check_static_workers",
+                    "test_check_static_workers", "test_ci_scope_linux_pr",
                     "test_ci_scope_push_doctest", "test_ci_scope_static_clippy",
                     "test_file_size_ratchet",
                     "test_generate_firewall_graph",
