@@ -542,3 +542,103 @@ fn existing_target_create_error_matches_already_exists_and_windows_dir_permissio
         cfg!(windows)
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn unix_recursive_removal_removes_nested_files_and_symlinks_without_following_dir_symlinks() {
+    use std::os::unix::fs::symlink;
+
+    let outside = make_temp_dir("unix-remove-outside");
+    fs::write(outside.path().join("canary.txt"), b"must-survive").unwrap();
+    // Place a repository marker inside the symlink target to verify the marker
+    // scan also never follows directory symlinks.
+    fs::create_dir_all(outside.path().join(".git")).unwrap();
+
+    let root = make_temp_dir("unix-remove-nested");
+    let victim = root.path().join("victim");
+    fs::create_dir_all(victim.join("a/b")).unwrap();
+    fs::write(victim.join("top.txt"), b"top").unwrap();
+    fs::write(victim.join("a/mid.txt"), b"mid").unwrap();
+    fs::write(victim.join("a/b/leaf.txt"), b"leaf").unwrap();
+    symlink(outside.path(), victim.join("link_to_outside")).unwrap();
+    symlink(outside.path(), victim.join("a/nested_link_to_outside")).unwrap();
+    symlink(victim.join("top.txt"), victim.join("a/link_to_file")).unwrap();
+    symlink(victim.join("does_not_exist"), victim.join("a/broken_link")).unwrap();
+
+    let mut mat = Materializer::new(root.path(), NameFolding::default()).unwrap();
+    mat.remove_path_if_exists(b"victim").unwrap();
+
+    assert!(
+        !victim.exists() && victim.symlink_metadata().is_err(),
+        "victim directory tree should be completely removed"
+    );
+    assert_eq!(
+        fs::read(outside.path().join("canary.txt")).unwrap(),
+        b"must-survive",
+        "symlinked directory contents outside victim must remain untouched"
+    );
+    assert!(
+        outside.path().join(".git").is_dir(),
+        "symlinked directory marker outside victim must remain untouched"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_recursive_removal_refuses_deep_git_and_ord_markers_without_partial_deletion() {
+    use std::os::unix::fs::symlink;
+
+    let outside = make_temp_dir("unix-remove-deep-marker-outside");
+    fs::write(outside.path().join("outside.txt"), b"outside").unwrap();
+
+    for (idx, (marker, as_dir)) in [
+        (".git", true),
+        (".git", false),
+        (".ord", true),
+        (".ord", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let root = make_temp_dir(&format!("unix-remove-deep-marker-{idx}"));
+        let victim = root.path().join("victim");
+        let deep = victim.join("level1/level2/level3");
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(victim.join("keep.txt"), b"keep-root").unwrap();
+        fs::write(victim.join("level1/sibling.txt"), b"keep-sibling").unwrap();
+        symlink(outside.path(), victim.join("level1/dir_link")).unwrap();
+
+        let marker_path = deep.join(marker);
+        if as_dir {
+            fs::create_dir_all(&marker_path).unwrap();
+            fs::write(marker_path.join("HEAD"), b"ref: refs/heads/main\n").unwrap();
+        } else {
+            fs::write(&marker_path, b"gitdir: ../elsewhere\n").unwrap();
+        }
+
+        let mut mat = Materializer::new(root.path(), NameFolding::default()).unwrap();
+        let err = mat.remove_path_if_exists(b"victim").unwrap_err();
+        assert!(
+            matches!(err, CliError::Bisect(_)),
+            "expected CliError::Bisect for deep marker {marker:?} (as_dir={as_dir}), got {err:?}"
+        );
+        assert_eq!(
+            fs::read(victim.join("keep.txt")).unwrap(),
+            b"keep-root",
+            "top-level sibling must remain untouched when deep marker {marker:?} blocks removal"
+        );
+        assert_eq!(
+            fs::read(victim.join("level1/sibling.txt")).unwrap(),
+            b"keep-sibling",
+            "nested sibling must remain untouched when deep marker {marker:?} blocks removal"
+        );
+        assert!(
+            victim.join("level1/dir_link").symlink_metadata().is_ok(),
+            "nested symlink must remain untouched when deep marker {marker:?} blocks removal"
+        );
+        assert!(
+            marker_path.symlink_metadata().is_ok(),
+            "deep marker {marker:?} must remain untouched"
+        );
+    }
+}

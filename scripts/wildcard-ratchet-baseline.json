@@ -148,7 +148,6 @@
     "crates/pqvcs-server-admission/src/real_crash_matrix/tests.rs": 1,
     "crates/pqvcs-server-admission/src/real_os_fault_runner/tests.rs": 1,
     "crates/pqvcs-server-admission/src/real_process_recorder/tests.rs": 1,
-    "crates/pqvcs-server-admission/tests/batch_writers.rs": 1,
     "crates/pqvcs-server-concealment/src/concealment_acl/tests.rs": 1,
     "crates/pqvcs-server-foundation/src/storage/tests.rs": 1,
     "crates/pqvcs-server-governance/tests/unit/conflict_resolution/part_1.rs": 1,

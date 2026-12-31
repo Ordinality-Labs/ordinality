@@ -10,6 +10,9 @@ struct RecordingArchiveStore {
     deleted_exports: Vec<[u8; 48]>,
     batch_calls: Vec<BatchPurgeCall>,
     fail_delete_package: Option<[u8; 48]>,
+    single_published_reads: usize,
+    batch_published_reads: usize,
+    last_batch_read_len: usize,
 }
 
 impl HostedArchiveStore for RecordingArchiveStore {
@@ -61,7 +64,18 @@ impl HostedArchiveStore for RecordingArchiveStore {
         scope: &HostedScope,
         proof_id: &[u8; 48],
     ) -> Result<Vec<u8>, StorageFailure> {
+        self.single_published_reads += 1;
         self.inner.read_published_package(scope, proof_id)
+    }
+
+    fn read_published_packages(
+        &mut self,
+        scope: &HostedScope,
+        proof_ids: &[[u8; 48]],
+    ) -> Result<Vec<Vec<u8>>, StorageFailure> {
+        self.batch_published_reads += 1;
+        self.last_batch_read_len = proof_ids.len();
+        self.inner.read_published_packages(scope, proof_ids)
     }
 
     fn delete_package(
@@ -650,4 +664,109 @@ fn purge_scaling_noop_and_targeted_export_invalidation() {
         "purge_scaling (N={total_entries}, E={total_exports}): {noop_iters}x noop={noop_elapsed:?} ({:?}/call), 1-entry+1-export purge={active_elapsed:?}",
         noop_elapsed / noop_iters
     );
+}
+
+#[test]
+fn create_export_batches_32_published_package_reads_into_one_store_call() {
+    let (scopes, scope, caller) = scope_service();
+    let mut archive = HostedArchiveService::new();
+    let mut store = RecordingArchiveStore::default();
+    let mut selected = BTreeSet::new();
+
+    for seq in 1..=32_u64 {
+        let proof_id =
+            insert_valid_entry(&mut archive, &mut store.inner, &scope, seq, 256, 101_000);
+        assert!(selected.insert(proof_id));
+    }
+    assert_eq!(selected.len(), 32);
+
+    let req_id = HostedRequestId::new(b"batch-export-32".to_vec()).unwrap();
+    let HostOutcome::Accepted(artifact) = archive
+        .create_export(
+            caller, &req_id, &scope, &selected, 1_000, &scopes, &mut store,
+        )
+        .unwrap()
+    else {
+        panic!("expected 32-proof export to succeed");
+    };
+
+    assert_eq!(
+        store.batch_published_reads, 1,
+        "create_export must perform exactly 1 batched read_published_packages call"
+    );
+    assert_eq!(
+        store.single_published_reads, 0,
+        "create_export must not fall back to per-proof read_published_package calls"
+    );
+    assert_eq!(store.last_batch_read_len, 32);
+    assert_eq!(
+        artifact.receipt.proof_ids,
+        selected.iter().copied().collect::<Vec<_>>()
+    );
+    assert!(verify_export_inventory(&artifact).is_ok());
+}
+
+#[test]
+fn create_export_metadata_checks_short_circuit_before_batch_store_read() {
+    let (scopes, scope, caller) = scope_service();
+    let mut archive = HostedArchiveService::new();
+    let mut store = RecordingArchiveStore::default();
+
+    let p1 = insert_valid_entry(&mut archive, &mut store.inner, &scope, 100, 128, 101_000);
+    let p2 = insert_valid_entry(&mut archive, &mut store.inner, &scope, 101, 128, 101_000);
+    let selected = BTreeSet::from([p1, p2]);
+    let ordered: Vec<[u8; 48]> = selected.iter().copied().collect();
+    let (first, second) = (ordered[0], ordered[1]);
+
+    // Remove the earlier proof's package from storage so a store read would fail with Incomplete.
+    store.inner.published.remove(&(scope.clone(), first));
+
+    // Mark the later proof Pending -> must short-circuit with Indeterminate and 0 store reads.
+    archive
+        .entries
+        .get_mut(&scope)
+        .unwrap()
+        .get_mut(&second)
+        .unwrap()
+        .state = EntryState::Pending;
+    let req_pending = HostedRequestId::new(b"short-circuit-pending".to_vec()).unwrap();
+    let outcome = archive
+        .create_export(
+            caller,
+            &req_pending,
+            &scope,
+            &selected,
+            1_000,
+            &scopes,
+            &mut store,
+        )
+        .unwrap();
+    assert!(matches!(outcome, HostOutcome::Indeterminate));
+    assert_eq!(store.batch_published_reads, 0);
+    assert_eq!(store.single_published_reads, 0);
+
+    // Mark the later proof expired -> must short-circuit with RetentionExpired and 0 store reads.
+    let second_entry = archive
+        .entries
+        .get_mut(&scope)
+        .unwrap()
+        .get_mut(&second)
+        .unwrap();
+    second_entry.state = EntryState::Stored;
+    second_entry.expires_at_ms = 500;
+    let req_expired = HostedRequestId::new(b"short-circuit-expired".to_vec()).unwrap();
+    let outcome = archive
+        .create_export(
+            caller,
+            &req_expired,
+            &scope,
+            &selected,
+            1_000,
+            &scopes,
+            &mut store,
+        )
+        .unwrap();
+    assert!(matches!(outcome, HostOutcome::RetentionExpired));
+    assert_eq!(store.batch_published_reads, 0);
+    assert_eq!(store.single_published_reads, 0);
 }
