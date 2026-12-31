@@ -174,7 +174,7 @@ def check_site_content(site_dir: Path = DEFAULT_SITE_DIR) -> list[str]:
                 findings.append(f"site/try.html: missing {desc} ({needle!r})")
         if not re.search(r"git[- ]colocat", try_html, re.IGNORECASE):
             findings.append("site/try.html: missing Git colocation reference")
-        for block in re.findall(r'<div class="snippet">.*?</div>\s*<pre>.*?</pre>|<p\b[^>]*>.*?</p>', try_html, re.IGNORECASE | re.DOTALL):
+        for block in re.findall(r'<div[^>]*class="[^"]*\bsnippet\b[^"]*"[^>]*>.*?</div>\s*<pre>.*?</pre>|<p\b[^>]*>.*?</p>', try_html, re.IGNORECASE | re.DOTALL):
             plain = re.sub(r"\s+", " ", HTML_TAG_RE.sub(" ", block)).strip()
             if (
                 "bash scripts/m5-demo-contract.sh" in plain

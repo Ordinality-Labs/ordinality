@@ -363,8 +363,10 @@ fn small_file_scan_handles_growth_vanish_symlink_and_fifo_races() {
     // Simulate growth race.
     scan.seen.insert(b"grown.bin");
     let grown_path = root(&f).join("grown.bin");
+    let grown_meta = fs::symlink_metadata(&grown_path).unwrap();
     scan.file(
         meta::LazyPath::Full(&grown_path),
+        dir_fd::DirAnchor::none(),
         b"grown.bin",
         &small_meta,
         empty_lookup,
@@ -379,12 +381,19 @@ fn small_file_scan_handles_growth_vanish_symlink_and_fifo_races() {
         scan.upserts[b"grown.bin".as_slice()].size,
         grown_bytes.len() as u64
     );
-    assert_eq!(scan.upserts[b"grown.bin".as_slice()].fingerprint, None);
+    #[cfg(unix)]
+    assert_eq!(
+        scan.upserts[b"grown.bin".as_slice()].fingerprint,
+        crate::wc::state::fingerprint_of_metadata(&grown_meta)
+    );
+    #[cfg(not(unix))]
+    let _ = grown_meta;
 
     // Simulate vanish race.
     scan.seen.insert(b"vanished.txt");
     scan.file(
         meta::LazyPath::Full(&vanished_path),
+        dir_fd::DirAnchor::none(),
         b"vanished.txt",
         &small_meta,
         empty_lookup,
@@ -404,6 +413,7 @@ fn small_file_scan_handles_growth_vanish_symlink_and_fifo_races() {
         scan.seen.insert(b"replaced_by_symlink");
         scan.file(
             meta::LazyPath::Full(&link_path),
+            dir_fd::DirAnchor::none(),
             b"replaced_by_symlink",
             &small_meta,
             empty_lookup,
@@ -424,6 +434,7 @@ fn small_file_scan_handles_growth_vanish_symlink_and_fifo_races() {
             scan.seen.insert(b"replaced_by_fifo");
             scan.file(
                 meta::LazyPath::Full(&fifo_path),
+                dir_fd::DirAnchor::none(),
                 b"replaced_by_fifo",
                 &small_meta,
                 empty_lookup,

@@ -244,3 +244,9 @@ Repository administration tasks that require admin permissions (GitHub topics,
 Discussions enablement, dry-run remote branch hygiene, and ruleset `29454572`
 remediation) are documented in
 [docs/github-storefront-and-branch-hygiene.md](docs/github-storefront-and-branch-hygiene.md).
+
+Repository maintainers and authorized automation with a repository grant may
+apply `trunk-fix` only to minimal, targeted PRs that repair a broken `main`,
+such as fixing a broken required check or a ratchet regression that blocks the
+merge queue. Never use it for feature work, refactors, or routine fixes. Remove
+the label if the PR stops being a trunk repair.
