@@ -134,49 +134,72 @@ function renderJsonLd(graph) {
   return `  <script type="application/ld+json">${payload}</script>\n`;
 }
 
+const homeDescription = pages[0][3];
+
+function canonicalOrganizationNode() {
+  return {
+    '@type': 'Organization',
+    '@id': `${origin}/#organization`,
+    name: 'Ordinality Labs',
+    url: `${origin}/`,
+    logo: {
+      '@type': 'ImageObject',
+      url: `${origin}/assets/ordinality-logo.png`,
+      width: 512,
+      height: 512
+    },
+    sameAs: [repo]
+  };
+}
+
+function canonicalWebsiteNode(description = homeDescription) {
+  return {
+    '@type': 'WebSite',
+    '@id': `${origin}/#website`,
+    url: `${origin}/`,
+    name: 'Ordinality',
+    description,
+    publisher: { '@id': `${origin}/#organization` },
+    inLanguage: 'en'
+  };
+}
+
+function canonicalSoftwareNode() {
+  return {
+    '@type': ['SoftwareApplication', 'SoftwareSourceCode'],
+    '@id': `${origin}/#software`,
+    name: 'Ordinality',
+    applicationCategory: 'DeveloperApplication',
+    operatingSystem: 'macOS, Linux, Windows',
+    softwareVersion: '0.1.0',
+    url: `${origin}/`,
+    downloadUrl: `${repo}/releases`,
+    codeRepository: repo,
+    license: `${repo}/blob/main/LICENSE`,
+    description: 'Local-first 0.1.0 early developer preview version control for humans and coding agents with signed history, selective undo, Git colocation, and offline proof verification.',
+    author: { '@id': `${origin}/#organization` },
+    publisher: { '@id': `${origin}/#organization` },
+    offers: {
+      '@type': 'Offer',
+      price: '0',
+      priceCurrency: 'USD'
+    }
+  };
+}
+
+function canonicalSiteEntities(websiteDescription = homeDescription) {
+  return [
+    canonicalOrganizationNode(),
+    canonicalWebsiteNode(websiteDescription),
+    canonicalSoftwareNode()
+  ];
+}
+
 function buildRouteJsonLd(path, title, description, mainHtml) {
   if (path === '/404.html') return '';
   const url = `${origin}${path}`;
   if (path === '/') {
-    return renderJsonLd([
-      {
-        '@type': 'Organization',
-        '@id': `${origin}/#organization`,
-        name: 'Ordinality Labs',
-        url: `${origin}/`,
-        logo: `${origin}/assets/ordinality-icon.svg`,
-        sameAs: [repo]
-      },
-      {
-        '@type': 'WebSite',
-        '@id': `${origin}/#website`,
-        url: `${origin}/`,
-        name: 'Ordinality',
-        description,
-        publisher: { '@id': `${origin}/#organization` },
-        inLanguage: 'en'
-      },
-      {
-        '@type': 'SoftwareApplication',
-        '@id': `${origin}/#software`,
-        name: 'Ordinality',
-        applicationCategory: 'DeveloperApplication',
-        operatingSystem: 'macOS, Linux, Windows',
-        softwareVersion: '0.1.0',
-        url: `${origin}/`,
-        downloadUrl: `${repo}/releases`,
-        codeRepository: repo,
-        license: `${repo}/blob/main/LICENSE`,
-        description: 'Local-first 0.1.0 early developer preview version control for humans and coding agents with signed history, selective undo, Git colocation, and offline proof verification.',
-        author: { '@id': `${origin}/#organization` },
-        publisher: { '@id': `${origin}/#organization` },
-        offers: {
-          '@type': 'Offer',
-          price: '0',
-          priceCurrency: 'USD'
-        }
-      }
-    ]);
+    return renderJsonLd(canonicalSiteEntities(description));
   }
   if (path === '/how-it-works/') {
     return renderJsonLd([
@@ -258,6 +281,7 @@ function buildRouteJsonLd(path, title, description, mainHtml) {
   }
   if (path === '/docs/') {
     return renderJsonLd([
+      ...canonicalSiteEntities(),
       {
         '@type': 'TechArticle',
         '@id': `${url}#article`,
@@ -302,6 +326,7 @@ function buildRouteJsonLd(path, title, description, mainHtml) {
 function buildWorkbenchJsonLd() {
   const url = `${origin}/workbench/`;
   return renderJsonLd([
+    ...canonicalSiteEntities(),
     {
       '@type': 'WebApplication',
       '@id': `${url}#app`,
@@ -311,6 +336,11 @@ function buildWorkbenchJsonLd() {
       operatingSystem: 'Any (Web Browser)',
       browserRequirements: 'Requires JavaScript',
       isAccessibleForFree: true,
+      offers: {
+        '@type': 'Offer',
+        price: '0',
+        priceCurrency: 'USD'
+      },
       description: 'Interactive 12-view client-side Ordinality workbench backed by local static fixtures modeled on ord CLI output, with no daemon or server required.',
       publisher: { '@id': `${origin}/#organization` },
       isPartOf: { '@id': `${origin}/#website` },
@@ -363,6 +393,7 @@ if (!siteJsSource.includes(fixturePlaceholder)) {
 const siteJsBundled = siteJsSource.replace(fixturePlaceholder, JSON.stringify(cliFixtures));
 addStatic('/assets/site.js', 'text/javascript', siteJsBundled, assetUrls);
 addStatic('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-icon.svg'), assetUrls);
+addStatic('/assets/ordinality-logo.png', 'image/png', readFileSync(file('ordinality-logo.png')), assetUrls);
 addStatic('/assets/social.jpg', 'image/jpeg', readFileSync(file('social.jpg')), assetUrls);
 
 function rewriteAssetRefs(html) {
@@ -558,7 +589,7 @@ if (existsSync(protoDir)) {
 
   const workbenchTitle = 'Ordinality Workbench | Interactive browser walkthrough';
   const workbenchDescription =
-    'Explore Ordinality in your browser: inspect working-copy changes, review signed agent runs, try selective undo, and verify proofs in an interactive walkthrough.';
+    'Explore Ordinality in your browser: inspect working-copy diffs, review signed agent runs, try selective undo, and verify proofs interactively.';
   const workbenchHead = [
     `<title>${workbenchTitle}</title>`,
     `  <meta name="description" content="${workbenchDescription}">`,
@@ -566,11 +597,13 @@ if (existsSync(protoDir)) {
     `  <link rel="canonical" href="${origin}/workbench/">`,
     '  <link rel="icon" href="/assets/ordinality-icon.svg" type="image/svg+xml">',
     '  <meta property="og:type" content="website">',
+    '  <meta property="og:locale" content="en_US">',
     '  <meta property="og:site_name" content="Ordinality">',
     `  <meta property="og:url" content="${origin}/workbench/">`,
     `  <meta property="og:title" content="${workbenchTitle}">`,
     `  <meta property="og:description" content="${workbenchDescription}">`,
     `  <meta property="og:image" content="${origin}/assets/social.jpg">`,
+    '  <meta property="og:image:type" content="image/jpeg">',
     '  <meta property="og:image:width" content="1200">',
     '  <meta property="og:image:height" content="630">',
     '  <meta property="og:image:alt" content="Ordinality. Order matters. Verifiable version control for humans and coding agents.">',
