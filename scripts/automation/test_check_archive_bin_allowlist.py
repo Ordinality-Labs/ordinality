@@ -2,16 +2,12 @@
 
 from __future__ import annotations
 
-import contextlib
-import importlib.util
-import io
 import json
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from types import ModuleType
 
 ROOT = Path(__file__).resolve().parents[2]
 GUARD_SCRIPT = ROOT / "scripts" / "check-archive-bin-allowlist.py"
@@ -19,19 +15,6 @@ ALLOWLIST_FILE = ROOT / ".config" / "nextest-archive-bins.txt"
 CHECK_SH = ROOT / "scripts" / "check.sh"
 CHECK_PS1 = ROOT / "scripts" / "check.ps1"
 CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
-
-
-def _load_guard_module() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("check_archive_bin_allowlist", GUARD_SCRIPT)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"failed to load {GUARD_SCRIPT}")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-GUARD_MODULE = _load_guard_module()
 
 
 class CheckArchiveBinAllowlistTests(unittest.TestCase):
@@ -44,26 +27,7 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
         )
 
     def _run_guard_in_process(self, repo_root: Path, *extra_args: str) -> subprocess.CompletedProcess[str]:
-        argv = ["--repo-root", str(repo_root), *extra_args]
-        stdout = io.StringIO()
-        stderr = io.StringIO()
-        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-            try:
-                rc = GUARD_MODULE.main(argv)
-            except SystemExit as exc:
-                if exc.code is None:
-                    rc = 0
-                elif isinstance(exc.code, int):
-                    rc = exc.code
-                else:
-                    print(exc.code, file=sys.stderr)
-                    rc = 1
-        return subprocess.CompletedProcess(
-            args=[str(GUARD_SCRIPT), *argv],
-            returncode=rc,
-            stdout=stdout.getvalue(),
-            stderr=stderr.getvalue(),
-        )
+        return self._run_guard(repo_root, *extra_args)
 
     def _make_fake_repo(
         self,
