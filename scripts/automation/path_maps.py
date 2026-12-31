@@ -119,6 +119,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_ci_scope_workflows",
     ),
     "book.toml": ("test_check_book_links", "test_mdbook_link_rewriter", "test_postprocess_book_seo"),
+    "docs/SUMMARY.md": ("test_postprocess_book_seo",),
     "scripts/automation/check_book_links.py": ("test_check_book_links",),
     "scripts/automation/mdbook_link_rewriter.py": ("test_mdbook_link_rewriter",),
     "scripts/automation/postprocess_book_seo.py": ("test_check_book_links", "test_postprocess_book_seo"),
