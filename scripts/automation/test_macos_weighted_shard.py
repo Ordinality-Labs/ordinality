@@ -532,6 +532,41 @@ class MacosWeightedShardTest(unittest.TestCase):
                     self.assertNotEqual(bad_res.returncode, 0, f"expected failure for {bad_arg!r}")
                     self.assertIn("error:", bad_res.stderr)
 
+    def test_ignore_manifest_shard_overhead_allows_macos_weights_with_two_shards(self) -> None:
+        weights = mws.load_shard_weights(MACOS_WEIGHTS_FILE)
+        self.assertIn(4, weights.shard_overhead_ms)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            list_path = tmp_path / "list.json"
+            list_path.write_text(json.dumps(_make_test_list_payload(self._sample_suites())), encoding="utf-8")
+            tests = mws.load_nextest_list(list_path)
+            # Default fail-closed validation rejects shard-4 overhead at shard_count=2.
+            with self.assertRaises(mws.ShardSelectionError):
+                mws.partition_tests_lpt(tests, 2, weights, runner_concurrency=3)
+            # Opting into ignore_manifest_shard_overhead=True succeeds and covers 100% of tests.
+            plan = mws.partition_tests_lpt(tests, 2, weights, runner_concurrency=3, ignore_manifest_shard_overhead=True)
+            self.assertEqual(len(plan.buckets), 2)
+            self.assertEqual({t.test_id for b in plan.buckets for t in b}, {t.test_id for t in tests})
+            # Explicit shard_overhead_ms overrides still validate fail-closed.
+            with self.assertRaises(mws.ShardSelectionError):
+                mws.partition_tests_lpt(
+                    tests, 2, weights, shard_overhead_ms={3: 5_000}, runner_concurrency=3, ignore_manifest_shard_overhead=True
+                )
+            base_cmd = [
+                sys.executable, str(CLI_SHIM), "--test-list-json", str(list_path),
+                "--weights-file", str(MACOS_WEIGHTS_FILE), "--shard", "1", "--shard-count", "2",
+                "--runner-concurrency", "3", "--base-config", str(BASE_NEXTEST_CONFIG),
+            ]
+            # CLI fails closed without --ignore-manifest-shard-overhead at --shard-count 2.
+            fail_res = subprocess.run([*base_cmd, "--output-config", str(tmp_path / "fail-2.toml")], capture_output=True, text=True, check=False)
+            self.assertNotEqual(fail_res.returncode, 0)
+            self.assertIn("error:", fail_res.stderr)
+            # CLI succeeds with --ignore-manifest-shard-overhead at --shard-count 2.
+            out_ok = tmp_path / "ok-2.toml"
+            ok_res = subprocess.run([*base_cmd, "--ignore-manifest-shard-overhead", "--output-config", str(out_ok)], capture_output=True, text=True, check=False)
+            self.assertEqual(ok_res.returncode, 0, ok_res.stdout + ok_res.stderr)
+            self.assertIn("[profile.ci-weighted-shard]", out_ok.read_text(encoding="utf-8"))
+
     def test_concurrency_aware_lpt_reduces_shard_4_weight_by_roughly_3x(self) -> None:
         weights = mws.load_shard_weights(MACOS_WEIGHTS_FILE)
         self.assertEqual(weights.shard_overhead_ms.get(4), 13_000)

@@ -3,8 +3,6 @@
  * Strict flat zero-clutter aesthetic: zero gradients, zero shadows, zero animations.
  */
 
-@import "./control-states.css";
-
 :root {
   --gutter: var(--space-6);
   --space: calc(var(--space-12) + var(--space-2));
@@ -752,7 +750,8 @@ p + .textlink { margin-top: var(--space-3) }
   font-size: var(--text-lg);
   color: var(--ink);
 }
-.directory li a span { color: var(--cobalt); font-size: var(--text-xl) }
+.directory li a .dir-label { min-width: 0; overflow-wrap: break-word }
+.directory li a > span[aria-hidden="true"] { color: var(--cobalt); font-size: var(--text-xl); flex-shrink: 0 }
 .directory li a:hover { color: var(--cobalt); text-decoration: underline; text-underline-offset: .2em }
 
 /* Inline CLI Fixture Runner Cards (/docs/) */
@@ -933,6 +932,10 @@ p + .textlink { margin-top: var(--space-3) }
   border-radius: var(--radius-full);
   background: var(--ok);
 }
+.availability td a { color: var(--cobalt); text-decoration: underline; text-underline-offset: .2em }
+.availability td a:hover { color: var(--cobalt-hover) }
+.availability td a:focus-visible { outline: var(--focus-ring-width, 2px) solid var(--focus-ring-color, var(--cobalt)); outline-offset: var(--focus-ring-offset, 2px) }
+.availability td a code { color: inherit }
 .capability-actions {
   display: flex;
   flex-wrap: wrap;
@@ -1064,7 +1067,7 @@ p + .textlink { margin-top: var(--space-3) }
 }
 .workflow-intro-copy { min-width: 0 }
 .workflow-intro .micro { margin-bottom: var(--space-1) }
-.workflow-intro h1 { font-size: var(--text-heading-lg); line-height: 1.15; margin-bottom: var(--space-1) }
+.workflow-intro h1 { font-size: var(--text-heading-xl); line-height: 1.15; margin-bottom: var(--space-1) }
 .workflow-intro p { font-size: var(--text-base); line-height: 1.45; max-width: 68ch }
 .workflow-intro .actions { margin-top: 0; flex: none }
 .workflow-sandbox-wrap { padding-top: 0; padding-bottom: var(--space-4) }
@@ -1635,7 +1638,7 @@ p + .textlink { margin-top: var(--space-3) }
 @media (max-width: 36rem) {
   nav ul { justify-content: space-between; gap: 0 var(--space-1) }
   .intro, .hero .intro { padding-block: var(--space-7) var(--space-6) }
-  .intro h1, .hero h1 { font-size: var(--text-display-mobile) }
+  .intro:not(.workflow-intro) h1, .hero h1 { font-size: var(--text-display-mobile) }
   .btn { padding: var(--space-2-5) var(--space-4); font-size: var(--text-base) }
   .actions { gap: var(--space-2-5); margin-top: var(--space-4) }
 }

@@ -14,7 +14,7 @@ use crate::forge::{
     adapter_for, require_capability, validate_pr_number, validate_thread_id, PlannedForgeOp,
     ResolveThreadRequest, ThreadReplyRequest,
 };
-use crate::json::{self, Json};
+use crate::json;
 
 /// Arguments of `ord pr reply`.
 #[derive(Debug, Args)]
@@ -99,20 +99,23 @@ pub(super) fn reply(args: &PrReplyArgs, ctx: &RunContext) -> Result<(), CliError
     }
 
     if ctx.is_json() {
-        let mut fields = vec![
-            ("forge", Json::text(target.kind.as_str())),
-            ("repo", Json::text(target.repo_arg())),
-            ("number", Json::Number(number)),
-            ("thread_id", Json::text(&args.thread)),
-            ("dry_run", Json::Bool(args.dry_run)),
-        ];
-        if args.dry_run {
-            fields.push((
-                "command",
-                Json::Array(planned_cmd.iter().map(Json::text).collect()),
-            ));
-        }
-        ctx.print_stdout(&json::success("pr reply", Json::Object(fields)))
+        let repo_arg = target.repo_arg();
+        json::print_success_stream(ctx, "pr reply", |w| {
+            w.object(|obj| {
+                obj.field_str("forge", target.kind.as_str());
+                obj.field_str("repo", &repo_arg);
+                obj.field_u64("number", number);
+                obj.field_str("thread_id", &args.thread);
+                obj.field_bool("dry_run", args.dry_run);
+                if args.dry_run {
+                    obj.field_array("command", |arr| {
+                        for arg in &planned_cmd {
+                            arr.str(arg);
+                        }
+                    });
+                }
+            });
+        })
     } else if args.dry_run {
         let style = ctx.presentation().style();
         let mut out = String::new();
@@ -183,21 +186,24 @@ pub(super) fn resolve_thread(args: &PrResolveThreadArgs, ctx: &RunContext) -> Re
     let verb = if resolved { "resolve" } else { "unresolve" };
     let past_verb = if resolved { "Resolved" } else { "Unresolved" };
     if ctx.is_json() {
-        let mut fields = vec![
-            ("forge", Json::text(target.kind.as_str())),
-            ("repo", Json::text(target.repo_arg())),
-            ("number", Json::Number(number)),
-            ("thread_id", Json::text(&args.thread)),
-            ("resolved", Json::Bool(resolved)),
-            ("dry_run", Json::Bool(args.dry_run)),
-        ];
-        if args.dry_run {
-            fields.push((
-                "command",
-                Json::Array(planned_cmd.iter().map(Json::text).collect()),
-            ));
-        }
-        ctx.print_stdout(&json::success("pr resolve-thread", Json::Object(fields)))
+        let repo_arg = target.repo_arg();
+        json::print_success_stream(ctx, "pr resolve-thread", |w| {
+            w.object(|obj| {
+                obj.field_str("forge", target.kind.as_str());
+                obj.field_str("repo", &repo_arg);
+                obj.field_u64("number", number);
+                obj.field_str("thread_id", &args.thread);
+                obj.field_bool("resolved", resolved);
+                obj.field_bool("dry_run", args.dry_run);
+                if args.dry_run {
+                    obj.field_array("command", |arr| {
+                        for arg in &planned_cmd {
+                            arr.str(arg);
+                        }
+                    });
+                }
+            });
+        })
     } else if args.dry_run {
         let style = ctx.presentation().style();
         let mut out = String::new();

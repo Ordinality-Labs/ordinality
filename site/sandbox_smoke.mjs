@@ -317,19 +317,19 @@ function loadPageIntoVm(html, siteJs) {
   return document;
 }
 
-async function fetchText(worker, origin, path) {
-  const res = await worker.fetch(new Request(`${origin}${path}`, { method: 'GET' }));
+async function fetchText(worker, origin, path, env) {
+  const res = await worker.fetch(new Request(`${origin}${path}`, { method: 'GET' }), env);
   assert.equal(res.status, 200, `GET ${path}: expected 200`);
   return res.text();
 }
 
-export async function runSandboxSmoke(worker, origin) {
+export async function runSandboxSmoke(worker, origin, env) {
   const [workflowHtml, tryHtml, docsHtml, statusHtml, siteJs] = await Promise.all([
-    fetchText(worker, origin, '/how-it-works/'),
-    fetchText(worker, origin, '/try/'),
-    fetchText(worker, origin, '/docs/'),
-    fetchText(worker, origin, '/status/'),
-    fetchText(worker, origin, '/assets/site.js')
+    fetchText(worker, origin, '/how-it-works/', env),
+    fetchText(worker, origin, '/try/', env),
+    fetchText(worker, origin, '/docs/', env),
+    fetchText(worker, origin, '/status/', env),
+    fetchText(worker, origin, '/assets/site.js', env)
   ]);
 
   assert.match(workflowHtml, /<noscript>[\s\S]*Workflow summary:/i, '/how-it-works/ must preserve <noscript> fallback');
@@ -535,10 +535,6 @@ export async function runSandboxSmoke(worker, origin) {
 
     byCmd('agent').click();
     assert.equal(statusPill.textContent, 'ready · not run', 'Unrun agent must remain in ready state after running undo');
-    runCmdBtn.click();
-    assert.equal(jsonPill.textContent, 'no --json', 'agent must display no --json pill');
-    assert.ok(!jsonPill.classList.contains('is-ok'), 'agent pill must not have is-ok');
-    assert.match(jsonOutput.textContent, /Plain-text output only/, 'agent must display plain-text notice');
 
     // Run bare agent -> verify non-JSON pill/notice coverage
     runCmdBtn.click();
