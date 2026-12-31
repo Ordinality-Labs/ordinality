@@ -1,11 +1,11 @@
 //! End-to-end integration tests for `ord-tui` against a real `.ord` repository.
 
-mod common;
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
+
+mod common;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
