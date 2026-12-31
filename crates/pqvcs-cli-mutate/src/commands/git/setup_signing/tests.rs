@@ -8,8 +8,8 @@ use crate::CliError;
 #[cfg(unix)]
 use super::ensure_ssh_keypair;
 use super::{
-    default_ssh_key_path, detect_pqvcs_sign_program, setup_signing, SetupSigningArgs,
-    SetupSigningFormat,
+    default_ssh_key_path, detect_pqvcs_sign_program, resolve_actual_file_name, setup_signing,
+    SetupSigningArgs, SetupSigningFormat,
 };
 
 #[test]
@@ -170,8 +170,37 @@ fn detect_pqvcs_sign_program_resolves_from_path() {
 
     let mut env = pqvcs_cli_core::test_env::EnvGuard::new();
     env.set("PATH", &bin_dir);
+    #[cfg(windows)]
+    env.set("PATHEXT", ".COM;.EXE;.BAT;.CMD");
     let resolved = detect_pqvcs_sign_program(Some(Path::new("pqvcs-sign")), &tmp);
     assert_eq!(resolved, fake_bin);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn resolve_actual_file_name_normalizes_case_mismatch_and_preserves_parent() {
+    let tmp = std::env::temp_dir().join(format!("ord-setup-signing-casing-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let bin_dir = tmp.join("bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+
+    let actual = bin_dir.join("pqvcs-sign.exe");
+    fs::write(&actual, b"stub").unwrap();
+
+    // Uppercase PATHEXT-style suffix resolves to the actual directory entry casing
+    // while keeping the exact parent directory path untouched.
+    assert_eq!(
+        resolve_actual_file_name(&bin_dir.join("pqvcs-sign.EXE")),
+        actual
+    );
+    // Exact match returns unchanged.
+    assert_eq!(resolve_actual_file_name(&actual), actual);
+    // Missing file or missing parent falls back to the input path.
+    let missing = bin_dir.join("does-not-exist.EXE");
+    assert_eq!(resolve_actual_file_name(&missing), missing);
+    let missing_dir = tmp.join("no-such-dir").join("pqvcs-sign.EXE");
+    assert_eq!(resolve_actual_file_name(&missing_dir), missing_dir);
 
     let _ = fs::remove_dir_all(&tmp);
 }

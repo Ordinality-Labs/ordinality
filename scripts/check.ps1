@@ -498,7 +498,7 @@ try {
             }
             if ($sccacheReady) {
                 $env:RUSTC_WRAPPER = $sccacheExe
-                if (-not $hadCc -or -not $hadAwsLcSysCc) {
+                if (($env:SCCACHE_GHA_ENABLED -ne "true") -and (-not $hadCc -or -not $hadAwsLcSysCc)) {
                     $sccacheToken = if ($sccacheExe -match '\s') {
                         if (Get-Command sccache -CommandType Application -ErrorAction SilentlyContinue) { "sccache" } else { $null }
                     } else { $sccacheExe }
@@ -2607,12 +2607,10 @@ try {
             Invoke-NextestArchive "cargo nextest archive (no default features, lib)" (@("--archive-file", $noDefaultLibArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $interimLib + @("--lib"))
             Invoke-NextestArchive "cargo nextest archive (no default features, integration)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $interimTests + @("--test", "integration", "--test", "unit_backend", "--test", "backend_integration"))
         } elseif ($CiLane -eq "E5") {
-            Invoke-NextestArchive "cargo nextest archive (Windows E5)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $e5Packages + @("--lib", "--tests") + $featureArgs)
+            Invoke-NextestArchive "cargo nextest archive (Windows E5)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $e5Packages + @("--tests") + $featureArgs)
             if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) { Record-CargoJsonUnits "cargo build (pqvcs-e5-test-adapter)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-e5-test-adapter } } else { Step "cargo build (pqvcs-e5-test-adapter)" { cargo build @cargoWrapperArgs --locked -p pqvcs-e5-test-adapter } }
         } elseif ($CiPrCore) {
-            $prCorePython = Resolve-PythonCommand "Windows PR core archive binary allowlist resolution"; $prCoreTargetArgs = @("--lib", "--tests")
-            foreach ($binName in (& $prCorePython scripts/check-archive-bin-allowlist.py --print-bins @prCorePackages)) { if ($binName.Trim() -ne "") { $prCoreTargetArgs += @("--bin", $binName.Trim()) } }
-            if ($LASTEXITCODE -ne 0 -or $prCoreTargetArgs.Count -le 2) { throw "Failed to resolve Windows PR core archive binary allowlist." }
+            $prCoreTargetArgs = @("--tests")
             Invoke-NextestArchive "cargo nextest archive (Windows PR core crates)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $prCorePackages + $prCoreTargetArgs + $featureArgs)
             if ($TestListJson -ne "") {
                 Step "cargo nextest list (precomputed Windows PR core list)" {

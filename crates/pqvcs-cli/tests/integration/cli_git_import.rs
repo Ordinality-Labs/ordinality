@@ -16,7 +16,7 @@ mod tests {
         colocated_repo, colocated_with_save_repo, git, init_git, ok_ord_in_process,
         run_ord_in_process_with_env, RepoTemplate,
     };
-    use pqvcs_cli_test_support::{shared_keys, stderr, stdout, OrdHarness};
+    use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
     fn save(ord: &OrdHarness, path: &str, text: &str, message: &str) {
         fs::write(ord.work().join(path), text).unwrap();
@@ -189,7 +189,7 @@ mod tests {
     fn conflicting_interactive_rebase(name: &str) -> OrdHarness {
         CONFLICTING_REBASE
             .get_or_init(|| {
-                RepoTemplate::sharing_keys("git-rebase-template", shared_keys(), |ord| {
+                RepoTemplate::cached("cli-git-import-rebase", |ord| {
                     init_git(ord, "false");
                     pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["init"]);
                     save(ord, "conflict.txt", "base\n", "base");

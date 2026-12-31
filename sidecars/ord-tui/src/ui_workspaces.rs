@@ -136,7 +136,26 @@ pub(crate) fn render_workspaces(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let live_badge = if app.watch_active { "LIVE" } else { "IDLE" };
     let right_title = format!(" Live Watch [{live_badge}] ({scope_label}) | c: Clear ");
 
-    let mut lines: Vec<Line<'_>> = Vec::new();
+    let lines = build_workspaces_detail_lines(app, theme);
+
+    render_detail_paragraph(
+        frame,
+        app,
+        PaneFocus::Right,
+        panes[1],
+        right_title,
+        lines,
+        app.watch_scroll,
+        Some(app.pane_search(Tab::Workspaces)),
+    );
+}
+
+/// Builds all sanitized lines for the `Tab::Workspaces` right-hand watch pane.
+pub(crate) fn build_workspaces_detail_lines<'a>(
+    app: &'a App,
+    theme: &crate::theme::Theme,
+) -> Vec<Line<'a>> {
+    let mut lines: Vec<Line<'a>> = Vec::new();
     if let Some(ws) = app.selected_workspace()
         && !ws.available
         && let Some(reason) = &ws.unavailable_reason
@@ -262,14 +281,5 @@ pub(crate) fn render_workspaces(frame: &mut Frame<'_>, app: &App, area: Rect) {
             }
         }
     }
-
-    render_detail_paragraph(
-        frame,
-        panes[1],
-        right_title,
-        lines,
-        app.watch_scroll,
-        app.focused_pane == PaneFocus::Right,
-        theme,
-    );
+    lines
 }
