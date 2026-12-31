@@ -488,7 +488,7 @@
               state.trustedSigners[selected.signer] = nextTrusted;
               state.data.proofBundles.forEach(function (b) { if (b.signer === selected.signer) { state.proofDirty[b.bundleId] = true; delete state.resolverProofStatus[b.bundleId]; } });
             }
-            var cmd = (nextTrusted ? '$ ord key trust ' : '$ ord key untrust ') + selected.signer;
+            var cmd = nextTrusted ? '$ ord key trust ' + selected.signer : '$ ord key untrust ' + selected.signer;
             var out = nextTrusted ? 'Marked signer ' + selected.signer + ' as locally trusted in .ord/trust.' : 'Cleared local trust for signer ' + selected.signer + ' (subsequent verification will refuse).';
             appendCliLog(cmd, out);
             if (window.OrdLiveAnnouncer && typeof window.OrdLiveAnnouncer.announceStatus === 'function') window.OrdLiveAnnouncer.announceStatus(out);
