@@ -63,23 +63,19 @@ fn apply_disk_state_non_unix_preserves_executable_for_file_conflict() {
     };
 
     fs::write(repo.root().join("deploy.sh"), b"#!/bin/sh\necho merged\n").unwrap();
-    let mut flat = BTreeMap::new();
-    apply_disk_state_for_platform(
+    let entry = apply_disk_state_for_platform(
         &repo,
         repo.store(),
-        &mut flat,
         b"deploy.sh",
         &conflict,
         &WcState::default(),
         false,
         false,
     )
+    .unwrap()
     .unwrap();
 
-    assert_eq!(
-        flat.get(b"deploy.sh".as_slice()).unwrap().kind,
-        EntryKind::Executable
-    );
+    assert_eq!(entry.kind, EntryKind::Executable);
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -138,31 +134,24 @@ fn apply_disk_state_non_unix_preserves_executable_in_dir_conflict() {
     .unwrap();
     fs::write(repo.root().join("scripts/notes.txt"), b"updated\n").unwrap();
 
-    let mut flat = BTreeMap::new();
-    apply_disk_state_for_platform(
+    let dir_entry = apply_disk_state_for_platform(
         &repo,
         repo.store(),
-        &mut flat,
         b"scripts",
         &conflict,
         &WcState::default(),
         false,
         false,
     )
+    .unwrap()
     .unwrap();
+    assert_eq!(dir_entry.kind, EntryKind::Directory);
 
-    assert_eq!(
-        flat.get(b"scripts/deploy.sh".as_slice()).unwrap().kind,
-        EntryKind::Executable
-    );
-    assert_eq!(
-        flat.get(b"scripts/sub/helper.sh".as_slice()).unwrap().kind,
-        EntryKind::Executable
-    );
-    assert_eq!(
-        flat.get(b"scripts/notes.txt".as_slice()).unwrap().kind,
-        EntryKind::File
-    );
+    let mut cache = TreeCache::new(repo.store());
+    let mut kind_at = |p: &[u8]| cache.entry_at(&dir_entry.target, p).unwrap().unwrap().kind;
+    assert_eq!(kind_at(b"deploy.sh"), EntryKind::Executable);
+    assert_eq!(kind_at(b"sub/helper.sh"), EntryKind::Executable);
+    assert_eq!(kind_at(b"notes.txt"), EntryKind::File);
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -182,22 +171,18 @@ fn apply_disk_state_non_unix_preserves_symlink_fallback_and_rejects_mixed() {
         origin: ConflictOrigin::Merge,
     };
     fs::write(repo.root().join("link"), b"target-merged").unwrap();
-    let mut flat = BTreeMap::new();
-    apply_disk_state_for_platform(
+    let link_entry = apply_disk_state_for_platform(
         &repo,
         repo.store(),
-        &mut flat,
         b"link",
         &symlink_conflict,
         &WcState::default(),
         false,
         false,
     )
+    .unwrap()
     .unwrap();
-    assert_eq!(
-        flat.get(b"link".as_slice()).unwrap().kind,
-        EntryKind::Symlink
-    );
+    assert_eq!(link_entry.kind, EntryKind::Symlink);
 
     // 2. PathState::SymlinkAsFile in WcState preserves EntryKind::Symlink.
     let mut wc_state = WcState::default();
@@ -218,21 +203,18 @@ fn apply_disk_state_non_unix_preserves_symlink_fallback_and_rejects_mixed() {
         origin: ConflictOrigin::Merge,
     };
     fs::write(repo.root().join("link-from-state"), b"target-a").unwrap();
-    apply_disk_state_for_platform(
+    let link_state_entry = apply_disk_state_for_platform(
         &repo,
         repo.store(),
-        &mut flat,
         b"link-from-state",
         &empty_conflict,
         &wc_state,
         false,
         false,
     )
+    .unwrap()
     .unwrap();
-    assert_eq!(
-        flat.get(b"link-from-state".as_slice()).unwrap().kind,
-        EntryKind::Symlink
-    );
+    assert_eq!(link_state_entry.kind, EntryKind::Symlink);
 
     // 3. Mixed symlink-vs-file conflict returns an actionable error.
     let mixed_conflict = MultiConflict {
@@ -247,7 +229,6 @@ fn apply_disk_state_non_unix_preserves_symlink_fallback_and_rejects_mixed() {
     let err = apply_disk_state_for_platform(
         &repo,
         repo.store(),
-        &mut flat,
         b"mixed",
         &mixed_conflict,
         &WcState::default(),
@@ -978,8 +959,12 @@ fn wizard_tty_handles_base_theirs_mark_resolved_and_quit() {
     let repo = Repo::open(&work.path, LockMode::Read).unwrap();
     let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
     let wc = load_working_copy(&repo, &idx).unwrap();
+    let mut cache = TreeCache::new(repo.store());
     assert_eq!(
-        wc.flat.get(b"d.txt".as_slice()).map(|e| e.kind),
+        cache
+            .entry_at(&wc.change.tree, b"d.txt")
+            .unwrap()
+            .map(|e| e.kind),
         Some(EntryKind::Conflict)
     );
 }
@@ -988,5 +973,6 @@ mod format_and_cache;
 mod hfs_alias;
 mod hunk_resolution;
 mod multi_and_mode;
+mod targeted_tree;
 mod unicode_folding;
 mod wizard;
