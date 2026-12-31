@@ -7,11 +7,11 @@ use serde_json::Value;
 pub const REDACTED: &str = "[redacted]";
 
 static URL_USERINFO: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b([a-z][a-z0-9+.-]*://)(?:[^\s/@:]+(?::[^\s/@]*)?|:[^\s/@]+)@")
+    Regex::new(r"(?i-u:\b([a-z][a-z0-9+.-]*://))(?:[^\s/@:]+(?::[^\s/@]*)?|:[^\s/@]+)@")
         .expect("valid URL userinfo regex")
 });
 static AUTH_SCHEME: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+").expect("valid auth scheme regex")
+    Regex::new(r"(?i-u)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]+").expect("valid auth scheme regex")
 });
 
 const NO_POSITION: usize = usize::MAX;

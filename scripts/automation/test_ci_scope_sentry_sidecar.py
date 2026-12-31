@@ -159,6 +159,8 @@ class SentrySidecarCiScopeTest(CiScopeTestBase):
                 body = extract_workflow_job_body(workflow_text, job_name)
                 lines = {line.strip() for line in body.splitlines()}
                 self.assertIn(f"runs-on: {expected_runner}", lines)
+                self.assertIn("CARGO_PROFILE_DEV_STRIP: symbols", lines)
+                self.assertIn("CARGO_PROFILE_TEST_STRIP: symbols", lines)
                 self.assertIn(
                     "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.sentry_sidecar == 'true'",
                     lines,
