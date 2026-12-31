@@ -18,6 +18,7 @@ use clap::{Arg, ArgAction, Args, Command as ClapCommand, CommandFactory, FromArg
 
 pub(crate) mod args_helper;
 mod fast_path;
+mod fast_path_sign;
 mod scan;
 mod top_level_help;
 
@@ -721,6 +722,9 @@ pub(crate) fn run_binary() -> ExitCode {
                 false,
             );
         }
+        Some(FastPath::Sign { mode, args }) => {
+            return finish_exit(sign::sign_with_mode(&args, mode), "sign", mode, false);
+        }
         Some(FastPath::Verify { mode, args }) => {
             return finish_exit(verify::verify_with_mode(&args, mode), "verify", mode, true);
         }
@@ -752,6 +756,8 @@ pub(crate) fn run_binary() -> ExitCode {
 mod error_dispatch_tests;
 #[cfg(test)]
 mod fast_path_flag_tests;
+#[cfg(test)]
+mod fast_path_sign_tests;
 #[cfg(test)]
 mod fast_path_tests;
 #[cfg(test)]
