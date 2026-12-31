@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use pqvcs_cli_core::commit_graph::{AncestorFrontier, CommitGraphCache};
+use pqvcs_cli_engine::revset::{self, resolve_immutable_heads_with_cached};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, Tree, View};
@@ -12,7 +13,6 @@ use pqvcs_kernel::KernelError;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::prefs::{LogPlaceholder, LogTemplate, TemplateExpr, TemplateSegment, TemplateStyle};
-use crate::revset;
 use crate::term::{format_timestamp, strip_ansi, Style};
 
 use super::{hex_prefix, prefix, Listing, CHANGE_PREFIX, HEX_PREFIX};
@@ -115,7 +115,7 @@ impl<S: ObjectStore> Listing<'_, S> {
 
         if template.uses_placeholder(LogPlaceholder::Immutable) {
             let mut ctx = revset::NoAuthorContext;
-            let immutable_heads = revset::resolve_immutable_heads_with_cached(
+            let immutable_heads = resolve_immutable_heads_with_cached(
                 self.repo, self.store, self.idx, view, &mut ctx, changes,
             )?;
             let graph = CommitGraphCache::load(self.repo);
