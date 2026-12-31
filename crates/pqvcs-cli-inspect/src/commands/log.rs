@@ -20,6 +20,7 @@
 //! This command reads; it does not verify. A tampered Operation_Log can name
 //! a signer it was not signed by, and `ord verify` is what finds that.
 
+use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -472,16 +473,17 @@ enum MappingReaderState {
     Unavailable,
 }
 
+type YouLoader<'a> = Box<dyn FnOnce(&Repo) -> Option<KeyId> + 'a>;
+
 /// A repository opened for listing: the replayed Operation_Log, plus lazily
 /// loaded per-operation details (Delegation and outputs) fetched on demand.
 pub(crate) struct Listing<'a, S: ObjectStore = FsStore> {
     pub(crate) repo: &'a Repo,
     pub(crate) store: &'a S,
     pub(crate) idx: &'a OpIndex,
-    /// This computer's Device_Key, when it has one.
-    pub(crate) you: Option<KeyId>,
-    /// Merged user-global and repo-local signer labels and trust state.
-    trust: TrustStore,
+    you: OnceCell<Option<KeyId>>,
+    find_you: Cell<Option<YouLoader<'a>>>,
+    trust: OnceCell<TrustStore>,
     /// Lazy per-operation cryptographic verifier used when `--show-signature` is enabled.
     sig_verifier: OpSigVerifier,
     /// Lazily loaded per-position Delegation Entry_ID and outputs.
@@ -518,7 +520,7 @@ impl<'a> Listing<'a, FsStore> {
     pub(crate) fn open(
         repo: &'a Repo,
         idx: &'a OpIndex,
-        find_you: impl FnOnce(&Repo) -> Option<KeyId>,
+        find_you: impl FnOnce(&Repo) -> Option<KeyId> + 'a,
     ) -> Result<Self, CliError> {
         Self::open_with_store(repo, repo.store(), idx, find_you)
     }
@@ -528,7 +530,7 @@ impl<'a> Listing<'a, FsStore> {
     pub(crate) fn open_with_presentation(
         repo: &'a Repo,
         idx: &'a OpIndex,
-        find_you: impl FnOnce(&Repo) -> Option<KeyId>,
+        find_you: impl FnOnce(&Repo) -> Option<KeyId> + 'a,
         presentation: Presentation,
     ) -> Result<Self, CliError> {
         Self::open_with_store_and_presentation(repo, repo.store(), idx, find_you, presentation)
@@ -541,27 +543,27 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         repo: &'a Repo,
         store: &'a S,
         idx: &'a OpIndex,
-        find_you: impl FnOnce(&Repo) -> Option<KeyId>,
+        find_you: impl FnOnce(&Repo) -> Option<KeyId> + 'a,
     ) -> Result<Self, CliError> {
         Self::open_with_store_and_presentation(repo, store, idx, find_you, Presentation::plain())
     }
 
     /// Opens a listing backed by `store` with explicit terminal presentation
-    /// settings without eagerly reading Git objects.
+    /// settings without eagerly reading Git objects, trust stores, or keys.
     pub(crate) fn open_with_store_and_presentation(
         repo: &'a Repo,
         store: &'a S,
         idx: &'a OpIndex,
-        find_you: impl FnOnce(&Repo) -> Option<KeyId>,
+        find_you: impl FnOnce(&Repo) -> Option<KeyId> + 'a,
         presentation: Presentation,
     ) -> Result<Self, CliError> {
-        let trust = TrustStore::load_merged_or_warn(repo);
         Ok(Self {
             repo,
             store,
             idx,
-            you: find_you(repo),
-            trust,
+            you: OnceCell::new(),
+            find_you: Cell::new(Some(Box::new(find_you))),
+            trust: OnceCell::new(),
             sig_verifier: OpSigVerifier::default(),
             details: HashMap::new(),
             workloads: HashMap::new(),
@@ -608,11 +610,6 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
     /// The resolved terminal presentation settings for this listing.
     pub(crate) fn presentation(&self) -> Presentation {
         self.presentation
-    }
-
-    /// The merged `TrustStore` loaded for this listing.
-    pub(crate) fn trust(&self) -> &TrustStore {
-        &self.trust
     }
 
     /// Reference timestamp in milliseconds since Unix epoch for relative times.
@@ -961,7 +958,8 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         let trust_and_sig = self.sig_verifier.evaluate(
             self.repo,
             self.idx,
-            &self.trust,
+            self.trust
+                .get_or_init(|| TrustStore::load_merged_or_warn(self.repo)),
             self.idx.creator(id),
             show_signature,
         );
@@ -1076,8 +1074,8 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             };
         }
         let key = hex_prefix(op.signer.as_bytes(), HEX_PREFIX);
-        let is_you = self.you.as_ref() == Some(&op.signer);
-        if let Some(label) = self.trust.label(&op.signer) {
+        let is_you = self.you() == Some(&op.signer);
+        if let Some(label) = self.trust().label(&op.signer) {
             let escaped = escape(label.as_bytes());
             if is_you {
                 format!("you ({escaped}) {key}")

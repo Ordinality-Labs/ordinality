@@ -231,6 +231,22 @@ pub fn open_file<'a>(
     id: &ObjectId,
 ) -> Result<FileReader<'a>, KernelError> {
     let encoded = store.get(id)?;
+    open_file_from_encoded(store, id, encoded)
+}
+
+/// Opens a stored file for chunk-by-chunk streaming reads from an already-loaded
+/// canonical object buffer (`Blob` or `FileManifest`).
+///
+/// Validates a [`FileManifest`] upfront with
+/// [`check_manifest`](super::check_manifest) and declared length checks before
+/// any chunk is fetched. For a [`Blob`], no additional reads are issued to
+/// `store`; for a [`FileManifest`], chunks are fetched, hash-verified, and
+/// decoded on demand from `store`.
+pub fn open_file_from_encoded<'a>(
+    store: &'a dyn ObjectStore,
+    id: &ObjectId,
+    encoded: Vec<u8>,
+) -> Result<FileReader<'a>, KernelError> {
     let open_blob = |encoded: Vec<u8>| -> Result<FileReader<'a>, KernelError> {
         let (start, end) = content_bounds(&encoded, Blob::TAG)?;
         let total_length = u64::try_from(end.saturating_sub(start))

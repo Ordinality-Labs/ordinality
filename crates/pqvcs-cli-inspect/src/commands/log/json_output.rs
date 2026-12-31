@@ -186,7 +186,9 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                         let trust_and_sig = self.sig_verifier.evaluate(
                             self.repo,
                             self.idx,
-                            &self.trust,
+                            self.trust.get_or_init(|| {
+                                crate::trust::TrustStore::load_merged_or_warn(self.repo)
+                            }),
                             creator,
                             query.show_signature,
                         );

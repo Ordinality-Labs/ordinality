@@ -631,7 +631,7 @@ impl StreamPlanner<'_> {
             self.workspace_name,
             self.idx,
             self.view,
-            self.remotes,
+            &mut alias_source::RemoteBranchesSource::from_map(self.remotes),
             sym,
             &mut aliases,
             &mut seen,
