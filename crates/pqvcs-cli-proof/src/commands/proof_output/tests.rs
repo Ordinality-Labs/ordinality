@@ -234,10 +234,51 @@ fn verify_accepted_reflects_witness_quorum_state() {
 fn acw_required_refusal_prints_runnable_warrant_command_in_human_mode() {
     use clap::Parser;
 
-    #[derive(Debug, Parser)]
+    #[derive(Debug)]
     struct WarrantHarness {
-        #[command(flatten)]
         args: super::super::proof_create::ProofWarrantArgs,
+    }
+
+    impl clap::CommandFactory for WarrantHarness {
+        fn command() -> clap::Command {
+            <Self as clap::Args>::augment_args(clap::Command::new("warrant"))
+        }
+
+        fn command_for_update() -> clap::Command {
+            Self::command()
+        }
+    }
+
+    impl clap::Parser for WarrantHarness {}
+
+    impl clap::Args for WarrantHarness {
+        fn augment_args(cmd: clap::Command) -> clap::Command {
+            <super::super::proof_create::ProofWarrantArgs as clap::Args>::augment_args(cmd)
+        }
+
+        fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+            Self::augment_args(cmd)
+        }
+    }
+
+    impl clap::FromArgMatches for WarrantHarness {
+        fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+            Self::from_arg_matches_mut(&mut matches.clone())
+        }
+
+        fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+            Ok(Self {
+                args: <super::super::proof_create::ProofWarrantArgs as clap::FromArgMatches>::from_arg_matches_mut(matches)?,
+            })
+        }
+
+        fn update_from_arg_matches(
+            &mut self,
+            matches: &clap::ArgMatches,
+        ) -> Result<(), clap::Error> {
+            *self = Self::from_arg_matches(matches)?;
+            Ok(())
+        }
     }
 
     let refusal = PccRefusal::new(RefusalCode::AcwRequired, "warrant");

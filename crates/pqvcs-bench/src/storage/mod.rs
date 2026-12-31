@@ -8,6 +8,7 @@ pub(crate) mod read;
 
 use std::path::Path;
 
+use clap::builder::PossibleValue;
 use clap::ValueEnum;
 
 use crate::runner::BenchError;
@@ -19,15 +20,28 @@ pub(crate) use self::packfile::PackfileBenchReport;
 pub(crate) use self::read::ReadBenchReport;
 
 /// Workload scale preset for the storage benchmark suites (`--storage-scale`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum StorageScale {
     /// Production-scale storage benchmark workloads (default).
     #[default]
-    #[value(name = "standard")]
     Standard,
     /// Reduced-scale storage benchmark workloads for fast integration checks.
-    #[value(name = "small")]
     Small,
+}
+
+impl ValueEnum for StorageScale {
+    fn value_variants<'a>() -> &'a [Self] {
+        &[Self::Standard, Self::Small]
+    }
+
+    fn to_possible_value(&self) -> Option<PossibleValue> {
+        Some(match self {
+            Self::Standard => PossibleValue::new("standard")
+                .help("Production-scale storage benchmark workloads (default)"),
+            Self::Small => PossibleValue::new("small")
+                .help("Reduced-scale storage benchmark workloads for fast integration checks"),
+        })
+    }
 }
 
 /// Aggregated results from whichever storage suites were enabled for a run.

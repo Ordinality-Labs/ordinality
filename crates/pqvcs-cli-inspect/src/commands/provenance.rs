@@ -11,7 +11,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 
-use clap::{Args, ValueEnum};
 use pqvcs_kernel::crypto::KeyId;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -42,7 +41,7 @@ pub const ADVISORY_NOTE: &str =
     "Git author fields and Git trailers are advisory claims until verified offline by 'ord verify' or 'ord proof verify'.";
 
 /// Output format for `ord provenance`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ProvenanceFormat {
     /// Human-readable plain text summary.
     #[default]
@@ -59,27 +58,17 @@ pub enum ProvenanceFormat {
 /// verified offline against the repository's operation log and signer keys.
 /// Note: Git author fields and Git trailers are advisory claims until verified
 /// offline by `ord verify` or `ord proof verify`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct ProvenanceArgs {
     /// Revision or revset expression to summarize (for example `main..@`).
-    #[arg(value_name = "REVSET")]
     pub revset: String,
     /// Output format (`text`, `markdown`, or `json`).
-    #[arg(
-        long,
-        value_enum,
-        default_value_t = ProvenanceFormat::Text,
-        conflicts_with = "json"
-    )]
     pub format: ProvenanceFormat,
     /// Fail with exit code 1 if any human signer or agent delegator in the revset is untrusted or revoked.
-    #[arg(long)]
     pub require_trusted: bool,
     /// Fail with exit code 1 if any human signer or agent delegator in the revset is revoked.
-    #[arg(long)]
     pub fail_on_revoked: bool,
     /// Evaluate only the repository-local trust store without loading the user-global key store.
-    #[arg(long)]
     pub local_trust_only: bool,
 }
 
@@ -922,3 +911,5 @@ mod tests {
         assert!(!md.contains('\x1b'));
     }
 }
+
+mod cli_args;

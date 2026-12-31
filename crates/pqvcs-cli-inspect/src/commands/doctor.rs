@@ -15,7 +15,6 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::PathBuf;
 
-use clap::Args;
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::error::KernelError;
 use pqvcs_kernel::record::op_type;
@@ -39,19 +38,15 @@ use pqvcs_cli_runtime::term::ProgressReporter;
 pub(crate) const DOCTOR_PAYLOAD_SCHEMA: &str = "ordinality.doctor.v1";
 
 /// Arguments of `ord doctor`.
-#[derive(Debug, Default, Args)]
+#[derive(Debug, Default)]
 pub struct DoctorArgs {
     /// Exit with status 1 if any check error or orphan item is found.
-    #[arg(long)]
     strict: bool,
     /// Automatically repair safe, deterministic lock and workspace metadata issues.
-    #[arg(long)]
     fix: bool,
     /// Preview planned `ord doctor --fix` actions without modifying `.ord/` or `.git/`.
-    #[arg(short = 'n', long, requires = "fix")]
     dry_run: bool,
     /// Apply `ord doctor --fix` without asking for interactive confirmation.
-    #[arg(long, requires = "fix")]
     yes: bool,
 }
 
@@ -803,3 +798,5 @@ mod tests {
         assert!(plain.contains("next: delete '\\x1b[31m.git/index.lock'"));
     }
 }
+
+mod cli_args;

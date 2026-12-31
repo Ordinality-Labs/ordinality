@@ -1,5 +1,4 @@
 //! `ord save [-m M] [--include P...] [--allow-empty]` (Requirements 11.1 to 11.3).
-use clap::Args;
 use pqvcs_cli_engine::commands::message::{self, MessageArgs};
 use pqvcs_cli_wc::wc::overlay::{DetachedOverlay, ScanOverlayStore};
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -59,43 +58,28 @@ const CHANGE_PREFIX_CHARS: usize = 8;
 pub(crate) const SAVE_JSON_SCHEMA: &str = "pqvcs/save/v1";
 
 /// Arguments of `ord save`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct SaveArgs {
     /// Message input (`-m`/`--message`, `-F`/`--file`) and trailers (`--trailer`, `-s`/`--signoff`).
-    #[command(flatten)]
     pub message: MessageArgs,
     /// Add these files whatever their size.
-    #[arg(long, num_args = 1..)]
     pub include: Vec<PathBuf>,
     /// Save even when nothing changed.
-    #[arg(long)]
     pub allow_empty: bool,
     /// Skip pre-save hooks (allowed for human device signers only; refused in `ord agent` runs).
-    #[arg(long)]
     pub no_verify: bool,
     /// Amend the previous saved change (`@-`) instead of creating a new one.
-    #[arg(long)]
     pub amend: bool,
     /// When amending, skip replaying descendant revisions onto the amended change.
-    #[arg(long, requires = "amend")]
     pub no_rebase: bool,
     /// Show the unified diff in the interactive save editor buffer
     /// (populated from the global `-v`/`--verbose` flag on the CLI or set directly in tests).
-    #[arg(skip)]
     pub verbose: bool,
     /// Interactively select hunks to save (alias: `-i`/`--interactive`).
-    #[arg(
-        short = 'p',
-        long = "patch",
-        short_alias = 'i',
-        visible_alias = "interactive"
-    )]
     pub patch: bool,
     /// Preview the save without writing to `.ord/`, running hooks, or opening an editor.
-    #[arg(long, conflicts_with = "patch")]
     pub dry_run: bool,
     /// Save only changes under these paths (default: all working-copy changes).
-    #[arg(value_name = "PATH")]
     pub paths: Vec<PathBuf>,
 }
 
@@ -986,3 +970,5 @@ pub use pqvcs_cli_engine::commands::save_helpers::{
 
 #[cfg(test)]
 mod tests;
+
+mod cli_args;

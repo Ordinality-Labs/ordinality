@@ -3,8 +3,6 @@
 
 use std::path::{Path, PathBuf};
 
-use clap::Args;
-
 use pqvcs_kernel::crypto::keys::SigAlgorithm;
 use pqvcs_kernel::crypto::{verify_signature, Signature};
 use pqvcs_kernel::encoding::Canonical;
@@ -26,92 +24,29 @@ const TRANSPORT_PROFILE_SCHEMA: &str = "pqvcs/hosted-transport-profile/v1";
 
 /// Optional inline enrollment input for `ord hosted preview`, mutually exclusive
 /// with `--from-bundle`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub(crate) struct OptionalPreviewEnrollmentArgs {
     /// Hexadecimal 16-byte hosted team identifier.
-    #[arg(
-        long,
-        value_parser = parse_hex16,
-        conflicts_with = "from_bundle",
-        required_unless_present = "from_bundle"
-    )]
     pub team: Option<[u8; 16]>,
     /// Hexadecimal 16-byte authority journal identifier.
-    #[arg(
-        long,
-        value_parser = parse_hex16,
-        conflicts_with = "from_bundle",
-        required_unless_present = "from_bundle"
-    )]
     pub authority_journal: Option<[u8; 16]>,
     /// Hexadecimal 16-byte target log or ref identifier.
-    #[arg(
-        long,
-        value_parser = parse_hex16,
-        conflicts_with = "from_bundle",
-        required_unless_present = "from_bundle"
-    )]
     pub target_log: Option<[u8; 16]>,
     /// Exact branch or target-log name bytes pinned for policy activation.
-    #[arg(
-        long,
-        conflicts_with = "from_bundle",
-        required_unless_present = "from_bundle"
-    )]
     pub target: Option<String>,
     /// Hexadecimal 48-byte trusted policy publisher key identifier.
-    #[arg(
-        long,
-        value_parser = parse_hex48,
-        conflicts_with = "from_bundle",
-        required_unless_present = "from_bundle"
-    )]
     pub trusted_policy_publisher: Option<[u8; 48]>,
     /// Hexadecimal 48-byte policy-pinned witness roster digest.
-    #[arg(
-        long,
-        value_parser = parse_hex48,
-        conflicts_with = "from_bundle",
-        required_unless_present = "from_bundle"
-    )]
     pub witness_roster_digest: Option<[u8; 48]>,
     /// Independent grant to request; repeat for each grant.
-    #[arg(
-        long = "grant",
-        value_parser = parse_grant,
-        conflicts_with = "from_bundle",
-        required_unless_present = "from_bundle"
-    )]
     pub grants: Vec<HostedGrant>,
     /// Transfer class to opt in; repeat for each independent choice.
-    #[arg(
-        long = "transfer",
-        value_parser = parse_transfer,
-        conflicts_with = "from_bundle",
-        required_unless_present = "from_bundle"
-    )]
     pub transfers: Vec<TransferKind>,
     /// Evidence class approved for transfer; repeat for each class.
-    #[arg(
-        long = "evidence",
-        value_parser = parse_evidence,
-        conflicts_with = "from_bundle",
-        required_unless_present = "from_bundle"
-    )]
     pub evidence: Vec<EvidenceClass>,
     /// Evidence retention term in logical milliseconds.
-    #[arg(
-        long,
-        conflicts_with = "from_bundle",
-        required_unless_present = "from_bundle"
-    )]
     pub retention_ms: Option<u64>,
     /// Post-cancellation export window in logical milliseconds.
-    #[arg(
-        long,
-        conflicts_with = "from_bundle",
-        required_unless_present = "from_bundle"
-    )]
     pub cancellation_export_ms: Option<u64>,
 }
 
@@ -136,92 +71,29 @@ impl OptionalPreviewEnrollmentArgs {
 
 /// Optional inline enrollment input for `ord hosted enroll`, mutually exclusive
 /// with `--from-preview` and `--from-bundle`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub(crate) struct OptionalEnrollmentArgs {
     /// Hexadecimal 16-byte hosted team identifier.
-    #[arg(
-        long,
-        value_parser = parse_hex16,
-        conflicts_with_all = ["from_preview", "from_bundle"],
-        required_unless_present_any = ["from_preview", "from_bundle"]
-    )]
     pub team: Option<[u8; 16]>,
     /// Hexadecimal 16-byte authority journal identifier.
-    #[arg(
-        long,
-        value_parser = parse_hex16,
-        conflicts_with_all = ["from_preview", "from_bundle"],
-        required_unless_present_any = ["from_preview", "from_bundle"]
-    )]
     pub authority_journal: Option<[u8; 16]>,
     /// Hexadecimal 16-byte target log or ref identifier.
-    #[arg(
-        long,
-        value_parser = parse_hex16,
-        conflicts_with_all = ["from_preview", "from_bundle"],
-        required_unless_present_any = ["from_preview", "from_bundle"]
-    )]
     pub target_log: Option<[u8; 16]>,
     /// Exact branch or target-log name bytes pinned for policy activation.
-    #[arg(
-        long,
-        conflicts_with_all = ["from_preview", "from_bundle"],
-        required_unless_present_any = ["from_preview", "from_bundle"]
-    )]
     pub target: Option<String>,
     /// Hexadecimal 48-byte trusted policy publisher key identifier.
-    #[arg(
-        long,
-        value_parser = parse_hex48,
-        conflicts_with_all = ["from_preview", "from_bundle"],
-        required_unless_present_any = ["from_preview", "from_bundle"]
-    )]
     pub trusted_policy_publisher: Option<[u8; 48]>,
     /// Hexadecimal 48-byte policy-pinned witness roster digest.
-    #[arg(
-        long,
-        value_parser = parse_hex48,
-        conflicts_with_all = ["from_preview", "from_bundle"],
-        required_unless_present_any = ["from_preview", "from_bundle"]
-    )]
     pub witness_roster_digest: Option<[u8; 48]>,
     /// Independent grant to request; repeat for each grant.
-    #[arg(
-        long = "grant",
-        value_parser = parse_grant,
-        conflicts_with_all = ["from_preview", "from_bundle"],
-        required_unless_present_any = ["from_preview", "from_bundle"]
-    )]
     pub grants: Vec<HostedGrant>,
     /// Transfer class to opt in; repeat for each independent choice.
-    #[arg(
-        long = "transfer",
-        value_parser = parse_transfer,
-        conflicts_with_all = ["from_preview", "from_bundle"],
-        required_unless_present_any = ["from_preview", "from_bundle"]
-    )]
     pub transfers: Vec<TransferKind>,
     /// Evidence class approved for transfer; repeat for each class.
-    #[arg(
-        long = "evidence",
-        value_parser = parse_evidence,
-        conflicts_with_all = ["from_preview", "from_bundle"],
-        required_unless_present_any = ["from_preview", "from_bundle"]
-    )]
     pub evidence: Vec<EvidenceClass>,
     /// Evidence retention term in logical milliseconds.
-    #[arg(
-        long,
-        conflicts_with_all = ["from_preview", "from_bundle"],
-        required_unless_present_any = ["from_preview", "from_bundle"]
-    )]
     pub retention_ms: Option<u64>,
     /// Post-cancellation export window in logical milliseconds.
-    #[arg(
-        long,
-        conflicts_with_all = ["from_preview", "from_bundle"],
-        required_unless_present_any = ["from_preview", "from_bundle"]
-    )]
     pub cancellation_export_ms: Option<u64>,
 }
 
@@ -365,4 +237,296 @@ pub(crate) fn write_transport_profile(
         out.push('\n');
     }
     write_atomic(&repo.dir().join(TRANSPORT_PROFILE_FILE), out.as_bytes())
+}
+
+impl clap::Args for OptionalPreviewEnrollmentArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            clap::Arg::new("team")
+                .value_parser(clap::builder::ValueParser::new(parse_hex16))
+                .long("team")
+                .value_name("TEAM")
+                .conflicts_with("from_bundle")
+                .required_unless_present("from_bundle")
+                .help("Hexadecimal 16-byte hosted team identifier"),
+        );
+        cmd = cmd.arg(
+            clap::Arg::new("authority_journal")
+                .value_parser(clap::builder::ValueParser::new(parse_hex16))
+                .long("authority-journal")
+                .value_name("AUTHORITY_JOURNAL")
+                .conflicts_with("from_bundle")
+                .required_unless_present("from_bundle")
+                .help("Hexadecimal 16-byte authority journal identifier"),
+        );
+        cmd = cmd.arg(
+            clap::Arg::new("target_log")
+                .value_parser(clap::builder::ValueParser::new(parse_hex16))
+                .long("target-log")
+                .value_name("TARGET_LOG")
+                .conflicts_with("from_bundle")
+                .required_unless_present("from_bundle")
+                .help("Hexadecimal 16-byte target log or ref identifier"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("target")
+                .long("target")
+                .value_name("TARGET")
+                .conflicts_with("from_bundle")
+                .required_unless_present("from_bundle")
+                .help("Exact branch or target-log name bytes pinned for policy activation"),
+        );
+        cmd = cmd.arg(
+            clap::Arg::new("trusted_policy_publisher")
+                .value_parser(clap::builder::ValueParser::new(parse_hex48))
+                .long("trusted-policy-publisher")
+                .value_name("TRUSTED_POLICY_PUBLISHER")
+                .conflicts_with("from_bundle")
+                .required_unless_present("from_bundle")
+                .help("Hexadecimal 48-byte trusted policy publisher key identifier"),
+        );
+        cmd = cmd.arg(
+            clap::Arg::new("witness_roster_digest")
+                .value_parser(clap::builder::ValueParser::new(parse_hex48))
+                .long("witness-roster-digest")
+                .value_name("WITNESS_ROSTER_DIGEST")
+                .conflicts_with("from_bundle")
+                .required_unless_present("from_bundle")
+                .help("Hexadecimal 48-byte policy-pinned witness roster digest"),
+        );
+        cmd = cmd.arg(
+            clap::Arg::new("grants")
+                .action(clap::ArgAction::Append)
+                .value_parser(clap::builder::ValueParser::new(parse_grant))
+                .long("grant")
+                .value_name("GRANTS")
+                .conflicts_with("from_bundle")
+                .required_unless_present("from_bundle")
+                .help("Independent grant to request; repeat for each grant"),
+        );
+        cmd = cmd.arg(
+            clap::Arg::new("transfers")
+                .action(clap::ArgAction::Append)
+                .value_parser(clap::builder::ValueParser::new(parse_transfer))
+                .long("transfer")
+                .value_name("TRANSFERS")
+                .conflicts_with("from_bundle")
+                .required_unless_present("from_bundle")
+                .help("Transfer class to opt in; repeat for each independent choice"),
+        );
+        cmd = cmd.arg(
+            clap::Arg::new("evidence")
+                .action(clap::ArgAction::Append)
+                .value_parser(clap::builder::ValueParser::new(parse_evidence))
+                .long("evidence")
+                .value_name("EVIDENCE")
+                .conflicts_with("from_bundle")
+                .required_unless_present("from_bundle")
+                .help("Evidence class approved for transfer; repeat for each class"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::u64_arg("retention_ms")
+                .long("retention-ms")
+                .value_name("RETENTION_MS")
+                .conflicts_with("from_bundle")
+                .required_unless_present("from_bundle")
+                .help("Evidence retention term in logical milliseconds"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::u64_arg("cancellation_export_ms")
+                .long("cancellation-export-ms")
+                .value_name("CANCELLATION_EXPORT_MS")
+                .conflicts_with("from_bundle")
+                .required_unless_present("from_bundle")
+                .help("Post-cancellation export window in logical milliseconds"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for OptionalPreviewEnrollmentArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            team: pqvcs_cli_runtime::cli_args::take_opt(matches, "team")?,
+            authority_journal: pqvcs_cli_runtime::cli_args::take_opt(matches, "authority_journal")?,
+            target_log: pqvcs_cli_runtime::cli_args::take_opt(matches, "target_log")?,
+            target: pqvcs_cli_runtime::cli_args::take_opt(matches, "target")?,
+            trusted_policy_publisher: pqvcs_cli_runtime::cli_args::take_opt(
+                matches,
+                "trusted_policy_publisher",
+            )?,
+            witness_roster_digest: pqvcs_cli_runtime::cli_args::take_opt(
+                matches,
+                "witness_roster_digest",
+            )?,
+            grants: pqvcs_cli_runtime::cli_args::take_vec(matches, "grants")?,
+            transfers: pqvcs_cli_runtime::cli_args::take_vec(matches, "transfers")?,
+            evidence: pqvcs_cli_runtime::cli_args::take_vec(matches, "evidence")?,
+            retention_ms: pqvcs_cli_runtime::cli_args::take_opt(matches, "retention_ms")?,
+            cancellation_export_ms: pqvcs_cli_runtime::cli_args::take_opt(
+                matches,
+                "cancellation_export_ms",
+            )?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Args for OptionalEnrollmentArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            clap::Arg::new("team")
+                .value_parser(clap::builder::ValueParser::new(parse_hex16))
+                .long("team")
+                .value_name("TEAM")
+                .conflicts_with_all(["from_preview", "from_bundle"])
+                .required_unless_present_any(["from_preview", "from_bundle"])
+                .help("Hexadecimal 16-byte hosted team identifier"),
+        );
+        cmd = cmd.arg(
+            clap::Arg::new("authority_journal")
+                .value_parser(clap::builder::ValueParser::new(parse_hex16))
+                .long("authority-journal")
+                .value_name("AUTHORITY_JOURNAL")
+                .conflicts_with_all(["from_preview", "from_bundle"])
+                .required_unless_present_any(["from_preview", "from_bundle"])
+                .help("Hexadecimal 16-byte authority journal identifier"),
+        );
+        cmd = cmd.arg(
+            clap::Arg::new("target_log")
+                .value_parser(clap::builder::ValueParser::new(parse_hex16))
+                .long("target-log")
+                .value_name("TARGET_LOG")
+                .conflicts_with_all(["from_preview", "from_bundle"])
+                .required_unless_present_any(["from_preview", "from_bundle"])
+                .help("Hexadecimal 16-byte target log or ref identifier"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("target")
+                .long("target")
+                .value_name("TARGET")
+                .conflicts_with_all(["from_preview", "from_bundle"])
+                .required_unless_present_any(["from_preview", "from_bundle"])
+                .help("Exact branch or target-log name bytes pinned for policy activation"),
+        );
+        cmd = cmd.arg(
+            clap::Arg::new("trusted_policy_publisher")
+                .value_parser(clap::builder::ValueParser::new(parse_hex48))
+                .long("trusted-policy-publisher")
+                .value_name("TRUSTED_POLICY_PUBLISHER")
+                .conflicts_with_all(["from_preview", "from_bundle"])
+                .required_unless_present_any(["from_preview", "from_bundle"])
+                .help("Hexadecimal 48-byte trusted policy publisher key identifier"),
+        );
+        cmd = cmd.arg(
+            clap::Arg::new("witness_roster_digest")
+                .value_parser(clap::builder::ValueParser::new(parse_hex48))
+                .long("witness-roster-digest")
+                .value_name("WITNESS_ROSTER_DIGEST")
+                .conflicts_with_all(["from_preview", "from_bundle"])
+                .required_unless_present_any(["from_preview", "from_bundle"])
+                .help("Hexadecimal 48-byte policy-pinned witness roster digest"),
+        );
+        cmd = cmd.arg(
+            clap::Arg::new("grants")
+                .action(clap::ArgAction::Append)
+                .value_parser(clap::builder::ValueParser::new(parse_grant))
+                .long("grant")
+                .value_name("GRANTS")
+                .conflicts_with_all(["from_preview", "from_bundle"])
+                .required_unless_present_any(["from_preview", "from_bundle"])
+                .help("Independent grant to request; repeat for each grant"),
+        );
+        cmd = cmd.arg(
+            clap::Arg::new("transfers")
+                .action(clap::ArgAction::Append)
+                .value_parser(clap::builder::ValueParser::new(parse_transfer))
+                .long("transfer")
+                .value_name("TRANSFERS")
+                .conflicts_with_all(["from_preview", "from_bundle"])
+                .required_unless_present_any(["from_preview", "from_bundle"])
+                .help("Transfer class to opt in; repeat for each independent choice"),
+        );
+        cmd = cmd.arg(
+            clap::Arg::new("evidence")
+                .action(clap::ArgAction::Append)
+                .value_parser(clap::builder::ValueParser::new(parse_evidence))
+                .long("evidence")
+                .value_name("EVIDENCE")
+                .conflicts_with_all(["from_preview", "from_bundle"])
+                .required_unless_present_any(["from_preview", "from_bundle"])
+                .help("Evidence class approved for transfer; repeat for each class"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::u64_arg("retention_ms")
+                .long("retention-ms")
+                .value_name("RETENTION_MS")
+                .conflicts_with_all(["from_preview", "from_bundle"])
+                .required_unless_present_any(["from_preview", "from_bundle"])
+                .help("Evidence retention term in logical milliseconds"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::u64_arg("cancellation_export_ms")
+                .long("cancellation-export-ms")
+                .value_name("CANCELLATION_EXPORT_MS")
+                .conflicts_with_all(["from_preview", "from_bundle"])
+                .required_unless_present_any(["from_preview", "from_bundle"])
+                .help("Post-cancellation export window in logical milliseconds"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for OptionalEnrollmentArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            team: pqvcs_cli_runtime::cli_args::take_opt(matches, "team")?,
+            authority_journal: pqvcs_cli_runtime::cli_args::take_opt(matches, "authority_journal")?,
+            target_log: pqvcs_cli_runtime::cli_args::take_opt(matches, "target_log")?,
+            target: pqvcs_cli_runtime::cli_args::take_opt(matches, "target")?,
+            trusted_policy_publisher: pqvcs_cli_runtime::cli_args::take_opt(
+                matches,
+                "trusted_policy_publisher",
+            )?,
+            witness_roster_digest: pqvcs_cli_runtime::cli_args::take_opt(
+                matches,
+                "witness_roster_digest",
+            )?,
+            grants: pqvcs_cli_runtime::cli_args::take_vec(matches, "grants")?,
+            transfers: pqvcs_cli_runtime::cli_args::take_vec(matches, "transfers")?,
+            evidence: pqvcs_cli_runtime::cli_args::take_vec(matches, "evidence")?,
+            retention_ms: pqvcs_cli_runtime::cli_args::take_opt(matches, "retention_ms")?,
+            cancellation_export_ms: pqvcs_cli_runtime::cli_args::take_opt(
+                matches,
+                "cancellation_export_ms",
+            )?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }

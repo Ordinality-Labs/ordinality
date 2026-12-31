@@ -14,7 +14,6 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use clap::Args;
 use pqvcs_cli_wc::wc::overlay::ScanOverlayStore;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -51,46 +50,33 @@ use self::scope::{apply_scope_to_patches, validate_scope, ApplyScope};
 const CHANGE_PREFIX_CHARS: usize = 8;
 
 /// Arguments of `ord apply`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct ApplyArgs {
     /// Strip <N> leading path components from patch file paths (default: 1).
-    #[arg(short = 'p', long = "strip", default_value_t = 1, value_name = "N")]
     pub strip: usize,
     /// Only apply changes to files matching <GLOB> (repeatable; `--exclude` takes precedence).
-    #[arg(long = "include", value_name = "GLOB")]
     pub include: Vec<String>,
     /// Skip changes to files matching <GLOB> (repeatable; takes precedence over `--include`).
-    #[arg(long = "exclude", value_name = "GLOB")]
     pub exclude: Vec<String>,
     /// Prepend <ROOT> subdirectory prefix to all patch paths before filtering and applying.
-    #[arg(long = "directory", value_name = "ROOT")]
     pub directory: Option<String>,
     /// Apply the patch in reverse (invert additions and deletions).
-    #[arg(long)]
     pub reverse: bool,
     /// Check whether the patch applies cleanly without modifying the repository or working copy.
-    #[arg(long)]
     pub check: bool,
     /// Preview planned file changes without modifying the repository or working copy.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Fall back to 3-way merge when hunks do not match exactly, recording unresolved hunks as conflicts.
-    #[arg(long = "3way")]
     pub three_way: bool,
     /// Describe and save the applied change in a single signed save operation.
-    #[arg(long)]
     pub save: bool,
     /// Description for the saved change (requires `--save`).
-    #[arg(short = 'm', long = "message", value_name = "TEXT", requires = "save")]
     pub message: Option<String>,
     /// Skip pre-save hooks when `--save` is used (allowed for human device signers only; refused in `ord agent` runs).
-    #[arg(long, requires = "save")]
     pub no_verify: bool,
     /// Allow apply during an active Git operation (overrides the Git-operation guard).
-    #[arg(short = 'f', long)]
     pub force: bool,
     /// Patch file(s) to apply (`-` or omitted reads standard input).
-    #[arg(value_name = "PATCH")]
     pub patches: Vec<PathBuf>,
 }
 
@@ -610,4 +596,91 @@ fn compute_apply_pre_save_changes(
         &empty_tree,
         need_staged,
     )
+}
+
+impl clap::Args for ApplyArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::usize_arg("strip")
+                .short('p')
+                .long("strip")
+                .value_name("N")
+                .default_value("1")
+                .help("Strip <N> leading path components from patch file paths (default: 1)"),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::strings("include").long("include").value_name("GLOB").help("Only apply changes to files matching <GLOB> (repeatable; `--exclude` takes precedence)"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::strings("exclude").long("exclude").value_name("GLOB").help("Skip changes to files matching <GLOB> (repeatable; takes precedence over `--include`)"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::string("directory").long("directory").value_name("ROOT").help("Prepend <ROOT> subdirectory prefix to all patch paths before filtering and applying"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("reverse")
+                .long("reverse")
+                .help("Apply the patch in reverse (invert additions and deletions)"),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("check").long("check").help("Check whether the patch applies cleanly without modifying the repository or working copy"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("dry_run")
+                .short('n')
+                .long("dry-run")
+                .help(
+                    "Preview planned file changes without modifying the repository or working copy",
+                ),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("three_way").long("3way").help("Fall back to 3-way merge when hunks do not match exactly, recording unresolved hunks as conflicts"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("save")
+                .long("save")
+                .help("Describe and save the applied change in a single signed save operation"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("message")
+                .short('m')
+                .long("message")
+                .value_name("TEXT")
+                .requires("save")
+                .help("Description for the saved change (requires `--save`)"),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("no_verify").long("no-verify").requires("save").help("Skip pre-save hooks when `--save` is used (allowed for human device signers only; refused in `ord agent` runs)"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("force").short('f').long("force").help("Allow apply during an active Git operation (overrides the Git-operation guard)"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::paths("patches")
+                .num_args(0..)
+                .value_name("PATCH")
+                .help("Patch file(s) to apply (`-` or omitted reads standard input)"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for ApplyArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            strip: pqvcs_cli_runtime::cli_args::take_req(matches, "strip")?,
+            include: pqvcs_cli_runtime::cli_args::take_vec(matches, "include")?,
+            exclude: pqvcs_cli_runtime::cli_args::take_vec(matches, "exclude")?,
+            directory: pqvcs_cli_runtime::cli_args::take_opt(matches, "directory")?,
+            reverse: pqvcs_cli_runtime::cli_args::take_flag(matches, "reverse"),
+            check: pqvcs_cli_runtime::cli_args::take_flag(matches, "check"),
+            dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
+            three_way: pqvcs_cli_runtime::cli_args::take_flag(matches, "three_way"),
+            save: pqvcs_cli_runtime::cli_args::take_flag(matches, "save"),
+            message: pqvcs_cli_runtime::cli_args::take_opt(matches, "message")?,
+            no_verify: pqvcs_cli_runtime::cli_args::take_flag(matches, "no_verify"),
+            force: pqvcs_cli_runtime::cli_args::take_flag(matches, "force"),
+            patches: pqvcs_cli_runtime::cli_args::take_vec(matches, "patches")?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }

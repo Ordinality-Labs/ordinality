@@ -17,7 +17,6 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use clap::Args;
 use pqvcs_kernel::crypto::Profile;
 use pqvcs_kernel::store::ObjectStore;
 
@@ -38,13 +37,11 @@ use crate::trust::TrustStore;
 pub(crate) const WHO_JSON_SCHEMA: &str = "pqvcs/who/v1";
 
 /// Arguments of `ord who`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct WhoArgs {
     /// Start searching from this revision instead of `@` (requires `<PATH>`).
-    #[arg(short = 'r', long = "revision", value_name = "REV", requires = "path")]
     pub revision: Option<String>,
     /// Show at most this many matching revisions (requires `<PATH>`).
-    #[arg(short = 'n', requires = "path")]
     pub count: Option<u64>,
     /// Show who changed this path, instead of this computer's key.
     pub path: Option<PathBuf>,
@@ -424,4 +421,54 @@ pub(crate) fn path_report_with_listing<S: ObjectStore>(
         let _ = writeln!(out, "no revision changed {shown}");
     }
     Ok(out)
+}
+
+impl clap::Args for WhoArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("revision")
+                .short('r')
+                .long("revision")
+                .value_name("REV")
+                .requires("path")
+                .help("Start searching from this revision instead of `@` (requires `<PATH>`)"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::u64_arg("count")
+                .short('n')
+                .value_name("COUNT")
+                .requires("path")
+                .help("Show at most this many matching revisions (requires `<PATH>`)"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::path("path")
+                .value_name("PATH")
+                .help("Show who changed this path, instead of this computer's key"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for WhoArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            revision: pqvcs_cli_runtime::cli_args::take_opt(matches, "revision")?,
+            count: pqvcs_cli_runtime::cli_args::take_opt(matches, "count")?,
+            path: pqvcs_cli_runtime::cli_args::take_opt(matches, "path")?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }

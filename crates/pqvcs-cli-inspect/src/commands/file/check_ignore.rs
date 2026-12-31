@@ -5,7 +5,6 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use clap::Args;
 use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::helpers::load_view;
@@ -25,10 +24,9 @@ use crate::json;
 ///
 /// Uses global `-v` / `--verbose` for rule provenance details and global
 /// `--json` for structured output.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct FileCheckIgnoreArgs {
     /// Repository paths to check against active ignore rules.
-    #[arg(required = true, value_name = "PATH")]
     pub paths: Vec<PathBuf>,
 }
 
@@ -158,4 +156,39 @@ fn is_dir_on_disk(root: &Path, rel: &[u8]) -> bool {
         return false;
     };
     fs::symlink_metadata(root.join(rel_str)).is_ok_and(|m| m.is_dir())
+}
+
+impl clap::Args for FileCheckIgnoreArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::paths("paths")
+                .required(true)
+                .num_args(1..)
+                .value_name("PATH")
+                .help("Repository paths to check against active ignore rules"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for FileCheckIgnoreArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            paths: pqvcs_cli_runtime::cli_args::take_vec(matches, "paths")?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }

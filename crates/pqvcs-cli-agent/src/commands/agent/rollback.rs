@@ -5,7 +5,6 @@
 
 use std::fmt::Write as _;
 
-use clap::Args;
 use pqvcs_cli_engine::commands::bisect::refuse_bisect_in_progress;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::record::op_type;
@@ -32,26 +31,17 @@ use crate::wc::checkout::{self, CheckoutTx};
 use crate::wc::scan::{record_scan_returning_state, scan_revision_with_store_and_context};
 
 /// Arguments of `ord agent rollback`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct AgentRollbackArgs {
     /// Named checkpoint to restore.
-    #[arg(
-        value_name = "NAME",
-        required_unless_present = "to_start",
-        conflicts_with = "to_start"
-    )]
     pub name: Option<String>,
     /// Restore the working copy to the target run's `run start` state.
-    #[arg(long = "to-start", conflicts_with = "name")]
     pub to_start: bool,
     /// The agent run whose checkpoint to restore (a Run_ID hex prefix; defaults to the active run).
-    #[arg(long = "run", value_name = "PREFIX")]
     pub run: Option<String>,
     /// Show what rollback would change without modifying the repository or working copy.
-    #[arg(short = 'n', long = "dry-run")]
     pub dry_run: bool,
     /// Allow rollback during an active Git operation (overrides the Git-operation guard).
-    #[arg(short = 'f', long)]
     pub force: bool,
 }
 
@@ -360,4 +350,52 @@ fn resolve_rollback_target(
         to_start: false,
         target_op: target_op.clone(),
     })
+}
+
+impl clap::Args for AgentRollbackArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("name")
+                .value_name("NAME")
+                .conflicts_with("to_start")
+                .required_unless_present("to_start")
+                .help("Named checkpoint to restore"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("to_start")
+                .long("to-start")
+                .conflicts_with("name")
+                .help("Restore the working copy to the target run's `run start` state"),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::string("run").long("run").value_name("PREFIX").help("The agent run whose checkpoint to restore (a Run_ID hex prefix; defaults to the active run)"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("dry_run").short('n').long("dry-run").help("Show what rollback would change without modifying the repository or working copy"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("force").short('f').long("force").help("Allow rollback during an active Git operation (overrides the Git-operation guard)"));
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for AgentRollbackArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            name: pqvcs_cli_runtime::cli_args::take_opt(matches, "name")?,
+            to_start: pqvcs_cli_runtime::cli_args::take_flag(matches, "to_start"),
+            run: pqvcs_cli_runtime::cli_args::take_opt(matches, "run")?,
+            dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
+            force: pqvcs_cli_runtime::cli_args::take_flag(matches, "force"),
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }

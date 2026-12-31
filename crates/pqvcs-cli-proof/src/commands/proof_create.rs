@@ -5,7 +5,6 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use clap::Args;
 use pqvcs_kernel::atomic_rename::rename_with_retry;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -38,30 +37,24 @@ use crate::temp_name;
 mod persist;
 
 /// Arguments of `ord proof create`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct ProofCreateArgs {
     /// The description of the saved change.
-    #[arg(short = 'm', long = "message")]
     pub message: Option<String>,
     /// Use an existing signed agent change warrant.
-    #[arg(long, value_name = "PATH")]
     pub warrant: Option<PathBuf>,
     /// Write the proof bundle here instead of the default digest path.
-    #[arg(short = 'o', long, value_name = "PATH")]
     pub output: Option<PathBuf>,
 }
 
 /// Arguments of `ord proof warrant`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct ProofWarrantArgs {
     /// Agent run ID or unambiguous hex prefix to authorize.
-    #[arg(long, value_name = "RUN_ID", conflicts_with = "latest")]
     pub run: Option<String>,
     /// Authorize the newest open agent run.
-    #[arg(long, conflicts_with = "run")]
     pub latest: bool,
     /// Write the signed `.acw` warrant to this path.
-    #[arg(short = 'o', long, value_name = "PATH")]
     pub output: PathBuf,
 }
 const POLICY_BYTES: &[u8] = b"pqvcs/local-agent-policy/v1\nallow=Land\n";
@@ -1127,3 +1120,5 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 }
+
+mod cli_args;

@@ -2,7 +2,6 @@
 //! — creates inverse commits that undo the changes of one or more revisions
 //! without rewriting DAG history.
 
-use clap::Args;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -37,25 +36,19 @@ use pqvcs_cli_wc::wc::resolution_cache::{open_resolution_cache_if_enabled, Resol
 pub(crate) const REVERT_JSON_SCHEMA: &str = "pqvcs/revert/v1";
 
 /// Arguments of `ord revert`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct RevertArgs {
     /// Revision(s) or revset(s) to revert linearly in argument order.
-    #[arg(value_name = "REV", required = true, num_args = 1..)]
     pub revisions: Vec<String>,
     /// 1-based parent number to reverse against when reverting a merge revision.
-    #[arg(short = 'm', long = "parent", value_name = "N")]
     pub parent: Option<usize>,
     /// Apply inverse changes to the working copy without creating new commits or advancing branches.
-    #[arg(long)]
     pub no_commit: bool,
     /// Allow revert during an active Git operation (overrides the Git-operation guard).
-    #[arg(short = 'f', long)]
     pub force: bool,
     /// Show what revert would change without modifying the repository or working copy.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Disable automatic replay of cached conflict resolutions from `.ord/resolution-cache/`.
-    #[arg(long = "no-reuse-resolutions")]
     pub no_reuse_resolutions: bool,
 }
 
@@ -586,3 +579,57 @@ fn compute_revert(
 
 #[cfg(test)]
 mod tests;
+
+impl clap::Args for RevertArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::strings("revisions")
+                .required(true)
+                .value_name("REV")
+                .num_args(1..)
+                .help("Revision(s) or revset(s) to revert linearly in argument order"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::usize_arg("parent")
+                .short('m')
+                .long("parent")
+                .value_name("N")
+                .help("1-based parent number to reverse against when reverting a merge revision"),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("no_commit").long("no-commit").help("Apply inverse changes to the working copy without creating new commits or advancing branches"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("force").short('f').long("force").help("Allow revert during an active Git operation (overrides the Git-operation guard)"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("dry_run").short('n').long("dry-run").help("Show what revert would change without modifying the repository or working copy"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("no_reuse_resolutions").long("no-reuse-resolutions").help("Disable automatic replay of cached conflict resolutions from `.ord/resolution-cache/`"));
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for RevertArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            revisions: pqvcs_cli_runtime::cli_args::take_vec(matches, "revisions")?,
+            parent: pqvcs_cli_runtime::cli_args::take_opt(matches, "parent")?,
+            no_commit: pqvcs_cli_runtime::cli_args::take_flag(matches, "no_commit"),
+            force: pqvcs_cli_runtime::cli_args::take_flag(matches, "force"),
+            dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
+            no_reuse_resolutions: pqvcs_cli_runtime::cli_args::take_flag(
+                matches,
+                "no_reuse_resolutions",
+            ),
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}

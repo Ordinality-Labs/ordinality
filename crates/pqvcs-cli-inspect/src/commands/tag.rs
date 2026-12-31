@@ -7,7 +7,6 @@ mod set;
 use std::collections::{hash_map::Entry, HashMap};
 use std::fmt::Write as _;
 
-use clap::{Args, Subcommand};
 use pqvcs_cli_git::git::tag::detect_git_tag_signature_kind;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -31,7 +30,7 @@ use crate::repo::{LockMode, Repo};
 use crate::term::{format_timestamp, shortest_unique_prefixes, Style, MIN_UNIQUE_PREFIX};
 
 /// Subcommands of `ord tag`.
-#[derive(Debug, Subcommand)]
+#[derive(Debug)]
 pub enum TagCommand {
     /// List tags in the current view.
     List(TagListArgs),
@@ -52,57 +51,38 @@ pub enum TagCommand {
 }
 
 /// Arguments of `ord tag list`.
-#[derive(Debug, Default, Args)]
+#[derive(Debug, Default)]
 pub struct TagListArgs {}
 
 /// Arguments of `ord tag set`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct TagSetArgs {
     /// Tag name (must be a valid Git tag ref name).
     pub name: String,
     /// Target revision (defaults to `@-`).
-    #[arg(short = 'r', long = "revision", value_name = "REV")]
     pub revision: Option<String>,
     /// Create an annotated tag object.
-    #[arg(short = 'a', long = "annotate")]
     pub annotate: bool,
     /// Tag message (implies an annotated tag).
-    #[arg(
-        short = 'm',
-        long = "message",
-        value_name = "MSG",
-        conflicts_with = "file"
-    )]
     pub message: Option<String>,
     /// Read tag message from a file, or `-` for stdin (implies an annotated tag).
-    #[arg(
-        short = 'F',
-        long = "file",
-        value_name = "PATH",
-        conflicts_with = "message"
-    )]
     pub file: Option<String>,
     /// Create a signed annotated tag.
-    #[arg(short = 's', long = "sign", conflicts_with = "no_sign")]
     pub sign: bool,
     /// Do not sign the tag even if Git `tag.gpgsign` is enabled.
-    #[arg(long = "no-sign", conflicts_with = "sign")]
     pub no_sign: bool,
     /// Overwrite an existing tag with the same name.
-    #[arg(short = 'f', long)]
     pub force: bool,
     /// Preview the tag update without modifying `.ord/` or Git refs.
-    #[arg(long)]
     pub dry_run: bool,
 }
 
 /// Arguments of `ord tag delete`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct TagDeleteArgs {
     /// Name of the tag to delete.
     pub name: String,
     /// Preview the tag deletion without modifying `.ord/` or Git refs.
-    #[arg(long)]
     pub dry_run: bool,
 }
 
@@ -426,4 +406,245 @@ fn load_change_cached<'c, 'k>(
 
 fn format_object_id(id: &ObjectId) -> String {
     format!("{}:{}", id.alg().name(), hex::encode(id.digest()))
+}
+
+impl clap::Subcommand for TagCommand {
+    fn augment_subcommands(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.subcommand(<TagListArgs as clap::Args>::augment_args(
+            clap::Command::new("list").about("List tags in the current view"),
+        ));
+        cmd = cmd.subcommand(<TagSetArgs as clap::Args>::augment_args(
+            clap::Command::new("set").about("Create or move a tag pointing to a saved revision"),
+        ));
+        cmd = cmd.subcommand({
+            let mut sub = clap::Command::new("show").about("Show metadata and message for a tag");
+            sub = sub.arg(
+                pqvcs_cli_runtime::cli_args::string("name")
+                    .required(true)
+                    .value_name("NAME")
+                    .help("Name of the tag to show"),
+            );
+            sub
+        });
+        cmd = cmd.subcommand({
+            let mut sub =
+                clap::Command::new("verify").about("Verify the signature of a signed tag");
+            sub = sub.arg(
+                pqvcs_cli_runtime::cli_args::string("name")
+                    .required(true)
+                    .value_name("NAME")
+                    .help("Name of the tag to verify"),
+            );
+            sub
+        });
+        cmd = cmd.subcommand(<TagDeleteArgs as clap::Args>::augment_args(
+            clap::Command::new("delete").about("Delete a tag from the current view"),
+        ));
+        cmd
+    }
+
+    fn augment_subcommands_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_subcommands(cmd)
+    }
+
+    fn has_subcommand(name: &str) -> bool {
+        matches!(name, "list" | "set" | "show" | "verify" | "delete")
+    }
+}
+
+impl clap::FromArgMatches for TagCommand {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        let Some((name, mut sub_matches)) = matches.remove_subcommand() else {
+            return Err(pqvcs_cli_runtime::cli_args::missing_subcommand());
+        };
+        let _ = &mut sub_matches;
+        match name.as_str() {
+            "list" => Ok(Self::List(
+                <TagListArgs as clap::FromArgMatches>::from_arg_matches_mut(&mut sub_matches)?,
+            )),
+            "set" => Ok(Self::Set(
+                <TagSetArgs as clap::FromArgMatches>::from_arg_matches_mut(&mut sub_matches)?,
+            )),
+            "show" => Ok(Self::Show {
+                name: pqvcs_cli_runtime::cli_args::take_req(&mut sub_matches, "name")?,
+            }),
+            "verify" => Ok(Self::Verify {
+                name: pqvcs_cli_runtime::cli_args::take_req(&mut sub_matches, "name")?,
+            }),
+            "delete" => Ok(Self::Delete(
+                <TagDeleteArgs as clap::FromArgMatches>::from_arg_matches_mut(&mut sub_matches)?,
+            )),
+            _ => Err(pqvcs_cli_runtime::cli_args::unknown_subcommand(&name)),
+        }
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Args for TagListArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for TagListArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(_matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {})
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Args for TagSetArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("name")
+                .required(true)
+                .value_name("NAME")
+                .help("Tag name (must be a valid Git tag ref name)"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("revision")
+                .short('r')
+                .long("revision")
+                .value_name("REV")
+                .help("Target revision (defaults to `@-`)"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("annotate")
+                .short('a')
+                .long("annotate")
+                .help("Create an annotated tag object"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("message")
+                .short('m')
+                .long("message")
+                .value_name("MSG")
+                .conflicts_with("file")
+                .help("Tag message (implies an annotated tag)"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("file")
+                .short('F')
+                .long("file")
+                .value_name("PATH")
+                .conflicts_with("message")
+                .help("Read tag message from a file, or `-` for stdin (implies an annotated tag)"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("sign")
+                .short('s')
+                .long("sign")
+                .conflicts_with("no_sign")
+                .help("Create a signed annotated tag"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("no_sign")
+                .long("no-sign")
+                .conflicts_with("sign")
+                .help("Do not sign the tag even if Git `tag.gpgsign` is enabled"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("force")
+                .short('f')
+                .long("force")
+                .help("Overwrite an existing tag with the same name"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("dry_run")
+                .long("dry-run")
+                .help("Preview the tag update without modifying `.ord/` or Git refs"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for TagSetArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            name: pqvcs_cli_runtime::cli_args::take_req(matches, "name")?,
+            revision: pqvcs_cli_runtime::cli_args::take_opt(matches, "revision")?,
+            annotate: pqvcs_cli_runtime::cli_args::take_flag(matches, "annotate"),
+            message: pqvcs_cli_runtime::cli_args::take_opt(matches, "message")?,
+            file: pqvcs_cli_runtime::cli_args::take_opt(matches, "file")?,
+            sign: pqvcs_cli_runtime::cli_args::take_flag(matches, "sign"),
+            no_sign: pqvcs_cli_runtime::cli_args::take_flag(matches, "no_sign"),
+            force: pqvcs_cli_runtime::cli_args::take_flag(matches, "force"),
+            dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Args for TagDeleteArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("name")
+                .required(true)
+                .value_name("NAME")
+                .help("Name of the tag to delete"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("dry_run")
+                .long("dry-run")
+                .help("Preview the tag deletion without modifying `.ord/` or Git refs"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for TagDeleteArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            name: pqvcs_cli_runtime::cli_args::take_req(matches, "name")?,
+            dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }

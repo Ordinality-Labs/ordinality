@@ -5,7 +5,6 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Duration;
 
-use clap::Args;
 use pqvcs_cli_core::workspace_registry;
 use pqvcs_cli_engine::commands::diff_core::{
     diff_path_entries, render_patches_styled, render_stat_entries_styled, write_diff_files,
@@ -75,27 +74,17 @@ fn parse_watch_interval(raw: &str) -> Result<Duration, String> {
 }
 
 /// Arguments of `ord agent watch`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct AgentWatchArgs {
     /// Agent run(s) to watch (Run_ID hex prefixes; defaults to the sole active run unless `--all` is set).
-    #[arg(value_name = "PREFIX")]
     pub runs: Vec<String>,
     /// Watch all active agent runs across all linked workspaces.
-    #[arg(long, conflicts_with = "runs")]
     pub all: bool,
     /// Polling interval between read-only scans (for example `500ms` or `2s`).
-    #[arg(
-        long = "interval",
-        value_name = "DURATION",
-        default_value = "500ms",
-        value_parser = parse_watch_interval
-    )]
     pub interval: Duration,
     /// Include per-file line diffstats (`+N -M`).
-    #[arg(long)]
     pub stat: bool,
     /// Include unified patch diffs for changed files.
-    #[arg(long)]
     pub patch: bool,
 }
 
@@ -768,3 +757,5 @@ fn format_watch_event_json(
 
 #[cfg(test)]
 mod tests;
+
+mod cli_args;

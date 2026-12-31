@@ -247,15 +247,19 @@ fn apply_disk_state_non_unix_preserves_symlink_fallback_and_rejects_mixed() {
 
 #[test]
 fn validate_tool_conflict_hints_include_shell_quoted_path_and_parse_with_clap() {
-    use clap::Parser;
+    use clap::{Args, FromArgMatches};
 
-    #[derive(Debug, Parser)]
-    struct ResolveHarness {
-        #[arg(long = "json", global = true)]
-        json: bool,
-        #[command(flatten)]
-        args: ResolveArgs,
-    }
+    let parse_resolve = |argv: &[&str]| -> Result<ResolveArgs, clap::Error> {
+        let cmd = ResolveArgs::augment_args(
+            clap::Command::new("resolve").arg(
+                pqvcs_cli_runtime::cli_args::flag("json")
+                    .long("json")
+                    .global(true),
+            ),
+        );
+        let matches = cmd.try_get_matches_from(argv)?;
+        ResolveArgs::from_arg_matches(&matches)
+    };
 
     let (dir, repo) = temp_repo("validate-tool-hints");
     let bin_a = store_bytes(&repo, b"\x00\x01\x02\x03");
@@ -300,15 +304,11 @@ fn validate_tool_conflict_hints_include_shell_quoted_path_and_parse_with_clap() 
         "{non_file_err}"
     );
 
-    let take_parsed =
-        ResolveHarness::try_parse_from(["resolve", "--take", "ours", "dir/my bin.dat"])
-            .expect("printed --take hint should parse cleanly with clap");
-    assert_eq!(
-        take_parsed.args.paths,
-        vec![PathBuf::from("dir/my bin.dat")]
-    );
+    let take_parsed = parse_resolve(&["resolve", "--take", "ours", "dir/my bin.dat"])
+        .expect("printed --take hint should parse cleanly with clap");
+    assert_eq!(take_parsed.paths, vec![PathBuf::from("dir/my bin.dat")]);
 
-    let extract_parsed = ResolveHarness::try_parse_from([
+    let extract_parsed = parse_resolve(&[
         "resolve",
         "--extract",
         "out.bin",
@@ -317,10 +317,7 @@ fn validate_tool_conflict_hints_include_shell_quoted_path_and_parse_with_clap() 
         "dir/my bin.dat",
     ])
     .expect("printed --extract hint should parse cleanly with clap");
-    assert_eq!(
-        extract_parsed.args.paths,
-        vec![PathBuf::from("dir/my bin.dat")]
-    );
+    assert_eq!(extract_parsed.paths, vec![PathBuf::from("dir/my bin.dat")]);
 
     let _ = fs::remove_dir_all(&dir);
 }

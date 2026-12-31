@@ -6,7 +6,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
-use clap::Args;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::store::ObjectStore;
@@ -29,32 +28,21 @@ use crate::wc::tree::TreeCache;
 const MAX_AMBIGUOUS_CANDIDATES: usize = 5;
 
 /// Arguments of `ord next` and `ord prev`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct StepArgs {
     /// Number of linear steps to move (defaults to 1; must be >= 1).
-    #[arg(
-        value_name = "OFFSET",
-        allow_negative_numbers = true,
-        conflicts_with = "conflict"
-    )]
     pub offset: Option<i64>,
     /// Jump to the nearest conflicted revision along a linear path.
-    #[arg(long, conflicts_with = "offset")]
     pub conflict: bool,
     /// Edit the target revision directly in place without creating a child working-copy change.
-    #[arg(long)]
     pub edit: bool,
     /// Carry unsaved working-copy edits onto the target revision.
-    #[arg(long, conflicts_with = "discard")]
     pub carry: bool,
     /// Discard unsaved working-copy edits into an unreferenced snapshot revision and switch cleanly.
-    #[arg(long, conflicts_with = "carry")]
     pub discard: bool,
     /// Preview planned working-copy changes without mutating `.ord/`, `.git/`, or the working copy.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Allow stepping during an active Git merge/rebase or onto a branch checked out in another workspace.
-    #[arg(short = 'f', long)]
     pub force: bool,
 }
 
@@ -457,4 +445,61 @@ fn ambiguous_candidates_error(
     }
     msg.push_str("run 'ord switch --detach <rev>' to choose a specific revision");
     Ok(CliError::Switch(msg))
+}
+
+impl clap::Args for StepArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::i64_arg("offset")
+                .value_name("OFFSET")
+                .conflicts_with("conflict")
+                .allow_negative_numbers(true)
+                .help("Number of linear steps to move (defaults to 1; must be >= 1)"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("conflict")
+                .long("conflict")
+                .conflicts_with("offset")
+                .help("Jump to the nearest conflicted revision along a linear path"),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("edit").long("edit").help("Edit the target revision directly in place without creating a child working-copy change"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("carry")
+                .long("carry")
+                .conflicts_with("discard")
+                .help("Carry unsaved working-copy edits onto the target revision"),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("discard").long("discard").conflicts_with("carry").help("Discard unsaved working-copy edits into an unreferenced snapshot revision and switch cleanly"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("dry_run").short('n').long("dry-run").help("Preview planned working-copy changes without mutating `.ord/`, `.git/`, or the working copy"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("force").short('f').long("force").help("Allow stepping during an active Git merge/rebase or onto a branch checked out in another workspace"));
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for StepArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            offset: pqvcs_cli_runtime::cli_args::take_opt(matches, "offset")?,
+            conflict: pqvcs_cli_runtime::cli_args::take_flag(matches, "conflict"),
+            edit: pqvcs_cli_runtime::cli_args::take_flag(matches, "edit"),
+            carry: pqvcs_cli_runtime::cli_args::take_flag(matches, "carry"),
+            discard: pqvcs_cli_runtime::cli_args::take_flag(matches, "discard"),
+            dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
+            force: pqvcs_cli_runtime::cli_args::take_flag(matches, "force"),
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }

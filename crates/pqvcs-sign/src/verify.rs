@@ -11,7 +11,6 @@ use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use clap::Args;
 use pqvcs_kernel::artifact::{
     decode_signature_file_for_verify, verify_artifact, verify_artifact_concurrent, ArtifactDigest,
     ArtifactVerifier, ArtifactVerifyScratch, DecodedSigner, SignatureFile, VerifiedArtifact,
@@ -63,102 +62,66 @@ const PARALLEL_BATCH_THRESHOLD: usize = 2;
 const PARALLEL_HASH_SIG_THRESHOLD: u64 = 256 * 1024;
 
 /// Flags for `pqvcs-sign verify`.
-#[derive(Debug, PartialEq, Eq, Args)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct VerifyArgs {
     /// The files to verify.
-    #[arg(required = true, value_name = "FILES")]
     pub files: Vec<PathBuf>,
     /// A Key_ID the project publishes (96 hex characters). Repeat for several.
-    #[arg(
-        long = "key",
-        value_name = "KEY_ID",
-        value_parser = parse_key_id,
-        required_unless_present_any = ["key_files", "oidc_repo", "oidc_issuer", "oidc_subject"]
-    )]
     pub keys: Vec<KeyId>,
     /// Read pinned Key_IDs from this file (one 96-hex Key_ID per line; blank lines and `#` comments ignored). Repeat for several.
-    #[arg(
-        long = "key-file",
-        value_name = "PATH",
-        required_unless_present_any = ["keys", "oidc_repo", "oidc_issuer", "oidc_subject"]
-    )]
     pub key_files: Vec<PathBuf>,
     /// Verify an OIDC-attested ephemeral key issued by this issuer URL (default: GitHub Actions; online JWKS discovery requires `--features https-transport`, pass `--oidc-jwks` or `--offline` in default builds).
-    #[arg(long = "oidc-issuer", value_name = "URL")]
     pub oidc_issuer: Option<String>,
     /// Verify an OIDC-attested ephemeral key scoped to this repository (`owner/name`; online JWKS discovery requires `--features https-transport`, pass `--oidc-jwks` or `--offline` in default builds).
-    #[arg(long = "oidc-repo", value_name = "OWNER/NAME")]
     pub oidc_repo: Option<String>,
     /// Verify an OIDC-attested ephemeral key scoped to this subject (`sub` or verified `email` claim).
-    #[arg(long = "oidc-subject", value_name = "SUBJECT")]
     pub oidc_subject: Option<String>,
     /// Path to an offline OIDC JWKS JSON snapshot (or set PQVCS_OIDC_JWKS_FILE).
-    #[arg(long = "oidc-jwks", value_name = "PATH")]
     pub oidc_jwks: Option<PathBuf>,
     /// Explicit OIDC attestation file (default: <FILE>.pqsig.oidc.json or oidc-attestation.json).
-    #[arg(long = "oidc-attestation", value_name = "PATH")]
     pub oidc_attestation: Option<PathBuf>,
     /// Disable online HTTPS OIDC discovery (which requires `--features https-transport`); require explicit --oidc-jwks or cached JWKS.
-    #[arg(long)]
     pub offline: bool,
     /// Optional PEM CA bundle for HTTPS OIDC discovery (or set PQVCS_CA_BUNDLE; requires `--features https-transport`).
-    #[arg(long, value_name = "PATH")]
     pub ca_bundle: Option<PathBuf>,
     /// Explicit transparency log proof file (requires --tlog-key or --tlog-root; default: <FILE>.pqsig.tlog.json when pinned; one input only).
-    #[arg(long = "tlog-proof", value_name = "PATH")]
     pub tlog_proof: Option<PathBuf>,
     /// Require and pin this transparency log operator Key_ID (96 hex characters).
-    #[arg(long = "tlog-key", value_name = "KEY_ID", value_parser = parse_key_id)]
     pub tlog_key: Option<KeyId>,
     /// Require and pin this transparency log checkpoint Merkle root hash (hex).
-    #[arg(long = "tlog-root", value_name = "HEX")]
     pub tlog_root: Option<String>,
     /// Trusted RFC 3161 TSA certificate (PEM or DER) to verify bound timestamp tokens (or set PQVCS_TSA_CERT_FILE).
-    #[arg(long = "tsa-cert", value_name = "PATH")]
     pub tsa_cert: Option<PathBuf>,
     /// Signed revocation manifest (`pqvcs-sign key revoke` / `key rotate`) checked offline.
-    #[arg(long = "revocation-file", value_name = "PATH")]
     pub revocation_file: Option<PathBuf>,
     /// Pinned revocation authority Key_ID allowed to sign revocations for other keys (96 hex chars). Repeat for several.
-    #[arg(long = "revocation-authority", value_name = "KEY_ID", value_parser = parse_key_id)]
     pub revocation_authorities: Vec<KeyId>,
     /// The signature file (default: FILE.pqsig; one input only).
-    #[arg(long, value_name = "S", conflicts_with_all = ["sig_dir", "bundle"])]
     pub sig: Option<PathBuf>,
     /// Look for .pqsig files in this directory instead of next to each file.
-    #[arg(long, value_name = "D", conflicts_with_all = ["sig", "bundle"])]
     pub sig_dir: Option<PathBuf>,
     /// Single-file offline verification bundle (`<FILE>.pqbundle`; one input only).
-    #[arg(long, value_name = "PATH", conflicts_with_all = ["sig", "sig_dir"])]
     pub bundle: Option<PathBuf>,
     /// Also require this digest, as sha384:<hex> or sha512:<hex> (one input only).
-    #[arg(long, value_name = "D", value_parser = parse_digest)]
     pub digest: Option<ArtifactDigest>,
     /// The profile the signature must use.
-    #[arg(long, value_enum, value_name = "P")]
     pub profile: Option<ProfileArg>,
     /// The signed name to expect, instead of FILE's file name (one input only).
-    #[arg(long, value_name = "N")]
     pub name: Option<String>,
     /// The signed source repository to expect.
-    #[arg(long, value_name = "R")]
     pub repo: Option<String>,
     /// The signed source revision to expect.
-    #[arg(long, value_name = "V")]
     pub revision: Option<String>,
     /// The signed release tag to expect.
-    #[arg(long, value_name = "T")]
     pub tag: Option<String>,
     /// The signed CI run to expect.
-    #[arg(long, value_name = "U")]
     pub run: Option<String>,
 }
 
 /// Flags for `pqvcs-sign inspect`.
-#[derive(Debug, PartialEq, Eq, Args)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct InspectArgs {
     /// The .pqsig or .pqbundle file to show.
-    #[arg(value_name = "FILE")]
     pub signature: PathBuf,
 }
 
@@ -996,3 +959,5 @@ pub use inspect::inspect_with_mode;
 mod cache_tests;
 #[cfg(test)]
 pub(crate) mod tests;
+
+mod cli_args;

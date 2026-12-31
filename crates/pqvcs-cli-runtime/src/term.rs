@@ -7,12 +7,11 @@
 use std::collections::{BTreeSet, HashMap};
 use std::io::{self, IsTerminal};
 
-use clap::ValueEnum;
-
 use crate::console::VtEnableResult;
 use crate::error::CliError;
 use pqvcs_cli_core::prefs::{LayeredPreferences, PrefKey};
 
+mod cli_enum;
 mod pager;
 mod style;
 mod time;
@@ -36,7 +35,7 @@ pub const CHANGE_PREFIX: usize = 8;
 pub const RUN_PREFIX: usize = 8;
 
 /// Global `--color` flag value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ColorChoice {
     /// Enable ANSI color automatically on interactive terminals unless disabled by environment.
     #[default]
@@ -60,7 +59,7 @@ impl ColorChoice {
 }
 
 /// Global `--time` flag value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimeChoice {
     /// Render human-friendly relative ages (e.g. `5m ago`, `3h ago`, `YYYY-MM-DD`).
     Relative,

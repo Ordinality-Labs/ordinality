@@ -43,7 +43,6 @@ pub(crate) use self::reviews::{
 #[cfg(any(test, debug_assertions))]
 pub use self::runner::test_hook;
 
-use clap::ValueEnum;
 use pqvcs_kernel::json::{
     parse_with_options, DuplicateKeyPolicy, JsonValue, LeadingZeroPolicy, NumberMode, ParseOptions,
     SurrogatePolicy,
@@ -71,22 +70,17 @@ pub(crate) fn parse_forge_json(input: &str) -> Result<JsonValue, CliError> {
 }
 
 /// Supported Git hosting forges.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ForgeKind {
     /// GitHub or GitHub Enterprise (`gh`).
-    #[value(name = "github")]
     GitHub,
     /// GitLab or self-hosted GitLab (`glab`).
-    #[value(name = "gitlab")]
     GitLab,
     /// Gitea (`tea`).
-    #[value(name = "gitea")]
     Gitea,
     /// Forgejo / Codeberg (`tea`).
-    #[value(name = "forgejo")]
     Forgejo,
     /// Azure DevOps Repos (`az`).
-    #[value(name = "azure-devops", alias = "azdo")]
     AzureDevOps,
 }
 
@@ -895,3 +889,5 @@ pub(crate) const MAX_FORGE_STDERR_BYTES: usize = 4096;
 
 #[cfg(test)]
 mod tests;
+
+mod cli_args;

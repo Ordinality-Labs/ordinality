@@ -1,7 +1,5 @@
 //! `ord redo [--force] [-n|--dry-run] [--stat] [-p|--patch]` — reverse the latest active undo.
 
-use clap::Args;
-
 use super::diff::PatchRenderMode;
 use crate::commands::dry_run::{
     compute_wc_diff, render_dry_run_preview, render_tree_diff_preview, run_dry_run,
@@ -17,19 +15,15 @@ use crate::helpers::load_view;
 use crate::json;
 
 /// Arguments of `ord redo`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct RedoArgs {
     /// Allow redo during an active Git operation (overrides the Git-operation guard).
-    #[arg(short = 'f', long)]
     pub force: bool,
     /// Show what redo would change without modifying the repository or working copy.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Show per-file diffstat for the redo preview or summary.
-    #[arg(long)]
     pub stat: bool,
     /// Show unified patches for the redo preview or summary.
-    #[arg(short = 'p', long)]
     pub patch: bool,
 }
 
@@ -104,4 +98,62 @@ fn redo_dry_run(args: &RedoArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
         ctx.print_human(&out)
     })
+}
+
+impl clap::Args for RedoArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("force")
+                .short('f')
+                .long("force")
+                .help(
+                    "Allow redo during an active Git operation (overrides the Git-operation guard)",
+                ),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("dry_run")
+                .short('n')
+                .long("dry-run")
+                .help(
+                    "Show what redo would change without modifying the repository or working copy",
+                ),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("stat")
+                .long("stat")
+                .help("Show per-file diffstat for the redo preview or summary"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("patch")
+                .short('p')
+                .long("patch")
+                .help("Show unified patches for the redo preview or summary"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for RedoArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            force: pqvcs_cli_runtime::cli_args::take_flag(matches, "force"),
+            dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
+            stat: pqvcs_cli_runtime::cli_args::take_flag(matches, "stat"),
+            patch: pqvcs_cli_runtime::cli_args::take_flag(matches, "patch"),
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }

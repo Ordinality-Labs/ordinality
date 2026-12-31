@@ -24,7 +24,6 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use clap::{Args, Subcommand, ValueEnum};
 use pqvcs_kernel::crypto::{KeyId, KeyPair, Profile, SecretKey, SigAlgorithm};
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::error::{DAMAGED, NO_ATOMIC_CREATE, PERMISSIONS, WRONG_OWNER};
@@ -70,17 +69,15 @@ pub(crate) const SIGNER_BACKEND_HELP: &str = "Select a signer backend (`software
 pub(crate) const KEY_URI_HELP: &str = "Key URI for a pluggable signer backend (`keychain://...`, `pkcs11:...`, `awskms://...`, `gcpkms://...`, `azurekms://...`, `kms://...`).";
 
 /// A `--signer-backend` value selecting which signing backend to use.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignerBackendArg {
     /// Local software key (`--key-file`, `PQVCS_SIGNING_KEY`, or laptop key).
     Software,
     /// Native OS keychain lookup (`keychain://...` on macOS Keychain, Linux Secret Service, and Windows Credential Manager).
-    #[value(name = "os-keychain")]
     OsKeychain,
     /// Native PKCS#11 module loading (`pkcs11:...` via `cryptoki`, requires `--features pkcs11`) or optional external helper bridge (`PQVCS_PKCS11_HELPER`).
     Pkcs11,
     /// Native HTTPS cloud KMS signers (`awskms://...`, `gcpkms://...`, `azurekms://...`, `kms://...`; AWS KMS SigV4, GCP KMS, Azure Key Vault) or custom proxy/helper bridges (`PQVCS_KMS_ENDPOINT` / `PQVCS_KMS_HELPER`; native HTTPS and `PQVCS_KMS_ENDPOINT` require `--features https-transport`).
-    #[value(name = "cloud-kms")]
     CloudKms,
 }
 
@@ -96,7 +93,7 @@ impl From<SignerBackendArg> for SignerBackendKind {
 }
 
 /// A `--profile` value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProfileArg {
     /// Composite ML-DSA-87 + ECDSA P-384.
     Default,
@@ -134,22 +131,17 @@ pub fn profile_label_for(profile: Profile, alg: SigAlgorithm) -> String {
 /// Flags for `pqvcs-sign key` without nested lifecycle subcommands, used by
 /// two-stage lazy dispatch so `pqvcs-sign key` avoids constructing child
 /// subcommand parsers when no child is requested.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub(crate) struct KeyBaseArgs {
     /// Use the key in this file instead of PQVCS_SIGNING_KEY or the laptop key.
-    #[arg(long, value_name = "F")]
     pub key_file: Option<PathBuf>,
     /// Pluggable signer backend selection (see [`SIGNER_BACKEND_HELP`]).
-    #[arg(long = "signer-backend", value_enum, value_name = "BACKEND", help = SIGNER_BACKEND_HELP)]
     pub signer_backend: Option<SignerBackendArg>,
     /// Key URI for a pluggable signer backend (see [`KEY_URI_HELP`]).
-    #[arg(long = "key-uri", value_name = "URI", help = KEY_URI_HELP)]
     pub key_uri: Option<String>,
     /// Trusted PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`; requires `--features https-transport`).
-    #[arg(long = "ca-bundle", value_name = "PATH")]
     pub ca_bundle: Option<PathBuf>,
     /// The profile the key must have.
-    #[arg(long, value_enum, value_name = "P")]
     pub profile: Option<ProfileArg>,
 }
 
@@ -167,25 +159,19 @@ impl KeyBaseArgs {
 }
 
 /// Flags for `pqvcs-sign key`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct KeyArgs {
     /// Use the key in this file instead of PQVCS_SIGNING_KEY or the laptop key.
-    #[arg(long, value_name = "F")]
     pub key_file: Option<PathBuf>,
     /// Pluggable signer backend selection (see [`SIGNER_BACKEND_HELP`]).
-    #[arg(long = "signer-backend", value_enum, value_name = "BACKEND", help = SIGNER_BACKEND_HELP)]
     pub signer_backend: Option<SignerBackendArg>,
     /// Key URI for a pluggable signer backend (see [`KEY_URI_HELP`]).
-    #[arg(long = "key-uri", value_name = "URI", help = KEY_URI_HELP)]
     pub key_uri: Option<String>,
     /// Trusted PEM CA bundle for custom HTTPS cloud KMS proxy endpoints (`PQVCS_KMS_ENDPOINT`; requires `--features https-transport`).
-    #[arg(long = "ca-bundle", value_name = "PATH")]
     pub ca_bundle: Option<PathBuf>,
     /// The profile the key must have.
-    #[arg(long, value_enum, value_name = "P")]
     pub profile: Option<ProfileArg>,
     /// Optional key lifecycle subcommand (`rotate`, `revoke`, `attest-oidc`).
-    #[command(subcommand)]
     pub(crate) action: Option<KeyCommand>,
 }
 
@@ -205,7 +191,7 @@ impl KeyArgs {
 }
 
 /// Lifecycle subcommands under `pqvcs-sign key`.
-#[derive(Debug, Subcommand)]
+#[derive(Debug)]
 pub(crate) enum KeyCommand {
     /// Rotate a signing key, generating a replacement key and signed rotation manifest.
     Rotate(KeyRotateArgs),
@@ -930,3 +916,5 @@ fn load_confirmed_laptop_key(
 
 #[cfg(all(test, unix))]
 mod tests;
+
+mod cli_args;
