@@ -878,7 +878,7 @@ name = "pqvcs-cli-test-support"
 version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"
-features = ["default", "mldsa-context"]
+features = []
 
 [[package]]
 name = "pqvcs-cli-wc"
@@ -962,7 +962,7 @@ name = "pqvcs-kernel-test-support"
 version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"
-features = ["default", "mldsa-context"]
+features = []
 
 [[package]]
 name = "pqvcs-keystore"

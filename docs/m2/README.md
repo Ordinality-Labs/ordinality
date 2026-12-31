@@ -98,14 +98,14 @@ Read-only commands take a shared read lock, do not snapshot the working copy, an
 
 - `ord status --no-snapshot`, `ord diff`, `ord log`, `ord evolog`, `ord op` (`log`, `show`, `diff`), `ord who`, and `ord verify`;
 - `ord file` (`annotate`, `show`, `list`, `search`) and `ord blame`;
-- `ord agent list`, `ord agent show`, `ord agent diff`, `ord agent policy`, `ord agent close`, and `ord agent review`;
+- `ord agent list`, `ord agent show`, `ord agent diff`, `ord agent policy`, `ord agent watch`, `ord agent checkpoint list`, and `ord agent compare`;
 - `ord config list`, `ord config get`, and `ord config path`;
 - `ord branch list`, `ord stash list`, and `ord stash show`;
 - `ord tag list`;
 - `ord key list` and `ord key export`;
 - `ord git mapping`;
 - `ord resolve --list`, `ord resolve --show`, `ord resolve --extract`, and `ord resolve --cache-list`;
-- `ord switch --dry-run`, `ord stash pop --dry-run`, `ord git pull --dry-run`, `ord fix --dry-run`, `ord undo --dry-run` (including `ord undo --run <prefix> --dry-run`), `ord op restore --dry-run`, `ord verify --repair --dry-run`, `ord apply --check`, `ord apply --dry-run`, and `ord gc --dry-run`;
+- `ord switch --dry-run`, `ord stash pop --dry-run`, `ord git pull --dry-run`, `ord fix --dry-run`, `ord undo --dry-run` (including `ord undo --run <prefix> --dry-run`), `ord op restore --dry-run`, `ord verify --repair --dry-run`, `ord apply --check`, `ord apply --dry-run`, `ord agent review --dry-run`, and `ord gc --dry-run`;
 - `ord proof warrant`, `ord hosted preview`, `ord hosted status`, and `ord hosted policy-import --dry-run`.
 
 `ord version`, `ord completions`, `ord doctor` (without `--fix`), `ord proof show`, `ord proof verify`, and `ord proof protect` do not require a repository write lock (`ord doctor` reads a repository read-only by default when present and only modifies lock or workspace metadata with `--fix` without `--dry-run`; `ord proof verify` and `ord proof protect` can read an explicit `--repo` or `--object-root` read-only without modifying repository state).
@@ -287,7 +287,7 @@ An unmaterialized path is still in history. It could not be written on this disk
 
 Pass `--json` to emit the `ordinality.cli.v1` JSON envelope with `"command":"status"`. The `data` object contains `working_copy`, `working_copy_prefix`, `parent`, `parent_prefix`, `changes`, `conflicts`, `unmaterialized_paths`, `pending_paths`, `too_large`, `rescues`, `portability_warnings`, `git` (`null` in standalone repositories, or an object with `status` `"active"`, `"unavailable"`, or `"ownership_refused"`), `bisect` (`null`, or an active bisect session object with `state` `"isolated"`, `"in_progress"`, or `"ambiguous"`, `original_revision`, `original_revision_prefix`, `current`, `current_prefix`, `culprit`, `culprit_prefix`, `bad`, `bad_prefix`, `good_count`, `skipped_count`, and `steps_count`), `rebase` (`null`, or an active paused-rebase object with `state`, `current_head`, `current_head_prefix`, `original_view`, `original_view_prefix`, `remaining_steps`, `continue_command`, and `abort_command`), and `warnings`.
 
-### `ord context [--max-bytes <bytes>] [--log-limit <n>] [--section <section>] [--profile <name>] [--json]`
+### `ord context [--max-bytes <bytes>] [--log-limit <n>] [--section <section>] [--profile <name>] [--path <path>]... [--json]`
 
 Emits a single read-only, budget-capped repository orientation packet under a shared read lock. `ord context` never takes a working-copy snapshot, never writes to `.ord/` or `.git/`, never touches signing keys, and never reads or exposes `ORD_AGENT_KEY`.
 
@@ -297,15 +297,16 @@ Sections included by default:
 - `diffstat`: per-file line insertions/deletions and summary counts against `@-` (without unified patch hunks).
 - `branches`: active branch/HEAD state, linear stack summary, and tracked branch list with upstream status.
 - `log`: recent revision summaries starting from `@` (capped by `--log-limit`, default `10`).
-- `agent`: active `ord agent` run identity (from `ORD_AGENT_RUN`, if set) and resolved guardrail policy (`--profile` selects a named `agent.profile.<name>.*` profile).
-- `workspaces`: sibling workspaces sharing the same `.ord` store and any active agent runs per workspace.
+- `agent`: active `ord agent` run identity (from `ORD_AGENT_RUN`, if set), resolved guardrail policy (`--profile` selects a named `agent.profile.<name>.*` profile), bounded `dead_runs` (open runs without held active locks), and bounded `recent_runs` (recent ended or closed runs).
+- `workspaces`: sibling workspaces sharing the same `.ord` store, active agent runs per workspace, and working-copy staleness.
 
 Flags:
 
-- `--max-bytes <bytes>`: cap the rendered `--json` envelope size in bytes (default `65536`, minimum `1024`). When truncation is required, sections are trimmed in deterministic priority order (`identity`, `agent`, `status` with conflicts before changes, `diffstat`, `branches`, `log`, `workspaces`) and `data.budget` reports `max_bytes`, `used_bytes`, `truncated`, `omitted_sections`, `omitted_counts`, and `drill_down` recovery commands.
+- `--max-bytes <bytes>`: cap the rendered `--json` envelope size in bytes (default `65536`, minimum `512`). When truncation is required, sections are trimmed in deterministic priority order (`identity`, `agent`, `status` with conflicts before changes, `diffstat`, `branches`, `log`, `workspaces`) and `data.budget` reports `max_bytes`, `used_bytes`, `truncated`, `omitted_sections`, `omitted_counts`, and `drill_down` recovery commands.
 - `--log-limit <n>`: maximum number of recent revisions to include in `log` (default `10`).
 - `--section <section>`: restrict output to specific sections (`status`, `diffstat`, `branches`, `log`, `agent`, `workspaces`; repeatable or comma-separated).
 - `--profile <name>`: resolve agent guardrails with the named `agent.profile.<name>.*` profile active.
+- `--path <path>`: limit `status` and `diffstat` to matching file or directory paths (repeatable).
 - `--json`: emit the `ordinality.cli.v1` JSON envelope with `"command":"context"`.
 
 ### `ord diff [-r <rev> | --from <rev> --to <rev>] [-U <n>] [--stat] [--word-diff] [-M] [-c] [--tool <tool>] [--json] [<path>...]`
@@ -545,7 +546,7 @@ ord: nothing to redo
 
 Like `ord undo`, `ord redo` never deletes operations, revisions, or objects; it records a new signed undo operation targeting the undone step and clears its undo marks.
 
-### `ord agent [--profile <name>] [--name <name>] [--hours <h> | --ttl <duration>] [--timeout <duration>] [--on-scope-violation <revert|keep|prompt>] [--scope <glob>]... [--deny-path <glob>]... [-m <text>] [--no-default-deny] [--allow-expired-exit] [--isolated] [--workspace <name>] [--base <rev>] -- <command>...`
+### `ord agent [--profile <name>] [--name <name>] [--hours <h> | --ttl <duration>] [--timeout <duration>] [--on-scope-violation <revert|keep|prompt>] [--scope <glob>]... [--deny-path <glob>]... [--max-files <n>] [--max-lines <n>] [--max-bytes <n>] [-m <text>] [--no-default-deny] [--allow-expired-exit] [--isolated] [--workspace <name>] [--base <rev>] -- <command>...`
 
 Runs one command, normally a coding agent, under a key made for that one run.
 
@@ -559,12 +560,15 @@ Flags and defaults:
 - `--on-scope-violation <revert|keep|prompt>`: action when the run ends with out-of-scope edits (`revert`, `keep`, or `prompt`; defaults to the configured preference or `revert`). In `prompt` mode on an interactive terminal, prompts to approve under the local device key, revert, or keep on disk (falling back to `revert` when non-interactive).
 - `--scope <glob>`: allowed repository-relative path glob(s) (repeatable; defaults to the configured `agent.default_scope` preference or `**`).
 - `--deny-path <glob>`: denied repository-relative path glob(s) overriding `--scope` (repeatable; merged additively with configured `agent.deny_paths`).
+- `--max-files <n>`: maximum number of changed files allowed in the run (positive integer; defaults to the configured `agent.default_max_files` preference or unbounded).
+- `--max-lines <n>`: maximum total added plus deleted lines allowed across regular files in the run (positive integer; defaults to the configured `agent.default_max_lines` preference or unbounded).
+- `--max-bytes <n>`: maximum total diff byte size allowed in the run (positive integer; defaults to the configured `agent.default_max_bytes` preference or unbounded).
 - `-m <text>` / `--message <text>`: optional human-readable description or task label for this agent run (1 to 4096 UTF-8 bytes).
 - `--no-default-deny`: clear inherited preference and profile deny paths for this run only.
 - `--allow-expired-exit`: preserve the child process exit status even if the delegation expires before the run closes.
 - `--isolated`: provision an ephemeral managed secondary workspace under `.ord/agent-workspaces/<name>` (and a linked Git worktree when colocated), run the child command inside it, and leave the caller's working copy untouched (rolling back the workspace if child launch fails).
 - `--workspace <name>`: custom name for the isolated workspace (requires `--isolated`; defaults to `agent-<run_prefix>`).
-- `--base <rev>`: base revision revset for the isolated workspace (requires `--isolated`; defaults to `@`).
+- `--base <rev>`: base revision revset for the isolated workspace (requires `--isolated`; defaults to `@-`, or the initial root).
 
 Example:
 
@@ -857,7 +861,7 @@ Inspects or safely updates strict repository storage configuration in `.ord/conf
   - `auto_pack_loose_objects`: resets to `256`;
   - `auto_pack_loose_bytes`: resets to `33554432` (32 MiB).
 
-Layered user preferences (`core.editor`, `commit.template`, `user.name`, `user.email`, `ui.color`, `ui.pager`, `ui.time`, `diff.context`, `diff.layout`, `diff.side_by_side_overflow`, `diff.syntax`, `diff.tool`, `diff.tool_cmd`, `merge.tool`, `merge.tool_cmd`, `merge.reuse_resolutions` (default `true`), `git.auto_sync_lfs` (default `false`), `git.auto_sync_submodules` (default `false`), `log.default_revset`, `log.template`, `revset.trunk`, `revset.immutable_heads`, `fix.default_revset`, `fix.tool.<name>.<command|patterns|enabled>`, `agent.default_name`, `agent.default_hours`, `agent.default_ttl`, `agent.default_timeout`, `agent.on_scope_violation`, `agent.remote_actions`, `agent.default_scope`, `agent.deny_paths`, `agent.profile.<name>.<name|hours|ttl|timeout|on_scope_violation|remote_actions|scope|deny_paths>`, `alias.<name>`, and `revset-alias.<name>`) live in separate user-global (`$ORD_CONFIG_HOME/preferences`, `$XDG_CONFIG_HOME/ord/preferences`, or `~/.config/ord/preferences` on Unix; `%APPDATA%\ord\preferences` on Windows) and repository-local (`.ord/preferences`) files written atomically.
+Layered user preferences (`core.editor`, `commit.template`, `user.name`, `user.email`, `ui.color`, `ui.pager`, `ui.time`, `diff.context`, `diff.layout`, `diff.side_by_side_overflow`, `diff.syntax`, `diff.tool`, `diff.tool_cmd`, `merge.tool`, `merge.tool_cmd`, `merge.reuse_resolutions` (default `true`), `git.auto_sync_lfs` (default `false`), `git.auto_sync_submodules` (default `false`), `log.default_revset`, `log.template`, `revset.trunk`, `revset.immutable_heads`, `fix.default_revset`, `fix.tool.<name>.<command|patterns|enabled>`, `agent.default_name`, `agent.default_hours`, `agent.default_ttl`, `agent.default_timeout`, `agent.on_scope_violation`, `agent.remote_actions`, `agent.default_scope`, `agent.deny_paths`, `agent.default_max_files`, `agent.default_max_lines`, `agent.default_max_bytes`, `agent.profile.<name>.<name|hours|ttl|timeout|on_scope_violation|remote_actions|scope|deny_paths|max_files|max_lines|max_bytes>`, `alias.<name>`, and `revset-alias.<name>`) live in separate user-global (`$ORD_CONFIG_HOME/preferences`, `$XDG_CONFIG_HOME/ord/preferences`, or `~/.config/ord/preferences` on Unix; `%APPDATA%\ord\preferences` on Windows) and repository-local (`.ord/preferences`) files written atomically.
 
 #### Local resolution cache (`.ord/resolution-cache/`)
 
@@ -1045,7 +1049,7 @@ Flags and forms:
 
 In colocated Git repositories, `ord switch` updates `.git/HEAD` and `refs/heads/*` directly without leaving spurious `refs/ord/parked/*` refs. Subsequent `ord save` commands advance the active branch recorded in `.ord/head` (or leave HEAD detached when detached), and `ord undo` / `ord redo` reconcile `.ord/head` against the restored view.
 
-### `ord next [<offset>] [--conflict] [--carry | --discard] [-n | --dry-run] [-f | --force] [--json]`
+### `ord next [<offset>] [--conflict] [--edit] [--carry | --discard] [-n | --dry-run] [-f | --force] [--json]`
 
 Steps the working-copy parent (`@-`) forward along a linear stack of direct child revisions in the active view graph (default offset `1`; zero or negative offsets are rejected). Re-attaches `.ord/head` when the target revision is a unique local branch tip, or detaches `HEAD` when zero or multiple branches point to it. Refuses without mutating `.ord/` or the working copy when there is no child revision or when a fork has multiple children (printing up to five candidate revisions and suggesting `ord switch --detach <rev>`).
 
@@ -1053,13 +1057,14 @@ Flags:
 
 - `<offset>` (mutually exclusive with `--conflict`): positive integer step count (defaults to `1`).
 - `--conflict` (mutually exclusive with `<offset>`): jumps to the nearest conflicted descendant along a linear path.
+- `--edit`: edit the target revision directly in place without creating a child working-copy change (equivalent to stepping and running `ord edit`; see [`ord edit` in the revision integration and conflict resolution guide](../guides/integration-and-conflicts.md)).
 - `--carry` (mutually exclusive with `--discard`): carries unsaved working-copy edits onto the target revision.
 - `--discard` (mutually exclusive with `--carry`): discards unsaved working-copy edits into an unreferenced snapshot revision before stepping.
 - `-n` / `--dry-run`: previews the planned transition without mutating `.ord/`, `.git/`, or the working copy.
 - `-f` / `--force`: allows stepping during an active Git merge/rebase or onto a branch checked out in another workspace.
 - `--json`: emits the `ordinality.cli.v1` envelope (`"command":"next"`).
 
-### `ord prev [<offset>] [--conflict] [--carry | --discard] [-n | --dry-run] [-f | --force] [--json]`
+### `ord prev [<offset>] [--conflict] [--edit] [--carry | --discard] [-n | --dry-run] [-f | --force] [--json]`
 
 Steps the working-copy parent (`@-`) backward along a linear stack of parent revisions (default offset `1`; zero or negative offsets are rejected). Re-attaches `.ord/head` when the target revision is a unique local branch tip, or detaches `HEAD` when zero or multiple branches point to it. Refuses without mutating `.ord/` or the working copy when at a root commit or when a merge commit has multiple parents (printing up to five candidate parents and suggesting `ord switch --detach <rev>`).
 
@@ -1067,6 +1072,7 @@ Flags:
 
 - `<offset>` (mutually exclusive with `--conflict`): positive integer step count (defaults to `1`).
 - `--conflict` (mutually exclusive with `<offset>`): jumps to the nearest conflicted ancestor along a linear path.
+- `--edit`: edit the target revision directly in place without creating a child working-copy change (equivalent to stepping and running `ord edit`; see [`ord edit` in the revision integration and conflict resolution guide](../guides/integration-and-conflicts.md)).
 - `--carry` (mutually exclusive with `--discard`): carries unsaved working-copy edits onto the target revision.
 - `--discard` (mutually exclusive with `--carry`): discards unsaved working-copy edits into an unreferenced snapshot revision before stepping.
 - `-n` / `--dry-run`: previews the planned transition without mutating `.ord/`, `.git/`, or the working copy.
@@ -1217,7 +1223,7 @@ Deprecated hidden compatibility shim that forwards to `ord pr view` (emitting a 
 
 Binary-searches revision history across linear and merge-containing DAGs to isolate the first bad revision without recording operations in `.ord/oplog`, writing to `.ord/objects`, or touching `.git/BISECT_LOG`.
 
-- `ord bisect start [--bad <rev>] --good <rev>... [--no-checkout] [--json]`: starts a local bisect session in `.ord/bisect-state.json` (`pqvcs/bisect-state/v1`). Requires a clean working copy with no unresolved conflicts. Resolves all revision arguments through the standard revset resolver (including `@`, branches, `Change_ID` / `Revision` prefixes, parent offsets, `run:<prefix>`, and `run:<prefix>:before`).
+- `ord bisect start [--bad <rev>] --good <rev>... [--no-checkout] [--json] [-- <path>...]`: starts a local bisect session in `.ord/bisect-state.json` (`pqvcs/bisect-state/v1`). Requires a clean working copy with no unresolved conflicts. Resolves all revision arguments through the standard revset resolver (including `@`, branches, `Change_ID` / `Revision` prefixes, parent offsets, `run:<prefix>`, and `run:<prefix>:before`). When one or more trailing `<path>...` filters are provided after `--`, candidate planning prunes revisions that do not modify any listed file or directory relative to their parents.
 - `ord bisect good [<rev>] [--json]` / `ord bisect bad [<rev>] [--json]` / `ord bisect skip [<rev>...] [--json]`: marks the current candidate (or explicit revision(s)) and materializes the next balanced-ancestor midpoint into the working copy.
 - `ord bisect run [--isolated] [--json] -- <command> [args...]`: runs `<command>` automatically on each candidate (exit `0` = good, `125` = skip, `1..=127` = bad, `>= 128` or signal = abort). With `--isolated`, materializes each candidate in a temporary directory without touching the active working copy.
 - `ord bisect status [--json]`: displays the active bisect bounds, remaining candidates, estimated steps, and current tested revision.

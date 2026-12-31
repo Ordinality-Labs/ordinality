@@ -7,8 +7,9 @@ use std::collections::HashMap;
 
 use pqvcs_cli_engine::commands::diff_core::{
     diff_planned_entry, is_regular_file, render_name_status_styled, render_patches_styled,
-    render_stat_entries_styled, render_stat_summary_styled, resolve_rename_source, DiffChangeKind,
-    DiffDetail, DiffOptions, FileDiff, PatchRenderMode, PlannedDiffEntry,
+    render_stat_entries_styled, render_stat_summary_styled, resolve_rename_source_cached,
+    DiffChangeKind, DiffDetail, DiffOptions, FileDiff, PatchRenderMode, PlannedDiffEntry,
+    RenameDiffCache,
 };
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -16,7 +17,7 @@ use pqvcs_kernel::history::{Change, EntryKind};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use super::super::log_export::{ExportFile, MAX_EXPORT_FILES_PER_REV};
+use super::super::log_export::{bound_export_patch, ExportFile, MAX_EXPORT_FILES_PER_REV};
 use super::super::rev_order::ensure_change_cached;
 use super::super::tree_path::{self, TreeEntry};
 use super::format::{format_stat_bar, ExportFilesMap};
@@ -59,6 +60,7 @@ pub(super) struct FollowState {
     folding: NameFolding,
     active_paths: HashMap<ObjectId, Vec<Vec<u8>>>,
     entry_cache: HashMap<(ObjectId, Vec<u8>), TreeEntry>,
+    rename_diff_cache: RenameDiffCache,
     rev_info: HashMap<ObjectId, FollowRevInfo>,
 }
 
@@ -70,6 +72,7 @@ impl FollowState {
             folding,
             active_paths: HashMap::new(),
             entry_cache: HashMap::new(),
+            rename_diff_cache: RenameDiffCache::new(),
             rev_info: HashMap::new(),
         }
     }
@@ -167,9 +170,10 @@ impl FollowState {
                     kind: *kind,
                     target: target.clone(),
                 };
-                if let Some(matched) = resolve_rename_source(
+                if let Some(matched) = resolve_rename_source_cached(
                     store,
                     tree_cache,
+                    &mut self.rename_diff_cache,
                     &parent_tree,
                     &tree,
                     &new_entry,
@@ -580,6 +584,7 @@ pub(super) fn collect_export_files(
                     path: item.path,
                     status: item.status.code().to_string(),
                     stat,
+                    patch: None,
                 }
             })
             .collect();
@@ -621,10 +626,16 @@ pub(in crate::commands) fn collect_evolog_html_files(
                     } else {
                         None
                     };
+                    let patch = item
+                        .patch
+                        .as_deref()
+                        .filter(|p| !p.is_empty())
+                        .map(bound_export_patch);
                     ExportFile {
                         path: escape(&item.path),
                         status,
                         stat,
+                        patch,
                     }
                 })
                 .collect();
@@ -677,6 +688,7 @@ pub(in crate::commands) fn collect_evolog_html_files(
                     path: escape(&path),
                     status: status.to_owned(),
                     stat: None,
+                    patch: None,
                 });
             }
         }

@@ -43,6 +43,17 @@ impl<S: ObjectStore> ObjectStore for RemappingStore<'_, S> {
         self.inner.get(resolved)
     }
 
+    fn get_if_prefix(
+        &self,
+        id: &ObjectId,
+        prefix: &[u8],
+        max_uncompressed_len_hint: Option<u64>,
+    ) -> Result<Option<Vec<u8>>, KernelError> {
+        let resolved = self.remap.get(id).unwrap_or(id);
+        self.inner
+            .get_if_prefix(resolved, prefix, max_uncompressed_len_hint)
+    }
+
     fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
         let resolved = self.remap.get(id).unwrap_or(id);
         self.inner.contains(resolved)

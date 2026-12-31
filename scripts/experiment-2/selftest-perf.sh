@@ -615,62 +615,166 @@ SH
             "$dir/sto-c.out" "$dir/sto-c.err" "$dir/sto-p.out" "$dir/sto-p.err" "" "" "$dir" simple-slow
         [ "$E2E_EVAL_CODE_C" = "124" ] && [ "$E2E_EVAL_CODE_P" = "124" ] || exit 1
 
-        # 9. Non-fast-path scenario falls back to e2e_run_eval cleanly
-        e2e_run_eval_pair "$dir/repo-c" "$dir/repo-p" 'printf "%s\n" "$EXPERIMENT_SIDE"' \
-            "$dir/fb-c.out" "$dir/fb-c.err" "$dir/fb-p.out" "$dir/fb-p.err" "" "" "$dir" fallback
+        # 9. Non-fast-path scenario falls back to parallel e2e_run_eval cleanly
+        e2e_run_eval_pair "$dir/repo-c" "$dir/repo-p" 'printf "%s:%s:%s:%s\n" "$EXPERIMENT_SIDE" "$EXPERIMENT_REMOTE" "$EXPERIMENT_ROW" "$EXPERIMENT_COMMAND"' \
+            "$dir/fb-c.out" "$dir/fb-c.err" "$dir/fb-p.out" "$dir/fb-p.err" "rem-c" "rem-p" "$dir" fallback
         [ "$E2E_EVAL_CODE_C" = "0" ] && [ "$E2E_EVAL_CODE_P" = "0" ] || exit 1
-        [ "$(cat "$dir/fb-c.out")" = "colocated" ] && [ "$(cat "$dir/fb-p.out")" = "plain" ] || exit 1
+        [ "$(cat "$dir/fb-c.out")" = "colocated:rem-c:$dir:fallback" ] || exit 1
+        [ "$(cat "$dir/fb-p.out")" = "plain:rem-p:$dir:fallback" ] || exit 1
+        [ ! -e "$dir/fb-c.out.eval-code" ] && [ ! -e "$dir/fb-p.out.eval-code" ] || exit 1
+
+        # 10. Fallback preserves asymmetric exit codes, helpers.sh sourcing, launch-failed:*, and timeout
+        e2e_run_eval_pair "$dir/repo-c" "$dir/repo-p" 'if [ "$EXPERIMENT_SIDE" = colocated ]; then exit 7; else expect_exit 1 false && exit 3; fi' \
+            "$dir/fba-c.out" "$dir/fba-c.err" "$dir/fba-p.out" "$dir/fba-p.err" "" "" "$dir" fallback-asym
+        [ "$E2E_EVAL_CODE_C" = "7" ] && [ "$E2E_EVAL_CODE_P" = "3" ] || exit 1
+        [ ! -e "$dir/fba-c.out.eval-code" ] && [ ! -e "$dir/fba-p.out.eval-code" ] || exit 1
+
+        PATH="$rejecting_path" e2e_run_eval_pair "$dir/repo-c" "$dir/repo-p" 'printf "%s\n" "$EXPERIMENT_SIDE"' \
+            "$dir/fbl-c.out" "$dir/fbl-c.err" "$dir/fbl-p.out" "$dir/fbl-p.err" "" "" "$dir" fallback-launch
+        [ "$E2E_EVAL_CODE_C" = "launch-failed:125" ] && [ "$E2E_EVAL_CODE_P" = "launch-failed:125" ] || exit 1
+        [ ! -e "$dir/fbl-c.out.eval-code" ] && [ ! -e "$dir/fbl-p.out.eval-code" ] || exit 1
+
+        E2E_SCENARIO_TIMEOUT=1 e2e_run_eval_pair "$dir/repo-c" "$dir/repo-p" 'sleep 10; printf "%s\n" "$EXPERIMENT_SIDE"' \
+            "$dir/fbto-c.out" "$dir/fbto-c.err" "$dir/fbto-p.out" "$dir/fbto-p.err" "" "" "$dir" fallback-timeout
+        [ "$E2E_EVAL_CODE_C" = "124" ] && [ "$E2E_EVAL_CODE_P" = "124" ] || exit 1
+        [ ! -e "$dir/fbto-c.out.eval-code" ] && [ ! -e "$dir/fbto-p.out.eval-code" ] || exit 1
     )
 }
 if command -v timeout >/dev/null 2>&1; then
     check 'e2e_run_eval_pair normalizes git_help, runs simple git directly, and detects launch failures' run_eval_pair_git_help_and_simple_git
 fi
 
-parallel_prepare_pair_checks() {
-    local dir="$tmp/prepare-pair"
-    mkdir -p "$dir/base-colocated/.ord" "$dir/base-plain"
+cached_base_drift_ledgers_and_parallel_postchecks() {
+    local dir="$tmp/cached-drift-ledgers"
+    mkdir -p "$dir/base-colocated" "$dir/base-plain" "$dir/bin" "$dir/work"
     (
-        export E2E_GIT_BIN="${ORD_GIT:-git}"
-        export GIT_CONFIG_NOSYSTEM=1
-        export GIT_CONFIG_GLOBAL="$dir/gitconfig"
+        export E2E_WORK="$dir/work" E2E_NULL_INPUT=/dev/null E2E_GIT_BIN="${ORD_GIT:-git}"
+        export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$dir/gitconfig"
         : > "$GIT_CONFIG_GLOBAL"
-
-        git init -q --template= -b main "$dir/base-colocated"
-        git -C "$dir/base-colocated" config user.name 'Selftest'
-        git -C "$dir/base-colocated" config user.email 'selftest@example.invalid'
-        printf 'hello\n' > "$dir/base-colocated/README.md"
-        printf 'marker\n' > "$dir/base-colocated/.ord/state"
-        git -C "$dir/base-colocated" add README.md
-        git -C "$dir/base-colocated" commit -q -m 'base'
+        command git init -q "$dir/base-colocated"
+        command git -C "$dir/base-colocated" config user.name test
+        command git -C "$dir/base-colocated" config user.email test@example.com
+        printf 'hello\n' > "$dir/base-colocated/a.txt"
+        command git -C "$dir/base-colocated" add a.txt
+        command git -C "$dir/base-colocated" commit -q -m init
         cp -a "$dir/base-colocated/." "$dir/base-plain/"
-        e2e_strip_ord_from_plain "$dir/base-plain"
-        git clone -q --bare "$dir/base-colocated" "$dir/base-remote.git"
-
         E2E_BASE_COLOCATED="$dir/base-colocated"
         E2E_BASE_PLAIN="$dir/base-plain"
-        E2E_BASE_REMOTE="$dir/base-remote.git"
-        export E2E_BASE_COLOCATED E2E_BASE_PLAIN E2E_BASE_REMOTE
 
-        # 1. Parallel base + remote copy succeeds and configures origin on both sides
-        e2e_prepare_pair "$dir/row-ok" - 1 || exit 1
-        [ -f "$dir/row-ok/colocated/README.md" ] && [ -d "$dir/row-ok/colocated/.ord" ] || exit 1
-        [ -f "$dir/row-ok/plain/README.md" ] && [ ! -d "$dir/row-ok/plain/.ord" ] || exit 1
-        [ -d "$dir/row-ok/remote-colocated.git" ] && [ -d "$dir/row-ok/remote-plain.git" ] || exit 1
-        [ "$(git -C "$dir/row-ok/colocated" remote get-url origin)" = "$dir/row-ok/remote-colocated.git" ] || exit 1
-        [ "$(git -C "$dir/row-ok/plain" remote get-url origin)" = "$dir/row-ok/remote-plain.git" ] || exit 1
+        # Unset E2E_ORD_BIN must still capture file-states and base match flags without failing.
+        unset E2E_ORD_BIN
+        e2e_capture_base_fingerprints || exit 1
+        [ -z "${E2E_BASE_COLOCATED_COMMITS:-}" ] || exit 1
+        [ -s "$E2E_BASE_COLOCATED_FILE_STATES" ] || exit 1
+        [ "$E2E_BASE_STATE_MATCHES" = "1" ] && [ "$E2E_BASE_CONFIG_HOOKS_MATCH" = "1" ] || exit 1
 
-        # 2. Failure in colocated copy propagates non-zero when plain copy succeeds
-        ! E2E_BASE_COLOCATED="$dir/does-not-exist" e2e_prepare_pair "$dir/row-fail-c" - 0 2>/dev/null || exit 1
+        # With stub E2E_ORD_BIN, base commit ledger is also captured and reused by e2e_run_drift_row.
+        cat > "$dir/bin/ord" <<'EOF'
+#!/usr/bin/env bash
+case "$1 ${2:-}" in
+    "git sync"|"verify ") exit 0 ;;
+    "git mapping") git rev-parse HEAD | awk '{ print $1 " rev1" }' ;;
+    "log ") printf 'rev1 (git:%s)\n' "$(git rev-parse HEAD | cut -c1-12)" ;;
+    *) exit 0 ;;
+esac
+EOF
+        chmod +x "$dir/bin/ord"
+        export E2E_ORD_BIN="$dir/bin/ord"
+        e2e_capture_base_fingerprints || exit 1
+        [ -s "$E2E_BASE_COLOCATED_COMMITS" ] && [ -s "$E2E_BASE_COLOCATED_FILE_STATES" ] || exit 1
 
-        # 3. Failure in plain copy propagates non-zero when colocated copy succeeds
-        mkdir -p "$dir/row-fail-p"
-        printf 'blocker\n' > "$dir/row-fail-p/plain"
-        ! e2e_prepare_pair "$dir/row-fail-p" - 0 2>/dev/null || exit 1
+        E2E_DRIFT_RESULTS=() E2E_DRIFT_FAILURES=0
+        e2e_run_drift_row $'cached-case\tretained\tprintf "step\\n" > b.txt && git add b.txt && git commit -q -m step' 1
+        [ "$E2E_DRIFT_FAILURES" -eq 0 ] || exit 1
+        cmp -s "$E2E_BASE_COLOCATED_COMMITS" "$E2E_WORK/rows/drift/001-cached-case/commits-before" || exit 1
+        cmp -s "$E2E_BASE_COLOCATED_FILE_STATES" "$E2E_WORK/rows/drift/001-cached-case/file-states-before" || exit 1
 
-        # 4. Failure in parallel remote copy propagates non-zero
-        mkdir -p "$dir/row-fail-r"
-        printf 'blocker\n' > "$dir/row-fail-r/remote-plain.git"
-        ! e2e_prepare_pair "$dir/row-fail-r" - 1 2>/dev/null || exit 1
+        # Fallback when cached vars are unset produces byte-identical before ledgers.
+        unset E2E_BASE_COLOCATED_COMMITS E2E_BASE_COLOCATED_FILE_STATES
+        e2e_run_drift_row $'live-case\tretained\tprintf "step\\n" > b.txt && git add b.txt && git commit -q -m step' 2
+        [ "$E2E_DRIFT_FAILURES" -eq 0 ] || exit 1
+        cmp -s "$E2E_WORK/rows/drift/001-cached-case/commits-before" "$E2E_WORK/rows/drift/002-live-case/commits-before" || exit 1
+        cmp -s "$E2E_WORK/rows/drift/001-cached-case/file-states-before" "$E2E_WORK/rows/drift/002-live-case/file-states-before" || exit 1
     )
 }
-check 'e2e_prepare_pair overlaps base/remote copies and propagates copy failures' parallel_prepare_pair_checks
+check 'cached base drift ledgers match live capture and guard unset E2E_ORD_BIN' cached_base_drift_ledgers_and_parallel_postchecks
+
+file_state_ledger_conflict_dedup() {
+    local dir="$tmp/ledger-conflict"
+    mkdir -p "$dir"
+    (
+        export E2E_GIT_BIN="${ORD_GIT:-git}"
+        export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$dir/gitconfig"
+        : > "$GIT_CONFIG_GLOBAL"
+        local repo="$dir/repo"
+        command git init -q "$repo"
+        command git -C "$repo" config user.name test
+        command git -C "$repo" config user.email test@example.com
+        printf 'base\n' > "$repo/conflict.txt"
+        printf 'keep\n' > "$repo/other.txt"
+        command git -C "$repo" add conflict.txt other.txt
+        command git -C "$repo" commit -q -m base
+        command git -C "$repo" checkout -q -b side
+        printf 'side\n' > "$repo/conflict.txt"
+        command git -C "$repo" commit -q -am side
+        command git -C "$repo" checkout -q -
+        printf 'main\n' > "$repo/conflict.txt"
+        command git -C "$repo" commit -q -am main
+        command git -C "$repo" merge -q side >/dev/null 2>&1 || true
+
+        # Tracked-only (no untracked files): 3 staged conflict entries, 1 working entry for conflict.txt.
+        e2e_file_state_ledger "$repo" > "$dir/tracked-only" || exit 1
+        [ "$(grep -c ' conflict\.txt$' "$dir/tracked-only")" -eq 4 ] || exit 1
+        [ "$(grep -c '^I .* conflict\.txt$' "$dir/tracked-only")" -eq 3 ] || exit 1
+        [ "$(grep -c '^W .* conflict\.txt$' "$dir/tracked-only")" -eq 1 ] || exit 1
+
+        # With untracked file: merge-sort includes untracked file and keeps conflict deduplicated.
+        printf 'untracked\n' > "$repo/aaa-untracked.txt"
+        e2e_file_state_ledger "$repo" > "$dir/with-untracked" || exit 1
+        grep -Fq ' aaa-untracked.txt' "$dir/with-untracked" || exit 1
+        [ "$(grep -c '^W .* conflict\.txt$' "$dir/with-untracked")" -eq 1 ] || exit 1
+    )
+}
+check 'e2e_file_state_ledger deduplicates multi-stage conflict paths with and without untracked files' file_state_ledger_conflict_dedup
+
+compare_files_short_circuit_and_batched_mkdir() {
+    local dir="$tmp/compare-and-mkdir"
+    mkdir -p "$dir/work"
+    (
+        : > "$dir/empty-a"
+        : > "$dir/empty-b"
+        printf 'x\n' > "$dir/nonempty"
+
+        # Same path and empty-pair short-circuits succeed without invoking cmp.
+        cmp() { echo "unexpected cmp" >&2; return 99; }
+        E2E_ROW_PROBLEMS=()
+        e2e_compare_files same "$dir/nonempty" "$dir/nonempty"
+        e2e_compare_files empty "$dir/empty-a" "$dir/empty-b"
+        [ "${#E2E_ROW_PROBLEMS[@]}" -eq 0 ] || exit 1
+        unset -f cmp
+
+        # Empty vs non-empty and missing file still report problems.
+        E2E_ROW_PROBLEMS=()
+        e2e_compare_files mismatch "$dir/empty-a" "$dir/nonempty"
+        e2e_compare_files missing "$dir/does-not-exist" "$dir/does-not-exist"
+        [ "${#E2E_ROW_PROBLEMS[@]}" -eq 2 ] || exit 1
+
+        # Batched row directory creation in e2e_run_command_matrix and e2e_run_drift_matrix.
+        export E2E_WORK="$dir/work" E2E_ROOT="$dir/root" E2E_JOBS=1
+        mkdir -p "$E2E_ROOT/scripts/experiment-2"
+        printf 'command\tcategory\tsetup\tscenario\texpected\tguide\nstatus\tinspect\t-\ttrue\t0\t-\n' > "$E2E_ROOT/scripts/experiment-2/commands.tsv"
+        printf 'case\texpected\tsteps\nd1\tretained\ttrue\n' > "$E2E_ROOT/scripts/experiment-2/drift.tsv"
+        e2e_command_available() { return 0; }
+        e2e_run_command_row() {
+            [ -d "$E2E_WORK/rows/commands/001-status" ] || exit 1
+            [ "${E2E_SKIP_TEMP_CLEANUP:-0}" = "1" ] || exit 1
+        }
+        e2e_run_drift_row() { [ -d "$E2E_WORK/rows/drift/001-d1" ] || exit 1; }
+        e2e_run_command_matrix >/dev/null || exit 1
+        e2e_run_drift_matrix >/dev/null || exit 1
+    )
+}
+check 'e2e_compare_files short-circuits empty/identical pairs and matrices batch-create row directories' compare_files_short_circuit_and_batched_mkdir
+
+# shellcheck source=scripts/experiment-2/selftest-perf-parallel.sh
+source scripts/experiment-2/selftest-perf-parallel.sh
