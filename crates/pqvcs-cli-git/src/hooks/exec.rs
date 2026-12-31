@@ -143,8 +143,12 @@ pub fn verify_no_symlink_components(
     };
 
     let folding = pqvcs_cli_core::wc::portable::NameFolding {
-        case: cfg!(windows),
-        normalization: pqvcs_cli_core::wc::portable::Normalization::None,
+        case: cfg!(any(windows, target_os = "macos")),
+        normalization: if cfg!(target_os = "macos") {
+            pqvcs_cli_core::wc::portable::Normalization::Canonical
+        } else {
+            pqvcs_cli_core::wc::portable::Normalization::None
+        },
     };
     let rel_inside_repo = pqvcs_cli_core::helpers::strip_repo_prefix(hook_path, repo_root, folding)
         .filter(|rel| {
@@ -172,10 +176,23 @@ pub fn verify_no_symlink_components(
             ));
         }
     } else {
-        if let Some(parent) = hook_path.parent() {
-            let _ = check_entry(parent)?;
+        let mut cursor = PathBuf::new();
+        let mut last_meta = None;
+        for component in hook_path.components() {
+            match component {
+                Component::Prefix(_) | Component::RootDir | Component::CurDir => {
+                    cursor.push(component.as_os_str());
+                }
+                Component::ParentDir | Component::Normal(_) => {
+                    cursor.push(component.as_os_str());
+                    last_meta = Some(check_entry(&cursor)?);
+                }
+            }
         }
-        let meta = check_entry(hook_path)?;
+        let meta = match last_meta {
+            Some(meta) => meta,
+            None => check_entry(hook_path)?,
+        };
         if !meta.is_file() {
             return Err(hook_failed(
                 stage,
@@ -448,6 +465,13 @@ fn validate_windows_batch_arg(
                 format!("{kind} contains unsupported double quote"),
             ));
         }
+        if byte == b'%' {
+            return Err(hook_failed(
+                stage,
+                label,
+                format!("{kind} contains unsupported percent character"),
+            ));
+        }
     }
     Ok(())
 }
@@ -471,7 +495,6 @@ fn needs_windows_batch_quoting(value: &OsStr) -> bool {
                     | b';'
                     | b'='
                     | b'!'
-                    | b'%'
             )
         })
 }

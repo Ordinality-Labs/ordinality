@@ -1,0 +1,438 @@
+"""Offline unit tests for scripts/automation/publish_shard_weights_pr.py."""
+
+from __future__ import annotations
+
+import base64
+import json
+import subprocess
+import tempfile
+import unittest
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+
+try:
+    from scripts.automation import publish_shard_weights_pr as mod
+except ModuleNotFoundError:
+    import publish_shard_weights_pr as mod
+
+
+def _completed(
+    cmd: Sequence[str],
+    *,
+    returncode: int = 0,
+    stdout: str = "",
+    stderr: str = "",
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess(
+        args=list(cmd),
+        returncode=returncode,
+        stdout=stdout,
+        stderr=stderr,
+    )
+
+
+class PublishShardWeightsPrTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.tmp_root = Path(self.tmp.name)
+        self.gh_output = self.tmp_root / "github_output.txt"
+        self.gh_summary = self.tmp_root / "github_summary.md"
+
+    def _parse_outputs(self) -> dict[str, str]:
+        if not self.gh_output.is_file():
+            return {}
+        result: dict[str, str] = {}
+        for line in self.gh_output.read_text(encoding="utf-8").splitlines():
+            if "=" in line:
+                key, value = line.split("=", 1)
+                result[key] = value
+        return result
+
+    def test_preflight_allows_publish_when_app_token_present(self) -> None:
+        calls: list[list[str]] = []
+
+        def runner(
+            cmd: Sequence[str],
+            env: Mapping[str, str] | None,
+        ) -> subprocess.CompletedProcess[str]:
+            _ = env
+            calls.append(list(cmd))
+            return _completed(cmd)
+
+        res = mod.preflight_pr_permission(
+            repo="Ordinality-Labs/ordinality",
+            app_token="ghs_app_token_123",
+            github_token="ghs_default_token",
+            runner=runner,
+        )
+        self.assertTrue(res.can_publish)
+        self.assertEqual(res.token, "ghs_app_token_123")
+        self.assertEqual(res.token_source, "github_app")
+        self.assertEqual(calls, [])
+
+    def test_preflight_fails_closed_when_policy_disallows_github_token_pr(self) -> None:
+        def runner(
+            cmd: Sequence[str],
+            env: Mapping[str, str] | None,
+        ) -> subprocess.CompletedProcess[str]:
+            self.assertEqual(
+                list(cmd),
+                ["gh", "api", "repos/Ordinality-Labs/ordinality/actions/permissions/workflow"],
+            )
+            self.assertIsNotNone(env)
+            assert env is not None
+            self.assertEqual(env["GH_TOKEN"], "ghs_default_token")
+            return _completed(
+                cmd,
+                stdout=json.dumps(
+                    {
+                        "default_workflow_permissions": "read",
+                        "can_approve_pull_request_reviews": False,
+                    }
+                ),
+            )
+
+        res = mod.preflight_pr_permission(
+            repo="Ordinality-Labs/ordinality",
+            app_token="",
+            github_token="ghs_default_token",
+            runner=runner,
+        )
+        self.assertFalse(res.can_publish)
+        self.assertEqual(res.token, "")
+        self.assertEqual(res.token_source, "github_token")
+
+    def test_preflight_fails_closed_when_api_probe_returns_error(self) -> None:
+        def runner(
+            cmd: Sequence[str],
+            env: Mapping[str, str] | None,
+        ) -> subprocess.CompletedProcess[str]:
+            _ = env
+            return _completed(cmd, returncode=1, stderr="HTTP 403: Resource not accessible")
+
+        res = mod.preflight_pr_permission(
+            repo="Ordinality-Labs/ordinality",
+            app_token="",
+            github_token="ghs_read_only",
+            runner=runner,
+        )
+        self.assertFalse(res.can_publish)
+        self.assertEqual(res.token, "")
+
+    def test_preflight_allows_github_token_when_policy_permits_write_and_pr(self) -> None:
+        def runner(
+            cmd: Sequence[str],
+            env: Mapping[str, str] | None,
+        ) -> subprocess.CompletedProcess[str]:
+            _ = env
+            return _completed(
+                cmd,
+                stdout=json.dumps(
+                    {
+                        "default_workflow_permissions": "write",
+                        "can_approve_pull_request_reviews": True,
+                    }
+                ),
+            )
+
+        res = mod.preflight_pr_permission(
+            repo="Ordinality-Labs/ordinality",
+            app_token="",
+            github_token="ghs_allowed_token",
+            runner=runner,
+        )
+        self.assertTrue(res.can_publish)
+        self.assertEqual(res.token, "ghs_allowed_token")
+        self.assertEqual(res.token_source, "github_token")
+
+    def test_build_git_auth_env_preserves_existing_git_config_entries(self) -> None:
+        base_env = {
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "core.fsmonitor",
+            "GIT_CONFIG_VALUE_0": "false",
+        }
+        env = mod.build_git_auth_env(
+            "ghs_secret_token",
+            base_env=base_env,
+            server_url="https://github.com/",
+        )
+        self.assertEqual(env["GIT_CONFIG_COUNT"], "3")
+        self.assertEqual(env["GIT_CONFIG_KEY_0"], "core.fsmonitor")
+        self.assertEqual(env["GIT_CONFIG_VALUE_0"], "false")
+        self.assertEqual(env["GIT_CONFIG_KEY_1"], "http.https://github.com/.extraheader")
+        self.assertEqual(env["GIT_CONFIG_VALUE_1"], "")
+        self.assertEqual(env["GIT_CONFIG_KEY_2"], "http.https://github.com/.extraheader")
+        expected_b64 = base64.b64encode(b"x-access-token:ghs_secret_token").decode("ascii")
+        self.assertEqual(env["GIT_CONFIG_VALUE_2"], f"AUTHORIZATION: basic {expected_b64}")
+
+    def test_no_diff_skips_preflight_push_and_artifact_fallback(self) -> None:
+        calls: list[list[str]] = []
+
+        def runner(
+            cmd: Sequence[str],
+            env: Mapping[str, str] | None,
+        ) -> subprocess.CompletedProcess[str]:
+            _ = env
+            calls.append(list(cmd))
+            return _completed(cmd, returncode=0)
+
+        action = mod.publish_shard_weights_pr(
+            manifest=".config/windows-shard-weights.json",
+            branch="chore/refresh-windows-shard-weights",
+            commit_message="chore(ci): refresh windows shard weights",
+            pr_title="chore(ci): refresh Windows shard weights (max drift 12.0s)",
+            pr_body="body",
+            repo="Ordinality-Labs/ordinality",
+            app_token="",
+            github_token="ghs_default",
+            github_output=self.gh_output,
+            github_step_summary=self.gh_summary,
+            runner=runner,
+        )
+        self.assertEqual(action, "no_diff")
+        self.assertEqual(calls, [["git", "diff", "--quiet", "--", ".config/windows-shard-weights.json"]])
+        self.assertEqual(
+            self._parse_outputs(),
+            {"published": "false", "fallback_artifacts": "false", "pr_action": "no_diff"},
+        )
+        self.assertFalse(self.gh_summary.exists())
+
+    def test_artifact_fallback_skips_git_push_and_writes_remediation_summary(self) -> None:
+        calls: list[list[str]] = []
+
+        def runner(
+            cmd: Sequence[str],
+            env: Mapping[str, str] | None,
+        ) -> subprocess.CompletedProcess[str]:
+            _ = env
+            calls.append(list(cmd))
+            if cmd[:3] == ["git", "diff", "--quiet"]:
+                return _completed(cmd, returncode=1)
+            if cmd[:2] == ["gh", "api"]:
+                return _completed(cmd, returncode=1, stderr="HTTP 403")
+            raise AssertionError(f"Unexpected command during fallback: {cmd}")
+
+        action = mod.publish_shard_weights_pr(
+            manifest=".config/windows-shard-weights.json",
+            branch="chore/refresh-windows-shard-weights",
+            commit_message="chore(ci): refresh windows shard weights",
+            pr_title="chore(ci): refresh Windows shard weights (max drift 63.735s)",
+            pr_body="body",
+            repo="Ordinality-Labs/ordinality",
+            app_token="",
+            github_token="ghs_read_only",
+            drift_report="/tmp/windows-shard-weights-drift.json",
+            artifact_name="windows-shard-weights-refresh",
+            github_output=self.gh_output,
+            github_step_summary=self.gh_summary,
+            runner=runner,
+        )
+        self.assertEqual(action, "artifact_fallback")
+        self.assertFalse(any(cmd[:2] == ["git", "push"] for cmd in calls))
+        self.assertFalse(any(cmd[:2] == ["git", "commit"] for cmd in calls))
+        self.assertEqual(
+            self._parse_outputs(),
+            {"published": "false", "fallback_artifacts": "true", "pr_action": "artifact_fallback"},
+        )
+        summary = self.gh_summary.read_text(encoding="utf-8")
+        self.assertIn("SHARD_WEIGHTS_APP_ID", summary)
+        self.assertIn("SHARD_WEIGHTS_APP_PRIVATE_KEY", summary)
+        self.assertIn("contents: write", summary)
+        self.assertIn("pull-requests: write", summary)
+        self.assertIn("windows-shard-weights-refresh", summary)
+        self.assertIn("chore/refresh-windows-shard-weights", summary)
+
+    def test_app_token_pushes_branch_and_creates_pr(self) -> None:
+        calls: list[tuple[list[str], dict[str, str] | None]] = []
+
+        def runner(
+            cmd: Sequence[str],
+            env: Mapping[str, str] | None,
+        ) -> subprocess.CompletedProcess[str]:
+            calls.append((list(cmd), dict(env) if env is not None else None))
+            if cmd[:3] == ["git", "diff", "--quiet"]:
+                return _completed(cmd, returncode=1)
+            if cmd[:3] == ["gh", "pr", "list"]:
+                return _completed(cmd, stdout="")
+            return _completed(cmd, returncode=0)
+
+        action = mod.publish_shard_weights_pr(
+            manifest=".config/windows-shard-weights.json",
+            branch="chore/refresh-windows-shard-weights",
+            commit_message="chore(ci): refresh windows shard weights from recent main JUnit runs",
+            pr_title="chore(ci): refresh Windows shard weights (max drift 12.5s)",
+            pr_body="Automated refresh body",
+            repo="Ordinality-Labs/ordinality",
+            app_token="ghs_app_minted",
+            github_token="ghs_read_only",
+            github_output=self.gh_output,
+            github_step_summary=self.gh_summary,
+            runner=runner,
+            base_env={},
+        )
+        self.assertEqual(action, "created")
+        self.assertEqual(
+            self._parse_outputs(),
+            {"published": "true", "fallback_artifacts": "false", "pr_action": "created"},
+        )
+
+        cmds = [cmd for cmd, _ in calls]
+        self.assertEqual(
+            cmds,
+            [
+                ["git", "diff", "--quiet", "--", ".config/windows-shard-weights.json"],
+                ["git", "config", "user.name", mod.BOT_GIT_NAME],
+                ["git", "config", "user.email", mod.BOT_GIT_EMAIL],
+                ["git", "checkout", "-B", "chore/refresh-windows-shard-weights"],
+                ["git", "add", ".config/windows-shard-weights.json"],
+                [
+                    "git",
+                    "commit",
+                    "-m",
+                    "chore(ci): refresh windows shard weights from recent main JUnit runs",
+                ],
+                [
+                    "git",
+                    "push",
+                    "--force-with-lease",
+                    "origin",
+                    "HEAD:refs/heads/chore/refresh-windows-shard-weights",
+                ],
+                [
+                    "gh",
+                    "pr",
+                    "list",
+                    "--repo",
+                    "Ordinality-Labs/ordinality",
+                    "--head",
+                    "chore/refresh-windows-shard-weights",
+                    "--state",
+                    "open",
+                    "--json",
+                    "number",
+                    "--jq",
+                    '.[0].number // ""',
+                ],
+                [
+                    "gh",
+                    "pr",
+                    "create",
+                    "--repo",
+                    "Ordinality-Labs/ordinality",
+                    "--base",
+                    "main",
+                    "--head",
+                    "chore/refresh-windows-shard-weights",
+                    "--title",
+                    "chore(ci): refresh Windows shard weights (max drift 12.5s)",
+                    "--body",
+                    "Automated refresh body",
+                ],
+            ],
+        )
+
+        push_env = calls[6][1]
+        self.assertIsNotNone(push_env)
+        assert push_env is not None
+        self.assertEqual(push_env["GIT_CONFIG_COUNT"], "2")
+        self.assertEqual(push_env["GIT_CONFIG_KEY_1"], "http.https://github.com/.extraheader")
+
+        pr_create_env = calls[8][1]
+        self.assertIsNotNone(pr_create_env)
+        assert pr_create_env is not None
+        self.assertEqual(pr_create_env["GH_TOKEN"], "ghs_app_minted")
+
+    def test_app_token_pushes_branch_and_edits_existing_pr(self) -> None:
+        calls: list[tuple[list[str], dict[str, str] | None]] = []
+
+        def runner(
+            cmd: Sequence[str],
+            env: Mapping[str, str] | None,
+        ) -> subprocess.CompletedProcess[str]:
+            calls.append((list(cmd), dict(env) if env is not None else None))
+            if cmd[:3] == ["git", "diff", "--quiet"]:
+                return _completed(cmd, returncode=1)
+            if cmd[:3] == ["gh", "pr", "list"]:
+                return _completed(cmd, stdout="412\n")
+            return _completed(cmd, returncode=0)
+
+        action = mod.publish_shard_weights_pr(
+            manifest=".config/linux-shard-weights.json",
+            branch="chore/refresh-linux-shard-weights",
+            commit_message="chore(ci): refresh linux shard weights from recent main JUnit runs",
+            pr_title="chore(ci): refresh Linux shard weights (max drift 8.2s)",
+            pr_body="Automated Linux refresh body",
+            repo="Ordinality-Labs/ordinality",
+            app_token="ghs_app_linux",
+            github_token="ghs_read_only",
+            github_output=self.gh_output,
+            github_step_summary=self.gh_summary,
+            runner=runner,
+            base_env={},
+        )
+        self.assertEqual(action, "updated")
+        self.assertEqual(
+            self._parse_outputs(),
+            {"published": "true", "fallback_artifacts": "false", "pr_action": "updated"},
+        )
+        self.assertEqual(
+            calls[-1][0],
+            [
+                "gh",
+                "pr",
+                "edit",
+                "412",
+                "--repo",
+                "Ordinality-Labs/ordinality",
+                "--title",
+                "chore(ci): refresh Linux shard weights (max drift 8.2s)",
+                "--body",
+                "Automated Linux refresh body",
+            ],
+        )
+        self.assertEqual((calls[-1][1] or {}).get("GH_TOKEN"), "ghs_app_linux")
+
+    def test_cli_main_reads_pr_body_file_and_returns_zero_on_fallback(self) -> None:
+        body_file = self.tmp_root / "pr-body.md"
+        body_file.write_text("Automated body from file\n", encoding="utf-8")
+
+        def fake_publish(**kwargs: object) -> str:
+            self.assertEqual(kwargs["manifest"], ".config/windows-shard-weights.json")
+            self.assertEqual(kwargs["branch"], "chore/refresh-windows-shard-weights")
+            self.assertEqual(kwargs["pr_body"], "Automated body from file\n")
+            self.assertEqual(kwargs["artifact_name"], "windows-shard-weights-refresh")
+            return "artifact_fallback"
+
+        original = mod.publish_shard_weights_pr
+        mod.publish_shard_weights_pr = fake_publish  # type: ignore[assignment]
+        try:
+            rc = mod.main(
+                [
+                    "--manifest",
+                    ".config/windows-shard-weights.json",
+                    "--branch",
+                    "chore/refresh-windows-shard-weights",
+                    "--commit-message",
+                    "chore(ci): refresh windows shard weights",
+                    "--pr-title",
+                    "chore(ci): refresh Windows shard weights",
+                    "--pr-body-file",
+                    str(body_file),
+                    "--repo",
+                    "Ordinality-Labs/ordinality",
+                    "--artifact-name",
+                    "windows-shard-weights-refresh",
+                    "--github-output",
+                    str(self.gh_output),
+                    "--github-step-summary",
+                    str(self.gh_summary),
+                ]
+            )
+        finally:
+            mod.publish_shard_weights_pr = original
+        self.assertEqual(rc, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
