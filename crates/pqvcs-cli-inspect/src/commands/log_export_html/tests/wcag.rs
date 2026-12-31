@@ -118,4 +118,14 @@ fn html_satisfies_wcag_aria_heading_shortcut_and_reflow_invariants() {
     assert!(html.contains(".brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; flex-wrap: wrap; min-width: 0; max-width: 100%; }"));
     assert!(html.contains(".controls input { width: min(230px, 100%); max-width: 100%; }"));
     assert!(!html.contains(".stats, .match-count {\n  font-size: 12px; font-weight: 500; color: var(--muted); background: var(--surface-subtle);\n  border: 1px solid var(--border); padding: 3px 9px; border-radius: var(--radius-sm); white-space: nowrap;"));
+
+    // SC 4.1.2 / SC 4.1.3: #export-svg accessible name, screen-reader announcement, and print unclipping.
+    assert!(html.contains(
+        "id=\"export-svg\" type=\"button\" title=\"Download standalone SVG\" aria-label=\"Download standalone SVG\">SVG</button>"
+    ));
+    assert!(html.contains("announceStatus('Downloaded ' + filename);"));
+    assert!(html.contains("@media print {"));
+    assert!(html.contains(
+        ".controls, .legend, .shortcut-guide, .cli-actions, .conflict-chip { display: none; }"
+    ));
 }
