@@ -11,7 +11,7 @@
  *   - Conditional If-None-Match HTTP 304 responses (status 304, empty body,
  *     security headers, matching ETag, Cache-Control)
  *   - /sitemap.xml exact HTML route coverage and digest
- *   - All 17 derived path 308 redirects (legacy .html, /index.html, trailing-slash)
+ *   - All derived path 308 redirects (legacy .html, /index.html, trailing-slash)
  *   - Cross-origin single-hop 308 redirects on http:// and www. when targeting
  *     https://ordinality.dev
  *   - Styled HTML 404 probe matching /404.html with Cache-Control: no-store

@@ -78,6 +78,8 @@ const expectedJsonLdTypes = {
   '/': ['Organization', 'WebSite', 'SoftwareApplication'],
   '/how-it-works/': ['HowTo', 'BreadcrumbList'],
   '/try/': ['HowTo', 'BreadcrumbList'],
+  '/pricing/': ['OfferCatalog', 'BreadcrumbList'],
+  '/portal/': ['WebPage', 'BreadcrumbList'],
   '/docs/': ['TechArticle', 'BreadcrumbList'],
   '/status/': ['FAQPage', 'BreadcrumbList'],
   '/workbench/': ['WebApplication', 'BreadcrumbList'],
@@ -588,7 +590,7 @@ const basePathRedirects = [
   ...directoryRoutes.filter(path => path !== '/').map(path => [path.slice(0, -1), path]),
   ...directoryRoutes.map(path => [`${path}index.html`, path]),
 ];
-assert.equal(basePathRedirects.length, 17, `Expected 17 non-canonical path redirects, got ${basePathRedirects.length}`);
+assert.equal(basePathRedirects.length, 21, `Expected 21 non-canonical path redirects, got ${basePathRedirects.length}`);
 
 let collapsedOriginPathRedirects = 0;
 for (const nonCanonicalOrigin of nonCanonicalOrigins) {
@@ -618,8 +620,8 @@ for (const nonCanonicalOrigin of nonCanonicalOrigins) {
 }
 assert.equal(
   collapsedOriginPathRedirects,
-  51,
-  `Expected 51 non-canonical origin+path combinations, verified ${collapsedOriginPathRedirects}`
+  63,
+  `Expected 63 non-canonical origin+path combinations, verified ${collapsedOriginPathRedirects}`
 );
 
 const localDevUrls = ['http://localhost/', 'http://127.0.0.1/'];

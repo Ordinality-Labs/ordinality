@@ -655,6 +655,28 @@ def make_appliance_honesty_test_case(scan_repository):
                 self.assertEqual(check_helm_upgrade_commands(root), [])
                 self.assertEqual(scan_repository(root), [])
 
+        def test_rejects_missing_sidecar_readme_or_release_archive_prefix_in_docs(self) -> None:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                for rel in (".github/workflows", "docs", "sidecars/ord-mcp", "sidecars/ord-tui"):
+                    (root / rel).mkdir(parents=True)
+                for sc in ("ord-mcp", "ord-tui"):
+                    (root / f"sidecars/{sc}/README.md").write_text(f"# {sc}\n", encoding="utf-8")
+                wf_body = "".join(f'tar -czf "dist/{p}-${{TAG}}-${{TARGET}}.tar.gz" {p}\n' for p in ("ord", "pqvcs-sign", "ord-tui", "ord-mcp"))
+                for wf in ("release.yml", "preview-release.yml"):
+                    (root / ".github/workflows" / wf).write_text(wf_body, encoding="utf-8")
+                (root / "README.md").write_text("Ships `ord-<tag>-<target>`, `pqvcs-sign-<tag>-<target>`, `ord-tui-<tag>-<target>`.\n- [TUI](sidecars/ord-tui/README.md)\n", encoding="utf-8")
+                (root / "docs/README.md").write_text("- [TUI](../sidecars/ord-tui/README.md)\n", encoding="utf-8")
+                (root / "docs/index.md").write_text("- [TUI](https://github.com/Ordinality-Labs/ordinality/blob/main/sidecars/ord-tui/README.md)\n", encoding="utf-8")
+                violations = check_release_and_sidecar_doc_parity(root)
+                self.assertTrue(any("ord-mcp-<tag>-<target>" in v for v in violations), violations)
+                for doc in ("README.md", "docs/README.md", "docs/index.md"):
+                    self.assertTrue(any("sidecars/ord-mcp/README.md" in v and doc in v for v in violations), violations)
+                (root / "README.md").write_text("Ships `ord-<tag>-<target>`, `pqvcs-sign-<tag>-<target>`, `ord-tui-<tag>-<target>`, `ord-mcp-<tag>-<target>`.\n- [TUI](sidecars/ord-tui/README.md)\n- [MCP](sidecars/ord-mcp/README.md)\n", encoding="utf-8")
+                (root / "docs/README.md").write_text("- [TUI](../sidecars/ord-tui/README.md)\n- [MCP](../sidecars/ord-mcp/README.md)\n", encoding="utf-8")
+                (root / "docs/index.md").write_text("- [TUI](https://github.com/Ordinality-Labs/ordinality/blob/main/sidecars/ord-tui/README.md)\n- [MCP](https://github.com/Ordinality-Labs/ordinality/blob/main/sidecars/ord-mcp/README.md)\n", encoding="utf-8")
+                self.assertEqual(check_release_and_sidecar_doc_parity(root), [])
+
         def test_rejects_broken_appliance_curl_tls_snippets(self) -> None:
             with tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
@@ -716,6 +738,50 @@ def make_appliance_honesty_test_case(scan_repository):
                 self.assertEqual(scan_repository(root), [])
 
     return ApplianceAndHostedHonestyTests
+
+
+_WORKFLOW_ARCHIVE_PREFIX_RE = re.compile(
+    r"(?<![a-z0-9-])([a-z][a-z0-9-]*)-(?:\$\{?TAG\}?|\$\(\$env:TAG\)|\$Tag)-"
+    r"(?:\$\{?TARGET\}?|\$Target|(?:x86_64|aarch64)-[a-z0-9-]+|<target>)\.(?:tar\.gz|zip)"
+)
+
+
+def extract_workflow_archive_prefixes(workflow_text: str) -> set[str]:
+    """Extract shipped cross-platform binary archive prefixes from a release workflow."""
+    return {
+        m.group(1)
+        for line in workflow_text.splitlines()
+        if not line.lstrip().startswith("#")
+        for m in _WORKFLOW_ARCHIVE_PREFIX_RE.finditer(line)
+        if not m.group(1).endswith("-offline")
+    }
+
+
+def check_release_and_sidecar_doc_parity(repo_root: Path) -> list[str]:
+    """Verify shipped release archive prefixes and sidecars/*/README.md are documented."""
+    violations: list[str] = []
+    prefixes: set[str] = set()
+    for wf_rel in (".github/workflows/release.yml", ".github/workflows/preview-release.yml"):
+        wf_path = repo_root / wf_rel
+        if wf_path.is_file():
+            prefixes.update(extract_workflow_archive_prefixes(wf_path.read_text(encoding="utf-8")))
+    readme_path = repo_root / "README.md"
+    if prefixes and readme_path.is_file():
+        readme_text = readme_path.read_text(encoding="utf-8")
+        violations.extend(
+            f"README.md must document shipped release archive `{p}-<tag>-<target>`"
+            for p in sorted(prefixes)
+            if f"{p}-<tag>-<target>" not in readme_text
+        )
+    sidecars_dir = repo_root / "sidecars"
+    if sidecars_dir.is_dir():
+        sidecar_rels = [p.relative_to(repo_root).as_posix() for p in sorted(sidecars_dir.glob("*/README.md"))]
+        for doc_rel in ("README.md", "docs/README.md", "docs/index.md"):
+            doc_path = repo_root / doc_rel
+            if doc_path.is_file():
+                doc_text = doc_path.read_text(encoding="utf-8")
+                violations.extend(f"{doc_rel} must link sidecar README `{sc}`" for sc in sidecar_rels if sc not in doc_text)
+    return violations
 
 
 def main() -> int:
