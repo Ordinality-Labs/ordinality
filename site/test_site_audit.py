@@ -1031,6 +1031,34 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any("proof_create.rs" in e and "proof-warrant" in e for e in errors), errors)
             self.assertTrue(any("config.rs" in e and "config" in e for e in errors), errors)
 
+    def test_proof_refusal_codes_passes_on_repo(self) -> None:
+        codes, errors = site_audit.extract_wire_proof_refusal_codes(site_audit.REPO_ROOT)
+        self.assertEqual(errors, [])
+        self.assertIn("ERR_PCC_DIGEST_MISMATCH", codes)
+        self.assertIn("ERR_ACW_SCOPE", codes)
+        self.assertEqual(
+            site_audit.audit_proof_refusal_codes(site_audit.SITE_DIR, site_audit.REPO_ROOT),
+            [],
+        )
+
+    def test_proof_refusal_codes_rejects_fabricated_codes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            js_path = site_copy / "site.js"
+            js_text = js_path.read_text(encoding="utf-8")
+            js_text = js_text.replace("ERR_PCC_DIGEST_MISMATCH", "DIGEST_MISMATCH", 1)
+            js_text = js_text.replace("ERR_ACW_SCOPE", "SCOPE_VIOLATION", 1)
+            js_path.write_text(js_text, encoding="utf-8")
+            errors = site_audit.audit_proof_refusal_codes(site_copy, site_audit.REPO_ROOT)
+            self.assertTrue(any("DIGEST_MISMATCH" in e for e in errors), errors)
+            self.assertTrue(any("SCOPE_VIOLATION" in e for e in errors), errors)
+
+    def test_proof_refusal_codes_reports_missing_refusal_rs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            errors = site_audit.audit_proof_refusal_codes(site_copy, Path(tmp))
+            self.assertTrue(any("refusal.rs" in e for e in errors), errors)
+
     def test_rejects_404_missing_noindex_and_leaked_seo_tags(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy = self._copy_site_with_prototypes(tmp)
