@@ -19,6 +19,7 @@ import {
 } from "./dialogFormatting";
 import { OrdinalityFileDecorationProvider } from "./fileDecorationProvider";
 import { registerWorkflowParityCommands } from "./gitCommands";
+import { registerHistoryUiProviders } from "./historyUiRegistration";
 import { InlineBlameController } from "./inlineBlame";
 import { OrdClient, OrdClientError } from "./ordClient";
 import { pickRevision } from "./pickers";
@@ -157,28 +158,18 @@ export function activate(context: vscode.ExtensionContext): void {
   };
 
   const contentProvider = new OrdinalityContentProvider(getClient);
-  const statusProvider = new StatusTreeProvider(
-    () => getClient(),
-    getActiveRoot
-  );
+  const statusProvider = new StatusTreeProvider(() => getClient(), getActiveRoot);
   const logProvider = new LogTreeProvider(getClient);
   const evologProvider = new EvologTreeProvider(() => getClient(), getActiveRoot);
-  removeRepoEvolog = (repoRoot: string): void => {
-    evologProvider.removeRepo(repoRoot);
-  };
-  const opLogProvider = new OpLogTreeProvider(
-    () => getClient(),
-    getActiveRoot
-  );
-  const conflictsProvider = new ConflictsTreeProvider(
-    () => getClient(),
-    getActiveRoot
-  );
+  removeRepoEvolog = (repoRoot: string): void => evologProvider.removeRepo(repoRoot);
+  const opLogProvider = new OpLogTreeProvider(() => getClient(), getActiveRoot);
+  const conflictsProvider = new ConflictsTreeProvider(() => getClient(), getActiveRoot);
   const agentsProvider = new AgentsTreeProvider(() => getClient());
   const proofProvider = new ProofTreeProvider(() => getClient(), getActiveRoot);
   const prProvider = new PrTreeProvider(getClient);
   const inlineBlame = new InlineBlameController(vscode, (uri) => workspaceManager.getRepoRootForUri(uri), getClient);
   const conflictCodeLensProvider = new ConflictCodeLensProvider(vscode, (uri) => workspaceManager.getRepoRootForUri(uri));
+  const { timelineProvider, commitGraphProvider, disposables: historyUiDisposables } = registerHistoryUiProviders(vscode, context, workspaceManager, getClient, getActiveRoot);
 
   const refreshWorkingCopyViews = (): void => {
     statusProvider.refresh();
@@ -191,6 +182,8 @@ export function activate(context: vscode.ExtensionContext): void {
     evologProvider.refresh();
     opLogProvider.refresh();
     agentsProvider.refresh();
+    timelineProvider.refresh();
+    void commitGraphProvider.refresh();
   };
 
   refreshWorkingCopy = (repoRoot: string): void => {
@@ -296,6 +289,7 @@ export function activate(context: vscode.ExtensionContext): void {
       refreshAll: refreshRepositoryMutation,
       prProvider,
     }),
+    ...historyUiDisposables,
     vscode.window.registerTreeDataProvider("ordinality.status", statusProvider),
     vscode.window.registerTreeDataProvider("ordinality.log", logProvider),
     vscode.window.registerTreeDataProvider("ordinality.evolog", evologProvider),
