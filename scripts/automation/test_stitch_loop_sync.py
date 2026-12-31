@@ -914,19 +914,13 @@ class StitchLoopSyncTest(unittest.TestCase):
 
     def test_stitch_production_modules_stay_at_or_below_800_lines(self) -> None:
         automation_dir = ROOT / "scripts" / "automation"
-        snapshot_modules = sorted(
+        stitch_modules = sorted(
             path
-            for path in automation_dir.glob("stitch_snapshot*.py")
+            for path in automation_dir.glob("stitch_*.py")
             if not path.name.startswith("test_") and not path.name.endswith("_test.py")
         )
-        self.assertGreaterEqual(len(snapshot_modules), 3)
-        targets = [
-            SCRIPT_PATH,
-            automation_dir / "stitch_loop_sync_http.py",
-            automation_dir / "stitch_loop_sync_support.py",
-            *snapshot_modules,
-        ]
-        for path in targets:
+        self.assertGreaterEqual(len(stitch_modules), 9)
+        for path in [SCRIPT_PATH, *stitch_modules]:
             line_count = len(path.read_text(encoding="utf-8").splitlines())
             self.assertLessEqual(
                 line_count,
