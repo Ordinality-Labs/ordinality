@@ -245,10 +245,8 @@ fn compute_zeroed_stat_updates(
             }
         }
     }
+    let attrs = Attributes::from_work_tree(git, cfg, ancestor_dirs, tracked_attr_dirs).ok()?;
     let mut resolver = WorktreeResolver::new(git.work_tree(), cfg.ignorecase);
-    let attrs =
-        Attributes::from_work_tree(git, cfg, ancestor_dirs, tracked_attr_dirs, &mut resolver)
-            .ok()?;
 
     // Resolve attributes for every zeroed regular file before computing updates.
     let mut regular_attrs = Vec::with_capacity(zeroed.len());
