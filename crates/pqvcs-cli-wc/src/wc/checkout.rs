@@ -945,14 +945,15 @@ fn same_entry(a: &Path, b: &Path) -> io::Result<bool> {
 /// Whether `a` and `b` are one directory entry reached by two spellings.
 #[cfg(windows)]
 fn same_entry(a: &Path, b: &Path) -> io::Result<bool> {
-    match pqvcs_cli_core::windows_file_info::same_entry_for_paths(a, b)? {
-        Some(same) => Ok(same),
-        None => same_entry::by_metadata(a, b),
-    }
+    pqvcs_cli_core::windows_file_info::same_entry_no_follow(a, b)
 }
+
+/// Whether `a` and `b` are one directory entry reached by two spellings.
+/// Non-Unix, non-Windows targets lack a portable file-ID API, so return
+/// `false` conservatively to avoid deleting distinct sibling entries.
 #[cfg(not(any(unix, windows)))]
-fn same_entry(a: &Path, b: &Path) -> io::Result<bool> {
-    same_entry::by_metadata(a, b)
+fn same_entry(_a: &Path, _b: &Path) -> io::Result<bool> {
+    Ok(false)
 }
 
 /// A real directory: not a symlink, junction or other link std reports as one.
@@ -3175,8 +3176,6 @@ mod fs_ops;
 mod parents;
 pub(crate) mod plan;
 mod prepass;
-#[cfg(not(unix))]
-mod same_entry;
 mod staging;
 mod sync;
 mod transaction;

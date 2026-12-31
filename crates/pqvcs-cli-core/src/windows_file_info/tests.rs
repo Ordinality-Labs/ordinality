@@ -1,11 +1,13 @@
 use super::{
     clear_readonly_no_follow, query_record_metadata, record_metadata_for_path,
-    regular_file_info_for_path, same_entry_for_paths,
+    regular_file_info_for_path, same_entry_no_follow,
 };
-use std::fs::{self, File};
+use std::fs::{self, File, FileTimes};
 use std::io::{self, Write};
+use std::os::windows::fs::FileTimesExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -180,98 +182,113 @@ fn clear_readonly_no_follow_clears_file_and_dir_without_touching_junction_target
 }
 
 #[test]
-fn same_entry_for_paths_distinguishes_siblings_and_matches_case_aliases() {
-    let dir = TestDir::new("same-entry");
-    let file_a = dir.path().join("Alpha.txt");
-    let file_b = dir.path().join("Beta.txt");
-    fs::write(&file_a, b"same-bytes").unwrap();
-    fs::write(&file_b, b"same-bytes").unwrap();
-    let missing = dir.path().join("missing.txt");
+fn same_entry_no_follow_matches_case_folded_file_and_dir_aliases() {
+    let dir = TestDir::new("same-entry-alias");
+    let file_upper = dir.path().join("SampleFile.txt");
+    let file_lower = dir.path().join("samplefile.txt");
+    fs::write(&file_upper, b"case-folded-file").unwrap();
+    assert!(same_entry_no_follow(&file_upper, &file_lower).unwrap());
 
-    assert_eq!(same_entry_for_paths(&file_a, &file_a).unwrap(), Some(true));
-    assert_eq!(same_entry_for_paths(&file_a, &file_b).unwrap(), Some(false));
-    assert_eq!(
-        same_entry_for_paths(&file_a, &missing).unwrap(),
-        Some(false)
-    );
-    assert_eq!(
-        same_entry_for_paths(&missing, &file_a).unwrap(),
-        Some(false)
+    let sub_upper = dir.path().join("SubDir");
+    let sub_lower = dir.path().join("subdir");
+    fs::create_dir(&sub_upper).unwrap();
+    assert!(same_entry_no_follow(&sub_upper, &sub_lower).unwrap());
+}
+
+#[test]
+fn same_entry_no_follow_distinguishes_siblings_with_identical_size_and_timestamps() {
+    let dir = TestDir::new("same-entry-siblings");
+    let a = dir.path().join("sibling-a.txt");
+    let b = dir.path().join("sibling-b.txt");
+    let payload = b"identical-sibling-payload";
+    let fixed_time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let times = FileTimes::new()
+        .set_modified(fixed_time)
+        .set_created(fixed_time);
+
+    for path in [&a, &b] {
+        let mut f = File::create(path).unwrap();
+        f.write_all(payload).unwrap();
+        f.set_times(times).unwrap();
+    }
+
+    let meta_a = fs::symlink_metadata(&a).unwrap();
+    let meta_b = fs::symlink_metadata(&b).unwrap();
+    assert_eq!(meta_a.file_type(), meta_b.file_type());
+    assert_eq!(meta_a.len(), meta_b.len());
+    assert_eq!(meta_a.modified().ok(), meta_b.modified().ok());
+    assert_eq!(meta_a.created().ok(), meta_b.created().ok());
+    assert!(
+        !same_entry_no_follow(&a, &b).unwrap(),
+        "distinct sibling files with identical size and timestamps must not match"
     );
 
-    let file_a_lower = dir.path().join("alpha.txt");
-    if fs::symlink_metadata(&file_a_lower).is_ok() {
-        assert_eq!(
-            same_entry_for_paths(&file_a, &file_a_lower).unwrap(),
-            Some(true)
+    let dir_a = dir.path().join("dir-a");
+    let dir_b = dir.path().join("dir-b");
+    fs::create_dir(&dir_a).unwrap();
+    fs::create_dir(&dir_b).unwrap();
+    assert!(
+        !same_entry_no_follow(&dir_a, &dir_b).unwrap(),
+        "distinct sibling directories must not match"
+    );
+}
+
+#[test]
+fn same_entry_no_follow_handles_symlinks_without_following_targets() {
+    let dir = TestDir::new("same-entry-symlinks");
+    let target_file = dir.path().join("target.txt");
+    fs::write(&target_file, b"symlink-target").unwrap();
+
+    let link_a = dir.path().join("LinkA.txt");
+    let link_a_lower = dir.path().join("linka.txt");
+    let link_b = dir.path().join("LinkB.txt");
+    if std::os::windows::fs::symlink_file(&target_file, &link_a).is_ok()
+        && std::os::windows::fs::symlink_file(&target_file, &link_b).is_ok()
+    {
+        assert!(
+            same_entry_no_follow(&link_a, &link_a_lower).unwrap(),
+            "case-folded alias of the same file symlink must match"
+        );
+        assert!(
+            !same_entry_no_follow(&link_a, &link_b).unwrap(),
+            "distinct file symlinks pointing to the same target must not match"
+        );
+        assert!(
+            !same_entry_no_follow(&link_a, &target_file).unwrap(),
+            "file symlink must not match its target"
         );
     }
 
-    let dir_a = dir.path().join("DirOne");
-    let dir_b = dir.path().join("DirTwo");
-    fs::create_dir(&dir_a).unwrap();
-    fs::create_dir(&dir_b).unwrap();
-
-    assert_eq!(same_entry_for_paths(&dir_a, &dir_a).unwrap(), Some(true));
-    assert_eq!(same_entry_for_paths(&dir_a, &dir_b).unwrap(), Some(false));
-    assert_eq!(same_entry_for_paths(&file_a, &dir_a).unwrap(), Some(false));
-
-    let dir_a_lower = dir.path().join("dirone");
-    if fs::symlink_metadata(&dir_a_lower).is_ok() {
-        assert_eq!(
-            same_entry_for_paths(&dir_a, &dir_a_lower).unwrap(),
-            Some(true)
+    let target_dir = dir.path().join("target-dir");
+    fs::create_dir(&target_dir).unwrap();
+    let dir_link_a = dir.path().join("DirLinkA");
+    let dir_link_a_lower = dir.path().join("dirlinka");
+    let dir_link_b = dir.path().join("DirLinkB");
+    if std::os::windows::fs::symlink_dir(&target_dir, &dir_link_a).is_ok()
+        && std::os::windows::fs::symlink_dir(&target_dir, &dir_link_b).is_ok()
+    {
+        assert!(
+            same_entry_no_follow(&dir_link_a, &dir_link_a_lower).unwrap(),
+            "case-folded alias of the same directory symlink must match"
+        );
+        assert!(
+            !same_entry_no_follow(&dir_link_a, &dir_link_b).unwrap(),
+            "distinct directory symlinks pointing to the same target must not match"
+        );
+        assert!(
+            !same_entry_no_follow(&dir_link_a, &target_dir).unwrap(),
+            "directory symlink must not match its target"
         );
     }
 }
 
 #[test]
-fn same_entry_for_paths_reports_reparse_point_identity_without_following() {
+fn same_entry_no_follow_handles_junctions_without_following_targets() {
     use std::process::Command;
 
-    let dir = TestDir::new("same-entry-reparse");
-    let target_file = dir.path().join("target.txt");
-    fs::write(&target_file, b"reparse-target").unwrap();
-    let target_dir = dir.path().join("target_dir");
+    let dir = TestDir::new("same-entry-junctions");
+    let target_dir = dir.path().join("target-dir");
     fs::create_dir(&target_dir).unwrap();
-
-    let file_link = dir.path().join("FileLink.txt");
-    if std::os::windows::fs::symlink_file(&target_file, &file_link).is_ok() {
-        assert_eq!(
-            same_entry_for_paths(&file_link, &file_link).unwrap(),
-            Some(true)
-        );
-        assert_eq!(
-            same_entry_for_paths(&file_link, &target_file).unwrap(),
-            Some(false)
-        );
-        let file_link_lower = dir.path().join("filelink.txt");
-        if fs::symlink_metadata(&file_link_lower).is_ok() {
-            assert_eq!(
-                same_entry_for_paths(&file_link, &file_link_lower).unwrap(),
-                Some(true)
-            );
-        }
-    }
-
-    let dir_link = dir.path().join("DirLink");
-    if std::os::windows::fs::symlink_dir(&target_dir, &dir_link).is_ok() {
-        assert_eq!(
-            same_entry_for_paths(&dir_link, &dir_link).unwrap(),
-            Some(true)
-        );
-        assert_eq!(
-            same_entry_for_paths(&dir_link, &target_dir).unwrap(),
-            Some(false)
-        );
-        let dir_link_lower = dir.path().join("dirlink");
-        if fs::symlink_metadata(&dir_link_lower).is_ok() {
-            assert_eq!(
-                same_entry_for_paths(&dir_link, &dir_link_lower).unwrap(),
-                Some(true)
-            );
-        }
-    }
 
     let junction_a = dir.path().join("JunctionA");
     let junction_b = dir.path().join("JunctionB");
@@ -288,26 +305,36 @@ fn same_entry_for_paths_reports_reparse_point_identity_without_following() {
         .output()
         .unwrap();
     if out_a.status.success() {
-        assert_eq!(
-            same_entry_for_paths(&junction_a, &junction_a).unwrap(),
-            Some(true)
-        );
-        assert_eq!(
-            same_entry_for_paths(&junction_a, &target_dir).unwrap(),
-            Some(false)
+        assert!(same_entry_no_follow(&junction_a, &junction_a).unwrap());
+        assert!(
+            !same_entry_no_follow(&junction_a, &target_dir).unwrap(),
+            "directory junction must not match its target"
         );
         let junction_a_lower = dir.path().join("junctiona");
         if fs::symlink_metadata(&junction_a_lower).is_ok() {
-            assert_eq!(
-                same_entry_for_paths(&junction_a, &junction_a_lower).unwrap(),
-                Some(true)
+            assert!(
+                same_entry_no_follow(&junction_a, &junction_a_lower).unwrap(),
+                "case-folded alias of the same directory junction must match"
             );
         }
         if out_b.status.success() {
-            assert_eq!(
-                same_entry_for_paths(&junction_a, &junction_b).unwrap(),
-                Some(false)
+            assert!(
+                !same_entry_no_follow(&junction_a, &junction_b).unwrap(),
+                "distinct directory junctions pointing to the same target must not match"
             );
         }
     }
+}
+
+#[test]
+fn same_entry_no_follow_missing_paths_return_false() {
+    let dir = TestDir::new("same-entry-missing");
+    let existing = dir.path().join("existing.txt");
+    let missing_a = dir.path().join("missing-a.txt");
+    let missing_b = dir.path().join("missing-b.txt");
+    fs::write(&existing, b"present").unwrap();
+
+    assert!(!same_entry_no_follow(&existing, &missing_a).unwrap());
+    assert!(!same_entry_no_follow(&missing_a, &existing).unwrap());
+    assert!(!same_entry_no_follow(&missing_a, &missing_b).unwrap());
 }

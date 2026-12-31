@@ -803,7 +803,7 @@ jobs:
 
           ## GitHub Actions pinning
 
-          Pin \`actions/sign\` and \`actions/verify-proof\` to commit \`${COMMIT_SHA}\` (\`# ${TAG}\`). Both actions download and SHA-256 verify the matching \`${TAG}\` binary against \`SHA256SUMS\` before execution, or fall back to building from source with \`build-from-source: "true"\`.
+          Pin \`actions/sign\`, \`actions/verify-proof\`, and \`actions/verify-provenance\` to commit \`${COMMIT_SHA}\` (\`# ${TAG}\`). All three actions download and SHA-256 verify the matching \`${TAG}\` binary against \`SHA256SUMS\` before execution, or fall back to building from source with \`build-from-source: "true"\`.
           EOF
           cat "$notes_file"
       - name: Upload verified preview release bundle
