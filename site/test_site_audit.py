@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -64,6 +66,68 @@ class SiteAuditTests(unittest.TestCase):
             self.assertTrue(any("not found in docs/SUMMARY.md" in e for e in errors), errors)
             self.assertTrue(any("targets missing file docs/does-not-exist.md" in e for e in errors), errors)
 
+    def test_rejects_broken_relative_html_link_inside_linked_docs_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, summary_copy = self._copy_site(tmp)
+            docs_readme = summary_copy.parent / "README.md"
+            docs_readme.write_text(
+                docs_readme.read_text(encoding="utf-8")
+                + "\n- [Broken Local CLI guide](m2/index.html)\n",
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_docs_links(site_copy, summary_copy)
+            self.assertTrue(
+                any("docs/README.md" in e and "m2/index.html" in e for e in errors),
+                errors,
+            )
+
+    def test_build_routes_blob_docs_index_to_readme_and_hosted_docs_to_root(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            repo_copy = site_copy.parent
+
+            def build_and_render(env_override: dict[str, str] | None = None) -> dict[str, str]:
+                env = os.environ.copy()
+                env.pop("DOCS_BASE_URL", None)
+                if env_override:
+                    env.update(env_override)
+                build_proc = subprocess.run(
+                    ["node", str(site_copy / "build.mjs")],
+                    cwd=str(repo_copy),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(
+                    build_proc.returncode,
+                    0,
+                    f"node site/build.mjs failed: {build_proc.stderr or build_proc.stdout}",
+                )
+                pages, render_errors = live_audit.render_worker_routes(
+                    site_copy,
+                    routes=("/docs/", "/try/", "/status/"),
+                )
+                self.assertEqual(render_errors, [])
+                return pages
+
+            default_pages = build_and_render()
+            expected_blob_readme = f"{site_audit.DOCS_URL}/README.md"
+            self.assertEqual(default_pages["/docs/"].count(f'href="{expected_blob_readme}"'), 2)
+            self.assertEqual(default_pages["/try/"].count(f'href="{expected_blob_readme}"'), 2)
+            self.assertEqual(default_pages["/status/"].count(f'href="{expected_blob_readme}"'), 1)
+            for route, html in default_pages.items():
+                self.assertNotIn(f"{site_audit.DOCS_URL}/index.md", html, route)
+
+            hosted_base = "https://docs.ordinality.dev"
+            hosted_pages = build_and_render({"DOCS_BASE_URL": hosted_base})
+            self.assertEqual(hosted_pages["/docs/"].count(f'href="{hosted_base}/"'), 2)
+            self.assertEqual(hosted_pages["/try/"].count(f'href="{hosted_base}/"'), 2)
+            self.assertEqual(hosted_pages["/status/"].count(f'href="{hosted_base}/"'), 1)
+            for route, html in hosted_pages.items():
+                self.assertNotIn(f"{hosted_base}/README.md", html, route)
+                self.assertNotIn(f"{hosted_base}/README.html", html, route)
+
     def test_external_link_check_passes_on_200_and_fails_on_404(self) -> None:
         build_errors = site_audit.audit_build_and_worker(site_audit.SITE_DIR)
         self.assertEqual(build_errors, [])
@@ -80,14 +144,14 @@ class SiteAuditTests(unittest.TestCase):
         self.assertFalse(any("ordinality-labs.github.io" in u for u in seen), seen)
 
         def fail_one_fetcher(url: str, _timeout: float) -> tuple[int | None, str | None]:
-            if url.endswith("/docs/index.md"):
+            if url.endswith("/docs/README.md"):
                 return 404, "HTTP 404"
             return 200, None
 
         fail_errors = site_audit.audit_external_links(site_audit.SITE_DIR, fetcher=fail_one_fetcher)
         self.assertEqual(len(fail_errors), 1, fail_errors)
         self.assertIn("HTTP 404", fail_errors[0])
-        self.assertIn("/docs/index.md", fail_errors[0])
+        self.assertIn("/docs/README.md", fail_errors[0])
 
     def test_rejects_mobile_css_nav_cascade_override(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -768,7 +832,7 @@ class LiveSiteAuditTests(unittest.TestCase):
                 200,
                 "text/html; charset=utf-8",
                 '<!doctype html><p>Early developer preview</p>'
-                '<a href="https://github.com/Ordinality-Labs/ordinality/blob/main/docs/index.md">Docs</a>',
+                '<a href="https://github.com/Ordinality-Labs/ordinality/blob/main/docs/README.md">Docs</a>',
             ),
             "https://ordinality.dev/try/": (
                 200,
@@ -804,7 +868,7 @@ class LiveSiteAuditTests(unittest.TestCase):
             probed,
             [
                 "https://github.com/Ordinality-Labs/ordinality",
-                "https://github.com/Ordinality-Labs/ordinality/blob/main/docs/index.md",
+                "https://github.com/Ordinality-Labs/ordinality/blob/main/docs/README.md",
                 "https://github.com/Ordinality-Labs/ordinality/blob/main/docs/guides/tutorial.md",
             ],
         )
@@ -818,10 +882,10 @@ class LiveSiteAuditTests(unittest.TestCase):
 
         bad_findings = live_audit.audit_rendered_external_links(
             site_audit.SITE_DIR,
-            link_checker=lambda url: (False, "HTTP 404") if url.endswith("/docs/index.md") else (True, "HTTP 200"),
+            link_checker=lambda url: (False, "HTTP 404") if url.endswith("/docs/README.md") else (True, "HTTP 200"),
         )
         self.assertEqual(len(bad_findings), 1, bad_findings)
-        self.assertIn("docs/index.md", bad_findings[0])
+        self.assertIn("docs/README.md", bad_findings[0])
         self.assertIn("HTTP 404", bad_findings[0])
 
 
