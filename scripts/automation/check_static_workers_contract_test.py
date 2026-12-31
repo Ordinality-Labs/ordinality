@@ -90,9 +90,21 @@ class CheckStaticWorkersContractMixin:
             ci_static_block,
         )
         self.assertEqual(
-            worker_b_launched[:5],
-            ["visibility_ratchet", "check_fmt_tests", "static_guard_tests", "python_imports", "wildcard_reexports"],
-            f"Worker B must launch slowest Python suites first (LPT): {worker_b_launched[:8]}",
+            worker_b_launched[:4],
+            ["prototype_audit_tests", "visibility_ratchet", "python_imports", "wildcard_reexports"],
+            f"Worker B must launch heavy non-blocking suites and receipt producers first: {worker_b_launched[:8]}",
+        )
+        for producer in ("prototype_audit_tests", "visibility_ratchet", "python_imports", "wildcard_reexports"):
+            for consumer in ("static_guard_tests", "check_fmt_tests"):
+                self.assertLess(
+                    worker_b_launched.index(producer),
+                    worker_b_launched.index(consumer),
+                    f"Worker B must launch {producer} before receipt consumer {consumer}: {worker_b_launched}",
+                )
+        self.assertEqual(
+            worker_b_launched[-2:],
+            ["static_guard_tests", "check_fmt_tests"],
+            f"Worker B must defer receipt consumers to the tail: {worker_b_launched[-4:]}",
         )
 
     def test_check_sh_local_path_retains_automation_tests_and_pairs_steps(self) -> None:
