@@ -401,3 +401,44 @@ class StitchLoopSyncScipTest(unittest.TestCase):
             ev = {**push_a, "github.event_name": event_name}
             self.assertFalse(eval_cancel_in_progress(pub_cfg.cancel_in_progress, ev))
             self.assertEqual(eval_group(pub_cfg.group, ev), "spannercg-scip-publish-refs/heads/main")
+
+    def test_scip_index_workflow_is_sole_spannercg_writer_and_chains_stitch_sync(self) -> None:
+        from scripts.automation.test_stitch_loop_sync_workflow import _extract_trigger_list_field
+        from scripts.automation.test_workflow_concurrency import extract_on_triggers
+
+        workflows_dir = ROOT / ".github" / "workflows"
+        index_sa_writers: list[str] = []
+        spannercg_write_workflows: list[str] = []
+        for wf_path in sorted(workflows_dir.glob("*.yml")):
+            wf_text = wf_path.read_text(encoding="utf-8")
+            if "GCP_WIF_INDEX_SERVICE_ACCOUNT" in wf_text:
+                index_sa_writers.append(wf_path.name)
+            if "spannercg sync" in wf_text or "--no-local-state" in wf_text:
+                spannercg_write_workflows.append(wf_path.name)
+
+        self.assertEqual(index_sa_writers, ["spannercg-scip-index.yml"])
+        self.assertEqual(spannercg_write_workflows, ["spannercg-scip-index.yml"])
+
+        scip_text = (workflows_dir / "spannercg-scip-index.yml").read_text(encoding="utf-8")
+        sync_text = (workflows_dir / "stitch-loop-sync.yml").read_text(encoding="utf-8")
+        scip_triggers = extract_on_triggers(scip_text)
+        sync_triggers = extract_on_triggers(sync_text)
+
+        self.assertEqual(
+            _extract_trigger_list_field(sync_triggers["push"], "paths-ignore"),
+            _extract_trigger_list_field(scip_triggers["push"], "paths"),
+        )
+        self.assertEqual(
+            _extract_trigger_list_field(sync_triggers["workflow_run"], "workflows"),
+            ["SpannerCG SCIP Index"],
+        )
+        self.assertEqual(
+            _extract_trigger_list_field(sync_triggers["workflow_run"], "types"),
+            ["completed"],
+        )
+        self.assertEqual(
+            _extract_trigger_list_field(sync_triggers["workflow_run"], "branches"),
+            ["main"],
+        )
+        self.assertNotIn("GCP_WIF_INDEX_SERVICE_ACCOUNT", sync_text)
+        self.assertNotIn("spannercg sync", sync_text)
