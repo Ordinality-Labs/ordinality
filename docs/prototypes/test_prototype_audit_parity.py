@@ -133,6 +133,46 @@ class PrototypeAuditParityTest(unittest.TestCase):
             )
             self.assertEqual(audit_distribution_honesty(proto_dir, repo_root=repo_root), [])
 
+    def test_distribution_honesty_flags_unqualified_homebrew_and_bare_brew_install(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_root = Path(tmp)
+            proto_dir = repo_root / "docs" / "prototypes"
+            proto_dir.mkdir(parents=True)
+            (repo_root / ".github" / "workflows").mkdir(parents=True)
+            (repo_root / ".github" / "workflows" / "release.yml").write_text(
+                "name: release\njobs:\n  publish:\n    steps:\n"
+                "      - name: Update Homebrew tap repository\n"
+                "        if: needs.package.outputs.publish == 'true' && needs.package.outputs.is_prerelease != 'true'\n"
+                "        run: echo ok\n",
+                encoding="utf-8",
+            )
+            (repo_root / ".github" / "workflows" / "preview-release.yml").write_text(
+                "name: preview-release\njobs:\n  publish:\n    steps:\n      - name: Publish\n        run: echo ok\n",
+                encoding="utf-8",
+            )
+            (proto_dir / "TryIt.html").write_text(
+                "<p>Early developer preview: install via Homebrew.</p>\n"
+                "<pre>brew install ordinality</pre>\n",
+                encoding="utf-8",
+            )
+            hits = audit_distribution_honesty(proto_dir, repo_root=repo_root)
+            rules = {(h["line"], h["rule"]) for h in hits}
+            self.assertIn((1, "unqualified_homebrew_claim"), rules)
+            self.assertIn((2, "bare_homebrew_install"), rules)
+            self.assertIn((2, "unqualified_homebrew_claim"), rules)
+
+            # Stable-only caveat matching site/try.html:L76 and README.md:L107-L109 passes cleanly.
+            (proto_dir / "TryIt.html").write_text(
+                "<p><strong>Homebrew note:</strong> <code>brew tap Ordinality-Labs/tap</code> "
+                "applies only to numbered stable releases published via <code>.github/workflows/release.yml</code> "
+                "and is not populated for <code>v0.1.0-preview.N</code> prereleases.</p>\n"
+                "<p>Homebrew installation via <code>Ordinality-Labs/tap</code> "
+                "(<code>brew tap Ordinality-Labs/tap &amp;&amp; brew install ordinality</code>) "
+                "is reserved for numbered stable releases.</p>\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(audit_distribution_honesty(proto_dir, repo_root=repo_root), [])
+
     def test_walkthrough_chrome_compact_home_repo_and_deduplicated_onboarding_nav(self) -> None:
         home_html = (PROTOTYPES_DIR / "Home.html").read_text(encoding="utf-8")
         self.assertIn('url=index.html#working-copy', home_html)
