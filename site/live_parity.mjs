@@ -131,9 +131,20 @@ function loadPackagedAssets(skipBuild) {
     const archiveBuf = rawData.archive
       ? gunzipSync(Buffer.from(rawData.archive, 'base64'))
       : Buffer.alloc(0);
+    const inlineStyle = Array.isArray(rawData.inlineStyle) ? rawData.inlineStyle : null;
     for (const [route, entry] of Object.entries(rawData.text)) {
-      const [mime, offset, byteLength] = entry;
-      const body = archiveBuf.subarray(offset, offset + byteLength);
+      const [mime, offset, byteLength, , , styleSplit] = entry;
+      let body;
+      if (styleSplit !== undefined && inlineStyle) {
+        const [styleOffset, styleLength] = inlineStyle;
+        body = Buffer.concat([
+          archiveBuf.subarray(offset, offset + styleSplit),
+          archiveBuf.subarray(styleOffset, styleOffset + styleLength),
+          archiveBuf.subarray(offset + styleSplit, offset + byteLength - styleLength),
+        ]);
+      } else {
+        body = archiveBuf.subarray(offset, offset + byteLength);
+      }
       assets.set(route, {
         route,
         mime,
@@ -165,8 +176,10 @@ function loadPackagedAssets(skipBuild) {
     }
   } else if (rawData && typeof rawData === 'object' && rawData.blobs && rawData.routes) {
     const decodedBlobs = new Map();
+    const mimes = Array.isArray(rawData.mimes) ? rawData.mimes : null;
     for (const [route, entry] of Object.entries(rawData.routes)) {
-      const [mime, hash] = entry;
+      const [mimeRef, hash] = entry;
+      const mime = mimes && typeof mimeRef === 'number' ? mimes[mimeRef] : mimeRef;
       let body = decodedBlobs.get(hash);
       if (!body) {
         const blobEntry = rawData.blobs[hash];
