@@ -591,8 +591,6 @@ if (existsSync(protoDir)) {
     rawIndexHtml
       .replace(/<title>[^<]*<\/title>/, workbenchHead)
       .replace('</head>', `${buildWorkbenchJsonLd()}</head>`)
-      .replaceAll('href="index.html"', 'href="/workbench/"')
-      .replaceAll('href="index.html#', 'href="/workbench/#')
       .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
       .replaceAll('href="TryIt.html"', 'href="/try/"')
       .replace(stylesheetRe, () => {
@@ -609,6 +607,9 @@ if (existsSync(protoDir)) {
 
   if (!coreCssInserted || !coreJsInserted) {
     throw new Error('Failed to rewrite workbench core stylesheet or script tags in docs/prototypes/index.html');
+  }
+  if (/href=["']index\.html(?:#[^"']*)?["']/.test(bundledHtml)) {
+    throw new Error('docs/prototypes/index.html contains non-canonical index.html workbench link(s); use hash routes instead.');
   }
   add('/workbench/', 'text/html', bundledHtml);
 }
