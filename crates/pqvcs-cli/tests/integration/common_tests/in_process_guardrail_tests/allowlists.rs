@@ -249,6 +249,10 @@ pub(super) const VERIFY_PROP_ORD_HARNESS_NEW_ALLOWLIST: &[(&str, &str)] = &[
         "generates an independent signer anchor set distinct from the shared device key",
     ),
     (
+        "proof_trust_unified.rs",
+        "exercises signer revocation and creates a distinct revoked signer for the mixed trust manifest",
+    ),
+    (
         "proof_verify_crypto.rs",
         "creates an independent untrusted signer key to verify proof signer rejection",
     ),
