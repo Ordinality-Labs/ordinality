@@ -536,7 +536,6 @@ class CiScopeConformanceMixin:
             "test_more_views_workbench.py",
             "test_offline_proofs_lab.py",
             "test_pr_workbench_and_cli_coverage.py",
-            "test_prototype_cli_audit.py",
             "test_sticky_header_focus.py",
             "test_workbench_cli_browser.py",
         }
@@ -546,6 +545,7 @@ class CiScopeConformanceMixin:
         )
         for static_audit_mod in (
             "test_prototype_audit.py",
+            "test_prototype_cli_audit.py",
             "test_prototype_audit_parity.py",
         ):
             self.assertNotIn(static_audit_mod, discovered)
