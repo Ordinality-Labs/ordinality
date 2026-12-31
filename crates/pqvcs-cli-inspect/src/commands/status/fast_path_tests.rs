@@ -233,3 +233,66 @@ fn default_status_reports_active_bisect_under_read_lock_and_rejects_corrupt_bise
         "corrupt bisect state must fail without acquiring LockMode::Write"
     );
 }
+
+#[test]
+fn default_status_escalates_for_uncheckpointed_incomplete_trailing_snapshot() {
+    use pqvcs_kernel::encoding::Canonical;
+    use pqvcs_kernel::history::{Change, Tree, View};
+    use pqvcs_kernel::store::ObjectStore;
+
+    let mut f = fixture();
+    init(&mut f);
+    let root = f.repo.root().to_path_buf();
+    let key_dir = TestDir::new();
+    let key_store_path = key_dir.0.join("keys");
+    let key_store = pqvcs_keystore::KeyStore::file(key_store_path.clone());
+    let verified = crate::keys::ensure_key_store_outside_repo(&root, &key_store).unwrap();
+
+    std::fs::write(root.join("base.txt"), b"base\n").unwrap();
+    let _ = crate::commands::prepare_for_status(&f.repo, &mut f.idx, &f.device, &verified).unwrap();
+    let cache_path = root.join(".ord").join("opindex.cache");
+    let prev_cache = std::fs::read(&cache_path).unwrap();
+
+    std::fs::write(root.join("dirty.txt"), b"edited-before-crash\n").unwrap();
+    let _ = crate::commands::prepare_for_status(&f.repo, &mut f.idx, &f.device, &verified).unwrap();
+    let view = View::decode(&f.repo.store().get(f.idx.current_view().unwrap()).unwrap()).unwrap();
+    let wc_rev = f.repo.workspace_working_copy(&view).unwrap();
+    let change = Change::decode(&f.repo.store().get(wc_rev).unwrap()).unwrap();
+    let tree = Tree::decode(&f.repo.store().get(&change.tree).unwrap()).unwrap();
+    let blob_id = tree
+        .entries()
+        .iter()
+        .find(|e| e.name == b"dirty.txt")
+        .unwrap()
+        .target
+        .clone();
+    let blob_path = f.repo.store().object_path(&blob_id);
+    drop(f.idx);
+    drop(f.repo);
+
+    // Simulate a crash before opindex.cache was written and before the blob was flushed.
+    std::fs::remove_file(&blob_path).unwrap();
+    std::fs::write(&cache_path, &prev_cache).unwrap();
+
+    let ctx = RunContext::resolve_from(&root, &[], None)
+        .unwrap()
+        .with_presentation(Presentation::plain())
+        .with_key_store_dir(&key_store_path);
+    let mut out = Vec::new();
+    status_to_writer(&StatusArgs::default(), &ctx, &mut out).unwrap();
+    let rendered = String::from_utf8(out).unwrap();
+    assert!(rendered.contains("dirty.txt"), "{rendered}");
+
+    let sidecar_exists = std::fs::read_dir(root.join(".ord"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .any(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("oplog.discarded-")
+        });
+    assert!(
+        sidecar_exists,
+        "uncheckpointed incomplete trailing snapshot must escalate and write oplog.discarded-* sidecar"
+    );
+}

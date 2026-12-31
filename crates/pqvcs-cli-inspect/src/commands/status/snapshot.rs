@@ -87,6 +87,7 @@ pub(super) fn try_read_only_fast_path(
 ) -> Result<bool, CliError> {
     let (idx, read_report) = OpIndex::open_read_only(repo)?;
     if read_report.unrecovered_tail_bytes != 0
+        || idx.has_uncheckpointed_ops()
         || has_open_agent_run(&idx)
         || has_checkout_marker(repo)
         || crate::git::colocate::is_colocated(repo)
