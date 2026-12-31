@@ -229,7 +229,7 @@ fn has_pending_import_inner(
     let git_dirs = colocate::resolve_git_dirs(repo.root())?;
     let mut loaded_mapping: Option<Mapping> = None;
     let mut cached_sync: Option<GitSyncRecord> = None;
-    if existing_mapping.is_none() && !idx.git_sync_entries().is_empty() {
+    if existing_mapping.is_none() && idx.last_git_sync().is_some() {
         match mapping::load_cached_sync_point_with_format(repo, idx, Some(bridge.object_format))? {
             Some(sync) => cached_sync = Some(sync),
             None => {
@@ -245,7 +245,7 @@ fn has_pending_import_inner(
     let effective_sync = mapping_ref
         .and_then(Mapping::sync_point)
         .or(cached_sync.as_ref());
-    if let Some((_, latest_sync_id)) = idx.git_sync_entries().last()
+    if let Some(latest_sync_id) = idx.last_git_sync()
         && ref_state_cache::validate(
             repo,
             latest_sync_id,
