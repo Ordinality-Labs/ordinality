@@ -32,6 +32,7 @@ mod git_tag;
 mod git_tracking;
 mod git_tree_summary_cache;
 mod git_validate;
+mod git_version_cache;
 mod hooks;
 mod hooks_cache;
 mod hooks_gating;
