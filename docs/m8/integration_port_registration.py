@@ -60,7 +60,7 @@ PORT_SOURCE_REQUIREMENTS = {
             ],
         },
         "implementationPins": {
-            "crates/pqvcs-hosted-store/src/lib.rs": [
+            "crates/pqvcs-hosted-store/src/storage_fs.rs": [
                 "impl SeamAdapter for PgHostedStore",
                 "impl StorageFs for PgHostedStore",
                 "impl FloorStorageFs for PgHostedStore",
@@ -73,16 +73,16 @@ PORT_SOURCE_REQUIREMENTS = {
             "crates/pqvcs-server-foundation/src/storage.rs": ["pub trait HostedArchiveStore"],
         },
         "implementationPins": {
-            "crates/pqvcs-hosted-store/src/lib.rs": ["impl HostedArchiveStore for PgHostedStore"],
+            "crates/pqvcs-hosted-store/src/storage_fs.rs": ["impl HostedArchiveStore for PgHostedStore"],
         },
         "absentSymbols": {},
     },
     "hosted-state-store": {
         "definitionPins": {
-            "crates/pqvcs-hosted-store/src/lib.rs": ["pub trait HostedStateStore"],
+            "crates/pqvcs-hosted-store/src/state_store.rs": ["pub trait HostedStateStore"],
         },
         "implementationPins": {
-            "crates/pqvcs-hosted-store/src/lib.rs": ["impl HostedStateStore for PgHostedStore"],
+            "crates/pqvcs-hosted-store/src/state_store.rs": ["impl HostedStateStore for PgHostedStore"],
         },
         "absentSymbols": {},
     },
@@ -111,11 +111,11 @@ PORT_SOURCE_REQUIREMENTS = {
     },
     "recovery-store-operations-sink": {
         "definitionPins": {
-            "crates/pqvcs-hosted-store/src/recovery.rs": ["pub trait RecoveryStore"],
+            "crates/pqvcs-hosted-store/src/recovery/workflow.rs": ["pub trait RecoveryStore"],
             "crates/pqvcs-server-hosted-ops/src/hosted_operations/telemetry.rs": ["pub trait OperationsSink"],
         },
         "implementationPins": {
-            "crates/pqvcs-hosted-store/src/recovery.rs": ["impl RecoveryStore for PgHostedStore"],
+            "crates/pqvcs-hosted-store/src/recovery/pg_store.rs": ["impl RecoveryStore for PgHostedStore"],
         },
         "absentSymbols": {},
     },

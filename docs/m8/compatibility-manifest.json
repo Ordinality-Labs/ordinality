@@ -246,8 +246,8 @@
       "path": "docs/m7/independent-audit-m7.md",
       "role": "audit-evidence",
       "required": true,
-      "bytes": 24025,
-      "sha384": "sha384:e358545267e0b33daa965a6b5a1e83e4c7078115c027e9cc5fc0feddfd07e4c71364096ef40326287eec6c88d54bc3e7",
+      "bytes": 24033,
+      "sha384": "sha384:2a04090b3be93618a0408e8d6e247341125f49732963111d383c9b4094ede8e44cc0b39374ac4642069b4d77bdbfb1fd",
       "notes": "independent M7 audit report reconciled by the dossier"
     },
     {
