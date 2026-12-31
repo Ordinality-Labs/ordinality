@@ -58,7 +58,7 @@
         "role": "security-policy",
         "required": true,
         "bytes": 5181,
-        "sha384": "sha384:4360466068444b5defaef966ad0005f670dd30c9b720f8ef9bfbc9e6c91e7f97b0a7cfa1dfb0ba85ee3ec41025508fbe",
+        "sha384": "sha384:e957a1a7ec47469ff1f8809d179f3162d38ae97f0f345731e7c8c289868728b08a042a8f3d2b5559c8d8c3cf6952a254",
         "notes": "cargo-deny license, source, advisory and secondary-crypto policy"
       },
       {
@@ -704,7 +704,7 @@
       "pin": {
         "path": "deny.toml",
         "bytes": 5181,
-        "sha384": "sha384:4360466068444b5defaef966ad0005f670dd30c9b720f8ef9bfbc9e6c91e7f97b0a7cfa1dfb0ba85ee3ec41025508fbe"
+        "sha384": "sha384:e957a1a7ec47469ff1f8809d179f3162d38ae97f0f345731e7c8c289868728b08a042a8f3d2b5559c8d8c3cf6952a254"
       }
     },
     "cryptoProviders": [
