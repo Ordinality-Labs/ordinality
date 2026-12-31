@@ -400,14 +400,12 @@ fn measure_single_file_edit_reads(dir_count: usize) -> usize {
     for i in 0..dir_count {
         let dir_name = format!("dir_{i:04}").into_bytes();
         if i == 0 {
-            let old_blob = put_blob(&batch, b"before");
-            let new_blob = put_blob(&batch, b"after");
             let old_deep = put_tree(
                 &batch,
                 vec![TreeEntry {
                     name: b"file.txt".to_vec(),
                     kind: EntryKind::File,
-                    target: old_blob,
+                    target: put_blob(&batch, b"before"),
                 }],
             );
             let new_deep = put_tree(
@@ -415,7 +413,7 @@ fn measure_single_file_edit_reads(dir_count: usize) -> usize {
                 vec![TreeEntry {
                     name: b"file.txt".to_vec(),
                     kind: EntryKind::File,
-                    target: new_blob,
+                    target: put_blob(&batch, b"after"),
                 }],
             );
             let old_dir = put_tree(
