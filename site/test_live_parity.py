@@ -197,7 +197,7 @@ class LiveParityTests(unittest.TestCase):
             self.assertEqual(report["totalRoutes"], 23)
             self.assertEqual(report["totalRoutes"], len(self.assets) - 1)
             self.assertEqual(report["matchedRoutes"], report["totalRoutes"])
-            self.assertEqual(report["sitemapUrls"], 6)
+            self.assertEqual(report["sitemapUrls"], 8)
             self.assertTrue(report["sitemapOk"])
             self.assertEqual(report["redirectsTotal"], 5)
             self.assertEqual(report["redirectsPassed"], report["redirectsTotal"])

@@ -539,7 +539,10 @@ export async function runSandboxSmoke(worker, origin, routes = null) {
 
     byCmd('agent').click();
     assert.equal(statusPill.textContent, 'ready · not run', 'Unrun agent must remain in ready state after running undo');
+
+    // Run bare agent -> verify non-JSON pill/notice coverage
     runCmdBtn.click();
+    assert.equal(statusPill.textContent, 'run 8f2a · scoped');
     assert.equal(jsonPill.textContent, 'no --json', 'agent must display no --json pill');
     assert.ok(!jsonPill.classList.contains('is-ok'), 'agent pill must not have is-ok');
     assert.match(jsonOutput.textContent, /Plain-text output only/, 'agent must display plain-text notice');
