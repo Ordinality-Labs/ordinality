@@ -135,7 +135,7 @@ echo "---"
 
 echo ""
 echo "==> 3. Run scoped agents across primary and linked workspaces"
-"$ORD" agent --profile backend -m "add multiply helper" -- \
+"$ORD" agent --profile backend --allow-env ORD -m "add multiply helper" -- \
     sh -c 'printf "\npub fn mul(a: i32, b: i32) -> i32 {\n    a * b\n}\n" > src/math.rs && "$ORD" save -m "add multiply helper"'
 
 if [[ ! -f "$TMP_ROOT/repo/src/math.rs" ]]; then
@@ -149,7 +149,7 @@ fi
 (
     cd "$TMP_ROOT/agent-docs"
     "$ORD" workspace update-stale
-    "$ORD" agent --profile docs -m "document parallel agents" -- \
+    "$ORD" agent --profile docs --allow-env ORD -m "document parallel agents" -- \
         sh -c 'printf "\n## Parallel runs\n\nEach agent works inside its own linked workspace.\n" >> docs/guide.md && "$ORD" save -m "document parallel agents"'
 )
 
@@ -167,7 +167,7 @@ git_head_before="$(git rev-parse HEAD)"
 ord_log_before="$("$ORD" log)"
 
 set +e
-refusal_out="$("$ORD" agent --profile backend -m "attempt secret write" -- \
+refusal_out="$("$ORD" agent --profile backend --allow-env ORD -m "attempt secret write" -- \
     sh -c 'mkdir -p src/secrets && printf "top-secret-token\n" > src/secrets/token.txt && "$ORD" save -m "leak secret"' 2>&1)"
 refusal_rc=$?
 set -e
