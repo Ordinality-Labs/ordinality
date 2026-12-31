@@ -19,7 +19,7 @@ use pqvcs_cli_core::CliError;
 ///
 /// Returns `NameFolding::default()` for `RefStorage::Reftable` so reftable
 /// repositories pay zero folding overhead.
-pub(in crate::git) fn files_name_folding(cfg: &GitConfig) -> NameFolding {
+pub fn files_name_folding(cfg: &GitConfig) -> NameFolding {
     match cfg.ref_storage {
         RefStorage::Files => NameFolding {
             case: cfg.ignorecase,
@@ -31,7 +31,7 @@ pub(in crate::git) fn files_name_folding(cfg: &GitConfig) -> NameFolding {
 
 /// Computes the folded comparison key for a Git ref name or component, keeping
 /// ASCII-only names on a fast path without Unicode decomposition allocations.
-pub(in crate::git) fn fold_ref_key(folding: NameFolding, name: &[u8]) -> Vec<u8> {
+pub fn fold_ref_key(folding: NameFolding, name: &[u8]) -> Vec<u8> {
     if name.is_ascii() {
         return if folding.case {
             name.to_ascii_uppercase()
