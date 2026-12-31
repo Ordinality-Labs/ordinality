@@ -3,8 +3,6 @@
 
 from __future__ import annotations
 
-import sys
-
 try:
     from scripts.check_archive_bin_allowlist import main
 except ModuleNotFoundError:
@@ -12,4 +10,4 @@ except ModuleNotFoundError:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(sys.argv[1:]))
+    raise SystemExit(main())
