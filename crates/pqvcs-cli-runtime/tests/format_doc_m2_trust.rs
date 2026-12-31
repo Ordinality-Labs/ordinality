@@ -4,7 +4,6 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use pqvcs_cli_runtime::trust::{
     parse_key_id, ScopeStore, TrustEntry, TrustScope, TrustStore, MAX_LABEL_LEN,
@@ -28,7 +27,9 @@ fn key_id(byte: u8) -> KeyId {
     KeyId([byte; 48])
 }
 
+#[cfg(unix)]
 fn temp_dir(tag: &str) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!(
