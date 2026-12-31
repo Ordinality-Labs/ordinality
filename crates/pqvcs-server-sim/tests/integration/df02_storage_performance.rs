@@ -1,5 +1,6 @@
 use std::sync::OnceLock;
 
+use pqvcs_server_qualification::evidence_gate::HostPlatform;
 use pqvcs_server_qualification::m4_experiment2::{
     evaluate_pass_bar, PassBarMeasurement, NH13_SPAN_NAMES,
 };
@@ -8,7 +9,7 @@ use pqvcs_server_qualification::storage_performance::{
     required_storage_matrix_expectations, DurabilityObjectKind, MeasurementScope,
     ObjectDurabilityRecord, PerformanceResultLabel, RetryEvidence, StorageAttemptKey,
     StorageAttemptOutcome, StorageAttemptRecord, StorageCrashBoundary, StorageDistribution,
-    StorageDurableFact, StorageEvidenceDigests, StorageMatrixRowStatus, StorageMedium, StorageOs,
+    StorageDurableFact, StorageEvidenceDigests, StorageMatrixRowStatus, StorageMedium,
     StoragePerformanceError, StoragePerformanceProvenance, StoragePerformanceRow, StorageTiming,
     StorageWorkloadTopology, TimeoutEvidence, WitnessTailEvidence, DF02_GROUP_FRAME_SWEEP,
     REQUIRED_DF02_WRITERS, REQUIRED_STORAGE_COST_NAMES,
@@ -233,7 +234,7 @@ fn build_positive_row(
 
     StoragePerformanceRow {
         provenance: StoragePerformanceProvenance::Df02RealLinuxStorage,
-        os: StorageOs::Linux,
+        os: HostPlatform::Linux,
         medium: StorageMedium::Ssd,
         topology,
         group_frames,
@@ -370,17 +371,17 @@ fn df02_missing_and_substituted_rows_are_not_passes() {
     for (provenance, os, medium) in [
         (
             StoragePerformanceProvenance::SimulationOnly,
-            StorageOs::Linux,
+            HostPlatform::Linux,
             StorageMedium::Ssd,
         ),
         (
             StoragePerformanceProvenance::Df02RealLinuxStorage,
-            StorageOs::Windows,
+            HostPlatform::Windows,
             StorageMedium::Ssd,
         ),
         (
             StoragePerformanceProvenance::Df02RealLinuxStorage,
-            StorageOs::Linux,
+            HostPlatform::Linux,
             StorageMedium::VolatileMemory,
         ),
     ] {
