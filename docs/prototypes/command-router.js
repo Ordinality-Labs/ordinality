@@ -6,6 +6,22 @@
 
   var EMPTY_USAGE_MESSAGE = 'Usage: ord <status|diff|save|undo|log|proof verify|help>';
 
+  var WORKING_COPY_CORE_META = {
+    label: 'Working Copy',
+    view: 'working-copy',
+    verbs: [
+      'diff', 'save', 'split', 'squash', 'absorb', 'rebase', 'range-diff', 'doctor',
+      'stash', 'shelve', 'sparse', 'bisect', 'workspace', 'branch', 'switch', 'tag',
+      'cherry-pick', 'revert', 'abandon', 'describe', 'restore', 'verify', 'init', 'who', 'version'
+    ],
+    sharedVerbs: ['status', 'log', 'proof', 'undo'],
+    routes: [{ verb: 'git', subcommand: 'sparse' }]
+  };
+
+  function getWorkingCopyMeta() {
+    return (global.OrdCommandRouterHelp && global.OrdCommandRouterHelp.WORKING_COPY_META) || WORKING_COPY_CORE_META;
+  }
+
   var adapters = Object.create(null);
   var adapterOrder = [];
   var verbRoutes = Object.create(null);
@@ -385,6 +401,38 @@
         syncWorkingCopy: activeView === 'working-copy'
       };
     } else if (parsed.verb === 'help') {
+      if (!global.OrdCommandRouterHelp && global.OrdWorkbenchLoader) {
+        var onHelpLoaded = function () { dispatch(rawInput, opts); };
+        if (global.OrdWorkbenchCoreHelpers && typeof global.OrdWorkbenchCoreHelpers.loadChunkWithRecovery === 'function') {
+          global.OrdWorkbenchCoreHelpers.loadChunkWithRecovery('cli-drawer', {
+            styles: ['cli-drawer'],
+            errorKey: 'cli-drawer',
+            container: global.OrdWorkbenchCoreHelpers.getCliChunkErrorContainer,
+            label: 'CLI help module',
+            onLoaded: onHelpLoaded,
+            onRetry: function () { dispatch(rawInput, opts); }
+          });
+        } else {
+          global.OrdWorkbenchLoader.loadChunk('cli-drawer').then(onHelpLoaded);
+        }
+        var helpLoadingResult = normalizeResult(
+          {
+            output: 'Loading CLI help...',
+            exitCode: 0,
+            announcement: false,
+            isError: false,
+            skipCliLog: true,
+            syncWorkingCopy: activeView === 'working-copy',
+            adapterName: 'cli-drawer',
+            adapterLabel: 'CLI Drawer'
+          },
+          parsed
+        );
+        if (helpLoadingResult.syncWorkingCopy && wcAdapter && typeof wcAdapter.syncOutput === 'function') {
+          wcAdapter.syncOutput(helpLoadingResult.output, helpLoadingResult.exitCode, parsed.normalizedCmd);
+        }
+        return helpLoadingResult;
+      }
       var helpText = buildHelpOutput();
       matchedAdapterName = 'cli-drawer';
       matchedAdapterLabel = 'CLI Drawer';
@@ -396,6 +444,38 @@
         syncWorkingCopy: activeView === 'working-copy'
       };
     } else if (parsed.verb === 'undo') {
+      if (parsed.args.length > 0 && !global.OrdCommandRouterHelp && global.OrdWorkbenchLoader) {
+        var onUndoHelpLoaded = function () { dispatch(rawInput, opts); };
+        if (global.OrdWorkbenchCoreHelpers && typeof global.OrdWorkbenchCoreHelpers.loadChunkWithRecovery === 'function') {
+          global.OrdWorkbenchCoreHelpers.loadChunkWithRecovery('cli-drawer', {
+            styles: ['cli-drawer'],
+            errorKey: 'cli-drawer',
+            container: global.OrdWorkbenchCoreHelpers.getCliChunkErrorContainer,
+            label: 'CLI undo parser',
+            onLoaded: onUndoHelpLoaded,
+            onRetry: function () { dispatch(rawInput, opts); }
+          });
+        } else {
+          global.OrdWorkbenchLoader.loadChunk('cli-drawer').then(onUndoHelpLoaded);
+        }
+        var undoLoadingResult = normalizeResult(
+          {
+            output: 'Loading undo parser...',
+            exitCode: 0,
+            announcement: false,
+            isError: false,
+            skipCliLog: true,
+            syncWorkingCopy: activeView === 'working-copy',
+            adapterName: isWorkingCopyContext ? 'working-copy' : 'cli-drawer',
+            adapterLabel: isWorkingCopyContext ? getAdapterLabel('working-copy') || 'Working Copy' : 'Action Log'
+          },
+          parsed
+        );
+        if (undoLoadingResult.syncWorkingCopy && wcAdapter && typeof wcAdapter.syncOutput === 'function') {
+          wcAdapter.syncOutput(undoLoadingResult.output, undoLoadingResult.exitCode, parsed.normalizedCmd);
+        }
+        return undoLoadingResult;
+      }
       var undoParsed = parseUndoArgs(parsed.args);
       if (!undoParsed.ok) {
         matchedAdapterName = isWorkingCopyContext ? 'working-copy' : 'cli-drawer';
@@ -707,6 +787,7 @@
     resolveRoute: resolveRoute,
     resolveAdapterLabel: resolveAdapterLabel,
     getAutocompleteSuggestions: getAutocompleteSuggestions,
+    getWorkingCopyMeta: getWorkingCopyMeta,
     buildHelpOutput: buildHelpOutput,
     executeWorkingCopyUndo: executeWorkingCopyUndo,
     capturePrOutput: capturePrOutput,
