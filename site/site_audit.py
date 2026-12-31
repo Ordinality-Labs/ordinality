@@ -491,6 +491,16 @@ def audit_mobile_css(site_dir: Path) -> list[str]:
         if not re.search(r"\bmax-width\s*:\s*100%(?:\s*;|\s*$)", pill_decls):
             errors.append("site/site.css: .try-status-pill must set max-width: 100%")
 
+    switch_match = re.search(r"(?:^|[\s}])\.switch\s*\{([^}]*)\}", cleaned)
+    if not switch_match:
+        errors.append("site/site.css: missing .switch rule")
+    else:
+        switch_decls = re.sub(r"\s+", " ", switch_match.group(1)).strip()
+        if not re.search(r"\bflex-wrap\s*:\s*wrap\b", switch_decls):
+            errors.append("site/site.css: .switch must set flex-wrap: wrap to prevent mobile overflow")
+        if not re.search(r"\bmax-width\s*:\s*100%(?:\s*;|\s*$)", switch_decls):
+            errors.append("site/site.css: .switch must set max-width: 100%")
+
     avail_cell_match = re.search(r"\.availability\s+:is\(th,\s*td\)\s*\{([^}]*)\}", cleaned)
     if avail_cell_match:
         avail_decls = re.sub(r"\s+", " ", avail_cell_match.group(1)).strip()
@@ -500,6 +510,31 @@ def audit_mobile_css(site_dir: Path) -> list[str]:
     if mobile_38rem_body is None:
         errors.append("site/site.css: missing @media (max-width: 38rem) block")
     else:
+        picker_match = re.search(r"(?:^|[\s}])\.system-picker\s*\{([^}]*)\}", mobile_38rem_body)
+        if not picker_match:
+            errors.append("site/site.css: @media (max-width: 38rem) missing .system-picker responsive rule")
+        else:
+            picker_decls = re.sub(r"\s+", " ", picker_match.group(1)).strip()
+            if not (
+                re.search(r"\bdisplay\s*:\s*flex\b", picker_decls)
+                and re.search(r"\bwidth\s*:\s*100%(?:\s*;|\s*$)", picker_decls)
+            ):
+                errors.append(
+                    "site/site.css: @media (max-width: 38rem) .system-picker must set display: flex and width: 100%"
+                )
+        picker_btn_match = re.search(r"(?:^|[\s}])\.system-picker\s+button\s*\{([^}]*)\}", mobile_38rem_body)
+        if not picker_btn_match:
+            errors.append("site/site.css: @media (max-width: 38rem) missing .system-picker button responsive rule")
+        else:
+            picker_btn_decls = re.sub(r"\s+", " ", picker_btn_match.group(1)).strip()
+            if not re.search(r"\bflex\s*:\s*1\s+1\s+auto\b", picker_btn_decls):
+                errors.append(
+                    "site/site.css: @media (max-width: 38rem) .system-picker button must set flex: 1 1 auto"
+                )
+            if not re.search(r"\bmin-height\s*:\s*2\.75rem\b", picker_btn_decls):
+                errors.append(
+                    "site/site.css: @media (max-width: 38rem) .system-picker button must preserve min-height: 2.75rem"
+                )
         if re.search(r"\.availability\s+th:first-child\s*\{[^}]*width\s*:\s*\d+%", mobile_38rem_body):
             errors.append(
                 "site/site.css: @media (max-width: 38rem) must stack .availability rows instead of setting a narrow th:first-child percentage width"
