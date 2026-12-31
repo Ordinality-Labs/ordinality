@@ -63,6 +63,40 @@
     if (typeof b.announceStatus === 'function') b.announceStatus(msg);
   }
 
+  function dispatchWaveLandMutation(waveNum, candidateIds, base) {
+    var mutation =
+      global.OrdShellBus &&
+      global.OrdShellBus.store &&
+      typeof global.OrdShellBus.store.dispatchWorkspaceMutation === 'function'
+        ? global.OrdShellBus.store.dispatchWorkspaceMutation({
+            sourceView: 'rehearsal-matrix',
+            sourceLabel: 'Rehearsal Matrix',
+            bumpRev: true,
+            opType: 'wave_merge',
+            title: 'Wave ' + waveNum + ' Landed',
+            paths: ['.ord/rehearsal-plan.json', 'src/auth/token.rs'],
+            summary: function (rev) {
+              return 'Landed Wave ' + waveNum + ' (' + candidateIds.join(', ') + ') onto ' + base + ' (' + rev + ').';
+            },
+            summaryHtml: function (rev) {
+              return (
+                '<span class="actor-human">Rehearsal Matrix</span> landed Wave ' +
+                waveNum +
+                ' (<span class="summary-mono">' +
+                escapeHtml(candidateIds.join(', ')) +
+                '</span>) onto <span class="summary-mono">' +
+                escapeHtml(base) +
+                '</span> (<span class="summary-mono">' +
+                escapeHtml(rev) +
+                '</span>)'
+              );
+            },
+            opDescription: 'merge wave ' + waveNum + ' (' + candidateIds.join(', ') + ') onto ' + base
+          })
+        : null;
+    return (mutation && mutation.revId) || '#4092';
+  }
+
   /* 1. Rehearsal Matrix: Synthesize Plan (`ord rehearse plan`) & Wave Landing (`ord merge --from-rehearsal plan.json --wave 1`) */
   function initRehearsalPlan() {
     var copyBtn = document.getElementById('rehearsal-copy-cmd-btn');
@@ -237,37 +271,7 @@
               var cand = reh.candidates.find(function (c) { return c.id === wc.id; });
               if (cand) cand.state = 'landed';
             });
-            var mutation =
-              global.OrdShellBus &&
-              global.OrdShellBus.store &&
-              typeof global.OrdShellBus.store.dispatchWorkspaceMutation === 'function'
-                ? global.OrdShellBus.store.dispatchWorkspaceMutation({
-                    sourceView: 'rehearsal-matrix',
-                    sourceLabel: 'Rehearsal Matrix',
-                    bumpRev: true,
-                    opType: 'wave_merge',
-                    title: 'Wave ' + waveNum + ' Landed',
-                    paths: ['.ord/rehearsal-plan.json', 'src/auth/token.rs'],
-                    summary: function (rev) {
-                      return 'Landed Wave ' + waveNum + ' (' + candidateIds.join(', ') + ') onto ' + base + ' (' + rev + ').';
-                    },
-                    summaryHtml: function (rev) {
-                      return (
-                        '<span class="actor-human">Rehearsal Matrix</span> landed Wave ' +
-                        waveNum +
-                        ' (<span class="summary-mono">' +
-                        escapeHtml(candidateIds.join(', ')) +
-                        '</span>) onto <span class="summary-mono">' +
-                        escapeHtml(base) +
-                        '</span> (<span class="summary-mono">' +
-                        escapeHtml(rev) +
-                        '</span>)'
-                      );
-                    },
-                    opDescription: 'merge wave ' + waveNum + ' (' + candidateIds.join(', ') + ') onto ' + base
-                  })
-                : null;
-            newRev = (mutation && mutation.revId) || '#4092';
+            newRev = dispatchWaveLandMutation(waveNum, candidateIds, base);
           }
           var payloadData = {
             from_rehearsal: planPath,
@@ -584,11 +588,198 @@
     });
   }
 
+  function buildRehearsalWavesFromData(reh) {
+    if (!reh || !Array.isArray(reh.candidates)) return [];
+    var pairStatus = function (idA, idB) {
+      if (!reh.pairMatrix) return null;
+      return reh.pairMatrix[idA + '|' + idB] || reh.pairMatrix[idB + '|' + idA] || null;
+    };
+    var active = reh.candidates.filter(function (c) {
+      return c.availability === 'available' && c.selected;
+    });
+    var ordered = active.slice().sort(function (a, c) {
+      return (a.overlayMib || 0) - (c.overlayMib || 0);
+    });
+    var cleanMembers = [];
+    var blockedMembers = [];
+    ordered.forEach(function (cand) {
+      var conflictCount = 0;
+      cleanMembers.forEach(function (member) {
+        var pair = pairStatus(member.id, cand.id);
+        if (pair && pair.class === 'conflict') {
+          conflictCount += (pair.conflicts && pair.conflicts.length) || 1;
+        }
+      });
+      if (conflictCount > 0) {
+        blockedMembers.push({ candidate: cand, conflicts: conflictCount });
+      } else {
+        cleanMembers.push(cand);
+      }
+    });
+    var waves = [];
+    if (cleanMembers.length > 0) {
+      waves.push({
+        wave: 1,
+        candidates: cleanMembers.map(function (c) {
+          return { id: c.id, name: c.name, state: c.state };
+        }),
+        conflicts: 0,
+        status: cleanMembers.every(function (c) { return c.state === 'landed'; }) ? 'landed' : 'clean'
+      });
+    }
+    blockedMembers.forEach(function (entry) {
+      waves.push({
+        wave: waves.length + 1,
+        candidates: [{ id: entry.candidate.id, name: entry.candidate.name, state: entry.candidate.state }],
+        conflicts: entry.conflicts,
+        status: 'blocked'
+      });
+    });
+    return waves;
+  }
+
+  function registerExtensionAdapters() {
+    if (!global.OrdCommandRouter || typeof global.OrdCommandRouter.registerAdapter !== 'function') return;
+
+    function readFlag(args, flag) {
+      for (var i = 0; i < args.length; i += 1) {
+        if (args[i] === flag && i + 1 < args.length) return args[i + 1];
+        if (args[i].indexOf(flag + '=') === 0) return args[i].slice(flag.length + 1);
+      }
+      return null;
+    }
+
+    global.OrdCommandRouter.registerAdapter('rehearsal-merge', {
+      label: 'Rehearsal Matrix',
+      view: 'rehearsal-matrix',
+      verbs: ['merge'],
+      help: [
+        'ord merge --from-rehearsal .ord/rehearsal-plan.json --wave 1 [--dry-run] [--strict-all-candidates]'
+      ],
+      suggestions: [
+        { cmd: 'ord merge --from-rehearsal .ord/rehearsal-plan.json --wave 1', label: 'Rehearsal Matrix', view: 'rehearsal-matrix' },
+        { cmd: 'ord merge --from-rehearsal .ord/rehearsal-plan.json --wave 1 --dry-run', label: 'Rehearsal Matrix', view: 'rehearsal-matrix' }
+      ],
+      execute: function (parsed) {
+        var b = bridge();
+        var st = typeof b.getState === 'function' ? b.getState() : null;
+        var reh = st && st.data && st.data.rehearsal;
+        var args = parsed.args || [];
+        var planPath = readFlag(args, '--from-rehearsal') || '.ord/rehearsal-plan.json';
+        var waveArg = readFlag(args, '--wave');
+        var waveNum = waveArg ? parseInt(waveArg, 10) : 1;
+        var isDryRun = args.indexOf('--dry-run') !== -1;
+        var strictDrift = args.indexOf('--strict-all-candidates') !== -1 || Boolean(st && st.rehearsalStrictDrift);
+
+        if (!reh) {
+          return { output: 'error: rehearsal fixture unavailable.', exitCode: 1, isError: true };
+        }
+        if (isNaN(waveNum) || waveNum < 1) {
+          var badWave = 'error: invalid --wave value "' + waveArg + '".';
+          return { output: badWave, exitCode: 1, announcement: badWave, isError: true };
+        }
+        if (!Array.isArray(st.rehearsalWaves) || st.rehearsalWaves.length === 0) {
+          st.rehearsalWaves = buildRehearsalWavesFromData(reh);
+        }
+        var targetWave = st.rehearsalWaves.find(function (w) { return w.wave === waveNum; });
+        if (!targetWave) {
+          var noWave = 'error: wave ' + waveNum + ' not found in ' + planPath + '.';
+          return { output: noWave, exitCode: 1, announcement: noWave, isError: true };
+        }
+        if (!isDryRun && targetWave.conflicts > 0) {
+          var blockedMsg = 'error: Wave ' + waveNum + ' has ' + targetWave.conflicts + ' unresolved conflict(s); resolve before landing.';
+          return { output: blockedMsg, exitCode: 1, announcement: blockedMsg, isError: true };
+        }
+
+        var base = reh.base || 'main';
+        var candidateIds = targetWave.candidates.map(function (c) { return c.id; });
+        var newRev = null;
+        if (!isDryRun) {
+          targetWave.status = 'landed';
+          targetWave.candidates.forEach(function (wc) {
+            wc.state = 'landed';
+            var cand = reh.candidates.find(function (c) { return c.id === wc.id; });
+            if (cand) cand.state = 'landed';
+          });
+          newRev = dispatchWaveLandMutation(waveNum, candidateIds, base);
+        }
+
+        var payloadData = {
+          from_rehearsal: planPath,
+          wave: waveNum,
+          base: base,
+          candidates: candidateIds,
+          strict_all_candidates: strictDrift,
+          drift_check: 'passed',
+          dry_run: isDryRun,
+          conflicts: targetWave.conflicts,
+          status: isDryRun ? (targetWave.conflicts > 0 ? 'blocked' : 'clean') : 'landed',
+          workspace_revision: newRev
+        };
+        var payload = typeof b.cliEnvelope === 'function'
+          ? b.cliEnvelope('merge', payloadData)
+          : JSON.stringify(payloadData, null, 2);
+        st.rehearsalLastCmd = parsed.displayCmd;
+        st.rehearsalLastJson = payload;
+
+        var msg = isDryRun
+          ? 'Dry-run checked Wave ' + waveNum + ' (' + candidateIds.join(', ') + ') — 0 objects written.'
+          : 'Landed Wave ' + waveNum + ' (' + candidateIds.join(', ') + ') onto ' + base + ' (' + newRev + ').';
+        var feedbackEl = document.getElementById('rehearsal-feedback');
+        if (feedbackEl) feedbackEl.textContent = msg;
+        if (typeof b.renderRehearsalMatrix === 'function') b.renderRehearsalMatrix();
+        return {
+          output: payload,
+          exitCode: 0,
+          announcement: msg,
+          isError: false
+        };
+      }
+    });
+
+    global.OrdCommandRouter.registerAdapter('git-colocate', {
+      label: 'Git Bridge',
+      view: 'git-bridge',
+      routes: [{ verb: 'git', subcommand: 'colocate' }],
+      help: ['ord git colocate --json'],
+      suggestions: [
+        { cmd: 'ord git colocate --json', label: 'Git Bridge', view: 'git-bridge' }
+      ],
+      execute: function (parsed) {
+        var b = bridge();
+        var st = typeof b.getState === 'function' ? b.getState() : null;
+        var repoName = (st && st.data && st.data.repo && st.data.repo.name) || 'my-team/app-repo';
+        var out =
+          'Colocated .ord/ alongside .git/ in ' + repoName + '.\n' +
+          '~ HEAD mapped -> refs/ord/heads/main (0 conflicts, local-first)';
+        var dryCmd = document.getElementById('dry-run-cmd');
+        var dryOut = document.getElementById('dry-run-output');
+        var fb = document.getElementById('sync-rail-feedback');
+        var badge = document.getElementById('bridge-colocation-badge');
+        if (dryCmd) dryCmd.textContent = parsed.displayCmd;
+        if (dryOut) dryOut.textContent = out;
+        if (badge) badge.textContent = 'colocated';
+        if (fb) fb.innerHTML = 'Verified colocation for <code class="mono">' + escapeHtml(repoName) + '</code> via <code class="mono">ord git colocate</code>';
+        var payload =
+          global.OrdCliEnvelope && typeof global.OrdCliEnvelope.buildGitColocate === 'function'
+            ? global.OrdCliEnvelope.buildGitColocate({ already_colocated: true, colocated: true })
+            : out;
+        return {
+          output: payload,
+          exitCode: 0,
+          announcement: 'Verified Git colocation for ' + repoName + ' via ord git colocate.',
+          isError: false
+        };
+      }
+    });
+  }
+
   function initAll() {
     initRehearsalPlan();
     initProofCreate();
     initGitColocate();
     initSettingsCliControls();
+    registerExtensionAdapters();
   }
 
   if (document.readyState === 'loading') {

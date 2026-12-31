@@ -82,6 +82,99 @@ class TestWorkbenchCliBrowser(unittest.TestCase):
 
                 browser.close()
 
+    def test_cli_drawer_replay_quick_chips_badges_and_autocomplete(self) -> None:
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            self.skipTest("playwright is not installed in this environment")
+
+        with serve_prototypes() as port:
+            with sync_playwright() as p:
+                browser = p.chromium.launch(headless=True)
+                page = browser.new_page(viewport={"width": 1280, "height": 900})
+                page_errors: list[str] = []
+                console_errors: list[str] = []
+                page.on("pageerror", lambda err: page_errors.append(str(err)))
+                page.on(
+                    "console",
+                    lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+                )
+
+                page.goto(f"http://127.0.0.1:{port}/index.html#conflict-resolver", wait_until="networkidle")
+
+                # 1. Open CLI drawer and check view-aware quick chips for Conflict Resolver
+                page.locator("#toggle-cli-btn").click()
+                chips_text = page.locator("#cli-quick-chips").text_content() or ""
+                self.assertIn("ord resolve --show", chips_text)
+                self.assertIn("ord resolve --take ours --hunk 1", chips_text)
+                resolve_chip = page.locator(
+                    '#cli-quick-chips button[data-quick-cmd="ord resolve --take ours --hunk 1"]'
+                )
+                self.assertEqual(resolve_chip.count(), 1)
+
+                # 2. Resolve Hunk 1 from the view, verify owning view badge & Replay exit 0
+                page.locator("#close-cli-btn").click()
+                page.locator('#hunk-actions button[data-choice="ours"]').click()
+                page.locator("#toggle-cli-btn").click()
+
+                resolve_entry = page.locator(
+                    "#cli-log-entries .cli-entry",
+                    has_text="ord resolve --take ours --hunk 1 src/auth/token.rs",
+                ).first
+                self.assertEqual(resolve_entry.get_attribute("data-exit-code"), "0")
+                resolve_entry.locator(".cli-replay-btn").click()
+                top_entry = page.locator("#cli-log-entries .cli-entry").first
+                self.assertEqual(top_entry.get_attribute("data-exit-code"), "0")
+                self.assertIn("ord resolve --take ours --hunk 1 src/auth/token.rs", top_entry.text_content() or "")
+                self.assertIn("Conflict Resolver", top_entry.locator(".cli-entry-view-badge").text_content() or "")
+                self.assertNotIn("Unknown command", top_entry.text_content() or "")
+
+                # 3. Run & Replay commands across Agent Guardrails, Key Trust & Blame, and Rehearsal Matrix
+                cross_view_commands = [
+                    ("ord agent show", "Agent Guardrails"),
+                    ("ord key trust", "Key Trust & Blame"),
+                    ("ord merge --from-rehearsal .ord/rehearsal-plan.json --wave 1", "Rehearsal Matrix"),
+                ]
+                for cmd, expected_badge in cross_view_commands:
+                    page.locator("#cli-command-input").fill(cmd)
+                    page.locator("#cli-run-btn").click()
+                    latest = page.locator("#cli-log-entries .cli-entry").first
+                    self.assertEqual(latest.get_attribute("data-exit-code"), "0", cmd)
+                    self.assertIn(expected_badge, latest.locator(".cli-entry-view-badge").text_content() or "", cmd)
+                    self.assertNotIn("Unknown command", latest.text_content() or "", cmd)
+
+                    # Click Replay button on the logged entry and verify exit 0 again
+                    latest.locator(".cli-replay-btn").click()
+                    replayed = page.locator("#cli-log-entries .cli-entry").first
+                    self.assertEqual(replayed.get_attribute("data-exit-code"), "0", f"Replay {cmd}")
+                    self.assertIn(expected_badge, replayed.locator(".cli-entry-view-badge").text_content() or "")
+                    self.assertNotIn("Unknown command", replayed.text_content() or "")
+
+                # 4. Autocomplete popover opens on typing `ord `, shows owning view labels, supports keyboard nav
+                cmd_input = page.locator("#cli-command-input")
+                cmd_input.click()
+                cmd_input.fill("ord resolve")
+                popover = page.locator("#cli-autocomplete-popover")
+                self.assertNotIn("is-hidden", popover.get_attribute("class") or "")
+                self.assertGreater(popover.locator(".cli-autocomplete-item").count(), 0)
+                self.assertIn("Conflict Resolver", popover.locator(".cli-ac-view").first.text_content() or "")
+
+                # ArrowDown + Enter selects suggestion into input, second Enter executes it
+                cmd_input.press("ArrowDown")
+                cmd_input.press("Enter")
+                self.assertIn("is-hidden", popover.get_attribute("class") or "")
+                self.assertTrue((cmd_input.input_value() or "").startswith("ord resolve"))
+
+                # Escape closes open popover
+                cmd_input.fill("ord ")
+                self.assertNotIn("is-hidden", popover.get_attribute("class") or "")
+                cmd_input.press("Escape")
+                self.assertIn("is-hidden", popover.get_attribute("class") or "")
+
+                self.assertEqual(page_errors, [])
+                self.assertEqual(console_errors, [])
+                browser.close()
+
 
 if __name__ == "__main__":
     unittest.main()
