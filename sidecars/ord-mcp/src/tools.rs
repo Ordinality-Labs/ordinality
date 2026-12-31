@@ -305,6 +305,7 @@ pub fn catalog() -> Vec<ToolDefinition> {
     tools.extend(resolve::read_only_tools());
     tools.extend(workspace_pr::read_only_tools());
     tools.extend(file::read_only_tools());
+    tools.extend(history::read_only_tools());
     tools.extend(branch::mutation_tools());
     tools.extend(bisect::mutation_tools());
     tools.extend(agent::mutation_tools());
@@ -409,6 +410,8 @@ pub fn build_tool_invocation(
         "ord_squash" => history::build_squash_args(args),
         "ord_absorb" => history::build_absorb_args(args),
         "ord_merge" => history::build_merge_args(args),
+        "ord_stash_list" => history::build_stash_list_args(args),
+        "ord_stash_show" => history::build_stash_show_args(args),
         "ord_stash" => history::build_stash_args(args),
         "ord_restore" => history::build_restore_args(args),
         "ord_save" => build_save_args(args),
@@ -635,10 +638,10 @@ fn build_verify_args(map: &Map<String, Value>) -> Result<Vec<String>, ToolArgsEr
 fn build_proof_show_args(map: &Map<String, Value>) -> Result<Vec<String>, ToolArgsError> {
     let path = req_non_empty_str(map, "path")?;
     Ok(vec![
-        "proof".to_owned(),
-        "show".to_owned(),
-        "--".to_owned(),
-        path.to_owned(),
+        "proof".into(),
+        "show".into(),
+        "--".into(),
+        path.into(),
     ])
 }
 

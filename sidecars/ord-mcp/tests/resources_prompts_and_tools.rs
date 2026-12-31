@@ -235,10 +235,14 @@ fn expanded_file_workspace_and_history_tools_work_against_real_repo() {
     assert!(!sp_err, "ord_stash push failed: {stash_push}");
     assert_eq!(stash_push["ok"], true);
 
-    let (stash_list, sl_err) =
-        parse_tool_payload(&mcp.call_tool(5, "ord_stash", json!({ "action": "list" })));
-    assert!(!sl_err, "ord_stash list failed: {stash_list}");
+    let (stash_list, sl_err) = parse_tool_payload(&mcp.call_tool(5, "ord_stash_list", json!({})));
+    assert!(!sl_err, "ord_stash_list failed: {stash_list}");
     assert_eq!(stash_list["ok"], true);
+
+    let (stash_show, ss_err) =
+        parse_tool_payload(&mcp.call_tool(12, "ord_stash_show", json!({ "stat": true })));
+    assert!(!ss_err, "ord_stash_show failed: {stash_show}");
+    assert_eq!(stash_show["ok"], true);
 
     let (stash_pop, pop_err) =
         parse_tool_payload(&mcp.call_tool(6, "ord_stash", json!({ "action": "pop" })));

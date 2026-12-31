@@ -56,7 +56,7 @@ fn capability_gates_filter_tools_list_and_block_calls_without_spawning_ord() {
         let mut mcp = McpSession::spawn_with_args(&sentinel_ord, &repo, &["--read-only"], &[]);
         let tools = list_tools(&mut mcp, 1);
         assert!(!tools.is_empty());
-        assert!(tools.len() < 68);
+        assert!(tools.len() < 70);
         for tool in &tools {
             assert_eq!(
                 tool["annotations"]["readOnlyHint"], true,
@@ -65,6 +65,15 @@ fn capability_gates_filter_tools_list_and_block_calls_without_spawning_ord() {
             );
         }
         assert!(tools.iter().any(|t| t["name"] == "ord_pr_status"));
+        for ro_stash in ["ord_stash_list", "ord_stash_show"] {
+            let tool = tools
+                .iter()
+                .find(|t| t["name"] == ro_stash)
+                .unwrap_or_else(|| panic!("{ro_stash} must be exposed in --read-only mode"));
+            assert_eq!(tool["annotations"]["readOnlyHint"], true);
+            assert_eq!(tool["annotations"]["destructiveHint"], false);
+        }
+        assert!(!tools.iter().any(|t| t["name"] == "ord_stash"));
         assert!(!tools.iter().any(|t| t["name"] == "ord_save"));
         assert!(!tools.iter().any(|t| t["name"] == "ord_branch_delete"));
 
@@ -73,6 +82,12 @@ fn capability_gates_filter_tools_list_and_block_calls_without_spawning_ord() {
         let msg = blocked["error"]["message"].as_str().unwrap();
         assert!(msg.contains("ord_save"), "expected tool name in: {msg}");
         assert!(msg.contains("--read-only"), "expected mode in: {msg}");
+
+        let blocked_stash = mcp.call_tool(3, "ord_stash", json!({ "action": "push" }));
+        assert_eq!(blocked_stash["error"]["code"], -32602);
+        let stash_msg = blocked_stash["error"]["message"].as_str().unwrap();
+        assert!(stash_msg.contains("ord_stash"));
+        assert!(stash_msg.contains("--read-only"));
 
         let (status, _) = mcp.close_and_wait();
         assert!(status.success());
@@ -83,7 +98,7 @@ fn capability_gates_filter_tools_list_and_block_calls_without_spawning_ord() {
         let mut mcp = McpSession::spawn_with_args(&sentinel_ord, &repo, &["--local-only"], &[]);
         let tools = list_tools(&mut mcp, 1);
         assert!(!tools.is_empty());
-        assert!(tools.len() < 68);
+        assert!(tools.len() < 70);
         for tool in &tools {
             assert_eq!(
                 tool["annotations"]["openWorldHint"], false,
@@ -94,6 +109,7 @@ fn capability_gates_filter_tools_list_and_block_calls_without_spawning_ord() {
         assert!(tools.iter().any(|t| t["name"] == "ord_save"));
         assert!(!tools.iter().any(|t| t["name"] == "ord_pr_status"));
         assert!(!tools.iter().any(|t| t["name"] == "ord_push"));
+        assert!(!tools.iter().any(|t| t["name"] == "ord_bisect_run"));
 
         let blocked = mcp.call_tool(2, "ord_pr_status", json!({}));
         assert_eq!(blocked["error"]["code"], -32602);
@@ -103,6 +119,13 @@ fn capability_gates_filter_tools_list_and_block_calls_without_spawning_ord() {
             "expected tool name in: {msg}"
         );
         assert!(msg.contains("--local-only"), "expected mode in: {msg}");
+
+        let blocked_bisect =
+            mcp.call_tool(3, "ord_bisect_run", json!({ "command": ["echo", "hi"] }));
+        assert_eq!(blocked_bisect["error"]["code"], -32602);
+        let bisect_msg = blocked_bisect["error"]["message"].as_str().unwrap();
+        assert!(bisect_msg.contains("ord_bisect_run"));
+        assert!(bisect_msg.contains("--local-only"));
 
         let (status, _) = mcp.close_and_wait();
         assert!(status.success());
@@ -134,12 +157,23 @@ fn capability_gates_filter_tools_list_and_block_calls_without_spawning_ord() {
         assert!(tools.iter().any(|t| t["name"] == "ord_provenance"));
         assert!(tools.iter().any(|t| t["name"] == "ord_rehearse_package"));
         assert!(tools.iter().any(|t| t["name"] == "ord_bisect_status"));
+        assert!(tools.iter().any(|t| t["name"] == "ord_stash_list"));
+        assert!(tools.iter().any(|t| t["name"] == "ord_stash_show"));
+        assert!(!tools.iter().any(|t| t["name"] == "ord_stash"));
+        assert!(!tools.iter().any(|t| t["name"] == "ord_bisect_run"));
 
         let blocked_push = mcp.call_tool(2, "ord_push", json!({}));
         assert_eq!(blocked_push["error"]["code"], -32602);
         let msg = blocked_push["error"]["message"].as_str().unwrap();
         assert!(msg.contains("ord_push"));
         assert!(msg.contains("--read-only --local-only"));
+
+        let blocked_bisect =
+            mcp.call_tool(5, "ord_bisect_run", json!({ "command": ["echo", "hi"] }));
+        assert_eq!(blocked_bisect["error"]["code"], -32602);
+        let bisect_msg = blocked_bisect["error"]["message"].as_str().unwrap();
+        assert!(bisect_msg.contains("ord_bisect_run"));
+        assert!(bisect_msg.contains("--read-only --local-only"));
 
         let blocked_save = mcp.call_tool(3, "ord_save", json!({ "message": "nope" }));
         assert_eq!(blocked_save["error"]["code"], -32602);
@@ -264,5 +298,136 @@ fn new_json_tools_and_agent_policy_check_paths_work_against_real_repo() {
 
     let (status, stderr) = mcp.close_and_wait();
     assert!(status.success(), "ord-mcp exited abnormally: {stderr}");
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn prompts_and_read_only_stash_tools_respect_server_policy_end_to_end() {
+    let ord = ord_binary();
+    let (base, repo, key_dir) = init_repo_and_keys("policy-prompts-stash");
+
+    run_ord(&ord, &repo, &key_dir, &["init", "--no-git"]);
+    fs::write(repo.join("notes.txt"), "v1\n").unwrap();
+    run_ord(&ord, &repo, &key_dir, &["save", "-m", "v1"]);
+    fs::write(repo.join("notes.txt"), "v1\nwip\n").unwrap();
+    run_ord(&ord, &repo, &key_dir, &["stash", "push", "-m", "audit wip"]);
+
+    let key_dir_str = key_dir.to_string_lossy().into_owned();
+
+    // 1. --read-only allows ord_stash_list and ord_stash_show and adapts prompts.
+    {
+        let mut mcp = McpSession::spawn_with_args(
+            &ord,
+            &repo,
+            &["--read-only"],
+            &[("PQVCS_KEY_DIR", &key_dir_str)],
+        );
+
+        let (list_p, list_err) = parse_tool_payload(&mcp.call_tool(1, "ord_stash_list", json!({})));
+        assert!(!list_err, "ord_stash_list failed: {list_p}");
+        assert_eq!(list_p["ok"], true);
+
+        let (show_p, show_err) =
+            parse_tool_payload(&mcp.call_tool(2, "ord_stash_show", json!({ "stat": true })));
+        assert!(!show_err, "ord_stash_show failed: {show_p}");
+        assert_eq!(show_p["ok"], true);
+
+        mcp.send(&json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "prompts/get",
+            "params": { "name": "resolve_conflicts" }
+        }));
+        let ro_conflicts = mcp.recv();
+        let text = ro_conflicts["result"]["messages"][0]["content"]["text"]
+            .as_str()
+            .unwrap();
+        assert!(!text.contains("ord_resolve_apply"));
+
+        mcp.send(&json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "prompts/get",
+            "params": { "name": "review_agent_run", "arguments": { "run": "deadbeef" } }
+        }));
+        let ro_review = mcp.recv();
+        let review_text = ro_review["result"]["messages"][0]["content"]["text"]
+            .as_str()
+            .unwrap();
+        assert!(!review_text.contains("ord_agent_promote"));
+        assert!(!review_text.contains("ord_agent_rollback"));
+        assert!(!review_text.contains("ord_undo"));
+
+        mcp.send(&json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "prompts/get",
+            "params": { "name": "check_pr_readiness" }
+        }));
+        let ro_pr = mcp.recv();
+        let pr_text = ro_pr["result"]["messages"][0]["content"]["text"]
+            .as_str()
+            .unwrap();
+        assert!(pr_text.contains("ord_pr_status"));
+        assert!(!pr_text.contains("ord_pr_create"));
+
+        let (status, stderr) = mcp.close_and_wait();
+        assert!(status.success(), "ord-mcp exited abnormally: {stderr}");
+    }
+
+    // 2. --local-only omits forge tools from check_pr_readiness.
+    {
+        let mut mcp = McpSession::spawn_with_args(
+            &ord,
+            &repo,
+            &["--local-only"],
+            &[("PQVCS_KEY_DIR", &key_dir_str)],
+        );
+        mcp.send(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "prompts/get",
+            "params": { "name": "check_pr_readiness" }
+        }));
+        let local_pr = mcp.recv();
+        let pr_text = local_pr["result"]["messages"][0]["content"]["text"]
+            .as_str()
+            .unwrap();
+        assert!(pr_text.contains("ord_pr_check"));
+        assert!(!pr_text.contains("ord_pr_status"));
+        assert!(!pr_text.contains("ord_pr_checks"));
+        assert!(!pr_text.contains("ord_pr_create"));
+
+        let (status, stderr) = mcp.close_and_wait();
+        assert!(status.success(), "ord-mcp exited abnormally: {stderr}");
+    }
+
+    // 3. --read-only --local-only omits both mutating and forge tools from prompts.
+    {
+        let mut mcp = McpSession::spawn_with_args(
+            &ord,
+            &repo,
+            &["--read-only", "--local-only"],
+            &[("PQVCS_KEY_DIR", &key_dir_str)],
+        );
+        mcp.send(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "prompts/get",
+            "params": { "name": "check_pr_readiness" }
+        }));
+        let both_pr = mcp.recv();
+        let pr_text = both_pr["result"]["messages"][0]["content"]["text"]
+            .as_str()
+            .unwrap();
+        assert!(pr_text.contains("ord_pr_check"));
+        assert!(!pr_text.contains("ord_pr_status"));
+        assert!(!pr_text.contains("ord_pr_checks"));
+        assert!(!pr_text.contains("ord_pr_create"));
+
+        let (status, stderr) = mcp.close_and_wait();
+        assert!(status.success(), "ord-mcp exited abnormally: {stderr}");
+    }
+
     let _ = fs::remove_dir_all(&base);
 }
