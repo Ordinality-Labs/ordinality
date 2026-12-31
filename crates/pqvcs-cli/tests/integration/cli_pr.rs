@@ -3,37 +3,19 @@
 
 #[cfg(unix)]
 mod unix_pr_tests {
-    use std::ffi::OsStr;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
     use pqvcs_cli_test_support::forge::{arg_value, mock_forge_commands, ForgeCommandOutput};
     use pqvcs_cli_test_support::git::{
-        colocated_with_remote, git_text, ord_command, run_ord_in_process,
-        run_ord_in_process_with_env,
+        colocated_with_remote, git_text, ord_command, run_ord_in_process, run_ord_with_env,
     };
-    use pqvcs_cli_test_support::{stdout, OrdHarness, TestDir};
+    use pqvcs_cli_test_support::{stdout, write_executable, OrdHarness, TestDir};
 
     fn run_ord(ord: &OrdHarness, args: &[&str]) -> std::process::Output {
         run_ord_in_process(ord, args)
-    }
-
-    fn run_ord_with_env(
-        ord: &OrdHarness,
-        args: &[&str],
-        extra_env: &[(&str, Option<&OsStr>)],
-    ) -> std::process::Output {
-        run_ord_in_process_with_env(ord, &ord.work(), args, extra_env)
-    }
-
-    fn write_executable(dir: &TestDir, name: &str, script: &str) -> PathBuf {
-        let path = dir.path().join(name);
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        path
     }
 
     fn read_log(path: &Path) -> String {
