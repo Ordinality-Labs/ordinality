@@ -27,6 +27,7 @@ use self::fast_hash::{
 };
 use self::retry::{record_retry_binding, RetryBindings, RetryCounters};
 
+use crate::evidence_gate::HostPlatform;
 use crate::m4_experiment2::{
     evaluate_pass_bar, PassBarMeasurement, PassBarOutcome, NH13_SPAN_NAMES,
 };
@@ -64,25 +65,6 @@ pub const REQUIRED_STORAGE_COST_NAMES: [&str; 5] = [
 
 fn checked_sum_u64(left: u64, right: u64) -> Option<u64> {
     left.checked_add(right)
-}
-
-/// Operating-system lane for one storage row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum StorageOs {
-    /// Real Linux evidence.
-    Linux,
-    /// Real Windows evidence. It is useful cross-platform evidence, but never DF-02 evidence.
-    Windows,
-}
-
-impl StorageOs {
-    /// Stable machine-readable operating-system label.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Linux => "linux",
-            Self::Windows => "windows",
-        }
-    }
 }
 
 /// Physical storage medium represented by one row.
@@ -717,7 +699,7 @@ pub struct StoragePerformanceRow {
     /// Evidence provenance. Must be DF-02 real Linux storage.
     pub provenance: StoragePerformanceProvenance,
     /// Operating-system lane. Must be Linux.
-    pub os: StorageOs,
+    pub os: HostPlatform,
     /// Physical storage medium. Must be SSD.
     pub medium: StorageMedium,
     /// Concurrent workload topology.
@@ -1179,7 +1161,7 @@ fn validate_row(row: &StoragePerformanceRow) -> Result<usize, StoragePerformance
     if row.provenance != StoragePerformanceProvenance::Df02RealLinuxStorage {
         return Err(StoragePerformanceError::WrongEvidenceProvenance);
     }
-    if row.os != StorageOs::Linux {
+    if row.os != HostPlatform::Linux {
         return Err(StoragePerformanceError::WrongOperatingSystem);
     }
     if row.medium != StorageMedium::Ssd {
@@ -1494,7 +1476,7 @@ pub fn evaluate_storage_performance_matrix(
                 .iter()
                 .filter(|row| {
                     row.provenance == StoragePerformanceProvenance::Df02RealLinuxStorage
-                        && row.os == StorageOs::Linux
+                        && row.os == HostPlatform::Linux
                         && row.medium == StorageMedium::Ssd
                         && row.topology == expectation.topology
                         && row.group_frames == expectation.group_frames
