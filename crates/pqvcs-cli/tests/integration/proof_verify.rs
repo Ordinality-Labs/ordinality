@@ -787,7 +787,7 @@ fn hex_bytes(bytes: &[u8]) -> String {
 }
 
 fn create_object_root_fixture(label: &str) -> ObjectRootFixture {
-    let ord = pqvcs_cli_test_support::OrdHarness::new(label);
+    let ord = pqvcs_cli_test_support::OrdHarness::shared(label);
     let init = ord.run_in_process(["init", "--no-git"]);
     assert!(
         init.status.success(),
@@ -1076,7 +1076,7 @@ fn object_root_ignores_many_unrelated_objects() {
 
 #[test]
 fn proof_create_multi_file_persists_all_objects_via_batch() {
-    let ord = pqvcs_cli_test_support::OrdHarness::new("proof-create-batch-persist");
+    let ord = pqvcs_cli_test_support::OrdHarness::shared("proof-create-batch-persist");
     let init = ord.run_in_process(["init", "--no-git"]);
     assert!(
         init.status.success(),

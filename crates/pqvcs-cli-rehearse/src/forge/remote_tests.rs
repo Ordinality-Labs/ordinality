@@ -59,4 +59,72 @@ fn parses_gitea_forgejo_and_azure_devops_urls() {
             repo: "contoso/platform/core".to_owned(),
         }
     );
+    assert_eq!(
+        parse_remote_url("https://bitbucket.org/acme/widget.git", None).unwrap(),
+        ForgeTarget {
+            kind: ForgeKind::Bitbucket,
+            host: None,
+            repo: "acme/widget".to_owned(),
+        }
+    );
+    assert_eq!(
+        parse_remote_url("git@bitbucket.org:acme/widget.git", None).unwrap(),
+        ForgeTarget {
+            kind: ForgeKind::Bitbucket,
+            host: None,
+            repo: "acme/widget".to_owned(),
+        }
+    );
+    assert_eq!(
+        parse_remote_url("https://bitbucket.corp.example/scm/PROJ/service.git", None).unwrap(),
+        ForgeTarget {
+            kind: ForgeKind::BitbucketDataCenter,
+            host: Some("bitbucket.corp.example".to_owned()),
+            repo: "PROJ/service".to_owned(),
+        }
+    );
+    assert_eq!(
+        parse_remote_url(
+            "https://bitbucket.corp.example/projects/PROJ/repos/service",
+            None
+        )
+        .unwrap(),
+        ForgeTarget {
+            kind: ForgeKind::BitbucketDataCenter,
+            host: Some("bitbucket.corp.example".to_owned()),
+            repo: "PROJ/service".to_owned(),
+        }
+    );
+    assert_eq!(
+        parse_remote_url(
+            "ssh://git@bitbucket.corp.example:7999/PROJ/service.git",
+            None
+        )
+        .unwrap(),
+        ForgeTarget {
+            kind: ForgeKind::BitbucketDataCenter,
+            host: Some("bitbucket.corp.example".to_owned()),
+            repo: "PROJ/service".to_owned(),
+        }
+    );
+    assert_eq!(
+        parse_remote_url(
+            "https://git.internal.example/scm/TEAM/app.git",
+            Some(ForgeKind::BitbucketDataCenter)
+        )
+        .unwrap(),
+        ForgeTarget {
+            kind: ForgeKind::BitbucketDataCenter,
+            host: Some("git.internal.example".to_owned()),
+            repo: "TEAM/app".to_owned(),
+        }
+    );
+    assert_eq!(
+        <ForgeKind as clap::ValueEnum>::from_str("bitbucket", true).unwrap(),
+        ForgeKind::Bitbucket
+    );
+    assert_eq!(
+        <ForgeKind as clap::ValueEnum>::from_str("bitbucket-dc", true).unwrap(),
+        ForgeKind::BitbucketDataCenter
+    );
 }

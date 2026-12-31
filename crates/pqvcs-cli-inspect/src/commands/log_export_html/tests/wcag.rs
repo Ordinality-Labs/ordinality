@@ -99,7 +99,7 @@ fn html_satisfies_wcag_aria_heading_shortcut_and_reflow_invariants() {
         "aria-label=\"pppppppp 1234567890ab {expected_trunc}\""
     )));
 
-    // SC 4.1.2 / SC 2.4.6 / SC 2.5.3: descriptive zoom button aria-labels and dynamic sync.
+    // SC 4.1.2 / SC 2.4.6 / SC 2.5.3 / SC 2.5.8: descriptive zoom button aria-labels, dynamic sync, and non-overlapping target size.
     assert!(html.contains(
         "id=\"zoom-out\" type=\"button\" title=\"Zoom out (-)\" aria-label=\"Zoom out\""
     ));
@@ -107,12 +107,29 @@ fn html_satisfies_wcag_aria_heading_shortcut_and_reflow_invariants() {
         .contains("id=\"zoom-in\" type=\"button\" title=\"Zoom in (+)\" aria-label=\"Zoom in\""));
     assert!(html.contains("id=\"zoom-reset\" type=\"button\" title=\"Reset zoom (0)\" aria-label=\"Reset zoom, 100%\""));
     assert!(html.contains("btnReset.setAttribute('aria-label', 'Reset zoom, ' + pct);"));
+    assert!(html.contains(".zoom-group button + button { border-left: 0; }"));
+    assert!(!html.contains(".zoom-group button + button { margin-left: -1px; }"));
 
-    // SC 2.1.4: #shortcuts-toggle button gates single-character shortcuts while keeping arrows/Escape active.
-    assert!(html.contains("id=\"shortcuts-toggle\" type=\"button\" title=\"Toggle single-key shortcuts\" aria-pressed=\"true\" aria-label=\"Single-key shortcuts: On\">Keys</button>"));
+    // SC 2.1.4 / SC 2.5.3: #shortcuts-toggle button gates single-character shortcuts and prefixes visible "Keys" text in aria-label.
+    assert!(html.contains("id=\"shortcuts-toggle\" type=\"button\" title=\"Toggle single-key shortcuts\" aria-pressed=\"true\" aria-label=\"Keys: single-key shortcuts on\">Keys</button>"));
+    assert!(html.contains("shortcutsToggle.setAttribute('aria-label', shortcutsEnabled ? 'Keys: single-key shortcuts on' : 'Keys: single-key shortcuts off');"));
+    assert!(!html.contains("Single-key shortcuts:"));
     assert!(html.contains("if (!shortcutsEnabled) return;"));
     assert!(html.contains("e.key === 'ArrowDown'"));
     assert!(html.contains("e.key === 'ArrowUp'"));
+
+    // SC 2.5.3: sidebar buttons prefix their visible text in aria-label.
+    assert!(html.contains(
+        "confPill.textContent = 'conflict'; confPill.setAttribute('aria-label', 'Conflict, filter conflicted revisions');"
+    ));
+    assert!(!html.contains("confPill.setAttribute('aria-label', 'Filter conflicted revisions')"));
+    assert!(html.contains("patchBtn.setAttribute('aria-label', 'Diff for ' + f.path);"));
+    assert!(!html.contains("Toggle patch for "));
+    assert!(html.contains("expBtn.setAttribute('data-patch-path', targetPath);"));
+    assert!(html.contains("expBtn.setAttribute('aria-label', (patchExpanded ? 'Collapse' : 'Expand') + ' patch width for ' + targetPath);"));
+    assert!(html
+        .contains("allExp[b].setAttribute('aria-label', bAction + ' patch width for ' + bPath);"));
+    assert!(!html.contains("Toggle expanded patch width for "));
 
     // SC 1.4.10: 320px header reflow CSS rules.
     assert!(html.contains(".brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; flex-wrap: wrap; min-width: 0; max-width: 100%; }"));

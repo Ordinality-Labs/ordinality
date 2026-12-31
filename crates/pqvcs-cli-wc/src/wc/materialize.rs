@@ -6,10 +6,11 @@
 //! directory traversal without requiring a [`pqvcs_cli_core::repo::Repo`] lock
 //! or [`crate::wc::state::WcState`].
 
+mod listing;
 mod plan;
 mod remove;
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 #[cfg(unix)]
 use std::ffi::OsStr;
 use std::fs;
@@ -36,6 +37,7 @@ use pqvcs_kernel::KernelError;
 #[cfg(unix)]
 use rustix::fs::{mkdirat, openat, symlinkat, Dir, Mode as FsMode, OFlags};
 
+use self::listing::FoldedListing;
 use self::plan::{
     path_key_components, plan_tree_diff, plan_tree_full, reject_case_colliding_symlink_ancestors,
 };
@@ -215,9 +217,9 @@ struct Materializer<'a> {
     #[cfg(not(unix))]
     dir_cache: DirCache,
     folding: NameFolding,
-    /// Cached per-directory on-disk entry names used to verify exact spelling
-    /// before unlinking removed paths when `folding.any()` is true.
-    listings: HashMap<Vec<u8>, Option<BTreeSet<Vec<u8>>>>,
+    /// Cached per-directory on-disk entry names indexed by `self.folding.key`
+    /// for O(1) exact-spelling and folded-sibling lookups.
+    listings: HashMap<Vec<u8>, Option<FoldedListing>>,
 }
 
 impl<'a> Materializer<'a> {
@@ -376,7 +378,7 @@ impl<'a> Materializer<'a> {
         Ok(true)
     }
 
-    fn ensure_listing(&mut self, parent: &[u8]) -> Result<Option<&BTreeSet<Vec<u8>>>, CliError> {
+    fn ensure_listing(&mut self, parent: &[u8]) -> Result<Option<&FoldedListing>, CliError> {
         if !self.listings.contains_key(parent) {
             #[cfg(unix)]
             let listed = match self.dir_cache.resolve(self.root, parent)? {
@@ -395,19 +397,19 @@ impl<'a> Materializer<'a> {
                     let dir = Dir::read_from(&dir_fd).map_err(|e| {
                         CliError::io(abs_path_or_root(self.root, parent), io::Error::from(e))
                     })?;
-                    let mut names = BTreeSet::new();
+                    let mut names = FoldedListing::new();
                     for entry_res in dir {
                         let entry = entry_res.map_err(|e| {
                             CliError::io(abs_path_or_root(self.root, parent), io::Error::from(e))
                         })?;
                         let raw = entry.file_name().to_bytes();
                         if raw != b"." && raw != b".." {
-                            names.insert(raw.to_vec());
+                            names.insert(self.folding, raw);
                         }
                     }
                     Some(names)
                 }
-                DirLookup::Absent => Some(BTreeSet::new()),
+                DirLookup::Absent => Some(FoldedListing::new()),
                 DirLookup::Blocked(blocker) => return Err(ancestor_blocked_error(&blocker)),
                 DirLookup::Unnameable => return Err(unnameable_error(parent)),
                 #[cfg(not(target_os = "linux"))]
@@ -415,7 +417,7 @@ impl<'a> Materializer<'a> {
             };
             #[cfg(not(unix))]
             let listed = if !self.verify_non_unix_dir(parent)? {
-                Some(BTreeSet::new())
+                Some(FoldedListing::new())
             } else {
                 let abs = if parent.is_empty() {
                     self.root.to_path_buf()
@@ -424,16 +426,16 @@ impl<'a> Materializer<'a> {
                 };
                 match fs::read_dir(&abs) {
                     Ok(rd) => {
-                        let mut names = BTreeSet::new();
+                        let mut names = FoldedListing::new();
                         for entry_res in rd {
                             let entry = entry_res.map_err(|e| CliError::io(abs.as_path(), e))?;
                             if let Some(s) = entry.file_name().to_str() {
-                                names.insert(s.as_bytes().to_vec());
+                                names.insert(self.folding, s.as_bytes());
                             }
                         }
                         Some(names)
                     }
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => Some(BTreeSet::new()),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => Some(FoldedListing::new()),
                     Err(e) if e.kind() == io::ErrorKind::PermissionDenied => None,
                     Err(e) => return Err(CliError::io(abs.as_path(), e)),
                 }
@@ -447,10 +449,11 @@ impl<'a> Materializer<'a> {
     /// byte-for-byte spelling (never matching a case- or normalization-folded
     /// sibling).
     fn exact_spelling_exists(&mut self, rel: &[u8]) -> Result<bool, CliError> {
+        let folding = self.folding;
         let mut parent = Vec::new();
         for comp in rel.split(|&b| b == b'/') {
             if let Some(names) = self.ensure_listing(&parent)?
-                && !names.contains(comp)
+                && !names.contains_exact(folding, comp)
             {
                 return Ok(false);
             }
@@ -474,10 +477,7 @@ impl<'a> Materializer<'a> {
         let Some(names) = self.ensure_listing(parent)? else {
             return Ok(false);
         };
-        let target_key = folding.key(leaf);
-        Ok(names
-            .iter()
-            .any(|existing| folding.key(existing) == target_key))
+        Ok(names.has_folded_sibling(folding, leaf))
     }
 
     fn note_created_listing(&mut self, rel: &[u8]) {
@@ -486,7 +486,7 @@ impl<'a> Materializer<'a> {
         }
         let (parent, leaf) = split_last(rel);
         if let Some(Some(names)) = self.listings.get_mut(parent) {
-            names.insert(leaf.to_vec());
+            names.insert(self.folding, leaf);
         }
     }
 
@@ -496,7 +496,7 @@ impl<'a> Materializer<'a> {
         }
         let (parent, leaf) = split_last(rel);
         if let Some(Some(names)) = self.listings.get_mut(parent) {
-            names.remove(leaf);
+            names.remove(self.folding, leaf);
         }
         if is_dir {
             self.listings.retain(|k, _| {
