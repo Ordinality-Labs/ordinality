@@ -23,7 +23,7 @@ use pqvcs_cli_core::prefs::{NetworkPolicy, SandboxMode};
 use pqvcs_kernel::crypto::SecretKey;
 
 use crate::error::CliError;
-use crate::prefs::ScopeViolationAction;
+use crate::prefs::{BlastRadiusBudget, ScopeViolationAction};
 
 pub(crate) mod env;
 #[cfg(target_os = "linux")]
@@ -104,6 +104,8 @@ pub(crate) struct SandboxConfig {
     pub(crate) allow_env: Vec<String>,
     /// Approved per-run temporary directory for child scratch files.
     pub(crate) temp_dir: PathBuf,
+    /// Optional blast-radius budget caps propagated to child `ORD_AGENT_MAX_*` env vars.
+    pub(crate) budget: BlastRadiusBudget,
 }
 
 #[cfg(test)]
@@ -123,6 +125,7 @@ impl SandboxConfig {
             allow_write: Vec::new(),
             allow_env: Vec::new(),
             temp_dir: tmp,
+            budget: BlastRadiusBudget::default(),
         }
     }
 }
@@ -393,7 +396,7 @@ pub(crate) fn spawn_sandboxed(
         let mut cmd = crate::executable::command_for_script(program, child_dir)
             .map_err(|e| CliError::io(Path::new(program), e))?;
         cmd.args(operands);
-        env::apply_unconfined_run_env(&mut cmd, run, &secret, on_scope_violation)?;
+        env::apply_unconfined_run_env(&mut cmd, run, &secret, on_scope_violation, config.budget)?;
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt as _;

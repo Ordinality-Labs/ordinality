@@ -294,10 +294,9 @@ pub fn format_dry_run_conflicts(
 /// In a content-addressed DAG, if every root equals `target`, `target` can have
 /// no reachable strict descendants, allowing single-target rewrites to skip
 /// full-history traversal in O(1).
+#[cfg(test)]
 fn all_view_roots_equal(view: &View, target: &ObjectId) -> bool {
-    view.all_working_copies().all(|(_, rev)| rev == target)
-        && view.branches().iter().all(|(_, rev)| rev == target)
-        && view.tags().iter().all(|(_, rev)| rev == target)
+    pqvcs_cli_core::commit_graph::all_view_roots_equal(view, target)
 }
 
 /// Builds a deterministic parent -> sorted-children map for all revisions
@@ -347,23 +346,8 @@ pub fn reachable_children_cached(
     Ok(children)
 }
 
-/// Returns all strict descendants of a single `target` revision reachable from
-/// `view`, populating `cache` with any decoded [`Change`] objects.
-///
-/// Uses an O(1) fast path without scanning history when every root in `view`
-/// equals `target`.
-pub fn descendants_of_target_cached(
-    store: &dyn ObjectStore,
-    view: &View,
-    target: &ObjectId,
-    cache: &mut HashMap<ObjectId, Change>,
-) -> Result<HashSet<ObjectId>, CliError> {
-    if all_view_roots_equal(view, target) {
-        return Ok(HashSet::new());
-    }
-    let children = reachable_children_cached(store, view, cache)?;
-    Ok(descendants_of([target.clone()], &children))
-}
+mod descendants;
+pub use self::descendants::{descendants_of_target_cached, descendants_of_target_in_repo_cached};
 
 /// Returns all strict descendants of `seeds` within `children`.
 pub fn descendants_of(

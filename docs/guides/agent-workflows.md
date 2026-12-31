@@ -60,6 +60,13 @@ history or Git moves.
   to configured preference or `**`).
 - `--deny-path <glob>`: denied repository-relative path glob that overrides
   `--scope` (repeatable; merged additively with configured deny paths).
+- `--max-files <n>`: maximum number of changed files allowed in the run
+  (positive integer; defaults to configured preference or unbounded).
+- `--max-lines <n>`: maximum total added plus deleted lines allowed across
+  regular files in the run (positive integer; defaults to configured
+  preference or unbounded).
+- `--max-bytes <n>`: maximum total diff byte size allowed in the run (positive
+  integer; defaults to configured preference or unbounded).
 - `-m <text>` / `--message <text>`: optional task label recorded on the run.
 - `--no-default-deny`: clear inherited preference and profile deny paths for
   this run only (explicit `--deny-path` flags on the command line still apply).

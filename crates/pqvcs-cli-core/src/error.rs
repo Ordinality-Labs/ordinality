@@ -290,7 +290,7 @@ pub enum CliError {
     #[error("{0}")]
     UndoRevision(String),
     /// `ord resolve` was given a path that is not currently conflicted.
-    #[error("{}", format_not_conflicted(.path, .conflicted))]
+    #[error("{}", crate::diagnostic::helpers::format_not_conflicted(.path, .conflicted))]
     NotConflicted {
         /// The escaped path that is not conflicted.
         path: String,
@@ -424,7 +424,12 @@ pub enum CliError {
     /// An agent operation attempted to modify paths outside its signed delegation scope.
     #[error(
         "{}",
-        format_agent_scope_violation(.paths, .allow_patterns, .deny_patterns, *.disposition)
+        crate::diagnostic::helpers::format_agent_scope_violation(
+            .paths,
+            .allow_patterns,
+            .deny_patterns,
+            *.disposition
+        )
     )]
     AgentScopeViolation {
         /// Escaped repository-relative paths rejected by the delegation scope.
@@ -434,6 +439,35 @@ pub enum CliError {
         /// Escaped active deny patterns from the delegation scope.
         deny_patterns: Vec<String>,
         /// What happened (or will happen) on disk to the rejected paths.
+        disposition: ScopeViolationDisposition,
+    },
+    /// An agent run exceeded one or more configured blast-radius limits at run close.
+    #[error(
+        "{}",
+        crate::diagnostic::helpers::format_agent_blast_radius_violation(
+            *.changed_files,
+            *.max_files,
+            *.changed_lines,
+            *.max_lines,
+            *.diff_bytes,
+            *.max_bytes,
+            *.disposition,
+        )
+    )]
+    AgentBlastRadiusViolation {
+        /// Total changed files measured between pre-run and post-run trees.
+        changed_files: u64,
+        /// Configured file-count limit, if any.
+        max_files: Option<u64>,
+        /// Total added and deleted lines across regular text files.
+        changed_lines: u64,
+        /// Configured line-churn limit, if any.
+        max_lines: Option<u64>,
+        /// Total diff byte size measured between pre-run and post-run trees.
+        diff_bytes: u64,
+        /// Configured diff byte-size limit, if any.
+        max_bytes: Option<u64>,
+        /// What happened on disk to the run's changes.
         disposition: ScopeViolationDisposition,
     },
     /// `ord agent` was given arguments it refuses.
@@ -721,6 +755,7 @@ impl CliError {
             Self::AgentRunBoundary(_) => "agent_run_boundary",
             Self::AgentTimeout { .. } => "agent_timeout",
             Self::AgentScopeViolation { .. } => "agent_scope_violation",
+            Self::AgentBlastRadiusViolation { .. } => "agent_blast_radius_violation",
             Self::BadAgentArgs(_) => "invalid_agent_arguments",
             Self::UnknownAgentProfile(_) => "unknown_agent_profile",
             Self::SandboxUnavailable { .. } => "sandbox_unavailable",
@@ -796,20 +831,6 @@ fn format_locked(
         )
     }
 }
-
-fn format_not_conflicted(path: &str, conflicted: &[String]) -> String {
-    if conflicted.is_empty() {
-        format!("{path} is not conflicted (there are no conflicted paths)")
-    } else {
-        format!(
-            "{path} is not conflicted; conflicted paths: {}",
-            conflicted.join(", ")
-        )
-    }
-}
-
-mod format;
-use format::format_agent_scope_violation;
 
 #[cfg(test)]
 mod tests;

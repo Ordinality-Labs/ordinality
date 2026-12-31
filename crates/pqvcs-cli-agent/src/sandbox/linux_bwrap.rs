@@ -85,6 +85,7 @@ pub(super) fn spawn_bwrap(
         run,
         &secret,
         on_scope_violation,
+        config.budget,
     )?;
     cmd.process_group(0);
 

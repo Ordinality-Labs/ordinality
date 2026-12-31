@@ -20,7 +20,7 @@ use std::fs;
 use std::fs::{File, OpenOptions};
 use std::io;
 
-use clap::{Subcommand, ValueEnum};
+use clap::Subcommand;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::KeyId;
 use pqvcs_kernel::encoding::Canonical;
@@ -47,7 +47,7 @@ mod review;
 mod rollback;
 mod watch;
 mod workspace_view;
-pub use args::{AgentArgs, AgentListArgs, AgentShowArgs};
+pub use args::{AgentArgs, AgentListArgs, AgentShowArgs, RunStatus};
 use checkpoint::{
     agent_checkpoint, format_timeline_checkpoint_suffix, write_checkpoints_json,
     write_checkpoints_section,
@@ -109,31 +109,6 @@ use crate::repo::{LockMode, Repo};
 use crate::wc;
 use crate::wc::state::{Entry, PathState, WcState};
 use crate::wc::tree::{TreeCache, TreeDiffEntry};
-
-/// Lifecycle status of an agent run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum RunStatus {
-    /// The run is open in the log and its active lock is currently held.
-    Active,
-    /// The run ended normally with a `run end` operation.
-    Ended,
-    /// The run was closed as dead by a later writing command.
-    Closed,
-    /// The run is open in the log, but its active lock is not held.
-    Dead,
-}
-
-impl RunStatus {
-    /// The stable lowercase status name used in text and JSON output.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Active => "active",
-            Self::Ended => "ended",
-            Self::Closed => "closed",
-            Self::Dead => "dead",
-        }
-    }
-}
 
 /// Subcommands of `ord agent`.
 #[derive(Debug, Subcommand)]
@@ -283,6 +258,7 @@ fn run_agent(
     let signed = SignedRecord::sign(&delegation, device_key, profile)?;
     publish_delegation(&repo, &run, &signed, device_key.public())?;
     let active = isolated::create_locked_active(&repo, &run)?;
+    let budget_caps = policy.budget();
     let sandbox_temp_dir = if sb_policy.sandbox.is_enabled() {
         crate::sandbox::create_sandbox_temp_dir(&run)?
     } else {
@@ -301,6 +277,7 @@ fn run_agent(
         allow_write: crate::sandbox::resolve_allow_paths(repo.root(), &sb_policy.allow_write),
         allow_env: sb_policy.allow_env.clone(),
         temp_dir: sandbox_temp_dir,
+        budget: budget_caps,
     };
     let mut run_metadata = RunMetadata {
         description: args.message.clone(),
@@ -312,6 +289,9 @@ fn run_agent(
         ),
         workspace_name: Some(repo.workspace_name().to_owned()),
         ephemeral_workspace: isolated_workspace.is_some(),
+        max_files: budget_caps.max_files,
+        max_lines: budget_caps.max_lines,
+        max_bytes: budget_caps.max_bytes,
         sandbox_mode: Some(sb_policy.sandbox.as_str().to_owned()),
         sandbox_backend: Some(sandbox_backend.as_str().to_owned()),
         network_policy: Some(sb_policy.network.as_str().to_owned()),
@@ -424,6 +404,7 @@ fn run_agent(
         SystemClock.now(),
         child_exit_code,
         policy.on_scope_violation,
+        budget_caps,
         Some(ctx),
     );
 

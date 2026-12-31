@@ -185,6 +185,7 @@ pub(crate) fn spawn(
         run,
         &secret,
         on_scope_violation,
+        config.budget,
     )?;
     cmd.process_group(0);
     let child = cmd

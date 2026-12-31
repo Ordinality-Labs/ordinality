@@ -305,6 +305,7 @@ pub(crate) fn spawn(
         run,
         &secret,
         on_scope_violation,
+        config.budget,
     )?;
     cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
     let _ = (CREATE_SUSPENDED, ResumeThread);

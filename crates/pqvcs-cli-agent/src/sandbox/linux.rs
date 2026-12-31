@@ -750,11 +750,9 @@ pub(crate) fn spawn(
     let _ = fs::set_permissions(&staging_dir, fs::Permissions::from_mode(0o700));
     let staging_canonical = fs::canonicalize(&staging_dir).unwrap_or(staging_dir);
 
-    let landlock_abi = if backend == SandboxBackend::LinuxLandlockUserns {
-        probe_landlock_abi()
-    } else {
-        0
-    };
+    let landlock_abi = (backend == SandboxBackend::LinuxLandlockUserns)
+        .then(probe_landlock_abi)
+        .unwrap_or(0);
     let plan = build_mount_plan(program, child_dir, config, &staging_canonical, landlock_abi)?;
     let proxy_addr = allowlist_proxy.as_ref().map(|p| p.addr_string());
 
@@ -771,6 +769,7 @@ pub(crate) fn spawn(
         run,
         &secret,
         on_scope_violation,
+        config.budget,
     )?;
     cmd.process_group(0);
 

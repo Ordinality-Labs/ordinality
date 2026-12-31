@@ -284,8 +284,8 @@ fn multi_workspace_watch_all_and_workspace_list_status_end_to_end() {
     )
     .unwrap();
     assert!(
-        alpha_meta_bytes.starts_with(b"ord/run-meta/v6\0"),
-        "expected v6 metadata header"
+        alpha_meta_bytes.starts_with(b"ord/run-meta/v7\0"),
+        "expected v7 metadata header"
     );
 
     // Start `ord agent watch --all --interval 25ms --json` from the PRIMARY workspace

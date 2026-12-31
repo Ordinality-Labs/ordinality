@@ -164,8 +164,8 @@ fn agent_timeout_terminates_child_records_run_end_persists_metadata_and_verifies
     // Verify local unsigned run metadata recorded v6 timeout + sandbox metadata (`timed_out=true`, `timeout_ms=200`, `workspace_name="default"`).
     let raw_meta = read_single_run_metadata(&ord.work());
     assert!(
-        raw_meta.starts_with(b"ord/run-meta/v6\0"),
-        "expected v6 metadata magic, got {:?}",
+        raw_meta.starts_with(b"ord/run-meta/v7\0"),
+        "expected v7 metadata magic, got {:?}",
         &raw_meta[..raw_meta.len().min(20)]
     );
     let meta = decode_run_metadata(&raw_meta).expect("decode v6 run metadata");

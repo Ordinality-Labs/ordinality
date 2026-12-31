@@ -28,6 +28,7 @@ fn sample_config(mode: SandboxMode, network: NetworkPolicy) -> SandboxConfig {
         allow_write: vec![PathBuf::from("/tmp/shared-cache")],
         allow_env: vec!["CUSTOM_SAFE_VAR".to_owned()],
         temp_dir: PathBuf::from("/tmp/ord-agent-tmp-test"),
+        budget: Default::default(),
     }
 }
 

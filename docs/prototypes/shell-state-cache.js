@@ -139,6 +139,84 @@
     });
   }
 
+  function defaultHunkSelectedLines(hunk) {
+    var selected = { ours: {}, theirs: {} };
+    if (hunk.choice === 'ours' || hunk.choice === 'both') {
+      (hunk.oursLines || []).forEach(function (line, idx) {
+        if (line.diff) selected.ours[idx] = true;
+      });
+    }
+    if (hunk.choice === 'theirs' || hunk.choice === 'both') {
+      (hunk.theirsLines || []).forEach(function (line, idx) {
+        if (line.diff) selected.theirs[idx] = true;
+      });
+    }
+    return selected;
+  }
+
+  function normalizeConflictsForFingerprint(conflicts) {
+    return (conflicts || []).map(function (conflict) {
+      if (!conflict || !Array.isArray(conflict.hunks)) return conflict;
+      return Object.assign({}, conflict, {
+        hunks: conflict.hunks.map(function (hunk) {
+          if (!hunk || typeof hunk !== 'object') return hunk;
+          var copy = Object.assign({}, hunk);
+          delete copy.initialResolvedText;
+          if (copy.selectedLines && JSON.stringify(copy.selectedLines) === JSON.stringify(defaultHunkSelectedLines(hunk))) {
+            delete copy.selectedLines;
+          }
+          return copy;
+        })
+      });
+    });
+  }
+
+  function normalizeProofVerificationsForFingerprint(proofVerifications) {
+    var out = {};
+    var src = proofVerifications || {};
+    Object.keys(src).sort().forEach(function (id) {
+      var v = src[id];
+      if (!v) return;
+      if (v.verdict === 'accepted' && v.exitCode === 0 && !v.firstRefusal && (!v.missingObjects || v.missingObjects.length === 0)) {
+        return;
+      }
+      out[id] = v;
+    });
+    return out;
+  }
+
+  function normalizeAgentGuardrailsForFingerprint(agentGuardrails) {
+    if (!agentGuardrails || !Array.isArray(agentGuardrails.runs)) return agentGuardrails || {};
+    return Object.assign({}, agentGuardrails, {
+      runs: agentGuardrails.runs.map(function (run) {
+        if (!run || typeof run !== 'object') return run;
+        var copy = Object.assign({}, run);
+        var defaultHunks = [{ id: 'hunk-1', path: (run.files && run.files[0] && run.files[0].path) || 'src/auth/token.rs', decision: 'keep' }];
+        var defaultCheckpoints = [
+          { id: 'cp_02', label: run.message ? run.message.slice(0, 22) : 'token leeway helper', age: '1m ago', ops: run.ops },
+          { id: 'cp_01', label: 'initial scope lock', age: '6m ago', ops: Math.max(1, (run.ops || 1) - 2) }
+        ];
+        var defaultWatchEvents = [
+          { ts: '14:21:04Z', op: 'RUN_START', detail: run.workload + ' scoped to ' + (run.scope || []).join(', ') },
+          { ts: '14:21:19Z', op: 'SAVE_HUNK', detail: (run.files && run.files[0] ? run.files[0].path : 'src/auth/token.rs') + ' (+' + (run.files && run.files[0] ? run.files[0].added : 2) + ')' }
+        ];
+        if (Array.isArray(copy.hunkDecisions) && JSON.stringify(copy.hunkDecisions) === JSON.stringify(defaultHunks)) {
+          delete copy.hunkDecisions;
+        }
+        if (Array.isArray(copy.checkpoints) && JSON.stringify(copy.checkpoints) === JSON.stringify(defaultCheckpoints)) {
+          delete copy.checkpoints;
+        }
+        if (Array.isArray(copy.watchEvents) && JSON.stringify(copy.watchEvents) === JSON.stringify(defaultWatchEvents)) {
+          delete copy.watchEvents;
+        }
+        if (copy.watchActive === false) {
+          delete copy.watchActive;
+        }
+        return copy;
+      })
+    });
+  }
+
   function buildAppDirtyFingerprint(state) {
     if (!state || !state.data) return {};
     var d = state.data;
@@ -150,18 +228,18 @@
       }
     });
     return {
-      conflicts: JSON.stringify(d.conflicts || []),
+      conflicts: JSON.stringify(normalizeConflictsForFingerprint(d.conflicts)),
       actionLog: JSON.stringify(d.actionLog || []),
       bridgeRevisions: JSON.stringify(d.bridgeRevisions || []),
       proofs: JSON.stringify({
         trustedSigners: state.trustedSigners || {},
         proofFaults: state.proofFaults || {},
         proofScopeInputs: state.proofScopeInputs || {},
-        proofVerifications: state.proofVerifications || {}
+        proofVerifications: normalizeProofVerificationsForFingerprint(state.proofVerifications)
       }),
       rehearsal: JSON.stringify(d.rehearsal || {}),
       agentGuardrails: JSON.stringify({
-        data: d.agentGuardrails || {},
+        data: normalizeAgentGuardrailsForFingerprint(d.agentGuardrails),
         profile: state.selectedAgentProfile || ''
       }),
       opDiffEvolog: JSON.stringify(d.opDiffEvolog || {}),

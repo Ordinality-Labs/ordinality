@@ -16,7 +16,10 @@ use pqvcs_kernel::crypto::SecretKey;
 
 use crate::error::CliError;
 use crate::keys::{AGENT_KEY_VAR, AGENT_ON_SCOPE_VIOLATION_VAR, AGENT_RUN_VAR};
-use crate::prefs::ScopeViolationAction;
+use crate::prefs::{
+    BlastRadiusBudget, ScopeViolationAction, AGENT_MAX_BYTES_VAR, AGENT_MAX_FILES_VAR,
+    AGENT_MAX_LINES_VAR,
+};
 
 /// Minimal non-secret runtime variables preserved on Unix in sandboxed runs.
 #[cfg(unix)]
@@ -57,17 +60,32 @@ const MINIMAL_RUNTIME_VARS: &[&str] = &[
 #[cfg(not(any(unix, windows)))]
 const MINIMAL_RUNTIME_VARS: &[&str] = &["PATH", "LANG", "TERM", "TZ"];
 
-/// Applies only the three `ORD_AGENT_*` run variables on top of an unconfined
+/// Applies the `ORD_AGENT_*` run variables on top of an unconfined
 /// command's inherited environment (`--sandbox off`).
 pub(crate) fn apply_unconfined_run_env(
     cmd: &mut Command,
     run: &[u8; 16],
     secret: &SecretKey,
     on_scope_violation: ScopeViolationAction,
+    budget: BlastRadiusBudget,
 ) -> Result<(), CliError> {
     cmd.env(AGENT_RUN_VAR, hex::encode(run))
         .env(AGENT_KEY_VAR, secret.to_text()?.as_str())
         .env(AGENT_ON_SCOPE_VIOLATION_VAR, on_scope_violation.as_str());
+    for (var, limit) in [
+        (AGENT_MAX_FILES_VAR, budget.max_files),
+        (AGENT_MAX_LINES_VAR, budget.max_lines),
+        (AGENT_MAX_BYTES_VAR, budget.max_bytes),
+    ] {
+        match limit {
+            Some(value) => {
+                cmd.env(var, value.to_string());
+            }
+            None => {
+                cmd.env_remove(var);
+            }
+        }
+    }
     Ok(())
 }
 
@@ -154,10 +172,11 @@ pub(crate) fn apply_sandboxed_env(
     run: &[u8; 16],
     secret: &SecretKey,
     on_scope_violation: ScopeViolationAction,
+    budget: BlastRadiusBudget,
 ) -> Result<(), CliError> {
     cmd.env_clear();
     for (name, val) in build_scrubbed_env(mode, allow_env, temp_dir, workspace_root, proxy_addr) {
         cmd.env(name, val);
     }
-    apply_unconfined_run_env(cmd, run, secret, on_scope_violation)
+    apply_unconfined_run_env(cmd, run, secret, on_scope_violation, budget)
 }

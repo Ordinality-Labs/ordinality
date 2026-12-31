@@ -1,7 +1,7 @@
 use super::{
     decode_run_metadata, encode_run_metadata, RunMetadata, MAX_METADATA_FILE_BYTES,
     METADATA_MAGIC_V1, METADATA_MAGIC_V2, METADATA_MAGIC_V3, METADATA_MAGIC_V4, METADATA_MAGIC_V5,
-    METADATA_MAGIC_V6,
+    METADATA_MAGIC_V6, METADATA_MAGIC_V7,
 };
 
 #[test]
@@ -75,14 +75,32 @@ fn round_trip_v1_v2_v3_v4_v5_and_workspace_name() {
         exit_code: Some(0),
         workspace_name: Some("agent-deadbeef".to_owned()),
         ephemeral_workspace: true,
-        sandbox_mode: Some("strict".to_owned()),
-        sandbox_backend: Some("linux-landlock-userns".to_owned()),
-        network_policy: Some("off".to_owned()),
+        max_files: Some(20),
+        max_lines: Some(500),
+        max_bytes: Some(65_536),
         ..RunMetadata::default()
     };
     let enc_v6 = encode_run_metadata(&v6);
     assert!(enc_v6.starts_with(METADATA_MAGIC_V6));
     assert_eq!(decode_run_metadata(&enc_v6), Some(v6));
+
+    let v7 = RunMetadata {
+        description: Some("v7".to_owned()),
+        command: Some(vec!["cargo".to_owned(), "test".to_owned()]),
+        exit_code: Some(0),
+        workspace_name: Some("agent-deadbeef".to_owned()),
+        ephemeral_workspace: true,
+        max_files: Some(20),
+        max_lines: Some(500),
+        max_bytes: Some(65_536),
+        sandbox_mode: Some("strict".to_owned()),
+        sandbox_backend: Some("linux-landlock-userns".to_owned()),
+        network_policy: Some("off".to_owned()),
+        ..RunMetadata::default()
+    };
+    let enc_v7 = encode_run_metadata(&v7);
+    assert!(enc_v7.starts_with(METADATA_MAGIC_V7));
+    assert_eq!(decode_run_metadata(&enc_v7), Some(v7));
 }
 
 #[test]
@@ -121,24 +139,26 @@ fn encode_v3_and_v5_bound_oversized_args_and_preserve_trailing_fields() {
     assert!(decoded_v5.discarded);
     assert!(decoded_v5.ephemeral_workspace);
 
-    let meta_v6 = RunMetadata {
-        description: Some("big v6 cmd".to_owned()),
+    let meta_v7 = RunMetadata {
+        description: Some("big v7 cmd".to_owned()),
         command: Some(vec!["sh".to_owned(), "-c".to_owned(), huge]),
         exit_code: Some(0),
         workspace_name: Some("default".to_owned()),
+        max_files: Some(12),
         sandbox_mode: Some("workspace".to_owned()),
         sandbox_backend: Some("macos-seatbelt".to_owned()),
         network_policy: Some("allowlist".to_owned()),
         ..RunMetadata::default()
     };
-    let encoded_v6 = encode_run_metadata(&meta_v6);
-    assert!(encoded_v6.starts_with(METADATA_MAGIC_V6));
-    assert!(encoded_v6.len() <= MAX_METADATA_FILE_BYTES);
-    let decoded_v6 = decode_run_metadata(&encoded_v6).expect("bounded v6 metadata must decode");
-    assert_eq!(decoded_v6.sandbox_mode.as_deref(), Some("workspace"));
+    let encoded_v7 = encode_run_metadata(&meta_v7);
+    assert!(encoded_v7.starts_with(METADATA_MAGIC_V7));
+    assert!(encoded_v7.len() <= MAX_METADATA_FILE_BYTES);
+    let decoded_v7 = decode_run_metadata(&encoded_v7).expect("bounded v7 metadata must decode");
+    assert_eq!(decoded_v7.max_files, Some(12));
+    assert_eq!(decoded_v7.sandbox_mode.as_deref(), Some("workspace"));
     assert_eq!(
-        decoded_v6.sandbox_backend.as_deref(),
+        decoded_v7.sandbox_backend.as_deref(),
         Some("macos-seatbelt")
     );
-    assert_eq!(decoded_v6.network_policy.as_deref(), Some("allowlist"));
+    assert_eq!(decoded_v7.network_policy.as_deref(), Some("allowlist"));
 }
