@@ -1221,6 +1221,7 @@ def audit_build_and_worker(site_dir: Path) -> list[str]:
             )
 
     node_probe = """
+import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 const workerMod = await import(pathToFileURL(process.argv[1]).href);
 const worker = workerMod.default;
@@ -1236,6 +1237,7 @@ async function check(path, method = 'GET') {
     allow: res.headers.get('allow') || '',
     location: res.headers.get('location') || '',
     xcto: res.headers.get('x-content-type-options') || '',
+    rp: res.headers.get('referrer-policy') || '',
     xRobotsTag: res.headers.get('x-robots-tag') || '',
     text
   };
@@ -1389,44 +1391,36 @@ if (/href=["']index\\.html(?:#[^"']*)?["']/.test(wbRoot.text)) {
   errors.push('GET /workbench/: contains non-canonical index.html link');
 }
 
-const wbSlash = await check('/workbench', 'GET');
-if (wbSlash.status !== 308 || wbSlash.location !== '/workbench/') {
-  errors.push(`GET /workbench: expected 308 -> /workbench/, got ${wbSlash.status} -> ${wbSlash.location}`);
-}
+const wbHead = await check('/workbench/', 'HEAD');
+if (wbHead.status !== 200) errors.push(`HEAD /workbench/: expected 200, got ${wbHead.status}`);
+if (wbHead.ct !== 'text/html; charset=utf-8') errors.push(`HEAD /workbench/: unexpected content-type ${wbHead.ct}`);
+if (wbHead.text.length !== 0) errors.push(`HEAD /workbench/: expected empty body, got ${wbHead.text.length} bytes`);
 
-const wbIndex = await check('/workbench/index.html', 'GET');
-if (wbIndex.status !== 308 || wbIndex.location !== '/workbench/') {
-  errors.push(`GET /workbench/index.html: expected 308 -> /workbench/, got ${wbIndex.status} -> ${wbIndex.location}`);
-}
-
-const wbIndexQuery = await check('/workbench/index.html?foo=bar', 'GET');
-if (wbIndexQuery.status !== 308 || wbIndexQuery.location !== '/workbench/?foo=bar') {
-  errors.push(`GET /workbench/index.html?foo=bar: expected 308 -> /workbench/?foo=bar, got ${wbIndexQuery.status} -> ${wbIndexQuery.location}`);
-}
-
-const wbIndexHead = await check('/workbench/index.html', 'HEAD');
-if (wbIndexHead.status !== 308 || wbIndexHead.location !== '/workbench/' || wbIndexHead.text.length !== 0) {
-  errors.push(`HEAD /workbench/index.html: expected 308 -> /workbench/ with empty body, got ${wbIndexHead.status} -> ${wbIndexHead.location} (${wbIndexHead.text.length} bytes)`);
-}
-
-const homeRedirect = await check('/Home.html', 'GET');
-if (homeRedirect.status !== 308 || homeRedirect.location !== '/workbench/#working-copy') {
-  errors.push(`GET /Home.html: expected 308 -> /workbench/#working-copy, got ${homeRedirect.status} -> ${homeRedirect.location}`);
-}
-
-for (const [fromPath, expectedLocation] of [
+const expectedRedirects = [
+  ['/workbench', '/workbench/'],
+  ['/Home.html', '/workbench/#working-copy'],
+  ['/HowItWorks.html', '/how-it-works/'],
+  ['/TryIt.html', '/try/'],
+  ['/workbench/index.html', '/workbench/'],
+  ['/workbench/index.html?ref=audit', '/workbench/?ref=audit'],
+  ['/workbench/index.html?foo=bar', '/workbench/?foo=bar'],
   ['/workbench/Home.html', '/workbench/#working-copy'],
   ['/workbench/Home.html?ref=audit', '/workbench/?ref=audit#working-copy'],
   ['/workbench/HowItWorks.html', '/how-it-works/'],
+  ['/workbench/HowItWorks.html?ref=audit', '/how-it-works/?ref=audit'],
   ['/workbench/TryIt.html', '/try/'],
-]) {
-  const getRedir = await check(fromPath, 'GET');
-  if (getRedir.status !== 308 || getRedir.location !== expectedLocation || getRedir.xcto !== 'nosniff') {
-    errors.push(`GET ${fromPath}: expected 308 -> ${expectedLocation}, got ${getRedir.status} -> ${getRedir.location}`);
-  }
-  const headRedir = await check(fromPath, 'HEAD');
-  if (headRedir.status !== 308 || headRedir.location !== expectedLocation || headRedir.xcto !== 'nosniff' || headRedir.text.length !== 0) {
-    errors.push(`HEAD ${fromPath}: expected 308 -> ${expectedLocation} with empty body, got ${headRedir.status} -> ${headRedir.location} (${headRedir.text.length} bytes)`);
+  ['/workbench/TryIt.html?ref=audit', '/try/?ref=audit']
+];
+
+for (const [fromPath, expectedLocation] of expectedRedirects) {
+  for (const method of ['GET', 'HEAD']) {
+    const r = await check(fromPath, method);
+    if (r.status !== 308 || r.location !== expectedLocation || r.text.length !== 0) {
+      errors.push(`${method} ${fromPath}: expected 308 -> ${expectedLocation} with empty body, got ${r.status} -> ${r.location} (${r.text.length} bytes)`);
+    }
+    if (r.xcto !== 'nosniff' || r.rp !== 'no-referrer') {
+      errors.push(`${method} ${fromPath}: missing security headers (xcto=${r.xcto}, rp=${r.rp})`);
+    }
   }
 }
 
@@ -1512,6 +1506,39 @@ if (sitemap.text.includes('404')) errors.push('GET /sitemap.xml: must not includ
 for (const route of expectedSitemapRoutes) {
   if (!sitemap.text.includes(`<loc>https://ordinality.dev${route}</loc>`)) {
     errors.push(`GET /sitemap.xml: missing expected route https://ordinality.dev${route}`);
+  }
+}
+
+const workerSource = readFileSync(process.argv[1], 'utf8');
+const dataMatch = workerSource.match(/^const data=(\\{.*\\});$/m);
+if (!dataMatch) {
+  errors.push('unable to parse packaged asset map from site/dist/worker.mjs');
+} else {
+  const parsedData = JSON.parse(dataMatch[1]);
+  const packagedAssets = parsedData.routes ?? parsedData;
+  for (const legacyPath of ['/workbench/Home.html', '/workbench/HowItWorks.html', '/workbench/TryIt.html']) {
+    if (Object.hasOwn(packagedAssets, legacyPath)) {
+      errors.push(`legacy prototype HTML must not be packaged in worker asset map: ${legacyPath}`);
+    }
+  }
+  const sitemapRoutes = new Set(
+    [...sitemap.text.matchAll(/<loc>https:\\/\\/ordinality\\.dev([^<]+)<\\/loc>/g)].map(m => m[1])
+  );
+  const packagedHtmlRoutes = new Set();
+  for (const [route, [mime]] of Object.entries(packagedAssets)) {
+    if (!mime.startsWith('text/html')) continue;
+    const r = await check(route, 'GET');
+    if (r.status === 200) {
+      packagedHtmlRoutes.add(route);
+      if (!sitemapRoutes.has(route)) {
+        errors.push(`packaged HTTP 200 HTML route missing from /sitemap.xml: ${route}`);
+      }
+    }
+  }
+  for (const route of sitemapRoutes) {
+    if (!packagedHtmlRoutes.has(route)) {
+      errors.push(`/sitemap.xml route is not a packaged HTTP 200 HTML route: ${route}`);
+    }
   }
 }
 
