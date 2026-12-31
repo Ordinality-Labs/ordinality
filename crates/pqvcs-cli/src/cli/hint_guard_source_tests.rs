@@ -20,7 +20,9 @@ fn is_excluded_test_path(path: &Path) -> bool {
 }
 
 fn collect_cli_source_files() -> Vec<PathBuf> {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")));
     let crates_dir = manifest_dir
         .parent()
         .expect("pqvcs-cli manifest should live under crates/");
@@ -327,6 +329,18 @@ fn parse_regular_string(bytes: &[u8], quote_start: usize, line: &mut usize) -> (
                             }
                         }
                     }
+                    b'\r' if i + 1 < bytes.len() && bytes[i + 1] == b'\n' => {
+                        i += 1;
+                        *line += 1;
+                        while i + 1 < bytes.len()
+                            && matches!(bytes[i + 1], b' ' | b'\t' | b'\r' | b'\n')
+                        {
+                            i += 1;
+                            if bytes[i] == b'\n' {
+                                *line += 1;
+                            }
+                        }
+                    }
                     other => {
                         out.push('\\');
                         out.push(other as char);
@@ -463,6 +477,14 @@ const ALLOWED_PROSE_COMMAND_REFERENCES: &[(&str, &str)] = &[
     ),
 ];
 
+fn normalize_crate_relative_path(path: &Path) -> String {
+    let normalized = path.to_string_lossy().replace('\\', "/");
+    normalized
+        .rsplit_once("/crates/")
+        .map(|(_, rest)| format!("crates/{rest}"))
+        .unwrap_or(normalized)
+}
+
 #[test]
 fn every_quoted_ord_command_in_cli_sources_parses_and_validates() {
     let files = collect_cli_source_files();
@@ -478,13 +500,7 @@ fn every_quoted_ord_command_in_cli_sources_parses_and_validates() {
     for path in files {
         let source = fs::read_to_string(&path)
             .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()));
-        let rel = path
-            .to_str()
-            .unwrap_or("<non-utf8 path>")
-            .split("/crates/")
-            .nth(1)
-            .map(|rest| format!("crates/{rest}"))
-            .unwrap_or_else(|| path.display().to_string());
+        let rel = normalize_crate_relative_path(&path);
         for (line, literal) in extract_non_test_string_literals(&source) {
             for command in extract_quoted_ord_commands(&literal) {
                 if let Some(entry) = ALLOWED_PROSE_COMMAND_REFERENCES
@@ -548,5 +564,33 @@ fn source_scanner_rejects_broken_hints_and_ignores_cfg_test() {
     assert!(
         errs.is_empty(),
         "expected #[cfg(test)] fixture to be ignored, got {errs:?}"
+    );
+}
+
+#[test]
+fn normalizes_windows_and_unix_paths_and_handles_crlf_continuations() {
+    assert_eq!(
+        normalize_crate_relative_path(Path::new(
+            r"D:\a\ordinality\ordinality\crates\pqvcs-cli\src\cli\help.rs"
+        )),
+        "crates/pqvcs-cli/src/cli/help.rs"
+    );
+    assert_eq!(
+        normalize_crate_relative_path(Path::new(
+            "/app/ordinality/crates/pqvcs-cli/src/cli/help.rs"
+        )),
+        "crates/pqvcs-cli/src/cli/help.rs"
+    );
+    assert_eq!(
+        normalize_crate_relative_path(Path::new(r"crates\pqvcs-cli\src\cli\help.rs")),
+        "crates/pqvcs-cli/src/cli/help.rs"
+    );
+
+    let crlf_continuation =
+        "const MSG: &str = \"run 'ord resolve \\\r\n    --mark-resolved -- <path>' to finish\";\r\n";
+    let errs = scan_source_for_invalid_hints("crlf.rs", crlf_continuation);
+    assert!(
+        errs.is_empty(),
+        "expected CRLF line continuation to parse cleanly, got {errs:?}"
     );
 }
