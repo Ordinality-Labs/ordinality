@@ -568,6 +568,7 @@ pub fn validate_agent_pref_value(key: &PrefKey, value: &str) -> Result<(), CliEr
         | PrefKey::CommitTemplate
         | PrefKey::UserName
         | PrefKey::UserEmail
+        | PrefKey::KeyDir
         | PrefKey::UiColor
         | PrefKey::UiPager
         | PrefKey::UiTime

@@ -2,40 +2,77 @@
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+
+use pqvcs_cli_core::private_fs;
+use pqvcs_cli_engine::commands::bisect::fill_random_bytes;
 
 use crate::error::CliError;
 use crate::forge::azure::split_azdo_repo;
 use crate::forge::{ForgeTarget, ResolveThreadRequest, ThreadReplyRequest};
 
-static PAYLOAD_COUNTER: AtomicU64 = AtomicU64::new(0);
+const PAYLOAD_DIR_PREFIX: &str = "ord-az-payload";
+const PAYLOAD_FILE_NAME: &str = "payload.json";
+
+struct TempPayloadDir(PathBuf);
+
+impl TempPayloadDir {
+    fn create() -> Result<Self, CliError> {
+        let base_tmp = std::env::temp_dir();
+        let pid = std::process::id();
+        for _ in 0..16u8 {
+            let mut nonce_bytes = [0u8; 16];
+            fill_random_bytes(&mut nonce_bytes).map_err(|error| {
+                CliError::Forge(format!(
+                    "failed to generate random nonce for temporary az payload directory: {}",
+                    crate::display::escape(error.to_string().as_bytes())
+                ))
+            })?;
+            let nonce = hex::encode(nonce_bytes);
+            let candidate = base_tmp.join(format!("{PAYLOAD_DIR_PREFIX}-{pid}-{nonce}"));
+            match private_fs::create_private_dir(&candidate) {
+                Ok(()) => return Ok(Self(candidate)),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => {
+                    return Err(CliError::Forge(format!(
+                        "failed to create temporary az payload directory: {}",
+                        crate::display::escape(error.to_string().as_bytes())
+                    )));
+                }
+            }
+        }
+        Err(CliError::Forge(
+            "failed to create temporary az payload directory: exhausted unique directory attempts"
+                .to_owned(),
+        ))
+    }
+}
+
+impl Drop for TempPayloadDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 pub(crate) struct TempPayloadFile {
+    _dir: TempPayloadDir,
     path: PathBuf,
 }
 
 impl TempPayloadFile {
     pub(crate) fn create(contents: &str) -> Result<Self, CliError> {
-        let seq = PAYLOAD_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let pid = std::process::id();
-        let path = std::env::temp_dir().join(format!("ord-az-payload-{pid}-{seq}.json"));
-        std::fs::write(&path, contents).map_err(|error| {
+        let dir = TempPayloadDir::create()?;
+        let path = dir.0.join(PAYLOAD_FILE_NAME);
+        private_fs::write_private_file_or_remove(&path, contents.as_bytes()).map_err(|error| {
             CliError::Forge(format!(
                 "failed to write temporary az payload file: {}",
                 crate::display::escape(error.to_string().as_bytes())
             ))
         })?;
-        Ok(Self { path })
+        Ok(Self { _dir: dir, path })
     }
 
     pub(crate) fn as_str(&self) -> String {
         self.path.to_string_lossy().into_owned()
-    }
-}
-
-impl Drop for TempPayloadFile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
     }
 }
 

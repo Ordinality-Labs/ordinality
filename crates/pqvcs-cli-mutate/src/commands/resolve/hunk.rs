@@ -1,7 +1,6 @@
 //! Single-hunk conflict resolution (`ord resolve --take <side> --hunk <N>`) and
 //! on-disk hunk inspection helpers for `ord resolve --show --json`.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -17,10 +16,11 @@ use pqvcs_cli_core::wc::conflict::hunks as conflict_hunks;
 
 use super::super::save::{paths_for_repo, write_stdout};
 use super::super::RunContext;
+use super::tree_lookup::{open_tree_cache, resolve_conflict_path_in_tree};
 use super::{
-    apply_resolution, conflict_entries, disk_path, dry_run, is_conflict_modified_on_disk,
-    json_output, load_conflict, load_target_revision, not_conflicted_error, resolve_conflict_path,
-    ConflictSideArg, Entry, ResolutionMode, ResolveArgs, TargetRevision, PREVIEW_CONTEXT_LINES,
+    apply_resolution, disk_path, dry_run, is_conflict_modified_on_disk, json_output, load_conflict,
+    load_target_revision, ConflictSideArg, Entry, ResolutionMode, ResolveArgs, TargetRevision,
+    PREVIEW_CONTEXT_LINES,
 };
 
 pub(super) fn dispatch_take(
@@ -71,6 +71,7 @@ pub(super) fn side_arg_to_hunk_selector(side: ConflictSideArg) -> conflict_hunks
         ConflictSideArg::Before => conflict_hunks::HunkSideSelector::Other,
         ConflictSideArg::AddIndex(idx) => conflict_hunks::HunkSideSelector::AddIndex(idx),
         ConflictSideArg::BaseIndex(idx) => conflict_hunks::HunkSideSelector::BaseIndex(idx),
+        ConflictSideArg::Both => conflict_hunks::HunkSideSelector::Both,
     }
 }
 
@@ -124,11 +125,13 @@ pub(super) fn apply_hunk_resolution(
     };
 
     let target = load_target_revision(&repo, &idx, None)?;
-    let conflicts = conflict_entries(&target.flat);
-    let resolved = resolve_conflict_path(&conflicts, req_path, repo.config().name_folding())?;
-    let entry = conflicts
-        .get(&resolved)
-        .ok_or_else(|| not_conflicted_error(req_path, &conflicts))?;
+    let mut cache = open_tree_cache(&repo, repo.store());
+    let (resolved, entry) = resolve_conflict_path_in_tree(
+        &mut cache,
+        &target.change.tree,
+        req_path,
+        repo.config().name_folding(),
+    )?;
     let conflict = load_conflict(&repo, &entry.target)?;
     let kind = conflict::classify_multi(repo.store(), &conflict)?;
     if !kind.is_text() {
@@ -276,19 +279,15 @@ pub(super) fn show_conflicts_json(
     repo: &Repo,
     ctx: &RunContext,
     target: &TargetRevision,
-    conflicts: &BTreeMap<Vec<u8>, Entry>,
-    target_paths: &[Vec<u8>],
+    target_entries: &[(Vec<u8>, Entry)],
 ) -> Result<(), CliError> {
     let wc_state = if target.is_wc {
         Some(WcState::load(repo)?)
     } else {
         None
     };
-    let mut items = Vec::with_capacity(target_paths.len());
-    for path in target_paths {
-        let entry = conflicts
-            .get(path)
-            .ok_or_else(|| not_conflicted_error(path, conflicts))?;
+    let mut items = Vec::with_capacity(target_entries.len());
+    for (path, entry) in target_entries {
         let conflict = load_conflict(repo, &entry.target)?;
         let summary = conflict::summarize_multi(repo.store(), &conflict)?;
         let modified = match &wc_state {

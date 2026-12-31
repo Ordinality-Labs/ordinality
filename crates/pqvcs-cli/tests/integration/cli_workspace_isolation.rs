@@ -510,3 +510,100 @@ fn workspace_lifecycle_and_sparse_isolation_in_colocated_repo() {
 
     ok_ord_in_process(&ord, &["verify"]);
 }
+
+#[test]
+fn workspace_resolve_found_stale_missing_and_unknown_json() {
+    let ord = OrdHarness::shared("ws-resolve-json");
+    ok_ord_in_process(&ord, &["init", "--no-git"]);
+
+    fs::write(ord.work().join("file.txt"), b"v1\n").unwrap();
+    ok_ord_in_process(&ord, &["save", "-m", "v1"]);
+
+    let ws_a = ord.work().parent().unwrap().join("ws-resolve-a");
+    ok_ord_in_process(
+        &ord,
+        &[
+            "workspace",
+            "add",
+            ws_a.to_str().unwrap(),
+            "--name",
+            "alpha",
+        ],
+    );
+
+    // 1. Default workspace resolves cleanly.
+    let def_json = stdout(&ok_ord_in_process(
+        &ord,
+        &["workspace", "resolve", "default", "--json"],
+    ));
+    assert!(
+        def_json.contains("\"command\":\"workspace resolve\"")
+            && def_json.contains("\"name\":\"default\"")
+            && def_json.contains("\"found\":true")
+            && def_json.contains("\"available\":true")
+            && def_json.contains("\"stale\":false"),
+        "{def_json}"
+    );
+
+    // 2. Secondary workspace resolves cleanly.
+    let alpha_json = stdout(&ok_ord_in_process(
+        &ord,
+        &["workspace", "resolve", "alpha", "--json"],
+    ));
+    assert!(
+        alpha_json.contains("\"name\":\"alpha\"")
+            && alpha_json.contains("\"found\":true")
+            && alpha_json.contains("\"available\":true")
+            && alpha_json.contains("\"stale\":false")
+            && alpha_json.contains("\"unavailable_reason\":null")
+            && alpha_json.contains("\"registered_workspaces\":[]"),
+        "{alpha_json}"
+    );
+
+    // 3. Unknown workspace returns found:false with sorted registered_workspaces.
+    let unknown_json = stdout(&ok_ord_in_process(
+        &ord,
+        &["workspace", "resolve", "does-not-exist", "--json"],
+    ));
+    assert!(
+        unknown_json.contains("\"name\":\"does-not-exist\"")
+            && unknown_json.contains("\"found\":false")
+            && unknown_json.contains("\"path\":null")
+            && unknown_json.contains("\"available\":false")
+            && unknown_json.contains("\"registered_workspaces\":[\"default\",\"alpha\"]"),
+        "{unknown_json}"
+    );
+
+    // 4. Stale secondary workspace reports stale:true and available:false in O(1).
+    ok_ord_in_process(
+        &ord,
+        &["describe", "-r", "alpha@", "-m", "rewritten from primary"],
+    );
+    let stale_json = stdout(&ok_ord_in_process(
+        &ord,
+        &["workspace", "resolve", "alpha", "--json"],
+    ));
+    assert!(
+        stale_json.contains("\"name\":\"alpha\"")
+            && stale_json.contains("\"found\":true")
+            && stale_json.contains("\"available\":false")
+            && stale_json.contains("\"stale\":true")
+            && stale_json.contains("update-stale"),
+        "{stale_json}"
+    );
+
+    // 5. Missing workspace directory reports found:true, available:false, stale:false.
+    fs::remove_dir_all(&ws_a).unwrap();
+    let missing_json = stdout(&ok_ord_in_process(
+        &ord,
+        &["workspace", "resolve", "alpha", "--json"],
+    ));
+    assert!(
+        missing_json.contains("\"name\":\"alpha\"")
+            && missing_json.contains("\"found\":true")
+            && missing_json.contains("\"available\":false")
+            && missing_json.contains("\"stale\":false")
+            && missing_json.contains("does not exist"),
+        "{missing_json}"
+    );
+}

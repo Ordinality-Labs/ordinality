@@ -294,19 +294,6 @@
     return { rows: rows, shared: shared, unique: unique };
   }
 
-  function bumpWorkspaceRev() {
-    var tag = document.getElementById('synced-workspace-tag');
-    if (!tag) return '#4092';
-    var txt = tag.textContent || '';
-    var m = txt.match(/#(\d+)/);
-    var nextRev = '#' + (m ? parseInt(m[1], 10) + 1 : 4092);
-    if (m) tag.textContent = txt.replace(/#\d+/, nextRev);
-    if (global.OrdAppBridge && typeof global.OrdAppBridge.refreshIndicators === 'function') {
-      global.OrdAppBridge.refreshIndicators();
-    }
-    return nextRev;
-  }
-
   function executePromoteAction(ctx, isDryRun) {
     var st = ctx.getState();
     var compared = getComparedRuns(st);
@@ -343,7 +330,49 @@
         l.discarded = true;
         l.status = 'discarded';
       });
-      newRev = bumpWorkspaceRev();
+      var loserPrefixes = losers.map(function (l) { return l.prefix; });
+      var winnerPaths = (winner.files || []).map(function (f) { return f.path; }).filter(Boolean);
+      var mutation =
+        global.OrdShellBus &&
+        global.OrdShellBus.store &&
+        typeof global.OrdShellBus.store.dispatchWorkspaceMutation === 'function'
+          ? global.OrdShellBus.store.dispatchWorkspaceMutation({
+              sourceView: 'agent-guardrails',
+              sourceLabel: 'Agent Guardrails',
+              bumpRev: true,
+              opType: 'agent_promote',
+              title: 'Agent Winner Promoted',
+              paths: winnerPaths.length > 0 ? winnerPaths : ['src/auth/token.rs'],
+              summary: function (rev) {
+                return (
+                  'Promoted ' +
+                  winner.prefix +
+                  (loserPrefixes.length ? '; discarded ' + loserPrefixes.join(', ') : '') +
+                  ' (' +
+                  rev +
+                  ').'
+                );
+              },
+              summaryHtml: function (rev) {
+                return (
+                  '<span class="actor-human">Agent Guardrails</span> promoted <span class="summary-mono">' +
+                  ctx.escapeHtml(winner.prefix) +
+                  '</span>' +
+                  (loserPrefixes.length
+                    ? ' and discarded <span class="summary-mono">' + ctx.escapeHtml(loserPrefixes.join(', ')) + '</span>'
+                    : '') +
+                  ' (<span class="summary-mono">' +
+                  ctx.escapeHtml(rev) +
+                  '</span>)'
+                );
+              },
+              opDescription:
+                'promote winner ' +
+                winner.prefix +
+                (loserPrefixes.length ? ' (discarded ' + loserPrefixes.join(', ') + ')' : '')
+            })
+          : null;
+      newRev = (mutation && mutation.revId) || '#4092';
     }
 
     var winnerFiles = Array.isArray(winner.files) ? winner.files : [];

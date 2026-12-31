@@ -15,6 +15,7 @@
 //! [`Change`] objects.
 
 mod codec;
+mod lca;
 #[cfg(test)]
 mod tests;
 

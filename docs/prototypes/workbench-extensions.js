@@ -63,23 +63,6 @@
     if (typeof b.announceStatus === 'function') b.announceStatus(msg);
   }
 
-  function bumpSyncedWorkspaceRev(labelSuffix) {
-    var tag = document.getElementById('synced-workspace-tag');
-    if (!tag) return '#4092';
-    var txt = tag.textContent || '';
-    var m = txt.match(/#(\d+)/);
-    var nextNum = m ? parseInt(m[1], 10) + 1 : 4092;
-    var nextRev = '#' + nextNum;
-    if (m) {
-      tag.textContent = txt.replace(/#\d+/, nextRev);
-    } else if (labelSuffix) {
-      tag.textContent = 'Synced: ws default (' + nextRev + ')';
-    }
-    var b = bridge();
-    if (typeof b.refreshIndicators === 'function') b.refreshIndicators();
-    return nextRev;
-  }
-
   /* 1. Rehearsal Matrix: Synthesize Plan (`ord rehearse plan`) & Wave Landing (`ord merge --from-rehearsal plan.json --wave 1`) */
   function initRehearsalPlan() {
     var copyBtn = document.getElementById('rehearsal-copy-cmd-btn');
@@ -254,7 +237,37 @@
               var cand = reh.candidates.find(function (c) { return c.id === wc.id; });
               if (cand) cand.state = 'landed';
             });
-            newRev = bumpSyncedWorkspaceRev('wave-' + waveNum);
+            var mutation =
+              global.OrdShellBus &&
+              global.OrdShellBus.store &&
+              typeof global.OrdShellBus.store.dispatchWorkspaceMutation === 'function'
+                ? global.OrdShellBus.store.dispatchWorkspaceMutation({
+                    sourceView: 'rehearsal-matrix',
+                    sourceLabel: 'Rehearsal Matrix',
+                    bumpRev: true,
+                    opType: 'wave_merge',
+                    title: 'Wave ' + waveNum + ' Landed',
+                    paths: ['.ord/rehearsal-plan.json', 'src/auth/token.rs'],
+                    summary: function (rev) {
+                      return 'Landed Wave ' + waveNum + ' (' + candidateIds.join(', ') + ') onto ' + base + ' (' + rev + ').';
+                    },
+                    summaryHtml: function (rev) {
+                      return (
+                        '<span class="actor-human">Rehearsal Matrix</span> landed Wave ' +
+                        waveNum +
+                        ' (<span class="summary-mono">' +
+                        escapeHtml(candidateIds.join(', ')) +
+                        '</span>) onto <span class="summary-mono">' +
+                        escapeHtml(base) +
+                        '</span> (<span class="summary-mono">' +
+                        escapeHtml(rev) +
+                        '</span>)'
+                      );
+                    },
+                    opDescription: 'merge wave ' + waveNum + ' (' + candidateIds.join(', ') + ') onto ' + base
+                  })
+                : null;
+            newRev = (mutation && mutation.revId) || '#4092';
           }
           var candidateSet = {};
           candidateIds.forEach(function (id) { candidateSet[id] = true; });

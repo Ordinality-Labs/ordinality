@@ -64,24 +64,35 @@ fn non_empty_env(name: &str) -> Option<OsString> {
 /// Reads and parses a preferences file if it exists, returning an empty
 /// [`Preferences`] when the file does not exist.
 pub fn read_preferences_if_exists(path: &Path) -> Result<Preferences, CliError> {
-    let bytes = match regular_file::read_bounded_following_symlinks(path, MAX_PREFS_LEN) {
-        Ok(BoundedFile::Bytes(bytes)) => bytes,
-        Ok(BoundedFile::NotFound) => return Ok(Preferences::new()),
-        Ok(BoundedFile::TooLarge) => return Err(bad("preferences", "too long")),
-        Ok(BoundedFile::NotRegular) => {
-            return Err(CliError::Io {
-                path: path.to_path_buf(),
-                source: io::Error::new(io::ErrorKind::InvalidData, "expected a regular file"),
-            });
-        }
-        Err(source) => {
-            return Err(CliError::Io {
-                path: path.to_path_buf(),
-                source,
-            });
-        }
+    let Some(bytes) = read_preferences_bytes_if_exists(path)? else {
+        return Ok(Preferences::new());
     };
     Preferences::parse(&bytes)
+}
+
+/// Reads and parses a repository-local preferences file if it exists,
+/// rejecting any `[when.*]` conditional sections.
+pub fn read_local_preferences_if_exists(path: &Path) -> Result<Preferences, CliError> {
+    let Some(bytes) = read_preferences_bytes_if_exists(path)? else {
+        return Ok(Preferences::new());
+    };
+    Preferences::parse_local(&bytes)
+}
+
+fn read_preferences_bytes_if_exists(path: &Path) -> Result<Option<Vec<u8>>, CliError> {
+    match regular_file::read_bounded_following_symlinks(path, MAX_PREFS_LEN) {
+        Ok(BoundedFile::Bytes(bytes)) => Ok(Some(bytes)),
+        Ok(BoundedFile::NotFound) => Ok(None),
+        Ok(BoundedFile::TooLarge) => Err(bad("preferences", "too long")),
+        Ok(BoundedFile::NotRegular) => Err(CliError::Io {
+            path: path.to_path_buf(),
+            source: io::Error::new(io::ErrorKind::InvalidData, "expected a regular file"),
+        }),
+        Err(source) => Err(CliError::Io {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
 }
 
 /// Atomically writes `prefs` to `path` using a sibling temporary file,

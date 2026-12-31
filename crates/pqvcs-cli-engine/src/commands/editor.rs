@@ -152,9 +152,8 @@ pub fn resolve_editor_for_repo(repo: &Repo) -> Result<EditorCommand, CliError> {
     }
 
     let prefs = LayeredPreferences::load(Some(repo.dir()))?;
-    let local_pref = prefs.local().get(&PrefKey::CoreEditor);
-    let global_pref = prefs.global().get(&PrefKey::CoreEditor);
-    if let Some(raw) = non_empty_trimmed(local_pref).or_else(|| non_empty_trimmed(global_pref)) {
+    if let Some(raw) = non_empty_trimmed(prefs.configured_get(&PrefKey::CoreEditor).map(|(v, _)| v))
+    {
         return parse_editor_command(raw, "core.editor");
     }
 
@@ -181,10 +180,7 @@ pub fn has_explicit_editor(repo: &Repo) -> Result<bool, CliError> {
         return Ok(true);
     }
     let prefs = LayeredPreferences::load(Some(repo.dir()))?;
-    if non_empty_trimmed(prefs.local().get(&PrefKey::CoreEditor))
-        .or_else(|| non_empty_trimmed(prefs.global().get(&PrefKey::CoreEditor)))
-        .is_some()
-    {
+    if non_empty_trimmed(prefs.configured_get(&PrefKey::CoreEditor).map(|(v, _)| v)).is_some() {
         return Ok(true);
     }
     Ok(non_empty_trimmed(read_colocated_git_editor(repo).as_deref()).is_some())

@@ -33,7 +33,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord fetch` | Fetch from a Git remote and immediately sync remote-tracking refs into Ordinality (supports `--prune`, `--all`, and `--json`; also `ord git fetch`). |
 | `ord pull` | Fetch from a Git remote and integrate upstream changes into the current branch (`--ff-only` by default, or `--rebase` / `--merge`, plus `--dry-run` and `--json`). |
 | `ord push` | Export local changes, push to a Git remote, and sync updated remote-tracking refs (supports `--stack`, `--tags`, `--delete`, `-f`, `-u`, `-n`, and `--json`; also `ord git push`). |
-| `ord workspace` | Manage linked working copies sharing one `.ord` object store and signed operation log (`add`, `list`, `root`, `rename`, `remove`, `forget`, `prune`, `update-stale`). |
+| `ord workspace` | Manage linked working copies sharing one `.ord` object store and signed operation log (`add`, `list`, `root`, `resolve`, `rename`, `remove`, `forget`, `prune`, `update-stale`). |
 | `ord status` | Show what changed in the working copy. |
 | `ord diff` | Show line-level changes in the working copy or between revisions. |
 | `ord save` | Describe the current change and start a new one (supports `--amend` and path-scoped saves). |

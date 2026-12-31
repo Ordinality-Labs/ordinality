@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Unified JSON-line helper dispatcher for scripts/ci-scope.sh.
 
-Handles `workflow_diff`, `automation_modules`, and `graph_scope` requests in a
+Handles `workflow_diff`, `lock_diff`, `automation_modules`, and `graph_scope` requests in a
 single live Python process over stdio (`--serve-json`) or a localhost TCP
 socket (`--serve-tcp HOST:PORT`), avoiding repeated cold Python startups.
 """
@@ -23,12 +23,14 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 try:
     from scripts import ci_scope_graph as _graph_mod
     from scripts import ci_scope_graph_cache as _graph_cache_mod
+    from scripts import ci_scope_lock_diff as _lock_diff_mod
     from scripts import ci_scope_workflow_diff as _wf_diff_mod
     from scripts.automation import run_tests as _run_tests_mod
 except ModuleNotFoundError:
     site.addsitedir(str(_REPO_ROOT))
     from scripts import ci_scope_graph as _graph_mod
     from scripts import ci_scope_graph_cache as _graph_cache_mod
+    from scripts import ci_scope_lock_diff as _lock_diff_mod
     from scripts import ci_scope_workflow_diff as _wf_diff_mod
     from scripts.automation import run_tests as _run_tests_mod
 
@@ -108,6 +110,8 @@ class HelperDispatcher:
         op = req.get("op")
         if op == "workflow_diff":
             return self._handle_workflow_diff(req)
+        if op == "lock_diff":
+            return self._handle_lock_diff(req)
         if op == "automation_modules":
             return self._handle_automation_modules(req)
         if op == "graph_scope":
@@ -163,6 +167,68 @@ class HelperDispatcher:
             resp[flag] = True
         return resp
 
+    def _handle_lock_diff(self, req: dict[str, Any]) -> dict[str, Any]:
+        repo_root = req.get("repo_root")
+        lock_path = req.get("lock_path", _lock_diff_mod.DEFAULT_LOCK_PATH)
+        if not isinstance(repo_root, str) or not isinstance(lock_path, str):
+            return {"ok": False, "error": "invalid lock_diff arguments"}
+        cache_file = req.get("graph_cache_file", "")
+        if not isinstance(cache_file, str):
+            cache_file = ""
+        workspace_members: frozenset[str] | None = None
+        try:
+            graph = self._load_graph_cached(Path(repo_root), graph_cache_file=cache_file)
+            workspace_members = frozenset(graph.member_dir_to_pkg.values())
+        except Exception:  # noqa: BLE001
+            workspace_members = None
+        if req.get("staged") is True:
+            git_index_file = req.get("git_index_file", "")
+            if not isinstance(git_index_file, str):
+                return {"ok": False, "error": "invalid git_index_file"}
+            result = _lock_diff_mod.classify_staged_lock_diff(
+                Path(repo_root),
+                lock_path=lock_path,
+                git_index_file=git_index_file,
+                workspace_members=workspace_members,
+            )
+        else:
+            base_sha = req.get("base_sha")
+            head_sha = req.get("head_sha")
+            event_name = req.get("event_name")
+            diff_mode = req.get("diff_mode")
+            if not isinstance(base_sha, str) or not isinstance(head_sha, str):
+                return {"ok": False, "error": "invalid lock_diff arguments"}
+            if diff_mode is not None:
+                if not isinstance(diff_mode, str):
+                    return {"ok": False, "error": "invalid diff_mode"}
+                result = _lock_diff_mod.classify_git_lock_diff(
+                    Path(repo_root),
+                    base_sha,
+                    head_sha,
+                    None,
+                    diff_mode=diff_mode,
+                    lock_path=lock_path,
+                    workspace_members=workspace_members,
+                )
+            elif isinstance(event_name, str):
+                result = _lock_diff_mod.classify_git_lock_diff(
+                    Path(repo_root),
+                    base_sha,
+                    head_sha,
+                    event_name,
+                    lock_path=lock_path,
+                    workspace_members=workspace_members,
+                )
+            else:
+                return {"ok": False, "error": "invalid lock_diff arguments"}
+        if result.fail_closed:
+            return {"ok": True, "fail_closed": True}
+        return {
+            "ok": True,
+            "fail_closed": False,
+            "touched_crates": ",".join(result.touched_crates),
+        }
+
     def _handle_automation_modules(self, req: dict[str, Any]) -> dict[str, Any]:
         paths = self._extract_paths(req)
         if paths is None:
@@ -180,24 +246,52 @@ class HelperDispatcher:
         if paths is None:
             return {"ok": False, "error": "invalid graph_scope paths"}
         scoped = bool(req.get("check_workflow_scoped", False))
+        lock_internal_only = bool(req.get("cargo_lock_internal_only", False))
+        raw_lock_crates = req.get("cargo_lock_crates", ())
+        if isinstance(raw_lock_crates, str):
+            lock_crates = tuple(c.strip() for c in raw_lock_crates.split(",") if c.strip())
+        elif isinstance(raw_lock_crates, list) and all(isinstance(c, str) for c in raw_lock_crates):
+            lock_crates = tuple(c.strip() for c in raw_lock_crates if c.strip())
+        else:
+            return {"ok": False, "error": "invalid cargo_lock_crates"}
         cache_file = req.get("graph_cache_file", "")
         if not isinstance(cache_file, str):
             cache_file = ""
         graph = self._load_graph_cached(Path(repo_root), graph_cache_file=cache_file)
         lanes = _graph_mod.classify_secondary_lanes_for_graph(
-            graph, paths, check_workflow_scoped=scoped
+            graph,
+            paths,
+            check_workflow_scoped=scoped,
+            cargo_lock_internal_only=lock_internal_only,
+            cargo_lock_crates=lock_crates,
         )
         action_lanes = _graph_mod.classify_action_lanes_for_graph(
-            graph, paths, check_workflow_scoped=scoped
+            graph,
+            paths,
+            check_workflow_scoped=scoped,
+            cargo_lock_internal_only=lock_internal_only,
+            cargo_lock_crates=lock_crates,
         )
         visual_tool_lanes = _graph_mod.classify_visual_tool_lanes_for_graph(
-            graph, paths, check_workflow_scoped=scoped
+            graph,
+            paths,
+            check_workflow_scoped=scoped,
+            cargo_lock_internal_only=lock_internal_only,
+            cargo_lock_crates=lock_crates,
         )
         appliance_container = _graph_mod.classify_appliance_container_for_graph(
-            graph, paths, check_workflow_scoped=scoped
+            graph,
+            paths,
+            check_workflow_scoped=scoped,
+            cargo_lock_internal_only=lock_internal_only,
+            cargo_lock_crates=lock_crates,
         )
         static_clippy = _graph_mod.compute_static_clippy_plan_for_graph(
-            graph, paths, check_workflow_scoped=scoped
+            graph,
+            paths,
+            check_workflow_scoped=scoped,
+            cargo_lock_internal_only=lock_internal_only,
+            cargo_lock_crates=lock_crates,
         )
         static_pkgs = (
             "workspace"
@@ -287,6 +381,7 @@ def serve_tcp(bind_addr: str, *, auth_token: str = "") -> int:
     server.bind((host, port))
     bound_host, bound_port = server.getsockname()
     server.listen(16)
+    server.settimeout(0.2)
     stop_event = threading.Event()
 
     def _watch_stdin() -> None:
@@ -295,6 +390,10 @@ def serve_tcp(bind_addr: str, *, auth_token: str = "") -> int:
         except OSError:
             pass
         stop_event.set()
+        try:
+            server.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
         try:
             server.close()
         except OSError:
@@ -309,9 +408,12 @@ def serve_tcp(bind_addr: str, *, auth_token: str = "") -> int:
         while not stop_event.is_set():
             try:
                 conn, _addr = server.accept()
+            except TimeoutError:
+                continue
             except OSError:
                 break
             try:
+                conn.settimeout(None)
                 conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             except OSError:
                 pass

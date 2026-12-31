@@ -21,6 +21,7 @@ use crate::wc::tree::TreeCache;
 pub(super) fn rewrite_and_replay_in(
     repo: &Repo,
     store: &dyn ObjectStore,
+    cache: &mut TreeCache<'_>,
     view: &View,
     target_rev: &ObjectId,
     target_change: &Change,
@@ -35,7 +36,6 @@ pub(super) fn rewrite_and_replay_in(
     let desc_order = topo_sort_cached(store, &descendants, &mut changes)?;
 
     let hash_alg = repo.config().hash;
-    let mut cache = TreeCache::new(store);
     let res_cache = open_resolution_cache_if_enabled(repo.dir(), false);
 
     let resolved_change = Change {
@@ -63,7 +63,7 @@ pub(super) fn rewrite_and_replay_in(
                 .collect(),
         );
         let (new_id, conflicts, auto_resolved) = replay_revision_with_cache(
-            &mut cache,
+            cache,
             hash_alg,
             &desc_id,
             desc_change,

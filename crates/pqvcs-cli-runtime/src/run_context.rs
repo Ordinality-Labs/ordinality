@@ -8,8 +8,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-#[cfg(not(any(test, debug_assertions)))]
-use pqvcs_cli_core::keys::device_key_store;
 use pqvcs_cli_core::keys::{
     signer_with_credentials_and_notice, AgentCredentials, LazySigner, Signer, VerifiedKeyStore,
     AGENT_KEY_VAR, AGENT_RUN_VAR,
@@ -17,9 +15,7 @@ use pqvcs_cli_core::keys::{
 use pqvcs_cli_core::prefs::LayeredPreferences;
 use pqvcs_cli_core::repo::{DiscoveredRepo, LockMode, Repo, VerifiedRepoDiscovery};
 use pqvcs_kernel::KernelError;
-use pqvcs_keystore::KeyStore;
-#[cfg(any(test, debug_assertions))]
-use pqvcs_keystore::{DeviceKeyDirSource, KeyStoreError};
+use pqvcs_keystore::{DeviceKeyDirSource, KeyStore, KeyStoreError};
 
 #[cfg(any(test, debug_assertions))]
 static FORBID_PLATFORM_DEFAULT_KEY_STORE: AtomicBool = AtomicBool::new(false);
@@ -599,7 +595,9 @@ impl RunContext {
         {
             return Ok(prefs.clone());
         }
-        let loaded = LayeredPreferences::load(repo_dir)?;
+        let fallback_match_path =
+            (!self.repo_dir.as_os_str().is_empty()).then_some(self.repo_dir.as_path());
+        let loaded = LayeredPreferences::load_with_match_path(repo_dir, fallback_match_path)?;
         self.cache.lock().layered_preferences =
             Some((repo_dir.map(Path::to_path_buf), loaded.clone()));
         Ok(loaded)
@@ -733,35 +731,40 @@ impl RunContext {
         FORBID_PLATFORM_DEFAULT_KEY_STORE.store(true, Ordering::Release);
     }
 
-    /// Resolves the [`KeyStore`] for this run context, using the explicit
-    /// directory override when set and falling back to
-    /// [`pqvcs_cli_core::keys::device_key_store`] otherwise.
+    /// Resolves the [`KeyStore`] for this run context in precedence order:
+    /// 1. Explicit directory override ([`Self::with_key_store_dir`])
+    /// 2. `ORD_KEY_DIR` environment variable
+    /// 3. Legacy `PQVCS_KEY_DIR` environment variable
+    /// 4. Layered `key.dir` preference (local > matching conditional > global)
+    /// 5. Platform default device key directory
     pub fn key_store(&self) -> Result<KeyStore, CliError> {
         if let Some(dir) = &self.key_store_dir {
             return Ok(KeyStore::file(dir.clone()));
         }
-        #[cfg(not(any(test, debug_assertions)))]
-        let store = device_key_store()?;
-        #[cfg(any(test, debug_assertions))]
-        let store = match KeyStore::locate_device_with_source(pqvcs_cli_core::env::var_os) {
+        let located = KeyStore::locate_device_with_source(pqvcs_cli_core::env::var_os);
+        if let Some((store, DeviceKeyDirSource::PrimaryEnv | DeviceKeyDirSource::LegacyEnv)) =
+            located
+        {
+            return Ok(self.resolve_relative_key_store(store));
+        }
+        if let Some(pref_store) = self.key_store_from_preferences()? {
+            return Ok(self.resolve_relative_key_store(pref_store));
+        }
+        match located {
+            #[cfg(any(test, debug_assertions))]
             Some((_, DeviceKeyDirSource::PlatformDefault))
                 if FORBID_PLATFORM_DEFAULT_KEY_STORE.load(Ordering::Acquire) =>
             {
-                return Err(KernelError::InvalidParams(
+                Err(KernelError::InvalidParams(
                     "in-process test attempted to resolve the platform default device key \
                      directory without an explicit key-store override; use \
                      OrdHarness::run_context(), RunContext::with_key_store_dir(...), or set \
                      ORD_KEY_DIR",
                 )
-                .into());
+                .into())
             }
-            Some((store, _)) => store,
-            None => return Err(KeyStoreError::NoLocation.into()),
-        };
-        if store.dir().is_relative() {
-            Ok(KeyStore::file(self.external_dir.join(store.dir())))
-        } else {
-            Ok(store)
+            Some((store, _)) => Ok(self.resolve_relative_key_store(store)),
+            None => Err(KeyStoreError::NoLocation.into()),
         }
     }
 
@@ -864,60 +867,4 @@ mod interactive;
 mod prefs;
 mod sinks;
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::env::EnvGuard;
-
-    #[test]
-    fn is_interactive_gates_on_tty_flag_env_and_agent_run() {
-        let mut env = EnvGuard::new();
-        env.remove(NON_INTERACTIVE_VAR);
-        env.remove(AGENT_RUN_VAR);
-        env.remove(AGENT_KEY_VAR);
-
-        let ctx = RunContext::without_directory(Presentation::plain());
-        assert!(!ctx.non_interactive());
-        assert!(!ctx.is_interactive(false));
-        assert!(ctx.is_interactive(true));
-
-        // Explicit --non-interactive disables interactivity even on a TTY.
-        let non_interactive_ctx = ctx.clone().with_non_interactive(true);
-        assert!(non_interactive_ctx.non_interactive());
-        assert!(!non_interactive_ctx.is_interactive(true));
-        assert!(!non_interactive_ctx.is_interactive(false));
-
-        // Non-empty ORD_NON_INTERACTIVE disables interactivity on a TTY.
-        env.set(NON_INTERACTIVE_VAR, "1");
-        assert!(!ctx.is_interactive(true));
-
-        // Empty ORD_NON_INTERACTIVE="" is treated as unset (matching NO_COLOR).
-        env.set(NON_INTERACTIVE_VAR, "");
-        assert!(ctx.is_interactive(true));
-        env.remove(NON_INTERACTIVE_VAR);
-
-        // Explicit agent credentials disable interactivity on a TTY.
-        let agent_ctx = ctx
-            .clone()
-            .with_agent_credentials(AgentCredentials::from_str_pair("00112233", "secret-key"));
-        assert!(agent_ctx.in_agent_run());
-        assert!(!agent_ctx.is_interactive(true));
-
-        // ORD_AGENT_RUN / ORD_AGENT_KEY env vars disable interactivity on a TTY.
-        env.set(AGENT_RUN_VAR, "00112233");
-        assert!(ctx.in_agent_run());
-        assert!(!ctx.is_interactive(true));
-
-        // Explicit device-only credentials ignore process-global agent env vars.
-        let device_ctx = ctx.clone().without_agent_credentials();
-        assert!(!device_ctx.in_agent_run());
-        assert!(device_ctx.is_interactive(true));
-
-        env.remove(AGENT_RUN_VAR);
-        env.set(AGENT_KEY_VAR, "secret-key");
-        assert!(ctx.in_agent_run());
-        assert!(!ctx.is_interactive(true));
-        env.remove(AGENT_KEY_VAR);
-
-        assert!(ctx.is_interactive(true));
-    }
-}
+mod tests;

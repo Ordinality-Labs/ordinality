@@ -19,6 +19,8 @@ use crate::ops::record;
 use crate::ops::test_support::{fixture, init, Fixture};
 use crate::term::Presentation;
 
+mod cache;
+
 fn put_blob(store: &dyn ObjectStore, data: &[u8]) -> ObjectId {
     let blob = Blob {
         content: data.to_vec(),

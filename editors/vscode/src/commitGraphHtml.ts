@@ -42,6 +42,9 @@ export function buildCommitGraphHtml(options: CommitGraphHtmlOptions): string {
       <input id="filter-conflicts" type="checkbox" />
       <span>Conflicts</span>
     </label>
+    <button id="btn-jump-wc" class="toolbar-btn" type="button" title="Jump to working copy (@)">
+      Jump to @
+    </button>
     <button id="btn-refresh" class="toolbar-btn" type="button" title="Refresh commit graph">
       Refresh
     </button>
@@ -49,7 +52,7 @@ export function buildCommitGraphHtml(options: CommitGraphHtmlOptions): string {
   <div id="repo-banner" class="repo-banner" hidden></div>
   <main id="graph-container" class="graph-container" role="region" aria-label="Commit graph">
     <div id="empty-state" class="empty-state">Loading commit graph...</div>
-    <div id="graph-rows" class="graph-rows" role="list"></div>
+    <div id="graph-rows" class="graph-rows" role="listbox" aria-label="Revisions"></div>
     <div id="footer-bar" class="footer-bar" hidden>
       <button id="btn-load-more" class="load-more-btn" type="button">Load more revisions</button>
     </div>
@@ -65,10 +68,14 @@ export function buildCommitGraphHtml(options: CommitGraphHtmlOptions): string {
       <div id="detail-meta" class="detail-meta"></div>
       <div id="detail-refs" class="detail-refs"></div>
       <div class="detail-actions">
-        <button class="action-btn" data-action="evolog" type="button">Evolution Log</button>
+        <button class="action-btn" data-action="describe" type="button">Describe</button>
         <button class="action-btn" data-action="switch" type="button">Switch</button>
         <button class="action-btn" data-action="squash" type="button">Squash</button>
         <button class="action-btn" data-action="rebase" type="button">Rebase</button>
+        <button class="action-btn" data-action="split" type="button">Split</button>
+        <button class="action-btn" data-action="revert" type="button">Revert</button>
+        <button class="action-btn" data-action="abandon" type="button">Abandon</button>
+        <button class="action-btn" data-action="evolog" type="button">Evolution Log</button>
         <button class="action-btn" data-action="copyChangeId" type="button">Copy Change ID</button>
         <button class="action-btn" data-action="copyRevisionId" type="button">Copy Rev ID</button>
       </div>

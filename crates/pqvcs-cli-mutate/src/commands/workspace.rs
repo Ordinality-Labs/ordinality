@@ -1,4 +1,4 @@
-//! `ord workspace {add, list, root, rename, remove, forget, prune, update-stale}`:
+//! `ord workspace {add, list, root, resolve, rename, remove, forget, prune, update-stale}`:
 //! native multi-workspace management and linked Git worktree colocation.
 
 use std::fmt::Write as _;
@@ -29,6 +29,7 @@ use crate::wc::checkout;
 pub use super::workspace_lifecycle::{
     WorkspacePruneArgs, WorkspaceRemoveArgs, WorkspaceRenameArgs, WorkspaceRootArgs,
 };
+pub use super::workspace_resolve::WorkspaceResolveArgs;
 
 /// Subcommands of `ord workspace`.
 #[derive(Debug, Subcommand)]
@@ -39,6 +40,8 @@ pub enum WorkspaceCommand {
     List(WorkspaceListArgs),
     /// Print the root directory path of the current or named workspace.
     Root(WorkspaceRootArgs),
+    /// Resolve a single workspace's path, availability, and staleness in O(1) (read-only).
+    Resolve(WorkspaceResolveArgs),
     /// Rename a secondary workspace in the View, local registry, and workspace pointer.
     Rename(WorkspaceRenameArgs),
     /// Remove a secondary workspace directory, registry entry, and View entry.
@@ -92,6 +95,7 @@ pub fn workspace(command: &WorkspaceCommand, ctx: &RunContext) -> Result<(), Cli
         WorkspaceCommand::Add(args) => add(args, ctx),
         WorkspaceCommand::List(args) => list(args, ctx),
         WorkspaceCommand::Root(args) => super::workspace_lifecycle::root(args, ctx),
+        WorkspaceCommand::Resolve(args) => super::workspace_resolve::resolve(args, ctx),
         WorkspaceCommand::Rename(args) => super::workspace_lifecycle::rename(args, ctx),
         WorkspaceCommand::Remove(args) => super::workspace_lifecycle::remove(args, ctx),
         WorkspaceCommand::Forget(args) => forget(args, ctx),
