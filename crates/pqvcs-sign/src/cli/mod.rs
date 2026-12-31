@@ -776,6 +776,8 @@ pub(crate) fn run_binary() -> ExitCode {
 #[cfg(test)]
 mod error_dispatch_tests;
 #[cfg(test)]
+mod fast_path_flag_tests;
+#[cfg(test)]
 mod fast_path_sign_tests;
 #[cfg(test)]
 mod fast_path_tests;
