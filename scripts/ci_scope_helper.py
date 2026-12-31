@@ -196,6 +196,9 @@ class HelperDispatcher:
         appliance_container = _graph_mod.classify_appliance_container_for_graph(
             graph, paths, check_workflow_scoped=scoped
         )
+        cross_os_pr_lanes = _graph_mod.classify_cross_os_pr_lanes_for_graph(
+            graph, paths, check_workflow_scoped=scoped
+        )
         static_clippy = _graph_mod.compute_static_clippy_plan_for_graph(
             graph, paths, check_workflow_scoped=scoped
         )
@@ -216,6 +219,10 @@ class HelperDispatcher:
             "ord_mcp": bool(visual_tool_lanes["ord_mcp"]),
             "vscode_extension": bool(visual_tool_lanes["vscode_extension"]),
             "appliance_container": bool(appliance_container),
+            "windows_pr_core": bool(cross_os_pr_lanes["windows_pr_core"]),
+            "macos_pr_core": bool(cross_os_pr_lanes["macos_pr_core"]),
+            "macos_clippy": bool(cross_os_pr_lanes["macos_clippy"]),
+            "cli_smoke": bool(cross_os_pr_lanes["cli_smoke"]),
             "static_clippy_packages": static_pkgs,
             "no_default_clippy": bool(static_clippy.no_default_clippy),
             "sign_https_clippy": bool(static_clippy.sign_https_clippy),

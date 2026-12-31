@@ -109,7 +109,7 @@ def _extract_workspace_deps(
     return resolved
 
 CI_SCOPE_GRAPH_CACHE_ENV = "CI_SCOPE_GRAPH_CACHE_FILE"
-GRAPH_CACHE_VERSION = 2
+GRAPH_CACHE_VERSION = 3
 
 
 class WorkspaceGraph(NamedTuple):
