@@ -718,7 +718,7 @@ def check_guide_detail_parity(
     m3_readme = root / "docs" / "m3" / "README.md"
     agent_workflows_md = root / "docs" / "guides" / "agent-workflows.md"
     metadata_rs = root / "crates" / "pqvcs-cli" / "src" / "cli" / "metadata.rs"
-    config_rs = root / "crates" / "pqvcs-cli-inspect" / "src" / "commands" / "config.rs"
+    config_storage_rs = root / "crates" / "pqvcs-cli-inspect" / "src" / "commands" / "config" / "storage.rs"
     context_rs = root / "crates" / "pqvcs-cli-inspect" / "src" / "commands" / "context.rs"
     prefs_rs = root / "crates" / "pqvcs-cli-core" / "src" / "prefs.rs"
     help_rs = root / "crates" / "pqvcs-cli" / "src" / "cli" / "help.rs"
@@ -728,7 +728,7 @@ def check_guide_detail_parity(
     agent_review_rs = agent_dir / "review.rs"
 
     errors.extend(check_json_exclusions_parity(metadata_rs, m2_readme, commands=commands))
-    errors.extend(check_config_and_pref_keys_parity(config_rs, prefs_rs, m2_readme))
+    errors.extend(check_config_and_pref_keys_parity(config_storage_rs, prefs_rs, m2_readme))
     errors.extend(check_revsets_help_paths(help_rs, root))
     if commands is not None:
         errors.extend(
