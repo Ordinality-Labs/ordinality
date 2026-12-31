@@ -66,6 +66,7 @@ pub(super) fn command_name(command: &Command) -> &'static str {
             OpCommand::Show(_) => "op show",
             OpCommand::Diff(_) => "op diff",
             OpCommand::Restore(_) => "op restore",
+            OpCommand::Abandon(_) => "op abandon",
         },
         Command::Who(_) => "who",
         Command::Verify(_) => "verify",
