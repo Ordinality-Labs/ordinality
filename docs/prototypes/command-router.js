@@ -144,6 +144,7 @@
   function parseUndoArgs(args) {
     var list = Array.isArray(args) ? args : [];
     var dryRun = false;
+    var asJson = false;
     var explicitTarget = false;
     var targetKind = null;
     var targetToken = null;
@@ -154,6 +155,11 @@
 
       if (arg === '--dry-run' || arg === '-n') {
         dryRun = true;
+        continue;
+      }
+
+      if (arg === '--json') {
+        asJson = true;
         continue;
       }
 
@@ -231,6 +237,7 @@
     return {
       ok: true,
       dryRun: dryRun,
+      asJson: asJson,
       explicitTarget: explicitTarget,
       targetKind: targetKind,
       targetToken: targetToken
