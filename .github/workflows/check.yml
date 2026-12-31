@@ -115,6 +115,7 @@ jobs:
       cache_pruning: ${{ steps.scope.outputs.cache_pruning }}
       sign_action: ${{ steps.scope.outputs.sign_action }}
       verify_proof_action: ${{ steps.scope.outputs.verify_proof_action }}
+      verify_provenance_action: ${{ steps.scope.outputs.verify_provenance_action }}
       action_cold: ${{ steps.scope.outputs.action_cold }}
       sentry_sidecar: ${{ steps.scope.outputs.sentry_sidecar }}
       ord_tui: ${{ steps.scope.outputs.ord_tui }}
@@ -2617,6 +2618,493 @@ jobs:
             exit 1
           fi
 
+  linux_verify_provenance_action:
+    name: check (linux verify-provenance action)
+    needs: [scope, linux_build]
+    if: "!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && needs.scope.outputs.verify_provenance_action == 'true' && ((needs.scope.outputs.linux_rust == 'true' && needs.linux_build.result == 'success') || needs.scope.outputs.linux_rust != 'true')"
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      VERIFY_PROVENANCE_BUILD_PROFILE: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Download Linux ord binary
+        if: needs.scope.outputs.linux_rust == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-ord-binary
+          path: ${{ runner.temp }}/ord-bin
+      - name: Verify downloaded ord binary
+        id: extract_ord
+        if: needs.scope.outputs.linux_rust == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ord_bin="${RUNNER_TEMP}/ord-bin/ord"
+          chmod +x "$ord_bin"
+          if [[ ! -x "$ord_bin" ]]; then
+            echo "Downloaded ord binary not found or not executable: $ord_bin" >&2
+            exit 1
+          fi
+          echo "bin=${ord_bin}" >> "$GITHUB_OUTPUT"
+      - name: Setup pinned Rust toolchain
+        if: needs.scope.outputs.linux_rust != 'true'
+        uses: ./actions/setup-rust-toolchain
+      - name: Setup CI tools
+        if: needs.scope.outputs.linux_rust != 'true'
+        uses: ./actions/setup-ci-tools
+      - name: Cache Cargo registry and tools
+        if: needs.scope.outputs.linux_rust != 'true'
+        uses: ./actions/cargo-registry-cache
+      - name: Restore AWS-LC static prefix
+        id: aws_lc_prefix
+        if: needs.scope.outputs.linux_rust != 'true' && runner.environment == 'github-hosted'
+        uses: ./actions/restore-aws-lc-prefix
+        with:
+          retry-on-miss: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: Restore verify-provenance target cache
+        id: verify_provenance_target_cache
+        if: needs.scope.outputs.linux_rust != 'true' && runner.environment == 'github-hosted'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ord-verify-provenance-target
+          key: ord-verify-provenance-target-${{ runner.os }}-${{ runner.arch }}-${{ env.VERIFY_PROVENANCE_BUILD_PROFILE }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ needs.scope.outputs.cache_bucket }}
+          restore-keys: |
+            ord-verify-provenance-target-${{ runner.os }}-${{ runner.arch }}-${{ env.VERIFY_PROVENANCE_BUILD_PROFILE }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            ord-verify-provenance-target-${{ runner.os }}-${{ runner.arch }}-${{ env.VERIFY_PROVENANCE_BUILD_PROFILE }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ hashFiles('rust-toolchain.toml') }}-
+            ord-verify-provenance-target-${{ runner.os }}-${{ runner.arch }}-${{ env.VERIFY_PROVENANCE_BUILD_PROFILE }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
+            ord-verify-provenance-target-${{ runner.os }}-${{ runner.arch }}-${{ env.VERIFY_PROVENANCE_BUILD_PROFILE }}-awslc1-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Export GitHub Actions cache env
+        if: needs.scope.outputs.linux_rust != 'true' && runner.environment == 'github-hosted' && steps.verify_provenance_target_cache.outputs.cache-matched-key == ''
+        continue-on-error: true
+        uses: ./actions/export-gha-cache-env
+      - name: Configure sccache
+        id: sccache
+        if: needs.scope.outputs.linux_rust != 'true' && (runner.environment != 'github-hosted' || steps.verify_provenance_target_cache.outputs.cache-matched-key == '')
+        env:
+          SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
+          SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
+        run: scripts/sccache-probe.sh
+      - name: Restore source mtimes from verify-provenance target cache
+        if: needs.scope.outputs.linux_rust != 'true' && runner.environment == 'github-hosted' && steps.verify_provenance_target_cache.outputs.cache-matched-key != ''
+        shell: bash
+        run: python3 scripts/prune-target-cache.py --restore-mtimes --target "${RUNNER_TEMP}/ord-verify-provenance-target" --repo .
+      - name: Prepare verify-provenance target cache pruning
+        if: needs.scope.outputs.linux_rust != 'true' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.verify_provenance_target_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: python3 scripts/prune-target-cache.py --prepare --target "${RUNNER_TEMP}/ord-verify-provenance-target" --marker "${RUNNER_TEMP}/verify-provenance-target-cache-marker.json"
+      - name: Prepare bootstrap placeholder for source-build
+        id: bootstrap
+        if: needs.scope.outputs.linux_rust != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          smoke_dir="$(mktemp -d "${GITHUB_WORKSPACE}/verify-provenance-smoke.XXXXXX")"
+          mkdir -p "$smoke_dir/bootstrap-repo"
+          fixture_dir="$(basename "$smoke_dir")"
+          echo "fixture-dir=$fixture_dir" >> "$GITHUB_OUTPUT"
+      - name: Build ord via actions/verify-provenance (source-build bootstrap)
+        id: verify_source_bootstrap
+        if: needs.scope.outputs.linux_rust != 'true'
+        continue-on-error: true
+        uses: ./actions/verify-provenance
+        with:
+          repo: ${{ steps.bootstrap.outputs.fixture-dir }}/bootstrap-repo
+          revset: "@-"
+          build-from-source: "true"
+          build-profile: ${{ env.VERIFY_PROVENANCE_BUILD_PROFILE }}
+          cache: "false"
+      - name: Prepare sample trusted and revoked provenance repositories
+        id: prepare
+        shell: bash
+        env:
+          LINUX_RUST: ${{ needs.scope.outputs.linux_rust }}
+          PREBUILT_ORD_BIN: ${{ steps.extract_ord.outputs.bin }}
+          FIXTURE_DIR: ${{ steps.bootstrap.outputs.fixture-dir }}
+        run: |
+          set -euo pipefail
+          if [[ "$LINUX_RUST" == "true" ]]; then
+            ord_bin="$PREBUILT_ORD_BIN"
+            smoke_dir="$(mktemp -d "${GITHUB_WORKSPACE}/verify-provenance-smoke.XXXXXX")"
+            fixture_dir="$(basename "$smoke_dir")"
+          else
+            ord_bin="$RUNNER_TEMP/ord-verify-provenance-target/${VERIFY_PROVENANCE_BUILD_PROFILE}/ord"
+            fixture_dir="$FIXTURE_DIR"
+            smoke_dir="${GITHUB_WORKSPACE}/${fixture_dir}"
+          fi
+          if [[ ! -x "$ord_bin" ]]; then
+            echo "Expected ord binary at $ord_bin" >&2
+            exit 1
+          fi
+          smoke_home="$RUNNER_TEMP/verify-provenance-home"
+          rm -rf "$smoke_home" "$smoke_dir/bootstrap-repo" "$smoke_dir/trusted-repo" "$smoke_dir/revoked-repo"
+          mkdir -p "$smoke_home" "$smoke_dir/trusted-repo"
+
+          (
+            cd "$smoke_dir/trusted-repo"
+            HOME="$smoke_home" "$ord_bin" init --no-git >/dev/null
+            printf 'ordinality verify-provenance smoke fixture\n' > hello.txt
+            HOME="$smoke_home" "$ord_bin" save -m "smoke commit" >/dev/null
+          )
+          key_id="$(cd "$smoke_dir/trusted-repo" && HOME="$smoke_home" "$ord_bin" provenance --format json -- @- | jq -r '.data.human_signers[0].key_id')"
+          if [[ -z "$key_id" || "$key_id" == "null" ]]; then
+            echo "Failed to resolve signer key_id from provenance fixture" >&2
+            exit 1
+          fi
+          cp -R "$smoke_dir/trusted-repo" "$smoke_dir/revoked-repo"
+          (
+            cd "$smoke_dir/trusted-repo"
+            HOME="$smoke_home" "$ord_bin" key trust "$key_id" --local --label "ci-smoke" >/dev/null
+          )
+          (
+            cd "$smoke_dir/revoked-repo"
+            HOME="$smoke_home" "$ord_bin" key revoke "$key_id" --local --reason "ci-revoked" >/dev/null
+          )
+
+          {
+            echo "fixture-dir=$fixture_dir"
+            echo "ord-bin=$ord_bin"
+          } >> "$GITHUB_OUTPUT"
+      - name: Start local preview archive server
+        id: preview_server
+        if: needs.scope.outputs.linux_rust == 'true'
+        shell: bash
+        env:
+          ORD_BIN: ${{ steps.prepare.outputs.ord-bin }}
+        run: |
+          set -euo pipefail
+          pkg="ordinality-v0.1.0-preview.0-x86_64-unknown-linux-gnu"
+          stage="$RUNNER_TEMP/$pkg"
+          server_dir="$RUNNER_TEMP/verify-provenance-preview-server"
+          rm -rf "$stage" "$server_dir" "$RUNNER_TEMP/ord-verify-provenance-prebuilt"
+          mkdir -p "$stage" "$server_dir"
+          install -m 0755 "$ORD_BIN" "$stage/ord"
+          tar -C "$RUNNER_TEMP" -czf "$server_dir/${pkg}.tar.gz" "$pkg"
+          (
+            cd "$server_dir"
+            sha256sum "${pkg}.tar.gz" > SHA256SUMS.txt
+          )
+
+          port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
+          python3 -m http.server "$port" --bind 127.0.0.1 --directory "$server_dir" >/dev/null 2>&1 &
+          server_pid=$!
+          ready=0
+          for _ in $(seq 1 30); do
+            if curl -fsS "http://127.0.0.1:${port}/SHA256SUMS.txt" >/dev/null 2>&1; then
+              ready=1
+              break
+            fi
+            sleep 0.2
+          done
+          if [[ "$ready" -ne 1 ]]; then
+            kill "$server_pid" 2>/dev/null || true
+            echo "Local preview archive server failed to start on 127.0.0.1:${port}" >&2
+            exit 1
+          fi
+          {
+            echo "base-url=http://127.0.0.1:${port}"
+            echo "server-pid=$server_pid"
+          } >> "$GITHUB_OUTPUT"
+      - name: Run actions/verify-provenance (prebuilt verified path)
+        id: verify_prebuilt_pass
+        if: needs.scope.outputs.linux_rust == 'true'
+        uses: ./actions/verify-provenance
+        env:
+          ORDINALITY_RELEASE_BASE_URL: ${{ steps.preview_server.outputs.base-url }}
+          ORDINALITY_RELEASE_TAG: v0.1.0-preview.0
+        with:
+          repo: ${{ steps.prepare.outputs.fixture-dir }}/trusted-repo
+          revset: "@-"
+          require-trusted: "true"
+          local-trust-only: "true"
+          verify-attestation: "false"
+      - name: Run actions/verify-provenance (prebuilt fail-closed revoked path)
+        id: verify_prebuilt_fail
+        if: needs.scope.outputs.linux_rust == 'true'
+        continue-on-error: true
+        uses: ./actions/verify-provenance
+        env:
+          ORDINALITY_RELEASE_BASE_URL: ${{ steps.preview_server.outputs.base-url }}
+          ORDINALITY_RELEASE_TAG: v0.1.0-preview.0
+        with:
+          repo: ${{ steps.prepare.outputs.fixture-dir }}/revoked-repo
+          revset: "@-"
+          require-trusted: "true"
+          fail-on-revoked: "true"
+          local-trust-only: "true"
+          verify-attestation: "false"
+      - name: Run actions/verify-provenance (verified path)
+        id: verify_pass
+        if: needs.scope.outputs.linux_rust != 'true'
+        uses: ./actions/verify-provenance
+        with:
+          repo: ${{ steps.prepare.outputs.fixture-dir }}/trusted-repo
+          revset: "@-"
+          require-trusted: "true"
+          local-trust-only: "true"
+          build-from-source: "true"
+          build-profile: ${{ env.VERIFY_PROVENANCE_BUILD_PROFILE }}
+          cache: "false"
+      - name: Run actions/verify-provenance (fail-closed revoked path)
+        id: verify_fail
+        if: needs.scope.outputs.linux_rust != 'true'
+        continue-on-error: true
+        uses: ./actions/verify-provenance
+        with:
+          repo: ${{ steps.prepare.outputs.fixture-dir }}/revoked-repo
+          revset: "@-"
+          require-trusted: "true"
+          fail-on-revoked: "true"
+          local-trust-only: "true"
+          build-from-source: "true"
+          build-profile: ${{ env.VERIFY_PROVENANCE_BUILD_PROFILE }}
+          cache: "false"
+      - name: Verify passing and fail-closed provenance outcomes
+        shell: bash
+        env:
+          LINUX_RUST: ${{ needs.scope.outputs.linux_rust }}
+          PASS_STATUS: ${{ needs.scope.outputs.linux_rust == 'true' && steps.verify_prebuilt_pass.outputs.status || steps.verify_pass.outputs.status }}
+          PASS_RESULT: ${{ needs.scope.outputs.linux_rust == 'true' && steps.verify_prebuilt_pass.outputs.result-json || steps.verify_pass.outputs.result-json }}
+          FAIL_OUTCOME: ${{ needs.scope.outputs.linux_rust == 'true' && steps.verify_prebuilt_fail.outcome || steps.verify_fail.outcome }}
+          FAIL_STATUS: ${{ needs.scope.outputs.linux_rust == 'true' && steps.verify_prebuilt_fail.outputs.status || steps.verify_fail.outputs.status }}
+          FAIL_RESULT: ${{ needs.scope.outputs.linux_rust == 'true' && steps.verify_prebuilt_fail.outputs.result-json || steps.verify_fail.outputs.result-json }}
+        run: |
+          set -euo pipefail
+          if [[ "$PASS_STATUS" != "verified" ]]; then
+            echo "Unexpected passing provenance status: $PASS_STATUS" >&2
+            exit 1
+          fi
+          printf '%s\n' "$PASS_RESULT" | jq -e '.ok == true and .schema == "ordinality.cli.v1" and .data.verification.status == "verified"' >/dev/null
+
+          if [[ "$FAIL_OUTCOME" != "failure" ]]; then
+            echo "Expected fail-closed provenance step to fail, got outcome=$FAIL_OUTCOME" >&2
+            exit 1
+          fi
+          if [[ "$FAIL_STATUS" != "revoked" ]]; then
+            echo "Unexpected fail-closed provenance status: $FAIL_STATUS" >&2
+            exit 1
+          fi
+          printf '%s\n' "$FAIL_RESULT" | jq -e '.ok == false and .error.kind == "revoked_signer"' >/dev/null
+
+          if [[ "$LINUX_RUST" == "true" ]]; then
+            [[ -x "$RUNNER_TEMP/ord-verify-provenance-prebuilt/ord" ]]
+            if [[ -e "$RUNNER_TEMP/ord-verify-provenance-target" ]]; then
+              echo "Unexpected source build during prebuilt binary path." >&2
+              exit 1
+            fi
+          fi
+      - name: Stop local preview archive server
+        if: always() && steps.preview_server.outputs.server-pid != ''
+        shell: bash
+        env:
+          SERVER_PID: ${{ steps.preview_server.outputs.server-pid }}
+        run: kill "$SERVER_PID" 2>/dev/null || true
+      - name: Prune stale verify-provenance target artifacts
+        if: needs.scope.outputs.linux_rust != 'true' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.verify_provenance_target_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: python3 scripts/prune-target-cache.py --target "${RUNNER_TEMP}/ord-verify-provenance-target" --repo . --marker "${RUNNER_TEMP}/verify-provenance-target-cache-marker.json"
+      - name: Save verify-provenance target cache
+        if: needs.scope.outputs.linux_rust != 'true' && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && steps.verify_provenance_target_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/ord-verify-provenance-target
+          key: ${{ steps.verify_provenance_target_cache.outputs.cache-primary-key }}
+      - name: sccache stats
+        if: always() && steps.sccache.outputs.enabled == 'true'
+        continue-on-error: true
+        run: sccache --show-stats
+
+  linux_verify_provenance_action_cold:
+    name: check (linux verify-provenance action cold runner)
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.verify_provenance_action == 'true' && (needs.scope.outputs.action_cold == 'true' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      VERIFY_PROVENANCE_BUILD_PROFILE: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Prepare bootstrap placeholder for cold source-build
+        id: bootstrap
+        shell: bash
+        run: |
+          set -euo pipefail
+          smoke_dir="$(mktemp -d "${GITHUB_WORKSPACE}/verify-provenance-cold-smoke.XXXXXX")"
+          mkdir -p "$smoke_dir/bootstrap-repo"
+          fixture_dir="$(basename "$smoke_dir")"
+          echo "fixture-dir=$fixture_dir" >> "$GITHUB_OUTPUT"
+      - name: Build ord via actions/verify-provenance (cold runner uncached source-build)
+        id: verify_source_bootstrap
+        continue-on-error: true
+        uses: ./actions/verify-provenance
+        with:
+          repo: ${{ steps.bootstrap.outputs.fixture-dir }}/bootstrap-repo
+          revset: "@-"
+          cache: "false"
+          build-from-source: "true"
+          build-profile: ${{ env.VERIFY_PROVENANCE_BUILD_PROFILE }}
+      - name: Generate provenance fixtures and package local preview archive
+        shell: bash
+        env:
+          FIXTURE_DIR: ${{ steps.bootstrap.outputs.fixture-dir }}
+        run: |
+          set -euo pipefail
+          ord_bin="$RUNNER_TEMP/ord-verify-provenance-target/${VERIFY_PROVENANCE_BUILD_PROFILE}/ord"
+          if [[ ! -x "$ord_bin" ]]; then
+            echo "Cold source-build bootstrap did not produce $ord_bin" >&2
+            exit 1
+          fi
+          smoke_home="$RUNNER_TEMP/verify-provenance-cold-home"
+          smoke_dir="${GITHUB_WORKSPACE}/${FIXTURE_DIR}"
+          rm -rf "$smoke_home" "$smoke_dir/bootstrap-repo" "$smoke_dir/trusted-repo" "$smoke_dir/revoked-repo"
+          mkdir -p "$smoke_home" "$smoke_dir/trusted-repo"
+
+          (
+            cd "$smoke_dir/trusted-repo"
+            HOME="$smoke_home" "$ord_bin" init --no-git >/dev/null
+            printf 'ordinality verify-provenance cold smoke fixture\n' > hello.txt
+            HOME="$smoke_home" "$ord_bin" save -m "cold smoke commit" >/dev/null
+          )
+          key_id="$(cd "$smoke_dir/trusted-repo" && HOME="$smoke_home" "$ord_bin" provenance --format json -- @- | jq -r '.data.human_signers[0].key_id')"
+          if [[ -z "$key_id" || "$key_id" == "null" ]]; then
+            echo "Failed to resolve signer key_id from cold provenance fixture" >&2
+            exit 1
+          fi
+          cp -R "$smoke_dir/trusted-repo" "$smoke_dir/revoked-repo"
+          (
+            cd "$smoke_dir/trusted-repo"
+            HOME="$smoke_home" "$ord_bin" key trust "$key_id" --local --label "ci-cold-smoke" >/dev/null
+          )
+          (
+            cd "$smoke_dir/revoked-repo"
+            HOME="$smoke_home" "$ord_bin" key revoke "$key_id" --local --reason "ci-cold-revoked" >/dev/null
+          )
+
+          pkg="ordinality-v0.1.0-preview.0-x86_64-unknown-linux-gnu"
+          stage="$RUNNER_TEMP/$pkg"
+          server_dir="$RUNNER_TEMP/cold-verify-provenance-server"
+          rm -rf "$stage" "$server_dir"
+          mkdir -p "$stage" "$server_dir"
+          install -m 0755 "$ord_bin" "$stage/ord"
+          tar -C "$RUNNER_TEMP" -czf "$server_dir/${pkg}.tar.gz" "$pkg"
+          (
+            cd "$server_dir"
+            sha256sum "${pkg}.tar.gz" > SHA256SUMS.txt
+          )
+      - name: Run actions/verify-provenance (cold runner source-build fallback path)
+        id: verify_source
+        uses: ./actions/verify-provenance
+        with:
+          repo: ${{ steps.bootstrap.outputs.fixture-dir }}/trusted-repo
+          revset: "@-"
+          require-trusted: "true"
+          local-trust-only: "true"
+          cache: "false"
+          build-from-source: "true"
+          build-profile: ${{ env.VERIFY_PROVENANCE_BUILD_PROFILE }}
+      - name: Verify cold-runner source-build fallback outcome
+        shell: bash
+        env:
+          SOURCE_STATUS: ${{ steps.verify_source.outputs.status }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_STATUS" == "verified" ]]
+          [[ -x "$RUNNER_TEMP/ord-verify-provenance-target/${VERIFY_PROVENANCE_BUILD_PROFILE}/ord" ]]
+      - name: Clear source-built binary, start local preview server, and test checksum mismatch fail-closed
+        id: prepare
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/ord-verify-provenance-target"
+          server_dir="$RUNNER_TEMP/cold-verify-provenance-server"
+          port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
+          python3 -m http.server "$port" --bind 127.0.0.1 --directory "$server_dir" >/dev/null 2>&1 &
+          server_pid=$!
+          for _ in $(seq 1 30); do
+            if curl -fsS "http://127.0.0.1:${port}/SHA256SUMS.txt" >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.2
+          done
+
+          bad_dir="$RUNNER_TEMP/cold-verify-provenance-bad"
+          rm -rf "$bad_dir"
+          cp -r "$server_dir" "$bad_dir"
+          sed -i 's/^[0-9a-f]\{64\}/0000000000000000000000000000000000000000000000000000000000000000/' "$bad_dir/SHA256SUMS.txt"
+          bad_port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
+          python3 -m http.server "$bad_port" --bind 127.0.0.1 --directory "$bad_dir" >/dev/null 2>&1 &
+          bad_pid=$!
+          for _ in $(seq 1 30); do
+            if curl -fsS "http://127.0.0.1:${bad_port}/SHA256SUMS.txt" >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.2
+          done
+          if ORDINALITY_RELEASE_BASE_URL="http://127.0.0.1:${bad_port}" \
+             ORDINALITY_RELEASE_TAG="v0.1.0-preview.0" \
+             INPUT_VERIFY_ATTESTATION="false" \
+             bash actions/fetch-preview-binary.sh --binary ord --dest "$RUNNER_TEMP/should-not-exist"; then
+            kill "$bad_pid" "$server_pid" 2>/dev/null || true
+            echo "Expected fetch-preview-binary.sh to fail closed on checksum mismatch." >&2
+            exit 1
+          fi
+          kill "$bad_pid" 2>/dev/null || true
+
+          {
+            echo "base-url=http://127.0.0.1:${port}"
+            echo "server-pid=$server_pid"
+          } >> "$GITHUB_OUTPUT"
+      - name: Run actions/verify-provenance (cold runner prebuilt binary path - verified)
+        id: verify_binary_pass
+        uses: ./actions/verify-provenance
+        env:
+          ORDINALITY_RELEASE_BASE_URL: ${{ steps.prepare.outputs.base-url }}
+          ORDINALITY_RELEASE_TAG: v0.1.0-preview.0
+        with:
+          repo: ${{ steps.bootstrap.outputs.fixture-dir }}/trusted-repo
+          revset: "@-"
+          require-trusted: "true"
+          local-trust-only: "true"
+          verify-attestation: "false"
+      - name: Run actions/verify-provenance (cold runner prebuilt binary path - revoked)
+        id: verify_binary_fail
+        continue-on-error: true
+        uses: ./actions/verify-provenance
+        env:
+          ORDINALITY_RELEASE_BASE_URL: ${{ steps.prepare.outputs.base-url }}
+          ORDINALITY_RELEASE_TAG: v0.1.0-preview.0
+        with:
+          repo: ${{ steps.bootstrap.outputs.fixture-dir }}/revoked-repo
+          revset: "@-"
+          require-trusted: "true"
+          fail-on-revoked: "true"
+          local-trust-only: "true"
+          verify-attestation: "false"
+      - name: Verify prebuilt binary outcomes and stop local server
+        shell: bash
+        env:
+          PASS_STATUS: ${{ steps.verify_binary_pass.outputs.status }}
+          FAIL_OUTCOME: ${{ steps.verify_binary_fail.outcome }}
+          FAIL_STATUS: ${{ steps.verify_binary_fail.outputs.status }}
+          SERVER_PID: ${{ steps.prepare.outputs.server-pid }}
+        run: |
+          set -euo pipefail
+          kill "$SERVER_PID" 2>/dev/null || true
+          [[ "$PASS_STATUS" == "verified" ]]
+          [[ "$FAIL_OUTCOME" == "failure" && "$FAIL_STATUS" == "revoked" ]]
+          [[ -x "$RUNNER_TEMP/ord-verify-provenance-prebuilt/ord" ]]
+          if [[ -e "$RUNNER_TEMP/ord-verify-provenance-target" ]]; then
+            echo "Unexpected source build during prebuilt binary path." >&2
+            exit 1
+          fi
+
   linux_sentry_sidecar:
     name: check (linux sentry sidecar)
     needs: [scope]
@@ -3124,7 +3612,7 @@ jobs:
 
   linux:
     name: check (linux)
-    needs: [scope, linux_automation, linux_conformance_static, linux_docs_static, linux_prototype_browser, linux_pulumi, linux_site, linux_appliance_container, linux_build, linux_static, linux_secondary, linux_shard, linux_e5, linux_cli_smoke, linux_sign_action, linux_sign_action_cold, linux_verify_proof_action, linux_verify_proof_action_cold, linux_sentry_sidecar, linux_ord_tui, linux_ord_mcp, linux_vscode_extension, prune_target_caches_dry_run]
+    needs: [scope, linux_automation, linux_conformance_static, linux_docs_static, linux_prototype_browser, linux_pulumi, linux_site, linux_appliance_container, linux_build, linux_static, linux_secondary, linux_shard, linux_e5, linux_cli_smoke, linux_sign_action, linux_sign_action_cold, linux_verify_proof_action, linux_verify_proof_action_cold, linux_verify_provenance_action, linux_verify_provenance_action_cold, linux_sentry_sidecar, linux_ord_tui, linux_ord_mcp, linux_vscode_extension, prune_target_caches_dry_run]
     if: always() && !cancelled()
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 10
@@ -3151,6 +3639,7 @@ jobs:
           SCOPE_CACHE_PRUNING: ${{ needs.scope.outputs.cache_pruning }}
           SCOPE_SIGN_ACTION: ${{ needs.scope.outputs.sign_action }}
           SCOPE_VERIFY_PROOF_ACTION: ${{ needs.scope.outputs.verify_proof_action }}
+          SCOPE_VERIFY_PROVENANCE_ACTION: ${{ needs.scope.outputs.verify_provenance_action }}
           SCOPE_ACTION_COLD: ${{ needs.scope.outputs.action_cold }}
           SCOPE_SENTRY_SIDECAR: ${{ needs.scope.outputs.sentry_sidecar }}
           SCOPE_ORD_TUI: ${{ needs.scope.outputs.ord_tui }}
@@ -3184,6 +3673,8 @@ jobs:
           LINUX_SIGN_ACTION_COLD_RESULT: ${{ needs.linux_sign_action_cold.result }}
           LINUX_VERIFY_PROOF_ACTION_RESULT: ${{ needs.linux_verify_proof_action.result }}
           LINUX_VERIFY_PROOF_ACTION_COLD_RESULT: ${{ needs.linux_verify_proof_action_cold.result }}
+          LINUX_VERIFY_PROVENANCE_ACTION_RESULT: ${{ needs.linux_verify_provenance_action.result }}
+          LINUX_VERIFY_PROVENANCE_ACTION_COLD_RESULT: ${{ needs.linux_verify_provenance_action_cold.result }}
           LINUX_SENTRY_SIDECAR_RESULT: ${{ needs.linux_sentry_sidecar.result }}
           LINUX_ORD_TUI_RESULT: ${{ needs.linux_ord_tui.result }}
           LINUX_ORD_MCP_RESULT: ${{ needs.linux_ord_mcp.result }}
@@ -3201,6 +3692,7 @@ jobs:
           SCOPE_LINUX_TEST_PACKAGES="${SCOPE_LINUX_TEST_PACKAGES:-workspace}"
           SCOPE_CLI_SMOKE="${SCOPE_CLI_SMOKE:-false}"
           SCOPE_ACTION_COLD="${SCOPE_ACTION_COLD:-false}"
+          SCOPE_VERIFY_PROVENANCE_ACTION="${SCOPE_VERIFY_PROVENANCE_ACTION:-false}"
           SCOPE_ORD_TUI="${SCOPE_ORD_TUI:-false}"
           SCOPE_ORD_MCP="${SCOPE_ORD_MCP:-false}"
           SCOPE_VSCODE_EXTENSION="${SCOPE_VSCODE_EXTENSION:-false}"
@@ -3211,7 +3703,9 @@ jobs:
           LINUX_SITE_RESULT="${LINUX_SITE_RESULT:-skipped}"
           LINUX_SIGN_ACTION_COLD_RESULT="${LINUX_SIGN_ACTION_COLD_RESULT:-$LINUX_SIGN_ACTION_RESULT}"
           LINUX_VERIFY_PROOF_ACTION_COLD_RESULT="${LINUX_VERIFY_PROOF_ACTION_COLD_RESULT:-$LINUX_VERIFY_PROOF_ACTION_RESULT}"
-          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, linux_rust_static=$SCOPE_LINUX_RUST_STATIC, cli_smoke=$SCOPE_CLI_SMOKE, static_scripts=$SCOPE_STATIC_SCRIPTS, conformance_static=$SCOPE_CONFORMANCE_STATIC, docs_static=$SCOPE_DOCS_STATIC, prototype_browser=$SCOPE_PROTOTYPE_BROWSER, binary_replay=$SCOPE_BINARY_REPLAY, actions=$SCOPE_ACTIONS, automation=$SCOPE_AUTOMATION, m8_lab=$SCOPE_M8_LAB, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, verify_proof_action=$SCOPE_VERIFY_PROOF_ACTION, action_cold=$SCOPE_ACTION_COLD, sentry_sidecar=$SCOPE_SENTRY_SIDECAR, ord_tui=$SCOPE_ORD_TUI, ord_mcp=$SCOPE_ORD_MCP, vscode_extension=$SCOPE_VSCODE_EXTENSION, pulumi=$SCOPE_PULUMI, site=$SCOPE_SITE, appliance_container=$SCOPE_APPLIANCE_CONTAINER, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, doctest=$SCOPE_DOCTEST, lanes=$LINUX_SECONDARY_LANES)"
+          LINUX_VERIFY_PROVENANCE_ACTION_RESULT="${LINUX_VERIFY_PROVENANCE_ACTION_RESULT:-skipped}"
+          LINUX_VERIFY_PROVENANCE_ACTION_COLD_RESULT="${LINUX_VERIFY_PROVENANCE_ACTION_COLD_RESULT:-$LINUX_VERIFY_PROVENANCE_ACTION_RESULT}"
+          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, linux_rust_static=$SCOPE_LINUX_RUST_STATIC, cli_smoke=$SCOPE_CLI_SMOKE, static_scripts=$SCOPE_STATIC_SCRIPTS, conformance_static=$SCOPE_CONFORMANCE_STATIC, docs_static=$SCOPE_DOCS_STATIC, prototype_browser=$SCOPE_PROTOTYPE_BROWSER, binary_replay=$SCOPE_BINARY_REPLAY, actions=$SCOPE_ACTIONS, automation=$SCOPE_AUTOMATION, m8_lab=$SCOPE_M8_LAB, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, verify_proof_action=$SCOPE_VERIFY_PROOF_ACTION, verify_provenance_action=$SCOPE_VERIFY_PROVENANCE_ACTION, action_cold=$SCOPE_ACTION_COLD, sentry_sidecar=$SCOPE_SENTRY_SIDECAR, ord_tui=$SCOPE_ORD_TUI, ord_mcp=$SCOPE_ORD_MCP, vscode_extension=$SCOPE_VSCODE_EXTENSION, pulumi=$SCOPE_PULUMI, site=$SCOPE_SITE, appliance_container=$SCOPE_APPLIANCE_CONTAINER, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, doctest=$SCOPE_DOCTEST, lanes=$LINUX_SECONDARY_LANES)"
           echo "linux_automation result: $LINUX_AUTOMATION_RESULT"
           echo "linux_conformance_static result: $LINUX_CONFORMANCE_STATIC_RESULT"
           echo "linux_docs_static result: $LINUX_DOCS_STATIC_RESULT"
@@ -3229,6 +3723,8 @@ jobs:
           echo "linux_sign_action_cold result: $LINUX_SIGN_ACTION_COLD_RESULT"
           echo "linux_verify_proof_action result: $LINUX_VERIFY_PROOF_ACTION_RESULT"
           echo "linux_verify_proof_action_cold result: $LINUX_VERIFY_PROOF_ACTION_COLD_RESULT"
+          echo "linux_verify_provenance_action result: $LINUX_VERIFY_PROVENANCE_ACTION_RESULT"
+          echo "linux_verify_provenance_action_cold result: $LINUX_VERIFY_PROVENANCE_ACTION_COLD_RESULT"
           echo "linux_sentry_sidecar result: $LINUX_SENTRY_SIDECAR_RESULT"
           echo "linux_ord_tui result: $LINUX_ORD_TUI_RESULT"
           echo "linux_ord_mcp result: $LINUX_ORD_MCP_RESULT"
@@ -3292,6 +3788,22 @@ jobs:
             if [[ ( "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "skipped" || "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "success" ) &&
                   ( "$LINUX_VERIFY_PROOF_ACTION_COLD_RESULT" == "skipped" || "$LINUX_VERIFY_PROOF_ACTION_COLD_RESULT" == "success" ) ]]; then
               verify_proof_action_ok=true
+            fi
+          fi
+          need_verify_provenance_action=false
+          if [[ "$SCOPE_VERIFY_PROVENANCE_ACTION" == "true" ]]; then
+            need_verify_provenance_action=true
+          fi
+          verify_provenance_action_ok=false
+          if [[ "$need_verify_provenance_action" == "true" ]]; then
+            if [[ "$LINUX_VERIFY_PROVENANCE_ACTION_RESULT" == "success" &&
+                  ( "$LINUX_VERIFY_PROVENANCE_ACTION_COLD_RESULT" == "success" || ( "$need_action_cold" != "true" && "$LINUX_VERIFY_PROVENANCE_ACTION_COLD_RESULT" == "skipped" ) ) ]]; then
+              verify_provenance_action_ok=true
+            fi
+          else
+            if [[ ( "$LINUX_VERIFY_PROVENANCE_ACTION_RESULT" == "skipped" || "$LINUX_VERIFY_PROVENANCE_ACTION_RESULT" == "success" ) &&
+                  ( "$LINUX_VERIFY_PROVENANCE_ACTION_COLD_RESULT" == "skipped" || "$LINUX_VERIFY_PROVENANCE_ACTION_COLD_RESULT" == "success" ) ]]; then
+              verify_provenance_action_ok=true
             fi
           fi
           need_prototype_browser=false
@@ -3424,6 +3936,8 @@ jobs:
                   ( "$LINUX_SIGN_ACTION_COLD_RESULT" == "skipped" || "$LINUX_SIGN_ACTION_COLD_RESULT" == "success" ) &&
                   ( "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "skipped" || "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "success" ) &&
                   ( "$LINUX_VERIFY_PROOF_ACTION_COLD_RESULT" == "skipped" || "$LINUX_VERIFY_PROOF_ACTION_COLD_RESULT" == "success" ) &&
+                  ( "$LINUX_VERIFY_PROVENANCE_ACTION_RESULT" == "skipped" || "$LINUX_VERIFY_PROVENANCE_ACTION_RESULT" == "success" ) &&
+                  ( "$LINUX_VERIFY_PROVENANCE_ACTION_COLD_RESULT" == "skipped" || "$LINUX_VERIFY_PROVENANCE_ACTION_COLD_RESULT" == "success" ) &&
                   ( "$LINUX_SENTRY_SIDECAR_RESULT" == "skipped" || "$LINUX_SENTRY_SIDECAR_RESULT" == "success" ) &&
                   ( "$LINUX_ORD_TUI_RESULT" == "skipped" || "$LINUX_ORD_TUI_RESULT" == "success" ) &&
                   ( "$LINUX_VSCODE_EXTENSION_RESULT" == "skipped" || "$LINUX_VSCODE_EXTENSION_RESULT" == "success" ) ]]; then
@@ -3519,6 +4033,7 @@ jobs:
                   "$linux_cli_smoke_ok" == "true" &&
                   "$sign_action_ok" == "true" &&
                   "$verify_proof_action_ok" == "true" &&
+                  "$verify_provenance_action_ok" == "true" &&
                   "$sentry_sidecar_ok" == "true" &&
                   "$ord_tui_ok" == "true" &&
                   "$ord_mcp_ok" == "true" &&
@@ -3565,6 +4080,9 @@ jobs:
             fi
             if [[ "$verify_proof_action_ok" != "true" ]]; then
               echo "linux_verify_proof_action failed, was cancelled, or did not complete (result=$LINUX_VERIFY_PROOF_ACTION_RESULT, cold=$LINUX_VERIFY_PROOF_ACTION_COLD_RESULT, required=$need_verify_proof_action)."
+            fi
+            if [[ "$verify_provenance_action_ok" != "true" ]]; then
+              echo "linux_verify_provenance_action failed, was cancelled, or did not complete (result=$LINUX_VERIFY_PROVENANCE_ACTION_RESULT, cold=$LINUX_VERIFY_PROVENANCE_ACTION_COLD_RESULT, required=$need_verify_provenance_action)."
             fi
             if [[ "$sentry_sidecar_ok" != "true" ]]; then
               echo "linux_sentry_sidecar failed, was cancelled, or did not complete (result=$LINUX_SENTRY_SIDECAR_RESULT, required=$need_sentry_sidecar)."
@@ -3637,6 +4155,10 @@ jobs:
           fi
           if [[ "$verify_proof_action_ok" != "true" ]]; then
             echo "linux_verify_proof_action failed, was cancelled, or did not complete (result=$LINUX_VERIFY_PROOF_ACTION_RESULT, cold=$LINUX_VERIFY_PROOF_ACTION_COLD_RESULT, required=$need_verify_proof_action)."
+            failed=1
+          fi
+          if [[ "$verify_provenance_action_ok" != "true" ]]; then
+            echo "linux_verify_provenance_action failed, was cancelled, or did not complete (result=$LINUX_VERIFY_PROVENANCE_ACTION_RESULT, cold=$LINUX_VERIFY_PROVENANCE_ACTION_COLD_RESULT, required=$need_verify_provenance_action)."
             failed=1
           fi
           if [[ "$prototype_browser_ok" != "true" ]]; then
@@ -4325,14 +4847,38 @@ jobs:
           PQVCS_E5_TEST_ADAPTER_BIN: ${{ runner.temp }}\adapter\pqvcs-e5-test-adapter.exe
           ORD_M8_REPLAY_BIN: ${{ runner.temp }}\ord-bin\ord.exe
         run: ./scripts/check.ps1 -CiLane E5 -ArchiveFile "$env:RUNNER_TEMP\windows-e5-nextest-archive.tar.zst"
-      - name: Setup pinned Rust toolchain
+      - name: Compute ord binary cache key (standalone)
+        id: ord_cache_key
         if: needs.windows_build.result != 'success'
+        shell: pwsh
+        run: |
+          $hash = (python scripts/ci-scope-graph.py --repo-root . --binary-closure-hash pqvcs-cli).Trim()
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "hash=$hash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+      - name: Restore ord binary cache (standalone)
+        id: ord_cache
+        if: needs.windows_build.result != 'success'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/debug/ord.exe
+          key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_cache_key.outputs.hash }}
+      - name: Stage cached ord binary (standalone)
+        if: needs.windows_build.result != 'success' && steps.ord_cache.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: |
+          $replayDir = Join-Path $env:RUNNER_TEMP "ord-replay"
+          New-Item -ItemType Directory -Path $replayDir -Force | Out-Null
+          $replayBin = Join-Path $replayDir "ord.exe"
+          Copy-Item -LiteralPath "target/debug/ord.exe" -Destination $replayBin -Force
+          "ORD_M8_REPLAY_BIN=$replayBin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Setup pinned Rust toolchain
+        if: needs.windows_build.result != 'success' && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || steps.ord_cache.outputs.cache-hit != 'true')
         uses: ./actions/setup-rust-toolchain
       - name: Setup CI tools
-        if: needs.windows_build.result != 'success'
+        if: needs.windows_build.result != 'success' && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || steps.ord_cache.outputs.cache-hit != 'true')
         uses: ./actions/setup-ci-tools
       - name: Restore packed Cargo registry cache
-        if: needs.windows_build.result != 'success' && runner.environment == 'github-hosted'
+        if: needs.windows_build.result != 'success' && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || steps.ord_cache.outputs.cache-hit != 'true') && runner.environment == 'github-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           # Restore only packed Cargo registry/index/git caches populated by windows_static on main
@@ -4348,17 +4894,17 @@ jobs:
             cargo-registry-packed-${{ runner.os }}-${{ runner.arch }}-
       - name: Configure lld-link
         id: windows_linker
-        if: needs.windows_build.result != 'success'
+        if: needs.windows_build.result != 'success' && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || steps.ord_cache.outputs.cache-hit != 'true')
         uses: ./actions/configure-windows-lld-link
       - name: Restore AWS-LC static prefix
         id: aws_lc_prefix
-        if: needs.windows_build.result != 'success' && runner.environment == 'github-hosted'
+        if: needs.windows_build.result != 'success' && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || steps.ord_cache.outputs.cache-hit != 'true') && runner.environment == 'github-hosted'
         uses: ./actions/restore-aws-lc-prefix
         with:
           retry-on-miss: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Restore target cache
         id: target_cache
-        if: needs.windows_build.result != 'success' && runner.environment == 'github-hosted'
+        if: needs.windows_build.result != 'success' && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || steps.ord_cache.outputs.cache-hit != 'true') && runner.environment == 'github-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target
@@ -4373,37 +4919,56 @@ jobs:
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
             rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-
       - name: Export GitHub Actions cache env
-        if: needs.windows_build.result != 'success' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key == ''
+        if: needs.windows_build.result != 'success' && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || steps.ord_cache.outputs.cache-hit != 'true') && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key == ''
         continue-on-error: true
         uses: ./actions/export-gha-cache-env
       - name: Configure sccache
         id: sccache
-        if: needs.windows_build.result != 'success' && (runner.environment != 'github-hosted' || steps.target_cache.outputs.cache-matched-key == '')
+        if: needs.windows_build.result != 'success' && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || steps.ord_cache.outputs.cache-hit != 'true') && (runner.environment != 'github-hosted' || steps.target_cache.outputs.cache-matched-key == '')
         shell: pwsh
         env:
           SCCACHE_GHA_ENABLED: ${{ runner.environment == 'github-hosted' && 'true' || '' }}
           SCCACHE_GHA_RW_MODE: ${{ runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && 'READ_WRITE') || 'READ_ONLY') || '' }}
         run: ./scripts/sccache-probe.ps1
       - name: Restore source mtimes from target cache
-        if: needs.windows_build.result != 'success' && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
+        if: needs.windows_build.result != 'success' && ((needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') || steps.ord_cache.outputs.cache-hit != 'true') && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''
         shell: cmd
         run: python scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare target cache pruning
-        if: needs.windows_build.result != 'success' && runner.environment == 'github-hosted' && (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true')
+        if: needs.windows_build.result != 'success' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true' && runner.environment == 'github-hosted' && (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true')
         shell: cmd
         run: |
           if exist "%RUNNER_TEMP%\cargo-active-units.jsonl" del /f /q "%RUNNER_TEMP%\cargo-active-units.jsonl"
           python scripts/prune-target-cache.py --prepare --skip-atime-rewind --target target --marker "%RUNNER_TEMP%\target-cache-marker.json" || exit /b 1
           echo CARGO_ACTIVE_UNITS_FILE=%RUNNER_TEMP%\cargo-active-units.jsonl>>"%GITHUB_ENV%"
       - name: Run Windows E5 checks (standalone)
-        if: needs.windows_build.result != 'success'
+        if: needs.windows_build.result != 'success' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true'
         shell: pwsh
         run: ./scripts/check.ps1 -CiLane E5 -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
       - name: Prune stale target artifacts
-        if: needs.windows_build.result != 'success' && runner.environment == 'github-hosted' && (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true')
+        if: needs.windows_build.result != 'success' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true' && runner.environment == 'github-hosted' && (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true')
         shell: pwsh
         run: |
           python scripts/prune-target-cache.py --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json" --active-units "$env:RUNNER_TEMP\cargo-active-units.jsonl" --dry-run
+      - name: Build ord binary (standalone binary replay)
+        if: needs.windows_build.result != 'success' && !(needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') && needs.scope.outputs.binary_replay == 'true' && steps.ord_cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: cargo build --locked -q -p pqvcs-cli --bin ord
+      - name: Save ord binary cache (standalone binary replay)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.windows_build.result != 'success' && !(needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') && needs.scope.outputs.binary_replay == 'true' && steps.ord_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: target/debug/ord.exe
+          key: ${{ steps.ord_cache.outputs.cache-primary-key }}
+      - name: Run Windows E5 binary replay (standalone)
+        if: needs.windows_build.result != 'success' && !(needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true') && needs.scope.outputs.binary_replay == 'true'
+        shell: pwsh
+        run: |
+          if ([string]::IsNullOrEmpty($env:ORD_M8_REPLAY_BIN)) {
+            $env:ORD_M8_REPLAY_BIN = Join-Path (Get-Location).Path "target\debug\ord.exe"
+          }
+          python -m unittest docs/m8/test_qualification_cases.py
       - name: sccache stats
         if: always() && steps.sccache.outputs.enabled == 'true'
         continue-on-error: true
@@ -7475,7 +8040,7 @@ jobs:
 
   prune_target_caches:
     name: prune target caches
-    needs: [linux_appliance_container, linux_build, linux_static, linux_secondary, linux_sign_action, linux_verify_proof_action, linux_ord_tui, linux_ord_mcp, windows_build, windows_static, windows_e5, windows_secondary_fault_build, windows_secondary_no_default_build, windows_ord_tui, macos_build, macos_clippy, macos_secondary, macos_ord_tui]
+    needs: [linux_appliance_container, linux_build, linux_static, linux_secondary, linux_sign_action, linux_verify_proof_action, linux_verify_provenance_action, linux_ord_tui, linux_ord_mcp, windows_build, windows_static, windows_e5, windows_secondary_fault_build, windows_secondary_no_default_build, windows_ord_tui, macos_build, macos_clippy, macos_secondary, macos_ord_tui]
     if: always() && !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main'
     concurrency:
       group: prune-target-caches-${{ github.ref }}
