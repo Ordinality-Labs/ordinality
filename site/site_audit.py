@@ -2208,19 +2208,30 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
             restore_default = default_match.group(1)
 
     config_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/config.rs"
+    config_storage_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/config/storage.rs"
     valid_config_keys: set[str] = set()
-    if not config_rs.is_file():
+    config_sources = [p for p in (config_storage_rs, config_rs) if p.is_file()]
+    if not config_sources:
         errors.append(f"{config_rs}: missing Rust CLI config source for fixture 'config'")
     else:
-        config_text = config_rs.read_text(encoding="utf-8")
-        as_str_match = re.search(r"fn\s+as_str\s*\(\s*self\s*\)\s*->\s*&'static\s+str\s*\{", config_text)
+        as_str_match = None
+        config_source_used = config_rs
+        config_text = ""
+        for candidate in config_sources:
+            candidate_text = candidate.read_text(encoding="utf-8")
+            match = re.search(r"fn\s+as_str\s*\(\s*self\s*\)\s*->\s*&'static\s+str\s*\{", candidate_text)
+            if match:
+                as_str_match = match
+                config_source_used = candidate
+                config_text = candidate_text
+                break
         if not as_str_match:
-            errors.append(f"{config_rs}: could not parse `ConfigKey::as_str` for fixture 'config'")
+            errors.append(f"{config_source_used}: could not parse `ConfigKey::as_str` for fixture 'config'")
         else:
             as_str_body = _extract_rust_brace_block(config_text, as_str_match.end() - 1) or ""
             valid_config_keys = set(re.findall(r'Self::\w+\s*=>\s*"([^"]+)"', as_str_body))
             if not valid_config_keys:
-                errors.append(f"{config_rs}: extracted zero config keys from `ConfigKey::as_str`")
+                errors.append(f"{config_source_used}: extracted zero config keys from `ConfigKey::as_str`")
 
     version_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/version.rs"
     expected_version_fields: set[str] = set()
