@@ -212,11 +212,16 @@ class CiScopeMacosContractsMixin:
         ):
             self.assertIn(crate, pr_core_pkgs)
 
-        for job_body in (macos_build_body, macos_clippy_body):
-            self.assertNotIn("--workspace --all-targets", job_body)
-            self.assertNotIn("MACOS_TESTED_PACKAGES:", job_body)
-            self.assertIn('"$MACOS_TESTED_PACKAGES"', job_body)
+        self.assertNotIn("--workspace --all-targets", macos_build_body)
+        self.assertNotIn("MACOS_TESTED_PACKAGES:", macos_build_body)
+        self.assertIn('"$MACOS_TESTED_PACKAGES"', macos_build_body)
+        self.assertNotIn("cargo build", macos_build_body)
+        self.assertNotIn("Build tested crates on Apple Silicon macOS", macos_build_body)
+        self.assertEqual(macos_build_body.count("scripts/check-archive-bin-allowlist.py"), 1)
 
+        self.assertNotIn("--workspace --all-targets", macos_clippy_body)
+        self.assertNotIn("MACOS_TESTED_PACKAGES:", macos_clippy_body)
+        self.assertIn('"$MACOS_TESTED_PACKAGES"', macos_clippy_body)
         self.assertIn(
             'cargo clippy --locked "${macos_pkgs[@]}" --lib --bins --tests --examples --message-format=json-render-diagnostics -- -D warnings >> "$CARGO_ACTIVE_UNITS_FILE"',
             macos_clippy_body,
@@ -225,15 +230,6 @@ class CiScopeMacosContractsMixin:
             'cargo clippy --locked "${macos_pkgs[@]}" --lib --bins --tests --examples -- -D warnings',
             macos_clippy_body,
         )
-
-        for build_job_body in (macos_build_body, macos_pr_core_build_body):
-            self.assertNotIn("cargo build", build_job_body)
-            self.assertEqual(
-                build_job_body.count("scripts/check-archive-bin-allowlist.py --print-bins"),
-                1,
-            )
-        self.assertNotIn("Build tested crates on Apple Silicon macOS", macos_build_body)
-        self.assertNotIn("Build macOS PR core crates on Apple Silicon", macos_pr_core_build_body)
 
         macos_pr_core_if = (
             "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true' "
@@ -265,6 +261,9 @@ class CiScopeMacosContractsMixin:
             "if-no-files-found: error",
         ):
             self.assertIn(token, macos_pr_core_build_body)
+        self.assertNotIn("cargo build", macos_pr_core_build_body)
+        self.assertNotIn("Build macOS PR core crates on Apple Silicon", macos_pr_core_build_body)
+        self.assertEqual(macos_pr_core_build_body.count("scripts/check-archive-bin-allowlist.py"), 1)
         self.assertNotIn("- name: Save target cache", macos_pr_core_build_body)
 
         for macos_ui_job in ("macos_ord_tui", "macos_vscode_extension"):
