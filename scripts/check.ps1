@@ -80,6 +80,7 @@ param(
     [string]$FirewallGraphJson = "",
     [string]$ActiveUnitsFile = "",
     [string]$JunitOutput = "",
+    [string]$ShardPlanJson = "",
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$WorkerArgs = @()
 )
@@ -141,6 +142,8 @@ if ($FirewallGraphJson -ne "" -and -not [IO.Path]::IsPathRooted($FirewallGraphJs
 if ($ActiveUnitsFile -ne "" -and -not [IO.Path]::IsPathRooted($ActiveUnitsFile)) { $ActiveUnitsFile = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $ActiveUnitsFile)) }
 if ($JunitOutput -ne "" -and $CiShard -eq 0) { throw "-JunitOutput requires -CiShard <1-N>." }
 if ($JunitOutput -ne "" -and -not [IO.Path]::IsPathRooted($JunitOutput)) { $JunitOutput = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $JunitOutput)) }
+if ($ShardPlanJson -ne "" -and (-not $CiBuild -or $CiLane -ne "" -or $TestListJson -eq "")) { throw "-ShardPlanJson requires -CiBuild and -TestListJson." }
+if ($ShardPlanJson -ne "" -and -not [IO.Path]::IsPathRooted($ShardPlanJson)) { $ShardPlanJson = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $ShardPlanJson)) }
 
 $workerChangedFilesFile = ""
 if (-not [string]::IsNullOrEmpty($env:ORD_WORKER_CHANGED_FILES_FILE)) {
@@ -1499,140 +1502,107 @@ try {
             $sha256.Dispose()
         }
 
-        # Deterministic LPT order: heaviest first, tighter concurrency group first, then SHA-256 tie-breaker, then ordinal binaryId/testName.
-        $unpinned.Sort([System.Comparison[object]]{
+        # Binary-aware LPT grouping: keep small/medium binaries (<= 10% of ideal per-shard load) atomic on one shard so shard archives shrink substantially; split heavy binaries at test granularity.
+        $byBinary = [System.Collections.Generic.Dictionary[string, System.Collections.Generic.List[object]]]::new([System.StringComparer]::Ordinal)
+        $totalRunnableMs = [long]0
+        foreach ($item in $unpinned) {
+            $totalRunnableMs += [long]$item.WeightMs
+            $binList = $null
+            if (-not $byBinary.TryGetValue($item.BinaryId, [ref]$binList)) { $binList = [System.Collections.Generic.List[object]]::new(); $byBinary[$item.BinaryId] = $binList }
+            $binList.Add($item)
+        }
+        $splitThresholdMs = if ($shardCount -gt 1) { [long][Math]::Floor($totalRunnableMs / (10 * $shardCount)) } else { $totalRunnableMs }
+        $scheduleUnits = [System.Collections.Generic.List[object]]::new()
+        foreach ($kv in $byBinary.GetEnumerator()) {
+            $items = $kv.Value
+            $items.Sort([System.Comparison[object]]{
+                param($a, $b)
+                $cmp = $b.WeightMs.CompareTo($a.WeightMs); if ($cmp -ne 0) { return $cmp }
+                $cmp = $a.GroupLimit.CompareTo($b.GroupLimit); if ($cmp -ne 0) { return $cmp }
+                $cmp = [System.StringComparer]::Ordinal.Compare($a.TieHex, $b.TieHex); if ($cmp -ne 0) { return $cmp }
+                $cmp = [System.StringComparer]::Ordinal.Compare($a.BinaryId, $b.BinaryId); if ($cmp -ne 0) { return $cmp }
+                return [System.StringComparer]::Ordinal.Compare($a.TestName, $b.TestName)
+            })
+            $binWeight = [long]0; $minGrpLim = $effectiveRunnerThreads
+            foreach ($it in $items) { $binWeight += [long]$it.WeightMs; if ($it.GroupLimit -lt $minGrpLim) { $minGrpLim = $it.GroupLimit } }
+            if ($byBinary.Count -gt 1 -and $splitThresholdMs -gt 0 -and $binWeight -le $splitThresholdMs) {
+                $first = $items[0]
+                $scheduleUnits.Add([PSCustomObject]@{ Items = $items; WeightMs = $binWeight; GroupLimit = $minGrpLim; TieHex = $first.TieHex; BinaryId = $kv.Key; TestName = ""; PreferredShard = $first.PreferredShard })
+            } else {
+                foreach ($it in $items) {
+                    $single = [System.Collections.Generic.List[object]]::new(); $single.Add($it)
+                    $scheduleUnits.Add([PSCustomObject]@{ Items = $single; WeightMs = [long]$it.WeightMs; GroupLimit = $it.GroupLimit; TieHex = $it.TieHex; BinaryId = $it.BinaryId; TestName = $it.TestName; PreferredShard = $it.PreferredShard })
+                }
+            }
+        }
+        $scheduleUnits.Sort([System.Comparison[object]]{
             param($a, $b)
-            $cmp = $b.WeightMs.CompareTo($a.WeightMs)
-            if ($cmp -ne 0) { return $cmp }
-            $cmp = $a.GroupLimit.CompareTo($b.GroupLimit)
-            if ($cmp -ne 0) { return $cmp }
-            $cmp = [System.StringComparer]::Ordinal.Compare($a.TieHex, $b.TieHex)
-            if ($cmp -ne 0) { return $cmp }
-            $cmp = [System.StringComparer]::Ordinal.Compare($a.BinaryId, $b.BinaryId)
-            if ($cmp -ne 0) { return $cmp }
+            $cmp = $b.WeightMs.CompareTo($a.WeightMs); if ($cmp -ne 0) { return $cmp }
+            $cmp = $a.GroupLimit.CompareTo($b.GroupLimit); if ($cmp -ne 0) { return $cmp }
+            $cmp = [System.StringComparer]::Ordinal.Compare($a.TieHex, $b.TieHex); if ($cmp -ne 0) { return $cmp }
+            $cmp = [System.StringComparer]::Ordinal.Compare($a.BinaryId, $b.BinaryId); if ($cmp -ne 0) { return $cmp }
             return [System.StringComparer]::Ordinal.Compare($a.TestName, $b.TestName)
         })
 
         $globalMaxMakespan = $shardMakespans[1]
-        for ($s = 2; $s -le $shardCount; $s++) {
-            if ($shardMakespans[$s] -gt $globalMaxMakespan) { $globalMaxMakespan = $shardMakespans[$s] }
-        }
+        for ($s = 2; $s -le $shardCount; $s++) { if ($shardMakespans[$s] -gt $globalMaxMakespan) { $globalMaxMakespan = $shardMakespans[$s] } }
 
-        foreach ($entry in $unpinned) {
-            $w = [long]$entry.WeightMs
-            $group = [string]$entry.TestGroup
-            $requiresM7Probe = [bool]$entry.RequiresM7Probe
-            $bestShard = 1
-            $bestPeak = [long]::MaxValue
-            $bestGroupWork = [long]::MaxValue
-            $bestTotalWork = [long]::MaxValue
-            $bestMakespan = [long]::MaxValue
-            $bestDist = [int]::MaxValue
-            $bestGlobalIdx = 0
-            $bestGroupIdx = 0
-            $bestFinishTime = [long]0
+        foreach ($unit in $scheduleUnits) {
+            $bestShard = 1; $bestPeak = [long]::MaxValue; $bestGroupWork = [long]::MaxValue; $bestTotalWork = [long]::MaxValue; $bestMakespan = [long]::MaxValue; $bestDist = [int]::MaxValue
+            $bestSimGlobal = $null; $bestSimGlobalMax = [long]0; $bestSimGroups = $null; $bestSimGroupMax = $null; $bestSimGroupWork = $null; $bestSimM7 = $false
 
             for ($s = 1; $s -le $shardCount; $s++) {
-                $gSlotsArr = $shardGlobalSlots[$s]
-                $minGlobalIdx = 0
-                $minGlobalVal = $gSlotsArr[0]
-                for ($i = 1; $i -lt $gSlotsArr.Length; $i++) {
-                    if ($gSlotsArr[$i] -lt $minGlobalVal) { $minGlobalVal = $gSlotsArr[$i]; $minGlobalIdx = $i }
+                $simGlobal = [long[]]$shardGlobalSlots[$s].Clone()
+                $simGlobalMax = $shardGlobalMakespans[$s]
+                $simGroups = [System.Collections.Generic.Dictionary[string, long[]]]::new([System.StringComparer]::Ordinal)
+                $simGroupMax = [System.Collections.Generic.Dictionary[string, long]]::new([System.StringComparer]::Ordinal)
+                $simGroupWork = [System.Collections.Generic.Dictionary[string, long]]::new([System.StringComparer]::Ordinal)
+                foreach ($gName in $groupNames) { $simGroups[$gName] = [long[]]$shardGroupSlots[$s][$gName].Clone(); $simGroupMax[$gName] = $shardGroupMakespans[$s][$gName]; $simGroupWork[$gName] = $shardGroupWork[$s][$gName] }
+                $simM7 = $shardHasM7Probe[$s]; $candGroupWork = [long]0
+
+                foreach ($entry in $unit.Items) {
+                    $w = [long]$entry.WeightMs; $group = [string]$entry.TestGroup
+                    $minGlobalIdx = 0; $minGlobalVal = $simGlobal[0]
+                    for ($i = 1; $i -lt $simGlobal.Length; $i++) { if ($simGlobal[$i] -lt $minGlobalVal) { $minGlobalVal = $simGlobal[$i]; $minGlobalIdx = $i } }
+                    if (-not [string]::IsNullOrEmpty($group)) {
+                        $grpArr = $simGroups[$group]; $minGroupIdx = 0; $minGroupVal = $grpArr[0]
+                        for ($i = 1; $i -lt $grpArr.Length; $i++) { if ($grpArr[$i] -lt $minGroupVal) { $minGroupVal = $grpArr[$i]; $minGroupIdx = $i } }
+                        $startTime = if ($minGlobalVal -gt $minGroupVal) { $minGlobalVal } else { $minGroupVal }; $finishTime = $startTime + $w
+                        $grpArr[$minGroupIdx] = $finishTime
+                        if ($finishTime -gt $simGroupMax[$group]) { $simGroupMax[$group] = $finishTime }
+                        $simGroupWork[$group] += $w
+                        if ($simGroupWork[$group] -gt $candGroupWork) { $candGroupWork = $simGroupWork[$group] }
+                    } else { $finishTime = $minGlobalVal + $w }
+                    $simGlobal[$minGlobalIdx] = $finishTime
+                    if ($finishTime -gt $simGlobalMax) { $simGlobalMax = $finishTime }
+                    if ([bool]$entry.RequiresM7Probe) { $simM7 = $true }
                 }
 
-                $minGroupIdx = 0
-                $candGroupWork = [long]0
-                if (-not [string]::IsNullOrEmpty($group)) {
-                    $grpArr = $shardGroupSlots[$s][$group]
-                    $minGroupVal = $grpArr[0]
-                    for ($i = 1; $i -lt $grpArr.Length; $i++) {
-                        if ($grpArr[$i] -lt $minGroupVal) { $minGroupVal = $grpArr[$i]; $minGroupIdx = $i }
-                    }
-                    $startTime = if ($minGlobalVal -gt $minGroupVal) { $minGlobalVal } else { $minGroupVal }
-                    $finishTime = $startTime + $w
-                    $candGroupWork = $shardGroupWork[$s][$group] + $w
-                } else {
-                    $finishTime = $minGlobalVal + $w
-                }
-
-                $candGlobalMakespan = if ($shardGlobalMakespans[$s] -gt $finishTime) { $shardGlobalMakespans[$s] } else { $finishTime }
-                $candWorkMakespan = $candGlobalMakespan
-                $sGroupMakespans = $shardGroupMakespans[$s]
-                foreach ($gName in $groupNames) {
-                    $gm = $sGroupMakespans[$gName]
-                    if ($gName -eq $group) {
-                        $candGrpMakespan = if ($gm -gt $finishTime) { $gm } else { $finishTime }
-                        if ($candGrpMakespan -gt $candWorkMakespan) { $candWorkMakespan = $candGrpMakespan }
-                    } elseif ($gm -gt $candWorkMakespan) {
-                        $candWorkMakespan = $gm
-                    }
-                }
-
-                $candM7Overhead = if ($shardHasM7Probe[$s] -or $requiresM7Probe) { $m7ProbeOverheadMs } else { [long]0 }
-                $candMakespan = $shardOverheads[$s] + $candM7Overhead + $candWorkMakespan
+                $candWorkMakespan = $simGlobalMax
+                foreach ($gName in $groupNames) { if ($simGroupMax[$gName] -gt $candWorkMakespan) { $candWorkMakespan = $simGroupMax[$gName] } }
+                $candMakespan = $shardOverheads[$s] + $(if ($simM7) { $m7ProbeOverheadMs } else { [long]0 }) + $candWorkMakespan
                 $candPeak = if ($candMakespan -gt $globalMaxMakespan) { $candMakespan } else { $globalMaxMakespan }
-                $candTotalWork = $shardTotalWork[$s] + $w
-                $candDist = ($s - $entry.PreferredShard + $shardCount) % $shardCount
+                $candTotalWork = $shardTotalWork[$s] + $unit.WeightMs
+                $candDist = ($s - $unit.PreferredShard + $shardCount) % $shardCount
 
-                $isBetter = ($candPeak -lt $bestPeak) -or (
-                    $candPeak -eq $bestPeak -and (
-                        ($candGroupWork -lt $bestGroupWork) -or (
-                            $candGroupWork -eq $bestGroupWork -and (
-                                ($candTotalWork -lt $bestTotalWork) -or (
-                                    $candTotalWork -eq $bestTotalWork -and (
-                                        ($candMakespan -lt $bestMakespan) -or ($candMakespan -eq $bestMakespan -and $candDist -lt $bestDist)
-                                    )
-                                )
-                            )
-                        )
-                    )
-                )
-
+                $isBetter = ($candPeak -lt $bestPeak) -or ($candPeak -eq $bestPeak -and (($candGroupWork -lt $bestGroupWork) -or ($candGroupWork -eq $bestGroupWork -and (($candTotalWork -lt $bestTotalWork) -or ($candTotalWork -eq $bestTotalWork -and (($candMakespan -lt $bestMakespan) -or ($candMakespan -eq $bestMakespan -and $candDist -lt $bestDist)))))))
                 if ($isBetter) {
-                    $bestShard = $s
-                    $bestPeak = $candPeak
-                    $bestGroupWork = $candGroupWork
-                    $bestTotalWork = $candTotalWork
-                    $bestMakespan = $candMakespan
-                    $bestDist = $candDist
-                    $bestGlobalIdx = $minGlobalIdx
-                    $bestGroupIdx = $minGroupIdx
-                    $bestFinishTime = $finishTime
+                    $bestShard = $s; $bestPeak = $candPeak; $bestGroupWork = $candGroupWork; $bestTotalWork = $candTotalWork; $bestMakespan = $candMakespan; $bestDist = $candDist
+                    $bestSimGlobal = $simGlobal; $bestSimGlobalMax = $simGlobalMax; $bestSimGroups = $simGroups; $bestSimGroupMax = $simGroupMax; $bestSimGroupWork = $simGroupWork; $bestSimM7 = $simM7
                 }
             }
 
-            $shardBuckets[$bestShard].Add($entry)
-            $shardGlobalSlots[$bestShard][$bestGlobalIdx] = $bestFinishTime
-            if ($bestFinishTime -gt $shardGlobalMakespans[$bestShard]) {
-                $shardGlobalMakespans[$bestShard] = $bestFinishTime
-            }
-            if (-not [string]::IsNullOrEmpty($group)) {
-                $grpArr = $shardGroupSlots[$bestShard][$group]
-                $grpArr[$bestGroupIdx] = $bestFinishTime
-                if ($bestFinishTime -gt $shardGroupMakespans[$bestShard][$group]) { $shardGroupMakespans[$bestShard][$group] = $bestFinishTime }
-                $shardGroupWork[$bestShard][$group] += $w
-            }
-            if ($requiresM7Probe) { $shardHasM7Probe[$bestShard] = $true }
-            $shardTotalWork[$bestShard] += $w
-            $shardMakespans[$bestShard] = $bestMakespan
-            if ($bestMakespan -gt $globalMaxMakespan) {
-                $globalMaxMakespan = $bestMakespan
-            }
+            foreach ($entry in $unit.Items) { $shardBuckets[$bestShard].Add($entry) }
+            $shardGlobalSlots[$bestShard] = $bestSimGlobal; $shardGlobalMakespans[$bestShard] = $bestSimGlobalMax
+            $shardGroupSlots[$bestShard] = $bestSimGroups; $shardGroupMakespans[$bestShard] = $bestSimGroupMax; $shardGroupWork[$bestShard] = $bestSimGroupWork
+            $shardHasM7Probe[$bestShard] = $bestSimM7; $shardTotalWork[$bestShard] += $unit.WeightMs; $shardMakespans[$bestShard] = $bestMakespan
+            if ($bestMakespan -gt $globalMaxMakespan) { $globalMaxMakespan = $bestMakespan }
         }
 
-        $minLoad = $shardMakespans[1]
-        $maxLoad = $shardMakespans[1]
-        for ($s = 2; $s -le $shardCount; $s++) {
-            if ($shardMakespans[$s] -lt $minLoad) { $minLoad = $shardMakespans[$s] }
-            if ($shardMakespans[$s] -gt $maxLoad) { $maxLoad = $shardMakespans[$s] }
-        }
+        $minLoad = $shardMakespans[1]; $maxLoad = $shardMakespans[1]
+        for ($s = 2; $s -le $shardCount; $s++) { if ($shardMakespans[$s] -lt $minLoad) { $minLoad = $shardMakespans[$s] }; if ($shardMakespans[$s] -gt $maxLoad) { $maxLoad = $shardMakespans[$s] } }
 
-        return @{
-            AssignedTests = $shardBuckets[$shard]
-            EstimatedLoadMs = $shardMakespans[$shard]
-            EstimatedSpreadMs = ($maxLoad - $minLoad)
-            ShardLoadsMs = $shardMakespans
-        }
+        return @{ AssignedTests = $shardBuckets[$shard]; AllShardBuckets = $shardBuckets; EstimatedLoadMs = $shardMakespans[$shard]; EstimatedSpreadMs = ($maxLoad - $minLoad); ShardLoadsMs = $shardMakespans }
     }
 
     function New-CombinedShardNextestConfig {
@@ -2600,20 +2570,24 @@ try {
                 Record-CargoJsonUnits "record active Cargo units ($name)" { cargo test @recordArgs --no-run --message-format=json-render-diagnostics }
             }
         }
+        $nextestZstdLevelRaw = if ([string]::IsNullOrWhiteSpace($env:ORD_NEXTEST_ZSTD_LEVEL)) { "1" } else { $env:ORD_NEXTEST_ZSTD_LEVEL.Trim() }
+        $nextestZstdLevelInt = 0
+        if (-not [int]::TryParse($nextestZstdLevelRaw, [ref]$nextestZstdLevelInt) -or $nextestZstdLevelInt -lt 1 -or $nextestZstdLevelInt -gt 19) { throw "ORD_NEXTEST_ZSTD_LEVEL must be an integer between 1 and 19, got: '$nextestZstdLevelRaw'" }
+        $nextestZstdLevel = "$nextestZstdLevelInt"
         if ($CiLane -eq "FaultTests") {
-            Invoke-NextestArchive "cargo nextest archive (fault injection)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + @("-p", "pqvcs-cli", "--features", "fault-injection", "--test", "fault_integration"))
+            Invoke-NextestArchive "cargo nextest archive (fault injection)" (@("--archive-file", $ArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + @("-p", "pqvcs-cli", "--features", "fault-injection", "--test", "fault_integration"))
         } elseif ($CiLane -eq "NoDefaultTests") {
             $noDefaultLibArchiveFile = Get-NoDefaultLibArchivePath $ArchiveFile
-            Invoke-NextestArchive "cargo nextest archive (no default features, lib)" (@("--archive-file", $noDefaultLibArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $interimLib + @("--lib"))
-            Invoke-NextestArchive "cargo nextest archive (no default features, integration)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $interimTests + @("--test", "integration", "--test", "unit_backend", "--test", "backend_integration"))
+            Invoke-NextestArchive "cargo nextest archive (no default features, lib)" (@("--archive-file", $noDefaultLibArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + $interimLib + @("--lib"))
+            Invoke-NextestArchive "cargo nextest archive (no default features, integration)" (@("--archive-file", $ArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + $interimTests + @("--test", "integration", "--test", "unit_backend", "--test", "backend_integration"))
         } elseif ($CiLane -eq "E5") {
-            Invoke-NextestArchive "cargo nextest archive (Windows E5)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $e5Packages + @("--lib", "--tests") + $featureArgs)
+            Invoke-NextestArchive "cargo nextest archive (Windows E5)" (@("--archive-file", $ArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + $e5Packages + @("--lib", "--tests") + $featureArgs)
             if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) { Record-CargoJsonUnits "cargo build (pqvcs-e5-test-adapter)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-e5-test-adapter } } else { Step "cargo build (pqvcs-e5-test-adapter)" { cargo build @cargoWrapperArgs --locked -p pqvcs-e5-test-adapter } }
         } elseif ($CiPrCore) {
             $prCorePython = Resolve-PythonCommand "Windows PR core archive binary allowlist resolution"; $prCoreTargetArgs = @("--lib", "--tests")
             foreach ($binName in (& $prCorePython scripts/check-archive-bin-allowlist.py --print-bins @prCorePackages)) { if ($binName.Trim() -ne "") { $prCoreTargetArgs += @("--bin", $binName.Trim()) } }
             if ($LASTEXITCODE -ne 0 -or $prCoreTargetArgs.Count -le 2) { throw "Failed to resolve Windows PR core archive binary allowlist." }
-            Invoke-NextestArchive "cargo nextest archive (Windows PR core crates)" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + $prCorePackages + $prCoreTargetArgs + $featureArgs)
+            Invoke-NextestArchive "cargo nextest archive (Windows PR core crates)" (@("--archive-file", $ArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + $prCorePackages + $prCoreTargetArgs + $featureArgs)
             if ($TestListJson -ne "") {
                 Step "cargo nextest list (precomputed Windows PR core list)" {
                     $listOut = (cargo nextest list --locked --profile ci-windows-shard @cargoWrapperArgs @prCorePackages @prCoreTargetArgs @featureArgs -E "not test(/prop_/)" --message-format json | Out-String)
@@ -2622,11 +2596,30 @@ try {
             }
         } else {
             $archiveTargetArgs = @("--tests")
-            Invoke-NextestArchive "cargo nextest archive" (@("--archive-file", $ArchiveFile, "--zstd-level", "6", "--locked") + $cargoWrapperArgs + @("--workspace") + $ciArchiveExcludeArgs + $archiveTargetArgs + $featureArgs)
+            Invoke-NextestArchive "cargo nextest archive" (@("--archive-file", $ArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + @("--workspace") + $ciArchiveExcludeArgs + $archiveTargetArgs + $featureArgs)
             if ($TestListJson -ne "") {
                 Step "cargo nextest list (precomputed windows shard list)" {
                     $listOut = (cargo nextest list --locked --profile ci-windows-shard @cargoWrapperArgs --workspace @e5ExcludeArgs @archiveTargetArgs @featureArgs --message-format json | Out-String)
                     if ($LASTEXITCODE -eq 0) { Write-TextUtf8NoBom $TestListJson $listOut }
+                }
+                if ($ShardPlanJson -ne "") {
+                    Step "compute Windows weighted shard plan ($CiShardCount shards)" {
+                        $planListJson = [IO.File]::ReadAllText($TestListJson)
+                        $planPart = Resolve-WindowsShardPartition -listJson $planListJson -shard 1 -shardCount $CiShardCount -workspaceRoot (Get-Location).Path -runnerThreads (Resolve-WindowsShardRunnerThreads)
+                        $shardsMap = [ordered]@{}
+                        for ($s = 1; $s -le $CiShardCount; $s++) {
+                            $binSet = [System.Collections.Generic.SortedSet[string]]::new([System.StringComparer]::Ordinal)
+                            $pkgSet = [System.Collections.Generic.SortedSet[string]]::new([System.StringComparer]::Ordinal)
+                            foreach ($t in $planPart.AllShardBuckets[$s]) { [void]$binSet.Add([string]$t.BinaryId); [void]$pkgSet.Add($(if ($t.PackageName) { [string]$t.PackageName } else { ([string]$t.BinaryId).Split("::")[0] })) }
+                            $shardsMap["$s"] = [ordered]@{ binary_ids = @($binSet); packages = @($pkgSet); test_count = $planPart.AllShardBuckets[$s].Count }
+                        }
+                        $planObj = [ordered]@{ schema_version = 1; platform = "windows"; shard_count = $CiShardCount; shards = $shardsMap }
+                        if ($ScopeE5 -ne "false") {
+                            $e5PkgNames = @($e5Packages | Where-Object { $_ -ne "-p" })
+                            $planObj["extra_archives"] = [ordered]@{ e5 = [ordered]@{ output_filename = "windows-e5-nextest-archive.tar.zst"; binary_ids = @(); packages = $e5PkgNames; packages_match = $e5PkgNames; extra_bins = @("ord") } }
+                        }
+                        Write-TextUtf8NoBom $ShardPlanJson (($planObj | ConvertTo-Json -Depth 6) + "`n")
+                    }
                 }
             }
             if ($FirewallGraphJson -ne "") {

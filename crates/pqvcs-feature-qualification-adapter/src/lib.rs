@@ -26,9 +26,11 @@ use std::process::Output;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 mod no_default;
+mod shard_plan;
 mod test_list;
 mod weighted_partition;
 
+pub use shard_plan::dump_shard_plan_cli;
 pub use test_list::parse_test_list;
 
 #[cfg(test)]
@@ -37,9 +39,7 @@ use test_list::{
     load_precomputed_test_list, validate_precomputed_list_against_archive,
     verify_outcomes_in_precomputed_listing,
 };
-use weighted_partition::{
-    plan_shard, write_weighted_nextest_config, ShardWeights, WEIGHTED_SHARD_PROFILE_NAME,
-};
+use weighted_partition::WEIGHTED_SHARD_PROFILE_NAME;
 
 use pqvcs_nextest_adapter_common::{
     decode_utf8, parse_test_events, run_cargo_with_env as run_cargo_process,
@@ -941,9 +941,6 @@ fn execute_lane_raw(
     let (listing, precomputed_for_post_check, run_archive) = if let Some(list_path) = test_list_json
     {
         let precomputed = load_precomputed_test_list(list_path, plan)?;
-        if let Some(ArchiveSource::Extracted { extracted_dir, .. }) = archive {
-            validate_precomputed_list_against_archive(&precomputed, extracted_dir)?;
-        }
         write_debug_evidence(
             debug_evidence_dir,
             kind,
@@ -951,8 +948,6 @@ fn execute_lane_raw(
             &precomputed.raw_bytes,
         )?;
         let listing = precomputed.listing.clone();
-        // When `nextest list` is skipped, `nextest run` performs the archive
-        // extraction itself when `archive` is `ArchiveSource::Extract`.
         (listing, Some(precomputed), archive)
     } else {
         let (listing, merged_list_bytes) =
@@ -961,47 +956,29 @@ fn execute_lane_raw(
         (listing, None, archive.map(ArchiveSource::into_reused))
     };
 
-    let mut weighted_config_guard: Option<TempDirGuard> = None;
-    let mut weighted_config_path: Option<PathBuf> = None;
-    let mut effective_partition = partition;
-    let mut skip_empty_weighted_shard = false;
+    let prepared = shard_plan::prepare_weighted_shard_run(
+        kind,
+        partition,
+        shard_weights,
+        archive,
+        &listing,
+        precomputed_for_post_check.as_ref(),
+        ci_profile,
+    )?;
+    let weighted_config_guard = prepared.config_guard;
+    let weighted_config_path = prepared.config_path;
+    let effective_partition = prepared.effective_partition;
+    let skip_empty_weighted_shard = prepared.skip_empty;
+    let required_archive_bins = prepared.required_archive_bins;
 
-    if let Some(spec) = partition
-        && spec.strategy == PartitionStrategy::Weighted
+    if let (Some(precomputed), Some(ArchiveSource::Extracted { extracted_dir, .. })) =
+        (precomputed_for_post_check.as_ref(), archive)
     {
-        if let Some(weights) = ShardWeights::load_optional(shard_weights) {
-            let workspace_root = match archive {
-                Some(
-                    ArchiveSource::Extract { workspace_root, .. }
-                    | ArchiveSource::Extracted { workspace_root, .. },
-                ) => workspace_root.to_path_buf(),
-                None => std::env::current_dir().map_err(io_error("resolve workspace root"))?,
-            };
-            let assigned = plan_shard(&listing, spec, Some(&weights), &workspace_root, ci_profile);
-            if assigned.is_empty() {
-                skip_empty_weighted_shard = true;
-            } else {
-                let guard = TempDirGuard::create("pqvcs-weighted-shard-config")?;
-                let config_path = guard.path().join("nextest-weighted-shard.toml");
-                write_weighted_nextest_config(
-                    &config_path,
-                    &workspace_root,
-                    ci_profile,
-                    &assigned,
-                )?;
-                weighted_config_path = Some(config_path);
-                weighted_config_guard = Some(guard);
-                effective_partition = None;
-            }
-        } else {
-            // Cleanly degrade to deterministic hash partitioning when timing
-            // weights are absent, unreadable, malformed, or empty.
-            effective_partition = Some(PartitionSpec {
-                strategy: PartitionStrategy::Hash,
-                index: spec.index,
-                total: spec.total,
-            });
-        }
+        validate_precomputed_list_against_archive(
+            precomputed,
+            extracted_dir,
+            required_archive_bins.as_ref(),
+        )?;
     }
 
     let (exit_success, exit_status, diagnostic, events) = if skip_empty_weighted_shard {
@@ -1032,7 +1009,11 @@ fn execute_lane_raw(
         if let (Some(precomputed), Some(ArchiveSource::Extract { extract_to, .. })) =
             (precomputed_for_post_check.as_ref(), archive)
         {
-            validate_precomputed_list_against_archive(precomputed, extract_to)?;
+            validate_precomputed_list_against_archive(
+                precomputed,
+                extract_to,
+                required_archive_bins.as_ref(),
+            )?;
         }
         write_debug_evidence(
             debug_evidence_dir,
