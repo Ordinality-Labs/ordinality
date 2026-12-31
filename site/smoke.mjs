@@ -79,6 +79,8 @@ const expectedJsonLdTypes = {
   '/': ['Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
   '/how-it-works/': ['HowTo', 'BreadcrumbList'],
   '/try/': ['HowTo', 'BreadcrumbList'],
+  '/pricing/': ['OfferCatalog', 'BreadcrumbList'],
+  '/portal/': ['WebPage', 'BreadcrumbList', 'Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
   '/docs/': ['TechArticle', 'BreadcrumbList', 'Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
   '/status/': ['FAQPage', 'BreadcrumbList'],
   '/workbench/': ['WebApplication', 'BreadcrumbList', 'Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
