@@ -24,6 +24,9 @@ mod remote_tests;
 pub(crate) mod reviews;
 #[cfg(test)]
 mod reviews_tests;
+pub(crate) mod runner;
+#[cfg(test)]
+mod runner_tests;
 pub(crate) mod tea;
 #[cfg(test)]
 mod tea_tests;
@@ -37,8 +40,11 @@ pub(crate) use self::reviews::{
     derive_decision_from_reviews, InlineComment, InlineThread, ReviewEntry, ReviewFeedback,
     TopLevelComment,
 };
+#[cfg(any(test, debug_assertions))]
+pub use self::runner::test_hook;
 
 use clap::ValueEnum;
+use pqvcs_cli_runtime::RemoteActionApproval;
 use pqvcs_kernel::json::{
     parse_with_options, DuplicateKeyPolicy, JsonValue, LeadingZeroPolicy, NumberMode, ParseOptions,
     SurrogatePolicy,
@@ -474,8 +480,6 @@ pub(crate) enum PlannedForgeOp<'a> {
     Merge(&'a MergeRequestOptions),
 }
 
-use pqvcs_cli_runtime::RemoteActionApproval;
-
 /// Multi-forge adapter trait abstracting pull/merge request operations across
 /// GitHub (`gh`), GitLab (`glab`), Gitea/Forgejo (`tea`), and Azure DevOps (`az`).
 pub(crate) trait ForgeAdapter: std::fmt::Debug + Send + Sync {
@@ -505,8 +509,13 @@ pub(crate) trait ForgeAdapter: std::fmt::Debug + Send + Sync {
     /// Fetches the unified diff for a single change request.
     fn diff(&self, target: &ForgeTarget, number: u64) -> Result<String, CliError>;
 
-    /// Checks out the source branch of a pull/merge request locally.
-    fn checkout(&self, target: &ForgeTarget, number: u64) -> Result<(), CliError>;
+    /// Checks out the source branch of a pull/merge request locally (optionally in `working_dir`).
+    fn checkout(
+        &self,
+        target: &ForgeTarget,
+        number: u64,
+        working_dir: Option<&std::path::Path>,
+    ) -> Result<(), CliError>;
 
     /// Fetches CI check / pipeline statuses for a pull/merge request.
     fn checks(
@@ -643,12 +652,9 @@ pub fn diff_change_request(target: &ForgeTarget, number: u64) -> Result<String, 
 
 /// Validates that a pull/merge request number is strictly positive.
 pub fn validate_pr_number(number: u64) -> Result<(), CliError> {
-    if number == 0 {
-        return Err(CliError::Forge(
-            "request number must be a positive integer".to_owned(),
-        ));
-    }
-    Ok(())
+    (number != 0)
+        .then_some(())
+        .ok_or_else(|| CliError::Forge("request number must be a positive integer".to_owned()))
 }
 
 /// Validates a forge hostname (no leading `-`, no whitespace or slashes).
@@ -883,52 +889,6 @@ pub(crate) fn validate_numeric_id(kind: &str, id: &str) -> Result<(), CliError> 
             escape(id.as_bytes())
         )))
     }
-}
-
-/// Maximum number of raw stderr bytes preserved from a failed forge CLI invocation.
-pub(crate) const MAX_FORGE_STDERR_BYTES: usize = 4096;
-
-/// Formats a failed external forge CLI invocation (`gh`/`glab`), preserving the
-/// exit status and bounded, control-escaped multi-line stderr.
-pub(crate) fn format_forge_command_failure(
-    tool: &str,
-    status: std::process::ExitStatus,
-    stderr: &[u8],
-) -> CliError {
-    let exit_desc = match status.code() {
-        Some(code) => format!("exit status {code}"),
-        None => "terminated by signal".to_owned(),
-    };
-    let truncated = stderr.len() > MAX_FORGE_STDERR_BYTES;
-    let slice = stderr.get(..MAX_FORGE_STDERR_BYTES).unwrap_or(stderr);
-    let mut lines = Vec::new();
-    for raw_line in slice.split(|&b| b == b'\n') {
-        let line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
-        let trimmed = trim_ascii_spaces(line);
-        if !trimmed.is_empty() {
-            lines.push(escape(trimmed));
-        }
-    }
-    let detail = if lines.is_empty() {
-        "no error output".to_owned()
-    } else if truncated {
-        format!("{} ... (stderr truncated)", lines.join(" | "))
-    } else {
-        lines.join(" | ")
-    };
-    CliError::Forge(format!("{tool} failed ({exit_desc}): {detail}"))
-}
-
-fn trim_ascii_spaces(bytes: &[u8]) -> &[u8] {
-    let start = bytes
-        .iter()
-        .position(|&b| !matches!(b, b' ' | b'\t'))
-        .unwrap_or(bytes.len());
-    let end = bytes
-        .iter()
-        .rposition(|&b| !matches!(b, b' ' | b'\t'))
-        .map_or(start, |idx| idx.saturating_add(1));
-    bytes.get(start..end).unwrap_or(&[])
 }
 
 #[cfg(test)]

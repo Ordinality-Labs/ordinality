@@ -735,6 +735,27 @@ pub trait HostedArchiveStore: std::fmt::Debug {
         scope: &pqvcs_wire::hosted_enrollment::HostedScope,
         export_digest: &[u8; 48],
     ) -> Result<(), StorageFailure>;
+    /// Purges a batch of expired proof packages and invalidated export packages
+    /// for an approved expiry deletion job.
+    ///
+    /// Production stores override this to execute all deletions in a single
+    /// durable transaction. The default implementation delegates to
+    /// [`Self::delete_package`] and [`Self::delete_export_package`] so existing
+    /// in-memory and test stores remain compatible.
+    fn purge_archive_batch(
+        &mut self,
+        scope: &pqvcs_wire::hosted_enrollment::HostedScope,
+        proof_ids: &[[u8; 48]],
+        export_digests: &[[u8; 48]],
+    ) -> Result<(), StorageFailure> {
+        for proof_id in proof_ids {
+            self.delete_package(scope, proof_id)?;
+        }
+        for export_digest in export_digests {
+            self.delete_export_package(scope, export_digest)?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

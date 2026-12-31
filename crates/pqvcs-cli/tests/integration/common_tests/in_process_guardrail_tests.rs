@@ -73,6 +73,10 @@ const WORKFLOW_SUBPROCESS_ALLOWLIST: &[(&str, &str)] = &[
         "`ord agent -- ...` delegation scope and `--no-verify` refusal checks",
     ),
     (
+        "cli_apply_scoping.rs",
+        "`ord agent -- ...` delegation scope enforcement with `--exclude` filtering",
+    ),
+    (
         "cli_interactive_workflows.rs",
         "`ord rebase -i` `$EDITOR` child invocations and dynamic completion binary checks",
     ),
@@ -210,6 +214,10 @@ const CORE_ORD_HARNESS_NEW_ALLOWLIST: &[(&str, &str)] = &[
     (
         "cli_doctor_lock.rs",
         "linked-worktree git lock test requiring isolated harness directory",
+    ),
+    (
+        "cli_governance_json.rs",
+        "mutates device keystore during `ord key rotate --json` and tests cross-device `ord key import --json`",
     ),
     (
         "cli_init.rs",

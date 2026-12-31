@@ -53,29 +53,37 @@ pub(super) fn pre_stage_writes_linux(
     let store = repo.store();
 
     for (path, entry) in writes {
-        if !matches!(entry.kind, EntryKind::File | EntryKind::Executable) {
-            break;
-        }
-        if path.split(|&b| b == b'/').any(is_hfs_repository_alias) {
-            break;
-        }
-        // Skip if any ancestor is being removed or written in this checkout.
+        // Record every visited path (or folded key) before any skip so
+        // descendants of skipped writes still trigger `ancestor_conflict`.
         let ancestor_conflict = ancestors(path).any(|anc| {
             removals.contains(anc)
                 || seen_paths.contains(anc)
                 || (folding.any() && seen_paths.contains(&folding.key(anc)))
         });
+        seen_paths.insert(if folding.any() {
+            folding.key(path)
+        } else {
+            path.clone()
+        });
+
+        if !matches!(entry.kind, EntryKind::File | EntryKind::Executable) {
+            continue;
+        }
+        if path.split(|&b| b == b'/').any(is_hfs_repository_alias) {
+            continue;
+        }
+        // Skip if any ancestor is being removed or written in this checkout.
         if ancestor_conflict {
-            break;
+            continue;
         }
         let (parent_rel, _) = split_last(path);
         if !parent_rel.is_empty()
             && upfront.verified_dir_devs.get(parent_rel).copied() != Some(repo_dev)
         {
-            break;
+            continue;
         }
         let Some(abs) = abs_path(repo.root(), path) else {
-            break;
+            continue;
         };
         let parent_dev = match dir_cache.cached_dev(parent_rel) {
             Ok(Some(dev)) => dev,
@@ -84,17 +92,17 @@ pub(super) fn pre_stage_writes_linux(
                     dir_cache.resolve(repo.root(), parent_rel)?,
                     DirLookup::Dir(_)
                 ) {
-                    break;
+                    continue;
                 }
                 match dir_cache.cached_dev(parent_rel) {
                     Ok(Some(dev)) => dev,
-                    _ => break,
+                    _ => continue,
                 }
             }
-            Err(_) => break,
+            Err(_) => continue,
         };
         if parent_dev != repo_dev {
-            break;
+            continue;
         }
 
         // Check cached planning blobs before reading from the object store.
@@ -116,7 +124,7 @@ pub(super) fn pre_stage_writes_linux(
         }
 
         let DirLookup::Dir(parent_fd) = dir_cache.resolve(repo.root(), parent_rel)? else {
-            break;
+            continue;
         };
         let temp = create_prestaged_temp(
             parent_fd,
@@ -127,11 +135,6 @@ pub(super) fn pre_stage_writes_linux(
             &mut seq,
         )?;
         total_bytes = total_bytes.saturating_add(bytes.len());
-        seen_paths.insert(if folding.any() {
-            folding.key(path)
-        } else {
-            path.clone()
-        });
         out.insert(
             path.clone(),
             PreparedWrite::Staged {
@@ -196,3 +199,6 @@ pub(super) fn create_prestaged_temp(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
