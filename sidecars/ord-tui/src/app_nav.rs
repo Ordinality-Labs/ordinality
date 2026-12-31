@@ -563,6 +563,7 @@ impl App {
                     self.diff_selected = next;
                     self.diff_scroll = 0;
                     self.diff_hscroll = 0;
+                    self.diff_focused_hunk = 0;
                 }
             }
             Tab::Blame => {
