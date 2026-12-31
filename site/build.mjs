@@ -21,6 +21,7 @@ const navItems = [
   ['/try/', 'Try it'],
   ['/pricing/', 'Pricing'],
   ['/docs/', 'Docs'],
+  ['/status/', 'Status'],
   ['/workbench/', 'Workbench']
 ];
 const pages = [
@@ -435,6 +436,18 @@ function buildWorkbenchJsonLd() {
   ]);
 }
 
+function renderNav(activePath) {
+  return navItems.map(([href, label]) =>
+    `<li><a href="${href}"${activePath === href ? ' aria-current="page"' : ''}>${label}</a></li>`).join('\n');
+}
+function renderMasthead(activePath) {
+  const match = layout.match(/<header class="masthead sticky">[\s\S]*?<\/header>/);
+  if (!match) throw new Error('Missing canonical <header class="masthead sticky"> in site/layout.html');
+  return match[0]
+    .replaceAll('{{nav}}', renderNav(activePath))
+    .replaceAll('{{repo}}', repo);
+}
+
 function hashBuffer(buf) {
   return createHash('sha256').update(buf).digest('hex').slice(0, 16);
 }
@@ -710,8 +723,7 @@ function buildLlmsFullTxt(renderedPages) {
   ].join('\n');
 }
 function renderPage(path, id, title, description, ogType = '', ogImageAlt = '', interactive = false) {
-  const nav = navItems.map(([href, label]) =>
-    `<li><a href="${href}"${path === href ? ' aria-current="page"' : ''}>${label}</a></li>`).join('\n');
+  const nav = renderNav(path);
   const bodyClass = id === '404' ? 'not-found' : id;
   const escapedTitle = escapeHtmlAttr(title);
   const escapedDescription = escapeHtmlAttr(description);
@@ -901,7 +913,6 @@ const workbenchLazyChunks = {
     'repo-fixtures-core-sdk.js'
   ]
 };
-
 function prerenderInitialWorkingCopy() {
   const sandbox = { window: null };
   sandbox.window = sandbox;
@@ -965,10 +976,108 @@ function prerenderInitialWorkingCopy() {
   return { revId: rev.id, filePath: selectedFile, diffHtml: hunksHtml, statusOutput };
 }
 
+function packageWorkbenchIndex(rawHtml, coreCssUrl, coreJsUrl, ssrInit) {
+  const headerRe = /<header class="topbar unified-header wb-topbar"[^>]*>([\s\S]*?)<\/header>/;
+  const headerMatch = rawHtml.match(headerRe);
+  if (!headerMatch) {
+    throw new Error('Missing expected workbench header in docs/prototypes/index.html');
+  }
+  const subbarInner = headerMatch[1]
+    .replace(/<div class="header-row-1-left wb-topbar-group">[\s\S]*?<\/div>\s*/, '')
+    .replace(/\s*<a href="HowItWorks\.html">[^<]*<\/a>/g, '')
+    .replace(/\s*<a href="TryIt\.html">[^<]*<\/a>/g, '');
+
+  const subbarHtml = `<div class="workbench-subbar unified-header wb-topbar" data-purpose="workbench-subbar" role="region" aria-label="Workbench controls">${subbarInner}</div>`;
+  const mastheadHtml = renderMasthead('/workbench/');
+
+  const stylesheetRe = /\s*<link\s+rel="stylesheet"\s+href="\.\/[^"]+\.css"\s*>/g;
+  const scriptRe = /\s*<script\s+src="\.\/[^"]+\.js"><\/script>/g;
+  let coreCssInserted = false;
+  let coreJsInserted = false;
+
+  const workbenchTitle = 'Ordinality Workbench | Interactive browser walkthrough';
+  const workbenchDescription =
+    'Explore Ordinality in your browser: inspect working-copy diffs, review signed agent runs, try selective undo, and verify proofs interactively.';
+  const workbenchHead = [
+    `<title>${workbenchTitle}</title>`,
+    `  <meta name="description" content="${workbenchDescription}">`,
+    '  <meta name="theme-color" content="#F8FAFC">',
+    `  <link rel="canonical" href="${origin}/workbench/">`,
+    '  <link rel="icon" href="/assets/ordinality-icon.svg" type="image/svg+xml">',
+    '  <meta property="og:type" content="website">',
+    '  <meta property="og:locale" content="en_US">',
+    '  <meta property="og:site_name" content="Ordinality">',
+    `  <meta property="og:url" content="${origin}/workbench/">`,
+    `  <meta property="og:title" content="${workbenchTitle}">`,
+    `  <meta property="og:description" content="${workbenchDescription}">`,
+    `  <meta property="og:image" content="${origin}/assets/social.jpg">`,
+    '  <meta property="og:image:type" content="image/jpeg">',
+    '  <meta property="og:image:width" content="1200">',
+    '  <meta property="og:image:height" content="630">',
+    '  <meta property="og:image:alt" content="Ordinality. Order matters. Verifiable version control for humans and coding agents.">',
+    '  <meta name="twitter:card" content="summary_large_image">',
+    `  <meta name="twitter:title" content="${workbenchTitle}">`,
+    `  <meta name="twitter:description" content="${workbenchDescription}">`,
+    `  <meta name="twitter:image" content="${origin}/assets/social.jpg">`,
+    '  <meta name="twitter:image:alt" content="Ordinality. Order matters. Verifiable version control for humans and coding agents.">'
+  ].join('\n');
+
+  const diffContainerTarget = '<div class="unified-diff-view wb-2d-scroll" data-purpose="unified-diff-view" id="diff-container" tabindex="0" role="region" aria-label="File diff code"></div>';
+  const diffContainerPrerendered = `<div class="unified-diff-view wb-2d-scroll" data-purpose="unified-diff-view" id="diff-container" data-ssr-rev="${escapeHtmlAttr(ssrInit.revId)}" data-ssr-file="${escapeHtmlAttr(ssrInit.filePath)}" tabindex="0" role="region" aria-label="File diff for ${escapeHtmlAttr(ssrInit.filePath)} at ${escapeHtmlAttr(ssrInit.revId)}">${ssrInit.diffHtml}</div>`;
+  const cmdPreTarget = '<pre class="command-output-pre" id="command-output-pre" tabindex="0" role="region" aria-label="Command output"></pre>';
+  const cmdPrePrerendered = `<pre class="command-output-pre" id="command-output-pre" tabindex="0" role="region" aria-label="Command output">${escapeHtmlText(ssrInit.statusOutput)}</pre>`;
+  if (!rawHtml.includes(diffContainerTarget) || !rawHtml.includes(cmdPreTarget)) {
+    throw new Error('Failed to locate #diff-container or #command-output-pre in docs/prototypes/index.html for pre-rendering');
+  }
+
+  const bundledHtml = minifyHtml(
+    rewriteAssetRefs(
+      rawHtml
+        .replace('<html lang="en">', '<html lang="en" class="has-sticky-header">')
+        .replace(/<title>[^<]*<\/title>/, workbenchHead)
+        .replace('</head>', `${buildWorkbenchJsonLd()}</head>`)
+        .replace(headerRe, mastheadHtml)
+        .replace(
+          '<main id="main-content" tabindex="-1">',
+          `<main id="main-content" tabindex="-1">\n      ${subbarHtml}`
+        )
+        .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
+        .replaceAll('href="TryIt.html"', 'href="/try/"')
+        .replace(
+          '<div class="shell-footer-links">',
+          '<div class="shell-footer-links">\n          <a href="/">Home</a>\n          <a href="/docs/">Docs</a>\n          <a href="/status/">Project status</a>'
+        )
+        .replace(diffContainerTarget, () => diffContainerPrerendered)
+        .replace(cmdPreTarget, () => cmdPrePrerendered)
+        .replace(stylesheetRe, () => {
+          if (coreCssInserted) return '';
+          coreCssInserted = true;
+          return `\n  <link rel="stylesheet" href="${coreCssUrl}">`;
+        })
+        .replace(scriptRe, () => {
+          if (coreJsInserted) return '';
+          coreJsInserted = true;
+          return `\n  <script src="${coreJsUrl}" defer></script>`;
+        })
+    )
+  );
+
+  if (!coreCssInserted || !coreJsInserted) {
+    throw new Error('Failed to rewrite workbench core stylesheet or script tags in docs/prototypes/index.html');
+  }
+  if (/href=["']index\.html(?:#[^"']*)?["']/.test(bundledHtml)) {
+    throw new Error('docs/prototypes/index.html contains non-canonical index.html workbench link(s); use hash routes instead.');
+  }
+  return bundledHtml;
+}
+
 if (existsSync(new URL('index.html', protoDir))) {
-  const coreCssRaw = workbenchCoreCssFiles
-    .map(name => readProto(name).replaceAll('@import "./tokens.css";', '').replaceAll('@import "./control-states.css";', ''))
-    .join('\n');
+  const coreCssRaw = [
+    ...workbenchCoreCssFiles.map(name =>
+      readProto(name).replaceAll('@import "./tokens.css";', '').replaceAll('@import "./control-states.css";', '')
+    ),
+    read('workbench-masthead.css')
+  ].join('\n');
   const coreCssUrl = addStaticText(
     '/workbench/workbench-core.css',
     'text/css',
@@ -1013,79 +1122,7 @@ if (existsSync(new URL('index.html', protoDir))) {
 
   const rawIndexHtml = readProto('index.html');
   const ssrInit = prerenderInitialWorkingCopy();
-  const stylesheetRe = /\s*<link\s+rel="stylesheet"\s+href="\.\/[^"]+\.css"\s*>/g;
-  const scriptRe = /\s*<script\s+src="\.\/[^"]+\.js"><\/script>/g;
-  let coreCssInserted = false;
-  let coreJsInserted = false;
-
-  const workbenchTitle = 'Ordinality Workbench | Interactive browser walkthrough';
-  const workbenchDescription =
-    'Explore Ordinality in your browser: inspect working-copy diffs, review signed agent runs, try selective undo, and verify proofs interactively.';
-  const workbenchHead = [
-    `<title>${workbenchTitle}</title>`,
-    `  <meta name="description" content="${workbenchDescription}">`,
-    '  <meta name="theme-color" content="#F8FAFC">',
-    `  <link rel="canonical" href="${origin}/workbench/">`,
-    '  <link rel="icon" href="/assets/ordinality-icon.svg" type="image/svg+xml">',
-    '  <meta property="og:type" content="website">',
-    '  <meta property="og:locale" content="en_US">',
-    '  <meta property="og:site_name" content="Ordinality">',
-    `  <meta property="og:url" content="${origin}/workbench/">`,
-    `  <meta property="og:title" content="${workbenchTitle}">`,
-    `  <meta property="og:description" content="${workbenchDescription}">`,
-    `  <meta property="og:image" content="${origin}/assets/social.jpg">`,
-    '  <meta property="og:image:type" content="image/jpeg">',
-    '  <meta property="og:image:width" content="1200">',
-    '  <meta property="og:image:height" content="630">',
-    '  <meta property="og:image:alt" content="Ordinality. Order matters. Verifiable version control for humans and coding agents.">',
-    '  <meta name="twitter:card" content="summary_large_image">',
-    `  <meta name="twitter:title" content="${workbenchTitle}">`,
-    `  <meta name="twitter:description" content="${workbenchDescription}">`,
-    `  <meta name="twitter:image" content="${origin}/assets/social.jpg">`,
-    '  <meta name="twitter:image:alt" content="Ordinality. Order matters. Verifiable version control for humans and coding agents.">'
-  ].join('\n');
-
-  const diffContainerTarget = '<div class="unified-diff-view wb-2d-scroll" data-purpose="unified-diff-view" id="diff-container" tabindex="0" role="region" aria-label="File diff code"></div>';
-  const diffContainerPrerendered = `<div class="unified-diff-view wb-2d-scroll" data-purpose="unified-diff-view" id="diff-container" data-ssr-rev="${escapeHtmlAttr(ssrInit.revId)}" data-ssr-file="${escapeHtmlAttr(ssrInit.filePath)}" tabindex="0" role="region" aria-label="File diff for ${escapeHtmlAttr(ssrInit.filePath)} at ${escapeHtmlAttr(ssrInit.revId)}">${ssrInit.diffHtml}</div>`;
-  const cmdPreTarget = '<pre class="command-output-pre" id="command-output-pre" tabindex="0" role="region" aria-label="Command output"></pre>';
-  const cmdPrePrerendered = `<pre class="command-output-pre" id="command-output-pre" tabindex="0" role="region" aria-label="Command output">${escapeHtmlText(ssrInit.statusOutput)}</pre>`;
-  if (!rawIndexHtml.includes(diffContainerTarget) || !rawIndexHtml.includes(cmdPreTarget)) {
-    throw new Error('Failed to locate #diff-container or #command-output-pre in docs/prototypes/index.html for pre-rendering');
-  }
-
-  const bundledHtml = minifyHtml(
-    rewriteAssetRefs(
-      rawIndexHtml
-        .replace(/<title>[^<]*<\/title>/, workbenchHead)
-        .replace('</head>', `${buildWorkbenchJsonLd()}</head>`)
-        .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
-        .replaceAll('href="TryIt.html"', 'href="/try/"')
-        .replace(
-          '<a href="/how-it-works/">How It Works</a>\n            <a href="/try/">Try It</a>',
-          '<a href="/">Home</a>\n            <a href="/how-it-works/">How It Works</a>\n            <a href="/try/">Try It</a>\n            <a href="/docs/">Docs</a>\n            <a href="/status/">Status</a>'
-        )
-        .replace(diffContainerTarget, () => diffContainerPrerendered)
-        .replace(cmdPreTarget, () => cmdPrePrerendered)
-        .replace(stylesheetRe, () => {
-          if (coreCssInserted) return '';
-          coreCssInserted = true;
-          return `\n  <link rel="stylesheet" href="${coreCssUrl}">`;
-        })
-        .replace(scriptRe, () => {
-          if (coreJsInserted) return '';
-          coreJsInserted = true;
-          return `\n  <script src="${coreJsUrl}" defer></script>`;
-        })
-    )
-  );
-
-  if (!coreCssInserted || !coreJsInserted) {
-    throw new Error('Failed to rewrite workbench core stylesheet or script tags in docs/prototypes/index.html');
-  }
-  if (/href=["']index\.html(?:#[^"']*)?["']/.test(bundledHtml)) {
-    throw new Error('docs/prototypes/index.html contains non-canonical index.html workbench link(s); use hash routes instead.');
-  }
-  addText('/workbench/', 'text/html', bundledHtml);
+  addText('/workbench/', 'text/html', packageWorkbenchIndex(rawIndexHtml, coreCssUrl, coreJsUrl, ssrInit));
 }
 
 const workbenchSourcePaths = [
