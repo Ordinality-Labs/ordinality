@@ -497,6 +497,25 @@ class SiteAuditTests(unittest.TestCase):
         )
         return site_copy
 
+    def test_build_and_worker_passes_without_git_history(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy = self._copy_site_with_prototypes(tmp)
+            errors = site_audit.audit_build_and_worker(site_copy)
+            self.assertEqual(errors, [])
+
+    def test_rejects_legacy_no_referrer_header(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy = self._copy_site_with_prototypes(tmp)
+            handler = site_copy / "handler.mjs"
+            handler.write_text(
+                handler.read_text(encoding="utf-8").replace(
+                    "strict-origin-when-cross-origin", "no-referrer"
+                ),
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_build_and_worker(site_copy)
+            self.assertTrue(any("Referrer-Policy" in e for e in errors), errors)
+
     def test_rejects_packaged_html_route_missing_from_sitemap(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy = self._copy_site_with_prototypes(tmp)
@@ -1048,7 +1067,9 @@ class SiteAuditTests(unittest.TestCase):
                 shutil.copy2(site_audit.REPO_ROOT / "docs" / "prototypes" / name, proto_dst / name)
             build_mjs = site_copy / "build.mjs"
             build_mjs.write_text(
-                build_mjs.read_text(encoding="utf-8").replace(", '/workbench/'", ""),
+                build_mjs.read_text(encoding="utf-8").replace(
+                    "  ['/workbench/', workbenchSourcePaths]", ""
+                ),
                 encoding="utf-8",
             )
             errors = site_audit.audit_build_and_worker(site_copy)
@@ -1083,6 +1104,7 @@ class LiveSiteAuditTests(unittest.TestCase):
     def test_live_audit_fails_on_stale_december_site(self) -> None:
         stale_pages = {
             "https://ordinality.dev/": (200, "text/html; charset=utf-8", "<!doctype html><p>Home</p>"),
+            "https://ordinality.dev/how-it-works/": (200, "text/html; charset=utf-8", "<!doctype html><p>How it works</p>"),
             "https://ordinality.dev/status/": (
                 200,
                 "text/html; charset=utf-8",
@@ -1123,6 +1145,11 @@ class LiveSiteAuditTests(unittest.TestCase):
                 200,
                 "text/html; charset=utf-8",
                 '<!doctype html><a href="https://github.com/Ordinality-Labs/ordinality">GitHub</a>',
+            ),
+            "https://ordinality.dev/how-it-works/": (
+                200,
+                "text/html; charset=utf-8",
+                "<!doctype html><p>How Ordinality works</p>",
             ),
             "https://ordinality.dev/status/": (
                 200,
@@ -1167,6 +1194,44 @@ class LiveSiteAuditTests(unittest.TestCase):
                 "https://github.com/Ordinality-Labs/ordinality/blob/main/docs/README.md",
                 "https://github.com/Ordinality-Labs/ordinality/blob/main/docs/guides/tutorial.md",
             ],
+        )
+
+    def test_live_audit_fails_on_broken_how_it_works_route(self) -> None:
+        base_pages = {
+            "https://ordinality.dev/": (200, "text/html; charset=utf-8", "<!doctype html><p>Home</p>"),
+            "https://ordinality.dev/how-it-works/": (200, "text/html; charset=utf-8", "<!doctype html><p>How</p>"),
+            "https://ordinality.dev/status/": (200, "text/html; charset=utf-8", "<!doctype html><p>Status</p>"),
+            "https://ordinality.dev/try/": (
+                200,
+                "text/html; charset=utf-8",
+                "<!doctype html><pre>ord proof verify change.ocp --trust-anchors signers</pre>",
+            ),
+            "https://ordinality.dev/docs/": (200, "text/html; charset=utf-8", "<!doctype html><p>Docs</p>"),
+            "https://ordinality.dev/workbench/": (200, "text/html; charset=utf-8", "<!doctype html><p>WB</p>"),
+            "https://ordinality.dev/security/": (404, "text/html; charset=utf-8", "<!doctype html><h1>404</h1>"),
+        }
+
+        missing_pages = {**base_pages, "https://ordinality.dev/how-it-works/": (404, "text/html; charset=utf-8", "404")}
+        missing_findings = live_audit.audit_live_site(
+            fetcher=lambda url, method="GET", timeout=15.0: missing_pages[url],
+            check_external_links=False,
+        )
+        self.assertTrue(
+            any("/how-it-works/: expected HTTP 200, got HTTP 404" in f for f in missing_findings),
+            missing_findings,
+        )
+
+        wrong_ct_pages = {
+            **base_pages,
+            "https://ordinality.dev/how-it-works/": (200, "text/plain; charset=utf-8", "plain text"),
+        }
+        wrong_ct_findings = live_audit.audit_live_site(
+            fetcher=lambda url, method="GET", timeout=15.0: wrong_ct_pages[url],
+            check_external_links=False,
+        )
+        self.assertTrue(
+            any("/how-it-works/: expected text/html Content-Type" in f for f in wrong_ct_findings),
+            wrong_ct_findings,
         )
 
     def test_rendered_external_links_reports_non_2xx_and_passes_on_200(self) -> None:
