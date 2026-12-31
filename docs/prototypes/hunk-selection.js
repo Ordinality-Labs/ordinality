@@ -511,6 +511,10 @@
   function bindLazyDoctorToggle() {
     var doctorToggleBtn = document.getElementById('toggle-doctor-btn');
     if (!doctorToggleBtn || !global.OrdWorkbenchLoader || global.OrdRepoDoctor) return;
+    if (global.OrdWorkbenchCoreHelpers && typeof global.OrdWorkbenchCoreHelpers.wireDoctorBootstrap === 'function') {
+      global.OrdWorkbenchCoreHelpers.wireDoctorBootstrap(doctorToggleBtn);
+      return;
+    }
     doctorToggleBtn.addEventListener('click', function onLazyDoctorClick() {
       if (global.OrdRepoDoctor) return;
       doctorToggleBtn.removeEventListener('click', onLazyDoctorClick);
