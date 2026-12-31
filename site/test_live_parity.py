@@ -282,12 +282,88 @@ class LiveParityTests(unittest.TestCase):
             'binding: "ASSETS"',
             "node site/live_parity.mjs",
             "GITHUB_STEP_SUMMARY",
+            "dry_run:",
+            "type: boolean",
+            "default: false",
+            "inputs.dry_run",
         ):
             self.assertIn(expected, text, f"missing {expected!r} in site-deploy.yml")
         # Ensure no raw 32-hex Cloudflare account or zone IDs appear in the workflow.
         self.assertIsNone(
             re.search(r"(?:account_id|zone_id)\s*[:=]\s*['\"]?[0-9a-f]{32}", text, re.IGNORECASE)
         )
+
+    def test_deploy_workflow_preflight_reports_specific_missing_secrets_without_leaking_values(self) -> None:
+        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+        match = re.search(
+            r"(missing_secrets=\(\).*?exit 1\n\s+fi)",
+            text,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(match, "missing per-secret pre-flight check in site-deploy.yml")
+        preflight_script = "set -euo pipefail\n" + match.group(1)
+
+        cases = [
+            (
+                {"CLOUDFLARE_API_TOKEN": "", "CLOUDFLARE_ACCOUNT_ID": ""},
+                ["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"],
+                [],
+            ),
+            (
+                {"CLOUDFLARE_API_TOKEN": "", "CLOUDFLARE_ACCOUNT_ID": "dummy-account-secret-val"},
+                ["CLOUDFLARE_API_TOKEN"],
+                ["CLOUDFLARE_ACCOUNT_ID", "dummy-account-secret-val"],
+            ),
+            (
+                {"CLOUDFLARE_API_TOKEN": "dummy-token-secret-val", "CLOUDFLARE_ACCOUNT_ID": ""},
+                ["CLOUDFLARE_ACCOUNT_ID"],
+                ["CLOUDFLARE_API_TOKEN", "dummy-token-secret-val"],
+            ),
+        ]
+        for env_overrides, expected_present, expected_absent in cases:
+            proc = subprocess.run(
+                ["bash", "-c", preflight_script],
+                env={"PATH": os.environ.get("PATH", ""), **env_overrides},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 1, f"expected non-zero exit for {env_overrides}")
+            combined = proc.stdout + proc.stderr
+            for token in expected_present:
+                self.assertIn(token, combined)
+            for token in expected_absent:
+                self.assertNotIn(token, combined)
+
+        ok_proc = subprocess.run(
+            ["bash", "-c", preflight_script],
+            env={
+                "PATH": os.environ.get("PATH", ""),
+                "CLOUDFLARE_API_TOKEN": "dummy-token",
+                "CLOUDFLARE_ACCOUNT_ID": "dummy-account",
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(ok_proc.returncode, 0, ok_proc.stderr)
+
+    def test_site_readme_documents_production_environment_and_rotation(self) -> None:
+        readme_text = (SITE_DIR / "README.md").read_text(encoding="utf-8")
+        for expected in (
+            "production-site",
+            "main",
+            "CLOUDFLARE_API_TOKEN",
+            "CLOUDFLARE_ACCOUNT_ID",
+            "CLOUDFLARE_WORKER_NAME",
+            "CLOUDFLARE_ROUTE_PATTERN",
+            "Workers Scripts: Edit",
+            "Zone Routes: Edit",
+            "ordinality.dev",
+            "dry_run",
+            "Revoke",
+        ):
+            self.assertIn(expected, readme_text, f"missing {expected!r} in site/README.md")
 
 
 if __name__ == "__main__":
