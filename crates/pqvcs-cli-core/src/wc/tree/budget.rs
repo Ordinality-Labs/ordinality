@@ -1,3 +1,5 @@
+use std::cmp::Ordering;
+
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{EntryKind, Tree};
 use pqvcs_kernel::{DecodeError, KernelError};
@@ -5,13 +7,25 @@ use pqvcs_kernel::{DecodeError, KernelError};
 use super::{TreeCache, TreeStats, MAX_DEPTH, MAX_ENTRIES, MAX_PATH_BYTES};
 use crate::error::CliError;
 
+impl Default for TreeStats {
+    fn default() -> Self {
+        Self {
+            entries: 0,
+            path_bytes: 0,
+            max_depth: 0,
+            max_depth_exact: true,
+        }
+    }
+}
+
 impl TreeStats {
-    /// Constructs [`TreeStats`] from its aggregated counts.
+    /// Constructs [`TreeStats`] from its aggregated counts with exact `max_depth`.
     pub const fn from_parts(entries: usize, path_bytes: usize, max_depth: usize) -> Self {
         Self {
             entries,
             path_bytes,
             max_depth,
+            max_depth_exact: true,
         }
     }
 
@@ -25,9 +39,44 @@ impl TreeStats {
         self.path_bytes
     }
 
-    /// Maximum relative directory depth in this subtree.
+    /// Maximum relative directory depth (exact or verified upper bound) in this subtree.
     pub const fn max_depth(self) -> usize {
         self.max_depth
+    }
+
+    /// Whether [`Self::max_depth`] is exact rather than a verified upper bound.
+    pub(crate) const fn max_depth_exact(self) -> bool {
+        self.max_depth_exact
+    }
+
+    /// True when mounting these stats at `depth` would trigger a depth-limit
+    /// error solely because `max_depth` is an upper bound rather than exact.
+    pub(crate) const fn needs_exact_depth_at(self, depth: usize) -> bool {
+        !self.max_depth_exact
+            && depth < MAX_DEPTH
+            && depth.saturating_add(self.max_depth) >= MAX_DEPTH
+    }
+
+    /// Merges two [`TreeStats`] values for the same tree `ObjectId`, keeping
+    /// exact depth over upper-bound depth and tightening upper bounds when
+    /// exact `entries` and `path_bytes` agree.
+    pub(crate) fn merge_same_tree(self, incoming: Self) -> Self {
+        if self.entries != incoming.entries || self.path_bytes != incoming.path_bytes {
+            return incoming;
+        }
+        if incoming.max_depth_exact {
+            incoming
+        } else if self.max_depth_exact {
+            self
+        } else {
+            let max_depth = self.max_depth.min(incoming.max_depth);
+            Self {
+                entries: incoming.entries,
+                path_bytes: incoming.path_bytes,
+                max_depth,
+                max_depth_exact: max_depth == 0,
+            }
+        }
     }
 
     /// Merges one entry (and optional child subtree stats) into this node's stats.
@@ -39,8 +88,15 @@ impl TreeStats {
                 .checked_add(1)
                 .filter(|&d| d < MAX_DEPTH)
                 .ok_or_else(|| exceeded("working-copy tree depth limit"))?;
-            if child_depth > self.max_depth {
-                self.max_depth = child_depth;
+            match child_depth.cmp(&self.max_depth) {
+                Ordering::Greater => {
+                    self.max_depth = child_depth;
+                    self.max_depth_exact = child.max_depth_exact;
+                }
+                Ordering::Equal => {
+                    self.max_depth_exact = self.max_depth_exact || child.max_depth_exact;
+                }
+                Ordering::Less => {}
             }
         }
         self.entries = self
@@ -216,8 +272,10 @@ pub fn validate_ord_tree_budget_cached(
     let budget = TreeBudget::default();
     if let Some(&Some(root_stats)) = cache.stats.get(root_id) {
         budget.check_depth(initial_depth)?;
-        root_stats.check_at(initial_depth, prefix.len())?;
-        return Ok(());
+        if !root_stats.needs_exact_depth_at(initial_depth) {
+            root_stats.check_at(initial_depth, prefix.len())?;
+            return Ok(());
+        }
     }
 
     let enter = |cache: &mut TreeCache<'_>,
@@ -236,11 +294,17 @@ pub fn validate_ord_tree_budget_cached(
                 stats.add_entry(entry.name.len(), None)?;
             }
         }
-        if budget.check_depth(depth.saturating_add(1)).is_ok() {
+        let next_depth = depth.saturating_add(1);
+        if budget.check_depth(next_depth).is_ok() {
             let candidates: Vec<&ObjectId> = pending_dirs
                 .iter()
                 .map(|(_, id)| id)
-                .filter(|id| !matches!(cache.stats.entries.get(*id), Some((Some(_), _))))
+                .filter(|id| {
+                    !matches!(
+                        cache.stats.entries.get(*id),
+                        Some((Some(s), _)) if !s.needs_exact_depth_at(next_depth)
+                    )
+                })
                 .collect();
             cache.prefetch_trees(&candidates);
         }
@@ -264,7 +328,9 @@ pub fn validate_ord_tree_budget_cached(
             while let Some((name_len, child_id)) = frame.pending_dirs.pop() {
                 let child_depth = frame.depth.saturating_add(1);
                 budget.check_depth(child_depth)?;
-                if let Some(&Some(child_stats)) = cache.stats.get(&child_id) {
+                if let Some(&Some(child_stats)) = cache.stats.get(&child_id)
+                    && !child_stats.needs_exact_depth_at(child_depth)
+                {
                     frame.stats.add_entry(name_len, Some(child_stats))?;
                     continue;
                 }
