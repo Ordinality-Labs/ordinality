@@ -19,7 +19,6 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::fmt::Write as _;
-use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -28,6 +27,9 @@ mod check_ignore;
 mod ignore_load;
 mod ignore_revs;
 mod search;
+mod show;
+#[cfg(test)]
+mod show_tests;
 mod track;
 mod untrack;
 
@@ -141,6 +143,9 @@ pub struct FileShowArgs {
     /// Revision to read from (default `@`).
     #[arg(short = 'r', long = "revision", value_name = "REV")]
     pub revision: Option<String>,
+    /// Maximum number of file bytes to return (capped in `--json` mode).
+    #[arg(long = "max-bytes", value_name = "BYTES")]
+    pub max_bytes: Option<usize>,
     /// Path to the file to print.
     pub path: PathBuf,
 }
@@ -674,48 +679,9 @@ pub(crate) fn annotate_with_listing_options<S: ObjectStore>(
     Ok(String::from_utf8_lossy(&buf.take_bytes()).into_owned())
 }
 
-/// Prints the verified raw bytes of a file at a revision to stdout.
+/// Prints the verified raw bytes (or bounded JSON envelope with `--json`) of a file at a revision.
 pub fn show(args: &FileShowArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = ctx.open_repo(LockMode::Read)?;
-    let names = tree_path::repo_names(
-        repo.root(),
-        ctx.work_dir(),
-        &args.path,
-        repo.config().name_folding(),
-    )?;
-    let idx = super::open_index_read_only(&repo)?;
-    super::warn_if_git_stale(ctx, &repo, &idx);
-    let path_scope = [join_names(&names)];
-    let resolved =
-        resolve_read_only_revision(&repo, &idx, ctx, args.revision.as_deref(), &path_scope)?;
-    let change = load_change(&resolved.overlay, &resolved.rev_id)?;
-
-    let Some((kind, target_id)) = tree_path::lookup_in_store(
-        &resolved.overlay,
-        &change.tree,
-        &names,
-        repo.config().name_folding(),
-    )?
-    else {
-        return Err(CliError::PathNotFound(join_names(&names)));
-    };
-    let mut reader = super::promisor_hydrate::open_show_file(
-        &repo,
-        &resolved.overlay,
-        &names,
-        kind,
-        &target_id,
-    )?;
-    let mut out = ctx.stdout_writer();
-    while let Some(chunk) = reader.next_chunk()? {
-        match out.write_all(chunk) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => return Ok(()),
-            Err(e) => return Err(CliError::io(PathBuf::from("stdout"), e)),
-        }
-    }
-    let _ = out.flush();
-    Ok(())
+    show::run(args, ctx)
 }
 
 /// Lists tracked files in a revision tree in deterministic sorted order.
