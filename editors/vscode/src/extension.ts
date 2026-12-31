@@ -44,7 +44,10 @@ import { registerRecoveryCommands } from "./recoveryCommands";
 import { registerRemoteCommands } from "./remoteCommands";
 import {
   copyChangeId,
+  copyRevisionId,
+  createEvologResetTargetHandler,
   createInspectRevisionHandler,
+  resolveTreeItemSwitchTarget,
 } from "./revisionCommands";
 import { registerScmCommands } from "./scmCommands";
 import { WorkspaceManager } from "./workspaceManager";
@@ -385,33 +388,12 @@ export function activate(context: vscode.ExtensionContext): void {
       "ordinality.inspectRevision",
       createInspectRevisionHandler(evologProvider, getActiveRoot)
     ),
-    vscode.commands.registerCommand("ordinality.evologResetTarget", () => {
-      evologProvider.setTarget("@", getActiveRoot());
-    }),
     vscode.commands.registerCommand(
-      "ordinality.copyChangeId",
-      copyChangeId
+      "ordinality.evologResetTarget",
+      createEvologResetTargetHandler(evologProvider, getActiveRoot)
     ),
-
-    vscode.commands.registerCommand(
-      "ordinality.copyRevisionId",
-      async (item?: LogTreeItem | EvologTreeItem) => {
-        const revisionId =
-          item instanceof EvologTreeItem
-            ? item.entry?.revision?.trim()
-            : item?.revision?.revision?.trim();
-        if (!revisionId) {
-          void vscode.window.showInformationMessage(
-            "Select a revision in the Ordinality Revision Log or Evolution Log to copy its revision ID."
-          );
-          return;
-        }
-        await vscode.env.clipboard.writeText(revisionId);
-        void vscode.window.showInformationMessage(
-          `Copied revision ID ${revisionId.slice(0, 12)} to clipboard.`
-        );
-      }
-    ),
+    vscode.commands.registerCommand("ordinality.copyChangeId", copyChangeId),
+    vscode.commands.registerCommand("ordinality.copyRevisionId", copyRevisionId),
 
     vscode.commands.registerCommand("ordinality.blameActiveFile", async () => {
       if (!vscode.workspace.isTrusted) {
@@ -627,24 +609,13 @@ export function activate(context: vscode.ExtensionContext): void {
         }
         const { repoRoot, client } = resolved;
         try {
-          if (target instanceof LogTreeItem) {
-            const branch = target.revision.branches[0];
-            const switchTarget = branch || target.revision.revision;
-            const switched = await performGuardedSwitch(client, repoRoot, switchTarget, {
-              detach: !branch,
-            });
-            if (switched) {
-              refreshRepositoryMutation(repoRoot);
-            }
-            return;
-          }
-          if (target instanceof EvologTreeItem) {
-            const switchTarget = target.entry?.revision?.trim();
-            if (!switchTarget) {
+          if (target instanceof LogTreeItem || target instanceof EvologTreeItem) {
+            const switchSpec = resolveTreeItemSwitchTarget(target);
+            if (!switchSpec) {
               return;
             }
-            const switched = await performGuardedSwitch(client, repoRoot, switchTarget, {
-              detach: true,
+            const switched = await performGuardedSwitch(client, repoRoot, switchSpec.target, {
+              detach: switchSpec.detach,
             });
             if (switched) {
               refreshRepositoryMutation(repoRoot);

@@ -44,3 +44,42 @@ export async function copyChangeId(
     `Copied Change ID ${normalized.slice(0, 12)} to clipboard.`
   );
 }
+
+export function createEvologResetTargetHandler(
+  evologProvider: Pick<EvologTreeProvider, "setTarget">,
+  getDefaultRepoRoot?: () => string | undefined
+): () => void {
+  return () => {
+    evologProvider.setTarget("@", getDefaultRepoRoot?.());
+  };
+}
+
+export async function copyRevisionId(
+  item?: LogTreeItem | EvologTreeItem
+): Promise<void> {
+  const revisionId =
+    item && "entry" in item
+      ? item.entry?.revision?.trim()
+      : item?.revision?.revision?.trim();
+  if (!revisionId) {
+    void vscode.window.showInformationMessage(
+      "Select a revision in the Ordinality Revision Log or Evolution Log to copy its revision ID."
+    );
+    return;
+  }
+  await vscode.env.clipboard.writeText(revisionId);
+  void vscode.window.showInformationMessage(
+    `Copied revision ID ${revisionId.slice(0, 12)} to clipboard.`
+  );
+}
+
+export function resolveTreeItemSwitchTarget(
+  target: LogTreeItem | EvologTreeItem
+): { target: string; detach: boolean } | undefined {
+  if ("entry" in target) {
+    const rev = target.entry?.revision?.trim();
+    return rev ? { target: rev, detach: true } : undefined;
+  }
+  const branch = target.revision.branches[0];
+  return { target: branch || target.revision.revision, detach: !branch };
+}

@@ -3,38 +3,26 @@ import * as vscode from "vscode";
 import { formatRelativeTime } from "./formatting";
 import { OrdClient, OrdClientError } from "./ordClient";
 import {
+  LogFileTreeItem,
+  errorItem,
+  resolveProviderRepoKey,
+  shortId,
+} from "./providerHelpers";
+import {
   AgentRunSummary,
-  EvologEntry,
   LogRevision,
   OpEntry,
   ResolveConflict,
-  ShowFileEntry,
   StatusChange,
   VerifyData,
 } from "./types";
 
+export { EvologTreeItem, EvologTreeProvider } from "./evologProvider";
+export { LogFileTreeItem } from "./providerHelpers";
+
 export const REV_SCHEME = "ordinality-rev";
 export const BLAME_SCHEME = "ordinality-blame";
 export const CONFLICT_SCHEME = "ordinality-conflict";
-
-function shortId(id: string, len = 8): string {
-  const colonIdx = id.indexOf(":");
-  const body = colonIdx >= 0 ? id.slice(colonIdx + 1) : id;
-  return body.length > len ? body.slice(0, len) : body;
-}
-
-function errorItem(err: unknown): vscode.TreeItem {
-  const msg =
-    err instanceof OrdClientError
-      ? err.formatForUser()
-      : err instanceof Error
-        ? err.message
-        : String(err);
-  const item = new vscode.TreeItem(msg, vscode.TreeItemCollapsibleState.None);
-  item.iconPath = new vscode.ThemeIcon("warning");
-  item.tooltip = msg;
-  return item;
-}
 
 export class OrdinalityContentProvider
   implements vscode.TextDocumentContentProvider
@@ -219,60 +207,6 @@ export class StatusTreeProvider
   }
 }
 
-export class LogFileTreeItem extends vscode.TreeItem {
-  public readonly repoRoot?: string;
-  public readonly fromRev?: string | null;
-  public readonly toRev: string;
-  public readonly file: ShowFileEntry;
-
-  constructor(
-    file: ShowFileEntry,
-    fromRev: string | null | undefined,
-    toRev: string,
-    repoRoot?: string
-  ) {
-    super(file.path, vscode.TreeItemCollapsibleState.None);
-    this.file = file;
-    this.fromRev = fromRev;
-    this.toRev = toRev;
-    this.repoRoot = repoRoot;
-
-    const stats: string[] = [file.change];
-    if (
-      typeof file.insertions === "number" ||
-      typeof file.deletions === "number"
-    ) {
-      stats.push(`+${file.insertions ?? 0} -${file.deletions ?? 0}`);
-    }
-    this.description = stats.join(" · ");
-    this.tooltip = file.old_path
-      ? `${file.change}: ${file.old_path} -> ${file.path}`
-      : `${file.change}: ${file.path}`;
-    this.contextValue = "logRevisionFile";
-    this.iconPath = new vscode.ThemeIcon(
-      file.change === "added"
-        ? "diff-added"
-        : file.change === "deleted"
-          ? "diff-removed"
-          : file.change === "renamed" || file.change === "copied"
-            ? "diff-renamed"
-            : "diff-modified"
-    );
-    this.command = {
-      command: "ordinality.openRevisionFileDiff",
-      title: "Open Revision File Diff",
-      arguments: [
-        repoRoot,
-        fromRev ?? undefined,
-        toRev,
-        file.path,
-        file.change,
-        file.old_path,
-      ],
-    };
-  }
-}
-
 export class LogTreeItem extends vscode.TreeItem {
   public readonly repoRoot?: string;
 
@@ -369,164 +303,6 @@ export class LogTreeProvider
       }
       const log = await client.log(50);
       return log.revisions.map((r) => new LogTreeItem(r, repoRoot));
-    } catch (err) {
-      return [errorItem(err)];
-    }
-  }
-}
-
-function resolveProviderRepoKey(
-  repoRoot?: string,
-  getWorkspaceRoot?: () => string | undefined,
-  client?: OrdClient
-): string | undefined {
-  const raw =
-    repoRoot ??
-    getWorkspaceRoot?.() ??
-    (client && typeof client.getRepoDir === "function"
-      ? client.getRepoDir()
-      : undefined);
-  return raw ? path.resolve(raw) : undefined;
-}
-
-export class EvologTreeItem extends vscode.TreeItem {
-  public readonly entry: EvologEntry;
-  public readonly repoRoot?: string;
-
-  constructor(entry: EvologEntry, repoRoot?: string) {
-    const marker = entry.is_working_copy ? "@ " : "o ";
-    const op = entry.op_type ?? "op";
-    super(
-      `${marker}${shortId(entry.change_id, 8)} [${op}]`,
-      vscode.TreeItemCollapsibleState.Collapsed
-    );
-    this.entry = entry;
-    this.repoRoot = repoRoot;
-    const relTime = formatRelativeTime(entry.time, entry.timestamp);
-    this.description = relTime
-      ? `${shortId(entry.revision, 8)} · ${relTime} · ${entry.signer}`
-      : `${shortId(entry.revision, 8)} · ${entry.signer}`;
-    const predecessors =
-      Array.isArray(entry.predecessors) && entry.predecessors.length > 0
-        ? entry.predecessors.join(", ")
-        : "(none)";
-    this.tooltip = [
-      `Change ID:    ${entry.change_id}`,
-      `Revision:     ${entry.revision}`,
-      `Op Type:      ${op}`,
-      `Time:         ${entry.timestamp}`,
-      `Signer:       ${entry.signer}`,
-      `Predecessors: ${predecessors}`,
-      "",
-      entry.description || "(no description)",
-    ].join("\n");
-    this.contextValue = "evologEntry";
-    this.iconPath = new vscode.ThemeIcon("history");
-  }
-}
-
-export class EvologTreeProvider
-  implements vscode.TreeDataProvider<vscode.TreeItem>
-{
-  private readonly onDidChangeEmitter = new vscode.EventEmitter<void>();
-  public readonly onDidChangeTreeData = this.onDidChangeEmitter.event;
-  private readonly targetRevisions = new Map<string, string>();
-  private fallbackTargetRevision = "@";
-
-  constructor(
-    private readonly getClient: (repoRoot?: string) => OrdClient | undefined,
-    private readonly getWorkspaceRoot?: () => string | undefined
-  ) {}
-
-  public setTarget(revision: string, repoRoot?: string): void {
-    const repoKey =
-      resolveProviderRepoKey(repoRoot, this.getWorkspaceRoot) ??
-      resolveProviderRepoKey(undefined, undefined, this.getClient());
-    if (repoKey) {
-      this.targetRevisions.set(repoKey, revision);
-    } else {
-      this.fallbackTargetRevision = revision;
-    }
-    this.onDidChangeEmitter.fire();
-  }
-
-  public getTarget(repoRoot?: string): string {
-    const repoKey =
-      resolveProviderRepoKey(repoRoot, this.getWorkspaceRoot) ??
-      resolveProviderRepoKey(undefined, undefined, this.getClient());
-    return repoKey
-      ? (this.targetRevisions.get(repoKey) ?? "@")
-      : this.fallbackTargetRevision;
-  }
-
-  public removeRepo(repoRoot: string): void {
-    if (this.targetRevisions.delete(path.resolve(repoRoot))) {
-      this.onDidChangeEmitter.fire();
-    }
-  }
-
-  public refresh(): void {
-    this.onDidChangeEmitter.fire();
-  }
-
-  public getTreeItem(element: vscode.TreeItem): vscode.TreeItem {
-    return element;
-  }
-
-  public async getChildren(
-    element?: vscode.TreeItem
-  ): Promise<vscode.TreeItem[]> {
-    const client = this.getClient(
-      element instanceof EvologTreeItem ? element.repoRoot : undefined
-    );
-    if (!client) {
-      return [];
-    }
-    try {
-      const repoRoot =
-        typeof client.getRepoDir === "function"
-          ? client.getRepoDir()
-          : undefined;
-      if (element instanceof EvologTreeItem) {
-        const shown = await client.show(element.entry.revision, {
-          stat: true,
-        });
-        if (!shown.files || shown.files.length === 0) {
-          const empty = new vscode.TreeItem(
-            "(no file changes)",
-            vscode.TreeItemCollapsibleState.None
-          );
-          empty.iconPath = new vscode.ThemeIcon("dash");
-          return [empty];
-        }
-        const itemRepoRoot = element.repoRoot ?? repoRoot;
-        const fromRev = shown.from || element.entry.predecessors?.[0] || null;
-        return shown.files.map(
-          (f) =>
-            new LogFileTreeItem(
-              f,
-              fromRev,
-              shown.to || element.entry.revision,
-              itemRepoRoot
-            )
-        );
-      }
-      if (element) {
-        return [];
-      }
-      const repoKey = resolveProviderRepoKey(
-        undefined,
-        this.getWorkspaceRoot,
-        client
-      );
-      const targetRevision = repoKey
-        ? (this.targetRevisions.get(repoKey) ?? "@")
-        : this.fallbackTargetRevision;
-      const itemRepoRoot = repoRoot ?? repoKey;
-      const evolog = await client.evolog(targetRevision);
-      return evolog.entries.map(
-        (e: EvologEntry) => new EvologTreeItem(e, itemRepoRoot)
-      );
     } catch (err) {
       return [errorItem(err)];
     }
