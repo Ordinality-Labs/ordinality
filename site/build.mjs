@@ -1275,7 +1275,7 @@ function renderStandalonePrototype(fileName, id, title, description) {
     .replace('</body>', `  <script>\n${standaloneSiteJs}\n  </script>\n</body>`)
     .replace(/^[ \t]+$/gm, '');
 
-  return html;
+  return `${minifyHtml(html)}\n`;
 }
 
 if (process.env.ORD_SKIP_STANDALONE_WRITE !== '1') {
