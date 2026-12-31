@@ -694,17 +694,11 @@ button.badge.badge-danger { border-color: var(--danger-border); }
   flex-shrink: 0;
 }
 
-.wordmark-mark {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  border: 1px solid var(--ink);
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  font-weight: 700;
-  line-height: 1;
+.wordmark-icon {
+  display: inline-block;
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
 }
 
 .divider-v {
