@@ -518,6 +518,28 @@ for (const [fromPath, expectedLocation] of expectedRedirects) {
   }
 }
 
+const packagedHtmlRoutes = [];
+for (const [route, mime] of Object.entries(routes)) {
+  if (!mime.startsWith('text/html')) continue;
+  const res = await worker.fetch(new Request(`${origin}${route}`, { method: 'GET' }));
+  if (res.status === 200) {
+    packagedHtmlRoutes.push(route);
+  }
+}
+packagedHtmlRoutes.sort();
+
+const sitemapRes = await worker.fetch(new Request(`${origin}/sitemap.xml`, { method: 'GET' }));
+const sitemapXml = await sitemapRes.text();
+const sitemapRoutes = [...sitemapXml.matchAll(/<loc>https:\/\/ordinality\.dev([^<]+)<\/loc>/g)]
+  .map(match => match[1])
+  .sort();
+
+assert.deepEqual(
+  packagedHtmlRoutes,
+  sitemapRoutes,
+  `Packaged HTTP 200 HTML routes (${packagedHtmlRoutes.join(', ')}) must match /sitemap.xml (${sitemapRoutes.join(', ')})`
+);
+
 const wbStylesheets = workbenchHtml.match(/<link\b[^>]*rel="stylesheet"[^>]*>/gi) || [];
 assert.equal(wbStylesheets.length, 1, 'GET /workbench/: expected exactly 1 stylesheet link');
 assert.match(
@@ -677,5 +699,5 @@ assert.equal(
 );
 
 console.log(
-  `Verified ${nonStaticRoutes.length} non-static routes, ${fingerprintedRoutes.length} fingerprinted immutable assets, ETag/304, single-pass archive caching, ${expectedRedirects.length} path redirects, ${expectedHttpRedirects.length} HTTP redirects, ${expectedWwwHttpsRedirects.length} HTTPS www redirects, ${localDevUrls.length} local dev hosts, 404/405 responses, link hygiene, security headers, and interactive sandbox state machines.`
+  `Verified ${nonStaticRoutes.length} non-static routes, ${fingerprintedRoutes.length} fingerprinted immutable assets, ETag/304, single-pass archive caching, ${expectedRedirects.length} path redirects (GET/HEAD), ${packagedHtmlRoutes.length}/${sitemapRoutes.length} sitemap-parity HTML routes, ${expectedHttpRedirects.length} HTTP redirects, ${expectedWwwHttpsRedirects.length} HTTPS www redirects, ${localDevUrls.length} local dev hosts, 404/405 responses, link hygiene, security headers, and interactive sandbox state machines.`
 );
