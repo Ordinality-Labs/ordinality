@@ -44,21 +44,26 @@ jobs:
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
           DISPATCH_MODE: ${{ inputs.mode || '' }}
           ENFORCE_PUSH: ${{ vars.STITCH_SYNC_ENFORCE_PUSH || '' }}
           HAS_WIF_PROVIDER: ${{ vars.GCP_WIF_PROVIDER != '' }}
           HAS_WIF_SA: ${{ vars.GCP_WIF_SERVICE_ACCOUNT != '' }}
+          HAS_WIF_INDEX_SA: ${{ vars.GCP_WIF_INDEX_SERVICE_ACCOUNT != '' }}
           HAS_SPANNERCG_URL: ${{ secrets.SPANNERCG_API_URL != '' || vars.SPANNERCG_API_URL != '' }}
           HAS_SPANNERCG_TOKEN: ${{ secrets.SPANNERCG_ACCESS_TOKEN != '' }}
           HAS_STITCH_KEY: ${{ secrets.STITCH_API_KEY != '' }}
           HAS_STITCH_URL: ${{ secrets.STITCH_API_URL != '' || vars.STITCH_API_URL != '' }}
         run: |
           set -euo pipefail
-          missing=()
+          missing_status=()
+          missing_index=()
+          missing_stitch=()
+
           if [[ "$HAS_WIF_PROVIDER" == "true" ]]; then
             auth_mode="oidc"
             if [[ "$HAS_WIF_SA" != "true" ]]; then
-              missing+=("GCP_WIF_SERVICE_ACCOUNT")
+              missing_status+=("GCP_WIF_SERVICE_ACCOUNT")
             fi
             if [[ "$HAS_SPANNERCG_URL" == "true" ]]; then
               status_source="api"
@@ -69,93 +74,146 @@ jobs:
             auth_mode="secrets"
             status_source="api"
             if [[ "$HAS_SPANNERCG_URL" != "true" ]]; then
-              missing+=("SPANNERCG_API_URL")
+              missing_status+=("SPANNERCG_API_URL")
             fi
             if [[ "$HAS_SPANNERCG_TOKEN" != "true" ]]; then
-              missing+=("SPANNERCG_ACCESS_TOKEN")
+              missing_status+=("SPANNERCG_ACCESS_TOKEN")
             fi
           fi
-          if [[ "$HAS_STITCH_KEY" != "true" ]]; then
-            missing+=("STITCH_API_KEY")
+
+          if (( ${#missing_status[@]} == 0 )); then
+            spannercg_status_enabled="true"
+          else
+            spannercg_status_enabled="false"
           fi
-          needs_update="false"
+
+          wants_index="false"
+          if [[ "$status_source" == "cli" ]]; then
+            if [[ "$EVENT_NAME" == "push" && "${REF_NAME:-refs/heads/main}" == "refs/heads/main" ]]; then
+              wants_index="true"
+            elif [[ "$EVENT_NAME" == "workflow_dispatch" && "${DISPATCH_MODE:-}" == "update" ]]; then
+              wants_index="true"
+            fi
+          fi
+          spannercg_index_enabled="false"
+          if [[ "$wants_index" == "true" ]]; then
+            if [[ "${HAS_WIF_INDEX_SA:-false}" == "true" ]]; then
+              spannercg_index_enabled="true"
+            else
+              missing_index+=("GCP_WIF_INDEX_SERVICE_ACCOUNT")
+            fi
+          fi
+
+          wants_publish="false"
           if [[ "$EVENT_NAME" == "push" ]]; then
-            needs_update="true"
+            wants_publish="true"
           elif [[ "$EVENT_NAME" == "workflow_dispatch" && "${DISPATCH_MODE:-}" == "update" ]]; then
-            needs_update="true"
+            wants_publish="true"
           fi
-          if [[ "$needs_update" == "true" && "${HAS_STITCH_URL:-false}" != "true" ]]; then
-            missing+=("STITCH_API_URL")
+          stitch_publish_enabled="false"
+          if [[ "$wants_publish" == "true" ]]; then
+            if [[ "${HAS_STITCH_KEY:-false}" != "true" ]]; then
+              missing_stitch+=("STITCH_API_KEY")
+            fi
+            if [[ "${HAS_STITCH_URL:-false}" != "true" ]]; then
+              missing_stitch+=("STITCH_API_URL")
+            fi
+            if (( ${#missing_stitch[@]} == 0 )); then
+              stitch_publish_enabled="true"
+            fi
           fi
 
           echo "auth_mode=$auth_mode" >> "$GITHUB_OUTPUT"
           echo "status_source=$status_source" >> "$GITHUB_OUTPUT"
-          if (( ${#missing[@]} == 0 )); then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-            missing_csv=$(IFS=', '; echo "${missing[*]}")
-            fail_closed="false"
-            if [[ "$EVENT_NAME" == "schedule" || "$EVENT_NAME" == "workflow_dispatch" ]]; then
-              fail_closed="true"
-            elif [[ "$EVENT_NAME" == "push" && "$ENFORCE_PUSH" == "true" ]]; then
-              fail_closed="true"
-            fi
-            if [[ "$fail_closed" == "true" ]]; then
-              echo "::error::Live SpannerCG / Stitch sync failed closed (event: ${EVENT_NAME}, auth mode: ${auth_mode}); missing required configuration: ${missing_csv}."
-              {
-                echo "## Stitch Loop Sync (FAILED — Missing Credentials)"
-                echo ""
-                echo "- **Event:** \`${EVENT_NAME}\`"
-                echo "- **Auth mode:** \`${auth_mode}\`"
-                echo "- **Offline preflight:** \`scripts/automation/stitch_snapshot.py check\` passed"
-                echo "- **Missing configuration:**"
-                for var_name in "${missing[@]}"; do
-                  echo "  - \`${var_name}\`"
-                done
-              } >> "$GITHUB_STEP_SUMMARY"
-              exit 1
-            fi
-            echo "::warning::Live SpannerCG / Stitch sync skipped (auth mode: ${auth_mode}); missing required configuration: ${missing_csv}."
+          echo "spannercg_index_enabled=$spannercg_index_enabled" >> "$GITHUB_OUTPUT"
+          echo "spannercg_status_enabled=$spannercg_status_enabled" >> "$GITHUB_OUTPUT"
+          echo "stitch_publish_enabled=$stitch_publish_enabled" >> "$GITHUB_OUTPUT"
+
+          missing_spannercg=("${missing_status[@]}" "${missing_index[@]}")
+          if (( ${#missing_spannercg[@]} > 0 )); then
+            missing_csv=$(IFS=', '; echo "${missing_spannercg[*]}")
+            echo "::error::Live SpannerCG sync failed closed (event: ${EVENT_NAME}, auth mode: ${auth_mode}); missing required SpannerCG configuration: ${missing_csv}."
             {
-              echo "## Stitch Loop Sync (SKIPPED)"
+              echo "## Stitch Loop Sync (FAILED — Missing SpannerCG Credentials)"
               echo ""
               echo "- **Event:** \`${EVENT_NAME}\`"
               echo "- **Auth mode:** \`${auth_mode}\`"
               echo "- **Offline preflight:** \`scripts/automation/stitch_snapshot.py check\` passed"
-              echo "- **Missing configuration:**"
-              for var_name in "${missing[@]}"; do
+              echo "- **Missing SpannerCG configuration:**"
+              for var_name in "${missing_spannercg[@]}"; do
+                echo "  - \`${var_name}\`"
+              done
+              echo "- **Setup guidance:** Configure the GitHub Actions repository variables (\`GCP_WIF_PROVIDER\`, \`GCP_WIF_SERVICE_ACCOUNT\` for read-only status queries, and \`GCP_WIF_INDEX_SERVICE_ACCOUNT\` for \`main\` write indexing) per \`infra/pulumi/README.md\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+          if (( ${#missing_stitch[@]} > 0 )); then
+            missing_stitch_csv=$(IFS=', '; echo "${missing_stitch[*]}")
+            fail_stitch_closed="false"
+            if [[ "$EVENT_NAME" == "workflow_dispatch" && "${DISPATCH_MODE:-}" == "update" ]]; then
+              fail_stitch_closed="true"
+            elif [[ "$EVENT_NAME" == "push" && "${ENFORCE_PUSH:-}" == "true" ]]; then
+              fail_stitch_closed="true"
+            fi
+            if [[ "$fail_stitch_closed" == "true" ]]; then
+              echo "::error::Stitch snapshot publishing failed closed (event: ${EVENT_NAME}, auth mode: ${auth_mode}); missing required Stitch configuration: ${missing_stitch_csv}."
+              {
+                echo "## Stitch Loop Sync (FAILED — Missing Stitch Credentials)"
+                echo ""
+                echo "- **Event:** \`${EVENT_NAME}\`"
+                echo "- **Auth mode:** \`${auth_mode}\`"
+                echo "- **Offline preflight:** \`scripts/automation/stitch_snapshot.py check\` passed"
+                echo "- **Missing Stitch configuration:**"
+                for var_name in "${missing_stitch[@]}"; do
+                  echo "  - \`${var_name}\`"
+                done
+                echo "- **Setup guidance:** Configure \`STITCH_API_URL\` and \`STITCH_API_KEY\` in GitHub Actions secrets/variables per \`infra/pulumi/README.md\`."
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            echo "::warning::Stitch snapshot upload skipped on ${EVENT_NAME} (falling back to --dry-run); missing Stitch configuration: ${missing_stitch_csv}."
+            {
+              echo "## Stitch Upload Skipped (Dry-Run Fallback)"
+              echo ""
+              echo "- **Event:** \`${EVENT_NAME}\`"
+              echo "- **Auth mode:** \`${auth_mode}\`"
+              echo "- **SpannerCG indexing enabled:** \`${spannercg_index_enabled}\`"
+              echo "- **SpannerCG status enabled:** \`${spannercg_status_enabled}\`"
+              echo "- **Stitch publish enabled:** \`false\` (running \`scripts/stitch_loop_sync.py --dry-run\`)"
+              echo "- **Missing Stitch configuration:**"
+              for var_name in "${missing_stitch[@]}"; do
                 echo "  - \`${var_name}\`"
               done
             } >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Set up Node.js for SpannerCG CLI
-        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true' && steps.gate.outputs.status_source == 'cli'
+        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.status_source == 'cli' && (steps.gate.outputs.spannercg_index_enabled == 'true' || steps.gate.outputs.spannercg_status_enabled == 'true')
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '22'
       - name: Cache SpannerCG CLI
         id: spannercg_cli_cache
-        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true' && steps.gate.outputs.status_source == 'cli'
+        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.status_source == 'cli' && (steps.gate.outputs.spannercg_index_enabled == 'true' || steps.gate.outputs.spannercg_status_enabled == 'true')
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/spannercg-cli
           key: spannercg-cli-${{ runner.os }}-${{ runner.arch }}-node22-0.1.19
       - name: Install SpannerCG CLI
-        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true' && steps.gate.outputs.status_source == 'cli' && steps.spannercg_cli_cache.outputs.cache-hit != 'true'
+        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.status_source == 'cli' && (steps.gate.outputs.spannercg_index_enabled == 'true' || steps.gate.outputs.spannercg_status_enabled == 'true') && steps.spannercg_cli_cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p ~/.cache/spannercg-cli
           npm install --prefix ~/.cache/spannercg-cli --no-save --no-audit --no-fund @google-cloud/spannercg@0.1.19
       - name: Authenticate to Google Cloud for SpannerCG indexing
-        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true' && steps.gate.outputs.status_source == 'cli' && vars.GCP_WIF_INDEX_SERVICE_ACCOUNT != '' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'update'))
+        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.status_source == 'cli' && steps.gate.outputs.spannercg_index_enabled == 'true'
         uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_WIF_INDEX_SERVICE_ACCOUNT }}
       - name: Incrementally index repository in SpannerCG
-        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true' && steps.gate.outputs.status_source == 'cli' && vars.GCP_WIF_INDEX_SERVICE_ACCOUNT != '' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'update'))
+        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.status_source == 'cli' && steps.gate.outputs.spannercg_index_enabled == 'true'
         shell: bash
         env:
           SPANNERCG_SPANNER_BACKEND: cloud
@@ -186,13 +244,13 @@ jobs:
           fi
           ~/.cache/spannercg-cli/node_modules/.bin/spannercg sync --no-local-state
       - name: Authenticate to Google Cloud for SpannerCG CLI
-        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true' && steps.gate.outputs.status_source == 'cli'
+        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.status_source == 'cli' && steps.gate.outputs.spannercg_status_enabled == 'true'
         uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_WIF_SERVICE_ACCOUNT }}
       - name: Query SpannerCG status via CLI
-        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true' && steps.gate.outputs.status_source == 'cli'
+        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.status_source == 'cli' && steps.gate.outputs.spannercg_status_enabled == 'true'
         shell: bash
         env:
           SPANNERCG_SPANNER_BACKEND: cloud
@@ -207,12 +265,13 @@ jobs:
           ~/.cache/spannercg-cli/node_modules/.bin/spannercg status --json --repo "$SPANNERCG_REPO_ID" \
             > "${RUNNER_TEMP}/spannercg-status.json"
       - name: Run Stitch Loop sync
-        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.enabled == 'true'
+        if: github.repository == 'Ordinality-Labs/ordinality' && steps.gate.outputs.spannercg_status_enabled == 'true'
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
           DISPATCH_MODE: ${{ inputs.mode }}
           SPANNERCG_STATUS_SOURCE: ${{ steps.gate.outputs.status_source }}
+          STITCH_PUBLISH_ENABLED: ${{ steps.gate.outputs.stitch_publish_enabled }}
           GCP_WIF_PROVIDER: ${{ steps.gate.outputs.auth_mode == 'oidc' && vars.GCP_WIF_PROVIDER || '' }}
           GCP_WIF_SERVICE_ACCOUNT: ${{ steps.gate.outputs.auth_mode == 'oidc' && vars.GCP_WIF_SERVICE_ACCOUNT || '' }}
           SPANNERCG_PROJECT: ${{ vars.SPANNERCG_PROJECT || 'ordinality-spannercg' }}
@@ -225,9 +284,7 @@ jobs:
         run: |
           set -euo pipefail
           mode_flag="--dry-run"
-          if [[ "$EVENT_NAME" == "push" ]]; then
-            mode_flag="--update"
-          elif [[ "$EVENT_NAME" == "workflow_dispatch" && "$DISPATCH_MODE" == "update" ]]; then
+          if [[ "$STITCH_PUBLISH_ENABLED" == "true" ]]; then
             mode_flag="--update"
           fi
           extra_args=()
