@@ -4,7 +4,6 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use clap::Args;
 use pqvcs_cli_core::workspace_registry;
 use pqvcs_cli_engine::commands::workspace::{
     primary_root, remove_workspace, RemoveWorkspaceOptions,
@@ -28,40 +27,34 @@ use crate::ops::record;
 use crate::repo::{LockMode, Repo};
 
 /// Arguments of `ord workspace root`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct WorkspaceRootArgs {
     /// Workspace name to query (defaults to the current workspace).
-    #[arg(value_name = "NAME")]
     pub name: Option<String>,
 }
 
 /// Arguments of `ord workspace rename`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct WorkspaceRenameArgs {
     /// Current name of the secondary workspace to rename.
-    #[arg(value_name = "OLD")]
     pub old_name: String,
     /// New name for the secondary workspace.
-    #[arg(value_name = "NEW")]
     pub new_name: String,
 }
 
 /// Arguments of `ord workspace remove`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct WorkspaceRemoveArgs {
     /// Name of the secondary workspace to remove.
-    #[arg(value_name = "NAME")]
     pub name: String,
     /// Remove even if the workspace has unsaved edits or an active bisect/rebase session.
-    #[arg(short = 'f', long)]
     pub force: bool,
 }
 
 /// Arguments of `ord workspace prune`.
-#[derive(Debug, Default, Args)]
+#[derive(Debug, Default)]
 pub struct WorkspacePruneArgs {
     /// Preview stale workspaces that would be pruned without modifying state.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
 }
 
@@ -512,4 +505,148 @@ fn load_view(repo: &Repo, id: &ObjectId) -> Result<View, CliError> {
 
 fn format_object_id(id: &ObjectId) -> String {
     format!("{}:{}", id.alg().name(), hex::encode(id.digest()))
+}
+
+impl clap::Args for WorkspaceRootArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("name")
+                .value_name("NAME")
+                .help("Workspace name to query (defaults to the current workspace)"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for WorkspaceRootArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            name: pqvcs_cli_runtime::cli_args::take_opt(matches, "name")?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Args for WorkspaceRenameArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("old_name")
+                .required(true)
+                .value_name("OLD")
+                .help("Current name of the secondary workspace to rename"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("new_name")
+                .required(true)
+                .value_name("NEW")
+                .help("New name for the secondary workspace"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for WorkspaceRenameArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            old_name: pqvcs_cli_runtime::cli_args::take_req(matches, "old_name")?,
+            new_name: pqvcs_cli_runtime::cli_args::take_req(matches, "new_name")?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Args for WorkspaceRemoveArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("name")
+                .required(true)
+                .value_name("NAME")
+                .help("Name of the secondary workspace to remove"),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("force").short('f').long("force").help("Remove even if the workspace has unsaved edits or an active bisect/rebase session"));
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for WorkspaceRemoveArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            name: pqvcs_cli_runtime::cli_args::take_req(matches, "name")?,
+            force: pqvcs_cli_runtime::cli_args::take_flag(matches, "force"),
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl clap::Args for WorkspacePruneArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("dry_run")
+                .short('n')
+                .long("dry-run")
+                .help("Preview stale workspaces that would be pruned without modifying state"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for WorkspacePruneArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }

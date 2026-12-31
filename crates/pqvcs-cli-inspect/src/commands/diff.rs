@@ -10,7 +10,6 @@
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-use clap::{Args, ValueEnum};
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -35,7 +34,7 @@ use pqvcs_cli_core::prefs::{
 use pqvcs_cli_engine::wc::scan::scan_revision_with_store_scoped_from_view;
 
 /// Value for the `--syntax` flag on diff-rendering commands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SyntaxChoice {
     /// Highlight syntax automatically when terminal color is active.
     Auto,
@@ -56,7 +55,7 @@ impl SyntaxChoice {
 }
 
 /// Value for the `--overflow` flag on side-by-side diff-rendering commands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OverflowChoice {
     /// Wrap long lines across aligned continuation rows.
     Wrap,
@@ -75,16 +74,13 @@ impl OverflowChoice {
 
 /// Whitespace-ignoring diff flags shared across `ord diff`, `ord show`,
 /// `ord log`, and `ord range-diff`.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Args)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DiffWhitespaceArgs {
     /// Ignore all whitespace when comparing lines.
-    #[arg(short = 'w', long = "ignore-all-space")]
     pub(crate) ignore_all_space: bool,
     /// Ignore changes in the amount of whitespace.
-    #[arg(short = 'b', long = "ignore-space-change")]
     pub(crate) ignore_space_change: bool,
     /// Ignore changes whose lines are all blank.
-    #[arg(long = "ignore-blank-lines")]
     pub(crate) ignore_blank_lines: bool,
 }
 
@@ -115,99 +111,43 @@ impl DiffWhitespaceArgs {
 }
 
 /// Arguments of `ord diff`.
-#[derive(Debug, Default, Args)]
+#[derive(Debug, Default)]
 pub struct DiffArgs {
     /// Show changes introduced by a single revision (compared against its first parent).
-    #[arg(
-        short = 'r',
-        long = "revision",
-        value_name = "REV",
-        conflicts_with_all = ["from", "to"]
-    )]
     pub revision: Option<String>,
     /// Starting revision for a comparison (defaults to `@-`, or empty tree if `@` has no parent).
-    #[arg(long = "from", value_name = "REV")]
     pub from: Option<String>,
     /// Ending revision for a comparison (defaults to `@`).
-    #[arg(long = "to", value_name = "REV")]
     pub to: Option<String>,
     /// Number of unchanged context lines around each unified diff hunk (defaults to `diff.context` or 3).
-    #[arg(short = 'U', long = "context", value_name = "N")]
     pub context: Option<usize>,
     /// Show per-file change kinds and line counts instead of unified hunks.
-    #[arg(long, conflicts_with_all = ["name_only", "name_status"])]
     pub stat: bool,
     /// Show only the paths of changed files instead of unified hunks.
-    #[arg(long = "name-only", conflicts_with_all = ["stat", "name_status", "word_diff", "tool"])]
     pub name_only: bool,
     /// Show changed file paths with their status codes (A/M/D/R/C) instead of unified hunks.
-    #[arg(long = "name-status", conflicts_with_all = ["stat", "name_only", "word_diff", "tool"])]
     pub name_status: bool,
     /// Show inline word-level diffs (`[-removed-]{+added+}`) instead of whole-line hunks.
-    #[arg(long = "word-diff", conflicts_with_all = ["stat", "name_only", "name_status"])]
     pub word_diff: bool,
     /// Control built-in syntax highlighting on terminal diffs (`auto`, `always`, or `never`; defaults to `diff.syntax` or `auto`).
-    #[arg(long = "syntax", value_name = "MODE")]
     pub(crate) syntax: Option<SyntaxChoice>,
     /// Show changes in a built-in two-column side-by-side layout (falls back to unified below 60 columns).
-    #[arg(
-        short = 'y',
-        long = "side-by-side",
-        conflicts_with_all = ["unified", "stat", "name_only", "name_status", "word_diff", "tool"]
-    )]
     pub side_by_side: bool,
     /// Show changes in single-column unified layout (overrides `diff.layout=side-by-side`).
-    #[arg(
-        long = "unified",
-        conflicts_with_all = ["side_by_side", "stat", "name_only", "name_status", "word_diff", "tool"]
-    )]
     pub unified: bool,
     /// Target terminal width in columns for side-by-side output (defaults to `COLUMNS`, terminal width, or 80).
-    #[arg(
-        long = "width",
-        value_name = "COLS",
-        conflicts_with_all = ["unified", "stat", "name_only", "name_status", "word_diff", "tool"]
-    )]
     pub width: Option<usize>,
     /// Control how long lines overflow side-by-side panes (`wrap` or `truncate`; defaults to `diff.side_by_side_overflow` or `wrap`).
-    #[arg(
-        long = "overflow",
-        value_name = "MODE",
-        conflicts_with_all = ["unified", "stat", "name_only", "name_status", "word_diff", "tool"]
-    )]
     pub(crate) overflow: Option<OverflowChoice>,
     /// Detect renamed files (optional similarity percentage 0..=100, default 50).
-    #[arg(
-        short = 'M',
-        long = "find-renames",
-        value_name = "PERCENT",
-        num_args = 0..=1,
-        default_missing_value = "50",
-        value_parser = clap::value_parser!(u8).range(0..=100)
-    )]
     pub find_renames: Option<u8>,
     /// Detect copied files as well as renames (optional similarity percentage 0..=100, default 50).
-    #[arg(
-        short = 'c',
-        long = "find-copies",
-        value_name = "PERCENT",
-        num_args = 0..=1,
-        default_missing_value = "50",
-        value_parser = clap::value_parser!(u8).range(0..=100)
-    )]
     pub find_copies: Option<u8>,
     /// Launch an external 2-way diff tool (`vimdiff`, `meld`, `kdiff3`, `code`, `smerge`, `opendiff`, `custom`, or `env`).
-    #[arg(
-        long = "tool",
-        value_name = "TOOL",
-        conflicts_with_all = ["stat", "name_only", "name_status", "json", "word_diff"]
-    )]
     pub tool: Option<String>,
     /// Whitespace-ignoring diff flags.
-    #[command(flatten)]
     pub(crate) whitespace: DiffWhitespaceArgs,
     /// Limit diff output to these file or directory paths.
-    #[arg(value_name = "PATH")]
     pub paths: Vec<PathBuf>,
 }
 
@@ -709,3 +649,5 @@ fn resolve_endpoints(
         to_is_wc,
     })
 }
+
+mod cli_args;

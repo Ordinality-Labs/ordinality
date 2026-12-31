@@ -5,7 +5,6 @@ use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead};
 use std::path::PathBuf;
 
-use clap::Args;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -40,48 +39,27 @@ use crate::wc::tree_merge;
 use pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled;
 
 /// Arguments of `ord squash`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct SquashArgs {
     /// Revision to squash into its parent (default `@`).
-    #[arg(
-        short = 'r',
-        long = "revision",
-        value_name = "REV",
-        conflicts_with_all = ["from", "into"]
-    )]
     pub revision: Option<String>,
     /// Source revision to squash changes from.
-    #[arg(long, value_name = "REV", requires = "into")]
     pub from: Option<String>,
     /// Destination revision to squash changes into.
-    #[arg(long, value_name = "DEST", requires = "from")]
     pub into: Option<String>,
     /// Message input (`-m`/`--message`, `-F`/`--file`) and trailers (`--trailer`, `-s`/`--signoff`).
-    #[command(flatten)]
     pub message: MessageArgs,
     /// Allow squash during an active Git operation (overrides the Git-operation guard).
-    #[arg(long)]
     pub force: bool,
     /// Interactively select hunks to squash (alias: `-i`/`--interactive`).
-    #[arg(
-        short = 'p',
-        long = "patch",
-        short_alias = 'i',
-        visible_alias = "interactive",
-        conflicts_with = "hunks"
-    )]
     pub patch: bool,
     /// Non-interactively select hunks to squash (`<path>:<indices>`, e.g. `src/lib.rs:1,3`).
-    #[arg(long = "hunk", value_name = "SPEC", action = clap::ArgAction::Append)]
     pub hunks: Vec<String>,
     /// Expected source revision tree hash (or prefix); fails with refresh hint if stale.
-    #[arg(long = "expected-tree", value_name = "TREE")]
     pub expected_tree: Option<String>,
     /// Show what squash would change without modifying the repository or working copy.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Squash only changes under these paths (default: all changes in the source revision).
-    #[arg(value_name = "PATH")]
     pub paths: Vec<PathBuf>,
 }
 
@@ -794,3 +772,5 @@ fn compute_squash(
         preview_diff,
     })
 }
+
+mod cli_args;

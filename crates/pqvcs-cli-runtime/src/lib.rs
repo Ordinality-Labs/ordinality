@@ -17,6 +17,7 @@
 #![deny(unsafe_code)]
 #![warn(missing_docs, missing_debug_implementations)]
 
+pub mod cli_args;
 mod commands;
 mod console;
 #[cfg(test)]

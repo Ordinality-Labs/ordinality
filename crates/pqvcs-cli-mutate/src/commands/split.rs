@@ -7,7 +7,6 @@ use std::collections::HashMap;
 use std::io::{self, BufRead};
 use std::path::PathBuf;
 
-use clap::Args;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -41,37 +40,23 @@ use crate::wc::tree::TreeCache;
 use pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled;
 
 /// Arguments of `ord split`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct SplitArgs {
     /// Revision to split (default `@`).
-    #[arg(short = 'r', long = "revision", value_name = "REV")]
     pub revision: Option<String>,
     /// Description for the first split revision.
-    #[arg(short = 'm', long = "message", value_name = "TEXT")]
     pub message: Option<String>,
     /// Allow split during an active Git operation (overrides the Git-operation guard).
-    #[arg(long)]
     pub force: bool,
     /// Interactively select hunks for the first revision (alias: `-i`/`--interactive`).
-    #[arg(
-        short = 'p',
-        long = "patch",
-        short_alias = 'i',
-        visible_alias = "interactive",
-        conflicts_with = "hunks"
-    )]
     pub patch: bool,
     /// Non-interactively select hunks (`<path>:<indices>`, e.g. `src/lib.rs:1,3` or `1-2`).
-    #[arg(long = "hunk", value_name = "SPEC", action = clap::ArgAction::Append)]
     pub hunks: Vec<String>,
     /// Expected target revision tree hash (or prefix); fails with refresh hint if stale.
-    #[arg(long = "expected-tree", value_name = "TREE")]
     pub expected_tree: Option<String>,
     /// Show what split would change without modifying the repository or working copy.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Paths to place in the first revision (remaining changes go into the second revision).
-    #[arg(value_name = "PATH")]
     pub paths: Vec<PathBuf>,
 }
 
@@ -417,4 +402,72 @@ fn compute_split(
         conflicted_revs,
         preview_diff,
     })
+}
+
+impl clap::Args for SplitArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("revision")
+                .short('r')
+                .long("revision")
+                .value_name("REV")
+                .help("Revision to split (default `@`)"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("message")
+                .short('m')
+                .long("message")
+                .value_name("TEXT")
+                .help("Description for the first split revision"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("force")
+                .long("force")
+                .help(
+                "Allow split during an active Git operation (overrides the Git-operation guard)",
+            ),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::flag("patch").short('p').long("patch").conflicts_with("hunks").visible_alias("interactive").short_alias('i').help("Interactively select hunks for the first revision (alias: `-i`/`--interactive`)"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::strings("hunks").long("hunk").action(clap::ArgAction::Append).value_name("SPEC").help("Non-interactively select hunks (`<path>:<indices>`, e.g. `src/lib.rs:1,3` or `1-2`)"));
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::string("expected_tree").long("expected-tree").value_name("TREE").help("Expected target revision tree hash (or prefix); fails with refresh hint if stale"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("dry_run")
+                .short('n')
+                .long("dry-run")
+                .help(
+                    "Show what split would change without modifying the repository or working copy",
+                ),
+        );
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::paths("paths").num_args(0..).value_name("PATH").help("Paths to place in the first revision (remaining changes go into the second revision)"));
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for SplitArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            revision: pqvcs_cli_runtime::cli_args::take_opt(matches, "revision")?,
+            message: pqvcs_cli_runtime::cli_args::take_opt(matches, "message")?,
+            force: pqvcs_cli_runtime::cli_args::take_flag(matches, "force"),
+            patch: pqvcs_cli_runtime::cli_args::take_flag(matches, "patch"),
+            hunks: pqvcs_cli_runtime::cli_args::take_vec(matches, "hunks")?,
+            expected_tree: pqvcs_cli_runtime::cli_args::take_opt(matches, "expected_tree")?,
+            dry_run: pqvcs_cli_runtime::cli_args::take_flag(matches, "dry_run"),
+            paths: pqvcs_cli_runtime::cli_args::take_vec(matches, "paths")?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }
