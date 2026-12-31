@@ -7,7 +7,6 @@ use std::ffi::OsStr;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::LazyLock;
 
 use pqvcs_cli::commands::{finish, BridgeContext};
 use pqvcs_cli::git::colocate::colocate_with_preflight;
@@ -75,6 +74,7 @@ mod disk_cache;
 mod probe;
 mod remote;
 mod template_cache;
+mod version;
 
 pub use crate::git_in_process::{
     init_default_in_process, isolate_git_env, read_loose_objects_in_process,
@@ -95,6 +95,8 @@ pub use remote::{
     copy_cached_ssh_signing_fixture, git_in_dir, promisor_sparse_remote, rewrite_origin_url,
 };
 pub use template_cache::SharedTemplateCache;
+pub(crate) use version::git_version_text;
+pub use version::{git_executable, git_version, verify_git_version};
 
 /// Writes a loose Git commit object through [`pqvcs_cli::git::objects::LooseWriter`]
 /// with the standard isolated test identity and returns its lowercase hex OID.
@@ -147,49 +149,6 @@ pub fn git_refs(ord: &OrdHarness) -> BTreeMap<String, String> {
             Some((name.to_owned(), hash.to_owned()))
         })
         .collect()
-}
-
-static RESOLVED_GIT: LazyLock<PathBuf> = LazyLock::new(|| {
-    let path = pqvcs_cli::git::binary::find_on_path().expect("Git executable not found on PATH");
-    if path.is_absolute() {
-        path
-    } else {
-        std::path::absolute(&path).unwrap_or(path)
-    }
-});
-static GIT_VERSION_TEXT: LazyLock<String> = LazyLock::new(|| {
-    let version = Command::new(git_executable())
-        .arg("version")
-        .env("LC_ALL", "C")
-        .output()
-        .expect("run Git version check");
-    assert!(version.status.success(), "{version:?}");
-    let text = String::from_utf8_lossy(&version.stdout).trim().to_owned();
-    let mut parts = text
-        .strip_prefix("git version ")
-        .expect("Git version prefix")
-        .split('.');
-    let major: u32 = parts.next().expect("Git major version").parse().unwrap();
-    let minor: u32 = parts.next().expect("Git minor version").parse().unwrap();
-    assert!((major, minor) >= (2, 34), "Git 2.34 required: {text}");
-    text
-});
-
-/// Resolves the system Git executable on `PATH` once per test binary, reusing
-/// `pqvcs_cli::git::binary::find_on_path` so Windows unwraps `Git\cmd\git.exe`.
-pub fn git_executable() -> &'static Path {
-    RESOLVED_GIT.as_path()
-}
-
-/// Returns the cached trimmed `git version` output after verifying Git >= 2.34.
-pub(crate) fn git_version_text() -> &'static str {
-    GIT_VERSION_TEXT.as_str()
-}
-
-/// Verifies once per test binary that the resolved Git executable is at least
-/// version 2.34.
-pub fn verify_git_version() {
-    let _ = git_version_text();
 }
 
 /// Runs Git in the scratch work tree with isolated config and a fixed identity.
