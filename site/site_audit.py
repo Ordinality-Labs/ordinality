@@ -2494,10 +2494,7 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
         else:
             restore_default = default_match.group(1)
 
-    config_storage_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/config/storage.rs"
-    config_rs = config_storage_rs if config_storage_rs.is_file() else (
-        repo_root / "crates/pqvcs-cli-inspect/src/commands/config.rs"
-    )
+    config_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/config/storage.rs"
     valid_config_keys: set[str] = set()
     if not config_rs.is_file():
         errors.append(f"{config_rs}: missing Rust CLI config source for fixture 'config'")
