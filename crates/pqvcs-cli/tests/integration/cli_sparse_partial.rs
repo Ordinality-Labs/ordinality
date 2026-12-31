@@ -557,6 +557,8 @@ fn monorepo_lfs_submodule_parity_and_opt_in_auto_sync() {
     }
 }
 
+mod matcher_hydration;
+
 #[test]
 fn deferred_promisor_shared_oid_attributes_and_read_only_inspection() {
     let ord = OrdHarness::shared("promisor-shared-oid-attrs");
