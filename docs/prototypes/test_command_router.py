@@ -62,6 +62,74 @@ def run_verification() -> None:
             assert "is-reverted" in (page.locator(".dag-node[data-id='#4091']").get_attribute("class") or "")
             assert "is-reverted" not in (page.locator(".dag-node[data-id='#4092']").get_attribute("class") or "")
 
+            # Bare positional undo target is rejected (requires --run or --revision)
+            page.locator("#command-palette-input").fill("ord undo #4092")
+            page.locator("#command-run-btn").click()
+            assert page.locator("#cmd-status-code").text_content() == "exit 1"
+            bare_pos_out = page.locator("#command-output-pre").text_content() or ""
+            assert "requires --run or --revision" in bare_pos_out
+            assert "is-reverted" not in (page.locator(".dag-node[data-id='#4092']").get_attribute("class") or "")
+
+            # --yes without --run, --revision, or --selective is rejected
+            page.locator("#command-palette-input").fill("ord undo --yes")
+            page.locator("#command-run-btn").click()
+            assert page.locator("#cmd-status-code").text_content() == "exit 1"
+            assert "--yes requires --run, --revision, or --selective" in (
+                page.locator("#command-output-pre").text_content() or ""
+            )
+
+            # --op with --yes (without --selective) is rejected
+            page.locator("#command-palette-input").fill("ord undo --op op_91f3a8 --yes")
+            page.locator("#command-run-btn").click()
+            assert page.locator("#cmd-status-code").text_content() == "exit 1"
+            assert "--yes requires --run, --revision, or --selective" in (
+                page.locator("#command-output-pre").text_content() or ""
+            )
+
+            # --selective without --op is rejected
+            page.locator("#command-palette-input").fill("ord undo --selective")
+            page.locator("#command-run-btn").click()
+            assert page.locator("#cmd-status-code").text_content() == "exit 1"
+            assert "--selective requires --op" in (page.locator("#command-output-pre").text_content() or "")
+
+            # --op with --selective, --yes, --force, --stat, --patch, --dry-run succeeds
+            page.locator("#command-palette-input").fill(
+                "ord undo --op op_91f3a8 --selective -y -f --stat -p --dry-run"
+            )
+            page.locator("#command-run-btn").click()
+            assert page.locator("#cmd-status-code").text_content() == "exit 0"
+            assert "Dry-run ready for #4092" in (page.locator("#command-output-pre").text_content() or "")
+
+            # --parent validation: rejects 0, non-integer, and usage without --revision
+            for bad_parent_cmd in (
+                "ord undo --revision #4092 --parent 0",
+                "ord undo --revision #4092 --parent abc",
+                "ord undo --parent 1",
+                "ord undo --revision",
+                "ord undo --run 8f2a --exclude",
+                "ord undo --op op_91f3a8 --exclude src/auth/cookie.rs",
+                "ord undo --op op_91f3a8 src/auth/cookie.rs",
+            ):
+                page.locator("#command-palette-input").fill(bad_parent_cmd)
+                page.locator("#command-run-btn").click()
+                assert page.locator("#cmd-status-code").text_content() == "exit 1", (
+                    f"Expected exit 1 for `{bad_parent_cmd}`"
+                )
+
+            # --revision (-r) with --parent, repeatable --exclude, and path-scoped positionals succeeds
+            page.locator("#command-palette-input").fill(
+                "ord undo -r #4092 --parent 1 --exclude src/auth/session.rs --exclude Cargo.toml --dry-run src/auth/cookie.rs"
+            )
+            page.locator("#command-run-btn").click()
+            assert page.locator("#cmd-status-code").text_content() == "exit 0"
+            assert "Dry-run ready for #4092" in (page.locator("#command-output-pre").text_content() or "")
+
+            # Applying ord undo --revision #4092 --yes reverts #4092
+            page.locator("#command-palette-input").fill("ord undo --revision #4092 --yes")
+            page.locator("#command-run-btn").click()
+            assert page.locator("#cmd-status-code").text_content() == "exit 0"
+            assert "is-reverted" in (page.locator(".dag-node[data-id='#4092']").get_attribute("class") or "")
+
             # Empty submission returns consistent usage hint with exit 1
             page.locator("#command-palette-input").fill("")
             page.locator("#command-run-btn").click()
@@ -69,12 +137,43 @@ def run_verification() -> None:
             assert "Usage: ord <" in (page.locator("#command-output-pre").text_content() or "")
             wait_for_live_text(page, "#ord-live-alert", "Usage: ord <")
 
-            # Explicit help exits 0 with supported commands
+            # Explicit help exits 0 with CLI-aligned ord log and ord undo examples
             page.locator("#command-palette-input").fill("help")
             page.locator("#command-run-btn").click()
             assert page.locator("#cmd-status-code").text_content() == "exit 0"
             help_out = page.locator("#command-output-pre").text_content() or ""
             assert "Supported ord commands:" in help_out and "ord diff" in help_out
+            assert "ord log [--author <TEXT>]" in help_out
+            assert "ord undo --run 8f2a --yes" in help_out
+            assert "all|human|agent|bridge" not in help_out
+
+            # ord log with --author <TEXT> substring routes to CLI adapter and filters entries
+            page.locator("#command-palette-input").fill("ord log --author dan")
+            page.locator("#command-run-btn").click()
+            assert page.locator("#cmd-status-code").text_content() == "exit 0"
+            dan_log_out = page.locator("#command-output-pre").text_content() or ""
+            assert "#4092" in dan_log_out and "#4091" not in dan_log_out and "#4090" not in dan_log_out
+
+            page.locator("#command-palette-input").fill("ord log --author refactor-bot")
+            page.locator("#command-run-btn").click()
+            assert page.locator("#cmd-status-code").text_content() == "exit 0"
+            bot_log_out = page.locator("#command-output-pre").text_content() or ""
+            assert "#4091" in bot_log_out and "#4092" not in bot_log_out and "#4090" not in bot_log_out
+
+            # ord log with unknown dash-prefixed flags routes to CLI adapter and exits 1
+            page.locator("#command-palette-input").fill("ord log --actor agent")
+            page.locator("#command-run-btn").click()
+            assert page.locator("#cmd-status-code").text_content() == "exit 1"
+            actor_err_out = page.locator("#command-output-pre").text_content() or ""
+            assert "error: unknown flag `--actor`" in actor_err_out
+            assert "--author <TEXT>" in actor_err_out
+
+            page.locator("#command-palette-input").fill("ord log --bogus-flag")
+            page.locator("#command-run-btn").click()
+            assert page.locator("#cmd-status-code").text_content() == "exit 1"
+            assert "error: unknown flag `--bogus-flag`" in (
+                page.locator("#command-output-pre").text_content() or ""
+            )
 
             assert not page_errors, f"Page errors: {page_errors}"
             assert not console_errors, f"Console errors: {console_errors}"
