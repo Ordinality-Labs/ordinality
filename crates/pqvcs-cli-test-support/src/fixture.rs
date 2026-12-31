@@ -32,15 +32,13 @@ use pqvcs_kernel::record::{
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::{device_entry_name, KeyStore};
 
+mod deferred;
+pub use deferred::DeferredBatch;
+
 use super::git::RepoTemplate;
 use super::{key_store, shared_keys, OrdHarness};
 
-static HIST_TEMPLATES: [OnceLock<RepoTemplate>; 4] = [
-    OnceLock::new(),
-    OnceLock::new(),
-    OnceLock::new(),
-    OnceLock::new(),
-];
+static HIST_TEMPLATES: [OnceLock<RepoTemplate>; 4] = [const { OnceLock::new() }; 4];
 
 fn hist_template(hash: HashAlgorithm, profile: Profile) -> &'static RepoTemplate {
     let slot = match (hash, profile) {
@@ -254,7 +252,7 @@ impl Hist {
         self.repo = None;
     }
 
-    fn put_in(store: &impl ObjectStore, obj: &impl Canonical) -> ObjectId {
+    fn put_in(store: &(impl ObjectStore + ?Sized), obj: &impl Canonical) -> ObjectId {
         store.put(&obj.encode().unwrap()).unwrap()
     }
 
@@ -286,7 +284,7 @@ impl Hist {
         })
     }
 
-    fn tree_in(&self, store: &impl ObjectStore, items: &[(Vec<u8>, Item)]) -> ObjectId {
+    fn tree_in(&self, store: &(impl ObjectStore + ?Sized), items: &[(Vec<u8>, Item)]) -> ObjectId {
         let mut entries = Vec::new();
         for (name, item) in items {
             let (kind, target) = match item {
@@ -398,11 +396,11 @@ impl Hist {
     /// The init Operation, as `ord init` records it: a Change with no
     /// parents, the empty Tree and an empty description.
     pub fn init(&mut self) -> ObjectId {
-        let rev = self
+        let (view, rev) = self
             .repo()
             .with_store_batch(|batch| {
                 let tree = self.tree_in(batch, &[]);
-                Ok(Self::put_in(
+                let rev = Self::put_in(
                     batch,
                     &Change {
                         id: ChangeId::random().unwrap(),
@@ -412,10 +410,12 @@ impl Hist {
                         description: vec![],
                         time: 0,
                     },
-                ))
+                );
+                let view = View::new(rev.clone(), vec![]).unwrap();
+                Self::put_in(batch, &view);
+                Ok((view, rev))
             })
             .unwrap();
-        let view = View::new(rev.clone(), vec![]).unwrap();
         self.record(None, op_type::INIT, &view, &[rev], None)
             .unwrap()
     }
@@ -430,6 +430,35 @@ impl Hist {
         op
     }
 
+    fn save_changes(
+        batch: &(impl ObjectStore + ?Sized),
+        view: &View,
+        current: Change,
+        message: Vec<u8>,
+    ) -> (ObjectId, ObjectId) {
+        let tree = current.tree.clone();
+        let described = Self::put_in(
+            batch,
+            &Change {
+                predecessors: vec![view.working_copy.clone()],
+                description: message,
+                ..current
+            },
+        );
+        let next = Self::put_in(
+            batch,
+            &Change {
+                id: ChangeId::random().unwrap(),
+                parents: vec![described.clone()],
+                predecessors: vec![],
+                tree,
+                description: vec![],
+                time: 0,
+            },
+        );
+        (described, next)
+    }
+
     /// Scans the working copy, records a snapshot if changed, and saves the
     /// current working-copy change with `message`, matching `ord save -m`
     /// in-process (without Git export).
@@ -441,36 +470,19 @@ impl Hist {
         }
         let view = self.view();
         let current: Change = self.get(&view.working_copy);
-        let tree = current.tree.clone();
-        let (described, next) = self
+        let (next_view, described, next) = self
             .repo()
             .with_store_batch(|batch| {
-                let described = Self::put_in(
-                    batch,
-                    &Change {
-                        predecessors: vec![view.working_copy.clone()],
-                        description: message.as_bytes().to_vec(),
-                        ..current
-                    },
-                );
-                let next = Self::put_in(
-                    batch,
-                    &Change {
-                        id: ChangeId::random().unwrap(),
-                        parents: vec![described.clone()],
-                        predecessors: vec![],
-                        tree,
-                        description: vec![],
-                        time: 0,
-                    },
-                );
-                Ok((described, next))
+                let (described, next) =
+                    Self::save_changes(batch, &view, current, message.as_bytes().to_vec());
+                let mut branches = view.branches().to_vec();
+                branches.retain(|(name, _)| name.as_slice() != b"main");
+                branches.push((b"main".to_vec(), described.clone()));
+                let next_view = View::new(next.clone(), branches).unwrap();
+                Self::put_in(batch, &next_view);
+                Ok((next_view, described, next))
             })
             .unwrap();
-        let mut branches = view.branches().to_vec();
-        branches.retain(|(name, _)| name.as_slice() != b"main");
-        branches.push((b"main".to_vec(), described.clone()));
-        let next_view = View::new(next.clone(), branches).unwrap();
         self.record(None, op_type::SAVE, &next_view, &[described, next], None)
             .unwrap()
     }
@@ -479,11 +491,10 @@ impl Hist {
     fn amend(&self, items: &[(Vec<u8>, Item)]) -> (View, ObjectId) {
         let view = self.view();
         let current: Change = self.get(&view.working_copy);
-        let rev = self
-            .repo()
+        self.repo()
             .with_store_batch(|batch| {
                 let tree = self.tree_in(batch, items);
-                Ok(Self::put_in(
+                let rev = Self::put_in(
                     batch,
                     &Change {
                         predecessors: vec![view.working_copy.clone()],
@@ -491,10 +502,12 @@ impl Hist {
                         time: SystemClock.now(),
                         ..current
                     },
-                ))
+                );
+                let next_view = Self::with_wc(&view, rev.clone());
+                Self::put_in(batch, &next_view);
+                Ok((next_view, rev))
             })
-            .unwrap();
-        (Self::with_wc(&view, rev.clone()), rev)
+            .unwrap()
     }
 
     /// A snapshot (or, with `t`, a restore) giving the Tree of `items`.
@@ -516,33 +529,16 @@ impl Hist {
     pub fn save(&mut self, message: &[u8]) -> ObjectId {
         let view = self.view();
         let current: Change = self.get(&view.working_copy);
-        let tree = current.tree.clone();
-        let (described, next) = self
+        let (view, described, next) = self
             .repo()
             .with_store_batch(|batch| {
-                let described = Self::put_in(
-                    batch,
-                    &Change {
-                        predecessors: vec![view.working_copy.clone()],
-                        description: message.to_vec(),
-                        ..current
-                    },
-                );
-                let next = Self::put_in(
-                    batch,
-                    &Change {
-                        id: ChangeId::random().unwrap(),
-                        parents: vec![described.clone()],
-                        predecessors: vec![],
-                        tree,
-                        description: vec![],
-                        time: 0,
-                    },
-                );
-                Ok((described, next))
+                let (described, next) = Self::save_changes(batch, &view, current, message.to_vec());
+                let next_view =
+                    View::new(next.clone(), vec![(b"main".to_vec(), described.clone())]).unwrap();
+                Self::put_in(batch, &next_view);
+                Ok((next_view, described, next))
             })
             .unwrap();
-        let view = View::new(next.clone(), vec![(b"main".to_vec(), described.clone())]).unwrap();
         self.record(None, op_type::SAVE, &view, &[described, next], None)
             .unwrap()
     }
