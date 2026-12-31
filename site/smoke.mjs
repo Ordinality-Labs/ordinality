@@ -74,6 +74,8 @@ const expectedJsonLdTypes = {
   '/workbench/': ['WebApplication', 'BreadcrumbList'],
 };
 
+const indexableHtmlPaths = Object.keys(expectedJsonLdTypes);
+
 function extractJsonLdBlocks(html) {
   return [...html.matchAll(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)].map(
     match => match[1]
@@ -323,6 +325,15 @@ for (const [path, expectedType] of expectedRoutes) {
         );
       }
     }
+  } else if (path === '/sitemap.xml') {
+    const xml = new TextDecoder().decode(bytes);
+    for (const route of indexableHtmlPaths) {
+      assert.ok(
+        xml.includes(`<loc>${origin}${route}</loc>`),
+        `GET /sitemap.xml: missing <loc>${origin}${route}</loc>`
+      );
+    }
+    assert.ok(!xml.includes('404'), 'GET /sitemap.xml: must not include 404 route');
   }
 
   const headRes = await worker.fetch(new Request(`${origin}${path}`, { method: 'HEAD' }));
