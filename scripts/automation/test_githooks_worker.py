@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import site
 import subprocess
 import sys
 import tempfile
@@ -53,8 +54,7 @@ try:
         format_worker_plan_stdout as _format_worker_plan_stdout,
     )
 except ModuleNotFoundError:
-    if str(ROOT) not in sys.path:
-        sys.path.insert(0, str(ROOT))
+    site.addsitedir(str(ROOT))
     from scripts import ci_scope_graph as _ci_scope_graph
     from scripts.ci_scope_graph_cache import (
         CI_SCOPE_GRAPH_CACHE_ENV,
