@@ -249,7 +249,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "actions/verify-provenance/*",
     "deploy/appliance/*",
     "deploy/helm/*",
-    "editors/vscode/*",
+    "editors/vscode/*", "editors/neovim/*",
     "packaging/homebrew/*",
     "pyproject.toml",
     "scripts/__init__.py",
