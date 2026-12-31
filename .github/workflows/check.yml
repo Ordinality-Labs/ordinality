@@ -817,6 +817,7 @@ jobs:
           if-no-files-found: error
           compression-level: 0
       - name: Upload Linux qualification adapter
+        if: needs.scope.outputs.linux_fault == 'true' && needs.scope.outputs.linux_no_default == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-qualification-adapter
@@ -5048,6 +5049,7 @@ jobs:
           if-no-files-found: error
           compression-level: 0
       - name: Upload Windows ord binary
+        if: needs.scope.outputs.ord_tui == 'true' || needs.scope.outputs.vscode_extension == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-ord-binary
