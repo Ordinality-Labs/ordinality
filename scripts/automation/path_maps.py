@@ -103,6 +103,12 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_storefront_drift_issue",
         "test_workflow_permissions",
     ),
+    ".github/workflows/wif-vars-drift.yml": (
+        "test_check_action_pins",
+        "test_verify_wif_github_vars",
+        "test_workflow_concurrency",
+        "test_workflow_permissions",
+    ),
     ".github/workflows/storefront-sync.yml": (
         "test_check_action_pins",
         "test_storefront_sync",
@@ -407,6 +413,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_verify_provenance_action_contracts",
         "test_workflow_cache_keys",
     ),
+    "actions/verify-common.sh": ("test_ci_scope", "test_ci_scope_action_cold"),
     "actions/setup-rust-toolchain/action.yml": ("test_ci_scope_workflow_contracts", "test_workflow_cache_keys"),
     "actions/setup-ci-tools/action.yml": (
         "test_ci_scope_workflow_contracts",
@@ -578,6 +585,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/storefront_workflow_runs.py": ("test_storefront_workflow_runs",),
     "scripts/automation/test_storefront_workflow_runs.py": ("test_storefront_workflow_runs",),
     "scripts/automation/trunk_fix_labeler.py": ("test_trunk_fix_labeler",),
+    "scripts/automation/agent_corpus_budget_test.py": ("test_agent_navigation_hygiene",),
     "scripts/automation/agent_hook_hygiene_test.py": ("test_agent_navigation_hygiene",),
     "scripts/automation/agent_ignore_hygiene_test.py": ("test_agent_navigation_hygiene",),
     "scripts/automation/check_ps1_fault_workers_test.py": ("test_check_ps1",),

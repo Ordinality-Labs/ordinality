@@ -22,7 +22,7 @@ pub const VARIANT_TIME_MATERIAL: u64 = 4;
 /// Variant 5: monitor/intake freshness evidence.
 pub const VARIANT_INTAKE_EVIDENCE: u64 = 5;
 /// Variant 6: reserved roster-transition form, not enabled in this edition.
-pub const VARIANT_RESERVED_ROSTER_TRANSITION: u64 = 6;
+pub(super) const VARIANT_RESERVED_ROSTER_TRANSITION: u64 = 6;
 /// Variant 7: witnessed root-transition stage note.
 pub const VARIANT_TRANSITION_NOTE: u64 = 7;
 /// Root-transition stage 1: predecessor cut.

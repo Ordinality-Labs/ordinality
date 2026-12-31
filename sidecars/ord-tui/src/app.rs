@@ -625,11 +625,6 @@ impl App {
         self.refresh_tab(self.active_tab);
     }
 
-    /// Marks all tabs dirty and refreshes the currently active tab in the background.
-    pub fn refresh_all(&mut self) {
-        self.invalidate_and_refresh_active();
-    }
-
     /// Handles a single keyboard event.
     pub fn handle_key(&mut self, key: KeyEvent) {
         if key.modifiers.contains(KeyModifiers::CONTROL)
