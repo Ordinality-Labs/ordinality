@@ -23,7 +23,7 @@ pub(crate) fn valid_sha256(text: &str) -> bool {
 }
 
 pub(crate) fn valid_identity(text: &str, max_len: usize) -> bool {
-    if !(1..=max_len).contains(&text.len()) {
+    if text.is_empty() || text.len() > max_len {
         return false;
     }
     for &byte in text.as_bytes() {
@@ -58,11 +58,14 @@ pub(crate) fn ascii_text(text: &str) -> bool {
 }
 
 pub(crate) fn valid_ident_segment(segment: &str) -> bool {
-    let Some((b'A'..=b'Z' | b'a'..=b'z' | b'_', rest)) = segment.as_bytes().split_first() else {
+    let Some((&first, rest)) = segment.as_bytes().split_first() else {
         return false;
     };
+    if !matches!(first, b'A'..=b'Z' | b'a'..=b'z' | b'_') {
+        return false;
+    }
     for &byte in rest {
-        if !matches!(byte, b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'_') {
+        if !matches!(byte, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_') {
             return false;
         }
     }
@@ -79,6 +82,36 @@ pub(crate) fn valid_test_selector(selector: &str) -> bool {
     }
     for segment in segments {
         if !valid_ident_segment(segment) {
+            return false;
+        }
+    }
+    true
+}
+
+pub(crate) fn valid_feature_id(feature: &str) -> bool {
+    let Some((&first, rest)) = feature.as_bytes().split_first() else {
+        return false;
+    };
+    if !first.is_ascii_lowercase() {
+        return false;
+    }
+    for &byte in rest {
+        if !matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-') {
+            return false;
+        }
+    }
+    true
+}
+
+pub(crate) fn valid_case_id(case: &str) -> bool {
+    let Some((&first, rest)) = case.as_bytes().split_first() else {
+        return false;
+    };
+    if !matches!(first, b'a'..=b'z' | b'_') {
+        return false;
+    }
+    for &byte in rest {
+        if !matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-') {
             return false;
         }
     }

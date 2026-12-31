@@ -577,32 +577,24 @@ pub struct ExecutionVerification {
     pub at_c19_cases: usize,
 }
 
+fn valid_module_path(module: &str) -> bool {
+    module.split("::").all(validation::valid_ident_segment)
+}
+
+fn valid_test_name(name: &str) -> bool {
+    validation::valid_ident_segment(name)
+}
+
 fn valid_test_selector(selector: &str) -> bool {
     validation::valid_test_selector(selector)
 }
 
 fn valid_feature_id(feature: &str) -> bool {
-    let Some((b'a'..=b'z', rest)) = feature.as_bytes().split_first() else {
-        return false;
-    };
-    for &byte in rest {
-        if !matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-') {
-            return false;
-        }
-    }
-    true
+    validation::valid_feature_id(feature)
 }
 
 fn valid_case_id(case: &str) -> bool {
-    let Some((b'a'..=b'z' | b'_', rest)) = case.as_bytes().split_first() else {
-        return false;
-    };
-    for &byte in rest {
-        if !matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-') {
-            return false;
-        }
-    }
-    true
+    validation::valid_case_id(case)
 }
 
 fn valid_label(text: &str) -> bool {
@@ -777,7 +769,7 @@ pub fn compile_inventory(
         {
             report.invalid_features.push(node.feature);
         }
-        if !node.module.split("::").all(validation::valid_ident_segment) {
+        if !valid_module_path(node.module) {
             report.invalid_modules.push(node.module);
         }
         if node
@@ -834,7 +826,7 @@ pub fn compile_inventory(
                 report.duplicate_cases.push(case_key.clone());
             }
             if !valid_case_id(case.case)
-                || !validation::valid_ident_segment(case.test_name)
+                || !valid_test_name(case.test_name)
                 || case.evidence.is_empty()
                 || !unique_evidence(case.evidence)
             {

@@ -6,7 +6,7 @@ fn inventory() -> &'static FeatureInventory {
     m4_e5_test_inventory_ref().unwrap()
 }
 
-fn borrowed_listing() -> Vec<&'static str> {
+fn canonical_listing() -> Vec<&'static str> {
     inventory().qualified_test_names().collect()
 }
 
@@ -153,7 +153,7 @@ fn decoder_corpus_e5_selectors_are_cross_bound() {
 #[test]
 fn atc19_exact_listing_and_all_passing_results_are_accepted() {
     let inventory = inventory();
-    let listing = borrowed_listing();
+    let listing = canonical_listing();
     let executions = passing(&listing);
     let verified = inventory
         .compare_execution(EXECUTION_SCHEMA_VERSION, &listing, &executions)
@@ -169,7 +169,7 @@ fn atc19_exact_listing_and_all_passing_results_are_accepted() {
 #[test]
 fn tests_outside_required_modules_do_not_widen_or_invalidate_scope() {
     let inventory = inventory();
-    let mut listing = borrowed_listing();
+    let mut listing = canonical_listing();
     listing.push("other_module::tests::unrelated_passing_test");
     let mut executions = passing(&listing);
     executions.push(TestExecution {
@@ -186,7 +186,7 @@ fn tests_outside_required_modules_do_not_widen_or_invalidate_scope() {
 #[test]
 fn listed_unrelated_failed_or_skipped_results_do_not_invalidate_scope() {
     let inventory = inventory();
-    let mut listing = borrowed_listing();
+    let mut listing = canonical_listing();
     listing.push("other_module::tests::unrelated_failed_test");
     listing.push("another_module::tests::unrelated_skipped_test");
     let mut executions = passing(&listing);
@@ -205,7 +205,7 @@ fn listed_unrelated_failed_or_skipped_results_do_not_invalidate_scope() {
 #[test]
 fn nested_and_direct_module_tests_are_scoped_but_similar_module_names_are_not() {
     let inventory = inventory();
-    let mut listing = borrowed_listing();
+    let mut listing = canonical_listing();
     let nested = "run_delegation_guard::tests::nested::tests::new_unclassified_test";
     let direct = "run_delegation_guard::direct_test";
     let similar = "run_delegation_guardian::tests::new_unclassified_test";
@@ -229,7 +229,7 @@ fn nested_and_direct_module_tests_are_scoped_but_similar_module_names_are_not() 
 #[test]
 fn atc19_missing_actual_listing_is_refused() {
     let inventory = inventory();
-    let listing = borrowed_listing();
+    let listing = canonical_listing();
     let target = "e5_attachment::tests::kinds_roundtrip";
     let executions: Vec<_> = passing(&listing)
         .into_iter()
@@ -251,7 +251,7 @@ fn atc19_missing_actual_listing_is_refused() {
 #[test]
 fn atc19_missing_execution_result_is_refused() {
     let inventory = inventory();
-    let listing = borrowed_listing();
+    let listing = canonical_listing();
     let target = "closed_run_admission::tests::atc19_exact_retry_returns_original_after_expiry_or_revocation";
     let executions: Vec<_> = passing(&listing)
         .into_iter()
@@ -269,7 +269,7 @@ fn atc19_missing_execution_result_is_refused() {
 fn atc19_failed_or_skipped_results_are_not_execution_evidence() {
     for status in [TestStatus::Failed, TestStatus::Skipped] {
         let inventory = inventory();
-        let listing = borrowed_listing();
+        let listing = canonical_listing();
         let target = "observed_run_recorder::tests::atc19_retrospective_reconstruction_is_refused_and_does_not_extend_state";
         let mut executions = passing(&listing);
         for execution in &mut executions {
@@ -289,7 +289,7 @@ fn atc19_failed_or_skipped_results_are_not_execution_evidence() {
 #[test]
 fn duplicate_listings_and_duplicate_execution_results_are_refused() {
     let inventory = inventory();
-    let mut listing = borrowed_listing();
+    let mut listing = canonical_listing();
     let target = "agentrun_boundary::tests::positive_roundtrips_and_matches";
     let executions = passing(&listing);
     listing.push(target);
@@ -301,7 +301,7 @@ fn duplicate_listings_and_duplicate_execution_results_are_refused() {
     assert_eq!(report.duplicate_listings, vec![target]);
 
     let inventory_again = self::inventory();
-    let listing = borrowed_listing();
+    let listing = canonical_listing();
     let mut executions = passing(&listing);
     executions.push(TestExecution {
         selector: target,
@@ -318,7 +318,7 @@ fn duplicate_listings_and_duplicate_execution_results_are_refused() {
 #[test]
 fn atc19_unlisted_execution_cannot_substitute_for_actual_listing() {
     let inventory = inventory();
-    let listing = borrowed_listing();
+    let listing = canonical_listing();
     let mut executions = passing(&listing);
     executions.push(TestExecution {
         selector: "other_module::tests::fabricated_pass",
@@ -338,7 +338,7 @@ fn atc19_unlisted_execution_cannot_substitute_for_actual_listing() {
 #[test]
 fn atc19_uninventoried_module_tests_make_the_inventory_stale() {
     let inventory = inventory();
-    let mut listing = borrowed_listing();
+    let mut listing = canonical_listing();
     let extra = "run_delegation_guard::tests::new_unclassified_test";
     listing.push(extra);
     let executions = passing(&listing);
@@ -371,7 +371,7 @@ fn atc19_empty_actual_lists_and_results_never_pass_silently() {
 #[test]
 fn malformed_or_invalid_actual_names_are_refused() {
     let inventory = inventory();
-    let mut listing = borrowed_listing();
+    let mut listing = canonical_listing();
     listing.push("bad-selector");
     let executions = passing(&listing);
     let report = execution_report(
@@ -391,7 +391,7 @@ fn wrong_inventory_and_execution_schema_versions_are_refused() {
     assert!(report.wrong_schema_version);
 
     let inventory = inventory();
-    let listing = borrowed_listing();
+    let listing = canonical_listing();
     let executions = passing(&listing);
     let report = execution_report(
         inventory
