@@ -779,3 +779,4 @@ fn v2_import_with_branch_imports_tags_by_default_and_skips_with_no_tags() {
 }
 
 mod colocated;
+mod round_trip;

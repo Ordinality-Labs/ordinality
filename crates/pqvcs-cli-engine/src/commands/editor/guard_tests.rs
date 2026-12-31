@@ -7,7 +7,10 @@ use pqvcs_cli_runtime::RunContext;
 use pqvcs_kernel::crypto::Profile;
 use pqvcs_kernel::hash::HashAlgorithm;
 
-use super::{resolve_interactive_editor_for_repo, TempEditorDir};
+use super::{
+    resolve_interactive_editor_for_repo, resolve_scripted_or_interactive_editor_for_repo,
+    TempEditorDir,
+};
 use crate::env::EnvGuard;
 use crate::keys::AgentCredentials;
 use crate::repo::Repo;
@@ -37,7 +40,19 @@ fn resolve_interactive_editor_enforces_non_interactive_even_with_explicit_editor
         hint,
     )
     .unwrap();
-    assert_eq!(spec.program, OsString::from("ed"));
+    assert_eq!(spec.command().program, OsString::from("ed"));
+
+    // --json refuses even on a TTY with $EDITOR set.
+    let err = resolve_interactive_editor_for_repo(
+        &repo,
+        &ctx.clone().with_json(true),
+        true,
+        "ord rebase -i/--interactive",
+        hint,
+    )
+    .unwrap_err();
+    assert_eq!(err.stable_kind(), "interactive_required");
+    assert_eq!(err.diagnostic().hint.as_deref(), Some(hint));
 
     // Explicit --non-interactive refuses even on a TTY with $EDITOR set.
     let err = resolve_interactive_editor_for_repo(
@@ -79,6 +94,40 @@ fn resolve_interactive_editor_enforces_non_interactive_even_with_explicit_editor
         &repo,
         &ctx,
         false,
+        "ord rebase -i/--interactive",
+        hint,
+    )
+    .unwrap_err();
+    assert_eq!(err.stable_kind(), "interactive_required");
+
+    // Scripted-or-interactive resolver allows --json only when an explicit editor
+    // is configured and non-interactive mode is not enforced.
+    let err = resolve_scripted_or_interactive_editor_for_repo(
+        &repo,
+        &ctx.clone().with_json(true),
+        true,
+        "ord rebase -i/--interactive",
+        hint,
+    )
+    .unwrap_err();
+    assert_eq!(err.stable_kind(), "interactive_required");
+
+    guard.set("EDITOR", "ed -s");
+    let spec = resolve_scripted_or_interactive_editor_for_repo(
+        &repo,
+        &ctx.clone().with_json(true),
+        false,
+        "ord rebase -i/--interactive",
+        hint,
+    )
+    .unwrap();
+    assert_eq!(spec.command().program, OsString::from("ed"));
+
+    // Non-interactive guards still block --json even when $EDITOR is set.
+    let err = resolve_scripted_or_interactive_editor_for_repo(
+        &repo,
+        &ctx.clone().with_json(true).with_non_interactive(true),
+        true,
         "ord rebase -i/--interactive",
         hint,
     )

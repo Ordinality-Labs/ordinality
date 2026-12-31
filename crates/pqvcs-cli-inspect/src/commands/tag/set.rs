@@ -3,7 +3,9 @@
 use std::fs;
 use std::io::{self, Read};
 
-use pqvcs_cli_engine::commands::editor::{prompt_message_with, resolve_editor_for_repo};
+use pqvcs_cli_engine::commands::editor::{
+    prompt_message_with, resolve_interactive_editor_for_repo,
+};
 use pqvcs_cli_git::git::binary::Git;
 use pqvcs_cli_git::git::colocate;
 use pqvcs_cli_git::git::mapping;
@@ -126,11 +128,17 @@ fn read_tag_message_from_args(
         }
         return Ok(Some(bytes));
     }
-    // Editor fallback: resolve editor under a short read lock, then release the
-    // lock before spawning the editor.
+    // Editor fallback: resolve and guard editor under a short read lock, then
+    // release the lock before spawning the editor.
     let editor_cmd = {
         let repo = ctx.open_repo(LockMode::Read)?;
-        resolve_editor_for_repo(&repo)?
+        resolve_interactive_editor_for_repo(
+            &repo,
+            ctx,
+            ctx.stdin_is_interactive(),
+            "ord tag set",
+            "pass '-m <MESSAGE>' or '-F <PATH>' to provide the tag message without launching an editor",
+        )?
     };
     let template = format!(
         "\n# Write a message for tag '{}'.\n# Lines starting with '#' will be ignored.\n",

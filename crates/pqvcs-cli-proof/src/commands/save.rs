@@ -161,7 +161,7 @@ fn save_with_terminal_and_input(
     }
     let (hunk_selection, patch_pre_scan, patch_pre_tree, patch_verified_key_store) = if args.patch {
         let (sel, pre_scan, pre_tree, verified) =
-            patch::prompt_save_hunk_selection(args, ctx, key_store, input)?;
+            patch::prompt_save_hunk_selection(args, ctx, key_store, is_terminal, input)?;
         (Some(sel), Some(pre_scan), Some(pre_tree), Some(verified))
     } else {
         (None, None, None, None)
@@ -288,7 +288,7 @@ fn save_with_terminal_and_input(
                     parent: parent_change.as_ref().map(ParentDisplay::from_change),
                     verbose_diff: verbose_diff.as_deref(),
                 });
-                let editor_spec = editor::resolve_editor_for_repo(&repo)?;
+                let editor_spec = patch::resolve_save_editor(&repo, ctx, is_terminal)?;
                 let colocated = crate::git::colocate::is_colocated(&repo);
                 let pre_save_changes = pre_save_changes_for_trees(
                     &repo,

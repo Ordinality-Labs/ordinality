@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{self, Read};
+use std::io;
 use std::path::PathBuf;
 
 use pqvcs_kernel::crypto::keys::{default_composite_algorithm, KeyId, Profile, SigAlgorithm};
@@ -162,15 +162,10 @@ pub fn io_err(path: PathBuf, source: io::Error) -> CliError {
 /// its Entry_ID is `named`, the Delegation the Operation says it ran under.
 pub fn read_delegation_record(repo: &Repo, run: &[u8], named: &[u8]) -> Option<DelegationRecord> {
     let run: [u8; 16] = run.try_into().ok()?;
-    let mut bytes = Vec::new();
-    File::open(delegation_path(repo, &run))
-        .ok()?
-        .take(MAX_DELEGATION_FILE_LEN.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if u64::try_from(bytes.len()).ok()? > MAX_DELEGATION_FILE_LEN {
-        return None;
-    }
+    let file = File::open(delegation_path(repo, &run)).ok()?;
+    let bytes =
+        pqvcs_kernel::regular_file::read_bounded_from_file(file, None, MAX_DELEGATION_FILE_LEN)
+            .ok()??;
     let signed = StoredRecord::decode(&bytes)
         .ok()?
         .to_signed::<DelegationRecord>()

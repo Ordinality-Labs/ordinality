@@ -29,7 +29,7 @@ use crate::error::CliError;
 use crate::git::refs::valid_ref_name;
 use crate::head::{self, LocalHead};
 use crate::helpers::load_view;
-use crate::json::{self, Json};
+use crate::json;
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::revset;
@@ -522,49 +522,6 @@ fn set_branch(
     let name_bytes = name.as_bytes();
     let created = previous.is_none();
     let tracked_display = resolved_track.as_ref().map(|(_, up)| up.display.as_str());
-    let output = if ctx.is_json() {
-        let mut fields = vec![
-            ("name", Json::text(escape(name_bytes))),
-            ("revision", Json::text(format_object_id(&target))),
-            ("change_id", Json::text(target_change.id.render())),
-            ("created", Json::Bool(created)),
-            (
-                "previous_revision",
-                previous
-                    .as_ref()
-                    .map_or(Json::Null, |id| Json::text(format_object_id(id))),
-            ),
-            ("op_id", Json::text(format_object_id(&op))),
-        ];
-        if let Some(up) = tracked_display {
-            fields.push(("upstream", Json::text(up)));
-        }
-        json::success(json_cmd, Json::Object(fields))
-    } else {
-        let style = ctx.presentation().style();
-        let verb = if created { "created" } else { "moved" };
-        let change_id = target_change.id.render();
-        let rev_hex = hex::encode(target.digest());
-        let suffix = match tracked_display {
-            Some(up) => format!(", tracking {up}"),
-            None => String::new(),
-        };
-        format!(
-            "{} branch {} -> {} {}{suffix}\n",
-            style.ok(verb),
-            style.branch_badge(&escape(name_bytes)),
-            style.format_unique_prefix(
-                prefix(&change_id, CHANGE_PREFIX),
-                MIN_UNIQUE_PREFIX,
-                Style::change_id_unique,
-            ),
-            style.format_unique_prefix(
-                prefix(&rev_hex, HEX_PREFIX),
-                MIN_UNIQUE_PREFIX,
-                Style::revision_id_unique,
-            ),
-        )
-    };
 
     super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
         .and_then(|()| {
@@ -572,8 +529,44 @@ fn set_branch(
                 set_and_record_branch_upstream(&repo, &op, git, name, resolved)?;
             }
             if ctx.is_json() {
-                write_stdout(ctx, &output)
+                let prev_str = previous.as_ref().map(format_object_id);
+                json::print_success_stream(ctx, json_cmd, |w| {
+                    w.object(|o| {
+                        o.field_str("name", &escape(name_bytes));
+                        o.field_str("revision", &format_object_id(&target));
+                        o.field_str("change_id", &target_change.id.render());
+                        o.field_bool("created", created);
+                        o.field_opt_str("previous_revision", prev_str.as_deref());
+                        o.field_str("op_id", &format_object_id(&op));
+                        if let Some(up) = tracked_display {
+                            o.field_str("upstream", up);
+                        }
+                    });
+                })
             } else {
+                let style = ctx.presentation().style();
+                let verb = if created { "created" } else { "moved" };
+                let change_id = target_change.id.render();
+                let rev_hex = hex::encode(target.digest());
+                let suffix = match tracked_display {
+                    Some(up) => format!(", tracking {up}"),
+                    None => String::new(),
+                };
+                let output = format!(
+                    "{} branch {} -> {} {}{suffix}\n",
+                    style.ok(verb),
+                    style.branch_badge(&escape(name_bytes)),
+                    style.format_unique_prefix(
+                        prefix(&change_id, CHANGE_PREFIX),
+                        MIN_UNIQUE_PREFIX,
+                        Style::change_id_unique,
+                    ),
+                    style.format_unique_prefix(
+                        prefix(&rev_hex, HEX_PREFIX),
+                        MIN_UNIQUE_PREFIX,
+                        Style::revision_id_unique,
+                    ),
+                );
                 ctx.print_human(&output)
             }
         })
@@ -642,41 +635,36 @@ fn delete(args: &BranchDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
             Some(LocalHead::Attached(current)) if current.as_slice() == name_bytes
         );
 
-    let output = if ctx.is_json() {
-        json::success(
-            "branch delete",
-            Json::Object(vec![
-                ("name", Json::text(escape(name_bytes))),
-                ("previous_revision", Json::text(format_object_id(&previous))),
-                ("detached_head", Json::Bool(detached_head)),
-                ("op_id", Json::text(format_object_id(&op))),
-            ]),
-        )
-    } else if detached_head {
-        let style = ctx.presentation().style();
-        format!(
-            "{} branch {} ({})\n",
-            style.ok("deleted"),
-            style.branch_badge(&escape(name_bytes)),
-            style.warning("HEAD is now detached"),
-        )
-    } else {
-        let style = ctx.presentation().style();
-        format!(
-            "{} branch {}\n",
-            style.ok("deleted"),
-            style.branch_badge(&escape(name_bytes)),
-        )
-    };
-
     let post = (|| -> Result<(), CliError> {
         if detached_head {
             head::write_transition(&repo, &op, before_head, &LocalHead::Detached)?;
         }
         super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
         if ctx.is_json() {
-            write_stdout(ctx, &output)
+            json::print_success_stream(ctx, "branch delete", |w| {
+                w.object(|o| {
+                    o.field_str("name", &escape(name_bytes));
+                    o.field_str("previous_revision", &format_object_id(&previous));
+                    o.field_bool("detached_head", detached_head);
+                    o.field_str("op_id", &format_object_id(&op));
+                });
+            })
+        } else if detached_head {
+            let style = ctx.presentation().style();
+            let output = format!(
+                "{} branch {} ({})\n",
+                style.ok("deleted"),
+                style.branch_badge(&escape(name_bytes)),
+                style.warning("HEAD is now detached"),
+            );
+            ctx.print_human(&output)
         } else {
+            let style = ctx.presentation().style();
+            let output = format!(
+                "{} branch {}\n",
+                style.ok("deleted"),
+                style.branch_badge(&escape(name_bytes)),
+            );
             ctx.print_human(&output)
         }
     })();

@@ -6,7 +6,7 @@
  * extracts every packaged route and its expected Content-Type and SHA-256
  * digest, and compares live responses from the target origin:
  *   - All non-404 packaged routes (status 200, Content-Type, SHA-256)
- *   - /sitemap.xml exact 6-URL coverage and digest
+ *   - /sitemap.xml exact 8-URL coverage and digest
  *   - 308 redirect probes (/Home.html, /workbench, /HowItWorks.html, /TryIt.html)
  *   - Styled HTML 404 probe on an unknown route matching packaged /404.html
  *
@@ -17,8 +17,9 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { gunzipSync } from 'node:zlib';
+import { resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { routeToPublicPath } from './assets_shim.mjs';
 
 const DEFAULT_ORIGIN = 'https://ordinality.dev';
 const DEFAULT_RETRIES = 1;
@@ -31,6 +32,8 @@ const EXPECTED_SITEMAP_PATHS = [
   '/',
   '/how-it-works/',
   '/try/',
+  '/pricing/',
+  '/portal/',
   '/docs/',
   '/status/',
   '/workbench/',
@@ -99,9 +102,10 @@ function normalizeContentType(headerValue) {
     .join('; ');
 }
 
-function loadPackagedAssets(skipBuild) {
+async function loadPackagedAssets(skipBuild) {
   const buildScriptPath = fileURLToPath(new URL('./build.mjs', import.meta.url));
   const workerPath = fileURLToPath(new URL('./dist/worker.mjs', import.meta.url));
+  const publicDir = fileURLToPath(new URL('./dist/public', import.meta.url));
 
   if (!skipBuild) {
     execFileSync(process.execPath, [buildScriptPath], { stdio: 'pipe' });
@@ -109,91 +113,29 @@ function loadPackagedAssets(skipBuild) {
   if (!existsSync(workerPath)) {
     throw new Error(`Missing built worker at ${workerPath}; run node site/build.mjs first.`);
   }
-
-  const source = readFileSync(workerPath, 'utf8');
-  const marker = '\nconst data=';
-  const startIdx = source.indexOf(marker);
-  if (startIdx === -1) {
-    throw new Error('Could not locate packaged asset map (`const data=`) in site/dist/worker.mjs');
-  }
-  const jsonStart = startIdx + marker.length;
-  const endMarker = ';\nexport ';
-  const endIdx = source.indexOf(endMarker, jsonStart);
-  if (endIdx === -1) {
-    throw new Error('Could not locate end of packaged asset map in site/dist/worker.mjs');
+  if (!existsSync(publicDir)) {
+    throw new Error(`Missing static assets directory at ${publicDir}; run node site/build.mjs first.`);
   }
 
-  const rawData = JSON.parse(source.slice(jsonStart, endIdx));
+  const { routes } = await import(pathToFileURL(workerPath).href);
+  if (!routes || typeof routes !== 'object') {
+    throw new Error('Built site/dist/worker.mjs must export a routes manifest.');
+  }
+
   const assets = new Map();
-  if (rawData && typeof rawData === 'object' && 'archive' in rawData && rawData.text) {
-    const archiveBuf = rawData.archive
-      ? gunzipSync(Buffer.from(rawData.archive, 'base64'))
-      : Buffer.alloc(0);
-    for (const [route, entry] of Object.entries(rawData.text)) {
-      const [mime, offset, byteLength] = entry;
-      const body = archiveBuf.subarray(offset, offset + byteLength);
-      assets.set(route, {
-        route,
-        mime,
-        bytes: body.byteLength,
-        sha256: sha256Hex(body),
-        body,
-      });
+  for (const [route, mime] of Object.entries(routes)) {
+    const filePath = resolve(publicDir, routeToPublicPath(route));
+    if (!existsSync(filePath)) {
+      throw new Error(`Missing static asset file ${filePath} for route ${route}`);
     }
-    const decodedBlobs = new Map();
-    const binaryBlobs = rawData.blobs ?? {};
-    for (const [route, entry] of Object.entries(rawData.binary ?? {})) {
-      const [mime, hash] = entry;
-      let body = decodedBlobs.get(hash);
-      if (!body) {
-        const rawB64 = binaryBlobs[hash];
-        if (typeof rawB64 !== 'string') {
-          throw new Error(`Missing binary blob ${hash} referenced by route ${route}`);
-        }
-        body = Buffer.from(rawB64, 'base64');
-        decodedBlobs.set(hash, body);
-      }
-      assets.set(route, {
-        route,
-        mime,
-        bytes: body.byteLength,
-        sha256: sha256Hex(body),
-        body,
-      });
-    }
-  } else if (rawData && typeof rawData === 'object' && rawData.blobs && rawData.routes) {
-    const decodedBlobs = new Map();
-    for (const [route, entry] of Object.entries(rawData.routes)) {
-      const [mime, hash] = entry;
-      let body = decodedBlobs.get(hash);
-      if (!body) {
-        const blobEntry = rawData.blobs[hash];
-        if (!blobEntry) {
-          throw new Error(`Missing blob ${hash} referenced by route ${route}`);
-        }
-        body = gunzipSync(Buffer.from(blobEntry[0], 'base64'));
-        decodedBlobs.set(hash, body);
-      }
-      assets.set(route, {
-        route,
-        mime,
-        bytes: body.byteLength,
-        sha256: sha256Hex(body),
-        body,
-      });
-    }
-  } else {
-    for (const [route, entry] of Object.entries(rawData)) {
-      const [mime, b64] = entry;
-      const body = gunzipSync(Buffer.from(b64, 'base64'));
-      assets.set(route, {
-        route,
-        mime,
-        bytes: body.byteLength,
-        sha256: sha256Hex(body),
-        body,
-      });
-    }
+    const body = readFileSync(filePath);
+    assets.set(route, {
+      route,
+      mime,
+      bytes: body.byteLength,
+      sha256: sha256Hex(body),
+      body,
+    });
   }
   return assets;
 }
@@ -307,7 +249,7 @@ async function runSingleCheck(origin, assets, timeoutMs, concurrency) {
     }
   }
 
-  // Sitemap 6-URL check on the fetched /sitemap.xml payload.
+  // Sitemap 8-URL check on the fetched /sitemap.xml payload.
   const sitemapResult = routeResults.find(r => r.route === '/sitemap.xml');
   const expectedLocs = EXPECTED_SITEMAP_PATHS.map(p => `${DEFAULT_ORIGIN}${p}`);
   let sitemapOk = false;
@@ -451,7 +393,7 @@ function sleep(ms) {
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
-  const assets = loadPackagedAssets(opts.skipBuild);
+  const assets = await loadPackagedAssets(opts.skipBuild);
 
   let report = null;
   let attemptsUsed = 0;

@@ -344,9 +344,11 @@ class TestPrototypeCliAuditRegressions(unittest.TestCase):
         self.assertNotIn("git sparse", CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS)
 
         app_js = (PROTOTYPE_DIR / "app.js").read_text(encoding="utf-8")
-        self.assertIn("--take ' + choice + ' --hunk ' + hunk.index", app_js)
-        self.assertNotIn("# hunk ", app_js)
-        self.assertNotIn("# combined hunk ", app_js)
+        conflict_resolver_js = (PROTOTYPE_DIR / "view-conflict-resolver.js").read_text(encoding="utf-8")
+        self.assertIn("--take ' + choice + ' --hunk ' + hunk.index", conflict_resolver_js)
+        for source_text in (app_js, conflict_resolver_js):
+            self.assertNotIn("# hunk ", source_text)
+            self.assertNotIn("# combined hunk ", source_text)
 
         controls_js = (PROTOTYPE_DIR / "workbench-controls.js").read_text(encoding="utf-8")
         self.assertIn("ord git sparse init --no-cone", controls_js)

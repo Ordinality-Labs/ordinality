@@ -211,6 +211,9 @@ class MiniElement {
   }
 
   matches(selector) {
+    if (selector.includes(',')) {
+      return selector.split(',').some(s => this.matches(s));
+    }
     const parts = selector.trim().split(/\s+/);
     if (parts.length === 1) return this.matchesSimple(parts[0]);
     if (parts.length === 3 && parts[1] === '>') {
@@ -294,7 +297,7 @@ function parseHtml(html) {
   return root;
 }
 
-function loadPageIntoVm(html, siteJs) {
+function loadPageIntoVm(html, siteJs, overrides = {}) {
   const root = parseHtml(html);
   const document = {
     getElementById: id => root.querySelector(`#${id}`),
@@ -308,23 +311,26 @@ function loadPageIntoVm(html, siteJs) {
     navigator: { userAgent: 'Linux', clipboard: { writeText: async () => {} } },
     CustomEvent: MiniEvent,
     setTimeout: () => 0,
-    clearTimeout: () => {}
+    clearTimeout: () => {},
+    ...overrides
   };
   vm.runInNewContext(siteJs, context, { filename: 'site/site.js' });
   return document;
 }
 
-async function fetchText(worker, origin, path) {
-  const res = await worker.fetch(new Request(`${origin}${path}`, { method: 'GET' }));
+async function fetchText(worker, origin, path, env) {
+  const res = await worker.fetch(new Request(`${origin}${path}`, { method: 'GET' }), env);
   assert.equal(res.status, 200, `GET ${path}: expected 200`);
   return res.text();
 }
 
-export async function runSandboxSmoke(worker, origin) {
-  const [workflowHtml, tryHtml, siteJs] = await Promise.all([
-    fetchText(worker, origin, '/how-it-works/'),
-    fetchText(worker, origin, '/try/'),
-    fetchText(worker, origin, '/assets/site.js')
+export async function runSandboxSmoke(worker, origin, env) {
+  const [workflowHtml, tryHtml, docsHtml, statusHtml, siteJs] = await Promise.all([
+    fetchText(worker, origin, '/how-it-works/', env),
+    fetchText(worker, origin, '/try/', env),
+    fetchText(worker, origin, '/docs/', env),
+    fetchText(worker, origin, '/status/', env),
+    fetchText(worker, origin, '/assets/site.js', env)
   ]);
 
   assert.match(workflowHtml, /<noscript>[\s\S]*Workflow summary:/i, '/how-it-works/ must preserve <noscript> fallback');
@@ -338,12 +344,19 @@ export async function runSandboxSmoke(worker, origin) {
     const step4Badge = doc.getElementById('wf-step4-badge');
     const applyUndoBtn = doc.getElementById('wf-apply-undo');
     const verifyProofBtn = doc.getElementById('wf-verify-proof');
+    const proofCardVerifyBtn = doc.getElementById('wf-proof-verify');
+    const barsGroup = doc.getElementById('wf-chart-bars');
+    const lineGroup = doc.getElementById('wf-chart-line');
+    const salesSvg = doc.getElementById('wf-sales-svg');
+    const exportBtn = doc.getElementById('wf-export-btn');
     const proofTab = doc.getElementById('wf-tab-op');
     const lensPanel = doc.getElementById('wf-lens-panel');
     const cliOutput = doc.getElementById('wf-cli-output');
     const proofCard = doc.getElementById('wf-proof-card');
     const proofIntact = doc.getElementById('wf-proof-intact');
     const proofVerdict = doc.getElementById('wf-proof-verdict');
+    const proofTamperBtn = doc.getElementById('wf-proof-tamper');
+    const proofScopeBtn = doc.getElementById('wf-proof-scope');
 
     assert.equal(historyBtns.length, 4, 'workflow sandbox should have 4 history steps');
     assert.equal(step4Title.textContent, '4. Undo run 8f2a (dry-run)');
@@ -351,20 +364,35 @@ export async function runSandboxSmoke(worker, origin) {
     assert.ok(step4Badge.classList.contains('is-selected'));
     assert.ok(!step4Badge.classList.contains('is-applied'));
 
-    // Proof starts pending, not pre-verified
+    // Initial Step 4 dry-run renders line chart with Export CSV visible
+    assert.equal(lineGroup.hidden, false, 'Initial dry-run must show line chart');
+    assert.equal(barsGroup.hidden, true, 'Initial dry-run must hide bar chart');
+    assert.match(salesSvg.getAttribute('aria-label'), /line chart$/);
+    assert.equal(exportBtn.hidden, false, 'Initial dry-run must keep Export CSV visible');
+
+    // Proof starts pending, not pre-verified; both verify buttons enabled
+    assert.ok(proofCardVerifyBtn, '#wf-proof-card must include inline Verify change.ocp button');
     assert.equal(verifyProofBtn.disabled, false, 'Verify change.ocp must start enabled');
+    assert.equal(proofCardVerifyBtn.disabled, false, 'Card Verify change.ocp must start enabled');
+    assert.equal(verifyProofBtn.textContent, 'Verify change.ocp');
+    assert.equal(proofCardVerifyBtn.textContent, 'Verify change.ocp');
     assert.match(proofIntact.textContent, /Pending offline check/);
     assert.match(proofVerdict.textContent, /Pending offline verification/);
     assert.ok(proofCard.classList.contains('is-pending'));
     assert.match(cliOutput.textContent, /Proof change\.ocp: Pending offline check/);
+    assert.ok(cliOutput.querySelector('.cli-pending'), 'Initial Action Log proof status must use .cli-pending');
 
-    // Apply selective undo -> updates Step 4 title & badge
+    // Apply selective undo -> updates Step 4 title, badge, and switches SVG to bar chart
     applyUndoBtn.click();
     assert.equal(step4Title.textContent, '4. Undo run 8f2a (applied)');
     assert.equal(step4Badge.textContent, 'Applied');
     assert.ok(step4Badge.classList.contains('is-selected'));
     assert.ok(!step4Badge.classList.contains('is-applied'));
     assert.equal(applyUndoBtn.textContent, 'Reset Undo Preview');
+    assert.equal(barsGroup.hidden, false, 'Apply Selective Undo must reveal bar chart');
+    assert.equal(lineGroup.hidden, true, 'Apply Selective Undo must hide line chart');
+    assert.match(salesSvg.getAttribute('aria-label'), /bar chart$/);
+    assert.equal(exportBtn.hidden, false, 'Apply Selective Undo must keep Export CSV visible');
 
     // Selecting Steps 1, 2, 3 while undo is applied keeps single is-selected highlight
     for (const idx of [0, 1, 2]) {
@@ -379,12 +407,16 @@ export async function runSandboxSmoke(worker, origin) {
       assert.ok(step4Badge.classList.contains('is-applied'), `Step ${idx + 1}: #wf-step4-badge should show muted is-applied`);
     }
 
-    // Resetting undo returns Step 4 to dry-run
+    // Resetting undo returns Step 4 to dry-run and restores line chart
     applyUndoBtn.click();
     assert.equal(step4Title.textContent, '4. Undo run 8f2a (dry-run)');
     assert.equal(step4Badge.textContent, 'Selected');
     assert.ok(step4Badge.classList.contains('is-selected'));
     assert.ok(!step4Badge.classList.contains('is-applied'));
+    assert.equal(lineGroup.hidden, false, 'Reset Undo Preview must restore line chart');
+    assert.equal(barsGroup.hidden, true, 'Reset Undo Preview must hide bar chart');
+    assert.match(salesSvg.getAttribute('aria-label'), /line chart$/);
+    assert.equal(exportBtn.hidden, false, 'Reset Undo Preview must keep Export CSV visible');
 
     // Verify change.ocp transitions pending -> verified with a single renderWorkflow() call
     let renderCount = 0;
@@ -403,14 +435,54 @@ export async function runSandboxSmoke(worker, origin) {
     assert.equal(lensPanel.hidden, false, 'Offline Proofs lens panel should be visible');
     assert.match(lensPanel.textContent, /accepted: true/);
     assert.match(lensPanel.textContent, /code: "OK"/);
+    assert.match(cliOutput.textContent, /Proof change\.ocp: Verified/);
+    assert.ok(cliOutput.querySelector('.cli-ok'), 'Verified Action Log proof status must use .cli-ok');
     assert.equal(proofIntact.textContent, '✓ Intact (SHA-384 PASS)');
     assert.match(proofVerdict.textContent, /Verified/);
     assert.ok(!proofCard.classList.contains('is-pending'));
     assert.equal(verifyProofBtn.disabled, true, 'Verify change.ocp must be disabled after verification');
+    assert.equal(proofCardVerifyBtn.disabled, true, 'Card Verify change.ocp must be disabled after verification');
+    assert.equal(verifyProofBtn.textContent, 'change.ocp Verified ✓');
+    assert.equal(proofCardVerifyBtn.textContent, 'change.ocp Verified ✓');
 
-    // Repeated clicks must not re-render or increment any counter
+    // Repeated clicks on either verify button must not re-render
     verifyProofBtn.click();
-    assert.equal(renderCount, 1, 'Disabled Verify change.ocp must not re-render on repeated clicks');
+    proofCardVerifyBtn.click();
+    assert.equal(renderCount, 1, 'Disabled Verify change.ocp buttons must not re-render on repeated clicks');
+
+    // Tamper digest updates Action Log, Offline Proofs, and proof card to Rejected (DIGEST_MISMATCH)
+    proofTamperBtn.click();
+    assert.match(cliOutput.textContent, /Proof change\.ocp: Rejected \(DIGEST_MISMATCH\)/);
+    assert.ok(cliOutput.querySelector('.cli-error'), 'Tamper Action Log proof status must use .cli-error');
+    assert.match(lensPanel.textContent, /code: "DIGEST_MISMATCH"/);
+    assert.match(proofVerdict.textContent, /DIGEST_MISMATCH/);
+    assert.equal(verifyProofBtn.disabled, false, 'Verify button must re-enable in tamper mode');
+    assert.equal(proofCardVerifyBtn.disabled, false, 'Card verify button must re-enable in tamper mode');
+    assert.equal(verifyProofBtn.textContent, 'Verify change.ocp');
+    assert.equal(proofCardVerifyBtn.textContent, 'Verify change.ocp');
+
+    // Scope mismatch updates Action Log, Offline Proofs, and proof card to Rejected (SCOPE_VIOLATION)
+    proofScopeBtn.click();
+    assert.match(cliOutput.textContent, /Proof change\.ocp: Rejected \(SCOPE_VIOLATION\)/);
+    assert.ok(cliOutput.querySelector('.cli-error'), 'Scope Action Log proof status must use .cli-error');
+    assert.match(lensPanel.textContent, /code: "SCOPE_VIOLATION"/);
+    assert.match(proofVerdict.textContent, /SCOPE_VIOLATION/);
+    assert.equal(verifyProofBtn.disabled, false);
+    assert.equal(proofCardVerifyBtn.disabled, false);
+
+    // Clicking the inline #wf-proof-verify button re-verifies in a single renderWorkflow() pass
+    const beforeCardVerifyCount = renderCount;
+    proofCardVerifyBtn.click();
+    assert.equal(renderCount, beforeCardVerifyCount + 1, 'Card Verify change.ocp must trigger renderWorkflow() exactly once');
+    assert.match(cliOutput.textContent, /Proof change\.ocp: Verified/);
+    assert.ok(cliOutput.querySelector('.cli-ok'));
+    assert.match(lensPanel.textContent, /code: "OK"/);
+    assert.equal(proofIntact.textContent, '✓ Intact (SHA-384 PASS)');
+    assert.match(proofVerdict.textContent, /Verified/);
+    assert.equal(verifyProofBtn.disabled, true);
+    assert.equal(proofCardVerifyBtn.disabled, true);
+    assert.equal(verifyProofBtn.textContent, 'change.ocp Verified ✓');
+    assert.equal(proofCardVerifyBtn.textContent, 'change.ocp Verified ✓');
   }
 
   // 2. /try/#commands CLI sandbox state machine & flag consistency
@@ -419,22 +491,37 @@ export async function runSandboxSmoke(worker, origin) {
     const familyBtns = doc.querySelectorAll('.families button');
     const cmdBtns = doc.querySelectorAll('.commands button');
     const byCmd = name => cmdBtns.find(b => b.dataset.cmd === name);
+    const example = doc.querySelector('.example');
     const outputContainer = doc.getElementById('try-sandbox-output');
     const statusPill = doc.getElementById('cmd-status-pill');
     const diffOutput = doc.getElementById('cmd-diff-output');
     const jsonPill = doc.getElementById('cmd-json-pill');
     const jsonOutput = doc.getElementById('cmd-json-output');
+    const runStatus = doc.getElementById('cmd-run-status');
     const runCmdBtn = doc.getElementById('run-cmd-btn');
+    const exampleCopyBtn = doc.querySelector('.copy[data-copy-target="example"]');
+    const diffCopyBtn = doc.querySelector('.copy[data-copy-target="cmd-diff-output"]');
+    const jsonCopyBtn = doc.querySelector('.copy[data-copy-target="cmd-json-output"]');
 
-    // Initial load: init is selected in unrun ready state
+    // .example must not wrap outputs in an outer live region; run feedback uses dedicated role="status"
+    assert.equal(example.getAttribute('aria-live'), null, '.example must not set aria-live');
+    assert.equal(example.getAttribute('aria-atomic'), null, '.example must not set aria-atomic');
+    assert.ok(runStatus, 'Missing dedicated #cmd-run-status element');
+    assert.equal(runStatus.getAttribute('role'), 'status', '#cmd-run-status must have role="status"');
+
+    // Initial load: init is selected in unrun ready state; output Copy buttons disabled, example Copy enabled
     assert.equal(statusPill.textContent, 'ready · not run');
     assert.equal(jsonPill.textContent, 'ready');
     assert.ok(!jsonPill.classList.contains('is-ok'));
     assert.ok(outputContainer.classList.contains('is-ready'));
     assert.match(diffOutput.textContent, /Ready to run: \$ ord init/);
     assert.ok(!jsonOutput.textContent.includes('"schema"') && !jsonOutput.textContent.includes('schema_version'), 'Unrun command must not pre-render JSON fixture');
+    assert.equal(exampleCopyBtn.disabled, false, 'Example command Copy button must stay enabled before run');
+    assert.equal(diffCopyBtn.disabled, true, 'Diff output Copy button must be disabled before run');
+    assert.equal(jsonCopyBtn.disabled, true, 'JSON output Copy button must be disabled before run');
+    assert.equal(runStatus.textContent, '', 'Unrun command must not show run confirmation');
 
-    // Run init -> reveals init output
+    // Run init -> reveals init output and enables output Copy buttons
     runCmdBtn.click();
     assert.equal(statusPill.textContent, 'clean · Git-colocated');
     assert.equal(jsonPill.textContent, 'ok: true');
@@ -442,18 +529,32 @@ export async function runSandboxSmoke(worker, origin) {
     assert.ok(!outputContainer.classList.contains('is-ready'));
     assert.match(diffOutput.textContent, /Initialized Git-colocated repository/);
     assert.match(jsonOutput.textContent, /"command": "init"/);
+    assert.equal(diffCopyBtn.disabled, false, 'Diff output Copy button must be enabled after run');
+    assert.equal(jsonCopyBtn.disabled, false, 'JSON output Copy button must be enabled after run');
+    assert.match(runStatus.textContent, /ord init.*run #1/, 'First run must announce run #1');
 
-    // Switch to Agents family -> agent and undo must be unrun without run #1 leak
+    // Repeat run -> increments per-command run count to run #2
+    runCmdBtn.click();
+    assert.match(runStatus.textContent, /ord init.*run #2/, 'Repeat run must announce run #2');
+
+    // Switch to Agents family -> agent and undo must be unrun without run count leak and with output Copy disabled
     familyBtns[1].click();
     assert.equal(statusPill.textContent, 'ready · not run');
     assert.equal(jsonPill.textContent, 'ready');
     assert.ok(!jsonPill.textContent.includes('run #1'), 'run #1 must not leak to agent');
+    assert.equal(runStatus.textContent, '', 'Run confirmation must not leak to unrun agent');
+    assert.equal(diffCopyBtn.disabled, true, 'Diff output Copy button must disable on unrun agent');
+    assert.equal(jsonCopyBtn.disabled, true, 'JSON output Copy button must disable on unrun agent');
+    assert.equal(exampleCopyBtn.disabled, false, 'Example Copy button must remain enabled on unrun agent');
     assert.match(diffOutput.textContent, /Ready to run: \$ ord agent/);
 
     byCmd('undo').click();
     assert.equal(statusPill.textContent, 'ready · not run');
     assert.equal(jsonPill.textContent, 'ready');
     assert.ok(!jsonPill.textContent.includes('run #1'), 'run #1 must not leak to undo');
+    assert.equal(runStatus.textContent, '', 'Run confirmation must not leak to unrun undo');
+    assert.equal(diffCopyBtn.disabled, true, 'Diff output Copy button must disable on unrun undo');
+    assert.equal(jsonCopyBtn.disabled, true, 'JSON output Copy button must disable on unrun undo');
     assert.match(diffOutput.textContent, /Ready to run: \$ ord undo/);
 
     // Run undo -> reveals undo output while agent remains unrun
@@ -461,14 +562,53 @@ export async function runSandboxSmoke(worker, origin) {
     assert.equal(statusPill.textContent, 'dry-run · 1 revert');
     assert.match(diffOutput.textContent, /Selective undo plan for run 8f2a/);
     assert.match(jsonOutput.textContent, /"command": "undo"/);
+    assert.equal(diffCopyBtn.disabled, false, 'Diff output Copy button must enable after running undo');
+    assert.equal(jsonCopyBtn.disabled, false, 'JSON output Copy button must enable after running undo');
+    assert.match(runStatus.textContent, /ord undo.*run #1/, 'undo must track its own run #1');
 
     byCmd('agent').click();
     assert.equal(statusPill.textContent, 'ready · not run', 'Unrun agent must remain in ready state after running undo');
+    assert.equal(runStatus.textContent, '', 'Unrun agent must keep empty run confirmation');
+    assert.equal(diffCopyBtn.disabled, true);
+    assert.equal(jsonCopyBtn.disabled, true);
 
-    // Switch back to History -> init preserves its executed output
+    // Switch back to History -> init preserves its executed output, enabled copy buttons, and run #2
     familyBtns[0].click();
     assert.equal(statusPill.textContent, 'clean · Git-colocated', 'Previously executed init must preserve output');
     assert.match(jsonOutput.textContent, /"command": "init"/);
+    assert.equal(diffCopyBtn.disabled, false);
+    assert.equal(jsonCopyBtn.disabled, false);
+    assert.match(runStatus.textContent, /ord init.*run #2/, 'Previously executed init must preserve run #2');
+
+    // Setup platform picker hides on #tab-source and restores on OS-specific tabs; #quickstart/#verify stay visible
+    const tabPrebuilt = doc.getElementById('tab-prebuilt');
+    const tabContainer = doc.getElementById('tab-container');
+    const tabSource = doc.getElementById('tab-source');
+    const buildPicker = doc.querySelector('#build .system-picker');
+    const quickstartPicker = doc.querySelector('#quickstart .system-picker');
+    const verifyPicker = doc.querySelector('#verify .system-picker');
+    assert.equal(buildPicker.hidden, false, '#build .system-picker must be visible on #tab-prebuilt');
+    tabSource.click();
+    assert.equal(buildPicker.hidden, true, '#build .system-picker must be hidden on #tab-source');
+    assert.equal(quickstartPicker.hidden, false, '#quickstart .system-picker must stay visible');
+    assert.equal(verifyPicker.hidden, false, '#verify .system-picker must stay visible');
+    tabContainer.click();
+    assert.equal(buildPicker.hidden, false, '#build .system-picker must restore on #tab-container');
+    tabSource.click();
+    assert.equal(buildPicker.hidden, true, '#build .system-picker must hide again on #tab-source');
+    tabPrebuilt.click();
+    assert.equal(buildPicker.hidden, false, '#build .system-picker must restore on #tab-prebuilt');
+
+    // Agent family -> top-level `ord agent` does not support --json
+    familyBtns[1].click();
+    const agentBtn = byCmd('agent');
+    assert.ok(agentBtn, 'Missing command button for agent');
+    agentBtn.click();
+    runCmdBtn.click();
+    assert.equal(statusPill.textContent, 'run 8f2a · scoped');
+    assert.equal(jsonPill.textContent, 'no --json', 'agent must display no --json pill');
+    assert.ok(!jsonPill.classList.contains('is-ok'), 'agent pill must not have is-ok');
+    assert.match(jsonOutput.textContent, /Plain-text output only/, 'agent must display plain-text notice');
 
     // Proofs family -> proof-warrant and proof-protect use --output, never --out
     familyBtns[2].click();
@@ -483,5 +623,154 @@ export async function runSandboxSmoke(worker, origin) {
       assert.ok(jsonPill.classList.contains('is-ok'), `${cmdName} pill must have is-ok`);
     }
     assert.match(byCmd('proof-warrant').dataset.note, /--output/, 'proof-warrant note must reference --output');
+  }
+
+  // 3. /try/ clipboard fallback error class & 4-second reset handling
+  {
+    let shouldFail = true;
+    let scheduledReset = null;
+    let scheduledDelay = null;
+    const doc = loadPageIntoVm(tryHtml, siteJs, {
+      navigator: {
+        userAgent: 'Linux',
+        clipboard: {
+          writeText: async () => {
+            if (shouldFail) throw new Error('Clipboard blocked');
+          }
+        }
+      },
+      setTimeout: (fn, delay) => {
+        scheduledReset = fn;
+        scheduledDelay = delay;
+        return 1;
+      },
+      clearTimeout: () => {
+        scheduledReset = null;
+      }
+    });
+    const exampleCopyBtn = doc.querySelector('.copy[data-copy-target="example"]');
+    const exampleStatus = doc.getElementById('example-copy-status');
+
+    exampleCopyBtn.click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(exampleCopyBtn.textContent, 'Selected');
+    assert.ok(exampleStatus.classList.contains('is-error'), 'Clipboard failure must add .is-error to status');
+    assert.match(exampleStatus.textContent, /Clipboard unavailable/);
+    assert.equal(scheduledDelay, 4000, 'Reset timer must use 4000ms delay');
+    assert.equal(typeof scheduledReset, 'function', 'Reset timer callback must be scheduled');
+
+    // Timer reset clears .is-error and status text
+    scheduledReset();
+    assert.equal(exampleCopyBtn.textContent, 'Copy');
+    assert.ok(!exampleStatus.classList.contains('is-error'), 'Reset timer must remove .is-error');
+    assert.equal(exampleStatus.textContent, '');
+
+    // Subsequent successful copy clears .is-error immediately
+    exampleCopyBtn.click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(exampleStatus.classList.contains('is-error'));
+    shouldFail = false;
+    exampleCopyBtn.click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(exampleCopyBtn.textContent, 'Copied');
+    assert.ok(!exampleStatus.classList.contains('is-error'), 'Successful copy must clear .is-error');
+    assert.equal(exampleStatus.textContent, 'Copied to clipboard.');
+  }
+
+  // 4. /docs/ quick-filter bar and inline CLI fixture runners
+  {
+    const doc = loadPageIntoVm(docsHtml, siteJs);
+    const filterInput = doc.getElementById('docs-filter-input');
+    const catBtns = doc.querySelectorAll('#docs-quick-filter [data-docs-cat]');
+    const sections = doc.querySelectorAll('.paper.directory > section[data-docs-category]');
+    const cards = doc.querySelectorAll('.fixture-card[data-fixture-cmd]');
+
+    assert.ok(filterInput, '/docs/ must expose #docs-filter-input');
+    assert.equal(catBtns.length, 5, '/docs/ must expose 5 category filter buttons');
+    assert.equal(sections.length, 7, '/docs/ must expose 7 categorized sections');
+    assert.equal(cards.length, 3, '/docs/ must expose 3 runnable fixture cards');
+
+    // Category filter: Workbench Views hides non-workbench sections and surfaces #workbench-views
+    const wbBtn = catBtns.find(b => b.dataset.docsCat === 'workbench');
+    wbBtn.click();
+    assert.equal(doc.getElementById('history').hidden, true, 'Workbench Views filter should hide #history');
+    assert.equal(doc.getElementById('workbench-views').hidden, false, 'Workbench Views filter should show #workbench-views');
+
+    // Reset via All chip, then query for key-trust-blame
+    catBtns[0].click();
+    assert.equal(doc.getElementById('history').hidden, false, 'All filter should restore #history');
+    filterInput.value = 'key-trust-blame';
+    filterInput.dispatchEvent(new MiniEvent('input'));
+    assert.equal(doc.getElementById('workbench-views').hidden, false, 'Query key-trust-blame should show #workbench-views');
+    assert.equal(doc.getElementById('git').hidden, true, 'Query key-trust-blame should hide unrelated #git section');
+
+    // Run all 3 fixture cards and verify both Text and JSON outputs
+    for (const [cmdId, expectedDiff, expectedCmd] of [
+      ['who', /charts\/Sales\.tsx/, /"command": "who"/],
+      ['proof-verify', /Offline verification of change\.ocp/, /"command": "proof verify"/],
+      ['git-mapping', /refs\/heads\/main/, /"command": "git mapping"/]
+    ]) {
+      const card = cards.find(c => c.dataset.fixtureCmd === cmdId);
+      assert.ok(card, `/docs/ missing fixture card for ${cmdId}`);
+      const copyBtn = card.querySelector('.copy');
+      const runBtn = card.querySelector('[data-fixture-run]');
+      const jsonBtn = card.querySelector('[data-format="json"]');
+      const output = card.querySelector('[data-fixture-output]');
+      const textPre = card.querySelector('[data-fixture-text]');
+      const jsonPre = card.querySelector('[data-fixture-json]');
+      const live = card.querySelector('[role="status"]');
+
+      assert.equal(copyBtn.hidden, false, `/docs/ ${cmdId} Copy button should be revealed`);
+      copyBtn.click();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(live.textContent, 'Copied to clipboard.', `/docs/ ${cmdId} Copy must announce via aria-live`);
+
+      assert.equal(output.hidden, true, `/docs/ ${cmdId} output should start hidden`);
+      runBtn.click();
+      assert.equal(output.hidden, false, `/docs/ ${cmdId} output should open after Run fixture`);
+      assert.equal(textPre.hidden, false, `/docs/ ${cmdId} text output should be visible`);
+      assert.match(textPre.textContent, expectedDiff);
+      assert.match(jsonPre.textContent, expectedCmd);
+
+      jsonBtn.click();
+      assert.equal(jsonPre.hidden, false, `/docs/ ${cmdId} JSON output should show when JSON toggled`);
+      assert.equal(textPre.hidden, true, `/docs/ ${cmdId} text output should hide when JSON toggled`);
+    }
+  }
+
+  // 5. /status/ capability probes and platform/signature profile selectors
+  {
+    const doc = loadPageIntoVm(statusHtml, siteJs);
+    const probeBtns = doc.querySelectorAll('.capability-probe[data-probe-cmd]');
+    const platformBtns = doc.querySelectorAll('[data-status-platform]');
+    const profileBtns = doc.querySelectorAll('[data-status-profile]');
+    const caveats = doc.querySelectorAll('.limitations dl div[data-caveat-id]');
+    const summary = doc.getElementById('status-readiness-summary');
+
+    assert.equal(probeBtns.length, 5, '/status/ must expose 5 capability probe buttons');
+    assert.equal(platformBtns.length, 3, '/status/ must expose 3 platform buttons');
+    assert.equal(profileBtns.length, 2, '/status/ must expose 2 signature profile buttons');
+    assert.equal(caveats.length, 5, '/status/ must preserve all 5 limitation caveats');
+
+    for (const btn of probeBtns) {
+      const panel = doc.getElementById(btn.getAttribute('aria-controls'));
+      assert.ok(panel, `Missing probe panel for ${btn.dataset.probeCmd}`);
+      assert.equal(panel.hidden, true);
+      btn.click();
+      assert.equal(panel.hidden, false, `Probe ${btn.dataset.probeCmd} should expand on click`);
+      assert.equal(btn.getAttribute('aria-expanded'), 'true');
+      assert.ok(panel.querySelector('[data-probe-text]').textContent.length > 0);
+      assert.match(panel.querySelector('[data-probe-json]').textContent, /"schema": "ordinality\.cli\.v1"/);
+    }
+
+    // Select Strict ML-DSA-87 and verify compliance caveat is highlighted while all 5 stay visible
+    const strictBtn = profileBtns.find(b => b.dataset.statusProfile === 'strict');
+    strictBtn.click();
+    const complianceCaveat = caveats.find(c => c.dataset.caveatId === 'compliance');
+    assert.ok(complianceCaveat.classList.contains('is-highlighted'), 'Strict ML-DSA-87 must highlight compliance caveat');
+    assert.match(summary.textContent, /Strict ML-DSA-87/);
+    for (const item of caveats) {
+      assert.equal(item.hidden, false, 'All 5 FAQ limitations must stay visible');
+    }
   }
 }

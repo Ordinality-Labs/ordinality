@@ -31,7 +31,7 @@ import unittest
 from pathlib import Path
 
 try:
-    from scripts import doc_honesty_appliance as _appliance
+    from scripts import doc_honesty_appliance as _appliance, doc_honesty_homebrew as _homebrew
     from scripts.doc_honesty_scanner import (
         APPLE_SILICON_MACOS_RE, BUG_REPORT_TEMPLATE_REL_PATH, CNSA_NEGATION_RE, CNSA_RE,
         FIPS_NEGATION_RE, PREVIEW_RELEASE_WORKFLOW_REL_PATH, PUBLIC_HTML_FILES,
@@ -42,7 +42,7 @@ try:
         scan_spec_paths,
     )
 except ModuleNotFoundError:
-    import doc_honesty_appliance as _appliance  # type: ignore[import-not-found,no-redef]
+    import doc_honesty_appliance as _appliance, doc_honesty_homebrew as _homebrew  # type: ignore[import-not-found,no-redef]
     from doc_honesty_scanner import (  # type: ignore[import-not-found,no-redef]
         APPLE_SILICON_MACOS_RE, BUG_REPORT_TEMPLATE_REL_PATH, CNSA_NEGATION_RE, CNSA_RE,
         FIPS_NEGATION_RE, PREVIEW_RELEASE_WORKFLOW_REL_PATH, PUBLIC_HTML_FILES,
@@ -66,8 +66,8 @@ class DocHonestyRepositoryTests(unittest.TestCase):
             "docs/guides/integration-and-conflicts.md", "docs/guides/proofs-and-hosted.md",
             "docs/prototypes/README.md", "actions/sign/README.md", "actions/verify-proof/README.md",
             "actions/verify-provenance/README.md",
-            "deploy/appliance/README.md", "infra/pulumi/README.md", "sidecars/sentry-telemetry/README.md",
-            "editors/vscode/README.md", "editors/neovim/README.md", "site/README.md",
+            "deploy/appliance/README.md", "infra/pulumi/README.md", "sidecars/ord-mcp/README.md",
+            "sidecars/sentry-telemetry/README.md", "editors/vscode/README.md", "editors/neovim/README.md", "site/README.md",
         ):
             self.assertIn(Path(rel), files)
         for html_rel in (
@@ -110,11 +110,9 @@ class DocHonestyRepositoryTests(unittest.TestCase):
 
         readme_text = (REPO / "README.md").read_text(encoding="utf-8")
         for target in sorted(expected_targets):
-            self.assertIn(
-                target,
-                readme_text,
-                f"README.md must document shipped release target {target}",
-            )
+            self.assertIn(target, readme_text, f"README.md must document shipped release target {target}")
+        self.assertEqual(_appliance.extract_workflow_archive_prefixes(release_text), _appliance.extract_workflow_archive_prefixes(preview_text))
+        self.assertEqual(_appliance.check_release_and_sidecar_doc_parity(REPO), [])
 
     def test_strict_profile_row_has_no_cnsa_label(self) -> None:
         spec = (REPO / "docs/format-spec/03-keys-and-signatures.md").read_text(encoding="utf-8")
@@ -944,7 +942,7 @@ class DocHonestySyntheticTests(unittest.TestCase):
 
 
 ApplianceAndHostedHonestyTests = _appliance.make_appliance_honesty_test_case(scan_repository)
-
+HomebrewHonestyTests = _homebrew.make_homebrew_honesty_test_case(scan_markdown_text, scan_repository, scan_paths)
 
 class GuideDriftParityTests(unittest.TestCase):
     def test_guide_parity_checks_pass_on_repo_and_detect_omissions(self) -> None:

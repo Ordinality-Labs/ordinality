@@ -4,6 +4,9 @@
 //! implementation (Requirement 3.7). Neither has a delete, update or overwrite
 //! operation (Requirement 3.6).
 
+mod async_batch;
+#[cfg(test)]
+mod async_batch_tests;
 mod batch_pool;
 #[doc(hidden)]
 pub mod memory;

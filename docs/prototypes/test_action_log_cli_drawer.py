@@ -176,9 +176,120 @@ def run_verification(screenshots_dir: Path | None) -> None:
             page.close()
 
             _verify_workbench_cli_flags_and_commands(browser, port, console_errors, page_errors)
+            _verify_mobile_cli_drawer_bounds(
+                browser,
+                port,
+                console_errors,
+                page_errors,
+                screenshots_dir=screenshots_dir,
+            )
             assert not console_errors, f"Console errors: {console_errors}"
             assert not page_errors, f"Page errors: {page_errors}"
             browser.close()
+
+
+def _assert_mobile_cli_drawer_geometry(
+    page,
+    viewport_width: int,
+    viewport_height: int,
+    label: str,
+) -> None:
+    """Assert #cli-drawer fits vertically without overflow and keeps command controls in viewport."""
+    metrics = page.evaluate(
+        """() => {
+            const drawer = document.getElementById('cli-drawer');
+            const input = document.getElementById('cli-command-input');
+            const runBtn = document.getElementById('cli-run-btn');
+            const chips = Array.from(document.querySelectorAll('#cli-quick-chips .cli-chip-btn'));
+            const drawerRect = drawer.getBoundingClientRect();
+            const inputRect = input.getBoundingClientRect();
+            const runRect = runBtn.getBoundingClientRect();
+            const chipTops = chips.map((el) => Math.round(el.getBoundingClientRect().top));
+            return {
+                drawerScrollHeight: drawer.scrollHeight,
+                drawerClientHeight: drawer.clientHeight,
+                drawerTop: drawerRect.top,
+                drawerBottom: drawerRect.bottom,
+                inputTop: inputRect.top,
+                inputBottom: inputRect.bottom,
+                inputLeft: inputRect.left,
+                inputRight: inputRect.right,
+                inputHeight: inputRect.height,
+                runTop: runRect.top,
+                runBottom: runRect.bottom,
+                runLeft: runRect.left,
+                runRight: runRect.right,
+                runHeight: runRect.height,
+                chipTops,
+            };
+        }"""
+    )
+    assert metrics["drawerScrollHeight"] <= metrics["drawerClientHeight"] + 1, (
+        f"{label}: #cli-drawer overflows vertically: {metrics}"
+    )
+    assert metrics["drawerTop"] >= 0 and metrics["drawerBottom"] <= viewport_height + 0.5, (
+        f"{label}: #cli-drawer exceeds viewport height ({viewport_height}px): {metrics}"
+    )
+    assert metrics["inputHeight"] > 0 and metrics["runHeight"] > 0, (
+        f"{label}: #cli-command-input or #cli-run-btn has zero height: {metrics}"
+    )
+    assert (
+        metrics["inputTop"] >= 0
+        and metrics["inputBottom"] <= viewport_height + 0.5
+        and metrics["inputLeft"] >= 0
+        and metrics["inputRight"] <= viewport_width + 0.5
+    ), f"{label}: #cli-command-input is outside viewport ({viewport_width}x{viewport_height}): {metrics}"
+    assert (
+        metrics["runTop"] >= 0
+        and metrics["runBottom"] <= viewport_height + 0.5
+        and metrics["runLeft"] >= 0
+        and metrics["runRight"] <= viewport_width + 0.5
+    ), f"{label}: #cli-run-btn is outside viewport ({viewport_width}x{viewport_height}): {metrics}"
+    chip_tops = metrics["chipTops"]
+    assert chip_tops and max(chip_tops) - min(chip_tops) <= 1, (
+        f"{label}: expected #cli-quick-chips to stay on a single row, got tops={chip_tops}"
+    )
+
+
+def _verify_mobile_cli_drawer_bounds(
+    browser,
+    port: int,
+    console_errors: list[str],
+    page_errors: list[str],
+    screenshots_dir: Path | None = None,
+) -> None:
+    """Verify #cli-drawer stays bounded on 320x568 and 375x812 viewports, including with #cli-filter-bar open."""
+    for width, height in ((320, 568), (375, 812)):
+        label = f"mobile-cli-drawer-{width}x{height}"
+        page = browser.new_page(viewport={"width": width, "height": height})
+        page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+        page.on("pageerror", lambda err: page_errors.append(str(err)))
+        page.goto(f"http://127.0.0.1:{port}/index.html#working-copy", wait_until="load")
+
+        page.locator("#toggle-cli-btn").click()
+        assert page.locator("#cli-drawer").evaluate("el => el.classList.contains('is-open')")
+
+        # Populate multiple entries so log body must scroll internally without pushing form out of bounds
+        for cmd in ("ord status", "ord log --author agent", "ord help"):
+            page.locator("#cli-command-input").fill(cmd)
+            page.locator("#cli-run-btn").click()
+
+        assert_no_horizontal_overflow(page, f"{label}-default", max_overflow_px=1)
+        _assert_mobile_cli_drawer_geometry(page, width, height, f"{label}-default")
+
+        page.locator("#cli-filter-btn").click()
+        assert not page.locator("#cli-filter-bar").evaluate("el => el.classList.contains('is-hidden')")
+        assert_no_horizontal_overflow(page, f"{label}-filter-open", max_overflow_px=1)
+        _assert_mobile_cli_drawer_geometry(page, width, height, f"{label}-filter-open")
+
+        if screenshots_dir is not None:
+            screenshots_dir.mkdir(parents=True, exist_ok=True)
+            page.screenshot(
+                path=str(screenshots_dir / f"cli-drawer-mobile-{width}x{height}.png"),
+                full_page=False,
+            )
+
+        page.close()
 
 
 def _verify_workbench_cli_flags_and_commands(

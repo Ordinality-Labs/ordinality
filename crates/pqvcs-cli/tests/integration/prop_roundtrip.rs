@@ -17,7 +17,6 @@ use pqvcs_cli::wc::portable::windows_name_problem;
 use pqvcs_cli::wc::scan::snapshot_with;
 use pqvcs_cli::wc::state;
 use pqvcs_kernel::chunk::{read_file, CHUNK_THRESHOLD};
-use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, View};
@@ -29,6 +28,8 @@ use proptest::strategy::ValueTree;
 use proptest::test_runner::RngSeed;
 
 use pqvcs_cli_test_support::{fixture::copy_dir_linking_objects, git::RepoTemplate, TestDir};
+
+mod template;
 
 /// A file entry without directories: its kind and bytes (a symlink's bytes are
 /// its target). Paths are `/`-separated bytes, as in the Tree format.
@@ -950,14 +951,7 @@ fn snapshot_and_checkout_round_trip_shard(shard: usize) {
     if shard_case_count(shard) == 0 {
         return;
     }
-    let device = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
-    let template = RepoTemplate::new("roundtrip-template", |ord| {
-        let repo = Repo::init(&ord.work(), HashAlgorithm::Sha384, Profile::Default).unwrap();
-        let empty_bytes = Tree::empty().encode().unwrap();
-        let empty = ObjectId::of_encoded(HashAlgorithm::Sha384, &empty_bytes);
-        let mut f = open_fixture(None, repo, &device);
-        commit_tx(&mut f, (&empty, &empty), Some(&empty_bytes), true);
-    });
+    let (template, device) = template::cached_template();
     let coverage = Coverage::default();
     prop::test_runner::TestRunner::new(roundtrip_config(shard))
         .run(&roundtrip_case(), |case| {
