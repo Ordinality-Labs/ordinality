@@ -16,6 +16,7 @@ use super::hunk::{read_regular_conflict_file, side_arg_to_hunk_selector};
 use super::interactive::{
     commit_wizard_resolution, parse_wizard_side, style_preview, verify_expected_conflict, write_out,
 };
+use super::tree_lookup::open_tree_cache;
 use super::{
     disk_path, load_working_copy, render_resolved, ConflictOrigin, ResolutionMode,
     PREVIEW_CONTEXT_LINES,
@@ -102,7 +103,9 @@ pub(super) fn run_hunk_stepper(
             let repo = ctx.open_repo(LockMode::Read)?;
             let idx = super::super::open_index_read_only(&repo)?;
             let wc = load_working_copy(&repo, &idx)?;
-            let _ = verify_expected_conflict(&wc.flat, path, expected_conflict_id)?;
+            let mut cache = open_tree_cache(&repo, repo.store());
+            let _ =
+                verify_expected_conflict(&mut cache, &wc.change.tree, path, expected_conflict_id)?;
             let abs = disk_path(repo.root(), path)?;
             let bytes = read_regular_conflict_file(&abs, path, current_hunk)?;
             let hunks = conflict_hunks::parse_conflict_hunks(&bytes).map_err(|err| {
@@ -231,7 +234,8 @@ fn apply_single_disk_hunk(
     super::super::undo::refuse_git_in_progress(&repo, force)?;
     let idx = super::super::open_index_read_only(&repo)?;
     let wc = load_working_copy(&repo, &idx)?;
-    let _ = verify_expected_conflict(&wc.flat, path, expected_conflict_id)?;
+    let mut cache = open_tree_cache(&repo, repo.store());
+    let _ = verify_expected_conflict(&mut cache, &wc.change.tree, path, expected_conflict_id)?;
     let abs = disk_path(repo.root(), path)?;
     let disk_bytes = read_regular_conflict_file(&abs, path, hunk_index)?;
     let replacement = conflict_hunks::replace_conflict_hunk(
