@@ -93,6 +93,18 @@ fn with_local_scratch_res<R>(f: impl FnOnce(&mut Result<VerifyScratch, SigError>
     })
 }
 
+/// Executes `f` across `tasks` inline on the calling thread using the
+/// thread-local [`VerifyScratch`] without initializing [`VerifyWorkerPool::global`].
+pub(super) fn run_inline_with_scratch<T, R, F>(tasks: &[T], f: F) -> Vec<R>
+where
+    F: Fn(&T, &mut Result<VerifyScratch, SigError>) -> R,
+{
+    if tasks.is_empty() {
+        return Vec::new();
+    }
+    with_local_scratch_res(|scratch| tasks.iter().map(|task| f(task, scratch)).collect())
+}
+
 /// One borrowed signature verification task for batch execution.
 #[derive(Clone, Copy)]
 pub struct VerifyTask<'a> {
@@ -417,13 +429,15 @@ fn worker_loop(shared: Arc<PoolShared>) {
 
 /// Bounded persistent worker pool for parallel signature verification.
 ///
-/// Spawns up to `available_parallelism() - 1` background worker threads (0 on
-/// single-core hosts), each owning a reusable [`VerifyScratch`]. The calling
-/// thread also participates in batch execution using a thread-local
+/// Spawns up to `available_parallelism() - 1` background worker threads lazily
+/// on demand (0 on single-core hosts), each owning a reusable [`VerifyScratch`].
+/// The calling thread also participates in batch execution using a thread-local
 /// [`VerifyScratch`], avoiding oversubscription and preventing deadlock when
 /// multiple caller threads submit batches concurrently.
 pub struct VerifyWorkerPool {
     total_workers: usize,
+    max_bg_workers: usize,
+    spawned_bg_workers: AtomicUsize,
     shared: Arc<PoolShared>,
     handles: Mutex<Vec<JoinHandle<()>>>,
 }
@@ -432,6 +446,10 @@ impl fmt::Debug for VerifyWorkerPool {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("VerifyWorkerPool")
             .field("total_workers", &self.total_workers)
+            .field(
+                "spawned_bg_workers",
+                &self.spawned_bg_workers.load(Ordering::Relaxed),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -440,14 +458,9 @@ static GLOBAL: OnceLock<VerifyWorkerPool> = OnceLock::new();
 
 impl VerifyWorkerPool {
     /// Returns the process-global bounded persistent verification worker pool,
-    /// sized to the host's available CPU parallelism.
+    /// sized to the host's cached available CPU parallelism.
     pub fn global() -> &'static Self {
-        GLOBAL.get_or_init(|| {
-            let cpus = thread::available_parallelism()
-                .map(std::num::NonZeroUsize::get)
-                .unwrap_or(1);
-            Self::new(cpus)
-        })
+        GLOBAL.get_or_init(|| Self::new_with_total_workers(crate::store::host_parallelism()))
     }
 
     /// Returns whether the process-global verification worker pool has been
@@ -459,12 +472,18 @@ impl VerifyWorkerPool {
 
     /// Creates a bounded persistent worker pool with up to `max_workers`
     /// concurrent executors (clamped to `1..=available_parallelism()`).
+    ///
+    /// Background `pqvcs-verify-*` threads are spawned lazily on demand up to
+    /// `(batch.len() - 1).min(max_bg_workers)` so small batches never spawn
+    /// idle worker threads.
     pub fn new(max_workers: usize) -> Self {
-        let host_cpus = thread::available_parallelism()
-            .map(std::num::NonZeroUsize::get)
-            .unwrap_or(1);
-        let total_workers = max_workers.clamp(1, host_cpus);
-        let bg_workers = total_workers.saturating_sub(1);
+        let host_cpus = crate::store::host_parallelism();
+        Self::new_with_total_workers(max_workers.clamp(1, host_cpus))
+    }
+
+    fn new_with_total_workers(total_workers: usize) -> Self {
+        let total_workers = total_workers.max(1);
+        let max_bg_workers = total_workers.saturating_sub(1);
         let shared = Arc::new(PoolShared {
             queue: Mutex::new(PoolQueue {
                 batches: VecDeque::new(),
@@ -472,27 +491,50 @@ impl VerifyWorkerPool {
             }),
             cv: Condvar::new(),
         });
-
-        let mut handles = Vec::with_capacity(bg_workers);
-        for index in 0..bg_workers {
-            let shared_clone = Arc::clone(&shared);
-            let builder = thread::Builder::new().name(format!("pqvcs-verify-{index}"));
-            match builder.spawn(move || worker_loop(shared_clone)) {
-                Ok(handle) => handles.push(handle),
-                Err(_) => break,
-            }
-        }
-        let actual_total = handles.len().saturating_add(1);
         Self {
-            total_workers: actual_total,
+            total_workers,
+            max_bg_workers,
+            spawned_bg_workers: AtomicUsize::new(0),
             shared,
-            handles: Mutex::new(handles),
+            handles: Mutex::new(Vec::new()),
         }
     }
 
     /// Total concurrent verification capacity (background workers plus caller).
     pub const fn worker_count(&self) -> usize {
         self.total_workers
+    }
+
+    /// Number of background worker threads lazily spawned so far.
+    #[doc(hidden)]
+    pub fn spawned_worker_count(&self) -> usize {
+        self.spawned_bg_workers.load(Ordering::Acquire)
+    }
+
+    /// Lazily spawns background worker threads up to
+    /// `(batch_len - 1).min(self.max_bg_workers)`.
+    fn ensure_workers_for_batch(&self, batch_len: usize) {
+        let needed = batch_len.saturating_sub(1).min(self.max_bg_workers);
+        if needed == 0 || self.spawned_bg_workers.load(Ordering::Acquire) >= needed {
+            return;
+        }
+        let mut handles = match self.handles.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        while handles.len() < needed {
+            let index = handles.len();
+            let shared_clone = Arc::clone(&self.shared);
+            let builder = thread::Builder::new().name(format!("pqvcs-verify-{index}"));
+            match builder.spawn(move || worker_loop(shared_clone)) {
+                Ok(handle) => {
+                    handles.push(handle);
+                    self.spawned_bg_workers
+                        .store(handles.len(), Ordering::Release);
+                }
+                Err(_) => break,
+            }
+        }
     }
 
     /// Enqueues `batch`, wakes workers, participates from the calling thread,
@@ -503,17 +545,21 @@ impl VerifyWorkerPool {
             _lifetime: PhantomData,
         };
 
-        {
-            let mut state = match self.shared.queue.lock() {
-                Ok(g) => g,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            state.batches.push_back(Arc::clone(batch));
-        }
-        if batch.len == 2 {
-            self.shared.cv.notify_one();
-        } else {
-            self.shared.cv.notify_all();
+        self.ensure_workers_for_batch(batch.len);
+
+        if self.spawned_bg_workers.load(Ordering::Acquire) > 0 {
+            {
+                let mut state = match self.shared.queue.lock() {
+                    Ok(g) => g,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                state.batches.push_back(Arc::clone(batch));
+            }
+            if batch.len == 2 {
+                self.shared.cv.notify_one();
+            } else {
+                self.shared.cv.notify_all();
+            }
         }
 
         // Calling thread participates in executing its own batch so there is

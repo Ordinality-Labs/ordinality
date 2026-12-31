@@ -394,3 +394,156 @@ fn verify_local_ops_batches_pools_across_signers_chunks_and_preserves_precedence
         }
     }
 }
+
+#[test]
+fn small_batches_do_not_initialize_global_verify_pool_or_probe_parallelism() {
+    const CHILD_ENV: &str = "PQVCS_SMALL_BATCH_LAZY_POOL_CHILD";
+    if std::env::var_os(CHILD_ENV).is_none() {
+        let exe = std::env::current_exe().expect("locate current test executable");
+        let output = std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "verify_backend_tests::batch_tests::small_batches_do_not_initialize_global_verify_pool_or_probe_parallelism",
+                "--nocapture",
+            ])
+            .env(CHILD_ENV, "1")
+            .env_remove("NEXTEST")
+            .env_remove("ORD_TEST_WORKERS")
+            .output()
+            .expect("spawn isolated small-batch verification test");
+        assert!(
+            output.status.success(),
+            "isolated child failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    use pqvcs_kernel::crypto::VerifyWorkerPool;
+    use pqvcs_kernel::record::LocalOperationRecord;
+    use pqvcs_kernel::store::is_host_parallelism_initialized;
+    use pqvcs_kernel::verify::VerifyFailure;
+
+    assert!(!VerifyWorkerPool::is_global_initialized());
+    assert!(!is_host_parallelism_initialized());
+
+    let v = verifier();
+
+    // 1. Small batches through verify_delegations_batch and verify_local_ops_batches
+    //    (both route through verify_signatures_parallel).
+    let delegator = key();
+    let agents: Vec<KeyPair> = (0..4).map(|_| key()).collect();
+    let signed_dels: Vec<SignedRecord<DelegationRecord>> = agents
+        .iter()
+        .enumerate()
+        .map(|(i, agent)| {
+            let mut rec = delegation(&delegator, agent, 3_600_000);
+            rec.agent_run = vec![i as u8; 16];
+            signed(&rec, &delegator)
+        })
+        .collect();
+    let del_inputs: Vec<(&SignedRecord<DelegationRecord>, &PublicKey)> = signed_dels
+        .iter()
+        .map(|s| (s, delegator.public()))
+        .collect();
+    for len in 1..=4 {
+        let res = v.verify_delegations_batch(&del_inputs[..len]);
+        assert_eq!(res.len(), len);
+        assert!(res.iter().all(Result::is_ok));
+    }
+
+    let mut ops = Vec::new();
+    let mut prev = ALG.zero();
+    for n in 0..4usize {
+        let rec = LocalOperationRecord {
+            operation_type: 1,
+            repository: b"acme/widgets".to_vec(),
+            signer: delegator.key_id(),
+            delegation: None,
+            agent_run: None,
+            previous: prev,
+            inputs: vec![],
+            outputs: vec![],
+            client_time: n as u64,
+        };
+        let s = signed(&rec, &delegator);
+        prev = ALG.digest(&s.payload);
+        ops.push(s);
+    }
+    let op_res = v.verify_local_ops_batches(&[(ops.as_slice(), delegator.public())]);
+    assert_eq!(op_res.len(), 1);
+    assert!(op_res[0].is_ok());
+
+    assert!(
+        !VerifyWorkerPool::is_global_initialized(),
+        "small verify_signatures_parallel batches must not initialize VerifyWorkerPool::global()"
+    );
+    assert!(
+        !is_host_parallelism_initialized(),
+        "small verify_local_ops_batches must not probe host parallelism"
+    );
+
+    // 2. Small batches through verify_identity_log and verify_full_log
+    //    (both route through verify_entries_parallel).
+    let admins = [key(), key()];
+    let policy = pqvcs_kernel::identity::RecoveryPolicy::new(
+        &[admins[0].public().clone(), admins[1].public().clone()],
+        2,
+        false,
+    )
+    .unwrap();
+    let alice = key();
+    let enroll = crate::test_helpers::identity_rec(
+        b"alice",
+        &alice,
+        pqvcs_kernel::record::IdentityChange::FirstDeviceEnrollment {
+            public_key: alice.public().clone(),
+        },
+    );
+    let id_entries = super::chained(&[super::item(&signed(&enroll, &alice), T0, 0)]);
+    let (id_report, rebuilt_model) = v.verify_identity_log(id_entries, &policy, None);
+    assert!(id_report.passed(), "{id_report:?}");
+
+    let repo_items: Vec<_> = (0..3u64)
+        .map(|i| {
+            let act = super::action(
+                alice.key_id(),
+                None,
+                format!("src/f{i}.rs").as_bytes(),
+                T0 + i,
+            );
+            super::item(&signed(&act, &alice), T0 + i, 1)
+        })
+        .collect();
+    let repo_entries = super::chained(&repo_items);
+    let repo_report = v.verify_full_log(repo_entries.clone(), &rebuilt_model, &rebuilt_model, None);
+    assert!(repo_report.passed(), "{repo_report:?}");
+
+    // Confirm EntryId > SigHash > Signature precedence on the small-batch inline path.
+    let mut bad_all = repo_entries.clone();
+    bad_all[1].payload.push(0xAA);
+    bad_all[1].signature = corrupt_sig(&bad_all[1].signature);
+    let bad_entry_id_report = v.verify_full_log(bad_all, &rebuilt_model, &rebuilt_model, None);
+    assert!(matches!(
+        bad_entry_id_report.first_failure,
+        Some((1, VerifyFailure::EntryId))
+    ));
+
+    let mut bad_sig_hash = repo_entries;
+    bad_sig_hash[1].signature = corrupt_sig(&bad_sig_hash[1].signature);
+    let bad_sig_hash_report = v.verify_full_log(bad_sig_hash, &rebuilt_model, &rebuilt_model, None);
+    assert!(matches!(
+        bad_sig_hash_report.first_failure,
+        Some((1, VerifyFailure::SigHash))
+    ));
+
+    assert!(
+        !VerifyWorkerPool::is_global_initialized(),
+        "small verify_entries_parallel batches must not initialize VerifyWorkerPool::global()"
+    );
+    assert!(
+        !is_host_parallelism_initialized(),
+        "small verify_identity_log/verify_full_log batches must not probe host parallelism"
+    );
+}
