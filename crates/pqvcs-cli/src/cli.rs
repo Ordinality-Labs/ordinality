@@ -405,6 +405,7 @@ fn startup_prefs_mode(command: &Command) -> StartupPrefsMode {
     match command {
         Command::Version(_)
         | Command::Completions(_)
+        | Command::File(FileCommand::Show(_))
         | Command::Config(
             ConfigCommand::Get(_)
             | ConfigCommand::Set(_)
