@@ -488,20 +488,25 @@ class AwsLcPrefixTest(unittest.TestCase):
         self.assertEqual(upgraded, "vs=17.13.35825.156; msvc=14.44.35207")
         self.assertNotEqual(base_key, self.mod.compute_cache_key(**key_args, compiler_version=upgraded)["key"])
 
+        with mock.patch.dict(os.environ, {"ProgramData": str(program_data)}, clear=False), no_subproc, mock.patch.object(
+            self.mod.shutil, "which", side_effect=lambda n: r"C:\cl.exe" if n == "cl.exe" else None
+        ):
+            self.assertEqual(self.mod.detect_compiler_version("windows"), "vs=17.13.35825.156; msvc=14.44.35207")
+
         cl_calls: list[list[str]] = []
 
         def fake_cl(argv, **kwargs):
             cl_calls.append(list(argv))
             return subprocess.CompletedProcess(argv, 0, stdout="", stderr="Microsoft (R) C/C++ 19.44\n")
 
-        with (
-            mock.patch.dict(os.environ, {"ProgramData": str(program_data)}, clear=False),
-            mock.patch.object(self.mod.subprocess, "run", side_effect=fake_cl),
-            mock.patch.object(self.mod.shutil, "which", side_effect=lambda n: r"C:\cl.exe" if n == "cl.exe" else None),
-        ):
-            with_cl = self.mod.detect_compiler_version("windows")
+        missing_root = self.root / "missing_vs_metadata"
+        missing_env = {"ProgramData": str(missing_root), "ProgramFiles(x86)": str(missing_root)}
+        with mock.patch.dict(os.environ, missing_env, clear=False), mock.patch.object(
+            self.mod.subprocess, "run", side_effect=fake_cl
+        ), mock.patch.object(self.mod.shutil, "which", side_effect=lambda n: r"C:\cl.exe" if n == "cl.exe" else None):
+            cl_fallback = self.mod.detect_compiler_version("windows")
         self.assertEqual(cl_calls, [[r"C:\cl.exe"]])
-        self.assertEqual(with_cl, "vs=17.13.35825.156; msvc=14.44.35207; cl=Microsoft (R) C/C++ 19.44")
+        self.assertEqual(cl_fallback, "cl=Microsoft (R) C/C++ 19.44")
 
     def test_windows_falls_back_to_vswhere_when_instances_incomplete(self) -> None:
         program_data = self.root / "ProgramDataIncomplete"
@@ -620,25 +625,17 @@ class AwsLcPrefixTest(unittest.TestCase):
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         self.assertEqual(manifest["archive_size"], len(archive_bytes))
 
-        # 1. --fast mode succeeds without hashing the archive.
+        # 1. --fast mode succeeds without hashing the archive, and --version skips Cargo.lock parsing.
+        verify_base = ["verify", "--prefix", str(prefix), "--cargo-lock", str(self.cargo_lock), "--os", "Windows", "--arch", "X64", "--fast"]
         with mock.patch.object(
             self.mod.hashlib, "sha256", side_effect=AssertionError("fast verify must not hash")
+        ), mock.patch.object(
+            self.mod, "read_aws_lc_sys_version", side_effect=AssertionError("--version must skip Cargo.lock parse")
         ):
-            rc_fast = self.mod.main(
-                [
-                    "verify",
-                    "--prefix",
-                    str(prefix),
-                    "--cargo-lock",
-                    str(self.cargo_lock),
-                    "--os",
-                    "Windows",
-                    "--arch",
-                    "X64",
-                    "--fast",
-                ]
-            )
-        self.assertEqual(rc_fast, 0)
+            self.assertEqual(self.mod.main([*verify_base, "--version", "0.47.0"]), 0)
+        # Empty --version falls back to Cargo.lock parsing; mismatched --version fails verification.
+        self.assertEqual(self.mod.main([*verify_base, "--version", ""]), 0)
+        self.assertNotEqual(self.mod.main([*verify_base, "--version", "0.99.0"]), 0)
 
         # 2. --fast mode rejects archive size mismatch.
         (prefix / "lib" / "crypto.lib").write_bytes(archive_bytes + b"extra")
@@ -706,27 +703,12 @@ class AwsLcPrefixTest(unittest.TestCase):
         action_text = ACTION_YML.read_text(encoding="utf-8")
         pinned_restore = "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
         for token in (
-            "retry-on-miss:",
-            "prefix-path:",
-            "cargo-lock:",
-            "cargo-toml:",
-            "cargo-config:",
-            "valid:",
-            "key:",
-            "scripts/aws-lc-prefix.py",
-            "cache-key",
-            "verify",
-            "--fast",
-            "--allow-missing",
-            "shell: bash",
-            "shell: cmd",
-            "shell: pwsh",
-            "sleep 5",
-            "sleep 10",
-            "Start-Sleep -Seconds 5",
-            "Start-Sleep -Seconds 10",
-            "inputs.retry-on-miss == 'true'",
-            "continue-on-error: true",
+            "retry-on-miss:", "prefix-path:", "cargo-lock:", "cargo-toml:", "cargo-config:",
+            "valid:", "key:", "scripts/aws-lc-prefix.py", "cache-key", "verify",
+            "--version", "steps.key_unix.outputs.version", "steps.key_windows.outputs.version",
+            "--fast", "--allow-missing", "shell: bash", "shell: cmd", "shell: pwsh",
+            "sleep 5", "sleep 10", "Start-Sleep -Seconds 5", "Start-Sleep -Seconds 10",
+            "inputs.retry-on-miss == 'true'", "continue-on-error: true",
         ):
             self.assertIn(token, action_text)
         self.assertEqual(action_text.count(pinned_restore), 3)
