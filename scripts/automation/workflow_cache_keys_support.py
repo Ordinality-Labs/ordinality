@@ -592,9 +592,9 @@ def assert_sign_action_hashes_pqvcs_sign_closure_and_checks_local_stamp(
     for token in (
         "local-bin-hit=", "steps.cache_keys.outputs.local-bin-hit != 'true'", "pqvcs-sign.cache-stamp",
         "deps-env-hash=", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER",
-        "CARGO_TARGET_.*_RUSTFLAGS", "AWS_LC_SYS_", ".cargo/config.toml",
+        "CARGO_TARGET_.*_RUSTFLAGS", "AWS_LC_SYS_", ".cargo/config.toml", 'build_stamp="${build_profile}:https-transport:${toolchain_hash}:${cargo_lock_hash}:${source_hash}:${deps_env_hash}"',
         "-path 'crates/*/tests'", "-path 'crates/*/benches'", "-path 'crates/*/examples'", "-prune -o",
-        "key: pqvcs-sign-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-",
+        "key: pqvcs-sign-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-https-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.deps-env-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-${{ steps.cache_keys.outputs.source-hash }}",
         "key: pqvcs-sign-deps-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.build-profile }}-",
     ):
         test_case.assertIn(token, text)
