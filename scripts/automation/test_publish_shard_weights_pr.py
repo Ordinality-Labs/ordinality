@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+import contextlib
+import io
 import json
 import subprocess
 import tempfile
@@ -213,22 +215,25 @@ class PublishShardWeightsPrTest(unittest.TestCase):
                 return _completed(cmd, returncode=1, stderr="HTTP 403")
             raise AssertionError(f"Unexpected command during fallback: {cmd}")
 
-        action = mod.publish_shard_weights_pr(
-            manifest=".config/windows-shard-weights.json",
-            branch="chore/refresh-windows-shard-weights",
-            commit_message="chore(ci): refresh windows shard weights",
-            pr_title="chore(ci): refresh Windows shard weights (max drift 63.735s)",
-            pr_body="body",
-            repo="Ordinality-Labs/ordinality",
-            app_token="",
-            github_token="ghs_read_only",
-            drift_report="/tmp/windows-shard-weights-drift.json",
-            artifact_name="windows-shard-weights-refresh",
-            github_output=self.gh_output,
-            github_step_summary=self.gh_summary,
-            runner=runner,
-        )
+        stdout_buf = io.StringIO()
+        with contextlib.redirect_stdout(stdout_buf):
+            action = mod.publish_shard_weights_pr(
+                manifest=".config/windows-shard-weights.json",
+                branch="chore/refresh-windows-shard-weights",
+                commit_message="chore(ci): refresh windows shard weights",
+                pr_title="chore(ci): refresh Windows shard weights (max drift 63.735s)",
+                pr_body="body",
+                repo="Ordinality-Labs/ordinality",
+                app_token="",
+                github_token="ghs_read_only",
+                drift_report="/tmp/windows-shard-weights-drift.json",
+                artifact_name="windows-shard-weights-refresh",
+                github_output=self.gh_output,
+                github_step_summary=self.gh_summary,
+                runner=runner,
+            )
         self.assertEqual(action, "artifact_fallback")
+        self.assertIn("::warning title=Shard weights PR publication fallback::", stdout_buf.getvalue())
         self.assertFalse(any(cmd[:2] == ["git", "push"] for cmd in calls))
         self.assertFalse(any(cmd[:2] == ["git", "commit"] for cmd in calls))
         self.assertEqual(
@@ -461,6 +466,38 @@ class PublishShardWeightsPrTest(unittest.TestCase):
             mod.publish_shard_weights_pr = original
         self.assertEqual(rc, 0)
 
+    def test_cli_main_fail_on_fallback_returns_nonzero(self) -> None:
+        def fake_publish(**kwargs: object) -> str:
+            _ = kwargs
+            return "artifact_fallback"
+
+        original = mod.publish_shard_weights_pr
+        mod.publish_shard_weights_pr = fake_publish  # type: ignore[assignment]
+        stderr_buf = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(stderr_buf):
+                rc = mod.main(
+                    [
+                        "--manifest",
+                        ".config/windows-shard-weights.json",
+                        "--branch",
+                        "chore/refresh-windows-shard-weights",
+                        "--commit-message",
+                        "chore(ci): refresh windows shard weights",
+                        "--pr-title",
+                        "chore(ci): refresh Windows shard weights",
+                        "--pr-body",
+                        "body",
+                        "--repo",
+                        "Ordinality-Labs/ordinality",
+                        "--fail-on-fallback",
+                    ]
+                )
+        finally:
+            mod.publish_shard_weights_pr = original
+        self.assertEqual(rc, 1)
+        self.assertIn("::error title=Shard weights PR publication fallback::", stderr_buf.getvalue())
+
     def test_workflow_gates_app_token_via_env_step_output_without_secrets_in_if(self) -> None:
         workflow_path = (
             Path(__file__).resolve().parents[2]
@@ -485,6 +522,12 @@ class PublishShardWeightsPrTest(unittest.TestCase):
             text.count("steps.app_credentials.outputs.has_app_credentials == 'true'"),
             2,
         )
+        self.assertEqual(
+            text.count("steps.publish.outputs.fallback_artifacts == 'true'"),
+            4,
+        )
+        self.assertIn("Alert and fail on Windows PR publication fallback", text)
+        self.assertIn("Alert and fail on Linux PR publication fallback", text)
 
         # Execute the embedded bash gate snippet for all 4 credential combinations.
         parts = text.split("id: app_credentials")
