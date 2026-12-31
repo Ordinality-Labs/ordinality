@@ -298,7 +298,7 @@
     "editors/vscode/src/ordClient.ts": 834,
     "scripts/artifact_schema_fixtures.py": 849,
     "scripts/automation/release_workflow_test_support.py": 992,
-    "scripts/automation/storefront_audit.py": 940,
+    "scripts/automation/storefront_audit.py": 938,
     "scripts/automation/workflow_cache_keys_support.py": 964,
     "scripts/aws_lc_prefix.py": 829,
     "scripts/check.ps1": 2945,

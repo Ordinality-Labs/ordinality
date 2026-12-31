@@ -91,6 +91,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".github/ISSUE_TEMPLATE.md": ("test_storefront_audit",),
     ".github/workflows/pages.yml": (
         "test_check_book_links",
+        "test_check_pages_enabled",
         "test_mdbook_link_rewriter",
         "test_postprocess_book_seo",
         "test_storefront_sync",
@@ -124,7 +125,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/check_book_links.py": ("test_check_book_links",),
     "scripts/automation/mdbook_link_rewriter.py": ("test_mdbook_link_rewriter",),
     "scripts/automation/postprocess_book_seo.py": ("test_check_book_links", "test_postprocess_book_seo"),
-    "scripts/automation/check_pages_enabled.py": ("test_storefront_sync",),
+    "scripts/automation/check_pages_enabled.py": ("test_check_pages_enabled", "test_storefront_sync"),
     "scripts/automation/storefront_drift_issue.py": ("test_storefront_drift_issue",),
     "scripts/automation/storefront_sync.py": ("test_storefront_sync", "test_storefront_sync_homepage"),
     "scripts/automation/storefront_sync_support.py": ("test_storefront_sync", "test_storefront_sync_homepage"),
@@ -562,7 +563,15 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "site/docs.html": ("test_site_try_smoke", "test_site_audit"),
     "site/try.html": ("test_site_try_smoke", "test_site_audit", "test_generate_cli_fixtures"),
     "scripts/automation/site_audit.py": ("test_site_audit", "test_storefront_audit"),
-    "scripts/automation/storefront_audit.py": ("test_storefront_audit", "test_storefront_drift_issue"),
+    "scripts/automation/storefront_audit.py": (
+        "test_storefront_audit",
+        "test_storefront_audit_tokens",
+        "test_storefront_drift_issue",
+    ),
+    "scripts/automation/storefront_token_diagnostics.py": (
+        "test_storefront_audit",
+        "test_storefront_audit_tokens",
+    ),
     "scripts/automation/storefront_workflow_runs.py": ("test_storefront_workflow_runs",),
     "scripts/automation/test_storefront_workflow_runs.py": ("test_storefront_workflow_runs",),
     "scripts/automation/trunk_fix_labeler.py": ("test_trunk_fix_labeler",),
