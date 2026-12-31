@@ -10,6 +10,8 @@
 //! instantiates it with [`HashAlgorithm`] (SHA-384 and SHA-512 only); the unit
 //! tests instantiate it with a test-only SHA-256 to check the published
 //! RFC 6962 / RFC 9162 vectors.
+use std::borrow::Cow;
+
 use crate::error::{KernelError, ProofError};
 use crate::hash::HashAlgorithm;
 
@@ -19,13 +21,23 @@ const NODE_PREFIX: u8 = 0x01;
 /// The hash function the tree code is generic over.
 #[doc(hidden)]
 pub trait MerkleHash {
-    fn hash(&self, data: &[u8]) -> Vec<u8>;
+    fn hash_slices_into(&self, slices: &[&[u8]], out: &mut Vec<u8>);
     fn output_len(&self) -> usize;
+
+    fn hash_slices(&self, slices: &[&[u8]]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.output_len());
+        self.hash_slices_into(slices, &mut out);
+        out
+    }
+
+    fn hash(&self, data: &[u8]) -> Vec<u8> {
+        self.hash_slices(&[data])
+    }
 }
 
 impl MerkleHash for HashAlgorithm {
-    fn hash(&self, data: &[u8]) -> Vec<u8> {
-        self.digest(data)
+    fn hash_slices_into(&self, slices: &[&[u8]], out: &mut Vec<u8>) {
+        self.digest_slices_into(slices, out);
     }
 
     fn output_len(&self) -> usize {
@@ -40,12 +52,12 @@ pub fn leaf_hash(alg: HashAlgorithm, data: &[u8]) -> Vec<u8> {
 
 #[doc(hidden)]
 pub fn leaf_hash_with<H: MerkleHash>(h: &H, data: &[u8]) -> Vec<u8> {
-    h.hash(&[&[LEAF_PREFIX][..], data].concat())
+    h.hash_slices(&[&[LEAF_PREFIX], data])
 }
 
 #[doc(hidden)]
 pub fn node_hash_with<H: MerkleHash>(h: &H, left: &[u8], right: &[u8]) -> Vec<u8> {
-    h.hash(&[&[NODE_PREFIX][..], left, right].concat())
+    h.hash_slices(&[&[NODE_PREFIX], left, right])
 }
 
 /// The largest power of two strictly less than `n`. Only meaningful for `n >= 2`.
@@ -67,7 +79,8 @@ fn split_point(n: usize) -> usize {
 #[derive(Debug, Clone, Default)]
 #[doc(hidden)]
 pub struct Levels {
-    levels: Vec<Vec<Vec<u8>>>,
+    digest_len: usize,
+    levels: Vec<Vec<u8>>,
 }
 
 impl Levels {
@@ -75,63 +88,154 @@ impl Levels {
     #[doc(hidden)]
     #[allow(clippy::len_without_is_empty)]
     pub fn len(&self) -> usize {
-        self.levels.first().map_or(0, Vec::len)
+        if self.digest_len == 0 {
+            return 0;
+        }
+        self.levels
+            .first()
+            .and_then(|level| level.len().checked_div(self.digest_len))
+            .unwrap_or(0)
     }
 
     /// Appends a leaf hash and completes every subtree it finishes.
     #[doc(hidden)]
     pub fn push<H: MerkleHash>(&mut self, h: &H, leaf_hash: Vec<u8>) {
-        let mut hash = leaf_hash;
+        let expected = h.output_len();
+        if expected == 0 || leaf_hash.len() != expected {
+            return;
+        }
+        if self.digest_len == 0 {
+            self.digest_len = expected;
+        } else if self.digest_len != expected {
+            return;
+        }
+        if self.levels.is_empty() {
+            self.levels.push(Vec::new());
+        }
+        let Some(level0) = self.levels.first_mut() else {
+            return;
+        };
+        level0.extend_from_slice(&leaf_hash);
+        self.propagate(h);
+    }
+
+    /// Hashes `leaf_data` as `H(0x00 || leaf_data)` directly into level 0 and
+    /// completes every subtree it finishes, without allocating a temporary leaf
+    /// hash vector.
+    #[doc(hidden)]
+    pub fn push_leaf<H: MerkleHash>(&mut self, h: &H, leaf_data: &[u8]) {
+        let expected = h.output_len();
+        if expected == 0 {
+            return;
+        }
+        if self.digest_len != 0 && self.digest_len != expected {
+            return;
+        }
+        if self.levels.is_empty() {
+            self.levels.push(Vec::new());
+        }
+        let Some(level0) = self.levels.first_mut() else {
+            return;
+        };
+        let prev_len = level0.len();
+        h.hash_slices_into(&[&[LEAF_PREFIX], leaf_data], level0);
+        if level0.len().checked_sub(prev_len) != Some(expected) {
+            level0.truncate(prev_len);
+            return;
+        }
+        self.digest_len = expected;
+        self.propagate(h);
+    }
+
+    fn propagate<H: MerkleHash>(&mut self, h: &H) {
+        let digest_len = self.digest_len;
+        if digest_len == 0 {
+            return;
+        }
         let mut k: usize = 0;
         loop {
-            if self.levels.len() <= k {
+            let Some(count) = self
+                .levels
+                .get(k)
+                .and_then(|level| level.len().checked_div(digest_len))
+            else {
+                return;
+            };
+            if count < 2 || !count.is_multiple_of(2) {
+                return;
+            }
+            let Some(next_k) = k.checked_add(1) else {
+                return;
+            };
+            if self.levels.len() <= next_k {
                 self.levels.push(Vec::new());
             }
-            let Some(level) = self.levels.get_mut(k) else {
+            let Some((lower, upper)) = self.levels.split_at_mut_checked(next_k) else {
                 return;
             };
-            level.push(hash);
-            let Some([left, right]) = level.last_chunk::<2>() else {
+            let (Some(curr), Some(next)) = (lower.get(k), upper.first_mut()) else {
                 return;
             };
-            if !level.len().is_multiple_of(2) {
+            let Some(pair_len) = digest_len.checked_mul(2) else {
+                return;
+            };
+            let Some(pair_start) = curr.len().checked_sub(pair_len) else {
+                return;
+            };
+            let Some(mid) = pair_start.checked_add(digest_len) else {
+                return;
+            };
+            let Some(end) = mid.checked_add(digest_len) else {
+                return;
+            };
+            let (Some(left), Some(right)) = (curr.get(pair_start..mid), curr.get(mid..end)) else {
+                return;
+            };
+            let prev_len = next.len();
+            h.hash_slices_into(&[&[NODE_PREFIX], left, right], next);
+            if next.len().checked_sub(prev_len) != Some(digest_len) {
+                next.truncate(prev_len);
                 return;
             }
-            hash = node_hash_with(h, left, right);
-            k = k.saturating_add(1);
+            k = next_k;
         }
     }
 
     /// The hash of the complete subtree of `n` leaves starting at `start`, if
     /// `n` is a power of two, `start` is a multiple of `n`, and the subtree is stored.
-    fn complete(&self, start: usize, n: usize) -> Option<&Vec<u8>> {
-        if !n.is_power_of_two() || !start.is_multiple_of(n) {
+    fn complete(&self, start: usize, n: usize) -> Option<&[u8]> {
+        if self.digest_len == 0 || !n.is_power_of_two() || !start.is_multiple_of(n) {
             return None;
         }
-        let level = usize::try_from(n.trailing_zeros()).ok()?;
-        self.levels.get(level)?.get(start.checked_div(n)?)
+        let level_idx = usize::try_from(n.trailing_zeros()).ok()?;
+        let pos = start.checked_div(n)?;
+        let byte_start = pos.checked_mul(self.digest_len)?;
+        let byte_end = byte_start.checked_add(self.digest_len)?;
+        self.levels.get(level_idx)?.get(byte_start..byte_end)
+    }
+
+    fn mth_cow<H: MerkleHash>(&self, h: &H, start: usize, n: usize) -> Cow<'_, [u8]> {
+        if n == 0 {
+            return Cow::Owned(h.hash(&[]));
+        }
+        if let Some(cached) = self.complete(start, n) {
+            return Cow::Borrowed(cached);
+        }
+        if n == 1 {
+            // Unreachable for ranges inside the tree; avoids unbounded recursion.
+            return Cow::Owned(h.hash(&[]));
+        }
+        let k = split_point(n);
+        let left = self.mth_cow(h, start, k);
+        let right = self.mth_cow(h, start.saturating_add(k), n.saturating_sub(k));
+        Cow::Owned(node_hash_with(h, &left, &right))
     }
 
     /// `MTH` of the `n` leaves starting at `start` (RFC 9162 section 2.1.1).
     /// The range must lie inside the stored leaves.
     #[doc(hidden)]
     pub fn mth<H: MerkleHash>(&self, h: &H, start: usize, n: usize) -> Vec<u8> {
-        if n == 0 {
-            return h.hash(&[]);
-        }
-        if let Some(cached) = self.complete(start, n) {
-            return cached.clone();
-        }
-        if n == 1 {
-            // Unreachable for ranges inside the tree; avoids unbounded recursion.
-            return h.hash(&[]);
-        }
-        let k = split_point(n);
-        node_hash_with(
-            h,
-            &self.mth(h, start, k),
-            &self.mth(h, start.saturating_add(k), n.saturating_sub(k)),
-        )
+        self.mth_cow(h, start, n).into_owned()
     }
 
     /// `PATH(m, D[n])` for the range `start..start + n` (RFC 9162 section
@@ -221,19 +325,24 @@ pub fn verify_inclusion_with<H: MerkleHash>(
     }
     let mut f = index;
     let mut s = size.saturating_sub(1);
-    let mut r = leaf_hash.to_vec();
+    let mut r = Vec::with_capacity(h.output_len());
+    r.extend_from_slice(leaf_hash);
+    let mut scratch = Vec::with_capacity(if proof.is_empty() { 0 } else { h.output_len() });
     for p in proof {
         if s == 0 {
             return Err(ProofError::WrongLength);
         }
+        scratch.clear();
         if !f.is_multiple_of(2) || f == s {
-            r = node_hash_with(h, p, &r);
+            h.hash_slices_into(&[&[NODE_PREFIX], p, &r], &mut scratch);
+            std::mem::swap(&mut r, &mut scratch);
             while f.is_multiple_of(2) && f != 0 {
                 f /= 2;
                 s /= 2;
             }
         } else {
-            r = node_hash_with(h, &r, p);
+            h.hash_slices_into(&[&[NODE_PREFIX], &r, p], &mut scratch);
+            std::mem::swap(&mut r, &mut scratch);
         }
         f /= 2;
         s /= 2;
@@ -279,35 +388,46 @@ pub fn verify_consistency_with<H: MerkleHash>(
             Err(ProofError::RootMismatch)
         };
     }
-    let mut path: Vec<&[u8]> = Vec::with_capacity(proof.len().saturating_add(1));
-    if old_size.is_power_of_two() {
-        path.push(old_root);
-    }
-    path.extend(proof.iter().map(Vec::as_slice));
+    let (seed, rest): (&[u8], &[Vec<u8>]) = if old_size.is_power_of_two() {
+        (old_root, proof)
+    } else {
+        let Some((first, tail)) = proof.split_first() else {
+            return Err(ProofError::WrongLength);
+        };
+        (first.as_slice(), tail)
+    };
     let mut f = old_size.saturating_sub(1);
     let mut s = new_size.saturating_sub(1);
     while !f.is_multiple_of(2) {
         f /= 2;
         s /= 2;
     }
-    let Some((seed, rest)) = path.split_first() else {
-        return Err(ProofError::WrongLength);
-    };
-    let mut fr = seed.to_vec();
-    let mut sr = fr.clone();
+    let mut fr = Vec::with_capacity(h.output_len());
+    fr.extend_from_slice(seed);
+    let mut sr = Vec::with_capacity(h.output_len());
+    sr.extend_from_slice(seed);
+    let mut scratch = Vec::with_capacity(if rest.is_empty() { 0 } else { h.output_len() });
     for c in rest {
         if s == 0 {
             return Err(ProofError::WrongLength);
         }
         if !f.is_multiple_of(2) || f == s {
-            fr = node_hash_with(h, c, &fr);
-            sr = node_hash_with(h, c, &sr);
+            scratch.clear();
+            h.hash_slices_into(&[&[NODE_PREFIX], c, &fr], &mut scratch);
+            std::mem::swap(&mut fr, &mut scratch);
+
+            scratch.clear();
+            h.hash_slices_into(&[&[NODE_PREFIX], c, &sr], &mut scratch);
+            std::mem::swap(&mut sr, &mut scratch);
+
             while f.is_multiple_of(2) && f != 0 {
                 f /= 2;
                 s /= 2;
             }
         } else {
-            sr = node_hash_with(h, &sr, c);
+            scratch.clear();
+            h.hash_slices_into(&[&[NODE_PREFIX], &sr, c], &mut scratch);
+            std::mem::swap(&mut sr, &mut scratch);
         }
         f /= 2;
         s /= 2;
@@ -394,8 +514,7 @@ impl MerkleTree {
 
     /// Appends a leaf, storing `H(0x00 || leaf_data)` (Requirement 10.1).
     pub fn push(&mut self, leaf_data: &[u8]) {
-        let hash = leaf_hash_with(&self.alg, leaf_data);
-        self.push_leaf_hash(hash);
+        self.levels.push_leaf(&self.alg, leaf_data);
     }
 
     /// Appends a precomputed leaf hash `H(0x00 || leaf_data)` directly so

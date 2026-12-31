@@ -11,6 +11,7 @@ on:
       - "scripts/automation/check_book_links.py"
       - "scripts/automation/check_pages_enabled.py"
       - "scripts/automation/mdbook_link_rewriter.py"
+      - "scripts/automation/postprocess_book_seo.py"
   workflow_dispatch:
 
 permissions:
@@ -62,6 +63,7 @@ jobs:
           find book/prototypes -type d -name '__pycache__' -exec rm -rf {} +
           find book/prototypes -type f \( -name '*.py' -o -name '*.pyc' \) -delete
           touch book/.nojekyll
+          python3 scripts/automation/postprocess_book_seo.py --book-dir book --book-toml book.toml
 
       - name: Verify built book local links
         run: python3 scripts/automation/check_book_links.py --book-dir book --book-toml book.toml --rewrite-repo-links m3/format.html

@@ -1,0 +1,388 @@
+#!/usr/bin/env python3
+"""Audit simulated `ord --json` outputs in `docs/prototypes/` against `ordinality.cli.v1`.
+
+Verifies that:
+  1. `docs/prototypes/cli-envelope.js` exists and is loaded by `index.html` and `HowItWorks.html`.
+  2. No prototype JS/HTML file contains known drifted schemas or fields:
+     - `ord/proof-show/v1-draft`
+     - `overlay_cap_mib` (except inside `cli-envelope.js` input conversion)
+     - `cliEnvelope('key list'` used for `key trust` / `key untrust`
+     - Bare `JSON.stringify` of CLI payloads outside `cli-envelope.js`
+  3. Executing `docs/prototypes/cli-envelope.js` under Node.js confirms:
+     - `cliEnvelope` emits `{ schema: "ordinality.cli.v1", command, ok: true, data }`
+     - `cliErrorEnvelope` emits `{ schema: "ordinality.cli.v1", command, ok: false, error: { kind, message, ... } }`
+     - Commands with `supports_json == false` in `crates/pqvcs-cli/src/cli/metadata.rs`
+       (e.g. `key trust`, `key untrust`, `proof protect`, `split -p`, `hosted enroll`)
+       return `ok: false` with `error.kind === "json_unsupported"`
+     - Every typed builder (`status`, `proof show`, `proof verify`, `proof create`,
+       `rehearse pairs`, `rehearse plan`, `doctor`, `verify`, `who`, `version`, `init`,
+       `git colocate`, `git mapping`, `sparse`, `bisect`, `absorb`, `rebase`,
+       `key list`, `hosted *`, `pr *`) emits a valid `ordinality.cli.v1` envelope
+       with canonical Rust inner schemas and snake_case fields.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+
+PROTOTYPE_DIR = Path(__file__).resolve().parent
+
+_FORBIDDEN_DRIFT_PATTERNS: tuple[tuple[str, re.Pattern[str], frozenset[str]], ...] = (
+    (
+        "invented_proof_show_draft_schema",
+        re.compile(r"ord/proof-show/v1-draft"),
+        frozenset(),
+    ),
+    (
+        "rehearse_overlay_cap_mib_unit_drift",
+        re.compile(r"\boverlay_cap_mib\b"),
+        frozenset({"cli-envelope.js"}),
+    ),
+    (
+        "unwrapped_cli_json_missing_schema",
+        re.compile(r"JSON\.stringify\(\s*\{\s*(?:ok\s*:\s*true|command\s*:)"),
+        frozenset(),
+    ),
+    (
+        "bare_pr_or_cmd_json_output",
+        re.compile(
+            r"renderOutput\s*\([^,]+,\s*\{\s*(?:status|pr|created|merged|closed|ready|draft|rehearsed|active|enabled|patterns|healthy)\s*:"
+        ),
+        frozenset(),
+    ),
+    (
+        "bare_append_cli_log_json_stringify",
+        re.compile(r"appendCliLog\s*\([^,]+,\s*JSON\.stringify\("),
+        frozenset(),
+    ),
+    (
+        "key_trust_logged_as_key_list",
+        re.compile(r"ord key (?:un)?trust[^\n]{0,120}cliEnvelope\(\s*['\"]key list['\"]"),
+        frozenset(),
+    ),
+    (
+        "fabricated_proof_verify_contract",
+        re.compile(r"pqvcs/proof-verify/v1"),
+        frozenset(),
+    ),
+    (
+        "fabricated_max_envelope_bytes",
+        re.compile(r"\bmax_envelope_bytes\b"),
+        frozenset(),
+    ),
+)
+
+_NODE_CONTRACT_SCRIPT = r"""
+const path = require('path');
+const env = require(process.argv[1]);
+
+const errors = [];
+function assert(cond, msg) {
+  if (!cond) errors.push(msg);
+}
+function parseEnv(raw, expectedCmd, expectOk = true) {
+  let obj;
+  try {
+    obj = JSON.parse(raw);
+  } catch (err) {
+    errors.push(`invalid JSON for ${expectedCmd}: ${err.message}`);
+    return null;
+  }
+  assert(obj && obj.schema === 'ordinality.cli.v1', `${expectedCmd}: schema must be ordinality.cli.v1`);
+  assert(obj.command === expectedCmd, `${expectedCmd}: command mismatch (${obj.command})`);
+  assert(obj.ok === expectOk, `${expectedCmd}: expected ok=${expectOk}, got ${obj.ok}`);
+  if (expectOk) {
+    assert('data' in obj && !('error' in obj), `${expectedCmd}: success envelope must have data and no error`);
+  } else {
+    assert(obj.error && typeof obj.error.kind === 'string' && typeof obj.error.message === 'string', `${expectedCmd}: error envelope missing kind/message`);
+  }
+  return obj;
+}
+
+// 1. Unsupported --json commands must return json_unsupported error envelope
+for (const cmd of ['key trust', 'key untrust', 'key revoke', 'proof protect', 'split -p', 'hosted enroll', 'hosted unenroll', 'hosted disable-sync', 'hosted enable-sync', 'file show', 'completions']) {
+  assert(env.supportsJson(cmd) === false, `supportsJson(${cmd}) must be false`);
+  const errObj = parseEnv(env.cliEnvelope(cmd, { dummy: 1 }), cmd, false);
+  if (errObj) {
+    assert(errObj.error.kind === 'json_unsupported', `${cmd}: expected error.kind=json_unsupported, got ${errObj.error.kind}`);
+  }
+}
+
+// 2. Typed builders
+const st = parseEnv(env.buildStatus({ working_copy: 'ord-change-4091', changes: [{ path: 'src/a.rs', kind: 'modified' }] }), 'status');
+if (st) {
+  assert(typeof st.data.working_copy === 'string' && typeof st.data.working_copy_prefix === 'string', 'status missing working_copy/working_copy_prefix');
+  assert(Array.isArray(st.data.changes) && Array.isArray(st.data.conflicts) && Array.isArray(st.data.warnings), 'status missing changes/conflicts/warnings');
+  assert(st.data.git && st.data.git.head && typeof st.data.git.head.branch === 'string', 'status missing git.head.branch');
+}
+
+const ps = parseEnv(env.buildProofShow({ bundle_id: 'pcc_1', warrant_paths: ['src/auth/*'] }), 'proof show');
+if (ps) {
+  assert(ps.data.diagnostic_only === true, 'proof show missing diagnostic_only: true');
+  assert(ps.data.schema === 'pqvcs/change-proof/v1', 'proof show schema must be pqvcs/change-proof/v1');
+  assert(ps.data.ids && ps.data.evidence_statuses && ps.data.warrant_scope && ps.data.publication, 'proof show missing canonical snake_case fields');
+  assert(!('diagnosticOnly' in ps.data) && !('evidenceStatuses' in ps.data), 'proof show must not emit camelCase fields');
+}
+
+const EVIDENCE_KEYS = ['repository', 'proposal', 'policy', 'warrant', 'authorization', 'integration', 'durability', 'publication'];
+const BUDGET_KEYS = ['max_bytes', 'max_framed_items', 'max_paths', 'max_objects', 'max_path_bytes', 'max_path_segment_bytes', 'max_nesting', 'max_proof_path_nodes', 'max_proof_work'];
+const DOCTOR_COUNT_KEYS = ['dead_agent_run', 'unsaved_files', 'unpublished_revision', 'interrupted_checkout', 'interrupted_git_export', 'parked_git_commit', 'stale_lock_or_root', 'stale_git_tracking'];
+const FORBIDDEN_DOCTOR_KEYS = ['strict', 'fix', 'dry_run', 'repaired_count', 'orphan_count'];
+
+function assertEvidenceMap(ev, label, expectedStatus) {
+  assert(ev && typeof ev === 'object', `${label}: evidence must be an object`);
+  for (const k of EVIDENCE_KEYS) {
+    assert(ev && ev[k] && typeof ev[k] === 'object' && typeof ev[k].status === 'string', `${label}: evidence.${k} must be { status } object`);
+    if (expectedStatus) {
+      assert(ev[k].status === expectedStatus, `${label}: evidence.${k}.status must be ${expectedStatus}, got ${ev[k].status}`);
+    }
+  }
+}
+
+function assertResourceBudget(budget, label) {
+  assert(budget && typeof budget === 'object', `${label}: resource_budget must be an object`);
+  for (const k of BUDGET_KEYS) {
+    assert(typeof budget[k] === 'number', `${label}: resource_budget.${k} must be a number`);
+  }
+  assert(!('max_envelope_bytes' in budget) && !('network_calls' in budget), `${label}: resource_budget must not contain fabricated keys`);
+}
+
+function assertProofInput(inp, label) {
+  assert(inp && typeof inp === 'object', `${label}: input must be an object`);
+  assert(typeof inp.format === 'string' && inp.format.startsWith('pqvcs/change-proof/'), `${label}: input.format mismatch (${inp.format})`);
+  assert(inp.canonical === true, `${label}: input.canonical must be true`);
+  assert(typeof inp.digest_basis === 'string' && inp.digest_basis.startsWith('pqvcs/change-proof/'), `${label}: input.digest_basis mismatch (${inp.digest_basis})`);
+  assert(!('version' in inp) && !('profile' in inp), `${label}: input must not contain fabricated version/profile keys`);
+}
+
+const pv = parseEnv(env.buildProofVerify({ accepted: true }), 'proof verify');
+if (pv) {
+  assert(pv.data.contract === 'pqvcs/read-only-verifier-contract/v1', `proof verify contract mismatch (${pv.data.contract})`);
+  assert(pv.data.accepted === true && pv.data.status === 'accepted' && pv.data.code === 'OK', 'proof verify accepted status/code mismatch');
+  assert(typeof pv.data.proof_digest === 'string' && typeof pv.data.capsule_digest === 'string', 'proof verify missing proof_digest/capsule_digest');
+  assertEvidenceMap(pv.data.evidence, 'proof verify accepted', 'verified');
+  assert(pv.data.verifier_status && pv.data.verifier_status.integrity === 'verified' && pv.data.verifier_status.authorization === 'verified' && typeof pv.data.verifier_status.witness_quorum === 'string', 'proof verify missing verifier_status');
+  assert(Array.isArray(pv.data.missing_dependencies), 'proof verify missing_dependencies must be array');
+  assertResourceBudget(pv.data.resource_budget, 'proof verify accepted');
+  assert('evaluation_time' in pv.data, 'proof verify missing evaluation_time');
+  assertProofInput(pv.data.input, 'proof verify accepted');
+}
+
+const pvr = parseEnv(env.buildProofVerify({ accepted: false }), 'proof verify', false);
+if (pvr) {
+  assert(pvr.error.kind === 'proof_refused', `proof verify refusal error.kind must be proof_refused, got ${pvr.error.kind}`);
+  assert(typeof pvr.error.message === 'string' && pvr.error.message.length > 0, 'proof verify refusal missing error.message');
+  assert(pvr.error.contract === 'pqvcs/read-only-verifier-contract/v1', `proof verify refusal contract mismatch (${pvr.error.contract})`);
+  assert(pvr.error.accepted === false && pvr.error.status === 'refused', 'proof verify refusal accepted/status mismatch');
+  assert(/^ERR_(?:PCC|ACW)_[A-Z0-9_]+$/.test(pvr.error.code), `proof verify refusal code must be canonical ERR_PCC_* or ERR_ACW_*, got ${pvr.error.code}`);
+  assert(typeof pvr.error.field === 'string' && pvr.error.field.length > 0, 'proof verify refusal missing field');
+  assert('path' in pvr.error, 'proof verify refusal missing path');
+  assert(typeof pvr.error.next_action === 'string' && pvr.error.next_action.length > 0, 'proof verify refusal missing next_action');
+  assertEvidenceMap(pvr.error.evidence, 'proof verify refused');
+  assert(Array.isArray(pvr.error.missing_dependencies), 'proof verify refusal missing_dependencies must be array');
+  assertResourceBudget(pvr.error.resource_budget, 'proof verify refused');
+  assert('evaluation_time' in pvr.error, 'proof verify refusal missing evaluation_time');
+  assertProofInput(pvr.error.input, 'proof verify refused');
+  assert('offset' in pvr.error, 'proof verify refusal missing offset');
+  assert('cause' in pvr.error, 'proof verify refusal missing cause');
+}
+
+const pc = parseEnv(env.buildProofCreate({ proof_path: '.ord/proofs/p.ocp' }), 'proof create');
+if (pc) {
+  assert(pc.data.accepted === true && pc.data.proof_path === '.ord/proofs/p.ocp' && pc.data.durable_receipt, 'proof create missing canonical fields');
+}
+
+const rp = parseEnv(env.buildRehearsePairs({ overlay_cap_mib: 64, candidates: [{ index: 0 }], pairs: [{ class: 'clean-disjoint' }] }), 'rehearse pairs');
+if (rp) {
+  assert(rp.data.schema === 'pqvcs/rehearsal/v1' && rp.data.stage === 'pairs', 'rehearse pairs schema/stage mismatch');
+  assert(rp.data.overlay_cap_bytes === 64 * 1024 * 1024, 'rehearse pairs overlay_cap_bytes must be bytes');
+  assert(!('overlay_cap_mib' in rp.data), 'rehearse pairs must not emit overlay_cap_mib');
+  assert(rp.data.totals && rp.data.totals.clean_disjoint === 1 && rp.data.totals.pairs === 1, 'rehearse pairs missing totals');
+}
+
+const rpl = parseEnv(env.buildRehearsePlan({ overlay_cap_bytes: 67108864, candidates: [], pairs: [] }), 'rehearse plan');
+if (rpl) {
+  assert(rpl.data.schema === 'pqvcs/rehearsal/v1' && rpl.data.stage === 'plan', 'rehearse plan schema/stage mismatch');
+}
+
+const doc = parseEnv(env.buildDoctor({ healthy: true, checks: [] }), 'doctor');
+if (doc) {
+  assert(doc.data.schema === 'ordinality.doctor.v1', 'doctor schema mismatch');
+  assert(typeof doc.data.healthy === 'boolean', 'doctor missing healthy');
+  assert(typeof doc.data.in_repository === 'boolean', 'doctor missing in_repository');
+  assert(typeof doc.data.blocking_gc === 'boolean', 'doctor missing blocking_gc');
+  assert(Array.isArray(doc.data.orphans), 'doctor missing orphans array');
+  assert(Array.isArray(doc.data.checks), 'doctor missing checks array');
+  assert('git_version' in doc.data, 'doctor missing git_version');
+  for (const badKey of FORBIDDEN_DOCTOR_KEYS) {
+    assert(!(badKey in doc.data), `doctor must not emit fabricated key ${badKey}`);
+  }
+}
+
+const docFull = parseEnv(
+  env.buildDoctor({
+    healthy: true,
+    in_repository: true,
+    blocking_gc: false,
+    root: '/repo',
+    colocated: true,
+    counts: {},
+    orphans: [],
+    checks: [],
+    git_version: 'git version 2.45.0',
+    repair: { dry_run: true, cancelled: false, planned: [], repaired: [], skipped: [] }
+  }),
+  'doctor'
+);
+if (docFull) {
+  assert(docFull.data.root === '/repo' && docFull.data.colocated === true, 'doctor full missing root/colocated');
+  assert(docFull.data.counts && typeof docFull.data.counts === 'object', 'doctor full missing counts');
+  for (const ck of DOCTOR_COUNT_KEYS) {
+    assert(typeof docFull.data.counts[ck] === 'number', `doctor full missing counts.${ck}`);
+  }
+  assert(docFull.data.repair && typeof docFull.data.repair.dry_run === 'boolean' && typeof docFull.data.repair.cancelled === 'boolean' && Array.isArray(docFull.data.repair.planned) && Array.isArray(docFull.data.repair.repaired) && Array.isArray(docFull.data.repair.skipped), 'doctor full missing repair fields');
+  for (const badKey of FORBIDDEN_DOCTOR_KEYS) {
+    assert(!(badKey in docFull.data), `doctor full must not emit fabricated key ${badKey}`);
+  }
+}
+
+const ver = parseEnv(env.buildVerify({ operations: 4, signers: [] }), 'verify');
+if (ver) assert(ver.data.operations === 4 && Array.isArray(ver.data.signers), 'verify missing operations/signers');
+
+const who = parseEnv(env.buildWho({}), 'who');
+if (who) assert(who.data.schema === 'pqvcs/who/v1', 'who schema mismatch');
+
+const v = parseEnv(env.buildVersion({}), 'version');
+if (v) assert(v.data.binary === 'ord' && v.data.product === 'Ordinality', 'version missing binary/product');
+
+const ini = parseEnv(env.buildInit({}), 'init');
+if (ini) assert(ini.data.schema === 'pqvcs/init/v1', 'init schema mismatch');
+
+const gc = parseEnv(env.buildGitColocate({}), 'git colocate');
+if (gc) assert(gc.data.schema === 'pqvcs/git-colocate/v1', 'git colocate schema mismatch');
+
+const gm = parseEnv(env.buildGitMapping({ entries: [{ git: 'abc', revision: 'rev1' }] }), 'git mapping');
+if (gm) assert(Array.isArray(gm.data.entries) && gm.data.entries[0].git === 'abc', 'git mapping missing entries');
+
+const sp = parseEnv(env.buildSparse('list', { enabled: true, patterns: ['src/'] }), 'sparse list');
+if (sp) assert(sp.data.schema === 'pqvcs/sparse/v1' && sp.data.enabled === true, 'sparse schema mismatch');
+
+const bs = parseEnv(env.buildBisectStatus({ active: false }), 'bisect status');
+if (bs) assert(bs.data.active === false && Array.isArray(bs.data.good), 'bisect status mismatch');
+
+const ab = parseEnv(env.buildAbsorb({ dry_run: true }), 'absorb');
+if (ab) assert(ab.data.schema === 'pqvcs/absorb/v1' && ab.data.dry_run === true, 'absorb schema mismatch');
+
+const rb = parseEnv(env.buildRebase({ dry_run: true }), 'rebase');
+if (rb) assert(rb.data.schema === 'pqvcs/rebase/v1' && rb.data.dry_run === true, 'rebase schema mismatch');
+
+const kl = parseEnv(env.buildKeyList([{ id: 'k1' }]), 'key list');
+if (kl) assert(Array.isArray(kl.data.keys) && kl.data.keys.length === 1, 'key list must wrap keys in { keys: [...] }');
+
+const pr = parseEnv(env.buildPr('list', { prs: [] }), 'pr list');
+if (pr) assert(Array.isArray(pr.data.prs), 'pr list data mismatch');
+
+const hp = parseEnv(env.buildHosted('preview', { target: 'refs/heads/main' }), 'hosted preview');
+if (hp) assert(hp.data.schema === 'ordinality.hosted-enrollment-preview.v1', 'hosted preview inner schema mismatch');
+
+const hpi = parseEnv(env.buildHosted('policy-import', { dry_run: true }), 'hosted policy-import');
+if (hpi) assert(hpi.data.schema === 'ordinality.hosted-policy-import.v1', 'hosted policy-import inner schema mismatch');
+
+const hl = parseEnv(env.buildHosted('login', { logged_in: true }), 'hosted login');
+if (hl) assert(hl.data.schema === 'ordinality.hosted-login.v1', 'hosted login inner schema mismatch');
+
+const hpp = parseEnv(env.buildHosted('proof-push', { pushed: 1 }), 'hosted proof-push');
+if (hpp) assert(hpp.data.schema === 'ordinality.hosted-proof-push.v1', 'hosted proof-push inner schema mismatch');
+
+const hss = parseEnv(env.buildHosted('sync-status', { sync_enabled: true }), 'hosted sync-status');
+if (hss) assert(hss.data.schema === 'ordinality.hosted-sync-status.v1', 'hosted sync-status inner schema mismatch');
+
+const hs = parseEnv(env.buildHosted('status', { enrolled: true }), 'hosted status');
+if (hs) assert(hs.data.enrolled === true, 'hosted status data mismatch');
+
+console.log(JSON.stringify({ passed: errors.length === 0, errors }));
+process.exit(errors.length === 0 ? 0 : 1);
+"""
+
+
+def audit_json_envelopes(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, object]:
+    """Audit prototype JS/HTML files and `cli-envelope.js` against `ordinality.cli.v1`."""
+    errors: list[dict[str, object]] = []
+    checked_files = 0
+
+    envelope_js = prototype_dir / "cli-envelope.js"
+    if not envelope_js.exists():
+        errors.append({
+            "file": "cli-envelope.js",
+            "line": 1,
+            "error": "missing shared CLI envelope builder module docs/prototypes/cli-envelope.js",
+        })
+
+    for html_name in ("index.html", "HowItWorks.html"):
+        html_path = prototype_dir / html_name
+        if html_path.exists():
+            html_text = html_path.read_text(encoding="utf-8")
+            if "cli-envelope.js" not in html_text:
+                errors.append({
+                    "file": html_name,
+                    "line": 1,
+                    "error": f"{html_name} must load cli-envelope.js before workbench scripts",
+                })
+
+    for path in sorted(prototype_dir.iterdir()):
+        if not path.is_file() or path.suffix not in {".js", ".html"}:
+            continue
+        checked_files += 1
+        rel = path.relative_to(prototype_dir).as_posix()
+        text = path.read_text(encoding="utf-8")
+        for rule_name, pattern, allowed_files in _FORBIDDEN_DRIFT_PATTERNS:
+            if rel in allowed_files:
+                continue
+            for match in pattern.finditer(text):
+                line_no = text.count("\n", 0, match.start()) + 1
+                errors.append({
+                    "file": rel,
+                    "line": line_no,
+                    "rule": rule_name,
+                    "error": f"JSON envelope/schema drift ({rule_name}): {match.group(0)[:80]}",
+                })
+
+    node_checked = False
+    if envelope_js.exists() and shutil.which("node"):
+        node_checked = True
+        proc = subprocess.run(
+            ["node", "-e", _NODE_CONTRACT_SCRIPT, str(envelope_js)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            detail = (proc.stdout or proc.stderr or "node verification failed").strip()
+            try:
+                parsed = json.loads(proc.stdout)
+                for err_msg in parsed.get("errors", []):
+                    errors.append({
+                        "file": "cli-envelope.js",
+                        "line": 1,
+                        "rule": "runtime_contract",
+                        "error": str(err_msg),
+                    })
+            except Exception:
+                errors.append({
+                    "file": "cli-envelope.js",
+                    "line": 1,
+                    "rule": "runtime_contract",
+                    "error": detail[:300],
+                })
+
+    return {
+        "passed": len(errors) == 0,
+        "checked_file_count": checked_files,
+        "node_contract_checked": node_checked,
+        "error_count": len(errors),
+        "errors": errors,
+    }

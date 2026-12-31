@@ -157,8 +157,8 @@ pub struct VerifyArgs {
 /// Flags for `pqvcs-sign inspect`.
 #[derive(Debug, PartialEq, Eq, Args)]
 pub struct InspectArgs {
-    /// The signature file to show.
-    #[arg(value_name = "FILE.pqsig")]
+    /// The .pqsig or .pqbundle file to show.
+    #[arg(value_name = "FILE")]
     pub signature: PathBuf,
 }
 
@@ -273,7 +273,7 @@ fn load_pins(args: &VerifyArgs, oidc_mode: bool) -> Result<Vec<KeyId>, ToolError
 }
 
 /// An Artifact_Digest in its rendered form (Requirement 5.3).
-fn parse_digest(s: &str) -> Result<ArtifactDigest, String> {
+pub(crate) fn parse_digest(s: &str) -> Result<ArtifactDigest, String> {
     ArtifactDigest::parse(s)
         .map_err(|_| "expected sha384:<96 lowercase hex> or sha512:<128 lowercase hex>".to_owned())
 }
@@ -495,7 +495,7 @@ fn parallelism_probe_count() -> usize {
     PARALLELISM_PROBES.with(std::cell::Cell::get)
 }
 
-fn available_parallelism() -> usize {
+pub(crate) fn available_parallelism() -> usize {
     #[cfg(test)]
     PARALLELISM_PROBES.with(|c| c.set(c.get().saturating_add(1)));
     std::thread::available_parallelism()
@@ -563,7 +563,7 @@ fn verify_one_inner(
     parallelism_override: Option<usize>,
 ) -> FileVerifyOutcome {
     if let Some(bundle_path) = &args.bundle {
-        return self::bundle::verify_one_bundle(input, bundle_path, ctx, args);
+        return bundle::verify_one_bundle(input, bundle_path, ctx, args, parallelism_override);
     }
     let sig_path = resolve_sig_path(input, args)?;
     let sig = read_sig(&sig_path)?;
@@ -995,4 +995,4 @@ pub use inspect::inspect_with_mode;
 #[cfg(test)]
 mod cache_tests;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

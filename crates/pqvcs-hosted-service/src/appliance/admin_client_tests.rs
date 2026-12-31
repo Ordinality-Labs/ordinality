@@ -239,3 +239,181 @@ fn read_framed_admin_response_handles_content_length_chunked_and_connection_clos
     );
     assert!(matches!(err, Err(AdminExchangeError::StalePooled(_))));
 }
+
+#[test]
+fn read_framed_admin_response_treats_connection_aborted_as_stale_pooled() {
+    struct FailingReader(std::io::ErrorKind);
+    impl std::io::Read for FailingReader {
+        fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::new(self.0, "simulated peer close"))
+        }
+    }
+
+    for kind in [
+        std::io::ErrorKind::ConnectionAborted,
+        std::io::ErrorKind::ConnectionReset,
+        std::io::ErrorKind::BrokenPipe,
+        std::io::ErrorKind::UnexpectedEof,
+    ] {
+        let mut reader = FailingReader(kind);
+        let err = read_framed_admin_response(
+            &mut reader,
+            "GET",
+            Instant::now(),
+            Duration::from_secs(5),
+            1024,
+        );
+        assert!(
+            matches!(err, Err(AdminExchangeError::StalePooled(_))),
+            "expected {kind:?} before response bytes to classify as StalePooled, got {err:?}"
+        );
+    }
+
+    let mut fatal_reader = FailingReader(std::io::ErrorKind::PermissionDenied);
+    let err = read_framed_admin_response(
+        &mut fatal_reader,
+        "GET",
+        Instant::now(),
+        Duration::from_secs(5),
+        1024,
+    );
+    assert!(
+        matches!(err, Err(AdminExchangeError::Fatal(_))),
+        "expected PermissionDenied to classify as Fatal, got {err:?}"
+    );
+}
+
+#[test]
+fn read_framed_admin_response_chunked_edge_cases_and_keep_alive_boundaries() {
+    let pipelined_wire = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n2;ext=1\r\n{}\r\n0\r\nX-Trailer: ok\r\n\r\nHTTP/1.1 200 OK\r\n";
+    let mut cursor = Cursor::new(&pipelined_wire[..]);
+    let (status, body, reusable) = read_framed_admin_response(
+        &mut cursor,
+        "GET",
+        Instant::now(),
+        Duration::from_secs(5),
+        1024,
+    )
+    .expect("chunked response with trailing pipelined bytes");
+    assert_eq!(status, 200);
+    assert_eq!(body, b"{}");
+    assert!(
+        !reusable,
+        "connection with trailing pipelined bytes must not be marked reusable"
+    );
+
+    let truncated_wire = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhel";
+    let mut cursor = Cursor::new(&truncated_wire[..]);
+    let err = read_framed_admin_response(
+        &mut cursor,
+        "GET",
+        Instant::now(),
+        Duration::from_secs(5),
+        1024,
+    )
+    .expect_err("truncated chunked response must fail");
+    assert!(
+        matches!(err, AdminExchangeError::Fatal(ref msg) if msg.contains("truncated chunked")),
+        "unexpected error for truncated chunked response: {err:?}"
+    );
+
+    let malformed_wire = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nabXX0\r\n\r\n";
+    let mut cursor = Cursor::new(&malformed_wire[..]);
+    let err = read_framed_admin_response(
+        &mut cursor,
+        "GET",
+        Instant::now(),
+        Duration::from_secs(5),
+        1024,
+    )
+    .expect_err("malformed chunked response must fail");
+    assert!(
+        matches!(err, AdminExchangeError::Fatal(ref msg) if msg.contains("malformed chunked")),
+        "unexpected error for malformed chunked response: {err:?}"
+    );
+
+    let oversized_wire =
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n10\r\n0123456789abcdef\r\n0\r\n\r\n";
+    let mut cursor = Cursor::new(&oversized_wire[..]);
+    let err = read_framed_admin_response(
+        &mut cursor,
+        "GET",
+        Instant::now(),
+        Duration::from_secs(5),
+        8,
+    )
+    .expect_err("oversized chunked response must fail");
+    assert!(
+        matches!(err, AdminExchangeError::Fatal(ref msg) if msg.contains("exceeded maximum allowed size")),
+        "unexpected error for oversized chunked response: {err:?}"
+    );
+}
+
+#[test]
+fn read_framed_admin_response_decodes_16_mib_chunked_body_in_linear_time() {
+    use super::admin_pool::{ADMIN_CLIENT_TIMEOUT, MAX_ADMIN_RESPONSE_BYTES};
+
+    struct ChunkedReader<'a> {
+        data: &'a [u8],
+        pos: usize,
+        max_read: usize,
+    }
+    impl std::io::Read for ChunkedReader<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let remaining = self.data.len().saturating_sub(self.pos);
+            if remaining == 0 {
+                return Ok(0);
+            }
+            let n = remaining.min(buf.len()).min(self.max_read);
+            buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+
+    const CHUNK_SIZE: usize = 16 * 1024;
+    let mut wire = Vec::with_capacity(MAX_ADMIN_RESPONSE_BYTES + 12 * 1024);
+    wire.extend_from_slice(
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n",
+    );
+    let mut block = vec![0u8; CHUNK_SIZE];
+    let mut produced = 0usize;
+    let mut tag = 0u8;
+    while produced < MAX_ADMIN_RESPONSE_BYTES {
+        let len = CHUNK_SIZE.min(MAX_ADMIN_RESPONSE_BYTES - produced);
+        block[..len].fill(tag);
+        wire.extend_from_slice(format!("{len:x}\r\n").as_bytes());
+        wire.extend_from_slice(&block[..len]);
+        wire.extend_from_slice(b"\r\n");
+        produced += len;
+        tag = tag.wrapping_add(1);
+    }
+    wire.extend_from_slice(b"0\r\n\r\n");
+
+    let mut reader = ChunkedReader {
+        data: &wire,
+        pos: 0,
+        max_read: 4096,
+    };
+    let start = Instant::now();
+    let (status, body, reusable) = read_framed_admin_response(
+        &mut reader,
+        "GET",
+        start,
+        ADMIN_CLIENT_TIMEOUT,
+        MAX_ADMIN_RESPONSE_BYTES,
+    )
+    .expect("16 MiB chunked admin response should succeed");
+    let elapsed = start.elapsed();
+
+    assert_eq!(status, 200);
+    assert_eq!(body.len(), MAX_ADMIN_RESPONSE_BYTES);
+    assert_eq!(body[0], 0);
+    assert_eq!(body[CHUNK_SIZE], 1);
+    assert_eq!(body[MAX_ADMIN_RESPONSE_BYTES - 1], tag.wrapping_sub(1));
+    assert!(reusable);
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "16 MiB chunked admin response took {elapsed:?}, expected linear O(N) runtime"
+    );
+}

@@ -49,7 +49,8 @@ pub(super) fn scan_revision_read_only_scoped(
             "snapshot needs the init operation first",
         ))?;
     let view = View::decode(&scan_store.get(&view_id)?).map_err(KernelError::from)?;
-    let ws_rev = repo.checked_workspace_working_copy(&view)?.clone();
+    let (ws_rev, local_wc_rev) =
+        super::helpers::checked_workspace_working_copy_with_wc_rev(repo, &view)?;
     let old_rev = Change::decode(&scan_store.get(&ws_rev)?).map_err(KernelError::from)?;
     let base_tree_id = &old_rev.tree;
 
@@ -173,7 +174,7 @@ pub(super) fn scan_revision_read_only_scoped(
         if root != *base_tree_id {
             let stored = store_changed_view(
                 repo,
-                scan_store,
+                &mut tree_cache,
                 &view,
                 &ws_rev,
                 &old_rev,
@@ -208,6 +209,7 @@ pub(super) fn scan_revision_read_only_scoped(
         state_delta: None,
         report,
         snapshot_tree: None,
-        pending_tree_stats: tree_cache.take_dirty_stats(),
+        pending_tree_stats: tree_cache.take_dirty_records(),
+        observed_wc_rev: Some(local_wc_rev),
     })
 }

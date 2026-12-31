@@ -23,8 +23,7 @@ use super::format::{
     decode_container, object_id_sort_key, BundlePayload, BundleVersion, MAX_BUNDLE_BYTES,
 };
 use super::refs::{
-    render_verified_human, validate_ref_table, validate_tag_objects_subset, verified_bundle_json,
-    verify_packaged_tags, VerifiedBundleTag,
+    render_verified_human, verified_bundle_json, verify_packaged_tags, VerifiedBundleTag,
 };
 use super::BundleVerifyArgs;
 use crate::commands::save::write_stdout;
@@ -246,10 +245,6 @@ pub(super) fn verify_bundle_file(
         }
     }
 
-    validate_ref_table(&payload.branches, "branches", true)?;
-    validate_ref_table(&payload.tags, "tags", false)?;
-    validate_ref_table(&payload.tag_objects, "tag_objects", false)?;
-    validate_tag_objects_subset(&payload.tags, &payload.tag_objects)?;
     for (name, target) in &payload.branches {
         if !rev_set.contains(target) {
             return Err(CliError::Bundle(format!(
@@ -304,7 +299,7 @@ pub(super) fn verify_bundle_file(
             Some(InspectedObject::Change(_)) => {}
             Some(other) => {
                 return Err(CliError::Bundle(format!(
-                    "exported revision {} has unexpected object kind {:?}",
+                    "exported revision {} has unexpected object kind {}",
                     rev_id.render(),
                     other.kind()
                 )));
@@ -360,7 +355,7 @@ pub(super) fn verify_bundle_file(
             match child.expect {
                 ChildExpect::Change if target.kind() != ObjectKind::Change => {
                     return Err(CliError::Bundle(format!(
-                        "object {} expected Change child {}, found {:?}",
+                        "object {} expected Change child {}, found {}",
                         id.render(),
                         child.id.render(),
                         target.kind()
@@ -368,7 +363,7 @@ pub(super) fn verify_bundle_file(
                 }
                 ChildExpect::Tree if target.kind() != ObjectKind::Tree => {
                     return Err(CliError::Bundle(format!(
-                        "object {} expected Tree child {}, found {:?}",
+                        "object {} expected Tree child {}, found {}",
                         id.render(),
                         child.id.render(),
                         target.kind()
@@ -384,7 +379,7 @@ pub(super) fn verify_bundle_file(
                     }
                     other => {
                         return Err(CliError::Bundle(format!(
-                            "object {} expected Chunk child {}, found {:?}",
+                            "object {} expected Chunk child {}, found {}",
                             id.render(),
                             child.id.render(),
                             other.kind()
@@ -393,7 +388,7 @@ pub(super) fn verify_bundle_file(
                 },
                 ChildExpect::GitCommit if target.kind() != ObjectKind::GitCommit => {
                     return Err(CliError::Bundle(format!(
-                        "object {} expected GitCommit child {}, found {:?}",
+                        "object {} expected GitCommit child {}, found {}",
                         id.render(),
                         child.id.render(),
                         target.kind()

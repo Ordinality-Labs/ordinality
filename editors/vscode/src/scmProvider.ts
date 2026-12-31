@@ -2,6 +2,10 @@ import * as path from "node:path";
 import type * as vscode from "vscode";
 import { OrdClient } from "./ordClient";
 import { REV_SCHEME } from "./providers";
+import {
+  OrdinalityScmHistoryProvider,
+  type SourceControlWithHistory,
+} from "./scmHistoryProvider";
 import { StatusChange, StatusConflict, StatusData } from "./types";
 import {
   getWatcherExcludeConfig,
@@ -25,6 +29,7 @@ export class OrdinalityScmProvider
   public readonly sourceControl: vscode.SourceControl;
   public readonly changesGroup: vscode.SourceControlResourceGroup;
   public readonly conflictsGroup: vscode.SourceControlResourceGroup;
+  public readonly historyProvider: OrdinalityScmHistoryProvider;
 
   private readonly vscodeApi: typeof vscode;
   private readonly getClient: () => OrdClient | undefined;
@@ -33,6 +38,7 @@ export class OrdinalityScmProvider
     status: StatusData | undefined
   ) => void;
   private readonly disposables: vscode.Disposable[] = [];
+  private readonly inflightControllers = new Set<AbortController>();
   private refreshTimer?: NodeJS.Timeout;
   private pendingRepoStateChange = false;
   private disposed = false;
@@ -56,6 +62,13 @@ export class OrdinalityScmProvider
       vscodeApi.Uri.file(repoRoot)
     );
     this.sourceControl.quickDiffProvider = this;
+    this.historyProvider = new OrdinalityScmHistoryProvider(
+      vscodeApi,
+      repoRoot,
+      getClient
+    );
+    (this.sourceControl as SourceControlWithHistory).historyProvider =
+      this.historyProvider;
     this.sourceControl.inputBox.placeholder =
       "Message (Ctrl+Enter to save working copy)";
     this.sourceControl.acceptInputCommand = {
@@ -79,6 +92,7 @@ export class OrdinalityScmProvider
     this.disposables.push(
       this.changesGroup,
       this.conflictsGroup,
+      this.historyProvider,
       this.sourceControl
     );
 
@@ -171,9 +185,11 @@ export class OrdinalityScmProvider
       this.onStatusUpdated?.(this.repoRoot, undefined);
       return;
     }
+    const controller = new AbortController();
+    this.inflightControllers.add(controller);
     try {
-      const status = await client.status();
-      if (this.disposed) {
+      const status = await client.status({ signal: controller.signal });
+      if (this.disposed || controller.signal.aborted) {
         return;
       }
       this.changesGroup.resourceStates = status.changes.map((c) =>
@@ -214,9 +230,12 @@ export class OrdinalityScmProvider
         });
       }
       this.sourceControl.statusBarCommands = statusBarCommands;
+      this.historyProvider.refresh();
       this.onStatusUpdated?.(this.repoRoot, status);
     } catch {
       // Errors are surfaced via the Ordinality Status view and command notifications.
+    } finally {
+      this.inflightControllers.delete(controller);
     }
   }
 
@@ -258,6 +277,10 @@ export class OrdinalityScmProvider
   public dispose(): void {
     this.disposed = true;
     this.pendingRepoStateChange = false;
+    for (const controller of this.inflightControllers) {
+      controller.abort();
+    }
+    this.inflightControllers.clear();
     if (this.refreshTimer) {
       clearTimeout(this.refreshTimer);
       this.refreshTimer = undefined;

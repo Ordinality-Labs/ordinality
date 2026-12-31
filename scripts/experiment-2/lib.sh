@@ -10,6 +10,8 @@ source "$E2E_HELPERS_PATH"
 source "$E2E_LIB_DIR/state.sh"
 # shellcheck source=scripts/experiment-2/eval.sh
 source "$E2E_LIB_DIR/eval.sh"
+# shellcheck source=scripts/experiment-2/drift.sh
+source "$E2E_LIB_DIR/drift.sh"
 # Shared machinery for scripts/experiment-2.sh. The harness uses only bash,
 # Git, a built ord binary, and ordinary POSIX userland tools available in Git
 # for Windows' bash. Scenario and drift steps are trusted, repository-checked
@@ -367,267 +369,6 @@ e2e_build_base_fixture() {
     ) >"$E2E_WORK/base-fixture.log" 2>&1
 }
 
-# Single-quote one value for a generated POSIX shell script.
-e2e_shell_single_quote() {
-    printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
-}
-
-# Writes the cmd/PowerShell trampoline for a shell-script Git shim and prints
-# the shim's native Windows path. Native ord.exe cannot execute a shebang or
-# resolve a Git Bash path, and symlinks are not available in the Windows
-# runner. PowerShell is used only to discover and validate ord's native PID,
-# which it returns through a file. The batch file then invokes Git Bash itself
-# with the standard handles inherited unchanged, so binary Git protocol bytes
-# never pass through PowerShell's text output stream.
-e2e_write_windows_launcher() {
-    local script="$1" expected_ord="${2:-}" bash_path bat launcher
-    command -v cygpath >/dev/null 2>&1 || return 1
-    bash_path="$(cygpath -w "$(command -v bash)")" || return 1
-    if [ -n "$expected_ord" ]; then
-        expected_ord="$(cygpath -w "$expected_ord")" || return 1
-    fi
-    bat="$script.bat"
-    launcher="$script-launcher.ps1"
-    cat > "$launcher" <<'PSEOF'
-$ErrorActionPreference = 'Stop'
-
-function Get-LauncherProcess {
-    param([int]$Id)
-    $process = Get-CimInstance Win32_Process -Filter "ProcessId=$Id"
-    if ($null -eq $process) { exit 95 }
-    return $process
-}
-
-$cursor = $PID
-$target = $null
-for ($depth = 0; $depth -lt 12; $depth += 1) {
-    $current = Get-LauncherProcess $cursor
-    if ($null -eq $current.ParentProcessId) { exit 95 }
-    $parent = Get-LauncherProcess ([int]$current.ParentProcessId)
-    if ($parent.Name -ne 'cmd.exe') {
-        $target = $parent
-        break
-    }
-    $cursor = [int]$parent.ProcessId
-}
-if ($null -eq $target) { exit 95 }
-
-function Normalize-LauncherPath {
-    param([string]$Text)
-    if ($null -eq $Text) { return '' }
-    return (($Text -replace '/', [string][char]92).Trim().ToLowerInvariant())
-}
-
-$expected = $env:E2E_EXPECTED_ORD
-if ($expected) {
-    $expectedPath = Normalize-LauncherPath $expected
-    $executablePath = Normalize-LauncherPath ([string]$target.ExecutablePath)
-    $commandLine = Normalize-LauncherPath ([string]$target.CommandLine)
-    $quotedExpected = '"' + $expectedPath + '"'
-    $matchesExecutable = ($executablePath -eq $expectedPath)
-    $matchesCommand = $commandLine.StartsWith($expectedPath) -or $commandLine.StartsWith($quotedExpected)
-    if (-not $matchesExecutable -and -not $matchesCommand) { exit 96 }
-}
-
-if (-not $env:E2E_LAUNCHER_PID_FILE) { exit 95 }
-[System.IO.File]::WriteAllText($env:E2E_LAUNCHER_PID_FILE, [string]$target.ProcessId)
-exit 0
-PSEOF
-    {
-        printf '@echo off\r\n'
-        printf 'setlocal\r\n'
-        printf 'set "E2E_LAUNCHER_BASH=%s"\r\n' "$bash_path"
-        printf 'set "E2E_LAUNCHER_SCRIPT=%s"\r\n' "$script"
-        printf 'set "E2E_EXPECTED_ORD=%s"\r\n' "$expected_ord"
-        printf 'set "E2E_LAUNCHER_PID_FILE=%%~dp0git-pid-%%RANDOM%%-%%RANDOM%%.txt"\r\n'
-        printf 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%%~dp0%s" >NUL 2>&1 <NUL\r\n' "$(basename "$launcher")"
-        printf 'if errorlevel 1 exit /b %%ERRORLEVEL%%\r\n'
-        printf 'if not exist "%%E2E_LAUNCHER_PID_FILE%%" exit /b 95\r\n'
-        printf 'for /f "usebackq delims=" %%%%P in ("%%E2E_LAUNCHER_PID_FILE%%") do set "E2E_ORD_TARGET_PID=%%%%P"\r\n'
-        printf 'del /q "%%E2E_LAUNCHER_PID_FILE%%" >NUL 2>&1\r\n'
-        printf 'if not defined E2E_ORD_TARGET_PID exit /b 95\r\n'
-        printf '"%%E2E_LAUNCHER_BASH%%" --noprofile --norc "%%E2E_LAUNCHER_SCRIPT%%" %%*\r\n'
-        printf 'set "E2E_LAUNCHER_STATUS=%%ERRORLEVEL%%"\r\n'
-        printf 'endlocal & exit /b %%E2E_LAUNCHER_STATUS%%\r\n'
-    } > "$bat" || return 1
-    cygpath -w "$bat"
-}
-
-# Returns a path native ord can execute for a shell-script Git shim. On Linux
-# that is the script itself. On Windows it must be the native .bat path; an
-# MSYS path or an extensionless shell script is not executable by ord.exe.
-e2e_launcher_for_script() {
-    local script="$1" expected_ord="${2:-}"
-    if e2e_is_windows; then
-        e2e_write_windows_launcher "$script" "$expected_ord"
-    else
-        printf '%s' "$script"
-    fi
-}
-
-create_export_fault_wrapper() {
-    # Return a Git shim that kills its parent ord process at one externally
-    # observable export boundary. The shim is not a mock: every Git call is
-    # executed first when the crash point is after that call. `fired` proves
-    # the intended boundary was reached, so an unrelated ord failure cannot be
-    # mistaken for a successful injection.
-    local point="$1"
-    local dir="$EXPERIMENT_ROW/export-fault-$point" real script real_q point_q dir_q
-    real="$(type -P "$E2E_GIT_BIN" 2>/dev/null || printf %s "$E2E_GIT_BIN")" || return 1
-    real_q="$(e2e_shell_single_quote "$real")"
-    point_q="$(e2e_shell_single_quote "$point")"
-    dir_q="$(e2e_shell_single_quote "$dir")"
-    mkdir -p "$dir" || return 1
-    script="$dir/git"
-    cat > "$script" <<EOF
-#!/bin/sh
-real=$real_q
-point=$point_q
-dir=$dir_q
-ord_pid=\$PPID
-args=" \$* "
-is_update=0; is_head_write=0; is_write_tree=0; is_refresh=0; is_unmark=0
-
-kill_ord_process() {
-    # The Windows launcher discovers and validates ord's native PID. Use a
-    # native process API for it: the MSYS kill builtin's PID namespace is not
-    # the native Windows one. Without the launcher variable this script was
-    # exec'd directly by ord, so PPID is ord on Linux.
-    if [ -n "\${E2E_ORD_TARGET_PID:-}" ]; then
-        E2E_KILL_TARGET="\$E2E_ORD_TARGET_PID" powershell.exe -NoProfile -NonInteractive -Command 'Stop-Process -Id ([int]\$env:E2E_KILL_TARGET) -Force' >/dev/null 2>&1 && return 0
-        taskkill //PID "\$E2E_ORD_TARGET_PID" //F >/dev/null 2>&1 && return 0
-        return 1
-    fi
-    kill -KILL "\$ord_pid" 2>/dev/null
-}
-
-mark_kill() {
-    : > "\$dir/fired"
-    if kill_ord_process; then
-        : > "\$dir/kill-ok"
-    else
-        : > "\$dir/kill-failed"
-    fi
-}
-case "\$args" in *" update-ref --stdin "*) is_update=1 ;; esac
-case "\$args" in *" symbolic-ref -m "*) is_head_write=1 ;; esac
-case "\$args" in *" write-tree"*) is_write_tree=1 ;; esac
-case "\$args" in *" update-index "*" --refresh"*) is_refresh=1 ;; esac
-case "\$args" in *" update-index "*" --no-skip-worktree "*) is_unmark=1 ;; esac
-
-run_and_maybe_kill() {
-    kill_it="\$1"
-    shift
-    "\$real" "\$@"
-    status=\$?
-    if [ "\$kill_it" = yes ]; then
-        mark_kill
-    fi
-    exit "\$status"
-}
-
-start_oplog_killer() {
-    before=\$(stat -c %s .ord/oplog 2>/dev/null || printf 0)
-    (
-        watch_iterations=0
-        while [ "\$watch_iterations" -lt 2000 ]; do
-            if [ -z "\${E2E_ORD_TARGET_PID:-}" ] && ! kill -0 "\$ord_pid" 2>/dev/null; then
-                break
-            fi
-            now=\$(stat -c %s .ord/oplog 2>/dev/null || printf 0)
-            if [ "\$now" != "\$before" ]; then
-                mark_kill
-                break
-            fi
-            watch_iterations=\$((watch_iterations + 1))
-            sleep 0.005 2>/dev/null || sleep 1
-        done
-    ) >/dev/null 2>&1 &
-}
-
-if [ "\$is_update" -eq 1 ]; then
-    case "\$point" in
-        refs-written) run_and_maybe_kill yes "\$@" ;;
-        head-written)
-            "\$real" "\$@"
-            status=\$?
-            : > "\$dir/refs-done"
-            exit "\$status"
-            ;;
-    esac
-fi
-if [ "\$is_head_write" -eq 1 ] && [ "\$point" = head-written ] && [ -f "\$dir/refs-done" ]; then
-    run_and_maybe_kill yes "\$@"
-fi
-if [ "\$is_write_tree" -eq 1 ]; then
-    case "\$point" in
-        index-captured) run_and_maybe_kill yes "\$@" ;;
-        rescue-recorded) start_oplog_killer ;;
-    esac
-fi
-if [ "\$is_refresh" -eq 1 ] && [ "\$point" = index-done ]; then
-    "\$real" "\$@"
-    status=\$?
-    : > "\$dir/refresh-done"
-    exit "\$status"
-fi
-if [ "\$is_unmark" -eq 1 ] && [ "\$point" = index-done ] && [ -f "\$dir/refresh-done" ]; then
-    run_and_maybe_kill yes "\$@"
-fi
-if [ "\$is_refresh" -eq 1 ]; then
-    case "\$point" in
-        operation-recorded) start_oplog_killer ;;
-    esac
-fi
-exec "\$real" "\$@"
-EOF
-    chmod +x "$script" || return 1
-    e2e_launcher_for_script "$script" "$E2E_ORD_BIN"
-}
-
-e2e_wait_for_kill_result() {
-    local dir="$1" deadline now
-    deadline=$(( $(date +%s) + 5 ))
-    while :; do
-        [ -f "$dir/kill-ok" ] && return 0
-        [ -f "$dir/kill-failed" ] && return 1
-        now="$(date +%s)"
-        [ "$now" -ge "$deadline" ] && return 1
-        sleep 0.05 2>/dev/null || sleep 1
-    done
-}
-
-create_ref_injection_wrapper() {
-    # Return a shim that behaves as Git except that, the first time the bridge
-    # reaches its update-ref transaction, it first creates a Git-side commit.
-    # The shim is therefore an external test hook: it injects drift after the
-    # bridge's import/read phase and immediately before the ref transaction.
-    local dir="$EXPERIMENT_ROW/ref-injector" real script real_q marker_q
-    real="$(type -P "$E2E_GIT_BIN" 2>/dev/null || printf %s "$E2E_GIT_BIN")" || return 1
-    real_q="$(e2e_shell_single_quote "$real")"
-    marker_q="$(e2e_shell_single_quote "$dir/injected")"
-    mkdir -p "$dir" || return 1
-    script="$dir/git"
-    cat > "$script" <<EOF
-#!/bin/sh
-real=$real_q
-marker=$marker_q
-if [ ! -f "\$marker" ]; then
-    case " \$* " in
-        *" update-ref "*)
-            printf 'injected\\n' > injected-during-sync.txt
-            "\$real" --git-dir=.git --work-tree=. add injected-during-sync.txt
-            "\$real" --git-dir=.git --work-tree=. commit -q -m 'injected during ref transaction'
-            : > "\$marker"
-            ;;
-    esac
-fi
-exec "\$real" "\$@"
-EOF
-    chmod +x "$script" || return 1
-    e2e_launcher_for_script "$script"
-}
-
 e2e_strip_ord_from_plain() {
     local plain="$1"
     rm -rf "$plain/.ord" || return 1
@@ -682,7 +423,7 @@ e2e_prepare_pair() {
     local row="$1" setup="$2" needs_remote="${3:-1}"
     local colocated="$row/colocated" plain="$row/plain"
     local remote_colocated="$row/remote-colocated.git" remote_plain="$row/remote-plain.git"
-    mkdir -p "$row" || return 1
+    [ -d "$row" ] || mkdir -p "$row" || return 1
     if [ "$setup" = "-" ] && [ -n "${E2E_BASE_PLAIN:-}" ] && [ -d "$E2E_BASE_PLAIN" ]; then
         e2e_copy_pair_parallel "$E2E_BASE_COLOCATED" "$colocated" "$E2E_BASE_PLAIN" "$plain" || return 1
     else
@@ -712,7 +453,7 @@ e2e_prepare_pair() {
 e2e_prepare_drift_repo() {
     local row="$1" needs_remote="${2:-1}"
     local repo="$row/colocated" remote="$row/remote.git"
-    mkdir -p "$row" || return 1
+    [ -d "$row" ] || mkdir -p "$row" || return 1
     cp -a "$E2E_BASE_COLOCATED" "$repo" || return 1
     if [ "$needs_remote" = 1 ]; then
         if [ -n "${E2E_BASE_REMOTE:-}" ] && [ -d "$E2E_BASE_REMOTE" ]; then
@@ -905,19 +646,6 @@ e2e_sed_escape_var() {
     E2E_SED_ESCAPED="$s"
 }
 
-e2e_sed_replacement_escape() {
-    e2e_sed_escape_var "$1"
-    printf '%s' "$E2E_SED_ESCAPED"
-}
-
-e2e_replace_in_file() {
-    local file="$1" needle="$2" replacement="$3" tmp
-    [ -n "$needle" ] || return 0
-    e2e_sed_escape_var "$needle"
-    tmp="$file.normalize"
-    sed "s|$E2E_SED_ESCAPED|$replacement|g" "$file" > "$tmp" && mv "$tmp" "$file"
-}
-
 e2e_append_sed_replace() {
     local needle="$1" replacement="$2"
     [ -n "$needle" ] || return 0
@@ -1074,6 +802,12 @@ e2e_first_line() {
 
 e2e_compare_files() {
     local label="$1" left="$2" right="$3"
+    if [ "$left" = "$right" ] && [ -r "$left" ]; then
+        return 0
+    fi
+    if [ -f "$left" ] && [ -f "$right" ] && [ -r "$left" ] && [ -r "$right" ] && [ ! -s "$left" ] && [ ! -s "$right" ]; then
+        return 0
+    fi
     if ! cmp -s "$left" "$right"; then
         e2e_problem "$label differ"
     fi
@@ -1146,26 +880,46 @@ e2e_capture_objects_fingerprint() {
 e2e_capture_base_fingerprints() {
     unset E2E_BASE_COLOCATED_STATE E2E_BASE_PLAIN_STATE E2E_BASE_COLOCATED_OBJECTS E2E_BASE_PLAIN_OBJECTS
     unset E2E_BASE_COLOCATED_CONFIG_HOOKS E2E_BASE_PLAIN_CONFIG_HOOKS
+    unset E2E_BASE_COLOCATED_COMMITS E2E_BASE_COLOCATED_FILE_STATES
+    unset E2E_BASE_STATE_MATCHES E2E_BASE_CONFIG_HOOKS_MATCH
     local c_state="$E2E_WORK/base-colocated.state"
     local p_state="$E2E_WORK/base-plain.state"
     local c_objs="$E2E_WORK/base-colocated.objects"
     local p_objs="$E2E_WORK/base-plain.objects"
     local c_cfg="$E2E_WORK/base-colocated.config-hooks"
     local p_cfg="$E2E_WORK/base-plain.config-hooks"
+    local c_commits="$E2E_WORK/base-colocated.commits"
+    local c_file_states="$E2E_WORK/base-colocated.file-states"
     e2e_capture_state_pair "$E2E_BASE_COLOCATED" "$c_state" "$E2E_BASE_PLAIN" "$p_state" || return 1
     e2e_capture_objects_fingerprint "$E2E_BASE_COLOCATED" "$c_objs" || return 1
     e2e_capture_objects_fingerprint "$E2E_BASE_PLAIN" "$p_objs" || return 1
     e2e_capture_config_hooks_pair "$E2E_BASE_COLOCATED" "$c_cfg" "$E2E_BASE_PLAIN" "$p_cfg" || return 1
     e2e_normalize_file "$c_cfg" "$c_cfg.norm" "$E2E_BASE_COLOCATED" "" "$E2E_WORK" || return 1
     e2e_normalize_file "$p_cfg" "$p_cfg.norm" "$E2E_BASE_PLAIN" "" "$E2E_WORK" || return 1
+    e2e_file_state_ledger "$E2E_BASE_COLOCATED" > "$c_file_states" 2>"$c_file_states.err" || return 1
+    if [ -n "${E2E_ORD_BIN:-}" ]; then
+        e2e_collect_commit_ledger "$E2E_BASE_COLOCATED" "$c_commits" || return 1
+        E2E_BASE_COLOCATED_COMMITS="$c_commits"
+        export E2E_BASE_COLOCATED_COMMITS
+    fi
     E2E_BASE_COLOCATED_STATE="$c_state"
     E2E_BASE_PLAIN_STATE="$p_state"
     E2E_BASE_COLOCATED_OBJECTS="$c_objs"
     E2E_BASE_PLAIN_OBJECTS="$p_objs"
     E2E_BASE_COLOCATED_CONFIG_HOOKS="$c_cfg.norm"
     E2E_BASE_PLAIN_CONFIG_HOOKS="$p_cfg.norm"
+    E2E_BASE_COLOCATED_FILE_STATES="$c_file_states"
+    E2E_BASE_STATE_MATCHES=0
+    if cmp -s "$c_state" "$p_state"; then
+        E2E_BASE_STATE_MATCHES=1
+    fi
+    E2E_BASE_CONFIG_HOOKS_MATCH=0
+    if cmp -s "$c_cfg.norm" "$p_cfg.norm"; then
+        E2E_BASE_CONFIG_HOOKS_MATCH=1
+    fi
     export E2E_BASE_COLOCATED_STATE E2E_BASE_PLAIN_STATE E2E_BASE_COLOCATED_OBJECTS E2E_BASE_PLAIN_OBJECTS
-    export E2E_BASE_COLOCATED_CONFIG_HOOKS E2E_BASE_PLAIN_CONFIG_HOOKS
+    export E2E_BASE_COLOCATED_CONFIG_HOOKS E2E_BASE_PLAIN_CONFIG_HOOKS E2E_BASE_COLOCATED_FILE_STATES
+    export E2E_BASE_STATE_MATCHES E2E_BASE_CONFIG_HOOKS_MATCH
 }
 
 e2e_can_skip_fsck() {
@@ -1282,7 +1036,7 @@ e2e_run_command_row() {
         plain="$E2E_BASE_PLAIN"
     fi
 
-    mkdir -p "$row" || e2e_problem "could not create row directory $row"
+    [ -d "$row" ] || mkdir -p "$row" || e2e_problem "could not create row directory $row"
     if [ "$readonly_row" -eq 0 ] && ! e2e_prepare_pair "$row" "$setup" "$needs_remote" >"$row/prepare.log" 2>&1; then
         e2e_problem "fixture setup failed: $(e2e_first_line "$row/setup.err")"
     else
@@ -1309,7 +1063,9 @@ e2e_run_command_row() {
         e2e_compare_files stderr "$row/colocated.err.norm" "$row/plain.err.norm"
 
         if [ "$readonly_row" -eq 1 ]; then
-            e2e_compare_files 'refs, index or working files' "$E2E_BASE_COLOCATED_STATE" "$E2E_BASE_PLAIN_STATE"
+            if [ "${E2E_BASE_STATE_MATCHES:-0}" != "1" ]; then
+                e2e_compare_files 'refs, index or working files' "$E2E_BASE_COLOCATED_STATE" "$E2E_BASE_PLAIN_STATE"
+            fi
         elif e2e_capture_state_pair "$colocated" "$row/state-colocated" "$plain" "$row/state-plain"; then
             e2e_compare_files 'refs, index or working files' "$row/state-colocated" "$row/state-plain"
         else
@@ -1319,7 +1075,9 @@ e2e_run_command_row() {
         e2e_run_postchecks "$row" "$colocated" "$plain" "$category" "$guide" "$setup"
 
         if [ "$readonly_row" -eq 1 ] && [ -n "${E2E_BASE_COLOCATED_CONFIG_HOOKS:-}" ] && [ -s "$E2E_BASE_COLOCATED_CONFIG_HOOKS" ] && [ -n "${E2E_BASE_PLAIN_CONFIG_HOOKS:-}" ] && [ -s "$E2E_BASE_PLAIN_CONFIG_HOOKS" ]; then
-            e2e_compare_files '.git/config or .git/hooks' "$E2E_BASE_COLOCATED_CONFIG_HOOKS" "$E2E_BASE_PLAIN_CONFIG_HOOKS"
+            if [ "${E2E_BASE_CONFIG_HOOKS_MATCH:-0}" != "1" ]; then
+                e2e_compare_files '.git/config or .git/hooks' "$E2E_BASE_COLOCATED_CONFIG_HOOKS" "$E2E_BASE_PLAIN_CONFIG_HOOKS"
+            fi
         elif e2e_capture_config_hooks_pair "$colocated" "$row/config-hooks-colocated" "$plain" "$row/config-hooks-plain"; then
             e2e_normalize_file "$row/config-hooks-colocated" "$row/config-hooks-colocated.norm" "$colocated" "$remote_colocated" "$E2E_WORK"
             e2e_normalize_file "$row/config-hooks-plain" "$row/config-hooks-plain.norm" "$plain" "$remote_plain" "$E2E_WORK"
@@ -1376,6 +1134,9 @@ e2e_run_command_matrix() {
     if [ -n "${E2E_GIT_BIN:-}" ] && [ -e "${E2E_ROOT:-}/.git" ]; then
         e2e_probe_git_for_each_ref_exclude "$E2E_ROOT"
     fi
+    [ "${#planned_rows[@]}" -eq 0 ] || mkdir -p "${planned_rows[@]}"
+    local E2E_SKIP_TEMP_CLEANUP=1
+    export E2E_SKIP_TEMP_CLEANUP
 
     local i row_index
     if [ "$jobs" -le 1 ]; then
@@ -1419,517 +1180,8 @@ e2e_run_command_matrix() {
     done
 }
 
-# The commits either side has: Git's refs, HEAD and reflogs, and every commit
-# the Repository exported or imported. The bridge writes refs without reflog
-# entries, so an ord-side commit that a later undo moved off every ref is only
-# found through the mapping.
-e2e_collect_commit_ledger() {
-    local repo="$1" out="$2"
-    (
-        cd "$repo" || exit 1
-        {
-            "$E2E_ORD_BIN" git mapping 2>/dev/null <"$E2E_NULL_INPUT" | awk '{ print $1 }' || true
-            git rev-list --all 2>/dev/null || true
-            git rev-list HEAD 2>/dev/null || true
-            git reflog --all --format=%H 2>/dev/null || true
-            git reflog --format=%H 2>/dev/null || true
-            git for-each-ref --format='%(objectname)' 2>/dev/null || true
-        } | sed '/^[[:space:]]*$/d' | LC_ALL=C sort -u
-    ) > "$out"
-}
-
-e2e_reachable_commits() {
-    local repo="$1" out="$2"
-    (
-        cd "$repo" || exit 1
-        {
-            git rev-list --all 2>/dev/null || true
-            git rev-list HEAD 2>/dev/null || true
-        } | sed '/^[[:space:]]*$/d' | LC_ALL=C sort -u
-    ) > "$out"
-}
-
-# The newest ordinary undo Operation in an `ord log --ops` listing. `undo run`
-# is a different Operation type and must not be selected.
-e2e_undo_operation_prefix() {
-    awk '$3 == "undo" && $4 != "run" { print $1; exit }' "$1"
-}
-
-# Verifies retained undo commits by recovery, not by object-database presence:
-# copy the whole repository, remove unreachable candidate commit objects from
-# the copy, undo the undo there, and require the copy to pass ord verify and
-# git fsck before accepting any re-exported commit IDs. The original row is
-# left exactly as its scenario and sync ended.
-e2e_verify_undo_recovery() {
-    local repo="$1" row="$2" candidates="$3" recovered="$4"
-    local copy="$row/recovery-copy" ops="$row/recovery-ord-ops" absent="$row/recovery-absent-before"
-    local undo_op code count=0 commit type_code
-    : > "$recovered"
-    : > "$absent"
-    [ -s "$candidates" ] || return 0
-    if [ -e "$copy" ]; then
-        e2e_problem "scratch recovery copy already exists: $copy"
-        return 1
-    fi
-    if ! cp -a "$repo" "$copy"; then
-        e2e_problem "could not copy the repository for scratch undo recovery"
-        return 1
-    fi
-
-    # Reflog entries may keep the original Git object alive. Remove that copy
-    # first; otherwise cat-file afterwards would prove only object existence,
-    # which is exactly what this check is not allowed to accept.
-    code="$(e2e_run_capture "$copy" "$row/recovery-reflog-expire.out" "$row/recovery-reflog-expire.err" git reflog expire --expire=now --all)"
-    if [ "$code" != 0 ]; then
-        e2e_problem "could not expire reflogs in the scratch recovery copy: $(e2e_first_line "$row/recovery-reflog-expire.err")"
-        return 1
-    fi
-    code="$(e2e_run_capture "$copy" "$row/recovery-gc.out" "$row/recovery-gc.err" git gc --prune=now)"
-    if [ "$code" != 0 ]; then
-        e2e_problem "could not prune the scratch recovery copy: $(e2e_first_line "$row/recovery-gc.err")"
-        return 1
-    fi
-    while IFS= read -r commit; do
-        [ -n "$commit" ] || continue
-        type_code="$(e2e_run_capture "$copy" "$row/recovery-pre-cat-file.out" "$row/recovery-pre-cat-file.err" git cat-file -e "$commit")"
-        if [ "$type_code" = 0 ]; then
-            e2e_problem "scratch recovery could not remove the pre-existing Git object for $commit, so re-export cannot be proven"
-            return 1
-        fi
-        printf '%s\n' "$commit" >> "$absent"
-    done < "$candidates"
-
-    code="$(e2e_run_capture "$copy" "$ops" "$row/recovery-ord-ops.err" "$E2E_ORD_BIN" log --ops)"
-    if [ "$code" != 0 ]; then
-        e2e_problem "could not list operations in the scratch recovery copy: $(e2e_first_line "$row/recovery-ord-ops.err")"
-        return 1
-    fi
-    undo_op="$(e2e_undo_operation_prefix "$ops")"
-    if [ -z "$undo_op" ]; then
-        e2e_problem "scratch recovery found no ordinary undo operation to undo"
-        return 1
-    fi
-    code="$(e2e_run_capture "$copy" "$row/recovery-undo.out" "$row/recovery-undo.err" "$E2E_ORD_BIN" undo --op "$undo_op")"
-    if [ "$code" != 0 ]; then
-        e2e_problem "scratch recovery with ord undo --op $undo_op failed: $(e2e_first_line "$row/recovery-undo.err")"
-        return 1
-    fi
-    code="$(e2e_run_capture "$copy" "$row/recovery-verify.out" "$row/recovery-verify.err" "$E2E_ORD_BIN" verify)"
-    if [ "$code" != 0 ]; then
-        e2e_problem "ord verify failed in the scratch recovery copy: $(e2e_first_line "$row/recovery-verify.err")"
-        return 1
-    fi
-    code="$(e2e_run_capture "$copy" "$row/recovery-fsck.out" "$row/recovery-fsck.err" git fsck --strict)"
-    if [ "$code" != 0 ]; then
-        e2e_problem "git fsck --strict failed in the scratch recovery copy: $(e2e_first_line "$row/recovery-fsck.err")"
-        return 1
-    fi
-    while IFS= read -r commit; do
-        [ -n "$commit" ] || continue
-        type_code="$(e2e_run_capture "$copy" "$row/recovery-cat-file.out" "$row/recovery-cat-file.err" git cat-file -t "$commit")"
-        if [ "$type_code" = 0 ] && [ "$(sed -n '1p' "$row/recovery-cat-file.out")" = commit ]; then
-            printf '%s\n' "$commit" >> "$recovered"
-            count=$((count + 1))
-        fi
-    done < "$candidates"
-    if [ "$count" -gt 0 ]; then
-        e2e_note "scratch recovery with ord undo --op $undo_op re-exported $count commit(s) and passed ord verify and git fsck --strict"
-    fi
-    return 0
-}
-
-# A commit counts as retained when a Git ref or HEAD reaches it, when its full
-# Git_ID is in the Repository's Mapping (`ord git mapping`), when the legacy
-# current-ancestry ord log shows it as mapped, or when scratch undo recovery
-# re-exports it. An object that is only still in .git/objects does not count:
-# git gc can drop it.
-e2e_check_commit_retention() {
-    local repo="$1" union="$2" row="$3" case_name="${4:-}"
-    local reachable="$row/reachable-after" ord_log="$row/ord-log-after" missing="$row/missing-commits"
-    local mapping="$row/ord-mapping-after"
-    local candidates="$row/candidate-missing-commits" recovered="$row/recovered-commits"
-    : > "$candidates"
-    : > "$recovered"
-    : > "$missing"
-    if ! e2e_reachable_commits "$repo" "$reachable"; then
-        e2e_problem "could not enumerate reachable Git commits after sync"
-        return
-    fi
-    local map_code
-    map_code="$(e2e_run_capture "$repo" "$mapping" "$row/ord-mapping.err" "$E2E_ORD_BIN" git mapping)"
-    if [ "$map_code" != 0 ]; then
-        e2e_problem "could not read ord git mapping while checking commit retention: $(e2e_first_line "$row/ord-mapping.err")"
-        return
-    fi
-    local log_code
-    log_code="$(e2e_run_capture "$repo" "$ord_log" "$row/ord-log.err" "$E2E_ORD_BIN" log)"
-    if [ "$log_code" != 0 ]; then
-        e2e_problem "could not read ord log while checking commit retention: $(e2e_first_line "$row/ord-log.err")"
-        return
-    fi
-    awk '
-        phase == 1 {
-            sub(/\r$/, "")
-            if ($0 != "") keep[$0] = 1
-            next
-        }
-        phase == 2 {
-            sub(/\r$/, "")
-            if (NF > 0 && $1 != "") keep[$1] = 1
-            next
-        }
-        phase == 3 {
-            sub(/\r$/, "")
-            s = $0
-            while ((pos = index(s, "git:")) > 0) {
-                s = substr(s, pos + 4)
-                if (length(s) >= 12) {
-                    log_prefix[substr(s, 1, 12)] = 1
-                }
-            }
-            next
-        }
-        phase == 4 {
-            sub(/\r$/, "")
-            if ($0 == "") next
-            if ($0 in keep) next
-            if (substr($0, 1, 12) in log_prefix) next
-            print $0
-        }
-    ' phase=1 "$reachable" phase=2 "$mapping" phase=3 "$ord_log" phase=4 "$union" > "$candidates"
-
-    # `git gc` may delete an undone commit from `.git` even though its signed
-    # export record is retained. That case cannot be checked by object
-    # existence or by the current-ancestry log, so prove recovery in a copy.
-    if [ "$case_name" = gc-after-undo ] && [ -s "$candidates" ]; then
-        e2e_verify_undo_recovery "$repo" "$row" "$candidates" "$recovered" || true
-    fi
-    if [ -s "$candidates" ]; then
-        if [ ! -s "$recovered" ]; then
-            cp "$candidates" "$missing"
-        else
-            awk '
-                phase == 1 { sub(/\r$/, ""); if ($0 != "") rec[$0] = 1; next }
-                phase == 2 { sub(/\r$/, ""); if ($0 != "" && !($0 in rec)) print $0 }
-            ' phase=1 "$recovered" phase=2 "$candidates" > "$missing"
-        fi
-        local commit missing_count=0 first_missing=""
-        while IFS= read -r commit; do
-            [ -n "$commit" ] || continue
-            [ -n "$first_missing" ] || first_missing="$commit"
-            missing_count=$((missing_count + 1))
-        done < "$missing"
-        if [ "$missing_count" -gt 0 ]; then
-            e2e_problem "$missing_count commit(s) are neither reachable from a Git ref nor recorded in the ord git mapping, shown as mapped in ord log, nor recovered in a scratch copy; first: $first_missing"
-        fi
-    fi
-}
-
-# Writes one line per file state Git can see: `I <blob> <path>` for each staged
-# index entry and `W <blob> <path>` for each tracked or untracked, non-ignored
-# working file (symlinks as their link text). Blob IDs come from Git, so
-# attributes and core.autocrlf apply as they would for `git add`.
-e2e_file_state_ledger() {
-    local repo="$1"
-    (
-        set -o pipefail
-        cd "$repo" || exit 1
-        git ls-files -s -z | while IFS= read -r -d '' entry; do
-            meta="${entry%%$'\t'*}"
-            path="${entry#*$'\t'}"
-            read -r mode blob _ <<< "$meta"
-            printf 'I %s %s\n' "$blob" "$path"
-        done || exit 1
-
-        local wt_paths=() wt_kinds=() reg_paths=() reg_blobs=()
-        local path wt_pid hash_pid blob_line
-        exec 3< <( { git ls-files -z && git ls-files -z -o --exclude-standard; } | LC_ALL=C sort -zu )
-        wt_pid=$!
-        while IFS= read -r -d '' path <&3; do
-            if [ -L "$path" ]; then
-                wt_paths+=("$path")
-                wt_kinds+=("L")
-            elif [ -f "$path" ]; then
-                wt_paths+=("$path")
-                if [[ "$path" == *$'\n'* ]]; then
-                    wt_kinds+=("F1")
-                else
-                    wt_kinds+=("F")
-                    reg_paths+=("$path")
-                fi
-            fi
-        done
-        exec 3<&-
-        wait "$wt_pid" || exit 1
-
-        if [ "${#reg_paths[@]}" -gt 0 ]; then
-            exec 3< <(printf '%s\n' "${reg_paths[@]}" | git hash-object --stdin-paths)
-            hash_pid=$!
-            while IFS= read -r blob_line <&3; do
-                reg_blobs+=("${blob_line%$'\r'}")
-            done
-            exec 3<&-
-            wait "$hash_pid" || exit 1
-            [ "${#reg_blobs[@]}" -eq "${#reg_paths[@]}" ] || exit 1
-        fi
-
-        local i reg_i=0 blob
-        for ((i = 0; i < ${#wt_paths[@]}; i++)); do
-            path="${wt_paths[i]}"
-            case "${wt_kinds[i]}" in
-                L)
-                    blob="$(printf '%s' "$(readlink -- "$path")" | git hash-object --stdin)" || exit 1
-                    ;;
-                F)
-                    blob="${reg_blobs[reg_i]}"
-                    reg_i=$((reg_i + 1))
-                    ;;
-                F1)
-                    blob="$(git hash-object -- "$path")" || exit 1
-                    ;;
-            esac
-            printf 'W %s %s\n' "$blob" "$path"
-        done
-    )
-}
-
-# Every object a later reader can still get a file state from: objects
-# reachable from any Git ref (including refs/stash and refs/ord/), the index,
-# the working files, and the trees of commits kept in the Repository (in the
-# ord git mapping or proven by scratch undo recovery). Recovered commits are
-# read from that copy because the original `.git` may have pruned them exactly
-# as the scenario intended; mapped commits pruned without recovery are skipped
-# here, so their file states count only if Git still holds them elsewhere.
-e2e_retained_blobs() {
-    local repo="$1" row="$2" out="$3"
-    local reachable="$row/reachable-after" missing="$row/missing-commits" recovered="$row/recovered-commits"
-    (
-        set -o pipefail
-        cd "$repo" || exit 1
-        {
-            git rev-list --objects --all | cut -d ' ' -f1 || exit 1
-            # rev-list does not list submodule links, so read 160000 gitlinks in one batched log pass.
-            git log --all --raw --no-abbrev --no-renames -m --root --format='' \
-                | awk '$1 ~ /^:/ && $2 == "160000" { print $4 }' || exit 1
-            awk '{ print $2 }' "$row/file-states-after-sync" || exit 1
-            if [ -f "$row/commits-union" ]; then
-                local reachable_in=/dev/null missing_in=/dev/null recovered_in=/dev/null
-                local tag commit
-                [ -f "$reachable" ] && reachable_in="$reachable"
-                [ -f "$missing" ] && missing_in="$missing"
-                [ -f "$recovered" ] && recovered_in="$recovered"
-                awk '
-                    src == "skip" { skip[$0] = 1; next }
-                    src == "rec" { rec[$0] = 1; next }
-                    $0 == "" || ($0 in skip) { next }
-                    ($0 in rec) { print "R " $0; next }
-                    { print "L " $0 }
-                ' src=skip "$reachable_in" src=skip "$missing_in" src=rec "$recovered_in" src=union "$row/commits-union" \
-                | while IFS=' ' read -r tag commit; do
-                    if [ "$tag" = R ]; then
-                        git -C "$row/recovery-copy" ls-tree -r --full-tree "$commit" | awk '{ print $3 }' || exit 1
-                    else
-                        git cat-file -e "$commit^{commit}" 2>/dev/null || continue
-                        git ls-tree -r --full-tree "$commit" | awk '{ print $3 }' || exit 1
-                    fi
-                done || exit 1
-            fi
-        } | LC_ALL=C sort -u
-    ) > "$out"
-}
-
-# Proves the file states of a rescue Revision named by an interrupted export
-# marker through the public restore path. The original row is left alone: the
-# restore runs in a scratch copy, and only the blob IDs visible there after the
-# restore count as retained.
-e2e_rescue_retained_blobs() {
-    local repo="$1" row="$2" out="$3"
-    local marker="$row/export-marker-before-sync" revision copy code
-    : > "$out"
-    [ -f "$marker" ] || return 0
-    revision="$(sed -n 's/^rescue = //p' "$marker" | sed -n '1p')"
-    [ -n "$revision" ] || return 0
-    copy="$row/rescue-recovery-copy"
-    if [ -e "$copy" ]; then
-        e2e_note "scratch rescue-restore copy already exists: $copy"
-        return 0
-    fi
-    if ! cp -a "$repo" "$copy"; then
-        e2e_note "could not copy the repository for scratch rescue restore"
-        return 0
-    fi
-    code="$(e2e_run_capture "$copy" "$row/rescue-restore.out" "$row/rescue-restore.err" "$E2E_ORD_BIN" restore --from "$revision")"
-    if [ "$code" != 0 ]; then
-        e2e_note "scratch rescue restore from $revision failed: $(e2e_first_line "$row/rescue-restore.err")"
-        return 0
-    fi
-    if ! e2e_file_state_ledger "$copy" > "$row/rescue-file-states" 2>"$row/rescue-file-states.err"; then
-        e2e_note "could not capture the scratch rescue-restore file-state ledger: $(e2e_first_line "$row/rescue-file-states.err")"
-        return 0
-    fi
-    awk '{ print $2 }' "$row/rescue-file-states" | LC_ALL=C sort -u > "$out"
-    e2e_note "scratch restore of rescue Revision $revision retained $(wc -l < "$out" | tr -d ' ') file state blob(s)"
-}
-
-e2e_filter_unretained_file_states() {
-    local retained="$1" states="$2" out="$3"
-    local retained_in=/dev/null
-    [ -f "$retained" ] && retained_in="$retained"
-    awk '
-        src == "retained" { seen[$0] = 1; next }
-        $2 == "" { next }
-        !($2 in seen) { print }
-    ' src=retained "$retained_in" src=states "$states" > "$out"
-}
-
-e2e_check_file_state_retention() {
-    local repo="$1" row="$2"
-    local lost="$row/lost-file-states" kind blob path
-    : > "$lost"
-    if ! e2e_file_state_ledger "$repo" > "$row/file-states-after-sync" 2>"$row/file-states-after-sync.err"; then
-        e2e_problem "could not capture the post-sync file-state ledger: $(e2e_first_line "$row/file-states-after-sync.err")"
-        return
-    fi
-    if ! e2e_retained_blobs "$repo" "$row" "$row/retained-blobs" 2>"$row/retained-blobs.err"; then
-        e2e_problem "could not enumerate retained Git objects after sync: $(e2e_first_line "$row/retained-blobs.err")"
-        return
-    fi
-    cat "$row/file-states-before" "$row/file-states-after-steps" 2>/dev/null | LC_ALL=C sort -u > "$row/file-states-union"
-    e2e_filter_unretained_file_states "$row/retained-blobs" "$row/file-states-union" "$lost"
-    if [ -s "$lost" ]; then
-        e2e_rescue_retained_blobs "$repo" "$row" "$row/rescue-retained-blobs"
-        if [ -s "$row/rescue-retained-blobs" ]; then
-            cp "$lost" "$row/lost-file-states-before-rescue"
-            e2e_filter_unretained_file_states "$row/rescue-retained-blobs" "$row/lost-file-states-before-rescue" "$lost"
-        fi
-    fi
-    if [ -s "$lost" ]; then
-        read -r kind blob path < "$lost"
-        e2e_problem "$(wc -l < "$lost" | tr -d ' ') file state(s) are in neither the working tree, the index, a Git ref, a commit kept in the Repository, nor a rescue Revision proven by scratch restore; first: $([ "$kind" = I ] && printf staged || printf working) $path ($blob)"
-    fi
-}
-
-e2e_run_drift_row() {
-    local line="$1" index="$2"
-    local case_name expected steps row repo remote code union result evidence states needs_remote=0
-    IFS=$'\t' read -r case_name expected steps <<< "$line"
-    row="$E2E_WORK/rows/drift/$(printf '%03d' "$index")-$case_name"
-    repo="$row/colocated"
-    remote="$row/remote.git"
-    E2E_ROW_PROBLEMS=()
-    E2E_ROW_NOTES=()
-
-    if e2e_needs_remote "$case_name" "" "$steps"; then
-        needs_remote=1
-    fi
-
-    mkdir -p "$row" || e2e_problem "could not create row directory $row"
-    if ! e2e_prepare_drift_repo "$row" "$needs_remote" >"$row/prepare.log" 2>&1; then
-        e2e_problem "fixture setup failed"
-    else
-        e2e_collect_commit_ledger "$repo" "$row/commits-before"
-        e2e_file_state_ledger "$repo" > "$row/file-states-before" 2>"$row/file-states-before.err" || e2e_problem "could not capture the pre-drift file-state ledger"
-        code="$(e2e_run_eval "$repo" "$steps" "$row/steps.out" "$row/steps.err" "$remote" "$row" "")"
-        [ "$code" = 0 ] || e2e_problem "drift steps exited $code: $(e2e_first_line "$row/steps.err")"
-        e2e_collect_commit_ledger "$repo" "$row/commits-after-steps"
-        {
-            cat "$row/commits-before"
-            cat "$row/commits-after-steps"
-            [ ! -f "$row/commits-explicit" ] || cat "$row/commits-explicit"
-        } | LC_ALL=C sort -u > "$row/commits-union"
-        union="$row/commits-union"
-        e2e_file_state_ledger "$repo" > "$row/file-states-after-steps" 2>"$row/file-states-after-steps.err" || e2e_problem "could not capture the post-drift file-state ledger"
-        if [ -f "$repo/.ord/git/export-pending" ] && ! cp "$repo/.ord/git/export-pending" "$row/export-marker-before-sync"; then
-            e2e_problem "could not preserve the pre-recovery export marker"
-        fi
-
-        code="$(e2e_run_capture "$repo" "$row/ord-sync.out" "$row/ord-sync.err" "$E2E_ORD_BIN" git sync)"
-        if [ "$code" != 0 ]; then
-            e2e_problem "ord git sync failed after the drift case (import may be unavailable until task 6.1 lands): $(e2e_first_line "$row/ord-sync.err")"
-        fi
-        code="$(e2e_run_capture "$repo" "$row/ord-verify.out" "$row/ord-verify.err" "$E2E_ORD_BIN" verify)"
-        [ "$code" = 0 ] || e2e_problem "ord verify failed: $(e2e_first_line "$row/ord-verify.err")"
-        code="$(e2e_run_capture "$repo" "$row/git-fsck.out" "$row/git-fsck.err" git fsck --strict)"
-        [ "$code" = 0 ] || e2e_problem "git fsck --strict failed: $(e2e_first_line "$row/git-fsck.err")"
-        e2e_check_commit_retention "$repo" "$union" "$row" "$case_name"
-        e2e_check_file_state_retention "$repo" "$row"
-    fi
-
-    local row_status record
-    if [ "${#E2E_ROW_PROBLEMS[@]}" -eq 0 ]; then
-        result='pass'
-        states="$(wc -l < "$row/file-states-union" 2>/dev/null | tr -d ' ')"
-        evidence="commit ledger retained; all $states working and staged file states from before and after the drift retained; ord verify and git fsck --strict passed"
-        row_status=ok
-    else
-        result='failure'
-        evidence="$(e2e_join_problems)"
-        row_status=fail
-        E2E_DRIFT_FAILURES=$((E2E_DRIFT_FAILURES + 1))
-    fi
-    record="$case_name|$expected|$result|$evidence"
-    printf '%s\n' "$record" > "$row/result.line"
-    printf '%s\n' "$row_status" > "$row/result.status"
-    E2E_DRIFT_RESULTS+=("$record")
-}
-
-e2e_run_drift_matrix() {
-    local drift_file line case_name expected index=0 jobs="${E2E_JOBS:-1}"
-    local planned_lines=() planned_cases=() planned_expected=() planned_rows=()
-    drift_file="$(e2e_drift_file)"
-    while IFS= read -r line; do
-        case "$line" in
-            case$'\t'expected$'\t'steps) continue ;;
-        esac
-        index=$((index + 1))
-        case_name="${line%%$'\t'*}"
-        local rest="${line#*$'\t'}"
-        expected="${rest%%$'\t'*}"
-        planned_lines+=("$line")
-        planned_cases+=("$case_name")
-        planned_expected+=("$expected")
-        planned_rows+=("$E2E_WORK/rows/drift/$(printf '%03d' "$index")-$case_name")
-    done < "$drift_file"
-
-    local i row_index
-    if [ "$jobs" -le 1 ]; then
-        for ((i = 0; i < ${#planned_lines[@]}; i++)); do
-            row_index=$((i + 1))
-            e2e_log "drift row $row_index: ${planned_cases[i]}"
-            e2e_run_drift_row "${planned_lines[i]}" "$row_index"
-        done
-        return 0
-    fi
-
-    for ((i = 0; i < ${#planned_lines[@]}; i++)); do
-        row_index=$((i + 1))
-        e2e_wait_for_worker_slot "$jobs"
-        e2e_log "drift row $row_index: ${planned_cases[i]}"
-        (
-            trap - EXIT INT TERM
-            E2E_ACTIVE_PIDS=()
-            e2e_run_drift_row "${planned_lines[i]}" "$row_index"
-        ) &
-        E2E_ACTIVE_PIDS+=("$!")
-    done
-    e2e_wait_all_workers
-
-    local row result_line row_status
-    for ((i = 0; i < ${#planned_rows[@]}; i++)); do
-        row="${planned_rows[i]}"
-        if [ -f "$row/result.line" ] && [ -f "$row/result.status" ]; then
-            IFS= read -r result_line < "$row/result.line"
-            IFS= read -r row_status < "$row/result.status"
-            E2E_DRIFT_RESULTS+=("$result_line")
-            if [ "$row_status" != ok ]; then
-                E2E_DRIFT_FAILURES=$((E2E_DRIFT_FAILURES + 1))
-            fi
-        else
-            E2E_DRIFT_RESULTS+=("${planned_cases[i]}|${planned_expected[i]}|failure|worker exited abnormally before writing row result")
-            E2E_DRIFT_FAILURES=$((E2E_DRIFT_FAILURES + 1))
-        fi
-    done
-}
+# Drift ledger, retention-check, and drift-matrix helpers live in
+# scripts/experiment-2/drift.sh (sourced at top of this file).
 
 e2e_prepare_ide_pair() {
     local row="$1" phase="$2"

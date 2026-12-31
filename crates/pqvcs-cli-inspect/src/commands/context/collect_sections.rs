@@ -1,7 +1,8 @@
 //! Section collectors (agent, branches, log, workspaces) for `ord context`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use pqvcs_cli_core::head::{self, LocalHead};
@@ -28,20 +29,25 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::collect::{
-    ActiveRunSummary, AgentPolicySummary, AgentSection, BranchEntry, BranchesSection, LogSection,
-    RevisionSummary, StackItem, WorkspaceSummary, WorkspacesSection,
+    ActiveRunSummary, AgentPolicySummary, AgentSection, BranchEntry, BranchesSection,
+    DeadRunSummary, LogSection, RecentRunSummary, RevisionSummary, StackItem, WorkspaceSummary,
+    WorkspacesSection,
 };
 use crate::commands::log::{prefix, CHANGE_PREFIX, RUN_PREFIX};
 use crate::commands::status::{revision_full, revision_prefix};
+use crate::commands::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::keys::delegation_path;
-use crate::ops::OpIndex;
+use crate::ops::{IndexedOp, OpIndex};
 use crate::repo::Repo;
 use crate::wc::tree::TreeCache;
 
 const MAX_STACK_DEPTH: usize = 64;
 const MAX_DELEGATION_FILE_LEN: u64 = 64 * 1024;
+const MAX_WC_REV_FILE_LEN: u64 = 4096;
+const MAX_DEAD_RUNS: usize = 10;
+const MAX_RECENT_RUNS: usize = 10;
 
 fn read_delegation_record(repo: &Repo, run: &[u8; 16], named: &[u8]) -> Option<DelegationRecord> {
     let BoundedFile::Bytes(bytes) = regular_file::read_bounded_following_symlinks(
@@ -73,12 +79,152 @@ pub(super) fn index_branches_by_rev(view: &View) -> HashMap<ObjectId, Vec<String
 pub(super) fn collect_agent_section(
     repo: &Repo,
     idx: &OpIndex,
+    ctx: &RunContext,
     profile_opt: Option<&str>,
 ) -> Result<AgentSection, CliError> {
-    let layered = LayeredPreferences::load(Some(repo.dir()))?;
+    let layered = ctx.layered_preferences(Some(repo.dir()))?;
     let policy = resolve_policy_summary(&layered, profile_opt)?;
     let active_run = collect_active_run(repo, idx);
-    Ok(AgentSection { active_run, policy })
+    let (dead_runs, recent_runs) = collect_run_health(repo, idx);
+    Ok(AgentSection {
+        active_run,
+        policy,
+        dead_runs,
+        recent_runs,
+    })
+}
+
+fn collect_run_health(repo: &Repo, idx: &OpIndex) -> (Vec<DeadRunSummary>, Vec<RecentRunSummary>) {
+    struct RunLifecycle<'a> {
+        start: &'a IndexedOp,
+        closing: Option<&'a IndexedOp>,
+    }
+
+    let mut runs: Vec<RunLifecycle<'_>> = Vec::new();
+    let mut by_run: HashMap<&[u8], usize> = HashMap::new();
+    let mut by_start_op: HashMap<&ObjectId, usize> = HashMap::new();
+    let mut ended_runs: HashSet<&[u8]> = HashSet::new();
+    let mut closed_starts: HashSet<&ObjectId> = HashSet::new();
+
+    for op in idx.ops() {
+        match op.op_type {
+            op_type::RUN_START => {
+                let Some(run) = op.run.as_deref() else {
+                    continue;
+                };
+                if !by_run.contains_key(run) {
+                    let pos = runs.len();
+                    runs.push(RunLifecycle {
+                        start: op,
+                        closing: None,
+                    });
+                    by_run.insert(run, pos);
+                    by_start_op.insert(&op.op_id, pos);
+                }
+            }
+            op_type::RUN_END => {
+                if let Some(run) = op.run.as_deref() {
+                    ended_runs.insert(run);
+                    if let Some(entry) = by_run.get(run).and_then(|&pos| runs.get_mut(pos))
+                        && entry.closing.is_none()
+                    {
+                        entry.closing = Some(op);
+                    }
+                }
+            }
+            op_type::RUN_CLOSED => {
+                if let Some(target) = op.second_input.as_ref() {
+                    closed_starts.insert(target);
+                    if let Some(entry) = by_start_op.get(target).and_then(|&pos| runs.get_mut(pos))
+                        && entry.closing.is_none()
+                    {
+                        entry.closing = Some(op);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut dead_runs = Vec::new();
+    let mut recent_runs = Vec::new();
+
+    for entry in runs.iter().rev() {
+        if dead_runs.len() >= MAX_DEAD_RUNS && recent_runs.len() >= MAX_RECENT_RUNS {
+            break;
+        }
+        let Some(run_bytes) = entry.start.run.as_deref() else {
+            continue;
+        };
+        let Ok(run16) = <[u8; 16]>::try_from(run_bytes) else {
+            continue;
+        };
+        let is_open =
+            !ended_runs.contains(run_bytes) && !closed_starts.contains(&entry.start.op_id);
+        if is_open {
+            if dead_runs.len() >= MAX_DEAD_RUNS {
+                continue;
+            }
+            if probe_active_run_lock(repo, &run16).unwrap_or(false) {
+                continue;
+            }
+            let run_id = hex::encode(run16);
+            let run_id_prefix = prefix(&run_id, RUN_PREFIX).to_owned();
+            let meta = read_run_metadata(repo, &run16);
+            let workspace = meta
+                .workspace_name
+                .map(|w| escape(w.as_bytes()))
+                .unwrap_or_else(|| Repo::DEFAULT_WORKSPACE_NAME.to_owned());
+            let recovery = format!("ord agent close {run_id_prefix}");
+            let started_at = idx
+                .operation(entry.start.position)
+                .map(|r| r.client_time)
+                .unwrap_or(0);
+            dead_runs.push(DeadRunSummary {
+                run_id,
+                run_id_prefix,
+                workspace,
+                description: meta.description.map(|d| escape(d.as_bytes())),
+                started_at,
+                recovery,
+            });
+        } else if recent_runs.len() < MAX_RECENT_RUNS {
+            let run_id = hex::encode(run16);
+            let run_id_prefix = prefix(&run_id, RUN_PREFIX).to_owned();
+            let meta = read_run_metadata(repo, &run16);
+            let workspace = meta
+                .workspace_name
+                .map(|w| escape(w.as_bytes()))
+                .unwrap_or_else(|| Repo::DEFAULT_WORKSPACE_NAME.to_owned());
+            let status = match entry.closing {
+                Some(op) if op.op_type == op_type::RUN_END => "ended",
+                Some(_) => "closed",
+                None if ended_runs.contains(run_bytes) => "ended",
+                None => "closed",
+            };
+            let started_at = idx
+                .operation(entry.start.position)
+                .map(|r| r.client_time)
+                .unwrap_or(0);
+            let ended_at = entry
+                .closing
+                .and_then(|op| idx.operation(op.position).ok().map(|r| r.client_time));
+            recent_runs.push(RecentRunSummary {
+                run_id,
+                run_id_prefix,
+                status,
+                workspace,
+                description: meta.description.map(|d| escape(d.as_bytes())),
+                started_at,
+                ended_at,
+                exit_code: meta.exit_code,
+                timed_out: meta.timed_out,
+                discarded: meta.discarded,
+            });
+        }
+    }
+
+    (dead_runs, recent_runs)
 }
 
 fn collect_active_run(repo: &Repo, idx: &OpIndex) -> Option<ActiveRunSummary> {
@@ -141,10 +287,7 @@ fn resolve_policy_summary(
     };
 
     let mut name = DEFAULT_AGENT_NAME.to_owned();
-    if let Some(val) = layered.global().get(&PrefKey::AgentDefaultName) {
-        name = val.to_owned();
-    }
-    if let Some(val) = layered.local().get(&PrefKey::AgentDefaultName) {
+    if let Some((val, _)) = layered.configured_get(&PrefKey::AgentDefaultName) {
         name = val.to_owned();
     }
     if let Some(ref prof) = profile {
@@ -152,10 +295,7 @@ fn resolve_policy_summary(
             name: prof.clone(),
             field: AgentProfileField::Name,
         };
-        if let Some(val) = layered.global().get(&key) {
-            name = val.to_owned();
-        }
-        if let Some(val) = layered.local().get(&key) {
+        if let Some((val, _)) = layered.configured_get(&key) {
             name = val.to_owned();
         }
     }
@@ -167,6 +307,15 @@ fn resolve_policy_summary(
     }
     if let Some(val) = layered.global().get(&PrefKey::AgentDefaultTtl) {
         ttl = AgentDuration::parse_ttl("agent.default_ttl", val)?;
+    }
+    for block in layered.matching_conditionals() {
+        if let Some(val) = block.get(&PrefKey::AgentDefaultHours) {
+            let h = parse_agent_hours("agent.default_hours", val)?;
+            ttl = Duration::from_secs(h.saturating_mul(3_600));
+        }
+        if let Some(val) = block.get(&PrefKey::AgentDefaultTtl) {
+            ttl = AgentDuration::parse_ttl("agent.default_ttl", val)?;
+        }
     }
     if let Some(val) = layered.local().get(&PrefKey::AgentDefaultHours) {
         let h = parse_agent_hours("agent.default_hours", val)?;
@@ -191,6 +340,15 @@ fn resolve_policy_summary(
         if let Some(val) = layered.global().get(&ttl_key) {
             ttl = AgentDuration::parse_ttl(&ttl_key.as_key_string(), val)?;
         }
+        for block in layered.matching_conditionals() {
+            if let Some(val) = block.get(&hours_key) {
+                let h = parse_agent_hours(&hours_key.as_key_string(), val)?;
+                ttl = Duration::from_secs(h.saturating_mul(3_600));
+            }
+            if let Some(val) = block.get(&ttl_key) {
+                ttl = AgentDuration::parse_ttl(&ttl_key.as_key_string(), val)?;
+            }
+        }
         if let Some(val) = layered.local().get(&hours_key) {
             let h = parse_agent_hours(&hours_key.as_key_string(), val)?;
             ttl = Duration::from_secs(h.saturating_mul(3_600));
@@ -201,10 +359,7 @@ fn resolve_policy_summary(
     }
 
     let mut timeout: Option<Duration> = None;
-    if let Some(val) = layered.global().get(&PrefKey::AgentDefaultTimeout) {
-        timeout = Some(AgentDuration::parse_timeout("agent.default_timeout", val)?);
-    }
-    if let Some(val) = layered.local().get(&PrefKey::AgentDefaultTimeout) {
+    if let Some((val, _)) = layered.configured_get(&PrefKey::AgentDefaultTimeout) {
         timeout = Some(AgentDuration::parse_timeout("agent.default_timeout", val)?);
     }
     if let Some(ref prof) = profile {
@@ -213,19 +368,13 @@ fn resolve_policy_summary(
             field: AgentProfileField::Timeout,
         };
         let key_str = key.as_key_string();
-        if let Some(val) = layered.global().get(&key) {
-            timeout = Some(AgentDuration::parse_timeout(&key_str, val)?);
-        }
-        if let Some(val) = layered.local().get(&key) {
+        if let Some((val, _)) = layered.configured_get(&key) {
             timeout = Some(AgentDuration::parse_timeout(&key_str, val)?);
         }
     }
 
     let mut on_scope_violation = ScopeViolationAction::DEFAULT;
-    if let Some(val) = layered.global().get(&PrefKey::AgentOnScopeViolation) {
-        on_scope_violation = ScopeViolationAction::parse_pref("agent.on_scope_violation", val)?;
-    }
-    if let Some(val) = layered.local().get(&PrefKey::AgentOnScopeViolation) {
+    if let Some((val, _)) = layered.configured_get(&PrefKey::AgentOnScopeViolation) {
         on_scope_violation = ScopeViolationAction::parse_pref("agent.on_scope_violation", val)?;
     }
     if let Some(ref prof) = profile {
@@ -234,19 +383,13 @@ fn resolve_policy_summary(
             field: AgentProfileField::OnScopeViolation,
         };
         let key_str = key.as_key_string();
-        if let Some(val) = layered.global().get(&key) {
-            on_scope_violation = ScopeViolationAction::parse_pref(&key_str, val)?;
-        }
-        if let Some(val) = layered.local().get(&key) {
+        if let Some((val, _)) = layered.configured_get(&key) {
             on_scope_violation = ScopeViolationAction::parse_pref(&key_str, val)?;
         }
     }
 
     let mut remote_actions = RemoteActionsPolicy::DEFAULT;
-    if let Some(val) = layered.global().get(&PrefKey::AgentRemoteActions) {
-        remote_actions = RemoteActionsPolicy::parse_pref("agent.remote_actions", val)?;
-    }
-    if let Some(val) = layered.local().get(&PrefKey::AgentRemoteActions) {
+    if let Some((val, _)) = layered.configured_get(&PrefKey::AgentRemoteActions) {
         remote_actions = RemoteActionsPolicy::parse_pref("agent.remote_actions", val)?;
     }
     if let Some(ref prof) = profile {
@@ -255,19 +398,13 @@ fn resolve_policy_summary(
             field: AgentProfileField::RemoteActions,
         };
         let key_str = key.as_key_string();
-        if let Some(val) = layered.global().get(&key) {
-            remote_actions = RemoteActionsPolicy::parse_pref(&key_str, val)?;
-        }
-        if let Some(val) = layered.local().get(&key) {
+        if let Some((val, _)) = layered.configured_get(&key) {
             remote_actions = RemoteActionsPolicy::parse_pref(&key_str, val)?;
         }
     }
 
     let mut scope = vec![DEFAULT_AGENT_SCOPE.to_owned()];
-    if let Some(val) = layered.global().get(&PrefKey::AgentDefaultScope) {
-        scope = parse_agent_pattern_list("agent.default_scope", val)?;
-    }
-    if let Some(val) = layered.local().get(&PrefKey::AgentDefaultScope) {
+    if let Some((val, _)) = layered.configured_get(&PrefKey::AgentDefaultScope) {
         scope = parse_agent_pattern_list("agent.default_scope", val)?;
     }
     if let Some(ref prof) = profile {
@@ -276,10 +413,7 @@ fn resolve_policy_summary(
             field: AgentProfileField::Scope,
         };
         let key_str = key.as_key_string();
-        if let Some(val) = layered.global().get(&key) {
-            scope = parse_agent_pattern_list(&key_str, val)?;
-        }
-        if let Some(val) = layered.local().get(&key) {
+        if let Some((val, _)) = layered.configured_get(&key) {
             scope = parse_agent_pattern_list(&key_str, val)?;
         }
     }
@@ -290,13 +424,8 @@ fn resolve_policy_summary(
             deny_paths.push(pat);
         }
     };
-    if let Some(val) = layered.global().get(&PrefKey::AgentDenyPaths) {
-        for pat in parse_agent_pattern_list("agent.deny_paths", val)? {
-            push_deny(pat);
-        }
-    }
-    if let Some(val) = layered.local().get(&PrefKey::AgentDenyPaths) {
-        for pat in parse_agent_pattern_list("agent.deny_paths", val)? {
+    if let Some((val, _)) = layered.effective_get(&PrefKey::AgentDenyPaths) {
+        for pat in parse_agent_pattern_list("agent.deny_paths", &val)? {
             push_deny(pat);
         }
     }
@@ -306,13 +435,8 @@ fn resolve_policy_summary(
             field: AgentProfileField::DenyPaths,
         };
         let key_str = key.as_key_string();
-        if let Some(val) = layered.global().get(&key) {
-            for pat in parse_agent_pattern_list(&key_str, val)? {
-                push_deny(pat);
-            }
-        }
-        if let Some(val) = layered.local().get(&key) {
-            for pat in parse_agent_pattern_list(&key_str, val)? {
+        if let Some((val, _)) = layered.effective_get(&key) {
+            for pat in parse_agent_pattern_list(&key_str, &val)? {
                 push_deny(pat);
             }
         }
@@ -341,6 +465,7 @@ fn effective_active_branch(
     store: &dyn ObjectStore,
     idx: &OpIndex,
     view: &View,
+    colocated: bool,
 ) -> Result<Option<Vec<u8>>, CliError> {
     if let Ok(Some(local_head)) = head::read(repo) {
         return Ok(match local_head {
@@ -348,7 +473,7 @@ fn effective_active_branch(
             LocalHead::Attached(_) | LocalHead::Detached => None,
         });
     }
-    if crate::git::colocate::is_colocated(repo)
+    if colocated
         && let Some(sync_id) = idx.last_git_sync()
         && let Ok(bytes) = store.get(sync_id)
         && let Ok(sync) = GitSyncRecord::decode(&bytes)
@@ -370,8 +495,8 @@ fn effective_active_branch(
     Ok(None)
 }
 
-fn load_branch_upstreams(repo: &Repo) -> HashMap<Vec<u8>, BranchUpstream> {
-    if !crate::git::colocate::is_colocated(repo) {
+fn load_branch_upstreams(repo: &Repo, colocated: bool) -> HashMap<Vec<u8>, BranchUpstream> {
+    if !colocated {
         return HashMap::new();
     }
     if let Ok(dirs) = crate::git::colocate::resolve_git_dirs(repo.root())
@@ -379,7 +504,7 @@ fn load_branch_upstreams(repo: &Repo) -> HashMap<Vec<u8>, BranchUpstream> {
     {
         return HashMap::new();
     }
-    match crate::git::config::find_and_read_read_only(repo) {
+    match crate::git::config::find_and_read_best_effort(repo) {
         Ok(crate::git::config::FoundGitConfig::Ready(git, _cfg)) => observe_all_upstreams(&git),
         _ => HashMap::new(),
     }
@@ -392,9 +517,10 @@ pub(super) fn collect_branches_section(
     view: &View,
     parent_rev: Option<&ObjectId>,
     branches_by_rev: &HashMap<ObjectId, Vec<String>>,
+    colocated: bool,
 ) -> Result<BranchesSection, CliError> {
-    let active = effective_active_branch(repo, store, idx, view)?;
-    let upstreams = load_branch_upstreams(repo);
+    let active = effective_active_branch(repo, store, idx, view, colocated)?;
+    let upstreams = load_branch_upstreams(repo, colocated);
     let mut change_cache: HashMap<ObjectId, Change> = HashMap::new();
 
     let mut branches = Vec::with_capacity(view.branches().len());
@@ -508,6 +634,7 @@ pub(super) fn collect_workspaces_section(
     idx: &OpIndex,
     view: &View,
     persisted_wc_rev: &ObjectId,
+    cached_wc_rev: Option<&Option<ObjectId>>,
 ) -> Result<WorkspacesSection, CliError> {
     let current_name = repo.workspace_name().to_owned();
     let active_by_ws = collect_active_runs_by_workspace(repo, idx);
@@ -538,9 +665,19 @@ pub(super) fn collect_workspaces_section(
                 .ok()
                 .flatten()
         };
-        let available = path.as_ref().is_some_and(|p| p.is_dir());
+        let available = (current && path.as_deref() == Some(repo.root()))
+            || path
+                .as_ref()
+                .is_some_and(|p| p.is_dir() && fs::read_dir(p).is_ok());
         let stale = if current {
-            repo.read_wc_rev().ok().flatten().as_ref() != Some(persisted_wc_rev)
+            match cached_wc_rev {
+                Some(observed) => observed.as_ref() != Some(persisted_wc_rev),
+                None => repo.read_wc_rev().ok().flatten().as_ref() != Some(persisted_wc_rev),
+            }
+        } else if available {
+            path.as_deref()
+                .and_then(read_sibling_wc_rev)
+                .is_some_and(|recorded| recorded != rev)
         } else {
             false
         };
@@ -615,6 +752,16 @@ fn load_change_cached<'a>(
     cache
         .get(id)
         .ok_or_else(|| CliError::from(KernelError::InvalidParams("missing cached change")))
+}
+
+fn read_sibling_wc_rev(workspace_root: &Path) -> Option<ObjectId> {
+    let path = workspace_root.join(".ord").join("wc-rev");
+    let BoundedFile::Bytes(bytes) = regular_file::read_bounded(&path, MAX_WC_REV_FILE_LEN).ok()?
+    else {
+        return None;
+    };
+    let text = std::str::from_utf8(&bytes).ok()?.trim();
+    ObjectId::parse(text).ok()
 }
 
 fn first_line_escaped(bytes: &[u8]) -> String {

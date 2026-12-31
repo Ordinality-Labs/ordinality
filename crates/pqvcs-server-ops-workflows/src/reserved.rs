@@ -28,8 +28,6 @@ pub fn parse_reserved_tag<T: Copy>(
 /// A wire family whose name is reserved and not enabled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ReservedFamily {
-    /// `pqvcs/tag/v1\0`.
-    Tag,
     /// `pqvcs/coauthorattestation/v1\0`.
     CoAuthorAttestation,
     /// `pqvcs/deppointer/v1\0`.
@@ -42,8 +40,7 @@ pub enum ReservedFamily {
 
 impl ReservedFamily {
     /// Every family reserved by this module.
-    pub const ALL: [Self; 5] = [
-        Self::Tag,
+    pub const ALL: [Self; 4] = [
         Self::CoAuthorAttestation,
         Self::DepPointer,
         Self::LogFreeze,
@@ -53,7 +50,6 @@ impl ReservedFamily {
     /// The ASCII type name between `pqvcs/` and `/v1`.
     pub const fn type_name(self) -> &'static str {
         match self {
-            Self::Tag => "tag",
             Self::CoAuthorAttestation => "coauthorattestation",
             Self::DepPointer => "deppointer",
             Self::LogFreeze => "logfreeze",
@@ -69,7 +65,6 @@ impl ReservedFamily {
     /// The exact registered prefix, including the terminal NUL.
     pub const fn prefix(self) -> &'static [u8] {
         match self {
-            Self::Tag => b"pqvcs/tag/v1\0",
             Self::CoAuthorAttestation => b"pqvcs/coauthorattestation/v1\0",
             Self::DepPointer => b"pqvcs/deppointer/v1\0",
             Self::LogFreeze => b"pqvcs/logfreeze/v1\0",

@@ -15,6 +15,7 @@ import {
   withMockedVscode,
   type MockUri,
 } from "./vscodeTestHelpers";
+import { createMockOrdScript } from "./scmWorkflowsHarness";
 
 const EXTENSION_DIR = path.resolve(__dirname, "..", "..");
 const REPO_ROOT = path.resolve(EXTENSION_DIR, "..", "..");
@@ -581,5 +582,177 @@ test("multi-root recovery commands (discardFile, undo, redo, restoreOperation, r
       process.env.PQVCS_KEY_DIR = prevKeyDir;
     }
     await fs.promises.rm(base, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test("multi-root toast actions scope Undo, Redo, and Show Conflicts to the originating repository", async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "ord-multiroot-toasts-"));
+  const repoA = path.join(base, "repo-a");
+  const repoB = path.join(base, "repo-b");
+  fs.mkdirSync(path.join(repoA, ".ord"), { recursive: true });
+  fs.mkdirSync(path.join(repoB, ".ord"), { recursive: true });
+  const logFile = path.join(base, "calls.jsonl");
+  const mockOrd = createMockOrdScript(base, logFile, {
+    "save -m beta save --non-interactive": {
+      command: "save",
+      data: {
+        schema: "pqvcs/save/v1",
+        dry_run: false,
+        op_id: "op_b_save",
+        change_id: "chg_beta1234",
+        revision: "rev_beta1234",
+        working_copy: "chg_beta1234",
+        description: "beta save",
+        summary: { added: 0, modified: 1, deleted: 0 },
+        added: [],
+        modified: ["b.txt"],
+        deleted: [],
+      },
+    },
+    "undo --dry-run": {
+      command: "undo",
+      data: {
+        schema: "pqvcs/undo/v1",
+        mode: "op",
+        dry_run: true,
+        target_op_id: "op_b_save",
+        target_op_type: "save",
+        working_copy_summary: { total: 1, revert: 1, remove: 0, restore: 0 },
+      },
+    },
+    undo: {
+      command: "undo",
+      data: {
+        schema: "pqvcs/undo/v1",
+        mode: "op",
+        dry_run: false,
+        op_id: "op_b_undo",
+        target_op_id: "op_b_save",
+        target_op_type: "save",
+      },
+    },
+    "branch list": {
+      command: "branch",
+      data: {
+        head: { state: "attached", branch: "main" },
+        branches: [
+          { name: "main", revision: "rev_main", change_id: "chg_main", active: true },
+          { name: "feat", revision: "rev_feat", change_id: "chg_feat", active: false },
+        ],
+      },
+    },
+    "switch --non-interactive --dry-run -- feat": {
+      command: "switch",
+      data: {
+        dry_run: true,
+        head: { state: "attached", branch: "feat" },
+        created_branch: false,
+        revision: "rev_feat_1234",
+        change_id: "chg_feat_1234",
+        carried_edits: false,
+        conflicts: ["b.txt"],
+      },
+    },
+    "switch --non-interactive -- feat": {
+      command: "switch",
+      data: {
+        dry_run: false,
+        head: { state: "attached", branch: "feat" },
+        created_branch: false,
+        revision: "rev_feat_1234",
+        change_id: "chg_feat_1234",
+        op_id: "op_b_sw",
+        carried_edits: false,
+        conflicts: ["b.txt"],
+      },
+    },
+    "resolve --list": {
+      command: "resolve",
+      data: {
+        schema: "pqvcs/resolve/v1",
+        mode: "list",
+        revision: "rev_feat_1234",
+        is_working_copy: true,
+        conflicts: [{ path: "b.txt", kind: "text", modified: false }],
+      },
+    },
+  });
+
+  try {
+    const harness = createMultiRootVscodeMock({
+      folders: [repoA, repoB],
+      executablePath: mockOrd,
+    });
+
+    await withMockedVscode(harness.vscodeMock, async ({ ext: { activate } }) => {
+      const context = {
+        subscriptions: [] as Array<{ dispose?: () => void }>,
+      };
+      activate(context as unknown as vscode.ExtensionContext);
+
+      const flushMicrotasks = () => new Promise((r) => setTimeout(r, 10));
+
+      // 1. Save in repoB while repoA is active -> clicking Undo passes repoB
+      const saveCmd = harness.registeredCommands.get("ordinality.save");
+      assert.ok(saveCmd);
+      harness.queueInputs("beta save");
+      harness.queueInfoResponses("Undo");
+      await saveCmd(repoB);
+      await flushMicrotasks();
+      assert.deepEqual(harness.infoPrompts[0].actions, ["Undo"]);
+      assert.deepEqual(harness.executedCommands.at(-1), {
+        command: "ordinality.undo",
+        args: [repoB],
+      });
+
+      // 2. Undo in repoB -> clicking Redo passes repoB
+      const undoCmd = harness.registeredCommands.get("ordinality.undo");
+      assert.ok(undoCmd);
+      harness.setNextWarningResponse("Execute Undo");
+      harness.queueInfoResponses("Redo");
+      await undoCmd(repoB);
+      await flushMicrotasks();
+      assert.deepEqual(harness.infoPrompts[1].actions, ["Redo"]);
+      assert.deepEqual(harness.executedCommands.at(-1), {
+        command: "ordinality.redo",
+        args: [repoB],
+      });
+
+      // 3. Switch in repoB with conflict -> clicking Show Conflicts passes [undefined, undefined, repoB]
+      const switchCmd = harness.registeredCommands.get("ordinality.switch");
+      assert.ok(switchCmd);
+      harness.queueQuickPicks((items) => items.find((i) => i.label === "feat"));
+      harness.setNextWarningResponse("Switch");
+      harness.queueInfoResponses("Show Conflicts");
+      await switchCmd(repoB);
+      await flushMicrotasks();
+      assert.deepEqual(harness.infoPrompts[2].actions, [
+        "Undo",
+        "Show Conflicts",
+      ]);
+      assert.deepEqual(harness.executedCommands.at(-1), {
+        command: "ordinality.resolveConflict",
+        args: [undefined, undefined, repoB],
+      });
+
+      // 4. Invoking resolveConflict(undefined, undefined, repoB) directly opens conflict picker for repoB without a repo picker
+      const resolveCmd = harness.registeredCommands.get(
+        "ordinality.resolveConflict"
+      );
+      assert.ok(resolveCmd);
+      let firstPickLabels: unknown[] = [];
+      harness.queueQuickPicks((items) => {
+        firstPickLabels = items.map((i) => i.label);
+        return undefined; // cancel after inspecting file picker
+      });
+      await resolveCmd(undefined, undefined, repoB);
+      assert.deepEqual(firstPickLabels, ["b.txt"]);
+
+      for (const sub of context.subscriptions) {
+        sub.dispose?.();
+      }
+    });
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
   }
 });

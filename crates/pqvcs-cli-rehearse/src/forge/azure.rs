@@ -1,6 +1,6 @@
 //! Azure DevOps Repos forge adapter backed by the `az` CLI (`ORD_AZ`).
 
-use std::process::{Command, Stdio};
+use std::path::Path;
 
 use crate::error::CliError;
 use crate::forge::azure_api::{
@@ -34,30 +34,15 @@ pub(crate) struct AzureDevOpsAdapter;
 
 impl AzureDevOpsAdapter {
     fn run(&self, args: &[String]) -> Result<String, CliError> {
-        let exe = crate::env::var_os(AZ_ENV).unwrap_or_else(|| "az".into());
-        let mut command = Command::new(exe);
-        command
-            .args(args)
-            .env("AZURE_CORE_NO_COLOR", "1")
-            .env("AZURE_CORE_ONLY_SHOW_ERRORS", "true")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        crate::env::apply_to_command(&mut command);
-        let output = command.output().map_err(|error| {
-            CliError::Forge(format!(
-                "az could not be started: {}",
-                crate::display::escape(error.to_string().as_bytes())
-            ))
-        })?;
-        if !output.status.success() {
-            return Err(crate::forge::format_forge_command_failure(
-                "az",
-                output.status,
-                &output.stderr,
-            ));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        self.run_in_dir(args, None)
+    }
+
+    fn run_in_dir(&self, args: &[String], working_dir: Option<&Path>) -> Result<String, CliError> {
+        crate::forge::runner::run_forge_command_in_dir(
+            &crate::forge::runner::AZ_SPEC,
+            args,
+            working_dir,
+        )
     }
 }
 
@@ -147,11 +132,16 @@ impl ForgeAdapter for AzureDevOpsAdapter {
         parse_az_iteration_changes_to_diff(&changes_stdout)
     }
 
-    fn checkout(&self, target: &ForgeTarget, number: u64) -> Result<(), CliError> {
+    fn checkout(
+        &self,
+        target: &ForgeTarget,
+        number: u64,
+        working_dir: Option<&Path>,
+    ) -> Result<(), CliError> {
         target.validate()?;
         validate_pr_number(number)?;
         let args = build_checkout_args(target, number)?;
-        let _ = self.run(&args)?;
+        let _ = self.run_in_dir(&args, working_dir)?;
         Ok(())
     }
 

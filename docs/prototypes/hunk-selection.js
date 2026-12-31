@@ -218,21 +218,23 @@
       });
     }
 
-    var payload = {
-      schema: 'pqvcs/absorb/v1',
-      dry_run: true,
-      noop: absorbedHunks.length === 0,
-      op_id: null,
-      source_revision: rev.id,
-      source_change_id: rev.changeId,
-      absorbed_hunk_count: absorbedHunks.length,
-      skipped_hunk_count: skippedHunks.length,
-      rewritten_count: rewrittenRevisions.length,
-      absorbed_hunks: absorbedHunks,
-      rewritten_revisions: rewrittenRevisions,
-      skipped_hunks: skippedHunks,
-      conflicts: []
-    };
+    var absorbJson = global.OrdCliEnvelope.buildAbsorb(
+      {
+        dry_run: true,
+        noop: absorbedHunks.length === 0,
+        op_id: null,
+        source_revision: rev.id,
+        source_change_id: rev.changeId,
+        absorbed_hunk_count: absorbedHunks.length,
+        skipped_hunk_count: skippedHunks.length,
+        rewritten_count: rewrittenRevisions.length,
+        absorbed_hunks: absorbedHunks,
+        rewritten_revisions: rewrittenRevisions,
+        skipped_hunks: skippedHunks,
+        conflicts: []
+      },
+      { pretty: true }
+    );
 
     var targetCount = Object.keys(targetRevsById).length;
     var summary =
@@ -251,7 +253,7 @@
     return {
       exitCode: 0,
       targetMap: targetMap,
-      output: JSON.stringify(payload, null, 2),
+      output: absorbJson,
       announcement: summary
     };
   }
@@ -295,18 +297,19 @@
     }
     var destRev = ws.revisions[destIdx];
     var cmd = ['ord', 'rebase', '-r', rev.changeId, '--destination', destRev.changeId, '--dry-run'].join(' ');
-    var payload = {
-      schema: 'pqvcs/rebase/v1',
-      dry_run: true,
-      command: cmd,
-      source_revision: rev.id,
-      source_change_id: rev.changeId,
-      destination_revision: destRev.id,
-      destination_change_id: destRev.changeId,
-      previous_parents: rev.parents || [],
-      planned_parents: [destRev.id],
-      conflicts: []
-    };
+    var rebaseJson = global.OrdCliEnvelope.buildRebase(
+      {
+        dry_run: true,
+        source_revision: rev.id,
+        source_change_id: rev.changeId,
+        destination_revision: destRev.id,
+        destination_change_id: destRev.changeId,
+        previous_parents: rev.parents || [],
+        planned_parents: [destRev.id],
+        conflicts: []
+      },
+      { pretty: true }
+    );
     var msg =
       'Rebase dry-run preview: move ' +
       rev.id +
@@ -321,7 +324,7 @@
       exitCode: 0,
       preview: { sourceId: rev.id, destId: destRev.id, destIdx: destIdx },
       command: cmd,
-      output: msg + '\n' + JSON.stringify(payload, null, 2),
+      output: msg + '\n' + rebaseJson,
       announcement: 'Rebase preview exited 0. ' + msg
     };
   }

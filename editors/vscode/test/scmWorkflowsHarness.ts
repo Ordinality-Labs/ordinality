@@ -109,6 +109,7 @@ export function createVscodeHarness({
   failMergeEditor = false,
   disableConfigUpdate = false,
   failConfigUpdate = false,
+  onExecuteCommand,
 }: {
   folders?: string[];
   executablePath?: string;
@@ -117,6 +118,7 @@ export function createVscodeHarness({
   failMergeEditor?: boolean;
   disableConfigUpdate?: boolean;
   failConfigUpdate?: boolean;
+  onExecuteCommand?: (command: string, args: unknown[]) => unknown;
 } = {}) {
   let inlineBlameSetting = inlineBlameEnabled;
   const configUpdates: Array<{
@@ -386,6 +388,9 @@ export function createVscodeHarness({
           throw new Error("merge editor unavailable");
         }
         executedCommands.push({ command, args });
+        if (onExecuteCommand) {
+          return await onExecuteCommand(command, args);
+        }
         return undefined;
       },
     },

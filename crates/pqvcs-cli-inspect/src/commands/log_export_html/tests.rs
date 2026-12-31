@@ -34,11 +34,13 @@ fn rich_nodes() -> Vec<ExportNode> {
                     path: escape(b"src/merge.rs"),
                     status: "M".to_owned(),
                     stat: Some("+14 -2".to_owned()),
+                    patch: None,
                 },
                 ExportFile {
                     path: escape(b"README.md"),
                     status: "A".to_owned(),
                     stat: Some("+8 -0".to_owned()),
+                    patch: None,
                 },
             ],
             files_overflow: 3,
@@ -63,6 +65,7 @@ fn rich_nodes() -> Vec<ExportNode> {
                 path: escape(b"src/agent_a.rs"),
                 status: "M".to_owned(),
                 stat: None,
+                patch: None,
             }],
             files_overflow: 0,
             op_type: None,
@@ -86,6 +89,7 @@ fn rich_nodes() -> Vec<ExportNode> {
                 path: escape(b"src/conflict.rs"),
                 status: "C".to_owned(),
                 stat: Some("Bin".to_owned()),
+                patch: None,
             }],
             files_overflow: 0,
             op_type: None,
@@ -109,6 +113,7 @@ fn rich_nodes() -> Vec<ExportNode> {
                 path: escape(b"src/legacy.rs"),
                 status: "D".to_owned(),
                 stat: None,
+                patch: None,
             }],
             files_overflow: 0,
             op_type: None,
@@ -212,6 +217,7 @@ fn html_escapes_adversarial_markup_and_script_breakout() {
             path: escape(b"src/</script><svg onload=alert(1)>&\"'.rs"),
             status: "A".to_owned(),
             stat: Some("+1 -0</script>".to_owned()),
+            patch: Some("@@ -0,0 +1 @@\n+</script><img src=x>".to_owned()),
         }],
         files_overflow: 0,
         op_type: None,
@@ -451,6 +457,9 @@ fn html_meets_wcag_aa_contrast_and_theme_aware_accents_in_both_themes() {
         ("--text", "--lineage-descendant-bg"),
         ("--muted", "--lineage-ancestor-bg"),
         ("--muted", "--lineage-descendant-bg"),
+        ("--diff-add-fg", "--diff-add-bg"),
+        ("--diff-del-fg", "--diff-del-bg"),
+        ("--diff-hunk-fg", "--diff-hunk-bg"),
     ];
 
     let non_text_pairs: &[(&str, &str)] = &[
@@ -683,4 +692,99 @@ fn html_embeds_files_children_lineage_highlighting_and_shortcut_guide() {
         assert!(html.contains(binding), "missing shortcut binding {binding}");
     }
     assert!(html.contains("e.key === '?'"));
+}
+
+#[test]
+fn html_renders_svg_export_button_serializer_and_print_rules() {
+    // Empty state omits .controls and therefore omits #export-svg.
+    let empty_html = render_html(&[]);
+    assert!(
+        !empty_html.contains("id=\"export-svg\""),
+        "empty state must not render #export-svg"
+    );
+
+    let html = render_html(&rich_nodes());
+    assert!(
+        html.contains(
+            "<button id=\"export-svg\" type=\"button\" title=\"Download standalone SVG\" aria-label=\"Download standalone SVG\">SVG</button>"
+        ),
+        "toolbar must include #export-svg button"
+    );
+
+    // Standalone SVG serialization restores viewBox/dimensions, strips interactive transform,
+    // embeds resolved theme colors and background rect, downloads mode-aware filename, and announces status.
+    assert!(html.contains("exportSvgBtn = $('export-svg')"));
+    assert!(html.contains(
+        "if (exportSvgBtn) exportSvgBtn.addEventListener('click', exportStandaloneSvg);"
+    ));
+    assert!(html.contains("function buildStandaloneSvgCss("));
+    assert!(html.contains("function exportStandaloneSvg()"));
+    assert!(html.contains("clone.setAttribute('xmlns', svgNs);"));
+    assert!(html.contains("clone.setAttribute('viewBox', '0 0 ' + naturalW + ' ' + naturalH);"));
+    assert!(html.contains("if (clonedCanvas) clonedCanvas.removeAttribute('transform');"));
+    assert!(html.contains("window.getComputedStyle(document.documentElement)"));
+    assert!(html.contains(".node-focus-ring{fill:none;stroke:none}"));
+    assert!(html.contains("bgRect.setAttribute('fill', tok('--bg'));"));
+    assert!(html.contains("new XMLSerializer().serializeToString(clone)"));
+    assert!(html.contains("image/svg+xml;charset=utf-8"));
+    assert!(html.contains("ordinality-evolog-dag.svg"));
+    assert!(html.contains("ordinality-dag.svg"));
+    assert!(html.contains("URL.revokeObjectURL(url)"));
+    assert!(html.contains("announceStatus('Downloaded ' + filename);"));
+
+    // @media print rules unclip viewport/workspace and hide interactive chrome cleanly.
+    let print_idx = html
+        .find("@media print {")
+        .expect("stylesheet must include @media print block");
+    let print_css = &html[print_idx..];
+    assert!(print_css.contains("html, body { height: auto; overflow: visible; }"));
+    assert!(print_css.contains(".workspace { display: block; grid-template-columns: 1fr; height: auto; min-height: 0; overflow: visible; }"));
+    assert!(print_css.contains(".viewport, #dag-svg { height: auto; overflow: visible; }"));
+    assert!(print_css.contains(
+        ".controls, .legend, .shortcut-guide, .cli-actions, .conflict-chip { display: none; }"
+    ));
+}
+
+#[test]
+fn html_clips_svg_card_text_docks_legend_and_emits_resizable_splitter() {
+    let mut nodes = rich_nodes();
+    if let Some(first) = nodes.first_mut() {
+        first.branches = vec![
+            escape(b"main"),
+            escape(b"feat/interactive-dag-viewer-v2-overflow-check"),
+        ];
+    }
+    let html = render_html(&nodes);
+
+    // SVG <clipPath id="card-text-clip"> wraps card text groups and truncates refs at 42 chars.
+    assert!(
+        html.contains("<defs><clipPath id=\"card-text-clip\"><rect "),
+        "SVG must define #card-text-clip inside <defs>"
+    );
+    assert!(
+        html.contains("<g class=\"card-text-group\" clip-path=\"url(#card-text-clip)\">"),
+        "SVG card text groups must apply clip-path=\"url(#card-text-clip)\""
+    );
+    assert!(
+        !html.contains("[feat/interactive-dag-viewer-v2-overflow-check]"),
+        "overlong ref lists must be truncated at MAX_SVG_REFS_CHARS (42)"
+    );
+
+    // Docked legend bar, flex-column viewport, #dag-svg bounds measurement, and 1240px breakpoint.
+    assert!(html.contains("@media (min-width: 1240px)"));
+    assert!(!html.contains("@media (min-width: 1120px)"));
+    assert!(html.contains(".viewport { position: relative; display: flex; flex-direction: column;"));
+    assert!(html.contains(".legend { flex-shrink: 0;"));
+    assert!(
+        !html.contains(".legend { position: absolute;"),
+        ".legend must be docked outside the SVG canvas rather than position: absolute"
+    );
+    assert!(html.contains("var rect = svg.getBoundingClientRect();"));
+
+    // Draggable and keyboard-accessible sidebar splitter.
+    assert!(html.contains(
+        "id=\"sidebar-splitter\" class=\"splitter\" role=\"separator\" aria-orientation=\"vertical\" aria-label=\"Resize revision details sidebar\" aria-controls=\"detail-panel\" aria-valuemin=\"320\" aria-valuemax=\"640\""
+    ));
+    assert!(html.contains("tabindex=\"0\"></div>"));
+    assert!(html.contains(".splitter { display: none; }"));
 }

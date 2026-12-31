@@ -50,9 +50,60 @@ def run_verification(screenshots_dir: Path | None) -> None:
             page.locator("#tab-btn-diffs").click()
             assert page.locator("#tab-diffs").is_visible()
 
-            # 2. Inline dry-run undo preview, cancel, and confirm + CLI drawer logging
+            # 2a. Invalid undo target in #cli-command-form rejects with exit 1 error badge and leaves #4091 untouched
             page.locator("#toggle-cli-btn").click()
             assert page.locator("#cli-drawer").evaluate("el => el.classList.contains('is-open')")
+
+            page.locator("#cli-command-input").fill("ord undo --run nonexistent")
+            page.locator("#cli-run-btn").click()
+            latest_entry = page.locator("#cli-log-entries .cli-entry").first
+            assert latest_entry.evaluate("el => el.classList.contains('is-error')")
+            assert "exit 1" in (latest_entry.locator(".cli-entry-status").text_content() or "")
+            assert "nonexistent" in (latest_entry.locator(".cli-entry-out").text_content() or "")
+            assert "(Reverted)" not in (page.locator("#card-4091-badge").text_content() or "")
+
+            # Empty submission in #cli-command-form returns consistent usage hint with exit 1 (never silent)
+            entries_before_empty = page.locator("#cli-log-entries .cli-entry").count()
+            page.locator("#cli-command-input").fill("")
+            page.locator("#cli-run-btn").click()
+            assert page.locator("#cli-log-entries .cli-entry").count() == entries_before_empty + 1
+            empty_entry = page.locator("#cli-log-entries .cli-entry").first
+            assert empty_entry.evaluate("el => el.classList.contains('is-error')")
+            assert "exit 1" in (empty_entry.locator(".cli-entry-status").text_content() or "")
+            assert "Usage: ord <" in (empty_entry.locator(".cli-entry-out").text_content() or "")
+            assert "colocated" not in (empty_entry.locator(".cli-entry-out").text_content() or "")
+
+            # Working Copy verbs (ord diff, ord save) execute real handlers from #cli-drawer
+            page.locator("#cli-command-input").fill("ord diff")
+            page.locator("#cli-run-btn").click()
+            diff_entry = page.locator("#cli-log-entries .cli-entry").first
+            assert not diff_entry.evaluate("el => el.classList.contains('is-error')")
+            assert "exit 0" in (diff_entry.locator(".cli-entry-status").text_content() or "")
+            diff_out = diff_entry.locator(".cli-entry-out").text_content() or ""
+            assert "diff --ord" in diff_out and "Supported ord commands" not in diff_out
+
+            page.locator("#cli-command-input").fill("ord save")
+            page.locator("#cli-run-btn").click()
+            save_entry = page.locator("#cli-log-entries .cli-entry").first
+            assert not save_entry.evaluate("el => el.classList.contains('is-error')")
+            assert "Saved local snapshot" in (save_entry.locator(".cli-entry-out").text_content() or "")
+
+            # Explicit help exits 0; unknown command ord foo exits 1 with error badge
+            page.locator("#cli-command-input").fill("ord help")
+            page.locator("#cli-run-btn").click()
+            help_entry = page.locator("#cli-log-entries .cli-entry").first
+            assert not help_entry.evaluate("el => el.classList.contains('is-error')")
+            assert "exit 0" in (help_entry.locator(".cli-entry-status").text_content() or "")
+            assert "Supported ord commands:" in (help_entry.locator(".cli-entry-out").text_content() or "")
+
+            page.locator("#cli-command-input").fill("ord foo")
+            page.locator("#cli-run-btn").click()
+            foo_entry = page.locator("#cli-log-entries .cli-entry").first
+            assert foo_entry.evaluate("el => el.classList.contains('is-error')")
+            assert "exit 1" in (foo_entry.locator(".cli-entry-status").text_content() or "")
+            assert 'Unknown command: "ord foo"' in (foo_entry.locator(".cli-entry-out").text_content() or "")
+
+            # 2. Inline dry-run undo preview, cancel, and confirm + CLI drawer logging
 
             page.locator("#preview-undo-btn").click()
             assert page.locator("#dry-run-panel").is_visible()
@@ -122,7 +173,76 @@ def run_verification(screenshots_dir: Path | None) -> None:
 
             assert not console_errors, f"Console errors: {console_errors}"
             assert not page_errors, f"Page errors: {page_errors}"
+            page.close()
+
+            _verify_workbench_cli_flags_and_commands(browser, port, console_errors, page_errors)
+            assert not console_errors, f"Console errors: {console_errors}"
+            assert not page_errors, f"Page errors: {page_errors}"
             browser.close()
+
+
+def _verify_workbench_cli_flags_and_commands(
+    browser,
+    port: int,
+    console_errors: list[str],
+    page_errors: list[str],
+) -> None:
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+    page.on("pageerror", lambda err: page_errors.append(str(err)))
+    page.goto(f"http://127.0.0.1:{port}/index.html#working-copy", wait_until="load")
+
+    # 1. Working Copy proof verify verb button carries active bundle + trust anchors
+    proof_btn = page.locator(".ord-verb-btn[data-ord-cmd^='ord proof verify ']")
+    assert proof_btn.get_attribute("data-ord-cmd") == (
+        "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers"
+    )
+    page.locator("#repo-selector").select_option("my-team/core-sdk@main")
+    assert proof_btn.get_attribute("data-ord-cmd") == (
+        "ord proof verify .ord/proofs/pcc_2203c9e1.ocp --trust-anchors .ord/signers"
+    )
+    page.locator("#repo-selector").select_option("my-team/app-repo@main")
+
+    # 2. Sparse controls emit public `ord git sparse` commands
+    page.locator("#sparse-edit-toggle").click()
+    page.locator("#sparse-list-btn").click()
+    page.locator("#toggle-cli-btn").click()
+    cli_entries = page.locator("#cli-log-entries").text_content() or ""
+    assert "ord git sparse list" in cli_entries
+
+    # 3. CLI drawer rejects `ord log --actor` and `--node`, accepts `--author`
+    page.locator("#cli-command-input").fill("ord log --actor agent")
+    page.locator("#cli-run-btn").click()
+    actor_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+    assert "error: unknown flag `--actor`" in actor_out
+    assert "--author" in actor_out
+
+    page.locator("#cli-command-input").fill("ord log --node 4091")
+    page.locator("#cli-run-btn").click()
+    node_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+    assert "error: unknown flag `--node`" in node_out
+
+    page.locator("#cli-command-input").fill("ord log --author agent")
+    page.locator("#cli-run-btn").click()
+    author_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+    assert "error: unknown flag" not in author_out
+
+    # 4. Conflict resolver emits `--hunk <N>` on `--take` and no `--hunk`/comment on `--mark-resolved`
+    page.locator("#close-cli-btn").click()
+    page.locator('button.nav-tab[data-view="conflict-resolver"]').click()
+    page.locator('#hunk-actions button[data-choice="ours"]').click()
+    page.locator('#hunk-actions button[data-choice="both"]').click()
+    page.locator("#toggle-cli-btn").click()
+    cmds = [
+        (page.locator("#cli-log-entries .cli-entry .cli-entry-cmd").nth(i).text_content() or "").strip()
+        for i in range(page.locator("#cli-log-entries .cli-entry .cli-entry-cmd").count())
+    ]
+    assert any("ord resolve --take ours --hunk 1 " in c and "#" not in c for c in cmds), cmds
+    assert any(
+        "ord resolve --mark-resolved " in c and "--hunk" not in c and "#" not in c
+        for c in cmds
+    ), cmds
+    page.close()
 
 
 def main() -> int:

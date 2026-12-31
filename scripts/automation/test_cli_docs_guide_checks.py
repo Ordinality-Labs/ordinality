@@ -1,0 +1,285 @@
+"""Unit tests for M2/M3/agent guide detail drift checks."""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from scripts import cli_docs_drift as drift
+from scripts import cli_docs_parity as parity
+
+
+def _make_cmd_spec(name: str) -> parity.CommandFlagsSpec:
+    return parity.CommandFlagsSpec(name, False, {}, {})
+
+
+class CliDocsGuideChecksTests(unittest.TestCase):
+    def test_reverse_primary_flag_parity_for_next_prev_and_push(self) -> None:
+        self.assertIn("next", drift.REVERSE_FLAG_PARITY_COMMANDS)
+        self.assertIn("prev", drift.REVERSE_FLAG_PARITY_COMMANDS)
+        self.assertIn("push", drift.REVERSE_FLAG_PARITY_COMMANDS)
+        step_flags = {"--conflict": False, "--edit": False, "--carry": False}
+        push_flags = {"--stack": False, "--tags": False, "--delete": True, "-d": True}
+        commands = {
+            "next": parity.CommandFlagsSpec("next", False, step_flags, {}, primary_longs=("--conflict", "--edit", "--carry")),
+            "prev": parity.CommandFlagsSpec("prev", False, step_flags, {}, primary_longs=("--conflict", "--edit", "--carry")),
+            "push": parity.CommandFlagsSpec("push", False, push_flags, {}, primary_longs=("--stack", "--tags", "--delete"), primary_shorts=("-d",)),
+        }
+        good_guide = (
+            "### `ord next [--conflict] [--edit] [--carry]`\n\nFlags: `--conflict`, `--edit`, `--carry`.\n\n"
+            "### `ord prev [--conflict] [--edit] [--carry]`\n\nFlags: `--conflict`, `--edit`, `--carry`.\n\n"
+            "### `ord push [--stack | --tags | -d | --delete <ref>]`\n\nFlags: `--stack`, `--tags`, `-d`, `--delete`.\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            guide = root / "guide.md"
+            guide.write_text(good_guide, encoding="utf-8")
+            self.assertEqual(
+                parity.check_guide_subcommands_and_flags((guide,), root, {}, commands, {"next": [], "prev": [], "push": []}),
+                [],
+            )
+            for omitted in ("--edit", "--tags", "--delete"):
+                guide.write_text(good_guide.replace(omitted, ""), encoding="utf-8")
+                errs = parity.check_guide_subcommands_and_flags((guide,), root, {}, commands, {"next": [], "prev": [], "push": []})
+                self.assertTrue(any(f"Primary flag `{omitted}`" in e for e in errs), errs)
+
+    def test_m3_git_surface_and_push_flags_catches_omissions(self) -> None:
+        push_spec = parity.CommandFlagsSpec(
+            "push", False, {"--stack": False, "--tags": False, "--delete": True, "-d": True}, {},
+            primary_longs=("--stack", "--tags", "--delete"), primary_shorts=("-d",),
+        )
+        git_spec = parity.CommandFlagsSpec(
+            "git", False, {},
+            {
+                "sync": _make_cmd_spec("sync"),
+                "push": push_spec,
+                "sparse": _make_cmd_spec("sparse"),
+            },
+        )
+        good_m3 = (
+            "### `ord git <sync | push | sparse>`\n\n"
+            "- `ord git sync`: sync.\n"
+            "- `ord git push [--stack | --tags | -d | --delete <ref>]`: push.\n"
+            "- `ord git sparse <init | set>`: sparse.\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            m3 = Path(tmp) / "README.md"
+            m3.write_text(good_m3, encoding="utf-8")
+            self.assertEqual(drift.check_m3_git_surface_and_push_flags(m3, {"git": git_spec}), [])
+
+            bad_m3 = (
+                good_m3.replace(" | sparse", "")
+                .replace("- `ord git sparse <init | set>`: sparse.\n", "")
+                .replace(" | --tags | -d | --delete <ref>", "")
+            )
+            m3.write_text(bad_m3, encoding="utf-8")
+            errs = drift.check_m3_git_surface_and_push_flags(m3, {"git": git_spec})
+            self.assertTrue(any("heading omits visible subcommand `sparse`" in e for e in errs), errs)
+            self.assertTrue(any("section omits visible subcommand `sparse`" in e for e in errs), errs)
+            self.assertTrue(any("omits primary flag `--tags`" in e for e in errs), errs)
+            self.assertTrue(any("omits primary flag `--delete`" in e for e in errs), errs)
+            self.assertTrue(any("omits short flag `-d`" in e for e in errs), errs)
+
+    def test_agent_workflows_shipped_flags_catches_omissions(self) -> None:
+        agent_spec = parity.CommandFlagsSpec(
+            "agent", False, {"--isolated": False, "--workspace": True, "--base": True}, {},
+            primary_longs=("--isolated", "--workspace", "--base"),
+        )
+        good_md = (
+            "### Shipped `ord agent` flags\n\n"
+            "- `--isolated`: isolated.\n"
+            "- `--workspace <name>`: workspace.\n"
+            "- `--base <rev>`: base.\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            md = Path(tmp) / "agent-workflows.md"
+            md.write_text(good_md, encoding="utf-8")
+            self.assertEqual(drift.check_agent_workflows_shipped_flags(md, {"agent": agent_spec}), [])
+
+            md.write_text("### Shipped `ord agent` flags\n\n- `--isolated`: isolated.\n", encoding="utf-8")
+            errs = drift.check_agent_workflows_shipped_flags(md, {"agent": agent_spec})
+            self.assertTrue(any("`--workspace`" in e for e in errs), errs)
+            self.assertTrue(any("`--base`" in e for e in errs), errs)
+
+    def test_context_min_max_bytes_and_agent_base_and_lock_checks(self) -> None:
+        context_rs_body = "const MIN_MAX_BYTES: usize = 512;\n"
+        args_rs_body = (
+            "pub struct AgentArgs {\n"
+            "    /// Base revision for the isolated workspace (defaults to `@-`, or the initial root).\n"
+            '    #[arg(long = "base", value_name = "REV", requires = "isolated")]\n'
+            "    pub base: Option<String>,\n"
+            "}\n"
+        )
+        write_rs_body = "fn run() { let _ = ctx.open_repo(LockMode::Write); }\n"
+        good_m2 = (
+            "Read-only commands take a shared read lock, do not snapshot, and record no operations. These are:\n\n"
+            "- `ord agent list` and `ord agent show`;\n"
+            "- `ord agent review --dry-run`.\n\n"
+            "### `ord context [--max-bytes <bytes>]`\n\n"
+            "- `--max-bytes <bytes>`: cap size (default `65536`, minimum `512`).\n\n"
+            "### `ord agent [--base <rev>] -- <command>...`\n\n"
+            "- `--base <rev>`: base revision (requires `--isolated`; defaults to `@-`, or the initial root).\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ctx_rs = root / "context.rs"
+            args_rs = root / "args.rs"
+            close_rs = root / "close.rs"
+            review_rs = root / "review.rs"
+            m2 = root / "README.md"
+            ctx_rs.write_text(context_rs_body, encoding="utf-8")
+            args_rs.write_text(args_rs_body, encoding="utf-8")
+            close_rs.write_text(write_rs_body, encoding="utf-8")
+            review_rs.write_text(write_rs_body, encoding="utf-8")
+            m2.write_text(good_m2, encoding="utf-8")
+
+            self.assertEqual(drift.check_context_min_max_bytes(ctx_rs, m2), [])
+            self.assertEqual(drift.check_agent_base_default(args_rs, m2), [])
+            self.assertEqual(drift.check_agent_readonly_lock_classification(m2, close_rs, review_rs), [])
+
+            bad_m2 = (
+                good_m2.replace("minimum `512`", "minimum `1024`")
+                .replace("defaults to `@-`, or the initial root", "defaults to `@`")
+                .replace("`ord agent show`;", "`ord agent show`, `ord agent close`, and `ord agent review`;")
+            )
+            m2.write_text(bad_m2, encoding="utf-8")
+            self.assertTrue(any("minimum `1024`" in e for e in drift.check_context_min_max_bytes(ctx_rs, m2)))
+            base_errs = drift.check_agent_base_default(args_rs, m2)
+            self.assertTrue(any("default `@`" in e for e in base_errs), base_errs)
+            self.assertTrue(any("initial-root" in e for e in base_errs), base_errs)
+            lock_errs = drift.check_agent_readonly_lock_classification(m2, close_rs, review_rs)
+            self.assertTrue(any("`ord agent close`" in e for e in lock_errs), lock_errs)
+            self.assertTrue(any("`ord agent review`" in e for e in lock_errs), lock_errs)
+
+    def test_reverse_primary_flag_parity_for_apply_verify_and_key_import(self) -> None:
+        for cmd in ("apply", "verify", "key import"):
+            self.assertIn(cmd, drift.REVERSE_FLAG_PARITY_COMMANDS)
+        apply_spec = parity.CommandFlagsSpec(
+            "apply", False, {"--include": True, "--exclude": True, "--directory": True}, {},
+            primary_longs=("--include", "--exclude", "--directory"),
+        )
+        verify_spec = parity.CommandFlagsSpec(
+            "verify", False, {"--trusted-only": False, "--fail-on-revoked": False}, {},
+            primary_longs=("--trusted-only", "--fail-on-revoked"),
+        )
+        key_import_spec = parity.CommandFlagsSpec(
+            "import", False, {"--check": False, "--prune": False}, {},
+            primary_longs=("--check", "--prune"),
+        )
+        key_spec = parity.CommandFlagsSpec("key", False, {}, {"import": key_import_spec})
+        commands = {"apply": apply_spec, "verify": verify_spec, "key": key_spec}
+        sections = {
+            "apply": ["### `ord apply`", "- `--include <glob>`", "- `--exclude <glob>`", "- `--directory <root>`"],
+            "verify": ["### `ord verify`", "- `--trusted-only`", "- `--fail-on-revoked`"],
+            "key": ["### `ord key`", "- `ord key import <MANIFEST> [--check] [--prune]`: import."],
+        }
+        self.assertEqual(
+            drift.check_reverse_primary_flags(sections, commands, checked_commands=("apply", "verify", "key import")),
+            [],
+        )
+        for cmd, key_name, flag in (
+            ("apply", "apply", "--include"),
+            ("apply", "apply", "--exclude"),
+            ("apply", "apply", "--directory"),
+            ("verify", "verify", "--fail-on-revoked"),
+            ("key import", "key", "--check"),
+            ("key import", "key", "--prune"),
+        ):
+            mutated = {k: list(v) for k, v in sections.items()}
+            mutated[key_name] = [line.replace(flag, "") for line in mutated[key_name]]
+            errs = drift.check_reverse_primary_flags(mutated, commands, checked_commands=(cmd,))
+            self.assertTrue(any(f"Primary flag `{flag}` for `ord {cmd}`" in e for e in errs), errs)
+
+    def test_agent_pref_keys_ord_mcp_and_editor_links_parity_checks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            prefs_rs = root / "prefs.rs"
+            agent_rs = root / "agent.rs"
+            mcp_main_rs = root / "main.rs"
+            mcp_res_rs = root / "resources.rs"
+            guide_md = root / "agent-workflows.md"
+            index_md = root / "index.md"
+            readme_md = root / "README.md"
+
+            prefs_rs.write_text(
+                'pub const KNOWN_KEYS: &[(&str, &str)] = &[\n'
+                '    ("agent.default_name", "name"),\n'
+                '    ("agent.default_ttl", "ttl"),\n'
+                '];\n',
+                encoding="utf-8",
+            )
+            agent_rs.write_text(
+                'impl AgentProfileField {\n'
+                '    pub fn as_str(self) -> &\'static str {\n'
+                '        match self {\n'
+                '            Self::Name => "name",\n'
+                '            Self::Ttl => "ttl",\n'
+                '        }\n'
+                '    }\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            mcp_main_rs.write_text(
+                'struct Args {\n'
+                '    #[arg(long = "read-only")]\n'
+                '    read_only: bool,\n'
+                '    #[arg(long = "local-only")]\n'
+                '    local_only: bool,\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            mcp_res_rs.write_text(
+                'pub const TEMPLATE_CONTEXT: &str = "ord://workspace/{workspace}/context";\n'
+                'pub const TEMPLATE_STATUS: &str = "ord://workspace/{workspace}/status";\n',
+                encoding="utf-8",
+            )
+            good_guide = (
+                "### Preference keys and resolution order\n\n"
+                "- Base: `agent.default_name`, `agent.default_ttl`.\n"
+                "- Profile: `agent.profile.<name>.name`, `agent.profile.<name>.ttl`.\n\n"
+                "## 5. Connecting MCP clients (`ord-mcp` stdio sidecar)\n\n"
+                "- `--read-only`, `--local-only`\n"
+                "- `ord://workspace/{workspace}/context`, `ord://workspace/{workspace}/status`\n"
+            )
+            guide_md.write_text(good_guide, encoding="utf-8")
+            index_md.write_text(
+                "- [VS Code](https://github.com/Ordinality-Labs/ordinality/blob/main/editors/vscode/README.md)\n"
+                "- [Neovim](https://github.com/Ordinality-Labs/ordinality/blob/main/editors/neovim/README.md)\n",
+                encoding="utf-8",
+            )
+            readme_md.write_text(
+                "- [VS Code](../editors/vscode/README.md)\n"
+                "- [Neovim](../editors/neovim/README.md)\n",
+                encoding="utf-8",
+            )
+
+            self.assertEqual(drift.check_agent_workflows_pref_keys(prefs_rs, agent_rs, guide_md), [])
+            self.assertEqual(drift.check_ord_mcp_guide_parity(mcp_main_rs, mcp_res_rs, guide_md), [])
+            self.assertEqual(drift.check_docs_editor_links_parity(index_md, readme_md), [])
+
+            guide_md.write_text(good_guide.replace("`agent.default_ttl`", "").replace("`agent.profile.<name>.ttl`", ""), encoding="utf-8")
+            pref_errs = drift.check_agent_workflows_pref_keys(prefs_rs, agent_rs, guide_md)
+            self.assertTrue(any("agent.default_ttl" in e for e in pref_errs), pref_errs)
+            self.assertTrue(any("agent.profile.<name>.ttl" in e for e in pref_errs), pref_errs)
+
+            guide_md.write_text(good_guide.replace("--local-only", "").replace("ord://workspace/{workspace}/status", ""), encoding="utf-8")
+            mcp_errs = drift.check_ord_mcp_guide_parity(mcp_main_rs, mcp_res_rs, guide_md)
+            self.assertTrue(any("--local-only" in e for e in mcp_errs), mcp_errs)
+            self.assertTrue(any("ord://workspace/{workspace}/status" in e for e in mcp_errs), mcp_errs)
+
+            readme_md.write_text("- [VS Code](../editors/vscode/README.md)\n", encoding="utf-8")
+            ed_errs = drift.check_docs_editor_links_parity(index_md, readme_md)
+            self.assertTrue(any("../editors/neovim/README.md" in e for e in ed_errs), ed_errs)
+
+    def test_plan_cli_docs_scope_triggers_guide_detail_for_ord_mcp_src(self) -> None:
+        scope = drift.plan_cli_docs_scope(["sidecars/ord-mcp/src/main.rs"])
+        self.assertTrue(scope.check_guide_detail)
+        self.assertTrue(scope.load_ord_full)
+        self.assertFalse(scope.check_pqvcs_sign)
+        self.assertFalse(scope.check_actions)
+        self.assertFalse(scope.check_readme)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,7 +1,7 @@
 //! Ratatui rendering shell (header, footer, modals, and layout) for `ord-tui`.
 
 use ratatui::layout::{Constraint, Direction, Layout, Margin, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
     Block, Borders, List, ListItem, ListState, Paragraph, Scrollbar, ScrollbarOrientation,
@@ -12,8 +12,12 @@ use ratatui::Frame;
 use crate::app::{App, Tab};
 use crate::modal::ActiveModal;
 use crate::sanitize::sanitize_display;
+use crate::theme::Theme;
 use crate::ui_conflicts;
-use crate::ui_modals::{render_help_modal_with_cache, render_modal_with_cache};
+use crate::ui_modals::{
+    render_error_inspector_modal_with_cache, render_help_modal_with_cache, render_modal_with_cache,
+    wrapped_lines_rows,
+};
 use crate::ui_pr;
 use crate::ui_views;
 use crate::ui_workspaces;
@@ -24,16 +28,7 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
     if !matches!(app.modal, Some(ActiveModal::Picker(_))) {
         app.mouse.picker_scroll_offset.set(0);
     }
-    let footer_height = if !app.filter_editing
-        && app
-            .banner
-            .as_ref()
-            .is_some_and(|b| b.is_error && b.hint.is_some())
-    {
-        4
-    } else {
-        3
-    };
+    let footer_height = compute_footer_height(app, frame.area());
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -63,7 +58,16 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
     render_footer(frame, app, chunks[2]);
 
     if app.show_help {
-        render_help_modal_with_cache(frame, &mut app.mouse.layout.borrow_mut());
+        render_help_modal_with_cache(
+            frame,
+            app.help_scroll,
+            &app.help_max_scroll,
+            &mut app.mouse.layout.borrow_mut(),
+            &app.theme,
+            &app.keymap,
+        );
+    } else if app.show_error_inspector {
+        render_error_inspector_modal_with_cache(frame, app, &mut app.mouse.layout.borrow_mut());
     } else if let Some(modal) = &app.modal {
         render_modal_with_cache(
             frame,
@@ -71,8 +75,56 @@ pub fn draw(frame: &mut Frame<'_>, app: &App) {
             app.spinner_tick,
             &app.mouse.picker_scroll_offset,
             &mut app.mouse.layout.borrow_mut(),
+            &app.theme,
         );
     }
+}
+
+const MAX_ERROR_FOOTER_INNER_ROWS: u16 = 4;
+
+fn build_error_footer_lines<'a>(app: &'a App, banner: &'a crate::app::Banner) -> Vec<Line<'a>> {
+    let theme = &app.theme;
+    let mut first_line = Vec::new();
+    if app.is_loading() {
+        first_line.push(Span::styled(
+            "[Loading...] ",
+            Style::default()
+                .fg(theme.warning)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    first_line.push(Span::styled(
+        "ERROR: ",
+        Style::default()
+            .fg(theme.error)
+            .add_modifier(Modifier::BOLD),
+    ));
+    first_line.push(Span::raw(sanitize_display(&banner.message)));
+    let mut out = vec![Line::from(first_line)];
+    if let Some(hint) = banner.hint.as_deref() {
+        out.push(Line::from(vec![
+            Span::styled("Hint: ", Style::default().fg(theme.warning)),
+            Span::raw(sanitize_display(hint)),
+        ]));
+    }
+    out
+}
+
+fn compute_footer_height(app: &App, area: Rect) -> u16 {
+    if app.filter_editing {
+        return 3;
+    }
+    let Some(banner) = app.banner.as_ref().filter(|b| b.is_error) else {
+        return 3;
+    };
+    let inner_width = area.width.saturating_sub(2).max(1);
+    let lines = build_error_footer_lines(app, banner);
+    let wrapped_rows = wrapped_lines_rows(&lines, inner_width);
+    let desired_inner = u16::try_from(wrapped_rows)
+        .unwrap_or(MAX_ERROR_FOOTER_INNER_ROWS)
+        .clamp(1, MAX_ERROR_FOOTER_INNER_ROWS);
+    let max_footer = area.height.saturating_sub(3 + 8).max(3);
+    desired_inner.saturating_add(2).min(max_footer)
 }
 
 pub(crate) fn record_split_panes(app: &App, left: Rect, right: Option<Rect>) {
@@ -108,7 +160,8 @@ pub(crate) fn render_tab_list<'a>(
         .with_selected(selected);
     let list = List::new(items).block(block).highlight_style(
         Style::default()
-            .bg(Color::DarkGray)
+            .bg(app.theme.highlight_bg)
+            .fg(app.theme.highlight_fg)
             .add_modifier(Modifier::BOLD),
     );
     frame.render_stateful_widget(list, area, &mut list_state);
@@ -118,13 +171,17 @@ pub(crate) fn render_tab_list<'a>(
     }
 }
 
-pub(crate) fn pane_block<'a>(title: impl Into<Line<'a>>, focused: bool) -> Block<'a> {
+pub(crate) fn pane_block<'a>(
+    title: impl Into<Line<'a>>,
+    focused: bool,
+    theme: &Theme,
+) -> Block<'a> {
     let border_style = if focused {
         Style::default()
-            .fg(Color::Cyan)
+            .fg(theme.border_focused)
             .add_modifier(Modifier::BOLD)
     } else {
-        Style::default().fg(Color::DarkGray)
+        Style::default().fg(theme.border_unfocused)
     };
     Block::default()
         .borders(Borders::ALL)
@@ -144,6 +201,7 @@ pub(crate) fn render_vertical_scrollbar(
     content_len: usize,
     scroll: u16,
     focused: bool,
+    theme: &Theme,
 ) {
     if area.height < 3 {
         return;
@@ -155,9 +213,9 @@ pub(crate) fn render_vertical_scrollbar(
     let max_scroll = content_len.saturating_sub(viewport);
     let clamped = usize::from(scroll).min(max_scroll);
     let style = if focused {
-        Style::default().fg(Color::Cyan)
+        Style::default().fg(theme.border_focused)
     } else {
-        Style::default().fg(Color::DarkGray)
+        Style::default().fg(theme.border_unfocused)
     };
     let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight).style(style);
     let mut state = ScrollbarState::new(max_scroll.saturating_add(1))
@@ -180,15 +238,16 @@ pub(crate) fn render_detail_paragraph<'a>(
     lines: Vec<Line<'a>>,
     scroll: u16,
     focused: bool,
+    theme: &Theme,
 ) {
     let content_len = lines.len();
     let clamped = clamp_scroll_offset(scroll, content_len, area);
     let widget = Paragraph::new(lines)
-        .block(pane_block(title, focused))
+        .block(pane_block(title, focused, theme))
         .wrap(Wrap { trim: false })
         .scroll((clamped, 0));
     frame.render_widget(widget, area);
-    render_vertical_scrollbar(frame, area, content_len, clamped, focused);
+    render_vertical_scrollbar(frame, area, content_len, clamped, focused, theme);
 }
 
 pub(crate) fn format_list_title(base: &str, filter: &str, shown: usize, total: usize) -> String {
@@ -228,14 +287,14 @@ fn render_tabs(frame: &mut Frame<'_>, app: &App, area: Rect) {
         header_spans.push(Span::styled(
             "[Remote... Esc] ",
             Style::default()
-                .fg(Color::Magenta)
+                .fg(app.theme.graph)
                 .add_modifier(Modifier::BOLD),
         ));
     } else if app.is_loading() {
         header_spans.push(Span::styled(
             "[Loading...] ",
             Style::default()
-                .fg(Color::Yellow)
+                .fg(app.theme.warning)
                 .add_modifier(Modifier::BOLD),
         ));
     }
@@ -276,9 +335,11 @@ fn render_tabs(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let mut tabs = Tabs::new(titles)
         .block(block)
         .select(app.active_tab.index())
+        .style(Style::default().fg(app.theme.tab_inactive_fg))
         .highlight_style(
             Style::default()
-                .fg(Color::Cyan)
+                .fg(app.theme.tab_active_fg)
+                .bg(app.theme.tab_active_bg)
                 .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
         );
     if tight_padding {
@@ -288,69 +349,72 @@ fn render_tabs(frame: &mut Frame<'_>, app: &App, area: Rect) {
 }
 
 fn render_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
+    let theme = &app.theme;
     if app.filter_editing {
         let query = sanitize_display(app.active_filter());
         let text = Line::from(vec![
             Span::styled(
                 "FILTER: ",
                 Style::default()
-                    .fg(Color::Cyan)
+                    .fg(theme.accent)
                     .add_modifier(Modifier::BOLD),
             ),
             Span::raw(format!("/{query}_")),
             Span::styled(
                 "  (Enter: keep | Esc: clear | Ctrl+c: quit)",
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(theme.muted),
             ),
         ]);
         let footer = Paragraph::new(text).block(
             Block::default()
                 .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::Cyan)),
+                .border_style(Style::default().fg(theme.border_focused)),
         );
         frame.render_widget(footer, area);
         return;
     }
 
-    let mut block = Block::default().borders(Borders::ALL);
+    let mut block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(theme.border_unfocused));
     let mut prefix_spans = Vec::new();
     if app.is_loading() {
         prefix_spans.push(Span::styled(
             "[Loading...] ",
             Style::default()
-                .fg(Color::Yellow)
+                .fg(theme.warning)
                 .add_modifier(Modifier::BOLD),
         ));
     }
 
+    let mut wrap_footer = false;
     let lines: Vec<Line<'_>> = match &app.banner {
         Some(banner) if banner.is_error => {
+            wrap_footer = true;
             let extra_errors = app.total_error_count().saturating_sub(1);
-            if extra_errors > 0 {
-                block = block.title(format!(" +{extra_errors} more "));
-            }
-            let mut first_line = prefix_spans;
-            first_line.push(Span::styled(
-                "ERROR: ",
-                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
-            ));
-            first_line.push(Span::raw(sanitize_display(&banner.message)));
-            let mut out = vec![Line::from(first_line)];
-            if let Some(hint) = banner.hint.as_deref() {
-                out.push(Line::from(vec![
-                    Span::styled("Hint: ", Style::default().fg(Color::Yellow)),
-                    Span::raw(sanitize_display(hint)),
-                ]));
-            }
-            out
+            let title = if extra_errors > 0 {
+                format!(" +{extra_errors} more | E: Errors ")
+            } else {
+                " E: Errors ".to_owned()
+            };
+            block = block
+                .border_style(Style::default().fg(theme.error))
+                .title(title);
+            build_error_footer_lines(app, banner)
         }
         Some(banner) => {
+            if !app.error_history.is_empty() {
+                block = block.title(format!(" E: Errors ({}) ", app.error_history.len()));
+            }
             let mut first_line = prefix_spans;
-            first_line.push(Span::styled("INFO: ", Style::default().fg(Color::Green)));
+            first_line.push(Span::styled("INFO: ", Style::default().fg(theme.success)));
             first_line.push(Span::raw(sanitize_display(&banner.message)));
             vec![Line::from(first_line)]
         }
         None => {
+            if !app.error_history.is_empty() {
+                block = block.title(format!(" E: Errors ({}) ", app.error_history.len()));
+            }
             let inner_width = area.width.saturating_sub(2);
             let mut first_line = prefix_spans;
             first_line.push(Span::raw(footer_hints(app.active_tab, inner_width)));
@@ -358,12 +422,22 @@ fn render_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
         }
     };
 
-    let footer = Paragraph::new(lines).block(block);
+    let mut footer = Paragraph::new(lines).block(block);
+    if wrap_footer {
+        footer = footer.wrap(Wrap { trim: false });
+    }
     frame.render_widget(footer, area);
 }
 
 fn footer_hints(tab: Tab, inner_width: u16) -> &'static str {
     match tab {
+        Tab::Diff => {
+            if inner_width >= 95 {
+                "1-9,0,-/[/]: Tabs | {/}: Hunk | Space: Toggle | c: Clear | x: Restore L: Split S: Squash | ?: Help"
+            } else {
+                "{/}:Hunk Space:Sel c:Clr | x:Rest L:Split S:Sq | ?:Help | q:Quit"
+            }
+        }
         Tab::PullRequests => {
             if inner_width >= 97 {
                 "1-9,0,-/[/]: Tabs | PR: K:Check y:Sync o:Checkout N:Create M:Ready | r: Forge | ?: Help | q: Quit"
