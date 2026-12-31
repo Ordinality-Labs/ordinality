@@ -624,7 +624,7 @@ pub(super) fn create(
             }
         }
 
-        if !pending_edits.is_empty() && !adapter.capabilities().edit {
+        if !pending_edits.is_empty() && !adapter.capabilities(&target).edit {
             warnings.push(format!(
                 "skipped stack link/base updates for {} {}(s): pr edit is not supported by the {} adapter",
                 pending_edits.len(),
