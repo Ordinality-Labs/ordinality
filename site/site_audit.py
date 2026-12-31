@@ -2540,8 +2540,11 @@ def audit_cli_fixtures_and_scopes(site_dir: Path) -> list[str]:
     else:
         if re.search(r"""['"]?from['"]?\s*:\s*['"]HEAD['"]""", restore_block):
             errors.append(f"{fixtures_source}: restore fixture sets from to 'HEAD' instead of '@-'")
-        if not re.search(r"""['"]?from['"]?\s*:\s*['"]@-['"]""", restore_block):
-            errors.append(f"{fixtures_source}: restore fixture missing from: '@-'")
+        if re.search(r"""['"]?from['"]?\s*:""", restore_block):
+            if not re.search(r"""['"]?from['"]?\s*:\s*['"]@-['"]""", restore_block):
+                errors.append(f"{fixtures_source}: restore fixture missing from: '@-'")
+        elif "@-" not in restore_block:
+            errors.append(f"{fixtures_source}: restore fixture missing '@-' default source")
         if re.search(r"(?<!\[)<path>\.\.\.", restore_block, re.IGNORECASE):
             errors.append(f"{fixtures_source}: restore fixture marks <path>... required instead of optional [<PATH>...]")
         elif not re.search(r"\[<path>\.\.\.\]", restore_block, re.IGNORECASE):
@@ -3352,6 +3355,11 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
                         f"expected {expected_schema!r}"
                     )
 
+    help_cmds: set[str] = set()
+    for cmd_name, btn in try_parser.buttons.items():
+        if re.search(r"(?:^|\s)--help(?=$|\s)", btn.get("example", "")):
+            help_cmds.add(cmd_name)
+
     # 5. Validate every fixture in cliFixtures.
     for cmd, fx in fixtures.items():
         if not isinstance(fx, dict):
@@ -3359,11 +3367,16 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
             continue
 
         fx_json = fx.get("json")
-        if cmd in non_json_cmds:
+        if cmd in non_json_cmds or cmd in help_cmds:
             if fx_json is not None:
-                errors.append(
-                    f"site/site.js: fixture '{cmd}' must omit JSON envelope because supports_json is false"
-                )
+                if cmd in non_json_cmds:
+                    errors.append(
+                        f"site/site.js: fixture '{cmd}' must omit JSON envelope because supports_json is false"
+                    )
+                else:
+                    errors.append(
+                        f"site/site.js: fixture '{cmd}' must omit JSON envelope because data-example uses --help"
+                    )
             notice = fx.get("jsonNotice")
             if not isinstance(notice, str) or not notice.strip():
                 errors.append(
@@ -3457,10 +3470,11 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
 
     # 8. Validate config fixture keys against ConfigKey::as_str.
     config_fx = fixtures.get("config")
+    config_meta_keys = {"entries", "scope"}
     if valid_config_keys and isinstance(config_fx, dict):
         if isinstance(config_fx.get("json"), dict) and isinstance(config_fx["json"].get("data"), dict):
             for key in config_fx["json"]["data"]:
-                if key not in valid_config_keys:
+                if key not in valid_config_keys and key not in config_meta_keys:
                     errors.append(
                         f"site/site.js: fixture 'config' JSON uses unknown config key {key!r}"
                     )
