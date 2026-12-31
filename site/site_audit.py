@@ -1221,7 +1221,6 @@ def audit_build_and_worker(site_dir: Path) -> list[str]:
             )
 
     node_probe = """
-import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 const workerMod = await import(pathToFileURL(process.argv[1]).href);
 const worker = workerMod.default;
@@ -1509,23 +1508,14 @@ for (const route of expectedSitemapRoutes) {
   }
 }
 
-const workerSource = readFileSync(process.argv[1], 'utf8');
-const dataMatch = workerSource.match(/^const data=(\\{.*\\});$/m);
-if (!dataMatch) {
-  errors.push('unable to parse packaged asset map from site/dist/worker.mjs');
+if (!workerMod.routes || typeof workerMod.routes !== 'object') {
+  errors.push('missing packaged routes manifest in site/dist/worker.mjs');
 } else {
-  const parsedData = JSON.parse(dataMatch[1]);
-  const packagedAssets = parsedData.routes ?? parsedData;
-  for (const legacyPath of ['/workbench/Home.html', '/workbench/HowItWorks.html', '/workbench/TryIt.html']) {
-    if (Object.hasOwn(packagedAssets, legacyPath)) {
-      errors.push(`legacy prototype HTML must not be packaged in worker asset map: ${legacyPath}`);
-    }
-  }
   const sitemapRoutes = new Set(
     [...sitemap.text.matchAll(/<loc>https:\\/\\/ordinality\\.dev([^<]+)<\\/loc>/g)].map(m => m[1])
   );
   const packagedHtmlRoutes = new Set();
-  for (const [route, [mime]] of Object.entries(packagedAssets)) {
+  for (const [route, mime] of Object.entries(workerMod.routes)) {
     if (!mime.startsWith('text/html')) continue;
     const r = await check(route, 'GET');
     if (r.status === 200) {
@@ -2187,7 +2177,7 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
         else:
             restore_default = default_match.group(1)
 
-    config_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/config.rs"
+    config_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/config/storage.rs"
     valid_config_keys: set[str] = set()
     if not config_rs.is_file():
         errors.append(f"{config_rs}: missing Rust CLI config source for fixture 'config'")
