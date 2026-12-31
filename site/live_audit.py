@@ -16,12 +16,16 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 LIVE_SITE_ORIGIN = "https://ordinality.dev"
-LIVE_ROUTES: tuple[str, ...] = (
+LIVE_HTML_ROUTES: tuple[str, ...] = (
     "/",
+    "/how-it-works/",
     "/status/",
     "/try/",
     "/docs/",
     "/workbench/",
+)
+LIVE_ROUTES: tuple[str, ...] = (
+    *LIVE_HTML_ROUTES,
     "/security/",
 )
 PREDEPLOY_LINK_ROUTES: tuple[str, ...] = ("/docs/", "/status/", "/try/")
@@ -227,7 +231,7 @@ def audit_live_site(
         fetched[route] = fetcher(f"{base}{route}", "GET", timeout)
 
     # 1. Check HTTP 200 HTML routes.
-    for route in ("/", "/status/", "/try/", "/docs/", "/workbench/"):
+    for route in LIVE_HTML_ROUTES:
         status, ct, body = fetched[route]
         if status != 200:
             detail = f" ({body})" if status == 0 and body else ""
