@@ -346,6 +346,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/cli_docs_drift.py": ("test_cli_docs_coverage", "test_cli_docs_drift", "test_cli_docs_guide_checks"),
     "scripts/cli_docs_guide_checks.py": ("test_cli_docs_coverage", "test_cli_docs_drift", "test_cli_docs_guide_checks"),
     "crates/pqvcs-cli/src/cli.rs": ("test_cli_docs_coverage", "test_cli_docs_drift"),
+    "sidecars/ord-tui/README.md": ("test_cli_docs_coverage", "test_cli_docs_drift"),
     "scripts/check-cli-mldsa-cfg.py": ("test_check_cli_mldsa_cfg",),
     "scripts/check_cli_mldsa_cfg.py": ("test_check_cli_mldsa_cfg",),
     "scripts/check-archive-bin-allowlist.py": ("test_check_archive_bin_allowlist", "test_partition_nextest_archive"),
