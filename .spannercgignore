@@ -26,6 +26,7 @@ artifacts/**/*.schema.json
 supply-chain/approved-graph.toml
 .config/windows-shard-weights.json
 .config/macos-shard-weights.json
+.config/linux-shard-weights.json
 
 # Static offline prototypes and auto-generated vendored agent plugins (mirrored from .ignore).
 docs/prototypes/**
