@@ -37,6 +37,7 @@ class ControlStatesAuditTest(unittest.TestCase):
         site_copy.mkdir(parents=True, exist_ok=True)
         shutil.copy2(SITE_DIR / "site.css", site_copy / "site.css")
         shutil.copy2(SITE_DIR / "layout.html", site_copy / "layout.html")
+        shutil.copy2(SITE_DIR / "build.mjs", site_copy / "build.mjs")
         return proto_copy, site_copy
 
     def test_repo_achieves_100_percent_state_completeness(self) -> None:
@@ -68,9 +69,9 @@ class ControlStatesAuditTest(unittest.TestCase):
             proto_copy, site_copy = self._copy_fixture_dirs(tmp)
             layout_html = site_copy / "layout.html"
             layout_html.write_text(
-                layout_html.read_text(encoding="utf-8").replace(
-                    '  <link rel="stylesheet" href="/assets/control-states.css">\n', ""
-                ),
+                layout_html.read_text(encoding="utf-8")
+                .replace('  <link rel="stylesheet" href="/assets/control-states.css">\n', "")
+                .replace("{{styles}}", ""),
                 encoding="utf-8",
             )
             styles_css = proto_copy / "styles.css"
