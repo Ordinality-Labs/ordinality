@@ -511,6 +511,103 @@ class CheckWildcardReexportsTests(unittest.TestCase):
                 rc_other_ok = CHECKER.main(["--root", str(root), str(other)])
             self.assertEqual(rc_other_ok, 0)
 
+    @staticmethod
+    def _git(root: Path, *args: str) -> str:
+        import subprocess
+
+        proc = subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                *args,
+            ],
+            cwd=root,
+            capture_output=True,
+            text=True,
+        )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        return proc.stdout.strip()
+
+    def test_git_base_ref_enforces_effective_caps_and_allows_deletes_without_check_slack(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            root = tmp_path / "repo"
+            root.mkdir()
+            self._git(root, "init", "-q", "-b", "main")
+            legacy = self._write_rs(
+                root,
+                "crates/demo/src/legacy_tests.rs",
+                "use super::*;\nuse proptest::prelude::*;\n",
+            )
+            removable = self._write_rs(
+                root,
+                "crates/demo/src/removable_tests.rs",
+                "use super::*;\n",
+            )
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(CHECKER.main(["--root", str(root), "--write-baseline"]), 0)
+            self._git(root, "add", "-A")
+            self._git(root, "commit", "-qm", "initial")
+
+            # Shrink legacy (2 -> 1) and delete removable without editing baseline.
+            legacy.write_text("use super::*;\n", encoding="utf-8")
+            removable.unlink()
+            self._git(root, "add", "-A")
+            self._git(root, "commit", "-qm", "shrink and delete without baseline edit")
+            self._git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+            # PR mode (without --check-slack) passes despite stale/deleted entries.
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(
+                    CHECKER.main(["--root", str(root), "--base-ref", "HEAD^1"]), 0
+                )
+
+            # Regrowing legacy (1 -> 2) fails against --base-ref even though JSON cap is 2.
+            legacy.write_text("use super::*;\nuse proptest::prelude::*;\n", encoding="utf-8")
+            self._git(root, "add", "-A")
+            self._git(root, "commit", "-qm", "regrow legacy wildcards")
+            stderr_buf = io.StringIO()
+            with contextlib.redirect_stderr(stderr_buf):
+                rc_regrow = CHECKER.main(["--root", str(root), "--base-ref", "HEAD^1"])
+            self.assertEqual(rc_regrow, 1)
+            self.assertIn("exceeds recorded baseline cap of 1", stderr_buf.getvalue())
+
+            # Raising a baseline cap above base commit fails even when file count is 1.
+            legacy.write_text("use super::*;\n", encoding="utf-8")
+            baseline = root / "scripts" / "wildcard-ratchet-baseline.json"
+            CHECKER._save_baseline(
+                baseline,
+                {
+                    "crates/demo/src/legacy_tests.rs": 3,
+                    "crates/demo/src/removable_tests.rs": 1,
+                },
+            )
+            stderr_buf = io.StringIO()
+            with contextlib.redirect_stderr(stderr_buf):
+                rc_raise = CHECKER.main(["--root", str(root), "--base-ref", "HEAD^1"])
+            self.assertEqual(rc_raise, 1)
+            self.assertIn("cap increased from 2 to 3", stderr_buf.getvalue())
+
+            # Shallow checkout falls back cleanly to recorded JSON caps without crashing.
+            shallow = tmp_path / "shallow"
+            self._git(tmp_path, "clone", "--depth", "1", root.as_uri(), str(shallow))
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(CHECKER.main(["--root", str(shallow)]), 0)
+            stderr_buf = io.StringIO()
+            with contextlib.redirect_stderr(stderr_buf):
+                rc_shallow_explicit = CHECKER.main(
+                    ["--root", str(shallow), "--base-ref", "HEAD^1"]
+                )
+            self.assertEqual(rc_shallow_explicit, 1)
+            self.assertIn("Cannot resolve wildcard ratchet base ref", stderr_buf.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
