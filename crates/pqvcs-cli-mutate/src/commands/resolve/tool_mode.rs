@@ -1,8 +1,8 @@
 //! File-mode resolution and validation helpers for `ord resolve --tool`.
 
-use std::fs;
-use std::io;
+use std::path::PathBuf;
 
+use pqvcs_cli_core::helpers::{classify_metadata, FsEntryKind};
 use pqvcs_cli_core::wc::conflict;
 use pqvcs_cli_core::wc::file_kind::{self, ConflictSideKinds};
 use pqvcs_kernel::history::{EntryKind, MultiConflict};
@@ -13,7 +13,23 @@ use crate::error::CliError;
 use crate::prefs::{LayeredPreferences, PrefKey};
 use crate::repo::Repo;
 
-use super::{disk_path, mergetool};
+use super::{disk_path, mergetool, symlink_metadata_checked};
+
+/// Disambiguates `ord resolve --tool <path>` from `ord resolve --tool <TOOL> <path>`.
+pub(super) fn disambiguate_tool_arg<'a>(
+    raw_tool: &'a str,
+    all: bool,
+    paths: &[PathBuf],
+) -> (Option<&'a str>, Vec<PathBuf>) {
+    let trimmed = raw_tool.trim();
+    if trimmed.is_empty() {
+        return (None, paths.to_vec());
+    }
+    if !all && paths.is_empty() && !mergetool::is_valid_tool_selector(trimmed) {
+        return (None, vec![PathBuf::from(raw_tool)]);
+    }
+    (Some(trimmed), paths.to_vec())
+}
 
 pub(super) fn resolve_configured_tool(
     repo: &Repo,
@@ -104,22 +120,16 @@ pub(super) fn resolve_tool_entry_kind(
     if let Some(merged) = merge_three_way_file_mode(conflict) {
         return Ok(merged);
     }
-    if is_wc && cfg!(unix) {
+    if is_wc {
         let abs = disk_path(repo.root(), path)?;
-        match fs::symlink_metadata(&abs) {
-            Ok(meta) if meta.file_type().is_file() => {
-                return Ok(file_kind::classify_regular_file(
-                    &meta,
-                    ConflictSideKinds::from_multi_conflict(conflict).preferred_kind(),
-                ));
-            }
-            Ok(_) => {}
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                ) => {}
-            Err(source) => return Err(CliError::Io { path: abs, source }),
+        if let Some(meta) = symlink_metadata_checked(repo.root(), &abs)?
+            && cfg!(unix)
+            && classify_metadata(&meta) == FsEntryKind::RealFile
+        {
+            return Ok(file_kind::classify_regular_file(
+                &meta,
+                ConflictSideKinds::from_multi_conflict(conflict).preferred_kind(),
+            ));
         }
     }
     Ok(file_kind::classify_regular_file_for_platform(
@@ -179,4 +189,63 @@ pub(super) fn write_partial_summary_or_err(
         Ok(()) => err,
         Err(io_err) => io_err,
     }
+}
+
+pub(super) fn run_wizard_mergetool(
+    ctx: &super::RunContext,
+    force: bool,
+    target_rev: &pqvcs_kernel::hash::ObjectId,
+    is_wc: bool,
+    path: &[u8],
+    expected_conflict_id: &pqvcs_kernel::hash::ObjectId,
+) -> Result<
+    (
+        String,
+        pqvcs_kernel::hash::ObjectId,
+        Option<super::CheckoutReport>,
+    ),
+    CliError,
+> {
+    let key_store;
+    let (tool, configured_cmd, verified_key_store) = {
+        let repo = ctx.open_repo(super::LockMode::Read)?;
+        let (tool, configured_cmd) = resolve_configured_tool(&repo, None, None)?;
+        mergetool::validate_tool(&tool, configured_cmd.as_deref())?;
+        key_store = crate::keys::device_key_store()?;
+        let verified_key_store =
+            crate::keys::ensure_key_store_outside_repo(repo.root(), &key_store)?;
+        (tool, configured_cmd, verified_key_store)
+    };
+    let prepared = super::prepare_tool_file(ctx, target_rev, is_wc, path)?;
+    if &prepared.conflict_id != expected_conflict_id {
+        return Err(CliError::Resolve(format!(
+            "cannot launch merge tool for {}: conflict changed while waiting for input; run 'ord resolve --list' and retry",
+            escape(path)
+        )));
+    }
+    let merged_bytes = mergetool::run_merge_tool(
+        &tool,
+        configured_cmd.as_deref(),
+        path,
+        &prepared.base_bytes,
+        &prepared.current_bytes,
+        &prepared.other_bytes,
+        &prepared.initial_output,
+    )?;
+    let (new_rev, checkout_report, _auto_resolved) = super::commit_tool_resolution(
+        ctx,
+        force,
+        &verified_key_store,
+        target_rev,
+        is_wc,
+        path,
+        expected_conflict_id,
+        prepared.resolved_kind,
+        &merged_bytes,
+    )?;
+    Ok((
+        format!("merged with {}", escape(tool.as_bytes())),
+        new_rev,
+        checkout_report,
+    ))
 }

@@ -261,10 +261,10 @@ class CheckShWorkerHooksTest(GitHooksTestBase):
 
     WORKER_EXPECTED_UNSCOPED_STATIC_CALLS = {
         ("scripts/check_fmt.py",),
-        ("scripts/naming-guard.py",),
+        ("scripts/naming-guard.py", "--strict-baseline"),
         ("scripts/check-no-path-attrs.py",),
-        ("scripts/check-file-size-ratchet.py", "--check-slack"),
-        ("scripts/check-wildcard-reexports.py", "--check-slack"),
+        ("scripts/check-file-size-ratchet.py",),
+        ("scripts/check-wildcard-reexports.py",),
         ("scripts/check-cli-mldsa-cfg.py",),
         ("scripts/check-visibility-ratchet.py",),
     }
