@@ -286,7 +286,7 @@ fn fast_path_falls_through_on_conflicts_help_duplicates_and_subcommands() {
             "strict",
             "--extra",
         ],
-        &["sign", "file.bin"],
+        &["sign"],
     ] {
         assert_eq!(match_fast_path(&os_args(args)), None, "args={args:?}");
     }
