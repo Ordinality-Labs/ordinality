@@ -6,20 +6,12 @@
       ? acquireVsCodeApi()
       : { postMessage: function () {} };
 
-  const LANE_COLORS = [
-    "var(--ord-lane-0)",
-    "var(--ord-lane-1)",
-    "var(--ord-lane-2)",
-    "var(--ord-lane-3)",
-    "var(--ord-lane-4)",
-    "var(--ord-lane-5)",
-    "var(--ord-lane-6)",
-    "var(--ord-lane-7)",
-  ];
+  const LANE_COLORS = Array.from({ length: 8 }, (_, i) => `var(--ord-lane-${i})`);
   const ROW_HEIGHT = 28;
   const LANE_WIDTH = 14;
   const LANE_OFFSET = 10;
   const SVG_NS = "http://www.w3.org/2000/svg";
+  const FILE_KIND_CHAR = { added: "A", deleted: "D", renamed: "R", copied: "R" };
 
   const state = {
     repoKey: "",
@@ -84,11 +76,15 @@
     return node;
   }
 
+  function makeEl(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
   function makeBadge(text, className) {
-    const span = document.createElement("span");
-    span.className = "badge " + className;
-    span.textContent = text;
-    return span;
+    return makeEl("span", "badge " + className, text);
   }
 
   function applyFilters() {
@@ -133,14 +129,7 @@
     for (const inc of row.incomingLanes || []) {
       const x = laneX(inc.lane);
       svg.appendChild(
-        svgEl("line", {
-          x1: x,
-          y1: 0,
-          x2: x,
-          y2: cy,
-          stroke: laneColor(inc.colorIndex),
-          "stroke-width": 2,
-        })
+        svgEl("line", { x1: x, y1: 0, x2: x, y2: cy, stroke: laneColor(inc.colorIndex), "stroke-width": 2 })
       );
     }
 
@@ -148,15 +137,8 @@
     for (const edge of row.edges || []) {
       const x1 = laneX(edge.fromLane);
       const x2 = laneX(edge.toLane);
-      const stroke = laneColor(edge.colorIndex);
-      const attrs = {
-        fill: "none",
-        stroke: stroke,
-        "stroke-width": 2,
-      };
-      if (edge.isEffective) {
-        attrs["stroke-dasharray"] = "3 2";
-      }
+      const attrs = { fill: "none", stroke: laneColor(edge.colorIndex), "stroke-width": 2 };
+      if (edge.isEffective) attrs["stroke-dasharray"] = "3 2";
       if (x1 === x2) {
         attrs.d = `M ${x1} ${cy} L ${x2} ${ROW_HEIGHT}`;
       } else {
@@ -182,9 +164,7 @@
     } else if (rev.working_copy) {
       svg.appendChild(
         svgEl("circle", {
-          cx: cx,
-          cy: cy,
-          r: 5.5,
+          cx, cy, r: 5.5,
           fill: "var(--vscode-badge-background, var(--vscode-charts-blue, #007acc))",
           stroke: "var(--vscode-badge-foreground, var(--vscode-foreground, #ffffff))",
           "stroke-width": 1.8,
@@ -193,9 +173,7 @@
     } else {
       svg.appendChild(
         svgEl("circle", {
-          cx: cx,
-          cy: cy,
-          r: row.isMerge ? 4.5 : 3.8,
+          cx, cy, r: row.isMerge ? 4.5 : 3.8,
           fill: row.isRoot ? "none" : color,
           stroke: color,
           "stroke-width": 2,
@@ -296,14 +274,37 @@
     });
   }
 
-  function closeDetailPanel(restoreFocus) {
-    const prevRevision = state.selectedRevision;
-    const focusWasInDetail =
-      Boolean(document.activeElement) && elDetailPanel.contains(document.activeElement);
+  function resetSelectionState() {
     state.selectedRevision = null;
     state.selectedFiles = null;
     state.selectedFromRev = null;
     state.selectedFilesError = null;
+  }
+
+  function clearAllFilters() {
+    state.searchText = "";
+    state.selectedRef = "";
+    state.conflictsOnly = false;
+    elSearch.value = "";
+    elRef.value = "";
+    elConflicts.checked = false;
+  }
+
+  function focusAndSelectWcRow(wcRow) {
+    const rowEl = findRowElement(wcRow.revision.revision);
+    if (rowEl) {
+      setActiveRowTabIndex(rowEl);
+      if (typeof rowEl.scrollIntoView === "function") rowEl.scrollIntoView({ block: "center" });
+      rowEl.focus();
+    }
+    selectRow(wcRow.revision);
+  }
+
+  function closeDetailPanel(restoreFocus) {
+    const prevRevision = state.selectedRevision;
+    const focusWasInDetail =
+      Boolean(document.activeElement) && elDetailPanel.contains(document.activeElement);
+    resetSelectionState();
     updateRowSelection();
     renderDetailPanel();
     if (restoreFocus && (focusWasInDetail || !document.activeElement || document.activeElement === document.body)) {
@@ -321,40 +322,20 @@
   function focusRowAt(index) {
     const rowEls = elGraphRows.querySelectorAll(".graph-row");
     if (rowEls.length === 0) return;
-    const clamped = Math.max(0, Math.min(index, rowEls.length - 1));
-    const target = rowEls[clamped];
+    const target = rowEls[Math.max(0, Math.min(index, rowEls.length - 1))];
     setActiveRowTabIndex(target);
     target.focus();
-    if (typeof target.scrollIntoView === "function") {
-      target.scrollIntoView({ block: "nearest" });
-    }
+    if (typeof target.scrollIntoView === "function") target.scrollIntoView({ block: "nearest" });
   }
 
   function jumpToWorkingCopy() {
     const wcRow = state.rows.find((r) => r.revision && r.revision.working_copy);
     if (wcRow) {
-      const rowEl = findRowElement(wcRow.revision.revision);
-      if (rowEl) {
-        setActiveRowTabIndex(rowEl);
-        if (typeof rowEl.scrollIntoView === "function") {
-          rowEl.scrollIntoView({ block: "center" });
-        }
-        rowEl.focus();
-      }
-      selectRow(wcRow.revision);
+      focusAndSelectWcRow(wcRow);
       return;
     }
-
-    const hasActiveFilter = Boolean(
-      state.searchText || state.selectedRef || state.conflictsOnly
-    );
-    if (hasActiveFilter) {
-      state.searchText = "";
-      state.selectedRef = "";
-      state.conflictsOnly = false;
-      elSearch.value = "";
-      elRef.value = "";
-      elConflicts.checked = false;
+    if (state.searchText || state.selectedRef || state.conflictsOnly) {
+      clearAllFilters();
       state.pendingJumpToWc = true;
       applyFilters();
     }
@@ -416,17 +397,11 @@
       elDetailFilesStatus.hidden = true;
     }
     if (state.selectedFilesError) {
-      const errorBox = document.createElement("div");
-      errorBox.className = "detail-files-error";
+      const errorBox = makeEl("div", "detail-files-error");
       errorBox.setAttribute("role", "alert");
-      const errorText = document.createElement("div");
-      errorText.className = "detail-files-error-message";
-      errorText.textContent = state.selectedFilesError;
-      errorBox.appendChild(errorText);
-      const retryBtn = document.createElement("button");
+      errorBox.appendChild(makeEl("div", "detail-files-error-message", state.selectedFilesError));
+      const retryBtn = makeEl("button", "toolbar-btn detail-files-retry-btn", "Retry");
       retryBtn.type = "button";
-      retryBtn.className = "toolbar-btn detail-files-retry-btn";
-      retryBtn.textContent = "Retry";
       retryBtn.addEventListener("click", function () {
         state.selectedFiles = null;
         state.selectedFromRev = null;
@@ -448,48 +423,16 @@
           elDetailFilesStatus.textContent = statusText;
           elDetailFilesStatus.hidden = false;
         } else {
-          const msgEl = document.createElement("div");
-          msgEl.className = "row-meta";
-          msgEl.textContent = statusText;
-          elDetailFiles.appendChild(msgEl);
+          elDetailFiles.appendChild(makeEl("div", "row-meta", statusText));
         }
       } else {
         for (const file of state.selectedFiles) {
-          const item = document.createElement("button");
+          const item = makeEl("button", "file-item");
           item.type = "button";
-          item.className = "file-item";
-
-          const kindChar =
-            file.change === "added"
-              ? "A"
-              : file.change === "deleted"
-                ? "D"
-                : file.change === "renamed" || file.change === "copied"
-                  ? "R"
-                  : "M";
-          const kindSpan = document.createElement("span");
-          kindSpan.className = `file-kind file-kind-${file.change}`;
-          kindSpan.textContent = kindChar;
-
-          const pathSpan = document.createElement("span");
-          pathSpan.className = "file-path";
-          pathSpan.textContent = file.old_path
-            ? `${file.old_path} -> ${file.path}`
-            : file.path;
-
-          const statsSpan = document.createElement("span");
-          statsSpan.className = "file-stats";
-          if (
-            typeof file.insertions === "number" ||
-            typeof file.deletions === "number"
-          ) {
-            statsSpan.textContent = `+${file.insertions || 0} -${file.deletions || 0}`;
-          }
-
-          item.appendChild(kindSpan);
-          item.appendChild(pathSpan);
-          item.appendChild(statsSpan);
-
+          item.appendChild(makeEl("span", `file-kind file-kind-${file.change}`, FILE_KIND_CHAR[file.change] || "M"));
+          item.appendChild(makeEl("span", "file-path", file.old_path ? `${file.old_path} -> ${file.path}` : file.path));
+          const hasStats = typeof file.insertions === "number" || typeof file.deletions === "number";
+          item.appendChild(makeEl("span", "file-stats", hasStats ? `+${file.insertions || 0} -${file.deletions || 0}` : ""));
           item.addEventListener("click", function () {
             vscode.postMessage({
               type: "openFileDiff",
@@ -724,12 +667,7 @@
       }
       if (state.searchText || state.selectedRef || state.conflictsOnly) {
         ev.preventDefault();
-        elSearch.value = "";
-        state.searchText = "";
-        elRef.value = "";
-        state.selectedRef = "";
-        elConflicts.checked = false;
-        state.conflictsOnly = false;
+        clearAllFilters();
         applyFilters();
       }
     }
@@ -798,12 +736,7 @@
       const nextRepoKey = typeof msg.repoKey === "string" ? msg.repoKey : "";
       const repoChanged = state.repoKey !== nextRepoKey;
       state.repoKey = nextRepoKey;
-      if (repoChanged) {
-        state.selectedRevision = null;
-        state.selectedFiles = null;
-        state.selectedFromRev = null;
-        state.selectedFilesError = null;
-      }
+      if (repoChanged) resetSelectionState();
       state.status = msg.status || "ready";
       state.message = msg.message || "";
       state.repoName = msg.repoName || "";
@@ -818,20 +751,8 @@
       render();
       if (state.pendingJumpToWc) {
         state.pendingJumpToWc = false;
-        const wcRow = state.rows.find(
-          (r) => r.revision && r.revision.working_copy
-        );
-        if (wcRow) {
-          const rowEl = findRowElement(wcRow.revision.revision);
-          if (rowEl) {
-            setActiveRowTabIndex(rowEl);
-            if (typeof rowEl.scrollIntoView === "function") {
-              rowEl.scrollIntoView({ block: "center" });
-            }
-            rowEl.focus();
-          }
-          selectRow(wcRow.revision);
-        }
+        const wcRow = state.rows.find((r) => r.revision && r.revision.working_copy);
+        if (wcRow) focusAndSelectWcRow(wcRow);
       }
     } else if (msg.type === "revisionFiles") {
       if (msg.revision === state.selectedRevision) {
