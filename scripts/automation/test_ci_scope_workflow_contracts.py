@@ -375,8 +375,8 @@ class CiScopeWorkflowContractsTest(
                     "fault": "false", "no_default": "false", "e5": "false", "doctest": "false",
                     "sign_action": "false", "verify_proof_action": "false",
                     "ord_tui": "false", "ord_mcp": "false", "vscode_extension": "false", "appliance_container": "false",
-                    "static_clippy_packages": "pqvcs-bench", "no_default_clippy": "false",
-                    "sign_https_clippy": "false", "firewall_provenance_clippy": "false",
+                    "static_clippy_packages": "pqvcs-bench", "no_default_clippy": "false", "sign_https_clippy": "false", "firewall_provenance_clippy": "false",
+                    "linux_test_packages": "pqvcs-bench", "linux_shard_matrix": "[1]", "linux_shard_count": "1",
                 },
             )
 
@@ -839,7 +839,7 @@ class CiScopeWorkflowContractsTest(
         jobs_section = workflow_text.split("\njobs:\n", 1)[1]
         full_outputs = expected_check_outputs(True, True)
         dynamic_matrix_values = {
-            "linux_secondary_lanes": json.loads(full_outputs["linux_secondary_lanes"]),
+            "linux_shard_matrix": [1, 2, 3, 4], "linux_secondary_lanes": json.loads(full_outputs["linux_secondary_lanes"]),
             "macos_secondary_lanes": json.loads(full_outputs["linux_secondary_lanes"]),
             "windows_secondary_lanes": json.loads(full_outputs["windows_secondary_lanes"]),
         }
