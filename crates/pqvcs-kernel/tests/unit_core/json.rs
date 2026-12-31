@@ -1,9 +1,8 @@
 use std::io;
 
 use pqvcs_kernel::json::{
-    error_envelope, error_envelope_stream, success_envelope, success_envelope_stream,
-    try_success_envelope_stream, write_error_envelope_stream, write_success_envelope_stream, Json,
-    JsonWriter,
+    error_envelope, error_envelope_stream, success_envelope_stream, try_success_envelope_stream,
+    write_error_envelope_stream, write_success_envelope_stream, Json, JsonWriter,
 };
 
 #[test]
@@ -33,11 +32,9 @@ fn opt_text_encodes_some_and_none() {
 #[test]
 fn success_envelope_is_minified_and_newline_terminated() {
     assert_eq!(
-        success_envelope(
-            "ordinality.test.v1",
-            "version",
-            Json::Object(vec![("product", Json::text("Ordinality"))]),
-        ),
+        success_envelope_stream("ordinality.test.v1", "version", 128, |w| {
+            w.value(&Json::Object(vec![("product", Json::text("Ordinality"))]));
+        }),
         "{\"schema\":\"ordinality.test.v1\",\"command\":\"version\",\"ok\":true,\"data\":{\"product\":\"Ordinality\"}}\n"
     );
 }
@@ -195,14 +192,12 @@ fn write_json_u64_handles_boundaries() {
 
 #[test]
 fn streaming_envelopes_match_dom_envelope_and_propagate_errors() {
-    let dom = success_envelope(
-        "ordinality.cli.v1",
-        "file list",
-        Json::Object(vec![
+    let dom = success_envelope_stream("ordinality.cli.v1", "file list", 128, |w| {
+        w.value(&Json::Object(vec![
             ("revision", Json::text("abcd")),
             ("files", Json::Array(vec![Json::text("a.rs")])),
-        ]),
-    );
+        ]));
+    });
     let streamed = success_envelope_stream("ordinality.cli.v1", "file list", 128, |w| {
         w.object(|obj| {
             obj.field_str("revision", "abcd");

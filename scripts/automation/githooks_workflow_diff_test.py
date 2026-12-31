@@ -76,7 +76,7 @@ def _setup_check_workflow_and_cli_crate(repo: Path) -> str:
 
 class PreCommitWorkflowDiffHooksMixin:
     def test_pre_commit_scopes_non_rust_check_workflow_edits_and_preserves_git_index_file(self):
-        self.init_hook_repo(cargo_env_fails=True, real_action_pins=True)
+        self.init_hook_repo(cargo_env_fails=True)
         _setup_check_workflow_and_cli_crate(self.repo)
         bin_dir = self.make_cargo_stubs()
         cargo_log = self.tmp_root / "cargo.log"
@@ -133,7 +133,7 @@ class PreCommitWorkflowDiffHooksMixin:
 
 class PrePushWorkflowDiffHooksMixin:
     def test_pre_push_scopes_check_workflow_only_mixed_and_multi_ref_pushes(self):
-        self.init_hook_repo(real_action_pins=True)
+        self.init_hook_repo()
         base_sha = _setup_check_workflow_and_cli_crate(self.repo)
 
         worker_env_log = self.tmp_root / "worker_env.log"
@@ -258,3 +258,176 @@ class PrePushWorkflowDiffHooksMixin:
         self.assertIn("--workspace", multi_rust_log)
         self.assertIn("CHECK_WF_SCOPED=0\n", multi_rust_log)
         _ = os.name
+
+    def test_pre_push_propagates_cargo_lock_scope_env_vars(self):
+        self.init_hook_repo()
+        write_text(
+            self.repo / "Cargo.toml",
+            '[workspace]\nmembers = ["crates/pqvcs-cli", "crates/pqvcs-server-sim", "crates/pqvcs-bench"]\n',
+        )
+        for crate in ("pqvcs-cli", "pqvcs-server-sim", "pqvcs-bench"):
+            write_text(
+                self.repo / "crates" / crate / "Cargo.toml",
+                f'[package]\nname = "{crate}"\nversion = "0.1.0"\n',
+            )
+            write_text(self.repo / "crates" / crate / "src" / "lib.rs", "pub fn ok() {}\n")
+        base_lock = (
+            "version = 4\n\n"
+            "[[package]]\n"
+            'name = "pqvcs-cli"\n'
+            'version = "0.1.0"\n'
+            'dependencies = [\n'
+            ' "serde",\n'
+            ']\n\n'
+            "[[package]]\n"
+            'name = "pqvcs-server-sim"\n'
+            'version = "0.1.0"\n'
+            'dependencies = [\n'
+            ' "serde",\n'
+            ']\n\n'
+            "[[package]]\n"
+            'name = "pqvcs-bench"\n'
+            'version = "0.1.0"\n\n'
+            "[[package]]\n"
+            'name = "serde"\n'
+            'version = "1.0.200"\n'
+            'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+            'checksum = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"\n'
+        )
+        write_text(self.repo / "Cargo.lock", base_lock)
+        worker_env_log = self.tmp_root / "cargo_lock_worker_env.log"
+        worker_recorder = (
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            'printf \'ARGS=%s\\n\' "$*" > "$HOOK_TEST_WORKER_ENV_LOG"\n'
+            'printf \'LOCK_INTERNAL=%s\\n\' "${ORD_WORKER_CARGO_LOCK_INTERNAL_ONLY-<unset>}" >> "$HOOK_TEST_WORKER_ENV_LOG"\n'
+            'printf \'LOCK_CRATES=%s\\n\' "${ORD_WORKER_CARGO_LOCK_CRATES-<unset>}" >> "$HOOK_TEST_WORKER_ENV_LOG"\n'
+        )
+        write_executable(self.repo / "scripts" / "check.sh", worker_recorder)
+        git(self.repo, "add", "Cargo.toml", "Cargo.lock", "crates", "scripts/check.sh")
+        git(self.repo, "commit", "-m", "add workspace and Cargo.lock")
+        base_sha = git(self.repo, "rev-parse", "HEAD")
+
+        bin_dir = self.make_cargo_stubs()
+        write_executable(bin_dir / "pwsh", worker_recorder)
+        env = self.hook_env(bin_dir, HOOK_TEST_WORKER_ENV_LOG=worker_env_log)
+
+        def commit_branch(branch: str, lock_text: str | None = None, extra: dict[str, str] | None = None) -> str:
+            git(self.repo, "checkout", "-B", branch, base_sha)
+            add_paths: list[str] = []
+            if lock_text is not None:
+                write_text(self.repo / "Cargo.lock", lock_text)
+                add_paths.append("Cargo.lock")
+            for rel, content in (extra or {}).items():
+                write_text(self.repo / rel, content)
+                add_paths.append(rel)
+            git(self.repo, "add", *add_paths)
+            git(self.repo, "commit", "-m", f"branch {branch}")
+            return git(self.repo, "rev-parse", "HEAD")
+
+        def internal_lock_for(pkg: str) -> str:
+            return base_lock.replace(
+                f'name = "{pkg}"\nversion = "0.1.0"\ndependencies = [\n "serde",\n]',
+                f'name = "{pkg}"\nversion = "0.1.0"\ndependencies = [\n "pqvcs-bench",\n "serde",\n]',
+            )
+
+        # 1. Single-ref internal-only Cargo.lock + crate edit exports =1 and crate name.
+        sim_sha = commit_branch(
+            "lock-sim",
+            lock_text=internal_lock_for("pqvcs-server-sim"),
+            extra={"crates/pqvcs-server-sim/src/lib.rs": "pub fn ok() { let _ = 1; }\n"},
+        )
+        res_single = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/lock-sim {sim_sha} refs/heads/lock-sim {base_sha}\n",
+            "origin",
+        )
+        self.assertEqual(res_single.returncode, 0, res_single.stdout + res_single.stderr)
+        single_log = worker_env_log.read_text(encoding="utf-8")
+        self.assertIn("--package pqvcs-server-sim", single_log)
+        self.assertIn("LOCK_INTERNAL=1\n", single_log)
+        self.assertIn("LOCK_CRATES=pqvcs-server-sim\n", single_log)
+        worker_env_log.unlink()
+
+        # 2. Multi-ref internal-only Cargo.lock pushes deduplicate and sort crates.
+        cli_sha = commit_branch(
+            "lock-cli",
+            lock_text=internal_lock_for("pqvcs-cli"),
+        )
+        res_multi_ok = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            (
+                f"refs/heads/lock-sim {sim_sha} refs/heads/lock-sim {base_sha}\n"
+                f"refs/heads/lock-cli {cli_sha} refs/heads/lock-cli {base_sha}\n"
+            ),
+            "origin",
+        )
+        self.assertEqual(res_multi_ok.returncode, 0, res_multi_ok.stdout + res_multi_ok.stderr)
+        multi_ok_log = worker_env_log.read_text(encoding="utf-8")
+        self.assertIn("--package pqvcs-cli --package pqvcs-server-sim", multi_ok_log)
+        self.assertIn("LOCK_INTERNAL=1\n", multi_ok_log)
+        self.assertIn("LOCK_CRATES=pqvcs-cli,pqvcs-server-sim\n", multi_ok_log)
+        worker_env_log.unlink()
+
+        # 3. Multi-ref push mixing internal-only and external Cargo.lock edit fails closed.
+        ext_sha = commit_branch(
+            "lock-ext",
+            lock_text=base_lock.replace("a" * 64, "b" * 64),
+        )
+        res_multi_ext = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            (
+                f"refs/heads/lock-sim {sim_sha} refs/heads/lock-sim {base_sha}\n"
+                f"refs/heads/lock-ext {ext_sha} refs/heads/lock-ext {base_sha}\n"
+            ),
+            "origin",
+        )
+        self.assertEqual(res_multi_ext.returncode, 0, res_multi_ext.stdout + res_multi_ext.stderr)
+        multi_ext_log = worker_env_log.read_text(encoding="utf-8")
+        self.assertIn("--workspace", multi_ext_log)
+        self.assertIn("LOCK_INTERNAL=0\n", multi_ext_log)
+        self.assertIn("LOCK_CRATES=\n", multi_ext_log)
+        worker_env_log.unlink()
+
+        # 4. Multi-ref push mixing internal-only Cargo.lock and workspace Rust expansion fails closed.
+        ws_sha = commit_branch(
+            "ws-root",
+            extra={
+                "Cargo.toml": '[workspace]\nresolver = "2"\nmembers = ["crates/pqvcs-cli", "crates/pqvcs-server-sim", "crates/pqvcs-bench"]\n'
+            },
+        )
+        res_multi_ws = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            (
+                f"refs/heads/lock-sim {sim_sha} refs/heads/lock-sim {base_sha}\n"
+                f"refs/heads/ws-root {ws_sha} refs/heads/ws-root {base_sha}\n"
+            ),
+            "origin",
+        )
+        self.assertEqual(res_multi_ws.returncode, 0, res_multi_ws.stdout + res_multi_ws.stderr)
+        multi_ws_log = worker_env_log.read_text(encoding="utf-8")
+        self.assertIn("--workspace", multi_ws_log)
+        self.assertIn("LOCK_INTERNAL=0\n", multi_ws_log)
+        self.assertIn("LOCK_CRATES=\n", multi_ws_log)
+        worker_env_log.unlink()
+
+        # 5. Crate-only push without Cargo.lock exports =0 and empty crates.
+        crate_only_sha = commit_branch(
+            "crate-only",
+            extra={"crates/pqvcs-cli/src/lib.rs": "pub fn ok() { let _ = 2; }\n"},
+        )
+        res_crate = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/crate-only {crate_only_sha} refs/heads/crate-only {base_sha}\n",
+            "origin",
+        )
+        self.assertEqual(res_crate.returncode, 0, res_crate.stdout + res_crate.stderr)
+        crate_log = worker_env_log.read_text(encoding="utf-8")
+        self.assertIn("--package pqvcs-cli", crate_log)
+        self.assertIn("LOCK_INTERNAL=0\n", crate_log)
+        self.assertIn("LOCK_CRATES=\n", crate_log)

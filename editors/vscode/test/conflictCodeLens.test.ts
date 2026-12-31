@@ -307,14 +307,31 @@ test("ConflictCodeLensProvider emits origin-specific lenses for undo-run, merge,
   );
   assert.deepEqual(
     multiLenses.map((l) => l.command?.title),
-    ["Open 3-Way Merge", "Resolve Conflict", "Mark Resolved"]
+    ["Pick Side to Take", "Compare Sides", "Mark Resolved"]
   );
-  assert.deepEqual(multiLenses[1].command?.arguments, [
+  assert.deepEqual(
+    multiLenses.map((l) => l.command?.command),
+    [
+      "ordinality.resolveConflict",
+      "ordinality.resolveConflict",
+      "ordinality.markConflictResolved",
+    ]
+  );
+  assert.deepEqual(multiLenses[0].command?.arguments, [
     filePath,
     "src/conflict.ts",
     repoRoot,
     undefined,
     1,
+    ["side-1", "base-1", "side-2", "side-3"],
+  ]);
+  assert.deepEqual(multiLenses[1].command?.arguments, [
+    filePath,
+    "src/conflict.ts",
+    repoRoot,
+    "diff",
+    1,
+    ["side-1", "base-1", "side-2", "side-3"],
   ]);
 
   provider.dispose();

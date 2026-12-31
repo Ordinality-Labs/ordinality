@@ -1,5 +1,12 @@
 # Ordinality Neovim Plugin (`ordinality.nvim`)
 
+> **Early developer preview.** This Neovim plugin is early developer preview
+> software under active development—not a production release, a
+> production-readiness claim, or a compatibility promise. File formats are
+> drafts and not frozen, neither the default composite profile nor the strict
+> ML-DSA-87 profile is represented as CNSA 2.0 compliant, and no FIPS-validated
+> build or cryptographic certification is offered.
+
 Dependency-light Neovim 0.10+ Lua plugin for [Ordinality](https://github.com/Ordinality-Labs/ordinality), backed strictly by `ord --json` (`ordinality.cli.v1`) using standard `vim.system` and `vim.json` APIs.
 
 ## Requirements
@@ -46,12 +53,12 @@ ln -s /path/to/ordinality/editors/neovim ~/.local/share/nvim/site/pack/ordinalit
 
 | Command | Description |
 | --- | --- |
-| `:OrdStatus` | Open floating working-copy status window (`<CR>` opens side-by-side diff, `q` closes) |
+| `:OrdStatus` | Open floating working-copy status window (`<CR>` diff, `o` open, `r` refresh, `w` save, `d` describe, `u` undo, `y` yank, `?` help, `q` close) |
 | `:OrdBlame` | Toggle inline virtual-text blame annotations (`Change ID · signer · relative time`) on the active buffer; refreshes asynchronously on save |
 | `:OrdBlameHover` | Open a floating card with full revision ID, change ID, signer, timestamp, and description for the cursor line |
 | `:OrdOps [limit]` | Open floating operation log browser (`ord op log --json`); `<CR>` previews and confirms `ord undo --op <id>` |
-| `:OrdHistory [path]` | Open rename-following per-file history (`ord log --follow --json`); `<CR>` opens revision diff |
-| `:OrdLog [rev]` | Open repository revision log with DAG glyphs and branch/remote/tag/conflict badges; `<CR>` inspects changed files |
+| `:OrdHistory [path]` | Open rename-following per-file history (`ord log --follow --json`); `<CR>` opens syntax-highlighted diff vs parent |
+| `:OrdLog [rev]` | Open repository revision log with DAG glyphs and branch/remote/tag/conflict badges (`<CR>` revision details + file diff drill-down, `s` switch, `d` describe, `y` yank, `r` refresh) |
 | `:OrdSave [message]` | Save working copy changes via `ord save -m <msg> --non-interactive --json` |
 | `:OrdDescribe [message]` | Update the active revision description via `ord describe -m <msg> --json` |
 | `:OrdSwitch [target]` | Switch to a branch or revision; opens the branch picker when called without arguments |
@@ -61,13 +68,19 @@ ln -s /path/to/ordinality/editors/neovim ~/.local/share/nvim/site/pack/ordinalit
 
 ## Statusline Integration
 
-The plugin maintains an asynchronously refreshed per-buffer working-copy cache (`BufEnter`, `BufWritePost`, and Ordinality write commands):
+The plugin maintains an asynchronously refreshed, repository-keyed working-copy cache (debounced on `BufEnter` for file buffers, and refreshed on `BufWritePost` and Ordinality mutations):
 
 ```lua
 -- Never spawns a subprocess during statusline redraws:
 require("ordinality").statusline()      -- e.g. "ord:main (abc12345)*" or ""
 require("ordinality").current_change()  -- { branch, short_change_id, change_id, dirty, conflicts, repo_root } | nil
 ```
+
+## Floating Window Keymaps & Highlights
+
+- Shared window keymaps: `<CR>` inspect/diff, `o` open file in previous window, `r` async refresh in place, `y` yank path or change ID, `?` toggle keymap legend, `q` close window (and closes side-by-side diff tabs cleanly).
+- Side-by-side diffs detect the target file's filetype via `vim.filetype.match` for syntax/Treesitter highlighting.
+- All floating windows use default linkable `Ordinality*` highlight groups (`default = true`, e.g. `OrdinalityHeader`, `OrdinalityWorkingCopy`, `OrdinalityConflict`, `OrdinalityAdded`, `OrdinalityModified`, `OrdinalityDeleted`, `OrdinalityRef`, `OrdinalityTag`, `OrdinalityFooter`) that can be overridden by any colorscheme.
 
 ## Optional Default Keymaps
 
