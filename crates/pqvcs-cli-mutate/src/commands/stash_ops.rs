@@ -25,7 +25,8 @@ use super::shelve_store::{
     ShelfManifest,
 };
 use super::stash::{
-    active_stashes, ActiveStash, StashClearArgs, StashDropArgs, StashListArgs, StashShowArgs,
+    active_stashes, format as stash_format, ActiveStash, StashClearArgs, StashDropArgs,
+    StashListArgs, StashShowArgs,
 };
 use super::undo::refuse_git_in_progress;
 use super::RunContext;
@@ -416,7 +417,7 @@ pub(crate) fn list_stashes(_args: &StashListArgs, ctx: &RunContext) -> Result<()
     ctx.print_paged(&out)
 }
 
-enum DropTarget {
+pub(in crate::commands) enum DropTarget {
     Resolved(Box<ResolvedStash>),
     CorruptLegacyShelf(String),
 }
@@ -482,7 +483,10 @@ pub(crate) fn drop_stash(args: &StashDropArgs, ctx: &RunContext) -> Result<(), C
                 });
             });
         }
-        return write_stdout(ctx, &format!("would drop {}\n", target.display_label()));
+        return write_stdout(
+            ctx,
+            &stash_format::format_drop_dry_run(&target, ctx.presentation().style()),
+        );
     }
 
     let repo = ctx.open_repo(LockMode::Write)?;
@@ -541,9 +545,10 @@ pub(crate) fn drop_stash(args: &StashDropArgs, ctx: &RunContext) -> Result<(), C
                         });
                     })
                 } else {
-                    let text = format!(
-                        "dropped stash@{{{index}}} ({})\n",
-                        hex_prefix(entry.revision.digest(), HEX_PREFIX),
+                    let text = stash_format::format_drop_signed(
+                        index,
+                        &hex_prefix(entry.revision.digest(), HEX_PREFIX),
+                        ctx.presentation().style(),
                     );
                     ctx.print_human(&text)
                 };
@@ -569,7 +574,10 @@ pub(crate) fn drop_stash(args: &StashDropArgs, ctx: &RunContext) -> Result<(), C
                         });
                     })
                 } else {
-                    let text = format!("dropped shelf {}\n", escape(manifest.name.as_bytes()));
+                    let text = stash_format::format_drop_legacy(
+                        &manifest.name,
+                        ctx.presentation().style(),
+                    );
                     ctx.print_human(&text)
                 };
                 write_res.and_then(|()| {
@@ -591,7 +599,8 @@ pub(crate) fn drop_stash(args: &StashDropArgs, ctx: &RunContext) -> Result<(), C
                     });
                 })
             } else {
-                let text = format!("dropped corrupt legacy shelf {escaped}\n");
+                let text =
+                    stash_format::format_drop_corrupt_legacy(&name, ctx.presentation().style());
                 ctx.print_human(&text)
             };
             write_res.and_then(|()| {
@@ -617,10 +626,7 @@ pub(crate) fn clear_stashes(args: &StashClearArgs, ctx: &RunContext) -> Result<(
         }
         return write_stdout(
             ctx,
-            &format!(
-                "would clear {count} {}\n",
-                if count == 1 { "stash" } else { "stashes" }
-            ),
+            &stash_format::format_clear_dry_run(count, ctx.presentation().style()),
         );
     }
 
@@ -658,7 +664,8 @@ pub(crate) fn clear_stashes(args: &StashClearArgs, ctx: &RunContext) -> Result<(
                 });
             })
         } else {
-            ctx.print_human("no stashes to clear\n")
+            let text = stash_format::format_clear_empty(ctx.presentation().style());
+            ctx.print_human(&text)
         };
         return write_res.and_then(|()| {
             super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
@@ -691,10 +698,7 @@ pub(crate) fn clear_stashes(args: &StashClearArgs, ctx: &RunContext) -> Result<(
             });
         })
     } else {
-        let text = format!(
-            "cleared {count} {}\n",
-            if count == 1 { "stash" } else { "stashes" }
-        );
+        let text = stash_format::format_clear_done(count, ctx.presentation().style());
         ctx.print_human(&text)
     };
     let res = write_res
