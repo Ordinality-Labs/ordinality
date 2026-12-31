@@ -254,17 +254,12 @@ fn unsupported_commands_emit_structured_json_unsupported_error() {
     let ord = OrdHarness::shared("json-unsupported-verbs");
     let init = ord.run_in_process(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
-    std::fs::write(ord.work().join("raw.bin"), b"\x00\x01\x02").unwrap();
-    assert_eq!(
-        ord.run_in_process(["save", "-m", "add raw"]).status.code(),
-        Some(0)
-    );
 
-    let file_show = ord.run_in_process(["--json", "file", "show", "raw.bin"]);
-    assert_eq!(file_show.status.code(), Some(1));
-    assert!(file_show.stdout.is_empty(), "{}", stdout(&file_show));
-    let err_text = stderr(&file_show);
-    assert_valid_envelope(&err_text, "file show", false);
+    let completions = ord.run_in_process(["--json", "completions", "bash"]);
+    assert_eq!(completions.status.code(), Some(1));
+    assert!(completions.stdout.is_empty(), "{}", stdout(&completions));
+    let err_text = stderr(&completions);
+    assert_valid_envelope(&err_text, "completions", false);
     assert!(
         err_text.contains("\"kind\":\"json_unsupported\""),
         "{err_text}"

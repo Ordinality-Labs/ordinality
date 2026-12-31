@@ -7,8 +7,16 @@ use crate::client::{ClientError, OrdSuccess, ENVELOPE_SCHEMA};
 
 /// Default MCP protocol version advertised by `ord-mcp`.
 pub const DEFAULT_PROTOCOL_VERSION: &str = "2024-11-05";
+/// MCP 2025-06-18 protocol version supporting `structuredContent` on `tools/call`.
+pub const PROTOCOL_VERSION_2025_06_18: &str = "2025-06-18";
 /// Supported MCP protocol versions for negotiation.
-pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18"];
+pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] =
+    &["2024-11-05", "2025-03-26", PROTOCOL_VERSION_2025_06_18];
+
+/// Returns `true` when the negotiated MCP protocol version supports `structuredContent`.
+pub fn supports_structured_content(version: &str) -> bool {
+    version == PROTOCOL_VERSION_2025_06_18
+}
 
 /// JSON-RPC 2.0 version constant.
 pub const JSONRPC_VERSION: &str = "2.0";
@@ -19,6 +27,8 @@ pub const INVALID_REQUEST: i64 = -32600;
 pub const METHOD_NOT_FOUND: i64 = -32601;
 pub const INVALID_PARAMS: i64 = -32602;
 pub const INTERNAL_ERROR: i64 = -32603;
+/// MCP domain/application server error code (e.g. budget exceeded or non-lookup domain error).
+pub const DOMAIN_ERROR: i64 = -32001;
 /// MCP resource-not-found error code.
 pub const RESOURCE_NOT_FOUND: i64 = -32002;
 
@@ -133,25 +143,45 @@ pub struct TextContent {
 pub struct ToolCallResult {
     pub content: Vec<TextContent>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub structured_content: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub is_error: Option<bool>,
 }
 
 impl ToolCallResult {
-    /// Wraps a successful `ordinality.cli.v1` envelope as MCP tool output.
+    /// Wraps a successful `ordinality.cli.v1` envelope as MCP tool output without `structuredContent`.
     pub fn from_success(success: &OrdSuccess) -> Self {
+        Self::from_success_with_structured(success, false)
+    }
+
+    /// Wraps a successful `ordinality.cli.v1` envelope as MCP tool output, optionally
+    /// populating `structuredContent` for MCP `2025-06-18` clients.
+    pub fn from_success_with_structured(success: &OrdSuccess, include_structured: bool) -> Self {
+        let structured_content = if include_structured {
+            serde_json::to_value(success).ok()
+        } else {
+            None
+        };
         let text = serde_json::to_string(success).unwrap_or_else(|_| "{}".to_owned());
         Self {
             content: vec![TextContent {
                 content_type: "text",
                 text,
             }],
+            structured_content,
             is_error: Some(false),
         }
     }
 
     /// Wraps a [`ClientError`] as a structured MCP tool error (`isError: true`)
-    /// preserving `error.kind`, `error.message`, and `error.hint`.
+    /// preserving `error.kind`, `error.message`, and `error.hint` without `structuredContent`.
     pub fn from_client_error(err: &ClientError) -> Self {
+        Self::from_client_error_with_structured(err, false)
+    }
+
+    /// Wraps a [`ClientError`] as a structured MCP tool error (`isError: true`),
+    /// optionally populating `structuredContent` for MCP `2025-06-18` clients.
+    pub fn from_client_error_with_structured(err: &ClientError, include_structured: bool) -> Self {
         let mut error_obj = serde_json::Map::new();
         error_obj.insert("kind".to_owned(), Value::String(err.kind().to_owned()));
         error_obj.insert("message".to_owned(), Value::String(err.message()));
@@ -170,6 +200,7 @@ impl ToolCallResult {
                 content_type: "text",
                 text,
             }],
+            structured_content: include_structured.then_some(payload),
             is_error: Some(true),
         }
     }

@@ -559,7 +559,6 @@ fn non_governance_utilities_remain_json_unsupported() {
     ok(ord.run_in_process(["save", "-m", "init"]));
 
     for (args, expected_cmd) in [
-        (vec!["--json", "file", "show", "a.txt"], "file show"),
         (vec!["--json", "completions", "bash"], "completions"),
         (vec!["--json", "agent", "--", "echo", "hi"], "agent"),
         (vec!["--json", "git", "lfs", "status"], "git lfs"),

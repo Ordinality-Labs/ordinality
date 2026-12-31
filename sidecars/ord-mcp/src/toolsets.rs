@@ -1,0 +1,218 @@
+//! Composable toolset profiles for scoping `ord-mcp`'s `tools/list` and `tools/call` surface.
+
+use clap::ValueEnum;
+
+/// Named toolset profile selectable via `--toolset`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, ValueEnum)]
+pub enum Toolset {
+    /// Focused daily coding-agent workflow (14 tools: core inspect + safe local mutations).
+    Core,
+    /// Read-only local repository inspection, file search/show/annotate, and verification tools.
+    Inspect,
+    /// Local and remote repository mutation tools (working copy, history, branches, workspaces, bisect).
+    Mutate,
+    /// Delegated agent run lifecycle, checkpoint, rollback, and policy tools.
+    Agent,
+    /// Pull-request readiness and forge inspection/creation tools.
+    Pr,
+    /// All registered MCP tools (default when `--toolset` is omitted).
+    Full,
+}
+
+impl Toolset {
+    /// Canonical CLI name for this profile.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Core => "core",
+            Self::Inspect => "inspect",
+            Self::Mutate => "mutate",
+            Self::Agent => "agent",
+            Self::Pr => "pr",
+            Self::Full => "full",
+        }
+    }
+
+    const fn bit(self) -> u8 {
+        match self {
+            Self::Core => 1 << 0,
+            Self::Inspect => 1 << 1,
+            Self::Mutate => 1 << 2,
+            Self::Agent => 1 << 3,
+            Self::Pr => 1 << 4,
+            Self::Full => 1 << 5,
+        }
+    }
+}
+
+/// Core daily coding-agent workflow (< 20 tools).
+pub const CORE_TOOLS: &[&str] = &[
+    "ord_context",
+    "ord_status",
+    "ord_diff",
+    "ord_log",
+    "ord_show",
+    "ord_branch_list",
+    "ord_file_show",
+    "ord_file_list",
+    "ord_file_search",
+    "ord_save",
+    "ord_describe",
+    "ord_switch",
+    "ord_undo",
+    "ord_redo",
+];
+
+/// Read-only local inspection, file reading, and verification tools.
+pub const INSPECT_TOOLS: &[&str] = &[
+    "ord_context",
+    "ord_status",
+    "ord_diff",
+    "ord_log",
+    "ord_show",
+    "ord_branch_list",
+    "ord_file_show",
+    "ord_file_list",
+    "ord_file_search",
+    "ord_file_annotate",
+    "ord_range_diff",
+    "ord_provenance",
+    "ord_rehearse_plan",
+    "ord_rehearse_package",
+    "ord_doctor",
+    "ord_verify",
+    "ord_proof_show",
+    "ord_resolve_list",
+    "ord_resolve_show",
+    "ord_stash_list",
+    "ord_stash_show",
+    "ord_bisect_status",
+    "ord_workspace_list",
+];
+
+/// Working-copy, history, branch, conflict, bisect, workspace, and remote mutation tools.
+pub const MUTATE_TOOLS: &[&str] = &[
+    "ord_save",
+    "ord_describe",
+    "ord_switch",
+    "ord_undo",
+    "ord_redo",
+    "ord_rebase",
+    "ord_squash",
+    "ord_absorb",
+    "ord_merge",
+    "ord_stash",
+    "ord_restore",
+    "ord_resolve_apply",
+    "ord_branch_create",
+    "ord_branch_set",
+    "ord_branch_rename",
+    "ord_branch_track",
+    "ord_branch_untrack",
+    "ord_branch_delete",
+    "ord_bisect_start",
+    "ord_bisect_good",
+    "ord_bisect_bad",
+    "ord_bisect_skip",
+    "ord_bisect_run",
+    "ord_bisect_reset",
+    "ord_workspace_add",
+    "ord_workspace_remove",
+    "ord_workspace_prune",
+    "ord_workspace_update_stale",
+    "ord_fetch",
+    "ord_pull",
+    "ord_push",
+];
+
+/// Delegated agent run lifecycle, checkpoint, and policy tools.
+pub const AGENT_TOOLS: &[&str] = &[
+    "ord_agent_list",
+    "ord_agent_show",
+    "ord_agent_policy",
+    "ord_agent_checkpoint",
+    "ord_agent_checkpoint_list",
+    "ord_agent_rollback",
+    "ord_agent_diff",
+    "ord_agent_compare",
+    "ord_agent_promote",
+    "ord_agent_close",
+];
+
+/// Pull-request readiness and forge tools.
+pub const PR_TOOLS: &[&str] = &[
+    "ord_pr_check",
+    "ord_pr_status",
+    "ord_pr_view",
+    "ord_pr_comments",
+    "ord_pr_checks",
+    "ord_pr_list",
+    "ord_pr_create",
+];
+
+/// Bitmask of active [`Toolset`] profiles. Defaults to [`ToolsetMask::FULL`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolsetMask(u8);
+
+impl ToolsetMask {
+    /// Allows every tool in the catalog.
+    pub const FULL: Self = Self(Toolset::Full.bit());
+
+    /// Builds a mask from one or more selected profiles. An empty slice defaults to [`Self::FULL`].
+    pub fn from_toolsets(toolsets: &[Toolset]) -> Self {
+        if toolsets.is_empty() {
+            return Self::FULL;
+        }
+        let mut bits = 0u8;
+        for &ts in toolsets {
+            bits |= ts.bit();
+        }
+        Self(bits)
+    }
+
+    /// Returns `true` when the active mask includes `Toolset::Full`.
+    pub const fn is_full(self) -> bool {
+        (self.0 & Toolset::Full.bit()) != 0
+    }
+
+    /// Returns `true` if `tool_name` belongs to at least one active profile in this mask.
+    pub fn allows_tool(self, tool_name: &str) -> bool {
+        if self.is_full() {
+            return true;
+        }
+        (self.contains(Toolset::Core) && CORE_TOOLS.contains(&tool_name))
+            || (self.contains(Toolset::Inspect) && INSPECT_TOOLS.contains(&tool_name))
+            || (self.contains(Toolset::Mutate) && MUTATE_TOOLS.contains(&tool_name))
+            || (self.contains(Toolset::Agent) && AGENT_TOOLS.contains(&tool_name))
+            || (self.contains(Toolset::Pr) && PR_TOOLS.contains(&tool_name))
+    }
+
+    /// Formats the active profiles as a deterministic comma-separated list for diagnostics.
+    pub fn describe(self) -> String {
+        if self.is_full() {
+            return Toolset::Full.as_str().to_owned();
+        }
+        let mut names = Vec::new();
+        for ts in [
+            Toolset::Core,
+            Toolset::Inspect,
+            Toolset::Mutate,
+            Toolset::Agent,
+            Toolset::Pr,
+        ] {
+            if self.contains(ts) {
+                names.push(ts.as_str());
+            }
+        }
+        names.join(",")
+    }
+
+    const fn contains(self, toolset: Toolset) -> bool {
+        (self.0 & toolset.bit()) != 0
+    }
+}
+
+impl Default for ToolsetMask {
+    fn default() -> Self {
+        Self::FULL
+    }
+}
