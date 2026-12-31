@@ -230,7 +230,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/test_doc_honesty.py",
     "scripts/doc_honesty_scanner.py",
     "scripts/doc_honesty_spec_paths.py",
-    "scripts/doc_honesty_appliance.py", "scripts/doc_honesty_onboarding.py",
+    "scripts/doc_honesty_appliance.py", "scripts/doc_honesty_homebrew.py", "scripts/doc_honesty_onboarding.py",
     "examples/ci/*",
     "examples/parallel-agents-demo/*",
     "actions/compare-repro-records/*",
