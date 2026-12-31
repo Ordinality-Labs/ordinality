@@ -31,7 +31,7 @@ import unittest
 from pathlib import Path
 
 try:
-    from scripts import doc_honesty_appliance as _appliance
+    from scripts import doc_honesty_appliance as _appliance, doc_honesty_homebrew as _homebrew
     from scripts.doc_honesty_scanner import (
         APPLE_SILICON_MACOS_RE, BUG_REPORT_TEMPLATE_REL_PATH, CNSA_NEGATION_RE, CNSA_RE,
         FIPS_NEGATION_RE, PREVIEW_RELEASE_WORKFLOW_REL_PATH, PUBLIC_HTML_FILES,
@@ -42,7 +42,7 @@ try:
         scan_spec_paths,
     )
 except ModuleNotFoundError:
-    import doc_honesty_appliance as _appliance  # type: ignore[import-not-found,no-redef]
+    import doc_honesty_appliance as _appliance, doc_honesty_homebrew as _homebrew  # type: ignore[import-not-found,no-redef]
     from doc_honesty_scanner import (  # type: ignore[import-not-found,no-redef]
         APPLE_SILICON_MACOS_RE, BUG_REPORT_TEMPLATE_REL_PATH, CNSA_NEGATION_RE, CNSA_RE,
         FIPS_NEGATION_RE, PREVIEW_RELEASE_WORKFLOW_REL_PATH, PUBLIC_HTML_FILES,
@@ -942,7 +942,7 @@ class DocHonestySyntheticTests(unittest.TestCase):
 
 
 ApplianceAndHostedHonestyTests = _appliance.make_appliance_honesty_test_case(scan_repository)
-
+HomebrewHonestyTests = _homebrew.make_homebrew_honesty_test_case(scan_markdown_text, scan_repository, scan_paths)
 
 class GuideDriftParityTests(unittest.TestCase):
     def test_guide_parity_checks_pass_on_repo_and_detect_omissions(self) -> None:
