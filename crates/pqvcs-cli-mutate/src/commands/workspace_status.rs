@@ -21,7 +21,7 @@ use super::log::{prefix, CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
-use crate::json::{self, Json};
+use crate::json;
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
 use crate::term::{format_timestamp, shortest_unique_prefixes, Style, MIN_UNIQUE_PREFIX};
@@ -108,57 +108,57 @@ pub(super) fn list_with_status(
     }
 
     if ctx.is_json() {
-        let items: Vec<Json> = rows
-            .iter()
-            .map(|row| {
-                let path_json = match &row.path {
-                    Some(p) => Json::text(p.display().to_string()),
-                    None => Json::Null,
-                };
-                let reason_json = match &row.unavailable_reason {
-                    Some(r) => Json::text(escape(r.as_bytes())),
-                    None => Json::Null,
-                };
-                let active_run_json = match row.active_runs.first() {
-                    Some(id) => Json::text(id.clone()),
-                    None => Json::Null,
-                };
-                let active_runs_json = Json::Array(
-                    row.active_runs
-                        .iter()
-                        .map(|id| Json::text(id.clone()))
-                        .collect(),
-                );
-                Json::Object(vec![
-                    ("name", Json::text(row.name.clone())),
-                    ("current", Json::Bool(row.current)),
-                    ("change_id", Json::text(row.change_id.clone())),
-                    ("revision", Json::text(row.revision.clone())),
-                    ("description", Json::text(escape(&row.description))),
-                    ("path", path_json),
-                    ("available", Json::Bool(row.available)),
-                    (
-                        "availability",
-                        Json::text(if row.available {
-                            "available"
-                        } else {
-                            "unavailable"
-                        }),
-                    ),
-                    ("unavailable_reason", reason_json),
-                    ("active_run", active_run_json),
-                    ("active_runs", active_runs_json),
-                    ("dirty_count", Json::Number(row.dirty_count)),
-                    ("out_of_scope_count", Json::Number(row.out_of_scope_count)),
-                    ("has_conflict", Json::Bool(row.has_conflict)),
-                    ("stale", Json::Bool(row.stale)),
-                ])
-            })
-            .collect();
-        return ctx.write_stdout(&json::success(
-            "workspace list",
-            Json::Object(vec![("workspaces", Json::Array(items))]),
-        ));
+        return json::print_success_stream(ctx, "workspace list", |w| {
+            w.object(|o| {
+                o.field_array("workspaces", |a| {
+                    for row in &rows {
+                        a.object(|item| {
+                            item.field_str("name", &row.name);
+                            item.field_bool("current", row.current);
+                            item.field_str("change_id", &row.change_id);
+                            item.field_str("revision", &row.revision);
+                            item.field_str("description", &escape(&row.description));
+                            item.field_opt_str(
+                                "path",
+                                row.path
+                                    .as_ref()
+                                    .map(|p| p.display().to_string())
+                                    .as_deref(),
+                            );
+                            item.field_bool("available", row.available);
+                            item.field_str(
+                                "availability",
+                                if row.available {
+                                    "available"
+                                } else {
+                                    "unavailable"
+                                },
+                            );
+                            item.field_opt_str(
+                                "unavailable_reason",
+                                row.unavailable_reason
+                                    .as_ref()
+                                    .map(|r| escape(r.as_bytes()))
+                                    .as_deref(),
+                            );
+                            item.field_opt_str(
+                                "active_run",
+                                row.active_runs.first().map(String::as_str),
+                            );
+                            item.field_array("active_runs", |runs| {
+                                for id in &row.active_runs {
+                                    runs.str(id);
+                                }
+                            });
+                            item.field_u64("dirty_count", row.dirty_count);
+                            item.field_u64("out_of_scope_count", row.out_of_scope_count);
+                            item.field_bool("has_conflict", row.has_conflict);
+                            item.field_bool("stale", row.stale);
+                        });
+                    }
+                });
+            });
+        });
     }
 
     let change_unique =

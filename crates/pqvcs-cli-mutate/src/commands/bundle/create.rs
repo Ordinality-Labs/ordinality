@@ -25,12 +25,11 @@ use super::format::{
     encode_container, object_id_sort_key, BundlePayload, BUNDLE_VERSION_V2, MAX_REVSET_LEN,
 };
 use super::BundleCreateArgs;
-use crate::commands::save::write_stdout;
 use crate::commands::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::{load_view, read_bounded};
-use crate::json::{self, Json};
+use crate::json;
 use crate::repo::{flush_dir, LockMode, Repo};
 use crate::revset;
 
@@ -264,67 +263,58 @@ pub(super) fn create(args: &BundleCreateArgs, ctx: &RunContext) -> Result<(), Cl
 
     // 6. Render output.
     if ctx.is_json() {
-        let out = json::success(
-            "bundle create",
-            Json::Object(vec![
-                ("version", Json::text(BUNDLE_VERSION_V2)),
-                (
-                    "path",
-                    Json::text(escape(output_path.as_os_str().as_encoded_bytes())),
-                ),
-                ("digest", Json::text(digest.render())),
-                (
+        json::print_success_stream(ctx, "bundle create", |w| {
+            w.object(|o| {
+                o.field_str("version", BUNDLE_VERSION_V2);
+                o.field_str("path", &escape(output_path.as_os_str().as_encoded_bytes()));
+                o.field_str("digest", &digest.render());
+                o.field_u64(
                     "bytes",
-                    Json::Number(u64::try_from(container_bytes.len()).unwrap_or(u64::MAX)),
-                ),
-                ("hash", Json::text(hash_alg.name())),
-                (
-                    "profile",
-                    Json::text(String::from_utf8_lossy(profile.id()).into_owned()),
-                ),
-                (
-                    "exporter_key_id",
-                    Json::text(hex::encode(exporter_key_id.as_bytes())),
-                ),
-                (
-                    "bases",
-                    Json::Array(bases.iter().map(|id| Json::text(id.render())).collect()),
-                ),
-                (
-                    "tips",
-                    Json::Array(tips.iter().map(|id| Json::text(id.render())).collect()),
-                ),
-                (
+                    u64::try_from(container_bytes.len()).unwrap_or(u64::MAX),
+                );
+                o.field_str("hash", hash_alg.name());
+                o.field_str("profile", &String::from_utf8_lossy(profile.id()));
+                o.field_str("exporter_key_id", &hex::encode(exporter_key_id.as_bytes()));
+                o.field_array("bases", |a| {
+                    for id in &bases {
+                        a.str(&id.render());
+                    }
+                });
+                o.field_array("tips", |a| {
+                    for id in &tips {
+                        a.str(&id.render());
+                    }
+                });
+                o.field_u64(
                     "revisions",
-                    Json::Number(u64::try_from(revisions.len()).unwrap_or(u64::MAX)),
-                ),
-                (
+                    u64::try_from(revisions.len()).unwrap_or(u64::MAX),
+                );
+                o.field_u64(
                     "objects",
-                    Json::Number(u64::try_from(payload.objects.len()).unwrap_or(u64::MAX)),
-                ),
-                (
+                    u64::try_from(payload.objects.len()).unwrap_or(u64::MAX),
+                );
+                o.field_u64(
                     "operations",
-                    Json::Number(u64::try_from(payload.operations.len()).unwrap_or(u64::MAX)),
-                ),
-                (
+                    u64::try_from(payload.operations.len()).unwrap_or(u64::MAX),
+                );
+                o.field_u64(
                     "signers",
-                    Json::Number(u64::try_from(payload.signers.len()).unwrap_or(u64::MAX)),
-                ),
-                (
+                    u64::try_from(payload.signers.len()).unwrap_or(u64::MAX),
+                );
+                o.field_u64(
                     "delegations",
-                    Json::Number(u64::try_from(payload.delegations.len()).unwrap_or(u64::MAX)),
-                ),
-                (
+                    u64::try_from(payload.delegations.len()).unwrap_or(u64::MAX),
+                );
+                o.field_u64(
                     "branches",
-                    Json::Number(u64::try_from(payload.branches.len()).unwrap_or(u64::MAX)),
-                ),
-                (
+                    u64::try_from(payload.branches.len()).unwrap_or(u64::MAX),
+                );
+                o.field_u64(
                     "tags",
-                    Json::Number(u64::try_from(payload.tags.len()).unwrap_or(u64::MAX)),
-                ),
-            ]),
-        );
-        write_stdout(ctx, &out)
+                    u64::try_from(payload.tags.len()).unwrap_or(u64::MAX),
+                );
+            });
+        })
     } else {
         let style = ctx.presentation().style();
         let shown_path = escape(output_path.as_os_str().as_encoded_bytes());

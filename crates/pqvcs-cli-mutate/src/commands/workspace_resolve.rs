@@ -15,7 +15,7 @@ use pqvcs_kernel::KernelError;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
-use crate::json::{self, Json};
+use crate::json;
 use crate::repo::{LockMode, Repo};
 
 const SECONDARY_LOCK_TIMEOUT: Duration = Duration::from_millis(250);
@@ -227,33 +227,26 @@ fn unavailable_outcome(name: &str, path: Option<PathBuf>, reason: String) -> Res
 
 fn emit_outcome(ctx: &RunContext, outcome: &ResolveOutcome) -> Result<(), CliError> {
     if ctx.is_json() {
-        let path_json = match &outcome.path {
-            Some(p) => Json::text(p.display().to_string()),
-            None => Json::Null,
-        };
-        let reason_json = match &outcome.unavailable_reason {
-            Some(r) => Json::text(escape(r.as_bytes())),
-            None => Json::Null,
-        };
-        let registered_json = Json::Array(
-            outcome
-                .registered_workspaces
-                .iter()
-                .map(|w| Json::text(w.clone()))
-                .collect(),
-        );
-        return ctx.write_stdout(&json::success(
-            "workspace resolve",
-            Json::Object(vec![
-                ("name", Json::text(outcome.name.clone())),
-                ("found", Json::Bool(outcome.found)),
-                ("path", path_json),
-                ("available", Json::Bool(outcome.available)),
-                ("stale", Json::Bool(outcome.stale)),
-                ("unavailable_reason", reason_json),
-                ("registered_workspaces", registered_json),
-            ]),
-        ));
+        let path_str = outcome.path.as_ref().map(|p| p.display().to_string());
+        let reason_str = outcome
+            .unavailable_reason
+            .as_ref()
+            .map(|r| escape(r.as_bytes()));
+        return json::print_success_stream(ctx, "workspace resolve", |w| {
+            w.object(|o| {
+                o.field_str("name", &outcome.name);
+                o.field_bool("found", outcome.found);
+                o.field_opt_str("path", path_str.as_deref());
+                o.field_bool("available", outcome.available);
+                o.field_bool("stale", outcome.stale);
+                o.field_opt_str("unavailable_reason", reason_str.as_deref());
+                o.field_array("registered_workspaces", |a| {
+                    for ws in &outcome.registered_workspaces {
+                        a.str(ws);
+                    }
+                });
+            });
+        });
     }
 
     if !outcome.found {
