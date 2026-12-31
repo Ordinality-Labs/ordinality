@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
+import { runStatusSandboxSmoke } from './smoke_redirects.mjs';
 
 const VOID_TAGS = new Set([
   'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
@@ -780,38 +781,5 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
   }
 
   // 5. /status/ capability probes and platform/signature profile selectors
-  {
-    const doc = loadPageIntoVm(statusHtml, siteJs);
-    const probeBtns = doc.querySelectorAll('.capability-probe[data-probe-cmd]');
-    const platformBtns = doc.querySelectorAll('[data-status-platform]');
-    const profileBtns = doc.querySelectorAll('[data-status-profile]');
-    const caveats = doc.querySelectorAll('.limitations dl div[data-caveat-id]');
-    const summary = doc.getElementById('status-readiness-summary');
-
-    assert.equal(probeBtns.length, 5, '/status/ must expose 5 capability probe buttons');
-    assert.equal(platformBtns.length, 3, '/status/ must expose 3 platform buttons');
-    assert.equal(profileBtns.length, 2, '/status/ must expose 2 signature profile buttons');
-    assert.equal(caveats.length, 5, '/status/ must preserve all 5 limitation caveats');
-
-    for (const btn of probeBtns) {
-      const panel = doc.getElementById(btn.getAttribute('aria-controls'));
-      assert.ok(panel, `Missing probe panel for ${btn.dataset.probeCmd}`);
-      assert.equal(panel.hidden, true);
-      btn.click();
-      assert.equal(panel.hidden, false, `Probe ${btn.dataset.probeCmd} should expand on click`);
-      assert.equal(btn.getAttribute('aria-expanded'), 'true');
-      assert.ok(panel.querySelector('[data-probe-text]').textContent.length > 0);
-      assert.match(panel.querySelector('[data-probe-json]').textContent, /"schema": "ordinality\.cli\.v1"/);
-    }
-
-    // Select Strict ML-DSA-87 and verify compliance caveat is highlighted while all 5 stay visible
-    const strictBtn = profileBtns.find(b => b.dataset.statusProfile === 'strict');
-    strictBtn.click();
-    const complianceCaveat = caveats.find(c => c.dataset.caveatId === 'compliance');
-    assert.ok(complianceCaveat.classList.contains('is-highlighted'), 'Strict ML-DSA-87 must highlight compliance caveat');
-    assert.match(summary.textContent, /Strict ML-DSA-87/);
-    for (const item of caveats) {
-      assert.equal(item.hidden, false, 'All 5 FAQ limitations must stay visible');
-    }
-  }
+  runStatusSandboxSmoke(loadPageIntoVm(statusHtml, siteJs));
 }

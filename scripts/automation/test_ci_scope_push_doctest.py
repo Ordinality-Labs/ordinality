@@ -10,7 +10,7 @@ from pathlib import Path
 import ci_scope_test_support
 
 try:
-    from scripts.automation.harness_helpers import extract_workflow_job_body
+    from scripts.automation.harness_helpers import extract_workflow_job_body, read_check_sh_text
 except ModuleNotFoundError:
     from harness_helpers import extract_workflow_job_body
 
@@ -284,7 +284,7 @@ class CiScopePushAndDoctestTest(unittest.TestCase):
             windows_static,
         )
 
-        check_sh_text = CHECK_SH.read_text(encoding="utf-8")
+        check_sh_text = read_check_sh_text(CHECK_SH)
         e5_branch_match = re.search(
             r'if \[\[ "\$ci_lane" == "E5" \]\]; then\n(.*?)\n    else',
             check_sh_text,

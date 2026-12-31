@@ -76,9 +76,10 @@ def _build_site_route_map() -> dict[str, tuple[str, bytes]]:
     layout = (SITE_DIR / "layout.html").read_text(encoding="utf-8")
     tokens_css = (PROTOTYPES_DIR / "tokens.css").read_text(encoding="utf-8")
     control_states_css = (PROTOTYPES_DIR / "control-states.css").read_text(encoding="utf-8")
-    site_css = (SITE_DIR / "site.css").read_text(encoding="utf-8").replace(
-        '@import "./control-states.css";', ""
-    )
+    site_css = "\n".join(
+        (SITE_DIR / name).read_text(encoding="utf-8")
+        for name in ("site.css", "site-sandbox.css", "site-portal.css")
+    ).replace('@import "./control-states.css";', "")
     inline_styles = f"<style>{tokens_css}\n{control_states_css}\n{site_css}</style>"
 
     routes: dict[str, tuple[str, bytes]] = {}
@@ -120,7 +121,7 @@ def _build_site_route_map() -> dict[str, tuple[str, bytes]]:
     )
     routes["/assets/site.css"] = (
         "text/css; charset=utf-8",
-        (SITE_DIR / "site.css").read_bytes(),
+        site_css.encode("utf-8"),
     )
     routes["/assets/site.js"] = (
         "text/javascript; charset=utf-8",
@@ -202,7 +203,9 @@ def assert_static_type_scale_and_css_floor() -> None:
         f"Heading type scale must be monotonic (h1 > h2 > h3 >= 12px): {tokens}"
     )
 
-    css_files = sorted(PROTOTYPES_DIR.glob("*.css")) + [SITE_DIR / "site.css"]
+    css_files = sorted(PROTOTYPES_DIR.glob("*.css")) + [
+        SITE_DIR / name for name in ("site.css", "site-sandbox.css", "site-portal.css")
+    ]
     violations: list[str] = []
     for css_path in css_files:
         for line_no, line in enumerate(css_path.read_text(encoding="utf-8").splitlines(), 1):
