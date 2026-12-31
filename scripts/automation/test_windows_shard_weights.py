@@ -653,6 +653,19 @@ class UpdateWindowsShardWeightsScriptTest(unittest.TestCase):
         ):
             self.assertIn(needle, text)
 
+    def test_scheduled_refresh_workflow_macos_contract(self) -> None:
+        self.assertTrue(REFRESH_WORKFLOW.is_file(), f"Missing {REFRESH_WORKFLOW}")
+        text = REFRESH_WORKFLOW.read_text(encoding="utf-8")
+        for needle in (
+            "refresh_macos:",
+            "^macos-shard-junit-[1-4]$",
+            "macos-shard-junit-*",
+            "--platform macos",
+            "--output .config/macos-shard-weights.json",
+            "chore/refresh-macos-shard-weights",
+        ):
+            self.assertIn(needle, text)
+
     def test_nested_module_prefixes_are_aggregated_without_top_level_dilution(self) -> None:
         mod = _load_update_module()
         records = [
