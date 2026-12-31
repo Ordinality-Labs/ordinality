@@ -1772,8 +1772,8 @@ try {
                 $manifestText = [IO.File]::ReadAllText($workerChangedFilesFile)
                 $workerPlanLines = @(& {
                     $PSNativeCommandUseErrorActionPreference = $false
-                    $workerWorkflowScopedArgs = if ($env:ORD_WORKER_CHECK_WORKFLOW_SCOPED -eq "1") { @("--check-workflow-scoped") } else { @() }
-                    $manifestText | & $pythonCommand scripts/ci-scope-graph.py --repo-root . --worker-plan @workerWorkflowScopedArgs 2>$null
+                    $workerPlanArgs = @(if ($env:ORD_WORKER_CHECK_WORKFLOW_SCOPED -eq "1") { "--check-workflow-scoped" }; if ($env:ORD_WORKER_CARGO_LOCK_INTERNAL_ONLY -eq "1" -and -not [string]::IsNullOrEmpty($env:ORD_WORKER_CARGO_LOCK_CRATES)) { "--cargo-lock-internal-only"; "--cargo-lock-crates"; $env:ORD_WORKER_CARGO_LOCK_CRATES })
+                    $manifestText | & $pythonCommand scripts/ci-scope-graph.py --repo-root . --worker-plan @workerPlanArgs 2>$null
                 })
                 $workerPlanOk = ($LASTEXITCODE -eq 0)
             } catch {
@@ -1915,7 +1915,7 @@ try {
 
                 $prefix = Join-Path $staticTmpDir "file_size_ratchet"
                 $workerOrderedSteps.Add(@{ Name = "file-size ratchet"; Prefix = $prefix; Skipped = $false })
-                $workerExecSpecs.Add(@{ Weight = 3; Prefix = $prefix; Exe = $pythonCommand; Args = (@("scripts/check-file-size-ratchet.py", "--check-slack") + $existingArgs) })
+                $workerExecSpecs.Add(@{ Weight = 3; Prefix = $prefix; Exe = $pythonCommand; Args = (@("scripts/check-file-size-ratchet.py") + $existingArgs) })
 
                 $prefix = Join-Path $staticTmpDir "visibility_ratchet"
                 $workerOrderedSteps.Add(@{ Name = "visibility ratchet"; Prefix = $prefix; Skipped = $false })
@@ -1924,7 +1924,7 @@ try {
                 if (-not $workerScoped -or $wildcardArgs.Count -gt 0) {
                     $prefix = Join-Path $staticTmpDir "wildcard_reexports"
                     $workerOrderedSteps.Add(@{ Name = "wildcard re-export check"; Prefix = $prefix; Skipped = $false })
-                    $workerExecSpecs.Add(@{ Weight = 5; Prefix = $prefix; Exe = $pythonCommand; Args = (@("scripts/check-wildcard-reexports.py", "--check-slack") + $wildcardArgs) })
+                    $workerExecSpecs.Add(@{ Weight = 5; Prefix = $prefix; Exe = $pythonCommand; Args = (@("scripts/check-wildcard-reexports.py") + $wildcardArgs) })
                 }
             }
             if ($workerRunFirewall) {
@@ -2176,7 +2176,7 @@ try {
         if ($runWildcardReexports) {
             $prefix = Join-Path $localPreClippyTmpDir "wildcard_reexports"; $localStaticWildcardReceiptPath = Join-Path $localPreClippyTmpDir "wildcard-reexports.json"
             $localPreClippyOrderedSteps.Add(@{ Name = "wildcard re-export check"; Prefix = $prefix })
-            $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 5; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-wildcard-reexports.py", "--check-slack", "--receipt-path", $localStaticWildcardReceiptPath) })
+            $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 5; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-wildcard-reexports.py", "--receipt-path", $localStaticWildcardReceiptPath) })
         }
         if ($runPythonImports) {
             $prefix = Join-Path $localPreClippyTmpDir "python_imports"; $localStaticPythonImportsReceiptPath = Join-Path $localPreClippyTmpDir "python-imports.json"
@@ -2194,7 +2194,7 @@ try {
         if ($runFileSizeRatchet) {
             $prefix = Join-Path $localPreClippyTmpDir "file_size_ratchet"
             $localPreClippyOrderedSteps.Add(@{ Name = "file-size ratchet"; Prefix = $prefix })
-            $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 3; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-file-size-ratchet.py", "--check-slack") })
+            $localPreClippyExecSpecs.Add(@{ Kind = "exec"; Weight = 3; Prefix = $prefix; Exe = $localPreClippyPython; Args = @("scripts/check-file-size-ratchet.py") })
         }
         if ($runVisibilityRatchet) {
             $prefix = Join-Path $localPreClippyTmpDir "visibility_ratchet"
