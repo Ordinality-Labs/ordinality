@@ -154,6 +154,93 @@ fn wizard_prompt_and_select_side_handle_empty_bases_defensively() {
 }
 
 #[test]
+fn wizard_prompt_and_unrecognized_action_message_agree_on_h_and_r() {
+    let dummy_side = || conflict::SideSummary {
+        kind_name: "file",
+        detail: Some("12 B".to_owned()),
+    };
+    let two_sided = |origin| conflict::ConflictSummary {
+        origin,
+        kind: conflict::ConflictKind::Text,
+        hunk_count: Some(2),
+        current: dummy_side(),
+        after: dummy_side(),
+        before: dummy_side(),
+        bases: vec![dummy_side()],
+        adds: vec![dummy_side(), dummy_side()],
+    };
+    let multi_sided = conflict::ConflictSummary {
+        origin: ConflictOrigin::Merge,
+        kind: conflict::ConflictKind::Text,
+        hunk_count: Some(2),
+        current: dummy_side(),
+        after: dummy_side(),
+        before: dummy_side(),
+        bases: vec![dummy_side(), dummy_side()],
+        adds: vec![dummy_side(), dummy_side(), dummy_side()],
+    };
+
+    let summaries = [
+        ("merge_two_sided", two_sided(ConflictOrigin::Merge)),
+        ("undo_run_two_sided", two_sided(ConflictOrigin::UndoRun)),
+        ("multi_sided", multi_sided),
+    ];
+
+    for (label, summary) in summaries {
+        for allow_mark_resolved in [false, true] {
+            for allow_hunks in [false, true] {
+                for allow_edit in [false, true] {
+                    let prompt = interactive::wizard_prompt_with_options(
+                        &summary,
+                        allow_mark_resolved,
+                        allow_hunks,
+                        allow_edit,
+                        crate::term::Style::plain(),
+                    );
+                    let fallback = interactive::unrecognized_action_message(
+                        &summary,
+                        allow_mark_resolved,
+                        allow_hunks,
+                        allow_edit,
+                    );
+
+                    assert_eq!(
+                        prompt.contains("h=hunks"),
+                        allow_hunks,
+                        "{label} (r={allow_mark_resolved}, h={allow_hunks}, e={allow_edit}): prompt={prompt:?}"
+                    );
+                    assert_eq!(
+                        fallback.contains("p, h, "),
+                        allow_hunks,
+                        "{label} (r={allow_mark_resolved}, h={allow_hunks}, e={allow_edit}): fallback={fallback:?}"
+                    );
+                    assert_eq!(
+                        prompt.contains("e=edit"),
+                        allow_edit,
+                        "{label} (r={allow_mark_resolved}, h={allow_hunks}, e={allow_edit}): prompt={prompt:?}"
+                    );
+                    assert_eq!(
+                        fallback.contains("m, e, "),
+                        allow_edit,
+                        "{label} (r={allow_mark_resolved}, h={allow_hunks}, e={allow_edit}): fallback={fallback:?}"
+                    );
+                    assert_eq!(
+                        prompt.contains("r=mark-resolved"),
+                        allow_mark_resolved,
+                        "{label} (r={allow_mark_resolved}, h={allow_hunks}, e={allow_edit}): prompt={prompt:?}"
+                    );
+                    assert_eq!(
+                        fallback.contains(", r, s"),
+                        allow_mark_resolved,
+                        "{label} (r={allow_mark_resolved}, h={allow_hunks}, e={allow_edit}): fallback={fallback:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn validate_tool_conflict_rejects_mode_only_conflict() {
     let (_dir, repo) = temp_repo("tool-mode-only");
     let text = store_bytes(&repo, b"#!/bin/sh\necho ok\n");
