@@ -8,7 +8,6 @@ import { buildCommitGraphHtml } from "../src/commitGraphHtml";
 import type * as CommitGraphProviderModule from "../src/commitGraphProvider";
 import {
   computeGraphLayout,
-  filterRevisionsForLayout,
   type GraphRow,
 } from "../src/graphLayout";
 import type { OrdClient } from "../src/ordClient";
@@ -133,86 +132,6 @@ test("buildCommitGraphHtml enforces strict CSP with no remote requests or inline
   }
 });
 
-test("filterRevisionsForLayout and computeGraphLayout produce continuous lanes with no dangling segments", () => {
-  // DAG:
-  //   rev4 (main, wc) -> rev3 (hidden) -> rev2 (main) -> rev1 (root)
-  //   revSide (feature, conflict) -> rev1
-  const allRevs: LogRevision[] = [
-    makeRev({
-      revision: "rev4",
-      change_id: "chg:4444",
-      parents: ["rev3"],
-      branches: ["main"],
-      working_copy: true,
-      description: "Top main commit",
-    }),
-    makeRev({
-      revision: "rev3",
-      change_id: "chg:3333",
-      parents: ["rev2"],
-      description: "Intermediate commit",
-    }),
-    makeRev({
-      revision: "revSide",
-      change_id: "chg:5555",
-      parents: ["rev1"],
-      branches: ["feature"],
-      has_conflict: true,
-      description: "Conflicted side branch",
-    }),
-    makeRev({
-      revision: "rev2",
-      change_id: "chg:2222",
-      parents: ["rev1"],
-      branches: ["main"],
-      description: "Earlier main commit",
-    }),
-    makeRev({
-      revision: "rev1",
-      change_id: "chg:1111",
-      parents: [],
-      description: "Initial root",
-    }),
-  ];
-
-  // Filter by ref "main": keeps rev4 and rev2 (skipping rev3 and rev1).
-  const mainFiltered = filterRevisionsForLayout(allRevs, { selectedRef: "main" });
-  assert.deepEqual(
-    mainFiltered.map((r) => r.revision),
-    ["rev4", "rev2"]
-  );
-  assert.deepEqual(mainFiltered[0].effective_parents, ["rev2"]);
-  assert.deepEqual(mainFiltered[1].effective_parents, []);
-
-  const mainLayout = computeGraphLayout(mainFiltered, {
-    pruneMissingParents: true,
-  });
-  assert.equal(mainLayout.maxLanes, 1);
-  assert.equal(mainLayout.rows[0].lane, 0);
-  assert.equal(mainLayout.rows[0].edges.length, 1);
-  assert.equal(mainLayout.rows[0].edges[0].fromLane, 0);
-  assert.equal(mainLayout.rows[0].edges[0].toLane, 0);
-  assert.equal(mainLayout.rows[0].edges[0].isEffective, true);
-  // rev2 receives lane 0 from rev4 and terminates cleanly with no dangling downward edges.
-  assert.equal(mainLayout.rows[1].lane, 0);
-  assert.deepEqual(mainLayout.rows[1].incomingLanes, [{ lane: 0, colorIndex: 0 }]);
-  assert.equal(mainLayout.rows[1].edges.length, 0);
-
-  // Filter by conflictsOnly: keeps only revSide with no dangling lanes.
-  const conflictFiltered = filterRevisionsForLayout(allRevs, {
-    conflictsOnly: true,
-  });
-  assert.deepEqual(
-    conflictFiltered.map((r) => r.revision),
-    ["revSide"]
-  );
-  const conflictLayout = computeGraphLayout(conflictFiltered, {
-    pruneMissingParents: true,
-  });
-  assert.equal(conflictLayout.maxLanes, 1);
-  assert.equal(conflictLayout.rows[0].edges.length, 0);
-});
-
 test("CommitGraphViewProvider respects Workspace Trust, renders graph data, handles filter, loadMore, inspectFiles, and all 10 actions", async () => {
   const posted: unknown[] = [];
   const executedCommands: Array<{ cmd: string; args: unknown[] }> = [];
@@ -255,7 +174,7 @@ test("CommitGraphViewProvider respects Workspace Trust, renders graph data, hand
             parents: ["rev2"],
             branches: ["main"],
             working_copy: true,
-            description: "Feature top",
+            description: "Main top",
           }),
           makeRev({
             revision: "rev2",
@@ -269,8 +188,7 @@ test("CommitGraphViewProvider respects Workspace Trust, renders graph data, hand
             revision: "rev1",
             change_id: "chg:1111",
             parents: [],
-            branches: ["main"],
-            description: "Root commit",
+            description: "Main root commit",
           }),
         ],
       };
@@ -341,11 +259,31 @@ test("CommitGraphViewProvider respects Workspace Trust, renders graph data, hand
       "expected relativeTime on graph rows"
     );
 
-    // Filter by ref "main" -> recomputes layout in memory without calling client.log again.
+    // Filter by ref "main" -> traverses ancestry in memory without calling client.log again.
     await provider.handleMessage({
       type: "filter",
       selectedRef: "main",
       searchText: "",
+      conflictsOnly: false,
+    });
+    assert.equal(logCalls.length, 1, "filtering must not re-run ord log");
+    const mainAncestryMsg = posted[posted.length - 1] as {
+      rows: Array<GraphRow & { relativeTime?: string }>;
+      maxLanes: number;
+      refs: string[];
+      totalCount: number;
+    };
+    assert.deepEqual(
+      mainAncestryMsg.rows.map((r) => r.revision.revision),
+      ["rev3", "rev2", "rev1"]
+    );
+    assert.equal(mainAncestryMsg.maxLanes, 1);
+
+    // Combine ref "main" with searchText "main" -> skips rev2 and bridges rev3 -> rev1 with an effective edge.
+    await provider.handleMessage({
+      type: "filter",
+      selectedRef: "main",
+      searchText: "main",
       conflictsOnly: false,
     });
     assert.equal(logCalls.length, 1, "filtering must not re-run ord log");

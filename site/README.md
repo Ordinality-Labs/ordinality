@@ -10,19 +10,19 @@ Requires Node.js:
 node build.mjs
 ```
 
-This writes the deployable Worker bundle to `dist/worker.mjs`. Generated output and local Wrangler state are ignored by Git.
+This writes the deployable Worker script to `dist/worker.mjs` and static assets to `dist/public/`. Generated output and local Wrangler state are ignored by Git.
 
 ## Source layout
 
 - `home.html`, `workflow.html`, `try.html`, `docs.html`, `status.html`, and `404.html` contain page content.
 - `layout.html` provides the shared document shell and metadata tags.
 - `site.css`, `site.js`, `ordinality-icon.svg`, and `social.jpg` provide styling, client behavior, and visual assets, sharing canonical design tokens bundled from `docs/prototypes/tokens.css`.
-- `handler.mjs` serves the built asset map, canonical `308` HTTPS/host and path redirects, and styled HTML 404 responses with `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `Strict-Transport-Security` on HTTPS responses.
-- `build.mjs` packages all routes (including `404.html`, `robots.txt`, and `sitemap.xml`) into `dist/worker.mjs` and defaults `{{docs}}` to live repository docs (overridable via `DOCS_BASE_URL`) and `{{walkthrough}}` to `/workbench/`.
+- `handler.mjs` serves the built route manifest via Cloudflare Workers Static Assets (`env.ASSETS.fetch`), canonical `308` HTTPS/host and path redirects, and styled HTML 404 responses with `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `Strict-Transport-Security` on HTTPS responses, `X-Robots-Tag: noindex` on 404 responses, strong `ETag`/`304` revalidation, and tiered `Cache-Control` headers (`public, max-age=31536000, immutable` for content-hashed static assets, `public, max-age=3600` for redirects, `no-cache` for HTML, discovery files, and unhashed asset aliases, and `no-store` for 404/405 responses).
+- `build.mjs` emits all servable routes (including `404.html`, `robots.txt`, `sitemap.xml` with `<lastmod>` dates, `llms.txt`, and `llms-full.txt`) into `dist/public/` and writes a compact route manifest into `dist/worker.mjs`, defaulting `{{docs}}` to live repository docs (overridable via `DOCS_BASE_URL`) and `{{walkthrough}}` to `/workbench/`.
 - `site_audit.py`, `live_audit.py`, `test_site_audit.py`, `live_parity.mjs`, and `test_live_parity.py` validate the Worker build, preview/format parity, install coverage, repository docs links, mobile CSS cascade ordering, and 404 responses offline, with opt-in `--check-external-links`, `--check-links`, and `--check-live` network probes, plus live SHA-256 route parity against `https://ordinality.dev/`.
 
 ## Deployment and live parity
 
-Merges to `main` touching `site/**` or `docs/prototypes/**` (and manual `workflow_dispatch` runs) trigger `.github/workflows/site-deploy.yml`, which runs the offline audit gate, deploys `dist/worker.mjs` to Cloudflare Workers inside the `production-site` GitHub Environment, and runs `node site/live_parity.mjs` with bounded retries. A daily scheduled run also checks live route parity without deploying.
+Merges to `main` touching `site/**` or `docs/prototypes/**` (and manual `workflow_dispatch` runs) trigger `.github/workflows/site-deploy.yml`, which runs the offline audit gate, deploys `dist/worker.mjs` together with `dist/public/` via Wrangler 4 Static Assets inside the `production-site` GitHub Environment, and runs `node site/live_parity.mjs` with bounded retries. A daily scheduled run also checks live route parity without deploying.
 
 Cloudflare account IDs, zone IDs, Worker bindings, DNS configuration, and deployment credentials are intentionally kept outside this repository in GitHub Environment secrets and variables.
