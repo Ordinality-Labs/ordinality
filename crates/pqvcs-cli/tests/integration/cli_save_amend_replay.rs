@@ -17,7 +17,7 @@ use pqvcs_cli_test_support::{
 };
 
 fn init_repo(name: &str) -> OrdHarness {
-    let ord = OrdHarness::new(name);
+    let ord = OrdHarness::shared(name);
     init_repo_with_snapshot(&ord);
     ord
 }
