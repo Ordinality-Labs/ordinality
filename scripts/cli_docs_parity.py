@@ -13,8 +13,25 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+try:
+    from scripts.clap_manual_parser import (
+        expand_entry_files as _expand_entry_files, extract_brace_block as _extract_brace_block,
+        extract_manual_trait_impls as _extract_manual_trait_impls,
+        parse_augment_args_fields as _parse_augment_args_fields,
+        parse_augment_subcommands_variants as _parse_augment_subcommands_variants,
+        strip_rust_comments as _strip_rust_comments,
+    )
+except ModuleNotFoundError:
+    from clap_manual_parser import (  # type: ignore[import-not-found,no-redef]
+        expand_entry_files as _expand_entry_files, extract_brace_block as _extract_brace_block,
+        extract_manual_trait_impls as _extract_manual_trait_impls,
+        parse_augment_args_fields as _parse_augment_args_fields,
+        parse_augment_subcommands_variants as _parse_augment_subcommands_variants,
+        strip_rust_comments as _strip_rust_comments,
+    )
+
 _CLAP_FILE_MARKERS: tuple[str, ...] = ("clap", "Parser", "Args", "Subcommand", "#[arg(", "#[command(", "#[derive(")
-_RUST_DECL_CACHE: dict[tuple[str, int, int, bool], tuple[list[tuple[str, str]], list[tuple[str, str]], bool]] = {}
+_RUST_DECL_CACHE: dict[tuple[str, int, int, bool], tuple[list[tuple[str, str]], list[tuple[str, str]], list[tuple[str, str]], list[tuple[str, str]], bool]] = {}
 
 _STRUCT_DEF_RE = re.compile(r"struct\s+([A-Z][A-Za-z0-9_]*)\s*\{")
 _ENUM_DEF_RE = re.compile(r"enum\s+([A-Z][A-Za-z0-9_]*)\s*\{")
@@ -57,11 +74,6 @@ _NON_COMMAND_SECOND_TOKENS = frozenset(
 )
 
 
-_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", flags=re.DOTALL)
-_LINE_COMMENT_RE = re.compile(r"//[^\n]*")
-_BRACE_RE = re.compile(r"[{}]")
-
-
 @dataclass
 class _StructSpec:
     flags: dict[str, bool]
@@ -80,26 +92,6 @@ class CommandFlagsSpec:
     is_alias: bool = False
     primary_longs: tuple[str, ...] = ()
     primary_shorts: tuple[str, ...] = ()
-
-
-def _strip_rust_comments(text: str) -> str:
-    if "/*" in text:
-        text = _BLOCK_COMMENT_RE.sub("", text)
-    if "//" in text:
-        text = _LINE_COMMENT_RE.sub("", text)
-    return text
-
-
-def _extract_brace_block(text: str, start_brace_idx: int) -> str:
-    depth = 0
-    for match in _BRACE_RE.finditer(text, start_brace_idx):
-        if match.group(0) == "{":
-            depth += 1
-        else:
-            depth -= 1
-            if depth == 0:
-                return text[start_brace_idx + 1 : match.start()]
-    return ""
 
 
 def _pascal_to_kebab(name: str) -> str:
@@ -225,8 +217,8 @@ def _parse_struct_body(body: str) -> _StructSpec:
 
 def _scan_rust_file_decls(
     fpath: str, require_clap: bool
-) -> tuple[list[tuple[str, str]], list[tuple[str, str]], bool]:
-    """Return (structs, enums, skipped_non_clap) for a Rust file, cached by (path, mtime_ns, size, require_clap)."""
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]], list[tuple[str, str]], list[tuple[str, str]], bool]:
+    """Return (structs, enums, args_impls, subcommand_impls, skipped_non_clap) for a Rust file."""
     st = os.stat(fpath)
     key = (fpath, st.st_mtime_ns, st.st_size, require_clap)
     cached = _RUST_DECL_CACHE.get(key)
@@ -234,26 +226,19 @@ def _scan_rust_file_decls(
         return cached
     with open(fpath, encoding="utf-8") as fh:
         raw_text = fh.read()
-    if "struct " not in raw_text and "enum " not in raw_text:
-        res: tuple[list[tuple[str, str]], list[tuple[str, str]], bool] = ([], [], False)
+    if "struct " not in raw_text and "enum " not in raw_text and "impl " not in raw_text:
+        res: tuple[list[tuple[str, str]], list[tuple[str, str]], list[tuple[str, str]], list[tuple[str, str]], bool] = ([], [], [], [], False)
         _RUST_DECL_CACHE[key] = res
         return res
     if require_clap and not any(m in raw_text for m in _CLAP_FILE_MARKERS):
-        res = ([], [], True)
+        res = ([], [], [], [], True)
         _RUST_DECL_CACHE[key] = res
         return res
     text = _strip_rust_comments(raw_text)
-    structs: list[tuple[str, str]] = []
-    enums: list[tuple[str, str]] = []
-    for sm in _STRUCT_DEF_RE.finditer(text):
-        if sm.start() > 0 and (text[sm.start() - 1].isalnum() or text[sm.start() - 1] == "_"):
-            continue
-        structs.append((sm.group(1), _extract_brace_block(text, sm.end() - 1)))
-    for em in _ENUM_DEF_RE.finditer(text):
-        if em.start() > 0 and (text[em.start() - 1].isalnum() or text[em.start() - 1] == "_"):
-            continue
-        enums.append((em.group(1), _extract_brace_block(text, em.end() - 1)))
-    res = (structs, enums, False)
+    structs = [(sm.group(1), _extract_brace_block(text, sm.end() - 1)) for sm in _STRUCT_DEF_RE.finditer(text) if not (sm.start() > 0 and (text[sm.start() - 1].isalnum() or text[sm.start() - 1] == "_"))]
+    enums = [(em.group(1), _extract_brace_block(text, em.end() - 1)) for em in _ENUM_DEF_RE.finditer(text) if not (em.start() > 0 and (text[em.start() - 1].isalnum() or text[em.start() - 1] == "_"))]
+    args_impls, subcommand_impls = _extract_manual_trait_impls(text)
+    res = (structs, enums, args_impls, subcommand_impls, False)
     _RUST_DECL_CACHE[key] = res
     return res
 
@@ -267,14 +252,8 @@ def load_clap_cli_schema_details(
     global_primary_structs: Sequence[str] = ("GlobalArgs", "Cli"),
 ) -> tuple[dict[str, bool], dict[str, CommandFlagsSpec], list[str], list[str]]:
     """Parse clap Parser/Args structs and Subcommand enums into (global_flags, commands, global_primary_longs, global_primary_shorts)."""
-    rust_files: list[tuple[str, bool]] = []
-    seen_paths: set[str] = set()
-    for p in entry_files:
-        if p.is_file():
-            resolved = os.path.realpath(os.fspath(p))
-            if resolved not in seen_paths:
-                seen_paths.add(resolved)
-                rust_files.append((resolved, False))
+    rust_files = _expand_entry_files(tuple(entry_files))
+    seen_paths: set[str] = {p for p, _ in rust_files}
     for d in source_dirs:
         if d.is_dir():
             d_real = os.path.realpath(os.fspath(d))
@@ -292,21 +271,35 @@ def load_clap_cli_schema_details(
 
     raw_structs: dict[str, list[str]] = {}
     raw_enums: dict[str, str] = {}
+    raw_args_impls: dict[str, list[str]] = {}
+    raw_subcommand_impls: dict[str, str] = {}
     skipped_files: list[str] = []
 
-    def _merge_decls(structs: list[tuple[str, str]], enums: list[tuple[str, str]]) -> None:
+    def _merge_decls(
+        structs: list[tuple[str, str]],
+        enums: list[tuple[str, str]],
+        args_impls: list[tuple[str, str]],
+        subcommand_impls: list[tuple[str, str]],
+    ) -> None:
         for sname, sbody in structs:
             raw_structs.setdefault(sname, []).append(sbody)
         for ename, ebody in enums:
             if ename not in raw_enums:
                 raw_enums[ename] = ebody
+        for sname, abody in args_impls:
+            raw_args_impls.setdefault(sname, []).append(abody)
+        for ename, sbody in subcommand_impls:
+            if ename not in raw_subcommand_impls:
+                raw_subcommand_impls[ename] = sbody
 
     for fpath, require_clap in rust_files:
-        structs, enums, skipped = _scan_rust_file_decls(fpath, require_clap)
+        structs, enums, args_impls, subcommand_impls, skipped = _scan_rust_file_decls(
+            fpath, require_clap
+        )
         if skipped:
             skipped_files.append(fpath)
-        elif structs or enums:
-            _merge_decls(structs, enums)
+        elif structs or enums or args_impls or subcommand_impls:
+            _merge_decls(structs, enums, args_impls, subcommand_impls)
 
     def _ensure_fallback_scanned() -> None:
         if not skipped_files:
@@ -314,9 +307,9 @@ def load_clap_cli_schema_details(
         pending = list(skipped_files)
         skipped_files.clear()
         for fpath in pending:
-            structs, enums, _ = _scan_rust_file_decls(fpath, False)
-            if structs or enums:
-                _merge_decls(structs, enums)
+            structs, enums, args_impls, subcommand_impls, _ = _scan_rust_file_decls(fpath, False)
+            if structs or enums or args_impls or subcommand_impls:
+                _merge_decls(structs, enums, args_impls, subcommand_impls)
 
     parsed_structs: dict[str, list[_StructSpec]] = {}
     parsed_enums: dict[str, dict[str, tuple[str | None, bool, bool, _StructSpec | None, bool]]] = {}
@@ -325,10 +318,11 @@ def load_clap_cli_schema_details(
         cached = parsed_structs.get(struct_name)
         if cached is not None:
             return cached
-        bodies = raw_structs.get(struct_name)
-        if not bodies:
-            return []
-        specs = [_parse_struct_body(body) for body in bodies]
+        specs: list[_StructSpec] = []
+        for body in raw_structs.get(struct_name, ()):
+            specs.append(_parse_struct_body(body))
+        for body in raw_args_impls.get(struct_name, ()):
+            specs.append(_StructSpec(*_parse_augment_args_fields(body)))
         parsed_structs[struct_name] = specs
         return specs
 
@@ -336,6 +330,11 @@ def load_clap_cli_schema_details(
         cached = parsed_enums.get(enum_name)
         if cached is not None:
             return cached
+        impl_body = raw_subcommand_impls.get(enum_name)
+        if impl_body is not None:
+            variants = _parse_augment_subcommands_variants(impl_body, _StructSpec)  # type: ignore[assignment]
+            parsed_enums[enum_name] = variants
+            return variants
         body = raw_enums.get(enum_name)
         if body is None:
             return {}
@@ -411,9 +410,9 @@ def load_clap_cli_schema_details(
         visited = set() if seen is None else set(seen)
         if struct_name in visited:
             return {}, None
-        if struct_name not in raw_structs and skipped_files:
+        if struct_name not in raw_structs and struct_name not in raw_args_impls and skipped_files:
             _ensure_fallback_scanned()
-        if struct_name not in raw_structs:
+        if struct_name not in raw_structs and struct_name not in raw_args_impls:
             return {}, None
         visited.add(struct_name)
         merged: dict[str, bool] = {}
@@ -442,7 +441,7 @@ def load_clap_cli_schema_details(
         return tuple(longs), tuple(shorts)
 
     global_flags: dict[str, bool] = {"-h": False, "--help": False, "-V": False, "--version": False}
-    if cli_struct in raw_structs:
+    if cli_struct in raw_structs or cli_struct in raw_args_impls:
         cflags, _ = resolve_struct(cli_struct)
         global_flags.update(cflags)
 
@@ -461,9 +460,9 @@ def load_clap_cli_schema_details(
         visited = set() if seen_enums is None else set(seen_enums)
         if enum_name in visited:
             return {}
-        if enum_name not in raw_enums and skipped_files:
+        if enum_name not in raw_enums and enum_name not in raw_subcommand_impls and skipped_files:
             _ensure_fallback_scanned()
-        if enum_name not in raw_enums:
+        if enum_name not in raw_enums and enum_name not in raw_subcommand_impls:
             return {}
         visited.add(enum_name)
         out: dict[str, CommandFlagsSpec] = {}
@@ -477,9 +476,9 @@ def load_clap_cli_schema_details(
                 out[cmd_name] = CommandFlagsSpec(cmd_name, hidden, flags, subs, is_alias=is_alias, primary_longs=tuple(inline_spec.primary_longs), primary_shorts=tuple(inline_spec.primary_shorts))
             elif payload_type is None:
                 out[cmd_name] = CommandFlagsSpec(cmd_name, hidden, {}, {}, is_alias=is_alias)
-            elif is_subcmd and (payload_type in raw_enums or (skipped_files and (_ensure_fallback_scanned() or payload_type in raw_enums))):
+            elif is_subcmd and (payload_type in raw_enums or payload_type in raw_subcommand_impls or (skipped_files and (_ensure_fallback_scanned() or payload_type in raw_enums or payload_type in raw_subcommand_impls))):
                 out[cmd_name] = CommandFlagsSpec(cmd_name, hidden, {}, build_enum(payload_type, visited), is_alias=is_alias)
-            elif payload_type in raw_structs or (skipped_files and (_ensure_fallback_scanned() or payload_type in raw_structs)):
+            elif payload_type in raw_structs or payload_type in raw_args_impls or (skipped_files and (_ensure_fallback_scanned() or payload_type in raw_structs or payload_type in raw_args_impls)):
                 sflags, ssub = resolve_struct(payload_type)
                 subs = build_enum(ssub, visited) if ssub else {}
                 plongs, pshorts = direct_struct_primary_flags(payload_type)
@@ -855,9 +854,7 @@ def check_pqvcs_sign_docs(
             entry_files: Sequence[Path] = (sign_src_dir,)
             source_dirs: Sequence[Path] = ()
         else:
-            cli_mod = sign_src_dir / "cli" / "mod.rs"
-            main_rs = sign_src_dir / "main.rs"
-            entry_files = tuple(p for p in (cli_mod, main_rs) if p.is_file())
+            entry_files = tuple(p for p in (sign_src_dir / "cli" / "mod.rs", sign_src_dir / "lib.rs", sign_src_dir / "main.rs") if p.is_file())
             source_dirs = (sign_src_dir,)
         global_flags, commands = load_clap_cli_schema(entry_files, source_dirs)
     visible_cmds = [name for name, spec in commands.items() if not spec.hidden and not spec.is_alias]

@@ -9,7 +9,6 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use clap::{Args, Subcommand};
 use pqvcs_kernel::atomic_rename::{atomic_publish_file, AtomicPublishOptions};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::hash::ObjectId;
@@ -49,32 +48,27 @@ pub(super) const MAX_CHECKPOINT_MESSAGE_BYTES: usize = 4_096;
 const MAX_OBJECT_ID_BYTES: usize = 128;
 
 /// Subcommands of `ord agent checkpoint`.
-#[derive(Debug, Subcommand)]
+#[derive(Debug)]
 pub enum AgentCheckpointCommand {
     /// List recorded checkpoints for an agent run.
     List(AgentCheckpointListArgs),
 }
 
 /// Arguments of `ord agent checkpoint list`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct AgentCheckpointListArgs {
     /// The agent run to inspect (a Run_ID hex prefix; defaults to the active agent run).
-    #[arg(long = "run", value_name = "PREFIX")]
     pub run: Option<String>,
 }
 
 /// Arguments of `ord agent checkpoint`.
-#[derive(Debug, Args)]
-#[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
+#[derive(Debug)]
 pub struct AgentCheckpointArgs {
     /// Optional subcommand (`list`).
-    #[command(subcommand)]
     pub subcommand: Option<AgentCheckpointCommand>,
     /// Name of the checkpoint to record for the active agent run.
-    #[arg(value_name = "NAME", required = true)]
     pub name: Option<String>,
     /// Optional human-readable note for this checkpoint.
-    #[arg(short = 'm', long = "message", value_name = "TEXT")]
     pub message: Option<String>,
 }
 
@@ -645,3 +639,5 @@ pub(super) fn format_timeline_checkpoint_suffix(
 
 #[cfg(test)]
 mod tests;
+
+mod cli_args;

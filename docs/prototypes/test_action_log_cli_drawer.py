@@ -177,6 +177,60 @@ def run_verification(screenshots_dir: Path | None) -> None:
                 "Expected Clear button to empty #cli-log-entries"
             )
 
+            # 5. Workbench CLI syntax runtime checks: proof verify args, git sparse, log flags, hunk resolve
+            wb_page = browser.new_page(viewport={"width": 1280, "height": 900})
+            wb_page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+            wb_page.on("pageerror", lambda err: page_errors.append(str(err)))
+            wb_page.goto(f"http://127.0.0.1:{port}/index.html#working-copy", wait_until="load")
+
+            proof_btn = wb_page.locator(".ord-verb-btn[data-ord-cmd^='ord proof verify ']")
+            assert (
+                proof_btn.get_attribute("data-ord-cmd")
+                == "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers"
+            )
+            wb_page.locator("#repo-selector").select_option("my-team/core-sdk@main")
+            assert (
+                proof_btn.get_attribute("data-ord-cmd")
+                == "ord proof verify .ord/proofs/pcc_2203c9e1.ocp --trust-anchors .ord/signers"
+            )
+            wb_page.locator("#repo-selector").select_option("my-team/app-repo@main")
+
+            wb_page.locator("#sparse-edit-toggle").click()
+            wb_page.locator("#sparse-list-btn").click()
+            wb_page.locator("#toggle-cli-btn").click()
+            cli_entries = wb_page.locator("#cli-log-entries").text_content() or ""
+            assert "ord git sparse list" in cli_entries, f"Expected 'ord git sparse list' in {cli_entries!r}"
+
+            wb_page.locator("#cli-command-input").fill("ord log --actor agent")
+            wb_page.locator("#cli-run-btn").click()
+            actor_out = wb_page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+            assert "error: unknown flag `--actor`" in actor_out and "--author" in actor_out, actor_out
+
+            wb_page.locator("#cli-command-input").fill("ord log --node 4091")
+            wb_page.locator("#cli-run-btn").click()
+            node_out = wb_page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+            assert "error: unknown flag `--node`" in node_out, node_out
+
+            wb_page.locator("#cli-command-input").fill("ord log --author agent")
+            wb_page.locator("#cli-run-btn").click()
+            author_out = wb_page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
+            assert "error: unknown flag" not in author_out, author_out
+
+            wb_page.locator("#close-cli-btn").click()
+            wb_page.locator('button.nav-tab[data-view="conflict-resolver"]').click()
+            wb_page.locator('#hunk-actions button[data-choice="ours"]').click()
+            wb_page.locator('#hunk-actions button[data-choice="both"]').click()
+            wb_page.locator("#toggle-cli-btn").click()
+            cmds = [
+                (wb_page.locator("#cli-log-entries .cli-entry .cli-entry-cmd").nth(i).text_content() or "").strip()
+                for i in range(wb_page.locator("#cli-log-entries .cli-entry .cli-entry-cmd").count())
+            ]
+            assert any("ord resolve --take ours --hunk 1 " in c and "#" not in c for c in cmds), cmds
+            assert any(
+                "ord resolve --mark-resolved " in c and "--hunk" not in c and "#" not in c for c in cmds
+            ), cmds
+            wb_page.close()
+
             assert not console_errors, f"Console errors: {console_errors}"
             assert not page_errors, f"Page errors: {page_errors}"
             page.close()

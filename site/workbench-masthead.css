@@ -128,9 +128,9 @@ header.masthead .github:hover {
 
 /* Workbench Flat Sub-Bar inside <main> */
 .workbench-subbar.unified-header {
-  position: static;
+  position: relative;
   top: auto;
-  z-index: 20;
+  z-index: 40;
   flex-shrink: 0;
   width: 100%;
   background: var(--panel);

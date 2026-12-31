@@ -9,7 +9,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use clap::Args;
 use pqvcs_hosted_client::{
     post_https_form, post_https_json, ClientCredentials, ClientTransportProfile, HostedClient,
 };
@@ -38,83 +37,65 @@ const ARCHIVE_OBJECT_KIND_PROOF: u64 = 1;
 const DEFAULT_LOGIN_CREDENTIALS_FILE: &str = "hosted-credentials.conf";
 
 /// Arguments for `ord hosted login`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct LoginArgs {
     /// HTTPS URL of the appliance OIDC token exchange endpoint
     /// (e.g. `https://appliance.example:8448/v1/oidc/exchange`).
     /// When omitted, derived from the pinned appliance endpoint on port 8448.
-    #[arg(long)]
     pub endpoint: Option<String>,
     /// OIDC ID token (JWT) to exchange directly for short-lived per-user mTLS credentials.
-    #[arg(long, conflicts_with = "id_token_env")]
     pub id_token: Option<String>,
     /// Environment variable containing an OIDC ID token (defaults to `ORD_OIDC_ID_TOKEN`
     /// when neither `--id-token` nor `--device-authorization-endpoint` is given).
-    #[arg(long, conflicts_with = "id_token")]
     pub id_token_env: Option<String>,
     /// OIDC RFC 8628 device authorization endpoint URL for interactive corporate SSO login.
-    #[arg(long, requires_all = ["token_endpoint", "client_id"])]
     pub device_authorization_endpoint: Option<String>,
     /// OIDC token endpoint URL paired with `--device-authorization-endpoint`.
-    #[arg(long)]
     pub token_endpoint: Option<String>,
     /// OIDC client identifier paired with `--device-authorization-endpoint`.
-    #[arg(long)]
     pub client_id: Option<String>,
     /// Optional DER root CA certificate path for verifying the OIDC provider HTTPS endpoint.
-    #[arg(long)]
     pub idp_ca: Option<PathBuf>,
     /// Optional DER root CA certificate path for verifying the appliance HTTPS endpoint
     /// (defaults to the CA pinned in `.ord/hosted-transport`).
-    #[arg(long)]
     pub ca: Option<PathBuf>,
     /// Optional TLS SNI hostname override when connecting to the appliance by IP address.
-    #[arg(long)]
     pub server_name: Option<String>,
     /// Optional output path for the issued per-user mTLS credentials file
     /// (defaults to `.ord/hosted-credentials.conf` with mode 0600).
-    #[arg(short = 'o', long = "output", value_name = "PATH")]
     pub output: Option<PathBuf>,
     /// Network timeout in milliseconds.
-    #[arg(long, default_value_t = DEFAULT_TIMEOUT_MS)]
     pub timeout_ms: u64,
 }
 
 /// Arguments for `ord hosted policy-pull`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct PolicyPullArgs {
     /// Path to a `pqvcs/hosted-client-credentials/v1` mTLS credentials file.
-    #[arg(long)]
     pub credentials: Option<PathBuf>,
     /// Network timeout in milliseconds.
-    #[arg(long, default_value_t = DEFAULT_TIMEOUT_MS)]
     pub timeout_ms: u64,
     /// Verify the pulled policy release without staging or activating it locally.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
 }
 
 /// Arguments for `ord hosted proof-push`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct ProofPushArgs {
     /// Path to the `.ocp` change proof bundle to push for evidence retention.
     pub proof: PathBuf,
     /// Path to a `pqvcs/hosted-client-credentials/v1` mTLS credentials file.
-    #[arg(long)]
     pub credentials: Option<PathBuf>,
     /// Network timeout in milliseconds.
-    #[arg(long, default_value_t = DEFAULT_TIMEOUT_MS)]
     pub timeout_ms: u64,
 }
 
 /// Arguments for `ord hosted sync-status`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct SyncStatusArgs {
     /// Path to a `pqvcs/hosted-client-credentials/v1` mTLS credentials file.
-    #[arg(long)]
     pub credentials: Option<PathBuf>,
     /// Network timeout in milliseconds.
-    #[arg(long, default_value_t = DEFAULT_TIMEOUT_MS)]
     pub timeout_ms: u64,
 }
 
@@ -879,3 +860,5 @@ fn sync_status_text(
 
 #[cfg(test)]
 mod tests;
+
+mod cli_args;

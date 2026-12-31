@@ -2,8 +2,6 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-use clap::Args;
-
 use super::{
     changed_by_run_with_cache, corrupt, json, paths_for_repo, resolve_run, run_end,
     view_root_tree_cached, CliError, IndexedOp, LockMode, ObjectStore, RunContext, TreeCache,
@@ -18,16 +16,13 @@ use crate::commands::log;
 use crate::term::Style;
 
 /// Arguments of `ord agent diff`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct AgentDiffArgs {
     /// The agent run to inspect (a Run_ID hex prefix).
-    #[arg(value_name = "PREFIX")]
     pub run: String,
     /// Show per-file change kinds and line counts instead of unified hunks.
-    #[arg(long)]
     pub stat: bool,
     /// Limit diff output to these file or directory paths.
-    #[arg(value_name = "PATH")]
     pub paths: Vec<PathBuf>,
 }
 
@@ -197,6 +192,53 @@ pub(super) fn split_lines(bytes: &[u8]) -> Vec<&[u8]> {
         .split(|&b| b == b'\n')
         .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
         .collect()
+}
+
+impl clap::Args for AgentDiffArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("run")
+                .required(true)
+                .value_name("PREFIX")
+                .help("The agent run to inspect (a Run_ID hex prefix)"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("stat")
+                .long("stat")
+                .help("Show per-file change kinds and line counts instead of unified hunks"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::paths("paths")
+                .num_args(0..)
+                .value_name("PATH")
+                .help("Limit diff output to these file or directory paths"),
+        );
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for AgentDiffArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            run: pqvcs_cli_runtime::cli_args::take_req(matches, "run")?,
+            stat: pqvcs_cli_runtime::cli_args::take_flag(matches, "stat"),
+            paths: pqvcs_cli_runtime::cli_args::take_vec(matches, "paths")?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

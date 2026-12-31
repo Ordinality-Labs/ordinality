@@ -806,18 +806,19 @@ const workbenchCoreCssFiles = [
   'workbench-layout.css',
   'workbench-controls.css',
   'workbench-extensions.css',
-  'cli-drawer-autocomplete.css',
   'interactive-readouts.css'
 ];
 
 const workbenchLazyCssChunks = {
-  'pr-workbench': ['pr-workbench.css'],
+  'cli-drawer': ['cli-drawer.css', 'cli-drawer-autocomplete.css'],
+  'pr-workbench': ['pr-workbench.css', 'pr-workbench-readouts.css'],
   'workbench-views': [
     'view-conflict-resolver.css',
     'view-bridge-proofs.css',
     'view-offline-proofs.css',
     'view-more-secondary.css',
-    'workbench-views.css'
+    'workbench-views.css',
+    'workbench-secondary-views.css'
   ],
   'workbench-agent-rehearsal': ['workbench-agent-rehearsal.css'],
   'walkthrough-chrome': ['walkthrough-chrome.css']
@@ -830,22 +831,22 @@ const workbenchCoreJsFiles = [
   'focus-manager.js',
   'aria-state.js',
   'keyboard-widgets.js',
-  'command-router-help.js',
   'command-router.js',
   'home-fixtures.js',
   'hunk-selection.js',
-  'workbench-branches-history.js',
   'workbench-controls.js',
   'home-workbench.js',
   'fixtures.js',
   'repo-fixtures.js',
   'shell-bus.js',
   'shell-state-cache.js',
-  'app-view-adapters.js',
   'app.js'
 ];
 
 const workbenchLazyChunks = {
+  'app-view-adapters': [
+    'app-view-adapters.js'
+  ],
   'hunk-patch-engine': [
     'hunk-patch-engine.js'
   ],
@@ -887,26 +888,32 @@ const workbenchLazyChunks = {
     'fixtures-agent-ops.js',
     'view-agent-controls.js',
     'view-agent-cli.js',
+    'view-agent-events.js',
     'view-agent-ops.js'
   ],
   'view-trust-hosted': [
     'fixtures-trust-hosted.js',
     'view-trust-hosted-controls.js',
     'view-trust-hosted-cli.js',
+    'view-trust-hosted-events.js',
     'view-trust-hosted.js'
   ],
   'cli-drawer': [
+    'command-router-help.js',
     'cli-drawer-autocomplete.js',
     'cli-drawer.js'
   ],
   'workbench-controls-cmds': [
     'repo-doctor.js',
+    'workbench-branches-history.js',
     'workbench-controls-cmds.js'
   ],
   'repo-fixtures-auth-v2': [
+    'home-fixtures-auth-v2.js',
     'repo-fixtures-auth-v2.js'
   ],
   'repo-fixtures-core-sdk': [
+    'home-fixtures-core-sdk.js',
     'repo-fixtures-core-sdk.js'
   ]
 };
@@ -1038,6 +1045,7 @@ function packageWorkbenchIndex(rawHtml, coreCssUrl, coreJsUrl, ssrInit) {
           '<main id="main-content" tabindex="-1">',
           `<main id="main-content" tabindex="-1">\n      ${subbarHtml}`
         )
+        .replaceAll('src="./ordinality-icon.svg"', 'src="/assets/ordinality-icon.svg"')
         .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
         .replaceAll('href="TryIt.html"', 'href="/try/"')
         .replace(

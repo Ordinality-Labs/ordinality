@@ -1157,10 +1157,10 @@ def audit_try_cli_sandbox(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[s
                 if not isinstance(data.get("entries"), list):
                     errors.append(f"{label}: ord git mapping must emit data.entries list")
             elif key == "restore":
-                default_source = data.get("default_source")
-                if default_source is not None and default_source != "@-":
+                restore_from = data.get("from")
+                if restore_from is not None and restore_from != "@-":
                     errors.append(
-                        f"{label}: restore default_source must be '@-', got {default_source!r}"
+                        f"{label}: restore from must be '@-', got {restore_from!r}"
                     )
             elif key == "agent":
                 scopes = data.get("scope")
@@ -1625,8 +1625,8 @@ function resolveFingerprinted(unhashedPath) {
 
 const routeKeys = Object.keys(routes);
 const fingerprintedRouteKeys = routeKeys.filter(r => FINGERPRINTED_RE.test(r));
-if (routeKeys.length !== 41 || fingerprintedRouteKeys.length !== 28) {
-  errors.push(`routes manifest: expected 41 total routes (28 fingerprinted static), got ${routeKeys.length} total (${fingerprintedRouteKeys.length} fingerprinted)`);
+if (routeKeys.length !== 43 || fingerprintedRouteKeys.length !== 30) {
+  errors.push(`routes manifest: expected 43 total routes (30 fingerprinted static), got ${routeKeys.length} total (${fingerprintedRouteKeys.length} fingerprinted)`);
 }
 
 const EXPECTED_HSTS = 'max-age=31536000; includeSubDomains';
@@ -2289,6 +2289,47 @@ console.log(JSON.stringify({ errors, statusFaq }));
     return errors
 
 
+def audit_cli_contract(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[str]:
+    """Run the shared static CLI and JSON contract verifier against site/."""
+    report: dict[str, Any] | None = None
+    try:
+        from scripts.cli_contract_audit import audit_directory
+
+        report = audit_directory(site_dir, repo_root=repo_root, rel_prefix="site/")
+    except ModuleNotFoundError:
+        verifier = repo_root / "scripts" / "cli_contract_audit.py"
+        if not verifier.is_file():
+            return [f"missing shared verifier: {verifier}"]
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(verifier),
+                "--scope",
+                "site",
+                "--site-dir",
+                str(site_dir),
+                "--repo-root",
+                str(repo_root),
+                "--json",
+            ],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        try:
+            payload = json.loads(proc.stdout)
+        except json.JSONDecodeError as exc:
+            detail = (proc.stderr or proc.stdout).strip()
+            return [f"cli_contract_audit failed (exit {proc.returncode}): {exc} {detail}"]
+        report = payload.get("targets", {}).get("site", payload)
+
+    errors: list[str] = []
+    for err in report.get("errors", []):
+        errors.append(f"{err['file']}:{err['line']}: {err['error']}")
+    return errors
+
+
 def audit_copy_and_snippets(site_dir: Path) -> list[str]:
     errors: list[str] = []
     try_path = site_dir / "try.html"
@@ -2538,10 +2579,13 @@ def audit_cli_fixtures_and_scopes(site_dir: Path) -> list[str]:
     if restore_block is None:
         errors.append(f"{fixtures_source}: missing 'restore' fixture")
     else:
-        if re.search(r"""['"]?default_source['"]?\s*:\s*['"]HEAD['"]""", restore_block):
-            errors.append(f"{fixtures_source}: restore fixture sets default_source to 'HEAD' instead of '@-'")
-        if not re.search(r"""['"]?default_source['"]?\s*:\s*['"]@-['"]""", restore_block):
-            errors.append(f"{fixtures_source}: restore fixture missing default_source: '@-'")
+        if re.search(r"""['"]?from['"]?\s*:\s*['"]HEAD['"]""", restore_block):
+            errors.append(f"{fixtures_source}: restore fixture sets from to 'HEAD' instead of '@-'")
+        if re.search(r"""['"]?from['"]?\s*:""", restore_block):
+            if not re.search(r"""['"]?from['"]?\s*:\s*['"]@-['"]""", restore_block):
+                errors.append(f"{fixtures_source}: restore fixture missing from: '@-'")
+        elif "@-" not in restore_block:
+            errors.append(f"{fixtures_source}: restore fixture missing '@-' default source")
         if re.search(r"(?<!\[)<path>\.\.\.", restore_block, re.IGNORECASE):
             errors.append(f"{fixtures_source}: restore fixture marks <path>... required instead of optional [<PATH>...]")
         elif not re.search(r"\[<path>\.\.\.\]", restore_block, re.IGNORECASE):
@@ -2774,7 +2818,7 @@ def _extract_rust_brace_block(text: str, start_idx: int) -> str | None:
 def _parse_clap_struct_flags(
     rust_file: Path, struct_name: str, fixture_name: str
 ) -> tuple[set[str], list[str]]:
-    """Extract allowed CLI long/short flags from a clap `#[derive(..., Args)]` struct."""
+    """Extract allowed CLI long/short flags from a clap Args struct or manual `impl clap::Args`."""
     if not rust_file.is_file():
         return set(), [f"{rust_file}: missing Rust CLI source for fixture '{fixture_name}'"]
     text = rust_file.read_text(encoding="utf-8")
@@ -2817,6 +2861,33 @@ def _parse_clap_struct_flags(
                     flags.add(f"-{field_name[0]}")
 
     if len(flags) <= 2:
+        candidate_texts = [text]
+        sibling_cli_args = (
+            rust_file.parent / "cli_args.rs"
+            if rust_file.name == "mod.rs"
+            else rust_file.parent / rust_file.stem / "cli_args.rs"
+        )
+        if sibling_cli_args.is_file():
+            candidate_texts.append(sibling_cli_args.read_text(encoding="utf-8"))
+        impl_re = re.compile(rf"\bimpl\s+(?:clap::)?Args\s+for\s+{re.escape(struct_name)}\s*\{{")
+        for cand_text in candidate_texts:
+            impl_match = impl_re.search(cand_text)
+            if not impl_match:
+                continue
+            impl_body = _extract_rust_brace_block(cand_text, impl_match.end() - 1) or ""
+            for lm in re.finditer(r'\.long\s*\(\s*"([^"]+)"\s*\)', impl_body):
+                flags.add(f"--{lm.group(1)}")
+            for am in re.finditer(r'\.(?:visible_)?alias\s*\(\s*"([^"]+)"\s*\)', impl_body):
+                alias = am.group(1)
+                flags.add(alias if alias.startswith("-") else f"--{alias}")
+            for sm in re.finditer(r"\.short\s*\(\s*'([^'])'\s*\)", impl_body):
+                flags.add(f"-{sm.group(1)}")
+            for sam in re.finditer(r"\.(?:visible_)?short_alias\s*\(\s*'([^'])'\s*\)", impl_body):
+                flags.add(f"-{sam.group(1)}")
+            if len(flags) > 2:
+                break
+
+    if len(flags) <= 2:
         return set(), [
             f"{rust_file}: failed to parse clap flags from `{struct_name}` for fixture '{fixture_name}'"
         ]
@@ -2828,6 +2899,287 @@ _VALID_PARKED_REF_RE = re.compile(
 )
 _ORD_REF_TOKEN_RE = re.compile(r"refs/ord/[^\s'\",)\]]+")
 _LONG_FLAG_RE = re.compile(r"(?<![A-Za-z0-9_-])--[a-z][a-z0-9-]*\b")
+_SITE_JS_PROOF_CODE_RE = re.compile(r"""\bcode:\s*(?:"([^"]+)"|'([^']+)')""")
+
+
+def _extract_json_object_fields(
+    rust_block: str,
+    receiver: str = "obj",
+    *,
+    include_helper_calls: bool = False,
+) -> set[str]:
+    """Extract top-level JSON field names written on a specific JsonObject receiver."""
+    fields = set(
+        re.findall(
+            rf"\b{re.escape(receiver)}\.field_[a-z0-9_]+\(\s*\"([^\"]+)\"",
+            rust_block,
+        )
+    )
+    if include_helper_calls:
+        fields.update(
+            re.findall(
+                rf"\bwrite_[a-z0-9_]+_field\(\s*{re.escape(receiver)}\s*,\s*\"([^\"]+)\"",
+                rust_block,
+            )
+        )
+    return fields
+
+
+def _extract_rust_emitter_fields(
+    repo_root: Path,
+    fixture_name: str,
+    sources: tuple[tuple[str, str, str, bool, bool], ...],
+) -> tuple[set[str], list[str]]:
+    """Parse allowed top-level JSON `data` fields from Rust emitter functions.
+
+    Each source tuple is `(rel_path, start_pattern, receiver, include_helpers, match_all)`.
+    """
+    fields: set[str] = set()
+    errors: list[str] = []
+    for rel_path, start_pattern, receiver, include_helpers, match_all in sources:
+        rust_path = repo_root / rel_path
+        if not rust_path.is_file():
+            errors.append(f"{rust_path}: missing Rust CLI JSON emitter source for fixture '{fixture_name}'")
+            continue
+        text = rust_path.read_text(encoding="utf-8")
+        matches = list(re.finditer(start_pattern, text))
+        if not matches:
+            errors.append(
+                f"{rust_path}: could not locate JSON emitter block for fixture '{fixture_name}'"
+            )
+            continue
+        selected = matches if match_all else matches[:1]
+        extracted_here: set[str] = set()
+        for match in selected:
+            body = _extract_rust_brace_block(text, match.end() - 1)
+            if body is None:
+                errors.append(
+                    f"{rust_path}: unterminated JSON emitter block for fixture '{fixture_name}'"
+                )
+                continue
+            extracted_here.update(
+                _extract_json_object_fields(
+                    body,
+                    receiver=receiver,
+                    include_helper_calls=include_helpers,
+                )
+            )
+        if not extracted_here:
+            errors.append(
+                f"{rust_path}: extracted zero JSON fields for fixture '{fixture_name}'"
+            )
+        fields.update(extracted_here)
+    return fields, errors
+
+
+_FIXTURE_RUST_FIELD_SPECS: dict[str, tuple[tuple[str, str, str, bool, bool], ...]] = {
+    "init": (
+        (
+            "crates/pqvcs-cli-mutate/src/commands/init.rs",
+            r'json::success_stream\(\s*"init"[^{]*\{',
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "init-no-git": (
+        (
+            "crates/pqvcs-cli-mutate/src/commands/init.rs",
+            r'json::success_stream\(\s*"init"[^{]*\{',
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "status": (
+        (
+            "crates/pqvcs-cli-inspect/src/commands/status/status_json.rs",
+            r"fn\s+write_status_data\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "save": (
+        (
+            "crates/pqvcs-cli-proof/src/commands/save/format.rs",
+            r"fn\s+format_save_json\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "restore": (
+        (
+            "crates/pqvcs-cli-mutate/src/commands/restore.rs",
+            r'json::success_stream\(\s*"restore"[^{]*\{',
+            "obj",
+            False,
+            True,
+        ),
+        (
+            "crates/pqvcs-cli-engine/src/commands/dry_run.rs",
+            r"fn\s+write_wc_diff_fields\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "log": (
+        (
+            "crates/pqvcs-cli-inspect/src/commands/log/json_output.rs",
+            r"fn\s+render_revisions_json\b[^{]*\{",
+            "data",
+            False,
+            False,
+        ),
+    ),
+    "who": (
+        (
+            "crates/pqvcs-cli-inspect/src/commands/who.rs",
+            r"fn\s+path_report_json\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "verify": (
+        (
+            "crates/pqvcs-cli-inspect/src/commands/verify_output.rs",
+            r"fn\s+write_summary_fields\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "agent-list": (
+        (
+            "crates/pqvcs-cli-agent/src/commands/agent.rs",
+            r'json::print_success_stream\(\s*ctx\s*,\s*"agent list"[^{]*\{',
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "agent-show": (
+        (
+            "crates/pqvcs-cli-agent/src/commands/agent.rs",
+            r'json::print_success_stream\(\s*ctx\s*,\s*"agent show"[^{]*\{',
+            "obj",
+            False,
+            False,
+        ),
+        (
+            "crates/pqvcs-cli-agent/src/commands/agent.rs",
+            r"fn\s+write_run_summary_fields\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+        (
+            "crates/pqvcs-cli-agent/src/commands/agent/metadata.rs",
+            r"fn\s+write_metadata_json\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+        (
+            "crates/pqvcs-cli-engine/src/commands/agent_scope.rs",
+            r"fn\s+write_scope_json\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+        (
+            "crates/pqvcs-cli-agent/src/commands/agent/checkpoint.rs",
+            r"fn\s+write_checkpoints_json\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "undo": (
+        (
+            "crates/pqvcs-cli-engine/src/commands/undo_engine.rs",
+            r"fn\s+render_plan_json\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "resolve": (
+        (
+            "crates/pqvcs-cli-mutate/src/commands/resolve/json_output.rs",
+            r"fn\s+format_list_json\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "proof-warrant": (
+        (
+            "crates/pqvcs-cli-proof/src/commands/proof_output/mod.rs",
+            r"fn\s+format_warrant_created\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "proof-create": (
+        (
+            "crates/pqvcs-cli-proof/src/commands/proof_output/mod.rs",
+            r"fn\s+format_create_accepted\b[\s\S]*?let\s+write_fields\s*=\s*\|obj[^|]*\|\s*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "proof-verify": (
+        (
+            "crates/pqvcs-cli-proof/src/commands/proof_output/mod.rs",
+            r"fn\s+format_verify_accepted_styled\b[\s\S]*?let\s+write_fields\s*=\s*\|obj[^|]*\|\s*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "proof-show": (
+        (
+            "crates/pqvcs-cli-proof/src/commands/proof_show.rs",
+            r"fn\s+write_projection_json\b[^{]*\{",
+            "w",
+            True,
+            False,
+        ),
+    ),
+    "git-colocate": (
+        (
+            "crates/pqvcs-cli-mutate/src/commands/git/json_output.rs",
+            r"fn\s+format_colocate_json\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "git-sync": (
+        (
+            "crates/pqvcs-cli-mutate/src/commands/git/json_output.rs",
+            r"fn\s+format_sync_json\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
+    "git-mapping": (
+        (
+            "crates/pqvcs-cli-mutate/src/commands/git/json_output.rs",
+            r"fn\s+print_mapping_json\b[^{]*\{",
+            "obj",
+            False,
+            False,
+        ),
+    ),
+}
 
 
 def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[str]:
@@ -2943,6 +3295,31 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
             if not valid_config_keys:
                 errors.append(f"{as_str_source}: extracted zero config keys from `ConfigKey::as_str`")
 
+    refusal_rs = repo_root / "crates/pqvcs-wire-proofs/src/change_proof/refusal.rs"
+    valid_refusal_codes: set[str] = set()
+    if not refusal_rs.is_file():
+        errors.append(f"{refusal_rs}: missing Rust proof refusal source for site/site.js")
+    else:
+        refusal_text = refusal_rs.read_text(encoding="utf-8")
+        refusal_match = re.search(
+            r"pub\s+const\s+fn\s+as_str\s*\(\s*self\s*\)\s*->\s*&'static\s+str\s*\{",
+            refusal_text,
+        )
+        if not refusal_match:
+            errors.append(f"{refusal_rs}: could not parse `RefusalCode::as_str` for site/site.js")
+        else:
+            refusal_body = _extract_rust_brace_block(refusal_text, refusal_match.end() - 1) or ""
+            valid_refusal_codes = set(re.findall(r'Self::\w+\s*=>\s*"([^"]+)"', refusal_body))
+            if not valid_refusal_codes:
+                errors.append(f"{refusal_rs}: extracted zero refusal codes from `RefusalCode::as_str`")
+
+    expected_fixture_fields: dict[str, set[str]] = {}
+    for fx_name, fx_sources in _FIXTURE_RUST_FIELD_SPECS.items():
+        fx_fields, fx_errs = _extract_rust_emitter_fields(repo_root, fx_name, fx_sources)
+        errors.extend(fx_errs)
+        if fx_fields:
+            expected_fixture_fields[fx_name] = fx_fields
+
     version_rs = repo_root / "crates/pqvcs-cli-inspect/src/commands/version.rs"
     expected_version_fields: set[str] = set()
     if not version_rs.is_file():
@@ -3019,6 +3396,11 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
                         f"expected {expected_schema!r}"
                     )
 
+    help_cmds: set[str] = set()
+    for cmd_name, btn in try_parser.buttons.items():
+        if re.search(r"(?:^|\s)--help(?=$|\s)", btn.get("example", "")):
+            help_cmds.add(cmd_name)
+
     # 5. Validate every fixture in cliFixtures.
     for cmd, fx in fixtures.items():
         if not isinstance(fx, dict):
@@ -3026,11 +3408,16 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
             continue
 
         fx_json = fx.get("json")
-        if cmd in non_json_cmds:
+        if cmd in non_json_cmds or cmd in help_cmds:
             if fx_json is not None:
-                errors.append(
-                    f"site/site.js: fixture '{cmd}' must omit JSON envelope because supports_json is false"
-                )
+                if cmd in non_json_cmds:
+                    errors.append(
+                        f"site/site.js: fixture '{cmd}' must omit JSON envelope because supports_json is false"
+                    )
+                else:
+                    errors.append(
+                        f"site/site.js: fixture '{cmd}' must omit JSON envelope because data-example uses --help"
+                    )
             notice = fx.get("jsonNotice")
             if not isinstance(notice, str) or not notice.strip():
                 errors.append(
@@ -3110,24 +3497,25 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
                         f"(not in {struct_name})"
                     )
 
-    # 7. Validate restore default_source against RestoreArgs.
+    # 7. Validate restore `from` against RestoreArgs.
     restore_fx = fixtures.get("restore")
     if restore_default and isinstance(restore_fx, dict) and isinstance(restore_fx.get("json"), dict):
         restore_data = restore_fx["json"].get("data")
         if isinstance(restore_data, dict):
-            actual_default = restore_data.get("default_source")
-            if actual_default != restore_default:
+            actual_from = restore_data.get("from")
+            if actual_from != restore_default:
                 errors.append(
-                    f"site/site.js: fixture 'restore' default_source={actual_default!r}, "
+                    f"site/site.js: fixture 'restore' from={actual_from!r}, "
                     f"expected {restore_default!r}"
                 )
 
     # 8. Validate config fixture keys against ConfigKey::as_str.
     config_fx = fixtures.get("config")
+    config_meta_keys = {"entries", "scope"}
     if valid_config_keys and isinstance(config_fx, dict):
         if isinstance(config_fx.get("json"), dict) and isinstance(config_fx["json"].get("data"), dict):
             for key in config_fx["json"]["data"]:
-                if key not in valid_config_keys:
+                if key not in valid_config_keys and key not in config_meta_keys:
                     errors.append(
                         f"site/site.js: fixture 'config' JSON uses unknown config key {key!r}"
                     )
@@ -3154,6 +3542,33 @@ def audit_cli_sandbox_parity(site_dir: Path, repo_root: Path = REPO_ROOT) -> lis
             if extra:
                 errors.append(
                     f"site/site.js: fixture 'version' has fabricated fields not in version.rs: {', '.join(extra)}"
+                )
+
+    # 10. Validate fixture `data` keys against Rust CLI `--json` emitters.
+    for cmd, allowed_fields in expected_fixture_fields.items():
+        fx = fixtures.get(cmd)
+        if not isinstance(fx, dict):
+            continue
+        fx_json = fx.get("json")
+        if not isinstance(fx_json, dict) or not isinstance(fx_json.get("data"), dict):
+            continue
+        for key in fx_json["data"]:
+            if key not in allowed_fields:
+                errors.append(
+                    f"site/cli-fixtures.json: fixture '{cmd}' data key {key!r} "
+                    "not emitted by Rust CLI --json handler"
+                )
+
+    # 11. Validate proof refusal codes in site/site.js against RefusalCode::as_str.
+    if valid_refusal_codes:
+        allowed_codes = valid_refusal_codes | {"OK"}
+        site_js_text = site_js_path.read_text(encoding="utf-8")
+        for match in _SITE_JS_PROOF_CODE_RE.finditer(site_js_text):
+            code = match.group(1) or match.group(2)
+            if code not in allowed_codes:
+                errors.append(
+                    f"site/site.js: unknown proof refusal code {code!r} "
+                    "(not in RefusalCode::as_str or 'OK')"
                 )
 
     return errors
@@ -3468,6 +3883,7 @@ def run_audit(
         "docs_links": audit_docs_links(site_dir, summary_md),
         "mobile_css": audit_mobile_css(site_dir),
         "tablist_aria": audit_tablist_aria(site_dir),
+        "cli_contract": audit_cli_contract(site_dir, repo_root),
     }
     if not skip_build:
         checks["copy_and_snippets"] = audit_copy_and_snippets(site_dir)

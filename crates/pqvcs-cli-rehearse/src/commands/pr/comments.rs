@@ -3,8 +3,6 @@
 
 use std::fmt::Write as _;
 
-use clap::Args;
-
 use super::render::{
     sanitize_multiline_comment, style_review_decision, style_review_state_badge,
     style_thread_status_badge,
@@ -18,16 +16,13 @@ use crate::json::{self, JsonObject, JsonSink};
 use crate::term::Style;
 
 /// Arguments of `ord pr comments`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct PrCommentsArgs {
     /// Pull request or merge request number (inferred from current branch when omitted).
-    #[arg(value_name = "NUMBER")]
     pub number: Option<u64>,
     /// Show only unresolved inline review threads.
-    #[arg(long)]
     pub unresolved: bool,
     /// Shared forge overrides.
-    #[command(flatten)]
     pub overrides: ForgeOverrideArgs,
 }
 
@@ -229,4 +224,41 @@ fn write_thread_json<S: JsonSink>(obj: &mut JsonObject<'_, S>, thread: &InlineTh
             });
         }
     });
+}
+
+impl clap::Args for PrCommentsArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        let mut cmd = cmd;
+        cmd = cmd.arg(pqvcs_cli_runtime::cli_args::u64_arg("number").value_name("NUMBER").help("Pull request or merge request number (inferred from current branch when omitted)"));
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("unresolved")
+                .long("unresolved")
+                .help("Show only unresolved inline review threads"),
+        );
+        cmd = <ForgeOverrideArgs as clap::Args>::augment_args(cmd);
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for PrCommentsArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {
+            number: pqvcs_cli_runtime::cli_args::take_opt(matches, "number")?,
+            unresolved: pqvcs_cli_runtime::cli_args::take_flag(matches, "unresolved"),
+            overrides: <ForgeOverrideArgs as clap::FromArgMatches>::from_arg_matches_mut(matches)?,
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }

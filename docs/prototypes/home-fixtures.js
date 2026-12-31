@@ -259,341 +259,6 @@
     },
   ];
 
-  const APP_REPO_AUTH_V2_REVISIONS = [
-    {
-      index: 0,
-      id: '#5101',
-      changeId: 'ord-change-5101',
-      label: 'Branch Fork',
-      actor: 'human:maya',
-      parents: [],
-      changedFilesLabel: '1 changed file',
-      tooltipStatus: 'verified',
-      proofDigest: 'sha384:51a0c3e4f8290b11',
-      reverted: false,
-      defaultFile: 'Cargo.toml',
-      files: {
-        'src/auth/oauth2.rs': {
-          status: 'CLEAN',
-          hunks: [],
-          cleanLines: [
-            { num: 1, text: '//! OAuth2 authorization code flow scaffold.' },
-            { num: 2, text: 'pub struct OAuthClient;' },
-          ],
-        },
-        'src/auth/pkce.rs': {
-          status: 'CLEAN',
-          hunks: [],
-          cleanLines: [
-            { num: 1, text: '//! PKCE S256 challenge helpers.' },
-            { num: 2, text: 'pub struct CodeVerifier([u8; 32]);' },
-          ],
-        },
-        'Cargo.toml': {
-          status: 'M',
-          hunks: [
-            {
-              id: 'hunk-5101-cargo-1',
-              header: '@@ -8,3 +8,5 @@ [dependencies]',
-              status: 'modified',
-              lines: [
-                { type: 'ctx', oldLine: 8, newLine: 8, text: '  [dependencies]' },
-                { type: 'add', oldLine: null, newLine: 9, text: '+ base64 = "0.22"' },
-                { type: 'add', oldLine: null, newLine: 10, text: '+ aws-lc-rs = "1.19"' },
-              ],
-            },
-          ],
-          cleanLines: [],
-        },
-      },
-    },
-    {
-      index: 1,
-      id: '#5102',
-      changeId: 'ord-change-5102',
-      runId: 'b41c',
-      label: 'PKCE Verifier',
-      actor: 'agent:auth-bot',
-      parents: ['#5101'],
-      changedFilesLabel: '2 changed files',
-      tooltipStatus: 'verified',
-      proofDigest: 'sha384:72b81f90d4c3e2a7',
-      reverted: false,
-      defaultFile: 'src/auth/pkce.rs',
-      files: {
-        'src/auth/oauth2.rs': {
-          status: 'M',
-          hunks: [
-            {
-              id: 'hunk-5102-oauth-1',
-              header: '@@ -12,4 +12,6 @@ impl OAuthClient {',
-              status: 'modified',
-              lines: [
-                { type: 'ctx', oldLine: 12, newLine: 12, text: '  pub fn authorize_url(&self, state: &str) -> Url {' },
-                { type: 'add', oldLine: null, newLine: 13, text: '+     let challenge = self.pkce.s256_challenge();' },
-                { type: 'add', oldLine: null, newLine: 14, text: '+     self.build_url(state, &challenge)' },
-                { type: 'ctx', oldLine: 13, newLine: 15, text: '  }' },
-              ],
-            },
-          ],
-          cleanLines: [],
-        },
-        'src/auth/pkce.rs': {
-          status: 'M',
-          hunks: [
-            {
-              id: 'hunk-5102-pkce-1',
-              header: '@@ -4,4 +4,7 @@ impl CodeVerifier {',
-              status: 'modified',
-              lines: [
-                { type: 'ctx', oldLine: 4, newLine: 4, text: '  pub fn s256_challenge(&self) -> String {' },
-                { type: 'del', oldLine: 5, newLine: null, text: '-     todo!("implement S256")' },
-                { type: 'add', oldLine: null, newLine: 5, text: '+     let digest = digest::digest(&digest::SHA256, &self.0);' },
-                { type: 'add', oldLine: null, newLine: 6, text: '+     URL_SAFE_NO_PAD.encode(digest.as_ref())' },
-                { type: 'ctx', oldLine: 6, newLine: 7, text: '  }' },
-              ],
-            },
-          ],
-          cleanLines: [],
-        },
-        'Cargo.toml': {
-          status: 'CLEAN',
-          hunks: [],
-          cleanLines: [
-            { num: 8, text: '  [dependencies]' },
-            { num: 9, text: '  base64 = "0.22"' },
-            { num: 10, text: '  aws-lc-rs = "1.19"' },
-          ],
-        },
-      },
-    },
-    {
-      index: 2,
-      id: '#5103',
-      changeId: 'ord-change-5103',
-      label: 'OAuth Callback',
-      actor: 'human:maya',
-      parents: ['#5102'],
-      changedFilesLabel: '2 changed files',
-      tooltipStatus: 'verified',
-      proofDigest: 'sha384:9e3d1a4c60f28b51',
-      reverted: false,
-      defaultFile: 'src/auth/oauth2.rs',
-      files: {
-        'src/auth/oauth2.rs': {
-          status: 'M',
-          hunks: [
-            {
-              id: 'hunk-5103-oauth-1',
-              header: '@@ -22,5 +22,8 @@ impl OAuthClient {',
-              status: 'modified',
-              lines: [
-                { type: 'ctx', oldLine: 22, newLine: 22, text: '  pub fn exchange_code(&self, code: &str) -> Result<TokenSet, AuthError> {' },
-                { type: 'del', oldLine: 23, newLine: null, text: '-     self.post_token(code, None)' },
-                { type: 'add', oldLine: null, newLine: 23, text: '+     let verifier = self.pkce.consume_verifier()?;' },
-                { type: 'add', oldLine: null, newLine: 24, text: '+     self.post_token(code, Some(&verifier))' },
-                { type: 'ctx', oldLine: 24, newLine: 25, text: '  }' },
-              ],
-            },
-          ],
-          cleanLines: [],
-        },
-        'src/auth/pkce.rs': {
-          status: 'M',
-          hunks: [
-            {
-              id: 'hunk-5103-pkce-1',
-              header: '@@ -12,3 +12,6 @@ impl CodeVerifier {',
-              status: 'modified',
-              lines: [
-                { type: 'ctx', oldLine: 12, newLine: 12, text: '  pub fn consume_verifier(&mut self) -> Result<String, AuthError> {' },
-                { type: 'add', oldLine: null, newLine: 13, text: '+     self.0.zeroize_after_read()' },
-                { type: 'ctx', oldLine: 13, newLine: 14, text: '  }' },
-              ],
-            },
-          ],
-          cleanLines: [],
-        },
-        'Cargo.toml': {
-          status: 'CLEAN',
-          hunks: [],
-          cleanLines: [
-            { num: 8, text: '  [dependencies]' },
-            { num: 9, text: '  base64 = "0.22"' },
-            { num: 10, text: '  aws-lc-rs = "1.19"' },
-          ],
-        },
-      },
-    },
-  ];
-
-  const CORE_SDK_MAIN_REVISIONS = [
-    {
-      index: 0,
-      id: '#2201',
-      changeId: 'ord-change-2201',
-      label: 'SDK Init',
-      actor: 'human:alex',
-      parents: [],
-      changedFilesLabel: '1 changed file',
-      tooltipStatus: 'verified',
-      proofDigest: 'sha384:10f8a2c5d7e49b30',
-      reverted: false,
-      defaultFile: 'crates/sdk/Cargo.toml',
-      files: {
-        'crates/sdk/src/signer.rs': {
-          status: 'CLEAN',
-          hunks: [],
-          cleanLines: [
-            { num: 1, text: '//! Offline ML-DSA-87 + ECDSA P-384 signing helpers.' },
-            { num: 2, text: 'pub struct LocalSigner;' },
-          ],
-        },
-        'crates/sdk/src/verify.rs': {
-          status: 'CLEAN',
-          hunks: [],
-          cleanLines: [
-            { num: 1, text: '//! Deterministic proof verifier.' },
-            { num: 2, text: 'pub struct ProofVerifier;' },
-          ],
-        },
-        'crates/sdk/Cargo.toml': {
-          status: 'M',
-          hunks: [
-            {
-              id: 'hunk-2201-cargo-1',
-              header: '@@ -1,3 +1,5 @@ [package]',
-              status: 'modified',
-              lines: [
-                { type: 'ctx', oldLine: 1, newLine: 1, text: '  [package]' },
-                { type: 'add', oldLine: null, newLine: 2, text: '+ name = "core-sdk"' },
-                { type: 'add', oldLine: null, newLine: 3, text: '+ version = "0.2.0"' },
-              ],
-            },
-          ],
-          cleanLines: [],
-        },
-      },
-    },
-    {
-      index: 1,
-      id: '#2202',
-      changeId: 'ord-change-2202',
-      label: 'SHA-384 Streamer',
-      actor: 'agent:sdk-bot',
-      parents: ['#2201'],
-      changedFilesLabel: '2 changed files',
-      tooltipStatus: 'verified',
-      proofDigest: 'sha384:3b7c9d12e4f68a01',
-      reverted: false,
-      defaultFile: 'crates/sdk/src/signer.rs',
-      files: {
-        'crates/sdk/src/signer.rs': {
-          status: 'M',
-          hunks: [
-            {
-              id: 'hunk-2202-signer-1',
-              header: '@@ -18,5 +18,7 @@ impl LocalSigner {',
-              status: 'modified',
-              lines: [
-                { type: 'ctx', oldLine: 18, newLine: 18, text: '  pub fn digest_tree(&self, reader: &mut dyn Read) -> io::Result<[u8; 48]> {' },
-                { type: 'del', oldLine: 19, newLine: null, text: '-     let mut buf = Vec::new();' },
-                { type: 'add', oldLine: null, newLine: 19, text: '+     let mut ctx = digest::Context::new(&digest::SHA384);' },
-                { type: 'add', oldLine: null, newLine: 20, text: '+     stream_into_context(reader, &mut ctx)?;' },
-                { type: 'ctx', oldLine: 20, newLine: 21, text: '      Ok(ctx.finish().as_ref().try_into().unwrap())' },
-              ],
-            },
-          ],
-          cleanLines: [],
-        },
-        'crates/sdk/src/verify.rs': {
-          status: 'M',
-          hunks: [
-            {
-              id: 'hunk-2202-verify-1',
-              header: '@@ -27,4 +27,5 @@ impl ProofVerifier {',
-              status: 'modified',
-              lines: [
-                { type: 'ctx', oldLine: 27, newLine: 27, text: '  pub fn check_digest(&self, expected: &[u8; 48], actual: &[u8; 48]) -> bool {' },
-                { type: 'add', oldLine: null, newLine: 28, text: '+     constant_time_eq(expected, actual)' },
-                { type: 'ctx', oldLine: 28, newLine: 29, text: '  }' },
-              ],
-            },
-          ],
-          cleanLines: [],
-        },
-        'crates/sdk/Cargo.toml': {
-          status: 'CLEAN',
-          hunks: [],
-          cleanLines: [
-            { num: 1, text: '  [package]' },
-            { num: 2, text: '  name = "core-sdk"' },
-            { num: 3, text: '  version = "0.2.0"' },
-          ],
-        },
-      },
-    },
-    {
-      index: 2,
-      id: '#2203',
-      changeId: 'ord-change-2203',
-      runId: '2203',
-      label: 'ML-DSA-87 Policy',
-      actor: 'human:alex',
-      parents: ['#2202'],
-      changedFilesLabel: '2 changed files',
-      tooltipStatus: 'verified',
-      proofDigest: 'sha384:6f4e2a89c1d37b22',
-      reverted: false,
-      defaultFile: 'crates/sdk/src/verify.rs',
-      files: {
-        'crates/sdk/src/signer.rs': {
-          status: 'M',
-          hunks: [
-            {
-              id: 'hunk-2203-signer-1',
-              header: '@@ -31,4 +31,5 @@ impl LocalSigner {',
-              status: 'modified',
-              lines: [
-                { type: 'ctx', oldLine: 31, newLine: 31, text: '  pub fn sign_receipt(&self, payload: &[u8]) -> Signature {' },
-                { type: 'add', oldLine: null, newLine: 32, text: '+     self.keypair.sign_strict(payload)' },
-                { type: 'ctx', oldLine: 32, newLine: 33, text: '  }' },
-              ],
-            },
-          ],
-          cleanLines: [],
-        },
-        'crates/sdk/src/verify.rs': {
-          status: 'M',
-          hunks: [
-            {
-              id: 'hunk-2203-verify-1',
-              header: '@@ -40,5 +40,7 @@ impl ProofVerifier {',
-              status: 'modified',
-              lines: [
-                { type: 'ctx', oldLine: 40, newLine: 40, text: '  pub fn verify_bundle(&self, bundle: &ProofBundle) -> Result<(), VerifyError> {' },
-                { type: 'del', oldLine: 41, newLine: null, text: '-     self.verify_key.verify(bundle.payload(), bundle.sig())' },
-                { type: 'add', oldLine: null, newLine: 41, text: '+     bundle.check_domain_tag("ord-proof-v0")?;' },
-                { type: 'add', oldLine: null, newLine: 42, text: '+     self.verify_key.verify_strict(bundle.payload(), bundle.sig())' },
-                { type: 'ctx', oldLine: 42, newLine: 43, text: '  }' },
-              ],
-            },
-          ],
-          cleanLines: [],
-        },
-        'crates/sdk/Cargo.toml': {
-          status: 'CLEAN',
-          hunks: [],
-          cleanLines: [
-            { num: 1, text: '  [package]' },
-            { num: 2, text: '  name = "core-sdk"' },
-            { num: 3, text: '  version = "0.2.0"' },
-          ],
-        },
-      },
-    },
-  ];
-
   const REPO_WORKSPACES = {
     'my-team/app-repo@main': {
       fileOrder: ['src/auth/token.rs', 'src/auth/session.rs', 'Cargo.toml'],
@@ -643,81 +308,123 @@
         culpritId: null,
       },
     },
-    'my-team/app-repo@feat/auth-v2': {
-      fileOrder: ['src/auth/oauth2.rs', 'src/auth/pkce.rs', 'Cargo.toml'],
-      defaultRevisionIndex: 2,
-      nextSnapshotNumber: 5104,
-      revisions: APP_REPO_AUTH_V2_REVISIONS,
-      workspaces: [
-        { name: 'default', root: '/workspace/app-repo-auth-v2', rev: '#5103', stale: false, isDefault: true },
-        { name: 'pkce-lab', root: '/workspace/app-repo-pkce-lab', rev: '#5102', stale: false, isDefault: false },
-      ],
-      activeWorkspaceName: 'default',
-      sparse: {
-        enabled: false,
-        cone: false,
-        patterns: [],
-      },
-      patchShelf: [
-        {
-          id: 'stash-auth-0',
-          kind: 'stash',
-          ref: 'stash@{0}',
-          name: 'pkce-zeroize-wip',
-          message: 'WIP zeroize verifier buffer',
-          files: ['src/auth/pkce.rs'],
-          diff:
-            'diff --ord a/src/auth/pkce.rs b/src/auth/pkce.rs\n@@ -12,2 +12,3 @@ impl CodeVerifier {\n+ self.0.zeroize_after_read()',
-        },
-      ],
-      bisect: {
-        active: false,
-        good: [],
-        bad: [],
-        skipped: [],
-        midpointId: null,
-        stepsLeft: 0,
-        culpritId: null,
-      },
-    },
-    'my-team/core-sdk@main': {
-      fileOrder: ['crates/sdk/src/signer.rs', 'crates/sdk/src/verify.rs', 'crates/sdk/Cargo.toml'],
-      defaultRevisionIndex: 2,
-      nextSnapshotNumber: 2204,
-      revisions: CORE_SDK_MAIN_REVISIONS,
-      workspaces: [
-        { name: 'default', root: '/workspace/core-sdk', rev: '#2203', stale: false, isDefault: true },
-        { name: 'verify-bench', root: '/workspace/core-sdk-bench', rev: '#2202', stale: true, isDefault: false },
-      ],
-      activeWorkspaceName: 'default',
-      sparse: {
-        enabled: false,
-        cone: false,
-        patterns: [],
-      },
-      patchShelf: [
-        {
-          id: 'shelf-domain-tag',
-          kind: 'shelve',
-          ref: 'shelf/domain-tag-check',
-          name: 'domain-tag-check',
-          message: 'Domain tag strict verifier',
-          files: ['crates/sdk/src/verify.rs'],
-          diff:
-            'diff --ord a/crates/sdk/src/verify.rs b/crates/sdk/src/verify.rs\n@@ -40,2 +40,3 @@ impl ProofVerifier {\n+ bundle.check_domain_tag("ord-proof-v0")?;',
-        },
-      ],
-      bisect: {
-        active: false,
-        good: [],
-        bad: [],
-        skipped: [],
-        midpointId: null,
-        stepsLeft: 0,
-        culpritId: null,
-      },
-    },
   };
+
+  const HOME_REPO_CHUNKS = {
+    'my-team/app-repo@feat/auth-v2': 'repo-fixtures-auth-v2',
+    'my-team/core-sdk@main': 'repo-fixtures-core-sdk',
+  };
+  let pendingRepoSwitchToken = 0;
+
+  function ensureRepoWorkspace(repoId, onReady) {
+    const repoChunk = HOME_REPO_CHUNKS[repoId];
+    if (
+      !repoChunk ||
+      REPO_WORKSPACES[repoId] ||
+      !global.OrdWorkbenchLoader ||
+      typeof global.OrdWorkbenchLoader.loadChunk !== 'function'
+    ) {
+      pendingRepoSwitchToken += 1;
+      return false;
+    }
+    const token = ++pendingRepoSwitchToken;
+    const finish = function () {
+      if (token !== pendingRepoSwitchToken) return;
+      if (REPO_WORKSPACES[repoId] && typeof onReady === 'function') onReady();
+    };
+    if (global.OrdWorkbenchCoreHelpers && typeof global.OrdWorkbenchCoreHelpers.loadChunkWithRecovery === 'function') {
+      global.OrdWorkbenchCoreHelpers.loadChunkWithRecovery(repoChunk, {
+        label: 'repository fixtures for ' + repoId,
+        isStale: function () { return token !== pendingRepoSwitchToken; },
+        onLoaded: finish,
+        onRetry: function () { ensureRepoWorkspace(repoId, onReady); },
+      });
+    } else {
+      global.OrdWorkbenchLoader.loadChunk(repoChunk).then(finish).catch(function () {});
+    }
+    return true;
+  }
+
+  function removeLazyBranchesHistoryPlaceholders() {
+    const phSec = document.getElementById('wc-branches-tags-section');
+    if (phSec && phSec.getAttribute('data-lazy-shell') === 'true') phSec.remove();
+    const phHist = document.getElementById('wc-history-actions-toggle');
+    if (phHist && phHist.parentNode && phHist.parentNode.getAttribute('data-lazy-shell') === 'true') {
+      phHist.parentNode.remove();
+    }
+  }
+
+  function mountLazyBranchesHistoryShell(host) {
+    if (global.OrdBranchesHistory && typeof global.OrdBranchesHistory.mountWorkingCopyControls === 'function') {
+      removeLazyBranchesHistoryPlaceholders();
+      global.OrdBranchesHistory.mountWorkingCopyControls(host);
+      return;
+    }
+    if (!global.OrdWorkbenchLoader) return;
+    const loadBranchesChunk = function (onReady) {
+      const upgrade = function () {
+        removeLazyBranchesHistoryPlaceholders();
+        if (global.OrdBranchesHistory && typeof global.OrdBranchesHistory.mountWorkingCopyControls === 'function') {
+          global.OrdBranchesHistory.mountWorkingCopyControls(host);
+        }
+        if (typeof onReady === 'function') onReady();
+      };
+      if (global.OrdBranchesHistory) { upgrade(); return; }
+      if (global.OrdWorkbenchCoreHelpers && typeof global.OrdWorkbenchCoreHelpers.loadChunkWithRecovery === 'function') {
+        global.OrdWorkbenchCoreHelpers.loadChunkWithRecovery('workbench-controls-cmds', {
+          label: 'branches and history controls',
+          onLoaded: upgrade,
+          onRetry: function () { loadBranchesChunk(onReady); },
+        });
+      } else {
+        global.OrdWorkbenchLoader.loadChunk('workbench-controls-cmds').then(upgrade);
+      }
+    };
+
+    const shelfSection = document.getElementById('patch-shelf-section');
+    if (shelfSection && !document.getElementById('wc-branches-tags-section')) {
+      const sec = document.createElement('div');
+      sec.className = 'wc-branches-section';
+      sec.id = 'wc-branches-tags-section';
+      sec.setAttribute('data-lazy-shell', 'true');
+      sec.innerHTML =
+        '<div class="wc-branches-header">' +
+          '<button type="button" class="wc-branches-toggle" id="wc-branches-toggle" aria-expanded="false" aria-controls="wc-branches-body"><span id="wc-branches-title">BRANCHES &amp; TAGS (2 / 1)</span></button>' +
+          '<button type="button" class="wb-link-btn" id="wc-verify-btn" title="ord verify">Verify</button>' +
+        '</div>' +
+        '<div class="wc-branches-body" id="wc-branches-body" hidden></div>';
+      shelfSection.parentNode.insertBefore(sec, shelfSection.nextSibling);
+      const bToggle = document.getElementById('wc-branches-toggle');
+      if (bToggle) bToggle.addEventListener('click', function () {
+        loadBranchesChunk(function () {
+          const realToggle = document.getElementById('wc-branches-toggle');
+          if (realToggle) realToggle.click();
+        });
+      });
+      const vBtn = document.getElementById('wc-verify-btn');
+      if (vBtn) vBtn.addEventListener('click', function () {
+        loadBranchesChunk(function () { host.executeCommand('ord verify --json'); });
+      });
+    }
+
+    const graphActions = document.querySelector('#view-working-copy .graph-header-actions');
+    if (graphActions && !document.getElementById('wc-history-actions-toggle')) {
+      const wrap = document.createElement('div');
+      wrap.className = 'wc-history-popover-wrap';
+      wrap.setAttribute('data-lazy-shell', 'true');
+      wrap.innerHTML =
+        '<button type="button" class="btn-graph-cmd" id="wc-history-actions-toggle" aria-expanded="false" aria-controls="wc-history-actions-panel">History &#9662;</button>' +
+        '<div class="wc-history-popover" id="wc-history-actions-panel" role="region" aria-label="Revision history actions" hidden></div>';
+      graphActions.appendChild(wrap);
+      const hToggle = document.getElementById('wc-history-actions-toggle');
+      if (hToggle) hToggle.addEventListener('click', function () {
+        loadBranchesChunk(function () {
+          const realToggle = document.getElementById('wc-history-actions-toggle');
+          if (realToggle) realToggle.click();
+        });
+      });
+    }
+  }
 
   global.HOME_WORKBENCH_FIXTURES = {
     repositories: REPOSITORIES,
@@ -726,5 +433,7 @@
     defaultRepoId: 'my-team/app-repo@main',
     defaultRevisionIndex: 2,
     fileOrder: ['src/auth/token.rs', 'src/auth/session.rs', 'Cargo.toml'],
+    ensureRepoWorkspace: ensureRepoWorkspace,
+    mountLazyBranchesHistoryShell: mountLazyBranchesHistoryShell,
   };
 })(window);

@@ -50,7 +50,7 @@ PUBLIC_DOC_DIRS = tuple(
     )
 )
 RUST_CLI_DOC_DIRS = (
-    Path("crates/pqvcs-sign/src"),
+    Path("crates/pqvcs-sign/src"), Path("crates/pqvcs-sign-cli-schema/src"),
     Path("crates/pqvcs-cli/src"),
     *sorted(p.relative_to(REPO) for p in (REPO / "crates").glob("pqvcs-cli-*/src") if p.is_dir()),
 )

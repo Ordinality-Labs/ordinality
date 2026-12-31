@@ -227,6 +227,8 @@ fn bulk_agent_save_preserves_warrant_loose_while_packing_bulk_objects() {
     let ord_bin = pqvcs_cli_test_support::binary();
     let out = ord.run([
         "agent",
+        "--sandbox",
+        "off",
         "--name",
         "bot",
         "--",
