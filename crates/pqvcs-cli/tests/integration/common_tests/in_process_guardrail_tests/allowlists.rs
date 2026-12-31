@@ -294,10 +294,6 @@ pub(super) const GIT_REPO_TEMPLATE_ALLOWLIST: &[(&str, &str)] = &[
         "prop_git_clean.rs",
         "per-shard ephemeral `RepoTemplate::new` for Git clean filter property tests",
     ),
-    (
-        "prop_git_ignore.rs",
-        "per-shard ephemeral `RepoTemplate::new` for Git ignore property tests",
-    ),
 ];
 
 /// Explicit allowlist of `cli_verify_prop_integration` module files permitted
