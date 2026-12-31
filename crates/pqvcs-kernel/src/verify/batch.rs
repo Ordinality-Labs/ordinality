@@ -348,7 +348,7 @@ impl Verifier {
         }
         let total_ops: usize = batches
             .iter()
-            .fold(0usize, |acc, &(ops, _)| acc.saturating_add(ops.len()));
+            .fold(0usize, |acc, (ops, _, _)| acc.saturating_add(ops.len()));
         let batch_size = if total_ops <= MIN_VERIFY_BATCH_SIZE {
             MIN_VERIFY_BATCH_SIZE
         } else {
