@@ -2,8 +2,22 @@
 
 from __future__ import annotations
 
+import json
 import unittest
 from typing import Any
+
+
+def _parse_pr_output_envelope(tc: unittest.TestCase, raw: str, expected_cmd: str) -> dict[str, Any]:
+    """Strip leading '$ ...' line if present and assert canonical ordinality.cli.v1 envelope."""
+    text = raw.strip()
+    if text.startswith("$ "):
+        text = text.split("\n", 1)[1].strip()
+    obj = json.loads(text)
+    tc.assertEqual(obj.get("schema"), "ordinality.cli.v1", obj)
+    tc.assertEqual(obj.get("command"), expected_cmd, obj)
+    tc.assertIs(obj.get("ok"), True, obj)
+    tc.assertIsInstance(obj.get("data"), dict, obj)
+    return obj["data"]
 
 
 def assert_gitlab_parity_and_comments_focus(tc: unittest.TestCase, page: Any) -> None:
@@ -29,6 +43,9 @@ def assert_gitlab_parity_and_comments_focus(tc: unittest.TestCase, page: Any) ->
     tc.assertEqual(page.locator("#pr-forge-gitlab-btn").get_attribute("aria-pressed"), "true")
     tc.assertIn("MR !412", page.locator("#pr-detail-title").text_content() or "")
     tc.assertIn("ord pr list --forge gitlab", page.locator("#pr-cli-output-cmd").text_content() or "")
+    list_data = _parse_pr_output_envelope(tc, page.locator("#pr-cli-output-pre").text_content() or "", "pr list")
+    tc.assertEqual(list_data.get("forge"), "gitlab")
+    tc.assertEqual(list_data.get("state"), "open")
     tc.assertEqual((page.locator("#pr-list-heading").text_content() or "").strip(), "Merge Requests")
     tc.assertEqual((page.locator("#pr-actions-heading").text_content() or "").strip(), "MR Actions & Stack")
     tc.assertEqual((page.locator("#pr-create-stack-heading").text_content() or "").strip(), "CREATE STACKED MR")
@@ -163,6 +180,13 @@ def assert_thread_reply_and_resolve_cli_flows(tc: unittest.TestCase, page: Any) 
         'ord pr reply 1786 --thread c-1786-1 --body "Bounded leeway to 25s and re-verified receipt." --dry-run',
         page.locator("#pr-cli-output-cmd").text_content() or "",
     )
+    ui_reply_data = _parse_pr_output_envelope(tc, page.locator("#pr-cli-output-pre").text_content() or "", "pr reply")
+    tc.assertEqual(ui_reply_data.get("thread_id"), "c-1786-1")
+    tc.assertIs(ui_reply_data.get("dry_run"), True)
+    tc.assertIsInstance(ui_reply_data.get("command"), list)
+    tc.assertGreater(len(ui_reply_data["command"]), 0)
+    for forbidden in ("body", "status", "replies_count"):
+        tc.assertNotIn(forbidden, ui_reply_data)
     tc.assertIn(
         "Bounded leeway to 25s and re-verified receipt.",
         page.locator('[data-thread-replies="c-1786-1"]').text_content() or "",
@@ -172,6 +196,13 @@ def assert_thread_reply_and_resolve_cli_flows(tc: unittest.TestCase, page: Any) 
         "ord pr resolve-thread 1786 --thread c-1786-1 --dry-run",
         page.locator("#pr-cli-output-cmd").text_content() or "",
     )
+    ui_resolve_data = _parse_pr_output_envelope(
+        tc, page.locator("#pr-cli-output-pre").text_content() or "", "pr resolve-thread"
+    )
+    tc.assertIs(ui_resolve_data.get("resolved"), True)
+    tc.assertIs(ui_resolve_data.get("dry_run"), True)
+    tc.assertIsInstance(ui_resolve_data.get("command"), list)
+    tc.assertNotIn("status", ui_resolve_data)
     tc.assertEqual(
         (page.locator('[data-toggle-comment-resolve="c-1786-1"]').text_content() or "").strip(),
         "Reopen",
@@ -190,13 +221,29 @@ def assert_thread_reply_and_resolve_cli_flows(tc: unittest.TestCase, page: Any) 
     )
     page.locator("#cli-run-btn").click()
     cli_reply_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
-    tc.assertIn('"thread_id": "c-1786-1"', cli_reply_out)
-    tc.assertIn('"status": "ok"', cli_reply_out)
+    cli_reply_data = _parse_pr_output_envelope(tc, cli_reply_out, "pr reply")
+    tc.assertEqual(cli_reply_data.get("thread_id"), "c-1786-1")
+    tc.assertIs(cli_reply_data.get("dry_run"), True)
+    tc.assertIsInstance(cli_reply_data.get("command"), list)
+    tc.assertGreater(len(cli_reply_data["command"]), 0)
+    for forbidden in ("body", "status", "replies_count"):
+        tc.assertNotIn(forbidden, cli_reply_data)
     tc.assertIn("CLI reply check", page.locator('[data-thread-replies="c-1786-1"]').text_content() or "")
+    page.locator("#cli-command-input").fill('ord pr reply 1786 --thread c-1786-1 --body "Live reply check"')
+    page.locator("#cli-run-btn").click()
+    cli_live_reply = _parse_pr_output_envelope(
+        tc, page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or "", "pr reply"
+    )
+    tc.assertIs(cli_live_reply.get("dry_run"), False)
+    tc.assertNotIn("command", cli_live_reply)
     page.locator("#cli-command-input").fill("ord pr resolve-thread 1786 --thread c-1786-1 --dry-run")
     page.locator("#cli-run-btn").click()
     cli_resolve_out = page.locator("#cli-log-entries .cli-entry .cli-entry-out").first.text_content() or ""
-    tc.assertIn('"resolved": true', cli_resolve_out)
+    cli_resolve_data = _parse_pr_output_envelope(tc, cli_resolve_out, "pr resolve-thread")
+    tc.assertIs(cli_resolve_data.get("resolved"), True)
+    tc.assertIs(cli_resolve_data.get("dry_run"), True)
+    tc.assertIsInstance(cli_resolve_data.get("command"), list)
+    tc.assertNotIn("status", cli_resolve_data)
     tc.assertEqual(
         (page.locator('[data-toggle-comment-resolve="c-1786-1"]').text_content() or "").strip(),
         "Reopen",
