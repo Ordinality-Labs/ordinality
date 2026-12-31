@@ -14,7 +14,7 @@ use pqvcs_cli_test_support::git_in_process::{
     init_default_in_process, init_in_process, save_message_in_process,
 };
 use pqvcs_cli_test_support::m9_support::{digest_diff, tree_digest};
-use pqvcs_cli_test_support::{shared_keys, stdout, OrdHarness, TestDir};
+use pqvcs_cli_test_support::{stdout, OrdHarness, TestDir};
 
 const OID_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
@@ -26,7 +26,7 @@ static STANDALONE: OnceLock<RepoTemplate> = OnceLock::new();
 fn colocated(name: &str) -> OrdHarness {
     COLOCATED
         .get_or_init(|| {
-            RepoTemplate::sharing_keys("m9-inv-colocated-template", shared_keys(), |ord| {
+            RepoTemplate::cached("cli-rehearse-colocated", |ord| {
                 init_git(ord, "false");
                 init_default_in_process(ord);
                 fs::write(ord.work().join("app.txt"), b"one\n").unwrap();
@@ -142,7 +142,7 @@ fn m9_rehearse_inventory_reports_missing_objects_with_the_fetch_command() {
 
 #[test]
 fn m9_rehearse_inventory_reports_a_shallow_base_and_never_calls_it_available() {
-    let ord = OrdHarness::new("m9-inv-shallow");
+    let ord = OrdHarness::shared("m9-inv-shallow");
     let source = TestDir::new("m9-inv-shallow-src");
     let src = source.path().to_str().unwrap().to_owned();
     git_ok(&ord, &["init", "--quiet", "--template=", &src]);
@@ -388,7 +388,7 @@ fn m9_rehearse_inventory_uses_the_network_only_with_github_and_marks_failures_un
 fn standalone(name: &str) -> OrdHarness {
     STANDALONE
         .get_or_init(|| {
-            RepoTemplate::sharing_keys("m9-inv-standalone-template", shared_keys(), |ord| {
+            RepoTemplate::cached("cli-rehearse-standalone", |ord| {
                 init_in_process(
                     ord,
                     &pqvcs_cli::commands::init::InitArgs {

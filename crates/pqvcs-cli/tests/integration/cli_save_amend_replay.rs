@@ -17,7 +17,7 @@ use pqvcs_cli_test_support::{
 };
 
 fn init_repo(name: &str) -> OrdHarness {
-    let ord = OrdHarness::new(name);
+    let ord = OrdHarness::shared(name);
     init_repo_with_snapshot(&ord);
     ord
 }
@@ -349,6 +349,8 @@ fn partial_mid_stack_save_amend_with_path_and_patch_keeps_remaining_edits_in_wc(
         allow_empty: false,
         no_verify: false,
         amend: true,
+        fixup: None,
+        squash: None,
         no_rebase: false,
         verbose: false,
         patch: true,
