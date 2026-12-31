@@ -1,7 +1,13 @@
 import * as path from "node:path";
 import type * as vscode from "vscode";
 import { buildCommitGraphHtml } from "./commitGraphHtml";
-import { computeGraphLayout } from "./graphLayout";
+import { formatRelativeTime } from "./formatting";
+import {
+  CommitGraphFilter,
+  computeGraphLayout,
+  filterRevisionsForLayout,
+  isFilterActive,
+} from "./graphLayout";
 import { OrdClient, OrdClientError } from "./ordClient";
 import { LogTreeItem } from "./providers";
 import { LogRevision } from "./types";
@@ -19,6 +25,9 @@ export interface CommitGraphMessage {
   readonly path?: string;
   readonly change?: string;
   readonly oldPath?: string;
+  readonly searchText?: string;
+  readonly selectedRef?: string;
+  readonly conflictsOnly?: boolean;
 }
 
 export class CommitGraphViewProvider
@@ -33,7 +42,14 @@ export class CommitGraphViewProvider
   private view?: vscode.WebviewView;
   private limit = INITIAL_LIMIT;
   private lastRepoRoot?: string;
+  private lastHasMore = false;
   private cachedRevisions = new Map<string, LogRevision>();
+  private cachedRevisionList: LogRevision[] = [];
+  private activeFilter: CommitGraphFilter = {
+    searchText: "",
+    selectedRef: "",
+    conflictsOnly: false,
+  };
   private readonly disposables: vscode.Disposable[] = [];
 
   constructor(
@@ -100,6 +116,8 @@ export class CommitGraphViewProvider
 
     if (!this.vscodeApi.workspace.isTrusted) {
       this.cachedRevisions.clear();
+      this.cachedRevisionList = [];
+      this.lastHasMore = false;
       await this.view.webview.postMessage({
         type: "graphData",
         status: "untrusted",
@@ -108,6 +126,8 @@ export class CommitGraphViewProvider
         rows: [],
         maxLanes: 1,
         hasMore: false,
+        refs: [],
+        totalCount: 0,
       });
       return;
     }
@@ -115,6 +135,8 @@ export class CommitGraphViewProvider
     const repoRoot = this.getActiveRoot();
     if (!repoRoot) {
       this.cachedRevisions.clear();
+      this.cachedRevisionList = [];
+      this.lastHasMore = false;
       await this.view.webview.postMessage({
         type: "graphData",
         status: "no-repo",
@@ -122,12 +144,19 @@ export class CommitGraphViewProvider
         rows: [],
         maxLanes: 1,
         hasMore: false,
+        refs: [],
+        totalCount: 0,
       });
       return;
     }
 
     if (this.lastRepoRoot && this.lastRepoRoot !== repoRoot) {
       this.limit = INITIAL_LIMIT;
+      this.activeFilter = {
+        searchText: "",
+        selectedRef: "",
+        conflictsOnly: false,
+      };
     }
     this.lastRepoRoot = repoRoot;
 
@@ -142,17 +171,11 @@ export class CommitGraphViewProvider
       const visible = hasMore
         ? log.revisions.slice(0, this.limit)
         : log.revisions;
+      this.cachedRevisionList = visible;
       this.cachedRevisions = new Map(visible.map((r) => [r.revision, r]));
-      const layout = computeGraphLayout(visible);
+      this.lastHasMore = hasMore;
 
-      await this.view.webview.postMessage({
-        type: "graphData",
-        status: "ready",
-        repoName: path.basename(repoRoot),
-        rows: layout.rows,
-        maxLanes: layout.maxLanes,
-        hasMore,
-      });
+      await this.postGraphData(repoRoot);
     } catch (err) {
       const message =
         err instanceof OrdClientError
@@ -168,8 +191,53 @@ export class CommitGraphViewProvider
         rows: [],
         maxLanes: 1,
         hasMore: false,
+        refs: [],
+        totalCount: 0,
       });
     }
+  }
+
+  private collectAllRefs(): string[] {
+    const refs = new Set<string>();
+    for (const r of this.cachedRevisionList) {
+      for (const b of r.branches || []) refs.add(b);
+      for (const rm of r.remotes || []) refs.add(rm);
+      for (const t of r.tags || []) refs.add(t);
+    }
+    return Array.from(refs).sort();
+  }
+
+  private async postGraphData(repoRoot: string): Promise<void> {
+    if (!this.view) {
+      return;
+    }
+    const filtered = isFilterActive(this.activeFilter);
+    const revisionsForLayout = filtered
+      ? filterRevisionsForLayout(this.cachedRevisionList, this.activeFilter)
+      : this.cachedRevisionList;
+    const layout = computeGraphLayout(revisionsForLayout, {
+      pruneMissingParents: filtered,
+    });
+    const nowMs = Date.now();
+    const rows = layout.rows.map((row) => ({
+      ...row,
+      relativeTime: formatRelativeTime(
+        row.revision.time,
+        row.revision.timestamp,
+        nowMs
+      ),
+    }));
+
+    await this.view.webview.postMessage({
+      type: "graphData",
+      status: "ready",
+      repoName: path.basename(repoRoot),
+      rows,
+      maxLanes: layout.maxLanes,
+      hasMore: this.lastHasMore,
+      refs: this.collectAllRefs(),
+      totalCount: this.cachedRevisionList.length,
+    });
   }
 
   public async handleMessage(msg: CommitGraphMessage): Promise<void> {
@@ -190,6 +258,16 @@ export class CommitGraphViewProvider
     }
     const repoRoot = this.getActiveRoot();
     if (!repoRoot) {
+      return;
+    }
+
+    if (msg.type === "filter") {
+      this.activeFilter = {
+        searchText: typeof msg.searchText === "string" ? msg.searchText : "",
+        selectedRef: typeof msg.selectedRef === "string" ? msg.selectedRef : "",
+        conflictsOnly: Boolean(msg.conflictsOnly),
+      };
+      await this.postGraphData(repoRoot);
       return;
     }
 
@@ -270,6 +348,30 @@ export class CommitGraphViewProvider
       case "rebase":
         await this.vscodeApi.commands.executeCommand(
           "ordinality.rebase",
+          treeItem ?? repoRoot
+        );
+        break;
+      case "describe":
+        await this.vscodeApi.commands.executeCommand(
+          "ordinality.describe",
+          treeItem ?? repoRoot
+        );
+        break;
+      case "abandon":
+        await this.vscodeApi.commands.executeCommand(
+          "ordinality.abandon",
+          treeItem ?? repoRoot
+        );
+        break;
+      case "revert":
+        await this.vscodeApi.commands.executeCommand(
+          "ordinality.revert",
+          treeItem ?? repoRoot
+        );
+        break;
+      case "split":
+        await this.vscodeApi.commands.executeCommand(
+          "ordinality.split",
           treeItem ?? repoRoot
         );
         break;
