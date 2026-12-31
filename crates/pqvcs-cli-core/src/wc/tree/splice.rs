@@ -113,22 +113,10 @@ impl TreeCache<'_> {
             if !changed || entries == orig_tree.entries() {
                 return Ok(base_root.clone());
             }
-            let (new_entries, new_path_bytes, exact_max_depth) = delta.apply_to(base_stats)?;
+            let new_stats = delta.apply_to(base_stats)?;
             let tree = Tree::new(entries)?;
             let id = write_store.unwrap_or(self.store).put(&tree.encode()?)?;
             self.trees.insert(id.clone(), Some(Rc::new(tree)));
-            let new_stats = match exact_max_depth {
-                Some(max_depth) => TreeStats {
-                    entries: new_entries,
-                    path_bytes: new_path_bytes,
-                    max_depth,
-                },
-                None => self.subtree_stats_lenient(&id, 0)?.unwrap_or(TreeStats {
-                    entries: new_entries,
-                    path_bytes: new_path_bytes,
-                    max_depth: base_stats.max_depth,
-                }),
-            };
             new_stats.check_at(0, 0)?;
             self.record_computed_stats(id.clone(), Some(new_stats));
             return Ok(id);
@@ -429,17 +417,9 @@ impl TreeCache<'_> {
                                     write_store.unwrap_or(self.store).put(&sub_tree.encode()?)?;
                                 self.trees.insert(target.clone(), Some(Rc::new(sub_tree)));
                                 if let Some(old_sub_stats) = self.cached_root_stats(&oe.target)
-                                    && let Ok((ne, npb, Some(md))) =
-                                        sub_delta.apply_to(old_sub_stats)
+                                    && let Ok(sub_stats) = sub_delta.apply_to(old_sub_stats)
                                 {
-                                    self.record_computed_stats(
-                                        target.clone(),
-                                        Some(TreeStats {
-                                            entries: ne,
-                                            path_bytes: npb,
-                                            max_depth: md,
-                                        }),
-                                    );
+                                    self.record_computed_stats(target.clone(), Some(sub_stats));
                                 }
                                 out.push(TreeEntry {
                                     name: name.to_vec(),

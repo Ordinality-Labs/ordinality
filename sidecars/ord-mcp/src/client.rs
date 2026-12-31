@@ -159,6 +159,24 @@ fn budget_exceeded_hint(command: &str) -> String {
 }
 
 impl ClientError {
+    /// Constructs a structured workspace validation or resolution error that serializes
+    /// as an `ordinality.cli.v1` error envelope with a recovery hint.
+    pub fn workspace_error(
+        command: impl Into<String>,
+        kind: impl Into<String>,
+        message: impl Into<String>,
+        hint: impl Into<String>,
+    ) -> Self {
+        Self::Envelope {
+            command: command.into(),
+            error: EnvelopeError {
+                kind: kind.into(),
+                message: message.into(),
+                hint: Some(hint.into()),
+            },
+        }
+    }
+
     /// Returns the structured recovery hint if available.
     pub fn hint(&self) -> Option<&str> {
         match self {
@@ -306,6 +324,13 @@ impl OrdClient {
     pub fn with_agent_env(mut self, run: Option<String>, key: Option<String>) -> Self {
         self.agent_run = run.filter(|v| !v.is_empty());
         self.agent_key = key.filter(|v| !v.is_empty());
+        self
+    }
+
+    /// Returns a client targeting `repo_dir` while preserving the binary path,
+    /// lock timeout, delegated agent environment, and stdout ceiling.
+    pub fn with_repo_dir(mut self, repo_dir: PathBuf) -> Self {
+        self.repo_dir = repo_dir;
         self
     }
 
