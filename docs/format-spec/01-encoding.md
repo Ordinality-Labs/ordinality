@@ -132,8 +132,9 @@ The kernel defines 42 tags in `DomainTag::ALL` (`crates/pqvcs-kernel/src/encodin
 Because every hash input starts with a distinct tag, an encoding of one record
 type can never be read as, or collide by construction with, another record
 type. Core signed payloads (action, approval, delegation, identity, local
-operation, checkpoint, artifact statement, agent change warrant, hosted policy
-release, and hosted policy decision) put the
+operation, checkpoint, artifact statement, native tag signature
+(`pqvcs/tag-sig/v1`), agent change warrant, hosted policy release, and hosted
+policy decision) put the
 [signed header](04-signed-records.md#41-signed-header) right after the tag.
 The three on-ramp sidecar signed payloads (`pqvcs/tlog-checkpoint/v1`,
 `pqvcs/oidc-attestation/v1`, and `pqvcs/revocation/v1`) sign their raw tagged
