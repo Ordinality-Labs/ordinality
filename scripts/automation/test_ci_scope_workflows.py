@@ -27,7 +27,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
         self.assertNotIn('"-ActiveUnitsFile"', workflow_text)
 
         invocations = re.findall(
-            r"run: \./scripts/check\.ps1 .+$",
+            r"(?:run: |^\s+)\./scripts/check\.ps1 .+$",
             workflow_text,
             flags=re.MULTILINE,
         )
