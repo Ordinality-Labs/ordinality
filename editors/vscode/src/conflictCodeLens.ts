@@ -1,5 +1,5 @@
-import * as path from "node:path";
 import type * as vscode from "vscode";
+import { toPosixRepoRelative } from "./paths";
 import type { ResolveConflictAction } from "./recoveryCommands";
 
 export type ConflictBlockKind = "undo-run" | "merge" | "rebase" | "multi";
@@ -236,14 +236,6 @@ function getDocumentLines(document: vscode.TextDocument): string[] {
     return text ? text.split(/\r?\n/) : [];
   }
   return [];
-}
-
-function toPosixRepoRelative(repoRoot: string, fsPath: string): string | undefined {
-  const rel = path.relative(repoRoot, fsPath);
-  if (!rel || rel === "." || rel.startsWith("..") || path.isAbsolute(rel)) {
-    return undefined;
-  }
-  return rel.split(path.sep).join("/");
 }
 
 function createRange(vscodeApi: typeof vscode, line: number): vscode.Range {
