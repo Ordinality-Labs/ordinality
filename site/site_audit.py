@@ -1787,12 +1787,12 @@ for (const route of ['/', '/how-it-works/', '/try/', '/docs/', '/status/']) {
   if (r.text.includes('name="robots" content="noindex"')) {
     errors.push(`${route}: indexable route must not emit noindex`);
   }
-  const hashedCsLinks = r.text.match(/href="\\/assets\\/control-states\\.[0-9a-f]{16}\\.css"/g) || [];
-  if (hashedCsLinks.length !== 1) {
-    errors.push(`${route}: expected exactly 1 hashed /assets/control-states.<hash>.css link, got ${hashedCsLinks.length}`);
+  const inlineStyleMatch = r.text.match(/<style>([\\s\\S]*?)<\\/style>/);
+  if (!inlineStyleMatch || !inlineStyleMatch[1].includes('--control-hover-bg')) {
+    errors.push(`${route}: expected inline <style> block containing shared control-states.css rules`);
   }
-  if (r.text.includes('href="/assets/control-states.css"')) {
-    errors.push(`${route}: must not reference unhashed /assets/control-states.css`);
+  if (/href="\\/assets\\/control-states(?:\\.[0-9a-f]{16})?\\.css"/.test(r.text)) {
+    errors.push(`${route}: must inline control-states.css instead of linking /assets/control-states*.css`);
   }
 }
 
