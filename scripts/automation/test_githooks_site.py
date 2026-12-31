@@ -1,8 +1,10 @@
-"""Pre-commit and pre-push hook regression tests for site/ build and smoke checks."""
+"""Pre-commit and pre-push hook regression tests for site/ build, smoke, and parity checks."""
 
 from __future__ import annotations
 
 import os
+import shutil
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -26,63 +28,65 @@ except ModuleNotFoundError:
     )
 
 
-def _setup_site_files(repo: Path, *, with_parity_scripts: bool = False) -> None:
+def _setup_site_files(repo: Path) -> None:
     write_text(repo / "site" / "build.mjs", "console.log('built');\n")
     write_text(repo / "site" / "smoke.mjs", "console.log('smoked');\n")
-    paths = ["site/build.mjs", "site/smoke.mjs"]
-    if with_parity_scripts:
-        write_text(
-            repo / "site" / "site_audit.py",
-            "import os, sys\n"
-            "args = ' '.join(sys.argv[1:])\n"
-            "key = 'site_audit_json' if '--json' in sys.argv[1:] else 'site_audit'\n"
-            "with open(os.environ['HOOK_TEST_SITE_PY_LOG'], 'a', encoding='utf-8') as f:\n"
-            "    f.write(key + '\\n')\n"
-            "if os.environ.get('HOOK_TEST_FAIL_SITE_PY') == key:\n"
-            "    sys.stderr.write(f'simulated failure: {key}\\n')\n"
-            "    sys.exit(1)\n"
-            "if '--json' in sys.argv[1:]:\n"
-            "    print('{\"ok\": true}')\n",
-        )
-        write_text(
-            repo / "site" / "test_site_audit.py",
-            "import os, unittest\n\n"
-            "class SiteStubTest(unittest.TestCase):\n"
-            "    def test_ok(self):\n"
-            "        with open(os.environ['HOOK_TEST_SITE_PY_LOG'], 'a', encoding='utf-8') as f:\n"
-            "            f.write('site_unittest\\n')\n"
-            "        if os.environ.get('HOOK_TEST_FAIL_SITE_PY') == 'site_unittest':\n"
-            "            self.fail('simulated site_unittest failure')\n",
-        )
-        write_text(
-            repo / "docs" / "prototypes" / "prototype_audit.py",
-            "import os, sys\n"
-            "args = ' '.join(sys.argv[1:])\n"
-            "with open(os.environ['HOOK_TEST_SITE_PY_LOG'], 'a', encoding='utf-8') as f:\n"
-            "    f.write('prototype_audit' + (':' + args if args else '') + '\\n')\n"
-            "if os.environ.get('HOOK_TEST_FAIL_SITE_PY') == 'prototype_audit':\n"
-            "    sys.stderr.write('simulated failure: prototype_audit\\n')\n"
-            "    sys.exit(1)\n",
-        )
-        write_text(
-            repo / "docs" / "prototypes" / "test_prototype_site_audit.py",
-            "import os, unittest\n\n"
-            "class PrototypeSiteStubTest(unittest.TestCase):\n"
-            "    def test_ok(self):\n"
-            "        with open(os.environ['HOOK_TEST_SITE_PY_LOG'], 'a', encoding='utf-8') as f:\n"
-            "            f.write('prototype_site_unittest\\n')\n"
-            "        if os.environ.get('HOOK_TEST_FAIL_SITE_PY') == 'prototype_site_unittest':\n"
-            "            self.fail('simulated prototype_site_unittest failure')\n",
-        )
-        paths.extend(
-            [
-                "site/site_audit.py",
-                "site/test_site_audit.py",
-                "docs/prototypes/prototype_audit.py",
-                "docs/prototypes/test_prototype_site_audit.py",
-            ]
-        )
-    git(repo, "add", *paths)
+    write_text(
+        repo / "site" / "site_audit.py",
+        "import os, sys\n"
+        "args = ' '.join(sys.argv[1:])\n"
+        "key = 'site_audit_json' if '--json' in sys.argv[1:] else ('site_audit:' + args if args else 'site_audit')\n"
+        "with open(os.environ['HOOK_TEST_SITE_PY_LOG'], 'a', encoding='utf-8') as f:\n"
+        "    f.write(key + '\\n')\n"
+        "fail_target = os.environ.get('HOOK_TEST_FAIL_SITE_PY', '')\n"
+        "if fail_target in (key, 'site_audit'):\n"
+        "    sys.stderr.write(f'simulated failure: {key}\\n')\n"
+        "    sys.exit(1)\n"
+        "if '--json' in sys.argv[1:]:\n"
+        "    print('{\"ok\": true}')\n",
+    )
+    write_text(
+        repo / "site" / "test_site_audit.py",
+        "import os, unittest\n\n"
+        "class SiteStubTest(unittest.TestCase):\n"
+        "    def test_ok(self):\n"
+        "        with open(os.environ['HOOK_TEST_SITE_PY_LOG'], 'a', encoding='utf-8') as f:\n"
+        "            f.write('site_unittest\\n')\n"
+        "        if os.environ.get('HOOK_TEST_FAIL_SITE_PY') == 'site_unittest':\n"
+        "            self.fail('simulated site_unittest failure')\n",
+    )
+    write_text(
+        repo / "docs" / "prototypes" / "prototype_audit.py",
+        "import os, sys\n"
+        "args = ' '.join(sys.argv[1:])\n"
+        "key = 'prototype_audit' + (':' + args if args else '')\n"
+        "with open(os.environ['HOOK_TEST_SITE_PY_LOG'], 'a', encoding='utf-8') as f:\n"
+        "    f.write(key + '\\n')\n"
+        "fail_target = os.environ.get('HOOK_TEST_FAIL_SITE_PY', '')\n"
+        "if fail_target in (key, 'prototype_audit'):\n"
+        "    sys.stderr.write(f'simulated failure: {key}\\n')\n"
+        "    sys.exit(1)\n",
+    )
+    write_text(
+        repo / "docs" / "prototypes" / "test_prototype_site_audit.py",
+        "import os, unittest\n\n"
+        "class PrototypeSiteStubTest(unittest.TestCase):\n"
+        "    def test_ok(self):\n"
+        "        with open(os.environ['HOOK_TEST_SITE_PY_LOG'], 'a', encoding='utf-8') as f:\n"
+        "            f.write('prototype_site_unittest\\n')\n"
+        "        if os.environ.get('HOOK_TEST_FAIL_SITE_PY') == 'prototype_site_unittest':\n"
+        "            self.fail('simulated prototype_site_unittest failure')\n",
+    )
+    git(
+        repo,
+        "add",
+        "site/build.mjs",
+        "site/smoke.mjs",
+        "site/site_audit.py",
+        "site/test_site_audit.py",
+        "docs/prototypes/prototype_audit.py",
+        "docs/prototypes/test_prototype_site_audit.py",
+    )
     git(repo, "commit", "-m", "add site scripts")
 
 
@@ -103,188 +107,216 @@ def _write_node_stub(bin_dir: Path) -> None:
     )
 
 
-EXPECTED_PARITY_STEPS = [
-    "site_audit",
-    "site_audit_json",
-    "site_unittest",
-    "prototype_audit",
-    "prototype_site_unittest",
-]
-
-
 class SiteGitHooksTest(GitHooksTestBase):
-    def test_pre_commit_site_runs_build_only_and_skips_rust(self) -> None:
-        self.init_hook_repo()
-        _setup_site_files(self.repo)
-        write_text(self.repo / "site" / "build.mjs", "console.log('built v2');\n")
-        git(self.repo, "add", "site/build.mjs")
+    _site_cache_tmp: tempfile.TemporaryDirectory[str] | None = None
+    _parity_template_repo: Path | None = None
+    _parity_template_head: str | None = None
+    _shared_bin_dir: Path | None = None
+    _shared_minimal_bin: Path | None = None
 
-        bin_dir = self.make_cargo_stubs()
-        _write_node_stub(bin_dir)
-        node_log = self.tmp_root / "node.log"
-        cargo_log = self.tmp_root / "cargo.log"
-        env = with_hook_git_env(
-            self.hook_env(bin_dir, HOOK_TEST_NODE_LOG=node_log, HOOK_TEST_CARGO_LOG=cargo_log),
-            self.repo,
-        )
-        res = self.run_hook(".githooks/pre-commit", env)
-        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
-        self.assertEqual(node_log.read_text(encoding="utf-8").splitlines(), ["site/build.mjs"])
-        self.assertFalse(cargo_log.exists(), "site-only pre-commit should not invoke cargo")
+    @classmethod
+    def tearDownClass(cls) -> None:
+        if cls._site_cache_tmp is not None:
+            cls._site_cache_tmp.cleanup()
+            cls._site_cache_tmp = None
+            cls._parity_template_repo = None
+            cls._parity_template_head = None
+            cls._shared_bin_dir = None
+            cls._shared_minimal_bin = None
+        super().tearDownClass()
 
-    def test_pre_commit_runs_five_parity_checks_on_expanded_paths_and_fails_closed(self) -> None:
-        self.init_hook_repo()
-        _setup_site_files(self.repo, with_parity_scripts=True)
-        write_text(self.repo / "docs" / "prototypes" / "tokens.css", ":root { --bg: #000; }\n")
-        git(self.repo, "add", "docs/prototypes/tokens.css")
+    @classmethod
+    def _ensure_cache_root(cls) -> Path:
+        if cls._site_cache_tmp is None:
+            cls._site_cache_tmp = tempfile.TemporaryDirectory()
+        return Path(cls._site_cache_tmp.name)
 
-        bin_dir = self.make_cargo_stubs()
-        _write_node_stub(bin_dir)
+    def _use_site_template(self) -> str:
+        cls = type(self)
+        if cls._parity_template_repo is None:
+            cache_root = cls._ensure_cache_root()
+            repo = cache_root / "parity_repo"
+            shutil.copytree(cls._template_hook_repo, repo)
+            _setup_site_files(repo)
+            cls._parity_template_repo = repo
+            cls._parity_template_head = git(repo, "rev-parse", "HEAD")
+        shutil.copytree(cls._parity_template_repo, self.repo, dirs_exist_ok=True)
+        assert cls._parity_template_head is not None
+        return cls._parity_template_head
+
+    def _get_shared_minimal_bin(self) -> Path:
+        cls = type(self)
+        if cls._shared_minimal_bin is None:
+            cls._shared_minimal_bin = make_standalone_minimal_path(cls._ensure_cache_root(), "minimal-bin")
+        return cls._shared_minimal_bin
+
+    def _make_site_env(self, **extra: object) -> tuple[dict[str, str], Path, Path, Path]:
+        cls = type(self)
+        if cls._shared_bin_dir is None:
+            orig_tmp = self.tmp_root
+            self.tmp_root = cls._ensure_cache_root()
+            try:
+                bin_dir = self.make_cargo_stubs()
+            finally:
+                self.tmp_root = orig_tmp
+            _write_node_stub(bin_dir)
+            cls._shared_bin_dir = bin_dir
         node_log = self.tmp_root / "node.log"
         cargo_log = self.tmp_root / "cargo.log"
         py_log = self.tmp_root / "site_py.log"
         env = with_hook_git_env(
             self.hook_env(
-                bin_dir,
+                cls._shared_bin_dir,
                 HOOK_TEST_NODE_LOG=node_log,
                 HOOK_TEST_CARGO_LOG=cargo_log,
                 HOOK_TEST_SITE_PY_LOG=py_log,
+                **extra,
             ),
             self.repo,
         )
+        return env, node_log, cargo_log, py_log
+
+    def test_pre_commit_docs_only_fast_path_and_fail_closed(self) -> None:
+        self._use_site_template()
+        write_text(self.repo / "README.md", "# Ordinality\n\nUpdated docs.\n")
+        git(self.repo, "add", "README.md")
+
+        env, node_log, cargo_log, py_log = self._make_site_env()
         res = self.run_hook(".githooks/pre-commit", env)
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
-        self.assertEqual(node_log.read_text(encoding="utf-8").splitlines(), ["site/build.mjs"])
-        self.assertEqual(py_log.read_text(encoding="utf-8").splitlines(), EXPECTED_PARITY_STEPS)
-        self.assertFalse(cargo_log.exists(), "tokens.css pre-commit should not invoke cargo")
+        self.assertFalse(node_log.exists(), "docs-only pre-commit should not run node site/build.mjs")
+        self.assertEqual(py_log.read_text(encoding="utf-8").splitlines(), ["site_audit:--skip-build"])
+        self.assertFalse(cargo_log.exists(), "docs-only pre-commit should not invoke cargo")
 
-        for fail_key in EXPECTED_PARITY_STEPS:
-            with self.subTest(pre_commit_fail_step=fail_key):
-                py_log.unlink(missing_ok=True)
-                fail_env = env.copy()
-                fail_env["HOOK_TEST_FAIL_SITE_PY"] = fail_key
-                fail_res = self.run_hook(".githooks/pre-commit", fail_env)
-                self.assertNotEqual(fail_res.returncode, 0, f"expected pre-commit failure on {fail_key}")
-                self.assertIn("FAILED [pre-commit]:", fail_res.stderr)
+        py_log.unlink(missing_ok=True)
+        fail_env = env.copy()
+        fail_env["HOOK_TEST_FAIL_SITE_PY"] = "site_audit"
+        fail_res = self.run_hook(".githooks/pre-commit", fail_env)
+        self.assertNotEqual(fail_res.returncode, 0, "expected pre-commit failure when site_audit fails")
+        self.assertIn("FAILED [pre-commit]:", fail_res.stderr)
 
-    @unittest.skipIf(os.name == "nt", "POSIX minimal PATH test requires POSIX sh")
-    def test_pre_commit_site_fails_closed_when_node_missing(self) -> None:
-        self.init_hook_repo()
-        _setup_site_files(self.repo)
+    def test_pre_commit_site_path_runs_scoped_parity_and_fails_closed(self) -> None:
+        self._use_site_template()
         write_text(self.repo / "site" / "build.mjs", "console.log('built v2');\n")
         git(self.repo, "add", "site/build.mjs")
 
-        minimal_dir = make_standalone_minimal_path(self.tmp_root, "minimal-bin")
-        env = with_hook_git_env({"PATH": str(minimal_dir)}, self.repo)
+        env, node_log, cargo_log, py_log = self._make_site_env()
         res = self.run_hook(".githooks/pre-commit", env)
-        self.assertNotEqual(res.returncode, 0, "expected failure when node is missing")
-        combined = res.stderr + res.stdout
-        self.assertIn("node", combined.lower())
-        self.assertIn("site/build.mjs", combined)
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        self.assertEqual(node_log.read_text(encoding="utf-8").splitlines(), ["site/build.mjs"])
+        self.assertEqual(
+            py_log.read_text(encoding="utf-8").splitlines(),
+            ["site_audit", "site_unittest", "prototype_audit:--site-only"],
+        )
+        self.assertFalse(cargo_log.exists(), "site-only pre-commit should not invoke cargo")
 
-    def test_pre_push_site_runs_build_and_smoke_and_skips_rust(self) -> None:
-        self.init_hook_repo()
-        _setup_site_files(self.repo)
-        base_sha = git(self.repo, "rev-parse", "HEAD")
+        py_log.unlink(missing_ok=True)
+        fail_env = env.copy()
+        fail_env["HOOK_TEST_FAIL_SITE_PY"] = "prototype_audit"
+        fail_res = self.run_hook(".githooks/pre-commit", fail_env)
+        self.assertNotEqual(fail_res.returncode, 0, "expected pre-commit failure on prototype_audit")
+        self.assertIn("FAILED [pre-commit]:", fail_res.stderr)
 
+        if os.name != "nt":
+            missing_node_env = with_hook_git_env({"PATH": str(self._get_shared_minimal_bin())}, self.repo)
+            missing_res = self.run_hook(".githooks/pre-commit", missing_node_env)
+            self.assertNotEqual(missing_res.returncode, 0, "expected failure when node is missing")
+            combined = missing_res.stderr + missing_res.stdout
+            self.assertIn("node", combined.lower())
+            self.assertIn("site/build.mjs", combined)
+
+    def test_pre_commit_prototype_tokens_runs_scoped_parity_and_fails_closed(self) -> None:
+        self._use_site_template()
+        write_text(self.repo / "docs" / "prototypes" / "tokens.css", ":root { --bg: #000; }\n")
+        git(self.repo, "add", "docs/prototypes/tokens.css")
+
+        env, node_log, cargo_log, py_log = self._make_site_env()
+        res = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        self.assertEqual(node_log.read_text(encoding="utf-8").splitlines(), ["site/build.mjs"])
+        self.assertEqual(
+            py_log.read_text(encoding="utf-8").splitlines(),
+            ["site_audit", "prototype_audit:--site-only", "prototype_site_unittest"],
+        )
+        self.assertFalse(cargo_log.exists(), "tokens.css pre-commit should not invoke cargo")
+
+        py_log.unlink(missing_ok=True)
+        fail_env = env.copy()
+        fail_env["HOOK_TEST_FAIL_SITE_PY"] = "prototype_site_unittest"
+        fail_res = self.run_hook(".githooks/pre-commit", fail_env)
+        self.assertNotEqual(fail_res.returncode, 0, "expected pre-commit failure on prototype_site_unittest")
+        self.assertIn("FAILED [pre-commit]:", fail_res.stderr)
+
+    def test_pre_push_docs_only_fast_path_and_fail_closed(self) -> None:
+        base_sha = self._use_site_template()
+        write_text(self.repo / "README.md", "# Ordinality\n\nDocs update.\n")
+        git(self.repo, "add", "README.md")
+        git(self.repo, "commit", "-m", "update README")
+        head_sha = git(self.repo, "rev-parse", "HEAD")
+
+        env, node_log, cargo_log, py_log = self._make_site_env()
+        push_input = f"refs/heads/main {head_sha} refs/heads/main {base_sha}\n"
+        res = self.run_hook(".githooks/pre-push", env, push_input)
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        self.assertFalse(node_log.exists(), "README.md pre-push should not run node build/smoke")
+        ran_steps = sorted(py_log.read_text(encoding="utf-8").splitlines())
+        self.assertEqual(
+            ran_steps,
+            ["prototype_audit:--readme-anchors-only", "site_audit:--skip-build"],
+        )
+        self.assertFalse(cargo_log.exists(), "README.md pre-push should not invoke cargo")
+
+        py_log.unlink(missing_ok=True)
+        fail_env = env.copy()
+        fail_env["HOOK_TEST_FAIL_SITE_PY"] = "site_audit"
+        fail_res = self.run_hook(".githooks/pre-push", fail_env, push_input)
+        self.assertNotEqual(fail_res.returncode, 0, "expected pre-push failure when site_audit fails")
+        self.assertIn("FAILED [pre-push]:", fail_res.stderr)
+
+    def test_pre_push_site_path_runs_build_smoke_and_scoped_parity(self) -> None:
+        base_sha = self._use_site_template()
         write_text(self.repo / "site" / "build.mjs", "console.log('built v2');\n")
         git(self.repo, "add", "site/build.mjs")
         git(self.repo, "commit", "-m", "update site build")
         head_sha = git(self.repo, "rev-parse", "HEAD")
 
-        bin_dir = self.make_cargo_stubs()
-        _write_node_stub(bin_dir)
-        node_log = self.tmp_root / "node.log"
-        cargo_log = self.tmp_root / "cargo.log"
-        env = with_hook_git_env(
-            self.hook_env(bin_dir, HOOK_TEST_NODE_LOG=node_log, HOOK_TEST_CARGO_LOG=cargo_log),
-            self.repo,
-        )
-        res = self.run_hook(
-            ".githooks/pre-push",
-            env,
-            f"refs/heads/main {head_sha} refs/heads/main {base_sha}\n",
-        )
+        env, node_log, cargo_log, py_log = self._make_site_env()
+        push_input = f"refs/heads/main {head_sha} refs/heads/main {base_sha}\n"
+        res = self.run_hook(".githooks/pre-push", env, push_input)
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
         self.assertEqual(
             node_log.read_text(encoding="utf-8").splitlines(),
             ["site/build.mjs", "site/smoke.mjs"],
+        )
+        self.assertEqual(
+            py_log.read_text(encoding="utf-8").splitlines(),
+            ["site_audit", "site_unittest", "prototype_audit:--site-only"],
         )
         self.assertFalse(cargo_log.exists(), "site-only pre-push should not invoke cargo")
 
-    def test_pre_push_runs_five_parity_checks_on_expanded_paths_and_fails_closed(self) -> None:
-        self.init_hook_repo()
-        _setup_site_files(self.repo, with_parity_scripts=True)
-        base_sha = git(self.repo, "rev-parse", "HEAD")
+        py_log.unlink(missing_ok=True)
+        fail_env = env.copy()
+        fail_env["HOOK_TEST_FAIL_SITE_PY"] = "site_unittest"
+        fail_res = self.run_hook(".githooks/pre-push", fail_env, push_input)
+        self.assertNotEqual(fail_res.returncode, 0, "expected pre-push failure on site_unittest")
+        self.assertIn("FAILED [pre-push]:", fail_res.stderr)
 
-        write_text(self.repo / "docs" / "SUMMARY.md", "# Summary\n")
-        git(self.repo, "add", "docs/SUMMARY.md")
-        git(self.repo, "commit", "-m", "update docs summary")
-        head_sha = git(self.repo, "rev-parse", "HEAD")
-
-        bin_dir = self.make_cargo_stubs()
-        _write_node_stub(bin_dir)
-        node_log = self.tmp_root / "node.log"
-        cargo_log = self.tmp_root / "cargo.log"
-        py_log = self.tmp_root / "site_py.log"
-        env = with_hook_git_env(
-            self.hook_env(
-                bin_dir,
-                HOOK_TEST_NODE_LOG=node_log,
-                HOOK_TEST_CARGO_LOG=cargo_log,
-                HOOK_TEST_SITE_PY_LOG=py_log,
-            ),
-            self.repo,
-        )
-        res = self.run_hook(
-            ".githooks/pre-push",
-            env,
-            f"refs/heads/main {head_sha} refs/heads/main {base_sha}\n",
-        )
-        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
-        self.assertEqual(
-            node_log.read_text(encoding="utf-8").splitlines(),
-            ["site/build.mjs", "site/smoke.mjs"],
-        )
-        self.assertEqual(py_log.read_text(encoding="utf-8").splitlines(), EXPECTED_PARITY_STEPS)
-        self.assertFalse(cargo_log.exists(), "docs/SUMMARY.md pre-push should not invoke cargo")
-
-        for fail_key in EXPECTED_PARITY_STEPS:
-            with self.subTest(pre_push_fail_step=fail_key):
-                py_log.unlink(missing_ok=True)
-                fail_env = env.copy()
-                fail_env["HOOK_TEST_FAIL_SITE_PY"] = fail_key
-                fail_res = self.run_hook(
-                    ".githooks/pre-push",
-                    fail_env,
-                    f"refs/heads/main {head_sha} refs/heads/main {base_sha}\n",
-                )
-                self.assertNotEqual(fail_res.returncode, 0, f"expected pre-push failure on {fail_key}")
-                self.assertIn("FAILED [pre-push]:", fail_res.stderr)
+        if os.name != "nt":
+            missing_node_env = with_hook_git_env({"PATH": str(self._get_shared_minimal_bin())}, self.repo)
+            missing_res = self.run_hook(".githooks/pre-push", missing_node_env, push_input)
+            self.assertNotEqual(missing_res.returncode, 0, "expected pre-push failure when node is missing")
+            combined = missing_res.stderr + missing_res.stdout
+            self.assertIn("node", combined.lower())
+            self.assertIn("site/smoke.mjs", combined)
 
     def test_pre_push_full_mode_runs_site_parity_checks_on_unrelated_change(self) -> None:
-        self.init_hook_repo()
-        _setup_site_files(self.repo, with_parity_scripts=True)
-        base_sha = git(self.repo, "rev-parse", "HEAD")
-
+        base_sha = self._use_site_template()
         write_text(self.repo / "docs" / "notes.md", "# Notes\n")
         git(self.repo, "add", "docs/notes.md")
         git(self.repo, "commit", "-m", "unrelated doc edit")
         head_sha = git(self.repo, "rev-parse", "HEAD")
 
-        bin_dir = self.make_cargo_stubs()
-        _write_node_stub(bin_dir)
-        node_log = self.tmp_root / "node.log"
-        py_log = self.tmp_root / "site_py.log"
-        env = with_hook_git_env(
-            self.hook_env(
-                bin_dir,
-                HOOK_TEST_NODE_LOG=node_log,
-                HOOK_TEST_SITE_PY_LOG=py_log,
-                ORD_FULL_PREPUSH="1",
-            ),
-            self.repo,
-        )
+        env, node_log, _, py_log = self._make_site_env(ORD_FULL_PREPUSH="1")
         res = self.run_hook(
             ".githooks/pre-push",
             env,
@@ -296,31 +328,9 @@ class SiteGitHooksTest(GitHooksTestBase):
             ["site/build.mjs", "site/smoke.mjs"],
         )
         ran_steps = py_log.read_text(encoding="utf-8").splitlines()
-        for expected in EXPECTED_PARITY_STEPS:
+        for expected in ("site_audit", "site_unittest", "prototype_audit", "prototype_site_unittest"):
             self.assertIn(expected, ran_steps)
-
-    @unittest.skipIf(os.name == "nt", "POSIX minimal PATH test requires POSIX sh")
-    def test_pre_push_site_fails_closed_when_node_missing(self) -> None:
-        self.init_hook_repo()
-        _setup_site_files(self.repo)
-        base_sha = git(self.repo, "rev-parse", "HEAD")
-
-        write_text(self.repo / "site" / "build.mjs", "console.log('built v2');\n")
-        git(self.repo, "add", "site/build.mjs")
-        git(self.repo, "commit", "-m", "update site build")
-        head_sha = git(self.repo, "rev-parse", "HEAD")
-
-        minimal_dir = make_standalone_minimal_path(self.tmp_root, "minimal-bin")
-        env = with_hook_git_env({"PATH": str(minimal_dir)}, self.repo)
-        res = self.run_hook(
-            ".githooks/pre-push",
-            env,
-            f"refs/heads/main {head_sha} refs/heads/main {base_sha}\n",
-        )
-        self.assertNotEqual(res.returncode, 0, "expected pre-push failure when node is missing")
-        combined = res.stderr + res.stdout
-        self.assertIn("node", combined.lower())
-        self.assertIn("site/smoke.mjs", combined)
+        self.assertNotIn("site_audit_json", ran_steps)
 
 
 if __name__ == "__main__":

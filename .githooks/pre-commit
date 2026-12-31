@@ -133,16 +133,51 @@ run_pulumi_package_checks() {
     step "Pulumi build ($_pkg_dir)" run_npm_in_dir "$_pkg_dir" run build
 }
 
-run_site_audit_json() {
-    without_hook_git_environment "$python_bin" site/site_audit.py --json >/dev/null
+classify_site_pre_commit_scope() {
+    site_scope_full=false
+    site_has_site_files=false
+    site_has_prototype_files=false
+    site_has_prototype_html_files=false
+    if [ "${fail_open:-false}" = "true" ] || [ -z "${staged_files:-}" ]; then
+        site_scope_full=true
+        return 0
+    fi
+    while IFS= read -r _path; do
+        [ -z "$_path" ] && continue
+        case "$_path" in
+            .github/workflows/check.yml)
+                site_scope_full=true
+                ;;
+            site/*)
+                site_has_site_files=true
+                ;;
+            docs/prototypes/*.html|docs/prototypes/*/*.html)
+                site_has_prototype_files=true
+                site_has_prototype_html_files=true
+                ;;
+            docs/prototypes/*)
+                site_has_prototype_files=true
+                ;;
+        esac
+    done <<EOF
+$staged_files
+EOF
 }
 
 run_site_parity_checks() {
+    if [ "$site_scope_full" = "false" ] \
+        && [ "$site_has_site_files" = "false" ] \
+        && [ "$site_has_prototype_files" = "false" ]; then
+        if [ -f "site/site_audit.py" ]; then
+            step "Site parity audit (site/site_audit.py --skip-build)" without_hook_git_environment "$python_bin" site/site_audit.py --skip-build
+        fi
+        return 0
+    fi
+
     if [ -f "site/site_audit.py" ]; then
         step "Site parity audit (site/site_audit.py)" without_hook_git_environment "$python_bin" site/site_audit.py
-        step "Site parity audit JSON (site/site_audit.py --json)" run_site_audit_json
     fi
-    if [ -d "site" ]; then
+    if { [ "$site_scope_full" = "true" ] || [ "$site_has_site_files" = "true" ]; } && [ -d "site" ]; then
         for _site_test in site/test_*.py; do
             if [ -f "$_site_test" ]; then
                 step "Site unit tests (site/test_*.py)" without_hook_git_environment "$python_bin" -m unittest discover -s site -p 'test_*.py'
@@ -151,22 +186,31 @@ run_site_parity_checks() {
         done
     fi
     if [ -f "docs/prototypes/prototype_audit.py" ]; then
-        step "Prototype audit (docs/prototypes/prototype_audit.py)" without_hook_git_environment "$python_bin" docs/prototypes/prototype_audit.py
+        if [ "$site_has_prototype_html_files" = "true" ]; then
+            step "Prototype audit (docs/prototypes/prototype_audit.py)" without_hook_git_environment "$python_bin" docs/prototypes/prototype_audit.py
+        else
+            step "Prototype site audit (docs/prototypes/prototype_audit.py --site-only)" without_hook_git_environment "$python_bin" docs/prototypes/prototype_audit.py --site-only
+        fi
     fi
-    if [ -f "docs/prototypes/test_prototype_site_audit.py" ]; then
+    if { [ "$site_scope_full" = "true" ] || [ "$site_has_prototype_files" = "true" ]; } && [ -f "docs/prototypes/test_prototype_site_audit.py" ]; then
         step "Prototype site audit unit tests (docs/prototypes/test_prototype_site_audit.py)" without_hook_git_environment "$python_bin" -m unittest docs/prototypes/test_prototype_site_audit.py
     fi
 }
 
 run_site_pre_commit_checks() {
-    if [ -f "site/build.mjs" ]; then
-        if ! command -v node >/dev/null 2>&1; then
-            printf 'FAILED [pre-commit]: node is required for site Worker checks in site/ but was not found on PATH.\n' >&2
-            printf 'Install Node.js (v22+) and verify locally with:\n' >&2
-            printf '  node site/build.mjs\n' >&2
-            exit 1
+    classify_site_pre_commit_scope
+    if [ "$site_scope_full" = "true" ] \
+        || [ "$site_has_site_files" = "true" ] \
+        || [ "$site_has_prototype_files" = "true" ]; then
+        if [ -f "site/build.mjs" ]; then
+            if ! command -v node >/dev/null 2>&1; then
+                printf 'FAILED [pre-commit]: node is required for site Worker checks in site/ but was not found on PATH.\n' >&2
+                printf 'Install Node.js (v22+) and verify locally with:\n' >&2
+                printf '  node site/build.mjs\n' >&2
+                exit 1
+            fi
+            step "Site Worker build (site/build.mjs)" without_hook_git_environment_command "$python_bin" node site/build.mjs
         fi
-        step "Site Worker build (site/build.mjs)" without_hook_git_environment_command "$python_bin" node site/build.mjs
     fi
     run_site_parity_checks
 }
