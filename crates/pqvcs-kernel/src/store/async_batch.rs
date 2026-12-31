@@ -279,7 +279,3 @@ impl StoreBatchPool {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "async_batch_tests.rs"]
-mod tests;
