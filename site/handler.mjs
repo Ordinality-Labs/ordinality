@@ -1,4 +1,4 @@
-// build.mjs passes route manifest { [route]: [type, byteLength, hash, immutable] } into createHandler(manifest).
+// build.mjs passes route manifest { [route]: [type, byteLength, hash, immutable] }, cspHashes, and assetRedirects into createHandler(manifest, cspHashes, assetRedirects).
 export const redirects = {
   '/Home.html': '/workbench/#working-copy',
   '/HowItWorks.html': '/how-it-works/',
@@ -46,9 +46,10 @@ async function fetchStaticAsset(env, requestUrl, assetPath) {
   return assetRes.body;
 }
 
-export function createHandler(manifest, cspHashes = {}) {
+export function createHandler(manifest, cspHashes = {}, assetRedirects = {}) {
   const routes = manifest ?? {};
   const defaultCsp = buildDefaultCsp(cspHashes);
+  const dataRedirects = assetRedirects ?? {};
   return {
     async fetch(request, env) {
       const { protocol, hostname, pathname, search } = new URL(request.url);
@@ -74,11 +75,13 @@ export function createHandler(manifest, cspHashes = {}) {
       const hasRoute = routePath => Object.hasOwn(routes, routePath);
       const redirectTarget = Object.hasOwn(redirects, pathname)
         ? redirects[pathname]
-        : indexTarget && hasRoute(indexTarget)
-          ? indexTarget
-          : hasRoute(pathname + '/')
-            ? pathname + '/'
-            : null;
+        : Object.hasOwn(dataRedirects, pathname)
+          ? dataRedirects[pathname]
+          : indexTarget && hasRoute(indexTarget)
+            ? indexTarget
+            : hasRoute(pathname + '/')
+              ? pathname + '/'
+              : null;
       if (
         (protocol === 'http:' && (hostname === 'ordinality.dev' || hostname === 'www.ordinality.dev')) ||
         (protocol === 'https:' && hostname === 'www.ordinality.dev')

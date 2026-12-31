@@ -583,7 +583,18 @@ class SiteAuditTests(unittest.TestCase):
         worker_path = site_audit.SITE_DIR / "dist" / "worker.mjs"
         self.assertLessEqual(worker_path.stat().st_size, site_audit.MAX_WORKER_BUNDLE_BYTES)
         worker_source = worker_path.read_text(encoding="utf-8")
-        self.assertIn('"/assets/tokens.css":', worker_source)
+        manifest_marker = "\nconst manifest="
+        m_start = worker_source.index(manifest_marker) + len(manifest_marker)
+        m_end = worker_source.index(";\nexport ", m_start)
+        manifest = json.loads(worker_source[m_start:m_end])
+        redirects_marker = "\nexport const assetRedirects="
+        r_start = worker_source.index(redirects_marker) + len(redirects_marker)
+        r_end = worker_source.index(";\nexport ", r_start)
+        asset_redirects = json.loads(worker_source[r_start:r_end])
+        tokens_target = asset_redirects["/assets/tokens.css"]
+        self.assertIn(tokens_target, manifest)
+        self.assertNotIn("/assets/tokens.css", manifest)
+        self.assertEqual(len(manifest), 41)
         self.assertNotIn('"/workbench/tokens.css":', worker_source)
         for legacy in ("Home.html", "HowItWorks.html", "TryIt.html"):
             self.assertNotIn(f'"/workbench/{legacy}":', worker_source)
@@ -1128,6 +1139,20 @@ class SiteAuditTests(unittest.TestCase):
                 "missing expected route https://ordinality.dev/workbench/",
                 "\n".join(errors),
             )
+
+    def test_standalone_prototypes_audit_passes_and_rejects_drift(self) -> None:
+        self.assertEqual(site_audit.audit_standalone_prototypes(site_audit.SITE_DIR), [])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            proto_dir = site_copy.parent / "docs" / "prototypes"
+            how_path = proto_dir / "HowItWorks.html"
+            how_path.write_text(
+                how_path.read_text(encoding="utf-8") + "\n<!-- stale prototype -->\n",
+                encoding="utf-8",
+            )
+            errors = site_audit.audit_standalone_prototypes(site_copy, proto_dir)
+            self.assertTrue(any("out of sync with site/build.mjs" in e for e in errors), errors)
 
     @staticmethod
     def _minimal_png_header(width: int, height: int) -> bytes:

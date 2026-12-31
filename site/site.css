@@ -429,6 +429,21 @@ p + .textlink { margin-top: var(--space-3) }
   flex-wrap: wrap;
   gap: var(--space-2);
 }
+.proof-profile-group {
+  padding: var(--space-0-5);
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+}
+.proof-profile-group .proof-toggle {
+  border-color: transparent;
+  background: transparent;
+}
+.proof-profile-group .proof-toggle[aria-pressed="true"] {
+  background: var(--cobalt);
+  border-color: var(--cobalt);
+  color: var(--panel);
+}
 .proof-toolbar .sandbox-btn {
   min-height: 2.25rem;
   padding: var(--space-1-5) var(--space-3-5);
@@ -452,12 +467,36 @@ p + .textlink { margin-top: var(--space-3) }
   border-color: var(--cobalt);
   color: var(--panel);
 }
+.proof-json-preview {
+  margin-top: var(--space-4);
+  padding: var(--space-3-5) var(--space-4);
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  font: .78rem/1.55 var(--font-mono);
+  color: var(--ink);
+  overflow-x: auto;
+}
+.proof-json-preview code {
+  display: block;
+  padding: 0;
+  background: none;
+  color: inherit;
+  font-size: inherit;
+}
 .proof-file code {
   font: .875rem var(--font-mono);
   color: var(--cobalt);
   background: var(--cobalt-tint);
   padding: var(--space-1) var(--space-2);
   border-radius: var(--radius-sm);
+}
+.proof-file .proof-json-preview code {
+  display: block;
+  padding: 0;
+  background: none;
+  color: inherit;
+  font-size: inherit;
 }
 .proof-file dl { margin-block: var(--space-5); border-bottom: 1px solid var(--hairline) }
 .proof-file dl div {
@@ -609,55 +648,92 @@ p + .textlink { margin-top: var(--space-3) }
 #quickstart .lab { align-items: start }
 #commands > p { max-width: 65ch }
 
-.explorer { margin-top: var(--space-6); padding: var(--space-7) }
-.families {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+.explorer { margin-top: 0; padding: var(--space-6) }
+.try .intro { padding-block: var(--space-7) var(--space-5) }
+.try .intro .micro { margin-bottom: var(--space-2) }
+.try .intro h1 { font-size: var(--text-heading-lg); margin-bottom: var(--space-2) }
+.try .intro p { font-size: var(--text-base); line-height: 1.55; max-width: 72ch }
+.try-hero-sandbox { margin-bottom: var(--space-6) }
+.sandbox-head-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding-bottom: var(--space-4);
   border-bottom: 1px solid var(--hairline);
-  gap: var(--space-2);
+}
+.sandbox-head-row .kicker { margin-bottom: var(--space-1-5) }
+.sandbox-head-row h2 { font-size: var(--text-2xl) }
+.families {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--space-1);
+  background: var(--canvas);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  gap: var(--space-1);
 }
 .families button {
-  min-height: 2.75rem;
-  padding-bottom: var(--space-3);
+  min-height: 2.25rem;
+  padding: var(--space-1-5) var(--space-3-5);
+  border-radius: var(--radius-sm);
   color: var(--ink-muted);
-  font: 600 .9375rem/1.3 var(--font-sans);
-  border-bottom: 2px solid transparent;
+  font: 500 .84rem/1.2 var(--font-sans);
 }
-.families button:hover:not(:disabled):not([aria-disabled="true"]) { color: var(--ink) }
+.families button:hover:not(:disabled):not([aria-disabled="true"]) { color: var(--ink); background: var(--panel) }
 .families button[aria-pressed="true"] {
-  color: var(--cobalt);
-  border-color: var(--cobalt);
+  background: var(--cobalt);
+  color: var(--panel);
+  font-weight: 600;
 }
-.commands > div { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-block: var(--space-5); min-height: 2.5rem }
+.commands-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding-block: var(--space-3-5);
+  border-bottom: 1px solid var(--hairline);
+}
+.commands-label { flex: none }
+.commands > div { display: flex; flex-wrap: wrap; gap: var(--space-2); min-height: 2.25rem }
 .commands button {
-  font: .875rem var(--font-mono);
-  padding: var(--space-2) var(--space-3-5);
-  min-height: 2.5rem;
+  font: .8125rem var(--font-mono);
+  padding: var(--space-1-5) var(--space-3);
+  min-height: 2.15rem;
   border-radius: var(--radius-md);
   border: 1px solid var(--control-border);
   background: var(--panel);
-  color: var(--ink);
+  color: var(--ink-secondary);
 }
 .commands button:hover:not(:disabled):not([aria-disabled="true"]) { border-color: var(--cobalt); color: var(--cobalt) }
 .commands button[aria-pressed="true"] {
-  background: var(--cobalt);
+  background: var(--cobalt-tint);
   border-color: var(--cobalt);
-  color: var(--panel);
+  color: var(--cobalt);
+  font-weight: 600;
 }
 .example {
-  padding: var(--space-5);
-  background: var(--surface);
+  padding-top: var(--space-3-5);
+  background: transparent;
+  border: 0;
+}
+.example-cmd-box {
+  flex: 1 1 20rem;
+  min-width: 0;
+  padding: var(--space-2) var(--space-3-5);
+  background: var(--canvas);
   border: 1px solid var(--hairline);
   border-radius: var(--radius-md);
 }
 .example code {
   display: block;
   color: var(--ink);
-  font-size: var(--text-lg);
+  font-size: var(--text-base);
   font-weight: 500;
 }
 .example code::before { content: "$ "; color: var(--ink-subtle) }
-.example p { margin-top: var(--space-2-5); font-size: var(--text-base); max-width: 68ch; min-height: 3em }
+.example p { margin-top: var(--space-2); font-size: var(--text-base); max-width: 78ch; min-height: 1.5em }
 .example .copy-status { margin-top: 0; min-height: 0; font-size: var(--text-md); color: var(--ok); font-weight: 500 }
 .example .copy-status.is-error { color: var(--warn) }
 .example .try-run-status { margin-top: 0; min-height: 0; font: 500 var(--text-md)/1.4 var(--font-mono); color: var(--ink-secondary) }
@@ -1281,12 +1357,12 @@ p + .textlink { margin-top: var(--space-3) }
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--space-4);
-  margin-top: var(--space-5);
+  margin-top: var(--space-3-5);
 }
 .try-output-pane {
   border: 1px solid var(--hairline);
   border-radius: var(--radius-md);
-  background: var(--panel);
+  background: var(--canvas);
   padding: var(--space-3-5) var(--space-4);
   min-width: 0;
 }
