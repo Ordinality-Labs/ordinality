@@ -2,7 +2,7 @@
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::git::ObjectFormat;
@@ -334,9 +334,13 @@ fn add_exclude(dot_git: &Path) -> Result<(), CliError> {
     let path = dot_git.join("info").join("exclude");
     let mut file = open_exclude_file(dot_git, &path)?;
     let mut existing = Vec::new();
-    Read::take(&mut file, (MAX_EXCLUDE_BYTES as u64).saturating_add(1))
-        .read_to_end(&mut existing)
-        .map_err(|source| CliError::io(path.as_path(), source))?;
+    pqvcs_kernel::regular_file::append_bounded_from_file(
+        &mut file,
+        &mut existing,
+        None,
+        (MAX_EXCLUDE_BYTES as u64).saturating_add(1),
+    )
+    .map_err(|source| CliError::io(path.as_path(), source))?;
     if existing.len() > MAX_EXCLUDE_BYTES {
         return Err(CliError::io(
             &path,

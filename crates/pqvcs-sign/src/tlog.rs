@@ -7,7 +7,7 @@
 //! offline via `pqvcs_kernel::merkle::verify_inclusion`.
 
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::artifact::SignatureFile;
@@ -34,7 +34,6 @@ pub(crate) const TLOG_URL_VAR: &str = "PQVCS_TLOG_URL";
 pub(crate) const TLOG_PROOF_SUFFIX: &str = ".tlog.json";
 /// Maximum transparency log proof or HTTP response size (128 KiB).
 const MAX_TLOG_PROOF_LEN: usize = 128 * 1024;
-const TLOG_PROOF_READ_CAP: u64 = 131_073;
 
 /// Verified transparency log inclusion proof and signed checkpoint.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -313,7 +312,7 @@ pub(crate) fn write_tlog_proof_atomic_nosync(
 }
 
 fn read_tlog_proof_file(path: &Path) -> Result<String, ToolError> {
-    let mut file = open_regular_file(path).map_err(|e| match e {
+    let file = open_regular_file(path).map_err(|e| match e {
         ToolError::NotRegularFile(p) => ToolError::TlogVerification(format!(
             "transparency log proof {} is not a regular file",
             p.display()
@@ -324,21 +323,20 @@ fn read_tlog_proof_file(path: &Path) -> Result<String, ToolError> {
         )),
         other => other,
     })?;
-    let mut bytes = Vec::new();
-    Read::take(&mut file, TLOG_PROOF_READ_CAP)
-        .read_to_end(&mut bytes)
+    let max_bytes = u64::try_from(MAX_TLOG_PROOF_LEN).unwrap_or(u64::MAX);
+    let bytes = pqvcs_kernel::regular_file::read_bounded_from_file(file, None, max_bytes)
         .map_err(|source| {
             ToolError::TlogVerification(format!(
                 "transparency log proof {}: {source}",
                 path.display()
             ))
+        })?
+        .ok_or_else(|| {
+            ToolError::TlogVerification(format!(
+                "transparency log proof {} is larger than 128 KiB",
+                path.display()
+            ))
         })?;
-    if bytes.len() > MAX_TLOG_PROOF_LEN {
-        return Err(ToolError::TlogVerification(format!(
-            "transparency log proof {} is larger than 128 KiB",
-            path.display()
-        )));
-    }
     String::from_utf8(bytes).map_err(|_| {
         ToolError::TlogVerification(format!(
             "transparency log proof {} is not valid UTF-8",
