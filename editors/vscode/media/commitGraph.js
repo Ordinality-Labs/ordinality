@@ -22,6 +22,7 @@
   const SVG_NS = "http://www.w3.org/2000/svg";
 
   const state = {
+    repoKey: "",
     repoName: "",
     status: "loading",
     message: "",
@@ -33,6 +34,7 @@
     selectedRevision: null,
     selectedFiles: null,
     selectedFromRev: null,
+    selectedFilesError: null,
     searchText: "",
     selectedRef: "",
     conflictsOnly: false,
@@ -203,6 +205,30 @@
     return svg;
   }
 
+  function syncFilterFromHost(filter, repoChanged) {
+    if (!filter || typeof filter !== "object") {
+      return;
+    }
+    const nextSearch =
+      typeof filter.searchText === "string" ? filter.searchText : "";
+    const nextRef =
+      typeof filter.selectedRef === "string" ? filter.selectedRef : "";
+    const nextConflicts = Boolean(filter.conflictsOnly);
+
+    state.searchText = nextSearch;
+    state.selectedRef = nextRef;
+    state.conflictsOnly = nextConflicts;
+
+    const keepActiveSearchInput =
+      !repoChanged &&
+      document.activeElement === elSearch &&
+      elSearch.value.trim() === nextSearch;
+    if (!keepActiveSearchInput && elSearch.value !== nextSearch) {
+      elSearch.value = nextSearch;
+    }
+    elConflicts.checked = nextConflicts;
+  }
+
   function populateRefFilter() {
     const refs = new Set(state.refs || []);
     if (refs.size === 0) {
@@ -213,7 +239,10 @@
         for (const t of r.tags || []) refs.add(t);
       }
     }
-    const previous = state.selectedRef;
+    const targetRef = state.selectedRef || "";
+    if (targetRef && !refs.has(targetRef)) {
+      refs.add(targetRef);
+    }
     elRef.textContent = "";
     const allOpt = document.createElement("option");
     allOpt.value = "";
@@ -225,8 +254,7 @@
       opt.textContent = ref;
       elRef.appendChild(opt);
     }
-    elRef.value = refs.has(previous) ? previous : "";
-    state.selectedRef = elRef.value;
+    elRef.value = targetRef;
   }
 
   function updateRowSelection() {
@@ -253,6 +281,7 @@
     state.selectedRevision = rev.revision;
     state.selectedFiles = null;
     state.selectedFromRev = null;
+    state.selectedFilesError = null;
     updateRowSelection();
     renderDetailPanel();
     vscode.postMessage({
@@ -267,6 +296,7 @@
     state.selectedRevision = null;
     state.selectedFiles = null;
     state.selectedFromRev = null;
+    state.selectedFilesError = null;
     updateRowSelection();
     renderDetailPanel();
     if (restoreFocus && focusWasInDetail && prevRevision) {
@@ -368,7 +398,33 @@
     for (const t of rev.tags || []) elDetailRefs.appendChild(makeRefBadge(t, "badge-tag"));
 
     elDetailFiles.textContent = "";
-    if (state.selectedFiles === null) {
+    if (state.selectedFilesError) {
+      const errorBox = document.createElement("div");
+      errorBox.className = "detail-files-error";
+      errorBox.setAttribute("role", "alert");
+
+      const errorText = document.createElement("div");
+      errorText.className = "detail-files-error-message";
+      errorText.textContent = state.selectedFilesError;
+      errorBox.appendChild(errorText);
+
+      const retryBtn = document.createElement("button");
+      retryBtn.type = "button";
+      retryBtn.className = "toolbar-btn detail-files-retry-btn";
+      retryBtn.textContent = "Retry";
+      retryBtn.addEventListener("click", function () {
+        state.selectedFiles = null;
+        state.selectedFromRev = null;
+        state.selectedFilesError = null;
+        renderDetailPanel();
+        vscode.postMessage({
+          type: "inspectFiles",
+          revision: rev.revision,
+        });
+      });
+      errorBox.appendChild(retryBtn);
+      elDetailFiles.appendChild(errorBox);
+    } else if (state.selectedFiles === null) {
       const loading = document.createElement("div");
       loading.className = "row-meta";
       loading.textContent = "Loading changed files...";
@@ -612,10 +668,14 @@
         closeDetailPanel(true);
         return;
       }
-      if (state.searchText) {
+      if (state.searchText || state.selectedRef || state.conflictsOnly) {
         ev.preventDefault();
         elSearch.value = "";
         state.searchText = "";
+        elRef.value = "";
+        state.selectedRef = "";
+        elConflicts.checked = false;
+        state.conflictsOnly = false;
         applyFilters();
       }
     }
@@ -681,6 +741,15 @@
     const msg = event.data;
     if (!msg || typeof msg !== "object") return;
     if (msg.type === "graphData") {
+      const nextRepoKey = typeof msg.repoKey === "string" ? msg.repoKey : "";
+      const repoChanged = state.repoKey !== nextRepoKey;
+      state.repoKey = nextRepoKey;
+      if (repoChanged) {
+        state.selectedRevision = null;
+        state.selectedFiles = null;
+        state.selectedFromRev = null;
+        state.selectedFilesError = null;
+      }
       state.status = msg.status || "ready";
       state.message = msg.message || "";
       state.repoName = msg.repoName || "";
@@ -690,6 +759,7 @@
         typeof msg.totalCount === "number" ? msg.totalCount : state.rows.length;
       state.maxLanes = typeof msg.maxLanes === "number" ? msg.maxLanes : 1;
       state.hasMore = Boolean(msg.hasMore);
+      syncFilterFromHost(msg.filter, repoChanged);
       populateRefFilter();
       render();
       if (state.pendingJumpToWc) {
@@ -710,8 +780,18 @@
       }
     } else if (msg.type === "revisionFiles") {
       if (msg.revision === state.selectedRevision) {
-        state.selectedFiles = Array.isArray(msg.files) ? msg.files : [];
-        state.selectedFromRev = msg.fromRev || null;
+        if (msg.status === "error") {
+          state.selectedFiles = null;
+          state.selectedFromRev = null;
+          state.selectedFilesError =
+            typeof msg.errorMessage === "string" && msg.errorMessage.length > 0
+              ? msg.errorMessage
+              : "Failed to load changed files.";
+        } else {
+          state.selectedFilesError = null;
+          state.selectedFiles = Array.isArray(msg.files) ? msg.files : [];
+          state.selectedFromRev = msg.fromRev || null;
+        }
         renderDetailPanel();
       }
     }
