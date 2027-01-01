@@ -73,7 +73,7 @@ Writing commands open the repository with an exclusive write lock. Before doing 
 3. closes any dead agent run;
 4. snapshots the working copy.
 
-Note that `ord config set`/`unset`, `ord gc` (without `--dry-run`), `ord resolve --cache-clear`, and mutating `ord hosted` subcommands (`enroll`, `unenroll`, `trust-publisher`, `policy-import` without `--dry-run`, `disable-sync`, `enable-sync`) also take an exclusive write lock, but update only `.ord/config`, `.ord/objects/`, `.ord/resolution-cache/`, or local hosted pin/policy state without snapshotting the working copy.
+Note that `ord config set`/`unset`, `ord gc` (without `--dry-run`), `ord resolve --cache-clear`, and mutating `ord hosted` subcommands (`enroll`, `unenroll`, `logout`, `trust-publisher`, `policy-import` without `--dry-run`, `disable-sync`, `enable-sync`) also take an exclusive write lock, but update only `.ord/config`, `.ord/objects/`, `.ord/resolution-cache/`, or local hosted pin/policy/credential state without snapshotting the working copy.
 
 A snapshot records changed files as a new revision of the working-copy change. If nothing changed, it records nothing. This is why an edit is not lost just because you did not save it.
 
@@ -996,6 +996,7 @@ Checks performed:
   - Interrupted checkouts (`interrupted_checkout`, `.ord/checkout-pending`) and interrupted Git exports (`interrupted_git_export`, `.ord/git/export-pending`);
   - Parked Git commits (`parked_git_commit`) under `parked:<branch>:<n>` or `refs/ord/parked/...`;
   - Contended or stale locks and missing, moved, or foreign workspace roots (`stale_lock_or_root`).
+- Hosted state checks (strictly local, read-only; run when local hosted state exists under `.ord/` without making network calls): `hosted_enrollment` (validates `.ord/hosted-enrollment` / `.ord/hosted-pin` presence and integrity), `hosted_transport` (validates `.ord/hosted-transport` endpoint and service identity), and `hosted_credentials` (checks `.ord/hosted-credentials.conf` validity, `0600` file permissions, and expiry without exposing secrets).
 
 Each reported orphan item includes whether it is reachable elsewhere (`reachable_elsewhere` and `reachability_locations`), whether it blocks `ord gc`, and the exact forward-op recovery command to run next. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"doctor"`, payload schema `"ordinality.doctor.v1"`) with `healthy`, `in_repository`, `checks`, and (inside a repository) `blocking_gc`, `root`, `colocated`, `counts`, and `orphans`.
 
