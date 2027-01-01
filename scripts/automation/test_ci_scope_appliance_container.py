@@ -121,6 +121,8 @@ class CiScopeApplianceContainerTest(CiScopeTestBase):
         for unrelated_path in (
             "README.md",
             "docs/onramp/README.md",
+            "deploy/appliance/README.md",
+            "deploy/helm/ordinality-appliance/README.md",
             "crates/pqvcs-cli/src/main.rs",
             "crates/pqvcs-bench/src/lib.rs",
         ):
@@ -129,6 +131,10 @@ class CiScopeApplianceContainerTest(CiScopeTestBase):
                     f"{unrelated_path}\n", mode="check", include_metadata=True
                 )
                 self.assertEqual(out["appliance_container"], "false")
+                if unrelated_path.endswith(".md"):
+                    self.assertEqual(out["docs_static"], "true")
+                if unrelated_path.startswith(("deploy/appliance/", "deploy/helm/")):
+                    self.assertEqual(out["automation"], "true")
 
     def test_gha_pull_request_expands_appliance_container_via_graph_and_inputs(
         self,
