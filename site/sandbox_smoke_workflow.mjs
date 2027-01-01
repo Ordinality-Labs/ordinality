@@ -79,12 +79,8 @@ export function runWorkflowSandboxSmoke({ loadPageIntoVm, MiniElement, MiniEvent
   assert.match(cliOutput.textContent, /Proof change\.ocp: Pending offline check/);
   assert.ok(cliOutput.querySelector('.cli-pending'), 'Initial Action Log proof status must use .cli-pending');
   assert.ok(proofJson, 'Missing #wf-proof-json readout');
-  const pendingEnv = JSON.parse(proofJson.textContent);
-  assert.equal(pendingEnv.schema, 'ordinality.cli.v1');
-  assert.equal(pendingEnv.command, 'proof verify');
-  assert.equal(pendingEnv.ok, false);
-  assert.equal(pendingEnv.status, 'pending');
-  assert.equal(pendingEnv.verified_offline, false);
+  assert.match(proofJson.textContent, /Pending offline verification/);
+  assert.doesNotMatch(proofJson.textContent, /"ok"\s*:\s*true|"accepted"\s*:\s*true/);
 
   // Apply selective undo -> updates Step 4 title, badge, and switches SVG to bar chart
   applyUndoBtn.click();
@@ -170,26 +166,29 @@ export function runWorkflowSandboxSmoke({ loadPageIntoVm, MiniElement, MiniEvent
   assert.equal(resetProofBtn.hidden, true, 'Reset must hide itself once pending');
   assert.equal(proofCardResetBtn.hidden, true, 'Card Reset must hide itself once pending');
   assert.equal(doc.activeElement, verifyProofBtn, 'Reset must return focus to Verify change.ocp');
-  const resetEnv = JSON.parse(proofJson.textContent);
-  assert.equal(resetEnv.ok, false);
-  assert.equal(resetEnv.status, 'pending');
-  assert.equal(resetEnv.verified_offline, false);
+  assert.match(proofJson.textContent, /Pending offline verification/);
+  assert.doesNotMatch(proofJson.textContent, /"ok"\s*:\s*true|"accepted"\s*:\s*true/);
 
-  // Re-verify to check verified ordinality.cli.v1 JSON preview & signature profile selector
+  // Re-verify to check real CLI ordinality.cli.v1 JSON preview & signature profile selector
   verifyProofBtn.click();
   const verifiedEnv = JSON.parse(proofJson.textContent);
   assert.equal(verifiedEnv.schema, 'ordinality.cli.v1');
   assert.equal(verifiedEnv.command, 'proof verify');
   assert.equal(verifiedEnv.ok, true);
-  assert.equal(verifiedEnv.data.verified_offline, true);
-  assert.equal(verifiedEnv.data.signature_profile, 'composite-mldsa87-p384');
+  assert.equal(verifiedEnv.data.accepted, true);
+  assert.equal(verifiedEnv.data.code, 'OK');
+  assert.ok('verifier_status' in verifiedEnv.data, 'Expected real CLI verifier_status field');
+  assert.equal('signature_profile' in verifiedEnv.data, false, 'Must not fabricate signature_profile key');
+  assert.equal('verified_offline' in verifiedEnv.data, false, 'Must not fabricate verified_offline key');
 
   strictBtn.click();
   assert.equal(strictBtn.getAttribute('aria-pressed'), 'true');
   assert.equal(proofSig.textContent, 'ML-DSA-87 (Strict)');
   const strictEnv = JSON.parse(proofJson.textContent);
   assert.equal(strictEnv.schema, 'ordinality.cli.v1');
-  assert.equal(strictEnv.data.signature_profile, 'mldsa87-strict');
+  assert.equal(strictEnv.ok, true);
+  assert.notEqual(strictEnv.data.proof_digest, verifiedEnv.data.proof_digest);
+  assert.equal('signature_profile' in strictEnv.data, false);
 
   // Tamper digest updates Action Log, Offline Proofs, JSON preview, and proof card to Rejected (ERR_PCC_DIGEST_MISMATCH)
   proofTamperBtn.click();
@@ -197,7 +196,7 @@ export function runWorkflowSandboxSmoke({ loadPageIntoVm, MiniElement, MiniEvent
   assert.ok(cliOutput.querySelector('.cli-error'), 'Tamper Action Log proof status must use .cli-error');
   assert.match(lensPanel.textContent, /code: "ERR_PCC_DIGEST_MISMATCH"/);
   assert.match(proofVerdict.textContent, /ERR_PCC_DIGEST_MISMATCH/);
-  assert.match(proofVerdict.textContent, /DIGEST_MISMATCH/);
+  assert.match(proofVerdict.textContent, /proof_refused/);
   assert.equal(verifyProofBtn.disabled, false, 'Verify button must re-enable in tamper mode');
   assert.equal(proofCardVerifyBtn.disabled, false, 'Card verify button must re-enable in tamper mode');
   assert.equal(proofCardResetBtn.hidden, false, 'Card Reset button must be visible in tamper mode');
@@ -208,7 +207,7 @@ export function runWorkflowSandboxSmoke({ loadPageIntoVm, MiniElement, MiniEvent
   assert.equal(tamperEnv.ok, false);
   assert.equal(tamperEnv.error.accepted, false);
   assert.equal(tamperEnv.error.code, 'ERR_PCC_DIGEST_MISMATCH');
-  assert.equal(tamperEnv.error.kind, 'DIGEST_MISMATCH');
+  assert.equal(tamperEnv.error.kind, 'proof_refused');
 
   // Scope mismatch updates Action Log, Offline Proofs, JSON preview, and proof card to Rejected (ERR_ACW_SCOPE)
   proofScopeBtn.click();
@@ -216,7 +215,7 @@ export function runWorkflowSandboxSmoke({ loadPageIntoVm, MiniElement, MiniEvent
   assert.ok(cliOutput.querySelector('.cli-error'), 'Scope Action Log proof status must use .cli-error');
   assert.match(lensPanel.textContent, /code: "ERR_ACW_SCOPE"/);
   assert.match(proofVerdict.textContent, /ERR_ACW_SCOPE/);
-  assert.match(proofVerdict.textContent, /SCOPE_VIOLATION/);
+  assert.match(proofVerdict.textContent, /proof_refused/);
   assert.equal(verifyProofBtn.disabled, false);
   assert.equal(proofCardVerifyBtn.disabled, false);
   const scopeEnv = JSON.parse(proofJson.textContent);
@@ -224,7 +223,7 @@ export function runWorkflowSandboxSmoke({ loadPageIntoVm, MiniElement, MiniEvent
   assert.equal(scopeEnv.ok, false);
   assert.equal(scopeEnv.error.accepted, false);
   assert.equal(scopeEnv.error.code, 'ERR_ACW_SCOPE');
-  assert.equal(scopeEnv.error.kind, 'SCOPE_VIOLATION');
+  assert.equal(scopeEnv.error.kind, 'proof_refused');
 
   // Clicking the inline #wf-proof-verify button re-verifies in a single renderWorkflow() pass and focuses card Reset
   const beforeCardVerifyCount = renderCount;

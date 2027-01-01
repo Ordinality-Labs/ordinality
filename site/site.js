@@ -1,6 +1,8 @@
 const byId = id => document.getElementById(id);
 // Populated at build time by site/build.mjs from site/try-fixtures.generated.json.
 const cliFixtures = /*__TRY_CLI_FIXTURES__*/ {};
+// Populated at build time by site/build.mjs from site/workflow-proof-fixtures.generated.json.
+const workflowProofFixtures = /*__WORKFLOW_PROOF_FIXTURES__*/ {};
 
 function selector(container, select) {
   const group = document.querySelector(container);
@@ -151,81 +153,23 @@ if (byId('workflow-sandbox')) {
 
   const proofProfiles = {
     composite: {
-      label: 'ML-DSA-87 + ECDSA P-384',
-      id: 'composite-mldsa87-p384'
+      label: 'ML-DSA-87 + ECDSA P-384'
     },
     strict: {
-      label: 'ML-DSA-87 (Strict)',
-      id: 'mldsa87-strict'
+      label: 'ML-DSA-87 (Strict)'
     }
   };
+  const PENDING_PROOF_JSON_TEXT =
+    'Pending offline verification — click "Verify change.ocp" to inspect the ordinality.cli.v1 JSON envelope.';
 
-  function buildProofEnvelope() {
-    const profile = proofProfiles[proofProfile] || proofProfiles.composite;
-    if (proofMode === 'tamper') {
-      return {
-        schema: 'ordinality.cli.v1',
-        command: 'proof verify',
-        ok: false,
-        error: {
-          accepted: false,
-          code: 'ERR_PCC_DIGEST_MISMATCH',
-          kind: 'DIGEST_MISMATCH',
-          message: 'The recorded tree digest does not match the signed proof bundle.',
-          bundle: 'change.ocp',
-          signature_profile: profile.id,
-          verified_offline: false
-        }
-      };
-    }
-    if (proofMode === 'scope') {
-      return {
-        schema: 'ordinality.cli.v1',
-        command: 'proof verify',
-        ok: false,
-        error: {
-          accepted: false,
-          code: 'ERR_ACW_SCOPE',
-          kind: 'SCOPE_VIOLATION',
-          message: 'The recorded edit touched toolbar/Export.tsx outside the granted charts/** warrant.',
-          bundle: 'change.ocp',
-          signature_profile: profile.id,
-          expected_scope: 'charts/**',
-          verified_offline: false
-        }
-      };
-    }
-    if (!proofVerified) {
-      return {
-        schema: 'ordinality.cli.v1',
-        command: 'proof verify',
-        ok: false,
-        status: 'pending',
-        bundle: 'change.ocp',
-        signature_profile: profile.id,
-        run_id: '8f2a',
-        verified_offline: false
-      };
-    }
-    return {
-      schema: 'ordinality.cli.v1',
-      command: 'proof verify',
-      ok: true,
-      data: {
-        accepted: true,
-        code: 'OK',
-        bundle: 'change.ocp',
-        signature_profile: profile.id,
-        run_id: '8f2a',
-        scope_match: true,
-        verified_offline: true
-      }
-    };
+  function getProofEnvelope() {
+    const profileSet = workflowProofFixtures[proofProfile] || workflowProofFixtures.composite;
+    return profileSet?.[proofMode] || null;
   }
 
   function getProofState() {
     const profile = proofProfiles[proofProfile] || proofProfiles.composite;
-    const envelope = buildProofEnvelope();
+    const envelope = proofMode === 'valid' && !proofVerified ? null : getProofEnvelope();
     if (proofMode === 'tamper') {
       return {
         profile,
@@ -236,7 +180,7 @@ if (byId('workflow-sandbox')) {
         canReset: true,
         changedFiles: 'charts/Sales.tsx',
         intactText: '✗ Tampered (SHA-384 MISMATCH)',
-        verdictHtml: '<b>&#10007; Rejected (<code>accepted: false</code>, <code>code: "ERR_PCC_DIGEST_MISMATCH"</code>, <code>kind: "DIGEST_MISMATCH"</code>)</b> The recorded tree digest does not match the signed proof bundle.',
+        verdictHtml: '<b>&#10007; Rejected (<code>accepted: false</code>, <code>code: "ERR_PCC_DIGEST_MISMATCH"</code>, <code>kind: "proof_refused"</code>)</b> The recorded tree digest does not match the signed proof bundle.',
         cliClass: 'cli-error',
         cliText: 'Rejected (ERR_PCC_DIGEST_MISMATCH)',
         lensChangedLine: 'Changed paths: charts/Sales.tsx (run 8f2a)',
@@ -255,7 +199,7 @@ if (byId('workflow-sandbox')) {
         canReset: true,
         changedFiles: 'charts/Sales.tsx, toolbar/Export.tsx',
         intactText: '✗ Scope violation (toolbar/Export.tsx outside warrant)',
-        verdictHtml: '<b>&#10007; Rejected (<code>accepted: false</code>, <code>code: "ERR_ACW_SCOPE"</code>, <code>kind: "SCOPE_VIOLATION"</code>)</b> The recorded edit touched a file outside the granted permission.',
+        verdictHtml: '<b>&#10007; Rejected (<code>accepted: false</code>, <code>code: "ERR_ACW_SCOPE"</code>, <code>kind: "proof_refused"</code>)</b> The recorded edit touched a file outside the granted permission.',
         cliClass: 'cli-error',
         cliText: 'Rejected (ERR_ACW_SCOPE)',
         lensChangedLine: 'Changed paths: charts/Sales.tsx, toolbar/Export.tsx (run 8f2a)',
@@ -321,7 +265,9 @@ if (byId('workflow-sandbox')) {
     if (proofIntact) proofIntact.textContent = state.intactText;
     if (proofVerdict) proofVerdict.innerHTML = state.verdictHtml;
     if (proofJson) {
-      proofJson.textContent = JSON.stringify(state.envelope, null, 2);
+      proofJson.textContent = state.envelope
+        ? JSON.stringify(state.envelope, null, 2)
+        : PENDING_PROOF_JSON_TEXT;
     }
     for (const btn of verifyProofBtns) {
       btn.disabled = state.verifiedValid;

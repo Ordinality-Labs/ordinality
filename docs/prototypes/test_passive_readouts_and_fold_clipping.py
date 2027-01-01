@@ -145,31 +145,35 @@ def run_suite() -> None:
             assert (page.locator("#wf-step4-badge").text_content() or "").strip() == "Applied"
             assert page.locator("#wf-export-btn").is_visible()
 
-            # Signature profile selector (keyboard + click) and ordinality.cli.v1 JSON preview
+            # Proof JSON starts gated behind Pending offline verification placeholder
+            pending_out = page.locator("#wf-proof-json").text_content() or ""
+            assert "Pending offline verification" in pending_out, pending_out
+            assert '"ok": true' not in pending_out and '"accepted": true' not in pending_out, pending_out
+
+            # Verify change.ocp reveals real ordinality.cli.v1 envelope, and strict profile switches fixture
+            page.click("#wf-proof-verify")
+            comp_out = page.locator("#wf-proof-json").text_content() or ""
+            assert '"schema": "ordinality.cli.v1"' in comp_out and '"ok": true' in comp_out, comp_out
+            assert '"accepted": true' in comp_out and '"verifier_status"' in comp_out, comp_out
+
             strict_btn = page.locator("#wf-profile-strict")
             strict_btn.focus()
             page.keyboard.press("Space")
             assert strict_btn.get_attribute("aria-pressed") == "true"
-            pending_out = page.locator("#wf-proof-json").text_content() or ""
-            assert (
-                '"schema": "ordinality.cli.v1"' in pending_out
-                and '"ok": false' in pending_out
-                and '"status": "pending"' in pending_out
-            ), pending_out
-            assert '"mldsa87-strict"' in pending_out, pending_out
-
-            page.click("#wf-proof-verify")
+            assert (page.locator("#wf-proof-sig").text_content() or "").strip() == "ML-DSA-87 (Strict)"
             sig_out = page.locator("#wf-proof-json").text_content() or ""
             assert '"schema": "ordinality.cli.v1"' in sig_out and '"ok": true' in sig_out, sig_out
-            assert '"mldsa87-strict"' in sig_out, sig_out
+            assert sig_out != comp_out, "Switching signature profile must update CLI proof fixture"
 
             page.click("#wf-proof-tamper")
             tamper_out = page.locator("#wf-proof-json").text_content() or ""
-            assert '"DIGEST_MISMATCH"' in tamper_out and '"ok": false' in tamper_out, tamper_out
+            assert '"proof_refused"' in tamper_out and '"ERR_PCC_DIGEST_MISMATCH"' in tamper_out, tamper_out
+            assert '"ok": false' in tamper_out and '"accepted": false' in tamper_out, tamper_out
 
             page.click("#wf-proof-scope")
             scope_out = page.locator("#wf-proof-json").text_content() or ""
-            assert '"SCOPE_VIOLATION"' in scope_out and '"ok": false' in scope_out, scope_out
+            assert '"proof_refused"' in scope_out and '"ERR_ACW_SCOPE"' in scope_out, scope_out
+            assert '"ok": false' in scope_out and '"accepted": false' in scope_out, scope_out
 
             assert not console_errors, f"Console errors encountered: {console_errors}"
             assert not page_errors, f"Page errors encountered: {page_errors}"
