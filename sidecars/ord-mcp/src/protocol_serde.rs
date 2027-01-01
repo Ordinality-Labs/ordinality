@@ -8,8 +8,9 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 use crate::protocol::{
-    IncomingMessage, JsonRpcError, JsonRpcResponse, RequestId, TextContent, ToolAnnotations,
-    ToolCallResult, ToolDefinition,
+    IncomingMessage, JsonRpcError, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse,
+    ProgressToken, RequestId, RootEntry, TextContent, ToolAnnotations, ToolCallResult,
+    ToolDefinition,
 };
 
 impl Serialize for RequestId {
@@ -71,6 +72,8 @@ impl<'de> Deserialize<'de> for IncomingMessage {
                 let mut id: Option<Option<RequestId>> = None;
                 let mut method: Option<Option<String>> = None;
                 let mut params: Option<Option<Value>> = None;
+                let mut result: Option<Option<Value>> = None;
+                let mut error: Option<Option<JsonRpcError>> = None;
 
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
@@ -98,6 +101,18 @@ impl<'de> Deserialize<'de> for IncomingMessage {
                             }
                             params = Some(map.next_value()?);
                         }
+                        "result" => {
+                            if result.is_some() {
+                                return Err(de::Error::duplicate_field("result"));
+                            }
+                            result = Some(map.next_value()?);
+                        }
+                        "error" => {
+                            if error.is_some() {
+                                return Err(de::Error::duplicate_field("error"));
+                            }
+                            error = Some(map.next_value()?);
+                        }
                         _ => {
                             let _ = map.next_value::<IgnoredAny>()?;
                         }
@@ -109,15 +124,145 @@ impl<'de> Deserialize<'de> for IncomingMessage {
                     id: id.unwrap_or(None),
                     method: method.unwrap_or(None),
                     params: params.unwrap_or(None),
+                    result: result.unwrap_or(None),
+                    error: error.unwrap_or(None),
                 })
             }
         }
 
         deserializer.deserialize_struct(
             "IncomingMessage",
-            &["jsonrpc", "id", "method", "params"],
+            &["jsonrpc", "id", "method", "params", "result", "error"],
             IncomingMessageVisitor,
         )
+    }
+}
+
+impl Serialize for JsonRpcRequest {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let field_count = 3 + usize::from(self.params.is_some());
+        let mut state = serializer.serialize_struct("JsonRpcRequest", field_count)?;
+        state.serialize_field("jsonrpc", self.jsonrpc)?;
+        state.serialize_field("id", &self.id)?;
+        state.serialize_field("method", &self.method)?;
+        if let Some(params) = &self.params {
+            state.serialize_field("params", params)?;
+        }
+        state.end()
+    }
+}
+
+impl Serialize for JsonRpcNotification {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let field_count = 2 + usize::from(self.params.is_some());
+        let mut state = serializer.serialize_struct("JsonRpcNotification", field_count)?;
+        state.serialize_field("jsonrpc", self.jsonrpc)?;
+        state.serialize_field("method", &self.method)?;
+        if let Some(params) = &self.params {
+            state.serialize_field("params", params)?;
+        }
+        state.end()
+    }
+}
+
+impl Serialize for ProgressToken {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Number(n) => serializer.serialize_i64(*n),
+            Self::String(s) => serializer.serialize_str(s),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ProgressToken {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ProgressTokenVisitor;
+
+        impl Visitor<'_> for ProgressTokenVisitor {
+            type Value = ProgressToken;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("an integer or string MCP progress token")
+            }
+
+            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(ProgressToken::Number(v))
+            }
+
+            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                i64::try_from(v)
+                    .map(ProgressToken::Number)
+                    .map_err(|_| E::custom(format!("progress token out of i64 range: {v}")))
+            }
+
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(ProgressToken::String(v.to_owned()))
+            }
+
+            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(ProgressToken::String(v))
+            }
+        }
+
+        deserializer.deserialize_any(ProgressTokenVisitor)
+    }
+}
+
+impl Serialize for RootEntry {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let field_count = 1 + usize::from(self.name.is_some());
+        let mut state = serializer.serialize_struct("RootEntry", field_count)?;
+        state.serialize_field("uri", &self.uri)?;
+        if let Some(name) = &self.name {
+            state.serialize_field("name", name)?;
+        }
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for RootEntry {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct RootEntryVisitor;
+
+        impl<'de> Visitor<'de> for RootEntryVisitor {
+            type Value = RootEntry;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("struct RootEntry")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut uri: Option<String> = None;
+                let mut name: Option<Option<String>> = None;
+
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "uri" => {
+                            if uri.is_some() {
+                                return Err(de::Error::duplicate_field("uri"));
+                            }
+                            uri = Some(map.next_value()?);
+                        }
+                        "name" => {
+                            if name.is_some() {
+                                return Err(de::Error::duplicate_field("name"));
+                            }
+                            name = Some(map.next_value()?);
+                        }
+                        _ => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+
+                Ok(RootEntry {
+                    uri: uri.ok_or_else(|| de::Error::missing_field("uri"))?,
+                    name: name.unwrap_or(None),
+                })
+            }
+        }
+
+        deserializer.deserialize_struct("RootEntry", &["uri", "name"], RootEntryVisitor)
     }
 }
 
