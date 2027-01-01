@@ -7,7 +7,7 @@ use pqvcs_server_foundation::rec_codec::{
     put_b, put_n, put_u64, Reader, RecordError, RecordErrorKind,
 };
 use pqvcs_server_proofs_change::change_proof::{
-    evaluate_decoded_verified_with_objects, ProofVerdict, RefusalCode,
+    evaluate_decoded_verified_with_object_lookup_and_times, ProofVerdict, RefusalCode,
 };
 use pqvcs_server_proofs_change::offline_bundle::{
     read_change_proof_bundle, ChangeProofBundleIndex, OfflineBundleBudget, SliceBundleBytes,
@@ -152,28 +152,40 @@ pub(super) fn prevalidate_proof_set_intake(
     Ok(supplied_closure)
 }
 
-pub(super) fn prepare_proof_set(
+pub(super) struct PreparedProofSetMetadata {
+    pub(super) proof_id: [u8; 48],
+    pub(super) proof_digest: [u8; 48],
+    pub(super) intake_time_ms: u64,
+    pub(super) expires_at_ms: u64,
+    pub(super) evaluation_time_ms: Option<u64>,
+}
+
+pub(super) fn prepare_proof_set_metadata(
     input: &ProofSetInput,
     now_ms: u64,
     scope_service: &HostedScopeService,
     bundle: &ChangeProofBundleIndex,
     supplied_closure: BTreeSet<[u8; 48]>,
-) -> Result<Box<ArchivedProofSet>, HostedArchiveError> {
+) -> Result<PreparedProofSetMetadata, HostedArchiveError> {
     let Some(trust_anchors) = scope_service.proof_trust_anchors(&input.scope) else {
         return Err(HostedArchiveError::ProofRefused(
             RefusalCode::AcwSignatureInvalid.as_str(),
         ));
     };
-    let mut evaluation_objects = BTreeMap::new();
+    let mut evaluation_objects: BTreeMap<[u8; 48], &[u8]> = BTreeMap::new();
     for object in &input.objects {
         if sha384(&object.bytes) != object.object_id {
             return Err(HostedArchiveError::MalformedInput("object content id"));
         }
-        evaluation_objects.insert(object.object_id.to_vec(), object.bytes.clone());
+        evaluation_objects.insert(object.object_id, object.bytes.as_slice());
     }
-    let proof_digest = match evaluate_decoded_verified_with_objects(
+    let additional_time = input
+        .evaluation_time_ms
+        .filter(|&caller_time| caller_time > now_ms);
+    let proof_digest = match evaluate_decoded_verified_with_object_lookup_and_times(
         &bundle.envelope,
         now_ms,
+        additional_time,
         &evaluation_objects,
         trust_anchors,
     ) {
@@ -183,22 +195,6 @@ pub(super) fn prepare_proof_set(
         }
         ProofVerdict::Incomplete(_) => return Err(HostedArchiveError::ProofIncomplete),
     };
-    if let Some(caller_time) = input.evaluation_time_ms
-        && caller_time > now_ms
-    {
-        match evaluate_decoded_verified_with_objects(
-            &bundle.envelope,
-            caller_time,
-            &evaluation_objects,
-            trust_anchors,
-        ) {
-            ProofVerdict::Accepted(_) => {}
-            ProofVerdict::Refused(refusal) => {
-                return Err(HostedArchiveError::ProofRefused(refusal.code_str()))
-            }
-            ProofVerdict::Incomplete(_) => return Err(HostedArchiveError::ProofIncomplete),
-        }
-    }
     let closure_roots =
         pqvcs_server_proofs_change::change_proof::checked_object_closure_roots(&bundle.envelope)
             .map_err(|error| HostedArchiveError::ProofRefused(error.code_str()))?;
@@ -211,37 +207,13 @@ pub(super) fn prepare_proof_set(
     let expires_at_ms = now_ms
         .checked_add(terms.retention_ms)
         .ok_or(HostedArchiveError::ResourceLimit("retention expiry"))?;
-    let proof_id = bundle.envelope_digest;
-    let mut objects = Vec::new();
-    objects.push(ArchivedObject {
-        name: input.proof_name.clone(),
-        kind: ArchiveObjectKind::Proof,
-        class: EvidenceClass::AcceptedProofBytes,
-        object_id: proof_id,
-        bytes: input.proof_bytes.clone(),
-    });
-    for object in &input.objects {
-        objects.push(ArchivedObject {
-            name: object.name.clone(),
-            kind: object.kind,
-            class: object.class,
-            object_id: object.object_id,
-            bytes: object.bytes.clone(),
-        });
-    }
-    objects.sort_by(|left, right| left.name.cmp(&right.name));
-    Ok(Box::new(ArchivedProofSet {
-        scope: input.scope.clone(),
-        target: input.target.clone(),
-        proof_id,
+    Ok(PreparedProofSetMetadata {
+        proof_id: bundle.envelope_digest,
         proof_digest,
-        inventory_revision: 0,
         intake_time_ms: now_ms,
         expires_at_ms,
         evaluation_time_ms: Some(input.evaluation_time_ms.unwrap_or(now_ms)),
-        object_roots: input.object_roots.clone(),
-        objects,
-    }))
+    })
 }
 
 #[doc(hidden)]
@@ -271,13 +243,140 @@ pub fn object_closure_incomplete(objects: &[ArchivedObject]) -> Result<bool, Hos
     Ok(required != supplied)
 }
 
-pub(super) fn encode_object(out: &mut Vec<u8>, object: &ArchivedObject) -> Result<(), RecordError> {
-    put_u64(out, object.kind.code());
-    put_u64(out, object.class.code());
-    put_b(out, &object.object_id)?;
-    put_b(out, object.name.as_bytes())?;
-    put_b(out, &object.bytes)?;
+fn encode_borrowed_object(
+    out: &mut Vec<u8>,
+    kind: ArchiveObjectKind,
+    class: EvidenceClass,
+    object_id: &[u8; 48],
+    name: &str,
+    bytes: &[u8],
+) -> Result<(), RecordError> {
+    put_u64(out, kind.code());
+    put_u64(out, class.code());
+    put_b(out, object_id)?;
+    put_b(out, name.as_bytes())?;
+    put_b(out, bytes)?;
     Ok(())
+}
+
+pub(super) fn encode_object(out: &mut Vec<u8>, object: &ArchivedObject) -> Result<(), RecordError> {
+    encode_borrowed_object(
+        out,
+        object.kind,
+        object.class,
+        &object.object_id,
+        &object.name,
+        &object.bytes,
+    )
+}
+
+fn encoded_object_len(name_len: usize, bytes_len: usize) -> usize {
+    // kind(8) + class(8) + object_id(4 + 48) + name(4 + name_len) + bytes(4 + bytes_len)
+    8usize
+        .saturating_add(8)
+        .saturating_add(4)
+        .saturating_add(48)
+        .saturating_add(4)
+        .saturating_add(name_len)
+        .saturating_add(4)
+        .saturating_add(bytes_len)
+}
+
+/// Directly encodes `&ProofSetInput` and computed retention metadata into a
+/// pre-sized archive package buffer without cloning payloads into an
+/// intermediate `ArchivedProofSet`.
+pub(super) fn encode_archive_package_direct(
+    input: &ProofSetInput,
+    metadata: &PreparedProofSetMetadata,
+    inventory_revision: u64,
+) -> Result<Vec<u8>, HostedArchiveError> {
+    let mut scope_bytes = Vec::with_capacity(256);
+    input.scope.encode(&mut scope_bytes)?;
+
+    let mut total_len = ARCHIVE_PACKAGE_TAG
+        .len()
+        .saturating_add(scope_bytes.len())
+        .saturating_add(4)
+        .saturating_add(input.target.len())
+        .saturating_add(4 + 48) // proof_id
+        .saturating_add(4 + 48) // proof_digest
+        .saturating_add(8) // inventory_revision
+        .saturating_add(8) // evaluation_time_ms.is_some()
+        .saturating_add(8) // evaluation_time_ms.unwrap_or(0)
+        .saturating_add(4) // object_roots count
+        .saturating_add(8) // intake_time_ms
+        .saturating_add(8) // expires_at_ms
+        .saturating_add(4); // objects count
+    for root in &input.object_roots {
+        total_len = total_len.saturating_add(4).saturating_add(root.len());
+    }
+    total_len = total_len.saturating_add(encoded_object_len(
+        input.proof_name.len(),
+        input.proof_bytes.len(),
+    ));
+    for object in &input.objects {
+        total_len =
+            total_len.saturating_add(encoded_object_len(object.name.len(), object.bytes.len()));
+    }
+
+    let mut out = Vec::with_capacity(total_len);
+    out.extend_from_slice(ARCHIVE_PACKAGE_TAG);
+    out.extend_from_slice(&scope_bytes);
+    put_b(&mut out, &input.target)?;
+    put_b(&mut out, &metadata.proof_id)?;
+    put_b(&mut out, &metadata.proof_digest)?;
+    put_u64(&mut out, inventory_revision);
+    put_u64(&mut out, metadata.evaluation_time_ms.is_some() as u64);
+    put_u64(&mut out, metadata.evaluation_time_ms.unwrap_or(0));
+    put_n(&mut out, input.object_roots.len())?;
+    for root in &input.object_roots {
+        put_b(&mut out, root.as_bytes())?;
+    }
+    put_u64(&mut out, metadata.intake_time_ms);
+    put_u64(&mut out, metadata.expires_at_ms);
+
+    let total_objects = input
+        .objects
+        .len()
+        .checked_add(1)
+        .ok_or(HostedArchiveError::ResourceLimit("archive object count"))?;
+    put_n(&mut out, total_objects)?;
+
+    // `input.objects` is strictly ascending by name (validated by `validate_names_sorted`).
+    // Insert the proof object at its exact lexicographic position to match
+    // `objects.sort_by(|left, right| left.name.cmp(&right.name))`.
+    let proof_insert_at = input
+        .objects
+        .partition_point(|object| object.name.as_str() < input.proof_name.as_str());
+    for object in input.objects.iter().take(proof_insert_at) {
+        encode_borrowed_object(
+            &mut out,
+            object.kind,
+            object.class,
+            &object.object_id,
+            &object.name,
+            &object.bytes,
+        )?;
+    }
+    encode_borrowed_object(
+        &mut out,
+        ArchiveObjectKind::Proof,
+        EvidenceClass::AcceptedProofBytes,
+        &metadata.proof_id,
+        &input.proof_name,
+        &input.proof_bytes,
+    )?;
+    for object in input.objects.iter().skip(proof_insert_at) {
+        encode_borrowed_object(
+            &mut out,
+            object.kind,
+            object.class,
+            &object.object_id,
+            &object.name,
+            &object.bytes,
+        )?;
+    }
+    Ok(out)
 }
 
 pub(super) fn encode_proof_set(

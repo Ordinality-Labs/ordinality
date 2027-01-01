@@ -1,6 +1,8 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use pqvcs_wire::rec_codec::{put_b, put_n};
+
+use super::object_lookup::{EmptyObjectLookup, ObjectLookup};
 
 use super::{
     bool_field, bytes_field, domain_digest, encode_record_body, explicit_human_warrant_absence,
@@ -522,7 +524,7 @@ pub fn check_witness_intake_reconciliation(
 pub(super) fn check_protected_v2_evidence(
     envelope: &ProofEnvelope,
     evaluation_time: Option<u64>,
-    objects: Option<&BTreeMap<Vec<u8>, Vec<u8>>>,
+    objects: Option<&dyn ObjectLookup>,
     witness: Option<&crate::protected_proof::WitnessReplayContext<'_>>,
 ) -> Result<(), EvalFailure> {
     if envelope.version != ProofVersion::V2 {
@@ -567,11 +569,11 @@ pub(super) fn check_protected_v2_evidence(
         .into());
     };
     let required = descriptor.required_external_objects();
-    let empty = BTreeMap::new();
-    let objects = objects.unwrap_or(&empty);
+    let empty = EmptyObjectLookup;
+    let objects: &dyn ObjectLookup = objects.unwrap_or(&empty);
     let missing: BTreeSet<MissingDependency> = required
         .into_iter()
-        .filter(|object_id| !objects.contains_key(object_id))
+        .filter(|object_id| !objects.contains_object(object_id))
         .map(|object_id| MissingDependency::Object {
             field: "publication.evidenceDescriptor",
             object_id,
@@ -580,7 +582,7 @@ pub(super) fn check_protected_v2_evidence(
     if !missing.is_empty() {
         return Err(EvalFailure::Incomplete(missing));
     }
-    crate::protected_proof::replay_witness_evidence(
+    crate::protected_proof::replay_witness_evidence_with_lookup(
         &descriptor,
         objects,
         strict_required,
@@ -615,6 +617,21 @@ pub(super) fn check_protected_v2_evidence(
             MissingDependency::WitnessEvidence,
         ])));
     };
+    check_v2_reconciliation_at(
+        reconciliation,
+        evaluation_time,
+        descriptor.roster_digest,
+        descriptor.epoch,
+    )?;
+    Ok(())
+}
+
+fn check_v2_reconciliation_at(
+    reconciliation: &[u8],
+    evaluation_time: u64,
+    roster_digest: Digest384,
+    epoch: u64,
+) -> Result<(), PccRefusal> {
     let now =
         pqvcs_wire::time::TimeIntervalMs::new(evaluation_time, evaluation_time).map_err(|_| {
             refusal(
@@ -625,8 +642,8 @@ pub(super) fn check_protected_v2_evidence(
     let evaluation = crate::witness_intake_reconciliation::evaluate_canonical_state_bytes(
         reconciliation,
         now,
-        descriptor.roster_digest,
-        descriptor.epoch,
+        roster_digest,
+        epoch,
     )
     .map_err(|_| {
         refusal(
@@ -634,8 +651,47 @@ pub(super) fn check_protected_v2_evidence(
             "publication.witnessIntakeReconciliation",
         )
     })?;
-    check_witness_intake_reconciliation(reconciliation, Some(&evaluation))?;
-    Ok(())
+    check_witness_intake_reconciliation(reconciliation, Some(&evaluation))
+}
+
+pub(crate) fn check_v2_witness_intake_reconciliation_at(
+    envelope: &ProofEnvelope,
+    evaluation_time: u64,
+) -> Result<(), PccRefusal> {
+    if envelope.version != ProofVersion::V2 {
+        return Ok(());
+    }
+    let descriptor_bytes = bytes_field(
+        envelope,
+        RecordKind::Publication,
+        13,
+        "publication.evidenceDescriptor",
+    )?;
+    let descriptor = crate::protected_proof::WitnessEvidenceDescriptor::decode(descriptor_bytes)
+        .map_err(|_| {
+            refusal(
+                RefusalCode::PccNoncanonical,
+                "publication.evidenceDescriptor",
+            )
+        })?;
+    let reconciliation = bytes_field(
+        envelope,
+        RecordKind::Publication,
+        15,
+        "publication.witnessIntakeReconciliation",
+    )?;
+    if reconciliation.is_empty() {
+        return Err(refusal(
+            RefusalCode::PccWitnessRequired,
+            "publication.witnessIntakeReconciliation",
+        ));
+    }
+    check_v2_reconciliation_at(
+        reconciliation,
+        evaluation_time,
+        descriptor.roster_digest,
+        descriptor.epoch,
+    )
 }
 
 /// Returns the exact canonical record body used as a digest preimage after

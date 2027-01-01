@@ -1,5 +1,4 @@
-//! Portable streaming reader and encoder for `pqvcs/capsule/v1` kind-2 offline
-//! proof bundles and `pqvcs/change-proof/v1` bundles.
+//! Portable streaming reader and encoder for offline proof bundles.
 
 use std::fmt;
 
@@ -1156,6 +1155,7 @@ pub fn read_change_proof_bundle<R: OfflineBundleBytes + ?Sized>(
     bytes: &mut R,
     budget: &OfflineBundleBudget,
 ) -> Result<ChangeProofBundleIndex, OfflineBundleError> {
+    decode_metrics::record_change_proof_bundle_decode();
     validate_budget(budget)?;
     let byte_len = bytes.byte_len()?;
     if byte_len > crate::change_proof::PCC_MAX_BYTES as u64
@@ -1253,8 +1253,7 @@ pub fn read_change_proof_bundle<R: OfflineBundleBytes + ?Sized>(
             ));
         }
     }
-    // byte_len comes from the caller's local-byte adapter. Probe one byte
-    // past it so a stale or dishonest length cannot hide trailing bytes.
+    // Probe one byte past `byte_len` so a dishonest length cannot hide trailing bytes.
     let mut probe = [0u8; 1];
     match bytes.read_at(byte_len, &mut probe) {
         Ok(0) | Err(StorageFailure::OutOfRange) => {}
@@ -1275,6 +1274,7 @@ pub fn read_change_proof_bundle<R: OfflineBundleBytes + ?Sized>(
         capsule,
     })
 }
-
+mod decode_metrics;
+pub use decode_metrics::change_proof_bundle_decode_count;
 #[cfg(test)]
 mod tests;

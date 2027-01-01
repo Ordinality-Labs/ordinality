@@ -171,6 +171,14 @@ pub struct ArchivePreview {
 
 /// Builds the deterministic pre-upload disclosure without mutating state.
 pub fn preview_proof_set(input: &ProofSetInput) -> Result<ArchivePreview, HostedArchiveError> {
+    preview_proof_set_and_bundle(input).map(|(preview, _)| preview)
+}
+
+/// Builds the deterministic pre-upload disclosure and returns the decoded
+/// change-proof bundle so callers can reuse it without re-decoding.
+pub fn preview_proof_set_and_bundle(
+    input: &ProofSetInput,
+) -> Result<(ArchivePreview, ChangeProofBundleIndex), HostedArchiveError> {
     validate_target(&input.target)?;
     validate_names_sorted(input)?;
     let mut source = SliceBundleBytes::new(&input.proof_bytes);
@@ -202,10 +210,13 @@ pub fn preview_proof_set(input: &ProofSetInput) -> Result<ArchivePreview, Hosted
     let aggregate_bytes = items.iter().try_fold(0_u64, |total, item| {
         checked_u64_add(total, item.byte_len, "archive request bytes")
     })?;
-    Ok(ArchivePreview {
-        items,
-        aggregate_bytes,
-    })
+    Ok((
+        ArchivePreview {
+            items,
+            aggregate_bytes,
+        },
+        bundle,
+    ))
 }
 
 /// Successful archive retention receipt.

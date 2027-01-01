@@ -5,13 +5,15 @@ use crate::hosted_scope::{
 };
 use pqvcs_server_error::error::StorageFailure;
 use pqvcs_server_foundation::storage::HostedArchiveStore;
+use pqvcs_server_proofs_change::offline_bundle::ChangeProofBundleIndex;
 use pqvcs_wire::hosted_enrollment::HostedScope;
 use pqvcs_wire::sha384;
 
 use super::delta::HostedArchiveDelta;
 use super::package_codec::{
-    decode_archive_package, encode_archive_package, intake_input_digest, prepare_proof_set,
-    prevalidate_proof_set_intake, validate_archive_request_budgets, validate_target,
+    decode_archive_package, encode_archive_package_direct, intake_input_digest,
+    prepare_proof_set_metadata, prevalidate_proof_set_intake, validate_archive_request_budgets,
+    validate_target,
 };
 use super::types::{
     archive_proof_scope_matches, decode_archive_proof_bundle, u64_len, ArchiveEntry,
@@ -144,11 +146,66 @@ impl HostedArchiveService {
         }
         validate_target(&input.target)?;
         let bundle = decode_archive_proof_bundle(&input.proof_bytes)?;
+        self.retain_proof_set_decoded(
+            caller,
+            request_id,
+            input,
+            &bundle,
+            now_ms,
+            scope_service,
+            store,
+        )
+    }
+
+    /// Retains a verified proof set using an already-decoded proof bundle
+    /// index, avoiding duplicate bundle decoding when the caller has already
+    /// decoded `input.proof_bytes`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn retain_proof_set_with_bundle(
+        &mut self,
+        caller: HostedCaller,
+        request_id: &HostedRequestId,
+        input: &ProofSetInput,
+        bundle: &ChangeProofBundleIndex,
+        now_ms: u64,
+        scope_service: &HostedScopeService,
+        store: &mut dyn HostedArchiveStore,
+    ) -> Result<HostOutcome<ArchiveReceipt>, HostedArchiveError> {
+        let scope = &input.scope;
+        if !scope_service.authorized(caller, scope, HostedOperation::WriteEvidence)
+            || self.cancelled(scope, now_ms)
+        {
+            return Ok(HostOutcome::DenyScope);
+        }
+        validate_target(&input.target)?;
+        self.retain_proof_set_decoded(
+            caller,
+            request_id,
+            input,
+            bundle,
+            now_ms,
+            scope_service,
+            store,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn retain_proof_set_decoded(
+        &mut self,
+        _caller: HostedCaller,
+        request_id: &HostedRequestId,
+        input: &ProofSetInput,
+        bundle: &ChangeProofBundleIndex,
+        now_ms: u64,
+        scope_service: &HostedScopeService,
+        store: &mut dyn HostedArchiveStore,
+    ) -> Result<HostOutcome<ArchiveReceipt>, HostedArchiveError> {
+        let scope = &input.scope;
         if !archive_proof_scope_matches(&bundle.envelope, input)? {
             return Ok(HostOutcome::DenyScope);
         }
         validate_archive_request_budgets(input)?;
-        let supplied_closure = prevalidate_proof_set_intake(input, now_ms, scope_service, &bundle)?;
+        let supplied_closure = prevalidate_proof_set_intake(input, now_ms, scope_service, bundle)?;
         let input_digest = intake_input_digest(input)?;
         let proof_id = bundle.envelope_digest;
         if self.marker_expired(scope, &proof_id) {
@@ -200,12 +257,11 @@ impl HostedArchiveService {
             ));
         }
 
-        let mut prepared =
-            *prepare_proof_set(input, now_ms, scope_service, &bundle, supplied_closure)?;
+        let prepared =
+            prepare_proof_set_metadata(input, now_ms, scope_service, bundle, supplied_closure)?;
         let previous_revision = self.inventory_revisions.get(scope).copied();
         let revision = self.next_revision(scope);
-        prepared.inventory_revision = revision;
-        let package = encode_archive_package(&prepared)?;
+        let package = encode_archive_package_direct(input, &prepared, revision)?;
         let package_digest = sha384(&package);
         let package_len = u64_len(package.len())?;
         let mut post_publish = false;
