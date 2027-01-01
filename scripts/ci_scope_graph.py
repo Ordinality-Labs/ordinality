@@ -91,8 +91,8 @@ FAIL_CLOSED_PATTERNS = (
     ".cargo/*",
     "deny.toml",
     "supply-chain/*",
-    "scripts/check.sh", "scripts/check_sh/*",
-    "scripts/check.ps1", "scripts/check_ps1/*",
+    "scripts/check.sh", "scripts/check_sh/helpers.sh", "scripts/check_sh/worker.sh", "scripts/check_sh/local_run.sh",
+    "scripts/check.ps1", "scripts/check_ps1/helpers.ps1", "scripts/check_ps1/worker_and_static.ps1", "scripts/check_ps1/ci_modes.ps1",
     "scripts/ci-scope-graph.py",
     "scripts/ci_scope_graph.py",
     "scripts/ci_scope_graph_cache.py",
@@ -274,6 +274,7 @@ NON_SECONDARY_CI_CONFIG_PATTERNS = (
     "scripts/prune-target-cache.py",
     "scripts/prune_target_cache.py",
     "scripts/prune_target_cache_units.py",
+    "scripts/check_sh/ci_modes.sh", "scripts/check_ps1/sharding.ps1",
     "scripts/cargo-env.sh",
     "scripts/cargo-tee-active-units.sh",
     "scripts/cargo-tee-active-units.cmd",
@@ -286,8 +287,7 @@ NON_SECONDARY_CI_CONFIG_PATTERNS = (
     "actions/batch-upload-artifacts/*", "actions/cargo-registry-cache/*",
     "actions/export-gha-cache-env/*",
     "actions/restore-aws-lc-prefix/*",
-    "actions/setup-ci-tools/*",
-    "actions/setup-rust-toolchain/*",
+    "actions/setup-ci-tools/*", "actions/setup-rust-toolchain/*",
 )
 
 # Non-Rust lint config paths that change workspace-wide rustfmt or clippy lint
