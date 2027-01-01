@@ -49,8 +49,8 @@
 .sales-inspector-sep { color: var(--ink-subtle) }
 .sales-inspector-hint {
   color: var(--ink-subtle);
-  white-space: nowrap;
-  flex-shrink: 0;
+  min-width: 0;
+  overflow-wrap: break-word;
 }
 .sales-note { margin-top: var(--space-2); font-size: var(--text-md); font-weight: 500; color: var(--ok); max-width: none }
 }

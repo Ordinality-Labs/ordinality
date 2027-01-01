@@ -260,6 +260,42 @@ class SiteAuditCssTests(unittest.TestCase):
             errors = site_audit.audit_css_layer_order(site_copy)
             self.assertTrue(any("redundant filter-btn [aria-pressed] override" in e for e in errors), errors)
 
+    def test_rejects_bare_1fr_mobile_sandbox_grid(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site-sandbox.css"
+            text = css.read_text(encoding="utf-8")
+            updated = text.replace(
+                "  .sandbox-grid { grid-template-columns: minmax(0, 1fr) }",
+                "  .sandbox-grid { grid-template-columns: 1fr }",
+                1,
+            )
+            self.assertNotEqual(text, updated)
+            css.write_text(updated, encoding="utf-8")
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(
+                any(".sandbox-grid must use grid-template-columns: minmax(0, 1fr)" in e for e in errors),
+                errors,
+            )
+
+    def test_rejects_nowrap_sales_inspector_hint(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            site_copy, _ = self._copy_site(tmp)
+            css = site_copy / "site-chart.css"
+            text = css.read_text(encoding="utf-8")
+            updated = text.replace(
+                ".sales-inspector-hint {\n  color: var(--ink-subtle);\n  min-width: 0;\n  overflow-wrap: break-word;\n}",
+                ".sales-inspector-hint {\n  color: var(--ink-subtle);\n  white-space: nowrap;\n  flex-shrink: 0;\n}",
+                1,
+            )
+            self.assertNotEqual(text, updated)
+            css.write_text(updated, encoding="utf-8")
+            errors = site_audit.audit_mobile_css(site_copy)
+            self.assertTrue(any(".sales-inspector-hint must not set white-space: nowrap" in e for e in errors), errors)
+            self.assertTrue(any(".sales-inspector-hint must not set flex-shrink: 0" in e for e in errors), errors)
+            self.assertTrue(any(".sales-inspector-hint must set min-width: 0" in e for e in errors), errors)
+            self.assertTrue(any(".sales-inspector-hint must set overflow-wrap: break-word" in e for e in errors), errors)
+
     def test_rejects_pricing_cta_button_missing_wrap_and_alignment_guards(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             site_copy, _ = self._copy_site(tmp)
@@ -267,34 +303,34 @@ class SiteAuditCssTests(unittest.TestCase):
             original = portal_css.read_text(encoding="utf-8")
 
             stripped = original.replace(
-                ".pricing-cta .button {\n"
+                ".pricing-cta .btn {\n"
                 "  width: 100%;\n"
                 "  max-width: 100%;\n"
                 "  justify-content: center;\n"
                 "  text-align: center;\n"
                 "  overflow-wrap: anywhere;\n"
                 "}",
-                ".pricing-cta .button { width: 100%; justify-content: center }",
+                ".pricing-cta .btn { width: 100%; justify-content: center }",
                 1,
             )
             self.assertNotEqual(stripped, original)
             portal_css.write_text(stripped, encoding="utf-8")
             errors = site_audit.audit_mobile_css(site_copy)
             self.assertTrue(
-                any(".pricing-cta .button must set max-width: 100%" in e for e in errors),
+                any(".pricing-cta .btn must set max-width: 100%" in e for e in errors),
                 errors,
             )
             self.assertTrue(
-                any(".pricing-cta .button must set text-align: center" in e for e in errors),
+                any(".pricing-cta .btn must set text-align: center" in e for e in errors),
                 errors,
             )
             self.assertTrue(
-                any(".pricing-cta .button must set overflow-wrap: anywhere" in e for e in errors),
+                any(".pricing-cta .btn must set overflow-wrap: anywhere" in e for e in errors),
                 errors,
             )
 
             removed = original.replace(
-                ".pricing-cta .button {\n"
+                ".pricing-cta .btn {\n"
                 "  width: 100%;\n"
                 "  max-width: 100%;\n"
                 "  justify-content: center;\n"
@@ -308,7 +344,7 @@ class SiteAuditCssTests(unittest.TestCase):
             portal_css.write_text(removed, encoding="utf-8")
             errors = site_audit.audit_mobile_css(site_copy)
             self.assertTrue(
-                any("missing .pricing-cta .button rule" in e for e in errors),
+                any("missing .pricing-cta .btn rule" in e for e in errors),
                 errors,
             )
 
