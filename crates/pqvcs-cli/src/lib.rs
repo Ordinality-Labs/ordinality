@@ -52,6 +52,8 @@ pub use pqvcs_cli_engine::revset;
 pub use pqvcs_cli_engine::wc;
 pub use pqvcs_cli_proof::proof;
 
+#[cfg(any(test, debug_assertions))]
+pub use cli::run_in_process_with_buffers;
 pub use cli::{run_binary, run_in_process, run_in_process_with_stdin, InProcessOutput};
 
 /// Builds the full `clap::Command` tree for `ord` so workspace packaging tools

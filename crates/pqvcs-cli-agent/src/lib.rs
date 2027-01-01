@@ -20,6 +20,15 @@ pub mod commands;
 mod sandbox;
 mod signal;
 
+/// Internal Linux trampoline invoked inside `bwrap --unshare-net` for
+/// `--network allowlist` runs to bridge local TCP loopback traffic to the
+/// host-side `AllowlistProxy` Unix domain socket.
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub fn try_run_linux_proxy_bridge() -> Option<std::process::ExitCode> {
+    sandbox::linux_net::try_run_bwrap_proxy_bridge()
+}
+
 pub(crate) use pqvcs_cli_core::display;
 pub(crate) use pqvcs_cli_core::error;
 pub(crate) use pqvcs_cli_core::executable;

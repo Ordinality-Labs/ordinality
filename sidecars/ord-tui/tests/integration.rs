@@ -533,6 +533,7 @@ fn tui_sanitizes_defense_in_depth_fields_across_all_panels() {
             removed_lines: Some(0),
             binary: false,
         }],
+        checkpoints: vec![],
     });
     app.modal = Some(ActiveModal::Confirm(ConfirmModal {
         title: format!(" Title {payload} "),

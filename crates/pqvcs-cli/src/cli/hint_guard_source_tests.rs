@@ -481,7 +481,7 @@ const ALLOWED_PROSE_COMMAND_REFERENCES: &[(&str, &str)] = &[
     ),
     ("crates/pqvcs-cli/src/cli/cli_args.rs", "ord file annotate"),
     (
-        "crates/pqvcs-cli-agent/src/commands/agent/promote.rs",
+        "crates/pqvcs-cli-agent/src/commands/agent/promote/mod.rs",
         "ord agent --isolated",
     ),
     (
@@ -520,6 +520,8 @@ const ALLOWED_PROSE_COMMAND_REFERENCES: &[(&str, &str)] = &[
         "crates/pqvcs-cli-mutate/src/commands/git/cli_args.rs",
         "ord agent",
     ),
+    ("crates/pqvcs-cli-core/src/diagnostic.rs", "ord op abandon"),
+    ("crates/pqvcs-cli-core/src/error.rs", "ord op abandon"),
     (
         "crates/pqvcs-cli-proof/src/commands/save/args.rs",
         "ord agent",

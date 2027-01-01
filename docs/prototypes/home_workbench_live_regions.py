@@ -87,17 +87,28 @@ def verify_other_prototypes_live_regions(browser, port: int) -> None:
     # Signature profile selector and proof verification scenario toggles
     assert page.locator("#wf-profile-composite").get_attribute("aria-pressed") == "true"
     assert page.locator("#wf-profile-strict").get_attribute("aria-pressed") == "false"
+    pending_json = page.locator("#wf-proof-json").text_content() or ""
+    assert "Pending offline verification" in pending_json
+    assert '"ok": true' not in pending_json and '"accepted": true' not in pending_json
+    page.locator("#wf-proof-verify").click()
+    comp_json = page.locator("#wf-proof-json").text_content() or ""
+    assert '"ordinality.cli.v1"' in comp_json and '"accepted": true' in comp_json
     page.locator("#wf-profile-strict").click()
     assert page.locator("#wf-profile-strict").get_attribute("aria-pressed") == "true"
-    assert '"mldsa87-strict"' in (page.locator("#wf-proof-json").text_content() or "")
+    assert (page.locator("#wf-proof-sig").text_content() or "").strip() == "ML-DSA-87 (Strict)"
+    strict_json = page.locator("#wf-proof-json").text_content() or ""
+    assert '"ordinality.cli.v1"' in strict_json and strict_json != comp_json
+    assert '"pqvcs/read-only-verifier-contract/v1"' in strict_json
 
     page.locator("#wf-proof-tamper").click()
     assert page.locator("#wf-proof-tamper").get_attribute("aria-pressed") == "true"
-    assert '"DIGEST_MISMATCH"' in (page.locator("#wf-proof-json").text_content() or "")
+    tamper_json = page.locator("#wf-proof-json").text_content() or ""
+    assert '"proof_refused"' in tamper_json and '"ERR_PCC_DIGEST_MISMATCH"' in tamper_json
 
     page.locator("#wf-proof-scope").click()
     assert page.locator("#wf-proof-scope").get_attribute("aria-pressed") == "true"
-    assert '"SCOPE_VIOLATION"' in (page.locator("#wf-proof-json").text_content() or "")
+    scope_json = page.locator("#wf-proof-json").text_content() or ""
+    assert '"proof_refused"' in scope_json and '"ERR_ACW_SCOPE"' in scope_json
 
     assert not console_errors, f"HowItWorks.html console errors: {console_errors}"
     assert not page_errors, f"HowItWorks.html page errors: {page_errors}"
