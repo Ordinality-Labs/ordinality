@@ -58,6 +58,7 @@ mod cli_pr_trust;
 mod cli_rebase_resume_and_guards;
 mod cli_rebase_splice_interactive;
 mod cli_rehearse;
+mod cli_rehearse_out_and_dry_run;
 mod cli_rehearse_pairs;
 mod cli_rehearse_plan;
 mod cli_rehearse_workspace_merge;
