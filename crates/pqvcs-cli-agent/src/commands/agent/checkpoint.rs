@@ -112,11 +112,11 @@ pub struct CheckpointEntry {
     /// Optional human-readable note.
     pub message: Option<String>,
     /// Creation timestamp (Unix milliseconds).
-    pub(super) created_at: u64,
+    pub created_at: u64,
     /// Operation ID (`SNAPSHOT`, `RUN_START`, or current run operation) captured by this checkpoint.
-    pub(super) op_id: ObjectId,
+    pub op_id: ObjectId,
     /// Output `View` object ID of `op_id`.
-    pub(super) view_id: ObjectId,
+    pub view_id: ObjectId,
 }
 
 /// Path to `.ord/runs/<run_id>/checkpoints`.
@@ -207,7 +207,7 @@ fn validate_checkpoint_message(message: Option<&str>) -> Result<(), CliError> {
 }
 
 /// Encodes `entries` into the bounded `ord/run-checkpoints/v1` binary format.
-pub(super) fn encode_checkpoints(entries: &[CheckpointEntry]) -> Result<Vec<u8>, CliError> {
+pub fn encode_checkpoints(entries: &[CheckpointEntry]) -> Result<Vec<u8>, CliError> {
     if entries.len() > MAX_CHECKPOINTS_PER_RUN {
         return Err(CliError::InvalidUsage(format!(
             "cannot store more than {MAX_CHECKPOINTS_PER_RUN} checkpoints per agent run"
