@@ -365,6 +365,71 @@ class CliDocsGuideChecksTests(unittest.TestCase):
             ed_errs = drift.check_docs_editor_links_parity(index_md, readme_md)
             self.assertTrue(any("../editors/neovim/README.md" in e for e in ed_errs), ed_errs)
 
+    def test_reverse_primary_flag_parity_for_who_and_pr_subcommands(self) -> None:
+        for cmd in ("who", "pr check", "pr create", "pr checkout"):
+            self.assertIn(cmd, drift.REVERSE_FLAG_PARITY_COMMANDS)
+        who_spec = parity.CommandFlagsSpec(
+            "who", False, {"--revision": True, "--owners": False}, {},
+            primary_longs=("--revision", "--owners"),
+        )
+        pr_check_spec = parity.CommandFlagsSpec(
+            "check", False, {"--require-owners": False}, {},
+            primary_longs=("--require-owners",),
+        )
+        pr_create_spec = parity.CommandFlagsSpec(
+            "create", False,
+            {
+                "--reviewer": True, "--auto-reviewers": False, "--assignee": True,
+                "--label": True, "--milestone": True, "--web": False,
+            },
+            {},
+            primary_longs=("--reviewer", "--auto-reviewers", "--assignee", "--label", "--milestone", "--web"),
+        )
+        pr_checkout_spec = parity.CommandFlagsSpec(
+            "checkout", False,
+            {"--workspace": True, "--isolated": False, "--force": False, "--dry-run": False},
+            {},
+            primary_longs=("--workspace", "--isolated", "--force", "--dry-run"),
+        )
+        pr_spec = parity.CommandFlagsSpec(
+            "pr", False, {},
+            {"check": pr_check_spec, "create": pr_create_spec, "checkout": pr_checkout_spec},
+        )
+        commands = {"who": who_spec, "pr": pr_spec}
+        sections = {
+            "who": ["### `ord who`", "Supports `--revision` and `--owners`."],
+            "pr": [
+                "### `ord pr <check | create | checkout>`",
+                "- `ord pr check [--require-owners]`: check.",
+                "- `ord pr create [--reviewer <U>] [--auto-reviewers] [--assignee <U>] [--label <L>] [--milestone <M>] [--web]`: create.",
+                "- `ord pr checkout <N> [--workspace <P> | --isolated] [--force] [--dry-run]`: checkout.",
+            ],
+        }
+        self.assertEqual(
+            drift.check_reverse_primary_flags(
+                sections, commands, checked_commands=("who", "pr check", "pr create", "pr checkout"),
+            ),
+            [],
+        )
+        for cmd, key_name, line_idx, flag in (
+            ("who", "who", 1, "--owners"),
+            ("pr check", "pr", 1, "--require-owners"),
+            ("pr create", "pr", 2, "--reviewer"),
+            ("pr create", "pr", 2, "--auto-reviewers"),
+            ("pr create", "pr", 2, "--assignee"),
+            ("pr create", "pr", 2, "--label"),
+            ("pr create", "pr", 2, "--milestone"),
+            ("pr create", "pr", 2, "--web"),
+            ("pr checkout", "pr", 3, "--workspace"),
+            ("pr checkout", "pr", 3, "--isolated"),
+            ("pr checkout", "pr", 3, "--force"),
+        ):
+            with self.subTest(cmd=cmd, flag=flag):
+                mutated = {k: list(v) for k, v in sections.items()}
+                mutated[key_name][line_idx] = mutated[key_name][line_idx].replace(flag, "")
+                errs = drift.check_reverse_primary_flags(mutated, commands, checked_commands=(cmd,))
+                self.assertTrue(any(f"Primary flag `{flag}` for `ord {cmd}`" in e for e in errs), errs)
+
     def test_plan_cli_docs_scope_triggers_guide_detail_for_ord_mcp_src(self) -> None:
         scope = drift.plan_cli_docs_scope(["sidecars/ord-mcp/src/main.rs"])
         self.assertTrue(scope.check_guide_detail)
@@ -372,6 +437,104 @@ class CliDocsGuideChecksTests(unittest.TestCase):
         self.assertFalse(scope.check_pqvcs_sign)
         self.assertFalse(scope.check_actions)
         self.assertFalse(scope.check_readme)
+
+    def test_reverse_primary_flag_parity_for_diff_and_log(self) -> None:
+        self.assertIn("diff", drift.REVERSE_FLAG_PARITY_COMMANDS)
+        self.assertIn("log", drift.REVERSE_FLAG_PARITY_COMMANDS)
+        diff_spec = parity.CommandFlagsSpec(
+            "diff",
+            False,
+            {"--exit-code": False, "--check": False, "--side-by-side": False, "--name-only": False},
+            {},
+            primary_longs=("--exit-code", "--check", "--side-by-side", "--name-only"),
+        )
+        log_spec = parity.CommandFlagsSpec(
+            "log",
+            False,
+            {"--format": True, "--shortlog": False, "--follow": False, "--no-patch": False},
+            {},
+            primary_longs=("--format", "--shortlog", "--follow", "--no-patch"),
+        )
+        commands = {"diff": diff_spec, "log": log_spec}
+        sections = {
+            "diff": ["### `ord diff`", "- `--exit-code`", "- `--check`", "- `--side-by-side`", "- `--name-only`"],
+            "log": ["### `ord log`", "- `--format <text|dot|mermaid|html>`", "- `--shortlog`", "- `--follow`", "- `--no-patch`"],
+        }
+        self.assertEqual(
+            drift.check_reverse_primary_flags(sections, commands, checked_commands=("diff", "log")),
+            [],
+        )
+        for cmd, flag in (("diff", "--check"), ("diff", "--side-by-side"), ("log", "--shortlog"), ("log", "--follow")):
+            mutated = {k: list(v) for k, v in sections.items()}
+            mutated[cmd] = [line.replace(flag, "") for line in mutated[cmd]]
+            errs = drift.check_reverse_primary_flags(mutated, commands, checked_commands=(cmd,))
+            self.assertTrue(any(f"Primary flag `{flag}` for `ord {cmd}`" in e for e in errs), errs)
+
+    def test_log_format_variants_and_diff_exit_codes_checks(self) -> None:
+        log_format_src = (
+            "pub enum LogFormat {\n"
+            "    #[default]\n"
+            "    Text,\n"
+            "    Dot,\n"
+            "    Mermaid,\n"
+            "    Html,\n"
+            "}\n"
+        )
+        diff_src = (
+            "fn diff_exit_result(args: &DiffArgs, has_changes: bool, has_issues: bool) -> Result<(), CliError> {\n"
+            "    if args.check && has_issues {\n"
+            "        Err(CliError::DiffExit { exit_code: 2 })\n"
+            "    } else if args.exit_code && has_changes {\n"
+            "        Err(CliError::DiffExit { exit_code: 1 })\n"
+            "    } else {\n"
+            "        Ok(())\n"
+            "    }\n"
+            "}\n"
+        )
+        good_m2 = (
+            "### Exit statuses\n\n"
+            "- `0`: success;\n"
+            "- `1`: command failed, or effective differences were detected by `ord diff --exit-code`;\n"
+            "- `2` / `64`: usage error, or `2` when `ord diff --check` reports findings;\n\n"
+            "### `ord log [--format <text|dot|mermaid|html>]`\n\n"
+            "- `--format <text|dot|mermaid|html>`: output format (default `text`).\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fmt_rs = root / "format.rs"
+            diff_rs = root / "diff.rs"
+            m2 = root / "README.md"
+            fmt_rs.write_text(log_format_src, encoding="utf-8")
+            diff_rs.write_text(diff_src, encoding="utf-8")
+            m2.write_text(good_m2, encoding="utf-8")
+
+            self.assertEqual(drift.check_log_format_variants(fmt_rs, m2), [])
+            self.assertEqual(drift.check_diff_exit_codes(diff_rs, m2), [])
+
+            # Removing `html` from `--format` must fail.
+            m2.write_text(good_m2.replace("|html", ""), encoding="utf-8")
+            fmt_errs = drift.check_log_format_variants(fmt_rs, m2)
+            self.assertTrue(any("`html`" in e for e in fmt_errs), fmt_errs)
+
+            # Removing exit code notes must fail.
+            m2.write_text(
+                good_m2.replace("`ord diff --exit-code`", "diff").replace("`ord diff --check`", "check"),
+                encoding="utf-8",
+            )
+            exit_errs = drift.check_diff_exit_codes(diff_rs, m2)
+            self.assertTrue(any("`1`" in e and "`ord diff --exit-code`" in e for e in exit_errs), exit_errs)
+            self.assertTrue(any("`2`" in e and "`ord diff --check`" in e for e in exit_errs), exit_errs)
+
+            # Swapping exit codes between 1 and 2 must also fail.
+            swapped_m2 = (
+                "### Exit statuses\n\n"
+                "- `1`: `ord diff --check` findings;\n"
+                "- `2`: `ord diff --exit-code` differences;\n"
+            )
+            m2.write_text(swapped_m2, encoding="utf-8")
+            swapped_errs = drift.check_diff_exit_codes(diff_rs, m2)
+            self.assertTrue(any("`1`" in e and "`ord diff --exit-code`" in e for e in swapped_errs), swapped_errs)
+            self.assertTrue(any("`2`" in e and "`ord diff --check`" in e for e in swapped_errs), swapped_errs)
 
 
 if __name__ == "__main__":
