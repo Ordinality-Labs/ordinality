@@ -1,6 +1,6 @@
 //! Transitive closure collection and deterministic export for resolution cache bundles.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pqvcs_cli_core::error::CliError;
 use pqvcs_kernel::hash::ObjectId;
@@ -140,34 +140,76 @@ fn collect_entry_closure(
                 EntryKind::File | EntryKind::Executable | EntryKind::Symlink,
                 InspectedObject::FileManifest(manifest),
             ) => {
-                for (chunk_id, expected_len) in &manifest.chunks {
+                let mut missing_ids: Vec<&ObjectId> = Vec::new();
+                let mut missing_keys: Vec<(String, &ObjectId)> = Vec::new();
+                let mut seen_missing: BTreeSet<String> = BTreeSet::new();
+                for (chunk_id, _) in &manifest.chunks {
                     let chunk_id_str = chunk_id.render();
-                    if existing.contains_key(&chunk_id_str) || staged.contains_key(&chunk_id_str) {
-                        continue;
+                    if !existing.contains_key(&chunk_id_str)
+                        && !staged.contains_key(&chunk_id_str)
+                        && seen_missing.insert(chunk_id_str.clone())
+                    {
+                        missing_ids.push(chunk_id);
+                        missing_keys.push((chunk_id_str, chunk_id));
                     }
-                    let chunk_bytes = match store.get(chunk_id) {
-                        Ok(b) => b,
+                }
+
+                let mut fetched_chunks: BTreeMap<String, (ObjectId, Vec<u8>, u64)> =
+                    BTreeMap::new();
+                if !missing_ids.is_empty() {
+                    let fetched = match store.get_batch(&missing_ids) {
+                        Ok(bytes_list) => bytes_list,
                         Err(KernelError::NotFound(_)) => return Ok(false),
                         Err(err) => return Err(CliError::from(err)),
                     };
-                    match inspect_object(&chunk_bytes).map_err(KernelError::from)? {
-                        InspectedObject::Chunk { len } if len == *expected_len => {
-                            staged.insert(
-                                chunk_id_str,
-                                BundledObject {
-                                    id: chunk_id.clone(),
-                                    bytes: chunk_bytes,
-                                },
-                            );
-                        }
-                        _ => {
-                            return Err(CliError::Resolve(format!(
-                                "manifest {} references invalid chunk {}",
-                                cur_id.render(),
-                                chunk_id.render()
-                            )));
+                    if fetched.len() != missing_keys.len() {
+                        return Err(CliError::Resolve(format!(
+                            "object store returned {} chunks for {} requested chunks in manifest {}",
+                            fetched.len(),
+                            missing_keys.len(),
+                            cur_id.render()
+                        )));
+                    }
+                    for ((chunk_id_str, chunk_id), chunk_bytes) in
+                        missing_keys.into_iter().zip(fetched)
+                    {
+                        match inspect_object(&chunk_bytes).map_err(KernelError::from)? {
+                            InspectedObject::Chunk { len } => {
+                                fetched_chunks
+                                    .insert(chunk_id_str, (chunk_id.clone(), chunk_bytes, len));
+                            }
+                            _ => {
+                                return Err(CliError::Resolve(format!(
+                                    "manifest {} references invalid chunk {}",
+                                    cur_id.render(),
+                                    chunk_id.render()
+                                )));
+                            }
                         }
                     }
+                }
+
+                for (chunk_id, expected_len) in &manifest.chunks {
+                    let chunk_id_str = chunk_id.render();
+                    if let Some((_, _, len)) = fetched_chunks.get(&chunk_id_str)
+                        && len != expected_len
+                    {
+                        return Err(CliError::Resolve(format!(
+                            "manifest {} references invalid chunk {}",
+                            cur_id.render(),
+                            chunk_id.render()
+                        )));
+                    }
+                }
+
+                for (chunk_id_str, (id, chunk_bytes, _)) in fetched_chunks {
+                    staged.insert(
+                        chunk_id_str,
+                        BundledObject {
+                            id,
+                            bytes: chunk_bytes,
+                        },
+                    );
                 }
                 staged.insert(id_str, BundledObject { id: cur_id, bytes });
             }

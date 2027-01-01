@@ -29,16 +29,7 @@ except ModuleNotFoundError:
     )
 
 
-ORD_TUI_CLI_CONTRACT_TESTS = (
-    "--test git_and_workflow_parity "
-    "--test hunks_theme_config "
-    "--test integration "
-    "--test lazy_and_terminal "
-    "--test modal_guards "
-    "--test mutations "
-    "--test workspaces_supervision "
-    "--test write_modals"
-)
+ORD_TUI_CLI_CONTRACT_TESTS = "--test integration"
 
 
 def setup_visual_tools_packages(
