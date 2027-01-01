@@ -201,8 +201,8 @@ See the [Proof bundles and offline hosted controls guide](../guides/proofs-and-h
 Exit statuses across the CLI are:
 
 - `0`: success (including accepted proofs in `ord proof create` and `ord proof verify`);
-- `1`: the command failed, including verification failure, repository errors, alias/preference load errors, structured refusals from `ord proof create` or `ord proof verify`, `json_unsupported` errors, and I/O errors in `--json` mode;
-- `2` / `64`: command-line usage error (`64` (`EX_USAGE`) for `ord proof verify` argument-parser errors; `2` for general CLI usage errors and `--json` with `--quiet` conflicts; emits an `ordinality.cli.v1` `invalid_usage` envelope on stderr when `--json` is active);
+- `1`: the command failed (including verification failure, repository errors, alias/preference load errors, structured refusals from `ord proof create` or `ord proof verify`, `json_unsupported` errors, and I/O errors in `--json` mode), or effective differences were detected by `ord diff --exit-code`;
+- `2` / `64`: command-line usage error (`64` (`EX_USAGE`) for `ord proof verify` argument-parser errors; `2` for general CLI usage errors and `--json` with `--quiet` conflicts; emits an `ordinality.cli.v1` `invalid_usage` envelope on stderr when `--json` is active), or `2` when `ord diff --check` reports whitespace or conflict-marker findings;
 - `3`: `IncompleteProof` verdict from `ord proof verify` (missing dependency objects or capsule sections);
 - `74` (`EX_IOERR`): I/O error while reading inputs in `ord proof verify` in human (non-`--json`) mode.
 
@@ -220,6 +220,7 @@ Every command accepts these global options before or after the subcommand:
 - `--no-pager`: write output directly to standard output without spawning a pager.
 - `--time <format>`: timestamp format for human-readable output: `relative` (human-friendly relative ages such as `5m ago`, `3h ago`, or `YYYY-MM-DD`) or `utc` (exact UTC RFC 3339 timestamps `YYYY-MM-DDTHH:MM:SSZ`). Defaults to `relative` on interactive terminals and `utc` when output is redirected.
 - `--json`: write one minified `ordinality.cli.v1` JSON envelope instead of human prose (mutually exclusive with `-q`/`--quiet`; see [`ordinality.cli.v1` envelope commands](#ordinalitycliv1-envelope-commands) for excluded commands).
+- `--non-interactive`: disable interactive prompts and editor launches; fail fast or use non-interactive defaults.
 - `--lock-timeout <DURATION>`: maximum time to wait for the repository lock (accepts `ms`, `s`, or `m` suffixes, or bare milliseconds, such as `500ms`, `10s`, or `2m`).
 
 Passing both `-C` and `-R`/`--repository` is a usage error (exit status `2`). Passing both `--json` and `-q`/`--quiet` is also a usage error (exit status `2`).
@@ -306,7 +307,7 @@ Flags:
 - `--path <path>`: limit `status` and `diffstat` to matching file or directory paths (repeatable).
 - `--json`: emit the `ordinality.cli.v1` JSON envelope with `"command":"context"`.
 
-### `ord diff [-r <rev> | --from <rev> --to <rev>] [-U <n>] [--stat] [--word-diff] [-M] [-c] [--tool <tool>] [--json] [<path>...]`
+### `ord diff [-r <rev> | --from <rev> --to <rev>] [-U <n>] [--stat | --name-only | --name-status | --word-diff | -y | --side-by-side | --unified | --tool <tool>] [--syntax <auto|always|never>] [--width <cols>] [--overflow <wrap|truncate>] [-M [N]] [-c [N]] [--exit-code] [--check] [-w | --ignore-all-space] [-b | --ignore-space-change] [--ignore-blank-lines] [--json] [<path>...]`
 
 Shows unified line-level diffs or per-file change summaries under a shared read lock. `ord diff` never takes a persisted working-copy snapshot and never records an operation.
 
@@ -317,12 +318,24 @@ Flags:
 - `-r <rev>` / `--revision <rev>`: show changes introduced by a single revision compared against its first parent (mutually exclusive with `--from` and `--to`).
 - `--from <rev>`: starting revision for the comparison.
 - `--to <rev>`: ending revision for the comparison (defaults to `@`).
-- `-U <n>` / `--context <n>`: number of unchanged context lines around each unified diff hunk (default `3`).
-- `--stat`: show per-file change kinds and line counts instead of unified hunks.
-- `--word-diff`: render inline word-level diffs (`[-old-]{+new+}`) instead of line-only hunks.
-- `-M` / `--find-renames [N]`: detect renamed files (default similarity threshold `50%`).
-- `-c` / `--find-copies [N]`: detect copied files (default similarity threshold `50%`).
-- `--tool <tool>`: launch an external 2-way diff tool (`vimdiff`, `meld`, `kdiff3`, `code`, `smerge`, `opendiff`, `custom`, or a command template); `$ORD_DIFFTOOL` is honored when set.
+- `-U <n>` / `--context <n>`: number of unchanged context lines around each unified diff hunk (defaults to `diff.context` or `3`).
+- `--stat`: show per-file change kinds and line counts instead of unified hunks (mutually exclusive with `--name-only`, `--name-status`, `--word-diff`, `-y`/`--side-by-side`, `--unified`, `--width`, `--overflow`, `--tool`, and `--check`).
+- `--name-only`: show only the paths of changed files instead of unified hunks (mutually exclusive with `--stat`, `--name-status`, `--word-diff`, `-y`/`--side-by-side`, `--unified`, `--width`, `--overflow`, `--tool`, and `--check`).
+- `--name-status`: show changed file paths with their status codes (`A`/`M`/`D`/`R`/`C`) instead of unified hunks (mutually exclusive with `--stat`, `--name-only`, `--word-diff`, `-y`/`--side-by-side`, `--unified`, `--width`, `--overflow`, `--tool`, and `--check`).
+- `--word-diff`: render inline word-level diffs (`[-old-]{+new+}`) instead of line-only hunks (mutually exclusive with `--stat`, `--name-only`, `--name-status`, `-y`/`--side-by-side`, `--unified`, `--width`, `--overflow`, `--tool`, and `--check`).
+- `--syntax <auto|always|never>`: control built-in syntax highlighting on terminal diffs (`auto`, `always`, or `never`; defaults to `diff.syntax` or `auto`).
+- `-y` / `--side-by-side`: show changes in a built-in two-column side-by-side layout (falls back to unified below 60 columns; mutually exclusive with `--unified`, `--stat`, `--name-only`, `--name-status`, `--word-diff`, `--tool`, and `--check`).
+- `--unified`: show changes in single-column unified layout (overrides `diff.layout=side-by-side`; mutually exclusive with `-y`/`--side-by-side`, `--stat`, `--name-only`, `--name-status`, `--word-diff`, `--width`, `--overflow`, and `--tool`).
+- `--width <cols>`: target terminal width in columns for side-by-side output (defaults to `COLUMNS`, terminal width, or `80`; mutually exclusive with `--unified`, `--stat`, `--name-only`, `--name-status`, `--word-diff`, and `--tool`).
+- `--overflow <wrap|truncate>`: control how long lines overflow side-by-side panes (`wrap` or `truncate`; defaults to `diff.side_by_side_overflow` or `wrap`; mutually exclusive with `--unified`, `--stat`, `--name-only`, `--name-status`, `--word-diff`, and `--tool`).
+- `-M` / `--find-renames [N]`: detect renamed files (optional similarity percentage `0..=100`, default `50`).
+- `-c` / `--find-copies [N]`: detect copied files as well as renames (optional similarity percentage `0..=100`, default `50`).
+- `--tool <tool>`: launch an external 2-way diff tool (`vimdiff`, `meld`, `kdiff3`, `code`, `smerge`, `opendiff`, `custom`, or `env`); `$ORD_DIFFTOOL` is honored when set (mutually exclusive with `--stat`, `--name-only`, `--name-status`, `--json`, `--word-diff`, `-y`/`--side-by-side`, `--unified`, `--width`, `--overflow`, `--exit-code`, and `--check`).
+- `--exit-code`: exit with status `1` if effective differences exist, `0` otherwise (mutually exclusive with `--tool`).
+- `--check`: check added lines for trailing whitespace, space-before-tab indentation, and conflict markers, exiting with status `2` on findings (mutually exclusive with `--tool`, `--stat`, `--name-only`, `--name-status`, `--word-diff`, and `-y`/`--side-by-side`).
+- `-w` / `--ignore-all-space`: ignore all whitespace when comparing lines.
+- `-b` / `--ignore-space-change`: ignore changes in the amount of whitespace.
+- `--ignore-blank-lines`: ignore changes whose lines are all blank.
 - `--json`: emit the `ordinality.cli.v1` JSON envelope with `"command":"diff"` and `data` containing `from`, `to`, `files`, and `summary` (omitting patch text when combined with `--stat`).
 - `<path>...`: optional file or directory path filters relative to the current working directory.
 
@@ -639,7 +652,7 @@ In addition to running a child command, `ord agent` provides eleven subcommands 
 - `ord agent checkpoint <name> [-m | --message <text>] [--json]` / `ord agent checkpoint list [--json]`: inside an active agent run, saves a named local checkpoint under `.ord/runs/<run_id>/checkpoints` referencing a standard snapshot (or the current run operation when clean) without creating saved revisions in the DAG. Use `list` (optionally with `--run` for another run) to inspect recorded checkpoints.
 - `ord agent rollback (<name> | --to-start) [--run <prefix>] [-n | --dry-run] [-f | --force] [--json]`: restores the working copy to a named checkpoint or to the run's `run start` state by appending a forward operation-restore record. Pass `--dry-run` to preview the file diff without mutating disk or operation-log state.
 - `ord agent compare <Run_ID prefix> <Run_ID prefix>... [--stat] [--patch] [--path <path>...] [--json]`: compares two or more recorded agent runs side by side under a shared read lock without modifying `.ord/` or the working copy. Resolves each run's actual workspace working-copy tree, reports status, exit codes, timeout state, duration, checkpoints, base-view alignment, diffstats, and file overlap (shared vs. unique paths), and emits deterministic `ordinality.cli.v1` JSON when `--json` is passed.
-- `ord agent promote <Run_ID prefix> [--save] [-m | --message <text>] [--discard <Run_ID prefix>...] [--keep-workspaces] [-n | --dry-run] [-f | --force] [--json]`: applies a finished winning agent run's output tree to the current workspace with a forward Device-signed `OP_RESTORE` transaction (optionally recording a Device-signed `SAVE` revision when `--save` or `-m`/`--message` is supplied, and marking losing runs discarded in local `.ord/runs/<run_id>/metadata` via `--discard` without mutating signed history). After promotion succeeds, automatically removes ephemeral workspaces created by `ord agent --isolated` for the promoted and `--discard` runs unless `--keep-workspaces` is passed; user-managed workspaces created with `ord workspace add` are never deleted. Pass `-n`/`--dry-run` to preview writes, removals, discard targets, and ephemeral workspace cleanups without acquiring a write lock or modifying `.ord/`.
+- `ord agent promote <Run_ID prefix> [--save] [-m | --message <text>] [--discard <Run_ID prefix>...] [--keep-workspaces] [-n | --dry-run] [-f | --force] [--json]`: promotes a finished winning agent run's output tree into the current workspace. When the target workspace still matches the run's start `base_tree`, applies the winning tree directly via a forward Device-signed `OP_RESTORE` transaction; when `current_tree` has drifted from `base_tree`, runs a deterministic 3-way tree merge by default (writing the merged revision via `RESTORE`) and records overlapping edits as `pqvcs/conflict/v1` conflict entries resolvable with `ord resolve`. Optionally records a Device-signed `SAVE` revision when `--save` or `-m`/`--message` is supplied, refusing `--save` if unresolved conflicts remain (re-run without `--save`, resolve with `ord resolve`, and then run `ord save`). Pass `-f`/`--force` to bypass the 3-way drift merge (restoring the winning snapshot verbatim and overwriting drifted edits) in addition to overriding the active Git-operation guard. Marks losing runs discarded in local `.ord/runs/<run_id>/metadata` via `--discard` without mutating signed history. After promotion succeeds, automatically removes ephemeral workspaces created by `ord agent --isolated` for the promoted and `--discard` runs unless `--keep-workspaces` is passed; user-managed workspaces created with `ord workspace add` are never deleted. Pass `-n`/`--dry-run` to preview writes, removals, discard targets, and ephemeral workspace cleanups without acquiring a write lock or modifying `.ord/`.
 
 ### Ctrl-C and the run closed case
 
@@ -706,7 +719,7 @@ A binary conflict writes the current side. A text conflict uses marker lines `<<
 
 Undo by run is a forward change. The run's operations, revisions and branch moves remain in the operation log.
 
-### `ord log [-n <count>] [--author <text>] [--since <date>] [--until <date>] [--reverse] [--ops [--op-type <type>] | [-r <revset>] [--all] [--no-graph] [--graph-style <auto|unicode|ascii>] [--format <text|dot|mermaid>] [--grep <text>] [-S <text>] [-G <regex>] [-T <template>] [--stat] [--name-status] [-p | --patch] [<path>...]]`
+### `ord log [-n <count>] [--author <text>] [--since <date>] [--until <date>] [--reverse] [--ops [--op-type <type>] | [-r <revset>] [--all] [--no-graph] [--graph-style <auto|unicode|ascii>] [--format <text|dot|mermaid|html>] [--grep <text>] [-S <text>] [-G <regex>] [-T <template>] [--stat] [--name-status] [-p | --patch | -s | --no-patch] [-L <range:file>] [--follow] [-M [N]] [--show-signature] [--shortlog [--summary] [--numbered]] [-w | --ignore-all-space] [-b | --ignore-space-change] [--ignore-blank-lines] [<path>...]]`
 
 Without `--ops`, `ord log` renders revisions in deterministic topological order with a **DAG graph by default**, starting from `@` and its ancestors.
 
@@ -724,14 +737,25 @@ Revision-mode flags (mutually exclusive with `--ops`):
 - `--all`: show revisions reachable from `@`, all local branches, tags, and remote branches.
 - `--no-graph`: print flat revision lines without the DAG graph.
 - `--graph-style <auto|unicode|ascii>`: graph connector and glyph style (default `auto`).
-- `--format <text|dot|mermaid>`: output format (default `text`).
+- `--format <text|dot|mermaid|html>`: output format (`text`, `dot`, `mermaid`, or `html`; default `text`).
 - `--grep <text>`: show only revisions whose description contains `<text>`.
 - `-S <text>`: show only revisions that change the occurrence count of literal `<text>` in a changed text file.
 - `-G <regex>`: show only revisions with an inserted or deleted line matching `<regex>` in a changed text file.
 - `-T <template>` / `--template <template>`: format each revision using `<template>` (overrides `log.template`).
 - `--stat`: show per-revision changed-file statistics.
 - `--name-status`: show per-revision changed paths with status codes (`A`/`M`/`D`/`C`, plus `R` for renames reported with `--follow`).
-- `-p` / `--patch`: show unified diff patches for each listed revision.
+- `-p` / `--patch`: show unified diff patches for each listed revision (mutually exclusive with `-s`/`--no-patch` and `--shortlog`).
+- `-s` / `--no-patch`: suppress diff patch output (useful with `-L`; mutually exclusive with `-p`/`--patch`).
+- `-L <range:file>`: trace the evolution of a line range (`START,END:FILE`, `START,+COUNT:FILE`) or function (`:FUNC:FILE`) (repeatable; mutually exclusive with `--shortlog`).
+- `--follow`: follow file history across renames (requires a single `<path>`).
+- `-M` / `--find-renames [N]`: detect renamed files (optional similarity percentage `0..=100`, default `50`).
+- `--show-signature`: cryptographically verify each revision's creator operation signature and agent delegation chain.
+- `--shortlog`: group matched revisions by contributor (human signer or delegated agent run; mutually exclusive with `-p`/`--patch`, `--stat`, `--name-status`, `-T`/`--template`, and `-L`).
+- `--summary`: with `--shortlog`, suppress revision titles and show only revision counts per contributor (requires `--shortlog`).
+- `--numbered`: with `--shortlog`, sort contributors by revision count descending (requires `--shortlog`).
+- `-w` / `--ignore-all-space`: ignore all whitespace when comparing lines.
+- `-b` / `--ignore-space-change`: ignore changes in the amount of whitespace.
+- `--ignore-blank-lines`: ignore changes whose lines are all blank.
 - `<path>...`: show only revisions where at least one requested file or directory changed relative to its parent; paths are read relative to the current directory and do not need to exist.
 
 Operation-log flags:
@@ -798,9 +822,9 @@ Flags:
 
 Each entry shows the Change_ID prefix, Revision prefix, UTC timestamp, signer, creating `Op_ID` and operation type, optional `[rescue]`/`[run closed]` tag, and escaped description.
 
-### `ord op <log | show | diff | restore>`
+### `ord op <log | show | diff | restore | abandon>`
 
-Inspects signed operations in `.ord/oplog` (`log`, `show`, `diff` under a shared read lock without modifying repository state) or restores the repository and working copy to a past operation's output state (`restore` under an exclusive write lock, or a shared read lock with `-n`/`--dry-run`).
+Inspects signed operations in `.ord/oplog` (`log`, `show`, `diff` under a shared read lock without modifying repository state), restores the repository and working copy to a past operation's output state (`restore` under an exclusive write lock, or a shared read lock with `-n`/`--dry-run`), or compacts old prefix operations into a signed checkpoint (`abandon` under an exclusive write lock, or a shared read lock with `-n`/`--dry-run`).
 
 Subcommands:
 
@@ -808,7 +832,7 @@ Subcommands:
 - `ord op show <op> [--stat] [-p | --patch] [--json]`: resolves `<op>` (an `Op_ID` hex prefix, `<alg>:<hex>` prefix, or `@` for the latest operation) and displays operation metadata, signer or agent run, undone state, second input, Git sync summary, created revisions, working-copy change, branch deltas (added/moved/deleted), optional `--stat` working-copy file changes, and optional `-p` / `--patch` unified diffs. With `--json`, emits `"command":"op show"`.
 - `ord op diff --from <op1> [--to <op2>] [--stat] [-p | --patch] [--json]`: compares the output views of two operations (`--to` defaults to `@`), showing working-copy revision changes, branch deltas, optional `--stat` working-copy file changes, and optional `-p` / `--patch` unified diffs. With `--json`, emits `"command":"op diff"`.
 - `ord op restore <op> [-n | --dry-run] [--force] [--json]`: restores the repository view and working copy to `<op>`'s output state as a new signed `op_restore` operation (without deleting later operations). Pass `-n` / `--dry-run` to preview working-copy and branch changes under a read lock, or `--force` to proceed during an active Git operation. With `--json`, emits `"command":"op restore"`.
-- `ord op abandon [<range> | --before <date> | --keep <count>] [-n | --dry-run] [--force] [--json]`: compacts an old prefix of `.ord/oplog` into a device-signed `checkpoint` operation (type 25) preserving the surviving `View`, boundary hashes, active Git bridge mappings, and open agent-run/stash state, invalidating `.ord/opindex.cache` so subsequent `ord gc` can reclaim abandoned objects. Refuses to run inside `ord agent` sessions and refuses to prune operations required by open agent runs, active stashes, or blocking orphans unless `--force` is passed outside an agent run. Pass `-n` / `--dry-run` to preview under a read lock. With `--json`, emits `"command":"op abandon"`.
+- `ord op abandon (<range> | --before <date> | --keep <count>) [-n | --dry-run] [--force] [--json]`: compacts an old prefix of `.ord/oplog` into a device-signed `checkpoint` operation (type 25) preserving the surviving `View`, boundary hashes, active Git bridge mappings, and open agent-run/stash state, invalidating `.ord/opindex.cache` so subsequent `ord gc` can reclaim abandoned objects. Refuses to run inside `ord agent` sessions and refuses to prune operations required by open agent runs, active stashes, or blocking orphans unless `--force` is passed outside an agent run. Pass `-n` / `--dry-run` to preview under a read lock. With `--json`, emits `"command":"op abandon"`.
 
 ### `ord provenance <revset> [--format <text|markdown|json>]`
 
@@ -826,7 +850,7 @@ Arguments and flags:
 
 Note: Git author/committer fields and optional `Ord-Signer` / `Ord-Agent-Run` Git trailers (controlled via `ord config set git_provenance_trailers true`) are advisory claims until verified offline with `ord verify` or `ord proof verify`.
 
-### `ord who [[-r <revision>] [-n <count>] <path>]`
+### `ord who [[-r <revision>] [-n <count>] <path> | --owners <path>]`
 
 Without a path, shows this computer's device key information. It never creates a key:
 
@@ -854,6 +878,8 @@ With a path, `ord who <path>` lists revisions newest first where that path chang
 ```text
 no revision changed <path>
 ```
+
+Pass `--owners <path>` to perform an offline `CODEOWNERS` lookup for `<path>` instead of listing revision history. `--owners` requires `<path>` and conflicts with `-r` / `--revision` and `-n`. It prints the normalized `Path`, the matched `CODEOWNERS` file (and line number when a rule matches), the matching `Pattern`, and the declared `Owners` (or `unowned` / `none found` when no rule or `CODEOWNERS` file applies).
 
 The path is read relative to the current directory. It does not need to exist.
 
@@ -1232,7 +1258,7 @@ Emits an advisory-only, digest-bound repair package for one conflicted candidate
 - When `--from-rehearsal <path>` is given, parses the saved `ord rehearse plan --json` (or `pairs --json`) output and re-verifies every pinned base head, base tree, and candidate head against the local repository before emitting; mismatched or stale inputs are refused.
 - `--check <cmd>` (repeatable) records caller-provided verification commands verbatim; no checks are invented or executed.
 - `--output <path>` writes the package to a file instead of stdout.
-- `--resolution-bundle <path>` reads matching local entries from `.ord/resolution-cache/` for the package's conflicted paths without mutating the repository, writes a companion `pqvcs/resolution-cache-bundle/v1` file to `<path>`, and records its SHA-384 digest as the optional `digests.resolution_bundle_sha384` field in `pqvcs/repair-package/v1`.
+- `--resolution-bundle <path>` reads matching local entries from `.ord/resolution-cache/` for the package's conflicted paths without mutating the repository, writes a companion `pqvcs/resolution-cache-bundle/v1` file to `<path>` (see the [Resolution Cache Bundle Wire Format](../format-spec/resolution-cache-bundle.md)), and records the raw file SHA-384 (`file_sha384`, over the exact serialized bundle bytes including `digest` and trailing `\n`) as the optional `digests.resolution_bundle_sha384` field in `pqvcs/repair-package/v1` (distinct from the domain-separated canonical payload `digest` reported by `ord resolve --cache-export --json`).
 - With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"rehearse package"`) whose `data.schema` is `pqvcs/repair-package/v1`.
 
 ### `ord rehearse pr` (deprecated)

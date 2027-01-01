@@ -55,11 +55,13 @@ pub enum Action {
     SearchNext,
     SearchPrev,
     OpenBlame,
+    OpenDiff,
     OpenEvolog,
     ScrollLeft,
     ScrollRight,
     ResetHScroll,
     ToggleWrap,
+    ToggleDiffLayout,
     NextBlock,
     PrevBlock,
     ToggleHunk,
@@ -158,11 +160,15 @@ impl Action {
             "search_next" => Some(Self::SearchNext),
             "search_prev" => Some(Self::SearchPrev),
             "open_blame" | "blame" => Some(Self::OpenBlame),
+            "open_diff" | "diff" => Some(Self::OpenDiff),
             "open_evolog" | "evolog" => Some(Self::OpenEvolog),
             "scroll_left" => Some(Self::ScrollLeft),
             "scroll_right" => Some(Self::ScrollRight),
             "reset_hscroll" => Some(Self::ResetHScroll),
             "toggle_wrap" => Some(Self::ToggleWrap),
+            "toggle_diff_layout" | "diff_layout" | "side_by_side" | "split_diff" => {
+                Some(Self::ToggleDiffLayout)
+            }
             "next_block" | "next_hunk" => Some(Self::NextBlock),
             "prev_block" | "prev_hunk" => Some(Self::PrevBlock),
             "toggle_hunk" => Some(Self::ToggleHunk),
@@ -224,7 +230,9 @@ impl Action {
         match self {
             // Tab-specific highest-priority actions (priority 3)
             Self::LogRevset if tab == Tab::Log => Some(3),
-            Self::ToggleHunk | Self::ClearHunks if tab == Tab::Diff => Some(3),
+            Self::ToggleHunk | Self::ClearHunks | Self::ToggleDiffLayout if tab == Tab::Diff => {
+                Some(3)
+            }
             Self::ConflictResolveHunk
             | Self::ConflictNextHunk
             | Self::ConflictPrevHunk
@@ -247,8 +255,8 @@ impl Action {
             {
                 Some(3)
             }
-            Self::AgentDiff
-            | Self::AgentClose
+            Self::OpenDiff if matches!(tab, Tab::Oplog | Tab::Agents | Tab::Evolog) => Some(3),
+            Self::AgentClose
             | Self::AgentCheckpoint
             | Self::AgentRollback
             | Self::AgentCompare
@@ -257,6 +265,7 @@ impl Action {
             {
                 Some(3)
             }
+            Self::AgentDiff if tab == Tab::Agents => Some(2),
             Self::OpenEditor if matches!(tab, Tab::Status | Tab::Diff | Tab::Conflicts) => Some(3),
             Self::OpRestore if tab == Tab::Oplog => Some(3),
             Self::PrSync | Self::PrCheck | Self::PrCheckout | Self::PrCreate | Self::PrReady
@@ -601,6 +610,7 @@ impl Default for Keymap {
             (Action::SearchNext, &[KeyBinding::char('n')]),
             (Action::SearchPrev, &[KeyBinding::char('N')]),
             (Action::OpenBlame, &[KeyBinding::char('b')]),
+            (Action::OpenDiff, &[KeyBinding::char('d')]),
             (Action::OpenEvolog, &[KeyBinding::char('e')]),
             (
                 Action::ScrollLeft,
@@ -621,6 +631,7 @@ impl Default for Keymap {
                 &[KeyBinding::new(KeyCode::Home, KeyModifiers::NONE)],
             ),
             (Action::ToggleWrap, &[KeyBinding::char('W')]),
+            (Action::ToggleDiffLayout, &[KeyBinding::char('v')]),
             (Action::NextBlock, &[KeyBinding::char('}')]),
             (Action::PrevBlock, &[KeyBinding::char('{')]),
             (Action::ToggleHunk, &[KeyBinding::char(' ')]),

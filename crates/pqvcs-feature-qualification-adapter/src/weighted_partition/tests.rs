@@ -741,3 +741,60 @@ fn shard_scoped_archive_validation_accepts_subset_and_rejects_missing_required_b
         "unexpected error: {err}"
     );
 }
+
+#[test]
+fn affinity_capped_splitting_bounds_heavy_binary_fanout_and_preserves_balance() {
+    let mut weight_entries = Vec::new();
+    let mut tests = Vec::new();
+    for i in 0..12 {
+        let id = format!("pqvcs-heavy::h$s::t{i}");
+        weight_entries.push(format!("\"{id}\": 4.0"));
+        tests.push(listed(&id));
+    }
+    for i in 0..6 {
+        let id = format!("pqvcs-med::m$s::m{i}");
+        weight_entries.push(format!("\"{id}\": 1.0"));
+        tests.push(listed(&id));
+    }
+    for b in 0..6 {
+        for i in 0..3 {
+            let id = format!("pqvcs-light-{b}::l$s::t{i}");
+            weight_entries.push(format!("\"{id}\": 0.1"));
+            tests.push(listed(&id));
+        }
+    }
+    let json = format!(
+        r#"{{"schema_version":1,"test_weights_secs":{{{}}}}}"#,
+        weight_entries.join(",")
+    );
+    let weights = ShardWeights::parse_json(&json).expect("valid weights");
+    let shards = partition_all_shards(&tests, 8, Some(&weights));
+    let shards_repeat = partition_all_shards(&tests, 8, Some(&weights));
+    assert_eq!(shards.len(), 8);
+    for s in 0..8 {
+        let a: Vec<&str> = shards[s].iter().map(|t| t.test_id.as_str()).collect();
+        let b: Vec<&str> = shards_repeat[s]
+            .iter()
+            .map(|t| t.test_id.as_str())
+            .collect();
+        assert_eq!(a, b, "affinity-capped partitioning must be deterministic");
+    }
+    let med_shards: BTreeSet<usize> = shards
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.iter().any(|t| t.test_id.starts_with("pqvcs-med::m$")))
+        .map(|(i, _)| i)
+        .collect();
+    assert!(
+        (2..=5).contains(&med_shards.len()),
+        "medium-heavy binary must be capped to a strict subset of 8 shards, got {med_shards:?}"
+    );
+    for b in 0..6 {
+        let prefix = format!("pqvcs-light-{b}::l$");
+        let count = shards
+            .iter()
+            .filter(|s| s.iter().any(|t| t.test_id.starts_with(&prefix)))
+            .count();
+        assert_eq!(count, 1, "light binary {b} must remain atomic on 1 shard");
+    }
+}

@@ -5,6 +5,7 @@ use std::path::Path;
 
 use clap::{Command as ClapCommand, CommandFactory};
 use clap_complete::engine::ArgValueCompleter;
+use pqvcs_cli_agent::commands::agent::{encode_checkpoints, CheckpointEntry};
 use pqvcs_cli_core::keys::AGENT_RUN_VAR;
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::{LockProbeStatus, Repo};
@@ -19,8 +20,6 @@ use super::complete::{
 };
 use super::{build_cli_command, Cli};
 use crate::run_in_process;
-
-const CHECKPOINTS_MAGIC: &[u8] = b"ord/run-checkpoints/v1\0";
 
 fn run_ok(dir: &Path, args: &[&str]) -> String {
     let out = run_in_process(dir, args);
@@ -82,29 +81,19 @@ fn write_test_checkpoints(
     run_hex: &str,
     entries: &[(&str, Option<&str>, u64, &ObjectId, &ObjectId)],
 ) {
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(CHECKPOINTS_MAGIC);
-    let count = u32::try_from(entries.len()).unwrap();
-    bytes.extend_from_slice(&count.to_be_bytes());
-    for &(name, message, created_at, op_id, view_id) in entries {
-        bytes.extend_from_slice(&u32::try_from(name.len()).unwrap().to_be_bytes());
-        bytes.extend_from_slice(name.as_bytes());
-        match message {
-            Some(msg) => {
-                bytes.push(1);
-                bytes.extend_from_slice(&u32::try_from(msg.len()).unwrap().to_be_bytes());
-                bytes.extend_from_slice(msg.as_bytes());
-            }
-            None => bytes.push(0),
-        }
-        bytes.extend_from_slice(&created_at.to_be_bytes());
-        let op_str = op_id.render();
-        bytes.extend_from_slice(&u32::try_from(op_str.len()).unwrap().to_be_bytes());
-        bytes.extend_from_slice(op_str.as_bytes());
-        let view_str = view_id.render();
-        bytes.extend_from_slice(&u32::try_from(view_str.len()).unwrap().to_be_bytes());
-        bytes.extend_from_slice(view_str.as_bytes());
-    }
+    let entries: Vec<CheckpointEntry> = entries
+        .iter()
+        .map(
+            |&(name, message, created_at, op_id, view_id)| CheckpointEntry {
+                name: name.to_owned(),
+                message: message.map(str::to_owned),
+                created_at,
+                op_id: op_id.clone(),
+                view_id: view_id.clone(),
+            },
+        )
+        .collect();
+    let bytes = encode_checkpoints(&entries).unwrap();
     let run_dir = repo_dir.join(".ord").join("runs").join(run_hex);
     fs::create_dir_all(&run_dir).unwrap();
     fs::write(run_dir.join("checkpoints"), &bytes).unwrap();
@@ -137,6 +126,11 @@ fn all_expanded_completers_are_attached_in_full_and_scoped_trees() {
         (&["agent", "rollback"], "run"),
         (&["agent", "rollback"], "name"),
         (&["agent", "checkpoint", "list"], "run"),
+        (&["agent", "checkpoint", "show"], "run"),
+        (&["agent", "checkpoint", "show"], "name"),
+        (&["agent", "checkpoint", "diff"], "run"),
+        (&["agent", "checkpoint", "diff"], "from"),
+        (&["agent", "checkpoint", "diff"], "to"),
         (&["blame"], "revision"),
         (&["blame"], "ignore_revs"),
         (&["file", "annotate"], "revision"),

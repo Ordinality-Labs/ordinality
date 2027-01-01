@@ -4,7 +4,6 @@ import { gzipSync } from 'node:zlib';
 
 const EXPECTED_HSTS = 'max-age=31536000; includeSubDomains';
 const EXPECTED_PERMISSIONS_POLICY = 'camera=(), microphone=(), geolocation=(), payment=(), usb=()';
-const BILLING_ORIGIN = 'https://billing.ordinality.dev';
 const WORKBENCH_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
 
 export function isWorkbenchPath(rawPath) {
@@ -22,11 +21,18 @@ export function isBillingPath(rawPath) {
   );
 }
 
-export function createSecurityHeaderAssertions(cspHashes) {
-  const defaultCsp = `default-src 'self'; script-src 'self' ${cspHashes.scriptHash}; style-src 'self' ${cspHashes.styleHash}; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`;
-  const billingStyleHash = cspHashes.billingStyleHash || cspHashes.styleHash;
-  const billingCsp = `default-src 'self'; script-src 'self' ${cspHashes.scriptHash}; style-src 'self' ${billingStyleHash}; img-src 'self'; font-src 'self'; connect-src 'self' ${BILLING_ORIGIN}; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`;
-  return function assertSecurityHeaders(res, label, { workbench = false, billing = false, expectHsts = true } = {}) {
+export function createSecurityHeaderAssertions(cspHashes, billingOrigin = '') {
+  const normalizedBillingOrigin =
+    typeof billingOrigin === 'string' ? billingOrigin.trim().replace(/\/+$/, '') : '';
+  const buildCsp = (styleHash, connectSrc = "'self'") =>
+    `default-src 'self'; script-src 'self' ${cspHashes.scriptHash}; style-src 'self' ${styleHash}; img-src 'self'; font-src 'self'; connect-src ${connectSrc}; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`;
+  const defaultCsp = buildCsp(cspHashes.styleHash);
+  const billingConnectSrc = normalizedBillingOrigin ? `'self' ${normalizedBillingOrigin}` : "'self'";
+  const billingCsp = buildCsp(cspHashes.billingStyleHash || cspHashes.styleHash, billingConnectSrc);
+  const routeCsps = new Map(
+    Object.entries(cspHashes.routeStyleHashes ?? {}).map(([routePath, hash]) => [routePath, buildCsp(hash)])
+  );
+  return function assertSecurityHeaders(res, label, { workbench = false, billing = false, route = '', expectHsts = true } = {}) {
     const hsts = res.headers.get('Strict-Transport-Security');
     assert.equal(
       hsts,
@@ -40,7 +46,7 @@ export function createSecurityHeaderAssertions(cspHashes) {
     }
 
     const csp = res.headers.get('Content-Security-Policy');
-    const expectedCsp = workbench ? WORKBENCH_CSP : billing ? billingCsp : defaultCsp;
+    const expectedCsp = workbench ? WORKBENCH_CSP : billing ? billingCsp : (routeCsps.get(route) ?? defaultCsp);
     assert.equal(
       csp,
       expectedCsp,
@@ -48,15 +54,15 @@ export function createSecurityHeaderAssertions(cspHashes) {
     );
     assert.ok(csp.includes("script-src 'self'"), `${label}: CSP must enforce script-src 'self'`);
     assert.ok(!csp.includes("'unsafe-eval'"), `${label}: CSP must not allow 'unsafe-eval'`);
-    if (billing && !workbench) {
+    if (billing && !workbench && normalizedBillingOrigin) {
       assert.ok(
-        csp.includes(`connect-src 'self' ${BILLING_ORIGIN};`),
-        `${label}: billing CSP must allowlist ${BILLING_ORIGIN}`
+        csp.includes(`connect-src 'self' ${normalizedBillingOrigin};`),
+        `${label}: billing CSP must allowlist ${normalizedBillingOrigin}`
       );
     } else {
       assert.ok(
         csp.includes("connect-src 'self';"),
-        `${label}: non-billing CSP must keep connect-src 'self'`
+        `${label}: CSP must keep connect-src 'self' when live billing is disabled`
       );
     }
     if (!workbench) {
@@ -164,7 +170,7 @@ export async function runOriginRedirectSmoke({
     ...directoryRoutes.filter(path => path !== '/').map(path => [path.slice(0, -1), path]),
     ...directoryRoutes.map(path => [`${path}index.html`, path]),
   ];
-  assert.equal(basePathRedirects.length, 30, `Expected 30 non-canonical path redirects, got ${basePathRedirects.length}`);
+  assert.equal(basePathRedirects.length, 34, `Expected 34 non-canonical path redirects, got ${basePathRedirects.length}`);
 
   let collapsedOriginPathRedirects = 0;
   for (const nonCanonicalOrigin of nonCanonicalOrigins) {
@@ -198,8 +204,8 @@ export async function runOriginRedirectSmoke({
   }
   assert.equal(
     collapsedOriginPathRedirects,
-    90,
-    `Expected 90 non-canonical origin+path combinations, verified ${collapsedOriginPathRedirects}`
+    102,
+    `Expected 102 non-canonical origin+path combinations, verified ${collapsedOriginPathRedirects}`
   );
 
   const localDevUrls = ['http://localhost/', 'http://127.0.0.1/'];
@@ -331,9 +337,9 @@ export function runStatusSandboxSmoke(doc) {
   const caveats = doc.querySelectorAll('.limitations dl div[data-caveat-id]');
   const summary = doc.getElementById('status-readiness-summary');
 
-  assert.equal(probeBtns.length, 9, '/status/ must expose 9 capability probe buttons');
+  assert.equal(probeBtns.length, 10, '/status/ must expose 10 capability probe buttons');
   assert.equal(statusCatBtns.length, 4, '/status/ must expose 4 capability category filter buttons');
-  assert.equal(capabilityRows.length, 9, '/status/ must expose 9 categorized capability rows');
+  assert.equal(capabilityRows.length, 10, '/status/ must expose 10 categorized capability rows');
   assert.equal(platformBtns.length, 3, '/status/ must expose 3 platform buttons');
   assert.equal(profileBtns.length, 2, '/status/ must expose 2 signature profile buttons');
   assert.equal(caveats.length, 5, '/status/ must preserve all 5 limitation caveats');
@@ -342,15 +348,15 @@ export function runStatusSandboxSmoke(doc) {
   const companionCatBtn = statusCatBtns.find(b => b.dataset.statusCat === 'companion');
   companionCatBtn.click();
   assert.equal(companionCatBtn.getAttribute('aria-pressed'), 'true');
-  assert.equal(capabilityRows.filter(r => !r.hidden).length, 4, 'Companion tools filter must show 4 rows');
-  assert.match(statusCountEl.textContent, /Showing 4 of 9/);
+  assert.equal(capabilityRows.filter(r => !r.hidden).length, 5, 'Companion tools filter must show 5 rows');
+  assert.match(statusCountEl.textContent, /Showing 5 of 10/);
   statusCatBtns[0].click();
-  assert.equal(capabilityRows.filter(r => !r.hidden).length, 9, 'All filter must restore all 9 rows');
+  assert.equal(capabilityRows.filter(r => !r.hidden).length, 10, 'All filter must restore all 10 rows');
 
   // Verify row 5 is bound to pqvcs-sign (not ord verify)
   assert.equal(probeBtns[4].dataset.probeCmd, 'pqvcs-sign', 'Row 5 must bind to dedicated pqvcs-sign fixture');
 
-  const jsonDefaultCmds = new Set(['git-mapping', 'pqvcs-sign', 'ord-tui', 'ord-mcp', 'editors-vscode']);
+  const jsonDefaultCmds = new Set(['git-mapping', 'pqvcs-sign', 'ord-tui', 'ord-mcp', 'editors-vscode', 'editors-neovim']);
   for (const btn of probeBtns) {
     const cmdId = btn.dataset.probeCmd;
     const panel = doc.getElementById(btn.getAttribute('aria-controls'));
@@ -392,141 +398,6 @@ export function runStatusSandboxSmoke(doc) {
   }
 }
 
-export async function runBillingPortalSandboxSmoke({ loadPageIntoVm, MiniEvent, pricingHtml, portalHtml, siteJs }) {
-  // 1. /pricing/?checkout=cancelled banner, numeric input typing/blur, and form validation
-  {
-    const replacedUrls = [];
-    const fetchCalls = [];
-    const doc = loadPageIntoVm(pricingHtml, siteJs, {
-      window: {
-        getSelection: () => null,
-        location: {
-          origin: 'https://ordinality.dev',
-          hostname: 'ordinality.dev',
-          pathname: '/pricing/',
-          search: '?checkout=cancelled&ref=stripe',
-          hash: '#pricing-configurator',
-          assign: () => {}
-        },
-        history: {
-          replaceState: (_state, _title, url) => replacedUrls.push(url)
-        }
-      },
-      fetch: async (url, init) => {
-        fetchCalls.push({ url, init });
-        throw new Error('network down');
-      }
-    });
-
-    const banner = doc.getElementById('pricing-checkout-banner');
-    assert.equal(banner.hidden, false, '/pricing/?checkout=cancelled must reveal checkout banner');
-    assert.ok(banner.classList.contains('is-cancelled'), '/pricing/ cancelled banner must have .is-cancelled');
-    assert.match(banner.textContent, /cancelled/i);
-    assert.deepEqual(replacedUrls, ['/pricing/?ref=stripe#pricing-configurator']);
-
-    const seatsInput = doc.getElementById('team-seats');
-    const reposInput = doc.getElementById('team-repos');
-    const totalEl = doc.getElementById('team-annual-total');
-
-    // Backspacing to clear must NOT snap value back to 10 on input
-    seatsInput.value = '';
-    seatsInput.dispatchEvent(new MiniEvent('input'));
-    assert.equal(seatsInput.value, '', '#team-seats must remain empty while user edits');
-    seatsInput.value = '5';
-    seatsInput.dispatchEvent(new MiniEvent('input'));
-    assert.equal(seatsInput.value, '5', 'Typing 5 after clearing #team-seats must produce 5');
-    assert.equal(totalEl.textContent, '$2,940 / year');
-
-    // Clearing #team-repos and blurring clamps back to 1..50
-    reposInput.value = '';
-    reposInput.dispatchEvent(new MiniEvent('input'));
-    assert.equal(reposInput.value, '', '#team-repos must remain empty while user edits');
-    reposInput.dispatchEvent(new MiniEvent('blur'));
-    assert.equal(reposInput.value, '10', 'Blurring empty #team-repos must clamp to 10');
-
-    // Out-of-range #team-seats submitted directly is blocked
-    const checkoutForm = doc.getElementById('team-checkout-form');
-    const checkoutStatus = doc.getElementById('team-checkout-status');
-    doc.getElementById('team-email').value = 'ops@company.com';
-    doc.getElementById('team-tenant').value = '00112233445566778899aabbccddeeff';
-    seatsInput.value = '99';
-    checkoutForm.dispatchEvent(new MiniEvent('submit'));
-    await new Promise(resolve => setImmediate(resolve));
-    assert.match(checkoutStatus.textContent, /between 1 and 50/i);
-    assert.equal(fetchCalls.length, 0, 'Out-of-range Team seats must block fetch');
-
-    // Empty #team-seats clamps to 10 on submit and reaches production catch message without preview wording
-    seatsInput.value = '';
-    checkoutForm.dispatchEvent(new MiniEvent('submit'));
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(seatsInput.value, '10', 'Empty #team-seats must clamp to 10 on submit');
-    assert.equal(fetchCalls.length, 1);
-    assert.match(checkoutStatus.textContent, /Unable to reach the billing service/i);
-    assert.ok(!/preview environment/i.test(checkoutStatus.textContent), 'Production error must not mention preview environment');
-
-    // Pilot validation: empty organization and out-of-range seats/repos must block submission
-    const pilotForm = doc.getElementById('pilot-trial-form');
-    const pilotStatus = doc.getElementById('pilot-trial-status');
-    doc.getElementById('pilot-email').value = 'sec@company.com';
-    doc.getElementById('pilot-org').value = '   ';
-    doc.getElementById('pilot-tenant').value = '00112233445566778899aabbccddeeff';
-    pilotForm.dispatchEvent(new MiniEvent('submit'));
-    await new Promise(resolve => setImmediate(resolve));
-    assert.match(pilotStatus.textContent, /organization/i);
-    assert.equal(fetchCalls.length, 1, 'Empty pilot organization must block fetch');
-
-    doc.getElementById('pilot-org').value = 'Acme Corp';
-    doc.getElementById('pilot-seats').value = '26';
-    pilotForm.dispatchEvent(new MiniEvent('submit'));
-    await new Promise(resolve => setImmediate(resolve));
-    assert.match(pilotStatus.textContent, /between 1 and 25/i);
-    assert.equal(fetchCalls.length, 1, 'Out-of-range pilot seats must block fetch');
-
-    doc.getElementById('pilot-seats').value = '10';
-    doc.getElementById('pilot-repos').value = '0';
-    pilotForm.dispatchEvent(new MiniEvent('submit'));
-    await new Promise(resolve => setImmediate(resolve));
-    assert.match(pilotStatus.textContent, /between 1 and 25/i);
-    assert.equal(fetchCalls.length, 1, 'Out-of-range pilot repos must block fetch');
-  }
-
-  // 2. /portal/?checkout=success banner & local preview catch message
-  {
-    const replacedUrls = [];
-    const doc = loadPageIntoVm(portalHtml, siteJs, {
-      window: {
-        getSelection: () => null,
-        location: {
-          origin: 'http://localhost:8787',
-          hostname: 'localhost',
-          pathname: '/portal/',
-          search: '?checkout=success',
-          hash: '',
-          href: 'http://localhost:8787/portal/'
-        },
-        history: {
-          replaceState: (_state, _title, url) => replacedUrls.push(url)
-        }
-      },
-      fetch: async () => {
-        throw new Error('offline');
-      }
-    });
-
-    const banner = doc.getElementById('portal-checkout-banner');
-    assert.equal(banner.hidden, false, '/portal/?checkout=success must reveal success banner');
-    assert.ok(banner.classList.contains('is-success'), '/portal/ success banner must have .is-success');
-    assert.match(banner.textContent, /Payment received/i);
-    assert.deepEqual(replacedUrls, ['/portal/']);
-
-    doc.getElementById('portal-email').value = 'ops@company.com';
-    doc.getElementById('portal-tenant').value = '00112233445566778899aabbccddeeff';
-    doc.getElementById('portal-auth-form').dispatchEvent(new MiniEvent('submit'));
-    await new Promise(resolve => setImmediate(resolve));
-    assert.match(doc.getElementById('portal-auth-status').textContent, /local preview environment/i);
-  }
-}
-
 export function assertWorkbenchColdLoadBudget({
   bodiesByRoute,
   workbenchCoreCssPath,
@@ -553,14 +424,48 @@ export function assertWorkbenchColdLoadBudget({
   return { totalBytes, budgetBytes, breakdownStr };
 }
 
+export function assertMarketingPageWeightBudget({
+  htmlByRoute,
+  bodiesByRoute,
+  budgetBytes = 153_600
+}) {
+  const targetRoutes = ['/', '/how-it-works/', '/try/', '/docs/', '/status/'];
+  const entries = targetRoutes.map(route => {
+    const html = htmlByRoute.get(route);
+    const htmlBytes = bodiesByRoute.get(route)?.byteLength ?? 0;
+    assert.ok(html && htmlBytes > 0, `Missing HTML body for ${route}`);
+    const refs = new Set([
+      ...[...html.matchAll(/<script\b[^>]*\bsrc="(\/assets\/[^"]+)"/gi)].map(m => m[1]),
+      ...[...html.matchAll(/<(?:img|link\b[^>]*rel="icon")[^>]*\b(?:src|href)="(\/assets\/[^"]+)"/gi)].map(m => m[1])
+    ]);
+    let assetBytes = 0;
+    for (const ref of refs) {
+      const buf = bodiesByRoute.get(ref);
+      assert.ok(buf, `Missing asset body for ${ref} referenced by ${route}`);
+      assetBytes += buf.byteLength;
+    }
+    return { route, totalBytes: htmlBytes + assetBytes };
+  });
+  const sorted = [...entries].sort((a, b) => a.totalBytes - b.totalBytes);
+  const medianBytes = sorted[Math.floor(sorted.length / 2)].totalBytes;
+  const breakdownStr = entries.map(({ route, totalBytes }) => `${route}=${(totalBytes / 1024).toFixed(1)}KiB`).join(', ');
+  assert.ok(
+    medianBytes <= budgetBytes,
+    `Median uncompressed marketing page weight ${medianBytes}B (${(medianBytes / 1024).toFixed(1)}KiB) exceeds ${budgetBytes}B (150 KiB) budget (${breakdownStr})`
+  );
+  return { medianBytes, budgetBytes, breakdownStr };
+}
+
 export function assertMarketingHtmlAssets({ html, path, isBilling, hasSiteJs, hasCliFixtures, cspHashes }) {
   const inlineStyleMatch = html.match(/<style>([\s\S]+?)<\/style>/);
   assert.ok(inlineStyleMatch, `GET ${path}: missing inline <style> block`);
-  const expectedStyleHash = isBilling ? cspHashes.billingStyleHash : cspHashes.styleHash;
+  const expectedStyleHash = isBilling
+    ? cspHashes.billingStyleHash
+    : (cspHashes.routeStyleHashes?.[path] || cspHashes.styleHash);
   assert.equal(
     `'sha256-${createHash('sha256').update(inlineStyleMatch[1]).digest('base64')}'`,
     expectedStyleHash,
-    `GET ${path}: inline <style> SHA-256 hash must match CSP ${isBilling ? 'billingStyleHash' : 'styleHash'}`
+    `GET ${path}: inline <style> SHA-256 hash must match CSP style hash`
   );
   const inlineScriptMatch = html.match(/<script>([\s\S]+?)<\/script>/);
   assert.ok(inlineScriptMatch, `GET ${path}: missing inline <script> block`);
@@ -580,6 +485,10 @@ export function assertMarketingHtmlAssets({ html, path, isBilling, hasSiteJs, ha
   const checks = [
     [hasSiteJs, /<script defer src="\/assets\/site\.[0-9a-f]{16}\.js"><\/script>/, /\/assets\/site(?:\.[0-9a-f]{16})?\.js/, '/assets/site.js'],
     [hasCliFixtures, /<script defer src="\/assets\/site-cli-fixtures\.[0-9a-f]{16}\.js"><\/script>/, /\/assets\/site-cli-fixtures(?:\.[0-9a-f]{16})?\.js/, '/assets/site-cli-fixtures.js'],
+    [path === '/how-it-works/', /<script defer src="\/assets\/site-workflow\.[0-9a-f]{16}\.js"><\/script>/, /\/assets\/site-workflow(?:\.[0-9a-f]{16})?\.js/, '/assets/site-workflow.js'],
+    [path === '/try/', /<script defer src="\/assets\/site-try\.[0-9a-f]{16}\.js"><\/script>/, /\/assets\/site-try(?:\.[0-9a-f]{16})?\.js/, '/assets/site-try.js'],
+    [path === '/docs/', /<script defer src="\/assets\/site-docs\.[0-9a-f]{16}\.js"><\/script>/, /\/assets\/site-docs(?:\.[0-9a-f]{16})?\.js/, '/assets/site-docs.js'],
+    [path === '/status/', /<script defer src="\/assets\/site-status\.[0-9a-f]{16}\.js"><\/script>/, /\/assets\/site-status(?:\.[0-9a-f]{16})?\.js/, '/assets/site-status.js'],
     [isBilling, /<script defer src="\/assets\/site-billing\.[0-9a-f]{16}\.js"><\/script>/, /\/assets\/site-billing(?:\.[0-9a-f]{16})?\.js/, '/assets/site-billing.js']
   ];
   for (const [expected, presentRe, anyRe, label] of checks) {
@@ -651,16 +560,8 @@ export async function runDocsSandboxSmoke({ loadPageIntoVm, MiniEvent, docsHtml,
     const jsonPre = card.querySelector('[data-fixture-json]');
     const live = card.querySelector('.fixture-live');
 
-    assert.equal(
-      jsonBtn.getAttribute('aria-pressed'),
-      String(expectedDefaultFormat === 'json'),
-      `/docs/ ${cmdId} JSON button should initialize with aria-pressed=${expectedDefaultFormat === 'json'}`
-    );
-    assert.equal(
-      textBtn.getAttribute('aria-pressed'),
-      String(expectedDefaultFormat === 'text'),
-      `/docs/ ${cmdId} Text button should initialize with aria-pressed=${expectedDefaultFormat === 'text'}`
-    );
+    assert.equal(jsonBtn.getAttribute('aria-pressed'), String(expectedDefaultFormat === 'json'), `/docs/ ${cmdId} JSON button should initialize with aria-pressed=${expectedDefaultFormat === 'json'}`);
+    assert.equal(textBtn.getAttribute('aria-pressed'), String(expectedDefaultFormat === 'text'), `/docs/ ${cmdId} Text button should initialize with aria-pressed=${expectedDefaultFormat === 'text'}`);
 
     assert.equal(copyBtn.hidden, false, `/docs/ ${cmdId} Copy button should be revealed`);
     copyBtn.click();
@@ -670,35 +571,15 @@ export async function runDocsSandboxSmoke({ loadPageIntoVm, MiniEvent, docsHtml,
     assert.equal(output.hidden, true, `/docs/ ${cmdId} output should start hidden`);
     runBtn.click();
     assert.equal(output.hidden, false, `/docs/ ${cmdId} output should open after Run fixture`);
-    assert.equal(
-      textPre.hidden,
-      expectedDefaultFormat !== 'text',
-      `/docs/ ${cmdId} text visibility should match default format ${expectedDefaultFormat}`
-    );
-    assert.equal(
-      jsonPre.hidden,
-      expectedDefaultFormat !== 'json',
-      `/docs/ ${cmdId} JSON visibility should match default format ${expectedDefaultFormat}`
-    );
+    assert.equal(textPre.hidden, expectedDefaultFormat !== 'text', `/docs/ ${cmdId} text visibility should match default format ${expectedDefaultFormat}`);
+    assert.equal(jsonPre.hidden, expectedDefaultFormat !== 'json', `/docs/ ${cmdId} JSON visibility should match default format ${expectedDefaultFormat}`);
     assert.match(textPre.textContent, expectedDiff);
     assert.match(jsonPre.textContent, expectedCmd);
-    assert.match(
-      live.textContent,
-      new RegExp(`Loaded ${expectedDefaultFormat.toUpperCase()} output`),
-      `/docs/ ${cmdId} must announce run status in .fixture-live`
-    );
+    assert.match(live.textContent, new RegExp(`Loaded ${expectedDefaultFormat.toUpperCase()} output`), `/docs/ ${cmdId} must announce run status in .fixture-live`);
 
     const altBtn = expectedDefaultFormat === 'json' ? textBtn : jsonBtn;
     altBtn.click();
-    assert.equal(
-      jsonPre.hidden,
-      expectedDefaultFormat === 'json',
-      `/docs/ ${cmdId} toggling format must switch JSON visibility`
-    );
-    assert.equal(
-      textPre.hidden,
-      expectedDefaultFormat === 'text',
-      `/docs/ ${cmdId} toggling format must switch Text visibility`
-    );
+    assert.equal(jsonPre.hidden, expectedDefaultFormat === 'json', `/docs/ ${cmdId} toggling format must switch JSON visibility`);
+    assert.equal(textPre.hidden, expectedDefaultFormat === 'text', `/docs/ ${cmdId} toggling format must switch Text visibility`);
   }
 }

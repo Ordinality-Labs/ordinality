@@ -244,6 +244,18 @@ commits = ["f241beaa1f8da8098bfa2b7db4fac83bc2cf1b16"]
 paths = ['''^docs/prototypes/test_prototype_json_envelope_audit\.py$''']
 regexes = ['''^8a1e4d90c3f2$''']
 
+[[rules.allowlists]]
+description = "Allowlist deterministic resolution-cache-bundle/v1 golden vector SHA-384 cache keys in commit 22f7742f"
+condition = "AND"
+commits = ["22f7742ff565ad4527ec74dd7014aa37144e3098"]
+paths = ['''^crates/pqvcs-kernel/vectors/resolution-cache-bundle/multi-entry\.bundle\.json$''']
+regexes = [
+  '''^09a6c223bbf2e4df350068304b6d812e143b0337d7aba72b7ccf3892c26d85b11c3b4a0afdf31d6e4914ecbafd8d8e13$''',
+  '''^299bf25477c32042e47df558445007e10b8671b0dafbac4a03ced59cf3c9de94415d76d02f21ab70e19706418f45f284$''',
+  '''^4c4aceb13123bed7dd8976beef120c6f281b2ac2d06bc31c25542179c828674366ee89f77e42cd32440a922f37df680b$''',
+  '''^e10f80de74ff734ca1a0a78979289aaa8370689e3d09ba8ea504b2ef589244885b1334639c9772bf31f243d2ac89d62a$''',
+]
+
 [[rules]]
 id = "private-key"
 

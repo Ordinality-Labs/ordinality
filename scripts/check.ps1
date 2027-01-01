@@ -1,6 +1,6 @@
 # Runs every static check and test for the workspace. Exits non-zero on the
 # first failure. Usage (from anywhere):
-#   pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-WithDebugInfo] [-Worker <nextest args...>] [-CiBuild] [-ScopeE5 <true|false>] [-CiStatic] [-ScopeFault <true|false>] [-ScopeNoDefault <true|false>] [-CiDoctests] [-CiPrCore] [-CiLane <FaultTests|NoDefaultTests|E5>] [-CiShard <1-N>] [-CiShardCount <N>] [-ArchiveFile <path>] [-TestListJson <path>] [-FirewallGraphJson <path>] [-ActiveUnitsFile <path>] [-JunitOutput <path>]
+#   pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-WithDebugInfo] [-Worker <nextest args...>] [-CiBuild] [-ScopeE5 <true|false>] [-CiStatic] [-ScopeFault <true|false>] [-ScopeNoDefault <true|false>] [-ScopeSignHttps <true|false>] [-ScopeFirewallProvenance <true|false>] [-ScopeClippyPackages <workspace|csv>] [-CiDoctests] [-CiPrCore] [-CiLane <FaultTests|NoDefaultTests|E5>] [-CiShard <1-N>] [-CiShardCount <N>] [-ArchiveFile <path>] [-TestListJson <path>] [-FirewallGraphJson <path>] [-ActiveUnitsFile <path>] [-JunitOutput <path>]
 #
 #   -Features     extra Cargo features for pqvcs-kernel (for example "mldsa-context")
 #   -Quick        skip the no-default-features test runs (they still compile and
@@ -9,8 +9,8 @@
 #                 tests on every check; checkpoint tasks use the full run.
 #                 Also runs at most 16 cases per property test (PROPTEST_CASES),
 #                 since Linux CI runs the full counts on every PR.
-#   -WithDebugInfo opt back into line-tables-only debuginfo (overrides CI default
-#                 debug=0; local runs inherit Cargo.toml)
+#   -WithDebugInfo opt back into line-tables-only debuginfo and unstripped symbols
+#                 (overrides default debug=0/strip=symbols)
 #   -Worker       local static checks plus targeted nextest runs with
 #                 PROPTEST_CASES=16, not full CI (counterpart of check.sh --worker).
 #   -CiBuild      build the workspace nextest archive at -ArchiveFile for Windows CI shards
@@ -26,6 +26,9 @@
 #   -ScopeNoDefault whether to run cargo clippy (no default features) in
 #                 -CiStatic (default "true"; fails closed on omitted or invalid
 #                 values).
+#   -ScopeFirewallProvenance whether to run pqvcs-build-firewall provenance
+#                 Clippy and integration tests in -CiStatic (default "true";
+#                 fails closed on omitted or invalid values).
 #   -CiDoctests   run workspace doctests (cargo test --doc) for doctest-enabled
 #                 crates.
 #   -CiPrCore     build/run core Windows runtime tests for standard PRs (kernel, keystore,
@@ -68,6 +71,7 @@ param(
     [string]$ScopeFault = "true",
     [string]$ScopeNoDefault = "true",
     [string]$ScopeSignHttps = "true",
+    [string]$ScopeFirewallProvenance = "true",
     [string]$ScopeClippyPackages = "workspace",
     [ValidateSet("", "FaultTests", "NoDefaultTests", "E5")]
     [string]$CiLane = "",
@@ -76,6 +80,8 @@ param(
     [ValidateRange(1, [int]::MaxValue)]
     [int]$CiShardCount = 4,
     [string]$ArchiveFile = "",
+    [string]$BinariesMetadataJson = "",
+    [string]$CargoMetadataJson = "",
     [string]$TestListJson = "",
     [string]$FirewallGraphJson = "",
     [string]$ActiveUnitsFile = "",
@@ -101,7 +107,7 @@ if ($ciModeCount -gt 1) { throw "-CiBuild, -CiStatic, -CiDoctests, -CiPrCore, -C
 if ($CiShard -ne 0 -and $CiShard -gt $CiShardCount) { throw "-CiShard ($CiShard) cannot exceed -CiShardCount ($CiShardCount)." }
 if ($Quick -and ($CiBuild -or $CiStatic -or $CiDoctests -or $CiPrCore -or $CiLane -ne "")) { throw "-Quick cannot be used with -CiBuild, -CiStatic, -CiDoctests, -CiPrCore, or -CiLane." }
 if ($Worker -and ($Quick -or $CiBuild -or $CiStatic -or $CiDoctests -or $CiPrCore -or $CiLane -ne "" -or $CiShard -ne 0)) { throw "-Worker cannot be combined with other mode flags." }
-if (($PSBoundParameters.ContainsKey("ScopeFault") -or $PSBoundParameters.ContainsKey("ScopeNoDefault") -or $PSBoundParameters.ContainsKey("ScopeSignHttps") -or $PSBoundParameters.ContainsKey("ScopeClippyPackages")) -and -not $CiStatic) { throw "-ScopeFault, -ScopeNoDefault, -ScopeSignHttps, and -ScopeClippyPackages require -CiStatic." }
+if (($PSBoundParameters.ContainsKey("ScopeFault") -or $PSBoundParameters.ContainsKey("ScopeNoDefault") -or $PSBoundParameters.ContainsKey("ScopeSignHttps") -or $PSBoundParameters.ContainsKey("ScopeFirewallProvenance") -or $PSBoundParameters.ContainsKey("ScopeClippyPackages")) -and -not $CiStatic) { throw "-ScopeFault, -ScopeNoDefault, -ScopeSignHttps, -ScopeFirewallProvenance, and -ScopeClippyPackages require -CiStatic." }
 if ($PSBoundParameters.ContainsKey("ScopeE5") -and -not $CiBuild) { throw "-ScopeE5 requires -CiBuild." }
 if ($Worker -and ($WorkerArgs.Count -eq 0 -or -not (Get-Command cargo-nextest -ErrorAction SilentlyContinue))) {
     [Console]::Error.WriteLine("Worker checks require cargo-nextest and explicit test arguments (e.g. -p pqvcs-cli -E 'test(prop_verify)').")
@@ -113,7 +119,14 @@ if ($ArchiveFile -ne "" -and -not $CiBuild -and $CiShard -eq 0 -and $CiLane -ne 
 if ($ArchiveFile -ne "" -and $CiLane -ne "" -and -not $isArchiveCapableLane -and $CiLane -ne "E5") {
     throw "-ArchiveFile cannot be combined with -CiLane $CiLane."
 }
-if ($CiBuild -and $ArchiveFile -eq "") { throw "-CiBuild requires -ArchiveFile <path>." }
+if ($BinariesMetadataJson -ne "" -or $CargoMetadataJson -ne "") {
+    if (-not $CiBuild -or $CiLane -ne "" -or $CiPrCore) { throw "-BinariesMetadataJson and -CargoMetadataJson require default workspace -CiBuild (without -CiLane or -CiPrCore)." }
+    if ($BinariesMetadataJson -eq "" -or $CargoMetadataJson -eq "") { throw "-BinariesMetadataJson and -CargoMetadataJson must be specified together." }
+    if ($ArchiveFile -ne "") { throw "-ArchiveFile cannot be combined with -BinariesMetadataJson / -CargoMetadataJson." }
+}
+if ($CiBuild -and $ArchiveFile -eq "" -and $BinariesMetadataJson -eq "") { throw "-CiBuild requires -ArchiveFile <path> or -BinariesMetadataJson <path> and -CargoMetadataJson <path>." }
+if ($BinariesMetadataJson -ne "" -and -not [IO.Path]::IsPathRooted($BinariesMetadataJson)) { $BinariesMetadataJson = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $BinariesMetadataJson)) }
+if ($CargoMetadataJson -ne "" -and -not [IO.Path]::IsPathRooted($CargoMetadataJson)) { $CargoMetadataJson = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $CargoMetadataJson)) }
 if ($ArchiveFile -ne "" -and $CiShard -ne 0 -and $Features -ne "") {
     throw "-Features cannot be combined with -ArchiveFile when running a shard; pass -Features to -CiBuild instead."
 }
@@ -174,6 +187,10 @@ $hadCargoProfileDevDebug = Test-Path Env:CARGO_PROFILE_DEV_DEBUG
 $originalCargoProfileDevDebug = $env:CARGO_PROFILE_DEV_DEBUG
 $hadCargoProfileTestDebug = Test-Path Env:CARGO_PROFILE_TEST_DEBUG
 $originalCargoProfileTestDebug = $env:CARGO_PROFILE_TEST_DEBUG
+$hadCargoProfileDevStrip = Test-Path Env:CARGO_PROFILE_DEV_STRIP
+$originalCargoProfileDevStrip = $env:CARGO_PROFILE_DEV_STRIP
+$hadCargoProfileTestStrip = Test-Path Env:CARGO_PROFILE_TEST_STRIP
+$originalCargoProfileTestStrip = $env:CARGO_PROFILE_TEST_STRIP
 $hadM5OfflineRunner = Test-Path Env:ORD_M5_OFFLINE_RUNNER
 $originalM5OfflineRunner = $env:ORD_M5_OFFLINE_RUNNER
 $hadM6OfflineRunner = Test-Path Env:ORD_M6_OFFLINE_RUNNER
@@ -369,6 +386,8 @@ try {
     if ($WithDebugInfo) {
         $env:CARGO_PROFILE_DEV_DEBUG = "line-tables-only"
         $env:CARGO_PROFILE_TEST_DEBUG = "line-tables-only"
+        $env:CARGO_PROFILE_DEV_STRIP = "none"
+        $env:CARGO_PROFILE_TEST_STRIP = "none"
     } elseif ($env:CI) {
         if ([string]::IsNullOrEmpty($env:CARGO_PROFILE_DEV_DEBUG)) { $env:CARGO_PROFILE_DEV_DEBUG = "0" }
         if ([string]::IsNullOrEmpty($env:CARGO_PROFILE_TEST_DEBUG)) { $env:CARGO_PROFILE_TEST_DEBUG = "0" }
@@ -605,8 +624,10 @@ try {
         CheckFmtTests = "static"
         StaticGuardTests = "static"
         DocHonesty = "static"
+        CliContractAudit = "static"
         PrototypeAudit = "static"
         PrototypeAuditTests = "static"
+        PrototypeCssAuditTests = "static"
         DocTests = "doctests"
         AdapterTests = "static"
         CargoDeny = "static"
@@ -618,7 +639,9 @@ try {
     $isCiMode = $CiBuild -or $CiStatic -or $CiDoctests -or $CiPrCore -or $CiLane -ne "" -or $CiShard -ne 0
     $checkPs1Dir = Join-Path $PSScriptRoot "check_ps1"
     . (Join-Path $checkPs1Dir "helpers.ps1")
-    . (Join-Path $checkPs1Dir "sharding.ps1")
+    if ($isCiMode) {
+        . (Join-Path $checkPs1Dir "sharding.ps1")
+    }
     if ($isCiMode -or $env:CI) {
         Restore-SparseRegistryConfig
     }
@@ -690,6 +713,8 @@ try {
     $env:CARGO_INCREMENTAL = $originalIncremental
     if ($hadCargoProfileDevDebug) { $env:CARGO_PROFILE_DEV_DEBUG = $originalCargoProfileDevDebug } else { Remove-Item Env:CARGO_PROFILE_DEV_DEBUG -ErrorAction SilentlyContinue }
     if ($hadCargoProfileTestDebug) { $env:CARGO_PROFILE_TEST_DEBUG = $originalCargoProfileTestDebug } else { Remove-Item Env:CARGO_PROFILE_TEST_DEBUG -ErrorAction SilentlyContinue }
+    if ($hadCargoProfileDevStrip) { $env:CARGO_PROFILE_DEV_STRIP = $originalCargoProfileDevStrip } else { Remove-Item Env:CARGO_PROFILE_DEV_STRIP -ErrorAction SilentlyContinue }
+    if ($hadCargoProfileTestStrip) { $env:CARGO_PROFILE_TEST_STRIP = $originalCargoProfileTestStrip } else { Remove-Item Env:CARGO_PROFILE_TEST_STRIP -ErrorAction SilentlyContinue }
     if ($hadM5OfflineRunner) { $env:ORD_M5_OFFLINE_RUNNER = $originalM5OfflineRunner } else { Remove-Item Env:ORD_M5_OFFLINE_RUNNER -ErrorAction SilentlyContinue }
     if ($hadM6OfflineRunner) { $env:ORD_M6_OFFLINE_RUNNER = $originalM6OfflineRunner } else { Remove-Item Env:ORD_M6_OFFLINE_RUNNER -ErrorAction SilentlyContinue }
     if ($hadM7OfflineProbeReceipt) { $env:ORD_M7_OFFLINE_PROBE_RECEIPT = $originalM7OfflineProbeReceipt } else { Remove-Item Env:ORD_M7_OFFLINE_PROBE_RECEIPT -ErrorAction SilentlyContinue }

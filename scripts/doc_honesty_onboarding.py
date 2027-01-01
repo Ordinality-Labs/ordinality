@@ -16,6 +16,31 @@ INTERNAL_M8_SERVICE_RE = re.compile(r"\bpqvcs-m8-[a-z0-9-]*\b", re.IGNORECASE)
 LEGACY_PQVCS_KEY_DIR_RE = re.compile(r"\bPQVCS_KEY_DIR\b")
 BREW_INSTALL_ORDINALITY_RE = re.compile(r"\bbrew\s+install\s+ordinality(?![-/\w])", re.IGNORECASE)
 BREW_TAP_ORDINALITY_RE = re.compile(r"\bbrew\s+tap\s+Ordinality-Labs/tap\b", re.IGNORECASE)
+STALE_NO_OS_SANDBOX_RE = re.compile(r"\bnot\s+OS-level\s+sandboxing\b", re.IGNORECASE)
+OS_SANDBOX_QUALIFICATION_RE = re.compile(
+    r"(?:`?--sandbox(?:=|\s+)off`?|\bWindows\b[^.\n]{0,80}\b(?:preview|AppContainer)\b|\bpreview\s+Windows\b)",
+    re.IGNORECASE,
+)
+
+
+def check_os_sandbox_block(
+    rel_path: str,
+    block: list[tuple[int, str]],
+    joined: str,
+    *,
+    in_non_goal_section: bool = False,
+) -> list[str]:
+    """Flag unqualified `not OS-level sandboxing` claims unless scoped to `--sandbox off` or preview Windows."""
+    if in_non_goal_section or not STALE_NO_OS_SANDBOX_RE.search(joined) or OS_SANDBOX_QUALIFICATION_RE.search(joined):
+        return []
+    lineno = block[0][0]
+    for cand_lineno, cand_line in block:
+        if STALE_NO_OS_SANDBOX_RE.search(cand_line):
+            lineno = cand_lineno
+            break
+    return [
+        f"{rel_path}:{lineno}: unqualified `not OS-level sandboxing` claim; scope to `--sandbox off` or preview Windows containment"
+    ]
 
 
 def scan_onboarding_hygiene(rel_path: str, text: str) -> list[str]:
@@ -140,6 +165,19 @@ def make_onboarding_honesty_test_case(scan_repository):
                 tui_readme.write_text("```bash\nbrew tap Ordinality-Labs/tap\nbrew install ordinality\n```\n", encoding="utf-8")
                 self.assertEqual(scan_repository(root), [])
                 tui_readme.write_text("```bash\nbrew install Ordinality-Labs/tap/ordinality\n```\n", encoding="utf-8")
+                self.assertEqual(scan_repository(root), [])
+
+        def test_rejects_unqualified_not_os_level_sandboxing_and_allows_scoped(self) -> None:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "docs/guides").mkdir(parents=True)
+                demo = root / "docs/guides/five-minute-demo.md"
+                demo.write_text("Local agent attribution is cooperative within the same OS user account and is not OS-level sandboxing.\n", encoding="utf-8")
+                violations = scan_repository(root)
+                self.assertTrue(any("not OS-level sandboxing" in v for v in violations), violations)
+                demo.write_text("Passing `--sandbox off` opts out to cooperative-only attribution (not OS-level sandboxing).\n", encoding="utf-8")
+                self.assertEqual(scan_repository(root), [])
+                demo.write_text("Preview Windows AppContainer containment is not OS-level sandboxing yet.\n", encoding="utf-8")
                 self.assertEqual(scan_repository(root), [])
 
     return OnboardingHonestyTests
