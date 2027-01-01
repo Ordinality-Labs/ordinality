@@ -7,14 +7,13 @@ use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::sync::OnceLock;
-
 #[cfg(not(feature = "hosted-client"))]
 pub(super) const CLI_SHORT_AFTER_HELP: &str = "\
-Run `ord --help` for all 59 commands, or `ord help --all` for hidden commands and additional help topics.
+Run `ord --help` for all 60 commands, or `ord help --all` for hidden commands and additional help topics.
 Companion binaries: run `ord-tui` (interactive terminal UI) or `ord-mcp` (MCP stdio server).";
 #[cfg(feature = "hosted-client")]
 pub(super) const CLI_SHORT_AFTER_HELP: &str = "\
-Run `ord --help` for all 60 commands, or `ord help --all` for hidden commands and additional help topics.
+Run `ord --help` for all 61 commands, or `ord help --all` for hidden commands and additional help topics.
 Companion binaries: run `ord-tui` (interactive terminal UI) or `ord-mcp` (MCP stdio server).";
 
 pub(super) struct HelpCategory {
@@ -117,6 +116,7 @@ pub(super) const COMMAND_CATEGORIES: &[HelpCategory] = &[
             "op",
             "file",
             "blame",
+            "archive",
             "bisect",
             "git",
             "pr",

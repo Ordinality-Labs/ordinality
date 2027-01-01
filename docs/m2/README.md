@@ -763,6 +763,20 @@ With `--ops`, operations are listed newest first:
 
 `ord log` is a listing, not a proof. A tampered operation log can make a false claim about a signer. Use `ord verify` to check it.
 
+### `ord archive [--rev <rev>] [--format <tar|tar.gz|zip>] [--prefix <dir>] [-o <path>] [--json] [path...]`
+
+Opens the repository with a shared read lock, resolves `--rev` (default `@`) without creating snapshots or operations, and writes a reproducible POSIX PAX/USTAR `.tar`, `.tar.gz`, or `.zip` source archive excluding `.ord/`, `.git/`, and ignored files.
+
+Flags:
+
+- `-r <rev>` / `--rev <rev>`: revision or revset to export (default `@`).
+- `--format <tar|tar.gz|zip>`: archive format (inferred from `-o` extension when omitted; defaults to `tar` on stdout).
+- `--prefix <dir>`: relative directory prefix prepended to every entry path (rejects `..`, NUL bytes, leading slashes, and `.ord`/`.git` components).
+- `-o <path>` / `--output <path>`: write atomically to `<path>` instead of streaming raw archive bytes to stdout.
+- `--json`: with `-o <path>`, emit an `ordinality.cli.v1` JSON summary (`"command":"archive"`) with `revision`, `format`, `output`, `entry_count`, `bytes`, `sha256`, and `submodules`. Refused when streaming to stdout.
+
+Conflicted entries (`EntryKind::Conflict`) fail before writing any output file, and submodule entries are exported deterministically as empty directory placeholders.
+
 ### `ord range-diff (<range1> <range2> | <base> <rev1> <rev2> | -r <revision>) [--stat] [--no-patch] [-U <N>] [--json]`
 
 Opens the repository with a shared read lock, takes no persisted snapshot, and compares two revision ranges or a revision against its first `Change.predecessors` entry. Revisions are paired by stable `Change_ID` first, falling back to line-level patch similarity for unpaired or duplicated revisions.
