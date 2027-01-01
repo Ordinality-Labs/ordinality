@@ -101,13 +101,22 @@ if [[ -n "$ci_static" ]]; then
     # Worker B: prebuilt firewall binary, Python suites, and experiment-2 selftest.
     # Run independent checks concurrently with a bounded worker pool (longest first
     # to avoid straggler tails) while flushing logs in exact deterministic order below.
+    # During Rust Clippy Pass 1, cap Worker B to 1 slot (configurable via
+    # ORD_WORKER_B_CLIPPY_JOBS) so foreground Clippy gets priority CPU access, then
+    # lift the cap to full bg_job_limit() as soon as Pass 1 completes.
     worker_b_jobs="$(bg_job_limit)"
+    clippy_pass1_done=""
+    if [[ "$ci_static_scope_linux_rust" != "false" ]]; then
+        clippy_pass1_done="$static_tmp/clippy_pass1.done"
+    fi
     (
         export PYTHONDONTWRITEBYTECODE=1
         if [[ "$ci_static_scope_linux_rust" != "false" ]]; then
             export ORD_CARGO_METADATA_PATH="$static_metadata_json"
             export ORD_FMT_PARITY_RECEIPT="$static_fmt_receipt"
             export ORD_FMT_PARITY_RC_PATH="$static_tmp/fmt.rc"
+            BG_POOL_CAP_UNTIL_FILE="$clippy_pass1_done"
+            BG_POOL_CAP_JOBS="${ORD_WORKER_B_CLIPPY_JOBS:-1}"
         fi
         export ORD_WILDCARD_REEXPORTS_RECEIPT="$static_wildcard_receipt"
         export ORD_WILDCARD_REEXPORTS_RC_PATH="$static_tmp/wildcard_reexports.rc"
@@ -158,6 +167,7 @@ if [[ -n "$ci_static" ]]; then
         fi
 
         record_cargo_json_units_rc "cargo clippy" env RUSTC_WRAPPER="" CARGO_BUILD_RUSTC_WRAPPER="" cargo clippy --locked "${ci_static_clippy_pkg_args[@]}" --lib --bins --tests --examples ${feature_args[@]+"${feature_args[@]}"} ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?
+        [[ -n "$clippy_pass1_done" ]] && : > "$clippy_pass1_done"
         # Secondary feature passes lint targets affected by each feature config (fault-injection,
         # --no-default-features on mldsa-context-gated crates, pqvcs-sign https-transport, and
         # pqvcs-build-firewall provenance); omitted or invalid scope flags fail closed to enabled.

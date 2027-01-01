@@ -312,3 +312,149 @@ class CheckShCiStaticAsyncMetadataMixin:
             ),
             f"non-metadata checks must still run when metadata fails: {events}",
         )
+
+    @unittest.skipIf(os.name == "nt", "scripts/check.sh requires POSIX bash")
+    def test_ci_static_caps_worker_b_during_clippy_pass1_and_scales_up_after(self) -> None:
+        repo = self._init_check_sh_repo("worker-b-cap", with_aux_scripts=True)
+        bin_dir = self.tmp_root / "worker-b-cap-bin"
+        bin_dir.mkdir()
+        target_dir = self.tmp_root / "worker-b-cap-target"
+        runner_tmp = self.tmp_root / "worker-b-cap-tmp"
+        runner_tmp.mkdir()
+        active_dir = self.tmp_root / "worker-b-active"
+        active_dir.mkdir()
+        clippy_running = self.tmp_root / "clippy-pass1.running"
+        clippy_done = self.tmp_root / "clippy-pass1.finished"
+        samples_log = self.tmp_root / "worker-b-concurrency.jsonl"
+
+        nproc_stub = bin_dir / "nproc"
+        self._write_executable(nproc_stub, "#!/bin/sh\necho 4\n")
+
+        cargo_stub = textwrap.dedent(
+            """\
+            import json
+            import os
+            import sys
+            import time
+            from pathlib import Path
+
+            args = sys.argv[1:]
+            cmd = args[0] if args else ""
+            debug_dir = Path(os.environ["CARGO_TARGET_DIR"]) / "debug"
+            debug_dir.mkdir(parents=True, exist_ok=True)
+
+            if cmd == "metadata":
+                print(json.dumps({"packages": [{"name": "pqvcs-kernel", "targets": []}]}))
+                raise SystemExit(0)
+
+            if cmd == "build":
+                for name in ("pqvcs-build-firewall", "pqvcs-sign"):
+                    if name in args:
+                        stub = debug_dir / name
+                        stub.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+                        stub.chmod(0o755)
+                raise SystemExit(0)
+
+            if cmd == "clippy" and "--features" not in args and "--no-default-features" not in args:
+                running = Path(os.environ["STUB_CLIPPY_RUNNING"])
+                done = Path(os.environ["STUB_CLIPPY_DONE"])
+                running.write_text("1\\n", encoding="utf-8")
+                time.sleep(0.35)
+                running.unlink(missing_ok=True)
+                done.write_text("1\\n", encoding="utf-8")
+                raise SystemExit(0)
+
+            if cmd == "test":
+                print("test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out")
+                raise SystemExit(0)
+
+            raise SystemExit(0)
+            """
+        )
+
+        python_stub = textwrap.dedent(
+            """\
+            import json
+            import os
+            import sys
+            import time
+            from pathlib import Path
+
+            args = sys.argv[1:]
+            joined = " ".join(args)
+            # Only track Worker B Python invocations (exclude Worker A's check_fmt.py).
+            if "scripts/check_fmt.py" in joined:
+                raise SystemExit(0)
+
+            active_dir = Path(os.environ["STUB_ACTIVE_DIR"])
+            running = Path(os.environ["STUB_CLIPPY_RUNNING"])
+            done = Path(os.environ["STUB_CLIPPY_DONE"])
+            samples = Path(os.environ["STUB_SAMPLES_LOG"])
+            marker = active_dir / f"{os.getpid()}.pid"
+            marker.write_text(joined, encoding="utf-8")
+            try:
+                time.sleep(0.08)
+                concurrent = len(list(active_dir.glob("*.pid")))
+                phase = "during_clippy" if running.exists() else ("after_clippy" if done.exists() else "other")
+                with samples.open("a", encoding="utf-8") as handle:
+                    handle.write(json.dumps({"phase": phase, "concurrent": concurrent, "cmd": joined}) + "\\n")
+            finally:
+                marker.unlink(missing_ok=True)
+            raise SystemExit(0)
+            """
+        )
+
+        _write_python_stub_binary(bin_dir, "cargo", cargo_stub)
+        _write_python_stub_binary(bin_dir, "python3", python_stub)
+
+        env = os.environ.copy()
+        env.update(
+            {
+                "PATH": f"{bin_dir}{os.pathsep}{env.get('PATH', '')}",
+                "CARGO_TARGET_DIR": str(target_dir),
+                "RUNNER_TEMP": str(runner_tmp),
+                "STUB_ACTIVE_DIR": str(active_dir),
+                "STUB_CLIPPY_RUNNING": str(clippy_running),
+                "STUB_CLIPPY_DONE": str(clippy_done),
+                "STUB_SAMPLES_LOG": str(samples_log),
+            }
+        )
+        env.pop("CI", None)
+
+        proc = subprocess.run(
+            ["bash", str(repo / "scripts" / "check.sh"), "--ci-static"],
+            cwd=repo,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        records = [json.loads(line) for line in samples_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+        during = [r["concurrent"] for r in records if r["phase"] == "during_clippy"]
+        after = [r["concurrent"] for r in records if r["phase"] == "after_clippy"]
+        self.assertTrue(during, f"expected Worker B samples during Clippy Pass 1: {records}")
+        self.assertEqual(max(during), 1, f"Worker B exceeded 1 slot during Clippy Pass 1: {during}")
+        self.assertTrue(after, f"expected Worker B samples after Clippy Pass 1: {records}")
+        self.assertGreaterEqual(max(after), 2, f"Worker B did not scale up after Clippy Pass 1: {after}")
+        self.assertEqual(list(runner_tmp.glob("ord-ci-static-*")), [], "temp static_tmp dir leaked after exit")
+
+        # Verify --scope-linux-rust false runs Worker B uncapped at full bg_job_limit().
+        samples_log.unlink()
+        clippy_done.unlink(missing_ok=True)
+        proc_no_rust = subprocess.run(
+            ["bash", str(repo / "scripts" / "check.sh"), "--ci-static", "--scope-linux-rust", "false"],
+            cwd=repo,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc_no_rust.returncode, 0, proc_no_rust.stdout + proc_no_rust.stderr)
+        no_rust_records = [
+            json.loads(line) for line in samples_log.read_text(encoding="utf-8").splitlines() if line.strip()
+        ]
+        self.assertGreaterEqual(
+            max(r["concurrent"] for r in no_rust_records),
+            2,
+            f"Worker B should run uncapped when --scope-linux-rust false: {no_rust_records}",
+        )
+        self.assertEqual(list(runner_tmp.glob("ord-ci-static-*")), [], "temp static_tmp dir leaked after exit")
