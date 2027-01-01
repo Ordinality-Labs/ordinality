@@ -580,12 +580,8 @@ checkSecurityHeaders(wbJs, `GET ${wbJsPath}`, true);
 const wbJsText = wbJs.text;
 
 const workbenchChunkAliases = [
-  '/workbench/chunks/command-router.js',
-  '/workbench/chunks/shell-state-cache.js',
-  '/workbench/chunks/focus-manager.js',
-  '/workbench/chunks/pr-workbench.js',
-  '/workbench/chunks/view-agent-ops.js',
-  '/workbench/chunks/view-trust-hosted.js',
+  '/workbench/chunks/command-router.js', '/workbench/chunks/shell-state-cache.js', '/workbench/chunks/focus-manager.js',
+  '/workbench/chunks/pr-workbench.js', '/workbench/chunks/view-agent-ops.js', '/workbench/chunks/view-trust-hosted.js',
   '/workbench/chunks/cli-drawer.js', '/workbench/chunks/workbench-controls-cmds.js',
   '/workbench/chunks/repo-fixtures-auth-v2.js', '/workbench/chunks/repo-fixtures-core-sdk.js'
 ];
