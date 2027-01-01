@@ -193,65 +193,11 @@ pub(crate) const LOOSE_COMP_LZ4: u8 = 1;
 /// Zstandard codec for compressed loose objects.
 pub(crate) const LOOSE_COMP_ZSTD: u8 = 2;
 
-/// Canonical `Blob` domain tag prefix (`pqvcs/blob/v1\0`), followed by a 4-byte BE length.
-const BLOB_HEADER_PREFIX: &[u8] = b"pqvcs/blob/v1\0";
-/// Total canonical `Blob` header length (`14 + 4 = 18`).
-const BLOB_HEADER_LEN: usize = 18;
-
-/// Canonical `Chunk` domain tag prefix (`pqvcs/chunk/v1\0`), followed by a 4-byte BE length.
-const CHUNK_HEADER_PREFIX: &[u8] = b"pqvcs/chunk/v1\0";
-/// Total canonical `Chunk` header length (`15 + 4 = 19`).
-const CHUNK_HEADER_LEN: usize = pqvcs_kernel::object::CHUNK_HEADER_LEN;
-
-/// Payload size threshold above which a bounded prefix sample is probed before
-/// attempting full loose-object Zstd compression (16 KiB).
-const PREFIX_PROBE_THRESHOLD: usize = 16_384;
-
-/// Number of leading payload bytes sampled by the prefix probe (8 KiB).
-const PREFIX_PROBE_LEN: usize = 8_192;
-
-/// Maximum compressed sample size that satisfies at least 5% shrinkage on
-/// `PREFIX_PROBE_LEN` bytes (`8192 * 95 / 100 = 7782`).
-const PREFIX_PROBE_MAX_COMPRESSED: usize = 7_782;
-
-/// Leading magic signatures of common already-compressed binary formats.
-const COMPRESSED_MAGIC_PREFIXES: &[&[u8]] = &[
-    &[0x28, 0xB5, 0x2F, 0xFD],                         // Zstd
-    &[0x1F, 0x8B, 0x08],                               // Gzip
-    &[0x50, 0x4B, 0x03, 0x04],                         // ZIP
-    &[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A], // PNG
-    &[0xFF, 0xD8, 0xFF],                               // JPEG
-    &[0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00],             // XZ
-    b"wOF2",                                           // WOFF2
-    &[0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C],             // 7z
-    b"BZh",                                            // bzip2
-    &[0x04, 0x22, 0x4D, 0x18],                         // LZ4 frame
-];
-
 static LOOSE_COMPRESSION_DISABLED: OnceLock<bool> = OnceLock::new();
 
 fn loose_compression_disabled() -> bool {
     *LOOSE_COMPRESSION_DISABLED
         .get_or_init(|| std::env::var_os("ORD_LOOSE_COMPRESSION").is_some_and(|v| v == "0"))
-}
-
-fn canonical_payload(canonical: &[u8]) -> &[u8] {
-    if canonical.starts_with(BLOB_HEADER_PREFIX) {
-        if let Some(payload) = canonical.get(BLOB_HEADER_LEN..) {
-            return payload;
-        }
-    } else if canonical.starts_with(CHUNK_HEADER_PREFIX)
-        && let Some(payload) = canonical.get(CHUNK_HEADER_LEN..)
-    {
-        return payload;
-    }
-    canonical
-}
-
-fn has_compressed_magic(payload: &[u8]) -> bool {
-    COMPRESSED_MAGIC_PREFIXES
-        .iter()
-        .any(|magic| payload.starts_with(magic))
 }
 
 /// Encodes canonical object bytes for loose on-disk storage, returning a framed
@@ -273,13 +219,13 @@ pub fn encode_loose_bytes_with_enabled(canonical: &[u8], enabled: bool) -> Cow<'
         return Cow::Borrowed(canonical);
     };
 
-    let payload = canonical_payload(canonical);
-    if has_compressed_magic(payload) {
+    let payload = zstd_codec::canonical_payload(canonical);
+    if zstd_codec::has_compressed_magic(payload) {
         return Cow::Borrowed(canonical);
     }
-    if payload.len() > PREFIX_PROBE_THRESHOLD
-        && let Some(sample) = payload.get(..PREFIX_PROBE_LEN)
-        && !zstd_codec::probe_loose_compressible(sample, PREFIX_PROBE_MAX_COMPRESSED)
+    if payload.len() > zstd_codec::PREFIX_PROBE_THRESHOLD
+        && let Some(sample) = payload.get(..zstd_codec::PREFIX_PROBE_LEN)
+        && !zstd_codec::probe_loose_compressible(sample, zstd_codec::PREFIX_PROBE_MAX_COMPRESSED)
     {
         return Cow::Borrowed(canonical);
     }
