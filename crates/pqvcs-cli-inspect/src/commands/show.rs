@@ -117,16 +117,14 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         DiffLayoutMode::Unified
     };
     if args.width.is_some() && layout_pref != DiffLayoutMode::SideBySide {
-        return Err(KernelError::InvalidParams(
-            "--width requires --side-by-side or diff.layout=side-by-side",
-        )
-        .into());
+        return Err(CliError::InvalidUsage(
+            "--width requires --side-by-side or diff.layout=side-by-side".to_owned(),
+        ));
     }
     if args.overflow.is_some() && layout_pref != DiffLayoutMode::SideBySide {
-        return Err(KernelError::InvalidParams(
-            "--overflow requires --side-by-side or diff.layout=side-by-side",
-        )
-        .into());
+        return Err(CliError::InvalidUsage(
+            "--overflow requires --side-by-side or diff.layout=side-by-side".to_owned(),
+        ));
     }
     let syntax_mode = if ctx.is_json() {
         DiffSyntaxMode::Auto
