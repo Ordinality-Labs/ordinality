@@ -82,7 +82,7 @@
         var lines = kt.blameFiles[targetFile] || [];
         renderKeyTrustBlame();
         return {
-          output: cliEnvelope('blame', { path: targetFile, lines: lines }),
+          output: cliEnvelope('file annotate', { path: targetFile, lines: lines }),
           exitCode: 0,
           announcement: 'ord blame exited 0 for ' + targetFile + ' (' + lines.length + ' annotated lines).'
         };
