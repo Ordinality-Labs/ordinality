@@ -7,6 +7,10 @@ mod admin_client;
 mod admin_client_tests;
 mod admin_pool;
 mod bootstrap;
+mod diagnostics;
+mod diagnostics_cli;
+#[cfg(test)]
+mod diagnostics_tests;
 mod http_keepalive;
 mod http_safety;
 mod iam;
@@ -47,6 +51,7 @@ pub use admin_client::{
     remote_register_repository, remote_revoke_user, RemoteAdminClientConfig,
 };
 pub use bootstrap::bootstrap_appliance;
+pub use diagnostics_cli::{run_bugreport_cli, run_doctor_cli};
 pub use iam::{
     configure_oidc, configure_saml, exchange_oidc_token, export_audit_jsonl, load_iam_state,
     register_repository, revoke_user_credential, RegisterRepoOptions,

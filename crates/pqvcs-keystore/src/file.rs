@@ -132,15 +132,14 @@ pub struct DeviceKeyDirEnvStatus {
     /// Whether [`LEGACY_DEVICE_KEY_DIR_VAR`] (`PQVCS_KEY_DIR`) is set to a non-empty value.
     pub pqvcs_key_dir_set: bool,
 }
-/// Largest key file accepted. The longest current Secret_Key_Text is an
-/// interim composite key: 448 text bytes, or 450 with `\r\n`; the RFC-bound
-/// composite vector is 428 bytes with `\r\n`. The 512-byte cap accepts both
-/// with headroom while refusing arbitrary large reads.
+/// Largest key file accepted (512-byte cap with headroom over 450-byte Secret_Key_Text).
 pub const MAX_KEY_FILE_LEN: usize = 512;
+mod backup;
 mod durability;
 mod platform;
 mod private_io;
 mod rotate;
+pub use backup::{RestoredKey, KEY_BACKUP_SCHEMA};
 pub use durability::durability_marker_name;
 pub use platform::{check_private, create_private};
 use private_io::check_private_dir;

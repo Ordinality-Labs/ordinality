@@ -26,8 +26,8 @@ use crate::commands::git::{
     SparseArgs as GitSparseArgs, SubmoduleArgs, SyncArgs,
 };
 use crate::commands::hosted::{
-    EnrollArgs, PolicyImportArgs, PreviewArgs, StatusArgs as HostedStatusArgs, TrustPublisherArgs,
-    UnenrollArgs,
+    EnrollArgs, LogoutArgs, PolicyImportArgs, PreviewArgs, StatusArgs as HostedStatusArgs,
+    TrustPublisherArgs, UnenrollArgs,
 };
 use crate::commands::op::{OpAbandonArgs, OpDiffArgs, OpLogArgs, OpRestoreArgs, OpShowArgs};
 use crate::commands::proof_create::{ProofCreateArgs, ProofWarrantArgs};
@@ -52,8 +52,8 @@ use pqvcs_cli_agent::commands::agent::{
 #[cfg(feature = "hosted-client")]
 use pqvcs_cli_hosted::hosted::{LoginArgs, PolicyPullArgs, ProofPushArgs, SyncStatusArgs};
 use pqvcs_cli_inspect::commands::key::{
-    KeyExportArgs, KeyExportManifestArgs, KeyImportArgs, KeyLabelArgs, KeyListArgs, KeyRevokeArgs,
-    KeyRotateArgs, KeyTrustArgs, KeyUntrustArgs,
+    KeyBackupArgs, KeyExportArgs, KeyExportManifestArgs, KeyImportArgs, KeyLabelArgs, KeyListArgs,
+    KeyRestoreArgs, KeyRevokeArgs, KeyRotateArgs, KeyTrustArgs, KeyUntrustArgs,
 };
 use pqvcs_cli_mutate::commands::git::SetupSigningArgs;
 use pqvcs_cli_mutate::commands::sparse::{
@@ -98,6 +98,7 @@ pub(in crate::cli) enum NestedChild {
     HostedPolicyImport,
     HostedDisableSync,
     HostedEnableSync,
+    HostedLogout,
     #[cfg(feature = "hosted-client")]
     HostedLogin,
     #[cfg(feature = "hosted-client")]
@@ -157,6 +158,8 @@ pub(in crate::cli) enum NestedChild {
     KeyLabel,
     KeyTrust,
     KeyUntrust,
+    KeyBackup,
+    KeyRestore,
     RehearseInventory,
     RehearsePairs,
     RehearsePlan,
@@ -246,6 +249,7 @@ impl NestedChild {
             (TopCommand::Hosted, "policy-import") => Some(Self::HostedPolicyImport),
             (TopCommand::Hosted, "disable-sync") => Some(Self::HostedDisableSync),
             (TopCommand::Hosted, "enable-sync") => Some(Self::HostedEnableSync),
+            (TopCommand::Hosted, "logout") => Some(Self::HostedLogout),
             #[cfg(feature = "hosted-client")]
             (TopCommand::Hosted, "login") => Some(Self::HostedLogin),
             #[cfg(feature = "hosted-client")]
@@ -305,6 +309,8 @@ impl NestedChild {
             (TopCommand::Key, "label") => Some(Self::KeyLabel),
             (TopCommand::Key, "trust") => Some(Self::KeyTrust),
             (TopCommand::Key, "untrust") => Some(Self::KeyUntrust),
+            (TopCommand::Key, "backup") => Some(Self::KeyBackup),
+            (TopCommand::Key, "restore") => Some(Self::KeyRestore),
             (TopCommand::Rehearse, "inventory") => Some(Self::RehearseInventory),
             (TopCommand::Rehearse, "pairs") => Some(Self::RehearsePairs),
             (TopCommand::Rehearse, "plan") => Some(Self::RehearsePlan),
@@ -399,6 +405,7 @@ impl NestedChild {
             }
             Self::HostedDisableSync => ClapCommand::new("disable-sync"),
             Self::HostedEnableSync => ClapCommand::new("enable-sync"),
+            Self::HostedLogout => LogoutArgs::augment_args(ClapCommand::new("logout")),
             #[cfg(feature = "hosted-client")]
             Self::HostedLogin => LoginArgs::augment_args(ClapCommand::new("login")),
             #[cfg(feature = "hosted-client")]
@@ -476,6 +483,8 @@ impl NestedChild {
             Self::KeyLabel => KeyLabelArgs::augment_args(ClapCommand::new("label")),
             Self::KeyTrust => KeyTrustArgs::augment_args(ClapCommand::new("trust")),
             Self::KeyUntrust => KeyUntrustArgs::augment_args(ClapCommand::new("untrust")),
+            Self::KeyBackup => KeyBackupArgs::augment_args(ClapCommand::new("backup")),
+            Self::KeyRestore => KeyRestoreArgs::augment_args(ClapCommand::new("restore")),
             Self::RehearseInventory => InventoryArgs::augment_args(ClapCommand::new("inventory")),
             Self::RehearsePairs => PairsArgs::augment_args(ClapCommand::new("pairs")),
             Self::RehearsePlan => PlanArgs::augment_args(ClapCommand::new("plan")),
@@ -572,6 +581,7 @@ impl NestedChild {
             Self::HostedPolicyImport => "Verify and activate a signed policy release from a local file",
             Self::HostedDisableSync => "Disable the offline local transfer gate without contacting a host or changing policy or local proofs",
             Self::HostedEnableSync => "Re-enable the offline local transfer gate for the pinned enrollment without contacting a host",
+            Self::HostedLogout => "Remove local hosted mTLS credentials and clear credentials_path in the transport profile",
             #[cfg(feature = "hosted-client")]
             Self::HostedLogin => "Authenticate via OIDC and obtain short-lived per-user mTLS credentials from the pinned appliance",
             #[cfg(feature = "hosted-client")]
@@ -639,6 +649,8 @@ impl NestedChild {
             Self::KeyLabel => "Assign a human-readable label to a signer Key_ID",
             Self::KeyTrust => "Mark a signer key (by public key file or Key_ID) as locally trusted",
             Self::KeyUntrust => "Clear local trust for a signer Key_ID without deleting repository signer files",
+            Self::KeyBackup => "Create an encrypted, passphrase-protected backup of the active device signing key",
+            Self::KeyRestore => "Verify and restore a device signing key from an encrypted backup file",
             Self::RehearseInventory => "List integration candidates and their availability. Writes nothing",
             Self::RehearsePairs => "Merge every candidate onto one base, then every pair, in memory. Writes nothing",
             Self::RehearsePlan => "Run the full read-only rehearsal pipeline (pairs, bounded groups, conflict graph, and verified repair waves) in one in-memory overlay",
