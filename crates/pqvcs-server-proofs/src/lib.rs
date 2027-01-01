@@ -16,6 +16,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs, missing_debug_implementations, unreachable_pub)]
 
+pub use pqvcs_server_proofs_custody::floor_custody::FloorPrefixValidator;
 pub use pqvcs_server_proofs_custody::{
     external_pin, floor_custody, genesis_container, intake_fence,
 };
