@@ -160,6 +160,7 @@ site/workflow-proof-fixtures.generated.json
 NOTICE
 site/site_audit*.py
 site/live_audit.py
+site/generate_social_cards.py
 scripts/automation/site_audit.py
 crates/pqvcs-cli-inspect/src/commands/log_export_html/assets.rs
 crates/pqvcs-cli-rehearse/src/rehearse/html_export/script_core.rs
