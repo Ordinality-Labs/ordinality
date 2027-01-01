@@ -3,34 +3,63 @@
 //! Two separated build environments each emit a [`BuildRecord`] (text,
 //! `key=value` per line) with the build inputs and artifact digests. A release
 //! is permitted only when [`compare_builds`] finds the records compatible:
-//! different environments, identical toolchain/SDK/lock inputs, a pinned
-//! `SOURCE_DATE_EPOCH`, `/Brepro` and path remapping in the flags, and
-//! byte-identical artifact digests. Any difference refuses the release.
+//! different environments, identical toolchain/SDK/sysroot/lock inputs, a pinned
+//! `SOURCE_DATE_EPOCH`, target-appropriate deterministic linker flags and path
+//! remapping in `rustflags`, and byte-identical artifact digests. Any difference
+//! refuses the release.
 //!
-//! Required keys: see [`REQUIRED_INPUT_KEYS`]. Artifact digests use
-//! `artifact.<name>=<sha256 hex>`. `env_id` names the environment and is the
-//! only key that must differ.
+//! Required keys: see [`REQUIRED_INPUT_KEYS`] plus target-specific metadata
+//! (`sdk_version` for Windows MSVC and macOS Darwin; `sysroot_version` for
+//! Linux GNU). Artifact digests use `artifact.<name>=<sha256 hex>`. `env_id`
+//! names the environment and is the only key that must differ.
 
 use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::policy::is_sha256_hex;
 
-/// Input keys that must be present and equal in both records.
-pub const REQUIRED_INPUT_KEYS: [&str; 9] = [
+/// Input keys that must be present and equal in both records across all targets.
+pub const REQUIRED_INPUT_KEYS: [&str; 8] = [
     "source_sha256",
     "cargo_lock_sha256",
     "rustc_version",
     "cargo_version",
     "target",
     "linker_version",
-    "sdk_version",
     "source_date_epoch",
     "rustflags",
 ];
 
 /// Optional input keys that must match when present in either record.
-const OPTIONAL_INPUT_KEYS: [&str; 1] = ["cflags"];
+const OPTIONAL_INPUT_KEYS: [&str; 2] = ["cflags", "zero_ar_date"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TargetFamily {
+    WindowsMsvc,
+    LinuxGnu,
+    MacosDarwin,
+}
+
+impl TargetFamily {
+    fn from_triple(target: &str) -> Option<Self> {
+        if target.ends_with("-pc-windows-msvc") {
+            Some(Self::WindowsMsvc)
+        } else if target.ends_with("-unknown-linux-gnu") {
+            Some(Self::LinuxGnu)
+        } else if target.ends_with("-apple-darwin") {
+            Some(Self::MacosDarwin)
+        } else {
+            None
+        }
+    }
+
+    fn required_metadata_key(self) -> &'static str {
+        match self {
+            Self::WindowsMsvc | Self::MacosDarwin => "sdk_version",
+            Self::LinuxGnu => "sysroot_version",
+        }
+    }
+}
 
 /// One environment's recorded build inputs and artifact digests.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,8 +100,20 @@ pub enum ReproRefusal {
         /// Value in the second record.
         right: String,
     },
-    /// The flags do not enable `/Brepro`.
+    /// The flags do not enable `/Brepro` on a Windows MSVC target.
     MissingBrepro,
+    /// The flags do not enable the required deterministic linker flag for a non-Windows target.
+    MissingDeterministicLinkerFlag {
+        /// The target triple.
+        target: String,
+        /// The required deterministic linker flag.
+        flag: &'static str,
+    },
+    /// The record names a target triple outside the supported native target families.
+    UnsupportedTarget {
+        /// The unrecognized target triple.
+        target: String,
+    },
     /// The flags do not remap source paths.
     MissingPathRemap,
     /// `source_date_epoch` is not a decimal integer.
@@ -110,6 +151,13 @@ impl fmt::Display for ReproRefusal {
                 write!(f, "input {key} differs: {left} vs {right}")
             }
             Self::MissingBrepro => f.write_str("rustflags do not pass /Brepro to the linker"),
+            Self::MissingDeterministicLinkerFlag { target, flag } => write!(
+                f,
+                "rustflags for target {target} do not pass deterministic linker flag {flag}"
+            ),
+            Self::UnsupportedTarget { target } => {
+                write!(f, "target {target} is not a supported reproducible target")
+            }
             Self::MissingPathRemap => f.write_str("rustflags do not contain --remap-path-prefix"),
             Self::BadEpoch { value } => {
                 write!(f, "source_date_epoch {value} is not a decimal integer")
@@ -136,6 +184,8 @@ impl ReproRefusal {
             Self::SameEnvironment { .. } => "ERR_REPRO_SAME_ENVIRONMENT",
             Self::InputMismatch { .. } => "ERR_REPRO_INPUT_MISMATCH",
             Self::MissingBrepro => "ERR_REPRO_NO_BREPRO",
+            Self::MissingDeterministicLinkerFlag { .. } => "ERR_REPRO_NO_DETERMINISTIC_LINKER_FLAG",
+            Self::UnsupportedTarget { .. } => "ERR_REPRO_UNSUPPORTED_TARGET",
             Self::MissingPathRemap => "ERR_REPRO_NO_PATH_REMAP",
             Self::BadEpoch { .. } => "ERR_REPRO_BAD_EPOCH",
             Self::ArtifactSetMismatch { .. } => "ERR_REPRO_ARTIFACT_SET",
@@ -197,6 +247,18 @@ impl BuildRecord {
                     key: key.to_owned(),
                 });
             }
+        }
+        let target = inputs.get("target").map_or("", String::as_str);
+        let Some(family) = TargetFamily::from_triple(target) else {
+            return Err(ReproRefusal::UnsupportedTarget {
+                target: target.to_owned(),
+            });
+        };
+        let meta_key = family.required_metadata_key();
+        if !inputs.contains_key(meta_key) {
+            return Err(ReproRefusal::MissingKey {
+                key: meta_key.to_owned(),
+            });
         }
         if artifacts.is_empty() {
             return Err(ReproRefusal::NoArtifacts);
@@ -264,6 +326,21 @@ pub fn compare_builds(
             });
         }
     }
+    let target = left.input("target");
+    let Some(family) = TargetFamily::from_triple(target) else {
+        return Err(ReproRefusal::UnsupportedTarget {
+            target: target.to_owned(),
+        });
+    };
+    let meta_key = family.required_metadata_key();
+    let (meta_a, meta_b) = (left.input(meta_key), right.input(meta_key));
+    if meta_a != meta_b {
+        return Err(ReproRefusal::InputMismatch {
+            key: meta_key.to_owned(),
+            left: meta_a.to_owned(),
+            right: meta_b.to_owned(),
+        });
+    }
     for key in OPTIONAL_INPUT_KEYS {
         if left.inputs.get(key) != right.inputs.get(key) {
             return Err(ReproRefusal::InputMismatch {
@@ -274,8 +351,28 @@ pub fn compare_builds(
         }
     }
     let flags = left.input("rustflags");
-    if !flags.contains("/Brepro") {
-        return Err(ReproRefusal::MissingBrepro);
+    match family {
+        TargetFamily::WindowsMsvc => {
+            if !flags.contains("/Brepro") {
+                return Err(ReproRefusal::MissingBrepro);
+            }
+        }
+        TargetFamily::LinuxGnu => {
+            if !flags.contains("--build-id=none") {
+                return Err(ReproRefusal::MissingDeterministicLinkerFlag {
+                    target: target.to_owned(),
+                    flag: "--build-id=none",
+                });
+            }
+        }
+        TargetFamily::MacosDarwin => {
+            if !flags.contains("-no_uuid") {
+                return Err(ReproRefusal::MissingDeterministicLinkerFlag {
+                    target: target.to_owned(),
+                    flag: "-no_uuid",
+                });
+            }
+        }
     }
     if !flags.contains("--remap-path-prefix") {
         return Err(ReproRefusal::MissingPathRemap);
