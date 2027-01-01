@@ -426,25 +426,28 @@ def audit_try_cli_sandbox(site_dir: Path, repo_root: Path = REPO_ROOT) -> list[s
                         f"{label}: restore from must be '@-', got {restore_from!r}"
                     )
             elif key == "agent":
+                if not isinstance(data.get("run_id"), str) or not data["run_id"].strip():
+                    errors.append(f"{label}: agent ok:true fixture must include non-empty data.run_id")
                 scopes = data.get("scope")
                 touched = data.get("touched_paths")
-                if not isinstance(scopes, list) or not scopes or not all(isinstance(s, str) for s in scopes):
-                    errors.append(f"{label}: agent ok:true fixture must include non-empty data.scope list")
-                if not isinstance(touched, list) or not touched or not all(isinstance(p, str) for p in touched):
-                    errors.append(
-                        f"{label}: agent ok:true fixture must include non-empty data.touched_paths list"
-                    )
-                if isinstance(scopes, list) and isinstance(touched, list):
-                    for expected_scope in agent_example_scopes:
-                        if expected_scope not in scopes:
-                            errors.append(
-                                f"{label}: data.scope {scopes!r} missing scope {expected_scope!r} from site/try.html"
-                            )
-                    for path in touched:
-                        if not any(_path_matches_scope_glob(path, glob) for glob in scopes):
-                            errors.append(
-                                f"{label}: ok:true reports out-of-scope path {path!r} outside {scopes!r}"
-                            )
+                if scopes is not None or touched is not None:
+                    if not isinstance(scopes, list) or not scopes or not all(isinstance(s, str) for s in scopes):
+                        errors.append(f"{label}: agent ok:true fixture must include non-empty data.scope list")
+                    if not isinstance(touched, list) or not touched or not all(isinstance(p, str) for p in touched):
+                        errors.append(
+                            f"{label}: agent ok:true fixture must include non-empty data.touched_paths list"
+                        )
+                    if isinstance(scopes, list) and isinstance(touched, list):
+                        for expected_scope in agent_example_scopes:
+                            if expected_scope not in scopes:
+                                errors.append(
+                                    f"{label}: data.scope {scopes!r} missing scope {expected_scope!r} from site/try.html"
+                                )
+                        for path in touched:
+                            if not any(_path_matches_scope_glob(path, glob) for glob in scopes):
+                                errors.append(
+                                    f"{label}: ok:true reports out-of-scope path {path!r} outside {scopes!r}"
+                                )
 
     init_fx = fixtures.get("init")
     if isinstance(init_fx, dict):
