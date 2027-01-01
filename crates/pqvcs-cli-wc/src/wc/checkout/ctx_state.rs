@@ -56,12 +56,51 @@ impl<'a> Ctx<'a> {
         retry: bool,
         temp_nonce: Option<String>,
     ) -> Result<Self, CliError> {
+        Self::new_with_dir_cache(
+            repo,
+            idx,
+            signer,
+            old,
+            parent,
+            from,
+            to,
+            to_unmat,
+            cache,
+            retry,
+            temp_nonce,
+            #[cfg(target_os = "linux")]
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn new_with_dir_cache(
+        repo: &'a Repo,
+        idx: &'a mut OpIndex,
+        signer: &'a Signer,
+        old: WcState,
+        parent: ObjectId,
+        from: &ObjectId,
+        to: &ObjectId,
+        to_unmat: BTreeSet<Vec<u8>>,
+        cache: TreeCache<'a>,
+        retry: bool,
+        temp_nonce: Option<String>,
+        #[cfg(target_os = "linux")] prewarmed_dir_cache: Option<dir_cache::DirFdCache>,
+    ) -> Result<Self, CliError> {
         let folding = repo.config().name_folding();
         let temp_nonce = match temp_nonce {
             Some(n) => n,
             None => random_hex()?,
         };
-        #[cfg(unix)]
+        #[cfg(target_os = "linux")]
+        let dir_cache = match prewarmed_dir_cache {
+            Some(cache) => cache,
+            None => {
+                dir_cache::DirFdCache::new(repo.root(), configured_dir_fd_cache_cap(), folding)?
+            }
+        };
+        #[cfg(all(unix, not(target_os = "linux")))]
         let dir_cache =
             dir_cache::DirFdCache::new(repo.root(), configured_dir_fd_cache_cap(), folding)?;
         #[cfg(not(unix))]
