@@ -38,20 +38,20 @@ impl From<StorageAttemptKey> for RetryBindingKey {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct BindingFacts {
-    payload: [u8; 48],
-    durable_fact: Option<StorageDurableFact>,
-    success_fact: Option<StorageDurableFact>,
+struct BindingFacts<'a> {
+    payload: &'a [u8; 48],
+    durable_fact: Option<&'a StorageDurableFact>,
+    success_fact: Option<&'a StorageDurableFact>,
     definitive_seen: bool,
 }
 
 #[derive(Debug)]
-pub(super) struct RetryBindings {
+pub(super) struct RetryBindings<'a> {
     index_by_key: HashMap<RetryBindingKey, usize, FastBuildHasher>,
-    facts: Vec<BindingFacts>,
+    facts: Vec<BindingFacts<'a>>,
 }
 
-impl RetryBindings {
+impl RetryBindings<'_> {
     pub(super) fn with_capacity(capacity: usize) -> Self {
         Self {
             index_by_key: HashMap::with_capacity_and_hasher(capacity, FastBuildHasher),
@@ -67,9 +67,9 @@ pub(super) struct RetryCounters {
     pub(super) conflicting_refusals: u64,
 }
 
-pub(super) fn record_retry_binding(
-    bindings: &mut RetryBindings,
-    attempt: &StorageAttemptRecord,
+pub(super) fn record_retry_binding<'a>(
+    bindings: &mut RetryBindings<'a>,
+    attempt: &'a StorageAttemptRecord,
     counters: &mut RetryCounters,
 ) -> Result<(), StoragePerformanceError> {
     let key = RetryBindingKey::from(attempt.key);
@@ -77,10 +77,10 @@ pub(super) fn record_retry_binding(
         Entry::Vacant(vacant) => {
             let index = bindings.facts.len();
             bindings.facts.push(BindingFacts {
-                payload: attempt.payload_digest,
-                durable_fact: attempt.durable,
+                payload: &attempt.payload_digest,
+                durable_fact: attempt.durable.as_ref(),
                 success_fact: if attempt.outcome == StorageAttemptOutcome::Success {
-                    attempt.finality
+                    attempt.finality.as_ref()
                 } else {
                     None
                 },
@@ -95,7 +95,7 @@ pub(super) fn record_retry_binding(
         return Err(StoragePerformanceError::InvalidConfiguration("attempt.key"));
     };
 
-    if binding.payload != attempt.payload_digest {
+    if binding.payload != &attempt.payload_digest {
         if attempt.durable.is_some() || attempt.finality.is_some() {
             return Err(StoragePerformanceError::ConflictingTokenAccepted);
         }
@@ -107,13 +107,13 @@ pub(super) fn record_retry_binding(
     }
 
     counters.exact_retries = counters.exact_retries.saturating_add(1);
-    if let (Some(existing), Some(observed)) = (&binding.durable_fact, &attempt.durable)
+    if let (Some(existing), Some(observed)) = (binding.durable_fact, attempt.durable.as_ref())
         && existing != observed
     {
         return Err(StoragePerformanceError::RetryDivergence);
     }
     if binding.durable_fact.is_none() && attempt.durable.is_some() {
-        binding.durable_fact = attempt.durable;
+        binding.durable_fact = attempt.durable.as_ref();
     }
     match attempt.outcome {
         StorageAttemptOutcome::Success => {
@@ -121,7 +121,7 @@ pub(super) fn record_retry_binding(
                 .finality
                 .as_ref()
                 .ok_or(StoragePerformanceError::SuccessFactMismatch)?;
-            if let Some(existing) = binding.success_fact.as_ref() {
+            if let Some(existing) = binding.success_fact {
                 if existing != fact {
                     return Err(StoragePerformanceError::RetryDivergence);
                 }
@@ -129,13 +129,12 @@ pub(super) fn record_retry_binding(
                     counters.converged_exact_retries.saturating_add(1);
             } else if binding
                 .durable_fact
-                .as_ref()
                 .is_some_and(|existing| existing != fact)
                 || binding.definitive_seen
             {
                 return Err(StoragePerformanceError::RetryDivergence);
             } else {
-                binding.success_fact = Some(*fact);
+                binding.success_fact = Some(fact);
                 binding.definitive_seen = true;
                 counters.converged_exact_retries =
                     counters.converged_exact_retries.saturating_add(1);
