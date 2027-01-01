@@ -80,7 +80,7 @@ def run_offline_proofs_e2e(screenshots_dir: Path | None = None) -> dict[str, obj
 
             cli_text = page.locator("#cli-log-entries").text_content()
             assert (
-                "ord proof verify --trust-anchors .ord/signers --evaluation-time 1797868330 .ord/proofs/pcc_8f2a9c41.ocp --json"
+                "ord proof verify --trust-anchors .ord/signers --evaluation-time 1797868330000 .ord/proofs/pcc_8f2a9c41.ocp --json"
                 in cli_text
             ), f"Unexpected CLI log text: {cli_text}"
             assert "REFUSED (exit 1)" in cli_text
@@ -202,29 +202,88 @@ def run_offline_proofs_e2e(screenshots_dir: Path | None = None) -> dict[str, obj
             assert interactive_counts["checkButtons"] == 5, interactive_counts
             assert interactive_counts["jsonButtons"] >= 8, interactive_counts
 
-            # 9. Verify shared OrdCliBuilders preconditions (missing trust anchors, ERR_ACW_NOT_YET_VALID, undo confirmation_required)
+            # 9. Verify shared OrdCliBuilders PR #7361 defaults, --no-auto-repo refusal, ms timestamps, and subcommand routing
             precondition_checks = page.evaluate(
                 """() => ({
                     pccMaxBytes: window.OrdCliBuilders.PCC_MAX_BYTES,
-                    missingAnchors: window.OrdCliBuilders.validateProofVerifyInvocation('ord proof verify .ord/proofs/pcc_8f2a9c41.ocp', { acwId: 'acw_4092_8f2a' }),
-                    missingEvalTime: window.OrdCliBuilders.validateProofVerifyInvocation('ord proof verify --trust-anchors .ord/signers .ord/proofs/pcc_8f2a9c41.ocp', { acwId: 'acw_4092_8f2a' }),
+                    defaultEvalTime: window.OrdCliBuilders.DEFAULT_EVALUATION_TIME,
+                    resolvedEvalTime: window.OrdCliBuilders.resolveEvaluationTime({ recordedAt: '2026-12-21T15:52:10Z' }),
+                    autoRepoVerify: window.OrdCliBuilders.validateProofVerifyInvocation('ord proof verify .ord/proofs/pcc_8f2a9c41.ocp', { acwId: 'acw_4092_8f2a' }),
+                    noAutoRepo: window.OrdCliBuilders.validateProofVerifyInvocation('ord proof verify --no-auto-repo .ord/proofs/pcc_8f2a9c41.ocp', { acwId: 'acw_4092_8f2a' }),
+                    explicitAnchorsDefaultTime: window.OrdCliBuilders.validateProofVerifyInvocation('ord proof verify --trust-anchors .ord/signers .ord/proofs/pcc_8f2a9c41.ocp', { acwId: 'acw_4092_8f2a' }),
+                    windowRefusal: window.OrdCliBuilders.validateProofVerifyInvocation('ord proof verify --evaluation-time 1797868000000 .ord/proofs/pcc_8f2a9c41.ocp', { acwId: 'acw_4092_8f2a', warrantNotBefore: 1797868330000, warrantExpiry: 1797871930000 }),
                     undoHuman: window.OrdCliBuilders.evaluateUndoRunInvocation('ord undo --run 8f2a'),
                     undoJsonNoYes: window.OrdCliBuilders.evaluateUndoRunInvocation('ord undo --run 8f2a --json'),
                     undoJsonWithYes: window.OrdCliBuilders.evaluateUndoRunInvocation('ord undo --run 8f2a --yes --json'),
                 })"""
             )
             assert precondition_checks["pccMaxBytes"] == 268435456, precondition_checks
-            assert precondition_checks["missingAnchors"]["exitCode"] == 1
-            assert precondition_checks["missingAnchors"]["code"] == "ERR_PCC_ACTION_SIGNATURE_INVALID"
-            assert precondition_checks["missingAnchors"]["field"] == "authorization.signature"
-            assert "trust anchors are required" in precondition_checks["missingAnchors"]["hint"]
-            assert precondition_checks["missingEvalTime"]["exitCode"] == 1
-            assert precondition_checks["missingEvalTime"]["code"] == "ERR_ACW_NOT_YET_VALID"
-            assert precondition_checks["missingEvalTime"]["field"] == "warrant.not_before"
+            assert precondition_checks["defaultEvalTime"] == 1797868330000, precondition_checks
+            assert precondition_checks["resolvedEvalTime"] == "1797868330000", precondition_checks
+            assert precondition_checks["autoRepoVerify"]["exitCode"] == 0
+            assert precondition_checks["autoRepoVerify"]["autoDiscoveredRepo"] is True
+            assert precondition_checks["autoRepoVerify"]["evaluationTime"] > 1_000_000_000_000
+            assert precondition_checks["noAutoRepo"]["exitCode"] == 1
+            assert precondition_checks["noAutoRepo"]["code"] == "ERR_PCC_ACTION_SIGNATURE_INVALID"
+            assert precondition_checks["noAutoRepo"]["field"] == "authorization.signature"
+            assert "trust anchors are required" in precondition_checks["noAutoRepo"]["hint"]
+            assert precondition_checks["explicitAnchorsDefaultTime"]["exitCode"] == 0
+            assert precondition_checks["explicitAnchorsDefaultTime"]["evaluationTime"] > 1_000_000_000_000
+            assert precondition_checks["windowRefusal"]["code"] == "ERR_ACW_NOT_YET_VALID"
+            assert "[1797868330000, 1797871930000] ms" in precondition_checks["windowRefusal"]["hint"]
             assert precondition_checks["undoHuman"]["requiresConfirmation"] is True
             assert precondition_checks["undoJsonNoYes"]["exitCode"] == 1
             assert precondition_checks["undoJsonNoYes"]["code"] == "confirmation_required"
             assert precondition_checks["undoJsonWithYes"]["status"] == "execute"
+
+            # 10. Verify live proof subcommand routing in CLI drawer and home workbench
+            page.locator("#toggle-cli-btn").click()
+            def run_drawer(cmd: str) -> tuple[str, str]:
+                page.locator("#cli-command-input").fill(cmd)
+                page.locator("#cli-run-btn").click()
+                entry = page.locator("#cli-log-entries .cli-entry").first
+                return (entry.locator(".cli-entry-out").text_content() or "").strip(), (entry.get_attribute("data-exit-code") or "")
+
+            drawer_verify_out, drawer_verify_code = run_drawer("ord proof verify .ord/proofs/pcc_8f2a9c41.ocp")
+            assert drawer_verify_code == "0" and "ACCEPTED (EXIT 0)" in drawer_verify_out, (drawer_verify_code, drawer_verify_out)
+            drawer_no_auto_out, drawer_no_auto_code = run_drawer("ord proof verify --no-auto-repo .ord/proofs/pcc_8f2a9c41.ocp")
+            assert drawer_no_auto_code == "1" and "ERR_PCC_ACTION_SIGNATURE_INVALID" in drawer_no_auto_out, (drawer_no_auto_code, drawer_no_auto_out)
+            drawer_show_out, drawer_show_code = run_drawer("ord proof show .ord/proofs/pcc_8f2a9c41.ocp --json")
+            assert drawer_show_code == "0" and '"command":"proof show"' in drawer_show_out and '"diagnostic_only":true' in drawer_show_out, (drawer_show_code, drawer_show_out)
+            for sub_cmd, needle in (
+                ("ord proof create", "proof create"),
+                ("ord proof warrant", "proof warrant"),
+                ("ord proof protect", "proof protect"),
+            ):
+                sub_out, sub_code = run_drawer(sub_cmd)
+                assert sub_code == "0" and needle in sub_out and "static preview" in sub_out, (sub_cmd, sub_code, sub_out)
+            bad_out, bad_code = run_drawer("ord proof unknown")
+            assert bad_code == "2" and "create|warrant|verify|protect|show" in bad_out, (bad_code, bad_out)
+
+            # Verify home workbench surface routing as well
+            page.locator("#close-cli-btn").click()
+            page.click('button.nav-tab[data-view="working-copy"]')
+            page.wait_for_selector("#view-working-copy.is-active")
+            def run_wb(cmd: str) -> tuple[str, str]:
+                page.locator("#command-palette-input").fill(cmd)
+                page.locator("#command-palette-form button[type='submit']").click()
+                return (page.locator("#command-output-pre").text_content() or "").strip(), (page.locator("#cmd-status-code").text_content() or "").strip()
+
+            wb_verify_out, wb_verify_code = run_wb("ord proof verify .ord/proofs/pcc_8f2a9c41.ocp")
+            assert wb_verify_code == "exit 0" and "Proof OK (offline)" in wb_verify_out, (wb_verify_code, wb_verify_out)
+            wb_no_auto_out, wb_no_auto_code = run_wb("ord proof verify --no-auto-repo .ord/proofs/pcc_8f2a9c41.ocp")
+            assert wb_no_auto_code == "exit 1" and "ERR_PCC_ACTION_SIGNATURE_INVALID" in wb_no_auto_out, (wb_no_auto_code, wb_no_auto_out)
+            wb_show_out, wb_show_code = run_wb("ord proof show .ord/proofs/pcc_8f2a9c41.ocp --json")
+            assert wb_show_code == "exit 0" and '"command":"proof show"' in wb_show_out and '"diagnostic_only":true' in wb_show_out, (wb_show_code, wb_show_out)
+            for sub_cmd, needle in (
+                ("ord proof create", "proof create"),
+                ("ord proof warrant", "proof warrant"),
+                ("ord proof protect", "proof protect"),
+            ):
+                sub_out, sub_code = run_wb(sub_cmd)
+                assert sub_code == "exit 0" and needle in sub_out and "static preview" in sub_out, (sub_cmd, sub_code, sub_out)
+            wb_bad_out, wb_bad_code = run_wb("ord proof")
+            assert wb_bad_code == "exit 2" and "create|warrant|verify|protect|show" in wb_bad_out, (wb_bad_code, wb_bad_out)
 
             browser.close()
 
