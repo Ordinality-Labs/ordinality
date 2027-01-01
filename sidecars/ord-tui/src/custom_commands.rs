@@ -414,14 +414,27 @@ fn parse_single_command(
 /// Splits a command string into structured argv tokens BEFORE template expansion so
 /// expanded template values are never interpreted by a shell or re-split on whitespace.
 pub fn split_command_template(raw: &str) -> Result<Vec<String>, String> {
+    split_command_template_for_platform(raw, cfg!(windows))
+}
+
+/// Splits a command string into structured argv tokens with explicit platform path semantics.
+///
+/// When `windows_paths` is `true`, backslashes are preserved as literal path separators outside
+/// quotes and inside double quotes unless immediately escaping a double quote (`\"`), so Windows
+/// paths like `D:\a\ordinality\target\debug\ord.exe` are not mangled.
+pub fn split_command_template_for_platform(
+    raw: &str,
+    windows_paths: bool,
+) -> Result<Vec<String>, String> {
     let mut tokens = Vec::new();
     let mut current = String::new();
     let mut in_single = false;
     let mut in_double = false;
     let mut escaped = false;
     let mut has_token = false;
+    let mut chars = raw.chars().peekable();
 
-    for ch in raw.chars() {
+    while let Some(ch) = chars.next() {
         if escaped {
             current.push(ch);
             escaped = false;
@@ -438,14 +451,18 @@ pub fn split_command_template(raw: &str) -> Result<Vec<String>, String> {
         }
         if in_double {
             match ch {
-                '\\' => escaped = true,
+                '\\' if !windows_paths => escaped = true,
+                '\\' if windows_paths && chars.peek() == Some(&'"') => {
+                    let _ = chars.next();
+                    current.push('"');
+                }
                 '"' => in_double = false,
                 _ => current.push(ch),
             }
             continue;
         }
         match ch {
-            '\\' => {
+            '\\' if !windows_paths => {
                 escaped = true;
                 has_token = true;
             }

@@ -24,7 +24,9 @@ use ord_tui::client_lifecycle::{
     build_workspace_remove_args, build_workspace_rename_args, build_workspace_update_stale_args,
 };
 use ord_tui::config::parse_config_str;
-use ord_tui::custom_commands::{expand_argv, CommandContext, CommandOutputMode};
+use ord_tui::custom_commands::{
+    expand_argv, split_command_template_for_platform, CommandContext, CommandOutputMode,
+};
 use ord_tui::keymap::Action;
 use ord_tui::modal::ActiveModal;
 use ord_tui::model::{DiffFile, ResolveConflict, StatusChange};
@@ -216,6 +218,24 @@ key = "Ctrl+c"
             "dir/file; rm -rf / && $(whoami).txt"
         ]
     );
+
+    // Verify Windows path backslashes are preserved both unquoted and double-quoted
+    assert_eq!(
+        split_command_template_for_platform(
+            r"D:\a\ordinality\ordinality\target\debug\ord.exe --version",
+            true
+        )
+        .expect("split unquoted windows path"),
+        vec![
+            r"D:\a\ordinality\ordinality\target\debug\ord.exe",
+            "--version"
+        ]
+    );
+    assert_eq!(
+        split_command_template_for_platform(r#""C:\Program Files\Ord\ord.exe" --version"#, true)
+            .expect("split quoted windows path"),
+        vec![r"C:\Program Files\Ord\ord.exe", "--version"]
+    );
 }
 
 #[test]
@@ -268,6 +288,7 @@ fn editor_handoff_and_adhoc_colon_command_queue_and_refresh_state() {
     // SAFETY: serialized by ENV_LOCK.
     unsafe {
         std::env::set_var("PQVCS_KEY_DIR", &key_dir);
+        std::env::remove_var("VISUAL");
         std::env::set_var("EDITOR", "true");
     }
     let client = OrdClient::new(ord.clone(), repo.clone(), "5s".to_owned());
@@ -320,7 +341,10 @@ fn editor_handoff_and_adhoc_colon_command_queue_and_refresh_state() {
     app.active_tab = Tab::Status;
     send_key(&mut app, KeyCode::Char(':'));
     assert!(matches!(app.modal, Some(ActiveModal::TextPrompt(_))));
-    type_text(&mut app, &format!("{} --version", ord.to_string_lossy()));
+    type_text(
+        &mut app,
+        &format!("\"{}\" --version", ord.to_string_lossy()),
+    );
     send_key(&mut app, KeyCode::Enter);
     let mut adhoc = app
         .take_pending_external_command()
@@ -517,38 +541,73 @@ fn agents_lifecycle_diff_compare_rollback_and_promote_previews_end_to_end() {
     }
 
     // Record two real agent runs via `ord agent --name ... --sandbox off -- <cmd>`
-    let _ = run_ord(
-        &ord,
-        &repo,
-        &key_dir,
-        &[
-            "agent",
-            "--name",
-            "bot-a",
-            "--sandbox",
-            "off",
-            "--",
-            "sh",
-            "-c",
-            "printf 'from-a\\n' >> app.txt",
-        ],
-    );
-    let _ = run_ord(
-        &ord,
-        &repo,
-        &key_dir,
-        &[
-            "agent",
-            "--name",
-            "bot-b",
-            "--sandbox",
-            "off",
-            "--",
-            "sh",
-            "-c",
-            "printf 'from-b\\n' >> app.txt",
-        ],
-    );
+    if cfg!(windows) {
+        let _ = run_ord(
+            &ord,
+            &repo,
+            &key_dir,
+            &[
+                "agent",
+                "--name",
+                "bot-a",
+                "--sandbox",
+                "off",
+                "--",
+                "cmd",
+                "/C",
+                "echo from-a >> app.txt",
+            ],
+        );
+        let _ = run_ord(
+            &ord,
+            &repo,
+            &key_dir,
+            &[
+                "agent",
+                "--name",
+                "bot-b",
+                "--sandbox",
+                "off",
+                "--",
+                "cmd",
+                "/C",
+                "echo from-b >> app.txt",
+            ],
+        );
+    } else {
+        let _ = run_ord(
+            &ord,
+            &repo,
+            &key_dir,
+            &[
+                "agent",
+                "--name",
+                "bot-a",
+                "--sandbox",
+                "off",
+                "--",
+                "sh",
+                "-c",
+                "printf 'from-a\\n' >> app.txt",
+            ],
+        );
+        let _ = run_ord(
+            &ord,
+            &repo,
+            &key_dir,
+            &[
+                "agent",
+                "--name",
+                "bot-b",
+                "--sandbox",
+                "off",
+                "--",
+                "sh",
+                "-c",
+                "printf 'from-b\\n' >> app.txt",
+            ],
+        );
+    }
 
     let client = OrdClient::new(ord, repo.clone(), "5s".to_owned());
     let mut app = App::new(client, None);
