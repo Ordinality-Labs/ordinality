@@ -9,8 +9,8 @@ use pqvcs_server_proofs::change_proof::{
     ProofSignatureVerifier, ProofVerdict, RefusalCode, SignatureVerificationRefusal,
     SignatureVerificationRequest,
 };
+use pqvcs_server_proofs::offline_bundle::change_proof_bundle_read_count;
 use pqvcs_server_sim::SimArchiveStore;
-use pqvcs_wire_proofs::offline_bundle::change_proof_bundle_read_count;
 
 use crate::m6_archive::{m6_fixture, request, FIXTURE_RETENTION_MS, SVC_T6_ARCHIVE_INTAKE_MS};
 
