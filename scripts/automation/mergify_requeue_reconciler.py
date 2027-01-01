@@ -680,18 +680,29 @@ def format_step_summary(result: ReconcileResult) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _format_notice_summary(*, heading: str, repo: str, status: str, reason: str) -> str:
+    return "\n".join([
+        f"## {heading}", "", f"- **Repository:** `{repo}`",
+        f"- **Status:** `{status}`", f"- **Reason:** {reason}", "",
+        "Configure a non-`github-actions[bot]` GitHub App credential (`MERGIFY_REQUEUE_APP_ID` + `MERGIFY_REQUEUE_APP_PRIVATE_KEY`) or PAT secret (`MERGIFY_REQUEUE_TOKEN`) with `issues: write` / `pull-requests: write` so Mergify accepts `@mergifyio queue` commands.",
+    ]) + "\n"
+
+
 def format_failure_summary(*, repo: str, error_message: str) -> str:
     """Render a clear fail-closed Markdown summary when requeue auth fails."""
-    lines = [
-        "## Mergify Requeue Reconciler Failed Closed",
-        "",
-        f"- **Repository:** `{repo}`",
-        "- **Status:** `FAILED_CLOSED`",
-        f"- **Reason:** {error_message}",
-        "",
-        "Configure a non-`github-actions[bot]` GitHub App credential (`MERGIFY_REQUEUE_APP_ID` + `MERGIFY_REQUEUE_APP_PRIVATE_KEY`) or PAT secret (`MERGIFY_REQUEUE_TOKEN`) with `issues: write` / `pull-requests: write` so Mergify accepts `@mergifyio queue` commands.",
-    ]
-    return "\n".join(lines) + "\n"
+    return _format_notice_summary(
+        heading="Mergify Requeue Reconciler Failed Closed",
+        repo=repo, status="FAILED_CLOSED", reason=error_message,
+    )
+
+
+def format_unconfigured_summary(*, repo: str, token_env: str) -> str:
+    """Render a Markdown summary when automated live requeue is unconfigured."""
+    return _format_notice_summary(
+        heading="Mergify Requeue Reconciler Skipped (Unconfigured)",
+        repo=repo, status="SKIPPED_UNCONFIGURED",
+        reason=f"Live requeue is disabled because `{token_env}` is not set or empty.",
+    )
 
 
 def write_step_summary(path: str | Path | None, summary: str) -> None:
@@ -715,6 +726,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-other-attempts-per-sha", type=int, default=DEFAULT_MAX_OTHER_ATTEMPTS_PER_SHA)
     parser.add_argument("--max-attempts-per-sha", type=int, default=None)
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--skip-if-unconfigured", action="store_true")
     parser.add_argument("--token-env", default=None)
     parser.add_argument("--requeue-token-env", default=DEFAULT_REQUEUE_TOKEN_ENV)
     parser.add_argument("--api-url", default=os.environ.get("GITHUB_API_URL") or DEFAULT_API_URL)
@@ -725,32 +737,28 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    if (
-        args.cooldown_minutes < 0
-        or args.max_requeues_per_run < 0
-        or args.max_unproven_attempts_per_sha <= 0
-        or args.max_other_attempts_per_sha <= 0
-        or (args.max_attempts_per_sha is not None and args.max_attempts_per_sha <= 0)
-    ):
+    if (args.cooldown_minutes < 0 or args.max_requeues_per_run < 0
+            or args.max_unproven_attempts_per_sha <= 0 or args.max_other_attempts_per_sha <= 0
+            or (args.max_attempts_per_sha is not None and args.max_attempts_per_sha <= 0)):
         print("Error: invalid cap or cooldown arguments", file=sys.stderr)
         return 2
 
+    if not args.dry_run and args.skip_if_unconfigured and not os.environ.get(args.requeue_token_env, "").strip():
+        summary = format_unconfigured_summary(repo=args.repo, token_env=args.requeue_token_env)
+        write_step_summary(args.step_summary, summary)
+        sys.stdout.write(summary)
+        return 0
+
     try:
         read_token = resolve_github_token(
-            args.token_env,
-            fallback_envs=("GITHUB_TOKEN", "GH_TOKEN", DEFAULT_REQUEUE_TOKEN_ENV),
+            args.token_env, fallback_envs=("GITHUB_TOKEN", "GH_TOKEN", DEFAULT_REQUEUE_TOKEN_ENV),
             error_cls=MergifyRequeueError,
-            missing_token_message=(
-                "No GitHub API token found. Set GITHUB_TOKEN, GH_TOKEN, or "
-                f"{DEFAULT_REQUEUE_TOKEN_ENV}."
-            ),
+            missing_token_message=f"No GitHub API token found. Set GITHUB_TOKEN, GH_TOKEN, or {DEFAULT_REQUEUE_TOKEN_ENV}.",
         )
         requeue_token: str | None = None
         if not args.dry_run:
             requeue_token = resolve_github_token(
-                args.requeue_token_env,
-                fallback_envs=(),
-                error_cls=RequeueTokenAuthError,
+                args.requeue_token_env, fallback_envs=(), error_cls=RequeueTokenAuthError,
                 missing_env_message=(
                     f"Required requeue credential environment variable {args.requeue_token_env} "
                     "is not set or empty. Mergify ignores @mergifyio commands from "
