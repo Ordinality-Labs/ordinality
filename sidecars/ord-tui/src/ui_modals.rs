@@ -10,8 +10,11 @@ use ratatui::Frame;
 
 use crate::app::App;
 use crate::app_mouse::LayoutCache;
+use crate::command_palette::CommandPaletteModal;
 use crate::keymap::Keymap;
-use crate::modal::{ActiveModal, ConfirmModal, LoadingModal, PickerModal, TextPromptModal};
+use crate::modal::{
+    ActiveModal, ConfirmModal, LoadingModal, OutputModal, PickerModal, TextPromptModal,
+};
 use crate::sanitize::sanitize_display;
 use crate::theme::Theme;
 
@@ -79,6 +82,12 @@ pub(crate) fn render_modal_with_cache(
         }
         ActiveModal::Confirm(confirm) => {
             render_confirm_modal(frame, confirm, confirm_max_scroll, cache, theme);
+        }
+        ActiveModal::CommandPalette(palette) => {
+            render_command_palette_modal(frame, palette, picker_offset, cache, theme);
+        }
+        ActiveModal::Output(output) => {
+            render_output_modal(frame, output, confirm_max_scroll, cache, theme);
         }
     }
 }
@@ -367,6 +376,141 @@ fn render_confirm_modal(
 
     let footer = Paragraph::new(Line::from(Span::styled(
         sanitize_display(&modal.confirm_prompt),
+        Style::default().fg(theme.accent),
+    )));
+    frame.render_widget(footer, shell.footer);
+}
+
+fn render_command_palette_modal(
+    frame: &mut Frame<'_>,
+    modal: &CommandPaletteModal,
+    list_offset: &Cell<usize>,
+    cache: &mut LayoutCache,
+    theme: &Theme,
+) {
+    let area = bounded_centered_rect(78, 72, 62, 16, frame.area());
+    let title = format!(
+        " Command Palette ({}/{}) ",
+        modal.filtered.len(),
+        modal.all_entries.len()
+    );
+    let shell = render_modal_shell(
+        frame,
+        area,
+        title,
+        Style::default().fg(theme.border_focused),
+        1,
+        1,
+        cache,
+    );
+
+    let query_display = sanitize_display(&modal.query);
+    let header = Paragraph::new(Line::from(vec![
+        Span::styled(
+            "> ",
+            Style::default()
+                .fg(theme.accent)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(query_display),
+        Span::styled("_", Style::default().fg(theme.accent)),
+    ]));
+    frame.render_widget(header, shell.header);
+
+    let items: Vec<ListItem<'_>> = if modal.filtered.is_empty() {
+        vec![ListItem::new(Span::styled(
+            "No matching commands",
+            Style::default().fg(theme.muted),
+        ))]
+    } else {
+        modal
+            .filtered
+            .iter()
+            .map(|&idx| {
+                let entry = &modal.all_entries[idx];
+                let mut spans = vec![Span::raw(sanitize_display(&entry.title))];
+                spans.push(Span::styled(
+                    format!("  [{}]", sanitize_display(&entry.scope)),
+                    Style::default().fg(theme.muted),
+                ));
+                if !entry.keybinding.is_empty() {
+                    spans.push(Span::styled(
+                        format!("  <{}>", sanitize_display(&entry.keybinding)),
+                        Style::default()
+                            .fg(theme.accent)
+                            .add_modifier(Modifier::BOLD),
+                    ));
+                }
+                ListItem::new(Line::from(spans))
+            })
+            .collect()
+    };
+
+    let mut list_state = ListState::default().with_offset(list_offset.get());
+    if !modal.filtered.is_empty() {
+        list_state.select(Some(modal.selected));
+    }
+    let list = List::new(items).highlight_style(
+        Style::default()
+            .bg(theme.highlight_bg)
+            .fg(theme.highlight_fg)
+            .add_modifier(Modifier::BOLD),
+    );
+    frame.render_stateful_widget(list, shell.body, &mut list_state);
+    list_offset.set(list_state.offset());
+    cache.picker_list_area = Some(shell.body);
+
+    let footer = Paragraph::new(Line::from(Span::styled(
+        "Type to search | Up/Down/Ctrl+n/p: Select | Enter: Run | Esc: Close",
+        Style::default().fg(theme.accent),
+    )));
+    frame.render_widget(footer, shell.footer);
+}
+
+fn render_output_modal(
+    frame: &mut Frame<'_>,
+    modal: &OutputModal,
+    max_scroll_cell: &Cell<Option<u16>>,
+    cache: &mut LayoutCache,
+    theme: &Theme,
+) {
+    let area = bounded_centered_rect(80, 74, 60, 14, frame.area());
+    let shell = render_modal_shell(
+        frame,
+        area,
+        sanitize_display(&modal.title).into_owned(),
+        Style::default().fg(theme.border_focused),
+        1,
+        1,
+        cache,
+    );
+
+    let header = Paragraph::new(Line::from(Span::styled(
+        sanitize_display(&modal.header),
+        Style::default()
+            .fg(theme.warning)
+            .add_modifier(Modifier::BOLD),
+    )));
+    frame.render_widget(header, shell.header);
+
+    let body_lines: Vec<Line<'_>> = modal
+        .lines
+        .iter()
+        .map(|line| Line::from(sanitize_display(line).into_owned()))
+        .collect();
+    let body_width = shell.body.width.max(1);
+    let viewport_height = usize::from(shell.body.height.max(1));
+    let total_rows = wrapped_lines_rows(&body_lines, body_width);
+    let max_scroll = u16::try_from(total_rows.saturating_sub(viewport_height)).unwrap_or(u16::MAX);
+    max_scroll_cell.set(Some(max_scroll));
+    let effective_scroll = modal.scroll.min(max_scroll);
+    let body = Paragraph::new(body_lines)
+        .scroll((effective_scroll, 0))
+        .wrap(Wrap { trim: false });
+    frame.render_widget(body, shell.body);
+
+    let footer = Paragraph::new(Line::from(Span::styled(
+        "j/k/PgUp/PgDn: Scroll | Enter/q/Esc: Close",
         Style::default().fg(theme.accent),
     )));
     frame.render_widget(footer, shell.footer);
