@@ -639,13 +639,10 @@ impl<'a> Verify<'a> {
         let limit = self.limit(ops.len());
         let mut roots = Vec::with_capacity(limit.saturating_mul(2));
         for (k, op) in ops.iter().enumerate().take(limit) {
-            let secondary = if matches!(
-                op.rec.operation_type,
-                op_type::GIT_IMPORT | op_type::GIT_EXPORT
-            ) {
-                Expect::GitSync
-            } else {
-                Expect::Change
+            let secondary = match op.rec.operation_type {
+                op_type::GIT_IMPORT | op_type::GIT_EXPORT => Expect::GitSync,
+                op_type::CHECKPOINT => Expect::Any,
+                _ => Expect::Change,
             };
             let mut outputs = op.rec.outputs.iter();
             if let Some(view) = outputs.next() {
@@ -653,6 +650,9 @@ impl<'a> Verify<'a> {
             }
             for id in outputs {
                 roots.push((id.clone(), secondary, k));
+            }
+            if k == 0 && op.rec.operation_type == op_type::CHECKPOINT {
+                super::checkpoint::push_checkpoint_walk_roots(self.repo, op, &mut roots)?;
             }
         }
         if let Err((position, reason)) = walk.walk_roots(roots)? {

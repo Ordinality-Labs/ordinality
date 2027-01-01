@@ -1,45 +1,17 @@
 //! Tests for TUI per-hunk conflict navigation and picker scoping.
 
-use std::path::PathBuf;
+mod common;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::backend::TestBackend;
-use ratatui::Terminal;
+use crossterm::event::KeyCode;
 
+use common::input::key;
+use common::process::dummy_client;
+use common::render::render_to_string;
 use ord_tui::app::{App, Tab};
-use ord_tui::client::OrdClient;
 use ord_tui::modal::{ActiveModal, PickerAction};
 use ord_tui::model::{
     ResolveConflict, ResolveHunkInfo, ResolveListData, ResolveShowEntry, ResolveSideSummary,
 };
-use ord_tui::ui;
-
-fn dummy_client() -> OrdClient {
-    OrdClient::new(
-        PathBuf::from("ord-nonexistent-for-unit-test"),
-        PathBuf::from("/tmp/ord-tui-hunk-unit"),
-        "5s".to_owned(),
-    )
-}
-
-fn key(code: KeyCode) -> KeyEvent {
-    KeyEvent::new(code, KeyModifiers::NONE)
-}
-
-fn render_to_string(app: &App) -> String {
-    let backend = TestBackend::new(120, 32);
-    let mut terminal = Terminal::new(backend).expect("terminal");
-    terminal.draw(|frame| ui::draw(frame, app)).expect("draw");
-    let buf = terminal.backend().buffer();
-    let mut out = String::new();
-    for y in 0..buf.area.height {
-        for x in 0..buf.area.width {
-            out.push_str(buf[(x, y)].symbol());
-        }
-        out.push('\n');
-    }
-    out
-}
 
 #[test]
 fn conflicts_hunk_navigation_and_per_hunk_vs_whole_file_pickers() {

@@ -23,6 +23,7 @@ try:
         _discover_cargo_metadata_consumers,
     )
     from scripts.automation.run_tests_githooks_cache_test import GitHooksTemplateCacheTest
+    from scripts.automation.run_tests_template_cache_test import PruneTargetCacheTemplateCacheTest
 except ModuleNotFoundError:
     import ci_scope_shared_fixtures
     import run_tests
@@ -31,6 +32,7 @@ except ModuleNotFoundError:
         _discover_cargo_metadata_consumers,
     )
     from run_tests_githooks_cache_test import GitHooksTemplateCacheTest
+    from run_tests_template_cache_test import PruneTargetCacheTemplateCacheTest
 
 
 class WeightedLptBatchingTest(CargoMetadataPrecomputeMixin, unittest.TestCase):
@@ -78,6 +80,7 @@ class WeightedLptBatchingTest(CargoMetadataPrecomputeMixin, unittest.TestCase):
             "test_naming_guard.NamingTest.test_d",
             "test_check_static_workers.StaticWorkersTest.test_a",
             "test_check_static_workers.StaticWorkersTest.test_b",
+            "test_prune_target_cache.PruneTargetCacheTest.test_cargo_workspace_reuses_cache_after_checkout_touch_and_selective_pr_edit",
             "test_cargo_env_windows_linker.CargoEnvTest.test_cargo_linker",
         ]
 
@@ -88,7 +91,7 @@ class WeightedLptBatchingTest(CargoMetadataPrecomputeMixin, unittest.TestCase):
         self.assertEqual(len(flattened), len(test_ids))
         self.assertEqual(set(flattened), set(test_ids))
 
-        # Slow methods and cargo tests are isolated as singletons at the front.
+        # Slow methods (including explicit real-Cargo tests) are isolated as singletons at the front.
         expected_front_singletons = [
             ["test_githooks_worker.CheckShWorkerHooksTest.test_check_sh_worker_scopes_static_firewall_and_clippy_for_changed_crates"],
             ["test_githooks_worker.CheckShWorkerHooksTest.test_check_sh_worker_fail_closed_on_root_manifest"],
@@ -100,9 +103,17 @@ class WeightedLptBatchingTest(CargoMetadataPrecomputeMixin, unittest.TestCase):
             ["test_check_cli_mldsa_cfg.CheckCliMldsaCfgTest.test_clean_workspace_passes"],
             ["test_githooks_zero_diff.PrePushZeroDiffTest.test_pre_push_fast_paths_zero_diff_empty_commit_multi_ref_and_fail_open"],
             ["test_naming_guard.PrePushNamingGuardHookTest.test_pre_push_scopes_naming_guard_to_rev_range_and_falls_back_when_required"],
-            ["test_cargo_env_windows_linker.CargoEnvTest.test_cargo_linker"],
+            ["test_prune_target_cache.PruneTargetCacheTest.test_cargo_workspace_reuses_cache_after_checkout_touch_and_selective_pr_edit"],
         ]
         self.assertEqual(batches[: len(expected_front_singletons)], expected_front_singletons)
+
+        # Pure unit tests containing "cargo" are not treated as singletons.
+        for non_singleton in (
+            "test_cargo_env_windows_linker.CargoEnvTest.test_cargo_linker",
+            "scripts.automation.test_prune_target_cache.PruneTargetCacheTest.test_cargo_units_fails_open_on_missing_empty_or_malformed_manifest",
+            "scripts.automation.test_githooks_pre_commit.PreCommitHooksTest.test_pre_commit_automation_only_passes_and_fails_without_cargo",
+        ):
+            self.assertFalse(run_tests._is_singleton_test(non_singleton), non_singleton)
 
         # Legacy fast-now methods are no longer treated as slow singletons.
         self.assertFalse(
@@ -121,9 +132,7 @@ class WeightedLptBatchingTest(CargoMetadataPrecomputeMixin, unittest.TestCase):
         self.assertEqual(priorities, sorted(priorities))
 
         # Every heavy module batch precedes fast and unknown modules.
-        heavy_modules = set(run_tests._MODULE_TEST_WEIGHTS) | {
-            "test_cargo_env_windows_linker",
-        }
+        heavy_modules = set(run_tests._MODULE_TEST_WEIGHTS)
         fast_indices = [
             idx
             for idx, batch in enumerate(batches)
@@ -193,17 +202,34 @@ class WeightedLptBatchingTest(CargoMetadataPrecomputeMixin, unittest.TestCase):
         small_batches = run_tests._build_batches(small_fast_ids, workers=8)
         self.assertEqual(small_batches, [sorted(small_fast_ids)])
 
-    def test_single_worker_preserves_all_ids(self) -> None:
+    def test_single_worker_groups_each_class_into_one_batch(self) -> None:
         test_ids = [
             "test_githooks_worker.CheckShWorkerHooksTest.test_check_sh_worker_scopes_static_firewall_and_clippy_for_changed_crates",
             "test_githooks_worker.CheckShWorkerHooksTest.test_fast",
+            "test_prune_target_cache.PruneTargetCacheTest.test_cargo_workspace_reuses_cache_after_checkout_touch_and_selective_pr_edit",
+            "test_prune_target_cache.PruneTargetCacheTest.test_missing_target_dir_exits_zero",
             "test_alpha.AlphaTest.test_1",
             "test_alpha.AlphaTest.test_2",
         ]
         batches = run_tests._build_batches(test_ids, workers=1)
-        flattened = [tid for batch in batches for tid in batch]
-        self.assertEqual(set(flattened), set(test_ids))
-        self.assertEqual(len(flattened), len(test_ids))
+        self.assertEqual(len(batches), 3)
+        self.assertEqual(
+            batches,
+            [
+                [
+                    "test_githooks_worker.CheckShWorkerHooksTest.test_check_sh_worker_scopes_static_firewall_and_clippy_for_changed_crates",
+                    "test_githooks_worker.CheckShWorkerHooksTest.test_fast",
+                ],
+                [
+                    "test_prune_target_cache.PruneTargetCacheTest.test_cargo_workspace_reuses_cache_after_checkout_touch_and_selective_pr_edit",
+                    "test_prune_target_cache.PruneTargetCacheTest.test_missing_target_dir_exits_zero",
+                ],
+                [
+                    "test_alpha.AlphaTest.test_1",
+                    "test_alpha.AlphaTest.test_2",
+                ],
+            ],
+        )
 
     def test_module_name_extracts_leaf_segment_for_prefixed_bare_and_short_ids(self) -> None:
         self.assertEqual(
@@ -394,14 +420,17 @@ class WeightedLptBatchingTest(CargoMetadataPrecomputeMixin, unittest.TestCase):
         self.assertLess(max(heavy_indices), min(fast_indices))
 
 
-def _write_fake_shared_ci_scope_fixtures_dir(fixtures_dir: Path) -> None:
+def _write_fake_shared_ci_scope_fixtures_dir(
+    fixtures_dir: Path, *, include_tracked_scopes: bool = True
+) -> None:
     fixtures_dir.mkdir(parents=True, exist_ok=True)
     for repo_name in ("repo", "workspace_repo", "check_workflow_repo", "workspace_docs_repo"):
         (fixtures_dir / repo_name / ".git").mkdir(parents=True, exist_ok=True)
     (fixtures_dir / "workspace_graph_cache.json").write_text('{"version":1}\n', encoding="utf-8")
-    (fixtures_dir / "tracked_non_crate_check_scopes.json").write_text(
-        json.dumps({"README.md": {"rust": "false", "tier": "0"}}), encoding="utf-8"
-    )
+    if include_tracked_scopes:
+        (fixtures_dir / "tracked_non_crate_check_scopes.json").write_text(
+            json.dumps({"README.md": {"rust": "false", "tier": "0"}}), encoding="utf-8"
+        )
     manifest = {
         "version": ci_scope_shared_fixtures.SHARED_FIXTURES_MANIFEST_VERSION,
         "template_head_sha": "1" * 40,
@@ -621,7 +650,9 @@ class CiScopeSharedFixturesTest(unittest.TestCase):
                         ):
                             rc = run_tests.main(["-s", str(suite_dir), "-j", "2"])
                         self.assertEqual(rc, 1 if should_fail else 0)
-                        pre_mock.assert_called_once()
+                        pre_mock.assert_called_once_with(
+                            workers=2, include_tracked_non_crate_scopes=False
+                        )
                         self.assertEqual(observed_file.read_text(encoding="utf-8"), str(created_dir))
                         self.assertFalse(created_dir.exists())
                         self.assertNotIn(run_tests.CI_SCOPE_FIXTURES_ENV_VAR, os.environ)
@@ -630,6 +661,110 @@ class CiScopeSharedFixturesTest(unittest.TestCase):
                         shutil.rmtree(created_dir, ignore_errors=True)
                         if prev_env is not None:
                             os.environ[run_tests.CI_SCOPE_FIXTURES_ENV_VAR] = prev_env
+
+    def test_needs_tracked_non_crate_scopes_gates_only_actual_consumers(self) -> None:
+        self.assertFalse(run_tests._needs_tracked_non_crate_scopes([]))
+        self.assertFalse(run_tests._needs_tracked_non_crate_scopes([[]]))
+        for non_consumer in (
+            "test_run_tests",
+            "test_ci_scope_push_doctest",
+            "test_ci_scope_workflow_diff",
+            "test_ci_scope_sentry_sidecar",
+            "test_windows_secondary_sharding",
+        ):
+            self.assertFalse(run_tests._needs_tracked_non_crate_scopes([[f"{non_consumer}.S.test_a"]]))
+            self.assertFalse(
+                run_tests._needs_tracked_non_crate_scopes([[f"scripts.automation.{non_consumer}.S.test_a"]])
+            )
+        for consumer in ("test_ci_scope", "test_ci_scope_workflow_contracts"):
+            self.assertTrue(run_tests._needs_tracked_non_crate_scopes([[f"{consumer}.S.test_a"]]))
+            self.assertTrue(
+                run_tests._needs_tracked_non_crate_scopes([[f"scripts.automation.{consumer}.S.test_a"]])
+            )
+
+    def test_manifest_valid_without_tracked_scopes_and_falls_back_on_demand(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ci_scope_shared_") as tmp:
+            shared_dir = Path(tmp)
+            _write_fake_shared_ci_scope_fixtures_dir(shared_dir, include_tracked_scopes=False)
+            self.assertFalse((shared_dir / "tracked_non_crate_check_scopes.json").exists())
+            self.assertIsNotNone(ci_scope_shared_fixtures.load_shared_ci_scope_fixtures_manifest(shared_dir))
+
+            fixtures = ci_scope_shared_fixtures._SharedCiScopeFixtures()
+            try:
+                fake_results = [{"rust": "false", "tier": "0"}, {"rust": "true", "tier": "3"}]
+                with (
+                    mock.patch.dict(os.environ, {ci_scope_shared_fixtures.CI_SCOPE_FIXTURES_ENV_VAR: str(shared_dir)}),
+                    mock.patch.object(
+                        ci_scope_shared_fixtures,
+                        "git",
+                        return_value="README.md\ncrates/pqvcs-kernel/src/lib.rs\nscripts/ci-scope.sh\n",
+                    ),
+                    mock.patch.object(fixtures, "run_classify_stdin_batch", return_value=fake_results) as batch_mock,
+                ):
+                    self.assertEqual(fixtures.get_graph_cache_path(), shared_dir / "workspace_graph_cache.json")
+                    scopes = fixtures.get_tracked_non_crate_check_scopes()
+                    self.assertEqual(scopes, {"README.md": fake_results[0], "scripts/ci-scope.sh": fake_results[1]})
+                    batch_mock.assert_called_once_with(
+                        ["README.md\n", "scripts/ci-scope.sh\n"], mode="check", include_metadata=True
+                    )
+                    self.assertIs(fixtures.get_tracked_non_crate_check_scopes(), scopes)
+                    self.assertEqual(batch_mock.call_count, 1)
+            finally:
+                fixtures.cleanup()
+
+    def test_build_workspace_pr_shas_fast_import_parity_and_keeps_main(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="ci_scope_ws_pr_") as tmp:
+            tmp_path = Path(tmp)
+            root_cargo_bytes = (ci_scope_shared_fixtures.ROOT / "Cargo.toml").read_bytes()
+            base_repo, _ = ci_scope_shared_fixtures._build_template_repo(tmp_path / "repo")
+            ws_repo, base_sha = ci_scope_shared_fixtures._build_workspace_template_repo(
+                base_repo, tmp_path / "workspace_repo", root_cargo_bytes
+            )
+            pr_shas = ci_scope_shared_fixtures._build_workspace_pr_shas(ws_repo, base_sha, root_cargo_bytes)
+
+            self.assertEqual(ci_scope_shared_fixtures.git(ws_repo, "rev-parse", "--abbrev-ref", "HEAD"), "main")
+            self.assertEqual(ci_scope_shared_fixtures.git(ws_repo, "rev-parse", "HEAD"), base_sha)
+            self.assertEqual(
+                list(pr_shas.keys()), [label for label, _ in ci_scope_shared_fixtures._WORKSPACE_PR_FIXTURES]
+            )
+            root_cargo_text = root_cargo_bytes.decode("utf-8")
+            for label, files in ci_scope_shared_fixtures._WORKSPACE_PR_FIXTURES:
+                sha = pr_shas[label]
+                self.assertEqual(ci_scope_shared_fixtures.git(ws_repo, "rev-parse", f"refs/heads/pr-{label}"), sha)
+                self.assertEqual(ci_scope_shared_fixtures.git(ws_repo, "rev-parse", f"{sha}^"), base_sha)
+                expected_files = (
+                    {"Cargo.toml": root_cargo_text + "\n# touch\n"} if label == "root_cargo_toml" else files
+                )
+                changed = ci_scope_shared_fixtures.git(ws_repo, "diff", "--name-only", base_sha, sha).splitlines()
+                self.assertEqual(sorted(changed), sorted(expected_files.keys()))
+                for rel_path, expected_content in expected_files.items():
+                    self.assertEqual(
+                        ci_scope_shared_fixtures.git(ws_repo, "show", f"{sha}:{rel_path}") + "\n",
+                        expected_content,
+                    )
+
+    def test_sharded_classification_matches_single_worker_output(self) -> None:
+        sample_paths = [
+            "README.md\n", "Cargo.toml\n", "scripts/ci-scope.sh\n", ".github/workflows/check.yml\n",
+            "docs/agent-context/architecture.md\n", "site/build.mjs\n", "sidecars/sentry-telemetry/Cargo.toml\n",
+            "scripts/file-size-ratchet-baseline.json\n", "scripts/automation/run_tests.py\n",
+            "editors/vscode/package.json\n", "infra/pulumi/Pulumi.yaml\n", ".github/actions/sign/action.yml\n",
+        ]
+        single = ci_scope_shared_fixtures._classify_stdin_batch_sharded(
+            sample_paths, mode="check", include_metadata=True, workers=1
+        )
+        sharded = ci_scope_shared_fixtures._classify_stdin_batch_sharded(
+            sample_paths, mode="check", include_metadata=True, workers=4
+        )
+        self.assertEqual(len(sharded), len(sample_paths))
+        self.assertEqual(sharded, single)
+
+
+__all__ = [
+    "GitHooksTemplateCacheTest",
+    "PruneTargetCacheTemplateCacheTest",
+    "WeightedLptBatchingTest",
+]
 
 
 if __name__ == "__main__":

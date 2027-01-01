@@ -320,6 +320,7 @@ class HelperDispatcher:
             "doctest": bool(lanes["doctest"]),
             "sign_action": bool(action_lanes["sign_action"]),
             "verify_proof_action": bool(action_lanes["verify_proof_action"]),
+            "verify_provenance_action": bool(action_lanes["verify_provenance_action"]),
             "ord_tui": bool(visual_tool_lanes["ord_tui"]),
             "ord_mcp": bool(visual_tool_lanes["ord_mcp"]),
             "vscode_extension": bool(visual_tool_lanes["vscode_extension"]),
@@ -481,7 +482,7 @@ def format_worker_plan_stdout(
     lines: list[str] = []
     for mapping, keys in (
         (lanes, ("fault", "no_default", "e5", "doctest")),
-        (action_lanes, ("sign_action", "verify_proof_action")),
+        (action_lanes, ("sign_action", "verify_proof_action", "verify_provenance_action")),
         (visual_tool_lanes, ("ord_tui", "ord_mcp", "vscode_extension")),
     ):
         for key in keys:

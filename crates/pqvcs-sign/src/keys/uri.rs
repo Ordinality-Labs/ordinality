@@ -8,8 +8,9 @@ use pqvcs_keystore::{
 use zeroize::Zeroizing;
 
 use super::{
-    check_profile, load_key_file_metadata, KeySource, SelectedKeyMetadata, SignerBackendArg,
-    KMS_BEARER_TOKEN_VAR, KMS_ENDPOINT_VAR, SIGNING_KEY_URI_VAR,
+    check_profile, load_key_file_metadata, signer_backend_kind_from_arg, KeySource,
+    SelectedKeyMetadata, SignerBackendArg, KMS_BEARER_TOKEN_VAR, KMS_ENDPOINT_VAR,
+    SIGNING_KEY_URI_VAR,
 };
 use crate::error::ToolError;
 use crate::https_kms::HttpsKmsSigner;
@@ -21,7 +22,7 @@ pub(super) fn resolve_effective_key_uri(
     key_file: Option<&Path>,
     env: impl Fn(&str) -> Option<OsString>,
 ) -> Result<Option<(String, KeyUri)>, ToolError> {
-    let requested_kind = signer_backend.map(SignerBackendKind::from);
+    let requested_kind = signer_backend.map(signer_backend_kind_from_arg);
     let effective_uri: Option<String> = match key_uri {
         Some(u) => Some(u.to_owned()),
         None => env(SIGNING_KEY_URI_VAR)

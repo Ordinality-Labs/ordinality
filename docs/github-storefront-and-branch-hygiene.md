@@ -33,16 +33,24 @@ or superseded `google-labs-stitch[bot]` pull request cleanup with one
 declarative, idempotent tool:
 
 ```bash
+# 0. Read-only storefront drift audit (zero mutations).
+python3 scripts/automation/storefront_audit.py
+
 # 1. Read-only dry-run preview (default mode; performs zero mutations).
 python3 scripts/automation/storefront_sync.py --dry-run
 
-# 2. Apply repository settings (GitHub Pages build_type=workflow, pages.yml
+# 2. Targeted homepage-only update (verifies https://ordinality.dev/ returns
+#    HTTP 2xx and sends only PATCH /repos/{repo} without touching Pages, PRs,
+#    or branches; clears a broken 404 homepage to "" if the target is down).
+python3 scripts/automation/storefront_sync.py --apply --homepage-only
+
+# 3. Apply full repository settings (GitHub Pages build_type=workflow, pages.yml
 #    dispatch, HTTP 200 walkthrough verification, agent-first description,
 #    curated preview-honest topics, homepage update only after HTTP 200,
 #    Discussions, and delete_branch_on_merge).
 python3 scripts/automation/storefront_sync.py --apply
 
-# 3. Optional: also close stale/superseded bot PRs and prune approved safe
+# 4. Optional: also close stale/superseded bot PRs and prune approved safe
 #    merged/closed-PR stale-prefix branches (never touches main, protected
 #    branches, open PR refs, stitch/pr-assets, gh-pages, or entire/*).
 python3 scripts/automation/storefront_sync.py --apply \
@@ -67,6 +75,12 @@ daily `schedule` runs with conservative caps and manual `workflow_dispatch`):
    GitHub Environment and validates `STOREFRONT_SYNC_TOKEN` before any
    mutation, then runs `scripts/automation/storefront_audit.py` to verify zero
    remaining drift.
+3. For a targeted homepage-only fix on `workflow_dispatch`, select
+   `apply: true` and `homepage_only: true` (leaving `prune_branches` and
+   `close_stale_bot_prs` set to `false`). Both `plan` and `apply` pass
+   `--homepage-only`, skip Pages/branch/PR calls, and verify that `homepage`
+   matches `https://ordinality.dev/` with HTTP 2xx instead of failing on
+   unrelated storefront drift.
 
 ---
 
@@ -118,8 +132,12 @@ serves the zero-install browser walkthrough deployed from `docs/prototypes/` by
 > Pages is disabled (`has_pages: false`), `check_pages_enabled.py` writes
 > `pages_enabled=false`, appends remediation instructions to the step summary,
 > and fails closed (exits non-zero) on both `push` and `workflow_dispatch` runs
-> (as well as on GitHub API errors) so a disabled Pages site never reports
-> green.
+> (as well as on GitHub API errors) by default so a disabled Pages site never
+> reports green. You can also set the repository Actions variable
+> `REQUIRE_PAGES_ON_PUSH=true` (**Settings -> Secrets and variables -> Actions
+> -> Variables**) to make the fail-closed `push` expectation explicit (or
+> `REQUIRE_PAGES_ON_PUSH=false` only if temporarily opting out on `push` before
+> initial remediation).
 
 ```bash
 # Enable GitHub Pages with GitHub Actions as the build source.
@@ -165,6 +183,22 @@ project website `https://ordinality.dev/` (keeping GitHub Pages at
 `https://ordinality-labs.github.io/ordinality/` for hosted documentation and
 the `/prototypes/` walkthrough; if the target homepage is unreachable, set
 `homepage` to `""`).
+
+To update only the repository homepage without triggering GitHub Pages,
+branch pruning, or PR triage, run `python3 scripts/automation/storefront_sync.py --apply --homepage-only`
+locally, dispatch `.github/workflows/storefront-sync.yml` with `apply: true`
+and `homepage_only: true`, or apply the direct `gh api` fallback with
+maintainer `administration: write` credentials:
+
+```bash
+# Preferred declarative CLI (probes HTTP 2xx before patching):
+python3 scripts/automation/storefront_sync.py --apply --homepage-only
+
+# Direct gh api fallback (after confirming HTTP 200 on https://ordinality.dev/):
+gh api --method PATCH repos/Ordinality-Labs/ordinality \
+  -H "Accept: application/vnd.github+json" \
+  -f homepage="https://ordinality.dev/"
+```
 
 ### Apply settings
 
@@ -431,9 +465,21 @@ closes it when drift returns to zero. The audit covers:
 - Open `google-labs-stitch[bot]` pull request backlog count against the
   configurable threshold (default `25`)
 
-Run the audit locally (read-only):
+Provision a read-only `STOREFRONT_AUDIT_TOKEN` repository secret
+(**Settings -> Secrets and variables -> Actions -> Secrets**) with read-only
+repository administration scope so `.github/workflows/storefront-drift.yml` can
+read `delete_branch_on_merge`. If `STOREFRONT_AUDIT_TOKEN` is unset or lacks
+scope, `storefront_audit.py` records the active `token_source` and reports
+`token_scope_errors` separately from configuration `drift` in
+`audit-result.json` and `GITHUB_STEP_SUMMARY`.
+
+Run the audit and dry-run sync locally (read-only):
 
 ```bash
+python3 scripts/automation/storefront_audit.py
+python3 scripts/automation/storefront_sync.py --dry-run
+
+# Or with explicit thresholds and dry-run branch report output:
 python3 scripts/automation/storefront_audit.py \
   --max-branches 50 \
   --max-open-bot-prs 25 \

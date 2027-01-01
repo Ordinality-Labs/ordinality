@@ -19,33 +19,14 @@ set -euo pipefail
 
 # Bash 4.0+ is required for `globstar` and associative arrays (`declare -A`).
 # On macOS `/bin/bash` is 3.2; re-exec with a Bash 4+ binary if available.
-if [ "${BASH_VERSINFO[0]:-0}" -lt 4 ]; then
-    if [ "${ORD_VERIFY_PROOF_REEXEC:-0}" != 1 ]; then
-        for _bash_candidate in /opt/homebrew/bin/bash /usr/local/bin/bash; do
-            if [ -x "$_bash_candidate" ]; then
-                _bash_major="$("$_bash_candidate" -c 'printf "%s" "${BASH_VERSINFO[0]:-0}"' 2>/dev/null || echo 0)"
-                case "$_bash_major" in
-                '' | *[!0-9]*) _bash_major=0 ;;
-                esac
-                if [ "$_bash_major" -ge 4 ]; then
-                    exec env ORD_VERIFY_PROOF_REEXEC=1 "$_bash_candidate" "$0" "$@"
-                fi
-            fi
-        done
-    fi
-    printf '::error::actions/verify-proof requires Bash 4.0 or newer (found %s)\n' "${BASH_VERSION:-unknown}" >&2
-    exit 1
-fi
-
-escape_cmd_data() {
-    local s="$1"
-    local cr=$'\r'
-    local lf=$'\n'
-    s="${s//%/%25}"
-    s="${s//$cr/%0D}"
-    s="${s//$lf/%0A}"
-    printf '%s' "$s"
-}
+_verify_script_path="${BASH_SOURCE[0]}"
+case "$_verify_script_path" in
+*/*) _verify_script_dir="${_verify_script_path%/*}"; _verify_script_dir="${_verify_script_dir:-/}" ;;
+*) _verify_script_dir="." ;;
+esac
+# shellcheck source=../verify-common.sh
+source "$(cd -- "$_verify_script_dir/.." && pwd)/verify-common.sh"
+ensure_bash4 ORD_VERIFY_PROOF_REEXEC "actions/verify-proof" "$0" ${@+"$@"}
 
 escape_cmd_property() {
     local s="$1"
@@ -59,57 +40,14 @@ escape_cmd_property() {
     printf '%s' "$s"
 }
 
-format_markdown_code_cell() {
-    local s="$1"
-    local cr=$'\r'
-    local lf=$'\n'
-    s="${s//$cr/ }"
-    s="${s//$lf/ }"
-    s="${s//|/\\|}"
-    local fence='`'
-    while [[ "$s" == *"$fence"* ]]; do
-        fence+='`'
-    done
-    if [[ "$s" == '`'* || "$s" == *'`' || "$s" == ' '* || "$s" == *' ' ]]; then
-        printf '%s %s %s' "$fence" "$s" "$fence"
-    else
-        printf '%s%s%s' "$fence" "$s" "$fence"
-    fi
-}
+parse_validate_only_args "$@"
 
-fail() {
-    printf '::error::%s\n' "$(escape_cmd_data "$*")" >&2
-    exit 1
-}
-
-validate_only=false
-case "${1-}" in
-"") ;;
---validate-only)
-    [ "$#" -eq 1 ] || fail "unexpected arguments: $*"
-    validate_only=true
-    ;;
-*)
-    fail "unknown option: $1"
-    ;;
-esac
-
-json_mode="${INPUT_JSON:-false}"
-cache_mode="${INPUT_CACHE:-true}"
-build_from_source="${INPUT_BUILD_FROM_SOURCE:-false}"
-build_profile="${INPUT_BUILD_PROFILE:-release}"
-verify_attestation="${INPUT_VERIFY_ATTESTATION:-true}"
+validate_common_inputs
 repo_path="${INPUT_REPO-}"
 trust_anchors_raw="${INPUT_TRUST_ANCHORS-}"
 object_roots_raw="${INPUT_OBJECT_ROOTS-}"
 witness_trust_anchors="${INPUT_WITNESS_TRUST_ANCHORS-}"
 evaluation_time="${INPUT_EVALUATION_TIME-}"
-
-case "$json_mode" in true | false) ;; *) fail "json must be true or false, not '$json_mode'" ;; esac
-case "$cache_mode" in true | false) ;; *) fail "cache must be true or false, not '$cache_mode'" ;; esac
-case "$build_from_source" in true | false) ;; *) fail "build-from-source must be true or false, not '$build_from_source'" ;; esac
-case "$build_profile" in release | release-dist) ;; *) fail "build-profile must be release or release-dist, not '$build_profile'" ;; esac
-case "$verify_attestation" in true | false) ;; *) fail "verify-attestation must be true or false, not '$verify_attestation'" ;; esac
 
 if [ -n "$evaluation_time" ]; then
     case "$evaluation_time" in
@@ -199,14 +137,13 @@ while IFS= read -r pattern || [ -n "$pattern" ]; do
 done <<< "${INPUT_FILES-}"
 [ "${#files[@]}" -gt 0 ] || fail "the files input is empty"
 
-command -v jq >/dev/null 2>&1 || fail "required tool 'jq' is not executable on PATH: install jq before running this action"
+require_jq
 
 if [ "$validate_only" = true ]; then
     exit 0
 fi
 
-bin="${ORD_BIN:?ORD_BIN is not set}"
-[ -x "$bin" ] || fail "ord binary is not executable: $bin"
+bin="$(resolve_ord_bin)"
 
 tmp_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/ord-verify-proof.XXXXXX")"
 cleanup() {
@@ -340,10 +277,7 @@ fi
 results_json="$(jq -cs '.' "$results_ndjson")"
 
 if [ -n "${GITHUB_OUTPUT-}" ]; then
-    rand_hex="$(od -An -N16 -tx1 /dev/urandom)"
-    rand_hex="${rand_hex//[[:space:]]/}"
-    [ "${#rand_hex}" -eq 32 ] || fail "could not generate output delimiter"
-    delim="ORD_${rand_hex}"
+    delim="$(generate_github_output_delimiter)"
     {
         echo "status=$overall_status"
         echo "verified-count=$verified_count"

@@ -79,7 +79,7 @@ fn stdio_lifecycle_tools_list_reads_and_writes_against_real_repo() {
     let tools = list_resp["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert_eq!(tools.len(), 70);
+    assert_eq!(tools.len(), 71);
     for tool in tools {
         let name = tool["name"].as_str().expect("tool name");
         assert_eq!(tool["inputSchema"]["type"], "object");
@@ -564,6 +564,8 @@ sys.exit(rc)
             "agent",
             "--name",
             "mcp-agent",
+            "--allow-write",
+            base.to_str().unwrap(),
             "-m",
             "delegated mcp run",
             "--",
@@ -665,6 +667,8 @@ sys.exit(rc)
             "agent",
             "--name",
             "agent-a",
+            "--allow-write",
+            base.to_str().unwrap(),
             "-m",
             "run a",
             "--",

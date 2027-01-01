@@ -6,6 +6,7 @@
 - `crates/pqvcs-kernel/` - domain types, canonical records, authorization primitives.
 - `crates/pqvcs-kernel-store/` - filesystem loose-object and packfile v3 storage (`FsStore`, `FsStoreBatch`, packfiles, Zstandard codec) for `pqvcs-kernel`.
 - `crates/pqvcs-kernel-test-support/` - dev-only shared `ObjectStore` test doubles (`CountingStore`) for `pqvcs-kernel` and CLI tests.
+- `crates/pqvcs-sign-cli-schema/` - pure-`clap`, zero-crypto CLI schema and argument definitions shared by `pqvcs-sign` and `pqvcs-sign-assets`.
 - `crates/pqvcs-sign/` - signing CLI and signature operations.
 - `crates/pqvcs-sign-assets/` - release packaging generator for `pqvcs-sign` static shell completions and recursive `man1` pages (keeps `clap_complete` and `clap_mangen` out of `pqvcs-sign`).
 - `crates/pqvcs-sign-test-support/` - dev-only shared test helpers and smoke assertions for `pqvcs-sign` tests.
@@ -24,6 +25,7 @@
 - `crates/pqvcs-cli-inspect/` - read-only inspection, diff, log, status, verify, provenance, config, git, tag, key, gc, bugreport, and version commands.
 - `crates/pqvcs-cli-mutate/` - history-mutating and working-copy commands (`resolve`, `apply`, `restore`, `merge`, `rebase`, `duplicate`, `init`, `git`).
 - `crates/pqvcs-cli/` - thin `ord` binary, top-level CLI parsing and dispatch, compatibility re-exports, and integration tests.
+- `crates/pqvcs-cli-assets/` - release packaging generator for `ord` and `ordinality` recursive `man1` pages (keeps `clap_mangen` out of `pqvcs-cli`).
 - `crates/pqvcs-cli-test-support/` - dev-only shared integration test harness for `pqvcs-cli`.
 - `crates/pqvcs-hosted-client/` - standalone hosted mTLS client transport (`pqvcs-hosted-net` + `pqvcs-wire`) kept out of `pqvcs-cli`.
 - `crates/pqvcs-wire/` - sans-I/O portable wire, policy, and enrollment codecs.

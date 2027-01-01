@@ -14,24 +14,25 @@ use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
+use pqvcs_kernel::json::{JsonArray, JsonSink, JsonWriter};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::refs::{find_ref_conflict, find_tag_conflict, BundleTagKind};
 use super::stage::stage_verified_objects;
-use super::verify::{signers_to_json, verify_bundle_file, VerifiedBundle};
+use super::verify::{verify_bundle_file, write_signers_json, VerifiedBundle};
 use super::BundleImportArgs;
 use crate::commands::branch::validate_branch_name;
 use crate::commands::integrate::after_snapshot;
-use crate::commands::save::{print_snapshot_warnings, write_stdout};
+use crate::commands::save::print_snapshot_warnings;
 use crate::commands::{BridgeContext, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::git::config::{find_and_read, FoundGitConfig};
 use crate::git::refs::txn::files_name_folding;
 use crate::helpers::load_view;
-use crate::json::{self, Json};
+use crate::json;
 use crate::ops::record;
 use crate::repo::{flush_dir, LockMode, Repo};
 
@@ -212,69 +213,45 @@ pub(super) fn import(args: &BundleImportArgs, ctx: &RunContext) -> Result<(), Cl
         };
 
         if ctx.is_json() {
-            let out = json::success(
-                "bundle import",
-                Json::Object(vec![
-                    ("version", Json::text(verified.version.as_str())),
-                    ("digest", Json::text(verified.payload_digest.render())),
-                    (
+            let selected_tip_str = plan.selected_tip.as_ref().map(ObjectId::render);
+            let change_id_str = tip_change.as_ref().map(|ch| ch.id.render());
+            let op_id_str = op_id_recorded.as_ref().map(ObjectId::render);
+            json::print_success_stream(ctx, "bundle import", |w| {
+                w.object(|o| {
+                    o.field_str("version", verified.version.as_str());
+                    o.field_str("digest", &verified.payload_digest.render());
+                    o.field_opt_str(
                         "branch",
-                        plan.single_branch
-                            .as_ref()
-                            .map_or(Json::Null, |(name, _)| Json::text(name.clone())),
-                    ),
-                    (
-                        "branch_created",
-                        plan.single_branch
-                            .as_ref()
-                            .map_or(Json::Null, |(_, created)| Json::Bool(*created)),
-                    ),
-                    ("branches", planned_branches_to_json(&plan.branches)),
-                    ("tags", planned_tags_to_json(&plan.tags)),
-                    (
-                        "tip",
-                        plan.selected_tip
-                            .as_ref()
-                            .map_or(Json::Null, |id| Json::text(id.render())),
-                    ),
-                    (
-                        "tips",
-                        Json::Array(
-                            verified
-                                .payload
-                                .tips
-                                .iter()
-                                .map(|id| Json::text(id.render()))
-                                .collect(),
-                        ),
-                    ),
-                    (
-                        "change_id",
-                        tip_change
-                            .as_ref()
-                            .map_or(Json::Null, |ch| Json::text(ch.id.render())),
-                    ),
-                    (
+                        plan.single_branch.as_ref().map(|(name, _)| name.as_str()),
+                    );
+                    match &plan.single_branch {
+                        Some((_, created)) => o.field_bool("branch_created", *created),
+                        None => o.field_null("branch_created"),
+                    }
+                    o.field_array("branches", |a| {
+                        write_planned_branches_json(a, &plan.branches)
+                    });
+                    o.field_array("tags", |a| write_planned_tags_json(a, &plan.tags));
+                    o.field_opt_str("tip", selected_tip_str.as_deref());
+                    o.field_array("tips", |a| {
+                        for id in &verified.payload.tips {
+                            a.str(&id.render());
+                        }
+                    });
+                    o.field_opt_str("change_id", change_id_str.as_deref());
+                    o.field_u64(
                         "revisions",
-                        Json::Number(
-                            u64::try_from(verified.payload.revisions.len()).unwrap_or(u64::MAX),
-                        ),
-                    ),
-                    ("objects_staged", Json::Number(stored_objects)),
-                    (
-                        "op_id",
-                        op_id_recorded
-                            .as_ref()
-                            .map_or(Json::Null, |id| Json::text(id.render())),
-                    ),
-                    (
+                        u64::try_from(verified.payload.revisions.len()).unwrap_or(u64::MAX),
+                    );
+                    o.field_u64("objects_staged", stored_objects);
+                    o.field_opt_str("op_id", op_id_str.as_deref());
+                    o.field_str(
                         "receipt_path",
-                        Json::text(escape(receipt_path.as_os_str().as_encoded_bytes())),
-                    ),
-                    ("signers", signers_to_json(&verified.signers)),
-                ]),
-            );
-            write_stdout(ctx, &out)
+                        &escape(receipt_path.as_os_str().as_encoded_bytes()),
+                    );
+                    o.field_array("signers", |a| write_signers_json(a, &verified.signers));
+                });
+            })
         } else {
             let style = ctx.presentation().style();
             let msg = if let Some((name, created)) = &plan.single_branch {
@@ -523,40 +500,30 @@ fn plan_tags(
     Ok(planned_tags)
 }
 
-fn planned_branches_to_json(branches: &[PlannedBranch]) -> Json {
-    Json::Array(
-        branches
-            .iter()
-            .map(|b| {
-                Json::Object(vec![
-                    ("name", Json::text(escape(&b.name))),
-                    ("target", Json::text(b.target.render())),
-                    ("created", Json::Bool(b.created)),
-                ])
-            })
-            .collect(),
-    )
+fn write_planned_branches_json<S: JsonSink>(
+    arr: &mut JsonArray<'_, S>,
+    branches: &[PlannedBranch],
+) {
+    for b in branches {
+        arr.object(|o| {
+            o.field_str("name", &escape(&b.name));
+            o.field_str("target", &b.target.render());
+            o.field_bool("created", b.created);
+        });
+    }
 }
 
-fn planned_tags_to_json(tags: &[PlannedTag]) -> Json {
-    Json::Array(
-        tags.iter()
-            .map(|t| {
-                Json::Object(vec![
-                    ("name", Json::text(escape(&t.name))),
-                    ("target", Json::text(t.target.render())),
-                    ("kind", Json::text(t.kind.as_str())),
-                    (
-                        "tag_object",
-                        t.tag_object
-                            .as_ref()
-                            .map_or(Json::Null, |id| Json::text(id.render())),
-                    ),
-                    ("created", Json::Bool(t.created)),
-                ])
-            })
-            .collect(),
-    )
+fn write_planned_tags_json<S: JsonSink>(arr: &mut JsonArray<'_, S>, tags: &[PlannedTag]) {
+    for t in tags {
+        let tag_obj_str = t.tag_object.as_ref().map(ObjectId::render);
+        arr.object(|o| {
+            o.field_str("name", &escape(&t.name));
+            o.field_str("target", &t.target.render());
+            o.field_str("kind", t.kind.as_str());
+            o.field_opt_str("tag_object", tag_obj_str.as_deref());
+            o.field_bool("created", t.created);
+        });
+    }
 }
 
 fn select_target_tip(
@@ -683,77 +650,51 @@ fn write_provenance_receipt(
     fs::create_dir_all(&dir).map_err(|e| CliError::io(&dir, e))?;
     let digest_hex = hex::encode(verified.payload_digest.digest());
     let receipt_path = dir.join(format!("{digest_hex}.json"));
-    let receipt = Json::Object(vec![
-        ("schema", Json::text("ordinality.bundle-receipt.v1")),
-        ("bundle_version", Json::text(verified.version.as_str())),
-        (
-            "bundle_digest",
-            Json::text(verified.payload_digest.render()),
-        ),
-        (
+    let selected_tip_str = plan.selected_tip.as_ref().map(ObjectId::render);
+    let op_id_str = op_id.map(ObjectId::render);
+    let mut w = JsonWriter::with_capacity(512);
+    w.object(|o| {
+        o.field_str("schema", "ordinality.bundle-receipt.v1");
+        o.field_str("bundle_version", verified.version.as_str());
+        o.field_str("bundle_digest", &verified.payload_digest.render());
+        o.field_str(
             "source_repository",
-            Json::text(hex::encode(verified.payload.source_repo)),
-        ),
-        (
+            &hex::encode(verified.payload.source_repo),
+        );
+        o.field_str(
             "exporter_key_id",
-            Json::text(hex::encode(verified.exporter_key_id.as_bytes())),
-        ),
-        ("signing_time", Json::Number(verified.signing_time)),
-        ("imported_at", Json::Number(SystemClock.now())),
-        (
+            &hex::encode(verified.exporter_key_id.as_bytes()),
+        );
+        o.field_u64("signing_time", verified.signing_time);
+        o.field_u64("imported_at", SystemClock.now());
+        o.field_opt_str(
             "branch",
-            plan.single_branch
-                .as_ref()
-                .map_or(Json::Null, |(name, _)| Json::text(name.clone())),
-        ),
-        ("branches", planned_branches_to_json(&plan.branches)),
-        ("tags", planned_tags_to_json(&plan.tags)),
-        (
-            "tip",
-            plan.selected_tip
-                .as_ref()
-                .map_or(Json::Null, |id| Json::text(id.render())),
-        ),
-        (
-            "tips",
-            Json::Array(
-                verified
-                    .payload
-                    .tips
-                    .iter()
-                    .map(|id| Json::text(id.render()))
-                    .collect(),
-            ),
-        ),
-        (
-            "local_op_id",
-            op_id.map_or(Json::Null, |id| Json::text(id.render())),
-        ),
-        (
-            "bases",
-            Json::Array(
-                verified
-                    .payload
-                    .bases
-                    .iter()
-                    .map(|id| Json::text(id.render()))
-                    .collect(),
-            ),
-        ),
-        (
-            "revisions",
-            Json::Array(
-                verified
-                    .payload
-                    .revisions
-                    .iter()
-                    .map(|id| Json::text(id.render()))
-                    .collect(),
-            ),
-        ),
-        ("signers", signers_to_json(&verified.signers)),
-    ]);
-    let mut rendered = receipt.render();
+            plan.single_branch.as_ref().map(|(name, _)| name.as_str()),
+        );
+        o.field_array("branches", |a| {
+            write_planned_branches_json(a, &plan.branches)
+        });
+        o.field_array("tags", |a| write_planned_tags_json(a, &plan.tags));
+        o.field_opt_str("tip", selected_tip_str.as_deref());
+        o.field_array("tips", |a| {
+            for id in &verified.payload.tips {
+                a.str(&id.render());
+            }
+        });
+        o.field_opt_str("local_op_id", op_id_str.as_deref());
+        o.field_array("bases", |a| {
+            for id in &verified.payload.bases {
+                a.str(&id.render());
+            }
+        });
+        o.field_array("revisions", |a| {
+            for id in &verified.payload.revisions {
+                a.str(&id.render());
+            }
+        });
+        o.field_array("signers", |a| write_signers_json(a, &verified.signers));
+    });
+    let mut rendered = w.into_string();
     rendered.push('\n');
     atomic_publish_file(
         &receipt_path,

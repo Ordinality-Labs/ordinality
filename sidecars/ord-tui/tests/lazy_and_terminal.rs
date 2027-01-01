@@ -1,53 +1,23 @@
 //! Integration tests for non-TTY guards, Ctrl+C quit, lazy pane loading,
 //! fatal error preservation, and 80x24 tab rendering.
 
+mod common;
+
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::backend::TestBackend;
-use ratatui::Terminal;
 
+use common::process::ord_binary;
+#[cfg(unix)]
+use common::process::write_executable;
+use common::render::render_at;
 use ord_tui::app::{App, Tab};
 use ord_tui::client::OrdClient;
 use ord_tui::modal::{ActiveModal, ConfirmAction, ConfirmModal};
 use ord_tui::model::UndoPlanData;
-use ord_tui::ui;
-
-fn ord_binary() -> PathBuf {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let repo_root = manifest_dir
-        .parent()
-        .and_then(Path::parent)
-        .expect("sidecars/ord-tui is two levels below repo root");
-    let exe_name = if cfg!(windows) { "ord.exe" } else { "ord" };
-    let debug_bin = repo_root.join("target").join("debug").join(exe_name);
-    assert!(
-        debug_bin.is_file(),
-        "expected built ord binary at {} (run `cargo build --locked -p pqvcs-cli --bin ord`)",
-        debug_bin.display()
-    );
-    debug_bin
-}
-
-fn render_at(app: &App, width: u16, height: u16) -> String {
-    let backend = TestBackend::new(width, height);
-    let mut terminal = Terminal::new(backend).expect("create test terminal");
-    terminal
-        .draw(|frame| ui::draw(frame, app))
-        .expect("draw frame");
-    let buffer = terminal.backend().buffer();
-    let mut out = String::new();
-    for y in 0..buffer.area.height {
-        for x in 0..buffer.area.width {
-            out.push_str(buffer[(x, y)].symbol());
-        }
-        out.push('\n');
-    }
-    out
-}
 
 #[test]
 fn non_tty_launch_exits_nonzero_with_clear_message() {
@@ -175,8 +145,6 @@ fn non_repo_preserves_first_fatal_error_and_tracks_per_pane_error_counts() {
 #[cfg(unix)]
 #[test]
 fn startup_loads_only_status_then_lazily_fetches_and_caches_tabs_and_refreshes_active_only() {
-    use std::os::unix::fs::PermissionsExt;
-
     let base = std::env::temp_dir().join(format!("ord-tui-lazy-{}", std::process::id()));
     let _ = fs::remove_dir_all(&base);
     fs::create_dir_all(&base).expect("create temp dir");
@@ -207,8 +175,7 @@ exit 1
 "#,
         log = log_file.display()
     );
-    fs::write(&stub, script).expect("write stub script");
-    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).expect("chmod stub");
+    write_executable(&stub, &script);
 
     let client = OrdClient::new(stub, base.clone(), "5s".to_owned());
     let mut app = App::new(client, None);

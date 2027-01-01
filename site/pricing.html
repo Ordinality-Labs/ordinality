@@ -3,6 +3,7 @@
   <h1>Transparent licensing for offline appliances</h1>
   <p class="lead">Community is free under Apache-2.0. Self-serve Pilot and Team licenses are issued as ML-DSA-87 signed <code>license.txt</code> artifacts by our isolated billing service&mdash;your production appliance never phones home.</p>
   <p class="fine">Already a billing owner? <a href="/portal/">Open the License Portal</a> to manage renewals, expand seats, or download signed licenses.</p>
+  <div id="pricing-checkout-banner" class="checkout-banner" role="status" aria-live="polite" hidden></div>
 </section>
 
 <section class="wrap band">
@@ -15,7 +16,7 @@
       </div>
       <ul class="pricing-features">
         <li>Local <code>ord</code> CLI and Git colocation</li>
-        <li>Offline <code>ord proof verify</code> and <code>pqvcs-sign</code></li>
+        <li>Offline <code>ord proof verify &lt;proof.ocp&gt; --trust-anchors &lt;dir&gt;</code> and <code>pqvcs-sign</code></li>
         <li><code>ord-tui</code> terminal inspector &amp; VS Code extension</li>
         <li>Unlimited local repositories and contributors</li>
       </ul>
@@ -188,7 +189,7 @@
     </article>
     <article class="card">
       <h3>Permanent data export</h3>
-      <p>Even if a commercial license expires, read-only audit inspection, <code>pqvcs-appliance export</code>, and offline <code>ord proof verify</code> remain permanently unlocked.</p>
+      <p>Even if a commercial license expires, read-only audit inspection, <code>pqvcs-appliance export</code>, and offline <code>ord proof verify &lt;proof.ocp&gt; --trust-anchors &lt;dir&gt;</code> remain permanently unlocked.</p>
     </article>
   </div>
 </section>

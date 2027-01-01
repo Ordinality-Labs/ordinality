@@ -93,13 +93,15 @@ pub(super) fn record_scan_returning_context_with_batch(
                 std::slice::from_ref(&pending),
                 None,
                 true,
-                CheckpointPolicy::Write,
+                CheckpointPolicy::Defer,
             )?;
             if syncfs_used {
                 published.mark_synced();
             } else {
                 published.sync_targeted()?;
             }
+            idx.write_checkpoint(repo);
+            pqvcs_cli_core::commit_graph::CommitGraphCache::persist_view(repo, repo.store(), &view);
             report.op = op_ids.pop();
             if let Some(staged) = staged_wc_state {
                 if !syncfs_used {

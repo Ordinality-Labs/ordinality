@@ -4,29 +4,21 @@
 //! `LOAD_LIBRARY_SEARCH_SYSTEM32` so CLI startup latency does not increase when
 //! signing or keystore operations are unused.
 
-use std::ffi::{c_void, CStr};
+use std::ffi::c_void;
 use std::io;
 use std::mem::transmute;
-use std::ptr;
 use std::sync::{Mutex, OnceLock};
 
+use pqvcs_platform_signers::win_dll::{load_system32_dll, resolve_raw_proc};
+use windows_sys::core::BOOL;
 #[cfg(test)]
 use windows_sys::core::PCWSTR;
-use windows_sys::core::{BOOL, PCSTR};
-use windows_sys::Win32::Foundation::{FARPROC, HANDLE, HMODULE, WIN32_ERROR};
+use windows_sys::Win32::Foundation::{HANDLE, HMODULE, WIN32_ERROR};
 use windows_sys::Win32::Security::Authorization::SE_OBJECT_TYPE;
 use windows_sys::Win32::Security::{
     ACL, ACL_INFORMATION_CLASS, OBJECT_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
     SECURITY_DESCRIPTOR_CONTROL, TOKEN_ACCESS_MASK, TOKEN_INFORMATION_CLASS,
 };
-
-const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
-
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn LoadLibraryExW(lp_lib_file_name: *const u16, h_file: HANDLE, dw_flags: u32) -> HMODULE;
-    fn GetProcAddress(h_module: HMODULE, lp_proc_name: PCSTR) -> FARPROC;
-}
 
 type OpenProcessTokenFn = unsafe extern "system" fn(HANDLE, TOKEN_ACCESS_MASK, *mut HANDLE) -> BOOL;
 type IsValidSidFn = unsafe extern "system" fn(PSID) -> BOOL;
@@ -133,40 +125,6 @@ static ADVAPI32_READ_API_INIT: Mutex<()> = Mutex::new(());
 static ADVAPI32_WRITE_API: OnceLock<Advapi32WriteApi> = OnceLock::new();
 static ADVAPI32_WRITE_API_INIT: Mutex<()> = Mutex::new(());
 
-/// UTF-16 NUL-terminated `"advapi32.dll"` for `LoadLibraryExW`.
-const ADVAPI32_DLL_WIDE: &[u16] = &[
-    b'a' as u16,
-    b'd' as u16,
-    b'v' as u16,
-    b'a' as u16,
-    b'p' as u16,
-    b'i' as u16,
-    b'3' as u16,
-    b'2' as u16,
-    b'.' as u16,
-    b'd' as u16,
-    b'l' as u16,
-    b'l' as u16,
-    0,
-];
-
-/// Resolves a single exported symbol from `module` via `GetProcAddress`.
-///
-/// # Safety
-/// `module` must be a valid, loaded `HMODULE` that remains loaded for the
-/// lifetime of the returned function pointer.
-unsafe fn resolve_raw_proc(
-    module: HMODULE,
-    name: &'static CStr,
-) -> io::Result<unsafe extern "system" fn() -> isize> {
-    // SAFETY: Caller guarantees `module` is valid and `name` is NUL-terminated.
-    let Some(proc_addr) = (unsafe { GetProcAddress(module, name.as_ptr().cast::<u8>() as PCSTR) })
-    else {
-        return Err(io::Error::last_os_error());
-    };
-    Ok(proc_addr)
-}
-
 fn advapi32_module() -> io::Result<HMODULE> {
     if let Some(module) = ADVAPI32_MODULE.get() {
         return Ok(module.0);
@@ -177,18 +135,9 @@ fn advapi32_module() -> io::Result<HMODULE> {
     if let Some(module) = ADVAPI32_MODULE.get() {
         return Ok(module.0);
     }
-    // SAFETY: `ADVAPI32_DLL_WIDE` is a NUL-terminated UTF-16 string and
-    // `LOAD_LIBRARY_SEARCH_SYSTEM32` restricts resolution to System32.
-    let module = unsafe {
-        LoadLibraryExW(
-            ADVAPI32_DLL_WIDE.as_ptr(),
-            ptr::null_mut(),
-            LOAD_LIBRARY_SEARCH_SYSTEM32,
-        )
-    };
-    if module.is_null() {
-        return Err(io::Error::last_os_error());
-    }
+    // SAFETY: `windows_sys::w!("advapi32.dll")` is a NUL-terminated UTF-16
+    // string naming a System32 DLL.
+    let module = unsafe { load_system32_dll(windows_sys::w!("advapi32.dll")) }?;
     Ok(ADVAPI32_MODULE.get_or_init(|| LoadedModule(module)).0)
 }
 

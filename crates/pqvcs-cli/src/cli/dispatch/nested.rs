@@ -29,7 +29,7 @@ use crate::commands::hosted::{
     EnrollArgs, PolicyImportArgs, PreviewArgs, StatusArgs as HostedStatusArgs, TrustPublisherArgs,
     UnenrollArgs,
 };
-use crate::commands::op::{OpDiffArgs, OpLogArgs, OpRestoreArgs, OpShowArgs};
+use crate::commands::op::{OpAbandonArgs, OpDiffArgs, OpLogArgs, OpRestoreArgs, OpShowArgs};
 use crate::commands::proof_create::{ProofCreateArgs, ProofWarrantArgs};
 use crate::commands::proof_protect::ProofProtectArgs;
 use crate::commands::proof_show::ShowArgs as ProofShowArgs;
@@ -75,6 +75,7 @@ pub(in crate::cli) enum NestedChild {
     OpShow,
     OpDiff,
     OpRestore,
+    OpAbandon,
     ConfigList,
     ConfigGet,
     ConfigSet,
@@ -222,6 +223,7 @@ impl NestedChild {
             (TopCommand::Op, "show") => Some(Self::OpShow),
             (TopCommand::Op, "diff") => Some(Self::OpDiff),
             (TopCommand::Op, "restore") => Some(Self::OpRestore),
+            (TopCommand::Op, "abandon") => Some(Self::OpAbandon),
             (TopCommand::Config, "list") => Some(Self::ConfigList),
             (TopCommand::Config, "get") => Some(Self::ConfigGet),
             (TopCommand::Config, "set") => Some(Self::ConfigSet),
@@ -370,6 +372,7 @@ impl NestedChild {
             Self::OpShow => OpShowArgs::augment_args(ClapCommand::new("show")),
             Self::OpDiff => OpDiffArgs::augment_args(ClapCommand::new("diff")),
             Self::OpRestore => OpRestoreArgs::augment_args(ClapCommand::new("restore")),
+            Self::OpAbandon => OpAbandonArgs::augment_args(ClapCommand::new("abandon")),
             Self::ConfigList => ConfigListArgs::augment_args(ClapCommand::new("list")),
             Self::ConfigGet => ConfigGetArgs::augment_args(ClapCommand::new("get")),
             Self::ConfigSet => ConfigSetArgs::augment_args(ClapCommand::new("set")),
@@ -546,6 +549,7 @@ impl NestedChild {
             Self::OpShow => "Show metadata, created revisions, working-copy change, and branch deltas for one operation",
             Self::OpDiff => "Compare repository state between two operations",
             Self::OpRestore => "Restore the repository and working copy to a past operation's output state",
+            Self::OpAbandon => "Compact `.ord/oplog` by abandoning old prefix operations into a signed checkpoint",
             Self::ConfigList => "List configuration keys and values",
             Self::ConfigGet => "Read one configuration or preference key",
             Self::ConfigSet => "Update a mutable configuration or preference key",
@@ -639,7 +643,7 @@ impl NestedChild {
             Self::RehearsePairs => "Merge every candidate onto one base, then every pair, in memory. Writes nothing",
             Self::RehearsePlan => "Run the full read-only rehearsal pipeline (pairs, bounded groups, conflict graph, and verified repair waves) in one in-memory overlay",
             Self::RehearsePackage => "Emit a digest-bound, advice-only repair package for one conflicted candidate (`pqvcs/repair-package/v1` JSON or plain text)",
-            Self::RehearsePr => "Inspect one pull request or merge request's metadata and diff via `gh`/`glab` (read-only)",
+            Self::RehearsePr => "Inspect one pull request or merge request's metadata and diff via `gh`, `glab`, `tea`, or `az` (read-only)",
             Self::WorkspaceAdd => "Add a new secondary workspace (and linked Git worktree when colocated)",
             Self::WorkspaceList => "List workspaces tracked in the repository View",
             Self::WorkspaceRoot => "Print the root directory path of the current or named workspace",

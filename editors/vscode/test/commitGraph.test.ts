@@ -8,7 +8,6 @@ import { buildCommitGraphHtml } from "../src/commitGraphHtml";
 import type * as CommitGraphProviderModule from "../src/commitGraphProvider";
 import {
   computeGraphLayout,
-  filterRevisionsForLayout,
   type GraphRow,
 } from "../src/graphLayout";
 import type { OrdClient } from "../src/ordClient";
@@ -133,86 +132,6 @@ test("buildCommitGraphHtml enforces strict CSP with no remote requests or inline
   }
 });
 
-test("filterRevisionsForLayout and computeGraphLayout produce continuous lanes with no dangling segments", () => {
-  // DAG:
-  //   rev4 (main, wc) -> rev3 (hidden) -> rev2 (main) -> rev1 (root)
-  //   revSide (feature, conflict) -> rev1
-  const allRevs: LogRevision[] = [
-    makeRev({
-      revision: "rev4",
-      change_id: "chg:4444",
-      parents: ["rev3"],
-      branches: ["main"],
-      working_copy: true,
-      description: "Top main commit",
-    }),
-    makeRev({
-      revision: "rev3",
-      change_id: "chg:3333",
-      parents: ["rev2"],
-      description: "Intermediate commit",
-    }),
-    makeRev({
-      revision: "revSide",
-      change_id: "chg:5555",
-      parents: ["rev1"],
-      branches: ["feature"],
-      has_conflict: true,
-      description: "Conflicted side branch",
-    }),
-    makeRev({
-      revision: "rev2",
-      change_id: "chg:2222",
-      parents: ["rev1"],
-      branches: ["main"],
-      description: "Earlier main commit",
-    }),
-    makeRev({
-      revision: "rev1",
-      change_id: "chg:1111",
-      parents: [],
-      description: "Initial root",
-    }),
-  ];
-
-  // Filter by ref "main": keeps rev4 and rev2 (skipping rev3 and rev1).
-  const mainFiltered = filterRevisionsForLayout(allRevs, { selectedRef: "main" });
-  assert.deepEqual(
-    mainFiltered.map((r) => r.revision),
-    ["rev4", "rev2"]
-  );
-  assert.deepEqual(mainFiltered[0].effective_parents, ["rev2"]);
-  assert.deepEqual(mainFiltered[1].effective_parents, []);
-
-  const mainLayout = computeGraphLayout(mainFiltered, {
-    pruneMissingParents: true,
-  });
-  assert.equal(mainLayout.maxLanes, 1);
-  assert.equal(mainLayout.rows[0].lane, 0);
-  assert.equal(mainLayout.rows[0].edges.length, 1);
-  assert.equal(mainLayout.rows[0].edges[0].fromLane, 0);
-  assert.equal(mainLayout.rows[0].edges[0].toLane, 0);
-  assert.equal(mainLayout.rows[0].edges[0].isEffective, true);
-  // rev2 receives lane 0 from rev4 and terminates cleanly with no dangling downward edges.
-  assert.equal(mainLayout.rows[1].lane, 0);
-  assert.deepEqual(mainLayout.rows[1].incomingLanes, [{ lane: 0, colorIndex: 0 }]);
-  assert.equal(mainLayout.rows[1].edges.length, 0);
-
-  // Filter by conflictsOnly: keeps only revSide with no dangling lanes.
-  const conflictFiltered = filterRevisionsForLayout(allRevs, {
-    conflictsOnly: true,
-  });
-  assert.deepEqual(
-    conflictFiltered.map((r) => r.revision),
-    ["revSide"]
-  );
-  const conflictLayout = computeGraphLayout(conflictFiltered, {
-    pruneMissingParents: true,
-  });
-  assert.equal(conflictLayout.maxLanes, 1);
-  assert.equal(conflictLayout.rows[0].edges.length, 0);
-});
-
 test("CommitGraphViewProvider respects Workspace Trust, renders graph data, handles filter, loadMore, inspectFiles, and all 10 actions", async () => {
   const posted: unknown[] = [];
   const executedCommands: Array<{ cmd: string; args: unknown[] }> = [];
@@ -255,7 +174,7 @@ test("CommitGraphViewProvider respects Workspace Trust, renders graph data, hand
             parents: ["rev2"],
             branches: ["main"],
             working_copy: true,
-            description: "Feature top",
+            description: "Main top",
           }),
           makeRev({
             revision: "rev2",
@@ -269,8 +188,7 @@ test("CommitGraphViewProvider respects Workspace Trust, renders graph data, hand
             revision: "rev1",
             change_id: "chg:1111",
             parents: [],
-            branches: ["main"],
-            description: "Root commit",
+            description: "Main root commit",
           }),
         ],
       };
@@ -341,11 +259,31 @@ test("CommitGraphViewProvider respects Workspace Trust, renders graph data, hand
       "expected relativeTime on graph rows"
     );
 
-    // Filter by ref "main" -> recomputes layout in memory without calling client.log again.
+    // Filter by ref "main" -> traverses ancestry in memory without calling client.log again.
     await provider.handleMessage({
       type: "filter",
       selectedRef: "main",
       searchText: "",
+      conflictsOnly: false,
+    });
+    assert.equal(logCalls.length, 1, "filtering must not re-run ord log");
+    const mainAncestryMsg = posted[posted.length - 1] as {
+      rows: Array<GraphRow & { relativeTime?: string }>;
+      maxLanes: number;
+      refs: string[];
+      totalCount: number;
+    };
+    assert.deepEqual(
+      mainAncestryMsg.rows.map((r) => r.revision.revision),
+      ["rev3", "rev2", "rev1"]
+    );
+    assert.equal(mainAncestryMsg.maxLanes, 1);
+
+    // Combine ref "main" with searchText "main" -> skips rev2 and bridges rev3 -> rev1 with an effective edge.
+    await provider.handleMessage({
+      type: "filter",
+      selectedRef: "main",
+      searchText: "main",
       conflictsOnly: false,
     });
     assert.equal(logCalls.length, 1, "filtering must not re-run ord log");
@@ -485,7 +423,11 @@ test("buildCommitGraphHtml provides WCAG 2.2 landmarks, h1, listbox, and live st
   // #graph-rows uses role="listbox" with aria-label="Revisions".
   assert.match(html, /id="graph-rows"[^>]*role="listbox"[^>]*aria-label="Revisions"/);
 
-  // Live status regions on #empty-state and #detail-files-status (before #detail-files).
+  // Live status regions on #filter-status, #empty-state, and #detail-files-status (before #detail-files).
+  assert.match(
+    html,
+    /id="filter-status"[^>]*class="sr-only"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"/
+  );
   assert.match(
     html,
     /id="empty-state"[^>]*role="status"[^>]*aria-live="polite"[^>]*aria-atomic="true"/
@@ -504,12 +446,48 @@ test("commitGraph.css enforces 24px minimum target sizes and theme-aware lane an
   const css = fs.readFileSync(path.join(mediaDir, "commitGraph.css"), "utf8");
 
   assert.match(css, /\.sr-only\s*\{/);
+  assert.match(css, /\.toolbar-input,\s*\.toolbar-select\s*\{[^}]*min-height:\s*24px;/s);
+  assert.match(css, /\.toolbar-toggle\s*\{[^}]*min-height:\s*24px;/s);
+  assert.match(css, /\.badge-clickable\s*\{[^}]*min-height:\s*24px;/s);
   assert.match(css, /\.toolbar-btn,\s*\.load-more-btn,\s*\.action-btn\s*\{[^}]*min-height:\s*24px;/s);
   assert.match(css, /\.icon-btn\s*\{[^}]*min-width:\s*24px;[^}]*min-height:\s*24px;/s);
   assert.match(
     css,
     /\.file-item\s*\{[^}]*width:\s*100%;[^}]*min-height:\s*24px;[^}]*background:\s*transparent;[^}]*color:\s*inherit;[^}]*text-align:\s*left;/s
   );
+  // Explicit :focus-visible outlines on toolbar and detail controls using --vscode-focusBorder.
+  for (const sel of [
+    ".toolbar-input:focus-visible",
+    ".toolbar-select:focus-visible",
+    ".toolbar-toggle input:focus-visible",
+    ".toolbar-btn:focus-visible",
+    ".load-more-btn:focus-visible",
+    ".action-btn:focus-visible",
+    ".icon-btn:focus-visible",
+  ]) {
+    assert.ok(css.includes(sel), `expected ${sel} rule in commitGraph.css`);
+  }
+  assert.match(css, /\.icon-btn:focus-visible\s*\{[^}]*outline:[^;]*var\(--vscode-focusBorder/s);
+  // Contrast fixes: no opacity: 0.9 or 16% color-mix on badges; theme-aware badge/error tokens.
+  assert.doesNotMatch(css, /opacity:\s*0\.9\b/);
+  assert.doesNotMatch(css, /color-mix\([^)]*16%/);
+  for (const prop of [
+    "--ord-badge-surface:",
+    "--ord-badge-branch-fg:",
+    "--ord-badge-remote-fg:",
+    "--ord-badge-tag-fg:",
+    "--ord-badge-conflict-fg:",
+    "--ord-error-bg:",
+    "--ord-error-fg:",
+  ]) {
+    assert.ok(css.includes(prop), `expected custom property ${prop} in commitGraph.css`);
+  }
+  // Narrow-viewport reflow rules at <= 480px.
+  const narrowBlock = css.match(/@media\s*\(max-width:\s*480px\)\s*\{([\s\S]*)\}\s*$/);
+  assert.ok(narrowBlock, "expected @media (max-width: 480px) reflow block");
+  assert.match(narrowBlock[1], /\.graph-row\s*\{[^}]*height:\s*auto;[^}]*min-height:\s*var\(--ord-row-height\);[^}]*flex-wrap:\s*wrap;/s);
+  assert.match(narrowBlock[1], /\.row-badges\s*\{[^}]*flex-wrap:\s*wrap;/s);
+  assert.match(narrowBlock[1], /\.row-subject\s*\{[^}]*white-space:\s*normal;[^}]*overflow-wrap:\s*anywhere;/s);
 
   // Dark and light lane custom properties.
   for (let i = 0; i < 8; i++) {
@@ -663,6 +641,7 @@ test("commitGraph.js maintains roving tabIndex, restores focus across renders an
   mk("btn-jump-wc", "button");
   mk("btn-refresh", "button");
   mk("repo-banner");
+  const elFilterStatus = mk("filter-status");
   const elEmptyState = mk("empty-state");
   const elGraphRows = mk("graph-rows");
   mk("footer-bar");
@@ -672,14 +651,16 @@ test("commitGraph.js maintains roving tabIndex, restores focus across renders an
   mk("detail-rev-id", "span", elDetailPanel);
   mk("detail-description", "div", elDetailPanel);
   mk("detail-meta", "div", elDetailPanel);
-  mk("detail-refs", "div", elDetailPanel);
+  const elDetailRefs = mk("detail-refs", "div", elDetailPanel);
   const elDetailFilesStatus = mk("detail-files-status", "div", elDetailPanel);
   const elDetailFiles = mk("detail-files", "div", elDetailPanel);
   const elCloseDetail = mk("btn-close-detail", "button", elDetailPanel);
 
+  const posted: Array<Record<string, unknown>> = [];
+  const docListeners = new Map<string, Array<(ev: unknown) => void>>();
   const winListeners = new Map<string, Array<(ev: unknown) => void>>();
   vm.runInNewContext(js, {
-    acquireVsCodeApi: () => ({ postMessage: () => {} }),
+    acquireVsCodeApi: () => ({ postMessage: (m: Record<string, unknown>) => posted.push(m) }),
     document: {
       get activeElement() {
         return docState.activeElement;
@@ -690,7 +671,8 @@ test("commitGraph.js maintains roving tabIndex, restores focus across renders an
       createElementNS: (_ns: string, tag: string) => new StubEl(tag, docState),
       createTextNode: (text: string) => Object.assign(new StubEl("#text", docState), { textContent: text }),
       querySelectorAll: () => [],
-      addEventListener: () => {},
+      addEventListener: (t: string, cb: (ev: unknown) => void) =>
+        docListeners.set(t, [...(docListeners.get(t) || []), cb]),
     },
     window: {
       addEventListener: (t: string, cb: (ev: unknown) => void) =>
@@ -700,9 +682,12 @@ test("commitGraph.js maintains roving tabIndex, restores focus across renders an
   const sendMsg = (data: unknown) => {
     for (const cb of winListeners.get("message") || []) cb({ data });
   };
+  const sendDocKey = (ev: Record<string, unknown>) => {
+    for (const cb of docListeners.get("keydown") || []) cb({ preventDefault() {}, target: body, ...ev });
+  };
 
   const sampleRows = computeGraphLayout([
-    makeRev({ revision: "rev3", change_id: "chg:3333", parents: ["rev2"], description: "Top" }),
+    makeRev({ revision: "rev3", change_id: "chg:3333", parents: ["rev2"], branches: ["main"], remotes: ["origin/main"], tags: ["v1.0"], description: "Top" }),
     makeRev({ revision: "rev2", change_id: "chg:2222", parents: ["rev1"], description: "Mid" }),
     makeRev({ revision: "rev1", change_id: "chg:1111", parents: [], description: "Root" }),
   ]).rows;
@@ -755,7 +740,49 @@ test("commitGraph.js maintains roving tabIndex, restores focus across renders an
   sendMsg({ type: "graphData", status: "error", message: "CLI failed", rows: [] });
   assert.equal(elEmptyState.getAttribute("role"), "alert");
   assert.equal(elEmptyState.getAttribute("aria-live"), "assertive");
+  assert.equal(elFilterStatus.textContent, "");
   sendMsg({ type: "graphData", status: "loading", message: "Loading...", rows: [] });
   assert.equal(elEmptyState.getAttribute("role"), "status");
   assert.equal(elEmptyState.getAttribute("aria-live"), "polite");
+
+  // Static row ref badges (no <button> inside role="option"), clickable detail ref badges, #filter-status counts, and Ctrl/Cmd+K shortcut.
+  sendMsg({
+    type: "graphData",
+    status: "ready",
+    repoName: "repo",
+    filter: { searchText: "", selectedRef: "main", conflictsOnly: false },
+    rows: [sampleRows[0], sampleRows[1]],
+    totalCount: 3,
+    maxLanes: 1,
+  });
+  assert.equal(elFilterStatus.textContent, "Showing 2 matching revisions.");
+  rowEls = elGraphRows.querySelectorAll(".graph-row");
+  const rowBadges = rowEls[0].querySelectorAll(".badge");
+  assert.equal(rowBadges.length, 3);
+  assert.ok(rowBadges.every((b) => b.tagName === "SPAN"), "row ref badges must be non-interactive spans");
+  assert.ok(rowBadges[0].classList.contains("badge-active"), "active selectedRef row badge should carry badge-active");
+  rowEls[0].dispatchEvent("click");
+  const detailRefBtns = elDetailRefs.querySelectorAll(".badge-clickable");
+  assert.equal(detailRefBtns.length, 3);
+  assert.ok(detailRefBtns.every((b) => b.tagName === "BUTTON" && b.type === "button"));
+  assert.equal(detailRefBtns[0].getAttribute("aria-pressed"), "true");
+  detailRefBtns[0].dispatchEvent("click");
+  assert.equal(posted[posted.length - 1].type, "filter");
+  assert.equal(posted[posted.length - 1].selectedRef, "");
+
+  // Bare '/' must not hijack focus; Ctrl+K and Cmd+K must focus #filter-search.
+  rowEls[0].focus();
+  sendDocKey({ key: "/" });
+  assert.equal(docState.activeElement, rowEls[0], "bare '/' must not move focus to search");
+  sendDocKey({ key: "k", ctrlKey: true });
+  assert.equal(docState.activeElement, elSearch, "Ctrl+K must focus search");
+  rowEls[0].focus();
+  sendDocKey({ key: "K", metaKey: true });
+  assert.equal(docState.activeElement, elSearch, "Cmd+K must focus search");
+
+  // Single match uses singular phrasing; unfiltered render clears #filter-status.
+  sendMsg({ type: "graphData", status: "ready", repoName: "repo", filter: { searchText: "Top", selectedRef: "", conflictsOnly: false }, rows: [sampleRows[0]], totalCount: 3, maxLanes: 1 });
+  assert.equal(elFilterStatus.textContent, "Showing 1 matching revision.");
+  sendMsg({ type: "graphData", status: "ready", repoName: "repo", filter: { searchText: "", selectedRef: "", conflictsOnly: false }, rows: sampleRows, totalCount: 3, maxLanes: 1 });
+  assert.equal(elFilterStatus.textContent, "");
 });

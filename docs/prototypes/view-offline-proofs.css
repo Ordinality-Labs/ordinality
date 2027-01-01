@@ -426,6 +426,7 @@
 .link-btn {
   display: inline-flex;
   align-items: center;
+  min-height: var(--target-size-min, 24px);
   padding: 0 var(--space-0-5);
   background: transparent;
   border: none;
@@ -674,5 +675,29 @@
   font-size: var(--text-xs);
   line-height: 16px;
   color: var(--ink-muted);
+}
+
+/* Technique C32/C33: Co-located responsive reflow for lazy chunk loading */
+@media (max-width: 960px) {
+  .proofs-grid,
+  .log-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .proofs-grid > *,
+  .log-grid > * {
+    min-width: 0;
+    max-width: 100%;
+  }
+}
+
+@media (max-width: 640px) {
+  .log-delegation-tree li.tree-indent-1 {
+    padding-left: var(--space-2);
+  }
+
+  .log-delegation-tree li.tree-indent-2 {
+    padding-left: var(--space-4);
+  }
 }
 

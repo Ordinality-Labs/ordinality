@@ -56,7 +56,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord doctor` | Check local environment, repository health, stranded local work, interrupted operations, and stale locks (read-only by default; supports `--strict`, `--fix`, `-n`/`--dry-run`, and `--yes`). |
 | `ord config` | Inspect or update repository configuration and preferences (`list`, `get`, `set`, `unset`, `path`). |
 | `ord version` | Identify this Ordinality binary (supports `--json`). |
-| `ord completions` | Generate static or dynamic shell completion scripts (`bash`, `zsh`, `fish`, `powershell`) and Unix man pages (`--man-dir`) for `ord` or `ordinality`. |
+| `ord completions` | Generate static or dynamic shell completion scripts (`bash`, `zsh`, `fish`, `powershell`) for `ord` or `ordinality`. |
 | `ord bugreport` | Generate a sanitized diagnostic bundle for bug reports (read-only). |
 
 ### History editing and conflict resolution
@@ -67,7 +67,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord squash` | Fold changes from one revision into another. |
 | `ord absorb` | Conservatively fold unambiguous hunks into their originating ancestor revisions. |
 | `ord fix` | Format matching files across mutable revisions in one signed operation. |
-| `ord split` | Partition a revision into two sequential revisions by path. |
+| `ord split` | Partition a revision into two sequential revisions by path or hunk. |
 | `ord abandon` | Remove revisions from the active history and reparent their children. |
 | `ord rebase` | Rebase revisions onto a new destination (`-d`), splice revisions linearly (`-A`/`--insert-after`, `-B`/`--insert-before`), or run interactive / command-checked plans (`-i`/`--interactive <BASE>`, `--exec`, `--continue`, `--abort`), with `-n`/`--dry-run` preview, cached conflict resolution replay (unless `--no-reuse-resolutions`), and conflict preservation. |
 | `ord merge` | Merge two or more revisions into a multi-parent change. |
@@ -100,7 +100,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord range-diff` | Compare two revision ranges or a revision against its predecessor using `Change_ID`s. |
 | `ord log` | List revisions or signed operations. |
 | `ord evolog` | Trace how a change evolved across rewrites (`save`, `restore`, `rebase`). |
-| `ord op` | Inspect signed operations, compare repository views between operations, and restore prior views (`log`, `show`, `diff`, `restore`). |
+| `ord op` | Inspect signed operations, compare repository views between operations, restore prior views, and compact old operation-log prefixes into checkpoints (`log`, `show`, `diff`, `restore`, `abandon`). |
 | `ord file` | Inspect files at any revision, diagnose ignore rules, or explicitly track and untrack paths in `@` (`annotate`, `show`, `list`, `search`, `untrack`, `track`, `check-ignore`). |
 | `ord blame` | Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`). |
 | `ord bisect` | Binary-search revision history with local-only state and offline signer/run attribution (`start`, `good`, `bad`, `skip`, `run`, `status`, `reset`). |
