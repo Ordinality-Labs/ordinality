@@ -288,6 +288,70 @@ export function buildAgentCheckpointListArgs(runId?: string): string[] {
   return args;
 }
 
+export interface InitOptions {
+  git?: boolean;
+  noGit?: boolean;
+  strict?: boolean;
+  sha512?: boolean;
+  directory?: string;
+}
+
+export interface CloneOptions {
+  directory?: string;
+  branch?: string;
+  depth?: number;
+  filter?: string;
+  sparse?: boolean;
+  singleBranch?: boolean;
+  recursive?: boolean;
+}
+
+export function buildInitArgs(options?: InitOptions): string[] {
+  const args = ["init"];
+  if (options?.noGit) {
+    args.push("--no-git");
+  } else if (options?.git) {
+    args.push("--git");
+  }
+  if (options?.strict) {
+    args.push("--strict");
+  }
+  if (options?.sha512) {
+    args.push("--sha512");
+  }
+  if (options?.directory) {
+    args.push("--", options.directory);
+  }
+  return args;
+}
+
+export function buildCloneArgs(url: string, options?: CloneOptions): string[] {
+  const args = ["clone"];
+  if (options?.branch) {
+    args.push("--branch", options.branch);
+  }
+  if (options?.depth !== undefined) {
+    args.push("--depth", String(options.depth));
+  }
+  if (options?.filter) {
+    args.push("--filter", options.filter);
+  }
+  if (options?.sparse) {
+    args.push("--sparse");
+  }
+  if (options?.singleBranch) {
+    args.push("--single-branch");
+  }
+  if (options?.recursive) {
+    args.push("--recursive");
+  }
+  args.push("--", url);
+  if (options?.directory) {
+    args.push(options.directory);
+  }
+  return args;
+}
+
 export function resolveExecInvocation(
   executablePath: string,
   args: string[],
