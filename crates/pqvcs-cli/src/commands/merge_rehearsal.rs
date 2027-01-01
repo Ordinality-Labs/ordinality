@@ -57,24 +57,33 @@ pub(crate) fn merge_from_rehearsal(args: &MergeArgs, ctx: &RunContext) -> Result
 /// prompting for `ord merge --from-rehearsal` deterministically without
 /// allocating a platform PTY.
 #[cfg(any(test, debug_assertions))]
+#[allow(clippy::type_complexity)]
 pub fn merge_from_rehearsal_with_terminal_for_test(
     args: &MergeArgs,
     ctx: &RunContext,
     key_store: &KeyStore,
     is_terminal: bool,
+    on_editor: Option<&mut dyn FnMut(&str) -> Result<String, CliError>>,
 ) -> Result<(), CliError> {
     let (path, wave_num) = resolve_rehearsal_params(args, ctx)?;
     let strict_all_candidates = args.strict_all_candidates;
 
-    merge_rehearsal_wave_with_terminal_for_test(args, ctx, key_store, is_terminal, |repo, idx| {
-        let verified: VerifiedRehearsalWave =
-            load_and_verify_rehearsal_wave(repo, idx, &path, wave_num, strict_all_candidates)?;
-        Ok(RehearsalWaveMerge {
-            wave: verified.wave,
-            base_rev: verified.base_rev,
-            base_tree: verified.base_tree,
-            member_revs: verified.member_revs,
-            expected_tree: verified.expected_tree,
-        })
-    })
+    merge_rehearsal_wave_with_terminal_for_test(
+        args,
+        ctx,
+        key_store,
+        is_terminal,
+        |repo, idx| {
+            let verified: VerifiedRehearsalWave =
+                load_and_verify_rehearsal_wave(repo, idx, &path, wave_num, strict_all_candidates)?;
+            Ok(RehearsalWaveMerge {
+                wave: verified.wave,
+                base_rev: verified.base_rev,
+                base_tree: verified.base_tree,
+                member_revs: verified.member_revs,
+                expected_tree: verified.expected_tree,
+            })
+        },
+        on_editor,
+    )
 }
