@@ -12,9 +12,12 @@
   var MIB_BYTES = 1024 * 1024;
 
   var UNSUPPORTED_JSON_COMMANDS = {
-    'file show': true, completions: true, agent: true, 'git lfs': true, 'git submodule': true,
-    'proof protect': true, 'split -p': true, 'split --patch': true, 'hosted enroll': true,
-    'hosted unenroll': true, 'hosted trust-publisher': true, 'hosted disable-sync': true, 'hosted enable-sync': true
+    'split -p': true,
+    'split --patch': true,
+    completions: true,
+    agent: true,
+    'git lfs': true,
+    'git submodule': true
   };
 
   var HOSTED_INNER_SCHEMAS = {
@@ -38,8 +41,6 @@
     var cmd = normalizeCommand(command);
     if (!cmd) return false;
     if (UNSUPPORTED_JSON_COMMANDS[cmd]) return false;
-    if (cmd.indexOf('key ') === 0 && cmd !== 'key list') return false;
-    if (cmd === 'key') return false;
     return true;
   }
 
@@ -84,82 +85,55 @@
     var s = String(value);
     return s.length <= len ? s : s.slice(0, len);
   }
+  function arrVal(v) { return Array.isArray(v) ? v : []; }
+  function strArr(v) { return Array.isArray(v) ? v.map(String) : []; }
+  function optVal(v) { return v !== undefined ? v : null; }
+  function buildCheckout(c) {
+    var o = c || {};
+    return { written: Number(o.written) || 0, removed: Number(o.removed) || 0, rescued: Number(o.rescued) || 0, unmaterialized: Number(o.unmaterialized) || 0, pending: Number(o.pending) || 0 };
+  }
 
   /* ── Typed Builders matching Rust CLI serializers ───────────────────────── */
 
   function buildStatusData(input) {
     var src = input || {};
     var wc = String(src.working_copy || 'ord-change-4091');
-    var parent = src.parent !== undefined ? src.parent : null;
-    var changes = Array.isArray(src.changes)
-      ? src.changes.map(function (c) {
-          var item = { path: String(c.path || ''), kind: String(c.kind || 'modified') };
-          if (item.kind === 'modified') {
-            item.line_endings = c.line_endings || 'none';
-          }
-          return item;
-        })
-      : [];
-    var conflicts = Array.isArray(src.conflicts)
-      ? src.conflicts.map(function (c) {
-          return {
-            path: String(c.path || ''),
-            kind: String(c.kind || 'content'),
-            origin: c.origin !== undefined ? c.origin : null,
-            current: String(c.current || 'file'),
-            base: String(c.base || 'file'),
-            other: String(c.other || 'file')
-          };
-        })
-      : [];
+    var parent = optVal(src.parent);
+    var changes = arrVal(src.changes).map(function (c) {
+      var item = { path: String(c.path || ''), kind: String(c.kind || 'modified') };
+      if (item.kind === 'modified') item.line_endings = c.line_endings || 'none';
+      return item;
+    });
+    var conflicts = arrVal(src.conflicts).map(function (c) {
+      return { path: String(c.path || ''), kind: String(c.kind || 'content'), origin: optVal(c.origin), current: String(c.current || 'file'), base: String(c.base || 'file'), other: String(c.other || 'file') };
+    });
     var git = src.git === null
       ? null
       : src.git || {
           status: 'active',
-          head: {
-            state: 'attached',
-            branch: String(src.branch || 'main'),
-            oid: src.head_oid || '8f2a9c41e0b74d3a1c92f8015a3b6e2d9041c7f2',
-            oid_prefix: shortPrefix(src.head_oid || '8f2a9c41e0b74d3a1c92f8015a3b6e2d9041c7f2', 12)
-          },
-          parked_branches: Array.isArray(src.parked_branches) ? src.parked_branches : [],
-          pending_index: Boolean(src.pending_index),
-          operation: src.operation !== undefined ? src.operation : null,
-          sparse_paths: Array.isArray(src.sparse_paths) ? src.sparse_paths : []
+          head: { state: 'attached', branch: String(src.branch || 'main'), oid: src.head_oid || '8f2a9c41e0b74d3a1c92f8015a3b6e2d9041c7f2', oid_prefix: shortPrefix(src.head_oid || '8f2a9c41e0b74d3a1c92f8015a3b6e2d9041c7f2', 12) },
+          parked_branches: arrVal(src.parked_branches), pending_index: Boolean(src.pending_index),
+          operation: optVal(src.operation), sparse_paths: arrVal(src.sparse_paths)
         };
     return {
-      working_copy: wc,
-      working_copy_prefix: src.working_copy_prefix || shortPrefix(wc, 12),
-      parent: parent,
-      parent_prefix: src.parent_prefix !== undefined ? src.parent_prefix : shortPrefix(parent, 12),
-      changes: changes,
-      conflicts: conflicts,
-      unmaterialized_paths: Array.isArray(src.unmaterialized_paths) ? src.unmaterialized_paths : [],
-      pending_paths: Array.isArray(src.pending_paths) ? src.pending_paths : [],
-      too_large: Array.isArray(src.too_large) ? src.too_large : [],
-      rescues: Array.isArray(src.rescues) ? src.rescues : [],
-      portability_warnings: Array.isArray(src.portability_warnings) ? src.portability_warnings : [],
-      git: git,
-      bisect: src.bisect !== undefined ? src.bisect : null,
-      rebase: src.rebase !== undefined ? src.rebase : null,
-      warnings: Array.isArray(src.warnings) ? src.warnings : []
+      working_copy: wc, working_copy_prefix: src.working_copy_prefix || shortPrefix(wc, 12),
+      parent: parent, parent_prefix: src.parent_prefix !== undefined ? src.parent_prefix : shortPrefix(parent, 12),
+      changes: changes, conflicts: conflicts, unmaterialized_paths: arrVal(src.unmaterialized_paths),
+      pending_paths: arrVal(src.pending_paths), too_large: arrVal(src.too_large), rescues: arrVal(src.rescues),
+      portability_warnings: arrVal(src.portability_warnings), git: git, bisect: optVal(src.bisect),
+      rebase: optVal(src.rebase), warnings: arrVal(src.warnings)
     };
   }
 
   function buildStatus(input, options) { return cliEnvelope('status', buildStatusData(input), options); }
 
   function buildProofShowData(input) {
-    var src = input || {};
-    var idsSrc = src.ids || {};
-    var pubSrc = src.publication || {};
-    var paths = Array.isArray(src.warrant_paths)
-      ? src.warrant_paths
-      : src.warrant_scope && Array.isArray(src.warrant_scope.paths)
-        ? src.warrant_scope.paths
-        : [];
+    var src = input || {}, idsSrc = src.ids || {}, pubSrc = src.publication || {};
+    var paths = Array.isArray(src.warrant_paths) ? src.warrant_paths : (src.warrant_scope && arrVal(src.warrant_scope.paths)) || [];
+    var evStatuses = {};
+    EVIDENCE_CATEGORIES.forEach(function (c) { evStatuses[c] = 'present_unverified'; });
     return {
-      diagnostic_only: true,
-      schema: 'pqvcs/change-proof/v1',
+      diagnostic_only: true, schema: 'pqvcs/change-proof/v1',
       ids: {
         bundle_id: idsSrc.bundle_id || src.bundle_id || null,
         proof_digest: idsSrc.proof_digest || src.proof_digest || 'sha384:4c8b19f2e10a77d4910e22b38c1a5f90',
@@ -168,25 +142,14 @@
         proposal_digest: idsSrc.proposal_digest || src.proposal_digest || null,
         warrant_id: idsSrc.warrant_id !== undefined ? idsSrc.warrant_id : (src.warrant_id || null)
       },
-      evidence_statuses: {
-        repository: 'present_unverified', proposal: 'present_unverified', policy: 'present_unverified',
-        warrant: 'present_unverified', authorization: 'present_unverified', integration: 'present_unverified',
-        durability: 'present_unverified', publication: 'present_unverified'
-      },
+      evidence_statuses: evStatuses,
       producer_status_claim: src.producer_status_claim || 'accepted',
-      warrant_scope: {
-        present: src.warrant_present !== undefined ? Boolean(src.warrant_present) : true,
-        paths: paths
-      },
+      warrant_scope: { present: src.warrant_present !== undefined ? Boolean(src.warrant_present) : true, paths: paths },
       publication: {
-        kind: pubSrc.kind || 'git_colocated',
-        target_ref: pubSrc.target_ref || 'refs/heads/main',
-        before_git_head: pubSrc.before_git_head || null,
-        after_git_commit: pubSrc.after_git_commit || null,
-        git_tree: pubSrc.git_tree || null,
-        ordinal_head: pubSrc.ordinal_head || null,
-        mapping_record: pubSrc.mapping_record || null,
-        receipt: pubSrc.receipt || null,
+        kind: pubSrc.kind || 'git_colocated', target_ref: pubSrc.target_ref || 'refs/heads/main',
+        before_git_head: pubSrc.before_git_head || null, after_git_commit: pubSrc.after_git_commit || null,
+        git_tree: pubSrc.git_tree || null, ordinal_head: pubSrc.ordinal_head || null,
+        mapping_record: pubSrc.mapping_record || null, receipt: pubSrc.receipt || null,
         reread: pubSrc.reread !== undefined ? Boolean(pubSrc.reread) : true,
         producer_status: pubSrc.producer_status || 'published'
       },
@@ -243,32 +206,22 @@
   }
 
   function buildProofVerifyData(input) {
-    var src = input || {};
-    var accepted = src.accepted !== undefined ? Boolean(src.accepted) : true;
-    var budget = buildProofResourceBudget(src.resource_budget);
-    var inputMeta = buildProofInput(src);
-    var evalTime = src.evaluation_time !== undefined ? src.evaluation_time : null;
-    var missingDeps = Array.isArray(src.missing_dependencies) ? src.missing_dependencies : [];
+    var src = input || {}, accepted = src.accepted !== undefined ? Boolean(src.accepted) : true;
+    var budget = buildProofResourceBudget(src.resource_budget), inputMeta = buildProofInput(src);
+    var evalTime = optVal(src.evaluation_time), missingDeps = arrVal(src.missing_dependencies);
     if (!accepted) {
       var code = typeof src.code === 'string' && /^ERR_(?:PCC|ACW)_[A-Z0-9_]+$/.test(src.code) ? src.code : 'ERR_PCC_ACTION_SIGNATURE_INVALID';
       var field = typeof src.field === 'string' && src.field.length > 0 ? src.field : 'authorization.signature';
-      var refusal = {
-        contract: PROOF_VERIFY_CONTRACT, accepted: false, status: 'refused',
-        code: code, field: field, path: src.path !== undefined ? src.path : null
-      };
+      var refusal = { contract: PROOF_VERIFY_CONTRACT, accepted: false, status: 'refused', code: code, field: field, path: optVal(src.path) };
       if (code === 'ERR_ACW_SCOPE') {
         refusal.rule = 'canonical-path-coverage';
-        refusal.expected_scope = Array.isArray(src.expected_scope) ? src.expected_scope.slice().sort() : [];
+        refusal.expected_scope = arrVal(src.expected_scope).slice().sort();
       }
       refusal.next_action = typeof src.next_action === 'string' && src.next_action.length > 0 ? src.next_action : 'resign-action';
       if (typeof src.next_action_detail === 'string' && src.next_action_detail.length > 0) refusal.next_action_detail = src.next_action_detail;
       refusal.evidence = buildProofEvidence(src.evidence, refusalEvidenceStatuses(field));
-      refusal.missing_dependencies = missingDeps;
-      refusal.resource_budget = budget;
-      refusal.evaluation_time = evalTime;
-      refusal.input = inputMeta;
-      refusal.offset = typeof src.offset === 'number' ? src.offset : null;
-      refusal.cause = src.cause !== undefined ? src.cause : null;
+      refusal.missing_dependencies = missingDeps; refusal.resource_budget = budget; refusal.evaluation_time = evalTime;
+      refusal.input = inputMeta; refusal.offset = typeof src.offset === 'number' ? src.offset : null; refusal.cause = optVal(src.cause);
       return refusal;
     }
     return {
@@ -382,24 +335,16 @@
   }
 
   function buildDoctorData(input) {
-    var src = input || {};
-    var inRepo = src.in_repository !== undefined ? Boolean(src.in_repository) : true;
-    var orphans = Array.isArray(src.orphans) ? src.orphans : [];
+    var src = input || {}, inRepo = src.in_repository !== undefined ? Boolean(src.in_repository) : true;
+    var orphans = arrVal(src.orphans);
     var blockingGc = src.blocking_gc !== undefined ? Boolean(src.blocking_gc) : orphans.some(function (item) { return Boolean(item && item.blocks_gc); });
     var out = { schema: 'ordinality.doctor.v1', healthy: Boolean(src.healthy), in_repository: inRepo, blocking_gc: blockingGc };
     if (inRepo && src.root !== undefined && src.root !== null) out.root = String(src.root);
     if (inRepo && src.colocated !== undefined) out.colocated = Boolean(src.colocated);
     if (inRepo && src.counts && typeof src.counts === 'object') out.counts = buildDoctorCounts(src.counts);
-    out.orphans = orphans;
-    out.checks = Array.isArray(src.checks) ? src.checks : [];
-    out.git_version = src.git_version !== undefined ? src.git_version : null;
+    out.orphans = orphans; out.checks = arrVal(src.checks); out.git_version = optVal(src.git_version);
     if (src.repair && typeof src.repair === 'object') {
-      out.repair = {
-        dry_run: Boolean(src.repair.dry_run), cancelled: Boolean(src.repair.cancelled),
-        planned: Array.isArray(src.repair.planned) ? src.repair.planned : [],
-        repaired: Array.isArray(src.repair.repaired) ? src.repair.repaired : [],
-        skipped: Array.isArray(src.repair.skipped) ? src.repair.skipped : []
-      };
+      out.repair = { dry_run: Boolean(src.repair.dry_run), cancelled: Boolean(src.repair.cancelled), planned: arrVal(src.repair.planned), repaired: arrVal(src.repair.repaired), skipped: arrVal(src.repair.skipped) };
     }
     return out;
   }
@@ -468,10 +413,8 @@
   function buildBisectStatusData(input) {
     var src = input || {};
     return {
-      active: Boolean(src.active), good: Array.isArray(src.good) ? src.good : [],
-      bad: Array.isArray(src.bad) ? src.bad : [], skipped: Array.isArray(src.skipped) ? src.skipped : [],
-      midpoint: src.midpoint !== undefined ? src.midpoint : null,
-      steps_left: Number(src.steps_left) || 0, culprit: src.culprit !== undefined ? src.culprit : null
+      active: Boolean(src.active), good: arrVal(src.good), bad: arrVal(src.bad), skipped: arrVal(src.skipped),
+      midpoint: optVal(src.midpoint), steps_left: Number(src.steps_left) || 0, culprit: optVal(src.culprit)
     };
   }
   function buildBisectStatus(input, options) { return cliEnvelope('bisect status', buildBisectStatusData(input), options); }
@@ -479,15 +422,11 @@
   function buildAbsorbData(input) {
     var src = input || {};
     return {
-      schema: 'pqvcs/absorb/v1', dry_run: Boolean(src.dry_run), noop: Boolean(src.noop),
-      op_id: src.op_id !== undefined ? src.op_id : null,
+      schema: 'pqvcs/absorb/v1', dry_run: Boolean(src.dry_run), noop: Boolean(src.noop), op_id: optVal(src.op_id),
       source_revision: src.source_revision || '', source_change_id: src.source_change_id || '',
       absorbed_hunk_count: Number(src.absorbed_hunk_count) || 0, skipped_hunk_count: Number(src.skipped_hunk_count) || 0,
-      rewritten_count: Number(src.rewritten_count) || 0,
-      absorbed_hunks: Array.isArray(src.absorbed_hunks) ? src.absorbed_hunks : [],
-      rewritten_revisions: Array.isArray(src.rewritten_revisions) ? src.rewritten_revisions : [],
-      skipped_hunks: Array.isArray(src.skipped_hunks) ? src.skipped_hunks : [],
-      conflicts: Array.isArray(src.conflicts) ? src.conflicts : []
+      rewritten_count: Number(src.rewritten_count) || 0, absorbed_hunks: arrVal(src.absorbed_hunks),
+      rewritten_revisions: arrVal(src.rewritten_revisions), skipped_hunks: arrVal(src.skipped_hunks), conflicts: arrVal(src.conflicts)
     };
   }
   function buildAbsorb(input, options) { return cliEnvelope('absorb', buildAbsorbData(input), options); }
@@ -498,9 +437,7 @@
       schema: 'pqvcs/rebase/v1', dry_run: Boolean(src.dry_run),
       source_revision: src.source_revision || '', source_change_id: src.source_change_id || '',
       destination_revision: src.destination_revision || '', destination_change_id: src.destination_change_id || '',
-      previous_parents: Array.isArray(src.previous_parents) ? src.previous_parents : [],
-      planned_parents: Array.isArray(src.planned_parents) ? src.planned_parents : [],
-      conflicts: Array.isArray(src.conflicts) ? src.conflicts : []
+      previous_parents: arrVal(src.previous_parents), planned_parents: arrVal(src.planned_parents), conflicts: arrVal(src.conflicts)
     };
   }
   function buildRebase(input, options) { return cliEnvelope('rebase', buildRebaseData(input), options); }
@@ -521,7 +458,7 @@
   }
 
   function buildWcDiffFields(src) {
-    var changes = (Array.isArray(src.working_copy_changes) ? src.working_copy_changes : []).map(function (c) {
+    var changes = arrVal(src.working_copy_changes).map(function (c) {
       return { action: String((c && c.action) || 'revert'), path: String((c && c.path) || '') };
     });
     var sum = src.working_copy_summary || {}, counts = { revert: 0, remove: 0, restore: 0 };
@@ -539,32 +476,32 @@
 
   function buildAgentCompareData(input) {
     var src = input || {}, ba = src.base_alignment || {}, ov = src.overlap || {};
-    var runs = (Array.isArray(src.runs) ? src.runs : []).map(function (r) {
+    var runs = arrVal(src.runs).map(function (r) {
       var item = r || {}, runId = String(item.run_id || ''), pfx = shortPrefix(runId, 8) || 'run';
-      var cps = (Array.isArray(item.checkpoints) ? item.checkpoints : []).map(function (cp, i) {
+      var cps = arrVal(item.checkpoints).map(function (cp, i) {
         var c = cp || {};
         return {
           name: String(c.name || c.id || ('cp_' + (i + 1))),
-          message: c.message !== undefined ? c.message : (c.label !== undefined ? c.label : null),
+          message: c.message !== undefined ? c.message : optVal(c.label),
           created_at: String(c.created_at || item.started_at || '2026-12-23T14:15:00Z'),
           op_id: String(c.op_id || ('op_' + pfx + '_cp_' + (i + 1))), view_id: String(c.view_id || ('view_' + pfx + '_cp_' + (i + 1)))
         };
       });
-      var files = Array.isArray(item.files) ? item.files : [];
+      var files = arrVal(item.files);
       var paths = Array.isArray(item.changed_paths) ? item.changed_paths.map(String) : files.map(function (f) { return String((f && f.path) || ''); });
       var added = typeof item.added_lines === 'number' ? item.added_lines : files.reduce(function (a, f) { return a + (Number(f && f.added) || 0); }, 0);
       var removed = typeof item.removed_lines === 'number' ? item.removed_lines : files.reduce(function (a, f) { return a + (Number(f && f.removed) || 0); }, 0);
       return {
-        run_id: runId, workload: item.workload !== undefined ? item.workload : null, status: String(item.status || 'ended'),
-        started_at: String(item.started_at || '2026-12-23T14:00:00Z'), ended_at: item.ended_at !== undefined ? item.ended_at : null,
+        run_id: runId, workload: optVal(item.workload), status: String(item.status || 'ended'),
+        started_at: String(item.started_at || '2026-12-23T14:00:00Z'), ended_at: optVal(item.ended_at),
         start_op: String(item.start_op || ('op_' + pfx + '_start')), end_op: item.end_op !== undefined ? item.end_op : ('op_' + pfx + '_end'),
         operations: typeof item.operations === 'number' ? item.operations : (Number(item.ops) || 0),
-        undone: Boolean(item.undone), duration_secs: item.duration_secs !== undefined ? item.duration_secs : null,
-        description: item.description !== undefined ? item.description : (item.message !== undefined ? item.message : null),
-        command: Array.isArray(item.command) ? item.command.map(String) : null, exit_code: item.exit_code !== undefined ? item.exit_code : null,
-        timed_out: Boolean(item.timed_out), timeout_ms: item.timeout_ms !== undefined ? item.timeout_ms : null,
+        undone: Boolean(item.undone), duration_secs: optVal(item.duration_secs),
+        description: item.description !== undefined ? item.description : optVal(item.message),
+        command: Array.isArray(item.command) ? item.command.map(String) : null, exit_code: optVal(item.exit_code),
+        timed_out: Boolean(item.timed_out), timeout_ms: optVal(item.timeout_ms),
         discarded: Boolean(item.discarded), workspace: String(item.workspace || ('agent-' + pfx)),
-        scope: Array.isArray(item.scope) ? item.scope.map(String) : [], deny_paths: Array.isArray(item.deny_paths) ? item.deny_paths.map(String) : [],
+        scope: strArr(item.scope), deny_paths: strArr(item.deny_paths),
         base_view_id: String(item.base_view_id || 'view_base_main_0001'), base_tree: String(item.base_tree || 'sha384:4a91e0c8f2a1d3b0917e44c2'),
         output_view_id: String(item.output_view_id || ('view_' + pfx + '_out')), output_tree: String(item.output_tree || ('sha384:' + pfx + '0000000000000000')),
         checkpoint_count: typeof item.checkpoint_count === 'number' ? item.checkpoint_count : cps.length, checkpoints: cps,
@@ -583,18 +520,18 @@
         bases: bases
       },
       overlap: {
-        shared_paths: (Array.isArray(ov.shared_paths) ? ov.shared_paths : []).map(function (s) { return { path: String(s.path || ''), runs: Array.isArray(s.runs) ? s.runs.map(String) : [], outputs_match: Boolean(s.outputs_match) }; }),
-        unique_paths: (Array.isArray(ov.unique_paths) ? ov.unique_paths : []).map(function (u) { return { run_id: String(u.run_id || ''), paths: Array.isArray(u.paths) ? u.paths.map(String) : [] }; })
+        shared_paths: arrVal(ov.shared_paths).map(function (s) { return { path: String(s.path || ''), runs: strArr(s.runs), outputs_match: Boolean(s.outputs_match) }; }),
+        unique_paths: arrVal(ov.unique_paths).map(function (u) { return { run_id: String(u.run_id || ''), paths: strArr(u.paths) }; })
       }
     };
     if (Array.isArray(src.comparisons)) {
       out.comparisons = src.comparisons.map(function (p) {
         var pair = p || {}, sum = pair.summary || {};
-        var files = (Array.isArray(pair.files) ? pair.files : []).map(function (f) {
+        var files = arrVal(pair.files).map(function (f) {
           var e = { path: String((f && f.path) || ''), change: String((f && f.change) || 'modified'), before_kind: f && f.before_kind !== undefined ? f.before_kind : 'file', after_kind: f && f.after_kind !== undefined ? f.after_kind : 'file', binary: Boolean(f && f.binary), insertions: f && f.insertions !== undefined ? f.insertions : 0, deletions: f && f.deletions !== undefined ? f.deletions : 0 };
           if (f && f.old_path != null) e.old_path = String(f.old_path);
           if (f && typeof f.similarity === 'number') e.similarity = f.similarity;
-          if (f && 'patch' in f) e.patch = f.patch !== undefined ? f.patch : null;
+          if (f && 'patch' in f) e.patch = optVal(f.patch);
           return e;
         });
         return {
@@ -615,26 +552,24 @@
   function buildAgentPromoteData(input) {
     var src = input || {}, dryRun = Boolean(src.dry_run), runId = String(src.run_id || ''), pfx = shortPrefix(runId, 8) || 'run';
     var wsName = String(src.workspace || ('agent-' + pfx)), targetOp = String(src.target_op_id || ('op_' + pfx + '_end')), viewId = String(src.view_id || ('view_' + pfx + '_out'));
-    var discarded = Array.isArray(src.discarded_runs) ? src.discarded_runs.map(String) : [], keepWs = Boolean(src.keep_workspaces);
-    var rawWs = Array.isArray(src.removed_workspaces) ? src.removed_workspaces : [];
+    var discarded = strArr(src.discarded_runs), keepWs = Boolean(src.keep_workspaces), rawWs = arrVal(src.removed_workspaces);
     if (dryRun) {
       var wc = buildWcDiffFields(src);
       return {
         dry_run: true, run_id: runId, workspace: wsName, target_op_id: targetOp, view_id: viewId, save: Boolean(src.save),
         discarded_runs: discarded, keep_workspaces: keepWs,
-        removed_workspaces: rawWs.map(function (w) { var it = typeof w === 'string' ? { name: w } : (w || {}); return { name: String(it.name || ''), path: it.path !== undefined ? it.path : null }; }),
+        removed_workspaces: rawWs.map(function (w) { var it = typeof w === 'string' ? { name: w } : (w || {}); return { name: String(it.name || ''), path: optVal(it.path) }; }),
         working_copy_changes: wc.working_copy_changes, working_copy_summary: wc.working_copy_summary
       };
     }
-    var co = src.checkout || {};
     return {
       dry_run: false, run_id: runId, workspace: wsName, op_id: String(src.op_id || ('op_promote_' + pfx)), target_op_id: targetOp, view_id: viewId,
-      save_op_id: src.save_op_id !== undefined ? src.save_op_id : null, discarded_runs: discarded, keep_workspaces: keepWs,
+      save_op_id: optVal(src.save_op_id), discarded_runs: discarded, keep_workspaces: keepWs,
       removed_workspaces: rawWs.map(function (w, i) {
         var it = typeof w === 'string' ? { name: w } : (w || {});
-        return { name: String(it.name || ''), path: it.path !== undefined ? it.path : null, removed_directory: it.removed_directory !== undefined ? Boolean(it.removed_directory) : true, git_worktree_removed: Boolean(it.git_worktree_removed), op_id: String(it.op_id || ('op_rm_ws_' + (i + 1))) };
+        return { name: String(it.name || ''), path: optVal(it.path), removed_directory: it.removed_directory !== undefined ? Boolean(it.removed_directory) : true, git_worktree_removed: Boolean(it.git_worktree_removed), op_id: String(it.op_id || ('op_rm_ws_' + (i + 1))) };
       }),
-      checkout: { written: Number(co.written) || 0, removed: Number(co.removed) || 0, rescued: Number(co.rescued) || 0, unmaterialized: Number(co.unmaterialized) || 0, pending: Number(co.pending) || 0 }
+      checkout: buildCheckout(src.checkout)
     };
   }
 
@@ -642,13 +577,13 @@
 
   function buildMergeData(input) {
     var src = input || {}, dryRun = Boolean(src.dry_run), upToDate = Boolean(src.up_to_date);
-    var autoResolved = Array.isArray(src.auto_resolved) ? src.auto_resolved.map(String) : [], rawConflicts = Array.isArray(src.conflicts) ? src.conflicts : [];
+    var autoResolved = strArr(src.auto_resolved), rawConflicts = arrVal(src.conflicts);
     if (dryRun) {
       if (upToDate) return { schema: 'pqvcs/merge/v1', dry_run: true, up_to_date: true, conflicts: [], auto_resolved: [] };
       var wc = buildWcDiffFields(src);
       return {
         schema: 'pqvcs/merge/v1', dry_run: true, up_to_date: false, summary: String(src.summary || '').replace(/\s+$/, ''),
-        conflicts: rawConflicts.map(function (c) { return { revision: String((c && c.revision) || ''), paths: Array.isArray(c && c.paths) ? c.paths.map(String) : [] }; }),
+        conflicts: rawConflicts.map(function (c) { return { revision: String((c && c.revision) || ''), paths: strArr(c && c.paths) }; }),
         auto_resolved: autoResolved, working_copy_changes: wc.working_copy_changes, working_copy_summary: wc.working_copy_summary
       };
     }
@@ -659,7 +594,7 @@
       created_revisions: Array.isArray(src.created_revisions) ? src.created_revisions.map(String) : [wcRev],
       conflicts: rawConflicts.map(function (c) {
         var it = c || {};
-        return { revision: String(it.revision || ''), is_working_copy: it.is_working_copy !== undefined ? Boolean(it.is_working_copy) : String(it.revision || '') === wcRev, paths: Array.isArray(it.paths) ? it.paths.map(String) : [] };
+        return { revision: String(it.revision || ''), is_working_copy: it.is_working_copy !== undefined ? Boolean(it.is_working_copy) : String(it.revision || '') === wcRev, paths: strArr(it.paths) };
       }),
       auto_resolved: autoResolved
     };
@@ -667,8 +602,28 @@
 
   function buildMerge(input, options) { return cliEnvelope('merge', buildMergeData(input), options); }
 
+  function buildUndoData(input) {
+    var s = input || {}, base = { schema: 'pqvcs/undo/v1', mode: String(s.mode || 'op'), dry_run: Boolean(s.dry_run), target_op_id: optVal(s.target_op_id), target_op_type: String(s.target_op_type || 'save') };
+    if (base.dry_run) return Object.assign(base, buildWcDiffFields(s));
+    return Object.assign(base, { op_id: String(s.op_id || 'op_undo_01'), working_copy: String(s.working_copy || 'ord-change-4091'), checkout: buildCheckout(s.checkout) });
+  }
+  function buildUndo(input, options) { return cliEnvelope('undo', buildUndoData(input), options); }
+
+  function buildLogData(input) {
+    var s = input || {};
+    if (s.mode === 'revisions') return { schema: 'pqvcs/log/v1', mode: 'revisions', revisions: arrVal(s.revisions) };
+    return {
+      schema: 'pqvcs/log/v1', mode: 'operations',
+      operations: arrVal(s.operations).map(function (o, i) {
+        var it = o || {};
+        return { op_id: String(it.op_id || ('op_' + (i + 1))), position: typeof it.position === 'number' ? it.position : i, time: Number(it.time) || 0, timestamp: String(it.timestamp || ''), op_type: String(it.op_type || 'save'), signer: String(it.signer || ''), signer_key_id: String(it.signer_key_id || ''), agent_run: optVal(it.agent_run), workload: optVal(it.workload), input_view: optVal(it.input_view), output_view: String(it.output_view || ''), second_input: optVal(it.second_input), created: strArr(it.created), undone: Boolean(it.undone) };
+      })
+    };
+  }
+  function buildLog(input, options) { return cliEnvelope('log', buildLogData(input), options); }
+
   var api = {
-    SCHEMA: SCHEMA, HOSTED_INNER_SCHEMAS: HOSTED_INNER_SCHEMAS,
+    SCHEMA: SCHEMA, HOSTED_INNER_SCHEMAS: HOSTED_INNER_SCHEMAS, UNSUPPORTED_JSON_COMMANDS: UNSUPPORTED_JSON_COMMANDS,
     supportsJson: supportsJson, cliEnvelope: cliEnvelope, cliErrorEnvelope: cliErrorEnvelope, prettyEnvelope: prettyEnvelope,
     buildStatusData: buildStatusData, buildStatus: buildStatus,
     buildProofShowData: buildProofShowData, buildProofShow: buildProofShow,
@@ -692,7 +647,9 @@
     buildHostedData: buildHostedData, buildHosted: buildHosted,
     buildAgentCompareData: buildAgentCompareData, buildAgentCompare: buildAgentCompare,
     buildAgentPromoteData: buildAgentPromoteData, buildAgentPromote: buildAgentPromote,
-    buildMergeData: buildMergeData, buildMerge: buildMerge
+    buildMergeData: buildMergeData, buildMerge: buildMerge,
+    buildUndoData: buildUndoData, buildUndo: buildUndo,
+    buildLogData: buildLogData, buildLog: buildLog
   };
 
   if (typeof module !== 'undefined' && module.exports) {

@@ -348,11 +348,11 @@ fn resolve_dry_run_previews_take_mark_resolved_descendants_and_flag_conflicts() 
             "expected usage error for {bad:?}"
         );
     }
-    // Bare --dry-run without --take or --mark-resolved fails cleanly.
+    // Bare --dry-run without --take, --mark-resolved, or --cache-import fails cleanly.
     let bare = ord.run_in_process(["resolve", "--dry-run"]);
     assert_eq!(bare.status.code(), Some(1));
     assert!(
-        stderr(&bare).contains("--dry-run requires --take or --mark-resolved"),
+        stderr(&bare).contains("--dry-run requires --take, --mark-resolved, or --cache-import"),
         "{}",
         stderr(&bare)
     );
