@@ -5,6 +5,8 @@
 //! ECDSA-P384 key generation in every `cargo-nextest` process while still
 //! exercising 100% of real `pqvcs-kernel` signing and verification.
 
+use std::sync::LazyLock;
+
 use pqvcs_kernel::crypto::{KeyPair, SecretKey};
 
 /// Public `TEST_ONLY_*` `Profile::Strict` (ML-DSA-87) key text for
@@ -53,10 +55,54 @@ pub const TEST_ONLY_STRICT_UNRELATED_KEY: &str = "pqvcs-secret-key-v1:7071766373
 /// policy, journey, and pilot tests. Zero security value — never use outside tests.
 pub const TEST_ONLY_DEFAULT_PUBLISHER_KEY: &str = "pqvcs-secret-key-v1:70717663732f7365637265746b65792f7631000000001c69642d4d4c44534138372d45434453412d503338342d53484135313200000060f4af1e1c28485d9499d6b0023fbbb9b20e1271e86826d5490ed2e0fdea34f047303e02010104301bf9db3a8e806fcd0201cb706ce9c4d7f3abb62bfe721dd297d1650bd30554738ad9ac8c10e5f4867dea309facd097e9a00706052b81040022000000304dbd671f20c4b1528af7ec7d1675f602ff8069332b13b54630290dc690e25376a4e285e563bbc12a5dd1374a880882cc";
 
+static CACHED_STRICT_AGENT_ENV_KEY: LazyLock<KeyPair> =
+    LazyLock::new(|| load_key_pair(TEST_ONLY_STRICT_AGENT_ENV_KEY));
+static CACHED_STRICT_M6_DEVICE_KEY: LazyLock<KeyPair> =
+    LazyLock::new(|| load_key_pair(TEST_ONLY_STRICT_M6_DEVICE_KEY));
+static CACHED_STRICT_M6_AGENT_KEY: LazyLock<KeyPair> =
+    LazyLock::new(|| load_key_pair(TEST_ONLY_STRICT_M6_AGENT_KEY));
+static CACHED_STRICT_RECOVERY_OLD_KEY: LazyLock<KeyPair> =
+    LazyLock::new(|| load_key_pair(TEST_ONLY_STRICT_RECOVERY_OLD_KEY));
+static CACHED_STRICT_RECOVERY_NEW_KEY: LazyLock<KeyPair> =
+    LazyLock::new(|| load_key_pair(TEST_ONLY_STRICT_RECOVERY_NEW_KEY));
+static CACHED_STRICT_RECOVERY_REPLACEMENT_DEVICE_KEY: LazyLock<KeyPair> =
+    LazyLock::new(|| load_key_pair(TEST_ONLY_STRICT_RECOVERY_REPLACEMENT_DEVICE_KEY));
+static CACHED_STRICT_RECOVERY_NOTICE_KEY: LazyLock<KeyPair> =
+    LazyLock::new(|| load_key_pair(TEST_ONLY_STRICT_RECOVERY_NOTICE_KEY));
+static CACHED_STRICT_RECOVERY_LOST_DEVICE_KEY: LazyLock<KeyPair> =
+    LazyLock::new(|| load_key_pair(TEST_ONLY_STRICT_RECOVERY_LOST_DEVICE_KEY));
+static CACHED_STRICT_RECOVERY_SAFE_DEVICE_KEY: LazyLock<KeyPair> =
+    LazyLock::new(|| load_key_pair(TEST_ONLY_STRICT_RECOVERY_SAFE_DEVICE_KEY));
+static CACHED_STRICT_UNRELATED_KEY: LazyLock<KeyPair> =
+    LazyLock::new(|| load_key_pair(TEST_ONLY_STRICT_UNRELATED_KEY));
+static CACHED_DEFAULT_PUBLISHER_KEY: LazyLock<KeyPair> =
+    LazyLock::new(|| load_key_pair(TEST_ONLY_DEFAULT_PUBLISHER_KEY));
+
 /// Reconstructs a validated [`KeyPair`] from a static `TEST_ONLY_*`
 /// [`SecretKey`] text via [`SecretKey::from_text_with_key_pair`].
 pub fn load_key_pair(text: &str) -> KeyPair {
     let (_secret, pair) =
         SecretKey::from_text_with_key_pair(text).expect("static TEST_ONLY_* key fixture decodes");
     pair
+}
+
+/// Returns a lazily initialized, process-cached `&'static KeyPair` for one of
+/// the static `TEST_ONLY_*` constants in this module.
+pub fn cached_key_pair(text: &str) -> &'static KeyPair {
+    match text {
+        TEST_ONLY_STRICT_AGENT_ENV_KEY => &CACHED_STRICT_AGENT_ENV_KEY,
+        TEST_ONLY_STRICT_M6_DEVICE_KEY => &CACHED_STRICT_M6_DEVICE_KEY,
+        TEST_ONLY_STRICT_M6_AGENT_KEY => &CACHED_STRICT_M6_AGENT_KEY,
+        TEST_ONLY_STRICT_RECOVERY_OLD_KEY => &CACHED_STRICT_RECOVERY_OLD_KEY,
+        TEST_ONLY_STRICT_RECOVERY_NEW_KEY => &CACHED_STRICT_RECOVERY_NEW_KEY,
+        TEST_ONLY_STRICT_RECOVERY_REPLACEMENT_DEVICE_KEY => {
+            &CACHED_STRICT_RECOVERY_REPLACEMENT_DEVICE_KEY
+        }
+        TEST_ONLY_STRICT_RECOVERY_NOTICE_KEY => &CACHED_STRICT_RECOVERY_NOTICE_KEY,
+        TEST_ONLY_STRICT_RECOVERY_LOST_DEVICE_KEY => &CACHED_STRICT_RECOVERY_LOST_DEVICE_KEY,
+        TEST_ONLY_STRICT_RECOVERY_SAFE_DEVICE_KEY => &CACHED_STRICT_RECOVERY_SAFE_DEVICE_KEY,
+        TEST_ONLY_STRICT_UNRELATED_KEY => &CACHED_STRICT_UNRELATED_KEY,
+        TEST_ONLY_DEFAULT_PUBLISHER_KEY => &CACHED_DEFAULT_PUBLISHER_KEY,
+        _ => panic!("cached_key_pair only accepts static TEST_ONLY_* constants from test_keys"),
+    }
 }
