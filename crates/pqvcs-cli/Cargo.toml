@@ -145,7 +145,6 @@ pqvcs-wire-proofs.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
 hex.workspace = true
-thiserror.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
