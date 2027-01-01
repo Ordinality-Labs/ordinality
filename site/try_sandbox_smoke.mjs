@@ -50,6 +50,30 @@ export function runTrySandboxSmoke({ loadPageIntoVm, MiniEvent, tryHtml, siteJs 
   const preSaveStatus = JSON.parse(jsonOutput.textContent);
   assert.equal(preSaveStatus.data.changes.length, 1);
 
+  // 2b. ord diff --json before save emits canonical diff fields without revision
+  exampleInput.value = 'ord diff --json';
+  runCmdBtn.click();
+  assert.equal(statusPill.textContent, '1 file · diff');
+  const dirtyDiffEnv = JSON.parse(jsonOutput.textContent);
+  assert.equal(dirtyDiffEnv.schema, 'ordinality.cli.v1');
+  assert.equal(dirtyDiffEnv.command, 'diff');
+  assert.equal(dirtyDiffEnv.ok, true);
+  assert.equal(Object.hasOwn(dirtyDiffEnv.data, 'revision'), false, 'diff payload must not emit revision');
+  assert.equal(typeof dirtyDiffEnv.data.from, 'string');
+  assert.equal(typeof dirtyDiffEnv.data.to, 'string');
+  assert.equal(typeof dirtyDiffEnv.data.to_tree, 'string');
+  assert.deepEqual(dirtyDiffEnv.data.summary, { files: 1, insertions: 24, deletions: 0 });
+  assert.equal(dirtyDiffEnv.data.files.length, 1);
+  assert.deepEqual(dirtyDiffEnv.data.files[0], {
+    path: 'toolbar/Export.tsx',
+    change: 'added',
+    before_kind: null,
+    after_kind: 'file',
+    binary: false,
+    insertions: 24,
+    deletions: 0
+  });
+
   // 3. Editing #example to custom save message and pressing Enter mutates state
   exampleInput.value = 'ord save -m "Add billing export"';
   exampleInput.dispatchEvent(new MiniEvent('keydown', { key: 'Enter' }));
@@ -74,12 +98,41 @@ export function runTrySandboxSmoke({ loadPageIntoVm, MiniEvent, tryHtml, siteJs 
   assert.match(statusPill.textContent, /3 revisions · signed/);
   assert.match(diffOutput.textContent, /Add billing export/);
   const logEnv = JSON.parse(jsonOutput.textContent);
+  assert.equal(logEnv.data.schema, 'pqvcs/log/v1');
+  assert.equal(logEnv.data.mode, 'revisions');
   assert.equal(logEnv.data.revisions[0].description, 'Add billing export');
 
-  // 6. ord diff reflects clean working copy after save
-  exampleInput.value = 'ord diff';
+  // 5b. ord log --ops --json emits operations array instead of revisions
+  exampleInput.value = 'ord log --ops --json';
+  runCmdBtn.click();
+  assert.match(statusPill.textContent, /3 operations · signed/);
+  const logOpsEnv = JSON.parse(jsonOutput.textContent);
+  assert.equal(logOpsEnv.schema, 'ordinality.cli.v1');
+  assert.equal(logOpsEnv.command, 'log');
+  assert.equal(logOpsEnv.ok, true);
+  assert.equal(logOpsEnv.data.schema, 'pqvcs/log/v1');
+  assert.equal(logOpsEnv.data.mode, 'operations');
+  assert.equal(Object.hasOwn(logOpsEnv.data, 'revisions'), false, 'log --ops must not emit revisions');
+  assert.ok(Array.isArray(logOpsEnv.data.operations) && logOpsEnv.data.operations.length === 3);
+  assert.equal(typeof logOpsEnv.data.operations[0].op_id, 'string');
+  assert.equal(typeof logOpsEnv.data.operations[0].position, 'number');
+  assert.equal(typeof logOpsEnv.data.operations[0].op_type, 'string');
+  assert.equal(typeof logOpsEnv.data.operations[0].output_view, 'string');
+  assert.ok(Array.isArray(logOpsEnv.data.operations[0].created));
+
+  // 6. ord diff reflects clean working copy after save with canonical diff fields
+  exampleInput.value = 'ord diff --json';
   runCmdBtn.click();
   assert.equal(statusPill.textContent, 'clean · 0 changes');
+  const cleanDiffEnv = JSON.parse(jsonOutput.textContent);
+  assert.equal(cleanDiffEnv.command, 'diff');
+  assert.equal(cleanDiffEnv.ok, true);
+  assert.equal(Object.hasOwn(cleanDiffEnv.data, 'revision'), false, 'clean diff must not emit revision');
+  assert.equal(typeof cleanDiffEnv.data.from, 'string');
+  assert.equal(typeof cleanDiffEnv.data.to, 'string');
+  assert.equal(typeof cleanDiffEnv.data.to_tree, 'string');
+  assert.deepEqual(cleanDiffEnv.data.files, []);
+  assert.deepEqual(cleanDiffEnv.data.summary, { files: 0, insertions: 0, deletions: 0 });
 
   // 7. Reset sandbox restores initial repository state and hydrated ord init output
   resetSandboxBtn.click();
@@ -90,16 +143,74 @@ export function runTrySandboxSmoke({ loadPageIntoVm, MiniEvent, tryHtml, siteJs 
   assert.equal(jsonCopyBtn.disabled, false);
   assert.match(repoState.textContent, /HEAD rev_4092.*1 pending change.*2 signed revisions/);
 
-  // 8. ord restore clears pending working-copy modification; ord restore --help emits plain-text help
-  exampleInput.value = 'ord restore';
+  // 8. ord restore --dry-run and ord restore emit canonical pqvcs/restore/v1; ord restore --help emits plain-text help
+  exampleInput.value = 'ord restore --dry-run --json';
+  runCmdBtn.click();
+  assert.match(statusPill.textContent, /dry-run · 1 restore/);
+  assert.match(repoState.textContent, /1 pending change/);
+  const restoreDryEnv = JSON.parse(jsonOutput.textContent);
+  assert.equal(restoreDryEnv.schema, 'ordinality.cli.v1');
+  assert.equal(restoreDryEnv.command, 'restore');
+  assert.equal(restoreDryEnv.ok, true);
+  assert.equal(restoreDryEnv.data.schema, 'pqvcs/restore/v1');
+  assert.equal(restoreDryEnv.data.dry_run, true);
+  assert.equal(restoreDryEnv.data.from, '@-');
+  assert.deepEqual(restoreDryEnv.data.paths, ['toolbar/Export.tsx']);
+  assert.equal(Object.hasOwn(restoreDryEnv.data, 'restored_paths'), false, 'restore dry-run must not emit restored_paths');
+  assert.deepEqual(restoreDryEnv.data.working_copy_changes, [{ action: 'remove', path: 'toolbar/Export.tsx' }]);
+  assert.deepEqual(restoreDryEnv.data.working_copy_summary, { total: 1, revert: 0, remove: 1, restore: 0 });
+
+  exampleInput.value = 'ord restore --json';
   runCmdBtn.click();
   assert.match(statusPill.textContent, /restored · 1 path/);
   assert.match(repoState.textContent, /working copy clean/);
+  const restoreEnv = JSON.parse(jsonOutput.textContent);
+  assert.equal(restoreEnv.schema, 'ordinality.cli.v1');
+  assert.equal(restoreEnv.command, 'restore');
+  assert.equal(restoreEnv.ok, true);
+  assert.equal(restoreEnv.data.schema, 'pqvcs/restore/v1');
+  assert.equal(restoreEnv.data.dry_run, false);
+  assert.equal(typeof restoreEnv.data.op_id, 'string');
+  assert.equal(restoreEnv.data.from, '@-');
+  assert.equal(typeof restoreEnv.data.working_copy, 'string');
+  assert.deepEqual(restoreEnv.data.paths, ['toolbar/Export.tsx']);
+  assert.equal(Object.hasOwn(restoreEnv.data, 'restored_paths'), false, 'restore must not emit restored_paths');
+  assert.deepEqual(restoreEnv.data.checkout, {
+    written: 0,
+    removed: 1,
+    rescued: 0,
+    unmaterialized: 0,
+    pending: 0
+  });
+
   byCmd('restore').click();
   runCmdBtn.click();
   assert.equal(jsonPill.textContent, 'plain text');
   assert.ok(!jsonPill.classList.contains('is-ok'));
   assert.match(jsonOutput.textContent, /Plain-text usage output/);
+
+  // 8b. Error envelopes emit lowercase snake_case error.kind values
+  const SNAKE_CASE_RE = /^[a-z][a-z0-9_]*$/;
+  const errorCases = [
+    ['ord undo --run deadbeef --json', 'undo', 'unknown_run'],
+    ['ord proof verify missing.ocp --json', 'proof verify', 'path_not_found'],
+    ['ord proof bogus --json', 'proof', 'invalid_usage'],
+    ['git status', 'cli', 'invalid_usage'],
+    ['ord bisect --json', 'bisect', 'unsupported_in_sandbox']
+  ];
+  for (const [cmd, expectedCommand, expectedKind] of errorCases) {
+    exampleInput.value = cmd;
+    runCmdBtn.click();
+    assert.equal(jsonPill.textContent, 'ok: false');
+    assert.ok(!jsonPill.classList.contains('is-ok'));
+    const errEnv = JSON.parse(jsonOutput.textContent);
+    assert.equal(errEnv.schema, 'ordinality.cli.v1');
+    assert.equal(errEnv.command, expectedCommand);
+    assert.equal(errEnv.ok, false);
+    assert.equal(errEnv.error.kind, expectedKind);
+    assert.match(errEnv.error.kind, SNAKE_CASE_RE, `error.kind for "${cmd}" must be lowercase snake_case`);
+    assert.ok(typeof errEnv.error.message === 'string' && errEnv.error.message.length > 0);
+  }
 
   // 9. Guided quickstart strip advances through ord status -> ord save -> ord verify
   resetSandboxBtn.click();
