@@ -106,6 +106,12 @@ pub(super) fn command_name(command: &Command) -> &'static str {
                 Some(pqvcs_cli_agent::commands::agent::AgentCheckpointCommand::List(_)) => {
                     "agent checkpoint list"
                 }
+                Some(pqvcs_cli_agent::commands::agent::AgentCheckpointCommand::Show(_)) => {
+                    "agent checkpoint show"
+                }
+                Some(pqvcs_cli_agent::commands::agent::AgentCheckpointCommand::Diff(_)) => {
+                    "agent checkpoint diff"
+                }
                 None => "agent checkpoint",
             },
             Some(AgentCommand::Rollback(_)) => "agent rollback",

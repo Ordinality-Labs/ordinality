@@ -8,7 +8,7 @@ use std::time::Duration;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStoreError;
 
-use super::{CliError, InvalidPathReason};
+use super::{CliError, EntityKind, InvalidPathReason};
 
 impl fmt::Display for InvalidPathReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -67,6 +67,15 @@ fn format_locked(
             holder_parts.join(", ")
         )
     }
+}
+
+fn format_entity_not_found(kind: EntityKind, name: &str) -> String {
+    let label = match kind {
+        EntityKind::Branch | EntityKind::SwitchBranch => "branch",
+        EntityKind::Tag => "tag",
+        EntityKind::Workspace => "workspace",
+    };
+    format!("{label} '{name}' does not exist")
 }
 
 fn format_not_conflicted(path: &str, conflicted: &[String]) -> String {
@@ -267,6 +276,9 @@ impl fmt::Display for CliError {
                 )
             }
             Self::InteractiveRequired { message, .. } => f.write_str(message),
+            Self::EntityNotFound { kind, name, .. } => {
+                write!(f, "{}", format_entity_not_found(*kind, name))
+            }
             Self::StaleWorkspace { workspace } => write!(
                 f,
                 "workspace '{}' working copy is stale; run 'ord workspace update-stale' to update it",
@@ -530,6 +542,12 @@ impl super::CliError {
             Self::Apply(_) => "apply_error",
             Self::Editor(_) => "editor_error",
             Self::InteractiveRequired { .. } => "interactive_required",
+            Self::EntityNotFound { kind, .. } => match kind {
+                EntityKind::Branch => "branch_error",
+                EntityKind::SwitchBranch => "switch_error",
+                EntityKind::Tag => "tag_error",
+                EntityKind::Workspace => "workspace_error",
+            },
             Self::Tag(_) => "tag_error",
             Self::Workspace(_) => "workspace_error",
             Self::StaleWorkspace { .. } => "stale_workspace",

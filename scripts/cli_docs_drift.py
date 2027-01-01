@@ -663,8 +663,8 @@ def check_revsets_help_paths(help_rs: Path, root: Path) -> list[str]:
 
 
 REVERSE_FLAG_PARITY_COMMANDS: tuple[str, ...] = (
-    "doctor", "merge", "agent", "rebase", "next", "prev", "edit", "push",
-    "apply", "verify", "key import", "restore", "squash", "split", "hosted unenroll", "hosted logout",
+    "doctor", "merge", "agent", "rebase", "next", "prev", "edit", "push", "apply", "verify", "key import",
+    "restore", "squash", "split", "who", "pr check", "pr create", "pr checkout", "hosted unenroll", "hosted logout",
 )
 
 try:
