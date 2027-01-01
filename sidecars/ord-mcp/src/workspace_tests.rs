@@ -26,7 +26,7 @@ fn temp_dir(label: &str) -> PathBuf {
 #[test]
 fn catalog_adds_optional_workspace_to_all_workspace_scoped_tools_only() {
     let tools = catalog();
-    assert_eq!(tools.len(), 71);
+    assert_eq!(tools.len(), 72);
 
     let mut repo_wide_count = 0usize;
     let mut scoped_count = 0usize;
@@ -80,7 +80,7 @@ fn catalog_adds_optional_workspace_to_all_workspace_scoped_tools_only() {
     }
 
     assert_eq!(repo_wide_count, 4);
-    assert_eq!(scoped_count, 67);
+    assert_eq!(scoped_count, 68);
 }
 
 #[test]
