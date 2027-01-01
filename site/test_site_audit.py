@@ -421,7 +421,7 @@ class SiteAuditTests(unittest.TestCase):
         tokens_target = asset_redirects["/assets/tokens.css"]
         self.assertIn(tokens_target, manifest)
         self.assertNotIn("/assets/tokens.css", manifest)
-        self.assertEqual(len(manifest), 43)
+        self.assertEqual(len(manifest), 45)
         self.assertNotIn('"/workbench/tokens.css":', worker_source)
         for legacy in ("Home.html", "HowItWorks.html", "TryIt.html"):
             self.assertNotIn(f'"/workbench/{legacy}":', worker_source)
