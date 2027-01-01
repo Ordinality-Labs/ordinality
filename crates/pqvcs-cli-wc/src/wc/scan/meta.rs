@@ -34,7 +34,7 @@ use pqvcs_kernel::regular_file::open_read_only_with_metadata;
 use pqvcs_kernel::KernelError;
 
 use crate::wc::file_kind;
-use crate::wc::state::{fingerprint_of_metadata, mtime_ns, WcFingerprint};
+use crate::wc::state::{fingerprint_of_metadata, mtime_ns, WcFingerprint, WcRecord, WcState};
 
 use super::dir_fd::DirAnchor;
 #[cfg(not(unix))]
@@ -205,29 +205,45 @@ impl EntryMeta {
         }
     }
 
-    /// Captures a platform file fingerprint when the bytes read match `self.len()`.
-    pub(super) fn file_fingerprint(
+    /// Checks `old_state.is_fresh` and validates `rec`'s cached fingerprint
+    /// against `self` without opening the file, returning `Some(fp_to_record)`
+    /// when the fast path may trust `rec`, or `None` when the caller must fall
+    /// through to the slow path and re-read the file.
+    pub(super) fn fresh_fingerprint_if_unchanged(
         &self,
-        abs: &LazyPath<'_>,
-        size: u64,
+        old_state: &WcState,
+        rec: &WcRecord,
         mtime: u64,
-    ) -> Option<WcFingerprint> {
-        if size != self.len() {
+    ) -> Option<Option<WcFingerprint>> {
+        let current_fp = self.fingerprint();
+        if !old_state.is_fresh(rec, self.len(), mtime, current_fp) {
             return None;
         }
         #[cfg(windows)]
         {
-            let path = abs.to_cow();
-            pqvcs_cli_core::windows_file_info::regular_file_info_for_path(&path)
-                .ok()
-                .flatten()
-                .filter(|info| info.size == size && info.mtime_ns == mtime)
-                .map(|info| info.wc_fingerprint())
+            use std::os::windows::fs::MetadataExt;
+            let _ = current_fp;
+            match rec.fingerprint {
+                None => Some(None),
+                Some(WcFingerprint::Windows {
+                    creation_time_ns,
+                    file_attributes,
+                    ..
+                }) => {
+                    let Self::Std(m) = self;
+                    let meta_creation_ns =
+                        pqvcs_cli_core::windows_file_info::filetime_ticks_to_unix_ns(
+                            m.creation_time(),
+                        );
+                    (meta_creation_ns == creation_time_ns && m.file_attributes() == file_attributes)
+                        .then_some(rec.fingerprint)
+                }
+                Some(_) => None,
+            }
         }
         #[cfg(not(windows))]
         {
-            let _ = (abs, mtime);
-            self.fingerprint()
+            Some(current_fp)
         }
     }
 }
@@ -361,13 +377,12 @@ pub(super) fn open_regular_file_with_metadata(
 }
 
 /// Computes the recorded [`WcFingerprint`] from post-open `open_meta`, omitting
-/// it when `size` does not match `open_meta.len()` or a post-read `fstat` check
-/// shows the descriptor's identity, mode, size, or timestamps changed during
-/// reading.
+/// it when `size` does not match `open_meta.len()` or a post-read handle check
+/// shows the descriptor's identity, mode/attributes, size, or timestamps
+/// changed during reading.
 pub(super) fn post_read_file_fingerprint(
     file: &fs::File,
     open_meta: &fs::Metadata,
-    abs: &LazyPath<'_>,
     size: u64,
     open_mtime: u64,
 ) -> Option<WcFingerprint> {
@@ -380,7 +395,6 @@ pub(super) fn post_read_file_fingerprint(
     }
     #[cfg(unix)]
     {
-        let _ = abs;
         let post_meta = file.metadata().ok()?;
         if !post_meta.is_file() || post_meta.len() != size || mtime_ns(&post_meta) != open_mtime {
             return None;
@@ -391,20 +405,24 @@ pub(super) fn post_read_file_fingerprint(
     }
     #[cfg(windows)]
     {
-        let post_meta = file.metadata().ok()?;
-        if !post_meta.is_file() || post_meta.len() != size || mtime_ns(&post_meta) != open_mtime {
-            return None;
-        }
-        let path = abs.to_cow();
-        pqvcs_cli_core::windows_file_info::regular_file_info_for_path(&path)
+        use std::os::windows::fs::MetadataExt;
+        let open_creation_ns =
+            pqvcs_cli_core::windows_file_info::filetime_ticks_to_unix_ns(open_meta.creation_time());
+        let open_attrs = open_meta.file_attributes();
+        pqvcs_cli_core::windows_file_info::regular_file_info_for_file(file)
             .ok()
             .flatten()
-            .filter(|info| info.size == size && info.mtime_ns == open_mtime)
+            .filter(|info| {
+                info.size == size
+                    && info.mtime_ns == open_mtime
+                    && info.creation_time_ns == open_creation_ns
+                    && info.file_attributes == open_attrs
+            })
             .map(|info| info.wc_fingerprint())
     }
     #[cfg(not(any(unix, windows)))]
     {
-        let _ = (file, abs, open_mtime);
+        let _ = (file, open_mtime);
         fingerprint_of_metadata(open_meta)
     }
 }
@@ -577,7 +595,7 @@ pub(super) fn preread_regular_file(
     };
     let open_mtime = mtime_ns(&open_meta);
     let open_kind = file_kind::classify_regular_file(&open_meta, old_kind);
-    let fingerprint = post_read_file_fingerprint(&file, &open_meta, abs, size, open_mtime);
+    let fingerprint = post_read_file_fingerprint(&file, &open_meta, size, open_mtime);
     PreReadOutcome::Blob(PreReadBlob {
         encoded,
         size,
