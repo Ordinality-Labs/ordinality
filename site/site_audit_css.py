@@ -42,7 +42,7 @@ def audit_mobile_css(site_dir: Path) -> list[str]:
         return ["missing site/site.css"]
 
     css_text = css_path.read_text(encoding="utf-8")
-    for extra_css in ("site-sandbox.css", "site-chart.css", "site-portal.css"):
+    for extra_css in ("site-sandbox.css", "site-pages.css", "site-chart.css", "site-portal.css"):
         extra_css_path = site_dir / extra_css
         if extra_css_path.is_file():
             css_text = f"{css_text}\n{extra_css_path.read_text(encoding='utf-8')}"
@@ -329,7 +329,7 @@ def audit_control_border_contrast_check(site_dir: Path) -> list[str]:
     from prototype_border_contrast_audit import audit_control_border_contrast  # type: ignore[import-not-found]
 
     css_sources = {"site/site.css": site_css_path.read_text(encoding="utf-8")}
-    for extra_css in ("site-sandbox.css", "site-chart.css", "site-portal.css"):
+    for extra_css in ("site-sandbox.css", "site-pages.css", "site-chart.css", "site-portal.css"):
         extra_css_path = site_dir / extra_css
         if extra_css_path.exists():
             css_sources[f"site/{extra_css}"] = extra_css_path.read_text(encoding="utf-8")

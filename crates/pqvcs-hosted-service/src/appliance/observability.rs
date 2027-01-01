@@ -302,7 +302,7 @@ impl ReadinessChecker {
     }
 }
 
-fn check_license(appliance_dir: &Path) -> (bool, Value) {
+pub(super) fn check_license(appliance_dir: &Path) -> (bool, Value) {
     let tenant_id = match resolve_tenant_id(appliance_dir) {
         Ok(id) => id,
         Err(err) => {
@@ -336,7 +336,7 @@ fn resolve_tenant_id(appliance_dir: &Path) -> Result<[u8; 16], String> {
     decode_fixed_hex::<16>(hex_str, "tenantIdHex")
 }
 
-fn check_postgres(appliance_dir: &Path, override_url: Option<&str>) -> (bool, Value) {
+pub(super) fn check_postgres(appliance_dir: &Path, override_url: Option<&str>) -> (bool, Value) {
     let url = if let Some(u) = override_url {
         let trimmed = u.trim();
         if trimmed.is_empty() {
