@@ -441,10 +441,11 @@ e2e_check_file_state_retention() {
 
 e2e_run_drift_row() {
     local line="$1" index="$2"
-    local case_name expected steps row repo remote code union result evidence states needs_remote=0
+    local case_name expected steps row idx_pad repo remote code union result evidence states needs_remote=0
     local null_in="${E2E_NULL_INPUT:-/dev/null}"
     IFS=$'\t' read -r case_name expected steps <<< "$line"
-    row="$E2E_WORK/rows/drift/$(printf '%03d' "$index")-$case_name"
+    printf -v idx_pad '%03d' "$index"
+    row="$E2E_WORK/rows/drift/$idx_pad-$case_name"
     repo="$row/colocated"
     remote="$row/remote.git"
     E2E_ROW_PROBLEMS=()
@@ -532,7 +533,7 @@ e2e_run_drift_row() {
 }
 
 e2e_run_drift_matrix() {
-    local drift_file line case_name expected index=0 jobs="${E2E_JOBS:-1}"
+    local drift_file line case_name expected idx_pad index=0 jobs="${E2E_JOBS:-1}"
     local planned_lines=() planned_cases=() planned_expected=() planned_rows=()
     drift_file="$(e2e_drift_file)"
     while IFS= read -r line; do
@@ -543,10 +544,11 @@ e2e_run_drift_matrix() {
         case_name="${line%%$'\t'*}"
         local rest="${line#*$'\t'}"
         expected="${rest%%$'\t'*}"
+        printf -v idx_pad '%03d' "$index"
         planned_lines+=("$line")
         planned_cases+=("$case_name")
         planned_expected+=("$expected")
-        planned_rows+=("$E2E_WORK/rows/drift/$(printf '%03d' "$index")-$case_name")
+        planned_rows+=("$E2E_WORK/rows/drift/$idx_pad-$case_name")
     done < "$drift_file"
 
     [ "${#planned_rows[@]}" -eq 0 ] || mkdir -p "${planned_rows[@]}"
