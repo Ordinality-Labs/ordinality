@@ -524,19 +524,11 @@
               }
             );
           }
-          var loadingLabel =
-            lazyName === 'pr-workbench' && parsed.verb === 'rehearse'
-              ? 'Rehearsal Matrix'
-              : lazyAdapter.label || lazyName;
+          var loadingLabel = lazyName === 'pr-workbench' && parsed.verb === 'rehearse' ? 'Rehearsal Matrix' : lazyAdapter.label || lazyName;
           var loadingResult = normalizeResult({
             output: lazyAdapter.loadingText || ('Loading ' + loadingLabel + '...'),
-            exitCode: 0,
-            announcement: false,
-            isError: false,
-            skipCliLog: true,
-            syncWorkingCopy: activeView === 'working-copy',
-            adapterName: lazyName,
-            adapterLabel: loadingLabel
+            exitCode: 0, announcement: false, isError: false, skipCliLog: true,
+            syncWorkingCopy: activeView === 'working-copy', adapterName: lazyName, adapterLabel: loadingLabel
           }, parsed);
           if (loadingResult.syncWorkingCopy && wcAdapter && typeof wcAdapter.syncOutput === 'function') {
             wcAdapter.syncOutput(loadingResult.output, loadingResult.exitCode, parsed.normalizedCmd);
@@ -685,112 +677,25 @@
     prCapture.announcement = msg;
     return true;
   }
+  function lazyMeta(label, view, verbs, chunks, styles, errorKey, loadingText, errorLabel, initHook, routes) {
+    var m = { label: label, view: view, chunks: chunks, styles: styles, errorKey: errorKey, loadingText: loadingText, errorLabel: errorLabel };
+    if (verbs) m.verbs = verbs;
+    if (initHook) m.initHook = initHook;
+    if (routes) m.routes = routes;
+    return m;
+  }
+  var GIT_BRIDGE_ROUTES = ['status', 'sync', 'mapping', 'push', 'export'].map(function (s) { return { verb: 'git', subcommand: s }; });
+  var AGENT_OPS_STYLES = ['workbench-views', 'workbench-agent-rehearsal'];
   var LAZY_ADAPTER_CORE_META = {
-    'pr-workbench': {
-      label: 'Pull Requests',
-      view: 'pr-workbench',
-      verbs: ['pr', 'rehearse'],
-      chunks: ['pr-workbench'],
-      styles: [],
-      errorKey: 'pr-workbench',
-      loadingText: 'Loading PR workbench...',
-      errorLabel: 'Pull Requests command module'
-    },
-    'conflict-resolver': {
-      label: 'Conflict Resolver',
-      view: 'conflict-resolver',
-      verbs: ['resolve'],
-      chunks: ['command-router', 'app-view-adapters', 'proof-eval', 'view-conflict-resolver'],
-      styles: ['workbench-views'],
-      errorKey: 'app-view-adapters',
-      loadingText: 'Loading Conflict Resolver...',
-      errorLabel: 'Conflict Resolver command adapter',
-      initHook: 'ensureAppViewAdaptersRegistered'
-    },
-    'git-bridge': {
-      label: 'Git Bridge',
-      view: 'git-bridge',
-      verbs: ['git'],
-      routes: [
-        { verb: 'git', subcommand: 'status' },
-        { verb: 'git', subcommand: 'sync' },
-        { verb: 'git', subcommand: 'mapping' },
-        { verb: 'git', subcommand: 'push' },
-        { verb: 'git', subcommand: 'export' }
-      ],
-      chunks: ['command-router', 'app-view-adapters', 'view-git-bridge', 'workbench-extensions'],
-      styles: ['workbench-views'],
-      errorKey: 'app-view-adapters',
-      loadingText: 'Loading Git Bridge...',
-      errorLabel: 'Git Bridge command adapter',
-      initHook: 'ensureAppViewAdaptersRegistered'
-    },
-    'agent-guardrails': {
-      label: 'Agent Guardrails',
-      view: 'agent-guardrails',
-      verbs: ['agent'],
-      chunks: ['view-agent-ops'],
-      styles: ['workbench-views', 'workbench-agent-rehearsal'],
-      errorKey: 'view-agent-ops',
-      loadingText: 'Loading Agent Guardrails...',
-      errorLabel: 'Agent Guardrails command module',
-      initHook: 'ensureAgentOpsViews'
-    },
-    'op-diff-evolog': {
-      label: 'Op Diff & Evolog',
-      view: 'op-diff-evolog',
-      verbs: ['op', 'evolog', 'redo'],
-      chunks: ['view-agent-ops'],
-      styles: ['workbench-views', 'workbench-agent-rehearsal'],
-      errorKey: 'view-agent-ops',
-      loadingText: 'Loading Op Diff & Evolog...',
-      errorLabel: 'Op Diff & Evolog command module',
-      initHook: 'ensureAgentOpsViews'
-    },
-    'key-trust-blame': {
-      label: 'Key Trust & Blame',
-      view: 'key-trust-blame',
-      verbs: ['key', 'blame', 'provenance'],
-      chunks: ['view-trust-hosted'],
-      styles: ['workbench-views'],
-      errorKey: 'view-trust-hosted',
-      loadingText: 'Loading Key Trust & Blame...',
-      errorLabel: 'Key Trust & Blame command module',
-      initHook: 'ensureTrustHostedViews'
-    },
-    'hosted-policy-gates': {
-      label: 'Hosted Policy Gates',
-      view: 'hosted-policy-gates',
-      verbs: ['hosted'],
-      chunks: ['view-trust-hosted'],
-      styles: ['workbench-views'],
-      errorKey: 'view-trust-hosted',
-      loadingText: 'Loading Hosted Policy Gates...',
-      errorLabel: 'Hosted Policy Gates command module',
-      initHook: 'ensureTrustHostedViews'
-    },
-    'rehearsal-merge': {
-      label: 'Rehearsal Matrix',
-      view: 'rehearsal-matrix',
-      verbs: ['merge'],
-      chunks: ['view-rehearsal-matrix', 'workbench-extensions'],
-      styles: ['workbench-views', 'workbench-agent-rehearsal'],
-      errorKey: 'workbench-extensions',
-      loadingText: 'Loading Rehearsal Matrix...',
-      errorLabel: 'Rehearsal Matrix merge adapter',
-      initHook: 'ensureWorkbenchExtensions'
-    },
-    'git-colocate': {
-      label: 'Git Bridge',
-      view: 'git-bridge',
-      routes: [{ verb: 'git', subcommand: 'colocate' }],
-      chunks: ['workbench-extensions'],
-      styles: [],
-      errorKey: 'workbench-extensions',
-      loadingText: 'Loading Git Bridge...',
-      errorLabel: 'Git Bridge colocate adapter',
-      initHook: 'ensureWorkbenchExtensions'
-    }
+    'pr-workbench': lazyMeta('Pull Requests', 'pr-workbench', ['pr', 'rehearse'], ['pr-workbench'], [], 'pr-workbench', 'Loading PR workbench...', 'Pull Requests command module'),
+    'conflict-resolver': lazyMeta('Conflict Resolver', 'conflict-resolver', ['resolve'], ['command-router', 'app-view-adapters', 'proof-eval', 'view-conflict-resolver'], ['workbench-views'], 'app-view-adapters', 'Loading Conflict Resolver...', 'Conflict Resolver command adapter', 'ensureAppViewAdaptersRegistered'),
+    'git-bridge': lazyMeta('Git Bridge', 'git-bridge', ['git'], ['command-router', 'app-view-adapters', 'view-git-bridge', 'workbench-extensions'], ['workbench-views'], 'app-view-adapters', 'Loading Git Bridge...', 'Git Bridge command adapter', 'ensureAppViewAdaptersRegistered', GIT_BRIDGE_ROUTES),
+    'agent-guardrails': lazyMeta('Agent Guardrails', 'agent-guardrails', ['agent'], ['view-agent-ops'], AGENT_OPS_STYLES, 'view-agent-ops', 'Loading Agent Guardrails...', 'Agent Guardrails command module', 'ensureAgentOpsViews'),
+    'op-diff-evolog': lazyMeta('Op Diff & Evolog', 'op-diff-evolog', ['op', 'evolog', 'redo'], ['view-agent-ops'], AGENT_OPS_STYLES, 'view-agent-ops', 'Loading Op Diff & Evolog...', 'Op Diff & Evolog command module', 'ensureAgentOpsViews'),
+    'key-trust-blame': lazyMeta('Key Trust & Blame', 'key-trust-blame', ['key', 'blame', 'provenance'], ['view-trust-hosted'], ['workbench-views'], 'view-trust-hosted', 'Loading Key Trust & Blame...', 'Key Trust & Blame command module', 'ensureTrustHostedViews'),
+    'hosted-policy-gates': lazyMeta('Hosted Policy Gates', 'hosted-policy-gates', ['hosted'], ['view-trust-hosted'], ['workbench-views'], 'view-trust-hosted', 'Loading Hosted Policy Gates...', 'Hosted Policy Gates command module', 'ensureTrustHostedViews'),
+    'rehearsal-merge': lazyMeta('Rehearsal Matrix', 'rehearsal-matrix', ['merge'], ['view-rehearsal-matrix', 'workbench-extensions'], AGENT_OPS_STYLES, 'workbench-extensions', 'Loading Rehearsal Matrix...', 'Rehearsal Matrix merge adapter', 'ensureWorkbenchExtensions'),
+    'git-colocate': lazyMeta('Git Bridge', 'git-bridge', null, ['workbench-extensions'], [], 'workbench-extensions', 'Loading Git Bridge...', 'Git Bridge colocate adapter', 'ensureWorkbenchExtensions', [{ verb: 'git', subcommand: 'colocate' }])
   };
 
   function getLazyAdapterMeta(name) {

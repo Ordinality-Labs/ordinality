@@ -916,31 +916,21 @@
     if (global.OrdHunkSelection && global.OrdHunkSelection.tryRunPatchCommand) {
       capturedCommandResult = null;
       const handledPatch = global.OrdHunkSelection.tryRunPatchCommand(cleaned, {
-        ws: ws,
-        rev: rev,
-        fileOrder: ws.fileOrder,
+        ws: ws, rev: rev, fileOrder: ws.fileOrder,
         recomputeFileStatusFromHunks: recomputeFileStatusFromHunks,
         computeSnapshotDigest: computeSnapshotDigest,
         renderDagAndScrubber: renderDagAndScrubber,
-        renderFileTree: renderFileTree,
-        renderDiffPane: renderDiffPane,
-        setCommandOutput: captureSetCommandOutput,
-        notifyChange: notifyChange,
+        renderFileTree: renderFileTree, renderDiffPane: renderDiffPane,
+        setCommandOutput: captureSetCommandOutput, notifyChange: notifyChange,
       });
       if (handledPatch) {
-        if (capturedCommandResult) {
-          const res = capturedCommandResult;
-          capturedCommandResult = null;
-          reportWcDirty();
-          return res;
+        if (!capturedCommandResult) {
+          return { output: 'Loading hunk patch engine...', exitCode: 0, announcement: false, isError: false, skipCliLog: true };
         }
-        return {
-          output: 'Loading hunk patch engine...',
-          exitCode: 0,
-          announcement: false,
-          isError: false,
-          skipCliLog: true,
-        };
+        const res = capturedCommandResult;
+        capturedCommandResult = null;
+        reportWcDirty();
+        return res;
       }
     }
 
