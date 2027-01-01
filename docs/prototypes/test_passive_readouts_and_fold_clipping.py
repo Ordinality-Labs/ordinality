@@ -167,11 +167,19 @@ def run_suite() -> None:
             assert sig_out != comp_out, "Switching signature profile must update CLI proof fixture"
 
             page.click("#wf-proof-tamper")
+            tamper_pending = page.locator("#wf-proof-json").text_content() or ""
+            assert "Pending offline verification" in tamper_pending, tamper_pending
+            page.click("#wf-proof-verify")
+            assert page.locator("#wf-proof-tamper").get_attribute("aria-pressed") == "true"
             tamper_out = page.locator("#wf-proof-json").text_content() or ""
             assert '"proof_refused"' in tamper_out and '"ERR_PCC_DIGEST_MISMATCH"' in tamper_out, tamper_out
             assert '"ok": false' in tamper_out and '"accepted": false' in tamper_out, tamper_out
 
             page.click("#wf-proof-scope")
+            scope_pending = page.locator("#wf-proof-json").text_content() or ""
+            assert "Pending offline verification" in scope_pending, scope_pending
+            page.click("#wf-proof-verify")
+            assert page.locator("#wf-proof-scope").get_attribute("aria-pressed") == "true"
             scope_out = page.locator("#wf-proof-json").text_content() or ""
             assert '"proof_refused"' in scope_out and '"ERR_ACW_SCOPE"' in scope_out, scope_out
             assert '"ok": false' in scope_out and '"accepted": false' in scope_out, scope_out
