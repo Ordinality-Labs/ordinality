@@ -14,7 +14,7 @@
       "own_test_only_pub": 30
     },
     "pqvcs-cli-agent": {
-      "unreferenced_pub": 12,
+      "unreferenced_pub": 11,
       "own_test_only_pub": 0
     },
     "pqvcs-cli-bridge-api": {

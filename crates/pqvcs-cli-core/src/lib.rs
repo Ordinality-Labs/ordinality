@@ -66,7 +66,7 @@ pub mod workspace_registry;
 pub mod test_env {
     //! Thread-local environment overrides for isolated tests.
 
-    pub use crate::env::{apply_to_command, EnvGuard};
+    pub use crate::env::{apply_to_command, var, var_os, EnvGuard};
 }
 #[cfg(any(test, debug_assertions))]
 pub mod test_tmp;
