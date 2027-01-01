@@ -27,14 +27,14 @@ static RESOLVE_TWO_TEXT_CONFLICTS_TEMPLATE: OnceLock<RepoTemplate> = OnceLock::n
 
 fn initialized_repo(name: &str) -> OrdHarness {
     RESOLVE_INIT_TEMPLATE
-        .get_or_init(|| RepoTemplate::cached("cli-resolve-init", init_repo))
+        .get_or_init(|| RepoTemplate::cached("resolve-init", init_repo))
         .instantiate(name)
 }
 
 fn two_text_conflicts_repo(name: &str) -> OrdHarness {
     RESOLVE_TWO_TEXT_CONFLICTS_TEMPLATE
         .get_or_init(|| {
-            RepoTemplate::cached("cli-resolve-two-text-conflicts", |ord| {
+            RepoTemplate::cached("resolve-2conf", |ord| {
                 create_two_text_conflicts(ord);
             })
         })

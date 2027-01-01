@@ -95,7 +95,7 @@ static WORKSPACE_FIXTURE_TEMPLATE: OnceLock<RepoTemplate> = OnceLock::new();
 
 pub(super) fn setup_workspace_fixture(name: &str) -> WorkspaceFixture {
     let template = WORKSPACE_FIXTURE_TEMPLATE.get_or_init(|| {
-        RepoTemplate::cached("cli-rehearse-ws-fixture", |ord| {
+        RepoTemplate::cached("rehearse-ws", |ord| {
             ok(ord.run_in_process(["init", "--no-git"]));
 
             fs::write(ord.work().join("base.txt"), b"base\n").unwrap();

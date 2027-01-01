@@ -29,7 +29,7 @@ fn run_in_process_ok(ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
 fn setup_diverged_repo(name: &str) -> OrdHarness {
     DIVERGED_REPO
         .get_or_init(|| {
-            RepoTemplate::cached("cli-rescache-diverged", |ord| {
+            RepoTemplate::cached("rescache-div", |ord| {
                 init_repo(ord);
                 write_work(ord, "conflict.txt", b"base\n");
                 run_in_process_ok(ord, &["save", "-m", "base"]);
@@ -50,7 +50,7 @@ fn setup_diverged_repo(name: &str) -> OrdHarness {
 fn setup_three_commit_repo(name: &str) -> OrdHarness {
     THREE_COMMIT_REPO
         .get_or_init(|| {
-            RepoTemplate::cached("cli-rescache-three-commit", |ord| {
+            RepoTemplate::cached("rescache-3c", |ord| {
                 init_repo(ord);
                 write_work(ord, "conflict.txt", b"v1\n");
                 run_in_process_ok(ord, &["save", "-m", "v1"]);

@@ -192,7 +192,7 @@ fn instantiate_bare_origin_template(template: &RepoTemplate, name: &str) -> (Ord
 /// `.ord/git/config-cache` is rebased.
 pub fn colocated_with_untracked_bare_origin(name: &str) -> (OrdHarness, PathBuf) {
     let template = COLOCATED_WITH_UNTRACKED_BARE_ORIGIN.get_or_init(|| {
-        cached_repo_template("shared-colocated-untracked-bare-origin", |ord| {
+        cached_repo_template("coloc-untracked", |ord| {
             init_colocated_in_process(ord);
             fs::write(ord.work().join("README.md"), "hello\n").unwrap();
             ok_ord_in_process(ord, &["save", "-m", "initial"]);
@@ -214,7 +214,7 @@ pub fn colocated_with_untracked_bare_origin(name: &str) -> (OrdHarness, PathBuf)
 /// a process-wide [`RepoTemplate`].
 pub fn colocated_with_untracked_bare_origin_alpha_beta(name: &str) -> (OrdHarness, PathBuf) {
     let template = COLOCATED_WITH_UNTRACKED_BARE_ORIGIN_ALPHA_BETA.get_or_init(|| {
-        cached_repo_template("shared-colocated-untracked-bare-origin-alpha-beta", |ord| {
+        cached_repo_template("coloc-untracked-ab", |ord| {
             init_colocated_in_process(ord);
             fs::write(ord.work().join("README.md"), "hello\n").unwrap();
             ok_ord_in_process(ord, &["save", "-m", "initial"]);
