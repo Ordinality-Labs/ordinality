@@ -218,7 +218,7 @@ mod tests {
         let missing = git(&ord, ["cat-file", "-e", &second]);
         assert!(!missing.status.success(), "git gc did not prune {second}");
 
-        crate::in_process_runner::ok_ord_in_process(&ord, &["undo", "--op", &undo_id]);
+        crate::in_process_runner::ok_ord_in_process(&ord, &["undo", "--op", &undo_id, "--yes"]);
         assert_eq!(git_head_oid(&ord), second);
         assert_eq!(git_ok(&ord, &["cat-file", "commit", &second]), body);
         assert_eq!(git_ok(&ord, &["show", "HEAD:note.txt"]), b"second\n");

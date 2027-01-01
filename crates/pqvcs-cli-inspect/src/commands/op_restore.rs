@@ -1,6 +1,9 @@
 //! `ord op restore <OP> [--dry-run] [--force] [--json]`: restores the output
 //! state of a past operation by recording a new signed forward operation.
 
+use pqvcs_cli_engine::commands::recovery_confirm::{
+    confirm_tree_transition, confirm_tree_transition_with_terminal, TreeTransitionConfirm,
+};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::record::op_type;
@@ -29,8 +32,31 @@ use crate::repo::LockMode;
 use crate::wc::checkout::{self, CheckoutTx};
 
 pub(super) fn op_restore(args: &OpRestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
+    op_restore_with_confirm_io(args, ctx, None)
+}
+
+/// Test-only entrypoint allowing integration tests to drive interactive
+/// `ord op restore` confirmation deterministically without allocating a PTY.
+#[cfg(any(test, debug_assertions))]
+pub fn op_restore_with_terminal_and_input_for_test<R: std::io::BufRead>(
+    args: &OpRestoreArgs,
+    ctx: &RunContext,
+    is_terminal: bool,
+    input: &mut R,
+) -> Result<(), CliError> {
+    op_restore_with_confirm_io(args, ctx, Some((is_terminal, input)))
+}
+
+fn op_restore_with_confirm_io(
+    args: &OpRestoreArgs,
+    ctx: &RunContext,
+    confirm_io: Option<(bool, &mut dyn std::io::BufRead)>,
+) -> Result<(), CliError> {
     if args.dry_run {
         return op_restore_dry_run(args, ctx);
+    }
+    if ctx.is_json() && !args.yes {
+        return Err(CliError::NeedsYes);
     }
     let repo = ctx.open_repo(LockMode::Write)?;
     refuse_git_in_progress(&repo, args.force)?;
@@ -59,6 +85,37 @@ pub(super) fn op_restore(args: &OpRestoreArgs, ctx: &RunContext) -> Result<(), C
         Ok((target, view, current_view, from, to))
     })()
     .map_err(|error| after_snapshot(report.op.as_ref(), error))?;
+
+    let branches = diff_branches(Some(&current_view), &view);
+    let preview_header = format!(
+        "would restore operation {} ({})",
+        id_prefix(&target.op_id),
+        type_name(target.op_type),
+    );
+    let req = TreeTransitionConfirm {
+        store: repo.store(),
+        header: &preview_header,
+        from: &from,
+        to: &to,
+        branches: &branches,
+        show_branch_deltas: true,
+        show_stat: args.stat,
+        show_patch: args.patch,
+        yes: args.yes,
+        prompt: "Restore this operation?",
+        decline_message: "not restoring; no changes applied",
+    };
+    let confirmed = match confirm_io {
+        Some((is_terminal, input)) => {
+            let mut output = ctx.stdout_writer();
+            confirm_tree_transition_with_terminal(ctx, &req, is_terminal, input, &mut output)
+        }
+        None => confirm_tree_transition(ctx, &req),
+    }
+    .map_err(|error| after_snapshot(report.op.as_ref(), error))?;
+    if !confirmed {
+        return Ok(());
+    }
 
     let pending_op = PendingOp {
         op_type: op_type::OP_RESTORE,
@@ -95,7 +152,6 @@ pub(super) fn op_restore(args: &OpRestoreArgs, ctx: &RunContext) -> Result<(), C
     let checkout_report = tx_res.report;
     super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
         .and_then(|()| {
-            let branches = diff_branches(Some(&current_view), &view);
             if ctx.is_json() {
                 let wc_diff = compute_wc_diff(repo.store(), &from, &to)?;
                 let body = write_op_restore_json(

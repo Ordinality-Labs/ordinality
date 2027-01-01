@@ -547,7 +547,7 @@ fn do_op_undo(
     let target_hex = hex::encode(state.op_ids[target].digest());
     let _positions = state.model.undo_op(target);
     run_ok(
-        ord.run_in_process(["undo", "--op", target_hex.as_str()]),
+        ord.run_in_process(["undo", "--op", target_hex.as_str(), "--yes"]),
         "ord undo --op",
     );
     let context = format!("undo --op at case {case} step {step}, target {target}");

@@ -220,7 +220,12 @@ fn agent_checkpoints_clean_dirty_nonlinear_rollback_dry_run_and_to_start() {
     );
 
     // 6. Non-linear rollback: rollback to step-1, then forward to step-2!
-    let rb1 = run_agent(&ord, ["agent", "rollback", "step-1"], &run_hex, &key_text);
+    let rb1 = run_agent(
+        &ord,
+        ["agent", "rollback", "step-1", "--yes"],
+        &run_hex,
+        &key_text,
+    );
     assert_eq!(
         rb1.status.code(),
         Some(0),
@@ -236,7 +241,12 @@ fn agent_checkpoints_clean_dirty_nonlinear_rollback_dry_run_and_to_start() {
         b"added-in-step-one\n"
     );
 
-    let rb2 = run_agent(&ord, ["agent", "rollback", "step-2"], &run_hex, &key_text);
+    let rb2 = run_agent(
+        &ord,
+        ["agent", "rollback", "step-2", "--yes"],
+        &run_hex,
+        &key_text,
+    );
     assert_eq!(
         rb2.status.code(),
         Some(0),
@@ -251,7 +261,7 @@ fn agent_checkpoints_clean_dirty_nonlinear_rollback_dry_run_and_to_start() {
     // 7. Rollback --to-start restores exact RUN_START state (extra.txt removed, app.txt back to v0-human).
     let rb_start = run_agent(
         &ord,
-        ["agent", "rollback", "--to-start"],
+        ["agent", "rollback", "--to-start", "--yes"],
         &run_hex,
         &key_text,
     );
@@ -266,7 +276,12 @@ fn agent_checkpoints_clean_dirty_nonlinear_rollback_dry_run_and_to_start() {
     assert_eq!(saved_revision_count(&ord), saved_before);
 
     // Move back to step-2 as the agent so the run has a non-empty net diff for `ord undo --run`.
-    let rb_back = run_agent(&ord, ["agent", "rollback", "step-2"], &run_hex, &key_text);
+    let rb_back = run_agent(
+        &ord,
+        ["agent", "rollback", "step-2", "--yes"],
+        &run_hex,
+        &key_text,
+    );
     assert_eq!(rb_back.status.code(), Some(0));
     assert_eq!(
         fs::read(ord.work().join("app.txt")).unwrap(),
@@ -330,7 +345,7 @@ fn agent_checkpoints_clean_dirty_nonlinear_rollback_dry_run_and_to_start() {
     assert!(!ord.work().join("extra.txt").exists());
 
     // 10. Supervisor can also roll back to a recorded checkpoint via `--run <prefix>` (device mode).
-    let sup_rb = ord.run_in_process(["agent", "rollback", "step-1", "--run", prefix]);
+    let sup_rb = ord.run_in_process(["agent", "rollback", "step-1", "--run", prefix, "--yes"]);
     assert_eq!(
         sup_rb.status.code(),
         Some(0),
@@ -411,7 +426,7 @@ fn agent_undo_stops_at_run_start_and_rejects_pre_run_op_target() {
     // `ord undo --op <pre_run_op>` inside agent run fails closed with agent_run_boundary!
     let undo_pre = run_agent(
         &ord,
-        ["undo", "--op", &pre_run_prefix, "--json"],
+        ["undo", "--op", &pre_run_prefix, "--yes", "--json"],
         &run_hex,
         &key_text,
     );
@@ -460,7 +475,7 @@ fn agent_checkpoint_enforces_delegation_scope_and_tolerates_corrupt_index() {
     // Out-of-scope rollback also enforces delegation scope.
     let bad_rb = run_agent(
         &ord,
-        ["agent", "rollback", "--to-start", "--json"],
+        ["agent", "rollback", "--to-start", "--yes", "--json"],
         &run_hex,
         &key_text,
     );
