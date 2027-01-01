@@ -87,7 +87,7 @@ const layout = read('layout.html');
 const tokensCss = read('../docs/prototypes/tokens.css');
 const controlStatesCss = read('../docs/prototypes/control-states.css');
 const sitePortalCss = read('site-portal.css');
-const siteCss = `${read('site.css')}\n${read('site-sandbox.css')}\n${read('site-chart.css')}`;
+const siteCss = `${read('site.css')}\n${read('site-sandbox.css')}\n${read('site-try.css')}\n${read('site-chart.css')}`;
 const siteCssInlined = siteCss.replace(/@import\s+["']\.\/control-states\.css["'];\s*/g, '');
 const billingSiteCssInlined = `${siteCssInlined}\n${sitePortalCss}`.replace(
   /@import\s+["']\.\/control-states\.css["'];\s*/g,
@@ -526,7 +526,7 @@ function addStaticBinary(path, type, content, urlMap) {
 addStaticText('/assets/tokens.css', 'text/css', tokensCss, assetUrls);
 addStaticText('/assets/control-states.css', 'text/css', controlStatesCss, assetUrls);
 addStaticText('/assets/site.css', 'text/css', siteCss, assetUrls);
-const siteJsSource = `${read('site.js')}\n${read('site-widgets.js')}\n${read('site-pages.js')}`;
+const siteJsSource = `${read('site.js')}\n${read('site-widgets.js')}\n${read('site-try-engine.js')}\n${read('site-try.js')}\n${read('site-pages.js')}`;
 const fixturesMarker = '/*__TRY_CLI_FIXTURES__*/ {}';
 if (!siteJsSource.includes(fixturesMarker)) {
   throw new Error('site/site.js is missing the /*__TRY_CLI_FIXTURES__*/ {} placeholder.');
