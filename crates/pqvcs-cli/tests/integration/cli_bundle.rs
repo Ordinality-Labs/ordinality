@@ -9,25 +9,10 @@ use pqvcs_cli::wc::scan;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{op_type, PublicKeyFile};
 
+use pqvcs_cli_test_support::git::airgapped_bundle_pair;
 use pqvcs_cli_test_support::{
     agent_signer, ok_output as ok, stderr, stdout, with_write_repo, OrdHarness,
 };
-
-/// Recursively copies a directory tree (files and subdirectories).
-fn copy_dir_recursive(src: &Path, dst: &Path) {
-    fs::create_dir_all(dst).unwrap();
-    for entry in fs::read_dir(src).unwrap() {
-        let entry = entry.unwrap();
-        let src_path = entry.path();
-        let dst_path = dst.join(entry.file_name());
-        let file_type = entry.file_type().unwrap();
-        if file_type.is_dir() {
-            copy_dir_recursive(&src_path, &dst_path);
-        } else if file_type.is_file() {
-            fs::copy(&src_path, &dst_path).unwrap();
-        }
-    }
-}
 
 /// Captures a sorted snapshot of all relative file paths and their lengths under `root`.
 fn snapshot_dir_tree(root: &Path) -> BTreeSet<(PathBuf, u64)> {
@@ -53,17 +38,10 @@ fn snapshot_dir_tree(root: &Path) -> BTreeSet<(PathBuf, u64)> {
     out
 }
 
-/// Initializes a shared base repository in `alice` and clones its `.ord` + working tree
-/// into an air-gapped `bob` harness with an independent device key store.
+/// Instantiates a shared base repository in `alice` and an air-gapped `bob`
+/// harness with an independent device key store from a cached template.
 fn setup_pair_with_shared_base(prefix: &str) -> (OrdHarness, OrdHarness) {
-    let alice = OrdHarness::new(&format!("{prefix}-alice"));
-    ok(alice.run_in_process(["init", "--no-git"]));
-    fs::write(alice.work().join("base.txt"), "base content\n").unwrap();
-    ok(alice.run_in_process(["save", "-m", "base"]));
-
-    let bob = OrdHarness::new(&format!("{prefix}-bob"));
-    copy_dir_recursive(&alice.work(), &bob.work());
-    (alice, bob)
+    airgapped_bundle_pair(prefix)
 }
 
 /// Extracts a JSON string field value `"<key>":"<value>"` from minified JSON output.
@@ -94,10 +72,11 @@ fn roundtrip_multi_revision_merge_and_chunked_file_across_airgapped_repos() {
     //    a FileManifest + Chunk objects.
     ok(alice.run_in_process(["branch", "create", "feature", "-r", "main"]));
     ok(alice.run_in_process(["switch", "feature"]));
-    let mut big_binary = Vec::with_capacity(600 * 1024);
-    for i in 0u32..(150 * 1024) {
-        big_binary.extend_from_slice(&i.wrapping_mul(2_654_435_761).to_le_bytes());
+    let mut block = Vec::with_capacity(4 * 1024);
+    for i in 0u32..1024 {
+        block.extend_from_slice(&i.wrapping_mul(2_654_435_761).to_le_bytes());
     }
+    let big_binary = block.repeat(150);
     fs::write(alice.work().join("chunked.bin"), &big_binary).unwrap();
     ok(alice.run_in_process(["save", "-m", "add chunked binary"]));
 
