@@ -34,6 +34,14 @@ pub(super) struct PreparedAgentWorkspace {
     pub(super) isolated: Option<(String, PathBuf)>,
 }
 
+fn resolve_child_executable(program: &OsStr, dir: Option<&Path>) -> Result<PathBuf, io::Error> {
+    #[cfg(any(test, debug_assertions))]
+    if super::test_hook::is_installed() {
+        return Ok(PathBuf::from(program));
+    }
+    crate::executable::resolve_executable_or_error(program, dir)
+}
+
 /// Prepares the workspace for `ord agent`, provisioning a managed ephemeral
 /// workspace under `.ord/agent-workspaces/<name>` when `--isolated` is set.
 #[allow(clippy::too_many_arguments)]
@@ -50,7 +58,7 @@ pub(super) fn prepare_run_workspace(
     stderr: &mut dyn Write,
 ) -> Result<PreparedAgentWorkspace, CliError> {
     if !args.isolated {
-        let resolved = crate::executable::resolve_executable_or_error(program, ctx.child_dir())
+        let resolved = resolve_child_executable(program, ctx.child_dir())
             .map_err(|e| CliError::io(Path::new(program), e))?;
         prepare_start(&caller_repo, &mut idx, device, verified_key_store)?;
         return Ok(PreparedAgentWorkspace {
@@ -83,24 +91,22 @@ pub(super) fn prepare_run_workspace(
         escape(created.name.as_bytes()),
         escape(created.root.as_os_str().as_encoded_bytes()),
     );
-    let resolved =
-        match crate::executable::resolve_executable_or_error(program, Some(created.root.as_path()))
-        {
-            Ok(resolved) => resolved,
-            Err(err) => {
-                let _ = remove_workspace(
-                    &caller_repo,
-                    &mut idx,
-                    device,
-                    &created.name,
-                    RemoveWorkspaceOptions {
-                        force: true,
-                        allow_unsaved_changes: true,
-                    },
-                );
-                return Err(CliError::io(Path::new(program), err));
-            }
-        };
+    let resolved = match resolve_child_executable(program, Some(created.root.as_path())) {
+        Ok(resolved) => resolved,
+        Err(err) => {
+            let _ = remove_workspace(
+                &caller_repo,
+                &mut idx,
+                device,
+                &created.name,
+                RemoveWorkspaceOptions {
+                    force: true,
+                    allow_unsaved_changes: true,
+                },
+            );
+            return Err(CliError::io(Path::new(program), err));
+        }
+    };
     drop(idx);
     drop(caller_repo);
     let ws_repo = Repo::open(&created.root, LockMode::Write)?;
@@ -281,4 +287,151 @@ fn default_isolated_workspace_name(
     } else {
         Ok(format!("agent-{full_hex}"))
     }
+}
+
+/// Runs the agent child either through the thread-local in-process test hook
+/// (debug/test builds only) or by spawning the real sandboxed OS process.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn run_child_and_wait(
+    ctx: &RunContext,
+    repo: Repo,
+    idx: OpIndex,
+    device: Signer,
+    agent: &Signer,
+    active: &mut Option<File>,
+    resolved: &Path,
+    operands: &[OsString],
+    run: &[u8; 16],
+    secret: SecretKey,
+    act: ScopeViolationAction,
+    dir: Option<&Path>,
+    sandbox_config: &SandboxConfig,
+    sandbox_backend: SandboxBackend,
+    expiry: u64,
+    isolated_workspace: Option<&(String, PathBuf)>,
+    install_signal_guard: bool,
+    budget: crate::signal::DelegationBudget,
+    timeout: Option<std::time::Duration>,
+    program: &OsStr,
+) -> Result<
+    (
+        crate::signal::ChildWaitOutcome,
+        Option<crate::signal::SignalGuard>,
+    ),
+    CliError,
+> {
+    #[cfg(any(test, debug_assertions))]
+    if super::test_hook::is_installed() {
+        let work_dir = dir.unwrap_or_else(|| repo.root()).to_path_buf();
+        drop(device);
+        drop(idx);
+        drop(repo);
+        let outcome = super::test_hook::execute_in_process(
+            program, operands, run, secret, act, &work_dir, budget, timeout, ctx,
+        )?;
+        return Ok((outcome, None));
+    }
+    spawn_and_wait_child(
+        ctx,
+        repo,
+        idx,
+        device,
+        agent,
+        active,
+        resolved,
+        operands,
+        run,
+        secret,
+        act,
+        dir,
+        sandbox_config,
+        sandbox_backend,
+        expiry,
+        isolated_workspace,
+        install_signal_guard,
+        budget,
+        timeout,
+        program,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_and_wait_child(
+    ctx: &RunContext,
+    repo: Repo,
+    mut idx: OpIndex,
+    device: Signer,
+    agent: &Signer,
+    active: &mut Option<File>,
+    resolved: &Path,
+    operands: &[OsString],
+    run: &[u8; 16],
+    secret: SecretKey,
+    act: ScopeViolationAction,
+    dir: Option<&Path>,
+    sandbox_config: &SandboxConfig,
+    sandbox_backend: SandboxBackend,
+    expiry: u64,
+    isolated_workspace: Option<&(String, PathBuf)>,
+    install_signal_guard: bool,
+    budget: crate::signal::DelegationBudget,
+    timeout: Option<std::time::Duration>,
+    program: &OsStr,
+) -> Result<
+    (
+        crate::signal::ChildWaitOutcome,
+        Option<crate::signal::SignalGuard>,
+    ),
+    CliError,
+> {
+    let mut child = match spawn_child(
+        resolved,
+        operands,
+        run,
+        secret,
+        act,
+        dir,
+        sandbox_config,
+        sandbox_backend,
+    ) {
+        Ok(child) => {
+            drop(device);
+            child
+        }
+        Err(launch) => {
+            if pqvcs_kernel::clock::Clock::now(&pqvcs_kernel::clock::SystemClock) < expiry {
+                match super::end_unlaunched_run(&repo, &mut idx, agent) {
+                    Ok(()) => {}
+                    Err(CliError::AgentWindow) => super::delegation_expired(None),
+                    Err(e) => write_warning(&format!("could not end the agent run: {e}")),
+                }
+            } else {
+                super::delegation_expired(None);
+            }
+            drop(active.take());
+            drop(idx);
+            drop(repo);
+            cleanup_isolated_workspace_on_launch_error(ctx, &device, isolated_workspace);
+            drop(device);
+            return Err(launch);
+        }
+    };
+    drop(idx);
+    drop(repo);
+    let signal_guard = if install_signal_guard {
+        match crate::signal::SignalGuard::install(child.id()) {
+            Ok(guard) => Some(guard),
+            Err(err) => {
+                write_warning(&format!("could not install signal handler: {err}"));
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let wait_outcome = crate::signal::wait_for_agent_child(&mut child, budget, timeout, program)?;
+    if let Some(guard) = &signal_guard {
+        guard.clear_child();
+    }
+    Ok((wait_outcome, signal_guard))
 }
