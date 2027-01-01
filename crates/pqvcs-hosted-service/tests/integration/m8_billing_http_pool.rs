@@ -4,9 +4,7 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
-#[cfg(unix)]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -20,9 +18,7 @@ use pqvcs_hosted_service::billing::{
 };
 use pqvcs_hosted_service::license::current_time_ms;
 use pqvcs_kernel::crypto::{KeyPair, Profile};
-use serde_json::json;
-#[cfg(unix)]
-use serde_json::Value;
+use serde_json::{json, Value};
 
 const TENANT_1: &str = "11111111111111111111111111111111";
 
@@ -122,7 +118,6 @@ fn unique_temp_dir(tag: &str) -> PathBuf {
     dir
 }
 
-#[cfg(unix)]
 fn journal_path(state_file: &Path) -> PathBuf {
     let mut os = state_file.as_os_str().to_os_string();
     os.push(".journal");
@@ -442,6 +437,96 @@ fn blocked_persistence_write_does_not_stall_concurrent_http_reads() {
     assert_eq!(status, 200);
     let parsed: Value = serde_json::from_str(&body).expect("parse licenses");
     assert_eq!(parsed["licenses"].as_array().expect("licenses").len(), 1);
+
+    handle.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn persistence_write_failure_returns_502_without_mutating_state() {
+    let dir = unique_temp_dir("persist-fail");
+    let state_file = dir.join("billing-state.json");
+    let jpath = journal_path(&state_file);
+
+    let mut cfg = BillingConfig::new("whsec_fail", "price_fail", "portal_fail");
+    cfg.state_file = Some(state_file);
+    let emails = Arc::new(RecordingEmailSender::default());
+    let svc = BillingService::with_email_sender(
+        cfg,
+        ml_dsa_keypair(),
+        MockStripeClient,
+        Arc::clone(&emails) as Arc<dyn PortalEmailSender>,
+    )
+    .expect("open");
+
+    let now_ms = current_time_ms();
+    let now_secs = now_ms / 1000;
+    let init_body = checkout_webhook_body(
+        "evt_fail_init",
+        TENANT_1,
+        "owner@acme.example",
+        "cus_fail_1",
+        "sub_fail_1",
+        10,
+    );
+    let init_sig = compute_stripe_signature("whsec_fail", now_secs, &init_body);
+    svc.handle_stripe_webhook(&init_sig, &init_body, now_ms)
+        .expect("seed initial customer");
+
+    let auth = auth_portal(&svc, &emails, "owner@acme.example", TENANT_1, now_secs);
+    let bearer = format!("Bearer {}", auth.access_token);
+
+    // Replacing the journal path with a directory causes `open_journal_append`
+    // to fail deterministically across Linux, macOS, and Windows (EISDIR / access denied).
+    fs::remove_file(&jpath).expect("remove initial journal");
+    fs::create_dir(&jpath).expect("create directory at journal path");
+
+    let handle = BillingHttpServer::bind(
+        SocketAddr::from(([127, 0, 0, 1], 0)),
+        svc,
+        "https://ordinality.dev",
+    )
+    .expect("bind")
+    .spawn()
+    .expect("spawn");
+    let addr = handle.addr();
+
+    let failing_body = invoice_paid_webhook_body(
+        "evt_fail_write",
+        "cus_fail_1",
+        "sub_fail_1",
+        now_secs + 400 * 86400,
+    );
+    let failing_sig = compute_stripe_signature("whsec_fail", now_secs, &failing_body);
+    let (write_status, _) = plain_http_request(
+        addr,
+        "POST",
+        "/v1/billing/webhook/stripe",
+        &[
+            ("Content-Type", "application/json"),
+            ("Stripe-Signature", &failing_sig),
+        ],
+        &failing_body,
+    );
+    assert_eq!(
+        write_status, 502,
+        "journal persistence failure must return HTTP 502"
+    );
+
+    let (status, body) = plain_http_request(
+        addr,
+        "GET",
+        "/v1/billing/portal/licenses",
+        &[("Authorization", &bearer)],
+        &[],
+    );
+    assert_eq!(status, 200);
+    let parsed: Value = serde_json::from_str(&body).expect("parse licenses");
+    assert_eq!(
+        parsed["licenses"].as_array().expect("licenses").len(),
+        1,
+        "failed persistence write must not mutate in-memory license state"
+    );
 
     handle.shutdown();
     let _ = fs::remove_dir_all(&dir);
