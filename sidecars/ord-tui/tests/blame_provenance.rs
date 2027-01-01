@@ -292,3 +292,225 @@ fn render_blame_syntax_highlights_code_and_respects_fallbacks_and_sanitization()
     assert!(!urow.contains('\x1b'));
     assert!(!urow.contains('\u{202e}'));
 }
+
+fn make_blame_line(idx: usize, change_id: &str, revision: &str, content: &str) -> BlameLine {
+    BlameLine {
+        line_number: (idx + 1) as u64,
+        change_id: change_id.to_owned(),
+        revision: revision.to_owned(),
+        timestamp: "2026-05-01T00:00:00Z".to_owned(),
+        signer: "alice".to_owned(),
+        provenance: Some(BlameProvenance {
+            signer_kind: "human".to_owned(),
+            trusted: true,
+            trust_status: "trusted".to_owned(),
+            ..BlameProvenance::default()
+        }),
+        origin_path: None,
+        content: content.to_owned(),
+    }
+}
+
+#[test]
+fn blame_cursor_navigation_viewport_clamping_highlight_mouse_and_reset() {
+    use crossterm::event::{
+        KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    };
+    use ord_tui::app::PaneFocus;
+
+    let key = |code: KeyCode| KeyEvent::new(code, KeyModifiers::NONE);
+    let ctrl = |c: char| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+
+    let client = OrdClient::new(PathBuf::from("ord"), PathBuf::from("."), "5s".to_owned());
+    let mut app = App::new_offline(client, None);
+    app.active_tab = Tab::Blame;
+    app.files = FileListData {
+        revision: "rev30".to_owned(),
+        files: vec!["src/a.rs".to_owned(), "src/b.rs".to_owned()],
+        conflicted: vec![],
+    };
+    app.blame = BlameData {
+        revision: "rev30".to_owned(),
+        path: "src/a.rs".to_owned(),
+        lines: (0..30)
+            .map(|i| {
+                let text = if i == 18 {
+                    "let needle_target = 18;".to_owned()
+                } else {
+                    format!("let line_{i} = {i};")
+                };
+                make_blame_line(i, &format!("chg_{i:08x}"), &format!("rev_{i:08x}"), &text)
+            })
+            .collect(),
+    };
+
+    // Left pane focused initially: no right-pane highlight, title advertises blame shortcuts.
+    let left_buf = render_buffer(&app, 140, 14);
+    let left_screen = render_at(&app, 140, 14);
+    assert!(
+        left_screen.contains("Enter: diff, e: evolog, C: copy, h/l: pan, W: wrap"),
+        "expected blame shortcuts in right-pane title:\n{left_screen}"
+    );
+    let find_row = |buf: &ratatui::buffer::Buffer, needle: &str| -> (u16, u16) {
+        for y in 0..buf.area.height {
+            let row: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
+            if let Some(byte_idx) = row.find(needle) {
+                return (row[..byte_idx].chars().count() as u16, y);
+            }
+        }
+        panic!("expected `{needle}` in rendered buffer");
+    };
+    let (x0, y0) = find_row(&left_buf, "let line_0 = 0;");
+    assert_ne!(left_buf[(x0, y0)].bg, app.theme.highlight_bg);
+
+    // Pressing Enter on Left pane with loaded blame lines focuses Right pane.
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(app.active_tab, Tab::Blame);
+    assert_eq!(app.focused_pane, PaneFocus::Right);
+    assert_eq!(app.blame_line_selected, 0);
+
+    // With Right pane focused, line 0 is highlighted and line 1 is not.
+    let right_buf = render_buffer(&app, 140, 14);
+    let (rx0, ry0) = find_row(&right_buf, "let line_0 = 0;");
+    let (rx1, ry1) = find_row(&right_buf, "let line_1 = 1;");
+    assert_eq!(right_buf[(rx0, ry0)].bg, app.theme.highlight_bg);
+    assert_ne!(right_buf[(rx1, ry1)].bg, app.theme.highlight_bg);
+
+    // Move down past the viewport and verify blame_scroll keeps cursor visible.
+    let viewport = usize::from(app.viewport_height.get().max(1));
+    for _ in 0..(viewport + 3) {
+        app.handle_key(key(KeyCode::Char('j')));
+    }
+    assert_eq!(app.blame_line_selected, viewport + 3);
+    assert!(
+        usize::from(app.blame_scroll) <= app.blame_line_selected
+            && app.blame_line_selected < usize::from(app.blame_scroll) + viewport,
+        "cursor {} outside viewport [{}..{})",
+        app.blame_line_selected,
+        app.blame_scroll,
+        usize::from(app.blame_scroll) + viewport
+    );
+
+    // Move up by 1 and verify cursor decrements.
+    app.handle_key(key(KeyCode::Char('k')));
+    assert_eq!(app.blame_line_selected, viewport + 2);
+
+    // Jump to bottom (G) and top (g).
+    app.handle_key(key(KeyCode::Char('G')));
+    assert_eq!(app.blame_line_selected, 29);
+    assert!(usize::from(app.blame_scroll) + viewport >= 30);
+
+    app.handle_key(key(KeyCode::Char('g')));
+    assert_eq!(app.blame_line_selected, 0);
+    assert_eq!(app.blame_scroll, 0);
+
+    // Half-page down and half-page up.
+    app.handle_key(ctrl('d'));
+    assert!(app.blame_line_selected > 0);
+    let after_half_down = app.blame_line_selected;
+    app.handle_key(ctrl('u'));
+    assert!(app.blame_line_selected < after_half_down);
+
+    // In-pane search syncs blame_line_selected to the matched line (line 18).
+    app.handle_key(key(KeyCode::Char('/')));
+    for ch in "needle_target".chars() {
+        app.handle_key(key(KeyCode::Char(ch)));
+    }
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(app.blame_line_selected, 18);
+
+    // Render to populate right_pane layout, then click row 2 in unwrapped mode.
+    let _ = render_buffer(&app, 140, 14);
+    let scroll_before_click = usize::from(app.blame_scroll);
+    let click_event = |col: u16, row: u16| MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: col,
+        row,
+        modifiers: KeyModifiers::NONE,
+    };
+    // Right pane starts at 28% of 140 (~39), inner_y starts below tab bar + border.
+    let (_, row0_y) = find_row(&right_buf, "let line_0 = 0;");
+    app.handle_mouse(click_event(60, row0_y + 2));
+    assert_eq!(app.focused_pane, PaneFocus::Right);
+    assert_eq!(app.blame_line_selected, scroll_before_click + 2);
+
+    // With wrap_code active, clicking right pane does NOT overwrite blame_line_selected from raw row offset.
+    let selected_before_wrap_click = app.blame_line_selected;
+    app.wrap_code = true;
+    app.handle_mouse(click_event(60, row0_y));
+    assert_eq!(app.blame_line_selected, selected_before_wrap_click);
+    app.wrap_code = false;
+
+    // Switching tracked files on Left pane resets blame_line_selected to 0.
+    app.focused_pane = PaneFocus::Left;
+    app.handle_key(key(KeyCode::Char('j')));
+    assert_eq!(app.blame_file_selected, 1);
+    assert_eq!(app.blame_line_selected, 0);
+}
+
+#[test]
+fn blame_enter_diff_and_e_evolog_jumps_and_empty_revision_guards() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ord_tui::app::{PaneFocus, TabLoadState};
+
+    let key = |code: KeyCode| KeyEvent::new(code, KeyModifiers::NONE);
+
+    let client = OrdClient::new(PathBuf::from("ord"), PathBuf::from("."), "5s".to_owned());
+    let mut app = App::new_offline(client, None);
+    app.active_tab = Tab::Blame;
+    app.files = FileListData {
+        revision: "rev2".to_owned(),
+        files: vec!["src/lib.rs".to_owned()],
+        conflicted: vec![],
+    };
+
+    // Guard: empty blame.lines does not focus Right pane on Enter or switch tabs on Enter/e.
+    app.focused_pane = PaneFocus::Left;
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(app.active_tab, Tab::Blame);
+    assert_eq!(app.focused_pane, PaneFocus::Left);
+
+    app.focused_pane = PaneFocus::Right;
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(app.active_tab, Tab::Blame);
+    app.handle_key(key(KeyCode::Char('e')));
+    assert_eq!(app.active_tab, Tab::Blame);
+
+    // Populate one committed line and one working-copy line with empty revision.
+    app.blame = BlameData {
+        revision: "rev2".to_owned(),
+        path: "src/lib.rs".to_owned(),
+        lines: vec![
+            make_blame_line(0, "chg_aaaa1111", "rev_111122223333", "fn committed() {}"),
+            make_blame_line(1, "chg_wc", "", "fn unsaved() {}"),
+        ],
+    };
+
+    // Guard: empty revision on line 1 does not switch to Diff or Evolog.
+    app.focused_pane = PaneFocus::Right;
+    app.blame_line_selected = 1;
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(app.active_tab, Tab::Blame);
+    assert_eq!(app.focused_pane, PaneFocus::Right);
+    app.handle_key(key(KeyCode::Char('e')));
+    assert_eq!(app.active_tab, Tab::Blame);
+    assert_eq!(app.focused_pane, PaneFocus::Right);
+
+    // Non-empty revision on line 0: Enter jumps to Tab::Diff for that revision.
+    app.blame_line_selected = 0;
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(app.active_tab, Tab::Diff);
+    assert_eq!(app.focused_pane, PaneFocus::Left);
+    assert_eq!(app.diff_rev.as_deref(), Some("rev_111122223333"));
+    assert_eq!(app.diff_path, None);
+    assert!(app.diff_target_label.contains("rev_11112222"));
+
+    // Return to Blame right pane: 'e' jumps to Tab::Evolog for that revision.
+    app.active_tab = Tab::Blame;
+    app.focused_pane = PaneFocus::Right;
+    app.blame_line_selected = 0;
+    app.handle_key(key(KeyCode::Char('e')));
+    assert_eq!(app.active_tab, Tab::Evolog);
+    assert_eq!(app.focused_pane, PaneFocus::Left);
+    assert_eq!(app.tab_states[Tab::Evolog.index()], TabLoadState::Loading);
+}

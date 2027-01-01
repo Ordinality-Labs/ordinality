@@ -1,5 +1,4 @@
-//! Portable streaming reader and encoder for `pqvcs/capsule/v1` kind-2 offline
-//! proof bundles and `pqvcs/change-proof/v1` bundles.
+//! Portable streaming reader and encoder for offline proof bundles.
 
 use std::fmt;
 
@@ -1161,7 +1160,8 @@ pub fn artifact_hex(bytes: &[u8]) -> String {
     out
 }
 
-pub use slice_reader::{change_proof_bundle_read_count, read_change_proof_bundle};
-
+pub use slice_reader::{
+    change_proof_bundle_decode_count, change_proof_bundle_read_count, read_change_proof_bundle,
+};
 #[cfg(test)]
 mod tests;

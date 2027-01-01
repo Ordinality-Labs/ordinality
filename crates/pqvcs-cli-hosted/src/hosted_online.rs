@@ -561,9 +561,8 @@ pub(crate) fn login(repo: &Repo, args: &LoginArgs, ctx: &RunContext) -> Result<(
         Some(path) => ctx.resolve_external(path),
         None => repo.dir().join(DEFAULT_LOGIN_CREDENTIALS_FILE),
     };
-    write_private_file(&creds_path, credentials_conf.as_bytes())?;
-
-    // Point `.ord/hosted-transport` at the freshly issued per-user credentials.
+    let conf = pqvcs_cli_core::hosted_state::append_expires_at_ms(credentials_conf, expires_at_ms);
+    write_private_file(&creds_path, conf.as_bytes())?;
     let creds_path_str = creds_path.to_string_lossy().into_owned();
     profile.credentials_path = Some(creds_path_str.clone());
     let transport_path = repo.dir().join(TRANSPORT_PROFILE_FILE);

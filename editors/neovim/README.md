@@ -32,6 +32,7 @@ Dependency-light Neovim 0.10+ Lua plugin for [Ordinality](https://github.com/Ord
       blame = {
         mode = "all", -- "all" | "current_line"
         relative_time = true,
+        show_provenance = true,
       },
       keymaps = {
         enabled = true,
@@ -54,11 +55,12 @@ ln -s /path/to/ordinality/editors/neovim ~/.local/share/nvim/site/pack/ordinalit
 | Command | Description |
 | --- | --- |
 | `:OrdStatus` | Open floating working-copy status window (`<CR>` diff, `o` open, `r` refresh, `w` save, `d` describe, `u` undo, `y` yank, `?` help, `q` close) |
-| `:OrdBlame` | Toggle inline virtual-text blame annotations (`Change ID · signer · relative time`) on the active buffer; refreshes asynchronously on save |
-| `:OrdBlameHover` | Open a floating card with full revision ID, change ID, signer, timestamp, and description for the cursor line |
+| `:OrdBlame` | Toggle inline virtual-text blame annotations (`Change ID · signer · relative time · [provenance]`) on the active buffer; refreshes asynchronously on save |
+| `:OrdBlameHover` | Open a floating card with full revision ID, change ID, signer, timestamp, structured provenance details, and description for the cursor line (`d` diff, `e` evolog, `b` toggle blame, `y` yank Change ID, `q`/`<Esc>` close) |
 | `:OrdOps [limit]` | Open floating operation log browser (`ord op log --json`); `<CR>` previews and confirms `ord undo --op <id>` |
 | `:OrdHistory [path]` | Open rename-following per-file history (`ord log --follow --json`); `<CR>` opens syntax-highlighted diff vs parent |
-| `:OrdLog [rev]` | Open repository revision log with DAG glyphs and branch/remote/tag/conflict badges (`<CR>` revision details + file diff drill-down, `s` switch, `d` describe, `y` yank, `r` refresh) |
+| `:OrdLog [rev]` | Open repository revision log with DAG glyphs and branch/remote/tag/conflict badges (`<CR>` revision details + file diff drill-down, `e` evolog, `s` switch, `d` describe, `y` yank, `r` refresh) |
+| `:OrdEvolog [rev]` | Open Change ID evolution history (`ord evolog -r <rev> --json`, defaulting to `@`) with `<CR>` revision details, `r` refresh, `y` yank, `?` help, and `q` close |
 | `:OrdSave [message]` | Save working copy changes via `ord save -m <msg> --non-interactive --json` |
 | `:OrdDescribe [message]` | Update the active revision description via `ord describe -m <msg> --json` |
 | `:OrdSwitch [target]` | Switch to a branch or revision; opens the branch picker when called without arguments |
@@ -80,7 +82,7 @@ require("ordinality").current_change()  -- { branch, short_change_id, change_id,
 
 - Shared window keymaps: `<CR>` inspect/diff, `o` open file in previous window, `r` async refresh in place, `y` yank path or change ID, `?` toggle keymap legend, `q` close window (and closes side-by-side diff tabs cleanly).
 - Side-by-side diffs detect the target file's filetype via `vim.filetype.match` for syntax/Treesitter highlighting.
-- All floating windows use default linkable `Ordinality*` highlight groups (`default = true`, e.g. `OrdinalityHeader`, `OrdinalityWorkingCopy`, `OrdinalityConflict`, `OrdinalityAdded`, `OrdinalityModified`, `OrdinalityDeleted`, `OrdinalityRef`, `OrdinalityTag`, `OrdinalityFooter`) that can be overridden by any colorscheme.
+- All floating windows and provenance badges use default linkable `Ordinality*` highlight groups (`default = true`, e.g. `OrdinalityHeader`, `OrdinalityWorkingCopy`, `OrdinalityConflict`, `OrdinalityAdded`, `OrdinalityModified`, `OrdinalityDeleted`, `OrdinalityRef`, `OrdinalityTag`, `OrdinalityFooter`, `OrdinalityProvenanceTrusted`, `OrdinalityProvenanceAgent`, `OrdinalityProvenanceUntrusted`, `OrdinalityProvenanceRevoked`, `OrdinalityProvenanceWorkingCopy`, `OrdinalityProvenanceUnknown`) that can be overridden by any colorscheme.
 
 ## Optional Default Keymaps
 
@@ -91,6 +93,7 @@ When `keymaps.enabled = true` (default prefix `<leader>o`):
 - `<leader>oB` — Blame hover card
 - `<leader>oh` — Per-file history (`--follow`)
 - `<leader>ol` — Revision log
+- `<leader>oe` — Change ID evolution log
 - `<leader>oo` — Operation log browser
 - `<leader>ow` — Save working copy
 - `<leader>od` — Describe change

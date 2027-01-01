@@ -181,7 +181,12 @@ pub(crate) fn render_html(result: &Rehearsal) -> String {
     out.push_str("      <button id=\"zoom-in\" type=\"button\" class=\"ctrl-btn\" title=\"Zoom in (+)\" aria-label=\"Zoom in\">+</button>\n");
     out.push_str("      <button id=\"zoom-fit\" type=\"button\" class=\"ctrl-btn\" title=\"Fit to viewport (f)\" aria-label=\"Fit to viewport\">Fit</button>\n");
     out.push_str("    </div>\n");
+    let export_svg_disabled = if cand_count == 0 { " disabled" } else { "" };
     out.push_str("    <button id=\"shortcuts-toggle\" type=\"button\" class=\"ctrl-btn\" title=\"Toggle single-key shortcuts\" aria-pressed=\"true\" aria-label=\"Keys: single-key shortcuts on\">Keys</button>\n");
+    let _ = writeln!(
+        out,
+        "    <button id=\"export-svg\" type=\"button\" class=\"ctrl-btn\" title=\"Download standalone SVG\" aria-label=\"Download standalone SVG\"{export_svg_disabled}>SVG</button>"
+    );
     out.push_str("    <button id=\"theme-toggle\" type=\"button\" class=\"ctrl-btn\" title=\"Cycle theme (auto, light, dark)\" aria-label=\"Theme: auto\">Theme</button>\n");
     out.push_str("    <button id=\"help-toggle\" type=\"button\" class=\"ctrl-btn\" title=\"Keyboard shortcuts (?)\" aria-label=\"Keyboard shortcuts\" aria-expanded=\"false\" aria-controls=\"shortcut-guide\">?</button>\n");
     out.push_str("  </div>\n");
