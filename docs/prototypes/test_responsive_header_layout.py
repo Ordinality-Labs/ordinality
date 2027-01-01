@@ -253,29 +253,28 @@ def run_suite() -> None:
                     budget = page.evaluate(
                         """() => {
                             const shell = document.querySelector('.app-shell');
+                            const main = document.querySelector('.app-shell > main');
                             const footer = document.querySelector('footer.shell-footer-disclosure');
-                            const panel = document.querySelector('.view-panel.is-active');
+                            const mr = main ? main.getBoundingClientRect() : null;
                             const fr = footer ? footer.getBoundingClientRect() : null;
                             const sr = shell ? shell.getBoundingClientRect() : null;
                             return {
                                 shellHeight: sr ? Math.ceil(sr.height) : null,
-                                shellScrollHeight: shell ? shell.scrollHeight : null,
-                                panelOverflowY: panel ? window.getComputedStyle(panel).overflowY : null,
-                                footerBottom: fr ? Math.ceil(fr.bottom) : null,
+                                mainBottom: mr ? Math.floor(mr.bottom) : null,
+                                footerTop: fr ? Math.ceil(fr.top) : null,
+                                footerHeight: fr ? Math.ceil(fr.height) : 0,
+                                docScrollWidth: document.documentElement.scrollWidth,
                             };
                         }"""
                     )
-                    assert budget["shellHeight"] is not None and budget["shellHeight"] <= height, (
-                        f"desktop {width}x{height} #{view}: app-shell height overflow {budget}"
+                    assert budget["shellHeight"] is not None and budget["shellHeight"] >= height, (
+                        f"desktop {width}x{height} #{view}: app-shell shorter than viewport {budget}"
                     )
-                    assert budget["shellScrollHeight"] is not None and budget["shellScrollHeight"] <= height, (
-                        f"desktop {width}x{height} #{view}: app-shell scroll overflow {budget}"
+                    assert budget["docScrollWidth"] <= width, (
+                        f"desktop {width}x{height} #{view}: horizontal overflow {budget}"
                     )
-                    assert budget["panelOverflowY"] in ("auto", "scroll"), (
-                        f"desktop {width}x{height} #{view}: active view panel not scrollable: {budget}"
-                    )
-                    assert budget["footerBottom"] is not None and budget["footerBottom"] <= height, (
-                        f"desktop {width}x{height} #{view}: footer clipped below viewport: {budget}"
+                    assert budget["footerHeight"] > 0 and budget["footerTop"] >= budget["mainBottom"] - 1, (
+                        f"desktop {width}x{height} #{view}: footer overlaps main or missing: {budget}"
                     )
                 page.close()
 

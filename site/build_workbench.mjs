@@ -407,8 +407,8 @@ export function packageWorkbenchIndex({
         .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
         .replaceAll('href="TryIt.html"', 'href="/try/"')
         .replace(
-          '<div class="shell-footer-links">',
-          '<div class="shell-footer-links">\n          <a href="/">Home</a>\n          <a href="/docs/">Docs</a>\n          <a href="/status/">Project status</a>'
+          /<div class="shell-footer-links">[\s\S]*?<\/div>/,
+          '<div class="shell-footer-links">\n          <a href="#working-copy">Working Copy</a>\n          <a href="#action-log">Action Log</a>\n          <a href="/docs/">Docs</a>\n          <a href="/status/">Project status</a>\n          <a href="https://github.com/Ordinality-Labs/ordinality">GitHub: Ordinality-Labs/ordinality</a>\n        </div>'
         )
         .replace(fileTreeTarget, () => fileTreePrerendered)
         .replace(patchShelfTarget, () => patchShelfPrerendered)
