@@ -4,7 +4,6 @@ import { gzipSync } from 'node:zlib';
 
 const EXPECTED_HSTS = 'max-age=31536000; includeSubDomains';
 const EXPECTED_PERMISSIONS_POLICY = 'camera=(), microphone=(), geolocation=(), payment=(), usb=()';
-const BILLING_ORIGIN = 'https://billing.ordinality.dev';
 const WORKBENCH_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
 
 export function isWorkbenchPath(rawPath) {
@@ -22,11 +21,14 @@ export function isBillingPath(rawPath) {
   );
 }
 
-export function createSecurityHeaderAssertions(cspHashes) {
+export function createSecurityHeaderAssertions(cspHashes, billingOrigin = '') {
+  const normalizedBillingOrigin =
+    typeof billingOrigin === 'string' ? billingOrigin.trim().replace(/\/+$/, '') : '';
   const buildCsp = (styleHash, connectSrc = "'self'") =>
     `default-src 'self'; script-src 'self' ${cspHashes.scriptHash}; style-src 'self' ${styleHash}; img-src 'self'; font-src 'self'; connect-src ${connectSrc}; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`;
   const defaultCsp = buildCsp(cspHashes.styleHash);
-  const billingCsp = buildCsp(cspHashes.billingStyleHash || cspHashes.styleHash, `'self' ${BILLING_ORIGIN}`);
+  const billingConnectSrc = normalizedBillingOrigin ? `'self' ${normalizedBillingOrigin}` : "'self'";
+  const billingCsp = buildCsp(cspHashes.billingStyleHash || cspHashes.styleHash, billingConnectSrc);
   const routeCsps = new Map(
     Object.entries(cspHashes.routeStyleHashes ?? {}).map(([routePath, hash]) => [routePath, buildCsp(hash)])
   );
@@ -52,15 +54,15 @@ export function createSecurityHeaderAssertions(cspHashes) {
     );
     assert.ok(csp.includes("script-src 'self'"), `${label}: CSP must enforce script-src 'self'`);
     assert.ok(!csp.includes("'unsafe-eval'"), `${label}: CSP must not allow 'unsafe-eval'`);
-    if (billing && !workbench) {
+    if (billing && !workbench && normalizedBillingOrigin) {
       assert.ok(
-        csp.includes(`connect-src 'self' ${BILLING_ORIGIN};`),
-        `${label}: billing CSP must allowlist ${BILLING_ORIGIN}`
+        csp.includes(`connect-src 'self' ${normalizedBillingOrigin};`),
+        `${label}: billing CSP must allowlist ${normalizedBillingOrigin}`
       );
     } else {
       assert.ok(
         csp.includes("connect-src 'self';"),
-        `${label}: non-billing CSP must keep connect-src 'self'`
+        `${label}: CSP must keep connect-src 'self' when live billing is disabled`
       );
     }
     if (!workbench) {
@@ -397,11 +399,79 @@ export function runStatusSandboxSmoke(doc) {
 }
 
 export async function runBillingPortalSandboxSmoke({ loadPageIntoVm, MiniEvent, pricingHtml, portalHtml, siteJs }) {
-  // 1. /pricing/?checkout=cancelled banner, numeric input typing/blur, and form validation
+  // 0. Default preview contact mode must never call billing.ordinality.dev
+  if (pricingHtml.includes('data-billing-mode="preview"')) {
+    const previewFetches = [];
+    const previewDoc = loadPageIntoVm(pricingHtml, siteJs, {
+      window: {
+        getSelection: () => null,
+        location: {
+          origin: 'https://ordinality.dev',
+          hostname: 'ordinality.dev',
+          pathname: '/pricing/',
+          search: '',
+          hash: '',
+          assign: () => {}
+        },
+        history: { replaceState: () => {} }
+      },
+      fetch: async (url, init) => {
+        previewFetches.push({ url, init });
+        throw new Error('should not fetch in preview mode');
+      }
+    });
+    assert.equal(previewDoc.getElementById('team-preview-gate').hidden, false, 'Team preview gate must be visible in preview mode');
+    assert.equal(previewDoc.getElementById('pilot-preview-gate').hidden, false, 'Pilot preview gate must be visible in preview mode');
+    assert.equal(previewDoc.getElementById('team-checkout-form').hidden, true, 'Team checkout form must be hidden in preview mode');
+    assert.equal(previewDoc.getElementById('pilot-trial-form').hidden, true, 'Pilot trial form must be hidden in preview mode');
+
+    previewDoc.getElementById('team-checkout-form').dispatchEvent(new MiniEvent('submit'));
+    previewDoc.getElementById('pilot-trial-form').dispatchEvent(new MiniEvent('submit'));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(previewFetches.length, 0, 'Preview mode must not send billing API requests on /pricing/');
+    assert.match(previewDoc.getElementById('team-checkout-status').textContent, /enterprise@ordinality\.dev/i);
+    assert.match(previewDoc.getElementById('pilot-trial-status').textContent, /local-evaluation-pilot/i);
+
+    const portalPreviewDoc = loadPageIntoVm(portalHtml, siteJs, {
+      window: {
+        getSelection: () => null,
+        location: {
+          origin: 'https://ordinality.dev',
+          hostname: 'ordinality.dev',
+          pathname: '/portal/',
+          search: '',
+          hash: '',
+          href: 'https://ordinality.dev/portal/'
+        },
+        history: { replaceState: () => {} }
+      },
+      fetch: async (url, init) => {
+        previewFetches.push({ url, init });
+        throw new Error('should not fetch in preview mode');
+      }
+    });
+    assert.equal(portalPreviewDoc.getElementById('portal-preview-gate').hidden, false, 'Portal preview gate must be visible in preview mode');
+    assert.equal(portalPreviewDoc.getElementById('portal-live-workspace').hidden, true, 'Portal live workspace must be hidden in preview mode');
+    portalPreviewDoc.getElementById('portal-auth-form').dispatchEvent(new MiniEvent('submit'));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(previewFetches.length, 0, 'Preview mode must not send billing API requests on /portal/');
+    assert.match(portalPreviewDoc.getElementById('portal-auth-status').textContent, /enterprise@ordinality\.dev/i);
+  }
+
+  const livePricingHtml = pricingHtml.replace(
+    'data-billing-mode="preview" data-billing-api=""',
+    'data-billing-mode="live" data-billing-api="https://billing.ordinality.dev"'
+  );
+  const livePortalHtml = portalHtml.replace(
+    'data-billing-mode="preview" data-billing-api=""',
+    'data-billing-mode="live" data-billing-api="https://billing.ordinality.dev"'
+  );
+
+  // 1. /pricing/?checkout=cancelled banner, numeric input typing/blur, and form validation (live mode)
   {
     const replacedUrls = [];
     const fetchCalls = [];
-    const doc = loadPageIntoVm(pricingHtml, siteJs, {
+    const doc = loadPageIntoVm(livePricingHtml, siteJs, {
       window: {
         getSelection: () => null,
         location: {
@@ -465,7 +535,9 @@ export async function runBillingPortalSandboxSmoke({ loadPageIntoVm, MiniEvent, 
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(seatsInput.value, '10', 'Empty #team-seats must clamp to 10 on submit');
     assert.equal(fetchCalls.length, 1);
-    assert.match(checkoutStatus.textContent, /Unable to reach the billing service/i);
+    assert.match(checkoutStatus.textContent, /Ordinality billing service is temporarily unavailable/i);
+    assert.match(checkoutStatus.textContent, /enterprise@ordinality\.dev/i);
+    assert.ok(!/network connection/i.test(checkoutStatus.textContent), 'Unreachable billing error must not blame user network connection');
     assert.ok(!/preview environment/i.test(checkoutStatus.textContent), 'Production error must not mention preview environment');
 
     // Pilot validation: empty organization and out-of-range seats/repos must block submission
@@ -494,10 +566,10 @@ export async function runBillingPortalSandboxSmoke({ loadPageIntoVm, MiniEvent, 
     assert.equal(fetchCalls.length, 1, 'Out-of-range pilot repos must block fetch');
   }
 
-  // 2. /portal/?checkout=success banner & local preview catch message
+  // 2. /portal/?checkout=success banner & local preview catch message (live mode)
   {
     const replacedUrls = [];
-    const doc = loadPageIntoVm(portalHtml, siteJs, {
+    const doc = loadPageIntoVm(livePortalHtml, siteJs, {
       window: {
         getSelection: () => null,
         location: {
@@ -531,7 +603,7 @@ export async function runBillingPortalSandboxSmoke({ loadPageIntoVm, MiniEvent, 
   }
   {
     const requests = [];
-    const doc = loadPageIntoVm(portalHtml, siteJs, {
+    const doc = loadPageIntoVm(livePortalHtml, siteJs, {
       window: {
         getSelection: () => null,
         location: {

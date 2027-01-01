@@ -1,12 +1,26 @@
 <section class="wrap page-head">
-  <p class="eyebrow">Customer license portal</p>
-  <h1>Manage subscriptions &amp; download signed licenses</h1>
-  <p class="lead">Sign in with your billing owner email and appliance tenant ID to launch the Stripe Customer Portal for renewals or seat updates, and download signed ML-DSA-87 <code>license.txt</code> artifacts.</p>
-  <p class="fine">Need a new license? <a href="/pricing/">Compare Pilot, Team, and Enterprise plans</a> or email <a href="mailto:enterprise@ordinality.dev">enterprise@ordinality.dev</a> for custom Enterprise agreements.</p>
+  <p class="eyebrow">Early developer preview &middot; Customer license portal</p>
+  <h1>Manage offline licenses &amp; hot reload</h1>
+  <p class="lead">Install ML-DSA-87 signed <code>license.txt</code> artifacts offline with zero downtime, and access billing owner portal downloads once self-serve billing is enabled.</p>
+  <p class="fine">Need a new license? <a href="/pricing/">Compare Community, Pilot, Team, and Enterprise plans</a> or email <a href="mailto:enterprise@ordinality.dev">enterprise@ordinality.dev</a> for signed Pilot or commercial agreements.</p>
+  <aside class="preview-notice" role="note" aria-label="Early developer preview disclaimer">
+    <p><strong>Early developer preview:</strong> The self-hosted single-tenant appliance is an early developer preview, not a hosted multi-tenant SaaS or production-certified service. File formats are drafts and are not frozen. Do not rely on preview builds for production compliance&mdash;no CNSA 2.0 compliance is claimed, and no FIPS-validated build or cryptographic certification is offered.</p>
+  </aside>
   <div id="portal-checkout-banner" class="checkout-banner" role="status" aria-live="polite" hidden></div>
 </section>
 
-<section class="wrap band" id="license-portal" data-billing-api="https://billing.ordinality.dev">
+<section class="wrap band" id="license-portal" data-billing-mode="{{billing_mode}}" data-billing-api="{{billing_api}}">
+  <div id="portal-preview-gate" class="card preview-gate" data-billing-preview{{preview_gate_hidden}}>
+    <p class="eyebrow">Preview contact mode &middot; Online portal offline</p>
+    <h2>Online License Portal sign-in is disabled during preview mode</h2>
+    <p class="fine">Self-serve portal authentication and Stripe Customer Portal sessions are currently disabled while Ordinality is in early developer preview. To evaluate the appliance locally without waiting on a signed license, run <code>pqvcs-appliance bootstrap --local-evaluation-pilot</code>. For signed Pilot, Team, or Enterprise <code>license.txt</code> files, renewals, or seat changes, email <a href="mailto:enterprise@ordinality.dev?subject=Ordinality%20License%20Portal%20Request">enterprise@ordinality.dev</a>.</p>
+    <div class="form-actions">
+      <a class="button primary" href="mailto:enterprise@ordinality.dev?subject=Ordinality%20License%20Portal%20Request">Email enterprise@ordinality.dev</a>
+      <a class="button outline" href="#offline-license-install">Jump to offline install commands</a>
+    </div>
+  </div>
+
+  <div id="portal-live-workspace" data-billing-live{{live_forms_hidden}}>
   <div class="portal-grid">
     <div class="card configurator-panel">
       <p class="eyebrow">Step 1 &middot; Billing owner authentication</p>
@@ -73,9 +87,10 @@
       </table>
     </div>
   </div>
+  </div>
 </section>
 
-<section class="wrap band">
+<section class="wrap band" id="offline-license-install">
   <h2>Zero-downtime offline installation</h2>
   <p class="lead">Install a downloaded <code>license.txt</code> on your air-gapped or private-network appliance without restarting daemons.</p>
 
@@ -97,7 +112,7 @@
       <div class="snippet">
         <pre><code>pqvcs-appliance license-install \
   --license-file ./license.txt \
-  --admin-endpoint https://appliance.internal:8443 \
+  --admin-endpoint https://appliance.internal:8448 \
   --ca-cert /etc/ordinality/ca.der \
   --credentials /etc/ordinality/operator-credentials.conf</code></pre>
         <button class="copy" type="button" aria-label="Copy remote license-install command" hidden>Copy</button>

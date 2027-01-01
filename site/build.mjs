@@ -29,6 +29,12 @@ const repo = 'https://github.com/Ordinality-Labs/ordinality';
 const defaultDocs = 'https://github.com/Ordinality-Labs/ordinality/blob/main/docs';
 const docs = (process.env.DOCS_BASE_URL || defaultDocs).replace(/\/+$/, '');
 const docsIsRepoBlob = docs.includes('/blob/');
+const defaultBillingOrigin = 'https://billing.ordinality.dev';
+const billingOrigin = (
+  process.env.ORD_BILLING_ORIGIN?.trim() ||
+  (process.env.ORD_BILLING_ENABLED === '1' ? defaultBillingOrigin : '')
+).replace(/\/+$/, '');
+const billingMode = billingOrigin ? 'live' : 'preview';
 const walkthrough = '/workbench/';
 const navItems = [
   ['/how-it-works/', 'How it works'],
@@ -55,14 +61,14 @@ const pages = [
     "Try Ordinality 0.1.0 early developer preview on macOS, Linux, and Windows.",
     true],
   ['/pricing/', 'pricing', "Pricing | Ordinality self-hosted licensing",
-    "Compare Ordinality Community (Apache-2.0), 30-day Pilot trials, self-serve Team ($49/seat/mo annual), and Enterprise offline licensing.",
+    "Compare Ordinality Community (Apache-2.0), 30-day Pilot evaluation, Team ($49/seat/mo annual), and Enterprise offline appliance licensing.",
     'article',
-    "Ordinality pricing: Community, 30-day Pilot, self-serve Team, and Enterprise offline appliance tiers.",
+    "Ordinality pricing: Community, 30-day Pilot evaluation, Team, and Enterprise offline appliance tiers.",
     true],
   ['/portal/', 'portal', "License portal | Ordinality",
-    "Authenticate as an Ordinality billing owner to manage Stripe renewals and seat updates and download ML-DSA-87 signed offline license.txt artifacts.",
+    "Manage Ordinality offline license.txt installation, remote HTTPS hot reload, and billing owner portal access when self-serve billing is enabled.",
     'article',
-    "Ordinality license portal: manage Stripe renewals, seat updates, and ML-DSA-87 offline license downloads.",
+    "Ordinality license portal: offline license.txt installation, HTTPS hot reload, and billing owner access.",
     true],
   ['/docs/', 'docs', "Ordinality docs | Guides, Git colocation, and proof tools",
     "Browse repository docs, built-in browser walkthrough, Git colocation and proof guides, ord-tui, editors/vscode, and draft format specs.",
@@ -608,7 +614,11 @@ function renderPage(path, id, title, description, ogType = '', ogImageAlt = '', 
       ].join('\n  ');
   let mainHtml = expandDocsLinks(read(`${id}.html`))
     .replaceAll('{{repo}}', repo)
-    .replaceAll('{{walkthrough}}', walkthrough);
+    .replaceAll('{{walkthrough}}', walkthrough)
+    .replaceAll('{{billing_mode}}', billingMode)
+    .replaceAll('{{billing_api}}', escapeHtmlAttr(billingOrigin))
+    .replaceAll('{{preview_gate_hidden}}', billingMode === 'live' ? ' hidden' : '')
+    .replaceAll('{{live_forms_hidden}}', billingMode === 'live' ? '' : ' hidden');
   if (id === 'try') {
     mainHtml = mainHtml
       .replaceAll('{{try_init_status}}', () => tryInitStatusHtml)
@@ -761,7 +771,7 @@ if (process.env.ORD_SKIP_WORKER_WRITE !== '1') {
   const handlerSource = minifyJs(read('handler.mjs'), 'handler.mjs', { isModule: true });
   writeFileSync(
     file('dist/worker.mjs'),
-    `${handlerSource}\nconst manifest=${JSON.stringify(manifest)};\nexport const cspHashes=${JSON.stringify(cspHashes)};\nexport const routes=Object.fromEntries(Object.entries(manifest).map(([path,[type]])=>[path,type]));\nexport const assetRedirects=${JSON.stringify(assetRedirects)};\nexport default createHandler(manifest, cspHashes, assetRedirects);\n`
+    `${handlerSource}\nconst manifest=${JSON.stringify(manifest)};\nexport const cspHashes=${JSON.stringify(cspHashes)};\nexport const billingOrigin=${JSON.stringify(billingOrigin)};\nexport const routes=Object.fromEntries(Object.entries(manifest).map(([path,[type]])=>[path,type]));\nexport const assetRedirects=${JSON.stringify(assetRedirects)};\nexport default createHandler(manifest, cspHashes, assetRedirects, billingOrigin);\n`
   );
   console.log('Packaged', Object.keys(manifest).join(' '));
 }
