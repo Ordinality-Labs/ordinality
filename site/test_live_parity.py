@@ -35,6 +35,7 @@ from live_parity_test_support import (
 )
 
 LIVE_PARITY_SCRIPT = SITE_DIR / "live_parity.mjs"
+DEPLOY_READINESS_SCRIPT = SITE_DIR / "deploy_readiness.mjs"
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 DEPLOY_WORKFLOW = WORKFLOWS_DIR / "site-deploy.yml"
 SITE_AUDIT_WORKFLOW = WORKFLOWS_DIR / "site-audit.yml"
@@ -426,7 +427,7 @@ class LiveParityTests(unittest.TestCase):
             "type: boolean",
             "default: false",
             "inputs.dry_run",
-            "::error title=Missing production-site deployment secret(s)::",
+            "node site/deploy_readiness.mjs",
             "site/README.md",
             "deploy-alert:",
             "issues: write",
@@ -435,6 +436,22 @@ class LiveParityTests(unittest.TestCase):
             "needs.scheduled-parity.result",
         ):
             self.assertIn(expected, text, f"missing {expected!r} in site-deploy.yml")
+        self.assertTrue(DEPLOY_READINESS_SCRIPT.is_file(), "missing site/deploy_readiness.mjs")
+        readiness_src = DEPLOY_READINESS_SCRIPT.read_text(encoding="utf-8")
+        self.assertIn("Missing production-site deployment secret(s)", readiness_src)
+        # Ensure pre-deploy readiness runs unconditionally (including dry_run: true) before wrangler deploy.
+        deploy_block = _extract_job_block(text, "deploy")
+        readiness_idx = deploy_block.find("node site/deploy_readiness.mjs")
+        wrangler_deploy_idx = deploy_block.find("wrangler deploy")
+        self.assertGreater(readiness_idx, 0)
+        self.assertGreater(wrangler_deploy_idx, readiness_idx)
+        readiness_step = deploy_block[
+            deploy_block.find("- name: Generate Wrangler config and run pre-deploy readiness check") : deploy_block.find(
+                "- name: Deploy Worker with Wrangler"
+            )
+        ]
+        self.assertNotIn("if:", readiness_step)
+        self.assertIn("--dry-run", readiness_step)
         # Ensure scheduled-parity also runs live-site drift auditing.
         sched_block = _extract_job_block(text, "scheduled-parity")
         self.assertIn("python3 site/site_audit.py --check-live", sched_block)
@@ -586,102 +603,6 @@ class LiveParityTests(unittest.TestCase):
             self.assertTrue((standalone_out / "HowItWorks.html").is_file())
             self.assertTrue((standalone_out / "TryIt.html").is_file())
 
-    def test_deploy_workflow_preflight_reports_specific_missing_secrets_without_leaking_values(self) -> None:
-        text = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
-        match = re.search(
-            r"(missing_secrets=\(\).*?exit 1\n\s+fi)",
-            text,
-            re.DOTALL,
-        )
-        self.assertIsNotNone(match, "missing per-secret pre-flight check in site-deploy.yml")
-        preflight_script = "set -euo pipefail\n" + match.group(1)
-
-        cases = [
-            (
-                {"CLOUDFLARE_API_TOKEN": "", "CLOUDFLARE_ACCOUNT_ID": ""},
-                ["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"],
-                [],
-            ),
-            (
-                {"CLOUDFLARE_API_TOKEN": "", "CLOUDFLARE_ACCOUNT_ID": "dummy-account-secret-val"},
-                ["CLOUDFLARE_API_TOKEN"],
-                ["CLOUDFLARE_ACCOUNT_ID", "dummy-account-secret-val"],
-            ),
-            (
-                {"CLOUDFLARE_API_TOKEN": "dummy-token-secret-val", "CLOUDFLARE_ACCOUNT_ID": ""},
-                ["CLOUDFLARE_ACCOUNT_ID"],
-                ["CLOUDFLARE_API_TOKEN", "dummy-token-secret-val"],
-            ),
-        ]
-        for env_overrides, expected_present, expected_absent in cases:
-            proc = subprocess.run(
-                ["bash", "-c", preflight_script],
-                env={"PATH": os.environ.get("PATH", ""), **env_overrides},
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(proc.returncode, 1, f"expected non-zero exit for {env_overrides}")
-            combined = proc.stdout + proc.stderr
-            for token in expected_present:
-                self.assertIn(token, combined)
-            for token in expected_absent:
-                self.assertNotIn(token, combined)
-
-        ok_proc = subprocess.run(
-            ["bash", "-c", preflight_script],
-            env={
-                "PATH": os.environ.get("PATH", ""),
-                "CLOUDFLARE_API_TOKEN": "dummy-token",
-                "CLOUDFLARE_ACCOUNT_ID": "dummy-account",
-            },
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(ok_proc.returncode, 0, ok_proc.stderr)
-
-    def test_deploy_workflow_preflight_writes_remediation_summary_and_annotation(self) -> None:
-        match = re.search(r"(missing_secrets=\(\).*?exit 1\n\s+fi)", DEPLOY_WORKFLOW.read_text(encoding="utf-8"), re.DOTALL)
-        self.assertIsNotNone(match, "missing per-secret pre-flight check in site-deploy.yml")
-        preflight_script = "set -euo pipefail\n" + match.group(1)
-
-        with tempfile.TemporaryDirectory() as tmp:
-            summary_path = Path(tmp) / "step-summary.md"
-            proc = subprocess.run(
-                ["bash", "-c", preflight_script],
-                env={
-                    "PATH": os.environ.get("PATH", ""),
-                    "CLOUDFLARE_API_TOKEN": "",
-                    "CLOUDFLARE_ACCOUNT_ID": "super-secret-account-value",
-                    "GITHUB_STEP_SUMMARY": str(summary_path),
-                    "GITHUB_SERVER_URL": "https://github.com",
-                    "GITHUB_REPOSITORY": "Ordinality-Labs/ordinality",
-                    "GITHUB_SHA": "1c1761d34",
-                },
-                capture_output=True, text=True, check=False,
-            )
-            self.assertEqual(proc.returncode, 1)
-            self.assertIn("::error title=Missing production-site deployment secret(s)::", proc.stdout)
-            self.assertIn("CLOUDFLARE_API_TOKEN", proc.stdout)
-            self.assertNotIn("super-secret-account-value", proc.stdout + proc.stderr)
-            self.assertNotIn("CLOUDFLARE_ACCOUNT_ID", proc.stdout + proc.stderr)
-
-            summary = summary_path.read_text(encoding="utf-8")
-            for expected in ("CLOUDFLARE_API_TOKEN", "production-site", "site/README.md", "Workers Scripts: Edit", "Zone Routes: Edit", "dry_run: false"):
-                self.assertIn(expected, summary)
-            self.assertNotIn("super-secret-account-value", summary)
-            self.assertNotIn("CLOUDFLARE_ACCOUNT_ID", summary)
-
-            ok_summary = Path(tmp) / "ok-summary.md"
-            ok_proc = subprocess.run(
-                ["bash", "-c", preflight_script],
-                env={"PATH": os.environ.get("PATH", ""), "CLOUDFLARE_API_TOKEN": "dummy-token", "CLOUDFLARE_ACCOUNT_ID": "dummy-account", "GITHUB_STEP_SUMMARY": str(ok_summary)},
-                capture_output=True, text=True, check=False,
-            )
-            self.assertEqual(ok_proc.returncode, 0, ok_proc.stderr)
-            self.assertFalse(ok_summary.exists())
-
     def test_deploy_alert_issue_reconciles_failures_without_duplicates(self) -> None:
         calls: list[tuple[str, str, dict[str, object] | None]] = []
 
@@ -757,6 +678,9 @@ class LiveParityTests(unittest.TestCase):
             "Zone Routes: Edit",
             "ordinality.dev",
             "dry_run",
+            "deploy_readiness.mjs",
+            "wrangler whoami",
+            "--dry-run",
             "Revoke",
         ):
             self.assertIn(expected, readme_text, f"missing {expected!r} in site/README.md")
