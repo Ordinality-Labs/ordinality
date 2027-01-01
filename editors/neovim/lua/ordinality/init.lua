@@ -362,6 +362,7 @@ local function register_default_keymaps()
   vim.keymap.set("n", p .. "B", M.blame_hover_async, { desc = "Ordinality: Blame Hover" })
   vim.keymap.set("n", p .. "h", M.file_history_async, { desc = "Ordinality: File History" })
   vim.keymap.set("n", p .. "l", M.log_async, { desc = "Ordinality: Revision Log" })
+  vim.keymap.set("n", p .. "e", M.evolog_async, { desc = "Ordinality: Evolution Log" })
   vim.keymap.set("n", p .. "o", M.ops_async, { desc = "Ordinality: Operations" })
   vim.keymap.set("n", p .. "w", M.save_async, { desc = "Ordinality: Save" })
   vim.keymap.set("n", p .. "d", M.describe_async, { desc = "Ordinality: Describe" })
@@ -507,6 +508,26 @@ end
 
 function M.log_async(opts, callback)
   return ui.open_log_async(with_mutation_sync(opts), function(bufnr, winid, err)
+    if err and err ~= "stale" then
+      vim.notify(err, vim.log.levels.ERROR)
+    end
+    if callback then
+      callback(bufnr, winid, err)
+    end
+  end)
+end
+
+function M.evolog(revision, opts)
+  local bufnr, winid, err = ui.open_evolog(revision, opts)
+  if err then
+    vim.notify(err, vim.log.levels.ERROR)
+    return nil, nil, err
+  end
+  return bufnr, winid, nil
+end
+
+function M.evolog_async(revision, opts, callback)
+  return ui.open_evolog_async(revision, opts, function(bufnr, winid, err)
     if err and err ~= "stale" then
       vim.notify(err, vim.log.levels.ERROR)
     end
