@@ -11,7 +11,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
-from site_audit_links import _build_worker_bundle
+from site_audit_links import _build_worker_bundle, _resolve_existing_worker_bundle
 from site_audit_try import _HTML_VOID_ELEMENTS
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -122,7 +122,7 @@ class _HeadMetadataParser(HTMLParser):
             self._title_parts.append(data)
 
 
-def audit_metadata_and_social(site_dir: Path) -> list[str]:
+def audit_metadata_and_social(site_dir: Path, *, reuse_build: bool = False) -> list[str]:
     errors: list[str] = []
 
     social_path = site_dir / "social.jpg"
@@ -157,7 +157,10 @@ def audit_metadata_and_social(site_dir: Path) -> list[str]:
                     f"got {width}x{height}"
                 )
 
-    worker_path, _, build_errors = _build_worker_bundle(site_dir)
+    if reuse_build:
+        worker_path, build_errors = _resolve_existing_worker_bundle(site_dir)
+    else:
+        worker_path, _, build_errors = _build_worker_bundle(site_dir)
     if build_errors or worker_path is None:
         return errors + build_errors
 
