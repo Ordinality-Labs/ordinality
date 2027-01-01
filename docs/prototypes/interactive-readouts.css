@@ -64,6 +64,25 @@
   border-bottom: 1px solid var(--border);
 }
 
+.hunk-select-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  min-height: var(--target-size-min, 24px);
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+  color: var(--ink-secondary);
+  cursor: pointer;
+  margin-right: var(--space-1);
+}
+
+.hunk-select-checkbox {
+  width: var(--target-size-min, 24px);
+  height: var(--target-size-min, 24px);
+  accent-color: var(--cobalt);
+  cursor: pointer;
+}
+
 .hunk-patch-summary {
   font-family: var(--font-mono);
   font-size: var(--text-xs);
