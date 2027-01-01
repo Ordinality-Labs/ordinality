@@ -480,8 +480,9 @@ esac
         .as_ref()
         .is_some_and(|b| !b.is_error && b.message.contains("cancelled")));
 
-    // Start via `y` menu -> Sync, cancel via `Esc`.
+    // Start via `y` menu -> Fetch (index 1), cancel via `Esc`.
     cancel_app.handle_key(key(KeyCode::Char('y')));
+    cancel_app.handle_key(key(KeyCode::Down));
     cancel_app.handle_key(key(KeyCode::Enter));
     assert!(cancel_app.has_in_flight_remote());
     cancel_app.handle_key(key(KeyCode::Esc));
@@ -490,6 +491,19 @@ esac
         .banner
         .as_ref()
         .is_some_and(|b| !b.is_error && b.message.contains("cancelled")));
+
+    // Start via `y` menu -> Sync (index 0): write mutation acquires lock and is NOT cancelled by Esc.
+    cancel_app.handle_key(key(KeyCode::Char('y')));
+    cancel_app.handle_key(key(KeyCode::Enter));
+    assert!(cancel_app.has_active_write_mutation());
+    assert!(matches!(cancel_app.modal, Some(ActiveModal::Loading(_))));
+    cancel_app.handle_key(key(KeyCode::Esc));
+    assert!(cancel_app.has_active_write_mutation());
+    assert!(matches!(cancel_app.modal, Some(ActiveModal::Loading(_))));
+    assert!(cancel_app
+        .banner
+        .as_ref()
+        .is_some_and(|b| !b.is_error && b.message.contains("cannot cancel with Esc")));
 
     cancel_app.shutdown();
     let _ = fs::remove_dir_all(&cancel_dir);

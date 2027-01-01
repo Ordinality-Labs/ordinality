@@ -2,7 +2,7 @@
 
 pub(super) const CSS: &str = r#"
 :root {
-  --bg: #f8fafc; --surface: #ffffff; --surface-subtle: #f2f4f6;
+  color-scheme: light dark; --bg: #f8fafc; --surface: #ffffff; --surface-subtle: #f2f4f6;
   --border: #758396; --control-border: #64748b; --control-border-hover: #475569;
   --text: #0f172a; --desc-text: #334155; --desc-empty: #526075; --muted: #475569;
   --cobalt: #2151da; --accent: var(--cobalt); --accent-hover: #1a43b8; --focus-ring: #1d4ed8;
@@ -27,10 +27,10 @@ pub(super) const CSS: &str = r#"
   --radius-sm: 2px; --radius-md: 4px; --target-size-min: 24px;
   --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-}
+} :root[data-theme="light"] { color-scheme: light; }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: #0f172a; --surface: #111827; --surface-subtle: #1e293b;
+    color-scheme: dark; --bg: #0f172a; --surface: #111827; --surface-subtle: #1e293b;
     --border: #71829b; --control-border: #94a3b8; --control-border-hover: #cbd5e1;
     --text: #f8fafc; --desc-text: #cbd5e1; --desc-empty: #94a3b8; --muted: #cbd5e1;
     --cobalt: #60a5fa; --accent: var(--cobalt); --accent-hover: #93c5fd; --focus-ring: #93c5fd; --run-pill-fg: #0f172a;
@@ -54,7 +54,7 @@ pub(super) const CSS: &str = r#"
   }
 }
 :root[data-theme="dark"] {
-  --bg: #0f172a; --surface: #111827; --surface-subtle: #1e293b;
+  color-scheme: dark; --bg: #0f172a; --surface: #111827; --surface-subtle: #1e293b;
   --border: #71829b; --control-border: #94a3b8; --control-border-hover: #cbd5e1;
   --text: #f8fafc; --desc-text: #cbd5e1; --desc-empty: #94a3b8; --muted: #cbd5e1;
   --cobalt: #60a5fa; --accent: var(--cobalt); --accent-hover: #93c5fd; --focus-ring: #93c5fd; --run-pill-fg: #0f172a;
@@ -92,7 +92,7 @@ body { display: flex; flex-direction: column; }
 .conflict-chip[aria-pressed="true"] { border-width: 2px; border-color: var(--card-border-conflict); background: var(--badge-conflict-bg); color: var(--badge-conflict-fg); }
 .controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; max-width: 100%; }
 .controls select, .controls input, .controls button { height: 30px; min-height: var(--target-size-min); min-width: var(--target-size-min); max-width: 100%; border: 1px solid var(--control-border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font-size: 12.5px; padding: 0 10px; font-family: var(--sans); }
-.controls input { width: min(230px, 100%); max-width: 100%; }
+.controls input { width: min(230px, 100%); max-width: 100%; } #search-input::placeholder { color: var(--muted); opacity: 1; }
 .controls button { cursor: pointer; font-weight: 600; }
 .controls button:hover, .controls select:hover { background: var(--surface-subtle); border-color: var(--control-border-hover); }
 .zoom-group { display: inline-flex; align-items: center; flex-shrink: 0; }
@@ -171,7 +171,7 @@ body { display: flex; flex-direction: column; }
 .dag-node:focus-visible { outline: 2px solid transparent; }
 .dag-node:focus-visible .node-card { stroke: var(--focus-ring); stroke-width: 2.4; }
 .dag-node:focus-visible .node-focus-ring { stroke: var(--focus-ring); stroke-width: 2; }
-.controls select:focus-visible, .controls input:focus-visible, .controls button:focus-visible, .conflict-chip:focus-visible, .legend-btn:focus-visible, .filter-pill:focus-visible, .range-clear-btn:focus-visible, .range-swap-btn:focus-visible, .compare-pick-btn:focus-visible, .copy-btn:focus-visible, .copy-patch-btn:focus-visible, .patch-expand-btn:focus-visible, .parent-btn:focus-visible, .file-btn:focus-visible, .file-patch-toggle:focus-visible, .badge.run:focus-visible, .cli-copy-btn:focus-visible, #detail-heading:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.controls select:focus-visible, .controls input:focus-visible, .controls button:focus-visible, .conflict-chip:focus-visible, .legend-btn:focus-visible, .filter-pill:focus-visible, .range-clear-btn:focus-visible, .range-swap-btn:focus-visible, .compare-pick-btn:focus-visible, .copy-btn:focus-visible, .copy-patch-btn:focus-visible, .patch-expand-btn:focus-visible, .parent-btn:focus-visible, .file-btn:focus-visible, .file-patch-toggle:focus-visible, .badge.run:focus-visible, .cli-copy-btn:focus-visible, .cli-cmd:focus-visible, .range-delta-list:focus-visible, #detail-heading:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .dag-edge.dimmed, .run-cluster.dimmed { opacity: 0.14; }
 .legend { flex-shrink: 0; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; background: var(--legend-bg); border-top: 1px solid var(--border); padding: 6px 14px; font-size: 11.5px; color: var(--text); }
 .legend-btn { display: inline-flex; align-items: center; gap: 6px; min-height: var(--target-size-min); min-width: var(--target-size-min); padding: 2px 8px; border-radius: var(--radius-sm); border: 1px solid var(--control-border); background: var(--surface); color: var(--text); font-size: 11.5px; font-weight: 500; font-family: var(--sans); cursor: pointer; }
@@ -482,7 +482,7 @@ pub(super) const JS: &str = r#"
   function shellSafeArg(val) { var s = String(val == null ? '' : val); return /^[A-Za-z0-9._:@\/-]+$/.test(s) ? s : "'" + s.replace(/'/g, "'\\''") + "'"; }
   function makeCliActionRow(cmd, ariaLabel) {
     var row = document.createElement('div'); row.className = 'cli-action-row';
-    var code = document.createElement('code'); code.className = 'cli-cmd'; code.textContent = cmd;
+    var code = document.createElement('code'); code.className = 'cli-cmd'; code.setAttribute('tabindex', '0'); code.setAttribute('role', 'region'); code.setAttribute('aria-label', ariaLabel ? ariaLabel.replace(/^Copy\s+/i, 'CLI ') : 'CLI command'); code.textContent = cmd;
     var btn = document.createElement('button'); btn.type = 'button'; btn.className = 'copy-btn cli-copy-btn';
     btn.setAttribute('aria-label', ariaLabel); btn.textContent = 'Copy'; btn.addEventListener('click', function () { copyText(cmd, btn); });
     row.appendChild(code); row.appendChild(btn); return row;
@@ -497,7 +497,7 @@ pub(super) const JS: &str = r#"
   function setGuideOpen(open) {
     if (!shortcutGuide) return; shortcutGuide.hidden = !open;
     if (helpToggle) helpToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
-    if (open && helpClose) helpClose.focus(); else if (!open && helpToggle && shortcutGuide.contains(document.activeElement)) helpToggle.focus();
+    if (open && helpClose) helpClose.focus(); else if (!open && helpToggle) helpToggle.focus();
   }
   if (helpToggle) helpToggle.addEventListener('click', function () { setGuideOpen(shortcutGuide && shortcutGuide.hidden); });
   if (helpClose) helpClose.addEventListener('click', function () { setGuideOpen(false); });
@@ -599,7 +599,7 @@ pub(super) const JS: &str = r#"
       note.textContent = 'Partial file delta (some files omitted from export)'; card.appendChild(note);
     }
     if (shared.length || onlyA.length || onlyB.length) {
-      var list = document.createElement('div'); list.className = 'range-delta-list';
+      var list = document.createElement('div'); list.className = 'range-delta-list'; list.setAttribute('tabindex', '0'); list.setAttribute('role', 'region'); list.setAttribute('aria-label', 'Range file delta list');
       function addDelta(paths, tagText, tagCls) {
         for (var idx = 0; idx < paths.length; idx++) {
           var row = document.createElement('div'); row.className = 'range-delta-row';
@@ -879,7 +879,7 @@ pub(super) const JS: &str = r#"
   document.addEventListener('keydown', function (e) {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     var target = e.target, tag = target && target.tagName ? target.tagName.toLowerCase() : '';
-    var inInput = tag === 'input' || tag === 'textarea' || tag === 'select' || (target && target.isContentEditable);
+    var inInput = tag === 'input' || tag === 'textarea' || tag === 'select' || (target && target.isContentEditable); if (e.key === 'Tab' && shortcutGuide && !shortcutGuide.hidden) { var focusables = Array.prototype.slice.call(shortcutGuide.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')).filter(function (el) { return !el.disabled && !el.hidden; }); if (focusables.length) { var first = focusables[0], last = focusables[focusables.length - 1], active = document.activeElement; if (e.shiftKey) { if (!shortcutGuide.contains(active) || active === first) { e.preventDefault(); last.focus(); } } else if (!shortcutGuide.contains(active) || active === last) { e.preventDefault(); first.focus(); } } else e.preventDefault(); return; }
     if (e.key === 'Escape') {
       if (shortcutGuide && !shortcutGuide.hidden) { e.preventDefault(); setGuideOpen(false); return; }
       if (comparePicking) { e.preventDefault(); setComparePicking(false); return; }

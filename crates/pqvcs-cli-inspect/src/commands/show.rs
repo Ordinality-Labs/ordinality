@@ -92,16 +92,14 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let overflow_pref =
         resolve_diff_side_by_side_overflow(args.overflow.map(OverflowChoice::into_mode), &prefs)?;
     if args.width.is_some() && layout_pref != DiffLayoutMode::SideBySide {
-        return Err(KernelError::InvalidParams(
-            "--width requires --side-by-side or diff.layout=side-by-side",
-        )
-        .into());
+        return Err(CliError::InvalidUsage(
+            "--width requires --side-by-side or diff.layout=side-by-side".to_owned(),
+        ));
     }
     if args.overflow.is_some() && layout_pref != DiffLayoutMode::SideBySide {
-        return Err(KernelError::InvalidParams(
-            "--overflow requires --side-by-side or diff.layout=side-by-side",
-        )
-        .into());
+        return Err(CliError::InvalidUsage(
+            "--overflow requires --side-by-side or diff.layout=side-by-side".to_owned(),
+        ));
     }
     let idx = open_index_read_only(&repo)?;
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;

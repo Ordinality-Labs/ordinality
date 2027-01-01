@@ -12,6 +12,20 @@ use crate::sanitize::{sanitize_code_line, sanitize_display};
 use crate::ui::{
     format_list_title, pane_block, record_split_panes, render_detail_paragraph, render_tab_list,
 };
+use crate::ui_modals::wrapped_lines_rows;
+
+fn is_conflict_block_start(line: &str) -> bool {
+    line.starts_with("<<<<<<<") || line.starts_with("%%%%%%%")
+}
+
+fn is_conflict_marker_line(line: &str) -> bool {
+    is_conflict_block_start(line)
+        || line.starts_with("|||||||")
+        || line.starts_with("=======")
+        || line.starts_with(">>>>>>>")
+        || line.starts_with("+++++++")
+        || line.starts_with("-------")
+}
 
 /// Number of metadata header lines rendered above `entry.preview` in
 /// [`render_conflicts`].
@@ -36,9 +50,39 @@ pub(crate) fn conflict_block_offsets(entry: &ResolveShowEntry) -> Vec<u16> {
         .preview
         .lines()
         .enumerate()
-        .filter(|(_, line)| line.starts_with("<<<<<<<") || line.starts_with("%%%%%%%"))
+        .filter(|(_, line)| is_conflict_block_start(line))
         .map(|(idx, _)| header_lines.saturating_add(idx).min(usize::from(u16::MAX)) as u16)
         .collect()
+}
+
+/// Returns the 0-based wrapped visual row offsets of conflict marker block
+/// starts (`<<<<<<<` or `%%%%%%%`) in the conflict preview pane for
+/// `inner_width`, accounting for wrapped metadata header and preview lines.
+pub(crate) fn conflict_block_wrapped_offsets(app: &App, inner_width: u16) -> Vec<u16> {
+    let Some(entry) = app.conflict_preview.as_ref() else {
+        return Vec::new();
+    };
+    if entry.preview.trim().is_empty() {
+        return Vec::new();
+    }
+    let width = inner_width.max(1);
+    let preview_lines = build_conflict_preview_lines(app, &app.theme);
+    let header_lines = conflict_preview_header_line_count(entry);
+    let mut offsets = Vec::new();
+    let mut visual_row = 0usize;
+    let mut cursor = 0usize;
+    for (idx, raw_line) in entry.preview.lines().enumerate() {
+        if is_conflict_block_start(raw_line) {
+            let line_idx = header_lines.saturating_add(idx).min(preview_lines.len());
+            if line_idx > cursor {
+                visual_row = visual_row
+                    .saturating_add(wrapped_lines_rows(&preview_lines[cursor..line_idx], width));
+                cursor = line_idx;
+            }
+            offsets.push(visual_row.min(usize::from(u16::MAX)) as u16);
+        }
+    }
+    offsets
 }
 
 pub(crate) fn render_conflicts(frame: &mut Frame<'_>, app: &App, area: Rect) {
@@ -250,18 +294,52 @@ pub(crate) fn build_conflict_preview_lines<'a>(
                 Style::default().fg(theme.muted),
             )));
         } else {
+            let block_count = entry
+                .preview
+                .lines()
+                .filter(|line| is_conflict_block_start(line))
+                .count();
+            let active_block_idx = if block_count == 0 {
+                None
+            } else if !entry.hunks.is_empty() {
+                let clamped_hunk = app
+                    .conflict_hunk_selected
+                    .min(entry.hunks.len().saturating_sub(1));
+                (clamped_hunk < block_count).then_some(clamped_hunk)
+            } else {
+                Some(app.conflict_hunk_selected.min(block_count - 1))
+            };
+            let active_marker_style = Style::default()
+                .fg(theme.warning)
+                .bg(theme.diff_hunk_focused_bg)
+                .add_modifier(Modifier::BOLD);
+            let inactive_marker_style = Style::default()
+                .fg(theme.warning)
+                .add_modifier(Modifier::BOLD);
+            let mut next_block_idx = 0usize;
+            let mut in_active_block = false;
             for raw_line in entry.preview.lines() {
-                let style = if raw_line.starts_with("<<<<<<<")
-                    || raw_line.starts_with("|||||||")
-                    || raw_line.starts_with("=======")
-                    || raw_line.starts_with(">>>>>>>")
-                    || raw_line.starts_with("%%%%%%%")
-                    || raw_line.starts_with("+++++++")
-                    || raw_line.starts_with("-------")
-                {
-                    Style::default()
-                        .fg(theme.warning)
-                        .add_modifier(Modifier::BOLD)
+                if is_conflict_block_start(raw_line) {
+                    in_active_block = active_block_idx == Some(next_block_idx);
+                    next_block_idx = next_block_idx.saturating_add(1);
+                    let prefix = if in_active_block { "> " } else { "  " };
+                    let style = if in_active_block {
+                        active_marker_style
+                    } else {
+                        inactive_marker_style
+                    };
+                    preview_lines.push(Line::from(Span::styled(
+                        format!("{prefix}{}", sanitize_code_line(raw_line)),
+                        style,
+                    )));
+                    continue;
+                }
+                let style = if is_conflict_marker_line(raw_line) {
+                    if in_active_block {
+                        active_marker_style
+                    } else {
+                        inactive_marker_style
+                    }
                 } else if raw_line.starts_with('+') {
                     Style::default().fg(theme.diff_added)
                 } else if raw_line.starts_with('-') {
@@ -273,6 +351,9 @@ pub(crate) fn build_conflict_preview_lines<'a>(
                     sanitize_code_line(raw_line),
                     style,
                 )));
+                if raw_line.starts_with(">>>>>>>") {
+                    in_active_block = false;
+                }
             }
         }
     } else if app.is_conflict_preview_loading() {
