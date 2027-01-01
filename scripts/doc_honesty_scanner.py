@@ -34,12 +34,9 @@ REPO = Path(__file__).resolve().parents[1]
 PUBLIC_DOC_FILES = tuple(Path(p) for p in ("README.md", "CONTRIBUTING.md", "SECURITY.md", "AGENTS.md", "CLAUDE.md", "SUPPORT.md", "LICENSE-COMMERCIAL"))
 TOP_LEVEL_DOCS_DIR = Path("docs")
 EXCLUDED_TOP_LEVEL_DOCS = frozenset({Path("docs/decisions-log.md"), Path("docs/github-storefront-and-branch-hygiene.md")})
-PUBLIC_HTML_FILES = tuple(
-    Path(p) for p in (
-        "docs/prototypes/TryIt.html", "docs/prototypes/index.html", "docs/prototypes/Home.html", "docs/prototypes/HowItWorks.html",
-        "site/home.html", "site/workflow.html", "site/try.html", "site/docs.html", "site/status.html", "site/layout.html", "site/404.html",
-    )
-)
+PROTOTYPE_HTML_FILES = tuple(Path(p) for p in ("docs/prototypes/TryIt.html", "docs/prototypes/index.html", "docs/prototypes/Home.html", "docs/prototypes/HowItWorks.html"))
+SITE_HTML_DIR = Path("site")
+PUBLIC_HTML_FILES = (*PROTOTYPE_HTML_FILES, *sorted(p.relative_to(REPO) for p in (REPO / SITE_HTML_DIR).glob("*.html") if p.is_file()))
 APPLIANCE_README_REL_PATH = Path("deploy/appliance/README.md")
 PUBLIC_ENTRY_POINT_FILES = (Path("README.md"), Path("docs/README.md"))
 PUBLIC_DOC_DIRS = tuple(
@@ -53,6 +50,7 @@ RUST_CLI_DOC_DIRS = (
     Path("crates/pqvcs-sign/src"), Path("crates/pqvcs-sign-cli-schema/src"),
     Path("crates/pqvcs-cli/src"),
     *sorted(p.relative_to(REPO) for p in (REPO / "crates").glob("pqvcs-cli-*/src") if p.is_dir()),
+    Path("sidecars/ord-tui/src"), Path("sidecars/ord-mcp/src"),
 )
 ISSUE_TEMPLATE_DIR = Path(".github/ISSUE_TEMPLATE")
 BUG_REPORT_TEMPLATE_REL_PATH = ISSUE_TEMPLATE_DIR / "bug_report.yml"
@@ -448,6 +446,9 @@ class _HtmlTextExtractor(HTMLParser):
             self._in_style = True
         elif lower == "script":
             self._in_script = True
+        for attr_name, attr_val in attrs:
+            if attr_name.lower() == "placeholder" and attr_val and attr_val.strip():
+                self._lines[min(max(self.getpos()[0], 1) - 1, len(self._lines) - 1)].append(attr_val.strip())
 
     def handle_endtag(self, tag: str) -> None:
         lower = tag.lower()
@@ -509,18 +510,15 @@ def iter_issue_template_files(repo_root: Path) -> list[Path]:
     return [p.relative_to(repo_root) for p in sorted(abs_dir.iterdir()) if p.is_file() and p.suffix.lower() in (".yml", ".yaml", ".md")]
 
 
+def iter_public_html_files(repo_root: Path) -> list[Path]:
+    """Return sorted prototype and top-level `site/*.html` paths relative to repo_root."""
+    site_dir = repo_root / SITE_HTML_DIR
+    return [rel for rel in PROTOTYPE_HTML_FILES if (repo_root / rel).is_file()] + ([p.relative_to(repo_root) for p in sorted(site_dir.glob("*.html")) if p.is_file()] if site_dir.is_dir() else [])
+
 def iter_rust_cli_files(repo_root: Path) -> list[Path]:
     """Return sorted Rust CLI source paths relative to repo_root."""
-    dirs = [Path("crates/pqvcs-sign/src"), Path("crates/pqvcs-cli/src")]
-    crates_dir = repo_root / "crates"
-    if crates_dir.is_dir():
-        dirs.extend(p.relative_to(repo_root) for p in sorted(crates_dir.glob("pqvcs-cli-*/src")) if p.is_dir())
-    files: list[Path] = []
-    for rel_dir in dirs:
-        abs_dir = repo_root / rel_dir
-        if abs_dir.is_dir():
-            files.extend(p.relative_to(repo_root) for p in sorted(abs_dir.rglob("*.rs")))
-    return files
+    dirs = list(dict.fromkeys([*RUST_CLI_DOC_DIRS, *(p.relative_to(repo_root) for p in sorted((repo_root / "crates").glob("pqvcs-cli-*/src")) if p.is_dir())]))
+    return [p.relative_to(repo_root) for d in dirs if (abs_d := repo_root / d).is_dir() for p in sorted(abs_d.rglob("*.rs"))]
 
 
 def iter_logical_blocks(text: str) -> list[list[tuple[int, str]]]:
@@ -857,7 +855,7 @@ def scan_repository(repo_root: Path) -> list[str]:
         violations.extend(scan_markdown_text(rel.as_posix(), content, macos_ci_manual_only=macos_ci_manual_only, release_distribution_present=release_dist, homebrew_formula_present=homebrew_present, homebrew_stable_only=homebrew_stable_only, release_targets=release_targets))
         if not macos_ci_manual_only and rel == BUG_REPORT_TEMPLATE_REL_PATH and not APPLE_SILICON_MACOS_RE.search(content):
             violations.append(f"{rel.as_posix()}:1: omits Apple Silicon macOS option while .github/workflows/check.yml runs macos CI continuously")
-    for rel in PUBLIC_HTML_FILES:
+    for rel in iter_public_html_files(repo_root):
         abs_path = repo_root / rel
         if abs_path.is_file():
             scanned.add(rel)
@@ -927,7 +925,7 @@ def scan_paths(repo_root: Path, paths: Sequence[str | Path]) -> list[str]:
         is_issue_tpl = rel.parent == ISSUE_TEMPLATE_DIR and suffix in (".yml", ".yaml", ".md")
         is_spec_md = rel in SPEC_PATH_CHECK_FILES or (suffix == ".md" and _is_under_any(rel, SPEC_PATH_CHECK_DIRS))
         is_rust_cli = suffix == ".rs" and (_is_under_any(rel, RUST_CLI_DOC_DIRS) or (len(rel.parts) >= 4 and rel.parts[0] == "crates" and (rel.parts[1] == "pqvcs-cli" or rel.parts[1].startswith("pqvcs-cli-")) and rel.parts[2] == "src"))
-        is_public_html = rel in PUBLIC_HTML_FILES
+        is_public_html = rel in PROTOTYPE_HTML_FILES or (rel.parent == SITE_HTML_DIR and suffix == ".html")
         is_entry_point = rel in PUBLIC_ENTRY_POINT_FILES
         if not (is_public_md or is_issue_tpl or is_spec_md or is_rust_cli or is_public_html or is_entry_point):
             continue
