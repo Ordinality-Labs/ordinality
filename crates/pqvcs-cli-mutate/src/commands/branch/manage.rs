@@ -97,10 +97,11 @@ pub(super) fn rename(args: &BranchRenameArgs, ctx: &RunContext) -> Result<(), Cl
                 )));
             }
             let Some(target_rev) = view.branch(&old_bytes).cloned() else {
-                return Err(CliError::Branch(format!(
-                    "branch '{}' does not exist",
-                    escape(&old_bytes)
-                )));
+                return Err(CliError::entity_not_found(
+                    crate::error::EntityKind::Branch,
+                    &old_bytes,
+                    view.branches().iter().map(|(k, _)| k.as_slice()),
+                ));
             };
             if let Some(conflict) =
                 find_branch_conflict_excluding(view.branches(), new_bytes, &old_bytes)
@@ -421,10 +422,11 @@ fn resolve_target_branch(
         })?,
     };
     if view.branch(&branch_bytes).is_none() {
-        return Err(CliError::Branch(format!(
-            "branch '{}' does not exist",
-            escape(&branch_bytes)
-        )));
+        return Err(CliError::entity_not_found(
+            crate::error::EntityKind::Branch,
+            &branch_bytes,
+            view.branches().iter().map(|(k, _)| k.as_slice()),
+        ));
     }
     String::from_utf8(branch_bytes).map_err(|_| {
         CliError::Branch(
