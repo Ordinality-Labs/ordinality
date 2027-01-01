@@ -134,7 +134,7 @@ impl OrdHarness {
         Self::with_dir(TestDir::persistent(path))
     }
 
-    fn with_shared_keys(dir: TestDir, keys: (PathBuf, PathBuf)) -> Self {
+    pub(crate) fn with_shared_keys(dir: TestDir, keys: (PathBuf, PathBuf)) -> Self {
         pqvcs_cli::commands::RunContext::forbid_platform_default_key_store_for_test();
         std::fs::create_dir_all(dir.path().join("work")).unwrap();
         Self {

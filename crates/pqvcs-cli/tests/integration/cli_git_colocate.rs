@@ -25,7 +25,8 @@ mod tests {
 
     use super::*;
     use pqvcs_cli_test_support::git::{
-        colocated_repo, colocated_with_save_repo, git_ignorecase, init_git, ok_ord_in_process,
+        colocated_repo, colocated_with_save_repo, git_head_oid, git_ignorecase, git_ref_exists,
+        git_ref_oid, git_repo, git_repo_executable, ok_ord_in_process, read_refs_in_process_or_git,
         run_ord_in_process, run_ord_in_process_with_env,
     };
 
@@ -112,8 +113,7 @@ mod tests {
 
     #[test]
     fn init_colocates_with_an_existing_empty_git() {
-        let ord = OrdHarness::shared("colocate-existing");
-        init_git(&ord, "false");
+        let ord = git_repo("colocate-existing");
         let exclude = ord.work().join(".git/info/exclude");
         fs::create_dir_all(exclude.parent().unwrap()).unwrap();
         fs::write(&exclude, b"/local-only").unwrap();
@@ -147,8 +147,7 @@ mod tests {
 
     #[test]
     fn explicit_colocate_keeps_an_existing_exclude_line() {
-        let ord = OrdHarness::shared("colocate-exclude");
-        init_git(&ord, "false");
+        let ord = git_repo("colocate-exclude");
         let exclude = ord.work().join(".git/info/exclude");
         fs::create_dir_all(exclude.parent().unwrap()).unwrap();
         let original = b"/.ord/\r\n/local-only\r\n";
@@ -208,16 +207,14 @@ mod tests {
 
     #[test]
     fn core_worktree_is_refused_without_writing_git() {
-        let ord = OrdHarness::shared("colocate-worktree");
-        init_git(&ord, "false");
+        let ord = git_repo("colocate-worktree");
         git_ok(&ord, &["config", "--local", "core.worktree", ".."]);
         assert_refused(&ord, "core.worktree");
     }
 
     #[test]
     fn existing_commits_are_colocated_instead_of_refused() {
-        let ord = OrdHarness::shared("colocate-history-import");
-        init_git(&ord, "false");
+        let ord = git_repo("colocate-history-import");
         git_ok(&ord, &["commit", "--allow-empty", "-qm", "Git history"]);
         pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["init"]);
         assert!(ord.work().join(".ord/git/config").exists());
@@ -226,15 +223,13 @@ mod tests {
     // Task 6.1 replaces the one-way bridge's deliberate history refusal with import.
     #[test]
     fn init_imports_tips_without_boundary_parents_or_a_redundant_snapshot() {
-        let ord = OrdHarness::shared("colocate-import-tips");
-        init_git(&ord, "false");
+        let ord = git_repo("colocate-import-tips");
         git_ok(&ord, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         fs::write(ord.work().join("note.txt"), b"matches HEAD\n").unwrap();
         git_ok(&ord, &["add", "note.txt"]);
         git_ok(&ord, &["commit", "-qm", "boundary"]);
         git_ok(&ord, &["commit", "--allow-empty", "-qm", "main tip"]);
-        let main_git = git_ok(&ord, &["rev-parse", "HEAD"]);
-        let main_git = std::str::from_utf8(&main_git).unwrap().trim();
+        let main_git = git_head_oid(&ord);
         let side_git = git_ok(
             &ord,
             &[
@@ -266,7 +261,7 @@ mod tests {
         assert_eq!(sync.commits.len(), 2);
         assert_eq!(sync.revisions.len(), 2);
         let view = View::decode(&repo.store().get(index.current_view().unwrap()).unwrap()).unwrap();
-        for (branch, git_id) in [(b"main".as_slice(), main_git), (b"side", side_git)] {
+        for (branch, git_id) in [(b"main".as_slice(), main_git.as_str()), (b"side", side_git)] {
             let revision = view.branch(branch).unwrap();
             let record = sync
                 .commits
@@ -341,8 +336,7 @@ mod tests {
 
     #[test]
     fn git_children_do_not_inherit_repository_redirects_or_agent_key() {
-        let ord = OrdHarness::shared("colocate-git-env");
-        init_git(&ord, "false");
+        let ord = git_repo("colocate-git-env");
         let probe = GitProbe::new(&ord);
         let wrong_git = ord.dir().join("wrong-git");
         let wrong_index = ord.dir().join("wrong-index");
@@ -439,7 +433,7 @@ mod tests {
         let starts = probe.starts();
         assert!(!starts.lines().any(|verb| verb == "version"), "{starts}");
         assert!(ic || starts.is_empty(), "{starts}");
-        assert!(!git_ok(&ord, &["rev-parse", "HEAD"]).is_empty());
+        assert!(!git_head_oid(&ord).is_empty());
     }
 
     #[test]
@@ -487,8 +481,7 @@ mod tests {
 
     #[test]
     fn bridge_does_not_run_hooks_or_rewrite_hooks_and_config() {
-        let ord = OrdHarness::shared_executable("colocate-hooks");
-        init_git(&ord, "false");
+        let ord = git_repo_executable("colocate-hooks");
         let dot_git = ord.work().join(".git");
         let hooks = dot_git.join("hooks");
         fs::create_dir_all(&hooks).unwrap();
@@ -530,9 +523,8 @@ mod tests {
     fn first_status_export_ignores_hooks_in_legacy_directory() {
         use std::os::unix::fs::PermissionsExt;
 
-        let ord = OrdHarness::shared_executable("colocate-legacy-hooks");
+        let ord = git_repo_executable("colocate-legacy-hooks");
         let root = ord.work();
-        init_git(&ord, "false");
         git_ok(&ord, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         {
             let mut hist = Hist::for_ord(&ord);
@@ -589,8 +581,7 @@ mod tests {
 
     #[test]
     fn git_clean_keeps_the_marker_and_operation_log() {
-        let ord = OrdHarness::shared("colocate-clean");
-        init_git(&ord, "false");
+        let ord = git_repo("colocate-clean");
         let exclude = ord.work().join(".git/info/exclude");
         fs::create_dir_all(exclude.parent().unwrap()).unwrap();
         fs::write(exclude, b"/ignored/\n").unwrap();
@@ -615,7 +606,7 @@ mod tests {
     #[test]
     fn explicit_git_sync_retries_branch_deferred_by_merge() {
         let ord = colocated_with_save_repo("colocate-deferred-merge-sync");
-        let base_tip = git_ok(&ord, &["rev-parse", "refs/heads/main"]);
+        let base_tip = git_ref_oid(&ord, "refs/heads/main");
 
         git_ok(&ord, &["checkout", "-q", "-b", "topic"]);
         git_ok(
@@ -627,7 +618,7 @@ mod tests {
 
         ok_ord_in_process(&ord, &["save", "--allow-empty", "-m", "saved-during-merge"]);
         assert_eq!(
-            git_ok(&ord, &["rev-parse", "refs/heads/main"]),
+            git_ref_oid(&ord, "refs/heads/main"),
             base_tip,
             "checked-out main must not move during an in-progress Git merge"
         );
@@ -654,13 +645,8 @@ mod tests {
         git_ok(&ord, &["branch", "-D", "main"]);
 
         pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["git", "sync"]);
-        let check = std::process::Command::new("git")
-            .args(["show-ref", "--verify", "--quiet", "refs/heads/main"])
-            .current_dir(ord.work())
-            .status()
-            .unwrap();
         assert!(
-            !check.success(),
+            !git_ref_exists(&ord, "refs/heads/main"),
             "explicit 'ord git sync' must not silently resurrect a branch deleted in Git"
         );
     }
@@ -752,13 +738,12 @@ mod tests {
         let ord = colocated_with_save_repo("runtime-symlink-dot-git");
 
         // Set up a separate foreign Git repository with its own commit.
-        let foreign = OrdHarness::shared("foreign-git-repo");
-        init_git(&foreign, "false");
+        let foreign = git_repo("foreign-git-repo");
         fs::write(foreign.work().join("foreign.txt"), b"foreign\n").unwrap();
         git_ok(&foreign, &["add", "foreign.txt"]);
         git_ok(&foreign, &["commit", "-q", "-m", "foreign commit"]);
-        let foreign_head_before = git_ok(&foreign, &["rev-parse", "HEAD"]);
-        let foreign_refs_before = git_ok(&foreign, &["show-ref"]);
+        let foreign_head_before = git_head_oid(&foreign);
+        let foreign_refs_before = read_refs_in_process_or_git(&foreign);
 
         // Replace local .git with a symlink pointing to the foreign .git directory.
         fs::remove_dir_all(ord.work().join(".git")).unwrap();
@@ -785,8 +770,8 @@ mod tests {
         }
 
         // Foreign repository HEAD and refs must remain completely untouched.
-        let foreign_head_after = git_ok(&foreign, &["rev-parse", "HEAD"]);
-        let foreign_refs_after = git_ok(&foreign, &["show-ref"]);
+        let foreign_head_after = git_head_oid(&foreign);
+        let foreign_refs_after = read_refs_in_process_or_git(&foreign);
         assert_eq!(foreign_head_after, foreign_head_before);
         assert_eq!(foreign_refs_after, foreign_refs_before);
     }

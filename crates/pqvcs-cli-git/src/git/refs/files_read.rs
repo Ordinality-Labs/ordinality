@@ -4,12 +4,12 @@
 //! `git pack-refs` (which atomically replaces `packed-refs` before unlinking
 //! loose ref files) can never cause a ref to disappear from the snapshot.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::Path;
 
-use pqvcs_cli_core::helpers::os_bytes;
+use pqvcs_cli_core::helpers::{os_bytes, os_str_from_bytes};
 use pqvcs_cli_core::wc::portable::NameFolding;
 use pqvcs_cli_core::CliError;
 use pqvcs_kernel::git::{GitId, GitSyncRecord, HeadState, ObjectFormat};
@@ -20,9 +20,10 @@ use super::loose_commit::{inspect_tag_object, object_is_commit, LazyPackStore, L
 use super::txn::{evict_folded_ref, find_folded_ref, fold_ref_key};
 use super::{
     byte_lines, is_managed_ref_name, packed_refs, parse_git_id, valid_ref_name, FastRead, GitState,
-    LooseRefBudget, MAX_REF_FILE_BYTES,
+    LooseRefBudget, MAX_PACKED_REFS_BYTES, MAX_REF_FILE_BYTES,
 };
 
+#[allow(clippy::too_many_arguments)]
 fn scan_loose_dir(
     dir: &Path,
     prefix: &[u8],
@@ -30,6 +31,7 @@ fn scan_loose_dir(
     refs: &mut BTreeMap<Vec<u8>, GitId>,
     folding: NameFolding,
     mut folded_keys: Option<&mut BTreeMap<Vec<u8>, Vec<Vec<u8>>>>,
+    mut allowed_symref: Option<(&[u8], &mut Option<Vec<u8>>)>,
     budget: &mut LooseRefBudget,
 ) -> Result<bool, CliError> {
     match fs::symlink_metadata(dir) {
@@ -95,6 +97,44 @@ fn scan_loose_dir(
                 }
                 stack.push((path, ref_name, next_depth));
             } else if file_type.is_file() {
+                if let Some((allowed_name, slot)) = allowed_symref.as_mut()
+                    && ref_name.as_slice() == *allowed_name
+                {
+                    let data = match read_bounded(&path, MAX_REF_FILE_BYTES) {
+                        Ok(BoundedFile::Bytes(data)) => data,
+                        Ok(BoundedFile::NotFound) => return Ok(true),
+                        Ok(BoundedFile::NotRegular) => {
+                            return Err(CliError::GitData("Git loose ref is not a regular file"));
+                        }
+                        Ok(BoundedFile::TooLarge) => {
+                            return Err(CliError::GitData("Git loose ref exceeds size limit"));
+                        }
+                        Err(e) => return Err(CliError::io(path.as_path(), e)),
+                    };
+                    if let Some(rest) = data.strip_prefix(b"ref:") {
+                        let target = trim_ascii_whitespace(rest);
+                        if !valid_ref_name(target) {
+                            return Ok(true);
+                        }
+                        **slot = Some(target.to_vec());
+                        continue;
+                    }
+                    let lines = byte_lines(&data);
+                    let Some(line) = lines.first() else {
+                        return Ok(true);
+                    };
+                    if lines.len() != 1 {
+                        return Ok(true);
+                    }
+                    let Some(id) = parse_git_id(format, line) else {
+                        return Ok(true);
+                    };
+                    if let Some(folded) = folded_keys.as_deref_mut() {
+                        evict_folded_ref(folding, folded, &ref_name, refs, None);
+                    }
+                    refs.insert(ref_name, id);
+                    continue;
+                }
                 if !is_managed_ref_name(&ref_name) {
                     continue;
                 }
@@ -135,6 +175,22 @@ fn scan_loose_dir(
         }
     }
     Ok(false)
+}
+
+fn trim_ascii_whitespace(mut data: &[u8]) -> &[u8] {
+    while let Some((first, rest)) = data.split_first() {
+        if !first.is_ascii_whitespace() {
+            break;
+        }
+        data = rest;
+    }
+    while let Some((last, rest)) = data.split_last() {
+        if !last.is_ascii_whitespace() {
+            break;
+        }
+        data = rest;
+    }
+    data
 }
 
 type LooseTagEntry = (Vec<u8>, GitId);
@@ -399,6 +455,7 @@ pub(super) fn read_files_state_with_limits(
         &mut loose_refs,
         folding,
         loose_folded.as_mut(),
+        None,
         budget,
     )? || scan_loose_dir(
         &common_dir.join("refs").join("ord").join("parked"),
@@ -407,6 +464,7 @@ pub(super) fn read_files_state_with_limits(
         &mut loose_refs,
         folding,
         loose_folded.as_mut(),
+        None,
         budget,
     )? || scan_loose_dir(
         &common_dir.join("refs").join("remotes"),
@@ -415,6 +473,7 @@ pub(super) fn read_files_state_with_limits(
         &mut loose_refs,
         folding,
         loose_folded.as_mut(),
+        None,
         budget,
     )? {
         return Ok(FastRead::Fallback);
@@ -499,4 +558,121 @@ pub(super) fn read_files_state_with_limits(
         raw_tag_oids,
         skipped_non_commit_tags: Vec::new(),
     }))
+}
+
+/// Local `refs/heads/*` and remote-tracking `refs/remotes/<remote>/*` OID maps
+/// keyed by short branch name.
+pub(crate) type BranchRefOidMaps = (HashMap<String, String>, HashMap<String, String>);
+
+/// Reads loose and packed `refs/heads/*` (and optional `refs/remotes/<remote>/*`)
+/// OIDs on a `RefStorage::Files` repository without spawning Git.
+///
+/// Scans loose refs before reading `packed-refs` so concurrent `git pack-refs`
+/// cannot hide a ref. Returns `Ok(None)` when any unexpected symbolic ref,
+/// unreadable file, or budget limit requires falling back to `git for-each-ref`.
+pub(crate) fn read_branch_ref_oids_fast(
+    common_dir: &Path,
+    format: ObjectFormat,
+    folding: NameFolding,
+    remote: Option<&str>,
+) -> Result<Option<BranchRefOidMaps>, CliError> {
+    let mut budget = LooseRefBudget::default();
+    let mut loose_refs = BTreeMap::new();
+    let mut loose_folded = folding.any().then(BTreeMap::new);
+    if scan_loose_dir(
+        &common_dir.join("refs").join("heads"),
+        b"refs/heads",
+        format,
+        &mut loose_refs,
+        folding,
+        loose_folded.as_mut(),
+        None,
+        &mut budget,
+    )? {
+        return Ok(None);
+    }
+
+    let mut remote_head_symref: Option<Vec<u8>> = None;
+    let remote_prefix = remote.map(|r| format!("refs/remotes/{r}/"));
+    if let Some(r) = remote {
+        let mut remote_dir = common_dir.join("refs").join("remotes");
+        for seg in r.split('/') {
+            let Some(os) = os_str_from_bytes(seg.as_bytes()) else {
+                return Ok(None);
+            };
+            remote_dir.push(os);
+        }
+        let prefix_bytes = format!("refs/remotes/{r}").into_bytes();
+        let head_ref_bytes = format!("refs/remotes/{r}/HEAD").into_bytes();
+        if scan_loose_dir(
+            &remote_dir,
+            &prefix_bytes,
+            format,
+            &mut loose_refs,
+            folding,
+            loose_folded.as_mut(),
+            Some((head_ref_bytes.as_slice(), &mut remote_head_symref)),
+            &mut budget,
+        )? {
+            return Ok(None);
+        }
+    }
+
+    let packed_path = common_dir.join("packed-refs");
+    let mut refs = match read_bounded(&packed_path, MAX_PACKED_REFS_BYTES) {
+        Ok(BoundedFile::Bytes(data)) => match packed_refs(&data, format) {
+            Ok((packed, _)) => packed,
+            Err(()) => return Ok(None),
+        },
+        Ok(BoundedFile::NotFound) => BTreeMap::new(),
+        Ok(BoundedFile::NotRegular) | Ok(BoundedFile::TooLarge) => return Ok(None),
+        Err(e) => return Err(CliError::io(packed_path.as_path(), e)),
+    };
+
+    let mut folded_keys = if folding.any() {
+        let mut map: BTreeMap<Vec<u8>, Vec<Vec<u8>>> = BTreeMap::new();
+        for name in refs.keys() {
+            map.entry(fold_ref_key(folding, name))
+                .or_default()
+                .push(name.clone());
+        }
+        Some(map)
+    } else {
+        None
+    };
+
+    for (ref_name, id) in loose_refs {
+        if let Some(folded) = folded_keys.as_mut() {
+            evict_folded_ref(folding, folded, &ref_name, &mut refs, None);
+        }
+        refs.insert(ref_name, id);
+    }
+
+    if let Some(target) = remote_head_symref {
+        let Some(target_id) = refs.get(&target).cloned() else {
+            return Ok(None);
+        };
+        if let Some(r) = remote {
+            refs.insert(format!("refs/remotes/{r}/HEAD").into_bytes(), target_id);
+        }
+    }
+
+    let mut local = HashMap::new();
+    let mut remote_map = HashMap::new();
+    for (ref_name_bytes, id) in refs {
+        let Ok(refname) = std::str::from_utf8(&ref_name_bytes) else {
+            continue;
+        };
+        if let Some(branch) = refname.strip_prefix("refs/heads/") {
+            if !branch.is_empty() {
+                local.insert(branch.to_owned(), hex::encode(id.bytes()));
+            }
+        } else if let Some(prefix) = remote_prefix.as_deref()
+            && let Some(branch) = refname.strip_prefix(prefix)
+            && !branch.is_empty()
+        {
+            remote_map.insert(branch.to_owned(), hex::encode(id.bytes()));
+        }
+    }
+    Ok(Some((local, remote_map)))
 }

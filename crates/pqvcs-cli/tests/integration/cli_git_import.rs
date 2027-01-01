@@ -13,8 +13,8 @@ mod tests {
 
     use crate::cli_git_colocate::{git_ok, git_sync_ids};
     use pqvcs_cli_test_support::git::{
-        colocated_repo, colocated_with_save_repo, git, init_git, ok_ord_in_process,
-        run_ord_in_process_with_env, RepoTemplate,
+        colocated_repo, colocated_with_save_repo, git, git_head_oid, git_ref_oid,
+        git_symbolic_head, init_git, ok_ord_in_process, run_ord_in_process_with_env, RepoTemplate,
     };
     use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
 
@@ -61,8 +61,7 @@ mod tests {
         }
         let commit = git(&ord, ["commit", "-q", "-m", "reserved paths"]);
         assert!(commit.status.success(), "{commit:?}");
-        let commit_id = git_ok(&ord, &["rev-parse", "HEAD"]);
-        let commit_id = std::str::from_utf8(&commit_id).unwrap().trim().to_owned();
+        let commit_id = git_head_oid(&ord);
 
         let out = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["git", "sync"]);
         let err = stderr(&out);
@@ -120,8 +119,7 @@ mod tests {
         );
         assert!(!line.contains(['\u{1b}', '\n']), "{line}");
 
-        let parked = git_ok(&ord, &["rev-parse", "refs/ord/parked/main/1"]);
-        let parked = std::str::from_utf8(&parked).unwrap().trim().to_owned();
+        let parked = git_ref_oid(&ord, "refs/ord/parked/main/1");
         let subject = git_ok(&ord, &["show", "-s", "--format=%B", &parked]);
         let shown = format!("{message}\n\n");
         assert_eq!(subject, shown.as_bytes());
@@ -135,13 +133,13 @@ mod tests {
         let checkout = git(&ord, ["checkout", "-q", "-b", "feature"]);
         assert!(checkout.status.success(), "{checkout:?}");
         pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["git", "sync"]);
-        let main_before = git_ok(&ord, &["rev-parse", "refs/heads/main"]);
-        let feature_before = git_ok(&ord, &["rev-parse", "refs/heads/feature"]);
+        let main_before = git_ref_oid(&ord, "refs/heads/main");
+        let feature_before = git_ref_oid(&ord, "refs/heads/feature");
 
         save(&ord, "feature.txt", "feature work\n", "feature work");
 
-        let main_after = git_ok(&ord, &["rev-parse", "refs/heads/main"]);
-        let feature_after = git_ok(&ord, &["rev-parse", "refs/heads/feature"]);
+        let main_after = git_ref_oid(&ord, "refs/heads/main");
+        let feature_after = git_ref_oid(&ord, "refs/heads/feature");
         assert_eq!(main_after, main_before);
         assert_ne!(feature_after, feature_before);
         assert_eq!(
@@ -158,17 +156,17 @@ mod tests {
         let detach = git(&ord, ["checkout", "-q", "--detach", "HEAD"]);
         assert!(detach.status.success(), "{detach:?}");
         assert!(
-            !git(&ord, ["symbolic-ref", "-q", "HEAD"]).status.success(),
+            git_symbolic_head(&ord).is_none(),
             "HEAD should be detached before ord save"
         );
-        let main_before = git_ok(&ord, &["rev-parse", "refs/heads/main"]);
+        let main_before = git_ref_oid(&ord, "refs/heads/main");
 
         save(&ord, "detached.txt", "detached work\n", "detached work");
 
-        let main_after = git_ok(&ord, &["rev-parse", "refs/heads/main"]);
+        let main_after = git_ref_oid(&ord, "refs/heads/main");
         assert_eq!(main_after, main_before);
         assert!(
-            !git(&ord, ["symbolic-ref", "-q", "HEAD"]).status.success(),
+            git_symbolic_head(&ord).is_none(),
             "HEAD should remain detached after detached ord save"
         );
         let missing = git(&ord, ["cat-file", "-e", "refs/heads/main:detached.txt"]);
@@ -225,8 +223,8 @@ mod tests {
 
         let head_before = fs::read(ord.work().join(".git/HEAD")).unwrap();
         let index_before = fs::read(ord.work().join(".git/index")).unwrap();
-        let main_before = git_ok(&ord, &["rev-parse", "refs/heads/main"]);
-        let topic_before = git_ok(&ord, &["rev-parse", "refs/heads/topic"]);
+        let main_before = git_ref_oid(&ord, "refs/heads/main");
+        let topic_before = git_ref_oid(&ord, "refs/heads/topic");
         fs::write(ord.work().join("during.txt"), "during rebase\n").unwrap();
         pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "during rebase"]);
         assert_eq!(fs::read(ord.work().join(".git/HEAD")).unwrap(), head_before);
@@ -234,11 +232,8 @@ mod tests {
             fs::read(ord.work().join(".git/index")).unwrap(),
             index_before
         );
-        assert_eq!(git_ok(&ord, &["rev-parse", "refs/heads/main"]), main_before);
-        assert_eq!(
-            git_ok(&ord, &["rev-parse", "refs/heads/topic"]),
-            topic_before
-        );
+        assert_eq!(git_ref_oid(&ord, "refs/heads/main"), main_before);
+        assert_eq!(git_ref_oid(&ord, "refs/heads/topic"), topic_before);
 
         let status = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["status"]);
         assert!(
@@ -256,26 +251,20 @@ mod tests {
         let abort = git(&ord, ["rebase", "--abort"]);
         assert!(abort.status.success(), "{abort:?}");
         pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["git", "sync"]);
-        assert_eq!(git_ok(&ord, &["rev-parse", "refs/heads/main"]), main_before);
-        assert_eq!(
-            git_ok(&ord, &["rev-parse", "refs/heads/topic"]),
-            topic_before
-        );
+        assert_eq!(git_ref_oid(&ord, "refs/heads/main"), main_before);
+        assert_eq!(git_ref_oid(&ord, "refs/heads/topic"), topic_before);
     }
 
     #[test]
     fn save_during_rebase_then_continue_and_git_sync_reconciles() {
         let ord = conflicting_interactive_rebase("git-rebase-continue-sync");
 
-        let main_before = git_ok(&ord, &["rev-parse", "refs/heads/main"]);
-        let topic_before = git_ok(&ord, &["rev-parse", "refs/heads/topic"]);
+        let main_before = git_ref_oid(&ord, "refs/heads/main");
+        let topic_before = git_ref_oid(&ord, "refs/heads/topic");
         fs::write(ord.work().join("during.txt"), "during rebase\n").unwrap();
         pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "during rebase"]);
-        assert_eq!(git_ok(&ord, &["rev-parse", "refs/heads/main"]), main_before);
-        assert_eq!(
-            git_ok(&ord, &["rev-parse", "refs/heads/topic"]),
-            topic_before
-        );
+        assert_eq!(git_ref_oid(&ord, "refs/heads/main"), main_before);
+        assert_eq!(git_ref_oid(&ord, "refs/heads/topic"), topic_before);
 
         fs::write(ord.work().join("conflict.txt"), "resolved\n").unwrap();
         let add = git(&ord, ["add", "conflict.txt"]);
@@ -284,11 +273,8 @@ mod tests {
         assert!(cont.status.success(), "{cont:?}");
 
         pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["git", "sync"]);
-        assert_eq!(git_ok(&ord, &["rev-parse", "refs/heads/main"]), main_before);
-        assert_ne!(
-            git_ok(&ord, &["rev-parse", "refs/heads/topic"]),
-            topic_before
-        );
+        assert_eq!(git_ref_oid(&ord, "refs/heads/main"), main_before);
+        assert_ne!(git_ref_oid(&ord, "refs/heads/topic"), topic_before);
     }
 
     #[test]
@@ -300,10 +286,7 @@ mod tests {
         assert!(checkout.status.success(), "{checkout:?}");
         ok_ord_in_process(&ord, &["tag", "set", "v1"]);
         ok_ord_in_process(&ord, &["git", "sync"]);
-        let base_oid = String::from_utf8(git_ok(&ord, &["rev-parse", "HEAD"]))
-            .unwrap()
-            .trim()
-            .to_owned();
+        let base_oid = git_head_oid(&ord);
 
         // Advance branch `v1` and tag `v1` in Ordinality without exporting to Git.
         fs::write(ord.work().join("ord-v1.txt"), "ord v1\n").unwrap();
@@ -329,10 +312,7 @@ mod tests {
         assert!(git(&ord, ["commit", "-q", "-m", "git tag v1 commit"])
             .status
             .success());
-        let git_tag_oid = String::from_utf8(git_ok(&ord, &["rev-parse", "HEAD"]))
-            .unwrap()
-            .trim()
-            .to_owned();
+        let git_tag_oid = git_head_oid(&ord);
         assert!(git(&ord, ["tag", "-f", "v1", &git_tag_oid])
             .status
             .success());
@@ -343,10 +323,7 @@ mod tests {
         assert!(git(&ord, ["commit", "-q", "-m", "git branch v1 commit"])
             .status
             .success());
-        let git_branch_oid = String::from_utf8(git_ok(&ord, &["rev-parse", "HEAD"]))
-            .unwrap()
-            .trim()
-            .to_owned();
+        let git_branch_oid = git_head_oid(&ord);
 
         let sync = ok_ord_in_process(&ord, &["git", "sync"]);
         let out = stdout(&sync);
@@ -373,15 +350,8 @@ mod tests {
             "{tag_warn}"
         );
 
-        let parked_tag =
-            String::from_utf8(git_ok(&ord, &["rev-parse", "refs/ord/parked/tags%2Fv1/1"]))
-                .unwrap()
-                .trim()
-                .to_owned();
-        let parked_branch = String::from_utf8(git_ok(&ord, &["rev-parse", "refs/ord/parked/v1/1"]))
-            .unwrap()
-            .trim()
-            .to_owned();
+        let parked_tag = git_ref_oid(&ord, "refs/ord/parked/tags%2Fv1/1");
+        let parked_branch = git_ref_oid(&ord, "refs/ord/parked/v1/1");
         assert_eq!(parked_tag, git_tag_oid);
         assert_eq!(parked_branch, git_branch_oid);
 
@@ -408,10 +378,7 @@ mod tests {
         // Create a synced commit A on main so it's in the mapping, then advance Ordinality
         // to commit B (a child of A) without exporting to Git.
         save(&ord, "a.txt", "a\n", "commit A");
-        let commit_a = String::from_utf8(git_ok(&ord, &["rev-parse", "HEAD"]))
-            .unwrap()
-            .trim()
-            .to_owned();
+        let commit_a = git_head_oid(&ord);
 
         fs::write(ord.work().join("b.txt"), "b\n").unwrap();
         let missing_git = ord.dir().join("missing-git");

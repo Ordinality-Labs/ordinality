@@ -188,4 +188,17 @@ impl RepoTemplate {
         rebase_config_cache_paths(&self.work(), &ord.work(), self.dir(), ord.dir());
         ord
     }
+
+    /// Like [`Self::instantiate`], rooted in an executable temp directory for
+    /// tests that execute scripts (such as Git hooks) from the worktree.
+    pub fn instantiate_executable(&self, name: &str) -> OrdHarness {
+        let ord = OrdHarness::with_shared_keys(
+            crate::TestDir::new_executable(name),
+            (self.key_dir(), self.sign_key_dir()),
+        );
+        let src_work = self.work();
+        self.copy_dir(&src_work, &ord.work());
+        rebase_config_cache_paths(&self.work(), &ord.work(), self.dir(), ord.dir());
+        ord
+    }
 }

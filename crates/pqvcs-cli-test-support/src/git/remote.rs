@@ -18,6 +18,7 @@ static COLOCATED_WITH_BARE_ORIGIN: OnceLock<RepoTemplate> = OnceLock::new();
 static COLOCATED_WITH_TWO_BRANCH_STACK_BARE_ORIGIN: OnceLock<RepoTemplate> = OnceLock::new();
 static COLOCATED_WITH_THREE_BRANCH_STACK_BARE_ORIGIN: OnceLock<RepoTemplate> = OnceLock::new();
 static COLOCATED_WITH_BARE_REMOTE: OnceLock<RepoTemplate> = OnceLock::new();
+static COLOCATED_WITH_TWO_BRANCH_STACK_BARE_REMOTE: OnceLock<RepoTemplate> = OnceLock::new();
 static BARE_REMOTE_WITH_SEED: OnceLock<RepoTemplate> = OnceLock::new();
 static CLONED_BARE_REMOTE_WITH_SEED: OnceLock<RepoTemplate> = OnceLock::new();
 static PROMISOR_SPARSE_REMOTE: OnceLock<RepoTemplate> = OnceLock::new();
@@ -296,6 +297,73 @@ pub fn colocated_with_bare_remote(name: &str) -> (OrdHarness, PathBuf, PathBuf) 
                 &peer,
                 "\n[user]\n\tname = Peer\n\temail = peer@example.com\n",
             );
+        })
+    });
+    let ord = template.instantiate_raw(name);
+    let bare = ord.dir().join("remote.git");
+    let peer = ord.dir().join("peer");
+    template.copy_dir(&template.ord().dir().join("remote.git"), &bare);
+    template.copy_dir(&template.ord().dir().join("peer"), &peer);
+    rewrite_origin_url(&ord.work(), &bare);
+    rewrite_origin_url(&peer, &bare);
+    rebase_config_cache(template.ord(), &ord);
+    (ord, bare, peer)
+}
+
+/// Instantiates a fresh colocated repository with a 2-branch local stack
+/// (`main -> feat-1 -> feat-2`, checked out on `feat-1`), paired with an
+/// isolated bare `origin` remote (`remote.git`) and peer clone (`peer`),
+/// copied from a process-wide [`RepoTemplate`].
+///
+/// Automatic Git maintenance and GC are disabled on all three repositories,
+/// `remote.origin.url` is rewritten in both the local worktree and `peer`,
+/// and `.ord/git/config-cache` is rebased.
+pub fn colocated_with_two_branch_stack_bare_remote(name: &str) -> (OrdHarness, PathBuf, PathBuf) {
+    let template = COLOCATED_WITH_TWO_BRANCH_STACK_BARE_REMOTE.get_or_init(|| {
+        cached_repo_template("shared-colocated-two-branch-stack-bare-remote", |ord| {
+            init_colocated_in_process(ord);
+            fs::write(ord.work().join("note.txt"), b"first\n").unwrap();
+            ok_ord_in_process(ord, &["save", "-m", "first"]);
+
+            let bare = ord.dir().join("remote.git");
+            let peer = ord.dir().join("peer");
+            init_bare_remote_at(&bare, ord);
+
+            git_ok(ord, &["remote", "add", "origin", bare.to_str().unwrap()]);
+            git_ok(ord, &["push", "-q", "-u", "origin", "main"]);
+            ok_ord_in_process(ord, &["git", "sync"]);
+
+            git_in_dir(
+                ord.dir(),
+                ord,
+                &[
+                    "-c",
+                    "maintenance.auto=false",
+                    "-c",
+                    "gc.auto=0",
+                    "clone",
+                    "--quiet",
+                    "--template=",
+                    bare.to_str().unwrap(),
+                    peer.to_str().unwrap(),
+                ],
+            );
+            disable_git_maintenance_at(&peer);
+            append_git_config_at(
+                &peer,
+                "\n[user]\n\tname = Peer\n\temail = peer@example.com\n",
+            );
+
+            // Build 2-branch stack: main -> feat-1 -> feat-2, then switch back to feat-1.
+            ok_ord_in_process(ord, &["switch", "-c", "feat-1"]);
+            fs::write(ord.work().join("f1.txt"), b"feat-1\n").unwrap();
+            ok_ord_in_process(ord, &["save", "-m", "feat 1"]);
+
+            ok_ord_in_process(ord, &["switch", "-c", "feat-2"]);
+            fs::write(ord.work().join("f2.txt"), b"feat-2\n").unwrap();
+            ok_ord_in_process(ord, &["save", "-m", "feat 2"]);
+
+            ok_ord_in_process(ord, &["switch", "feat-1"]);
         })
     });
     let ord = template.instantiate_raw(name);

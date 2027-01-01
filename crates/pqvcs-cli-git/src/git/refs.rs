@@ -20,7 +20,7 @@ use pqvcs_cli_core::CliError;
 
 #[doc(hidden)]
 pub mod barriers;
-mod files_read;
+pub(crate) mod files_read;
 mod files_txn;
 mod loose_commit;
 #[doc(hidden)]

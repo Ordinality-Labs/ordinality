@@ -25,7 +25,8 @@ use pqvcs_keystore::device_entry_name;
 
 use super::config_cache::rebase_config_cache_in_place;
 use super::{
-    git_executable, git_version_text, init_colocated_in_process, ok_ord_in_process, RepoTemplate,
+    git_executable, git_version_text, init_colocated_in_process, init_git, ok_ord_in_process,
+    RepoTemplate,
 };
 use crate::{key_store, shared_keys, OrdHarness};
 
@@ -451,8 +452,29 @@ pub(crate) fn cached_repo_template(
     }
 }
 
+static BARE_GIT_REPO: OnceLock<RepoTemplate> = OnceLock::new();
 static COLOCATED_REPO: OnceLock<RepoTemplate> = OnceLock::new();
 static COLOCATED_WITH_SAVE_REPO: OnceLock<RepoTemplate> = OnceLock::new();
+
+fn bare_git_template() -> &'static RepoTemplate {
+    BARE_GIT_REPO.get_or_init(|| {
+        cached_repo_template("shared-bare-git-repo", |ord| {
+            init_git(ord, "false");
+        })
+    })
+}
+
+/// Instantiates a fresh non-colocated Git repository matching
+/// `init_git(&ord, "false")` from a cross-process disk-cached [`RepoTemplate`].
+pub fn git_repo(name: &str) -> OrdHarness {
+    bare_git_template().instantiate(name)
+}
+
+/// Like [`git_repo`], rooted in an executable temp directory so child
+/// processes can execute fixture hook scripts from the worktree.
+pub fn git_repo_executable(name: &str) -> OrdHarness {
+    bare_git_template().instantiate_executable(name)
+}
 
 /// Instantiates a fresh colocated repository (`init_git(..., "false")` +
 /// in-process `ord init` equivalent) from a cross-process disk-cached

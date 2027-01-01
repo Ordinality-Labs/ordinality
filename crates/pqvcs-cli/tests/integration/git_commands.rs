@@ -18,8 +18,9 @@ use crate::cli_git_colocate::git_ok;
 use crate::cli_git_colocate::GitProbe;
 use pqvcs_cli_test_support::git::{
     append_git_config, colocated_repo, colocated_with_bare_origin, colocated_with_bare_remote,
-    colocated_with_save_repo, disable_git_maintenance_at, git_executable, init_git, isolate_git,
-    ok_ord_in_process, RepoTemplate,
+    colocated_with_save_repo, disable_git_maintenance_at, git_executable, git_head_oid,
+    git_head_oid_in, git_ref_exists_in, git_ref_oid, git_ref_oid_in, git_repo, git_symbolic_head,
+    isolate_git, ok_ord_in_process, RepoTemplate,
 };
 use pqvcs_cli_test_support::{binary, OrdHarness};
 
@@ -95,8 +96,7 @@ fn undo_run_refuses_during_git_operation_unless_forced() {
 
 #[test]
 fn undo_in_a_noncolocated_repository_ignores_git_markers() {
-    let ord = OrdHarness::shared("git-undo-no-git");
-    init_git(&ord, "false");
+    let ord = git_repo("git-undo-no-git");
     pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["init", "--no-git"]);
     assert!(!ord.work().join(".ord/git/config").exists());
     merge_in_progress(&ord);
@@ -107,8 +107,8 @@ fn undo_in_a_noncolocated_repository_ignores_git_markers() {
     assert!(stderr.contains("nothing to undo"), "{stderr}");
 }
 
-fn git_id(hex_text: &[u8]) -> GitId {
-    let bytes = hex::decode(String::from_utf8_lossy(hex_text).trim()).unwrap();
+fn git_id(hex_text: &str) -> GitId {
+    let bytes = hex::decode(hex_text.trim()).unwrap();
     GitId::new(ObjectFormat::Sha1, &bytes).unwrap()
 }
 
@@ -149,7 +149,7 @@ fn add_attached_topic_sync_point(ord: &OrdHarness, first_git: GitId) {
 #[test]
 fn save_moves_the_attached_sync_point_branch_instead_of_main() {
     let ord = colocated_with_save("git-save-attached-branch");
-    let first = git_ok(&ord, &["rev-parse", "HEAD"]);
+    let first = git_head_oid(&ord);
     git_ok(&ord, &["branch", "topic"]);
     git_ok(&ord, &["symbolic-ref", "HEAD", "refs/heads/topic"]);
     add_attached_topic_sync_point(&ord, git_id(&first));
@@ -157,14 +157,14 @@ fn save_moves_the_attached_sync_point_branch_instead_of_main() {
     fs::write(ord.work().join("note.txt"), b"two\n").unwrap();
     pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "two"]);
 
-    let main = git_ok(&ord, &["rev-parse", "refs/heads/main"]);
-    let topic = git_ok(&ord, &["rev-parse", "refs/heads/topic"]);
-    let head = git_ok(&ord, &["rev-parse", "HEAD"]);
-    let symbolic = git_ok(&ord, &["symbolic-ref", "HEAD"]);
+    let main = git_ref_oid(&ord, "refs/heads/main");
+    let topic = git_ref_oid(&ord, "refs/heads/topic");
+    let head = git_head_oid(&ord);
+    let symbolic = git_symbolic_head(&ord);
     assert_eq!(main, first);
     assert_ne!(topic, first);
     assert_eq!(head, topic);
-    assert_eq!(symbolic, b"refs/heads/topic\n");
+    assert_eq!(symbolic.as_deref(), Some("refs/heads/topic"));
 }
 
 fn agent_command_for_helper(ord: &OrdHarness, helper: &str, exit_code: &str) -> Command {
@@ -491,7 +491,7 @@ fn current_working_copy_parents(ord: &OrdHarness) -> Vec<pqvcs_kernel::hash::Obj
 
 fn assert_orphan_branch_flow(name: &str, ref_format: &str) {
     let ord = colocated_with_backend(name, ref_format);
-    let main_before = git_ok(&ord, &["rev-parse", "refs/heads/main"]);
+    let main_before = git_ref_oid(&ord, "refs/heads/main");
 
     git_ok(&ord, &["switch", "--orphan", "fresh"]);
     let status_out = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["status"]);
@@ -504,10 +504,7 @@ fn assert_orphan_branch_flow(name: &str, ref_format: &str) {
         status_text.contains("  HEAD: none\n"),
         "expected HEAD: none for unborn branch:\n{status_text}"
     );
-    assert_eq!(
-        git_ok(&ord, &["symbolic-ref", "HEAD"]),
-        b"refs/heads/fresh\n"
-    );
+    assert_eq!(git_symbolic_head(&ord).as_deref(), Some("refs/heads/fresh"));
     assert!(
         current_working_copy_parents(&ord).is_empty(),
         "working copy parents should be empty on unborn branch"
@@ -516,45 +513,41 @@ fn assert_orphan_branch_flow(name: &str, ref_format: &str) {
     fs::write(ord.work().join("fresh.txt"), b"hello fresh\n").unwrap();
     pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "first on fresh"]);
 
-    assert_eq!(
-        git_ok(&ord, &["symbolic-ref", "HEAD"]),
-        b"refs/heads/fresh\n"
-    );
-    let fresh_commit = git_ok(&ord, &["rev-parse", "refs/heads/fresh"]);
-    let head_commit = git_ok(&ord, &["rev-parse", "HEAD"]);
+    assert_eq!(git_symbolic_head(&ord).as_deref(), Some("refs/heads/fresh"));
+    let fresh_commit = git_ref_oid(&ord, "refs/heads/fresh");
+    let head_commit = git_head_oid(&ord);
     assert_eq!(head_commit, fresh_commit);
     assert_ne!(fresh_commit, main_before);
-    assert_eq!(git_ok(&ord, &["rev-parse", "refs/heads/main"]), main_before);
+    assert_eq!(git_ref_oid(&ord, "refs/heads/main"), main_before);
     pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["verify"]);
 }
 
 fn assert_unmanaged_symbolic_head_flow(name: &str, ref_format: &str) {
     let ord = colocated_with_backend(name, ref_format);
-    let main_commit = git_ok(&ord, &["rev-parse", "refs/heads/main"]);
+    let main_commit = git_ref_oid(&ord, "refs/heads/main");
 
     // Create a commit on an unmanaged symbolic ref without advancing main.
     git_ok(&ord, &["checkout", "--detach", "-q", "refs/heads/main"]);
     fs::write(ord.work().join("feature.txt"), b"from feature\n").unwrap();
     git_ok(&ord, &["add", "feature.txt"]);
     git_ok(&ord, &["commit", "-q", "-m", "feature commit"]);
-    let feature_commit = git_ok(&ord, &["rev-parse", "HEAD"]);
-    let feature_hex = String::from_utf8_lossy(&feature_commit).trim().to_owned();
+    let feature_hex = git_head_oid(&ord);
     git_ok(&ord, &["update-ref", "refs/custom/feature", &feature_hex]);
     git_ok(&ord, &["symbolic-ref", "HEAD", "refs/custom/feature"]);
 
     pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["git", "sync"]);
 
     assert_eq!(
-        git_ok(&ord, &["symbolic-ref", "HEAD"]),
-        b"refs/custom/feature\n"
+        git_symbolic_head(&ord).as_deref(),
+        Some("refs/custom/feature")
     );
-    assert_eq!(git_ok(&ord, &["rev-parse", "refs/heads/main"]), main_commit);
+    assert_eq!(git_ref_oid(&ord, "refs/heads/main"), main_commit);
     {
         let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
         let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
         let mapping = pqvcs_cli::git::mapping::load(&repo, &idx).unwrap();
         let mapped_rev = mapping
-            .revision_for_git(&git_id(&feature_commit))
+            .revision_for_git(&git_id(&feature_hex))
             .expect("unmanaged HEAD commit must be imported into mapping")
             .clone();
         assert_eq!(current_working_copy_parents(&ord), vec![mapped_rev]);
@@ -572,8 +565,8 @@ fn assert_unmanaged_symbolic_head_flow(name: &str, ref_format: &str) {
         "expected resolved HEAD commit in status:\n{status_text}"
     );
     assert_eq!(
-        git_ok(&ord, &["symbolic-ref", "HEAD"]),
-        b"refs/custom/feature\n"
+        git_symbolic_head(&ord).as_deref(),
+        Some("refs/custom/feature")
     );
     assert_eq!(
         op_count(&ord),
@@ -585,16 +578,13 @@ fn assert_unmanaged_symbolic_head_flow(name: &str, ref_format: &str) {
     fs::write(ord.work().join("feature.txt"), b"from feature v2\n").unwrap();
     git_ok(&ord, &["add", "feature.txt"]);
     git_ok(&ord, &["commit", "-q", "-m", "feature commit 2"]);
-    let feature_commit_2 = git_ok(&ord, &["rev-parse", "HEAD"]);
-    assert_eq!(
-        git_ok(&ord, &["rev-parse", "refs/custom/feature"]),
-        feature_commit_2
-    );
+    let feature_commit_2 = git_head_oid(&ord);
+    assert_eq!(git_ref_oid(&ord, "refs/custom/feature"), feature_commit_2);
 
     pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["git", "sync"]);
     assert_eq!(
-        git_ok(&ord, &["symbolic-ref", "HEAD"]),
-        b"refs/custom/feature\n"
+        git_symbolic_head(&ord).as_deref(),
+        Some("refs/custom/feature")
     );
     {
         let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
@@ -612,19 +602,14 @@ fn assert_unmanaged_symbolic_head_flow(name: &str, ref_format: &str) {
     fs::write(ord.work().join("feature.txt"), b"saved via ord\n").unwrap();
     pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "save from unmanaged"]);
 
-    let mut sym = Command::new(git_executable());
-    sym.current_dir(ord.work())
-        .args(["symbolic-ref", "-q", "HEAD"]);
-    isolate_git(&mut sym, &ord);
-    let sym_out = sym.output().unwrap();
     assert!(
-        !sym_out.status.success(),
+        git_symbolic_head(&ord).is_none(),
         "HEAD must be detached after ord save from unmanaged symbolic HEAD"
     );
-    let detached_head = git_ok(&ord, &["rev-parse", "HEAD"]);
+    let detached_head = git_head_oid(&ord);
     assert_ne!(detached_head, feature_commit_2);
     assert_eq!(
-        git_ok(&ord, &["rev-parse", "refs/custom/feature"]),
+        git_ref_oid(&ord, "refs/custom/feature"),
         feature_commit_2,
         "unmanaged ref must never be modified by ord export"
     );
@@ -692,10 +677,7 @@ fn remote_fetch_imports_refs_for_log_rebase_and_keeps_remotes_readonly() {
     git_in(&peer, &ord, &["add", "upstream.txt"]);
     git_in(&peer, &ord, &["commit", "-q", "-m", "upstream commit"]);
     git_in(&peer, &ord, &["push", "-q", "origin", "main"]);
-    let upstream_oid = String::from_utf8(git_in(&peer, &ord, &["rev-parse", "HEAD"]))
-        .unwrap()
-        .trim()
-        .to_owned();
+    let upstream_oid = git_head_oid_in(&peer, &ord);
 
     // Create a local feature branch with a commit before fetching.
     git_ok(&ord, &["checkout", "-q", "-b", "feat"]);
@@ -728,11 +710,7 @@ fn remote_fetch_imports_refs_for_log_rebase_and_keeps_remotes_readonly() {
     );
 
     // Local export must never overwrite or delete refs/remotes/origin/main.
-    let remote_ref_after =
-        String::from_utf8(git_ok(&ord, &["rev-parse", "refs/remotes/origin/main"]))
-            .unwrap()
-            .trim()
-            .to_owned();
+    let remote_ref_after = git_ref_oid(&ord, "refs/remotes/origin/main");
     assert_eq!(remote_ref_after, upstream_oid);
 }
 
@@ -831,14 +809,8 @@ fn git_push_and_git_push_stack_export_and_update_remote_refs() {
     pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "push main"]);
     let push_out = run_ord(&ord, &["git", "push"]);
     assert!(push_out.status.success(), "{push_out:?}");
-    let local_main = String::from_utf8(git_ok(&ord, &["rev-parse", "refs/heads/main"]))
-        .unwrap()
-        .trim()
-        .to_owned();
-    let bare_main = String::from_utf8(git_in(&bare, &ord, &["rev-parse", "refs/heads/main"]))
-        .unwrap()
-        .trim()
-        .to_owned();
+    let local_main = git_ref_oid(&ord, "refs/heads/main");
+    let bare_main = git_ref_oid_in(&bare, &ord, "refs/heads/main");
     assert_eq!(local_main, bare_main);
     let status_after_push = ok_stdout(&ord, &["status"]);
     assert!(
@@ -876,30 +848,12 @@ fn git_push_and_git_push_stack_export_and_update_remote_refs() {
     );
 
     // Verify bare remote has the rebased feat-1 and feat-2, while main was NOT pushed backwards.
-    let local_f1 = String::from_utf8(git_ok(&ord, &["rev-parse", "refs/heads/feat-1"]))
-        .unwrap()
-        .trim()
-        .to_owned();
-    let local_f2 = String::from_utf8(git_ok(&ord, &["rev-parse", "refs/heads/feat-2"]))
-        .unwrap()
-        .trim()
-        .to_owned();
-    let bare_f1 = String::from_utf8(git_in(&bare, &ord, &["rev-parse", "refs/heads/feat-1"]))
-        .unwrap()
-        .trim()
-        .to_owned();
-    let bare_f2 = String::from_utf8(git_in(&bare, &ord, &["rev-parse", "refs/heads/feat-2"]))
-        .unwrap()
-        .trim()
-        .to_owned();
-    let bare_main_after = String::from_utf8(git_in(&bare, &ord, &["rev-parse", "refs/heads/main"]))
-        .unwrap()
-        .trim()
-        .to_owned();
-    let peer_main = String::from_utf8(git_in(&peer, &ord, &["rev-parse", "HEAD"]))
-        .unwrap()
-        .trim()
-        .to_owned();
+    let local_f1 = git_ref_oid(&ord, "refs/heads/feat-1");
+    let local_f2 = git_ref_oid(&ord, "refs/heads/feat-2");
+    let bare_f1 = git_ref_oid_in(&bare, &ord, "refs/heads/feat-1");
+    let bare_f2 = git_ref_oid_in(&bare, &ord, "refs/heads/feat-2");
+    let bare_main_after = git_ref_oid_in(&bare, &ord, "refs/heads/main");
+    let peer_main = git_head_oid_in(&peer, &ord);
     assert_eq!(local_f1, bare_f1);
     assert_eq!(local_f2, bare_f2);
     assert_eq!(bare_main_after, peer_main);
@@ -1044,14 +998,8 @@ fn concurrent_reads_succeed_while_fetch_and_push_block_on_slow_remote() {
     fs::write(&push_release, b"go\n").unwrap();
     let push_out = push_child.wait_with_output().unwrap();
     assert!(push_out.status.success(), "{push_out:?}");
-    let local_feat = String::from_utf8(git_ok(&ord, &["rev-parse", "refs/heads/feat-slow"]))
-        .unwrap()
-        .trim()
-        .to_owned();
-    let bare_feat = String::from_utf8(git_in(&bare, &ord, &["rev-parse", "refs/heads/feat-slow"]))
-        .unwrap()
-        .trim()
-        .to_owned();
+    let local_feat = git_ref_oid(&ord, "refs/heads/feat-slow");
+    let bare_feat = git_ref_oid_in(&bare, &ord, "refs/heads/feat-slow");
     assert_eq!(local_feat, bare_feat);
 }
 
@@ -1117,19 +1065,12 @@ fn remote_fetch_and_push_preserve_stderr_on_exit_zero() {
 #[test]
 fn git_push_stack_excludes_trunk_by_default_and_supports_dry_run_and_include_trunk() {
     let (ord, bare) = colocated_with_bare_origin("git-stack-trunk-and-dry-run");
-    let bare_main_before =
-        String::from_utf8(git_in(&bare, &ord, &["rev-parse", "refs/heads/main"]))
-            .unwrap()
-            .trim()
-            .to_owned();
+    let bare_main_before = git_ref_oid_in(&bare, &ord, "refs/heads/main");
 
     // Advance local `main` ahead of `origin/main` so trunk is eligible unless excluded.
     fs::write(ord.work().join("local-main.txt"), b"local main commit\n").unwrap();
     pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "local main ahead"]);
-    let local_main = String::from_utf8(git_ok(&ord, &["rev-parse", "refs/heads/main"]))
-        .unwrap()
-        .trim()
-        .to_owned();
+    let local_main = git_ref_oid(&ord, "refs/heads/main");
     assert_ne!(local_main, bare_main_before);
 
     // Build a 2-branch stack on top of local `main`.
@@ -1159,19 +1100,9 @@ fn git_push_stack_excludes_trunk_by_default_and_supports_dry_run_and_include_tru
             "dry-run stack preview should exclude trunk main:\n{preview_stdout}"
         );
 
-        let bare_refs = String::from_utf8(git_in(
-            &bare,
-            &ord,
-            &["for-each-ref", "--format=%(refname)"],
-        ))
-        .unwrap();
-        assert!(!bare_refs.contains("refs/heads/feat-1"), "{bare_refs}");
-        assert!(!bare_refs.contains("refs/heads/feat-2"), "{bare_refs}");
-        let bare_main_still =
-            String::from_utf8(git_in(&bare, &ord, &["rev-parse", "refs/heads/main"]))
-                .unwrap()
-                .trim()
-                .to_owned();
+        assert!(!git_ref_exists_in(&bare, &ord, "refs/heads/feat-1"));
+        assert!(!git_ref_exists_in(&bare, &ord, "refs/heads/feat-2"));
+        let bare_main_still = git_ref_oid_in(&bare, &ord, "refs/heads/main");
         assert_eq!(bare_main_still, bare_main_before);
     }
 
@@ -1185,30 +1116,16 @@ fn git_push_stack_excludes_trunk_by_default_and_supports_dry_run_and_include_tru
         !stack_stdout.contains("main"),
         "stack push should exclude trunk main by default:\n{stack_stdout}"
     );
-    let bare_main_after_stack =
-        String::from_utf8(git_in(&bare, &ord, &["rev-parse", "refs/heads/main"]))
-            .unwrap()
-            .trim()
-            .to_owned();
+    let bare_main_after_stack = git_ref_oid_in(&bare, &ord, "refs/heads/main");
     assert_eq!(bare_main_after_stack, bare_main_before);
-    let bare_f1 = String::from_utf8(git_in(&bare, &ord, &["rev-parse", "refs/heads/feat-1"]))
-        .unwrap()
-        .trim()
-        .to_owned();
-    let local_f1 = String::from_utf8(git_ok(&ord, &["rev-parse", "refs/heads/feat-1"]))
-        .unwrap()
-        .trim()
-        .to_owned();
+    let bare_f1 = git_ref_oid_in(&bare, &ord, "refs/heads/feat-1");
+    let local_f1 = git_ref_oid(&ord, "refs/heads/feat-1");
     assert_eq!(bare_f1, local_f1);
 
     // `--include-trunk` explicitly opts local `main` into the stack push.
     let include_out = run_ord(&ord, &["git", "push", "--stack", "--include-trunk"]);
     assert!(include_out.status.success(), "{include_out:?}");
-    let bare_main_after_include =
-        String::from_utf8(git_in(&bare, &ord, &["rev-parse", "refs/heads/main"]))
-            .unwrap()
-            .trim()
-            .to_owned();
+    let bare_main_after_include = git_ref_oid_in(&bare, &ord, "refs/heads/main");
     assert_eq!(bare_main_after_include, local_main);
 }
 
@@ -1229,11 +1146,7 @@ fn git_push_stack_excludes_custom_remote_head_trunk() {
             "refs/remotes/origin/develop",
         ],
     );
-    let bare_develop_before =
-        String::from_utf8(git_in(&bare, &ord, &["rev-parse", "refs/heads/develop"]))
-            .unwrap()
-            .trim()
-            .to_owned();
+    let bare_develop_before = git_ref_oid_in(&bare, &ord, "refs/heads/develop");
 
     // Advance local `develop` ahead of `origin/develop`, then branch `feat-dev` off it.
     fs::write(ord.work().join("dev-local.txt"), b"dev local\n").unwrap();
@@ -1244,22 +1157,12 @@ fn git_push_stack_excludes_custom_remote_head_trunk() {
 
     let stack_out = run_ord(&ord, &["git", "push", "--stack"]);
     assert!(stack_out.status.success(), "{stack_out:?}");
-    let bare_develop_after =
-        String::from_utf8(git_in(&bare, &ord, &["rev-parse", "refs/heads/develop"]))
-            .unwrap()
-            .trim()
-            .to_owned();
+    let bare_develop_after = git_ref_oid_in(&bare, &ord, "refs/heads/develop");
     assert_eq!(
         bare_develop_after, bare_develop_before,
         "custom refs/remotes/origin/HEAD trunk should be excluded from --stack"
     );
-    let bare_feat = String::from_utf8(git_in(&bare, &ord, &["rev-parse", "refs/heads/feat-dev"]))
-        .unwrap()
-        .trim()
-        .to_owned();
-    let local_feat = String::from_utf8(git_ok(&ord, &["rev-parse", "refs/heads/feat-dev"]))
-        .unwrap()
-        .trim()
-        .to_owned();
+    let bare_feat = git_ref_oid_in(&bare, &ord, "refs/heads/feat-dev");
+    let local_feat = git_ref_oid(&ord, "refs/heads/feat-dev");
     assert_eq!(bare_feat, local_feat);
 }
