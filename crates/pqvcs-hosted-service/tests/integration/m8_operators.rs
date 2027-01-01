@@ -1,5 +1,5 @@
 //! M8-2.5 independently operated witness rotation integration tests.
-
+mod batch;
 use aws_lc_rs::digest;
 use pqvcs_hosted_service::operators::base64_encode;
 use pqvcs_server_foundation::config::Profile;
