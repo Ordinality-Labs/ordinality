@@ -24,16 +24,16 @@ pub(crate) mod test_hooks {
         WORKSPACE_POINTER_READS.with(|c| c.set(c.get().saturating_add(1)));
     }
 
-    pub(super) fn reset() {
+    pub(in crate::repo) fn reset() {
         PROBE_REPO_DIR_CALLS.with(|c| c.set(0));
         WORKSPACE_POINTER_READS.with(|c| c.set(0));
     }
 
-    pub(super) fn probe_repo_dir_calls() -> usize {
+    pub(in crate::repo) fn probe_repo_dir_calls() -> usize {
         PROBE_REPO_DIR_CALLS.with(Cell::get)
     }
 
-    pub(super) fn workspace_pointer_reads() -> usize {
+    pub(in crate::repo) fn workspace_pointer_reads() -> usize {
         WORKSPACE_POINTER_READS.with(Cell::get)
     }
 }
