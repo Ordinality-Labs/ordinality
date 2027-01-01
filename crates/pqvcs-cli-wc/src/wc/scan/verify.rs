@@ -13,11 +13,13 @@ use pqvcs_kernel::history::{check_entry_name, EntryKind};
 
 use crate::wc::file_kind;
 use crate::wc::ignore::IgnoreRules;
-use crate::wc::portable::is_hfs_repository_alias;
+use crate::wc::portable::{is_hfs_repository_alias, NameFolding};
 use crate::wc::state::{fingerprint_of_metadata, mtime_ns, PathState, WcState};
 use crate::wc::tree::join;
 
-use super::helpers::{has_nested_repository, list_dir, load_git_excludes};
+use super::helpers::{
+    has_nested_repository, is_skipped_metadata_entry, list_dir, load_git_excludes,
+};
 
 /// Verifies via directory listing and `symlink_metadata` alone that the
 /// working copy on disk still matches `state` with no added, deleted,
@@ -45,6 +47,7 @@ pub fn verify_wc_matches_state(
     let mut verifier = Verifier {
         state,
         rules: IgnoreRules::with_ignore_case(git_rules.ignore_case),
+        folding: repo.config().name_folding(),
         visited: vec![false; state.records.len()],
         visited_count: 0,
     };
@@ -67,6 +70,7 @@ pub fn verify_wc_matches_state(
 struct Verifier<'a> {
     state: &'a WcState,
     rules: IgnoreRules,
+    folding: NameFolding,
     visited: Vec<bool>,
     visited_count: usize,
 }
@@ -114,10 +118,7 @@ impl Verifier<'_> {
                 ok = false;
                 break;
             };
-            if name == b".ord"
-                || name == b".git"
-                || (rel.is_empty() && name.starts_with(b".ord-init-"))
-            {
+            if is_skipped_metadata_entry(rel, &name, self.folding) {
                 continue;
             }
             if check_entry_name(&name).is_err() || is_hfs_repository_alias(&name) {

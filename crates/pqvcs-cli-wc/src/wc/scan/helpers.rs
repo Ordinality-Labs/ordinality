@@ -17,7 +17,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use crate::wc::ignore::{git_excludes, ExcludeSource, IgnoreRules};
-use crate::wc::portable::{is_any_repository_alias, Problem};
+use crate::wc::portable::{is_any_repository_alias, NameFolding, Problem};
 use crate::wc::state::{FlatEntries, PathState, WcRecord, WcState, WcStateDelta};
 use crate::wc::tree::SnapshotTreeState;
 use pqvcs_cli_core::display::escape;
@@ -505,6 +505,28 @@ pub(super) fn has_nested_repository(_abs: &Path, names: &[DirListingEntry]) -> i
     Ok(names
         .iter()
         .any(|entry| entry.name.as_deref().is_some_and(is_any_repository_alias)))
+}
+
+/// Whether a directory entry is repository metadata that working-copy scanning
+/// and fast verification should skip.
+///
+/// Always skips exact lowercase `.ord` and `.git`, plus root-level
+/// `.ord-init-*` staging directories. On case-folding volumes
+/// (`folding.case == true`), also skips ASCII case variants of root `.ord` and
+/// `.git` (such as `.ORD` or `.GIT`), while leaving non-ASCII, HFS+, trailing-
+/// dot, NTFS-stream, 8.3 short-name, and nested entries to the normal bad-name
+/// and nested-repository checks.
+pub(super) fn is_skipped_metadata_entry(rel: &[u8], name: &[u8], folding: NameFolding) -> bool {
+    if name == b".ord" || name == b".git" {
+        return true;
+    }
+    if !rel.is_empty() {
+        return false;
+    }
+    if name.starts_with(b".ord-init-") {
+        return true;
+    }
+    folding.case && (name.eq_ignore_ascii_case(b".ord") || name.eq_ignore_ascii_case(b".git"))
 }
 
 pub(super) fn build_watch_seen_from_state<'a>(

@@ -22,7 +22,9 @@ use crate::wc::tree::join;
 
 use super::batch::{FileOutcome, Read};
 use super::dir_fd::DirAnchor;
-use super::helpers::{has_nested_repository, nested_repository, symlink_metadata, Warning};
+use super::helpers::{
+    has_nested_repository, is_skipped_metadata_entry, nested_repository, symlink_metadata, Warning,
+};
 use super::input::EntryLookup;
 use super::meta::{
     list_dir_with_handle, open_regular_file_with_metadata, post_read_file_fingerprint,
@@ -142,10 +144,7 @@ impl<'a> Scan<'a> {
                 }
                 continue;
             };
-            if name == b".ord"
-                || name == b".git"
-                || (rel.is_empty() && name.starts_with(b".ord-init-"))
-            {
+            if is_skipped_metadata_entry(rel, name, self.input.folding) {
                 continue;
             }
             path_buf.truncate(prefix_len);

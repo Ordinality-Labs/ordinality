@@ -19,7 +19,8 @@ use crate::wc::tree::join;
 
 use super::dir_fd::{DirFdSlot, OwnedDirAnchor};
 use super::helpers::{
-    has_nested_repository, nested_repository, symlink_metadata, DirListingEntry, Warning,
+    has_nested_repository, is_skipped_metadata_entry, nested_repository, symlink_metadata,
+    DirListingEntry, Warning,
 };
 use super::input::EntryLookup;
 use super::meta::{
@@ -354,8 +355,7 @@ fn process_entries(
             }
             continue;
         };
-        if name == b".ord" || name == b".git" || (rel.is_empty() && name.starts_with(b".ord-init-"))
-        {
+        if is_skipped_metadata_entry(rel, name, input.folding) {
             continue;
         }
         path_buf.truncate(prefix_len);
