@@ -8,8 +8,8 @@ use pqvcs_server_foundation::rec_codec::{
     put_b, put_n, put_u64, Reader, RecordError, RecordErrorKind,
 };
 use pqvcs_server_proofs_change::change_proof::{
-    evaluate_decoded_verified_with_objects, evaluate_decoded_verified_with_objects_at_times,
-    extract_checked_object_closure_roots, ProofVerdict, RefusalCode,
+    evaluate_decoded_verified_with_object_lookup_and_times, extract_checked_object_closure_roots,
+    ObjectLookup, ProofVerdict, RefusalCode,
 };
 use pqvcs_server_proofs_change::offline_bundle::ChangeProofBundleIndex;
 use pqvcs_wire::hosted_enrollment::{EvidenceClass, HostedScope};
@@ -152,43 +152,45 @@ pub(super) fn prevalidate_proof_set_intake(
     Ok(supplied_closure)
 }
 
-pub(super) fn prepare_proof_set(
+pub(super) struct PreparedProofSetMetadata {
+    pub(super) proof_id: [u8; 48],
+    pub(super) proof_digest: [u8; 48],
+    pub(super) intake_time_ms: u64,
+    pub(super) expires_at_ms: u64,
+    pub(super) evaluation_time_ms: Option<u64>,
+    pub(super) closure_roots: BTreeSet<[u8; 48]>,
+}
+
+pub(super) fn prepare_proof_set_metadata(
     input: &ProofSetInput,
     now_ms: u64,
     scope_service: &HostedScopeService,
     bundle: &ChangeProofBundleIndex,
     supplied_closure: BTreeSet<[u8; 48]>,
-) -> Result<(Box<ArchivedProofSet>, BTreeSet<[u8; 48]>), HostedArchiveError> {
+) -> Result<PreparedProofSetMetadata, HostedArchiveError> {
     let Some(trust_anchors) = scope_service.proof_trust_anchors(&input.scope) else {
         return Err(HostedArchiveError::ProofRefused(
             RefusalCode::AcwSignatureInvalid.as_str(),
         ));
     };
-    let mut evaluation_objects = BTreeMap::new();
+    let mut evaluation_objects: BTreeMap<[u8; 48], &[u8]> = BTreeMap::new();
     for object in &input.objects {
         if sha384(&object.bytes) != object.object_id {
             return Err(HostedArchiveError::MalformedInput("object content id"));
         }
-        evaluation_objects.insert(object.object_id.to_vec(), object.bytes.clone());
+        evaluation_objects.insert(object.object_id, object.bytes.as_slice());
     }
-    let verdict = match input.evaluation_time_ms {
-        Some(caller_time) if caller_time > now_ms => {
-            evaluate_decoded_verified_with_objects_at_times(
-                &bundle.envelope,
-                now_ms,
-                &[caller_time],
-                &evaluation_objects,
-                trust_anchors,
-            )
-        }
-        _ => evaluate_decoded_verified_with_objects(
-            &bundle.envelope,
-            now_ms,
-            &evaluation_objects,
-            trust_anchors,
-        ),
-    };
-    let proof_digest = match verdict {
+    let additional_time = input
+        .evaluation_time_ms
+        .filter(|&caller_time| caller_time > now_ms);
+    let evaluation_lookup: &dyn ObjectLookup = &evaluation_objects;
+    let proof_digest = match evaluate_decoded_verified_with_object_lookup_and_times(
+        &bundle.envelope,
+        now_ms,
+        additional_time,
+        evaluation_lookup,
+        trust_anchors,
+    ) {
         ProofVerdict::Accepted(accepted) => accepted.digests.change_proof_envelope,
         ProofVerdict::Refused(refusal) => {
             return Err(HostedArchiveError::ProofRefused(refusal.code_str()))
@@ -207,40 +209,14 @@ pub(super) fn prepare_proof_set(
     let expires_at_ms = now_ms
         .checked_add(terms.retention_ms)
         .ok_or(HostedArchiveError::ResourceLimit("retention expiry"))?;
-    let proof_id = bundle.envelope_digest;
-    let mut objects = Vec::new();
-    objects.push(ArchivedObject {
-        name: input.proof_name.clone(),
-        kind: ArchiveObjectKind::Proof,
-        class: EvidenceClass::AcceptedProofBytes,
-        object_id: proof_id,
-        bytes: input.proof_bytes.clone(),
-    });
-    for object in &input.objects {
-        objects.push(ArchivedObject {
-            name: object.name.clone(),
-            kind: object.kind,
-            class: object.class,
-            object_id: object.object_id,
-            bytes: object.bytes.clone(),
-        });
-    }
-    objects.sort_by(|left, right| left.name.cmp(&right.name));
-    Ok((
-        Box::new(ArchivedProofSet {
-            scope: input.scope.clone(),
-            target: input.target.clone(),
-            proof_id,
-            proof_digest,
-            inventory_revision: 0,
-            intake_time_ms: now_ms,
-            expires_at_ms,
-            evaluation_time_ms: Some(input.evaluation_time_ms.unwrap_or(now_ms)),
-            object_roots: input.object_roots.clone(),
-            objects,
-        }),
+    Ok(PreparedProofSetMetadata {
+        proof_id: bundle.envelope_digest,
+        proof_digest,
+        intake_time_ms: now_ms,
+        expires_at_ms,
+        evaluation_time_ms: Some(input.evaluation_time_ms.unwrap_or(now_ms)),
         closure_roots,
-    ))
+    })
 }
 
 fn closure_roots_incomplete(objects: &[ArchivedObject], required: &BTreeSet<[u8; 48]>) -> bool {
@@ -271,12 +247,14 @@ pub fn object_closure_incomplete(objects: &[ArchivedObject]) -> Result<bool, Hos
 }
 
 pub(super) fn encode_object(out: &mut Vec<u8>, object: &ArchivedObject) -> Result<(), RecordError> {
-    put_u64(out, object.kind.code());
-    put_u64(out, object.class.code());
-    put_b(out, &object.object_id)?;
-    put_b(out, object.name.as_bytes())?;
-    put_b(out, &object.bytes)?;
-    Ok(())
+    super::direct_encode::encode_borrowed_object(
+        out,
+        object.kind,
+        object.class,
+        &object.object_id,
+        &object.name,
+        &object.bytes,
+    )
 }
 
 pub(super) fn encode_proof_set(
