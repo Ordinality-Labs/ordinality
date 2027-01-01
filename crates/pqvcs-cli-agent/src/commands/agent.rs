@@ -65,7 +65,7 @@ use metadata::{
     exit_code_for_metadata, format_run_status_label, read_run_metadata, write_metadata_json,
     write_metadata_lines, write_run_metadata, write_sandbox_metadata_lines, RunMetadata,
 };
-use policy::{agent_policy, check_args, resolve_agent_policy, CliPolicyOverrides};
+use policy::{agent_policy, check_args, cli_policy_overrides, resolve_agent_policy};
 pub(crate) use pqvcs_cli_engine::commands::agent_scope as scope;
 use promote::agent_promote;
 use review::agent_review;
@@ -191,7 +191,7 @@ fn run_agent(
     }
     let caller_repo = ctx.open_repo(LockMode::Write)?;
     let layered = LayeredPreferences::load(Some(caller_repo.dir()))?;
-    let policy = resolve_agent_policy(&layered, &CliPolicyOverrides::from_args(args))?;
+    let policy = resolve_agent_policy(&layered, &cli_policy_overrides(args))?;
     let sb_policy = &policy.sandbox_policy;
     let sandbox_backend =
         crate::sandbox::probe_sandbox_backend(sb_policy.sandbox, sb_policy.network)?;
