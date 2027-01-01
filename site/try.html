@@ -59,7 +59,11 @@
     </div>
     <div class="example">
       <div class="example-bar">
-        <div class="example-cmd-box"><code id="example">ord init</code></div>
+        <div class="example-cmd-box">
+          <span class="example-prompt" aria-hidden="true">$</span>
+          <input type="text" id="example" class="cli-command-input example-field" value="ord init" aria-label="CLI command input" spellcheck="false" autocomplete="off">
+          <span class="example-hint" aria-hidden="true">Enter to run</span>
+        </div>
         <div class="example-bar-actions">
           <button type="button" class="copy" data-copy-target="example" data-copy-status="example-copy-status" aria-label="Copy example command" hidden>Copy</button>
           <button type="button" class="sandbox-btn primary run-cmd-btn" id="run-cmd-btn">Run command</button>
@@ -67,6 +71,7 @@
           <a class="sandbox-open-link" id="family-workbench-link" href="/workbench/#working-copy">Open Working Copy in Workbench <span aria-hidden="true">&#8599;</span></a>
         </div>
       </div>
+      <div class="try-repo-state" id="try-repo-state" aria-live="polite">HEAD rev_4092 &middot; branch main &middot; 1 pending change &middot; 2 signed revisions</div>
       <p class="copy-status" role="status" id="example-copy-status"></p>
       <p id="note">Start a Git-colocated Ordinality repository beside .git. Pass --no-git for a standalone repository without Git.</p>
       <p class="try-run-status" id="cmd-run-status" role="status"></p>
@@ -75,7 +80,7 @@
           <div class="try-output-head">
             <span class="micro">Working-copy status &amp; diff</span>
             <div class="try-output-actions">
-              <span class="try-status-pill" id="cmd-status-pill">{{try_init_status}}</span>
+              <span class="try-status-pill is-ok" id="cmd-status-pill">{{try_init_status}}</span>
               <button type="button" class="copy" data-copy-target="cmd-diff-output" aria-label="Copy working-copy status and diff output" hidden>Copy</button>
             </div>
           </div>
@@ -93,6 +98,16 @@
           <pre><code id="cmd-json-output">{{try_init_json}}</code></pre>
           <p class="copy-status" role="status"></p>
         </div>
+      </div>
+      <div class="try-guided-strip js-only" id="try-guided-steps">
+        <span class="micro">Guided quickstart steps</span>
+        <ol class="try-guided-list">
+          <li class="try-guided-item is-done" data-guided-step="init"><span class="try-guided-mark" aria-hidden="true">&#10003;</span>1. ord init</li>
+          <li class="try-guided-item is-next" data-guided-step="status"><span class="try-guided-mark" aria-hidden="true">&bull;</span>2. ord status</li>
+          <li class="try-guided-item" data-guided-step="save"><span class="try-guided-mark" aria-hidden="true">&bull;</span>3. ord save</li>
+          <li class="try-guided-item" data-guided-step="verify"><span class="try-guided-mark" aria-hidden="true">&bull;</span>4. ord verify</li>
+        </ol>
+        <button type="button" class="sandbox-btn primary try-guided-run" id="guided-run-step-btn" data-next-cmd="ord status">Run step</button>
       </div>
       <div class="try-sandbox-foot">
         <span>Simulated client-side fixture state (no server, daemon, or network calls).</span>
@@ -241,14 +256,80 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
       </figure>
     </div>
     <div>
-      <div class="system-picker switch js-only" role="group" aria-label="Quickstart platform">
-        <button value="macos" aria-pressed="true">macOS</button>
-        <button value="linux" aria-pressed="false">Linux</button>
-        <button value="windows" aria-pressed="false">Windows</button>
+      <div class="step-panel" data-step-group="quickstart">
+        <div class="step-panel-head">
+          <span class="micro">Interactive quickstart steps</span>
+          <span class="step-progress" data-step-progress role="status">0 of 5 steps run</span>
+        </div>
+        <ol class="step-list">
+          <li class="step-row" data-step-id="qs-init">
+            <div class="step-main">
+              <div class="step-title"><span class="step-num">01</span><span>Initialize Git-colocated Ordinality beside <code>.git</code></span></div>
+              <code class="step-code">ord init</code>
+            </div>
+            <div class="step-actions">
+              <button type="button" class="sandbox-btn primary step-action js-only" data-run-step="ord init">Run step</button>
+              <button type="button" class="copy" aria-label="Copy step 1 ord init command" hidden>Copy</button>
+            </div>
+            <p class="copy-status" role="status"></p>
+          </li>
+          <li class="step-row" data-step-id="qs-status">
+            <div class="step-main">
+              <div class="step-title"><span class="step-num">02</span><span>Inspect working-copy changes</span></div>
+              <code class="step-code">ord status</code>
+            </div>
+            <div class="step-actions">
+              <button type="button" class="sandbox-btn primary step-action js-only" data-run-step="ord status">Run step</button>
+              <button type="button" class="copy" aria-label="Copy step 2 ord status command" hidden>Copy</button>
+            </div>
+            <p class="copy-status" role="status"></p>
+          </li>
+          <li class="step-row" data-step-id="qs-save">
+            <div class="step-main">
+              <div class="step-title"><span class="step-num">03</span><span>Record your first signed change</span></div>
+              <code class="step-code">ord save -m "first signed change"</code>
+            </div>
+            <div class="step-actions">
+              <button type="button" class="sandbox-btn primary step-action js-only" data-run-step="ord save -m &quot;first signed change&quot;">Run step</button>
+              <button type="button" class="copy" aria-label="Copy step 3 ord save command" hidden>Copy</button>
+            </div>
+            <p class="copy-status" role="status"></p>
+          </li>
+          <li class="step-row" data-step-id="qs-verify">
+            <div class="step-main">
+              <div class="step-title"><span class="step-num">04</span><span>Verify signed history offline</span></div>
+              <code class="step-code">ord verify</code>
+            </div>
+            <div class="step-actions">
+              <button type="button" class="sandbox-btn primary step-action js-only" data-run-step="ord verify">Run step</button>
+              <button type="button" class="copy" aria-label="Copy step 4 ord verify command" hidden>Copy</button>
+            </div>
+            <p class="copy-status" role="status"></p>
+          </li>
+          <li class="step-row" data-step-id="qs-mapping">
+            <div class="step-main">
+              <div class="step-title"><span class="step-num">05</span><span>Inspect Git-to-Ordinality commit mapping</span></div>
+              <code class="step-code">ord git mapping --json</code>
+            </div>
+            <div class="step-actions">
+              <button type="button" class="sandbox-btn primary step-action js-only" data-run-step="ord git mapping --json">Run step</button>
+              <button type="button" class="copy" aria-label="Copy step 5 ord git mapping command" hidden>Copy</button>
+            </div>
+            <p class="copy-status" role="status"></p>
+          </li>
+        </ol>
       </div>
-      <div class="panel snippet" data-system="macos">
-        <div class="row"><span class="micro">macOS / Zsh &amp; Bash</span><button type="button" class="copy" aria-label="Copy macOS quickstart" hidden>Copy</button></div>
-        <pre><code>(
+      <details class="script-disclosure">
+        <summary>Full platform shell script (macOS, Linux &amp; Windows)</summary>
+        <div class="script-disclosure-body">
+          <div class="system-picker switch js-only" role="group" aria-label="Quickstart platform">
+            <button value="macos" aria-pressed="true">macOS</button>
+            <button value="linux" aria-pressed="false">Linux</button>
+            <button value="windows" aria-pressed="false">Windows</button>
+          </div>
+          <div class="panel snippet" data-system="macos">
+            <div class="row"><span class="micro">macOS / Zsh &amp; Bash</span><button type="button" class="copy" aria-label="Copy macOS quickstart" hidden>Copy</button></div>
+            <pre><code>(
   set -eu
   ORD="${ORD:-$([ -x "$PWD/target/release/ord" ] &amp;&amp; printf '%s' "$PWD/target/release/ord" || command -v ordinality || command -v ord)}"
   DEMO="$(mktemp -d "${TMPDIR:-/tmp}/ord-preview.XXXXXX")"
@@ -265,11 +346,11 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
   "$ORD" verify
   "$ORD" git mapping --json
 )</code></pre>
-        <p role="status"></p>
-      </div>
-      <div class="panel snippet" data-system="linux">
-        <div class="row"><span class="micro">Linux / Bash</span><button type="button" class="copy" aria-label="Copy Linux quickstart" hidden>Copy</button></div>
-        <pre><code>(
+            <p role="status"></p>
+          </div>
+          <div class="panel snippet" data-system="linux">
+            <div class="row"><span class="micro">Linux / Bash</span><button type="button" class="copy" aria-label="Copy Linux quickstart" hidden>Copy</button></div>
+            <pre><code>(
   set -eu
   ORD="${ORD:-$([ -x "$PWD/target/release/ord" ] &amp;&amp; printf '%s' "$PWD/target/release/ord" || command -v ordinality || command -v ord)}"
   DEMO="$(mktemp -d)"
@@ -286,11 +367,11 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
   "$ORD" verify
   "$ORD" git mapping --json
 )</code></pre>
-        <p role="status"></p>
-      </div>
-      <div class="panel snippet" data-system="windows">
-        <div class="row"><span class="micro">Windows / PowerShell 7</span><button type="button" class="copy" aria-label="Copy Windows quickstart" hidden>Copy</button></div>
-        <pre><code>&amp; {
+            <p role="status"></p>
+          </div>
+          <div class="panel snippet" data-system="windows">
+            <div class="row"><span class="micro">Windows / PowerShell 7</span><button type="button" class="copy" aria-label="Copy Windows quickstart" hidden>Copy</button></div>
+            <pre><code>&amp; {
   $ErrorActionPreference = 'Stop'
   $Ord = if ($env:ORD) { $env:ORD } elseif (Test-Path 'target\release\ord.exe') { (Resolve-Path 'target\release\ord.exe').Path } elseif (Get-Command ordinality -ErrorAction SilentlyContinue) { (Get-Command ordinality).Source } else { (Get-Command ord).Source }
   $Demo = Join-Path $env:TEMP ("ord-preview-" + [guid]::NewGuid())
@@ -313,8 +394,10 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
     Remove-Item -LiteralPath $Demo -Recurse -Force -ErrorAction SilentlyContinue
   }
 }</code></pre>
-        <p role="status"></p>
-      </div>
+            <p role="status"></p>
+          </div>
+        </div>
+      </details>
     </div>
   </div>
 </section>
@@ -331,14 +414,69 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
       </figure>
     </div>
     <div>
-      <div class="system-picker switch js-only" role="group" aria-label="Proof verification platform">
-        <button value="macos" aria-pressed="true">macOS</button>
-        <button value="linux" aria-pressed="false">Linux</button>
-        <button value="windows" aria-pressed="false">Windows</button>
+      <div class="step-panel" data-step-group="verify">
+        <div class="step-panel-head">
+          <span class="micro">Interactive proof verification steps</span>
+          <span class="step-progress" data-step-progress role="status">0 of 4 steps run</span>
+        </div>
+        <ol class="step-list">
+          <li class="step-row" data-step-id="vf-init">
+            <div class="step-main">
+              <div class="step-title"><span class="step-num">01</span><span>Initialize a standalone Ordinality repository</span></div>
+              <code class="step-code">ord init --no-git</code>
+            </div>
+            <div class="step-actions">
+              <button type="button" class="sandbox-btn primary step-action js-only" data-run-step="ord init --no-git">Run step</button>
+              <button type="button" class="copy" aria-label="Copy step 1 ord init --no-git command" hidden>Copy</button>
+            </div>
+            <p class="copy-status" role="status"></p>
+          </li>
+          <li class="step-row" data-step-id="vf-create">
+            <div class="step-main">
+              <div class="step-title"><span class="step-num">02</span><span>Create a signed portable proof bundle</span></div>
+              <code class="step-code">ord proof create -m "signed change" --output change.ocp</code>
+            </div>
+            <div class="step-actions">
+              <button type="button" class="sandbox-btn primary step-action js-only" data-run-step="ord proof create -m &quot;signed change&quot; --output change.ocp">Run step</button>
+              <button type="button" class="copy" aria-label="Copy step 2 ord proof create command" hidden>Copy</button>
+            </div>
+            <p class="copy-status" role="status"></p>
+          </li>
+          <li class="step-row" data-step-id="vf-show">
+            <div class="step-main">
+              <div class="step-title"><span class="step-num">03</span><span>Inspect the proof bundle metadata</span></div>
+              <code class="step-code">ord proof show change.ocp</code>
+            </div>
+            <div class="step-actions">
+              <button type="button" class="sandbox-btn primary step-action js-only" data-run-step="ord proof show change.ocp">Run step</button>
+              <button type="button" class="copy" aria-label="Copy step 3 ord proof show command" hidden>Copy</button>
+            </div>
+            <p class="copy-status" role="status"></p>
+          </li>
+          <li class="step-row" data-step-id="vf-verify">
+            <div class="step-main">
+              <div class="step-title"><span class="step-num">04</span><span>Verify the proof offline against copied trust anchors</span></div>
+              <code class="step-code">ord proof verify change.ocp --trust-anchors signers --json</code>
+            </div>
+            <div class="step-actions">
+              <button type="button" class="sandbox-btn primary step-action js-only" data-run-step="ord proof verify change.ocp --trust-anchors signers --json">Run step</button>
+              <button type="button" class="copy" aria-label="Copy step 4 ord proof verify command" hidden>Copy</button>
+            </div>
+            <p class="copy-status" role="status"></p>
+          </li>
+        </ol>
       </div>
-      <div class="panel snippet" data-system="macos">
-        <div class="row"><span class="micro">macOS / Zsh &amp; Bash</span><button type="button" class="copy" aria-label="Copy macOS proof check" hidden>Copy</button></div>
-        <pre><code>(
+      <details class="script-disclosure">
+        <summary>Full platform shell script (macOS, Linux &amp; Windows)</summary>
+        <div class="script-disclosure-body">
+          <div class="system-picker switch js-only" role="group" aria-label="Proof verification platform">
+            <button value="macos" aria-pressed="true">macOS</button>
+            <button value="linux" aria-pressed="false">Linux</button>
+            <button value="windows" aria-pressed="false">Windows</button>
+          </div>
+          <div class="panel snippet" data-system="macos">
+            <div class="row"><span class="micro">macOS / Zsh &amp; Bash</span><button type="button" class="copy" aria-label="Copy macOS proof check" hidden>Copy</button></div>
+            <pre><code>(
   set -eu
   ORD="${ORD:-$([ -x "$PWD/target/release/ord" ] &amp;&amp; printf '%s' "$PWD/target/release/ord" || command -v ordinality || command -v ord)}"
   CHECK="$(mktemp -d "${TMPDIR:-/tmp}/ord-check.XXXXXX")"
@@ -355,11 +493,11 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
   cd "$CHECK/verify"
   "$ORD" proof verify change.ocp --trust-anchors signers --json
 )</code></pre>
-        <p role="status"></p>
-      </div>
-      <div class="panel snippet" data-system="linux">
-        <div class="row"><span class="micro">Linux / Bash</span><button type="button" class="copy" aria-label="Copy Linux proof check" hidden>Copy</button></div>
-        <pre><code>(
+            <p role="status"></p>
+          </div>
+          <div class="panel snippet" data-system="linux">
+            <div class="row"><span class="micro">Linux / Bash</span><button type="button" class="copy" aria-label="Copy Linux proof check" hidden>Copy</button></div>
+            <pre><code>(
   set -eu
   ORD="${ORD:-$([ -x "$PWD/target/release/ord" ] &amp;&amp; printf '%s' "$PWD/target/release/ord" || command -v ordinality || command -v ord)}"
   CHECK="$(mktemp -d)"
@@ -376,11 +514,11 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
   cd "$CHECK/verify"
   "$ORD" proof verify change.ocp --trust-anchors signers --json
 )</code></pre>
-        <p role="status"></p>
-      </div>
-      <div class="panel snippet" data-system="windows">
-        <div class="row"><span class="micro">Windows / PowerShell 7</span><button type="button" class="copy" aria-label="Copy Windows proof check" hidden>Copy</button></div>
-        <pre><code>&amp; {
+            <p role="status"></p>
+          </div>
+          <div class="panel snippet" data-system="windows">
+            <div class="row"><span class="micro">Windows / PowerShell 7</span><button type="button" class="copy" aria-label="Copy Windows proof check" hidden>Copy</button></div>
+            <pre><code>&amp; {
   $ErrorActionPreference = 'Stop'
   $Ord = if ($env:ORD) { $env:ORD } elseif (Test-Path 'target\release\ord.exe') { (Resolve-Path 'target\release\ord.exe').Path } elseif (Get-Command ordinality -ErrorAction SilentlyContinue) { (Get-Command ordinality).Source } else { (Get-Command ord).Source }
   $Check = Join-Path $env:TEMP ("ord-check-" + [guid]::NewGuid())
@@ -403,8 +541,10 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
     Remove-Item -LiteralPath $Check -Recurse -Force -ErrorAction SilentlyContinue
   }
 }</code></pre>
-        <p role="status"></p>
-      </div>
+            <p role="status"></p>
+          </div>
+        </div>
+      </details>
     </div>
   </div>
 </section>
