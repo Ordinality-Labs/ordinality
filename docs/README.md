@@ -31,7 +31,7 @@ quickstart commands, and preview limitations.
 - [Migrating from Jujutsu (`jj`)](guides/jj-migration.md) — `jj`-to-`ord`
   command equivalence table, signed operation logs, and portable `.ocp` proof
   bundles.
-- [CLI command reference](reference/cli-commands.md) — complete index of all 59
+- [CLI command reference](reference/cli-commands.md) — complete index of all 60
   visible `ord` commands and their subcommands.
 - [Parallel agents sandbox demo](../examples/parallel-agents-demo/README.md) —
   self-contained runnable sample exercising `ord workspace`,
