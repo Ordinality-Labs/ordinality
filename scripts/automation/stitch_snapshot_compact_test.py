@@ -420,3 +420,51 @@ class StitchSnapshotCompactTest(unittest.TestCase):
                     )
                 self.assertEqual(rc_skip, 0)
                 self.assertEqual(json.loads(out_buf.getvalue())["schema"], stitch_snapshot.SNAPSHOT_SCHEMA)
+
+    def test_context_doc_drift_detects_stale_conventions_counts_and_unindexed_format_specs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _create_mini_repo(Path(tmp), ["pqvcs-kernel", "pqvcs-wire"])
+            (repo / "Cargo.toml").write_text(
+                '[workspace]\nresolver = "3"\n'
+                'members = ["crates/pqvcs-kernel", "crates/pqvcs-wire"]\n'
+                'default-members = [\n    "crates/pqvcs-kernel",\n    "crates/pqvcs-wire",\n]\n',
+                encoding="utf-8",
+            )
+            (repo / "site").mkdir(parents=True, exist_ok=True)
+            (repo / "site" / "smoke.mjs").write_text(
+                "assert.equal(Object.keys(routes).length, 45, "
+                "'Worker routes manifest must contain 45 routes (13 non-static + 32 fingerprinted static).');\n",
+                encoding="utf-8",
+            )
+            spec_dir = repo / "docs" / "format-spec"
+            spec_dir.mkdir(parents=True, exist_ok=True)
+            (spec_dir / "01-encoding.md").write_text("# Encoding\n", encoding="utf-8")
+            (spec_dir / "bundle.md").write_text("# Bundle\n", encoding="utf-8")
+            (spec_dir / "README.md").write_text(
+                "# Spec\n\n## Contents\n\n| File | Covers |\n| --- | --- |\n"
+                "| [01-encoding.md](01-encoding.md) | Encoding |\n"
+                "| [bundle.md](bundle.md) | Bundle |\n",
+                encoding="utf-8",
+            )
+            conventions = repo / "docs" / "agent-context" / "conventions.md"
+            conventions.write_text(
+                "# Conventions\n\n"
+                "- across all 2 `default-members`.\n"
+                "- verify all 45 routes (13 non-static plus 32 static assets).\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(stitch_snapshot.check_context_doc_drift(repo), [])
+
+            # Introduce stale default-members count, stale route count, and an unindexed format spec.
+            conventions.write_text(
+                "# Conventions\n\n"
+                "- across all 1 `default-members`.\n"
+                "- verify all 12 routes.\n",
+                encoding="utf-8",
+            )
+            (spec_dir / "02-objects.md").write_text("# Objects\n", encoding="utf-8")
+            drift = stitch_snapshot.check_context_doc_drift(repo)
+            self.assertEqual(len(drift), 3, drift)
+            self.assertTrue(any("default-members" in e and "defines 2" in e for e in drift), drift)
+            self.assertTrue(any("site/smoke.mjs" in e and "45 routes" in e for e in drift), drift)
+            self.assertTrue(any("02-objects.md" in e for e in drift), drift)
