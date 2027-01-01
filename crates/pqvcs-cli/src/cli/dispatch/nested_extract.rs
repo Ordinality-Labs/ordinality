@@ -508,8 +508,8 @@ impl NestedChild {
 }
 
 fn agent_subcommand(subcommand: AgentCommand) -> Command {
-    Command::Agent(AgentArgs {
+    Command::Agent(Box::new(AgentArgs {
         subcommand: Some(subcommand),
         ..AgentArgs::for_command(Vec::new())
-    })
+    }))
 }
