@@ -690,8 +690,8 @@ function M.branch_create_async(name, create_opts, opts, callback)
 end
 
 ---@param name string
----@param opts { repo_root?: string }|nil
----@param callback fun(data: table|nil, err: string|nil)|nil
+---@param opts { repo_root?: string, confirm?: boolean }|nil
+---@param callback fun(data: table|nil, err: string|nil, meta?: table)|nil
 function M.branch_delete_async(name, opts, callback)
   opts = opts or {}
   local repo_root = opts.repo_root or cli.find_repo_root()
@@ -699,25 +699,52 @@ function M.branch_delete_async(name, opts, callback)
     local err = "Not inside an Ordinality (.ord) repository."
     vim.notify("Ordinality: " .. err, vim.log.levels.WARN)
     if callback then
-      callback(nil, err)
+      callback(nil, err, { cancelled = false })
     end
     return
   end
-  cli.branch_delete_async(name, { repo_root = repo_root }, function(data, err)
-    if err then
-      vim.notify("Ordinality branch delete failed: " .. err, vim.log.levels.ERROR)
+
+  local function run_delete()
+    cli.branch_delete_async(name, { repo_root = repo_root }, function(data, err)
+      if err then
+        vim.notify("Ordinality branch delete failed: " .. err, vim.log.levels.ERROR)
+        if callback then
+          callback(nil, err, { cancelled = false })
+        end
+        return
+      end
+      if on_mutated_cb then
+        on_mutated_cb(repo_root)
+      end
+      vim.notify("Ordinality: deleted branch " .. name, vim.log.levels.INFO)
       if callback then
-        callback(nil, err)
+        callback(data, nil, { cancelled = false })
+      end
+    end)
+  end
+
+  if opts.confirm == false then
+    run_delete()
+    return
+  end
+
+  vim.ui.select({
+    { id = "confirm", label = "Confirm: delete branch " .. tostring(name) },
+    { id = "cancel", label = "Cancel" },
+  }, {
+    prompt = "Ordinality branch delete Preview",
+    format_item = function(item)
+      return item.label
+    end,
+  }, function(choice)
+    if not choice or choice.id ~= "confirm" then
+      vim.notify("Ordinality: branch delete cancelled", vim.log.levels.INFO)
+      if callback then
+        callback(nil, nil, { cancelled = true })
       end
       return
     end
-    if on_mutated_cb then
-      on_mutated_cb(repo_root)
-    end
-    vim.notify("Ordinality: deleted branch " .. name, vim.log.levels.INFO)
-    if callback then
-      callback(data, nil)
-    end
+    run_delete()
   end)
 end
 
@@ -749,7 +776,7 @@ function M.open_agents_async(opts, callback)
       local runs = (type(data) == "table" and data.runs) or {}
       table.insert(
         lines,
-        string.format("Agent Runs (%d) — u rollback run, y yank run_id, r refresh, q close", #runs)
+        string.format("Agent Runs (%d) — <CR>/u rollback run, y yank run_id, r refresh, q close", #runs)
       )
       table.insert(marks, { 0, "OrdinalityHeader" })
       table.insert(lines, string.rep("─", math.min(width - 2, 76)))
@@ -800,7 +827,7 @@ function M.open_agents_async(opts, callback)
       yank_text(r.run_id)
     end
   end, map_opts)
-  vim.keymap.set("n", "u", function()
+  local function trigger_rollback()
     local r = line_to_run[vim.api.nvim_win_get_cursor(win)[1]]
     if r and r.run_id then
       M.agent_rollback_async(r.run_id, { repo_root = repo_root }, function(_, err, meta)
@@ -809,7 +836,9 @@ function M.open_agents_async(opts, callback)
         end
       end)
     end
-  end, map_opts)
+  end
+  vim.keymap.set("n", "<CR>", trigger_rollback, map_opts)
+  vim.keymap.set("n", "u", trigger_rollback, map_opts)
 
   refresh(function(_, err)
     if callback then

@@ -335,13 +335,21 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
 
     def test_check_yml_wires_linux_ord_tui_and_linux_vscode_extension(self) -> None:
         text = CHECK_YML.read_text(encoding="utf-8")
+        self.assertLess(
+            CHECK_YML.stat().st_size,
+            512_000,
+            ".github/workflows/check.yml must stay under GitHub Actions' 512,000-byte workflow size limit",
+        )
+        neovim_wf = CHECK_YML.with_name("linux-neovim-plugin.yml")
+        neovim_text = neovim_wf.read_text(encoding="utf-8")
         self.assertIn("ord_tui: ${{ steps.scope.outputs.ord_tui }}", text)
         self.assertIn("vscode_extension: ${{ steps.scope.outputs.vscode_extension }}", text)
         self.assertIn("neovim_plugin: ${{ steps.scope.outputs.neovim_plugin }}", text)
         self.assertIn("linux_ord_tui:", text)
         self.assertIn("linux_vscode_extension:", text)
         self.assertIn("linux_neovim_plugin:", text)
-        self.assertIn("editors/neovim/tests/run.sh", text)
+        self.assertIn("uses: ./.github/workflows/linux-neovim-plugin.yml", text)
+        self.assertIn("editors/neovim/tests/run.sh", neovim_text)
         self.assertIn("--manifest-path sidecars/ord-tui/Cargo.toml", text)
         self.assertIn("npm run package", text)
         self.assertIn("python3 -m zipfile -t", text)
@@ -364,7 +372,6 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
         for job_name, scope_key in (
             ("linux_ord_tui", "ord_tui"),
             ("linux_vscode_extension", "vscode_extension"),
-            ("linux_neovim_plugin", "neovim_plugin"),
         ):
             with self.subTest(job=job_name):
                 body = extract_job_body(text, job_name)
@@ -401,6 +408,20 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
                     "if: needs.scope.outputs.linux_rust != 'true' && steps.ord_cache.outputs.cache-hit != 'true'",
                     body,
                 )
+
+        neovim_caller = extract_job_body(text, "linux_neovim_plugin")
+        self.assertIn("needs: [scope, linux_build]", neovim_caller)
+        self.assertIn("!cancelled()", neovim_caller)
+        self.assertIn("needs.scope.outputs.neovim_plugin == 'true'", neovim_caller)
+        self.assertIn("needs.linux_build.result == 'success'", neovim_caller)
+        self.assertIn("needs.scope.outputs.linux_rust != 'true'", neovim_caller)
+        self.assertIn("uses: ./.github/workflows/linux-neovim-plugin.yml", neovim_caller)
+        neovim_body = extract_job_body(neovim_text, "linux_neovim_plugin")
+        self.assertIn("name: linux-ord-binary", neovim_body)
+        self.assertIn("key: ord-replay-${{ runner.os }}-${{ runner.arch }}-${{ steps.ord_cache_key.outputs.hash }}", neovim_body)
+        self.assertIn("uses: ./actions/restore-aws-lc-prefix", neovim_body)
+        self.assertIn("uses: ./actions/setup-ci-tools", neovim_body)
+        self.assertIn("ORD_BUILD_COMMIT: ci-build", neovim_body)
 
         ord_tui_body = extract_job_body(text, "linux_ord_tui")
         self.assertIn("id: ord_tui_target_cache", ord_tui_body)
@@ -618,7 +639,7 @@ class VisualToolsCiScopeTests(CiScopeTestBase):
                     self.assertIn("retention-days: 1", builder_body)
                     self.assertIn("if-no-files-found: error", builder_body)
 
-        for linux_ui_job in ("linux_ord_tui", "linux_vscode_extension", "linux_neovim_plugin"):
+        for linux_ui_job in ("linux_ord_tui", "linux_vscode_extension"):
             with self.subTest(job=linux_ui_job):
                 self.assertIn("ORD_BUILD_COMMIT: ci-build", extract_job_body(text, linux_ui_job))
 

@@ -151,11 +151,14 @@ confirmation modal via `vim.ui.select` before applying changes.
 :OrdBranchCreate [name] [rev]
                         Create a new branch (`ord branch create`).
                                                             *:OrdBranchDelete*
-:OrdBranchDelete [name] Delete a branch (`ord branch delete`).
+:OrdBranchDelete [name] Delete a branch (`ord branch delete`) after
+                        confirmation.
 
 Agent Runs ~
                                                                   *:OrdAgents*
 :OrdAgents              Open the agent runs browser (`ord agent list`).
+                        Press `<CR>` or `u` on a run to preview and confirm
+                        rollback via `ord undo --run <id>`.
                                                            *:OrdAgentRollback*
 :OrdAgentRollback [run_id]
                         Preview (`ord undo --run <id> --dry-run`) and roll

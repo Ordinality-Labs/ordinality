@@ -191,7 +191,7 @@ classify_paths() {
             crates/pqvcs-cli-test-support/*) ;;
             sidecars/ord-tui/*) ord_tui=true ;;
             sidecars/ord-mcp/*) ord_mcp=true ;;
-            editors/vscode/*) vscode_extension=true ;; editors/neovim/*) neovim_plugin=true ;;
+            editors/vscode/*) vscode_extension=true ;; editors/neovim/*|.github/workflows/linux-neovim-plugin.yml) neovim_plugin=true ;;
             Cargo.toml|Cargo.lock|rust-toolchain.toml|.github/workflows/check.yml) ord_tui=true; ord_mcp=true; vscode_extension=true; neovim_plugin=true ;;
             crates/pqvcs-cli/*|crates/pqvcs-cli-*/*) if [[ ! "$path" =~ ^crates/pqvcs-cli(-[^/]+)?/(tests|benches|examples)/ ]]; then ord_tui=true; ord_mcp=true; vscode_extension=true; neovim_plugin=true; fi ;;
         esac

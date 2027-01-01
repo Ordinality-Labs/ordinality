@@ -1790,6 +1790,20 @@ run_daily_workflows_tests = function(ord, test_repo, test_env)
   end
   assert_ok(found_branch, "branch_create created daily-branch")
 
+  local bd_cancel_done, bd_cancel_meta = false, nil
+  vim.ui.select = function(items, _, on_choice)
+    on_choice(items[2]) -- Cancel
+  end
+  ord.branch_delete_async("daily-branch", { repo_root = test_repo }, function(_, _, meta)
+    bd_cancel_meta = meta
+    bd_cancel_done = true
+  end)
+  assert_ok(vim.wait(5000, function() return bd_cancel_done end, 15), "branch_delete_async cancel settled")
+  assert_eq(bd_cancel_meta and bd_cancel_meta.cancelled, true, "branch_delete_async cancel reported cancelled")
+
+  vim.ui.select = function(items, _, on_choice)
+    on_choice(items[1]) -- Confirm
+  end
   local bd_done, bd_err = false, nil
   ord.branch_delete_async("daily-branch", { repo_root = test_repo }, function(_, err)
     bd_err = err
@@ -1934,6 +1948,14 @@ run_daily_workflows_tests = function(ord, test_repo, test_env)
   assert_ok(vim.wait(5000, function() return ag_done end, 15), "agents_async settled")
   assert_eq(ag_err, nil, "agents_async error")
   assert_ok(ag_buf and ag_win and vim.api.nvim_win_is_valid(ag_win), "agents browser window valid")
+  local ag_maps = vim.api.nvim_buf_get_keymap(ag_buf, "n")
+  local has_cr, has_u = false, false
+  for _, km in ipairs(ag_maps) do
+    if km.lhs == "<CR>" then has_cr = true end
+    if km.lhs == "u" then has_u = true end
+  end
+  assert_ok(has_cr, "agents browser binds <CR> to rollback")
+  assert_ok(has_u, "agents browser binds u to rollback")
   vim.api.nvim_win_close(ag_win, true)
 
   -- Verify agent_rollback_async executes --dry-run first and --yes only on confirm.
