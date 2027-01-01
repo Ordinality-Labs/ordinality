@@ -109,7 +109,7 @@ fn workspaces_tab_loads_status_streams_watch_events_and_renders_cleanly() {
                 "--allow-env=ORD_TUI_STOP_FILE",
                 "--",
                 helper.to_str().unwrap(),
-                "workspaces_supervision_agent_worker_helper",
+                "workspaces_supervision::workspaces_supervision_agent_worker_helper",
                 "--exact",
                 "--ignored",
                 "--nocapture",
