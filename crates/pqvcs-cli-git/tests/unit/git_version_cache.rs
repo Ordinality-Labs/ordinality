@@ -10,6 +10,13 @@ use pqvcs_cli_git::git::config::{read, read_cache_valid_at};
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::hash::HashAlgorithm;
 
+#[cfg(windows)]
+fn batch_path(path: &Path) -> String {
+    let text = path.to_string_lossy().into_owned();
+    text.strip_prefix(r"\\?\")
+        .map_or_else(|| text.clone(), str::to_owned)
+}
+
 fn make_counting_git(dir: &Path, name: &str, version: &str, log: &Path) -> PathBuf {
     #[cfg(not(windows))]
     {
@@ -23,7 +30,7 @@ fn make_counting_git(dir: &Path, name: &str, version: &str, log: &Path) -> PathB
     }
     #[cfg(windows)]
     {
-        let log_str = log.to_string_lossy();
+        let log_str = batch_path(log);
         fake_git(
             dir,
             name,
@@ -528,9 +535,9 @@ fn warm_config_cache_mismatched_path_populates_user_cache_without_writing_config
                 "git",
                 "",
                 &format!(
-                    "@echo off\r\necho x>>\"{}\"\r\n\"{}\" %*\r\n",
-                    log.display(),
-                    real_git.display()
+                    "@echo off\r\necho x>>\"{}\"\r\n\"{}\" %*\r\nexit /b %ERRORLEVEL%\r\n",
+                    batch_path(log),
+                    batch_path(&real_git)
                 ),
             )
         }
