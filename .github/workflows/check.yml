@@ -4657,8 +4657,9 @@ jobs:
           SCOPE_FAULT: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true' && needs.scope.outputs.static_clippy_packages != 'workspace') && needs.scope.outputs.fault || 'true' }}
           SCOPE_NO_DEFAULT: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.no_default_clippy || 'true' }}
           SCOPE_SIGN_HTTPS: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.sign_https_clippy || 'true' }}
+          SCOPE_FIREWALL_PROVENANCE: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.firewall_provenance_clippy || 'true' }}
         run: |
-          ./scripts/check.ps1 -CiStatic -ScopeFault "$env:SCOPE_FAULT" -ScopeNoDefault "$env:SCOPE_NO_DEFAULT" -ScopeSignHttps "$env:SCOPE_SIGN_HTTPS" -ScopeClippyPackages "$env:SCOPE_CLIPPY_PACKAGES" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
+          ./scripts/check.ps1 -CiStatic -ScopeFault "$env:SCOPE_FAULT" -ScopeNoDefault "$env:SCOPE_NO_DEFAULT" -ScopeSignHttps "$env:SCOPE_SIGN_HTTPS" -ScopeFirewallProvenance "$env:SCOPE_FIREWALL_PROVENANCE" -ScopeClippyPackages "$env:SCOPE_CLIPPY_PACKAGES" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/prune-target-cache.py --check-duration --marker "$env:RUNNER_TEMP\target-cache-marker.json" --min-duration-seconds 120
       - name: Run Windows doctests
