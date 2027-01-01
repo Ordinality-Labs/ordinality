@@ -150,10 +150,10 @@ impl App {
 
     /// Opens a picker to choose single-branch `ord pull` or `ord pull --stack`.
     pub fn open_pull_picker(&mut self) {
-        self.modal = Some(ActiveModal::Picker(PickerModal {
-            title: " Pull from Remote ".to_owned(),
-            subtitle: "Choose pull mode (runs `--dry-run` preview before applying):".to_owned(),
-            items: vec![
+        self.modal = Some(ActiveModal::Picker(PickerModal::new(
+            " Pull from Remote ",
+            "Choose pull mode (runs `--dry-run` preview before applying):",
+            vec![
                 PickerItem {
                     label: "Pull Current Branch".to_owned(),
                     detail: "ord pull --dry-run".to_owned(),
@@ -165,17 +165,16 @@ impl App {
                     value: "stack".to_owned(),
                 },
             ],
-            selected: 0,
-            action: PickerAction::PullMode,
-        }));
+            PickerAction::PullMode,
+        )));
     }
 
     /// Opens a picker to choose `ord git push` or `ord git push --force-with-lease`.
     pub fn open_push_picker(&mut self) {
-        self.modal = Some(ActiveModal::Picker(PickerModal {
-            title: " Push to Remote ".to_owned(),
-            subtitle: "Choose push mode (runs `--dry-run` preview before pushing):".to_owned(),
-            items: vec![
+        self.modal = Some(ActiveModal::Picker(PickerModal::new(
+            " Push to Remote ",
+            "Choose push mode (runs `--dry-run` preview before pushing):",
+            vec![
                 PickerItem {
                     label: "Push".to_owned(),
                     detail: "ord git push --dry-run".to_owned(),
@@ -187,9 +186,8 @@ impl App {
                     value: "force-with-lease".to_owned(),
                 },
             ],
-            selected: 0,
-            action: PickerAction::PushMode,
-        }));
+            PickerAction::PushMode,
+        )));
     }
 
     /// Dispatches `ord git sync --json` under the write mutation lock.
@@ -274,11 +272,10 @@ impl App {
 
     /// Opens a picker for `ord pr create` mode (single/stack, ready/draft).
     pub fn open_pr_create_picker(&mut self) {
-        self.modal = Some(ActiveModal::Picker(PickerModal {
-            title: " Create Pull Request ".to_owned(),
-            subtitle: "Choose PR creation mode (will prompt for optional title + `--dry-run`):"
-                .to_owned(),
-            items: vec![
+        self.modal = Some(ActiveModal::Picker(PickerModal::new(
+            " Create Pull Request ",
+            "Choose PR creation mode (will prompt for optional title + `--dry-run`):",
+            vec![
                 PickerItem {
                     label: "Current Branch PR".to_owned(),
                     detail: "ord pr create --push".to_owned(),
@@ -300,9 +297,8 @@ impl App {
                     value: "stack-draft".to_owned(),
                 },
             ],
-            selected: 0,
-            action: PickerAction::PrCreateMode,
-        }));
+            PickerAction::PrCreateMode,
+        )));
     }
 
     fn known_pr_draft_state(&self, number: u64) -> Option<bool> {

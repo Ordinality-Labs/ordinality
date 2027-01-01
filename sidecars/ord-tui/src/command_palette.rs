@@ -1,5 +1,6 @@
 //! Searchable command palette modal and deterministic zero-dependency fuzzy matcher.
 
+use crate::app::Tab;
 use crate::custom_commands::CustomCommand;
 use crate::keymap::{Action, Keymap};
 
@@ -17,6 +18,7 @@ pub struct PaletteEntry {
     pub id: String,
     pub scope: String,
     pub keybinding: String,
+    pub active_on_tab: bool,
     pub target: PaletteTarget,
 }
 
@@ -35,9 +37,9 @@ pub struct CommandPaletteModal {
 
 impl CommandPaletteModal {
     /// Creates a new [`CommandPaletteModal`] populated with all built-in actions,
-    /// tab switches, and user-defined custom commands.
-    pub fn new(keymap: &Keymap, custom_commands: &[CustomCommand]) -> Self {
-        let all_entries = build_palette_entries(keymap, custom_commands);
+    /// tab switches, and user-defined custom commands, ranked with `active_tab` actions first.
+    pub fn new(keymap: &Keymap, custom_commands: &[CustomCommand], active_tab: Tab) -> Self {
+        let all_entries = build_palette_entries(keymap, custom_commands, active_tab);
         let filtered: Vec<usize> = (0..all_entries.len()).collect();
         Self {
             query: String::new(),
@@ -118,6 +120,37 @@ impl CommandPaletteModal {
         self.refilter();
     }
 
+    pub fn delete_word_backward(&mut self) {
+        let cursor = self.cursor.min(self.query.chars().count());
+        if cursor == 0 {
+            self.cursor = 0;
+            return;
+        }
+        let chars: Vec<char> = self.query.chars().take(cursor).collect();
+        let mut new_cursor = cursor;
+        while new_cursor > 0 && matches!(chars[new_cursor - 1], ' ' | '\t') {
+            new_cursor -= 1;
+        }
+        while new_cursor > 0 && !chars[new_cursor - 1].is_whitespace() {
+            new_cursor -= 1;
+        }
+        let start = self
+            .query
+            .char_indices()
+            .nth(new_cursor)
+            .map(|(i, _)| i)
+            .unwrap_or(self.query.len());
+        let end = self
+            .query
+            .char_indices()
+            .nth(cursor)
+            .map(|(i, _)| i)
+            .unwrap_or(self.query.len());
+        self.query.replace_range(start..end, "");
+        self.cursor = new_cursor;
+        self.refilter();
+    }
+
     pub fn move_left(&mut self) {
         self.cursor = self
             .cursor
@@ -138,46 +171,74 @@ impl CommandPaletteModal {
             return;
         }
 
-        let mut scored: Vec<(i32, usize)> = self
+        let mut scored: Vec<(bool, i32, usize)> = self
             .all_entries
             .iter()
             .enumerate()
-            .filter_map(|(idx, entry)| score_entry(entry, q).map(|score| (score, idx)))
+            .filter_map(|(idx, entry)| {
+                score_entry(entry, q).map(|score| (entry.active_on_tab, score, idx))
+            })
             .collect();
-        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-        self.filtered = scored.into_iter().map(|(_, idx)| idx).collect();
+        scored.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| b.1.cmp(&a.1))
+                .then_with(|| a.2.cmp(&b.2))
+        });
+        self.filtered = scored.into_iter().map(|(_, _, idx)| idx).collect();
         self.selected = 0;
     }
 }
 
-/// Builds the full list of command palette entries from built-in [`Action`]s and custom TOML commands.
+/// Builds the full list of command palette entries from built-in [`Action`]s and custom TOML
+/// commands, ranking actions active on `active_tab` (highest tab priority first) above inactive
+/// actions.
 pub fn build_palette_entries(
     keymap: &Keymap,
     custom_commands: &[CustomCommand],
+    active_tab: Tab,
 ) -> Vec<PaletteEntry> {
-    let mut entries = Vec::with_capacity(Action::ALL.len() + custom_commands.len());
+    let mut ranked: Vec<(u8, usize, PaletteEntry)> =
+        Vec::with_capacity(Action::ALL.len() + custom_commands.len());
+    let mut order = 0usize;
     for &action in Action::ALL {
         if action == Action::CommandPalette {
             continue;
         }
-        entries.push(PaletteEntry {
-            title: action.label().to_owned(),
-            id: action.name().to_owned(),
-            scope: action.scope_label().to_owned(),
-            keybinding: keymap.label(action),
-            target: PaletteTarget::Builtin(action),
-        });
+        let prio = action.tab_priority(active_tab).unwrap_or(0);
+        let meta = action.meta();
+        ranked.push((
+            prio,
+            order,
+            PaletteEntry {
+                title: meta.title.to_owned(),
+                id: action.name().to_owned(),
+                scope: meta.scope.to_owned(),
+                keybinding: keymap.label(action),
+                active_on_tab: prio > 0,
+                target: PaletteTarget::Builtin(action),
+            },
+        ));
+        order += 1;
     }
     for cmd in custom_commands {
-        entries.push(PaletteEntry {
-            title: cmd.title.clone(),
-            id: format!("custom:{}", cmd.id),
-            scope: cmd.scope_label(),
-            keybinding: cmd.key_label(),
-            target: PaletteTarget::Custom(cmd.id.clone()),
-        });
+        let active = cmd.applies_to_tab(active_tab);
+        let prio = if active { 2 } else { 0 };
+        ranked.push((
+            prio,
+            order,
+            PaletteEntry {
+                title: cmd.title.clone(),
+                id: format!("custom:{}", cmd.id),
+                scope: cmd.scope_label(),
+                keybinding: cmd.key_label(),
+                active_on_tab: active,
+                target: PaletteTarget::Custom(cmd.id.clone()),
+            },
+        ));
+        order += 1;
     }
-    entries
+    ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    ranked.into_iter().map(|(_, _, entry)| entry).collect()
 }
 
 fn score_entry(entry: &PaletteEntry, query: &str) -> Option<i32> {

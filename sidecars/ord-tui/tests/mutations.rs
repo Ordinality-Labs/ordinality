@@ -235,9 +235,9 @@ fn branch_create_switch_delete_squash_and_rebase_workflow() {
             && p.selected != target_idx
         {
             if p.selected < target_idx {
-                send_key(&mut app, KeyCode::Char('j'));
+                send_key(&mut app, KeyCode::Down);
             } else {
-                send_key(&mut app, KeyCode::Char('k'));
+                send_key(&mut app, KeyCode::Up);
             }
         }
     }
@@ -341,9 +341,9 @@ fn branch_create_switch_delete_squash_and_rebase_workflow() {
             && p.selected != target_idx
         {
             if p.selected < target_idx {
-                send_key(&mut app, KeyCode::Char('j'));
+                send_key(&mut app, KeyCode::Down);
             } else {
-                send_key(&mut app, KeyCode::Char('k'));
+                send_key(&mut app, KeyCode::Up);
             }
         }
     }
@@ -373,9 +373,9 @@ fn branch_create_switch_delete_squash_and_rebase_workflow() {
             && p.selected != target_idx
         {
             if p.selected < target_idx {
-                send_key(&mut app, KeyCode::Char('j'));
+                send_key(&mut app, KeyCode::Down);
             } else {
-                send_key(&mut app, KeyCode::Char('k'));
+                send_key(&mut app, KeyCode::Up);
             }
         }
     }
@@ -385,7 +385,7 @@ fn branch_create_switch_delete_squash_and_rebase_workflow() {
     let strat_screen = render_safe_at(&app, 140, 36);
     assert!(strat_screen.contains("Working Copy Has Changes"));
     // Choose Discard (second item)
-    send_key(&mut app, KeyCode::Char('j'));
+    send_key(&mut app, KeyCode::Down);
     send_key(&mut app, KeyCode::Enter);
     assert!(app.wait_for_idle(Duration::from_secs(15)));
     assert!(matches!(app.modal, Some(ActiveModal::Confirm(_))));
@@ -408,9 +408,9 @@ fn branch_create_switch_delete_squash_and_rebase_workflow() {
             && p.selected != target_idx
         {
             if p.selected < target_idx {
-                send_key(&mut app, KeyCode::Char('j'));
+                send_key(&mut app, KeyCode::Down);
             } else {
-                send_key(&mut app, KeyCode::Char('k'));
+                send_key(&mut app, KeyCode::Up);
             }
         }
     }
@@ -568,17 +568,16 @@ fn modals_sanitize_control_and_bidi_sequences() {
     assert!(prompt_screen.contains("\\x1b"));
     assert!(prompt_screen.contains("\\xe2\\x80\\xae"));
 
-    app.modal = Some(ActiveModal::Picker(PickerModal {
-        title: format!(" Picker {payload} "),
-        subtitle: format!("Sub {payload}"),
-        items: vec![PickerItem {
+    app.modal = Some(ActiveModal::Picker(PickerModal::new(
+        format!(" Picker {payload} "),
+        format!("Sub {payload}"),
+        vec![PickerItem {
             label: format!("lbl_{payload}"),
             detail: format!("det_{payload}"),
             value: "v".to_owned(),
         }],
-        selected: 0,
-        action: PickerAction::SwitchBranch,
-    }));
+        PickerAction::SwitchBranch,
+    )));
     let picker_screen = render_safe_at(&app, 140, 36);
     assert!(picker_screen.contains("\\x1b"));
     assert!(picker_screen.contains("\\xe2\\x80\\xae"));
