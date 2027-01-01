@@ -509,7 +509,7 @@ class CiScopeWorkflowsTest(CiScopeTestBase):
                 for expected in (
                     f"      - name: Setup CI tools\n        if: {miss_prefix}\n        uses: ./actions/setup-ci-tools\n",
                     f"      - name: Restore target cache\n        id: target_cache\n        if: {miss_prefix} && runner.environment == 'github-hosted'\n",
-                    "key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-",
+                    "key: rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}-strip1-",
                     f"      - name: Export GitHub Actions cache env\n        if: {miss_prefix} && runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key == ''\n        continue-on-error: true\n        uses: ./actions/export-gha-cache-env\n",
                     f"      - name: Configure sccache\n        id: sccache\n        if: {miss_prefix} && (runner.environment != 'github-hosted' || steps.target_cache.outputs.cache-matched-key == '')\n",
                     "run: scripts/sccache-probe.sh",
