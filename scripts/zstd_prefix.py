@@ -254,6 +254,25 @@ def probe_pkg_config(pkgconfig_dir: Path) -> tuple[bool, str]:
     pkg_config_bin = os.environ.get("PKG_CONFIG", "").strip() or shutil.which("pkg-config")
     if not pkg_config_bin:
         return (False, "pkg-config binary not found in PATH")
+    if pkg_config_bin.lower().endswith((".bat", ".cmd")):
+        # Python's shutil.which finds Windows batch wrappers that Cargo's
+        # pkg-config crate cannot invoke by the bare name "pkg-config".
+        # Prefer a native executable elsewhere on PATH, otherwise build from source.
+        native = None
+        if not os.environ.get("PKG_CONFIG", "").strip():
+            for directory in os.environ.get("PATH", "").split(os.pathsep):
+                if not directory:
+                    continue
+                candidate = Path(directory) / "pkg-config.exe"
+                if candidate.is_file():
+                    native = str(candidate)
+                    break
+        if native is None:
+            return (
+                False,
+                f"pkg-config batch wrapper cannot be used by Cargo ({pkg_config_bin})",
+            )
+        pkg_config_bin = native
     env = os.environ.copy()
     env["PKG_CONFIG_PATH"] = str(pkgconfig_dir)
     try:
@@ -265,7 +284,7 @@ def probe_pkg_config(pkgconfig_dir: Path) -> tuple[bool, str]:
             timeout=15,
             check=False,
         )
-    except OSError as exc:
+    except (OSError, subprocess.TimeoutExpired) as exc:
         return (False, f"failed to invoke pkg-config ({pkg_config_bin}): {exc}")
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout or "").strip()
