@@ -499,6 +499,98 @@ class MergifyRequeueReconcilerLogicTest(unittest.TestCase):
             self.assertIn("FAILED_CLOSED", summary)
             self.assertIn("MERGIFY_REQUEUE_TOKEN", summary)
 
+    def test_skip_if_unconfigured_exits_zero_with_summary_when_requeue_token_missing(self) -> None:
+        for env in (
+            {"GITHUB_TOKEN": "test-read-cred"},
+            {"GITHUB_TOKEN": "test-read-cred", "MERGIFY_REQUEUE_TOKEN": "   "},
+        ):
+            with self.subTest(env=env), tempfile.TemporaryDirectory() as tmpdir:
+                summary_path = Path(tmpdir) / "summary.md"
+                stdout = io.StringIO()
+                with (
+                    mock.patch.dict(os.environ, env, clear=True),
+                    mock.patch.object(reconciler, "GitHubClient") as client_cls,
+                    redirect_stdout(stdout),
+                ):
+                    exit_code = reconciler.main(
+                        ["--skip-if-unconfigured", "--step-summary", str(summary_path)]
+                    )
+
+                self.assertEqual(exit_code, 0)
+                client_cls.assert_not_called()
+                summary = summary_path.read_text(encoding="utf-8")
+                self.assertEqual(stdout.getvalue(), summary)
+                self.assertIn("SKIPPED_UNCONFIGURED", summary)
+                self.assertIn("MERGIFY_REQUEUE_APP_ID", summary)
+                self.assertIn("MERGIFY_REQUEUE_APP_PRIVATE_KEY", summary)
+                self.assertIn("MERGIFY_REQUEUE_TOKEN", summary)
+
+    def test_skip_if_unconfigured_runs_live_when_requeue_token_configured(self) -> None:
+        pr = _make_pr(551)
+        client = FakeGitHubClient(
+            open_prs=[pr],
+            check_runs_by_sha={pr["head"]["sha"]: _green_check_runs(551)},
+            comments_by_pr={551: [_make_mergify_comment(45, unproven=True)]},
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            summary_path = Path(tmpdir) / "summary.md"
+            stdout = io.StringIO()
+            with (
+                mock.patch.dict(
+                    os.environ,
+                    {
+                        "GITHUB_TOKEN": "test-read-cred",
+                        "MERGIFY_REQUEUE_TOKEN": "test-requeue-cred",
+                    },
+                    clear=True,
+                ),
+                mock.patch.object(reconciler, "GitHubClient", return_value=client),
+                redirect_stdout(stdout),
+            ):
+                exit_code = reconciler.main(
+                    ["--skip-if-unconfigured", "--step-summary", str(summary_path)]
+                )
+
+            self.assertEqual(exit_code, 0)
+            self.assertIn((551, reconciler.REQUEUE_COMMAND, True), client.created_comments)
+            summary = summary_path.read_text(encoding="utf-8")
+            self.assertIn("**Mode:** LIVE", summary)
+            self.assertNotIn("SKIPPED_UNCONFIGURED", summary)
+
+    def test_skip_if_unconfigured_fails_closed_when_requeue_token_rejected(self) -> None:
+        pr = _make_pr(552)
+        client = FakeGitHubClient(
+            open_prs=[pr],
+            check_runs_by_sha={pr["head"]["sha"]: _green_check_runs(552)},
+            comments_by_pr={552: [_make_mergify_comment(46, unproven=True)]},
+            reject_requeue=True,
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            summary_path = Path(tmpdir) / "summary.md"
+            stderr = io.StringIO()
+            with (
+                mock.patch.dict(
+                    os.environ,
+                    {
+                        "GITHUB_TOKEN": "test-read-cred",
+                        "MERGIFY_REQUEUE_TOKEN": "test-requeue-cred",
+                    },
+                    clear=True,
+                ),
+                mock.patch.object(reconciler, "GitHubClient", return_value=client),
+                redirect_stderr(stderr),
+            ):
+                exit_code = reconciler.main(
+                    ["--skip-if-unconfigured", "--step-summary", str(summary_path)]
+                )
+
+            self.assertEqual(exit_code, 1)
+            self.assertIn("Requeue token rejected", stderr.getvalue())
+            summary = summary_path.read_text(encoding="utf-8")
+            self.assertIn("FAILED_CLOSED", summary)
+
     def test_live_mode_fails_closed_when_requeue_token_rejected(self) -> None:
         pr = _make_pr(601)
         client = FakeGitHubClient(
@@ -612,8 +704,22 @@ class MergifyRequeueWorkflowContractTest(unittest.TestCase):
         job_text = "\n".join(job_block)
         self.assertIn("scripts/automation/mergify_requeue_reconciler.py", job_text)
         self.assertIn("--dry-run", job_text)
+        self.assertIn("--skip-if-unconfigured", job_text)
         self.assertIn("MERGIFY_REQUEUE_TOKEN", job_text)
         self.assertIn("GITHUB_STEP_SUMMARY", job_text)
+
+        dispatch_marker = 'if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then'
+        automated_marker = (
+            'elif [ "${EVENT_NAME}" = "schedule" ] || [ "${EVENT_NAME}" = "workflow_run" ]; then'
+        )
+        self.assertIn(dispatch_marker, job_text)
+        self.assertIn(automated_marker, job_text)
+        dispatch_branch, automated_tail = job_text.split(dispatch_marker, 1)[1].split(
+            automated_marker, 1
+        )
+        automated_branch = automated_tail.split("python3 scripts/automation/mergify_requeue_reconciler.py", 1)[0]
+        self.assertNotIn("--skip-if-unconfigured", dispatch_branch)
+        self.assertIn("--skip-if-unconfigured", automated_branch)
 
 
 if __name__ == "__main__":
