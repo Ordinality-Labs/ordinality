@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use pqvcs_cli_runtime::trust_manifest::TrustManifest;
-use pqvcs_keystore::RotatedKey;
+use pqvcs_keystore::{RestoredKey, RotatedKey};
 
 use super::manifest::PlannedImportEntry;
 use crate::commands::RunContext;
@@ -248,6 +248,45 @@ pub(super) fn print_revoke_json(
             obj.field_str("scope", scope);
             obj.field_bool("revoked", true);
             obj.field_opt_str("reason", reason);
+        });
+    })
+}
+
+pub(super) fn print_backup_json(
+    ctx: &RunContext,
+    key_id: &str,
+    entry: &str,
+    output_path: &Path,
+    schema: &str,
+) -> Result<(), CliError> {
+    json::print_success_stream(ctx, "key backup", |w| {
+        w.object(|obj| {
+            obj.field_str("schema", schema);
+            obj.field_str("key_id", key_id);
+            obj.field_str("entry", entry);
+            obj.field_str("output_path", &output_path.to_string_lossy());
+        });
+    })
+}
+
+pub(super) fn print_restore_json(
+    ctx: &RunContext,
+    key_id: &str,
+    backup_path: &Path,
+    restored: &RestoredKey,
+    key_store_dir: &Path,
+) -> Result<(), CliError> {
+    let prev_hex = restored
+        .previous_key_id
+        .map(|prev_id| hex::encode(prev_id.as_bytes()));
+    json::print_success_stream(ctx, "key restore", |w| {
+        w.object(|obj| {
+            obj.field_str("key_id", key_id);
+            obj.field_str("entry", &restored.entry);
+            obj.field_str("backup_path", &backup_path.to_string_lossy());
+            obj.field_opt_str("previous_key_id", prev_hex.as_deref());
+            obj.field_opt_str("archive_entry", restored.archive_entry.as_deref());
+            obj.field_str("key_store_dir", &key_store_dir.to_string_lossy());
         });
     })
 }

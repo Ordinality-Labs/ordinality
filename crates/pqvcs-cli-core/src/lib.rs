@@ -36,6 +36,9 @@ pub(crate) mod git_config_parse;
 pub mod git_dirs;
 pub mod head;
 pub mod helpers;
+pub mod hosted_state;
+#[cfg(test)]
+mod hosted_state_tests;
 pub mod keys;
 pub mod ops;
 mod ops_checkpoint;
