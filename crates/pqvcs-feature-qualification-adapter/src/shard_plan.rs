@@ -138,6 +138,21 @@ pub(crate) fn build_shard_plan_json(
     let precomputed = load_precomputed_test_list(test_list_json, default_plan)?;
     let weights = ShardWeights::load_optional(shard_weights);
 
+    let refusal_binary_ids = if include_production_refusals {
+        let refusals_plan = qualification
+            .plan(RunKind::ProductionRefusals)
+            .ok_or_else(|| {
+                evidence_error(
+                    "qualification",
+                    "missing canonical production-refusals plan",
+                )
+            })?;
+        let refusals_precomputed = load_precomputed_test_list(test_list_json, refusals_plan)?;
+        required_binary_ids_for_listing(&refusals_precomputed, &refusals_precomputed.listing)
+    } else {
+        BTreeSet::new()
+    };
+
     let mut shards_map: BTreeMap<String, Value> = BTreeMap::new();
     for shard_idx in 1..=shard_count {
         let spec = PartitionSpec {
@@ -152,7 +167,10 @@ pub(crate) fn build_shard_plan_json(
             workspace_root,
             true,
         );
-        let binary_ids = required_binary_ids_for_listing(&precomputed, &assigned);
+        let mut binary_ids = required_binary_ids_for_listing(&precomputed, &assigned);
+        if shard_idx == 1 && !refusal_binary_ids.is_empty() {
+            binary_ids.extend(refusal_binary_ids.iter().cloned());
+        }
         let packages = packages_for_binary_ids(&binary_ids);
         shards_map.insert(
             shard_idx.to_string(),
@@ -165,29 +183,6 @@ pub(crate) fn build_shard_plan_json(
     }
 
     let mut extra_archives: BTreeMap<String, Value> = BTreeMap::new();
-    if include_production_refusals {
-        let refusals_plan = qualification
-            .plan(RunKind::ProductionRefusals)
-            .ok_or_else(|| {
-                evidence_error(
-                    "qualification",
-                    "missing canonical production-refusals plan",
-                )
-            })?;
-        let refusals_precomputed = load_precomputed_test_list(test_list_json, refusals_plan)?;
-        let binary_ids =
-            required_binary_ids_for_listing(&refusals_precomputed, &refusals_precomputed.listing);
-        let packages = packages_for_binary_ids(&binary_ids);
-        extra_archives.insert(
-            "production-refusals".to_owned(),
-            json!({
-                "output_filename": "linux-production-refusals-archive.tar.zst",
-                "binary_ids": binary_ids.into_iter().collect::<Vec<_>>(),
-                "packages": packages,
-                "extra_bins": [],
-            }),
-        );
-    }
 
     if include_e5 {
         let e5_pkg_set: BTreeSet<&str> = E5_PACKAGES.iter().copied().collect();
@@ -318,3 +313,6 @@ pub(crate) fn prepare_weighted_shard_run(
     }
     Ok(prepared)
 }
+
+#[cfg(test)]
+mod tests;

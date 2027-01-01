@@ -26,13 +26,13 @@ import json
 import os
 import re
 import sys
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
 try:
     from scripts.guard_git import (
         check_section_cap_increases,
+        list_changed_files_against_ref,
         read_commit_blob,
         read_commit_blobs_batch,
         resolve_comparison_ref,
@@ -41,6 +41,7 @@ try:
 except ModuleNotFoundError:
     from guard_git import (
         check_section_cap_increases,
+        list_changed_files_against_ref,
         read_commit_blob,
         read_commit_blobs_batch,
         resolve_comparison_ref,
@@ -62,9 +63,6 @@ TEST_CFG_RE = re.compile(r"^cfg\s*\(\s*(?:test\s*\)\s*$|all\s*\((?:[^()]*,\s*)?t
 _INLINE_TEST_CFG_PREFILTER_RE = re.compile(r"cfg[ \t\r\n]*\([^)]*\btest\b")
 # Fast prefilter for inline `mod <ident> {` blocks before invoking the Rust lexer.
 _INLINE_TEST_MOD_PREFILTER_RE = re.compile(r"mod[ \t\r\n]+[A-Za-z_][A-Za-z0-9_]*[ \t\r\n]*\{")
-_PARALLEL_SCAN_THRESHOLD = 64
-_MAX_SCAN_WORKERS = 2
-_SCAN_BATCH_SIZE = 256
 TIGHTEN_HINT = (
     "Run 'python3 scripts/check-file-size-ratchet.py --tighten-baseline' "
     "to lower caps and prune stale baseline entries."
@@ -206,17 +204,7 @@ def _count_file_metrics_batch(batch: list[tuple[str, Path, str]]) -> list[tuple[
 
 def _collect_file_metrics(files: list[tuple[str, Path, str]]) -> list[tuple[int, int, int]]:
     """Compute `(total_lines, inline_test_lines, total_bytes)` for `files` in original sorted order."""
-    if len(files) < _PARALLEL_SCAN_THRESHOLD:
-        return _count_file_metrics_batch(files)
-    max_workers = min(_MAX_SCAN_WORKERS, os.cpu_count() or 1, len(files))
-    if max_workers <= 1:
-        return _count_file_metrics_batch(files)
-    batches = [files[i : i + _SCAN_BATCH_SIZE] for i in range(0, len(files), _SCAN_BATCH_SIZE)]
-    metrics: list[tuple[int, int, int]] = []
-    with ThreadPoolExecutor(max_workers=max_workers) as executor:
-        for batch_metrics in executor.map(_count_file_metrics_batch, batches):
-            metrics.extend(batch_metrics)
-    return metrics
+    return _count_file_metrics_batch(files)
 
 
 def iter_source_files(
@@ -338,6 +326,7 @@ def _ratchet_caps(
     max_bytes_override: int | None = None,
     check_slack: bool = False,
     explicit_base_ref: bool = True,
+    working_metrics: dict[str, tuple[int, int, int]] | None = None,
 ) -> tuple[tuple[dict[str, int], ...], list[str]]:
     baseline_rel = baseline_path.relative_to(root).as_posix()
     prior_data = read_commit_blob(root, base_ref, baseline_rel)
@@ -369,11 +358,20 @@ def _ratchet_caps(
         for rel, cap in section.items()
         if rel in prior_sec and (not check_slack or prior_sec[rel] == cap)
     }
-    blobs = read_commit_blobs_batch(root, [(base_ref, rel) for rel in sorted(compare_paths)])
-    counts = {
-        rel: _count_blob_metrics(rel, raw, classify_source(rel) or "")
-        for (_, rel), raw in blobs.items()
-    }
+    counts: dict[str, tuple[int, int, int]] = {}
+    if compare_paths:
+        changed = list_changed_files_against_ref(root, base_ref) if working_metrics is not None else None
+        fetch_paths: list[str] = []
+        for rel in sorted(compare_paths):
+            if changed is not None and rel not in changed and working_metrics is not None and rel in working_metrics:
+                counts[rel] = working_metrics[rel]
+            else:
+                fetch_paths.append(rel)
+        if fetch_paths:
+            blobs = read_commit_blobs_batch(root, [(base_ref, rel) for rel in fetch_paths])
+            counts.update(
+                {rel: _count_blob_metrics(rel, raw, classify_source(rel) or "") for (_, rel), raw in blobs.items()}
+            )
     slack_sections: list[dict[str, int]] = []
     for idx, ((_name, metric_idx, _unit), section, prior_sec) in enumerate(
         zip(_SECTION_SPECS, sections, prior_sections)
@@ -501,6 +499,9 @@ def check_ratchet(
     recorded_sections = data.sections()
     slack_sections = recorded_sections
     cap_violations: list[str] = []
+    files = iter_source_files(root, paths=paths)
+    file_metrics = _collect_file_metrics(files)
+    working_metrics = {rel: metrics for (rel, _full, _category), metrics in zip(files, file_metrics)}
     if base_ref is not None:
         effective_sections = tuple(section.copy() for section in recorded_sections)
         slack_sections, cap_violations = _ratchet_caps(
@@ -514,13 +515,13 @@ def check_ratchet(
             max_bytes_override=max_bytes_override,
             check_slack=check_slack,
             explicit_base_ref=explicit_base_ref,
+            working_metrics=working_metrics,
         )
     else:
         effective_sections = recorded_sections
 
     allowlist, test_allowlist, inline_test_allowlist, byte_allowlist, test_byte_allowlist = effective_sections
 
-    files = iter_source_files(root, paths=paths)
     result = RatchetResult(violations=list(cap_violations))
     scanned_prod: dict[str, int] = {}
     scanned_test: dict[str, int] = {}
@@ -528,9 +529,7 @@ def check_ratchet(
     scanned_prod_bytes: dict[str, int] = {}
     scanned_test_bytes: dict[str, int] = {}
 
-    for (rel, _full, category), (lines, inline_lines, byte_size) in zip(
-        files, _collect_file_metrics(files)
-    ):
+    for (rel, _full, category), (lines, inline_lines, byte_size) in zip(files, file_metrics):
         is_prod = category == "production"
         if is_prod:
             result.prod_checked += 1
