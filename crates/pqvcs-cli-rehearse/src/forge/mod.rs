@@ -29,8 +29,18 @@ pub(crate) mod gitlab_reviews;
 #[cfg(test)]
 mod gitlab_tests;
 pub(crate) mod http;
-mod http_tls;
+pub(crate) mod http_paginate;
+#[cfg(test)]
+mod http_pagination_tests;
+pub(crate) mod http_proxy;
+pub(crate) mod http_retry;
+pub(crate) mod http_tls;
+#[cfg(target_os = "windows")]
+mod http_tls_windows;
+#[cfg(test)]
+mod http_transport_tests;
 mod http_util;
+mod http_wire;
 #[cfg(test)]
 mod native_http_bitbucket_tests;
 #[cfg(test)]

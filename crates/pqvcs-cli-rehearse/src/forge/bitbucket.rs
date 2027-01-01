@@ -6,8 +6,10 @@ use pqvcs_kernel::json::JsonValue as Value;
 use crate::error::CliError;
 use crate::forge::auth::require_auth;
 use crate::forge::http::{
-    api_base_override, git_checkout_head_branch, json_escape, url_encode, ForgeHttpClient, JsonExt,
+    api_base_override, fetch_paginated_json_next_values, git_checkout_head_branch, json_escape,
+    url_encode, ForgeHttpClient, JsonExt, MAX_LIST_LIMIT, MAX_PAGINATION_PAGES,
 };
+use crate::forge::http_paginate::{extract_json_next_url, resolve_relative_url};
 use crate::forge::{
     derive_decision_from_reviews, require_capability, require_planned_op_capability,
     validate_branch_name, validate_line_number, validate_list_state, validate_pr_number,
@@ -85,9 +87,25 @@ impl ForgeAdapter for BitbucketCloudAdapter {
             "all" => url.push_str("&state=OPEN&state=MERGED&state=DECLINED&state=SUPERSEDED"),
             _ => {}
         }
-        let val = Self::client().get_json(&url, Some(&auth), &[], "bitbucket")?;
-        let mut items = parse_bb_pr_list(&val);
-        filters.apply_to_summaries(&mut items, SummaryFilterOptions::STANDARD);
+        let mut items = Vec::new();
+        let mut next_url = Some(url);
+        let mut pages = 0usize;
+        while let Some(page_url) = next_url.take() {
+            if pages >= MAX_PAGINATION_PAGES || items.len() >= limit {
+                break;
+            }
+            pages = pages.saturating_add(1);
+            let val = Self::client().get_json(&page_url, Some(&auth), &[], "bitbucket")?;
+            let mut page_items = parse_bb_pr_list(&val);
+            filters.apply_to_summaries(&mut page_items, SummaryFilterOptions::STANDARD);
+            items.extend(page_items);
+            if items.len() >= limit {
+                break;
+            }
+            if let Some(next) = extract_json_next_url(&val) {
+                next_url = Some(resolve_relative_url(&page_url, &next)?);
+            }
+        }
         items.truncate(limit);
         Ok(items)
     }
@@ -151,9 +169,18 @@ impl ForgeAdapter for BitbucketCloudAdapter {
         validate_pr_number(number)?;
         let auth = require_auth(ForgeKind::Bitbucket, Self::host(target))?;
         let base = Self::repo_base_url(target)?;
-        let url = format!("{base}/pullrequests/{number}/statuses");
-        let val = Self::client().get_json(&url, Some(&auth), &[], "bitbucket")?;
-        let mut checks = parse_bb_statuses(&val);
+        let url = format!("{base}/pullrequests/{number}/statuses?pagelen=50");
+        let vals = fetch_paginated_json_next_values(
+            &Self::client(),
+            &url,
+            Some(&auth),
+            &[],
+            "bitbucket",
+            MAX_LIST_LIMIT,
+        )?;
+        let mut obj = std::collections::BTreeMap::new();
+        obj.insert("values".to_owned(), Value::Array(vals));
+        let mut checks = parse_bb_statuses(&Value::Object(obj));
         if required_only {
             checks.retain(|c| c.required == Some(true));
         }
@@ -355,13 +382,17 @@ impl ForgeAdapter for BitbucketCloudAdapter {
             &[],
             "bitbucket",
         )?;
-        let comments_val = Self::client().get_json(
-            &format!("{base}/pullrequests/{number}/comments"),
+        let comment_vals = fetch_paginated_json_next_values(
+            &Self::client(),
+            &format!("{base}/pullrequests/{number}/comments?pagelen=50"),
             Some(&auth),
             &[],
             "bitbucket",
+            MAX_LIST_LIMIT,
         )?;
-        Ok(parse_bb_reviews(&pr_val, &comments_val))
+        let mut comments_obj = std::collections::BTreeMap::new();
+        comments_obj.insert("values".to_owned(), Value::Array(comment_vals));
+        Ok(parse_bb_reviews(&pr_val, &Value::Object(comments_obj)))
     }
 
     fn reply_thread(

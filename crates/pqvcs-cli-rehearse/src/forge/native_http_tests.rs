@@ -35,6 +35,20 @@ impl MockServer {
     where
         F: Fn(&RecordedRequest) -> (u16, &'static str, String) + Send + Sync + 'static,
     {
+        Self::start_with_headers(move |req| {
+            let (status, content_type, body) = handler(req);
+            (
+                status,
+                vec![("Content-Type".to_owned(), content_type.to_owned())],
+                body,
+            )
+        })
+    }
+
+    pub(super) fn start_with_headers<F>(handler: F) -> Self
+    where
+        F: Fn(&RecordedRequest) -> (u16, Vec<(String, String)>, String) + Send + Sync + 'static,
+    {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback mock server");
         listener.set_nonblocking(true).expect("set nonblocking");
         let addr = listener.local_addr().expect("local addr");
@@ -50,12 +64,16 @@ impl MockServer {
                         let _ = stream.set_nonblocking(false);
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                         if let Some(req) = read_http_request(&mut stream) {
-                            let (status, content_type, body) = handler(&req);
+                            let (status, extra_headers, body) = handler(&req);
                             reqs_bg.lock().unwrap().push(req);
-                            let resp = format!(
-                                "HTTP/1.1 {status} OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            let mut resp = format!("HTTP/1.1 {status} OK\r\n");
+                            for (k, v) in extra_headers {
+                                resp.push_str(&format!("{k}: {v}\r\n"));
+                            }
+                            resp.push_str(&format!(
+                                "Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                                 body.len()
-                            );
+                            ));
                             let _ = stream.write_all(resp.as_bytes());
                             let _ = stream.flush();
                         }
@@ -76,7 +94,7 @@ impl MockServer {
         }
     }
 
-    fn recorded(&self) -> Vec<RecordedRequest> {
+    pub(super) fn recorded(&self) -> Vec<RecordedRequest> {
         self.requests.lock().unwrap().clone()
     }
 }
@@ -309,12 +327,12 @@ fn github_native_http_full_lifecycle() {
             ("POST", "/repos/acme/app/pulls/42/reviews") => {
                 (200, "application/json", r#"{"id":1}"#.to_owned())
             }
-            ("GET", "/repos/acme/app/pulls/42/reviews") => (
+            ("GET", p) if p.starts_with("/repos/acme/app/pulls/42/reviews") => (
                 200,
                 "application/json",
                 r#"[{"user":{"login":"bob"},"state":"APPROVED","body":"LGTM","submitted_at":"2026-01-01T00:00:00Z"}]"#.to_owned(),
             ),
-            ("GET", "/repos/acme/app/issues/42/comments") => {
+            ("GET", p) if p.starts_with("/repos/acme/app/issues/42/comments") => {
                 (200, "application/json", "[]".to_owned())
             }
             ("POST", "/graphql") => {
@@ -383,7 +401,7 @@ fn gitlab_native_http_full_lifecycle() {
                 r#"[{"id":99,"status":"success","web_url":"https://gitlab.com/acme/app/-/pipelines/99"}]"#
                     .to_owned(),
             ),
-            ("GET", "/api/v4/projects/acme%2Fapp/pipelines/99/jobs") => (
+            ("GET", p) if p.starts_with("/api/v4/projects/acme%2Fapp/pipelines/99/jobs") => (
                 200,
                 "application/json",
                 r#"[{"id":7,"name":"test","status":"success","web_url":"https://gitlab.com/acme/app/-/jobs/7"}]"#.to_owned(),
@@ -399,7 +417,7 @@ fn gitlab_native_http_full_lifecycle() {
                 "application/json",
                 r#"{"approved":true,"approved_by":[{"user":{"username":"bob"}}]}"#.to_owned(),
             ),
-            ("GET", "/api/v4/projects/acme%2Fapp/merge_requests/42/discussions") => {
+            ("GET", p) if p.starts_with("/api/v4/projects/acme%2Fapp/merge_requests/42/discussions") => {
                 (200, "application/json", "[]".to_owned())
             }
             ("POST", "/api/v4/projects/acme%2Fapp/merge_requests/42/discussions/disc1/notes") => {
@@ -605,5 +623,175 @@ fn azure_devops_native_http_full_lifecycle_without_temp_files() {
     assert_eq!(
         before_temp, after_temp,
         "Azure DevOps must not create temp files"
+    );
+}
+
+#[test]
+fn follows_302_redirects_strips_cross_origin_auth_and_downloads_github_check_logs() {
+    let log_server = MockServer::start_with_headers(|req| {
+        assert!(
+            !req.headers.contains_key("authorization"),
+            "Authorization must be stripped on cross-origin redirect: {:?}",
+            req.headers
+        );
+        assert!(
+            !req.headers.contains_key("private-token"),
+            "PRIVATE-TOKEN must be stripped on cross-origin redirect: {:?}",
+            req.headers
+        );
+        assert_eq!(req.path, "/signed/job-42.log");
+        (
+            200,
+            vec![("Content-Type".to_owned(), "text/plain".to_owned())],
+            "step 1: failed assertion\n".to_owned(),
+        )
+    });
+
+    let signed_url = format!("{}/signed/job-42.log", log_server.base_url);
+    let api_server = MockServer::start_with_headers(move |req| match req.path.as_str() {
+        "/repos/acme/app/actions/jobs/999/logs" => {
+            assert_eq!(
+                req.headers.get("authorization").map(String::as_str),
+                Some("Bearer gh-log-secret")
+            );
+            (
+                302,
+                vec![("Location".to_owned(), signed_url.clone())],
+                String::new(),
+            )
+        }
+        "/relative-start" => (
+            301,
+            vec![("Location".to_owned(), "final-target".to_owned())],
+            String::new(),
+        ),
+        "/final-target" => {
+            assert_eq!(
+                req.headers.get("authorization").map(String::as_str),
+                Some("Bearer gh-log-secret"),
+                "same-origin redirect must preserve Authorization"
+            );
+            (
+                200,
+                vec![("Content-Type".to_owned(), "text/plain".to_owned())],
+                "same-origin-ok".to_owned(),
+            )
+        }
+        other => panic!("unexpected redirect path: {other}"),
+    });
+
+    let mut env = crate::env::EnvGuard::new();
+    clear_all_forge_tokens(&mut env);
+    env.set("GITHUB_TOKEN", "gh-log-secret");
+    env.set("ORD_FORGE_API_BASE", &api_server.base_url);
+    env.set("ORD_DISABLE_GIT_PROXY", "1");
+
+    let target = ForgeTarget {
+        kind: ForgeKind::GitHub,
+        host: None,
+        repo: "acme/app".to_owned(),
+    };
+    let check = super::CheckStatus {
+        name: "ci/test".to_owned(),
+        state: "FAIL".to_owned(),
+        bucket: "fail".to_owned(),
+        url: "https://github.com/acme/app/actions/runs/1/job/999".to_owned(),
+        job_id: Some("999".to_owned()),
+        run_id: Some("1".to_owned()),
+        required: Some(true),
+    };
+    let logs = adapter_for(ForgeKind::GitHub)
+        .check_logs(&target, &check)
+        .expect("check_logs should follow 302 redirect");
+    assert_eq!(logs, "step 1: failed assertion\n");
+
+    let auth = super::auth::ForgeAuth::Bearer("gh-log-secret".to_owned());
+    let same = super::http::ForgeHttpClient
+        .get_text(
+            &format!("{}/relative-start", api_server.base_url),
+            Some(&auth),
+            "text/plain",
+            &[("PRIVATE-TOKEN", "gl-tok")],
+            "test",
+        )
+        .expect("same-origin relative redirect");
+    assert_eq!(same, "same-origin-ok");
+}
+
+#[test]
+fn redirect_rewrites_post_on_303_enforces_hop_limit_and_rejects_https_downgrade() {
+    let server =
+        MockServer::start_with_headers(|req| match (req.method.as_str(), req.path.as_str()) {
+            ("POST", "/submit") => (
+                303,
+                vec![("Location".to_owned(), "/result".to_owned())],
+                String::new(),
+            ),
+            ("GET", "/result") => {
+                assert!(req.body.is_empty(), "303 GET must drop POST body");
+                (
+                    200,
+                    vec![("Content-Type".to_owned(), "application/json".to_owned())],
+                    r#"{"ok":true}"#.to_owned(),
+                )
+            }
+            ("GET", "/loop") => (
+                302,
+                vec![("Location".to_owned(), "/loop".to_owned())],
+                String::new(),
+            ),
+            other => panic!("unexpected request: {other:?}"),
+        });
+
+    let mut env = crate::env::EnvGuard::new();
+    env.set("ORD_DISABLE_GIT_PROXY", "1");
+
+    let resp = super::http::ForgeHttpClient
+        .request(
+            "POST",
+            &format!("{}/submit", server.base_url),
+            None,
+            Some(r#"{"a":1}"#),
+            Some("application/json"),
+            Some("application/json"),
+            &[],
+        )
+        .expect("303 redirect should rewrite POST to GET");
+    assert_eq!(resp.status, 200);
+    assert_eq!(resp.body, r#"{"ok":true}"#);
+
+    let loop_err = super::http::ForgeHttpClient
+        .get_text(
+            &format!("{}/loop", server.base_url),
+            None,
+            "*/*",
+            &[],
+            "test",
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(
+        loop_err.contains("redirect limit exceeded"),
+        "expected redirect limit error, got: {loop_err}"
+    );
+    assert_eq!(
+        server
+            .recorded()
+            .iter()
+            .filter(|r| r.path == "/loop")
+            .count(),
+        6,
+        "should execute 1 initial request + 5 redirect hops before failing"
+    );
+
+    let downgrade_err = super::http::resolve_and_validate_redirect(
+        "https://api.github.com/repos/acme/app/actions/jobs/1/logs",
+        "http://127.0.0.1:8080/logs",
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        downgrade_err.contains("HTTPS to HTTP redirect downgrade"),
+        "expected downgrade rejection, got: {downgrade_err}"
     );
 }
