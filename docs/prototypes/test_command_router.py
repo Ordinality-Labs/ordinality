@@ -445,13 +445,39 @@ def _verify_router_undo_json_envelopes(browser: object, port: int) -> None:
     assert dry_env["data"]["schema"] == "pqvcs/undo/v1" and dry_env["data"]["dry_run"] is True
 
     missing_env = parse_undo_env("ord undo --op nonexistent --json", False)
-    assert missing_env["error"]["kind"] == "target_not_found", missing_env
+    assert missing_env["error"]["kind"] == "unknown_operation", missing_env
+
+    missing_rev_env = parse_undo_env("ord undo --revision badrev --json", False)
+    assert missing_rev_env["error"]["kind"] == "unknown_revision", missing_rev_env
+
+    missing_run_env = parse_undo_env("ord undo --run badrun --json", False)
+    assert missing_run_env["error"]["kind"] == "unknown_run", missing_run_env
 
     refused_env = parse_undo_env("ord undo --run 8f2a --json", False)
-    assert refused_env["error"]["kind"], refused_env
+    assert refused_env["error"]["kind"] == "confirmation_required", refused_env
 
     arg_err_env = parse_undo_env("ord undo --bogus-flag --json", False)
-    assert arg_err_env["error"]["kind"] == "invalid_argument", arg_err_env
+    assert arg_err_env["error"]["kind"] == "invalid_usage", arg_err_env
+
+    log_actor_out, log_actor_status = run_palette("ord log --actor agent --json")
+    log_actor_env = json.loads(log_actor_out)
+    assert log_actor_status == "exit 1" and log_actor_env["ok"] is False
+    assert log_actor_env["error"]["kind"] == "invalid_usage", log_actor_env
+
+    for valid_log_cmd in (
+        "ord log --stat",
+        "ord log --shortlog",
+        "ord log --name-status",
+        "ord log --patch",
+        "ord log --reverse",
+        "ord log --grep auth --since 7d",
+        "ord log --find-renames --json",
+    ):
+        log_out, log_status = run_palette(valid_log_cmd)
+        assert log_status == "exit 0", (valid_log_cmd, log_status, log_out)
+        if "--json" in valid_log_cmd:
+            log_payload = json.loads(log_out)
+            assert log_payload["schema"] == "ordinality.cli.v1" and log_payload["ok"] is True
 
     applied_env = parse_undo_env("ord undo --json", True)
     assert applied_env["data"]["schema"] == "pqvcs/undo/v1" and applied_env["data"]["dry_run"] is False

@@ -100,7 +100,11 @@
       var targetOp = findActionLogOpByTarget(targetToken);
       if (!targetOp) {
         var notFoundMsg = 'error: no revision or action log operation matched undo target "' + (targetToken || '') + '".';
-        return { output: env ? env.cliErrorEnvelope('undo', 'target_not_found', notFoundMsg) : notFoundMsg, exitCode: 1, announcement: notFoundMsg, isError: true };
+        var notFoundKind =
+          window.OrdCliBuilders && typeof window.OrdCliBuilders.undoTargetNotFoundKind === 'function'
+            ? window.OrdCliBuilders.undoTargetNotFoundKind(undoMode)
+            : 'unknown_operation';
+        return { output: env ? env.cliErrorEnvelope('undo', notFoundKind, notFoundMsg) : notFoundMsg, exitCode: 1, announcement: notFoundMsg, isError: true };
       }
       var cliBuilders = window.OrdCliBuilders;
       var isRunUndo = Boolean(undoParsed && undoParsed.targetKind === 'run');
@@ -108,7 +112,7 @@
       var undoCheck = isRunUndo && cliBuilders ? cliBuilders.evaluateUndoRunInvocation(undoCmdStr) : null;
       if (undoCheck && !undoCheck.ok) {
         var needsYesMsg = 'REFUSED (EXIT 1): ' + undoCheck.code + ' — ' + undoCheck.message;
-        return { output: env ? env.cliErrorEnvelope('undo', undoCheck.code || 'undo_refused', undoCheck.message || needsYesMsg) : needsYesMsg, exitCode: 1, announcement: needsYesMsg, isError: true };
+        return { output: env ? env.cliErrorEnvelope('undo', undoCheck.code || 'confirmation_required', undoCheck.message || needsYesMsg) : needsYesMsg, exitCode: 1, announcement: needsYesMsg, isError: true };
       }
       syncSharedRevisionContext(targetOp.id, {});
       var isUndoTarget = undoCfg ? targetOp.id === undoCfg.targetRevId : targetOp.id === '4091';
@@ -259,44 +263,22 @@
       }
 
       if (cmdHead === 'log') {
-        var reqAuthor = null;
-        var unknownFlag = null;
-        var logWantsJson = args.indexOf('--json') !== -1;
-        var logEnv = logWantsJson && window.OrdCliEnvelope ? window.OrdCliEnvelope : null;
-        var validValueFlags = ['--author', '-n', '-r', '--revision'];
-        var validBoolFlags = ['--all', '--ops', '--json', '--no-graph'];
-        for (var li = 0; li < args.length; li += 1) {
-          var tok = args[li];
-          if (tok === '--author') {
-            if (li + 1 >= args.length || args[li + 1].indexOf('-') === 0) {
-              var missingAuthorMsg = 'error: flag `--author` requires a value (use `--author <TEXT>`).';
-              return { output: logEnv ? logEnv.cliErrorEnvelope('log', 'invalid_argument', missingAuthorMsg) : missingAuthorMsg, exitCode: 1, announcement: missingAuthorMsg, isError: true };
-            }
-            reqAuthor = args[li + 1].trim().toLowerCase();
-            li += 1;
-          } else if (tok.indexOf('--author=') === 0) {
-            var eqAuthorVal = tok.slice('--author='.length).trim();
-            if (!eqAuthorVal) {
-              var missingEqAuthorMsg = 'error: flag `--author` requires a value (use `--author <TEXT>`).';
-              return { output: logEnv ? logEnv.cliErrorEnvelope('log', 'invalid_argument', missingEqAuthorMsg) : missingEqAuthorMsg, exitCode: 1, announcement: missingEqAuthorMsg, isError: true };
-            }
-            reqAuthor = eqAuthorVal.toLowerCase();
-          } else if (validValueFlags.indexOf(tok) !== -1) {
-            li += 1;
-          } else if (tok.indexOf('--revision=') === 0 || tok.indexOf('-r=') === 0 || tok.indexOf('-n=') === 0) {
-            // supported value flag with inline assignment
-          } else if (validBoolFlags.indexOf(tok) !== -1) {
-            // supported boolean flag
-          } else if (tok.indexOf('-') === 0) {
-            unknownFlag = tok;
-            break;
-          }
+        var logParsed =
+          window.OrdCliBuilders && typeof window.OrdCliBuilders.parseLogArgs === 'function'
+            ? window.OrdCliBuilders.parseLogArgs(args)
+            : { ok: true, error: '', hint: '', json: args.indexOf('--json') !== -1, author: null };
+        var logEnv = logParsed.json && window.OrdCliEnvelope ? window.OrdCliEnvelope : null;
+        if (!logParsed.ok) {
+          return {
+            output: logEnv
+              ? logEnv.cliErrorEnvelope('log', 'invalid_usage', logParsed.error, logParsed.hint || undefined)
+              : logParsed.error,
+            exitCode: 1,
+            announcement: logParsed.error,
+            isError: true
+          };
         }
-        if (unknownFlag) {
-          var flagHint = unknownFlag === '--actor' || unknownFlag === '--node' ? ' Use `--author <TEXT>` instead.' : '';
-          var unknownFlagMsg = 'error: unknown flag `' + unknownFlag + '` for `ord log`.' + flagHint;
-          return { output: logEnv ? logEnv.cliErrorEnvelope('log', 'invalid_argument', unknownFlagMsg, flagHint.trim() || undefined) : unknownFlagMsg, exitCode: 1, announcement: unknownFlagMsg, isError: true };
-        }
+        var reqAuthor = logParsed.author;
         var hasExplicitFilter = false;
         if (reqAuthor !== null) {
           state.actionLogFilter = reqAuthor;

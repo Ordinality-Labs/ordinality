@@ -48,9 +48,37 @@
     return pretty ? JSON.stringify(obj, null, 2) : JSON.stringify(obj);
   }
 
+  var ERROR_KINDS = Object.freeze([
+    'agent_blast_radius_violation', 'agent_clean_force', 'agent_environment', 'agent_exit', 'agent_gc_force',
+    'agent_no_verify', 'agent_op_abandon', 'agent_remote_action_blocked', 'agent_run_boundary', 'agent_scope_violation',
+    'agent_timeout', 'agent_window', 'ambiguous_operation', 'ambiguous_path', 'ambiguous_revision',
+    'apply_error', 'binary_file', 'bisect_error', 'bisect_in_progress', 'branch_error',
+    'bundle_error', 'concurrent_view_conflict', 'confirmation_required', 'corrupt_local_metadata', 'dead_run_recovery',
+    'diff_exit', 'diff_tool_error', 'doctor_exit', 'editor_error', 'forge_error',
+    'forge_exit', 'gc_blocked_by_orphans', 'git_busy', 'git_command_failed', 'git_in_progress',
+    'git_ownership_refused', 'hook_failed', 'hosted_enrollment_failed', 'immutable_config_key', 'integration_error',
+    'interactive_required', 'invalid_agent_arguments', 'invalid_config', 'invalid_git_data', 'invalid_path',
+    'invalid_pattern', 'invalid_proof_bundle', 'invalid_revset', 'invalid_template', 'invalid_usage',
+    'io', 'json_unsupported', 'kernel_error', 'key_error', 'key_store_error',
+    'key_store_in_working_copy', 'locked', 'no_repository', 'not_a_file', 'not_colocatable',
+    'not_colocated', 'not_conflicted', 'nothing_to_redo', 'nothing_to_save', 'nothing_to_undo',
+    'op_abandon_blocked', 'path_conflicted', 'path_not_changed_by_operation', 'path_not_changed_by_revision', 'path_not_changed_by_run',
+    'path_not_found', 'proof_creation_failed', 'proof_error', 'proof_protection_failed', 'proof_refused',
+    'proof_verification_error', 'proof_verification_failed', 'rebase_exec_failed', 'recorded_then_failed', 'rehearse_error',
+    'rehearse_exit', 'repository_exists', 'resolve_error', 'restore_from_working_copy', 'revoked_signer',
+    'sandbox_unavailable', 'shelve_error', 'stale_workspace', 'stash_error', 'switch_error',
+    'tag_error', 'undo_revision_error', 'undo_revision_existing_conflict', 'undo_run_existing_conflict', 'unknown_agent_profile',
+    'unknown_config_key', 'unknown_operation', 'unknown_revision', 'unknown_run', 'untrusted_signer',
+    'verification_failed', 'witness_trust_anchors_error', 'workspace_error', 'workspace_forgotten'
+  ].reduce(function (acc, k) { acc[k] = true; return acc; }, {}));
+
   function cliErrorEnvelope(command, kind, message, hint, options) {
     var cmd = normalizeCommand(command) || String(command || '');
-    var errObj = { kind: String(kind || 'cli_error'), message: String(message || 'command failed') };
+    var resolvedKind = kind === undefined || kind === null || kind === '' ? 'invalid_usage' : String(kind);
+    if (!Object.prototype.hasOwnProperty.call(ERROR_KINDS, resolvedKind)) {
+      throw new Error("Invalid CLI error.kind '" + resolvedKind + "': must be a canonical ERROR_KINDS value");
+    }
+    var errObj = { kind: resolvedKind, message: String(message || 'command failed') };
     if (typeof hint === 'string' && hint.length > 0) errObj.hint = hint;
     return serialize({ schema: SCHEMA, command: cmd, ok: false, error: errObj }, options);
   }
@@ -624,7 +652,7 @@
   /* @cli-envelope-builders-end */
 
   var api = {
-    SCHEMA: SCHEMA, HOSTED_INNER_SCHEMAS: HOSTED_INNER_SCHEMAS, UNSUPPORTED_JSON_COMMANDS: UNSUPPORTED_JSON_COMMANDS,
+    SCHEMA: SCHEMA, ERROR_KINDS: ERROR_KINDS, HOSTED_INNER_SCHEMAS: HOSTED_INNER_SCHEMAS, UNSUPPORTED_JSON_COMMANDS: UNSUPPORTED_JSON_COMMANDS,
     supportsJson: supportsJson, cliEnvelope: cliEnvelope, cliErrorEnvelope: cliErrorEnvelope, prettyEnvelope: prettyEnvelope,
     buildStatusData: buildStatusData, buildStatus: buildStatus,
     /* @cli-envelope-builders-exports-start */

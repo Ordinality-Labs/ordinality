@@ -741,21 +741,18 @@ def _verify_cli_drawer_json_envelopes(
     undo_applied = parse_env("ord undo --op op_91f4c2 --json", "undo", True)
     assert undo_applied["data"]["schema"] == "pqvcs/undo/v1" and undo_applied["data"]["dry_run"] is False
     undo_refused = parse_env("ord undo --run 8f2a --json", "undo", False)
-    assert undo_refused["error"]["kind"], undo_refused
-    undo_missing = parse_env("ord undo --op nonexistent --json", "undo", False)
-    assert undo_missing["error"]["kind"] == "target_not_found", undo_missing
+    assert undo_refused["error"]["kind"] == "confirmation_required", undo_refused
+    for cmd, expected_kind in (("ord undo --op nonexistent --json", "unknown_operation"), ("ord undo --revision badrev --json", "unknown_revision"), ("ord undo --run badrun --json", "unknown_run")):
+        assert parse_env(cmd, "undo", False)["error"]["kind"] == expected_kind, cmd
 
     log_env = parse_env("ord log --json", "log", True)
-    assert log_env["data"]["schema"] == "pqvcs/log/v1" and log_env["data"]["mode"] == "operations"
-    assert isinstance(log_env["data"]["operations"], list) and len(log_env["data"]["operations"]) > 0
-    log_err = parse_env("ord log --actor agent --json", "log", False)
-    assert log_err["error"]["kind"] == "invalid_argument", log_err
+    assert log_env["data"]["schema"] == "pqvcs/log/v1" and log_env["data"]["mode"] == "operations" and len(log_env["data"]["operations"]) > 0
+    assert parse_env("ord log --actor agent --json", "log", False)["error"]["kind"] == "invalid_usage"
+    for valid_log_cmd in ("ord log --stat", "ord log --shortlog", "ord log --name-status", "ord log --patch", "ord log --reverse", "ord log --grep auth --since 7d", "ord log --find-renames --json"):
+        log_out, log_code = run_cmd(valid_log_cmd)
+        assert log_code == "0" and ("--json" not in valid_log_cmd or json.loads(log_out)["ok"] is True), (valid_log_cmd, log_code, log_out)
 
-    proof_ok = parse_env(
-        "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers --evaluation-time 1766332330 --json",
-        "proof verify",
-        True,
-    )
+    proof_ok = parse_env("ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers --evaluation-time 1766332330 --json", "proof verify", True)
     assert proof_ok["data"]["contract"] == "pqvcs/read-only-verifier-contract/v1"
     proof_err = parse_env("ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json", "proof verify", False)
     assert proof_err["error"]["kind"] == "proof_refused", proof_err
@@ -771,12 +768,8 @@ def _verify_cli_drawer_json_envelopes(
 
     # Verify plain text is preserved when --json is omitted
     for cmd, needle in (
-        ("ord undo --dry-run", "Dry-run ready for"),
-        ("ord log", "repo:"),
-        (
-            "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers --evaluation-time 1766332330",
-            "0 network calls",
-        ),
+        ("ord undo --dry-run", "Dry-run ready for"), ("ord log", "repo:"),
+        ("ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers --evaluation-time 1766332330", "0 network calls"),
         ("ord clone https://github.com/my-team/app-repo.git", "Planned colocated clone:"),
         ("ord pull --dry-run", "Dry-run pull from origin/"),
     ):

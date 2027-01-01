@@ -277,6 +277,88 @@
     };
   }
 
+  var LOG_FLAG_SCHEMA = Object.freeze({
+    '-n': 'value', '-r': 'value', '--revision': 'value', '--graph-style': 'value',
+    '--format': 'value', '--grep': 'value', '-S': 'value', '-G': 'value',
+    '--author': 'value', '-T': 'value', '--template': 'value', '--op-type': 'value',
+    '--since': 'value', '--until': 'value', '-L': 'value',
+    '-M': 'optional-value', '--find-renames': 'optional-value',
+    '--ops': 'bool', '--all': 'bool', '--no-graph': 'bool', '--stat': 'bool',
+    '--name-status': 'bool', '-p': 'bool', '--patch': 'bool', '-s': 'bool',
+    '--no-patch': 'bool', '--reverse': 'bool', '--follow': 'bool',
+    '--show-signature': 'bool', '--shortlog': 'bool', '--summary': 'bool',
+    '--numbered': 'bool', '--json': 'bool',
+    '-w': 'bool', '--ignore-all-space': 'bool', '-b': 'bool',
+    '--ignore-space-change': 'bool', '--ignore-blank-lines': 'bool'
+  });
+
+  function missingLogValueError(flagName, wantsJson) {
+    var msg = flagName === '--author'
+      ? 'error: flag `--author` requires a value (use `--author <TEXT>`).'
+      : 'error: flag `' + flagName + '` requires a value.';
+    return { ok: false, error: msg, hint: '', json: wantsJson, author: null, flags: {}, paths: [] };
+  }
+
+  function parseLogArgs(args) {
+    var list = Array.isArray(args) ? args : [];
+    var wantsJson = list.indexOf('--json') !== -1;
+    var author = null;
+    var flags = {};
+    var paths = [];
+    var afterDoubleDash = false;
+    for (var i = 0; i < list.length; i += 1) {
+      var tok = list[i];
+      if (!tok) continue;
+      if (afterDoubleDash) { paths.push(tok); continue; }
+      if (tok === '--') { afterDoubleDash = true; continue; }
+      if (tok.charAt(0) !== '-' || tok === '-') { paths.push(tok); continue; }
+      var eqIdx = tok.indexOf('=');
+      var flagName = eqIdx !== -1 ? tok.slice(0, eqIdx) : tok;
+      var inlineVal = eqIdx !== -1 ? tok.slice(eqIdx + 1) : null;
+      var kind = Object.prototype.hasOwnProperty.call(LOG_FLAG_SCHEMA, flagName) ? LOG_FLAG_SCHEMA[flagName] : null;
+      if (!kind || (kind === 'bool' && eqIdx !== -1)) {
+        var hint = flagName === '--actor' || flagName === '--node' ? 'Use `--author <TEXT>` instead.' : '';
+        var err = 'error: unknown flag `' + tok + '` for `ord log`.' + (hint ? ' ' + hint : '');
+        return { ok: false, error: err, hint: hint, unknownFlag: tok, json: wantsJson, author: null, flags: flags, paths: paths };
+      }
+      if (kind === 'bool') {
+        flags[flagName] = true;
+        if (flagName === '--json') wantsJson = true;
+      } else if (kind === 'value') {
+        var val = inlineVal !== null ? inlineVal.trim() : null;
+        if (inlineVal !== null) {
+          if (!val) return missingLogValueError(flagName, wantsJson);
+        } else {
+          if (i + 1 >= list.length || list[i + 1].charAt(0) === '-') {
+            return missingLogValueError(flagName, wantsJson);
+          }
+          val = list[i + 1].trim();
+          i += 1;
+        }
+        flags[flagName] = val;
+        if (flagName === '--author') author = val.toLowerCase();
+      } else if (kind === 'optional-value') {
+        if (inlineVal !== null) {
+          var optVal = inlineVal.trim();
+          if (!optVal) return missingLogValueError(flagName, wantsJson);
+          flags[flagName] = optVal;
+        } else if (i + 1 < list.length && /^\d+$/.test(list[i + 1])) {
+          flags[flagName] = list[i + 1];
+          i += 1;
+        } else {
+          flags[flagName] = '50';
+        }
+      }
+    }
+    return { ok: true, error: '', hint: '', json: wantsJson, author: author, flags: flags, paths: paths };
+  }
+
+  function undoTargetNotFoundKind(targetKind) {
+    if (targetKind === 'revision') return 'unknown_revision';
+    if (targetKind === 'run') return 'unknown_run';
+    return 'unknown_operation';
+  }
+
   global.OrdCliBuilders = Object.freeze({
     PCC_MAX_BYTES: PCC_MAX_BYTES,
     PCC_MAX_MIB: PCC_MAX_MIB,
@@ -285,6 +367,7 @@
     MISSING_TRUST_ANCHORS_HINT: MISSING_TRUST_ANCHORS_HINT,
     EMPTY_TRUST_ANCHORS_HINT: EMPTY_TRUST_ANCHORS_HINT,
     NEEDS_YES_HINT: NEEDS_YES_HINT,
+    LOG_FLAG_SCHEMA: LOG_FLAG_SCHEMA,
     isWithinEnvelopeLimit: isWithinEnvelopeLimit,
     formatEnvelopeBoundsDetail: formatEnvelopeBoundsDetail,
     isBundleWarranted: isBundleWarranted,
@@ -292,6 +375,8 @@
     buildProofVerifyCommand: buildProofVerifyCommand,
     validateProofVerifyInvocation: validateProofVerifyInvocation,
     buildUndoRunCommand: buildUndoRunCommand,
-    evaluateUndoRunInvocation: evaluateUndoRunInvocation
+    evaluateUndoRunInvocation: evaluateUndoRunInvocation,
+    parseLogArgs: parseLogArgs,
+    undoTargetNotFoundKind: undoTargetNotFoundKind
   });
 })(window);

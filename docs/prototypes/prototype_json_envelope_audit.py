@@ -34,18 +34,30 @@ try:
     from docs.prototypes.prototype_json_envelope_helpers import (
         PROTOTYPE_DIR,
         REPO_ROOT,
+        RUST_CLI_ERROR_FORMAT_RS,
         RUST_CLI_METADATA_RS,
+        RUST_DIFF_CLI_ARGS_RS,
+        RUST_LOG_CLI_ARGS_RS,
         _extract_brace_block,
         _validate_html_proof_verify_blocks,
+        _validate_prototype_error_kinds,
+        parse_rust_error_kinds,
+        parse_rust_log_flags,
         parse_rust_unsupported_json_commands,
     )
 except ModuleNotFoundError:
     from prototype_json_envelope_helpers import (
         PROTOTYPE_DIR,
         REPO_ROOT,
+        RUST_CLI_ERROR_FORMAT_RS,
         RUST_CLI_METADATA_RS,
+        RUST_DIFF_CLI_ARGS_RS,
+        RUST_LOG_CLI_ARGS_RS,
         _extract_brace_block,
         _validate_html_proof_verify_blocks,
+        _validate_prototype_error_kinds,
+        parse_rust_error_kinds,
+        parse_rust_log_flags,
         parse_rust_unsupported_json_commands,
     )
 
@@ -129,6 +141,9 @@ const path = require('path');
 const env = require(process.argv[1]);
 const expectedUnsupported = JSON.parse(process.argv[2]);
 const expectedUnsupportedSet = new Set(expectedUnsupported);
+const expectedErrorKinds = JSON.parse(process.argv[3]);
+const expectedErrorKindSet = new Set(expectedErrorKinds);
+const expectedLogFlags = JSON.parse(process.argv[4]);
 
 const errors = [];
 function assert(cond, msg) {
@@ -196,6 +211,36 @@ for (const cmd of SUPPORTED_JSON_COMMANDS) {
   if (expectedUnsupportedSet.has(cmd)) continue;
   assert(env.supportsJson(cmd) === true, `supportsJson(${cmd}) must be true`);
   parseEnv(env.cliEnvelope(cmd, { ok_probe: true }), cmd, true);
+}
+
+// 1c. Canonical ERROR_KINDS parity and cliErrorEnvelope validation
+assert(env.ERROR_KINDS && typeof env.ERROR_KINDS === 'object', 'cli-envelope.js must export ERROR_KINDS');
+if (env.ERROR_KINDS && typeof env.ERROR_KINDS === 'object') {
+  for (const kind of expectedErrorKinds) {
+    assert(Boolean(env.ERROR_KINDS[kind]), `ERROR_KINDS missing canonical Rust error kind '${kind}'`);
+  }
+  for (const [kind, enabled] of Object.entries(env.ERROR_KINDS)) {
+    if (enabled && !expectedErrorKindSet.has(kind)) {
+      assert(false, `ERROR_KINDS contains non-canonical/invented error kind '${kind}'`);
+    }
+  }
+}
+const defaultErr = parseEnv(env.cliErrorEnvelope('undo', '', 'missing kind'), 'undo', false);
+if (defaultErr && defaultErr.error) {
+  assert(defaultErr.error.kind === 'invalid_usage', `empty kind must default to invalid_usage, got ${defaultErr.error.kind}`);
+}
+const undefErr = parseEnv(env.cliErrorEnvelope('undo', undefined, 'undef kind'), 'undo', false);
+if (undefErr && undefErr.error) {
+  assert(undefErr.error.kind === 'invalid_usage', `undefined kind must default to invalid_usage, got ${undefErr.error.kind}`);
+}
+for (const badKind of ['cli_error', 'target_not_found', 'invalid_argument', 'undo_refused', 'already_reverted', 'missing_parent']) {
+  let threw = false;
+  try {
+    env.cliErrorEnvelope('undo', badKind, 'should fail');
+  } catch (_e) {
+    threw = true;
+  }
+  assert(threw, `cliErrorEnvelope must reject non-canonical error kind '${badKind}'`);
 }
 
 // 2. Typed builders
@@ -313,6 +358,34 @@ if (fs.existsSync(buildersPath)) {
   assert(noTime.field === 'warrant.not_before', `expected warrant.not_before, got ${noTime.field}`);
   const noYes = b.evaluateUndoRunInvocation('ord undo --run 8f2a --json');
   assert(noYes.code === 'confirmation_required', `expected confirmation_required, got ${noYes.code}`);
+  assert(b.LOG_FLAG_SCHEMA && typeof b.LOG_FLAG_SCHEMA === 'object', 'ord-cli-builders.js missing LOG_FLAG_SCHEMA');
+  assert(typeof b.parseLogArgs === 'function', 'ord-cli-builders.js missing parseLogArgs');
+  if (b.LOG_FLAG_SCHEMA && typeof b.LOG_FLAG_SCHEMA === 'object') {
+    const expectedAllLogFlags = Object.assign({ '--json': false }, expectedLogFlags);
+    for (const [flag, takesVal] of Object.entries(expectedAllLogFlags)) {
+      const schemaKind = b.LOG_FLAG_SCHEMA[flag];
+      assert(Boolean(schemaKind), `LOG_FLAG_SCHEMA missing Rust ord log flag '${flag}'`);
+      if (schemaKind) {
+        if (takesVal) {
+          assert(schemaKind === 'value' || schemaKind === 'optional-value', `LOG_FLAG_SCHEMA['${flag}'] must be value/optional-value, got ${schemaKind}`);
+        } else {
+          assert(schemaKind === 'bool', `LOG_FLAG_SCHEMA['${flag}'] must be bool, got ${schemaKind}`);
+        }
+      }
+    }
+    for (const flag of Object.keys(b.LOG_FLAG_SCHEMA)) {
+      assert(Object.prototype.hasOwnProperty.call(expectedAllLogFlags, flag), `LOG_FLAG_SCHEMA contains unknown ord log flag '${flag}'`);
+    }
+    for (const validArgs of [
+      ['--stat'], ['--shortlog', '--summary'], ['--name-status'], ['--patch'], ['--reverse'],
+      ['--grep', 'auth', '--since', '7d'], ['--find-renames', '--json'], ['-M', '80', '--ignore-all-space']
+    ]) {
+      const res = b.parseLogArgs(validArgs);
+      assert(res && res.ok === true, `parseLogArgs(${JSON.stringify(validArgs)}) must succeed, got ${res && res.error}`);
+    }
+    const actorRes = b.parseLogArgs(['--actor', 'agent', '--json']);
+    assert(actorRes && actorRes.ok === false && actorRes.json === true && actorRes.hint.includes('--author <TEXT>'), 'parseLogArgs must reject --actor with --author hint');
+  }
 }
 
 const pc = parseEnv(env.buildProofCreate({ proof_path: '.ord/proofs/p.ocp' }), 'proof create');
@@ -573,11 +646,17 @@ def _find_unwrapped_var_json_stringify(text: str) -> list[tuple[int, str]]:
 def audit_json_envelopes(
     prototype_dir: Path = PROTOTYPE_DIR,
     metadata_rs: Path | None = None,
+    error_format_rs: Path | None = None,
+    log_cli_args_rs: Path | None = None,
+    diff_cli_args_rs: Path | None = None,
 ) -> dict[str, object]:
     """Audit prototype JS/HTML files and `cli-envelope.js` against `ordinality.cli.v1`."""
     errors: list[dict[str, object]] = []
     checked_files = 0
     resolved_metadata_rs = metadata_rs if metadata_rs is not None else RUST_CLI_METADATA_RS
+    resolved_error_format_rs = error_format_rs if error_format_rs is not None else RUST_CLI_ERROR_FORMAT_RS
+    resolved_log_cli_args_rs = log_cli_args_rs if log_cli_args_rs is not None else RUST_LOG_CLI_ARGS_RS
+    resolved_diff_cli_args_rs = diff_cli_args_rs if diff_cli_args_rs is not None else RUST_DIFF_CLI_ARGS_RS
 
     expected_unsupported: list[str] | None = None
     try:
@@ -588,6 +667,28 @@ def audit_json_envelopes(
             "line": 1,
             "rule": "rust_metadata_parse",
             "error": f"failed to parse Rust supports_json metadata: {exc}",
+        })
+
+    expected_error_kinds: list[str] | None = None
+    try:
+        expected_error_kinds = sorted(set(parse_rust_error_kinds(resolved_error_format_rs)) | {"proof_refused"})
+    except (OSError, ValueError) as exc:
+        errors.append({
+            "file": str(resolved_error_format_rs),
+            "line": 1,
+            "rule": "rust_error_kinds_parse",
+            "error": f"failed to parse Rust CliError::stable_kind(): {exc}",
+        })
+
+    expected_log_flags: dict[str, bool] | None = None
+    try:
+        expected_log_flags = parse_rust_log_flags(resolved_log_cli_args_rs, resolved_diff_cli_args_rs)
+    except (OSError, ValueError) as exc:
+        errors.append({
+            "file": str(resolved_log_cli_args_rs),
+            "line": 1,
+            "rule": "rust_log_flags_parse",
+            "error": f"failed to parse Rust LogArgs flags: {exc}",
         })
 
     envelope_js = prototype_dir / "cli-envelope.js"
@@ -634,17 +735,23 @@ def audit_json_envelopes(
                     "rule": "unwrapped_cli_json_var_missing_schema",
                     "error": f"JSON envelope/schema drift (unwrapped_cli_json_var_missing_schema): {snippet[:80]}",
                 })
+        if path.suffix == ".js" and expected_error_kinds is not None:
+            errors.extend(_validate_prototype_error_kinds(rel, text, set(expected_error_kinds)))
         if path.suffix == ".html":
             errors.extend(_validate_html_proof_verify_blocks(rel, text))
 
     node_checked = False
-    if envelope_js.exists() and expected_unsupported is not None and shutil.which("node"):
+    if (
+        envelope_js.exists()
+        and expected_unsupported is not None
+        and expected_error_kinds is not None
+        and expected_log_flags is not None
+        and shutil.which("node")
+    ):
         node_checked = True
         proc = subprocess.run(
-            ["node", "-e", _NODE_CONTRACT_SCRIPT, str(envelope_js), json.dumps(expected_unsupported)],
-            capture_output=True,
-            text=True,
-            check=False,
+            ["node", "-e", _NODE_CONTRACT_SCRIPT, str(envelope_js), json.dumps(expected_unsupported), json.dumps(expected_error_kinds), json.dumps(expected_log_flags)],
+            capture_output=True, text=True, check=False,
         )
         if proc.returncode != 0:
             detail = (proc.stdout or proc.stderr or "node verification failed").strip()

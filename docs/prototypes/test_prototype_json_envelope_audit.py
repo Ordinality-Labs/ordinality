@@ -13,13 +13,21 @@ import unittest
 try:
     from docs.prototypes.prototype_content_audit import audit_json_envelopes
     from docs.prototypes.prototype_json_envelope_audit import (
+        RUST_CLI_ERROR_FORMAT_RS,
         RUST_CLI_METADATA_RS,
+        RUST_LOG_CLI_ARGS_RS,
+        parse_rust_error_kinds,
+        parse_rust_log_flags,
         parse_rust_unsupported_json_commands,
     )
 except ModuleNotFoundError:
     from prototype_content_audit import audit_json_envelopes
     from prototype_json_envelope_audit import (
+        RUST_CLI_ERROR_FORMAT_RS,
         RUST_CLI_METADATA_RS,
+        RUST_LOG_CLI_ARGS_RS,
+        parse_rust_error_kinds,
+        parse_rust_log_flags,
         parse_rust_unsupported_json_commands,
     )
 
@@ -347,6 +355,77 @@ console.log(JSON.stringify(results));
             self.assertEqual(item["command"], item["expectedCmd"], item)
             self.assertIs(item["ok"], True, item)
             self.assertIs(item["hasData"], True, item)
+
+    def test_parses_real_rust_error_kinds_and_log_flags(self) -> None:
+        kinds = set(parse_rust_error_kinds(RUST_CLI_ERROR_FORMAT_RS))
+        for expected in (
+            "invalid_usage",
+            "unknown_operation",
+            "unknown_revision",
+            "unknown_run",
+            "nothing_to_undo",
+            "undo_revision_error",
+            "confirmation_required",
+        ):
+            self.assertIn(expected, kinds)
+        for nonexistent in (
+            "cli_error",
+            "invalid_argument",
+            "target_not_found",
+            "undo_refused",
+            "already_reverted",
+            "missing_parent",
+        ):
+            self.assertNotIn(nonexistent, kinds)
+
+        flags = parse_rust_log_flags(RUST_LOG_CLI_ARGS_RS)
+        self.assertIs(flags["--stat"], False)
+        self.assertIs(flags["--shortlog"], False)
+        self.assertIs(flags["--ignore-all-space"], False)
+        self.assertIs(flags["--grep"], True)
+        self.assertIs(flags["--since"], True)
+        self.assertIs(flags["--find-renames"], True)
+        self.assertIs(flags["-M"], True)
+
+    def test_flags_invented_error_kind_in_prototype_js_and_allowlist(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            env_text = (PROTOTYPE_DIR / "cli-envelope.js").read_text(encoding="utf-8").replace(
+                "'invalid_usage',",
+                "'invalid_usage', 'invented_error_kind',",
+            )
+            (tmp_dir / "cli-envelope.js").write_text(env_text, encoding="utf-8")
+            (tmp_dir / "index.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
+            (tmp_dir / "HowItWorks.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
+            (tmp_dir / "bad_err.js").write_text(
+                "env.cliErrorEnvelope('undo', 'target_not_found', 'missing');\n"
+                "undoErr('already_reverted', 'reverted');\n",
+                encoding="utf-8",
+            )
+            report = audit_json_envelopes(tmp_dir)
+            self.assertFalse(report["passed"])
+            rules = {err.get("rule") for err in report["errors"]}
+            messages = [str(err.get("error", "")) for err in report["errors"]]
+            self.assertIn("non_canonical_error_kind", rules)
+            self.assertTrue(any("target_not_found" in m for m in messages), messages)
+            self.assertTrue(any("already_reverted" in m for m in messages), messages)
+            self.assertTrue(any("invented_error_kind" in m for m in messages), messages)
+
+    def test_flags_missing_ord_log_flag_in_schema(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            shutil.copy(PROTOTYPE_DIR / "cli-envelope.js", tmp_dir / "cli-envelope.js")
+            builders_text = (PROTOTYPE_DIR / "ord-cli-builders.js").read_text(encoding="utf-8").replace(
+                "'--stat': 'bool',",
+                "",
+            )
+            (tmp_dir / "ord-cli-builders.js").write_text(builders_text, encoding="utf-8")
+            (tmp_dir / "index.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
+            (tmp_dir / "HowItWorks.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
+            report = audit_json_envelopes(tmp_dir)
+            self.assertFalse(report["passed"])
+            messages = [str(err.get("error", "")) for err in report["errors"]]
+            self.assertTrue(any("LOG_FLAG_SCHEMA missing Rust ord log flag '--stat'" in m for m in messages), messages)
 
 
 if __name__ == "__main__":

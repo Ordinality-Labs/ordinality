@@ -402,7 +402,7 @@
         matchedAdapterLabel = isWorkingCopyContext ? getAdapterLabel('working-copy') || 'Working Copy' : 'Action Log';
         var undoArgOut =
           parsed.args.indexOf('--json') !== -1 && global.OrdCliEnvelope
-            ? global.OrdCliEnvelope.cliErrorEnvelope('undo', 'invalid_argument', undoParsed.error)
+            ? global.OrdCliEnvelope.cliErrorEnvelope('undo', 'invalid_usage', undoParsed.error)
             : undoParsed.error;
         rawResult = {
           output: undoArgOut, exitCode: 1, announcement: undoParsed.error,
@@ -421,20 +421,27 @@
       }
     } else if (parsed.verb === 'status' || parsed.verb === 'log' || parsed.verb === 'proof') {
       var routeLogToCli = false;
-      if (parsed.verb === 'log') {
-        var knownLogValueFlags = { '-n': true, '-r': true, '--revision': true };
-        var knownLogBoolFlags = { '--all': true, '--ops': true, '--json': true, '--no-graph': true };
-        for (var li = 0; li < parsed.args.length; li += 1) {
-          var logArg = parsed.args[li];
-          if (logArg === '--author' || logArg.indexOf('--author=') === 0) { routeLogToCli = true; break; }
-          if (logArg.charAt(0) !== '-' || knownLogBoolFlags[logArg] || logArg.indexOf('--revision=') === 0 || logArg.indexOf('-r=') === 0 || logArg.indexOf('-n=') === 0) continue;
-          if (knownLogValueFlags[logArg]) { li += 1; continue; }
+      if (parsed.verb === 'log' && global.OrdCliBuilders && typeof global.OrdCliBuilders.parseLogArgs === 'function') {
+        var logParsed = global.OrdCliBuilders.parseLogArgs(parsed.args);
+        if (!logParsed.ok) {
+          matchedAdapterName = 'cli-drawer';
+          matchedAdapterLabel = 'Action Log';
+          var logArgOut =
+            logParsed.json && global.OrdCliEnvelope
+              ? global.OrdCliEnvelope.cliErrorEnvelope('log', 'invalid_usage', logParsed.error, logParsed.hint || undefined)
+              : logParsed.error;
+          rawResult = {
+            output: logArgOut, exitCode: 1, announcement: logParsed.error,
+            isError: true, syncWorkingCopy: activeView === 'working-copy'
+          };
+        } else if (logParsed.author !== null || logParsed.json) {
           routeLogToCli = true;
-          break;
         }
       }
       var useWc = (isWorkingCopyContext && !routeLogToCli) || !cliAdapter || typeof cliAdapter.execute !== 'function';
-      if (useWc && wcAdapter && typeof wcAdapter.execute === 'function') {
+      if (rawResult) {
+        // Already resolved (e.g. invalid `ord log` flag)
+      } else if (useWc && wcAdapter && typeof wcAdapter.execute === 'function') {
         matchedAdapterName = 'working-copy';
         matchedAdapterLabel = wcAdapter.label || 'Working Copy';
         rawResult = wcAdapter.execute(parsed, { activeView: activeView, surface: surface });
@@ -614,13 +621,14 @@
     if (undoParsed && undoParsed.explicitTarget) {
       targetIdx = findRevisionIndexByUndoTarget(ws, undoParsed.targetToken);
       if (targetIdx === -1) {
-        return undoErr('target_not_found', 'error: no revision or action log operation matched undo target "' + undoParsed.targetToken + '".');
+        var notFoundKind = global.OrdCliBuilders && global.OrdCliBuilders.undoTargetNotFoundKind ? global.OrdCliBuilders.undoTargetNotFoundKind(undoMode) : 'unknown_operation';
+        return undoErr(notFoundKind, 'error: no revision or action log operation matched undo target "' + undoParsed.targetToken + '".');
       }
     }
     if (undoParsed && undoParsed.targetKind === 'run' && global.OrdCliBuilders) {
       var undoCheck = global.OrdCliBuilders.evaluateUndoRunInvocation(cleaned);
       if (!undoCheck.ok) {
-        return undoErr(undoCheck.code || 'undo_refused', 'REFUSED (exit 1): ' + undoCheck.code + ' — ' + undoCheck.message);
+        return undoErr(undoCheck.code || 'confirmation_required', 'REFUSED (exit 1): ' + undoCheck.code + ' — ' + undoCheck.message);
       }
       if (undoCheck.requiresConfirmation) {
         return { output: undoCheck.message, exitCode: 0, announcement: undoCheck.message, isError: false };
@@ -628,11 +636,11 @@
     }
     var targetRev = ws.revisions[targetIdx];
     if (!targetRev) return undoErr('nothing_to_undo', 'Cannot undo: no active revision selected.');
-    if (targetRev.reverted) return undoErr('already_reverted', 'Cannot undo ' + targetRev.id + ' (' + targetRev.label + '): revision is already reverted.');
+    if (targetRev.reverted) return undoErr('undo_revision_error', 'Cannot undo ' + targetRev.id + ' (' + targetRev.label + '): revision is already reverted.');
     var parentId = targetRev.parents && targetRev.parents.length > 0 ? targetRev.parents[0] : null;
     if (!parentId) return undoErr('nothing_to_undo', 'Cannot undo root revision ' + targetRev.id + ' (' + targetRev.label + '): no parent revision exists.');
     var parentIdx = ws.revisions.findIndex(function (r) { return r.id === parentId; });
-    if (parentIdx === -1) return undoErr('missing_parent', 'Cannot undo ' + targetRev.id + ': parent revision ' + parentId + ' not found.');
+    if (parentIdx === -1) return undoErr('undo_revision_error', 'Cannot undo ' + targetRev.id + ': parent revision ' + parentId + ' not found.');
     var parentRev = ws.revisions[parentIdx];
     var revFiles = Object.keys(targetRev.files || {});
     if (undoParsed && undoParsed.dryRun) {
