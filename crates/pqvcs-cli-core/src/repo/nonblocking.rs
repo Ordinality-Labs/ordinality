@@ -75,20 +75,48 @@ impl Repo {
         verified: Option<VerifiedRepoDiscovery>,
     ) -> Result<(Self, LockProbeStatus), CliError> {
         if let Some(verified) = verified {
-            let (workspace_kind, owner, config_file) = verified.into_parts();
             #[cfg(unix)]
-            let uid = owner.uid;
+            let uid = verified.owner().uid;
             #[cfg(unix)]
             let mut check_owner =
                 |path: &Path, metadata: &fs::Metadata| require_owner(path, metadata, uid);
             #[cfg(windows)]
-            let checker = owner.checker;
+            let checker = verified.owner().checker.clone();
             #[cfg(windows)]
             let mut check_owner =
                 |path: &Path, file: &std::fs::File| checker.check_handle(path, file);
             #[cfg(not(any(unix, windows)))]
             let mut check_owner = |_: &Path, _: &fs::Metadata| Ok(());
 
+            return Self::open_discovered_read_only_nonblocking_with_checker(
+                discovered,
+                Some(verified),
+                &mut check_owner,
+            );
+        }
+
+        #[cfg(unix)]
+        let uid = rustix::process::geteuid().as_raw();
+        #[cfg(unix)]
+        let mut check_owner =
+            |path: &Path, metadata: &fs::Metadata| require_owner(path, metadata, uid);
+        #[cfg(windows)]
+        let checker = WindowsOwnerChecker::current_process();
+        #[cfg(windows)]
+        let mut check_owner = |path: &Path, file: &std::fs::File| checker.check_handle(path, file);
+        #[cfg(not(any(unix, windows)))]
+        let mut check_owner = |_: &Path, _: &fs::Metadata| Ok(());
+
+        Self::open_discovered_read_only_nonblocking_with_checker(discovered, None, &mut check_owner)
+    }
+
+    pub(super) fn open_discovered_read_only_nonblocking_with_checker(
+        discovered: &DiscoveredRepo,
+        verified: Option<VerifiedRepoDiscovery>,
+        check_owner: &mut impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
+    ) -> Result<(Self, LockProbeStatus), CliError> {
+        if let Some(verified) = verified {
+            let (workspace_kind, _owner, config_file) = verified.into_parts();
             let config_path = discovered.repo_dir.join("config");
             let config_file = match config_file {
                 Some(file) => file,
@@ -98,7 +126,7 @@ impl Repo {
                         Err(e) if e.kind() == io::ErrorKind::NotFound => {
                             return match Self::try_open_at_root_read_only_nonblocking(
                                 &discovered.root,
-                                &mut check_owner,
+                                check_owner,
                             )? {
                                 Some(opened) => Ok(opened),
                                 None => Err(CliError::NoRepository),
@@ -106,20 +134,18 @@ impl Repo {
                         }
                         Err(e) => return Err(CliError::io(&config_path, e)),
                     };
-                    check_file_owner(&config_path, &file, &meta, &mut check_owner)?;
+                    check_file_owner(&config_path, &file, &meta, check_owner)?;
                     file
                 }
             };
+            check_oplog_owner(&discovered.repo_dir.join("oplog"), check_owner)?;
             let workspace_name = match workspace_kind {
-                DiscoveredWorkspaceKind::Primary => {
-                    check_oplog_owner(&discovered.repo_dir.join("oplog"), &mut check_owner)?;
-                    DEFAULT_WORKSPACE_NAME.to_owned()
-                }
+                DiscoveredWorkspaceKind::Primary => DEFAULT_WORKSPACE_NAME.to_owned(),
                 DiscoveredWorkspaceKind::Secondary { name } => name,
             };
             let config = read_config_from_file(&config_path, config_file)?;
             let lock_path = discovered.workspace_dir.join("lock");
-            let (lock, probe_status) = probe_lock_file_nonblocking(&lock_path, &mut check_owner)?;
+            let (lock, probe_status) = probe_lock_file_nonblocking(&lock_path, check_owner)?;
             let repo = Self {
                 root: discovered.root.clone(),
                 dir: discovered.repo_dir.clone(),
@@ -135,19 +161,7 @@ impl Repo {
             return Ok((repo, probe_status));
         }
 
-        #[cfg(unix)]
-        let uid = rustix::process::geteuid().as_raw();
-        #[cfg(unix)]
-        let mut check_owner =
-            |path: &Path, metadata: &fs::Metadata| require_owner(path, metadata, uid);
-        #[cfg(windows)]
-        let checker = WindowsOwnerChecker::current_process();
-        #[cfg(windows)]
-        let mut check_owner = |path: &Path, file: &std::fs::File| checker.check_handle(path, file);
-        #[cfg(not(any(unix, windows)))]
-        let mut check_owner = |_: &Path, _: &fs::Metadata| Ok(());
-
-        match Self::try_open_at_root_read_only_nonblocking(&discovered.root, &mut check_owner)? {
+        match Self::try_open_at_root_read_only_nonblocking(&discovered.root, check_owner)? {
             Some(opened) => Ok(opened),
             None => Err(CliError::NoRepository),
         }
