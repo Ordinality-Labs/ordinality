@@ -228,6 +228,13 @@
   color: var(--del-fg);
 }
 
+@media (max-width: 960px) {
+  .cli-drawer-head {
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+}
+
 @media (max-width: 640px) {
   .cli-drawer {
     height: auto;
@@ -244,6 +251,8 @@
     white-space: nowrap;
   }
 
+  .cli-drawer-head,
+  .cli-drawer-body,
   .cli-filter-bar,
   .cli-quick-chips,
   .cli-command-form {
