@@ -43,9 +43,18 @@
 
   function billingUnreachableMessage(action) {
     if (isLocalPreviewHost()) {
-      return `Unable to reach the billing service (${action}) from this local preview environment. Run pqvcs-billing-service locally or contact enterprise@ordinality.dev.`;
+      return `Unable to reach the Ordinality billing service (${action}) from this local preview environment. Run pqvcs-billing-service locally or contact enterprise@ordinality.dev.`;
     }
-    return `Unable to reach the billing service (${action}). Check your network connection and try again, or contact enterprise@ordinality.dev.`;
+    return `The Ordinality billing service is temporarily unavailable (${action}). Please try again later or contact enterprise@ordinality.dev.`;
+  }
+
+  function billingPreviewModeMessage(action) {
+    return `Online self-serve billing (${action}) is disabled during the early developer preview. Run pqvcs-appliance bootstrap --local-evaluation-pilot for local evaluation or contact enterprise@ordinality.dev.`;
+  }
+
+  function isBillingLive(root, apiBase) {
+    const mode = String(root?.dataset?.billingMode || '').trim().toLowerCase();
+    return mode === 'live' && Boolean(apiBase);
   }
 
   function consumeCheckoutParam() {
@@ -75,6 +84,7 @@
   if (byId('pricing-configurator')) {
     const root = byId('pricing-configurator');
     const apiBase = (root.dataset.billingApi || '').replace(/\/+$/, '');
+    const liveBilling = isBillingLive(root, apiBase);
     const seatsRange = byId('team-seats-range');
     const seatsInput = byId('team-seats');
     const reposInput = byId('team-repos');
@@ -121,6 +131,10 @@
 
     checkoutForm?.addEventListener('submit', async event => {
       event.preventDefault();
+      if (!liveBilling) {
+        checkoutStatus.textContent = billingPreviewModeMessage('checkout');
+        return;
+      }
       if (seatsInput && !String(seatsInput.value || '').trim()) {
         seatsInput.value = '10';
       }
@@ -186,6 +200,10 @@
 
     pilotForm?.addEventListener('submit', async event => {
       event.preventDefault();
+      if (!liveBilling) {
+        pilotStatus.textContent = billingPreviewModeMessage('pilot issuance');
+        return;
+      }
       const workEmail = String(byId('pilot-email')?.value || '').trim();
       const organization = String(byId('pilot-org')?.value || '').trim();
       const tenant = normalizeTenantHex(byId('pilot-tenant')?.value);
@@ -242,6 +260,7 @@
   if (byId('license-portal')) {
     const root = byId('license-portal');
     const apiBase = (root.dataset.billingApi || '').replace(/\/+$/, '');
+    const liveBilling = isBillingLive(root, apiBase);
     const authForm = byId('portal-auth-form');
     const authStatus = byId('portal-auth-status');
     const authSubmitBtn = byId('portal-auth-submit');
@@ -365,6 +384,10 @@
     }
 
     async function requestChallenge(email, tenant) {
+      if (!liveBilling) {
+        authStatus.textContent = billingPreviewModeMessage('portal authentication');
+        return;
+      }
       authStatus.textContent = 'Sending verification code...';
       try {
         const res = await fetch(`${apiBase}/v1/billing/portal/auth/challenge`, {
@@ -388,6 +411,10 @@
 
     authForm?.addEventListener('submit', async event => {
       event.preventDefault();
+      if (!liveBilling) {
+        authStatus.textContent = billingPreviewModeMessage('portal authentication');
+        return;
+      }
       const email = String(byId('portal-email')?.value || '').trim();
       const tenant = normalizeTenantHex(byId('portal-tenant')?.value);
       if (!email || !email.includes('@') || !tenant) {

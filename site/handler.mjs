@@ -26,7 +26,6 @@ export const SECURITY_HEADERS = Object.freeze({
   xContentTypeOptions: X_CONTENT_TYPE_OPTIONS,
   referrerPolicy: REFERRER_POLICY,
 });
-const BILLING_ORIGIN = 'https://billing.ordinality.dev';
 const WORKBENCH_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
 
 function isBillingPath(pathname) {
@@ -66,12 +65,15 @@ async function fetchStaticAsset(env, requestUrl, assetPath) {
   return assetRes.body;
 }
 
-export function createHandler(manifest, cspHashes = {}, assetRedirects = {}) {
+export function createHandler(manifest, cspHashes = {}, assetRedirects = {}, billingOrigin = '') {
   const routes = manifest ?? {};
   const fallbackCsp = buildDefaultCsp(cspHashes);
+  const normalizedBillingOrigin =
+    typeof billingOrigin === 'string' ? billingOrigin.trim().replace(/\/+$/, '') : '';
+  const billingConnectSrc = normalizedBillingOrigin ? `'self' ${normalizedBillingOrigin}` : "'self'";
   const billingCsp = buildDefaultCsp(
     cspHashes,
-    `'self' ${BILLING_ORIGIN}`,
+    billingConnectSrc,
     cspHashes.billingStyleHash || cspHashes.styleHash
   );
   const routeCsps = new Map(

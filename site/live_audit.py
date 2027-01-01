@@ -16,6 +16,8 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 LIVE_SITE_ORIGIN = "https://ordinality.dev"
+DEFAULT_BILLING_ORIGIN = "https://billing.ordinality.dev"
+BILLING_ROUTES: tuple[str, ...] = ("/pricing/", "/portal/")
 LIVE_HTML_ROUTES: tuple[str, ...] = (
     "/",
     "/how-it-works/",
@@ -56,6 +58,37 @@ class _AnchorHrefParser(HTMLParser):
         for key, value in attrs:
             if key.lower() == "href" and value:
                 self.hrefs.append(value.strip())
+
+
+class _BillingConfigParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.live_origins: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attr_map = {k.lower(): (v or "").strip() for k, v in attrs}
+        if "data-billing-mode" not in attr_map and "data-billing-api" not in attr_map:
+            return
+        mode = attr_map.get("data-billing-mode", "").lower()
+        api_origin = attr_map.get("data-billing-api", "").rstrip("/")
+        if mode == "live":
+            self.live_origins.append(api_origin or DEFAULT_BILLING_ORIGIN)
+        elif mode != "preview" and api_origin:
+            self.live_origins.append(api_origin)
+
+
+def extract_live_billing_origins(html: str) -> list[str]:
+    """Return unique billing API origins when live billing is enabled on a page."""
+    parser = _BillingConfigParser()
+    parser.feed(html)
+    parser.close()
+    seen: set[str] = set()
+    origins: list[str] = []
+    for origin in parser.live_origins:
+        if origin not in seen:
+            seen.add(origin)
+            origins.append(origin)
+    return origins
 
 
 def extract_external_links(html: str) -> list[str]:
@@ -274,7 +307,26 @@ def audit_live_site(
                 f"live {base}/security/: expected styled HTML 404 document, got plain-text body"
             )
 
-    # 6. Probe rendered external links on live HTML pages.
+    # 6. Probe billing /healthz whenever live checkout or portal billing is enabled.
+    billing_origin_routes: dict[str, list[str]] = {}
+    for route in BILLING_ROUTES:
+        code, _, body = fetched[route]
+        if code != 200:
+            continue
+        for billing_origin in extract_live_billing_origins(body):
+            billing_origin_routes.setdefault(billing_origin, []).append(route)
+    for billing_origin, source_routes in billing_origin_routes.items():
+        healthz_url = f"{billing_origin.rstrip('/')}/healthz"
+        status, _, detail_body = fetcher(healthz_url, "GET", timeout)
+        if status != 200:
+            detail = f" ({detail_body})" if status == 0 and detail_body else ""
+            route_list = ", ".join(source_routes)
+            findings.append(
+                f"live billing health check {healthz_url} (enabled on {route_list}): "
+                f"expected HTTP 200, got HTTP {status}{detail}"
+            )
+
+    # 7. Probe rendered external links on live HTML pages.
     if check_external_links:
         url_sources: dict[str, list[str]] = {}
         for route in LIVE_LINK_ROUTES:

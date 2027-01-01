@@ -685,11 +685,27 @@ def check_docs_editor_links_parity(docs_index_md: Path, docs_readme_md: Path) ->
     index_text, readme_text = docs_index_md.read_text(encoding="utf-8"), docs_readme_md.read_text(encoding="utf-8")
     errors: list[str] = []
     for rel in sorted(set(_EDITOR_README_PATH_RE.findall(index_text))):
-        expected_target = f"(../{rel})"
-        if expected_target not in readme_text:
-            errors.append(f"docs/README.md omits repo-relative editor link `{expected_target}` present in docs/index.md.")
+        if f"(../{rel})" not in readme_text:
+            errors.append(f"docs/README.md omits repo-relative editor link `(../{rel})` present in docs/index.md.")
         if f"github.com/Ordinality-Labs/ordinality/blob/main/{rel}" in readme_text:
             errors.append(f"docs/README.md must use repo-relative link `../{rel}` instead of an absolute GitHub URL.")
+    return errors
+
+
+def check_agent_promote_drift_merge_docs(m2_readme: Path, agent_workflows_md: Path) -> list[str]:
+    """Verify `ord agent promote` drift-merge, conflict, `--save` refusal, and `--force` docs."""
+    errors: list[str] = []
+    reqs = (("3-way drift merge", r"3-way[\s\S]*?merge"), ("conflict resolution (`ord resolve`)", r"conflict[\s\S]*?ord\s+resolve|ord\s+resolve[\s\S]*?conflict"), ("`--save` conflict refusal", r"--save[\s\S]*?refus|refus[\s\S]*?--save"), ("`--force` merge bypass", r"--force[\s\S]*?(?:bypass|overwrit|verbatim)|(?:bypass|overwrit|verbatim)[\s\S]*?--force"))
+    for label, path, pat, is_sec in (("docs/m2/README.md", m2_readme, r"^-\s+`ord\s+agent\s+promote\b[^\n]*(?:\n(?:  |\t)[^\n]*)*", False), ("docs/guides/agent-workflows.md", agent_workflows_md, r"^###\s+Comparing competing runs and promoting a winner\s*$", True)):
+        if not path.is_file():
+            errors.append(f"Expected file not found for agent promote parity check ({label}): {path.as_posix()}")
+            continue
+        text = path.read_text(encoding="utf-8")
+        blob = _extract_section(text, re.compile(pat, re.MULTILINE)) if is_sec else (m.group(0) if (m := re.search(pat, text, re.MULTILINE)) else None)
+        if blob is None:
+            errors.append(f"{label} is missing the `ord agent promote` documentation section.")
+        else:
+            errors.extend(f"{label} `ord agent promote` documentation omits {d}." for d, r in reqs if not re.search(r, blob, re.IGNORECASE))
     return errors
 
 

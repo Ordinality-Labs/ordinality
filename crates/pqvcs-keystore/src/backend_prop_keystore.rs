@@ -109,7 +109,8 @@ fn expected_confirmed_names(entry: &str) -> Vec<OsString> {
 const FALLBACK_PUBLISHES: bool = cfg!(any(
     target_os = "linux",
     target_os = "android",
-    target_vendor = "apple"
+    target_vendor = "apple",
+    windows
 ));
 
 /// A store at `dir`, acting as if the filesystem had no hard links when

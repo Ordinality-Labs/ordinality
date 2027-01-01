@@ -1,8 +1,11 @@
 <section class="wrap page-head">
-  <p class="eyebrow">Self-hosted licensing &middot; 100% offline appliances</p>
+  <p class="eyebrow">Early developer preview &middot; 100% offline appliances</p>
   <h1>Transparent licensing for offline appliances</h1>
-  <p class="lead">Community is free under Apache-2.0. Self-serve Pilot and Team licenses are issued as ML-DSA-87 signed <code>license.txt</code> artifacts by our isolated billing service&mdash;your production appliance never phones home.</p>
-  <p class="fine">Already a billing owner? <a href="/portal/">Open the License Portal</a> to manage renewals, expand seats, or download signed licenses.</p>
+  <p class="lead">Community is free under Apache-2.0. Self-hosted single-tenant appliance licenses are issued as ML-DSA-87 signed <code>license.txt</code> artifacts&mdash;your self-hosted appliance never phones home.</p>
+  <p class="fine">Already have a signed license or need offline install commands? <a href="/portal/">Open the License Portal</a> for offline installation steps and billing owner access once live self-serve billing is enabled.</p>
+  <aside class="preview-notice" role="note" aria-label="Early developer preview disclaimer">
+    <p><strong>Early developer preview:</strong> The self-hosted single-tenant appliance is an early developer preview, not a hosted multi-tenant SaaS or production-certified service. File formats are drafts and are not frozen. Do not rely on preview builds for production compliance&mdash;no CNSA 2.0 compliance is claimed, and no FIPS-validated build or cryptographic certification is offered.</p>
+  </aside>
   <div id="pricing-checkout-banner" class="checkout-banner" role="status" aria-live="polite" hidden></div>
 </section>
 
@@ -17,7 +20,7 @@
       <ul class="pricing-features">
         <li>Local <code>ord</code> CLI and Git colocation</li>
         <li>Offline <code>ord proof verify &lt;proof.ocp&gt; --trust-anchors &lt;dir&gt;</code> and <code>pqvcs-sign</code></li>
-        <li><code>ord-tui</code> terminal inspector &amp; VS Code extension</li>
+        <li><code>ord-tui</code> terminal inspector, <code>ord-mcp</code> stdio server, VS Code extension &amp; Neovim plugin (<code>editors/neovim</code> / <code>ordinality.nvim</code>)</li>
         <li>Unlimited local repositories and contributors</li>
       </ul>
       <div class="pricing-cta">
@@ -35,7 +38,7 @@
         <li>Automated 30-day ML-DSA-87 signed trial license</li>
         <li>Up to 25 seats and 25 repositories</li>
         <li>Full single-tenant appliance, OIDC/SAML &amp; SIEM export</li>
-        <li>Zero-downtime promotion to production Team or Enterprise</li>
+        <li>Zero-downtime promotion to <code>self-hosted-single-tenant</code> Team or Enterprise evaluation</li>
       </ul>
       <div class="pricing-cta">
         <a class="button outline" href="#pilot-trial">Request 30-day Pilot</a>
@@ -50,7 +53,7 @@
       </div>
       <ul class="pricing-features">
         <li>1 to 50 seats and up to 50 repositories</li>
-        <li>Production <code>self-hosted-single-tenant</code> mode</li>
+        <li><code>self-hosted-single-tenant</code> evaluation mode (early developer preview)</li>
         <li>Instant Stripe Checkout &amp; self-serve seat expansion</li>
         <li>Zero-downtime hot reload via <code>PUT /v1/admin/license</code></li>
       </ul>
@@ -68,7 +71,7 @@
       <ul class="pricing-features">
         <li>Custom seat and repository quotas above 50</li>
         <li>Air-gapped procurement and offline invoicing</li>
-        <li>Dedicated onboarding and support SLAs</li>
+        <li>Contractual onboarding and support SLA inquiries (upon commercial agreement)</li>
         <li>Multi-year license terms and custom legal review</li>
       </ul>
       <div class="pricing-cta">
@@ -78,14 +81,22 @@
   </div>
 </section>
 
-<section class="wrap band" id="pricing-configurator" data-billing-api="https://billing.ordinality.dev">
+<section class="wrap band" id="pricing-configurator" data-billing-mode="{{billing_mode}}" data-billing-api="{{billing_api}}">
   <div class="configurator-grid">
     <div class="card configurator-panel">
-      <p class="eyebrow">Self-serve Team checkout</p>
-      <h2>Configure seats and checkout</h2>
-      <p class="fine">Team licenses are billed annually at $49/seat/month ($588/seat/year) for up to 50 seats and 50 repositories. After payment, your signed <code>license.txt</code> is minted immediately and available in the <a href="/portal/">License Portal</a>.</p>
+      <p class="eyebrow">Team &amp; commercial licensing</p>
+      <h2>Configure seats and licensing</h2>
+      <p class="fine">Team licenses are listed at $49/seat/month billed annually ($588/seat/year) for up to 50 seats and 50 repositories. Signed ML-DSA-87 <code>license.txt</code> artifacts are verified offline by the appliance.</p>
 
-      <form id="team-checkout-form" class="billing-form" novalidate>
+      <div id="team-preview-gate" class="preview-gate" data-billing-preview{{preview_gate_hidden}}>
+        <p class="fine"><strong>Self-serve checkout is currently in preview contact mode.</strong> Online Stripe Checkout is disabled while the appliance is in early developer preview. Email <a href="mailto:enterprise@ordinality.dev?subject=Ordinality%20Team%20License">enterprise@ordinality.dev</a> with your organization, 32-char hex Tenant ID, and desired seat and repository counts to request a signed Team or Enterprise <code>license.txt</code>.</p>
+        <div class="form-actions">
+          <a class="button primary" href="mailto:enterprise@ordinality.dev?subject=Ordinality%20Team%20License">Email enterprise@ordinality.dev</a>
+          <a class="button outline" href="/portal/#offline-license-install">Offline installation guide</a>
+        </div>
+      </div>
+
+      <form id="team-checkout-form" class="billing-form" data-billing-live novalidate{{live_forms_hidden}}>
         <div class="form-row">
           <div class="form-field">
             <label for="team-seats">Seats (1&ndash;50)</label>
@@ -128,11 +139,24 @@
     </div>
 
     <div class="card configurator-panel" id="pilot-trial">
-      <p class="eyebrow">Automated 30-day evaluation</p>
-      <h2>Issue a 30-day Pilot license</h2>
-      <p class="fine">Enter your work email and appliance tenant ID to mint a signed 30-day Pilot license automatically. Consumer email domains are not eligible; requests are rate-limited per email and tenant.</p>
+      <p class="eyebrow">30-day evaluation</p>
+      <h2>Evaluate locally or request a Pilot license</h2>
+      <p class="fine">Start evaluating the self-hosted single-tenant appliance immediately in local evaluation mode, or request an ML-DSA-87 signed 30-day Pilot <code>license.txt</code>.</p>
 
-      <form id="pilot-trial-form" class="billing-form" novalidate>
+      <div id="pilot-preview-gate" class="preview-gate" data-billing-preview{{preview_gate_hidden}}>
+        <p class="fine"><strong>Automated online Pilot issuance is disabled during preview mode.</strong> Self-mint a local 30-day evaluation license immediately (non-production only):</p>
+        <div class="snippet">
+          <pre><code>pqvcs-appliance bootstrap --local-evaluation-pilot</code></pre>
+          <button class="copy" type="button" aria-label="Copy local evaluation pilot command" hidden>Copy</button>
+          <span class="sr-only" role="status" aria-live="polite"></span>
+        </div>
+        <p class="fine">Need a vendor-signed 30-day Pilot <code>license.txt</code> for <code>self-hosted-single-tenant</code> evaluation? Email <a href="mailto:enterprise@ordinality.dev?subject=Ordinality%2030-Day%20Pilot%20License">enterprise@ordinality.dev</a> with your work email, organization, and 32-char hex Tenant ID.</p>
+        <div class="form-actions">
+          <a class="button primary" href="mailto:enterprise@ordinality.dev?subject=Ordinality%2030-Day%20Pilot%20License">Request signed Pilot via email</a>
+        </div>
+      </div>
+
+      <form id="pilot-trial-form" class="billing-form" data-billing-live novalidate{{live_forms_hidden}}>
         <div class="form-row">
           <div class="form-field">
             <label for="pilot-email">Work email</label>
@@ -181,7 +205,7 @@
   <div class="grid three">
     <article class="card">
       <h3>Zero phone-home</h3>
-      <p>Production <code>self-hosted-single-tenant</code> appliances verify ML-DSA-87 license signatures locally against compiled-in vendor public keys. Appliances never connect to Stripe or Ordinality Labs.</p>
+      <p>Self-hosted <code>self-hosted-single-tenant</code> appliances verify ML-DSA-87 license signatures locally against compiled-in vendor public keys. Appliances never connect to Stripe or Ordinality Labs.</p>
     </article>
     <article class="card">
       <h3>Zero-downtime hot reload</h3>

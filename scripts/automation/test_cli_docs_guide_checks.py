@@ -438,166 +438,82 @@ class CliDocsGuideChecksTests(unittest.TestCase):
         self.assertFalse(scope.check_actions)
         self.assertFalse(scope.check_readme)
 
-    def test_reverse_primary_flag_parity_for_hosted_unenroll_and_logout(self) -> None:
-        self.assertIn("hosted unenroll", drift.REVERSE_FLAG_PARITY_COMMANDS)
-        self.assertIn("hosted logout", drift.REVERSE_FLAG_PARITY_COMMANDS)
-        unenroll_spec = parity.CommandFlagsSpec(
-            "unenroll",
+    def test_reverse_primary_flag_parity_for_agent_promote(self) -> None:
+        self.assertIn("agent promote", drift.REVERSE_FLAG_PARITY_COMMANDS)
+        promote_spec = parity.CommandFlagsSpec(
+            "promote",
             False,
-            {"--yes": False, "-y": False, "--confirm-digest": True, "--keep-credentials": False},
+            {
+                "--save": False,
+                "--message": True,
+                "--discard": True,
+                "--dry-run": False,
+                "--keep-workspaces": False,
+                "--force": False,
+            },
             {},
-            primary_longs=("--yes", "--confirm-digest", "--keep-credentials"),
-            primary_shorts=("-y",),
+            primary_longs=("--save", "--message", "--discard", "--dry-run", "--keep-workspaces", "--force"),
         )
-        logout_spec = parity.CommandFlagsSpec("logout", False, {}, {})
-        hosted_spec = parity.CommandFlagsSpec(
-            "hosted", True, {}, {"unenroll": unenroll_spec, "logout": logout_spec}
+        commands = {"agent": parity.CommandFlagsSpec("agent", False, {}, {"promote": promote_spec})}
+        good_line = (
+            "- `ord agent promote <Run_ID prefix> [--save] [-m | --message <text>] "
+            "[--discard <Run_ID prefix>...] [--keep-workspaces] [-n | --dry-run] [-f | --force]`: promotes a run."
         )
-        commands = {"hosted": hosted_spec}
-        sections = {
-            "hosted": [
-                "### `ord hosted <unenroll | logout>`",
-                "- `ord hosted unenroll (--yes | --confirm-digest <hex48>) [--keep-credentials] [--json]`: removes pin.",
-                "- `ord hosted logout [--json]`: removes local hosted credentials.",
-            ]
-        }
+        sections = {"agent": ["### `ord agent` subcommands", good_line]}
         self.assertEqual(
-            drift.check_reverse_primary_flags(
-                sections, commands, checked_commands=("hosted unenroll", "hosted logout")
-            ),
+            drift.check_reverse_primary_flags(sections, commands, checked_commands=("agent promote",)),
             [],
         )
-        mutated = {
-            "hosted": [line.replace("--keep-credentials", "") for line in sections["hosted"]]
-        }
-        errs = drift.check_reverse_primary_flags(
-            mutated, commands, checked_commands=("hosted unenroll",)
-        )
-        self.assertTrue(
-            any("Primary flag `--keep-credentials` for `ord hosted unenroll`" in e for e in errs),
-            errs,
-        )
+        for omitted in ("--save", "--message", "--discard", "--dry-run", "--keep-workspaces", "--force"):
+            mutated = {"agent": ["### `ord agent` subcommands", good_line.replace(omitted, "")]}
+            errs = drift.check_reverse_primary_flags(mutated, commands, checked_commands=("agent promote",))
+            self.assertTrue(
+                any(f"Primary flag `{omitted}` for `ord agent promote`" in e for e in errs),
+                f"expected missing `{omitted}` error, got: {errs}",
+            )
 
-    def test_hosted_guide_subcommands_and_lock_parity_catches_omissions(self) -> None:
-        hosted_spec = parity.CommandFlagsSpec(
-            "hosted",
-            True,
-            {},
-            {
-                "preview": _make_cmd_spec("preview"),
-                "enroll": _make_cmd_spec("enroll"),
-                "unenroll": _make_cmd_spec("unenroll"),
-                "logout": _make_cmd_spec("logout"),
-                "login": _make_cmd_spec("login"),
-            },
-        )
-        hosted_rs_body = (
-            "pub fn hosted(command: &HostedCommand, ctx: &RunContext) {\n"
-            "    let mode = match command {\n"
-            "        HostedCommand::Preview(_) => LockMode::Read,\n"
-            "        HostedCommand::Enroll(_)\n"
-            "        | HostedCommand::Unenroll(_)\n"
-            "        | HostedCommand::Logout(_) => LockMode::Write,\n"
-            '        #[cfg(feature = "hosted-client")]\n'
-            "        HostedCommand::Login(_) => LockMode::Write,\n"
-            "    };\n"
-            "}\n"
-        )
-        good_hosted_md = (
-            "### `ord hosted <preview | enroll | unenroll | logout | login>`\n\n"
-            "#### Lock modes\n\n"
-            "- Shared read lock: `preview`.\n"
-            "- Exclusive write lock (no working-copy snapshot): `enroll`, `unenroll`, `logout`, "
-            "and (with `--features hosted-client`) `login`.\n\n"
-            "- `ord hosted preview`: preview.\n"
-            "- `ord hosted enroll`: enroll.\n"
-            "- `ord hosted unenroll`: unenroll.\n"
-            "- `ord hosted logout [--json]`: logout.\n"
-            "- `ord hosted login`: login.\n"
-        )
+    def test_agent_promote_drift_merge_docs_catches_omissions(self) -> None:
         good_m2 = (
-            "Note that mutating `ord hosted` subcommands (`enroll`, `unenroll`, `logout`) "
-            "also take an exclusive write lock.\n"
+            "### `ord agent` subcommands\n\n"
+            "- `ord agent promote <Run_ID prefix> [--save] [-f | --force]`: runs a deterministic "
+            "3-way tree merge on drift, records `pqvcs/conflict/v1` conflict entries resolvable with "
+            "`ord resolve`, refuses `--save` when conflicts remain, and bypasses merge with `--force`.\n"
+        )
+        good_workflows = (
+            "### Comparing competing runs and promoting a winner\n\n"
+            "When drifted, `ord agent promote` runs a 3-way tree merge, records conflict entries "
+            "resolvable with `ord resolve`, refuses `--save` on unresolved conflicts, and overwrites "
+            "drifted edits only when `--force` is passed.\n"
         )
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            hosted_md = root / "proofs-and-hosted.md"
-            m2 = root / "m2.md"
-            hosted_rs = root / "hosted.rs"
-            hosted_md.write_text(good_hosted_md, encoding="utf-8")
+            m2 = root / "README.md"
+            wf = root / "agent-workflows.md"
             m2.write_text(good_m2, encoding="utf-8")
-            hosted_rs.write_text(hosted_rs_body, encoding="utf-8")
+            wf.write_text(good_workflows, encoding="utf-8")
+            self.assertEqual(drift.check_agent_promote_drift_merge_docs(m2, wf), [])
 
-            self.assertEqual(
-                drift.check_hosted_guide_subcommands_parity(
-                    hosted_md, m2, hosted_rs, {"hosted": hosted_spec}
-                ),
-                [],
-            )
-
-            hosted_md.write_text(
-                good_hosted_md.replace(" | logout", "")
-                .replace(", `logout`", "")
-                .replace("- `ord hosted logout [--json]`: logout.\n", ""),
-                encoding="utf-8",
-            )
-            m2.write_text(good_m2.replace(", `logout`", ""), encoding="utf-8")
-            errs = drift.check_hosted_guide_subcommands_parity(
-                hosted_md, m2, hosted_rs, {"hosted": hosted_spec}
-            )
-            self.assertTrue(any("heading omits subcommand `logout`" in e for e in errs), errs)
-            self.assertTrue(any("omits subcommand entry `ord hosted logout`" in e for e in errs), errs)
-            self.assertTrue(any("Exclusive write lock" in e and "`logout`" in e for e in errs), errs)
-            self.assertTrue(any("docs/m2/README.md" in e and "`logout`" in e for e in errs), errs)
-
-    def test_hosted_diagnostics_docs_parity_catches_omissions(self) -> None:
-        doctor_rs_body = (
-            'checks.push(DoctorCheck { name: "hosted_enrollment", status: CheckStatus::Ok, message: String::new() });\n'
-            'checks.push(DoctorCheck { name: "hosted_transport", status: CheckStatus::Ok, message: String::new() });\n'
-            'checks.push(DoctorCheck { name: "hosted_credentials", status: CheckStatus::Ok, message: String::new() });\n'
-        )
-        bugreport_rs_body = (
-            'obj.field_bool("pin_present", self.pin_present);\n'
-            'obj.field_bool("credentials_valid", self.credentials_valid);\n'
-            'obj.field_opt_str("identity", self.identity.as_deref());\n'
-            'let _ = writeln!(out, "## Hosted State (Redacted, Local-Only)");\n'
-        )
-        good_m2 = (
-            "### `ord doctor [--json]`\n\n"
-            "- Hosted state checks: `hosted_enrollment`, `hosted_transport`, and `hosted_credentials`.\n"
-        )
-        good_m3 = (
-            "### `ord bugreport [--output <PATH>] [--json]`\n\n"
-            "Emits `## Hosted State (Redacted, Local-Only)` and JSON fields "
-            "`pin_present`, `credentials_valid`, and `identity`.\n"
-        )
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            doctor_rs = root / "doctor_hosted.rs"
-            bugreport_rs = root / "bugreport_hosted.rs"
-            m2 = root / "m2.md"
-            m3 = root / "m3.md"
-            doctor_rs.write_text(doctor_rs_body, encoding="utf-8")
-            bugreport_rs.write_text(bugreport_rs_body, encoding="utf-8")
-            m2.write_text(good_m2, encoding="utf-8")
-            m3.write_text(good_m3, encoding="utf-8")
-
-            self.assertEqual(
-                drift.check_hosted_diagnostics_docs_parity(doctor_rs, bugreport_rs, m2, m3),
-                [],
-            )
-
-            m2.write_text(good_m2.replace("`hosted_credentials`", ""), encoding="utf-8")
-            m3.write_text(
-                good_m3.replace("## Hosted State (Redacted, Local-Only)", "").replace(
-                    "`credentials_valid`", ""
-                ),
-                encoding="utf-8",
-            )
-            errs = drift.check_hosted_diagnostics_docs_parity(doctor_rs, bugreport_rs, m2, m3)
-            self.assertTrue(any("`hosted_credentials`" in e for e in errs), errs)
-            self.assertTrue(any("## Hosted State (Redacted, Local-Only)" in e for e in errs), errs)
-            self.assertTrue(any("`credentials_valid`" in e for e in errs), errs)
+            for label, target, good_text in (
+                ("docs/m2/README.md", m2, good_m2),
+                ("docs/guides/agent-workflows.md", wf, good_workflows),
+            ):
+                for needle, expected in (
+                    ("3-way tree merge", "3-way drift merge"),
+                    ("`ord resolve`", "conflict resolution (`ord resolve`)"),
+                    ("refuses `--save`", "`--save` conflict refusal"),
+                    ("bypasses merge with `--force`", "`--force` merge bypass"),
+                    ("overwrites drifted edits only when `--force` is passed", "`--force` merge bypass"),
+                ):
+                    if needle not in good_text:
+                        continue
+                    m2.write_text(good_m2, encoding="utf-8")
+                    wf.write_text(good_workflows, encoding="utf-8")
+                    target.write_text(good_text.replace(needle, ""), encoding="utf-8")
+                    errs = drift.check_agent_promote_drift_merge_docs(m2, wf)
+                    self.assertTrue(
+                        any(label in e and expected in e for e in errs),
+                        f"expected {label} error mentioning {expected}, got: {errs}",
+                    )
 
     def test_m2_global_flags_and_op_subcommands_parity_catches_omissions(self) -> None:
         top_level_body = (

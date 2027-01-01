@@ -129,6 +129,34 @@ COMPANION_PROBE_FIXTURES: dict[str, dict[str, Any]] = {
         },
         "json_pill": "ok: true",
     },
+    "editors-neovim": {
+        "status": "Neovim 0.10+ · Lua plugin",
+        "diff": (
+            "ordinality.nvim 0.1.0 (editors/neovim)\n"
+            "  runtime    Neovim 0.10+ (vim.system + vim.json, zero daemon)\n"
+            "  backend    ord --json (ordinality.cli.v1)\n"
+            "  features   status/diff · revision pickers · inline blame · selective undo"
+        ),
+        "json": {
+            "schema": "ordinality.cli.v1",
+            "command": "editors-neovim",
+            "ok": True,
+            "data": {
+                "plugin": "ordinality.nvim",
+                "version": "0.1.0",
+                "source_dir": "editors/neovim",
+                "neovim_min": "0.10",
+                "backend": "ord --json",
+                "features": [
+                    "status-diff",
+                    "revision-pickers",
+                    "inline-blame",
+                    "selective-undo",
+                ],
+            },
+        },
+        "json_pill": "ok: true",
+    },
     "docs-prototypes": {
         "status": "offline · 12 workbench views",
         "diff": (
