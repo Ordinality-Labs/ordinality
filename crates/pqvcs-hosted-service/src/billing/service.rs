@@ -40,7 +40,11 @@ impl<S: StripeClient> BillingService<S> {
                 "license issuer key must be ML-DSA-87".to_owned(),
             ));
         }
-        let store = BillingStore::open(config.state_file.clone())?;
+        let store = BillingStore::open_with_compaction(
+            config.state_file.clone(),
+            config.journal_compact_entries,
+            config.journal_compact_bytes,
+        )?;
         Ok(Self {
             config,
             issuer_key,
