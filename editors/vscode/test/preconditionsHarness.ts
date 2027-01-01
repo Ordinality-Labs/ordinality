@@ -54,6 +54,20 @@ export function createPreconditionHarness({
   const infoQueue: Array<string | undefined> = [];
   const inputQueue: Array<string | undefined> = [];
   const quickPickQueue: Array<QuickPickSelector | undefined> = [];
+  const openDialogQueue: Array<string[] | undefined> = [];
+  const openDialogCalls: Array<Record<string, unknown>> = [];
+  const progressCalls: Array<{
+    title?: string;
+    cancellable?: boolean;
+    cancel: () => void;
+  }> = [];
+  const watchers: Array<{
+    pattern: unknown;
+    disposed: boolean;
+    emitCreate: (uri?: MockUri) => void;
+    emitDelete: (uri?: MockUri) => void;
+    emitChange: (uri?: MockUri) => void;
+  }> = [];
 
   let currentTrusted = isTrusted;
   let workspaceFolders = folders.map((f) => ({
@@ -123,12 +137,30 @@ export function createPreconditionHarness({
             : undefined,
       }),
       registerTextDocumentContentProvider: () => ({ dispose() {} }),
-      createFileSystemWatcher: () => ({
-        onDidChange: () => ({ dispose() {} }),
-        onDidCreate: () => ({ dispose() {} }),
-        onDidDelete: () => ({ dispose() {} }),
-        dispose() {},
-      }),
+      createFileSystemWatcher: (pattern: unknown) => {
+        const onChange = new MockEventEmitter<MockUri | undefined>();
+        const onCreate = new MockEventEmitter<MockUri | undefined>();
+        const onDelete = new MockEventEmitter<MockUri | undefined>();
+        const rec = {
+          pattern,
+          disposed: false,
+          emitCreate: (uri?: MockUri) => onCreate.fire(uri),
+          emitDelete: (uri?: MockUri) => onDelete.fire(uri),
+          emitChange: (uri?: MockUri) => onChange.fire(uri),
+        };
+        watchers.push(rec);
+        return {
+          onDidChange: onChange.event,
+          onDidCreate: onCreate.event,
+          onDidDelete: onDelete.event,
+          dispose() {
+            rec.disposed = true;
+            onChange.dispose();
+            onCreate.dispose();
+            onDelete.dispose();
+          },
+        };
+      },
     },
     window: {
       activeTextEditor: undefined as unknown,
@@ -174,13 +206,46 @@ export function createPreconditionHarness({
         }
         return Promise.resolve(undefined);
       },
+      showOpenDialog: (opts?: Record<string, unknown>) => {
+        openDialogCalls.push(opts ?? {});
+        const paths = openDialogQueue.shift();
+        if (!paths) {
+          return Promise.resolve(undefined);
+        }
+        return Promise.resolve(
+          paths.map((fsPath) => ({ scheme: "file", fsPath, path: fsPath, query: "" }))
+        );
+      },
       withProgress: async (
-        _opts: unknown,
+        opts: { title?: string; cancellable?: boolean } | undefined,
         task: (
           progress: unknown,
-          token: { onCancellationRequested: (cb: () => void) => { dispose: () => void } }
+          token: {
+            isCancellationRequested: boolean;
+            onCancellationRequested: (cb: () => void) => { dispose: () => void };
+          }
         ) => Promise<unknown>
-      ) => task({}, { onCancellationRequested: () => ({ dispose() {} }) }),
+      ) => {
+        const cancelEmitter = new MockEventEmitter<void>();
+        const token = {
+          isCancellationRequested: false,
+          onCancellationRequested: cancelEmitter.event,
+        };
+        const record = {
+          title: opts?.title,
+          cancellable: opts?.cancellable,
+          cancel: () => {
+            token.isCancellationRequested = true;
+            cancelEmitter.fire();
+          },
+        };
+        progressCalls.push(record);
+        try {
+          return await task({}, token);
+        } finally {
+          cancelEmitter.dispose();
+        }
+      },
       createTerminal: (options: Record<string, unknown>) => {
         const rec = { options, shown: false, sentTexts: [] as string[] };
         createdTerminals.push(rec);
@@ -216,6 +281,9 @@ export function createPreconditionHarness({
     errorMessages,
     inputBoxCalls,
     quickPickCalls,
+    openDialogCalls,
+    progressCalls,
+    watchers,
     createdTerminals,
     queueWarnings: (...vals: Array<string | undefined>) => {
       warningQueue.push(...vals);
@@ -228,6 +296,9 @@ export function createPreconditionHarness({
     },
     queueQuickPicks: (...vals: Array<QuickPickSelector | undefined>) => {
       quickPickQueue.push(...vals);
+    },
+    queueOpenDialogs: (...vals: Array<string[] | undefined>) => {
+      openDialogQueue.push(...vals);
     },
     setWorkspaceFolders: (newFolders: string[]) => {
       workspaceFolders = newFolders.map((f) => ({

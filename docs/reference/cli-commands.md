@@ -40,7 +40,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord branch` | Create, list, move, rename, track/untrack, or delete signed branches synced with colocated Git `refs/heads/*` (`list`, `create`, `set`, `rename`, `track`, `untrack`, `delete`); also aliased as `ord bookmark`. |
 | `ord switch` | Switch the working copy and local `.ord/head` to a branch (or `-` for the previous branch) or detached revision, syncing colocated Git `HEAD` (alias `checkout`). |
 | `ord stash` | Save, list, inspect, reapply, drop, or clear uncommitted working-copy changes as signed stashes (`push`, `list`, `show`, `apply`, `pop`, `drop`, `clear`; supports named stashes, `-p`/`--patch`, and pathspecs). |
-| `ord tag` | Create, list, inspect, verify, or delete lightweight, annotated, and signed tags synced with colocated Git `refs/tags/*` (`list`, `set`, `show`, `verify`, `delete`). |
+| `ord tag` | Create, list, describe, inspect, verify, or delete lightweight, annotated, and signed tags synced with colocated Git `refs/tags/*` (`list`, `describe`, `set`, `show`, `verify`, `delete`). |
 | `ord restore` | Take files back from another revision. |
 | `ord shelve` | Park and reapply uncommitted working-copy edits as named local shelves (`push`, `list`, `show`, `apply`, `pop`, `drop`). |
 | `ord apply` | Apply unified diff patches to the working copy. |
@@ -74,7 +74,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord duplicate` | Copy revisions with new Change IDs, optionally onto a new destination. |
 | `ord cherry-pick` | Replay revisions linearly onto the active branch or working copy (alias `pick`). |
 | `ord revert` | Create inverse commits that undo the changes of one or more revisions (alias `backout`). |
-| `ord resolve` | Inspect and resolve conflicts on `@` or any mutable revision (`-r <rev>`, interactively or non-interactively), and list or clear the local resolution cache (`--cache-list`, `--cache-clear`). |
+| `ord resolve` | Inspect and resolve conflicts on `@` or any mutable revision (`-r <rev>`, interactively or non-interactively), and list, clear, export, or import the local resolution cache (`--cache-list`, `--cache-clear`, `--cache-export`, `--cache-import`). |
 | `ord edit` | Position the working copy `@` directly on a mutable revision for in-place editing (auto-replays descendants on subsequent snapshots; supports `--carry`, `--discard`, `--dry-run`, `--force`, and `--json`). |
 | `ord next` | Step the working-copy parent forward to a child revision along a linear stack (supports `[OFFSET]`, `--conflict`, and `--edit`). |
 | `ord prev` | Step the working-copy parent backward to a parent revision along a linear stack (supports `[OFFSET]`, `--conflict`, and `--edit`). |

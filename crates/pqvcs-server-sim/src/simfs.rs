@@ -37,8 +37,8 @@ use pqvcs_server_proofs::floor_custody::FloorStorageFs;
 
 use crate::storage::{SimStorageCounts, SimStorageOperation};
 
+mod snapshot;
 mod types;
-
 pub use types::{CrashMode, CrashPlan, CrashPlanError, CrashPosition, CrashRun, SimFsFileState};
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -460,19 +460,10 @@ is_windows_host() {
     esac
 }
 
-classify_diff() {
-    diff_output="$1"
-    diff_base_sha="${2:-}"
-    diff_head_sha="${3:-}"
-    diff_mode="${4:-}"
-    if [ -z "$diff_output" ]; then
-        return 1
-    fi
-    if [ -n "$diff_base_sha" ] && [ -n "$diff_head_sha" ] && [ -n "$diff_mode" ]; then
-        scope_out="$(printf '%s\n' "$diff_output" | bash "$repo_root/scripts/ci-scope.sh" --classify-stdin --base-sha "$diff_base_sha" --head-sha "$diff_head_sha" --diff-mode "$diff_mode" 2>/dev/null | tr -d '\r')" || return 1
-    else
-        scope_out="$(printf '%s\n' "$diff_output" | bash "$repo_root/scripts/ci-scope.sh" --classify-stdin 2>/dev/null | tr -d '\r')" || return 1
-    fi
+hook_cr="$(printf '\r')"
+hook_tab="$(printf '\t')"
+
+reset_parsed_scope() {
     parsed_rust=""; parsed_linux_rust=""; parsed_windows_rust=""; parsed_rust_workspace=""
     parsed_local_rust=""; parsed_local_rust_workspace=""
     parsed_deps=""; parsed_action_pins=""; parsed_automation=""; parsed_m8_lab=""
@@ -480,31 +471,12 @@ classify_diff() {
     parsed_ord_tui=""; parsed_vscode_extension=""; parsed_pulumi=""; parsed_site=""
     parsed_affected_crates=""; parsed_check_workflow_scoped=""
     parsed_cargo_lock_internal_only=""; parsed_cargo_lock_crates=""
-    for line in $scope_out; do
-        case "$line" in
-            rust=true|rust=false) parsed_rust="${line#rust=}" ;;
-            linux_rust=true|linux_rust=false) parsed_linux_rust="${line#linux_rust=}" ;;
-            windows_rust=true|windows_rust=false) parsed_windows_rust="${line#windows_rust=}" ;;
-            rust_workspace=true|rust_workspace=false) parsed_rust_workspace="${line#rust_workspace=}" ;;
-            local_rust=true|local_rust=false) parsed_local_rust="${line#local_rust=}" ;;
-            local_rust_workspace=true|local_rust_workspace=false) parsed_local_rust_workspace="${line#local_rust_workspace=}" ;;
-            deps=true|deps=false) parsed_deps="${line#deps=}" ;;
-            action_pins=true|action_pins=false) parsed_action_pins="${line#action_pins=}" ;;
-            automation=true|automation=false) parsed_automation="${line#automation=}" ;;
-            m8_lab=true|m8_lab=false) parsed_m8_lab="${line#m8_lab=}" ;;
-            docs_static=true|docs_static=false) parsed_docs_static="${line#docs_static=}" ;;
-            binary_replay=true|binary_replay=false) parsed_binary_replay="${line#binary_replay=}" ;;
-            sentry_sidecar=true|sentry_sidecar=false) parsed_sentry_sidecar="${line#sentry_sidecar=}" ;;
-            ord_tui=true|ord_tui=false) parsed_ord_tui="${line#ord_tui=}" ;;
-            vscode_extension=true|vscode_extension=false) parsed_vscode_extension="${line#vscode_extension=}" ;;
-            pulumi=true|pulumi=false) parsed_pulumi="${line#pulumi=}" ;;
-            site=true|site=false) parsed_site="${line#site=}" ;;
-            affected_crates=*) parsed_affected_crates="${line#affected_crates=}" ;;
-            check_workflow_scoped=true|check_workflow_scoped=false) parsed_check_workflow_scoped="${line#check_workflow_scoped=}" ;;
-            cargo_lock_internal_only=true|cargo_lock_internal_only=false) parsed_cargo_lock_internal_only="${line#cargo_lock_internal_only=}" ;;
-            cargo_lock_crates=*) parsed_cargo_lock_crates="${line#cargo_lock_crates=}" ;;
-        esac
-    done
+    parsed_has_check_workflow=""; parsed_has_cargo_lock=""
+}
+
+apply_parsed_scope() {
+    _aps_has_wf="$1"
+    _aps_has_lock="$2"
     if [ -z "$parsed_rust" ] || [ -z "$parsed_deps" ] || [ -z "$parsed_action_pins" ] || [ -z "$parsed_automation" ] || [ -z "$parsed_m8_lab" ] || [ -z "$parsed_docs_static" ] || [ -z "$parsed_binary_replay" ]; then
         return 1
     fi
@@ -554,55 +526,187 @@ classify_diff() {
     if [ "${parsed_local_rust_workspace:-${parsed_rust_workspace:-true}}" = "true" ]; then
         rust_workspace=true
     fi
-    case "
-${diff_output}
-" in
-        *"
-.github/workflows/check.yml
-"*)
-            saw_check_workflow=true
-            if [ "$parsed_check_workflow_scoped" != "true" ] || [ "${parsed_local_rust_workspace:-${parsed_rust_workspace:-true}}" = "true" ]; then
-                all_check_workflows_scoped=false
-            fi
-            ;;
-    esac
-    case "
-${diff_output}
-" in
-        *"
-Cargo.lock
-"*)
-            saw_cargo_lock=true
-            if [ "$parsed_cargo_lock_internal_only" != "true" ] || [ -z "$parsed_cargo_lock_crates" ] || [ "${parsed_local_rust_workspace:-${parsed_rust_workspace:-true}}" = "true" ]; then
-                all_cargo_locks_internal_only=false
-            else
-                cargo_lock_crates="${cargo_lock_crates:+${cargo_lock_crates},}${parsed_cargo_lock_crates}"
-            fi
-            ;;
-    esac
+    if [ "$_aps_has_wf" = "true" ]; then
+        saw_check_workflow=true
+        if [ "$parsed_check_workflow_scoped" != "true" ] || [ "${parsed_local_rust_workspace:-${parsed_rust_workspace:-true}}" = "true" ]; then
+            all_check_workflows_scoped=false
+        fi
+    fi
+    if [ "$_aps_has_lock" = "true" ]; then
+        saw_cargo_lock=true
+        if [ "$parsed_cargo_lock_internal_only" != "true" ] || [ -z "$parsed_cargo_lock_crates" ] || [ "${parsed_local_rust_workspace:-${parsed_rust_workspace:-true}}" = "true" ]; then
+            all_cargo_locks_internal_only=false
+        else
+            cargo_lock_crates="${cargo_lock_crates:+${cargo_lock_crates},}${parsed_cargo_lock_crates}"
+        fi
+    fi
     if [ -n "$parsed_affected_crates" ]; then
         affected_crates="${affected_crates:+${affected_crates},}${parsed_affected_crates}"
     fi
     return 0
 }
 
+parse_scope_line() {
+    case "$1" in
+        rust=true|rust=false) parsed_rust="${1#rust=}" ;;
+        linux_rust=true|linux_rust=false) parsed_linux_rust="${1#linux_rust=}" ;;
+        windows_rust=true|windows_rust=false) parsed_windows_rust="${1#windows_rust=}" ;;
+        rust_workspace=true|rust_workspace=false) parsed_rust_workspace="${1#rust_workspace=}" ;;
+        local_rust=true|local_rust=false) parsed_local_rust="${1#local_rust=}" ;;
+        local_rust_workspace=true|local_rust_workspace=false) parsed_local_rust_workspace="${1#local_rust_workspace=}" ;;
+        deps=true|deps=false) parsed_deps="${1#deps=}" ;;
+        action_pins=true|action_pins=false) parsed_action_pins="${1#action_pins=}" ;;
+        automation=true|automation=false) parsed_automation="${1#automation=}" ;;
+        m8_lab=true|m8_lab=false) parsed_m8_lab="${1#m8_lab=}" ;;
+        docs_static=true|docs_static=false) parsed_docs_static="${1#docs_static=}" ;;
+        binary_replay=true|binary_replay=false) parsed_binary_replay="${1#binary_replay=}" ;;
+        sentry_sidecar=true|sentry_sidecar=false) parsed_sentry_sidecar="${1#sentry_sidecar=}" ;;
+        ord_tui=true|ord_tui=false) parsed_ord_tui="${1#ord_tui=}" ;;
+        vscode_extension=true|vscode_extension=false) parsed_vscode_extension="${1#vscode_extension=}" ;;
+        pulumi=true|pulumi=false) parsed_pulumi="${1#pulumi=}" ;;
+        site=true|site=false) parsed_site="${1#site=}" ;;
+        affected_crates=*) parsed_affected_crates="${1#affected_crates=}" ;;
+        check_workflow_scoped=true|check_workflow_scoped=false) parsed_check_workflow_scoped="${1#check_workflow_scoped=}" ;;
+        cargo_lock_internal_only=true|cargo_lock_internal_only=false) parsed_cargo_lock_internal_only="${1#cargo_lock_internal_only=}" ;;
+        cargo_lock_crates=*) parsed_cargo_lock_crates="${1#cargo_lock_crates=}" ;;
+        has_check_workflow=true|has_check_workflow=false) parsed_has_check_workflow="${1#has_check_workflow=}" ;;
+        has_cargo_lock=true|has_cargo_lock=false) parsed_has_cargo_lock="${1#has_cargo_lock=}" ;;
+    esac
+}
+
+classify_diff() {
+    diff_output="$1"
+    diff_base_sha="${2:-}"
+    diff_head_sha="${3:-}"
+    diff_mode="${4:-}"
+    if [ -z "$diff_output" ]; then
+        return 1
+    fi
+    if [ -n "$diff_base_sha" ] && [ -n "$diff_head_sha" ] && [ -n "$diff_mode" ]; then
+        scope_out="$(printf '%s\n' "$diff_output" | bash "$repo_root/scripts/ci-scope.sh" --classify-stdin --base-sha "$diff_base_sha" --head-sha "$diff_head_sha" --diff-mode "$diff_mode" 2>/dev/null)" || return 1
+    else
+        scope_out="$(printf '%s\n' "$diff_output" | bash "$repo_root/scripts/ci-scope.sh" --classify-stdin 2>/dev/null)" || return 1
+    fi
+    reset_parsed_scope
+    for line in $scope_out; do
+        line="${line%"$hook_cr"}"
+        parse_scope_line "$line"
+    done
+    _cd_has_wf=false
+    case "
+${diff_output}
+" in
+        *"
+.github/workflows/check.yml
+"*) _cd_has_wf=true ;;
+    esac
+    _cd_has_lock=false
+    case "
+${diff_output}
+" in
+        *"
+Cargo.lock
+"*) _cd_has_lock=true ;;
+    esac
+    apply_parsed_scope "$_cd_has_wf" "$_cd_has_lock"
+}
+
+classify_diff_batch() {
+    _cdb_payload="$1"
+    _cdb_expected="$2"
+    scope_out="$(printf '%s' "$_cdb_payload" | bash "$repo_root/scripts/ci-scope.sh" --classify-stdin-batch 2>/dev/null)" || return 1
+    reset_parsed_scope
+    _cdb_blocks=0
+    for line in $scope_out; do
+        line="${line%"$hook_cr"}"
+        if [ "$line" = ":::ORD_REF_END:::" ]; then
+            apply_parsed_scope "${parsed_has_check_workflow:-false}" "${parsed_has_cargo_lock:-false}" || return 1
+            _cdb_blocks=$(( _cdb_blocks + 1 ))
+            reset_parsed_scope
+        else
+            parse_scope_line "$line"
+        fi
+    done
+    [ "$_cdb_blocks" -eq "$_cdb_expected" ]
+}
+
+remote_refs_loaded=false
+remote_has_head=false
+remote_has_main=false
+remote_has_master=false
+remote_default_branch=""
+
+load_remote_ref_cache() {
+    if [ "$remote_refs_loaded" = "true" ]; then
+        return 0
+    fi
+    remote_refs_loaded=true
+    if [ -z "$remote_name" ]; then
+        return 0
+    fi
+    _rref_prefix="refs/remotes/${remote_name}/"
+    _rref_out="$(git for-each-ref --format='%(refname) %(objectname) %(symref)' \
+        "refs/remotes/${remote_name}/HEAD" \
+        "refs/remotes/${remote_name}/main" \
+        "refs/remotes/${remote_name}/master" 2>/dev/null || true)"
+    if [ -n "$_rref_out" ]; then
+        _rref_old_ifs="$IFS"
+        IFS='
+'
+        for _rref_line in $_rref_out; do
+            IFS="$_rref_old_ifs"
+            _rref_line="${_rref_line%"$hook_cr"}"
+            _rref_name="${_rref_line%% *}"
+            _rref_rest="${_rref_line#*" "}"
+            _rref_oid="${_rref_rest%% *}"
+            _rref_sym=""
+            case "$_rref_rest" in
+                *" "*) _rref_sym="${_rref_rest#*" "}" ;;
+            esac
+            if [ -n "$_rref_oid" ]; then
+                case "$_rref_name" in
+                    "refs/remotes/${remote_name}/HEAD") remote_has_head=true ;;
+                    "refs/remotes/${remote_name}/main") remote_has_main=true ;;
+                    "refs/remotes/${remote_name}/master") remote_has_master=true ;;
+                esac
+            fi
+            if [ "$_rref_name" = "refs/remotes/${remote_name}/HEAD" ] && [ -n "$_rref_sym" ]; then
+                case "$_rref_sym" in
+                    "${_rref_prefix}"*)
+                        remote_default_branch="${_rref_sym#"$_rref_prefix"}"
+                        ;;
+                esac
+            fi
+        done
+        IFS="$_rref_old_ifs"
+    fi
+}
+
 resolve_upstream_base() {
     target_sha="$1"
+    resolved_upstream_base=""
     if [ -z "$remote_name" ]; then
         return 1
     fi
-    for candidate in \
-        "refs/remotes/${remote_name}/HEAD" \
-        "refs/remotes/${remote_name}/main" \
-        "refs/remotes/${remote_name}/master"; do
-        if git rev-parse --verify -q "$candidate" >/dev/null 2>&1; then
-            base_sha="$(git merge-base "$candidate" "$target_sha" 2>/dev/null || true)"
-            if [ -n "$base_sha" ]; then
-                printf '%s\n' "$base_sha"
-                return 0
-            fi
+    load_remote_ref_cache
+    if [ "$remote_has_head" = "true" ]; then
+        resolved_upstream_base="$(git merge-base "refs/remotes/${remote_name}/HEAD" "$target_sha" 2>/dev/null || true)"
+        if [ -n "$resolved_upstream_base" ]; then
+            return 0
         fi
-    done
+    fi
+    if [ "$remote_has_main" = "true" ]; then
+        resolved_upstream_base="$(git merge-base "refs/remotes/${remote_name}/main" "$target_sha" 2>/dev/null || true)"
+        if [ -n "$resolved_upstream_base" ]; then
+            return 0
+        fi
+    fi
+    if [ "$remote_has_master" = "true" ]; then
+        resolved_upstream_base="$(git merge-base "refs/remotes/${remote_name}/master" "$target_sha" 2>/dev/null || true)"
+        if [ -n "$resolved_upstream_base" ]; then
+            return 0
+        fi
+    fi
     return 1
 }
 
@@ -614,16 +718,10 @@ is_default_branch_ref() {
             ;;
     esac
     if [ -n "$remote_name" ]; then
-        head_target="$(git symbolic-ref -q "refs/remotes/${remote_name}/HEAD" 2>/dev/null || true)"
-        remote_prefix="refs/remotes/${remote_name}/"
-        case "$head_target" in
-            "${remote_prefix}"*)
-                default_branch="${head_target#"$remote_prefix"}"
-                if [ -n "$default_branch" ] && [ "$ref_name" = "refs/heads/${default_branch}" ]; then
-                    return 0
-                fi
-                ;;
-        esac
+        load_remote_ref_cache
+        if [ -n "$remote_default_branch" ] && [ "$ref_name" = "refs/heads/${remote_default_branch}" ]; then
+            return 0
+        fi
     fi
     return 1
 }
@@ -659,18 +757,22 @@ needs_site=false
 cargo_env_sourced=false
 ord_cli_built=false
 
+push_records=""
+verify_shas=""
+early_fail_open=false
 while read -r local_ref local_sha remote_ref remote_sha || [ -n "${local_ref:-}" ]; do
     if [ -z "${local_ref:-}" ] && [ -z "${local_sha:-}" ]; then
         continue
     fi
     saw_line=true
 
-    remote_sha="$(printf '%s' "${remote_sha:-}" | tr -d '\r')"
+    remote_sha="${remote_sha%"$hook_cr"}"
     if [ -z "${local_sha:-}" ] || [ -z "${remote_ref:-}" ] || [ -z "$remote_sha" ]; then
         fail_open_all
         has_non_delete_push=true
         has_new_commits=true
         privacy_fail_open=true
+        early_fail_open=true
         break
     fi
 
@@ -680,87 +782,148 @@ while read -r local_ref local_sha remote_ref remote_sha || [ -n "${local_ref:-}"
     fi
 
     has_non_delete_push=true
+    case " $verify_shas " in
+        *" $local_sha "*) ;;
+        *) verify_shas="${verify_shas:+${verify_shas} }${local_sha}" ;;
+    esac
+    if ! is_zero_oid "$remote_sha"; then
+        case " $verify_shas " in
+            *" $remote_sha "*) ;;
+            *) verify_shas="${verify_shas:+${verify_shas} }${remote_sha}" ;;
+        esac
+    fi
+    push_records="${push_records:+${push_records}
+}${local_sha} ${remote_ref} ${remote_sha}"
+done
 
-    if ! git cat-file -e "${local_sha}^{commit}" 2>/dev/null; then
+if [ "$early_fail_open" = "false" ] && [ -n "$verify_shas" ]; then
+    _cf_in=""
+    _cf_expected=0
+    for _sha in $verify_shas; do
+        _cf_in="${_cf_in}${_sha}^{commit}
+"
+        _cf_expected=$(( _cf_expected + 1 ))
+    done
+    _cf_rc=0
+    _cf_out="$(printf '%s' "$_cf_in" | git cat-file --batch-check='%(objecttype)' 2>/dev/null)" || _cf_rc=$?
+    _cf_ok=true
+    _cf_count=0
+    if [ "$_cf_rc" -ne 0 ]; then
+        _cf_ok=false
+    else
+        for _cf_type in $_cf_out; do
+            _cf_type="${_cf_type%"$hook_cr"}"
+            if [ "$_cf_type" != "commit" ]; then
+                _cf_ok=false
+                break
+            fi
+            _cf_count=$(( _cf_count + 1 ))
+        done
+        if [ "$_cf_count" -ne "$_cf_expected" ]; then
+            _cf_ok=false
+        fi
+    fi
+    if [ "$_cf_ok" != "true" ]; then
         fail_open_all
         has_new_commits=true
         privacy_fail_open=true
-        break
+        early_fail_open=true
     fi
+fi
 
-    if is_zero_oid "$remote_sha"; then
-        base_sha="$(resolve_upstream_base "$local_sha" || true)"
-        if [ -z "$base_sha" ]; then
-            fail_open_all
-            has_new_commits=true
-            privacy_fail_open=true
-            break
-        fi
-        compare_base="$base_sha"
-        rev_range="${base_sha}..${local_sha}"
-        diff_spec="${base_sha}..${local_sha}"
-        diff_mode="two-dot"
-    else
-        if ! git cat-file -e "${remote_sha}^{commit}" 2>/dev/null; then
-            fail_open_all
-            has_new_commits=true
-            privacy_fail_open=true
-            break
-        fi
-        effective_base=""
-        if ! is_default_branch_ref "$remote_ref"; then
-            old_upstream_base="$(resolve_upstream_base "$remote_sha" || true)"
-            upstream_base="$(resolve_upstream_base "$local_sha" || true)"
-            if [ -n "$old_upstream_base" ] \
-                && [ -n "$upstream_base" ] \
-                && [ "$upstream_base" != "$old_upstream_base" ] \
-                && git merge-base --is-ancestor "$old_upstream_base" "$upstream_base" 2>/dev/null; then
-                effective_base="$upstream_base"
+batch_ref_count=0
+batch_payload=""
+pending_pushed_changed_files=""
+single_diff=""
+single_base=""
+single_head=""
+single_mode=""
+
+if [ "$early_fail_open" = "false" ] && [ -n "$push_records" ]; then
+    _pr_old_ifs="$IFS"
+    IFS='
+'
+    for _pr_line in $push_records; do
+        IFS="$_pr_old_ifs"
+        local_sha="${_pr_line%% *}"
+        _pr_rest="${_pr_line#*" "}"
+        remote_ref="${_pr_rest%% *}"
+        remote_sha="${_pr_rest#*" "}"
+
+        if is_zero_oid "$remote_sha"; then
+            if ! resolve_upstream_base "$local_sha"; then
+                fail_open_all
+                has_new_commits=true
+                privacy_fail_open=true
+                early_fail_open=true
+                break
             fi
-        fi
-        if [ -n "$effective_base" ]; then
-            compare_base="$effective_base"
-            rev_range="${effective_base}..${local_sha}"
-            diff_spec="${effective_base}..${local_sha}"
+            compare_base="$resolved_upstream_base"
+            rev_range="${resolved_upstream_base}..${local_sha}"
+            diff_spec="${resolved_upstream_base}..${local_sha}"
             diff_mode="two-dot"
         else
-            compare_base="$remote_sha"
-            rev_range="${remote_sha}..${local_sha}"
-            diff_spec="${remote_sha}...${local_sha}"
-            diff_mode="three-dot"
+            effective_base=""
+            if ! is_default_branch_ref "$remote_ref"; then
+                old_upstream_base=""
+                if resolve_upstream_base "$remote_sha"; then
+                    old_upstream_base="$resolved_upstream_base"
+                fi
+                upstream_base=""
+                if [ -n "$old_upstream_base" ] && resolve_upstream_base "$local_sha"; then
+                    upstream_base="$resolved_upstream_base"
+                fi
+                if [ -n "$old_upstream_base" ] \
+                    && [ -n "$upstream_base" ] \
+                    && [ "$upstream_base" != "$old_upstream_base" ] \
+                    && git merge-base --is-ancestor "$old_upstream_base" "$upstream_base" 2>/dev/null; then
+                    effective_base="$upstream_base"
+                fi
+            fi
+            if [ -n "$effective_base" ]; then
+                compare_base="$effective_base"
+                rev_range="${effective_base}..${local_sha}"
+                diff_spec="${effective_base}..${local_sha}"
+                diff_mode="two-dot"
+            else
+                compare_base="$remote_sha"
+                rev_range="${remote_sha}..${local_sha}"
+                diff_spec="${remote_sha}...${local_sha}"
+                diff_mode="three-dot"
+            fi
         fi
-    fi
 
-    diff_rc=0
-    changed="$(git diff --name-only --no-renames "$diff_spec" 2>/dev/null)" || diff_rc=$?
-    if [ "$diff_rc" -ne 0 ]; then
-        fail_open_all
-        has_new_commits=true
-        privacy_fail_open=true
-        break
-    fi
+        diff_rc=0
+        changed="$(git diff --name-only --no-renames "$diff_spec" 2>/dev/null)" || diff_rc=$?
+        if [ "$diff_rc" -ne 0 ]; then
+            fail_open_all
+            has_new_commits=true
+            privacy_fail_open=true
+            early_fail_open=true
+            break
+        fi
 
-    if [ -z "$changed" ]; then
-        # Verified zero-commit/zero-diff push: local commit is already
-        # reachable from the upstream or remote base.
-        if git merge-base --is-ancestor "${local_sha}^{commit}" "${compare_base}^{commit}" 2>/dev/null; then
+        if [ -z "$changed" ]; then
+            # Verified zero-commit/zero-diff push: local commit is already
+            # reachable from the upstream or remote base.
+            if git merge-base --is-ancestor "${local_sha}^{commit}" "${compare_base}^{commit}" 2>/dev/null; then
+                continue
+            fi
+            # New commit(s) with an empty tree diff (e.g. --allow-empty): still
+            # scan commit metadata with privacy/naming guards without failing
+            # open to Cargo or automation checks.
+            has_new_commits=true
+            privacy_ranges="${privacy_ranges:+${privacy_ranges} }${rev_range}"
             continue
         fi
-        # New commit(s) with an empty tree diff (e.g. --allow-empty): still
-        # scan commit metadata with privacy/naming guards without failing
-        # open to Cargo or automation checks.
+
         has_new_commits=true
         privacy_ranges="${privacy_ranges:+${privacy_ranges} }${rev_range}"
-        continue
-    fi
 
-    has_new_commits=true
-    privacy_ranges="${privacy_ranges:+${privacy_ranges} }${rev_range}"
-
-    case "
+        case "
 ${changed}
 " in
-        *"
+            *"
 scripts/naming-guard.py
 "*|*"
 scripts/naming_guard.py
@@ -769,17 +932,43 @@ scripts/guard_git.py
 "*|*"
 scripts/naming-guard-baseline.json
 "*)
-            naming_full=true
-            ;;
-    esac
-    if ! classify_diff "$changed" "$compare_base" "$local_sha" "$diff_mode"; then
-        fail_open_all
-        rust_fail_open=true
-    else
-        pushed_changed_files="${pushed_changed_files}
+                naming_full=true
+                ;;
+        esac
+
+        batch_ref_count=$(( batch_ref_count + 1 ))
+        if [ "$batch_ref_count" -eq 1 ]; then
+            single_diff="$changed"
+            single_base="$compare_base"
+            single_head="$local_sha"
+            single_mode="$diff_mode"
+        fi
+        batch_payload="${batch_payload}:::ORD_REF:::${hook_tab}${compare_base}${hook_tab}${local_sha}${hook_tab}${diff_mode}
+${changed}
+"
+        pending_pushed_changed_files="${pending_pushed_changed_files}
 ${changed}"
+    done
+    IFS="$_pr_old_ifs"
+fi
+
+if [ "$early_fail_open" = "false" ] && [ "$batch_ref_count" -gt 0 ]; then
+    if [ "$batch_ref_count" -eq 1 ]; then
+        if ! classify_diff "$single_diff" "$single_base" "$single_head" "$single_mode"; then
+            fail_open_all
+            rust_fail_open=true
+        else
+            pushed_changed_files="$pending_pushed_changed_files"
+        fi
+    else
+        if ! classify_diff_batch "$batch_payload" "$batch_ref_count"; then
+            fail_open_all
+            rust_fail_open=true
+        else
+            pushed_changed_files="$pending_pushed_changed_files"
+        fi
     fi
-done
+fi
 
 if [ "$saw_line" = "false" ]; then
     fail_open_all

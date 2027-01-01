@@ -323,22 +323,17 @@ test("scoped refresh routing registers one watcher per managed repo and scopes f
       };
       ext.activate(context as unknown as vscode.ExtensionContext);
 
-      // Exactly one FileSystemWatcher per managed .ord repo, zero global "**/*" watchers
-      assert.equal(harness.watchers.length, 2);
+      // One **/* FileSystemWatcher per managed .ord repo, plus targeted .ord discovery watcher for plainDir
+      const scmWatchers = harness.watchers.filter((w) => (w.pattern as { pattern?: string })?.pattern === "**/*");
+      const discoveryWatchers = harness.watchers.filter((w) => (w.pattern as { pattern?: string })?.pattern === ".ord");
+      assert.equal(scmWatchers.length, 2);
+      assert.equal(discoveryWatchers.length, 1);
       assert.equal(harness.sourceControls.length, 2);
       for (const w of harness.watchers) {
-        assert.notEqual(
-          typeof w.pattern,
-          "string",
-          "must not register a global string '**/*' watcher"
-        );
-        const relPattern = w.pattern as { base: string; pattern: string };
-        assert.equal(relPattern.pattern, "**/*");
+        assert.notEqual(typeof w.pattern, "string", "must not register a global string '**/*' watcher");
       }
-      assert.deepEqual(
-        harness.watchers.map((w) => (w.pattern as { base: string }).base),
-        [repoA, repoB]
-      );
+      assert.deepEqual(scmWatchers.map((w) => (w.pattern as { base: string }).base), [repoA, repoB]);
+      assert.deepEqual(discoveryWatchers.map((w) => (w.pattern as { base: string }).base), [plainDir]);
 
       // Let initial SCM refresh settle and clear logged invocations
       await waitFor(

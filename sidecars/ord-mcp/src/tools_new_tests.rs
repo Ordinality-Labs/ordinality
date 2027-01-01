@@ -435,3 +435,247 @@ fn context_builds_expected_cli_args() {
         );
     }
 }
+
+#[test]
+fn agent_promote_tool_documents_drift_merge_and_forwards_force() {
+    assert_eq!(
+        invocation_args(
+            "ord_agent_promote",
+            Some(&json!({ "run": "aa11", "force": true }))
+        )
+        .unwrap(),
+        vec!["agent", "promote", "--force", "--", "aa11"]
+    );
+    let promote_tool =
+        crate::tools::find_tool("ord_agent_promote").expect("ord_agent_promote tool definition");
+    assert!(promote_tool.description.contains("3-way merging"));
+    assert!(
+        promote_tool.input_schema["properties"]["force"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("3-way drift merge")
+    );
+}
+
+#[test]
+fn undo_builds_path_filters_parent_stat_and_patch_and_validates_constraints() {
+    let run_filtered = invocation_args(
+        "ord_undo",
+        Some(&json!({
+            "run": "abc123",
+            "dry_run": true,
+            "stat": true,
+            "patch": true,
+            "exclude": ["target", "docs/tmp.md"],
+            "paths": ["src/lib.rs", "src/main.rs"]
+        })),
+    )
+    .unwrap();
+    assert_eq!(
+        run_filtered,
+        vec![
+            "undo",
+            "--run",
+            "abc123",
+            "--dry-run",
+            "--stat",
+            "--patch",
+            "--exclude",
+            "target",
+            "--exclude",
+            "docs/tmp.md",
+            "--",
+            "src/lib.rs",
+            "src/main.rs",
+        ]
+    );
+
+    let rev_parent = invocation_args(
+        "ord_undo",
+        Some(&json!({
+            "revision": "@-",
+            "parent": 2,
+            "stat": true,
+            "exclude": ["Cargo.lock"],
+            "paths": ["src/"]
+        })),
+    )
+    .unwrap();
+    assert_eq!(
+        rev_parent,
+        vec![
+            "undo",
+            "-r",
+            "@-",
+            "--parent",
+            "2",
+            "--yes",
+            "--stat",
+            "--exclude",
+            "Cargo.lock",
+            "--",
+            "src/",
+        ]
+    );
+
+    let plain_stat = invocation_args(
+        "ord_undo",
+        Some(&json!({ "dry_run": true, "stat": true, "patch": true })),
+    )
+    .unwrap();
+    assert_eq!(plain_stat, vec!["undo", "--dry-run", "--stat", "--patch"]);
+
+    // Invalid combinations rejected before invoking `ord`.
+    for (label, payload) in [
+        ("parent without revision", json!({ "parent": 1 })),
+        ("parent with run", json!({ "run": "abc", "parent": 1 })),
+        ("parent zero", json!({ "revision": "@-", "parent": 0 })),
+        ("parent negative", json!({ "revision": "@-", "parent": -1 })),
+        (
+            "paths without run or revision",
+            json!({ "paths": ["a.rs"] }),
+        ),
+        (
+            "exclude without run or revision",
+            json!({ "exclude": ["a.rs"] }),
+        ),
+        (
+            "paths with op",
+            json!({ "op": "deadbeef", "paths": ["a.rs"] }),
+        ),
+        (
+            "exclude with op",
+            json!({ "op": "deadbeef", "exclude": ["a.rs"] }),
+        ),
+        (
+            "empty path string",
+            json!({ "run": "abc", "paths": ["a.rs", ""] }),
+        ),
+        (
+            "empty exclude string",
+            json!({ "revision": "@-", "exclude": [""] }),
+        ),
+    ] {
+        let err = invocation_args("ord_undo", Some(&payload))
+            .expect_err(&format!("{label} must be rejected"));
+        assert!(
+            matches!(err, ToolArgsError::InvalidParams(_)),
+            "expected InvalidParams for {label}, got {err:?}"
+        );
+    }
+}
+
+#[test]
+fn doctor_fix_builds_args_requires_dry_run_or_yes_and_keeps_doctor_read_only() {
+    let doctor = find_tool("ord_doctor").expect("ord_doctor present");
+    assert!(doctor.annotations.read_only_hint);
+    assert!(!doctor.annotations.destructive_hint);
+    assert!(!doctor.annotations.open_world_hint);
+    assert!(invocation_args("ord_doctor", Some(&json!({ "fix": true }))).is_err());
+    assert!(invocation_args("ord_doctor", Some(&json!({ "dry_run": true }))).is_err());
+    assert!(invocation_args("ord_doctor", Some(&json!({ "yes": true }))).is_err());
+    assert_eq!(
+        invocation_args("ord_doctor", Some(&json!({ "strict": true }))).unwrap(),
+        vec!["doctor", "--strict"]
+    );
+
+    let doctor_fix = find_tool("ord_doctor_fix").expect("ord_doctor_fix present");
+    assert!(!doctor_fix.annotations.read_only_hint);
+    assert!(doctor_fix.annotations.destructive_hint);
+    assert!(doctor_fix.annotations.idempotent_hint);
+    assert!(!doctor_fix.annotations.open_world_hint);
+    assert_eq!(doctor_fix.input_schema["additionalProperties"], false);
+
+    assert_eq!(
+        invocation_args("ord_doctor_fix", Some(&json!({ "dry_run": true }))).unwrap(),
+        vec!["doctor", "--fix", "--dry-run"]
+    );
+    assert_eq!(
+        invocation_args(
+            "ord_doctor_fix",
+            Some(&json!({ "dry_run": true, "strict": true }))
+        )
+        .unwrap(),
+        vec!["doctor", "--fix", "--strict", "--dry-run"]
+    );
+    assert_eq!(
+        invocation_args("ord_doctor_fix", Some(&json!({ "yes": true }))).unwrap(),
+        vec!["doctor", "--fix", "--yes"]
+    );
+    assert_eq!(
+        invocation_args(
+            "ord_doctor_fix",
+            Some(&json!({ "yes": true, "strict": true }))
+        )
+        .unwrap(),
+        vec!["doctor", "--fix", "--strict", "--yes"]
+    );
+    assert_eq!(
+        invocation_args(
+            "ord_doctor_fix",
+            Some(&json!({ "dry_run": true, "yes": true }))
+        )
+        .unwrap(),
+        vec!["doctor", "--fix", "--dry-run", "--yes"]
+    );
+
+    for payload in [
+        json!({}),
+        json!({ "strict": true }),
+        json!({ "dry_run": false, "yes": false }),
+    ] {
+        let err = invocation_args("ord_doctor_fix", Some(&payload))
+            .expect_err("ord_doctor_fix without dry_run or yes must be rejected");
+        assert!(
+            matches!(err, ToolArgsError::InvalidParams(ref msg) if msg.contains("dry_run") && msg.contains("yes")),
+            "unexpected error for {payload}: {err:?}"
+        );
+    }
+}
+
+#[test]
+fn file_list_search_and_annotate_validate_and_format_args() {
+    assert_eq!(
+        invocation_args(
+            "ord_file_list",
+            Some(&json!({ "revision": "@-", "paths": ["src"] }))
+        )
+        .unwrap(),
+        vec!["file", "list", "-r", "@-", "--", "src"]
+    );
+    assert_eq!(
+        invocation_args(
+            "ord_file_search",
+            Some(&json!({ "pattern": "hello", "fixed_strings": true, "ignore_case": true }))
+        )
+        .unwrap(),
+        vec!["file", "search", "-F", "-i", "--", "hello"]
+    );
+    assert!(invocation_args(
+        "ord_file_search",
+        Some(&json!({ "pattern": "x", "files_with_matches": true, "count": true }))
+    )
+    .is_err());
+
+    assert_eq!(
+        invocation_args(
+            "ord_file_annotate",
+            Some(&json!({ "path": "src/lib.rs", "lines": "1,10", "find_renames": 60 }))
+        )
+        .unwrap(),
+        vec![
+            "file",
+            "annotate",
+            "-L",
+            "1,10",
+            "--find-renames=60",
+            "--",
+            "src/lib.rs"
+        ]
+    );
+    assert!(invocation_args(
+        "ord_file_annotate",
+        Some(&json!({ "path": "a.rs", "find_renames": 101 }))
+    )
+    .is_err());
+}

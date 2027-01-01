@@ -9,7 +9,9 @@ use pqvcs_wire::hosted_enrollment::HostedScope;
 use pqvcs_wire::sha384;
 
 use super::delta::HostedArchiveDelta;
-use super::package_codec::{decode_archive_package, encode_export_package, export_input_digest};
+use super::package_codec::{
+    decode_archive_package_with_cached_closure, encode_export_package, export_input_digest,
+};
 use super::snapshot_codec::{decode_state_snapshot, encode_state_snapshot};
 use super::types::{
     checked_u64_add, u64_len, ArchiveRestoreReport, CancellationReceipt, CancellationState,
@@ -100,7 +102,9 @@ impl HostedArchiveService {
             if sha384(&package) != entry.package_digest {
                 return Ok(HostOutcome::Incomplete);
             }
-            let Ok(proof) = decode_archive_package(&package) else {
+            let Ok(proof) =
+                decode_archive_package_with_cached_closure(&package, &entry.closure_roots)
+            else {
                 return Ok(HostOutcome::Incomplete);
             };
             if proof.scope != *scope

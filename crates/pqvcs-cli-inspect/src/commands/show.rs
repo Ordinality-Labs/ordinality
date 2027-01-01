@@ -33,7 +33,8 @@ use crate::error::CliError;
 use crate::json;
 use crate::prefs::{
     resolve_diff_context, resolve_diff_layout, resolve_diff_side_by_side_overflow,
-    resolve_diff_syntax, DiffLayoutMode, DiffSideBySideOverflowMode,
+    resolve_diff_syntax, DiffLayoutMode, DiffSideBySideOverflowMode, DiffSyntaxMode,
+    LayeredPreferences,
 };
 use crate::repo::LockMode;
 use crate::revset;
@@ -74,13 +75,31 @@ pub struct ShowArgs {
     pub paths: Vec<PathBuf>,
 }
 
+fn load_show_prefs<'a>(
+    slot: &'a mut Option<LayeredPreferences>,
+    ctx: &RunContext,
+    repo: &crate::repo::Repo,
+) -> Result<&'a LayeredPreferences, CliError> {
+    if slot.is_none() {
+        *slot = Some(ctx.layered_preferences(Some(repo.dir()))?);
+    }
+    Ok(slot.as_ref().unwrap_or_else(|| unreachable!()))
+}
+
 /// Shows revision metadata, signer provenance, and unified diff under a shared
 /// read lock.
 pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
-    let prefs = ctx.layered_preferences(Some(repo.dir()))?;
-    let context = resolve_diff_context(args.context, &prefs)?;
-    let syntax_mode = resolve_diff_syntax(args.syntax.map(SyntaxChoice::into_mode), &prefs)?;
+    let mut cached_prefs: Option<LayeredPreferences> = None;
+
+    let context = if args.stat {
+        3
+    } else if let Some(lines) = args.context {
+        lines
+    } else {
+        resolve_diff_context(None, load_show_prefs(&mut cached_prefs, ctx, &repo)?)?
+    };
+
     let explicit_layout = if args.side_by_side {
         Some(DiffLayoutMode::SideBySide)
     } else if args.unified {
@@ -88,9 +107,15 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     } else {
         None
     };
-    let layout_pref = resolve_diff_layout(explicit_layout, &prefs)?;
-    let overflow_pref =
-        resolve_diff_side_by_side_overflow(args.overflow.map(OverflowChoice::into_mode), &prefs)?;
+    let need_layout_validation = args.width.is_some() || args.overflow.is_some();
+    let layout_pref = if !ctx.is_json() || need_layout_validation {
+        match explicit_layout {
+            Some(mode) => mode,
+            None => resolve_diff_layout(None, load_show_prefs(&mut cached_prefs, ctx, &repo)?)?,
+        }
+    } else {
+        DiffLayoutMode::Unified
+    };
     if args.width.is_some() && layout_pref != DiffLayoutMode::SideBySide {
         return Err(CliError::InvalidUsage(
             "--width requires --side-by-side or diff.layout=side-by-side".to_owned(),
@@ -101,6 +126,25 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
             "--overflow requires --side-by-side or diff.layout=side-by-side".to_owned(),
         ));
     }
+    let syntax_mode = if ctx.is_json() {
+        DiffSyntaxMode::Auto
+    } else {
+        match args.syntax.map(SyntaxChoice::into_mode) {
+            Some(mode) => mode,
+            None => resolve_diff_syntax(None, load_show_prefs(&mut cached_prefs, ctx, &repo)?)?,
+        }
+    };
+    let overflow_pref = if ctx.is_json() {
+        DiffSideBySideOverflowMode::Wrap
+    } else {
+        match args.overflow.map(OverflowChoice::into_mode) {
+            Some(mode) => mode,
+            None => resolve_diff_side_by_side_overflow(
+                None,
+                load_show_prefs(&mut cached_prefs, ctx, &repo)?,
+            )?,
+        }
+    };
     let idx = open_index_read_only(&repo)?;
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
     let rev_expr = args.revision.as_deref().unwrap_or("@");
@@ -110,13 +154,13 @@ pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         "show needs the init operation first",
     ))?;
     let persisted_view = View::decode(&overlay.get(view_id)?).map_err(KernelError::from)?;
-    let resolved = revset::resolve_with_metadata_with_prefs(
+    let resolved = revset::resolve_with_metadata_lazy_prefs(
         &repo,
         &overlay,
         &idx,
         Some(&persisted_view),
         rev_expr,
-        &prefs,
+        || ctx.layered_preferences(Some(repo.dir())),
     )?;
 
     let (effective_view, to_id) = if resolved.targets_working_copy {
