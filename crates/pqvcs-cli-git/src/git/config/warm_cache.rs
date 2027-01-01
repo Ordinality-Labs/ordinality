@@ -2,12 +2,17 @@
 
 use std::path::Path;
 
-use pqvcs_cli_core::repo::Repo;
+use pqvcs_cli_core::repo::{normalization_probe, Repo};
+use pqvcs_cli_core::wc::portable::Normalization;
 use pqvcs_cli_core::CliError;
+use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 
 use super::super::binary::Git;
 use super::super::colocate::ResolvedGitDirs;
-use super::{config_cache_path, env_bytes, read_cache, stat_key, Cache, FileKey, GitConfig};
+use super::super::refs::MAX_REF_FILE_BYTES;
+use super::{
+    config_cache_path, read_cache, stat_key, Cache, ConfigEntry, FileKey, GitConfig, RefStorage,
+};
 
 /// Write policy for `.ord/git/config-cache` on a cache miss.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -208,14 +213,66 @@ fn resolved_executable_matches_cache(cache: &Cache) -> Option<FileKey> {
     (binary == cache.binary).then_some(binary)
 }
 
-/// Whether the recorded `git_dir`, configuration files/candidates, and
-/// configuration-selection environment variables still match `cache`.
+/// Probes Unicode ref-name normalization on the Git common directory.
+pub(super) fn probe_ref_normalization(common_dir: &Path, ref_storage: RefStorage) -> Normalization {
+    if !matches!(ref_storage, RefStorage::Files) {
+        return Normalization::None;
+    }
+    normalization_probe(common_dir).unwrap_or(Normalization::None)
+}
+
+/// An environment variable's raw bytes, keeping unset distinct from empty.
+pub(super) fn env_bytes(name: &str) -> Option<Vec<u8>> {
+    pqvcs_cli_core::env::var_os(name).map(|value| value.as_encoded_bytes().to_vec())
+}
+
+/// Reads bounded bytes representing the active `HEAD` state for `git_dir` and
+/// `ref_storage`: `<git_dir>/HEAD` for `RefStorage::Files` and
+/// `<git_dir>/reftable/tables.list` for `RefStorage::Reftable`. Returns `None`
+/// on missing, empty, non-regular, oversized, or unreadable files so callers
+/// fail closed.
+pub(super) fn read_head_state(git_dir: &Path, ref_storage: RefStorage) -> Option<Vec<u8>> {
+    let path = match ref_storage {
+        RefStorage::Files => git_dir.join("HEAD"),
+        RefStorage::Reftable => git_dir.join("reftable").join("tables.list"),
+    };
+    match read_bounded(&path, MAX_REF_FILE_BYTES) {
+        Ok(BoundedFile::Bytes(bytes)) if !bytes.is_empty() => Some(bytes),
+        _ => None,
+    }
+}
+
+/// Captures `HEAD` state when `entries` contains an `includeIf.onbranch:`
+/// directive. Returns `None` when no `onbranch` include exists, avoiding extra
+/// disk reads and cache churn on branch switches. When an `onbranch` include
+/// exists but reading `HEAD` state fails, stores `Some(Vec::new())` so warm
+/// cache validation fails closed instead of skipping the `HEAD` check.
+pub(super) fn probe_head_state(
+    git_dir: &Path,
+    ref_storage: RefStorage,
+    entries: &[ConfigEntry],
+) -> Option<Vec<u8>> {
+    if !super::parse::has_onbranch_include(entries) {
+        return None;
+    }
+    Some(read_head_state(git_dir, ref_storage).unwrap_or_default())
+}
+
+/// Whether the recorded `git_dir`, `HEAD` state (when `onbranch` includes
+/// exist), configuration files/candidates, and configuration-selection
+/// environment variables still match `cache`.
 fn config_env_and_files_match(cache: &Cache, git_dir: &Path) -> bool {
     let environment_matches = cache.home == env_bytes("HOME")
         && cache.xdg_config_home == env_bytes("XDG_CONFIG_HOME")
         && cache.git_config_nosystem == env_bytes("GIT_CONFIG_NOSYSTEM")
         && cache.userprofile == env_bytes("USERPROFILE");
     if !environment_matches || cache.git_dir != git_dir {
+        return false;
+    }
+    if let Some(expected) = &cache.head_state
+        && read_head_state(git_dir, cache.config.ref_storage).as_deref()
+            != Some(expected.as_slice())
+    {
         return false;
     }
     let files_match = cache
