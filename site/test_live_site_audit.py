@@ -193,6 +193,85 @@ class LiveSiteAuditTests(unittest.TestCase):
         self.assertIn("docs/README.md", bad_findings[0])
         self.assertIn("HTTP 404", bad_findings[0])
 
+    def test_live_audit_probes_billing_healthz_only_when_live_billing_enabled(self) -> None:
+        base_pages = {
+            "https://ordinality.dev/": (200, "text/html; charset=utf-8", "<!doctype html><p>Home</p>"),
+            "https://ordinality.dev/how-it-works/": (200, "text/html; charset=utf-8", "<!doctype html><p>How</p>"),
+            "https://ordinality.dev/pricing/": (
+                200,
+                "text/html; charset=utf-8",
+                '<!doctype html><section id="pricing-configurator" data-billing-mode="preview" data-billing-api=""></section>',
+            ),
+            "https://ordinality.dev/portal/": (
+                200,
+                "text/html; charset=utf-8",
+                '<!doctype html><section id="license-portal" data-billing-mode="preview" data-billing-api=""></section>',
+            ),
+            "https://ordinality.dev/status/": (200, "text/html; charset=utf-8", "<!doctype html><p>Status</p>"),
+            "https://ordinality.dev/try/": (
+                200,
+                "text/html; charset=utf-8",
+                "<!doctype html><pre>ord proof verify change.ocp --trust-anchors signers</pre>",
+            ),
+            "https://ordinality.dev/docs/": (200, "text/html; charset=utf-8", "<!doctype html><p>Docs</p>"),
+            "https://ordinality.dev/workbench/": (200, "text/html; charset=utf-8", "<!doctype html><p>WB</p>"),
+            "https://ordinality.dev/security/": (404, "text/html; charset=utf-8", "<!doctype html><h1>404</h1>"),
+        }
+
+        probed_urls: list[str] = []
+
+        def preview_fetch(url: str, method: str = "GET", timeout: float = 15.0):
+            probed_urls.append(url)
+            return base_pages[url]
+
+        preview_findings = live_audit.audit_live_site(
+            fetcher=preview_fetch,
+            check_external_links=False,
+        )
+        self.assertEqual(preview_findings, [])
+        self.assertNotIn("https://billing.ordinality.dev/healthz", probed_urls)
+
+        live_pages = {
+            **base_pages,
+            "https://ordinality.dev/pricing/": (
+                200,
+                "text/html; charset=utf-8",
+                '<!doctype html><section id="pricing-configurator" data-billing-mode="live" data-billing-api="https://billing.ordinality.dev"></section>',
+            ),
+            "https://ordinality.dev/portal/": (
+                200,
+                "text/html; charset=utf-8",
+                '<!doctype html><section id="license-portal" data-billing-mode="live" data-billing-api="https://billing.ordinality.dev"></section>',
+            ),
+        }
+
+        ok_live = {**live_pages, "https://billing.ordinality.dev/healthz": (200, "application/json", '{"ok":true}')}
+        self.assertEqual(
+            live_audit.audit_live_site(
+                fetcher=lambda url, method="GET", timeout=15.0: ok_live[url],
+                check_external_links=False,
+            ),
+            [],
+        )
+
+        down_live = {**live_pages, "https://billing.ordinality.dev/healthz": (0, "", "network error: NXDOMAIN")}
+        down_findings = live_audit.audit_live_site(
+            fetcher=lambda url, method="GET", timeout=15.0: down_live[url],
+            check_external_links=False,
+        )
+        self.assertEqual(len(down_findings), 1, down_findings)
+        self.assertIn("https://billing.ordinality.dev/healthz", down_findings[0])
+        self.assertIn("/pricing/, /portal/", down_findings[0])
+        self.assertIn("NXDOMAIN", down_findings[0])
+
+        status_503_live = {**live_pages, "https://billing.ordinality.dev/healthz": (503, "text/plain", "unavailable")}
+        status_503_findings = live_audit.audit_live_site(
+            fetcher=lambda url, method="GET", timeout=15.0: status_503_live[url],
+            check_external_links=False,
+        )
+        self.assertEqual(len(status_503_findings), 1, status_503_findings)
+        self.assertIn("expected HTTP 200, got HTTP 503", status_503_findings[0])
+
 
 if __name__ == "__main__":
     unittest.main()

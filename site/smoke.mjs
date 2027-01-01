@@ -42,7 +42,7 @@ const assetsEnv = {
   }
 };
 
-const { default: worker, routes, redirects, assetRedirects, cspHashes } = await import(workerUrl.href);
+const { default: worker, routes, redirects, assetRedirects, cspHashes, billingOrigin = '' } = await import(workerUrl.href);
 assert.equal(typeof worker?.fetch, 'function', 'Worker bundle must export default { fetch }.');
 assert.ok(routes && typeof routes === 'object', 'Worker bundle must export routes manifest.');
 assert.ok(redirects && typeof redirects === 'object', 'Worker bundle must export redirects map.');
@@ -61,7 +61,7 @@ const IMMUTABLE_CC = 'public, max-age=31536000, immutable';
 const STRONG_ETAG_RE = /^"[0-9a-f]{16}"$/;
 const FINGERPRINTED_ASSET_RE = /\.[0-9a-f]{16}\.(?:css|js|svg|jpg|png)$/;
 const ISO_LASTMOD_RE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?$/;
-const assertSecurityHeaders = createSecurityHeaderAssertions(cspHashes);
+const assertSecurityHeaders = createSecurityHeaderAssertions(cspHashes, billingOrigin);
 
 function escapeRegex(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

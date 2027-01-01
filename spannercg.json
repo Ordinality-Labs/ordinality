@@ -113,6 +113,7 @@
     "scripts/site_try_smoke.py",
     "site/smoke.mjs",
     "site/sandbox_smoke.mjs",
+    "site/sandbox_smoke_billing.mjs",
     "site/sandbox_smoke_workflow.mjs",
     "site/try_sandbox_smoke.mjs",
     "site/live_parity.mjs",
