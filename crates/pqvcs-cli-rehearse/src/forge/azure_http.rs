@@ -20,7 +20,7 @@ use crate::forge::{
     require_capability, validate_branch_name, validate_line_number, validate_list_state,
     validate_pr_number, validate_review_path, validate_thread_id, ChangeRequestSummary,
     ChangeRequestView, CheckStatus, CloseChangeRequest, CreateChangeRequest, EditChangeRequest,
-    ForgeKind, ForgeStatus, ForgeTarget, ListChangeRequestFilters, MergeMethod,
+    ForgeKind, ForgeStatus, ForgeTarget, ListChangeRequestFilters, MergeMethod, MergeOutcome,
     MergeRequestOptions, ReadyChangeRequest, ReopenChangeRequest, ResolveThreadRequest,
     ReviewAction, ReviewFeedback, ReviewRequest, ThreadReplyRequest,
 };
@@ -556,7 +556,7 @@ pub(crate) fn merge(
     auth: &ForgeAuth,
     options: &MergeRequestOptions,
     _approval: &RemoteActionApproval,
-) -> Result<(), CliError> {
+) -> Result<MergeOutcome, CliError> {
     target.validate()?;
     validate_pr_number(options.number)?;
     if options.queue {
@@ -583,5 +583,5 @@ pub(crate) fn merge(
         &[],
         "azure-devops",
     )?;
-    Ok(())
+    Ok(MergeOutcome::Merged)
 }
