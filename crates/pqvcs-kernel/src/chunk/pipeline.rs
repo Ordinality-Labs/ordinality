@@ -77,55 +77,8 @@ fn put_prepared_batch_reclaim_with(
 /// the backing [`ObjectStore`] so streaming large files stays memory-bounded.
 const PREPARED_WINDOW_MAX_BYTES: u64 = 8 << 20;
 
-/// Maximum number of recycled chunk buffers retained on the calling thread.
-const MAX_RECYCLED_BUFFERS: usize = MAX_BATCH_CHUNKS;
-
-/// Maximum capacity of a single recycled chunk buffer (4 MiB + header slack)
-/// so one oversized chunk does not pin excess memory.
-const MAX_RECYCLED_BUFFER_CAP: usize = (4 << 20) + 64;
-
-/// Maximum aggregate capacity retained in [`ChunkBufferPool`].
-const MAX_RECYCLED_POOL_BYTES: usize = 16 << 20;
-
-/// Calling-thread-only bounded pool of cleared chunk encoding buffers.
-#[derive(Default)]
-struct ChunkBufferPool {
-    buffers: Vec<Vec<u8>>,
-    total_capacity: usize,
-}
-
-impl ChunkBufferPool {
-    fn take(&mut self) -> Vec<u8> {
-        match self.buffers.pop() {
-            Some(mut buf) => {
-                self.total_capacity = self.total_capacity.saturating_sub(buf.capacity());
-                buf.clear();
-                buf
-            }
-            None => Vec::new(),
-        }
-    }
-
-    fn recycle(&mut self, mut buf: Vec<u8>) {
-        let cap = buf.capacity();
-        if cap == 0
-            || cap > MAX_RECYCLED_BUFFER_CAP
-            || self.buffers.len() >= MAX_RECYCLED_BUFFERS
-            || self.total_capacity.saturating_add(cap) > MAX_RECYCLED_POOL_BYTES
-        {
-            return;
-        }
-        buf.clear();
-        self.total_capacity = self.total_capacity.saturating_add(cap);
-        self.buffers.push(buf);
-    }
-
-    fn recycle_all(&mut self, buffers: Vec<Vec<u8>>) {
-        for buf in buffers {
-            self.recycle(buf);
-        }
-    }
-}
+mod buffer_pool;
+use buffer_pool::ChunkBufferPool;
 
 /// Deduplicates hashed chunks against the store and current window before
 /// encoding, then flushes bounded windows on the calling thread.
