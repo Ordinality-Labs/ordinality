@@ -265,6 +265,24 @@ fn handle_connection<S: StripeClient>(
                 Err(err) => write_billing_error(stream, &err, allowed_origin),
             }
         }
+        ("POST", "/v1/billing/portal/auth/challenge") => {
+            match parse_portal_challenge_req(body).and_then(|(email, tenant)| {
+                service.request_portal_challenge(&email, &tenant, now_secs)
+            }) {
+                Ok((message, expires_in_secs)) => write_json(
+                    stream,
+                    202,
+                    "Accepted",
+                    &json!({
+                        "status": "accepted",
+                        "message": message,
+                        "expires_in_secs": expires_in_secs,
+                    }),
+                    allowed_origin,
+                ),
+                Err(err) => write_billing_error(stream, &err, allowed_origin),
+            }
+        }
         ("POST", "/v1/billing/portal/auth") => {
             match parse_portal_auth_req(body)
                 .and_then(|req| service.authenticate_portal_owner(req, now_secs))
@@ -424,6 +442,21 @@ fn parse_pilot_req(body: &[u8]) -> Result<PilotTrialRequest, BillingError> {
     })
 }
 
+fn parse_portal_challenge_req(body: &[u8]) -> Result<(String, String), BillingError> {
+    let val: Value = serde_json::from_slice(body)
+        .map_err(|err| BillingError::InvalidRequest(format!("invalid JSON: {err}")))?;
+    Ok((
+        val.get("email")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        val.get("tenant_id_hex")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+    ))
+}
+
 fn parse_portal_auth_req(body: &[u8]) -> Result<PortalAuthRequest, BillingError> {
     let val: Value = serde_json::from_slice(body)
         .map_err(|err| BillingError::InvalidRequest(format!("invalid JSON: {err}")))?;
@@ -435,6 +468,11 @@ fn parse_portal_auth_req(body: &[u8]) -> Result<PortalAuthRequest, BillingError>
             .to_owned(),
         tenant_id_hex: val
             .get("tenant_id_hex")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        challenge_code: val
+            .get("challenge_code")
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned(),
