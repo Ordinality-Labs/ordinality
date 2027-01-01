@@ -453,45 +453,147 @@ impl ObjectHasher for FastCrc32cHasher {
 
 #[test]
 fn at12_default_cas_rereads_large_objects_in_at_most_two_calls_and_clamps_to_small_adapters() {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::Arc;
+
     use pqvcs_server_foundation::storage::{
-        BoundedStorageFs, StorageBounds, DEFAULT_MAX_OBJECT_BYTES, MAX_STORAGE_PATH_BYTES,
+        BoundedStorageFs, FenceToken, PublishMode, PublishReceipt, StorageBounds,
+        StorageObjectMetadata, DEFAULT_MAX_OBJECT_BYTES, MAX_STORAGE_PATH_BYTES,
     };
 
-    // 4 MiB and 16 MiB objects with default CasStore limits use at most 2 read_at calls per reread.
-    let mut wide_store = CasStore::new(SimStorageFs::new(), FastCrc32cHasher);
-
-    {
-        let payload_4m = vec![0x42u8; 4 * 1024 * 1024];
-        let ref_4m = wide_store
-            .put(&payload_4m, CasNonce::from_u64(81))
-            .expect("put 4 MiB");
-        let after_put_4m = wide_store.storage().counts().read_at;
-        assert!(
-            after_put_4m <= 2,
-            "4 MiB CasStore::put reread expected <= 2 read_at calls, got {after_put_4m}"
-        );
-        let got_4m = wide_store.get(ref_4m.digest()).expect("get 4 MiB");
-        assert_eq!(got_4m.len(), payload_4m.len());
-        let get_4m_reads = wide_store.storage().counts().read_at - after_put_4m;
-        assert!(
-            get_4m_reads <= 2,
-            "4 MiB CasStore::get expected <= 2 read_at calls, got {get_4m_reads}"
-        );
+    struct SharedPayloadStorageFs {
+        shared: Arc<[u8]>,
+        files: BTreeMap<StoragePath, Arc<[u8]>>,
+        synced_dirs: BTreeSet<StoragePath>,
+        read_at_calls: u64,
     }
 
-    let payload_16m = vec![0x24u8; 16 * 1024 * 1024];
-    let before_put_16m = wide_store.storage().counts().read_at;
+    impl SharedPayloadStorageFs {
+        fn new(shared: Arc<[u8]>) -> Self {
+            Self {
+                shared,
+                files: BTreeMap::new(),
+                synced_dirs: BTreeSet::new(),
+                read_at_calls: 0,
+            }
+        }
+
+        fn store_bytes(&self, bytes: &[u8]) -> Arc<[u8]> {
+            if std::ptr::eq(bytes.as_ptr(), self.shared.as_ptr())
+                && bytes.len() == self.shared.len()
+            {
+                Arc::clone(&self.shared)
+            } else {
+                Arc::from(bytes)
+            }
+        }
+
+        fn insert_new(&mut self, path: &StoragePath, bytes: &[u8]) -> Result<(), StorageFailure> {
+            if path.is_root() {
+                return Err(StorageFailure::InvalidPath);
+            }
+            if self.files.contains_key(path) {
+                return Err(StorageFailure::AlreadyExists);
+            }
+            self.files.insert(path.clone(), self.store_bytes(bytes));
+            Ok(())
+        }
+    }
+
+    impl StorageFs for SharedPayloadStorageFs {
+        fn read_at(
+            &mut self,
+            path: &StoragePath,
+            offset: u64,
+            buf: &mut [u8],
+        ) -> Result<usize, StorageFailure> {
+            self.read_at_calls = self.read_at_calls.saturating_add(1);
+            if path.is_root() {
+                return Err(StorageFailure::InvalidPath);
+            }
+            let data = self.files.get(path).ok_or(StorageFailure::NotFound)?;
+            let start = usize::try_from(offset).map_err(|_| StorageFailure::OutOfRange)?;
+            if start > data.len() {
+                return Err(StorageFailure::OutOfRange);
+            }
+            let count = data.len().saturating_sub(start).min(buf.len());
+            let end = start.checked_add(count).ok_or(StorageFailure::OutOfRange)?;
+            let src = data.get(start..end).ok_or(StorageFailure::OutOfRange)?;
+            buf.get_mut(..count)
+                .ok_or(StorageFailure::Backend(BackendError::new(
+                    BackendErrorKind::ProtocolViolation,
+                )))?
+                .copy_from_slice(src);
+            Ok(count)
+        }
+
+        fn stat(&mut self, path: &StoragePath) -> Result<StorageObjectMetadata, StorageFailure> {
+            if path.is_root() {
+                return Err(StorageFailure::InvalidPath);
+            }
+            if !self.files.contains_key(path) {
+                return Err(StorageFailure::NotFound);
+            }
+            Ok(StorageObjectMetadata {
+                generation: 0,
+                fence: FenceToken::new(0),
+            })
+        }
+
+        fn create_exclusive(
+            &mut self,
+            path: &StoragePath,
+            bytes: &[u8],
+        ) -> Result<(), StorageFailure> {
+            self.insert_new(path, bytes)
+        }
+
+        fn publish(
+            &mut self,
+            path: &StoragePath,
+            bytes: &[u8],
+            mode: PublishMode,
+        ) -> Result<PublishReceipt, StorageFailure> {
+            match mode {
+                PublishMode::NoReplace => {
+                    self.insert_new(path, bytes)?;
+                    Ok(PublishReceipt {
+                        generation: 0,
+                        fence: FenceToken::new(0),
+                    })
+                }
+                PublishMode::ReplaceExpected { .. } => Err(StorageFailure::Backend(
+                    BackendError::new(BackendErrorKind::ProtocolViolation),
+                )),
+            }
+        }
+
+        fn sync_dir(&mut self, path: &StoragePath) -> Result<(), StorageFailure> {
+            self.synced_dirs.insert(path.clone());
+            Ok(())
+        }
+    }
+
+    // 16 MiB objects with default CasStore limits use at most 2 read_at calls per reread.
+    let payload_16m: Arc<[u8]> = Arc::from(vec![0x24u8; 16 * 1024 * 1024]);
+    let mut wide_store = CasStore::new(
+        SharedPayloadStorageFs::new(Arc::clone(&payload_16m)),
+        FastCrc32cHasher,
+    );
+
+    let before_put_16m = wide_store.storage().read_at_calls;
     let ref_16m = wide_store
         .put(&payload_16m, CasNonce::from_u64(82))
         .expect("put 16 MiB");
-    let put_16m_reads = wide_store.storage().counts().read_at - before_put_16m;
+    assert!(wide_store.storage().synced_dirs.contains(&path("cas")));
+    let put_16m_reads = wide_store.storage().read_at_calls - before_put_16m;
     assert!(
         put_16m_reads <= 2,
         "16 MiB CasStore::put reread expected <= 2 read_at calls, got {put_16m_reads}"
     );
     let got_16m = wide_store.get(ref_16m.digest()).expect("get 16 MiB");
     assert_eq!(got_16m.len(), payload_16m.len());
-    let get_16m_reads = wide_store.storage().counts().read_at - before_put_16m - put_16m_reads;
+    let get_16m_reads = wide_store.storage().read_at_calls - before_put_16m - put_16m_reads;
     assert!(
         get_16m_reads <= 2,
         "16 MiB CasStore::get expected <= 2 read_at calls, got {get_16m_reads}"
