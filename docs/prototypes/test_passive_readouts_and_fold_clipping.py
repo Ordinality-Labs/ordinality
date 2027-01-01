@@ -150,17 +150,18 @@ def run_suite() -> None:
             strict_btn.focus()
             page.keyboard.press("Space")
             assert strict_btn.get_attribute("aria-pressed") == "true"
+            assert "ML-DSA-87 (Strict)" in (page.locator("#wf-proof-sig").text_content() or "")
             sig_out = page.locator("#wf-proof-json").text_content() or ""
             assert '"schema": "ordinality.cli.v1"' in sig_out and '"ok": true' in sig_out, sig_out
-            assert '"mldsa87-strict"' in sig_out, sig_out
+            assert '"pqvcs/read-only-verifier-contract/v1"' in sig_out, sig_out
 
             page.click("#wf-proof-tamper")
             tamper_out = page.locator("#wf-proof-json").text_content() or ""
-            assert '"DIGEST_MISMATCH"' in tamper_out and '"ok": false' in tamper_out, tamper_out
+            assert '"proof_refused"' in tamper_out and '"ERR_PCC_DIGEST_MISMATCH"' in tamper_out and '"ok": false' in tamper_out, tamper_out
 
             page.click("#wf-proof-scope")
             scope_out = page.locator("#wf-proof-json").text_content() or ""
-            assert '"SCOPE_VIOLATION"' in scope_out and '"ok": false' in scope_out, scope_out
+            assert '"proof_refused"' in scope_out and '"ERR_ACW_SCOPE"' in scope_out and '"ok": false' in scope_out, scope_out
 
             assert not console_errors, f"Console errors encountered: {console_errors}"
             assert not page_errors, f"Page errors encountered: {page_errors}"

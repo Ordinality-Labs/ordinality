@@ -49,6 +49,7 @@ export function writeStandalonePrototypes({
   tryInitDiffHtml,
   tryInitJsonPillHtml,
   tryInitJsonHtml,
+  workflowInitProofJsonHtml,
   escapeHtmlAttr,
   expandDocsLinks
 }) {
@@ -91,6 +92,9 @@ export function writeStandalonePrototypes({
         .replaceAll('{{try_init_json_pill}}', () => tryInitJsonPillHtml)
         .replaceAll('{{try_init_json}}', () => tryInitJsonHtml);
     }
+    if (id === 'workflow') {
+      mainHtml = mainHtml.replaceAll('{{workflow_init_proof_json}}', () => workflowInitProofJsonHtml);
+    }
     mainHtml = rewriteStandaloneLinks(mainHtml, { origin, docs, repo });
 
     const standaloneStyles =
@@ -130,7 +134,7 @@ export function writeStandalonePrototypes({
       .replace('href="/pricing/"', `href="${origin}/pricing/"`)
       .replace('href="/portal/"', `href="${origin}/portal/"`)
       .replace('href="/status/"', `href="${repo}#important-limitations"`)
-      .replace('</body>', `  <script>\n${standaloneSiteJs}\n  </script>\n</body>`)
+      .replace('</body>', `  <script src="./cli-envelope.js"></script>\n  <script>\n${standaloneSiteJs}\n  </script>\n</body>`)
       .replace(/^[ \t]+$/gm, '');
 
     return `${minifyHtml(html)}\n`;

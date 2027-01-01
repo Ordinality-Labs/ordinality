@@ -89,15 +89,18 @@ def verify_other_prototypes_live_regions(browser, port: int) -> None:
     assert page.locator("#wf-profile-strict").get_attribute("aria-pressed") == "false"
     page.locator("#wf-profile-strict").click()
     assert page.locator("#wf-profile-strict").get_attribute("aria-pressed") == "true"
-    assert '"mldsa87-strict"' in (page.locator("#wf-proof-json").text_content() or "")
+    assert "ML-DSA-87 (Strict)" in (page.locator("#wf-proof-sig").text_content() or "")
+    assert '"pqvcs/read-only-verifier-contract/v1"' in (page.locator("#wf-proof-json").text_content() or "")
 
     page.locator("#wf-proof-tamper").click()
     assert page.locator("#wf-proof-tamper").get_attribute("aria-pressed") == "true"
-    assert '"DIGEST_MISMATCH"' in (page.locator("#wf-proof-json").text_content() or "")
+    tamper_json = page.locator("#wf-proof-json").text_content() or ""
+    assert '"proof_refused"' in tamper_json and '"ERR_PCC_DIGEST_MISMATCH"' in tamper_json
 
     page.locator("#wf-proof-scope").click()
     assert page.locator("#wf-proof-scope").get_attribute("aria-pressed") == "true"
-    assert '"SCOPE_VIOLATION"' in (page.locator("#wf-proof-json").text_content() or "")
+    scope_json = page.locator("#wf-proof-json").text_content() or ""
+    assert '"proof_refused"' in scope_json and '"ERR_ACW_SCOPE"' in scope_json
 
     assert not console_errors, f"HowItWorks.html console errors: {console_errors}"
     assert not page_errors, f"HowItWorks.html page errors: {page_errors}"

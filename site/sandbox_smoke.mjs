@@ -467,14 +467,16 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
     assert.equal(initialEnv.schema, 'ordinality.cli.v1');
     assert.equal(initialEnv.command, 'proof verify');
     assert.equal(initialEnv.ok, true);
-    assert.equal(initialEnv.data.signature_profile, 'composite-mldsa87-p384');
+    assert.equal(initialEnv.data.contract, 'pqvcs/read-only-verifier-contract/v1');
+    assert.ok(initialEnv.data.accepted === true && initialEnv.data.status === 'accepted' && initialEnv.data.code === 'OK');
+    assert.ok(initialEnv.data.evidence && initialEnv.data.verifier_status && initialEnv.data.resource_budget && initialEnv.data.input);
+    for (const badKey of ['bundle', 'signature_profile', 'run_id', 'scope_match', 'verified_offline']) assert.equal(badKey in initialEnv.data, false);
 
     strictBtn.click();
     assert.equal(strictBtn.getAttribute('aria-pressed'), 'true');
     assert.equal(proofSig.textContent, 'ML-DSA-87 (Strict)');
     const strictEnv = JSON.parse(proofJson.textContent);
-    assert.equal(strictEnv.schema, 'ordinality.cli.v1');
-    assert.equal(strictEnv.data.signature_profile, 'mldsa87-strict');
+    assert.ok(strictEnv.schema === 'ordinality.cli.v1' && strictEnv.ok === true && strictEnv.data.contract === 'pqvcs/read-only-verifier-contract/v1' && !('signature_profile' in strictEnv.data));
 
     // Tamper digest updates Action Log, Offline Proofs, JSON preview, and proof card to Rejected (ERR_PCC_DIGEST_MISMATCH)
     proofTamperBtn.click();
@@ -487,9 +489,7 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
     assert.equal(verifyProofBtn.textContent, 'Verify change.ocp');
     assert.equal(proofCardVerifyBtn.textContent, 'Verify change.ocp');
     const tamperEnv = JSON.parse(proofJson.textContent);
-    assert.equal(tamperEnv.schema, 'ordinality.cli.v1');
-    assert.equal(tamperEnv.ok, false);
-    assert.equal(tamperEnv.error.kind, 'DIGEST_MISMATCH');
+    assert.ok(tamperEnv.schema === 'ordinality.cli.v1' && tamperEnv.ok === false && tamperEnv.error.kind === 'proof_refused' && tamperEnv.error.code === 'ERR_PCC_DIGEST_MISMATCH' && tamperEnv.error.next_action === 'supply-matching-bytes');
 
     // Scope mismatch updates Action Log, Offline Proofs, JSON preview, and proof card to Rejected (ERR_ACW_SCOPE)
     proofScopeBtn.click();
@@ -500,9 +500,7 @@ export async function runSandboxSmoke(worker, origin, env, routes = null) {
     assert.equal(verifyProofBtn.disabled, false);
     assert.equal(proofCardVerifyBtn.disabled, false);
     const scopeEnv = JSON.parse(proofJson.textContent);
-    assert.equal(scopeEnv.schema, 'ordinality.cli.v1');
-    assert.equal(scopeEnv.ok, false);
-    assert.equal(scopeEnv.error.kind, 'SCOPE_VIOLATION');
+    assert.ok(scopeEnv.schema === 'ordinality.cli.v1' && scopeEnv.ok === false && scopeEnv.error.kind === 'proof_refused' && scopeEnv.error.code === 'ERR_ACW_SCOPE' && scopeEnv.error.rule === 'canonical-path-coverage' && Array.isArray(scopeEnv.error.expected_scope) && scopeEnv.error.path === 'toolbar/Export.tsx' && scopeEnv.error.next_action === 'narrow-change-or-reissue');
 
     // Clicking the inline #wf-proof-verify button re-verifies in a single renderWorkflow() pass
     const beforeCardVerifyCount = renderCount;

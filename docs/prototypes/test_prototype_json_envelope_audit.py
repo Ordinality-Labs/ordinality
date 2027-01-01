@@ -156,6 +156,34 @@ class PrototypeJsonEnvelopeAuditTest(unittest.TestCase):
             self.assertTrue(any("doctor must not emit fabricated key strict" in m for m in messages), messages)
             self.assertTrue(any("doctor must not emit fabricated key orphan_count" in m for m in messages), messages)
 
+    def test_flags_proof_verify_fabricated_keys_wrong_kind_non_array_scope_and_pascal_codes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            shutil.copy(PROTOTYPE_DIR / "cli-envelope.js", tmp_dir / "cli-envelope.js")
+            (tmp_dir / "index.html").write_text('<script src="./cli-envelope.js"></script>', encoding="utf-8")
+            (tmp_dir / "HowItWorks.html").write_text(
+                '<script src="./cli-envelope.js"></script>\n'
+                '<code id="wf-proof-json">{"schema":"ordinality.cli.v1","command":"proof verify","ok":true,'
+                '"data":{"accepted":true,"code":"OK","bundle":"change.ocp","signature_profile":"mldsa87-strict",'
+                '"run_id":"8f2a","scope_match":true,"verified_offline":true}}</code>\n'
+                '<code id="wf-proof-refused">{"schema":"ordinality.cli.v1","command":"proof verify","ok":false,'
+                '"error":{"kind":"SCOPE_VIOLATION","message":"bad","code":"AcwScope","expected_scope":"charts/**"}}</code>\n',
+                encoding="utf-8",
+            )
+            (tmp_dir / "bad_builders.js").write_text(
+                "var err = { kind: 'DIGEST_MISMATCH', code: 'PccActionSignatureInvalid', next: 'AcwNotYetValid', undo: 'NeedsYes' };\n",
+                encoding="utf-8",
+            )
+            report = audit_json_envelopes(tmp_dir)
+            self.assertFalse(report["passed"])
+            rules = {err.get("rule") for err in report["errors"]}
+            self.assertIn("proof_verify_fabricated_key", rules)
+            self.assertIn("proof_verify_error_kind", rules)
+            self.assertIn("proof_verify_refusal_code", rules)
+            self.assertIn("proof_verify_expected_scope_type", rules)
+            self.assertIn("fabricated_proof_verify_error_kind", rules)
+            self.assertIn("pascal_case_refusal_code", rules)
+
 
 if __name__ == "__main__":
     unittest.main()

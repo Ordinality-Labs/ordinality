@@ -94,7 +94,26 @@ _FORBIDDEN_DRIFT_PATTERNS: tuple[tuple[str, re.Pattern[str], frozenset[str]], ..
         re.compile(r"\bmax_envelope_bytes\b"),
         frozenset(),
     ),
+    (
+        "fabricated_proof_verify_error_kind",
+        re.compile(r"""\bkind\s*:\s*['"](?:DIGEST_MISMATCH|SCOPE_VIOLATION)['"]"""),
+        frozenset(),
+    ),
+    (
+        "pascal_case_refusal_code",
+        re.compile(r"""['"](?:(?:Pcc|Acw)[A-Z][A-Za-z0-9]+|NeedsYes)['"]"""),
+        frozenset(),
+    ),
 )
+
+_PROOF_VERIFY_CONTRACT = "pqvcs/read-only-verifier-contract/v1"
+_PROOF_VERIFY_FABRICATED_KEYS = ("bundle", "signature_profile", "run_id", "scope_match", "verified_offline")
+_PROOF_VERIFY_EVIDENCE_KEYS = (
+    "repository", "proposal", "policy", "warrant",
+    "authorization", "integration", "durability", "publication",
+)
+_PROOF_VERIFY_REFUSAL_CODE_RE = re.compile(r"^ERR_(?:PCC|ACW)_[A-Z0-9_]+$")
+_HTML_JSON_CODE_RE = re.compile(r"<code\b[^>]*>([\s\S]*?)</code>", re.IGNORECASE)
 
 _NODE_CONTRACT_SCRIPT = r"""
 const path = require('path');
@@ -209,6 +228,44 @@ if (pvr) {
   assertProofInput(pvr.error.input, 'proof verify refused');
   assert('offset' in pvr.error, 'proof verify refusal missing offset');
   assert('cause' in pvr.error, 'proof verify refusal missing cause');
+}
+
+const pvs = parseEnv(
+  env.buildProofVerify({
+    accepted: false,
+    code: 'ERR_ACW_SCOPE',
+    field: 'warrant.scope',
+    path: 'toolbar/Export.tsx',
+    expected_scope: ['charts/**'],
+    next_action: 'narrow-change-or-reissue',
+  }),
+  'proof verify',
+  false
+);
+if (pvs) {
+  assert(pvs.error.kind === 'proof_refused', `scope refusal error.kind must be proof_refused, got ${pvs.error.kind}`);
+  assert(pvs.error.code === 'ERR_ACW_SCOPE', `scope refusal code mismatch (${pvs.error.code})`);
+  assert(pvs.error.rule === 'canonical-path-coverage', `scope refusal rule mismatch (${pvs.error.rule})`);
+  assert(Array.isArray(pvs.error.expected_scope) && pvs.error.expected_scope[0] === 'charts/**', 'scope refusal expected_scope must be an array');
+  assert(pvs.error.next_action === 'narrow-change-or-reissue', `scope refusal next_action mismatch (${pvs.error.next_action})`);
+}
+
+const fs = require('fs');
+const vm = require('vm');
+const buildersPath = path.join(path.dirname(process.argv[1]), 'ord-cli-builders.js');
+if (fs.existsSync(buildersPath)) {
+  const ctx = { window: {} };
+  vm.runInNewContext(fs.readFileSync(buildersPath, 'utf8'), ctx);
+  const b = ctx.window.OrdCliBuilders;
+  assert(b && typeof b.validateProofVerifyInvocation === 'function', 'ord-cli-builders.js missing OrdCliBuilders');
+  const noAnchor = b.validateProofVerifyInvocation('ord proof verify .ord/proofs/p.ocp', { warranted: true });
+  assert(noAnchor.code === 'ERR_PCC_ACTION_SIGNATURE_INVALID', `expected ERR_PCC_ACTION_SIGNATURE_INVALID, got ${noAnchor.code}`);
+  assert(noAnchor.field === 'authorization.signature', `expected authorization.signature, got ${noAnchor.field}`);
+  const noTime = b.validateProofVerifyInvocation('ord proof verify --trust-anchors .ord/signers .ord/proofs/p.ocp', { warranted: true });
+  assert(noTime.code === 'ERR_ACW_NOT_YET_VALID', `expected ERR_ACW_NOT_YET_VALID, got ${noTime.code}`);
+  assert(noTime.field === 'warrant.not_before', `expected warrant.not_before, got ${noTime.field}`);
+  const noYes = b.evaluateUndoRunInvocation('ord undo --run 8f2a --json');
+  assert(noYes.code === 'confirmation_required', `expected confirmation_required, got ${noYes.code}`);
 }
 
 const pc = parseEnv(env.buildProofCreate({ proof_path: '.ord/proofs/p.ocp' }), 'proof create');
@@ -480,6 +537,49 @@ def _find_unwrapped_var_json_stringify(text: str) -> list[tuple[int, str]]:
     return findings
 
 
+def _validate_html_proof_verify_blocks(rel: str, text: str) -> list[dict[str, object]]:
+    errors: list[dict[str, object]] = []
+    for match in _HTML_JSON_CODE_RE.finditer(text):
+        raw = re.sub(r"<[^>]+>", "", match.group(1)).strip()
+        raw = raw.replace("&quot;", '"').replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
+        if not raw.startswith("{") or not raw.endswith("}"):
+            continue
+        try:
+            obj = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(obj, dict) or obj.get("command") != "proof verify":
+            continue
+        line_no = text.count("\n", 0, match.start()) + 1
+        ok = obj.get("ok")
+        body = obj.get("data") if ok is True else obj.get("error")
+        if not isinstance(body, dict):
+            errors.append({"file": rel, "line": line_no, "rule": "proof_verify_inner_schema", "error": "proof verify envelope missing data/error object"})
+            continue
+        for bad_key in _PROOF_VERIFY_FABRICATED_KEYS:
+            if bad_key in body:
+                errors.append({"file": rel, "line": line_no, "rule": "proof_verify_fabricated_key", "error": f"fabricated proof verify key `{bad_key}`"})
+        if body.get("contract") != _PROOF_VERIFY_CONTRACT:
+            errors.append({"file": rel, "line": line_no, "rule": "proof_verify_inner_schema", "error": f"proof verify contract must be `{_PROOF_VERIFY_CONTRACT}`"})
+        ev = body.get("evidence")
+        if not isinstance(ev, dict) or any(not isinstance(ev.get(k), dict) or not isinstance(ev[k].get("status"), str) for k in _PROOF_VERIFY_EVIDENCE_KEYS):
+            errors.append({"file": rel, "line": line_no, "rule": "proof_verify_inner_schema", "error": "proof verify evidence must contain all 8 canonical status objects"})
+        if ok is True:
+            if body.get("accepted") is not True or body.get("status") != "accepted" or body.get("code") != "OK" or not isinstance(body.get("verifier_status"), dict) or not isinstance(body.get("resource_budget"), dict) or not isinstance(body.get("input"), dict):
+                errors.append({"file": rel, "line": line_no, "rule": "proof_verify_inner_schema", "error": "accepted proof verify missing canonical verifier fields"})
+        elif ok is False:
+            if body.get("kind") != "proof_refused":
+                errors.append({"file": rel, "line": line_no, "rule": "proof_verify_error_kind", "error": f"proof verify refusal error.kind must be `proof_refused`, got `{body.get('kind')}`"})
+            code = body.get("code")
+            if not isinstance(code, str) or not _PROOF_VERIFY_REFUSAL_CODE_RE.match(code):
+                errors.append({"file": rel, "line": line_no, "rule": "proof_verify_refusal_code", "error": f"proof verify refusal code must be canonical ERR_PCC_*/ERR_ACW_*, got `{code}`"})
+            if "expected_scope" in body or code == "ERR_ACW_SCOPE":
+                exp = body.get("expected_scope")
+                if not isinstance(exp, list) or not all(isinstance(p, str) for p in exp):
+                    errors.append({"file": rel, "line": line_no, "rule": "proof_verify_expected_scope_type", "error": "proof verify expected_scope must be a JSON array of strings"})
+    return errors
+
+
 def audit_json_envelopes(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, object]:
     """Audit prototype JS/HTML files and `cli-envelope.js` against `ordinality.cli.v1`."""
     errors: list[dict[str, object]] = []
@@ -493,7 +593,7 @@ def audit_json_envelopes(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, objec
             "error": "missing shared CLI envelope builder module docs/prototypes/cli-envelope.js",
         })
 
-    for html_name in ("index.html",):
+    for html_name in ("index.html", "HowItWorks.html"):
         html_path = prototype_dir / html_name
         if html_path.exists():
             html_text = html_path.read_text(encoding="utf-8")
@@ -529,6 +629,8 @@ def audit_json_envelopes(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, objec
                     "rule": "unwrapped_cli_json_var_missing_schema",
                     "error": f"JSON envelope/schema drift (unwrapped_cli_json_var_missing_schema): {snippet[:80]}",
                 })
+        if path.suffix == ".html":
+            errors.extend(_validate_html_proof_verify_blocks(rel, text))
 
     node_checked = False
     if envelope_js.exists() and shutil.which("node"):

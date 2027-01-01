@@ -249,50 +249,44 @@ if (byId('workflow-sandbox')) {
   };
 
   function buildProofEnvelope() {
-    const profile = proofProfiles[proofProfile] || proofProfiles.composite;
+    const envelope = window.OrdCliEnvelope || globalThis.OrdCliEnvelope;
     if (proofMode === 'tamper') {
-      return {
-        schema: 'ordinality.cli.v1',
-        command: 'proof verify',
-        ok: false,
-        error: {
-          kind: 'DIGEST_MISMATCH',
-          message: 'The recorded tree digest does not match the signed proof bundle.',
-          bundle: 'change.ocp',
-          signature_profile: profile.id,
-          verified_offline: false
-        }
-      };
+      return envelope.buildProofVerify(
+        {
+          accepted: false,
+          code: 'ERR_PCC_DIGEST_MISMATCH',
+          field: 'proposal.tree_digest',
+          path: 'charts/Sales.tsx',
+          next_action: 'supply-matching-bytes',
+          evaluation_time: 1797868330
+        },
+        { pretty: true }
+      );
     }
     if (proofMode === 'scope') {
-      return {
-        schema: 'ordinality.cli.v1',
-        command: 'proof verify',
-        ok: false,
-        error: {
-          kind: 'SCOPE_VIOLATION',
-          message: 'The recorded edit touched toolbar/Export.tsx outside the granted charts/** warrant.',
-          bundle: 'change.ocp',
-          signature_profile: profile.id,
-          expected_scope: 'charts/**',
-          verified_offline: false
-        }
-      };
+      return envelope.buildProofVerify(
+        {
+          accepted: false,
+          code: 'ERR_ACW_SCOPE',
+          field: 'warrant.scope',
+          path: 'toolbar/Export.tsx',
+          expected_scope: ['charts/**'],
+          next_action: 'narrow-change-or-reissue',
+          evaluation_time: 1797868330
+        },
+        { pretty: true }
+      );
     }
-    return {
-      schema: 'ordinality.cli.v1',
-      command: 'proof verify',
-      ok: true,
-      data: {
+    return envelope.buildProofVerify(
+      {
         accepted: true,
         code: 'OK',
-        bundle: 'change.ocp',
-        signature_profile: profile.id,
-        run_id: '8f2a',
-        scope_match: true,
-        verified_offline: true
-      }
-    };
+        proof_digest: 'sha384:4c8b19f2e10a77d4910e22b38c1a5f90',
+        capsule_digest: 'sha384:7a91c4e0b82d33e2801f55a91d2c7e04',
+        evaluation_time: 1797868330
+      },
+      { pretty: true }
+    );
   }
 
   function renderProofCard() {
@@ -336,7 +330,7 @@ if (byId('workflow-sandbox')) {
       }
     }
     if (proofJson) {
-      proofJson.textContent = JSON.stringify(buildProofEnvelope(), null, 2);
+      proofJson.textContent = buildProofEnvelope();
     }
     const verifiedValid = proofVerified && proofMode === 'valid';
     for (const btn of verifyProofBtns) {

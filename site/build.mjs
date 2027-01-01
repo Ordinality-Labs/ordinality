@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { routeToPublicPath } from './assets_shim.mjs';
@@ -124,6 +125,19 @@ const tryInitStatusHtml = escapeHtmlText(initFixture.status);
 const tryInitDiffHtml = escapeHtmlText(initFixture.diff);
 const tryInitJsonPillHtml = escapeHtmlText(initFixture.json_pill || 'ok: true');
 const tryInitJsonHtml = escapeHtmlText(JSON.stringify(initFixture.json, null, 2));
+const require = createRequire(import.meta.url);
+const cliEnvelope = require('../docs/prototypes/cli-envelope.js');
+const workflowInitProofJsonHtml = escapeHtmlText(
+  cliEnvelope.buildProofVerify(
+    {
+      accepted: true,
+      proof_digest: 'sha384:4c8b19f2e10a77d4910e22b38c1a5f90',
+      capsule_digest: 'sha384:7a91c4e0b82d33e2801f55a91d2c7e04',
+      evaluation_time: 1797868330
+    },
+    { pretty: true }
+  )
+);
 const manifest = {};
 const publicFiles = new Map();
 const assetUrls = new Map();
@@ -513,7 +527,8 @@ const fixturesMarker = '/*__TRY_CLI_FIXTURES__*/ {}';
 if (!siteJsSource.includes(fixturesMarker)) {
   throw new Error('site/site.js is missing the /*__TRY_CLI_FIXTURES__*/ {} placeholder.');
 }
-const siteJsBundled = siteJsSource.replace(fixturesMarker, () => JSON.stringify(tryFixtures));
+const siteJsWithoutEnvelope = siteJsSource.replace(fixturesMarker, () => JSON.stringify(tryFixtures));
+const siteJsBundled = `${read('../docs/prototypes/cli-envelope.js')}\n;\n${siteJsWithoutEnvelope}`;
 addStaticText('/assets/site.js', 'text/javascript', minifyJs(siteJsBundled, 'site.js'), assetUrls);
 addStaticText('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-icon.svg'), assetUrls);
 addStaticBinary('/assets/ordinality-logo.png', 'image/png', readFileSync(file('ordinality-logo.png')), assetUrls);
@@ -592,6 +607,9 @@ function renderPage(path, id, title, description, ogType = '', ogImageAlt = '', 
       .replaceAll('{{try_init_diff}}', () => tryInitDiffHtml)
       .replaceAll('{{try_init_json_pill}}', () => tryInitJsonPillHtml)
       .replaceAll('{{try_init_json}}', () => tryInitJsonHtml);
+  }
+  if (id === 'workflow') {
+    mainHtml = mainHtml.replaceAll('{{workflow_init_proof_json}}', () => workflowInitProofJsonHtml);
   }
   const jsonld = buildRouteJsonLd(path, title, description, mainHtml);
   const scripts = interactive ? '\n  <script defer src="/assets/site.js"></script>' : '';
@@ -746,11 +764,12 @@ writeStandalonePrototypes({
   repo,
   docs,
   siteCssInlined,
-  siteJsBundled,
+  siteJsBundled: siteJsWithoutEnvelope,
   tryInitStatusHtml,
   tryInitDiffHtml,
   tryInitJsonPillHtml,
   tryInitJsonHtml,
+  workflowInitProofJsonHtml,
   escapeHtmlAttr,
   expandDocsLinks
 });
