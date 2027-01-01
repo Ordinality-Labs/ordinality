@@ -575,6 +575,11 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_stitch_loop_sync_hardening",
         "test_stitch_loop_sync_perf",
     ),
+    "scripts/automation/stitch_loop_sync_test_support.py": (
+        "test_stitch_loop_sync",
+        "test_stitch_loop_sync_hardening",
+        "test_stitch_loop_sync_perf",
+    ),
     "scripts/automation/stitch_loop_sync_ancestor_test.py": ("test_stitch_loop_sync",),
     "scripts/automation/stitch_loop_sync_scip_test.py": ("test_stitch_loop_sync_hardening",),
     "scripts/automation/scip_index_helper.py": ("test_stitch_loop_sync_hardening",),

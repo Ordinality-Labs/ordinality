@@ -12,7 +12,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 from scripts import stitch_loop_sync as SYNC
-from scripts.automation.test_stitch_loop_sync import _init_mini_git_repo, _sample_spannercg
+from scripts.automation.stitch_loop_sync_test_support import _init_mini_git_repo, _sample_spannercg
 
 _GIT_ENV = {
     **os.environ,
