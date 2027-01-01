@@ -455,7 +455,7 @@ fn prepare_action_signature_and_bindings<'a>(
     })
 }
 
-enum PreparedEnvelopeSignatures<'a> {
+pub(crate) enum PreparedEnvelopeSignatures<'a> {
     Warranted {
         delegator_key: &'a TrustedProofKey,
         warrant_payload: &'a [u8],
@@ -476,7 +476,7 @@ enum PreparedEnvelopeSignatures<'a> {
 }
 
 impl<'a> PreparedEnvelopeSignatures<'a> {
-    fn push_requests_and_refusals<'b>(
+    pub(crate) fn push_requests_and_refusals<'b>(
         &'b self,
         requests: &mut Vec<SignatureVerificationRequest<'b>>,
         refusals: &mut Vec<PccRefusal>,
@@ -550,7 +550,7 @@ impl<'a> PreparedEnvelopeSignatures<'a> {
     }
 }
 
-fn prepare_envelope_cryptography<'a>(
+pub(crate) fn prepare_envelope_cryptography<'a>(
     envelope: &'a ProofEnvelope,
     evaluation_time: u64,
     trust_anchors: &'a ProofTrustAnchors,
@@ -863,15 +863,15 @@ pub fn verify_envelope_cryptography(
     Ok(())
 }
 
-struct DeferredWitnessSignature {
-    error: crate::protected_proof::ProtectedEvidenceError,
-    algorithm: Vec<u8>,
-    public_key: Vec<u8>,
-    payload: Vec<u8>,
-    signature: Vec<u8>,
+pub(crate) struct DeferredWitnessSignature {
+    pub(crate) error: crate::protected_proof::ProtectedEvidenceError,
+    pub(crate) algorithm: Vec<u8>,
+    pub(crate) public_key: Vec<u8>,
+    pub(crate) payload: Vec<u8>,
+    pub(crate) signature: Vec<u8>,
 }
 
-fn verify_deferred_witness_only(
+pub(crate) fn verify_deferred_witness_only(
     deferred: &[DeferredWitnessSignature],
     trust_anchors: &ProofTrustAnchors,
 ) -> Result<(), PccRefusal> {
@@ -946,14 +946,14 @@ pub fn evaluate_decoded_verified_with_objects(
     objects: &BTreeMap<Vec<u8>, Vec<u8>>,
     trust_anchors: &ProofTrustAnchors,
 ) -> ProofVerdict {
-    evaluate_decoded_verified_with_objects_at_times(
+    evaluate_decoded_verified_with_object_lookup_and_times(
         envelope,
         evaluation_time,
-        &[],
+        None,
         objects,
         trust_anchors,
     )
 }
-
 mod multi_time;
+pub use crate::change_proof_verify_multi::evaluate_decoded_verified_with_object_lookup_and_times;
 pub use multi_time::evaluate_decoded_verified_with_objects_at_times;

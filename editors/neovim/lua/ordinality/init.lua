@@ -371,6 +371,7 @@ local function register_default_keymaps()
   vim.keymap.set("n", p .. "B", M.blame_hover_async, { desc = "Ordinality: Blame Hover" })
   vim.keymap.set("n", p .. "h", M.file_history_async, { desc = "Ordinality: File History" })
   vim.keymap.set("n", p .. "l", M.log_async, { desc = "Ordinality: Revision Log" })
+  vim.keymap.set("n", p .. "e", M.evolog_async, { desc = "Ordinality: Evolution Log" })
   vim.keymap.set("n", p .. "o", M.ops_async, { desc = "Ordinality: Operations" })
   vim.keymap.set("n", p .. "w", M.save_async, { desc = "Ordinality: Save" })
   vim.keymap.set("n", p .. "d", M.describe_async, { desc = "Ordinality: Describe" })
@@ -382,7 +383,6 @@ local function register_default_keymaps()
   vim.keymap.set("n", p .. "p", M.preview_hunk, { desc = "Ordinality: Preview Hunk" })
   vim.keymap.set("n", p .. "r", M.reset_hunk_async, { desc = "Ordinality: Reset Hunk" })
   vim.keymap.set("n", p .. "c", M.conflicts_async, { desc = "Ordinality: Conflicts" })
-  vim.keymap.set("n", p .. "e", M.evolog_async, { desc = "Ordinality: Evolog" })
   vim.keymap.set("n", p .. "z", M.stash_async, { desc = "Ordinality: Stash" })
   vim.keymap.set("n", p .. "a", M.agents_async, { desc = "Ordinality: Agent Runs" })
 end
@@ -546,6 +546,39 @@ end
 
 function M.log_async(opts, callback)
   return ui.open_log_async(with_mutation_sync(opts), function(bufnr, winid, err)
+    if err and err ~= "stale" then
+      vim.notify(err, vim.log.levels.ERROR)
+    end
+    if callback then
+      callback(bufnr, winid, err)
+    end
+  end)
+end
+
+local function normalize_evolog_args(revision, opts)
+  if type(revision) == "table" then
+    local merged = vim.tbl_extend("force", {}, opts or {})
+    if revision.limit ~= nil and merged.limit == nil then
+      merged.limit = revision.limit
+    end
+    return revision.revision, merged
+  end
+  return revision, opts
+end
+
+function M.evolog(revision, opts)
+  local target_rev, merged_opts = normalize_evolog_args(revision, opts)
+  local bufnr, winid, err = ui.open_evolog(target_rev, merged_opts)
+  if err then
+    vim.notify(err, vim.log.levels.ERROR)
+    return nil, nil, err
+  end
+  return bufnr, winid, nil
+end
+
+function M.evolog_async(revision, opts, callback)
+  local target_rev, merged_opts = normalize_evolog_args(revision, opts)
+  return ui.open_evolog_async(target_rev, merged_opts, function(bufnr, winid, err)
     if err and err ~= "stale" then
       vim.notify(err, vim.log.levels.ERROR)
     end
@@ -979,11 +1012,7 @@ function M.resolve_mark_resolved_async(mark_opts, opts, callback)
   return conflicts.mark_resolved_async(mark_opts, opts, callback)
 end
 
--- Daily workflows (evolog, restore, rebase, squash, abandon, stash, redo, branches, agents)
-function M.evolog_async(query, opts, callback)
-  return workflows.open_evolog_async(query, opts, callback)
-end
-
+-- Daily workflows (restore, rebase, squash, abandon, stash, redo, branches, agents)
 function M.restore_async(restore_opts, opts, callback)
   return workflows.restore_async(restore_opts, opts, callback)
 end

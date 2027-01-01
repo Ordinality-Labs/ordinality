@@ -467,6 +467,44 @@ function M.show_async(revision, opts, callback)
   return M.call_json_async({ "show", "--stat", revision }, opts, callback)
 end
 
+---@param revision string|{ revision?: string, limit?: integer }|nil
+---@param query { limit?: integer }|nil
+---@return string[]
+local function build_evolog_args(revision, query)
+  local rev = "@"
+  local limit_val = query and query.limit
+  if type(revision) == "table" then
+    if type(revision.revision) == "string" and revision.revision ~= "" then
+      rev = revision.revision
+    end
+    if revision.limit ~= nil then
+      limit_val = revision.limit
+    end
+  elseif type(revision) == "string" and revision ~= "" then
+    rev = revision
+  end
+  local args = { "evolog", "-r", rev }
+  local limit = tonumber(limit_val)
+  if limit and limit > 0 then
+    table.insert(args, "-n")
+    table.insert(args, tostring(math.floor(limit)))
+  end
+  return args
+end
+
+---@param revision string|nil
+---@param opts { repo_root?: string, env?: table, limit?: integer }|nil
+function M.evolog(revision, opts)
+  return M.call_json(build_evolog_args(revision, opts), opts)
+end
+
+---@param revision string|nil
+---@param opts { repo_root?: string, env?: table, limit?: integer }|nil
+---@param callback fun(data: table|nil, err: string|nil)
+function M.evolog_async(revision, opts, callback)
+  return M.call_json_async(build_evolog_args(revision, opts), opts, callback)
+end
+
 local function build_save_args(message)
   return { "save", "-m", message, "--non-interactive" }
 end
@@ -537,26 +575,6 @@ end
 
 function M.redo_async(redo_opts, opts, callback)
   return M.call_json_async(build_redo_args(redo_opts), opts, callback)
-end
-
----@param query { revision?: string }|nil
----@return string[]
-local function build_evolog_args(query)
-  query = query or {}
-  local args = { "evolog" }
-  if query.revision and query.revision ~= "" then
-    table.insert(args, "-r")
-    table.insert(args, query.revision)
-  end
-  return args
-end
-
-function M.evolog(query, opts)
-  return M.call_json(build_evolog_args(query), opts)
-end
-
-function M.evolog_async(query, opts, callback)
-  return M.call_json_async(build_evolog_args(query), opts, callback)
 end
 
 ---@param query { revision?: string }|nil

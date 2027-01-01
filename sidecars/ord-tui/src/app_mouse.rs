@@ -275,6 +275,37 @@ impl App {
                     false
                 }
             },
+            ActiveModal::CommandPalette(mut palette) => {
+                let changed = match kind {
+                    MouseEventKind::ScrollDown => {
+                        palette.move_down();
+                        true
+                    }
+                    MouseEventKind::ScrollUp => {
+                        palette.move_up();
+                        true
+                    }
+                    _ => false,
+                };
+                self.modal = Some(ActiveModal::CommandPalette(palette));
+                changed
+            }
+            ActiveModal::Output(mut output) => {
+                let max_scroll = self.confirm_max_scroll.get();
+                let changed = match kind {
+                    MouseEventKind::ScrollDown => {
+                        output.scroll_down(MOUSE_WHEEL_LINES, max_scroll);
+                        true
+                    }
+                    MouseEventKind::ScrollUp => {
+                        output.scroll_up(MOUSE_WHEEL_LINES, max_scroll);
+                        true
+                    }
+                    _ => false,
+                };
+                self.modal = Some(ActiveModal::Output(output));
+                changed
+            }
             other => {
                 // Loading and TextPrompt modals trap all mouse events.
                 self.modal = Some(other);
@@ -393,6 +424,23 @@ impl App {
             self.stop_pane_search_editing();
             if self.active_tab.is_split() {
                 self.focused_pane = PaneFocus::Right;
+            }
+            if self.active_tab == Tab::Blame && !self.wrap_code && !self.blame.lines.is_empty() {
+                let inner_y = right.y.saturating_add(1);
+                let inner_bottom = right.y.saturating_add(right.height.saturating_sub(1));
+                let inner_x = right.x.saturating_add(1);
+                let inner_right = right.x.saturating_add(right.width.saturating_sub(1));
+                if pos.y >= inner_y
+                    && pos.y < inner_bottom
+                    && pos.x >= inner_x
+                    && pos.x < inner_right
+                {
+                    let row_offset = usize::from(pos.y.saturating_sub(inner_y));
+                    let target_line = usize::from(self.blame_scroll).saturating_add(row_offset);
+                    if target_line < self.blame.lines.len() {
+                        self.blame_line_selected = target_line;
+                    }
+                }
             }
             self.mouse.last_click = None;
             return true;

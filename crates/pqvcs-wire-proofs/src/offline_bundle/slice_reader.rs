@@ -327,6 +327,11 @@ pub fn change_proof_bundle_read_count() -> u64 {
     CHANGE_PROOF_BUNDLE_READ_COUNT.with(std::cell::Cell::get)
 }
 
+/// Alias for [`change_proof_bundle_read_count`] used by lifecycle decode-count tests.
+pub fn change_proof_bundle_decode_count() -> u64 {
+    change_proof_bundle_read_count()
+}
+
 /// Reads and checks a complete M5 proof bundle from explicit caller-owned
 /// bytes. The PCC envelope is checked first, then its exact inner capsule is
 /// independently scanned. No store or network lookup is performed. Successful

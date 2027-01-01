@@ -233,7 +233,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "actions/push-and-attest-ghcr/*",
     "actions/sign/*", "actions/verify-proof/*",
     "actions/verify-provenance/*",
-    "deploy/appliance/*",
+    "deploy/appliance/*", "deploy/billing/*",
     "deploy/helm/*",
     "editors/vscode/*", "editors/neovim/*",
     "packaging/homebrew/*",

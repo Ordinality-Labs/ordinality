@@ -39,6 +39,8 @@ pub(crate) mod proxy;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(all(test, target_os = "linux"))]
+mod linux_bwrap_tests;
 #[cfg(test)]
 mod tests;
 

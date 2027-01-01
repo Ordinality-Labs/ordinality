@@ -11,6 +11,7 @@ M.defaults = {
     prefix = "  ",
     mode = "all", -- "all" | "current_line"
     relative_time = true,
+    show_provenance = true,
   },
   signs = {
     enabled = false,

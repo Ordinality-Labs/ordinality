@@ -238,10 +238,9 @@ class SccacheGhaPruneAndWorkflowContractTest(unittest.TestCase):
         self.assertIsNone(mod.classify_cache_key("sccache-Linux-X64-0.21.0"))
         self.assertIsNone(mod.classify_cache_key("sccache-Windows-X64-0.21.0"))
         self.assertIsNone(mod.classify_cache_key("sccache-macOS-ARM64-0.21.0"))
-        self.assertIsNone(
-            mod.classify_cache_key(
-                "ci-tools-Linux-X64-sccache-0.21.0-nextest-0.9.152-mold-3.0.0-deny-0.22.3"
-            )
+        self.assertEqual(
+            mod.classify_cache_key("ci-tools-Linux-X64-sccache-0.21.0-nextest-0.9.152-mold-3.0.0-deny-0.22.3"),
+            ("ci-tools", "ci-tools-Linux-X64"),
         )
 
         def entry(cid: int, key: str, ts: str, size: int, *, ref: str = "refs/heads/main", accessed: str | None = None) -> dict[str, object]:

@@ -34,6 +34,11 @@ vim.api.nvim_create_user_command("OrdLog", function(opts)
   ord().log_async({ revision = rev })
 end, { nargs = "?", desc = "Open Ordinality revision log graph" })
 
+vim.api.nvim_create_user_command("OrdEvolog", function(opts)
+  local rev = opts.args ~= "" and opts.args or nil
+  ord().evolog_async(rev)
+end, { nargs = "?", desc = "Open Change ID evolution history (ord evolog)" })
+
 vim.api.nvim_create_user_command("OrdSave", function(opts)
   local msg = opts.args ~= "" and opts.args or nil
   ord().save_async(msg)
@@ -153,11 +158,6 @@ vim.api.nvim_create_user_command("OrdResolveMark", function(opts)
   end
   ord().resolve_mark_resolved_async({ paths = paths })
 end, { nargs = "*", complete = "file", desc = "Mark conflict path(s) resolved (ord resolve --mark-resolved)" })
-
-vim.api.nvim_create_user_command("OrdEvolog", function(opts)
-  local rev = opts.args ~= "" and opts.args or nil
-  ord().evolog_async(rev and { revision = rev } or nil)
-end, { nargs = "?", desc = "Open Ordinality evolution log browser (ord evolog)" })
 
 vim.api.nvim_create_user_command("OrdRestore", function(opts)
   local fargs = opts.fargs or {}
