@@ -151,3 +151,195 @@ fn ambiguous_case_folded_path_emits_ambiguous_path_kind_and_spelling_hint() {
     assert!(json.stdout.is_empty());
     assert_json_error_envelope(&stderr(&json), "file annotate", "ambiguous_path");
 }
+
+fn assert_invalid_usage_human(err: &str, expected_msg: &str, context: &str) {
+    assert!(
+        err.contains(expected_msg),
+        "{context}: expected message '{expected_msg}' in stderr: {err}"
+    );
+    assert!(
+        err.contains("check the command flags and arguments, or run 'ord --help' for valid usage"),
+        "{context}: expected usage hint in stderr: {err}"
+    );
+    assert_no_bug_report_or_kernel_error(err, context);
+}
+
+#[test]
+fn cli_validation_errors_emit_invalid_usage_hint_and_json_kind() {
+    let ord = OrdHarness::shared("typed-cli-invalid-usage");
+    let init = ord.run_in_process(["init", "--no-git"]);
+    assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+
+    std::fs::write(ord.work().join("hello.txt"), b"hello\n").unwrap();
+    let save = ord.run_in_process(["save", "-m", "initial file"]);
+    assert_eq!(save.status.code(), Some(0), "{}", stderr(&save));
+
+    // Commands that validate in both text and --json modes:
+    // (human_args, json_args, json_command, expected_msg)
+    let cases: &[(&[&str], &[&str], &str, &str)] = &[
+        // 1. ord op abandon (empty range, non-prefix range; missing/conflicting selectors are enforced by clap)
+        (
+            &["op", "abandon", ""],
+            &["op", "abandon", "", "--json"],
+            "op abandon",
+            "operation range cannot be empty",
+        ),
+        (
+            &["op", "abandon", "@..@"],
+            &["op", "abandon", "@..@", "--json"],
+            "op abandon",
+            "only prefix ranges starting at the beginning of the operation log can be abandoned",
+        ),
+        // 2. ord diff (--width and --overflow without --side-by-side)
+        (
+            &["diff", "--width", "120"],
+            &["diff", "--width", "120", "--json"],
+            "diff",
+            "--width requires --side-by-side or diff.layout=side-by-side",
+        ),
+        (
+            &["diff", "--overflow", "wrap"],
+            &["diff", "--overflow", "wrap", "--json"],
+            "diff",
+            "--overflow requires --side-by-side or diff.layout=side-by-side",
+        ),
+        // 4. ord show (--width and --overflow without --side-by-side)
+        (
+            &["show", "--width", "120"],
+            &["show", "--width", "120", "--json"],
+            "show",
+            "--width requires --side-by-side or diff.layout=side-by-side",
+        ),
+        (
+            &["show", "--overflow", "wrap"],
+            &["show", "--overflow", "wrap", "--json"],
+            "show",
+            "--overflow requires --side-by-side or diff.layout=side-by-side",
+        ),
+        // 4. ord sparse (empty path)
+        (
+            &["git", "sparse", "set", ""],
+            &["git", "sparse", "set", "", "--json"],
+            "git sparse set",
+            "sparse path must be non-empty and contain no NUL bytes",
+        ),
+        (
+            &["git", "sparse", "add", ""],
+            &["git", "sparse", "add", "", "--json"],
+            "git sparse add",
+            "sparse path must be non-empty and contain no NUL bytes",
+        ),
+        // 5. ord git clone (invalid --filter spec)
+        (
+            &[
+                "git",
+                "clone",
+                "--filter=-bad",
+                "https://example.com/repo.git",
+            ],
+            &[
+                "git",
+                "clone",
+                "--filter=-bad",
+                "https://example.com/repo.git",
+                "--json",
+            ],
+            "git clone",
+            "filter spec must be non-empty, not start with '-', and contain no whitespace",
+        ),
+    ];
+
+    for &(human_args, json_args, json_cmd, expected_msg) in cases {
+        let context = human_args.join(" ");
+        let human = ord.run_in_process(human_args.iter().copied());
+        assert_eq!(
+            human.status.code(),
+            Some(1),
+            "{context}: expected exit code 1, stderr: {}",
+            stderr(&human)
+        );
+        assert_invalid_usage_human(&stderr(&human), expected_msg, &context);
+
+        let json = ord.run_in_process(json_args.iter().copied());
+        assert_eq!(
+            json.status.code(),
+            Some(1),
+            "{context} --json: expected exit code 1, stderr: {}",
+            stderr(&json)
+        );
+        assert!(json.stdout.is_empty(), "{context} --json: stdout not empty");
+        let json_err = stderr(&json);
+        assert_json_error_envelope(&json_err, json_cmd, "invalid_usage");
+        assert!(
+            json_err.contains(expected_msg),
+            "{context} --json: expected message '{expected_msg}' in stderr: {json_err}"
+        );
+    }
+
+    // 6. ord completions (invalid --command-name; command does not support --json)
+    let out = ord.run_in_process(["completions", "bash", "--command-name", "bad!name"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert_invalid_usage_human(
+        &stderr(&out),
+        "command name must be non-empty ASCII alphanumeric, '-', or '_'",
+        "completions bash --command-name bad!name",
+    );
+
+    // 7. ord save --no-rebase (without --amend)
+    for args in [
+        &["save", "--no-rebase"][..],
+        &["save", "--no-rebase", "--dry-run"][..],
+    ] {
+        let context = args.join(" ");
+        let human = ord.run_in_process(args.iter().copied());
+        assert_ne!(human.status.code(), Some(0));
+        assert_no_bug_report_or_kernel_error(&stderr(&human), &context);
+
+        let mut json_args: Vec<&str> = args.to_vec();
+        json_args.push("--json");
+        let json = ord.run_in_process(json_args.iter().copied());
+        assert_ne!(json.status.code(), Some(0));
+        assert!(json.stdout.is_empty(), "{context} --json: stdout not empty");
+        let json_err = stderr(&json);
+        assert!(
+            json_err.starts_with(
+                "{\"schema\":\"ordinality.cli.v1\",\"command\":\"save\",\"ok\":false,\"error\":{\"kind\":\"invalid_usage\","
+            ),
+            "{context} --json: unexpected JSON envelope: {json_err}"
+        );
+        assert_no_bug_report_or_kernel_error(&json_err, &context);
+    }
+
+    // 8. ord file search (--json combined with -C/-A/-B or -l/-c)
+    let file_search_cases: &[(&[&str], &str)] = &[
+        (
+            &["file", "search", "--json", "-C", "2", "hello"],
+            "--json cannot be combined with context flags (-C, -A, -B)",
+        ),
+        (
+            &["file", "search", "--json", "-l", "hello"],
+            "--json cannot be combined with -l/--files-with-matches or -c/--count",
+        ),
+        (
+            &["file", "search", "--json", "-c", "hello"],
+            "--json cannot be combined with -l/--files-with-matches or -c/--count",
+        ),
+    ];
+    for &(args, expected_msg) in file_search_cases {
+        let context = args.join(" ");
+        let out = ord.run_in_process(args.iter().copied());
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "{context}: expected exit code 1, stderr: {}",
+            stderr(&out)
+        );
+        assert!(out.stdout.is_empty(), "{context}: stdout not empty");
+        let json_err = stderr(&out);
+        assert_json_error_envelope(&json_err, "file search", "invalid_usage");
+        assert!(
+            json_err.contains(expected_msg),
+            "{context}: expected message '{expected_msg}' in stderr: {json_err}"
+        );
+    }
+}

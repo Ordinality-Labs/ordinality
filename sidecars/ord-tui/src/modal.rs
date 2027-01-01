@@ -346,13 +346,19 @@ pub struct ConfirmModal {
 }
 
 impl ConfirmModal {
-    pub fn scroll_down(&mut self, amount: u16) {
-        let max_scroll = u16::try_from(self.lines.len().saturating_sub(1)).unwrap_or(u16::MAX);
-        self.scroll = self.scroll.saturating_add(amount).min(max_scroll);
+    pub fn scroll_down(&mut self, amount: u16, max_scroll: Option<u16>) {
+        let max = max_scroll.unwrap_or_else(|| {
+            u16::try_from(self.lines.len().saturating_sub(1)).unwrap_or(u16::MAX)
+        });
+        self.scroll = self.scroll.saturating_add(amount).min(max);
     }
 
-    pub fn scroll_up(&mut self, amount: u16) {
-        self.scroll = self.scroll.saturating_sub(amount);
+    pub fn scroll_up(&mut self, amount: u16, max_scroll: Option<u16>) {
+        let clamped = match max_scroll {
+            Some(max) => self.scroll.min(max),
+            None => self.scroll,
+        };
+        self.scroll = clamped.saturating_sub(amount);
     }
 }
 

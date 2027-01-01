@@ -19,7 +19,7 @@ pub(super) const CORE_SUBPROCESS_ALLOWLIST: &[(&str, &str)] = &[
     ),
     (
         "cli_hooks.rs",
-        "inherited hook stdout/stderr capture and `ord agent -- ...` child runs",
+        "`ord agent -- ...` child runs (hook stdout/stderr capture runs in-process)",
     ),
     (
         "cli_hosted.rs",

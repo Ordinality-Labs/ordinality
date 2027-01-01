@@ -290,6 +290,7 @@ pub(super) fn encode_git_config(config: &GitConfig) -> Vec<u8> {
             mtime_ns: 0,
         },
         git_dir: PathBuf::from(".git"),
+        head_state: None,
         files: Vec::new(),
         candidates: Vec::new(),
         home: None,

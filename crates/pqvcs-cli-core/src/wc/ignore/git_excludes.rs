@@ -7,7 +7,9 @@ use std::path::PathBuf;
 
 use pqvcs_kernel::regular_file::{read_bounded, read_bounded_following_symlinks, BoundedFile};
 
-use crate::git_config_parse::{logical_lines, split_key_value, strip_comment, unquote};
+use crate::git_config_parse::{
+    logical_lines, split_key_value, strip_comment, unquote, worktree_config_enabled,
+};
 use crate::wc::MAX_GIT_CONFIG_BYTES;
 
 /// What Git's configuration says about `core.excludesFile`.
@@ -58,6 +60,8 @@ fn configured_excludes_file_with_dirs(
 ) -> Option<ExcludesSetting> {
     let mut value = None;
     let files = config_files(git_dirs);
+    let repo_config_path = git_dirs.map(crate::git_dirs::ResolvedGitDirs::config_path);
+    let mut load_worktree_config = false;
     for (file, follow_symlinks) in &files {
         let read = if *follow_symlinks {
             read_bounded_following_symlinks(file, MAX_GIT_CONFIG_BYTES)
@@ -70,6 +74,18 @@ fn configured_excludes_file_with_dirs(
         if let Some(setting) = excludes_value(&contents) {
             value = Some(setting);
         }
+        if repo_config_path.as_deref() == Some(file.as_path()) && worktree_config_enabled(&contents)
+        {
+            load_worktree_config = true;
+        }
+    }
+    if load_worktree_config
+        && let Some(git_dirs) = git_dirs
+        && let Ok(BoundedFile::Bytes(contents)) =
+            read_bounded(&git_dirs.worktree_config_path(), MAX_GIT_CONFIG_BYTES)
+        && let Some(setting) = excludes_value(&contents)
+    {
+        value = Some(setting);
     }
     value
 }
@@ -192,3 +208,6 @@ fn expand_tilde(value: &str) -> PathBuf {
         None => PathBuf::from(value),
     }
 }
+
+#[cfg(test)]
+mod tests;
