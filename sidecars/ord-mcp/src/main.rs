@@ -1,22 +1,25 @@
-//! Entry point for `ord-mcp`, a standalone MCP stdio server over `ord --json`.
+//! Entry point for `ord-mcp`, a standalone MCP stdio server over `ord --json`
+//! with one-command client `setup` and `doctor` subcommands.
 
 use std::io::{self, BufReader};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use clap::builder::{EnumValueParser, ValueParser};
 use clap::error::ErrorKind;
 use clap::{
-    Arg, ArgAction, ArgMatches, Args as ClapArgs, Command, CommandFactory, FromArgMatches, Parser,
+    Arg, ArgAction, ArgMatches, Args as ClapArgs, Command as ClapCommand, CommandFactory,
+    FromArgMatches, Parser,
 };
 use serde::ser::SerializeStruct;
 use serde::{Serialize, Serializer};
 
 use ord_mcp::client::OrdClient;
+use ord_mcp::doctor::{format_doctor_report, run_doctor_checks, DoctorArgs};
 use ord_mcp::server::{CapabilityPolicy, McpServer};
+use ord_mcp::setup::{run_setup, SetupArgs, MCP_CLI_SCHEMA};
 use ord_mcp::toolsets::{Toolset, ToolsetMask};
-
-const VERSION_SCHEMA: &str = "ordinality.mcp.v1";
 
 struct VersionData {
     product: &'static str,
@@ -50,11 +53,22 @@ impl Serialize for VersionEnvelope {
     }
 }
 
+/// Optional CLI subcommands; bare `ord-mcp` runs the stdio MCP server.
+#[derive(Debug)]
+enum Subcmd {
+    /// Configure an MCP client (Claude Code, Codex, Cursor, VS Code, Windsurf, or Claude Desktop).
+    Setup(SetupArgs),
+    /// Verify `ord` binary availability, repository access, and MCP handshake.
+    Doctor(DoctorArgs),
+}
+
 /// Standalone MCP stdio sidecar for Ordinality over the `ordinality.cli.v1` JSON contract.
 #[derive(Debug)]
 struct Args {
-    /// Target Ordinality repository directory (defaults to current directory).
-    repo: PathBuf,
+    /// Optional subcommand (`setup` or `doctor`). Omit to start the stdio MCP server.
+    command: Option<Subcmd>,
+    /// Target Ordinality repository directory (overrides MCP roots; defaults to current directory).
+    repo: Option<PathBuf>,
     /// Path to the `ord` binary (defaults to `ORD_BIN` env var or `ord` on PATH).
     ord_bin: Option<PathBuf>,
     /// Repository lock timeout passed to `ord --lock-timeout`.
@@ -71,18 +85,34 @@ struct Args {
     toolsets: Vec<Toolset>,
 }
 
+fn env_duration_ms(var: &str) -> Option<Duration> {
+    std::env::var(var)
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(Duration::from_millis)
+}
+
 impl CommandFactory for Args {
-    fn command() -> Command {
+    fn command() -> ClapCommand {
         <Self as ClapArgs>::augment_args(
-            Command::new("ord-mcp")
+            ClapCommand::new("ord-mcp")
                 .about(
                     "Standalone MCP stdio sidecar for Ordinality over the `ordinality.cli.v1` JSON contract.",
                 )
                 .disable_version_flag(true),
         )
+        .subcommand(SetupArgs::augment_args(
+            ClapCommand::new("setup").about(
+                "Configure an MCP client (Claude Code, Codex, Cursor, VS Code, Windsurf, or Claude Desktop).",
+            ),
+        ))
+        .subcommand(DoctorArgs::augment_args(
+            ClapCommand::new("doctor")
+                .about("Verify `ord` binary availability, repository access, and MCP handshake."),
+        ))
     }
 
-    fn command_for_update() -> Command {
+    fn command_for_update() -> ClapCommand {
         Self::command()
     }
 }
@@ -90,15 +120,16 @@ impl CommandFactory for Args {
 impl Parser for Args {}
 
 impl ClapArgs for Args {
-    fn augment_args(cmd: Command) -> Command {
+    fn augment_args(cmd: ClapCommand) -> ClapCommand {
         cmd.arg(
             Arg::new("repo")
                 .short('C')
                 .long("repo")
                 .value_name("REPO")
-                .default_value(".")
                 .value_parser(ValueParser::path_buf())
-                .help("Target Ordinality repository directory (defaults to current directory)."),
+                .help(
+                    "Target Ordinality repository directory (overrides MCP roots; defaults to current directory).",
+                ),
         )
         .arg(
             Arg::new("ord_bin")
@@ -152,7 +183,7 @@ impl ClapArgs for Args {
         )
     }
 
-    fn augment_args_for_update(cmd: Command) -> Command {
+    fn augment_args_for_update(cmd: ClapCommand) -> ClapCommand {
         Self::augment_args(cmd)
     }
 }
@@ -166,13 +197,26 @@ impl FromArgMatches for Args {
         let map_err = |err: clap::parser::MatchesError| {
             clap::Error::raw(ErrorKind::ValueValidation, err.to_string())
         };
+        let command = match matches.remove_subcommand() {
+            Some((name, mut sub_matches)) => match name.as_str() {
+                "setup" => Some(Subcmd::Setup(SetupArgs::from_arg_matches_mut(
+                    &mut sub_matches,
+                )?)),
+                "doctor" => Some(Subcmd::Doctor(DoctorArgs::from_arg_matches_mut(
+                    &mut sub_matches,
+                )?)),
+                other => {
+                    return Err(clap::Error::raw(
+                        ErrorKind::InvalidSubcommand,
+                        format!("unknown subcommand `{other}`"),
+                    ));
+                }
+            },
+            None => None,
+        };
         Ok(Self {
-            repo: matches
-                .try_remove_one::<PathBuf>("repo")
-                .map_err(map_err)?
-                .ok_or_else(|| {
-                    clap::Error::raw(ErrorKind::MissingRequiredArgument, "missing repo")
-                })?,
+            command,
+            repo: matches.try_remove_one::<PathBuf>("repo").map_err(map_err)?,
             ord_bin: matches
                 .try_remove_one::<PathBuf>("ord_bin")
                 .map_err(map_err)?,
@@ -202,10 +246,49 @@ impl FromArgMatches for Args {
 
 fn main() -> ExitCode {
     let args = Args::parse();
+
+    if let Some(subcommand) = args.command {
+        return match subcommand {
+            Subcmd::Setup(setup_args) => match run_setup(&setup_args) {
+                Ok(output) => {
+                    print!("{output}");
+                    if !output.ends_with('\n') {
+                        println!();
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("ord-mcp setup: {err}");
+                    ExitCode::FAILURE
+                }
+            },
+            Subcmd::Doctor(doctor_args) => {
+                let report = run_doctor_checks(&doctor_args);
+                match format_doctor_report(&report, doctor_args.json) {
+                    Ok(output) => {
+                        print!("{output}");
+                        if !output.ends_with('\n') {
+                            println!();
+                        }
+                        if report.ok {
+                            ExitCode::SUCCESS
+                        } else {
+                            ExitCode::FAILURE
+                        }
+                    }
+                    Err(err) => {
+                        eprintln!("ord-mcp doctor: {err}");
+                        ExitCode::FAILURE
+                    }
+                }
+            }
+        };
+    }
+
     if args.version {
         if args.json {
             let envelope = VersionEnvelope {
-                schema: VERSION_SCHEMA,
+                schema: MCP_CLI_SCHEMA,
                 command: "version",
                 ok: true,
                 data: VersionData {
@@ -233,13 +316,20 @@ fn main() -> ExitCode {
         .or_else(|| std::env::var_os("ORD_BIN").map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from("ord"));
 
-    let client = OrdClient::from_env(ord_bin, args.repo, args.lock_timeout);
+    let fallback_repo = args.repo.clone().unwrap_or_else(|| PathBuf::from("."));
+    let client = OrdClient::from_env(ord_bin, fallback_repo, args.lock_timeout);
     let policy = CapabilityPolicy {
         read_only: args.read_only,
         local_only: args.local_only,
         toolsets: ToolsetMask::from_toolsets(&args.toolsets),
     };
-    let server = McpServer::new(client, policy);
+    let mut server = McpServer::new(client, policy).with_explicit_repo(args.repo);
+    if let Some(poll_ms) = env_duration_ms("ORD_MCP_POLL_INTERVAL_MS") {
+        server = server.with_poll_interval(poll_ms);
+    }
+    if let Some(hb_ms) = env_duration_ms("ORD_MCP_PROGRESS_HEARTBEAT_MS") {
+        server = server.with_progress_heartbeat_interval(hb_ms);
+    }
 
     let stdin = io::stdin();
     let stdout = io::stdout();
