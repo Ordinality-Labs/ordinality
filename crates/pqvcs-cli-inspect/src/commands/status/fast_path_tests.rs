@@ -100,6 +100,48 @@ fn default_status_escalates_and_snapshots_dirty_working_copy() {
     assert_eq!(idx.ops().last().unwrap().op_type, op_type::SNAPSHOT);
 }
 
+fn write_with_distinct_subsec_mtime(path: &std::path::Path, bytes: &[u8], prev_mtime: Option<u64>) {
+    for _ in 0..20 {
+        std::fs::write(path, bytes).unwrap();
+        let meta = std::fs::symlink_metadata(path).unwrap();
+        let mtime = crate::wc::state::mtime_ns(&meta);
+        let distinct = prev_mtime.is_none_or(|prev| mtime != prev);
+        let subsec = !mtime.is_multiple_of(1_000_000_000);
+        if distinct && subsec {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+fn wait_past_racy_margin(path: &std::path::Path) {
+    let meta = std::fs::symlink_metadata(path).unwrap();
+    let mtime = crate::wc::state::mtime_ns(&meta);
+    let threshold_ns = match crate::wc::state::fingerprint_of_metadata(&meta) {
+        Some(crate::wc::state::WcFingerprint::Unix { ctime_ns, .. }) => {
+            crate::wc::state::unix_fingerprint_settled_threshold_ns(mtime, ctime_ns)
+        }
+        _ => mtime.checked_add(crate::wc::state::FAST_PATH_MARGIN_NS),
+    };
+    let Some(threshold_ns) = threshold_ns else {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        return;
+    };
+    loop {
+        let now_ms = u64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis(),
+        )
+        .unwrap_or(u64::MAX);
+        if now_ms.saturating_mul(1_000_000) >= threshold_ns {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
 #[test]
 fn default_status_touched_file_persists_wc_state_in_single_scan() {
     let mut f = fixture();
@@ -110,15 +152,18 @@ fn default_status_touched_file_persists_wc_state_in_single_scan() {
     let key_store = pqvcs_keystore::KeyStore::file(key_store_path.clone());
     let verified = crate::keys::ensure_key_store_outside_repo(&root, &key_store).unwrap();
 
-    std::fs::write(root.join("tracked.txt"), b"v1\n").unwrap();
-    std::fs::write(root.join("untouched.txt"), b"keep\n").unwrap();
+    let tracked = root.join("tracked.txt");
+    let untouched = root.join("untouched.txt");
+    write_with_distinct_subsec_mtime(&tracked, b"v1\n", None);
+    write_with_distinct_subsec_mtime(&untouched, b"keep\n", None);
     let _ = crate::commands::prepare_for_status(&f.repo, &mut f.idx, &f.device, &verified).unwrap();
     let ops_before = f.idx.ops().len();
     drop(f.idx);
     drop(f.repo);
 
     // Settle wc-state so untouched.txt is fresh on disk.
-    std::thread::sleep(std::time::Duration::from_millis(5));
+    wait_past_racy_margin(&tracked);
+    wait_past_racy_margin(&untouched);
     let ctx = RunContext::resolve_from(&root, &[], None)
         .unwrap()
         .with_presentation(Presentation::plain())
@@ -126,10 +171,12 @@ fn default_status_touched_file_persists_wc_state_in_single_scan() {
     let mut warmup = Vec::new();
     status_to_writer(&StatusArgs::default(), &ctx, &mut warmup).unwrap();
 
-    // Rewrite tracked.txt with identical contents after a brief sleep so its
-    // mtime advances and triggers save_state = true with zero content changes.
-    std::thread::sleep(std::time::Duration::from_millis(5));
-    std::fs::write(root.join("tracked.txt"), b"v1\n").unwrap();
+    // Rewrite tracked.txt with identical contents and a distinct mtime, then
+    // settle past the racy margin before scanning so the single-pass status
+    // scan persists a fresh wc-state entry for tracked.txt.
+    let prev_mtime = crate::wc::state::mtime_ns(&std::fs::symlink_metadata(&tracked).unwrap());
+    write_with_distinct_subsec_mtime(&tracked, b"v1\n", Some(prev_mtime));
+    wait_past_racy_margin(&tracked);
 
     reset_file_open_count();
     let mut out = Vec::new();
@@ -142,9 +189,9 @@ fn default_status_touched_file_persists_wc_state_in_single_scan() {
     let rendered = String::from_utf8(out).unwrap();
     assert!(rendered.contains("tracked.txt"), "{rendered}");
 
-    // No SNAPSHOT op was appended, and after settling, a subsequent clean
-    // status stays on the read-only fast path with zero file opens.
-    std::thread::sleep(std::time::Duration::from_millis(5));
+    // No SNAPSHOT op was appended, and because tracked.txt was already past
+    // the racy margin when persisted, a subsequent clean status stays on the
+    // read-only fast path with zero file opens.
     let lock_info = root.join(".ord").join("lock.info");
     let _ = std::fs::remove_file(&lock_info);
     let reader = Repo::open(&root, LockMode::Read).unwrap();
