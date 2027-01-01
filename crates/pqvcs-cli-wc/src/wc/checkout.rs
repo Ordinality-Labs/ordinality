@@ -406,6 +406,9 @@ mod sync;
 mod transaction;
 #[cfg(test)]
 use self::plan::{name_problem_for_platform, plan_and_diff_trees, rescue_parent, Plan};
+#[cfg(all(debug_assertions, target_os = "linux"))]
+#[doc(hidden)]
+pub use self::sync::syncfs_hook as checkout_syncfs_hook;
 pub use self::transaction::{
     execute_transaction, execute_transaction_with_hooks, CheckoutTx, CheckoutTxHooks,
     ExtraPendingOp,
