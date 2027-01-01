@@ -9,6 +9,7 @@ mod m7_control_plane;
 mod m7_protected_journey;
 mod m8_admission;
 mod m8_audit_cursor_reload;
+mod m8_billing_hardening;
 mod m8_collaboration;
 mod m8_daemon_tls;
 mod m8_functional_acceptance;
