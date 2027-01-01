@@ -16,9 +16,9 @@ use crate::forge::{
     validate_list_state, validate_pr_number, validate_review_path, validate_thread_id,
     ChangeRequestSummary, ChangeRequestView, CheckStatus, CloseChangeRequest, CreateChangeRequest,
     EditChangeRequest, ForgeAdapter, ForgeCapabilities, ForgeKind, ForgeStatus, ForgeTarget,
-    ListChangeRequestFilters, MergeMethod, MergeRequestOptions, PlannedForgeOp, ReadyChangeRequest,
-    ReopenChangeRequest, ResolveThreadRequest, ReviewAction, ReviewFeedback, ReviewRequest,
-    SummaryFilterOptions, ThreadReplyRequest,
+    ListChangeRequestFilters, MergeMethod, MergeOutcome, MergeRequestOptions, PlannedForgeOp,
+    ReadyChangeRequest, ReopenChangeRequest, ResolveThreadRequest, ReviewAction, ReviewFeedback,
+    ReviewRequest, SummaryFilterOptions, ThreadReplyRequest,
 };
 
 /// Native HTTP adapter for Bitbucket Data Center REST API 1.0.
@@ -529,7 +529,7 @@ impl ForgeAdapter for BitbucketDataCenterAdapter {
         target: &ForgeTarget,
         options: &MergeRequestOptions,
         _approval: &RemoteActionApproval,
-    ) -> Result<(), CliError> {
+    ) -> Result<MergeOutcome, CliError> {
         target.validate()?;
         validate_pr_number(options.number)?;
         if options.queue {
@@ -558,7 +558,7 @@ impl ForgeAdapter for BitbucketDataCenterAdapter {
             }
         );
         let _ = Self::client().post_json(&url, Some(&auth), &payload, &[], "bitbucket-dc")?;
-        Ok(())
+        Ok(MergeOutcome::Merged)
     }
 
     fn plan_command(
