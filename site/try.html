@@ -209,8 +209,8 @@ bash scripts/m5-demo-contract.sh</code></pre>
       <p role="status"></p>
     </div>
     <div class="snippet" data-system="macos">
-      <div class="row"><span class="micro">5-minute demo &middot; macOS (Docker <code>ord-demo</code> or <code>--offline-runner</code>)</span><button type="button" class="copy" aria-label="Copy macOS five-minute demo command" hidden>Copy</button></div>
-      <pre><code>docker run --rm --network=none ghcr.io/ordinality-labs/ordinality:preview ord-demo
+      <div class="row"><span class="micro">5-minute demo &middot; macOS (Docker <code>ord-demo</code> or <code>--offline-runner</code>)</span><button type="button" class="copy" data-copy-target="macos-five-minute-demo-command" aria-label="Copy macOS five-minute demo command" hidden>Copy</button></div>
+      <pre><code id="macos-five-minute-demo-command">docker run --rm --network=none ghcr.io/ordinality-labs/ordinality:preview ord-demo
 # Or from a checkout with an isolated runner command:
 # git clone https://github.com/Ordinality-Labs/ordinality.git &amp;&amp; cd ordinality
 # bash scripts/m5-demo-contract.sh --offline-runner "&lt;isolated-runner-cmd&gt;"</code></pre>
@@ -265,11 +265,11 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign</code></pre>
           <li class="step-row" data-step-id="qs-init">
             <div class="step-main">
               <div class="step-title"><span class="step-num">01</span><span>Initialize Git-colocated Ordinality beside <code>.git</code></span></div>
-              <code class="step-code">ord init</code>
+              <code class="step-code" id="qs-init-command">ord init</code>
             </div>
             <div class="step-actions">
               <button type="button" class="sandbox-btn primary step-action js-only" data-run-step="ord init">Run step</button>
-              <button type="button" class="copy" aria-label="Copy step 1 ord init command" hidden>Copy</button>
+              <button type="button" class="copy" data-copy-target="qs-init-command" aria-label="Copy step 1 ord init command" hidden>Copy</button>
             </div>
             <p class="copy-status" role="status"></p>
           </li>
