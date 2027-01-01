@@ -119,8 +119,13 @@ impl Keymap {
                 ),
             ),
             row(
-                self.join_labels(&[Action::Activate, Action::OpenBlame, Action::OpenEvolog]),
-                "Diff/PR detail/Oplog restore | Blame | Evolog",
+                self.join_labels(&[
+                    Action::Activate,
+                    Action::OpenDiff,
+                    Action::OpenBlame,
+                    Action::OpenEvolog,
+                ]),
+                "Activate | Read-Only Diff | Blame | Evolog",
             ),
             row(
                 self.join_labels(&[

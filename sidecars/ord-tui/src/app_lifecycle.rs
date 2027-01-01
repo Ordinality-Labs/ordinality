@@ -12,7 +12,9 @@ use crate::worker::RequestKind;
 impl App {
     pub(crate) fn dispatch_lifecycle_action(&mut self, action: Action) {
         match action {
-            Action::AgentDiff if self.active_tab == Tab::Agents => self.open_agent_diff(),
+            Action::AgentDiff if self.active_tab == Tab::Agents => {
+                self.open_diff_for_selected_agent();
+            }
             Action::AgentClose if self.active_tab == Tab::Agents => self.open_agent_close_confirm(),
             Action::AgentCheckpoint if self.active_tab == Tab::Agents => {
                 self.open_agent_checkpoint_prompt();
@@ -79,22 +81,6 @@ impl App {
     }
 
     // --- Agent lifecycle actions ---
-
-    pub(crate) fn open_agent_diff(&mut self) {
-        let Some(run) = self.selected_agent_run() else {
-            self.set_info("no agent run selected");
-            return;
-        };
-        let run_id = run.run_id.clone();
-        let short = short_id(&run_id, 12).to_owned();
-        let label = format!("agent run {short}");
-        let message = format!("Running `ord agent diff {short}`...");
-        self.dispatch_modal_read(
-            RequestKind::AgentDiff { run_id, label },
-            " Loading Agent Diff ",
-            message,
-        );
-    }
 
     pub(crate) fn open_agent_close_confirm(&mut self) {
         let Some(run) = self.selected_agent_run() else {

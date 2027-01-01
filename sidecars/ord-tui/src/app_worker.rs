@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use crate::app::{App, Tab, TabLoadState, MAX_WATCH_EVENTS};
 use crate::graph::render_graph_prefixes;
 use crate::modal::{ActiveModal, ConfirmAction, ConfirmModal};
+use crate::model_diff::DiffTarget;
 use crate::worker::{
     CancelSlot, RequestId, RequestKind, WatchStreamMessage, WorkerPayload, WorkerRequest,
     WorkerResponse,
@@ -43,8 +44,7 @@ impl App {
             }
             Tab::Diff => {
                 let id = self.dispatch(RequestKind::Diff {
-                    rev: self.diff_rev.clone(),
-                    path: self.diff_path.clone(),
+                    target: self.diff_target.clone(),
                     label: self.diff_target_label.clone(),
                 });
                 self.latest_tab_req[Tab::Diff.index()] = Some(id);
@@ -106,13 +106,14 @@ impl App {
 
     /// Dispatches a background diff request for a specific revision or path.
     pub fn request_diff(&mut self, rev: Option<String>, path: Option<String>, label: String) {
-        self.diff_rev = rev.clone();
-        self.diff_path = path.clone();
-        self.diff_target_label = label.clone();
-        self.tab_states[Tab::Diff.index()] = TabLoadState::Loading;
-        self.loaded_tabs[Tab::Diff.index()] = true;
-        let id = self.dispatch(RequestKind::Diff { rev, path, label });
-        self.latest_tab_req[Tab::Diff.index()] = Some(id);
+        let target = match rev {
+            Some(rev) => DiffTarget::Revision {
+                rev,
+                read_only: false,
+            },
+            None => DiffTarget::WorkingCopy { path },
+        };
+        self.request_diff_target(target, label);
     }
 
     /// Dispatches a background blame request for `path`, tagging it with a monotonic ID.
@@ -755,8 +756,7 @@ impl App {
             | WorkerPayload::StashPop(_)
             | WorkerPayload::StashApply(_)
             | WorkerPayload::StashDrop(_)) => self.apply_local_ops_modal_payload(id, payload),
-            payload @ (WorkerPayload::AgentDiff { .. }
-            | WorkerPayload::AgentClose(_)
+            payload @ (WorkerPayload::AgentClose(_)
             | WorkerPayload::AgentCheckpoint(_)
             | WorkerPayload::AgentRollback { .. }
             | WorkerPayload::AgentCompare { .. }

@@ -128,8 +128,16 @@ pub(crate) fn render_diff(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let patch_lines = crate::ui_diff::build_selected_diff_patch_lines(app, theme);
 
     let mode = code_view_mode_indicator(app.wrap_code, app.diff_hscroll);
-    let patch_title =
-        format!(" Unified Patch{mode}{sel_tag} ({{/}}: hunk, Space: toggle, x/L/S: act) ");
+    let patch_title = if app.diff_target.is_read_only() {
+        let back_hint = if app.diff_return_tab.is_some() {
+            ", Esc: back"
+        } else {
+            ""
+        };
+        format!(" Unified Patch [Read-Only]{mode} ({{/}}: hunk{back_hint}) ")
+    } else {
+        format!(" Unified Patch{mode}{sel_tag} ({{/}}: hunk, Space: toggle, x/L/S: act) ")
+    };
     render_code_pane(
         frame,
         app,

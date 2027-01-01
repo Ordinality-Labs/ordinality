@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use crate::client::{ClientError, OrdClient, ProcessHandle, SwitchOptions};
 use crate::client_ext::SplitOptions;
+use crate::model_diff::DiffTarget;
 use crate::worker::{CancelSlot, RequestKind, WorkerPayload, WorkerRequest};
 
 fn map_cancelled<T>(
@@ -29,13 +30,28 @@ pub(crate) fn execute_request(
             client.log_revset_cancellable(revset.as_deref(), *limit, handle),
             WorkerPayload::Log,
         ),
-        RequestKind::Diff { rev, path, label } => map_cancelled(
-            client.diff_cancellable(rev.as_deref(), path.as_deref(), handle),
-            |result| WorkerPayload::Diff {
+        RequestKind::Diff { target, label } => {
+            let res = match target {
+                DiffTarget::WorkingCopy { path } => {
+                    client.diff_cancellable(None, path.as_deref(), handle)
+                }
+                DiffTarget::Revision { rev, .. } => {
+                    client.diff_cancellable(Some(rev), None, handle)
+                }
+                DiffTarget::RevisionRange { from, to } => {
+                    client.diff_range_cancellable(from, to, None, handle)
+                }
+                DiffTarget::OpShow { op_id } => client.op_show_patch_cancellable(op_id, handle),
+                DiffTarget::OpDiff { from, to } => {
+                    client.op_diff_patch_cancellable(from, to.as_deref(), handle)
+                }
+                DiffTarget::AgentRun { run_id } => client.agent_diff_cancellable(run_id, handle),
+            };
+            map_cancelled(res, |result| WorkerPayload::Diff {
                 label: label.clone(),
                 result,
-            },
-        ),
+            })
+        }
         RequestKind::Files => {
             map_cancelled(client.file_list_cancellable(handle), WorkerPayload::Files)
         }
@@ -578,14 +594,6 @@ pub(crate) fn execute_request(
             client.stash_drop_cancellable(Some(target), false, handle),
             WorkerPayload::StashDrop,
         ),
-        RequestKind::AgentDiff { run_id, label } => {
-            map_cancelled(client.agent_diff_cancellable(run_id, handle), |result| {
-                WorkerPayload::AgentDiff {
-                    label: label.clone(),
-                    result,
-                }
-            })
-        }
         RequestKind::AgentClose {
             run_id,
             all,
@@ -717,7 +725,6 @@ impl RequestKind {
             | Self::LogRevsetFilter { .. }
             | Self::SwitchStatusCheck { .. }
             | Self::StashList { .. }
-            | Self::AgentDiff { .. }
             | Self::AgentCompare { .. } => CancelSlot::ModalRead,
             Self::RestoreDryRun { .. }
             | Self::ResolveMarkResolvedDryRun { .. }

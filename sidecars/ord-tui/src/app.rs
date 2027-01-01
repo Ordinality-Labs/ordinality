@@ -19,6 +19,7 @@ use crate::model::{
     OpLogData, OpShowData, ProofShowData, RehearsePlanData, ResolveListData, ResolveShowEntry,
     StatusData, VerifyData, WatchEvent, WorkspaceListData,
 };
+use crate::model_diff::DiffTarget;
 use crate::model_remote::{
     PrChecksData, PrCommentsData, PrListData, PrReadinessData, PrStackStatusData, PrStatusData,
     PrViewData,
@@ -234,8 +235,8 @@ pub struct App {
     pub diff_focused_hunk: usize,
     pub diff_selected_hunks: BTreeMap<String, BTreeSet<usize>>,
     pub diff_target_label: String,
-    pub diff_rev: Option<String>,
-    pub diff_path: Option<String>,
+    pub diff_target: DiffTarget,
+    pub diff_return_tab: Option<Tab>,
 
     pub files: FileListData,
     pub blame_file_selected: usize,
@@ -391,8 +392,8 @@ impl App {
             diff_focused_hunk: 0,
             diff_selected_hunks: BTreeMap::new(),
             diff_target_label: "working copy (@)".to_owned(),
-            diff_rev: None,
-            diff_path: None,
+            diff_target: DiffTarget::default(),
+            diff_return_tab: None,
             files: FileListData::default(),
             blame_file_selected: 0,
             blame: BlameData::default(),
@@ -588,6 +589,9 @@ impl App {
 
     /// Switches to `tab`, resets pane focus and filter edit mode, and lazily fetches if needed.
     pub fn select_tab(&mut self, tab: Tab) {
+        if self.active_tab == Tab::Diff && tab != Tab::Diff {
+            self.diff_return_tab = None;
+        }
         if self.active_tab == Tab::Oplog && tab != Tab::Oplog {
             self.pending_oplog_debounce = None;
             self.latest_oplog_detail_req = None;

@@ -727,26 +727,9 @@ impl App {
 
     pub(crate) fn activate_selected(&mut self) {
         match self.active_tab {
-            Tab::Status => {
-                if let Some(change) = self.selected_status_change() {
-                    let path = change.path.clone();
-                    let label = format!("working copy: {path}");
-                    self.active_tab = Tab::Diff;
-                    self.focused_pane = PaneFocus::Left;
-                    self.clear_cached_pane_scroll_bounds();
-                    self.request_diff(None, Some(path), label);
-                }
-            }
-            Tab::Log => {
-                if let Some(rev) = self.selected_log_revision() {
-                    let rev_id = rev.revision.clone();
-                    let label = format!("revision {}", crate::model::short_id(&rev_id, 12));
-                    self.active_tab = Tab::Diff;
-                    self.focused_pane = PaneFocus::Left;
-                    self.clear_cached_pane_scroll_bounds();
-                    self.request_diff(Some(rev_id), None, label);
-                }
-            }
+            Tab::Status => self.open_diff_for_selected_status(),
+            Tab::Log => self.open_diff_for_selected_log(),
+            Tab::Evolog => self.open_diff_for_selected_evolog(),
             Tab::Conflicts => self.request_selected_conflict_preview(),
             Tab::Agents => self.request_selected_agent_detail(),
             Tab::PullRequests => self.request_selected_pr_details(),

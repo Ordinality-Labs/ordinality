@@ -403,7 +403,13 @@ impl App {
                 .selected_evolog_entry()
                 .map(|e| (Some(e.revision.clone()), Some(e.change_id.clone())))
                 .unwrap_or((None, None)),
-            Tab::Diff => (self.diff_rev.clone().or_else(|| Some("@".to_owned())), None),
+            Tab::Diff => (
+                self.diff_target
+                    .revision()
+                    .map(str::to_owned)
+                    .or_else(|| Some("@".to_owned())),
+                None,
+            ),
             _ => {
                 if !self.status.working_copy.is_empty() {
                     (Some("@".to_owned()), Some(self.status.working_copy.clone()))
