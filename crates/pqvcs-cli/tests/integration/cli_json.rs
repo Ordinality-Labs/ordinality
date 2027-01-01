@@ -265,14 +265,14 @@ fn unsupported_commands_emit_structured_json_unsupported_error() {
         "{err_text}"
     );
 
-    let agent_pass = ord.run_in_process(["--json", "agent", "--", "echo", "hi"]);
-    assert_eq!(agent_pass.status.code(), Some(1));
-    assert!(agent_pass.stdout.is_empty(), "{}", stdout(&agent_pass));
-    let agent_err = stderr(&agent_pass);
-    assert_valid_envelope(&agent_err, "agent", false);
+    let git_lfs = ord.run_in_process(["--json", "git", "lfs", "status"]);
+    assert_eq!(git_lfs.status.code(), Some(1));
+    assert!(git_lfs.stdout.is_empty(), "{}", stdout(&git_lfs));
+    let git_lfs_err = stderr(&git_lfs);
+    assert_valid_envelope(&git_lfs_err, "git lfs", false);
     assert!(
-        agent_err.contains("\"kind\":\"json_unsupported\""),
-        "{agent_err}"
+        git_lfs_err.contains("\"kind\":\"json_unsupported\""),
+        "{git_lfs_err}"
     );
 }
 
