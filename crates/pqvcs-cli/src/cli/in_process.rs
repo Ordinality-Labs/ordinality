@@ -49,7 +49,8 @@ pub(super) fn finish_exit_code(
             }
             if let CliError::RehearseExit { exit_code }
             | CliError::DoctorExit { exit_code }
-            | CliError::ForgeExit { exit_code } = &e
+            | CliError::ForgeExit { exit_code }
+            | CliError::DiffExit { exit_code } = &e
             {
                 return *exit_code;
             }
