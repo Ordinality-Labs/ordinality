@@ -423,10 +423,9 @@
             state.blameSignerFilter = state.blameSignerFilter === signer ? '' : signer;
             appendCliLog(
               '$ ord provenance ' + state.selectedProvenanceRevset + ' --format json',
-              cliEnvelope('provenance', {
-                revset: state.selectedProvenanceRevset,
-                signer_filter: state.blameSignerFilter || 'all'
-              })
+              window.OrdCliEnvelope.buildProvenance(
+                Object.assign({ revset: state.selectedProvenanceRevset, keys: kt.keys }, prov)
+              )
             );
             var msg = state.blameSignerFilter
               ? 'Highlighted lines signed by ' + state.blameSignerFilter + '.'
