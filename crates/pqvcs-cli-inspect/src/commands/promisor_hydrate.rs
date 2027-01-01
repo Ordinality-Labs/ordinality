@@ -6,7 +6,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use pqvcs_cli_engine::commands::diff_core::PlannedDiffEntry;
 use pqvcs_cli_git::git::config::{find_and_read_read_only, FoundGitConfig};
 use pqvcs_cli_git::git::promisor::{
-    hydrate_promisor_entries, try_load_promisor_ref, PromisorEntry, PromisorKey,
+    hydrate_promisor_entries, try_decode_promisor_ref, try_load_promisor_ref, PromisorEntry,
+    PromisorKey,
 };
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -289,35 +290,26 @@ pub(crate) fn open_show_file<'a>(
     ) {
         return Err(CliError::NotAFile(path));
     }
-    let hydrated_id = hydrate_single_target(repo, overlay, Some(tree_id), &path, kind, target)?;
-    Ok(pqvcs_kernel::chunk::open_file(overlay, &hydrated_id)?)
-}
-
-/// Hydrates a single target if it is a deferred [`GitPromisorRef`], returning
-/// the hydrated [`ObjectId`] (or the original `target` when already local).
-pub(crate) fn hydrate_single_target(
-    repo: &Repo,
-    overlay: &ScanOverlayStore<'_>,
-    tree_id: Option<&ObjectId>,
-    path: &[u8],
-    kind: EntryKind,
-    target: &ObjectId,
-) -> Result<ObjectId, CliError> {
-    let Some(promisor) = try_load_promisor_ref(overlay, target)? else {
-        return Ok(target.clone());
-    };
-    let entry = PromisorEntry {
-        path: path.to_vec(),
-        kind,
-        target: target.clone(),
-        promisor,
-    };
-    let key = entry.key();
-    let hydrated = hydrate_entries_read_only(repo, overlay, tree_id, std::slice::from_ref(&entry))?;
-    Ok(hydrated
-        .get(&key)
-        .cloned()
-        .unwrap_or_else(|| target.clone()))
+    let encoded = overlay.get(target)?;
+    if let Some(promisor) = try_decode_promisor_ref(&encoded)? {
+        let entry = PromisorEntry {
+            path,
+            kind,
+            target: target.clone(),
+            promisor,
+        };
+        let key = entry.key();
+        let hydrated =
+            hydrate_entries_read_only(repo, overlay, Some(tree_id), std::slice::from_ref(&entry))?;
+        let hydrated_id = hydrated
+            .get(&key)
+            .cloned()
+            .unwrap_or_else(|| target.clone());
+        return Ok(pqvcs_kernel::chunk::open_file(overlay, &hydrated_id)?);
+    }
+    Ok(pqvcs_kernel::chunk::open_file_from_encoded(
+        overlay, target, encoded,
+    )?)
 }
 
 fn join_path_names(names: &[Vec<u8>]) -> Vec<u8> {
@@ -330,3 +322,6 @@ fn join_path_names(names: &[Vec<u8>]) -> Vec<u8> {
     }
     out
 }
+
+#[cfg(test)]
+mod tests;

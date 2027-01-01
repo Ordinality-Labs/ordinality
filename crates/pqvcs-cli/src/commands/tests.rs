@@ -29,7 +29,7 @@ fn run_context_chains_c_flags_and_preserves_r_external_dir() {
     assert_eq!(default_ctx.repo_dir(), root);
     assert_eq!(default_ctx.work_dir(), root);
     assert_eq!(default_ctx.external_dir(), root);
-    assert_eq!(default_ctx.child_dir(), None);
+    assert_eq!(default_ctx.child_dir(), Some(root.as_path()));
 
     let chained_c =
         RunContext::resolve_from(&root, &[PathBuf::from("a"), PathBuf::from("b")], None).unwrap();
@@ -46,7 +46,7 @@ fn run_context_chains_c_flags_and_preserves_r_external_dir() {
     assert_eq!(repo_flag.repo_dir(), b);
     assert_eq!(repo_flag.work_dir(), b);
     assert_eq!(repo_flag.external_dir(), root);
-    assert_eq!(repo_flag.child_dir(), None);
+    assert_eq!(repo_flag.child_dir(), Some(root.as_path()));
     assert_eq!(
         repo_flag.resolve_external(Path::new("out.ocp")),
         root.join("out.ocp")
