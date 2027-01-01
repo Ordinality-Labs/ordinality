@@ -664,7 +664,7 @@ def check_revsets_help_paths(help_rs: Path, root: Path) -> list[str]:
 
 REVERSE_FLAG_PARITY_COMMANDS: tuple[str, ...] = (
     "doctor", "merge", "agent", "rebase", "next", "prev", "edit", "push", "apply", "verify", "key import",
-    "restore", "squash", "split", "who", "pr check", "pr create", "pr checkout", "hosted unenroll", "hosted logout",
+    "restore", "squash", "split", "who", "pr check", "pr create", "pr checkout", "diff", "log", "hosted unenroll", "hosted logout",
 )
 
 try:
@@ -672,9 +672,9 @@ try:
         check_agent_base_default, check_agent_exit_status_subcommands,
         check_agent_readonly_lock_classification, check_agent_scope_violation_modes,
         check_agent_workflows_pref_keys, check_agent_workflows_shipped_flags,
-        check_context_min_max_bytes, check_docs_editor_links_parity,
+        check_context_min_max_bytes, check_diff_exit_codes, check_docs_editor_links_parity,
         check_hosted_diagnostics_docs_parity, check_hosted_guide_subcommands_parity,
-        check_m3_git_surface_and_push_flags, check_ord_mcp_guide_parity,
+        check_log_format_variants, check_m3_git_surface_and_push_flags, check_ord_mcp_guide_parity,
         check_ord_tui_cli_flags, extract_ord_tui_cli_flags,
         resolve_and_check_ord_tui_cli_flags,
     )
@@ -683,9 +683,9 @@ except ModuleNotFoundError:
         check_agent_base_default, check_agent_exit_status_subcommands,
         check_agent_readonly_lock_classification, check_agent_scope_violation_modes,
         check_agent_workflows_pref_keys, check_agent_workflows_shipped_flags,
-        check_context_min_max_bytes, check_docs_editor_links_parity,
+        check_context_min_max_bytes, check_diff_exit_codes, check_docs_editor_links_parity,
         check_hosted_diagnostics_docs_parity, check_hosted_guide_subcommands_parity,
-        check_m3_git_surface_and_push_flags, check_ord_mcp_guide_parity,
+        check_log_format_variants, check_m3_git_surface_and_push_flags, check_ord_mcp_guide_parity,
         check_ord_tui_cli_flags, extract_ord_tui_cli_flags,
         resolve_and_check_ord_tui_cli_flags,
     )
@@ -726,11 +726,11 @@ def check_guide_detail_parity(root: Path, *, commands: Mapping[str, Any] | None 
     errors: list[str] = []
     m2_readme, m3_readme = root / "docs/m2/README.md", root / "docs/m3/README.md"
     agent_workflows_md, prefs_rs = root / "docs/guides/agent-workflows.md", root / "crates/pqvcs-cli-core/src/prefs.rs"
-    agent_dir = root / "crates/pqvcs-cli-agent/src/commands/agent"
+    agent_dir, inspect_cmds = root / "crates/pqvcs-cli-agent/src/commands/agent", root / "crates/pqvcs-cli-inspect/src/commands"
     agent_args_rs = agent_dir / "args.rs"
 
     errors.extend(check_json_exclusions_parity(root / "crates/pqvcs-cli/src/cli/metadata.rs", m2_readme, commands=commands))
-    errors.extend(check_config_and_pref_keys_parity(root / "crates/pqvcs-cli-inspect/src/commands/config/storage.rs", prefs_rs, m2_readme))
+    errors.extend(check_config_and_pref_keys_parity(inspect_cmds / "config/storage.rs", prefs_rs, m2_readme))
     errors.extend(check_revsets_help_paths(root / "crates/pqvcs-cli/src/cli/help.rs", root))
     if commands is not None:
         errors.extend(check_agent_exit_status_subcommands(m2_readme, _visible_subcommands_for(commands, "agent")))
@@ -741,10 +741,10 @@ def check_guide_detail_parity(root: Path, *, commands: Mapping[str, Any] | None 
     errors.extend(check_agent_workflows_pref_keys(prefs_rs, root / "crates/pqvcs-cli-core/src/prefs/agent.rs", agent_workflows_md))
     errors.extend(check_ord_mcp_guide_parity(root / "sidecars/ord-mcp/src/main.rs", root / "sidecars/ord-mcp/src/resources.rs", agent_workflows_md))
     errors.extend(check_docs_editor_links_parity(root / "docs/index.md", root / "docs/README.md"))
-    errors.extend(check_context_min_max_bytes(root / "crates/pqvcs-cli-inspect/src/commands/context.rs", m2_readme))
+    errors.extend(check_context_min_max_bytes(inspect_cmds / "context.rs", m2_readme))
     errors.extend(check_agent_base_default(agent_args_rs, m2_readme))
     errors.extend(check_agent_readonly_lock_classification(m2_readme, agent_dir / "close.rs", agent_dir / "review.rs"))
-    errors.extend(check_hosted_diagnostics_docs_parity(root / "crates/pqvcs-cli-inspect/src/commands/doctor/hosted.rs", root / "crates/pqvcs-cli-inspect/src/commands/bugreport/hosted.rs", m2_readme, m3_readme))
+    errors.extend(check_hosted_diagnostics_docs_parity(inspect_cmds / "doctor/hosted.rs", inspect_cmds / "bugreport/hosted.rs", m2_readme, m3_readme) + check_log_format_variants(inspect_cmds / "log/format.rs", m2_readme) + check_diff_exit_codes(inspect_cmds / "diff.rs", m2_readme))
     return errors
 
 

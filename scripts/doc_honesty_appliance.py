@@ -13,9 +13,9 @@ import unittest
 from pathlib import Path
 
 try:
-    from scripts import doc_honesty_onboarding as _onboarding
+    from scripts import doc_honesty_appliance_cli as _appliance_cli, doc_honesty_appliance_flags as _appliance_flags, doc_honesty_onboarding as _onboarding
 except ModuleNotFoundError:
-    import doc_honesty_onboarding as _onboarding  # type: ignore[import-not-found,no-redef]
+    import doc_honesty_appliance_cli as _appliance_cli, doc_honesty_appliance_flags as _appliance_flags, doc_honesty_onboarding as _onboarding  # type: ignore[import-not-found,no-redef]
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 scan_onboarding_hygiene = _onboarding.scan_onboarding_hygiene
@@ -255,8 +255,9 @@ def check_appliance_readme_path(repo_root: Path, rel_path: Path) -> list[str]:
     if not EARLY_PREVIEW_DISCLAIMER_RE.search(text):
         violations.append(f"{rel_path.as_posix()}:1: missing explicit early-preview disclaimer")
     if rel_path == APPLIANCE_README_REL_PATH:
-        violations.extend(check_appliance_enroll_credentials(repo_root))
-        violations.extend(check_appliance_curl_tls_commands(repo_root))
+        violations.extend(check_appliance_enroll_credentials(repo_root) + check_appliance_curl_tls_commands(repo_root))
+        violations.extend(_appliance_cli.check_appliance_license_install_and_loopback(repo_root, _iter_shell_commands))
+        violations.extend(_appliance_flags.check_appliance_cli_flags(repo_root, _iter_shell_commands, skip_subcommands=frozenset({"license-install"})))
     elif rel_path == HELM_APPLIANCE_README_REL_PATH:
         violations.extend(check_helm_upgrade_commands(repo_root))
     return violations
@@ -436,19 +437,21 @@ def scan_appliance_and_hosted(repo_root: Path) -> list[str]:
     return [
         *check_appliance_dockerfile_rust_pin(repo_root),
         *check_appliance_preview_disclaimer(repo_root),
-        *check_appliance_enroll_credentials(repo_root),
-        *check_appliance_curl_tls_commands(repo_root),
-        *check_helm_upgrade_commands(repo_root),
-        *scan_cli_help_and_prototype_sources(repo_root),
-        *scan_demo_contract_stdout(repo_root),
-        *_onboarding.check_ord_mcp_entry_points(repo_root),
+        *check_appliance_enroll_credentials(repo_root), *check_appliance_curl_tls_commands(repo_root),
+        *_appliance_cli.check_appliance_license_install_and_loopback(repo_root, _iter_shell_commands),
+        *_appliance_flags.check_appliance_cli_flags(repo_root, _iter_shell_commands, skip_subcommands=frozenset({"license-install"})),
+        *check_helm_upgrade_commands(repo_root), *scan_cli_help_and_prototype_sources(repo_root),
+        *scan_demo_contract_stdout(repo_root), *_onboarding.check_ord_mcp_entry_points(repo_root),
     ]
 
 
 def make_appliance_honesty_test_case(scan_repository):
     """Build a unittest.TestCase covering appliance pin, preview, and CLI help honesty."""
 
-    class ApplianceAndHostedHonestyTests(_onboarding.make_onboarding_honesty_test_case(scan_repository)):
+    class ApplianceAndHostedHonestyTests(
+        _onboarding.make_onboarding_honesty_test_case(scan_repository),
+        _appliance_cli.make_appliance_cli_honesty_test_case(scan_repository, _iter_shell_commands),
+    ):
         def test_enforces_appliance_dockerfile_rust_pin_parity(self) -> None:
             with tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
