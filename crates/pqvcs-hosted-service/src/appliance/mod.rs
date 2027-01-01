@@ -2,6 +2,9 @@
 //! recording, and offline-verifiable evidence export workflows.
 
 mod admin_api;
+mod admin_audit;
+#[cfg(test)]
+mod admin_audit_tests;
 mod admin_client;
 #[cfg(test)]
 mod admin_client_tests;
