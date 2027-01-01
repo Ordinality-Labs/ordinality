@@ -215,6 +215,60 @@ def _module_prefix_keys(binary_id: str, test_name: str) -> list[str]:
     return prefixes
 
 
+def find_scaled_clone_violation(
+    candidate_weights: dict[str, object],
+    reference_weights: dict[str, object],
+    *,
+    min_overlap: int = 25,
+    max_rel_iqr: float = 0.05,
+    max_near_median_fraction: float = 0.85,
+    near_median_tolerance: float = 0.05,
+) -> str | None:
+    """Return an error message if overlapping weights collapse to a narrow constant ratio."""
+    ratios: list[float] = []
+    for key, cand_raw in candidate_weights.items():
+        if key not in reference_weights:
+            continue
+        ref_raw = reference_weights[key]
+        if (
+            isinstance(cand_raw, bool)
+            or isinstance(ref_raw, bool)
+            or not isinstance(cand_raw, (int, float))
+            or not isinstance(ref_raw, (int, float))
+        ):
+            continue
+        cand_val = float(cand_raw)
+        ref_val = float(ref_raw)
+        if not (math.isfinite(cand_val) and math.isfinite(ref_val)) or cand_val <= 0.0 or ref_val <= 0.0:
+            continue
+        ratios.append(cand_val / ref_val)
+
+    overlap = len(ratios)
+    if overlap < min_overlap:
+        return None
+
+    ratios.sort()
+    p25 = ratios[overlap // 4]
+    median_ratio = statistics.median(ratios)
+    p75 = ratios[(3 * overlap) // 4]
+    if median_ratio <= 0.0:
+        return None
+
+    rel_iqr = (p75 - p25) / median_ratio
+    near_median = sum(
+        1 for ratio in ratios if abs(ratio - median_ratio) <= near_median_tolerance * median_ratio
+    ) / overlap
+
+    if rel_iqr <= max_rel_iqr or near_median >= max_near_median_fraction:
+        return (
+            f"weight ratios collapse to a constant factor of reference weights "
+            f"(overlap={overlap}, median_ratio={median_ratio:.4f}, p25={p25:.4f}, p75={p75:.4f}, "
+            f"rel_iqr={rel_iqr:.4f}, within_5pct={near_median:.1%}); "
+            f"regenerate from native platform JUnit XML artifacts instead of scaling Windows weights"
+        )
+    return None
+
+
 def build_weights_manifest(
     records: Iterable[tuple[str, str, float]],
     *,
@@ -225,6 +279,9 @@ def build_weights_manifest(
     shard_overhead_secs: dict[str, float] | None = None,
     m7_probe_overhead_secs: float = DEFAULT_M7_PROBE_OVERHEAD_SECS,
     include_m7_probe_overhead: bool = True,
+    platform: str | None = None,
+    junit_file_count: int | None = None,
+    testcase_record_count: int | None = None,
 ) -> dict[str, object]:
     """Aggregate parsed JUnit records into a deterministic weights manifest dict."""
     per_test: dict[str, list[float]] = defaultdict(list)
@@ -268,6 +325,15 @@ def build_weights_manifest(
     }
     if include_m7_probe_overhead:
         manifest["m7_probe_overhead_secs"] = round(float(m7_probe_overhead_secs), 3)
+    provenance: dict[str, object] = {}
+    if platform is not None:
+        provenance["platform"] = platform
+    if junit_file_count is not None:
+        provenance["junit_file_count"] = int(junit_file_count)
+    if testcase_record_count is not None:
+        provenance["testcase_record_count"] = int(testcase_record_count)
+    if provenance:
+        manifest["provenance"] = provenance
     return manifest
 
 
@@ -465,6 +531,9 @@ def main(argv: list[str] | None = None) -> int:
         shard_overhead_secs=overhead,
         m7_probe_overhead_secs=m7_probe_overhead,
         include_m7_probe_overhead=(args.platform == "windows"),
+        platform=args.platform,
+        junit_file_count=len(xml_files),
+        testcase_record_count=len(all_records),
     )
 
     drift = compute_manifest_drift(old_manifest, manifest)
