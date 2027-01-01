@@ -77,7 +77,12 @@ class BatchUploadArtifactsTests(unittest.TestCase):
         assert isinstance(lock_entry, dict)
         self.assertEqual(lock_entry.get("version"), expected_version)
         self.assertTrue(str(lock_entry.get("integrity", "")).startswith("sha512-"))
-        self.assertTrue((ACTION_DIR / "dist" / "index.cjs").is_file())
+        bundle_path = ACTION_DIR / "dist" / "index.cjs"
+        self.assertTrue(bundle_path.is_file())
+        bundle_text = bundle_path.read_text(encoding="utf-8")
+        self.assertNotIn("gmail.com", bundle_text)
+        self.assertNotIn("devstoreaccount1", bundle_text)
+        self.assertIsNone(re.search(r"AccountKey=[A-Za-z0-9+/=]{16,}", bundle_text))
 
         action_yml = (ACTION_DIR / "action.yml").read_text(encoding="utf-8")
         self.assertIn("using: node24", action_yml)
