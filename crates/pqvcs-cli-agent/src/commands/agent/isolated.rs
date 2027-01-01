@@ -85,12 +85,14 @@ pub(super) fn prepare_run_workspace(
             revision: args.base.as_deref(),
         },
     )?;
-    let _ = writeln!(
-        stderr,
-        "isolated workspace {} created at {}",
-        escape(created.name.as_bytes()),
-        escape(created.root.as_os_str().as_encoded_bytes()),
-    );
+    if !ctx.is_json() && !ctx.presentation().is_quiet() {
+        let _ = writeln!(
+            stderr,
+            "isolated workspace {} created at {}",
+            escape(created.name.as_bytes()),
+            escape(created.root.as_os_str().as_encoded_bytes()),
+        );
+    }
     let resolved = match resolve_child_executable(program, Some(created.root.as_path())) {
         Ok(resolved) => resolved,
         Err(err) => {
@@ -212,8 +214,9 @@ pub(super) fn spawn_child(
     child_dir: Option<&Path>,
     sandbox_config: &SandboxConfig,
     sandbox_backend: SandboxBackend,
+    redirect_stdout_to_stderr: bool,
 ) -> Result<SandboxedChild, CliError> {
-    crate::sandbox::spawn_sandboxed(
+    crate::sandbox::spawn_sandboxed_with_stdio(
         program.as_ref(),
         operands,
         run,
@@ -222,6 +225,7 @@ pub(super) fn spawn_child(
         child_dir,
         sandbox_config,
         sandbox_backend,
+        redirect_stdout_to_stderr,
     )
 }
 
@@ -243,6 +247,7 @@ pub(super) fn spawn_off(
         None,
         &cfg,
         SandboxBackend::None,
+        false,
     )
 }
 
@@ -393,6 +398,7 @@ fn spawn_and_wait_child(
         dir,
         sandbox_config,
         sandbox_backend,
+        ctx.is_json(),
     ) {
         Ok(child) => {
             drop(device);
