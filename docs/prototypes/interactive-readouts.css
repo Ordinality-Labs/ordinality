@@ -13,11 +13,35 @@
   font-size: var(--text-sm);
 }
 
+.text-h2 {
+  font-size: var(--text-h2);
+}
+
 .font-medium {
   font-weight: 500;
 }
 
-.mt-0 {
+.font-semibold {
+  font-weight: 600;
+}
+
+.p-0,
+.card-header.p-0 {
+  padding: 0;
+}
+
+.p-5,
+.matrix-table td.p-5 {
+  padding: var(--space-5);
+}
+
+.gap-1-5,
+.file-header-left.gap-1-5 {
+  gap: var(--space-1-5);
+}
+
+.mt-0,
+.action-row-end.mt-0 {
   margin-top: 0;
 }
 
@@ -25,11 +49,13 @@
   margin-top: var(--space-0-5);
 }
 
-.mb-0 {
+.mb-0,
+.evolog-head.mb-0 {
   margin-bottom: 0;
 }
 
-.border-b-0 {
+.border-b-0,
+.card-header.border-b-0 {
   border-bottom: none;
 }
 

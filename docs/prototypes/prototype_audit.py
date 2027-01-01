@@ -289,6 +289,13 @@ SUITE_CLUTTER_PATTERNS = (
     ),
 )
 
+INLINE_STYLE_PATTERNS = (
+    ("inline_style_attr", re.compile(r"""(?<![a-zA-Z0-9_-])style\s*=\s*\\?["']""", re.IGNORECASE)),
+    ("inline_style_tag", re.compile(r"<\s*style\b", re.IGNORECASE)),
+    ("set_attribute_style", re.compile(r"""setAttribute\s*\(\s*['"]style['"]""", re.IGNORECASE)),
+    ("css_text_mutation", re.compile(r"\.cssText\b")),
+)
+
 CORE_VIEWS = (
     ("working-copy", 'data-view-panel="working-copy"'),
     ("action-log", 'data-view-panel="action-log"'),
@@ -709,6 +716,33 @@ def audit_walkthrough_pages(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, ob
     }
 
 
+def audit_inline_styles(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, object]:
+    """Fail on inline style= attributes, <style> tags, setAttribute('style', ...), or .cssText in index.html and *.js."""
+    targets: list[Path] = []
+    index_html = prototype_dir / "index.html"
+    if index_html.is_file():
+        targets.append(index_html)
+    targets.extend(sorted(p for p in prototype_dir.glob("*.js") if p.is_file()))
+
+    errors: list[str] = []
+    for path in targets:
+        rel_name = path.relative_to(prototype_dir).as_posix()
+        text = path.read_text(encoding="utf-8")
+        for line_no, line in enumerate(text.splitlines(), start=1):
+            for rule, pattern in INLINE_STYLE_PATTERNS:
+                if pattern.search(line):
+                    errors.append(
+                        f"{rel_name}:{line_no}: forbidden {rule}; use shared CSS utility classes in interactive-readouts.css instead"
+                    )
+
+    return {
+        "passed": len(errors) == 0,
+        "files_checked": len(targets),
+        "error_count": len(errors),
+        "errors": errors,
+    }
+
+
 def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
     legacy_hits: list[dict[str, object]] = []
     honesty_hits: list[dict[str, object]] = []
@@ -846,11 +880,12 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
     site_report = audit_site_assets(external_cdn_patterns=EXTERNAL_CDN_PATTERNS)
     token_report = audit_design_tokens(PROTOTYPE_DIR, PROTOTYPE_DIR.parent.parent / "site" / "site.css")
     control_states_report = audit_control_states(PROTOTYPE_DIR)
+    inline_styles_report = audit_inline_styles(PROTOTYPE_DIR)
     honesty_hits.extend(audit_distribution_honesty(PROTOTYPE_DIR))
 
     reports = (
         home_report, contrast_report, crypto_report, cli_report, cli_contract_report, cli_family_report,
-        json_envelope_report, readme_anchor_report, walkthrough_report, dag_viewer_report, rehearse_viewer_report, site_report, token_report, control_states_report,
+        json_envelope_report, readme_anchor_report, walkthrough_report, dag_viewer_report, rehearse_viewer_report, site_report, token_report, control_states_report, inline_styles_report,
     )
     passed = not (legacy_hits or honesty_hits or clutter_hits or missing_views or a11y_errors) and all(bool(r["passed"]) for r in reports)
 
@@ -862,7 +897,7 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
         },
         "home_workbench": home_report, "token_contrast": contrast_report, "forbidden_crypto": crypto_report, "cli_commands": cli_report, "cli_contract": cli_contract_report,
         "cli_family_prototype_coverage": cli_family_report, "json_envelopes": json_envelope_report, "readme_anchors": readme_anchor_report,
-        "walkthrough": walkthrough_report, "html_dag_viewer": dag_viewer_report, "html_rehearse_viewer": rehearse_viewer_report, "site_audit": site_report, "design_tokens": token_report, "control_states": control_states_report,
+        "walkthrough": walkthrough_report, "html_dag_viewer": dag_viewer_report, "html_rehearse_viewer": rehearse_viewer_report, "site_audit": site_report, "design_tokens": token_report, "control_states": control_states_report, "inline_styles": inline_styles_report,
         "legacy_naming_count": len(legacy_hits), "legacy_naming_hits": legacy_hits,
         "honesty_violation_count": len(honesty_hits), "honesty_violations": honesty_hits,
         "decorative_clutter_count": len(clutter_hits), "decorative_clutter_hits": clutter_hits,
@@ -879,6 +914,7 @@ def audit(exec_ord_bin: Path | None = None) -> dict[str, object]:
         "site_error_count": site_report["error_count"], "site_errors": site_report["errors"],
         "design_token_error_count": token_report["error_count"], "design_token_errors": token_report["errors"],
         "control_states_error_count": control_states_report["error_count"], "control_states_errors": control_states_report["errors"],
+        "inline_style_error_count": inline_styles_report["error_count"], "inline_style_errors": inline_styles_report["errors"],
     }
 
 
@@ -952,7 +988,8 @@ def main(argv: list[str] | None = None) -> int:
             f"contrast={report['contrast_error_count']}, crypto={report['crypto_violation_count']}, "
             f"cli={report['cli_error_count']}, json_env={report['json_envelope_error_count']}, anchors={report['readme_anchor_error_count']}, "
             f"staging={report['staging_violation_count']}, walkthrough={report['walkthrough_error_count']}, site={report['site_error_count']}, "
-            f"tokens={report['design_token_error_count']}, control_states={report['control_states_error_count']}"
+            f"tokens={report['design_token_error_count']}, control_states={report['control_states_error_count']}, "
+            f"inline_styles={report['inline_style_error_count']}"
         )
         assert report["passed"], f"Core workflow prototype suite audit failed: {json.dumps(report)}"
 
