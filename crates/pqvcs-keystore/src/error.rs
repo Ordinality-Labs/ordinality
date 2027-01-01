@@ -111,4 +111,15 @@ pub enum KeyStoreError {
         /// Safe error description (never includes secret key material).
         reason: String,
     },
+    /// An encrypted key backup file is malformed, unsupported, or cannot be
+    /// constructed (never echoes secret key material or passphrases).
+    #[error("invalid key backup: {reason}")]
+    BackupInvalid {
+        /// Safe description of what was wrong with the backup format or input.
+        reason: String,
+    },
+    /// Decrypting an encrypted key backup failed because the passphrase is
+    /// wrong or the backup file was tampered with.
+    #[error("could not decrypt key backup: wrong passphrase or tampered backup file")]
+    BackupDecrypt,
 }
