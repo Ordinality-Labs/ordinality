@@ -31,6 +31,7 @@ use crate::wc::overlay::{DetachedOverlay, ScanOverlayStore};
 use crate::wc::state::{FlatEntries, PathState, WcState};
 use crate::wc::tree::{EmptyDirs, SnapshotTreeState, TreeCache};
 use pqvcs_cli_engine::wc::scan;
+use pqvcs_cli_git::BridgeContextGitExt;
 
 pub(super) struct LazyCurrentEntries {
     effective_tree: ObjectId,
@@ -78,14 +79,26 @@ pub(super) fn load_bisect_status(repo: &Repo) -> Result<Option<BisectStatus>, Cl
         .map(BisectStatus::from_state))
 }
 
-fn has_open_agent_run(idx: &OpIndex) -> bool {
-    idx.ops()
-        .iter()
-        .any(|op| op.op_type == op_type::RUN_START && idx.run_is_open(&op.op_id))
-}
-
 fn has_checkout_marker(repo: &Repo) -> bool {
     std::fs::symlink_metadata(pqvcs_cli_wc::wc::checkout::marker_path(repo)).is_ok()
+}
+
+pub(super) fn select_status_lock_mode(
+    primary_dir: &Path,
+    workspace_dir: &Path,
+    checked_non_colocated: &mut bool,
+) -> LockMode {
+    if std::fs::symlink_metadata(workspace_dir.join("bisect-state.json")).is_ok() {
+        return LockMode::Read;
+    }
+    if pqvcs_cli_core::helpers::is_real_file(&primary_dir.join("git").join("config")) {
+        return LockMode::Write;
+    }
+    *checked_non_colocated = true;
+    if std::fs::symlink_metadata(workspace_dir.join("checkout-pending")).is_ok() {
+        return LockMode::Write;
+    }
+    LockMode::Read
 }
 
 fn has_pending_records(state: &WcState) -> bool {
@@ -124,19 +137,21 @@ pub(super) enum ReadOnlyFastPathOutcome {
 pub(super) fn try_read_only_fast_path(
     repo: &Repo,
     ctx: &RunContext,
+    known_not_colocated: bool,
     emit: &mut impl FnMut(&StatusReport) -> Result<(), CliError>,
 ) -> Result<ReadOnlyFastPathOutcome, CliError> {
     let (idx, read_report) = OpIndex::open_read_only(repo)?;
     if read_report.unrecovered_tail_bytes != 0
         || idx.has_uncheckpointed_ops()
-        || has_open_agent_run(&idx)
+        || idx.has_open_agent_runs()
         || has_checkout_marker(repo)
-        || crate::git::colocate::is_colocated(repo)
+        || (!known_not_colocated && crate::git::colocate::is_colocated(repo))
     {
         return Ok(ReadOnlyFastPathOutcome::Fallback);
     }
     let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
     let mut bridge = BridgeContext::default();
+    bridge.seed_not_colocated();
     let mut scan = scan::scan_revision_with_store_for_status_with_context(
         repo,
         &idx,
@@ -192,7 +207,7 @@ pub(super) fn try_commit_staged_scan(
     staged: StagedStatusScan,
 ) -> Result<Option<(scan::SnapshotReport, BridgeContext)>, CliError> {
     if discarded_tail_bytes != 0
-        || has_open_agent_run(idx)
+        || idx.has_open_agent_runs()
         || has_checkout_marker(repo)
         || crate::git::colocate::is_colocated(repo)
         || load_bisect_status(repo)?.is_some()
@@ -214,6 +229,7 @@ pub(super) fn try_commit_staged_scan(
             staged.scan,
         )?;
     let mut bridge = BridgeContext::default();
+    bridge.seed_not_colocated();
     attach_read_only_scan(&mut bridge, state, snapshot_tree);
     Ok(Some((report, bridge)))
 }
@@ -228,21 +244,28 @@ pub(super) fn status_with_output_and_hook(
     if args.no_snapshot {
         return status_read_only(ctx, emit);
     }
-    let repo = ctx.open_repo(LockMode::Read)?;
-    let bisect = load_bisect_status(&repo)?;
-    if bisect.is_some() {
-        return status_read_only_with_repo(&repo, ctx, bisect, emit);
-    }
-    let staged = match try_read_only_fast_path(&repo, ctx, &mut emit)? {
-        ReadOnlyFastPathOutcome::Completed => return Ok(()),
-        ReadOnlyFastPathOutcome::Escalated(staged) => Some(staged),
-        ReadOnlyFastPathOutcome::Fallback => None,
+    let mut checked_non_colocated = false;
+    let repo = ctx.open_repo_with_mode_selector(|primary_dir, workspace_dir| {
+        select_status_lock_mode(primary_dir, workspace_dir, &mut checked_non_colocated)
+    })?;
+    let (repo, staged) = if repo.lock_mode() == LockMode::Write {
+        (repo, None)
+    } else {
+        let bisect = load_bisect_status(&repo)?;
+        if bisect.is_some() {
+            return status_read_only_with_repo(&repo, ctx, bisect, emit);
+        }
+        let staged = match try_read_only_fast_path(&repo, ctx, checked_non_colocated, &mut emit)? {
+            ReadOnlyFastPathOutcome::Completed => return Ok(()),
+            ReadOnlyFastPathOutcome::Escalated(staged) => Some(staged),
+            ReadOnlyFastPathOutcome::Fallback => None,
+        };
+        drop(repo);
+        between_locks();
+        (ctx.open_repo(LockMode::Write)?, staged)
     };
-    drop(repo);
-    between_locks();
 
     let is_json = ctx.is_json();
-    let repo = ctx.open_repo(LockMode::Write)?;
     let (mut idx, open_report) = OpIndex::open(&repo)?;
     let mut warnings = Vec::new();
     if open_report.discarded_tail_bytes != 0 {

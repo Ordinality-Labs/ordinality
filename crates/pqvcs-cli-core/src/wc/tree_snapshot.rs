@@ -30,11 +30,24 @@ pub(super) struct BoundedLruMap<V> {
 
 impl<V> BoundedLruMap<V> {
     pub(super) fn new(max_entries: usize) -> Self {
+        Self::with_capacity(max_entries, 0)
+    }
+
+    pub(super) fn with_capacity(max_entries: usize, initial_capacity: usize) -> Self {
+        let cap = initial_capacity.min(max_entries);
         Self {
             max_entries,
             tick: 0,
-            entries: HashMap::new(),
-            order: VecDeque::new(),
+            entries: HashMap::with_capacity(cap),
+            order: VecDeque::with_capacity(cap),
+        }
+    }
+
+    pub(super) fn reserve(&mut self, additional: usize) {
+        let target = additional.min(self.max_entries.saturating_sub(self.entries.len()));
+        if target > 0 {
+            self.entries.reserve(target);
+            self.order.reserve(target);
         }
     }
 

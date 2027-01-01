@@ -55,7 +55,12 @@ fn capability_gates_filter_tools_list_and_block_calls_without_spawning_ord() {
 
     // 1. --read-only omits all mutating tools and blocks mutating tools/call.
     {
-        let mut mcp = McpSession::spawn_with_args(&sentinel_ord, &repo, &["--read-only"], &[]);
+        let mut mcp = McpSession::spawn_with_args(
+            &sentinel_ord,
+            &repo,
+            &["--toolset", "full", "--read-only"],
+            &[],
+        );
         let tools = list_tools(&mut mcp, 1);
         assert!(!tools.is_empty());
         assert!(tools.len() < full_catalog_len);
@@ -97,7 +102,12 @@ fn capability_gates_filter_tools_list_and_block_calls_without_spawning_ord() {
 
     // 2. --local-only omits all open-world tools and blocks open-world tools/call.
     {
-        let mut mcp = McpSession::spawn_with_args(&sentinel_ord, &repo, &["--local-only"], &[]);
+        let mut mcp = McpSession::spawn_with_args(
+            &sentinel_ord,
+            &repo,
+            &["--toolset", "full", "--local-only"],
+            &[],
+        );
         let tools = list_tools(&mut mcp, 1);
         assert!(!tools.is_empty());
         assert!(tools.len() < full_catalog_len);
@@ -138,7 +148,7 @@ fn capability_gates_filter_tools_list_and_block_calls_without_spawning_ord() {
         let mut mcp = McpSession::spawn_with_args(
             &sentinel_ord,
             &repo,
-            &["--read-only", "--local-only"],
+            &["--toolset", "full", "--read-only", "--local-only"],
             &[],
         );
         let tools = list_tools(&mut mcp, 1);
@@ -217,7 +227,12 @@ fn new_json_tools_and_agent_policy_check_paths_work_against_real_repo() {
     run_ord(&ord, &repo, &key_dir, &["save", "-m", "v3 bad"]);
 
     let key_dir_str = key_dir.to_string_lossy().into_owned();
-    let mut mcp = McpSession::spawn(&ord, &repo, &[("PQVCS_KEY_DIR", &key_dir_str)]);
+    let mut mcp = McpSession::spawn_with_args(
+        &ord,
+        &repo,
+        &["--toolset", "full"],
+        &[("PQVCS_KEY_DIR", &key_dir_str)],
+    );
 
     // 1. ord_agent_policy with check_paths
     let (policy_p, policy_err) = parse_tool_payload(&mcp.call_tool(
@@ -321,7 +336,7 @@ fn prompts_and_read_only_stash_tools_respect_server_policy_end_to_end() {
         let mut mcp = McpSession::spawn_with_args(
             &ord,
             &repo,
-            &["--read-only"],
+            &["--toolset", "full", "--read-only"],
             &[("PQVCS_KEY_DIR", &key_dir_str)],
         );
 
@@ -382,7 +397,7 @@ fn prompts_and_read_only_stash_tools_respect_server_policy_end_to_end() {
         let mut mcp = McpSession::spawn_with_args(
             &ord,
             &repo,
-            &["--local-only"],
+            &["--toolset", "full", "--local-only"],
             &[("PQVCS_KEY_DIR", &key_dir_str)],
         );
         mcp.send(&json!({
@@ -409,7 +424,7 @@ fn prompts_and_read_only_stash_tools_respect_server_policy_end_to_end() {
         let mut mcp = McpSession::spawn_with_args(
             &ord,
             &repo,
-            &["--read-only", "--local-only"],
+            &["--toolset", "full", "--read-only", "--local-only"],
             &[("PQVCS_KEY_DIR", &key_dir_str)],
         );
         mcp.send(&json!({
@@ -491,9 +506,10 @@ fn ord_agent_policy_reports_live_blast_radius_usage_and_headroom_in_active_run()
     // those fields over MCP JSON-RPC.
     let run_id = snap["data"]["run_id"].as_str().expect("run_id").to_owned();
     fs::write(repo.join("live_two.txt"), "c\nd\ne\n").unwrap();
-    let mut mcp = McpSession::spawn(
+    let mut mcp = McpSession::spawn_with_args(
         &ord,
         &repo,
+        &["--toolset", "full"],
         &[
             ("PQVCS_KEY_DIR", &key_dir_str),
             ("ORD_AGENT_RUN", &run_id),

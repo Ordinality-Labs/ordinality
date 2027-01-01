@@ -498,3 +498,42 @@ fn missing_base_tree_or_empty_dirs_flag_falls_back_to_flatten() {
         flag_store.tree_get_count()
     );
 }
+
+#[test]
+fn dirty_scan_finalization_and_flat_entry_check_avoid_full_record_scans() {
+    use pqvcs_cli_core::wc::state::{
+        flat_entries_record_scan_count, reset_flat_entries_record_scan_count,
+        reset_summary_full_scan_count, summary_full_scan_count,
+    };
+
+    let mut f = setup();
+    for i in 0..40usize {
+        write(&f, &format!("d{i:02}/file.txt"), b"initial");
+    }
+    snap(&mut f);
+
+    // Edit one tracked file and add one new clean file.
+    write(&f, "d05/file.txt", b"edited");
+    write(&f, "d05/added.txt", b"added");
+
+    reset_summary_full_scan_count();
+    reset_flat_entries_record_scan_count();
+    snap(&mut f);
+
+    assert_eq!(
+        summary_full_scan_count(),
+        0,
+        "dirty scan on a clean synchronized repo must update summary_flags incrementally"
+    );
+    assert_eq!(
+        flat_entries_record_scan_count(),
+        0,
+        "can_derive_flat_entries must short-circuit in O(1) on a clean synchronized repo"
+    );
+
+    let persisted = WcState::load(&f.repo).unwrap();
+    assert_eq!(
+        persisted.summary_flags,
+        persisted.summary_flags_from_records(false)
+    );
+}

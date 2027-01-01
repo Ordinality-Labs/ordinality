@@ -36,8 +36,11 @@ use super::provenance::{refresh_pr_body, ProvenanceRenderer};
 pub(super) use super::stack::select_best_pr;
 use super::stack::{collect_ordered_stack, compute_sync_plan, StackLink, SyncBranchPlan};
 mod git;
+mod restack;
 
-use self::git::fast_forward_local_trunk;
+use self::git::fetch_remote_trunk;
+use self::restack::select_branches_to_push;
+pub(super) use self::restack::{restack_after_layer_merge, LayerRestackOutcome};
 use super::sync_render::{
     render_sync_dry_run, render_sync_output, RefreshOutcome, RetargetOutcome,
 };
@@ -129,16 +132,7 @@ pub(super) fn sync(
 
     // Phase 2: fetch remote trunk and fast-forward local trunk ref (no lock held).
     progress.phase("fetching remote trunk...");
-    let fetch_args = [
-        OsStr::new("fetch"),
-        OsStr::new("--prune"),
-        OsStr::new(remote.as_str()),
-        OsStr::new(trunk.as_str()),
-    ];
-    let _ = git.run(&fetch_args, b"")?;
-    let mut warnings: Vec<String> = fast_forward_local_trunk(&git, &remote, &trunk)
-        .into_iter()
-        .collect();
+    let mut warnings: Vec<String> = fetch_remote_trunk(&git, &remote, &trunk)?;
 
     if stack.is_empty() {
         progress.finish();
@@ -216,28 +210,14 @@ pub(super) fn sync(
     // first so we obtain one consolidated remote action approval before any
     // branch push or forge API write runs. Local-only syncs with no pushes and
     // no PR edits skip the remote gate completely.
-    let surviving_heads: Vec<String> = plan
-        .iter()
-        .filter(|item| !item.merged)
-        .map(|item| item.head_ref.clone())
-        .collect();
-    let branches_to_push: Vec<String> = if args.no_push || !conflicts.is_empty() {
-        Vec::new()
-    } else if !rebased.is_empty() {
-        let rebased_set: HashSet<&str> = rebased.iter().map(String::as_str).collect();
-        let pushable_set: HashSet<&str> = pushable_branches.iter().map(String::as_str).collect();
-        surviving_heads
-            .into_iter()
-            .filter(|head| {
-                rebased_set.contains(head.as_str()) || pushable_set.contains(head.as_str())
-            })
-            .collect()
-    } else if !surviving_heads.is_empty() && !pruned.is_empty() {
-        // Even if commits were unchanged, ensure surviving branches exist on remote.
-        surviving_heads
-    } else {
-        pushable_branches
-    };
+    let branches_to_push = select_branches_to_push(
+        &plan,
+        args.no_push,
+        &conflicts,
+        &rebased,
+        &pruned,
+        pushable_branches,
+    );
 
     let surviving_links: Vec<StackLink> = plan
         .iter()
@@ -687,7 +667,7 @@ fn apply_local_sync(
         checkout::begin(&repo, &old_wc_change.tree, &next_wc_tree)?;
     }
 
-    let op_kind = if rebased.is_empty() {
+    let op_kind = if created.is_empty() {
         op_type::BRANCH
     } else {
         op_type::REBASE

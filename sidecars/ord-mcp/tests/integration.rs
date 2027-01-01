@@ -41,7 +41,7 @@ fn stdio_lifecycle_tools_list_reads_and_writes_against_real_repo() {
     run_ord(&ord, &repo, &key_dir, &["save", "-m", "initial commit"]);
 
     let key_dir_str = key_dir.to_string_lossy().into_owned();
-    let mut mcp = McpSession::spawn(&ord, &repo, &[("PQVCS_KEY_DIR", &key_dir_str)]);
+    let mut mcp = McpSession::spawn_full(&ord, &repo, &[("PQVCS_KEY_DIR", &key_dir_str)]);
 
     // 1. initialize
     mcp.send(&json!({
@@ -80,7 +80,7 @@ fn stdio_lifecycle_tools_list_reads_and_writes_against_real_repo() {
     let tools = list_resp["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert_eq!(tools.len(), 84);
+    assert_eq!(tools.len(), 86);
     for tool in tools {
         let name = tool["name"].as_str().expect("tool name");
         assert_eq!(tool["inputSchema"]["type"], "object");
@@ -308,7 +308,7 @@ fn conflict_inspect_list_show_and_resolve_apply_workflow() {
     run_ord(&ord, &repo, &key_dir, &["merge", "side-branch"]);
 
     let key_dir_str = key_dir.to_string_lossy().into_owned();
-    let mut mcp = McpSession::spawn(&ord, &repo, &[("PQVCS_KEY_DIR", &key_dir_str)]);
+    let mut mcp = McpSession::spawn_full(&ord, &repo, &[("PQVCS_KEY_DIR", &key_dir_str)]);
 
     // 1. Inspect conflicted paths with ord_resolve_list
     let (list_payload, list_err) =
@@ -622,7 +622,7 @@ fn agent_self_supervision_checkpoint_rollback_diff_compare_and_promote() {
         r#"import json, os, pathlib, subprocess, sys
 
 proc = subprocess.Popen(
-    [{mcp_bin:?}, "--repo", {repo:?}, "--ord-bin", {ord_bin:?}, "--lock-timeout", "5s"],
+    [{mcp_bin:?}, "--repo", {repo:?}, "--ord-bin", {ord_bin:?}, "--toolset", "full", "--lock-timeout", "5s"],
     stdin=subprocess.PIPE,
     stdout=subprocess.PIPE,
     stderr=subprocess.PIPE,
@@ -720,7 +720,7 @@ sys.exit(rc)
     );
 
     let key_dir_str = key_dir.to_string_lossy().into_owned();
-    let mut mcp = McpSession::spawn(&ord, &repo, &[("PQVCS_KEY_DIR", &key_dir_str)]);
+    let mut mcp = McpSession::spawn_full(&ord, &repo, &[("PQVCS_KEY_DIR", &key_dir_str)]);
 
     let (ended_payload, ended_err) =
         parse_tool_payload(&mcp.call_tool(1, "ord_agent_list", json!({ "status": "ended" })));
