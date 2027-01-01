@@ -214,8 +214,8 @@
       "own_test_only_pub": 25
     },
     "pqvcs-server-proofs-witness": {
-      "unreferenced_pub": 63,
-      "own_test_only_pub": 18
+      "unreferenced_pub": 60,
+      "own_test_only_pub": 21
     },
     "pqvcs-server-qualification": {
       "unreferenced_pub": 113,
