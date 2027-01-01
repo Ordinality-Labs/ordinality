@@ -37,7 +37,7 @@
   gap: var(--space-4);
 }
 .pricing-card.is-featured {
-  padding: calc(var(--space-5) - 1px);
+  padding: calc(var(--space-5) - var(--space-px));
   border: 2px solid var(--cobalt);
   background: var(--surface-low);
 }
