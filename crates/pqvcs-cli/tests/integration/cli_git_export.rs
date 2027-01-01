@@ -819,24 +819,22 @@ mod tests {
         fs::write(ord.work().join(".gitattributes"), "*.txt text\n").unwrap();
         pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "initial tree"]);
 
-        // 1. Single-file edit: scan populates BridgeContext.snapshot_tree.cached_trees,
-        // so staged colocated export performs zero redundant packfile Tree decodes.
+        // 1. Single-file edit: zero attr tree decodes and zero FlatEntries clones.
         fs::write(ord.work().join("d03/sub/file.txt"), "edited v2\n").unwrap();
         let _ = pqvcs_cli_git::git::attributes::take_ord_attr_tree_decodes();
+        use pqvcs_cli_core::wc::state::FlatEntries as FE;
+        FE::reset_from_wc_records_count();
         pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "single edit"]);
         let edit_decodes = pqvcs_cli_git::git::attributes::take_ord_attr_tree_decodes();
-        assert_eq!(
-            edit_decodes, 0,
-            "staged colocated single-file save must reuse scan-cached trees with 0 attr tree decodes (got {edit_decodes})"
-        );
+        assert_eq!(FE::from_wc_records_count(), 0);
+        assert_eq!(edit_decodes, 0, "got {edit_decodes} attr tree decodes");
         assert_eq!(git_text(&ord, &["status", "--porcelain"]), "");
         assert_eq!(
             git_text(&ord, &["show", "HEAD:d03/sub/file.txt"]),
             "edited v2"
         );
 
-        // 2. Editing `.gitattributes` still reflects updated attribute rules
-        // while reusing scan-cached trees with zero redundant decodes.
+        // 2. Editing `.gitattributes` still reflects updated rules with 0 decodes.
         fs::write(ord.work().join(".gitattributes"), "*.txt text eol=lf\n").unwrap();
         fs::write(ord.work().join("d07/sub/file.txt"), "crlf-to-lf\r\n").unwrap();
         let _ = pqvcs_cli_git::git::attributes::take_ord_attr_tree_decodes();
@@ -847,7 +845,7 @@ mod tests {
         let attr_decodes = pqvcs_cli_git::git::attributes::take_ord_attr_tree_decodes();
         assert_eq!(
             attr_decodes, 0,
-            "staged colocated save editing .gitattributes must reuse scan-cached trees (got {attr_decodes})"
+            "expected 0 attr tree decodes (got {attr_decodes})"
         );
         assert_eq!(git_text(&ord, &["status", "--porcelain"]), "");
         assert_eq!(

@@ -16,19 +16,20 @@ use pqvcs_kernel::KernelError;
 use pqvcs_kernel::{chunk::CHUNK_THRESHOLD, history::View, record::op_type};
 
 use crate::wc::ignore::{ExcludeSource, IgnoreRules};
-use crate::wc::portable::{is_hfs_repository_alias, portability_warnings_for_added, NameFolding};
+use crate::wc::portable::{is_hfs_repository_alias, NameFolding};
 #[cfg(all(test, unix))]
 use crate::wc::state::mtime_ns;
 #[cfg(test)]
+use crate::wc::state::FlatEntries;
+#[cfg(test)]
 use crate::wc::state::{reason, PathState};
-use crate::wc::state::{Entry, FlatEntries, WcRecord, WcState};
+use crate::wc::state::{Entry, WcRecord, WcState};
 #[cfg(test)]
 use crate::wc::tree::EmptyDirs;
-use crate::wc::tree::{join, SnapshotTreeState, TreeCache};
+use crate::wc::tree::{join, SnapshotRetention, TreeCache};
 use pqvcs_cli_core::error::CliError;
 #[cfg(test)]
 use pqvcs_cli_core::ops::record;
-use pqvcs_cli_core::wc::tree::TreeAttrSummary;
 use pqvcs_cli_core::wc::GitWcRules;
 use pqvcs_cli_core::{ops::OpIndex, repo::Repo};
 
@@ -39,6 +40,7 @@ mod helpers;
 mod meta;
 mod old_tree;
 mod replay;
+mod retention;
 mod verify;
 pub use api::{
     record_detached_scan_returning_context, record_scan, record_scan_returning_state,
@@ -76,7 +78,7 @@ fn scan_revision_with_store_and_rules_inner(
     git_rules: GitWcRules,
     cached_wc_state: Option<WcState>,
     check_portability: bool,
-    retain_snapshot_tree: bool,
+    retention: SnapshotRetention,
     base_tree: Option<&ObjectId>,
 ) -> Result<RevisionScan, CliError> {
     scan_revision_with_store_and_rules_configured(
@@ -91,7 +93,7 @@ fn scan_revision_with_store_and_rules_inner(
         git_rules,
         cached_wc_state,
         check_portability,
-        retain_snapshot_tree,
+        retention,
         base_tree,
         None,
         parallel::PARALLEL_MIN_ENTRIES,
@@ -111,7 +113,7 @@ fn scan_revision_with_store_and_rules_configured(
     git_rules: GitWcRules,
     cached_wc_state: Option<WcState>,
     check_portability: bool,
-    retain_snapshot_tree: bool,
+    retention: SnapshotRetention,
     base_tree: Option<&ObjectId>,
     worker_override: Option<usize>,
     parallel_min_entries: usize,
@@ -250,37 +252,6 @@ fn scan_revision_with_store_and_rules_configured(
             }
         };
         let added_paths = collect_added_paths(check_portability, &entry_delta, old_tree);
-        let mut attr_summaries = Vec::new();
-        let materialized = if retain_snapshot_tree || !added_paths.is_empty() {
-            let mut flat = FlatEntries::from_wc_records(&old_state.records);
-            if retain_snapshot_tree && let Ok(summary) = TreeAttrSummary::from_flat_entries(&flat) {
-                attr_summaries.push((old_rev.tree.clone(), summary));
-            }
-            if !entry_delta.is_empty() {
-                flat.apply_entry_delta(&entry_delta);
-            }
-            if retain_snapshot_tree
-                && let Some(ref stored) = changed_parts
-                && stored.change.tree != old_rev.tree
-                && let Ok(summary) = TreeAttrSummary::from_flat_entries(&flat)
-            {
-                attr_summaries.push((stored.change.tree.clone(), summary));
-            }
-            if check_portability && !added_paths.is_empty() {
-                let added_slices: Vec<&[u8]> = added_paths.iter().map(Vec::as_slice).collect();
-                for (path, problem) in
-                    portability_warnings_for_added(repo.root(), &added_slices, &flat)
-                {
-                    report.warnings.push(Warning::Portability {
-                        path: path.to_vec(),
-                        problem,
-                    });
-                }
-            }
-            Some(flat)
-        } else {
-            None
-        };
         let effective_tree = changed_parts
             .as_ref()
             .map_or_else(|| old_rev.tree.clone(), |s| s.change.tree.clone());
@@ -290,26 +261,20 @@ fn scan_revision_with_store_and_rules_configured(
                 .flatten()
         });
         let pending_tree_stats = tree_cache.take_dirty_records();
-        let (changed, created, snap_view_id, snap_view, snap_wc) = match changed_parts {
-            Some(s) => (
-                Some((s.view.clone(), s.rev)),
-                s.created,
-                s.view_id,
-                s.view,
-                s.change,
-            ),
-            None => (None, Vec::new(), view_id, view, old_rev),
-        };
-        let snapshot_tree = materialized
-            .filter(|_| retain_snapshot_tree)
-            .map(|entries| SnapshotTreeState {
-                view_id: snap_view_id,
-                view: snap_view,
-                working_copy: snap_wc,
-                entries,
-                cached_trees: tree_cache.into_cached_trees(),
-                attr_summaries,
-            });
+        let (changed, created, snapshot_tree) = retention::finalize_fast_path_snapshot(
+            repo.root(),
+            retention,
+            check_portability,
+            &old_state.records,
+            &entry_delta,
+            &added_paths,
+            view_id,
+            view,
+            old_rev,
+            changed_parts,
+            tree_cache,
+            &mut report,
+        );
         let (save_state, state_delta) = helpers::finalize_state_delta(
             &mut old_state,
             &visited_records,
@@ -335,7 +300,7 @@ fn scan_revision_with_store_and_rules_configured(
         });
     }
 
-    let (mut old, opaque) = load_old_entries(&mut tree_cache, &old_state, base_tree_id)?;
+    let (old, opaque) = load_old_entries(&mut tree_cache, &old_state, base_tree_id)?;
 
     let mut skip_paths: BTreeSet<Vec<u8>> = git_rules.sparse.iter().cloned().collect();
     let mut skip_folded: BTreeSet<Vec<u8>> = if folding.any() {
@@ -467,44 +432,22 @@ fn scan_revision_with_store_and_rules_configured(
     // Step 6.
     let added_paths =
         collect_added_paths(check_portability, &entry_delta, OldTree::Flattened(&old));
-    if (retain_snapshot_tree || !added_paths.is_empty()) && !entry_delta.is_empty() {
-        old.apply_entry_delta(&entry_delta);
-    }
-    if check_portability && !added_paths.is_empty() {
-        let added_slices: Vec<&[u8]> = added_paths.iter().map(Vec::as_slice).collect();
-        for (path, problem) in portability_warnings_for_added(repo.root(), &added_slices, &old) {
-            report.warnings.push(Warning::Portability {
-                path: path.to_vec(),
-                problem,
-            });
-        }
-    }
-    let (changed, created, snapshot_tree) = match changed_parts {
-        Some(stored) => (
-            Some((stored.view.clone(), stored.rev)),
-            stored.created,
-            retain_snapshot_tree.then(|| SnapshotTreeState {
-                view_id: stored.view_id,
-                view: stored.view,
-                working_copy: stored.change,
-                entries: old,
-                cached_trees: tree_cache.into_cached_trees(),
-                attr_summaries: Vec::new(),
-            }),
-        ),
-        None => (
-            None,
-            Vec::new(),
-            retain_snapshot_tree.then(|| SnapshotTreeState {
-                view_id,
-                view,
-                working_copy: old_rev,
-                entries: old,
-                cached_trees: tree_cache.into_cached_trees(),
-                attr_summaries: Vec::new(),
-            }),
-        ),
-    };
+    let base_tree_id = base_tree_id.clone();
+    let (changed, created, snapshot_tree) = retention::finalize_slow_path_snapshot(
+        repo.root(),
+        retention,
+        check_portability,
+        &base_tree_id,
+        old,
+        &entry_delta,
+        &added_paths,
+        view_id,
+        view,
+        old_rev,
+        changed_parts,
+        tree_cache,
+        &mut report,
+    );
     let (save_state, state_delta) = helpers::finalize_state_delta(
         &mut old_state,
         &visited_records,

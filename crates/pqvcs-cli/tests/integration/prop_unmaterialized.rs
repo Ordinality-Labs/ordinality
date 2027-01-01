@@ -315,12 +315,12 @@ fn snapshot_state(
         GitWcRules::default(),
         Some(prev_state),
         true,
-        true,
+        pqvcs_cli::wc::tree::SnapshotRetention::FOR_STATUS,
     )
     .unwrap();
     *state = next_state;
-    if let Some(tree) = snapshot_tree {
-        *flat = Some(tree.entries);
+    if let Some(entries) = snapshot_tree.and_then(|tree| tree.entries) {
+        *flat = Some(entries);
     } else if flat.is_none() {
         *flat = Some(current_flat(f));
     }

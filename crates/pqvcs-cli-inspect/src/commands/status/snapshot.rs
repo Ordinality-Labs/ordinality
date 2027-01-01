@@ -441,18 +441,25 @@ fn finish_reused_snapshot<'a>(
     snapshot: SnapshotTreeState,
 ) -> Result<ResolvedStatusSnapshot<'a>, CliError> {
     let mut cache = TreeCache::with_cached_trees(store, snapshot.cached_trees);
-    let mut entries = snapshot.entries;
-    // Preserve EmptyDirs::Omit semantics: filter out empty-directory
-    // markers that the snapshot scan retained under EmptyDirs::Keep.
-    let mut empty_dir_paths = Vec::new();
-    for (path, entry) in entries.iter() {
-        if entry.kind == EntryKind::Directory && cache.is_empty_dir_entry(entry)? {
-            empty_dir_paths.push(path.to_vec());
+    let entries = match snapshot.entries {
+        Some(mut entries) => {
+            if !snapshot.entries_directory_free {
+                // Preserve EmptyDirs::Omit semantics: filter out empty-directory
+                // markers that the snapshot scan retained under EmptyDirs::Keep.
+                let mut empty_dir_paths = Vec::new();
+                for (path, entry) in entries.iter() {
+                    if entry.kind == EntryKind::Directory && cache.is_empty_dir_entry(entry)? {
+                        empty_dir_paths.push(path.to_vec());
+                    }
+                }
+                for path in &empty_dir_paths {
+                    entries.remove(path);
+                }
+            }
+            Some(entries)
         }
-    }
-    for path in &empty_dir_paths {
-        entries.remove(path);
-    }
+        None => None,
+    };
     let effective_tree = snapshot.working_copy.tree.clone();
     Ok(ResolvedStatusSnapshot {
         view: snapshot.view,
@@ -461,7 +468,7 @@ fn finish_reused_snapshot<'a>(
         cache,
         current_entries: LazyCurrentEntries {
             effective_tree,
-            entries: Some(entries),
+            entries,
         },
     })
 }
