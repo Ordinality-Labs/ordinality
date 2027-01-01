@@ -710,6 +710,11 @@ class StorefrontRepositoryContractTests(unittest.TestCase):
             wf_concurrency.check_workflow_main_push_safety("storefront-drift.yml", text),
             [],
         )
+        audit_block, alert_block = text.split("  drift-alert:\n", 1)
+        self.assertIn("fetch-depth: 0", audit_block)
+        self.assertIn("filter: blob:none", audit_block)
+        self.assertIn("fetch-depth: 1", alert_block)
+        self.assertNotIn("fetch-depth: 0", alert_block)
 
     def test_issue_templates_preserve_yaml_forms_and_include_markdown_template(self) -> None:
         template_dir = ROOT / ".github" / "ISSUE_TEMPLATE"
