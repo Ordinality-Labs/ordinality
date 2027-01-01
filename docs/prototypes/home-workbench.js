@@ -200,12 +200,9 @@
     }
   }
 
-  function getActiveProofBundlePath() {
-    const k = state.repoId || fixtures.defaultRepoId;
-    const d = (global.ORD_FIXTURES_BY_REPO && global.ORD_FIXTURES_BY_REPO[k]) || global.ORD_FIXTURES;
-    return (d && Array.isArray(d.proofBundles) && d.proofBundles[0] && d.proofBundles[0].filePath) || '.ord/proofs/pcc_8f2a9c41.ocp';
-  }
-  function getProofVerifyCommand() { return 'ord proof verify ' + getActiveProofBundlePath() + ' --trust-anchors .ord/signers'; }
+  function getActiveProofBundle() { const k = state.repoId || fixtures.defaultRepoId; const d = (global.ORD_FIXTURES_BY_REPO && global.ORD_FIXTURES_BY_REPO[k]) || global.ORD_FIXTURES; return (d && Array.isArray(d.proofBundles) && d.proofBundles[0]) || null; }
+  function getActiveProofBundlePath() { const b = getActiveProofBundle(); return (b && b.filePath) || '.ord/proofs/pcc_8f2a9c41.ocp'; }
+  function getProofVerifyCommand() { const p = getActiveProofBundlePath(); return global.OrdCliBuilders && typeof global.OrdCliBuilders.buildProofVerifyCommand === 'function' ? global.OrdCliBuilders.buildProofVerifyCommand({ path: p }) : 'ord proof verify --trust-anchors .ord/signers ' + p; }
   function syncProofVerifyVerbButton() {
     const pc = getProofVerifyCommand();
     verbButtons.forEach(function (btn) {
@@ -1004,12 +1001,15 @@
     }
 
     if (parsed.verb === 'proof') {
-      setActiveVerbButton(getProofVerifyCommand());
-      const proofBuilders = window.OrdCliBuilders;
-      const pre = proofBuilders ? proofBuilders.validateProofVerifyInvocation(cleaned, { warranted: Boolean(rev.warranted) }) : null;
-      if (pre && !pre.ok) { const refMsg = 'REFUSED (exit 1): ' + pre.code + ' (' + pre.field + ') — ' + pre.hint; return { output: refMsg, exitCode: 1, announcement: refMsg, isError: true }; }
-      const proofMsg = 'Proof OK (offline): ML-DSA-87 + ECDSA P-384 composite signature + SHA-384 tree digest ' + rev.proofDigest + ' verified for ' + rev.id + ' (' + rev.changeId + ', early-preview draft format).';
-      return { output: proofMsg, exitCode: 0, announcement: 'ord proof verify ' + getActiveProofBundlePath() + ' exited 0. ' + proofMsg, isError: false };
+      const pb = window.OrdCliBuilders;
+      if (!pb || typeof pb.dispatchProofCommand !== 'function') return { output: ['Usage:', 'ord', 'proof', '<create|warrant|verify|protect|show>', '[OPTIONS]'].join(' '), exitCode: 2, announcement: 'ord proof exited 2.', isError: true };
+      return pb.dispatchProofCommand(cleaned, { repoLabel: state.repoId || fixtures.defaultRepoId || 'my-team/app-repo@main', bundle: getActiveProofBundle(), rev: rev, envelope: window.OrdCliEnvelope || null, onVerify: function (proofParsed, pre) {
+        setActiveVerbButton(getProofVerifyCommand());
+        const env = proofParsed.json && window.OrdCliEnvelope ? window.OrdCliEnvelope : null;
+        if (pre && !pre.ok) { const refMsg = 'REFUSED (exit 1): ' + pre.code + ' (' + pre.field + ') — ' + pre.hint; return { output: env ? env.buildProofVerify({ accepted: false, code: pre.code, field: pre.field, path: proofParsed.path || getActiveProofBundlePath(), evaluation_time: pre.evaluationTime, next_action_detail: pre.hint, message: refMsg }) : refMsg, exitCode: 1, announcement: refMsg, isError: true }; }
+        const proofMsg = 'Proof OK (offline): ML-DSA-87 + ECDSA P-384 composite signature + SHA-384 tree digest ' + rev.proofDigest + ' verified for ' + rev.id + ' (' + rev.changeId + ', early-preview draft format).';
+        return { output: env ? env.buildProofVerify({ accepted: true, proof_digest: rev.proofDigest, evaluation_time: pre ? pre.evaluationTime : null }) : proofMsg, exitCode: 0, announcement: 'ord proof verify ' + (proofParsed.path || getActiveProofBundlePath()) + ' exited 0. ' + proofMsg, isError: false };
+      } });
     }
     if (controls && typeof controls.executeControlCommand === 'function') {
       capturedCommandResult = null;
@@ -1044,7 +1044,7 @@
       return global.OrdCommandRouter.dispatch(rawCmd, { surface: 'toolbar', activeView: 'working-copy' });
     }
     const cleaned = String(rawCmd || '').replace(/^\$\s*/, '').trim();
-    if (!cleaned) { setCommandOutput('Usage: ord <status|diff|save|undo --run 8f2a|log|proof verify ' + getActiveProofBundlePath() + ' --trust-anchors .ord/signers|help>', 1); return null; }
+    if (!cleaned) { setCommandOutput('Usage: ord <status|diff|save|undo --run 8f2a|log|' + getProofVerifyCommand().replace(/^ord\s+/, '') + '|help>', 1); return null; }
     emitCommandEvent('$ ' + cleaned, state.lastOutput, state.lastExitCode);
     return null;
   }
