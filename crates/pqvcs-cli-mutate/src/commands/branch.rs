@@ -584,10 +584,11 @@ fn delete(args: &BranchDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
 
         let name_bytes = args.name.as_bytes();
         let Some(previous) = view.branch(name_bytes).cloned() else {
-            return Err(CliError::Branch(format!(
-                "branch '{}' does not exist",
-                escape(name_bytes)
-            )));
+            return Err(CliError::entity_not_found(
+                crate::error::EntityKind::Branch,
+                name_bytes,
+                view.branches().iter().map(|(k, _)| k.as_slice()),
+            ));
         };
 
         let active = effective_active_branch(&repo, repo.store(), &idx, &view)?;
