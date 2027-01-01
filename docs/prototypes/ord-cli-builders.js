@@ -18,7 +18,7 @@
   var EMPTY_TRUST_ANCHORS_HINT =
     'trust anchors are empty; supply at least one trusted signer public key via --trust-anchors <PATH> or --repo <PATH>';
   var NEEDS_YES_HINT =
-    'NeedsYes: --json mode requires --yes for non-interactive ord undo --run execution';
+    'confirmation_required: --json mode requires --yes for non-interactive ord undo --run execution';
 
   function tokenizeCommand(raw) {
     var trimmed = String(raw || '').trim().replace(/^\$\s*/, '');
@@ -154,8 +154,8 @@
         ok: false,
         verdict: 'refused',
         exitCode: 1,
-        code: 'PccActionSignatureInvalid',
-        field: 'trustAnchors',
+        code: 'ERR_PCC_ACTION_SIGNATURE_INVALID',
+        field: 'authorization.signature',
         hint: MISSING_TRUST_ANCHORS_HINT
       };
     }
@@ -165,8 +165,8 @@
         ok: false,
         verdict: 'refused',
         exitCode: 1,
-        code: 'PccActionSignatureInvalid',
-        field: 'trustAnchors',
+        code: 'ERR_PCC_ACTION_SIGNATURE_INVALID',
+        field: 'authorization.signature',
         hint: EMPTY_TRUST_ANCHORS_HINT
       };
     }
@@ -176,8 +176,8 @@
         ok: false,
         verdict: 'refused',
         exitCode: 1,
-        code: 'AcwNotYetValid',
-        field: 'warrant.notBefore',
+        code: 'ERR_ACW_NOT_YET_VALID',
+        field: 'warrant.not_before',
         hint: 'warranted proofs require --evaluation-time <UNIX_SECONDS>'
       };
     }
@@ -244,7 +244,7 @@
         status: 'refused',
         requiresConfirmation: false,
         exitCode: 1,
-        code: 'NeedsYes',
+        code: 'confirmation_required',
         runId: runId,
         message: NEEDS_YES_HINT
       };
