@@ -46,6 +46,15 @@ def _setup_site_files(repo: Path) -> None:
         "    print('{\"ok\": true}')\n",
     )
     write_text(
+        repo / "site" / "run_tests.py",
+        "import os, sys\n"
+        "with open(os.environ['HOOK_TEST_SITE_PY_LOG'], 'a', encoding='utf-8') as f:\n"
+        "    f.write('site_run_tests\\n')\n"
+        "if os.environ.get('HOOK_TEST_FAIL_SITE_PY') == 'site_run_tests':\n"
+        "    sys.stderr.write('simulated failure: site_run_tests\\n')\n"
+        "    sys.exit(1)\n",
+    )
+    write_text(
         repo / "site" / "test_site_audit.py",
         "import os, unittest\n\n"
         "class SiteStubTest(unittest.TestCase):\n"
@@ -83,6 +92,7 @@ def _setup_site_files(repo: Path) -> None:
         "site/build.mjs",
         "site/smoke.mjs",
         "site/site_audit.py",
+        "site/run_tests.py",
         "site/test_site_audit.py",
         "docs/prototypes/prototype_audit.py",
         "docs/prototypes/test_prototype_site_audit.py",
@@ -206,16 +216,17 @@ class SiteGitHooksTest(GitHooksTestBase):
         self.assertEqual(node_log.read_text(encoding="utf-8").splitlines(), ["site/build.mjs"])
         self.assertEqual(
             py_log.read_text(encoding="utf-8").splitlines(),
-            ["site_audit", "site_unittest", "prototype_audit:--site-only"],
+            ["site_audit:--reuse-build", "site_run_tests", "prototype_audit:--site-only"],
         )
         self.assertFalse(cargo_log.exists(), "site-only pre-commit should not invoke cargo")
 
-        py_log.unlink(missing_ok=True)
-        fail_env = env.copy()
-        fail_env["HOOK_TEST_FAIL_SITE_PY"] = "prototype_audit"
-        fail_res = self.run_hook(".githooks/pre-commit", fail_env)
-        self.assertNotEqual(fail_res.returncode, 0, "expected pre-commit failure on prototype_audit")
-        self.assertIn("FAILED [pre-commit]:", fail_res.stderr)
+        for fail_target in ("site_audit:--reuse-build", "site_run_tests", "prototype_audit"):
+            py_log.unlink(missing_ok=True)
+            fail_env = env.copy()
+            fail_env["HOOK_TEST_FAIL_SITE_PY"] = fail_target
+            fail_res = self.run_hook(".githooks/pre-commit", fail_env)
+            self.assertNotEqual(fail_res.returncode, 0, f"expected pre-commit failure on {fail_target}")
+            self.assertIn("FAILED [pre-commit]:", fail_res.stderr)
 
         if os.name != "nt":
             missing_node_env = with_hook_git_env({"PATH": str(self._get_shared_minimal_bin())}, self.repo)
@@ -236,7 +247,7 @@ class SiteGitHooksTest(GitHooksTestBase):
         self.assertEqual(node_log.read_text(encoding="utf-8").splitlines(), ["site/build.mjs"])
         self.assertEqual(
             py_log.read_text(encoding="utf-8").splitlines(),
-            ["site_audit", "prototype_audit:--site-only", "prototype_site_unittest"],
+            ["site_audit:--reuse-build", "prototype_audit:--site-only", "prototype_site_unittest"],
         )
         self.assertFalse(cargo_log.exists(), "tokens.css pre-commit should not invoke cargo")
 
@@ -290,16 +301,17 @@ class SiteGitHooksTest(GitHooksTestBase):
         )
         self.assertEqual(
             py_log.read_text(encoding="utf-8").splitlines(),
-            ["site_audit", "site_unittest", "prototype_audit:--site-only"],
+            ["site_audit:--reuse-build", "site_run_tests", "prototype_audit:--site-only"],
         )
         self.assertFalse(cargo_log.exists(), "site-only pre-push should not invoke cargo")
 
-        py_log.unlink(missing_ok=True)
-        fail_env = env.copy()
-        fail_env["HOOK_TEST_FAIL_SITE_PY"] = "site_unittest"
-        fail_res = self.run_hook(".githooks/pre-push", fail_env, push_input)
-        self.assertNotEqual(fail_res.returncode, 0, "expected pre-push failure on site_unittest")
-        self.assertIn("FAILED [pre-push]:", fail_res.stderr)
+        for fail_target in ("site_audit:--reuse-build", "site_run_tests"):
+            py_log.unlink(missing_ok=True)
+            fail_env = env.copy()
+            fail_env["HOOK_TEST_FAIL_SITE_PY"] = fail_target
+            fail_res = self.run_hook(".githooks/pre-push", fail_env, push_input)
+            self.assertNotEqual(fail_res.returncode, 0, f"expected pre-push failure on {fail_target}")
+            self.assertIn("FAILED [pre-push]:", fail_res.stderr)
 
         if os.name != "nt":
             missing_node_env = with_hook_git_env({"PATH": str(self._get_shared_minimal_bin())}, self.repo)
@@ -328,9 +340,43 @@ class SiteGitHooksTest(GitHooksTestBase):
             ["site/build.mjs", "site/smoke.mjs"],
         )
         ran_steps = py_log.read_text(encoding="utf-8").splitlines()
-        for expected in ("site_audit", "site_unittest", "prototype_audit", "prototype_site_unittest"):
+        for expected in ("site_audit:--reuse-build", "site_run_tests", "prototype_audit", "prototype_site_unittest"):
             self.assertIn(expected, ran_steps)
         self.assertNotIn("site_audit_json", ran_steps)
+
+    def test_hooks_fall_back_to_unittest_discover_when_run_tests_missing(self) -> None:
+        base_sha = self._use_site_template()
+        (self.repo / "site" / "run_tests.py").unlink()
+        write_text(self.repo / "site" / "build.mjs", "console.log('built fallback');\n")
+        git(self.repo, "add", "-A", "site")
+
+        env, node_log, _, py_log = self._make_site_env()
+        res = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        self.assertEqual(node_log.read_text(encoding="utf-8").splitlines(), ["site/build.mjs"])
+        self.assertEqual(
+            py_log.read_text(encoding="utf-8").splitlines(),
+            ["site_audit:--reuse-build", "site_unittest", "prototype_audit:--site-only"],
+        )
+
+        git(self.repo, "commit", "-m", "remove site/run_tests.py")
+        head_sha = git(self.repo, "rev-parse", "HEAD")
+        node_log.unlink(missing_ok=True)
+        py_log.unlink(missing_ok=True)
+        push_res = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/main {head_sha} refs/heads/main {base_sha}\n",
+        )
+        self.assertEqual(push_res.returncode, 0, push_res.stderr + push_res.stdout)
+        self.assertEqual(
+            node_log.read_text(encoding="utf-8").splitlines(),
+            ["site/build.mjs", "site/smoke.mjs"],
+        )
+        self.assertEqual(
+            py_log.read_text(encoding="utf-8").splitlines(),
+            ["site_audit:--reuse-build", "site_unittest", "prototype_audit:--site-only"],
+        )
 
 
 if __name__ == "__main__":

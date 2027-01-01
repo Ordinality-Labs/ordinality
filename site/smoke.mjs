@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,6 +6,7 @@ import { createLocalAssetsEnv, routeToPublicPath } from './assets_shim.mjs';
 import { runMinifySmoke } from './minify_smoke.mjs';
 import { runSandboxSmoke } from './sandbox_smoke.mjs';
 import {
+  assertMarketingHtmlAssets,
   assertWorkbenchColdLoadBudget,
   createSecurityHeaderAssertions,
   isBillingPath,
@@ -48,6 +48,8 @@ assert.ok(redirects && typeof redirects === 'object', 'Worker bundle must export
 assert.ok(assetRedirects && typeof assetRedirects === 'object', 'Worker bundle must export assetRedirects map.');
 assert.ok(cspHashes && typeof cspHashes === 'object', 'Worker bundle must export cspHashes.');
 assert.match(cspHashes.styleHash ?? '', /^'sha256-[A-Za-z0-9+/=]+'$/, 'Expected valid CSP styleHash.');
+assert.match(cspHashes.billingStyleHash ?? '', /^'sha256-[A-Za-z0-9+/=]+'$/, 'Expected valid CSP billingStyleHash.');
+assert.notEqual(cspHashes.billingStyleHash, cspHashes.styleHash, 'Expected distinct CSP billingStyleHash for billing routes.');
 assert.match(cspHashes.scriptHash ?? '', /^'sha256-[A-Za-z0-9+/=]+'$/, 'Expected valid CSP scriptHash.');
 
 const origin = 'https://ordinality.dev';
@@ -74,6 +76,8 @@ const expectedAssetAliases = [
   '/assets/control-states.css',
   '/assets/site.css',
   '/assets/site.js',
+  '/assets/site-cli-fixtures.js',
+  '/assets/site-billing.js',
   '/assets/ordinality-icon.svg',
   '/assets/ordinality-logo.png',
   '/assets/social.jpg',
@@ -105,7 +109,7 @@ const removedWorkbenchAliases = [
   '/workbench/chunks/repo-fixtures-core-sdk.js',
 ];
 
-assert.equal(Object.keys(routes).length, 43, 'Worker routes manifest must contain 43 routes (13 non-static + 30 fingerprinted static).');
+assert.equal(Object.keys(routes).length, 45, 'Worker routes manifest must contain 45 routes (13 non-static + 32 fingerprinted static).');
 assert.ok(Object.hasOwn(routes, '/'), 'Worker routes manifest must include /.');
 assert.ok(Object.hasOwn(routes, '/workbench/'), 'Worker routes manifest must include /workbench/.');
 assert.ok(Object.hasOwn(routes, '/404.html'), 'Worker routes manifest must include /404.html.');
@@ -193,7 +197,7 @@ const fingerprintedRoutes = allRoutes
   .sort(([a], [b]) => (a === socialFingerprintedPath ? -1 : b === socialFingerprintedPath ? 1 : 0));
 const expectedRoutes = [...fingerprintedRoutes, ...nonStaticRoutes];
 assert.equal(nonStaticRoutes.length, 12, 'Worker routes manifest must include 12 non-404 non-static routes.');
-assert.equal(fingerprintedRoutes.length, 30, 'Worker routes manifest must include 30 fingerprinted static routes.');
+assert.equal(fingerprintedRoutes.length, 32, 'Worker routes manifest must include 32 fingerprinted static routes.');
 for (const [path] of nonStaticRoutes) {
   assert.ok(
     !path.startsWith('/assets/') && !path.startsWith('/workbench/workbench-core') && !path.startsWith('/workbench/chunks/'),
@@ -210,6 +214,7 @@ const interactiveMarketingRoutes = new Set([
   '/docs/',
   '/status/',
 ]);
+const cliFixtureRoutes = new Set(['/try/', '/docs/', '/status/']);
 
 const expectedJsonLdTypes = {
   '/': ['Organization', 'WebSite', 'SoftwareApplication', 'SoftwareSourceCode'],
@@ -518,40 +523,14 @@ for (const [path, expectedType] of expectedRoutes) {
       assert.ok(!html.includes('href="index.html"'), 'GET /workbench/: unrewritten href="index.html" found');
       assert.ok(!html.includes('href="index.html#'), 'GET /workbench/: unrewritten href="index.html# found');
     } else {
-      const inlineStyleMatch = html.match(/<style>([\s\S]+?)<\/style>/);
-      assert.ok(inlineStyleMatch, `GET ${path}: missing inline <style> block`);
-      assert.equal(
-        `'sha256-${createHash('sha256').update(inlineStyleMatch[1]).digest('base64')}'`,
-        cspHashes.styleHash,
-        `GET ${path}: inline <style> SHA-256 hash must match CSP styleHash`
-      );
-      const inlineScriptMatch = html.match(/<script>([\s\S]+?)<\/script>/);
-      assert.ok(inlineScriptMatch, `GET ${path}: missing inline <script> block`);
-      assert.equal(
-        `'sha256-${createHash('sha256').update(inlineScriptMatch[1]).digest('base64')}'`,
-        cspHashes.scriptHash,
-        `GET ${path}: inline <script> SHA-256 hash must match CSP scriptHash`
-      );
-      assert.ok(
-        !/href="\/assets\/(?:tokens|control-states|site)(?:\.[0-9a-f]{16})?\.css"/.test(html),
-        `GET ${path}: unexpected external stylesheet link`
-      );
-      assert.ok(
-        !html.includes('@import "./control-states.css"'),
-        `GET ${path}: unexpected @import "./control-states.css" in inline <style>`
-      );
-      if (hasSiteJs) {
-        assert.match(
-          html,
-          /<script defer src="\/assets\/site\.[0-9a-f]{16}\.js"><\/script>/,
-          `GET ${path}: expected fingerprinted /assets/site.<hash>.js script tag`
-        );
-      } else {
-        assert.ok(
-          !/\/assets\/site(?:\.[0-9a-f]{16})?\.js/.test(html),
-          `GET ${path}: unexpected /assets/site.js reference on static route`
-        );
-      }
+      assertMarketingHtmlAssets({
+        html,
+        path,
+        isBilling,
+        hasSiteJs,
+        hasCliFixtures: cliFixtureRoutes.has(path),
+        cspHashes
+      });
     }
   } else if (path === '/sitemap.xml') {
     const xml = new TextDecoder().decode(bytes);

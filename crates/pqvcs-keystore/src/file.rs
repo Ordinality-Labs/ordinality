@@ -132,15 +132,16 @@ pub struct DeviceKeyDirEnvStatus {
     /// Whether [`LEGACY_DEVICE_KEY_DIR_VAR`] (`PQVCS_KEY_DIR`) is set to a non-empty value.
     pub pqvcs_key_dir_set: bool,
 }
-/// Largest key file accepted. The longest current Secret_Key_Text is an
-/// interim composite key: 448 text bytes, or 450 with `\r\n`; the RFC-bound
-/// composite vector is 428 bytes with `\r\n`. The 512-byte cap accepts both
-/// with headroom while refusing arbitrary large reads.
+/// Largest key file accepted (512-byte cap with headroom over 450-byte Secret_Key_Text).
 pub const MAX_KEY_FILE_LEN: usize = 512;
+mod backup;
+#[cfg(test)]
+mod backup_tests;
 mod durability;
 mod platform;
 mod private_io;
 mod rotate;
+pub use backup::{RestoredKey, KEY_BACKUP_SCHEMA};
 pub use durability::durability_marker_name;
 pub use platform::{check_private, create_private};
 use private_io::check_private_dir;
@@ -153,7 +154,6 @@ use private_io::{
 };
 pub use private_io::{read_key_file, read_private_key_file};
 pub use rotate::RotatedKey;
-
 /// The Device_Key entry name for an algorithm binding (Requirement 7.5).
 pub fn device_entry_name(alg: SigAlgorithm) -> &'static str {
     match alg {

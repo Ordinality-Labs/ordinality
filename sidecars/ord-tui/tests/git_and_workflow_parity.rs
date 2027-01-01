@@ -264,7 +264,7 @@ fn merge_split_revert_clean_and_stash_require_dry_run_confirmation() {
 
     // Selecting the second option ("ignored") shows ignored candidates and deletes them only after 'y'.
     app.handle_key(key(KeyCode::Char('X')));
-    app.handle_key(key(KeyCode::Char('j')));
+    app.handle_key(key(KeyCode::Down));
     app.handle_key(key(KeyCode::Enter));
     assert!(app.wait_for_idle(Duration::from_secs(10)));
     match &app.modal {
@@ -291,7 +291,7 @@ fn merge_split_revert_clean_and_stash_require_dry_run_confirmation() {
     );
 
     app.handle_key(key(KeyCode::Char('X')));
-    app.handle_key(key(KeyCode::Char('j')));
+    app.handle_key(key(KeyCode::Down));
     app.handle_key(key(KeyCode::Enter));
     assert!(app.wait_for_idle(Duration::from_secs(10)));
     app.handle_key(key(KeyCode::Char('y')));
@@ -319,8 +319,8 @@ fn merge_split_revert_clean_and_stash_require_dry_run_confirmation() {
 
     // Apply via stash menu -> background stash_list -> dry-run confirm -> cancel leaves working copy & stash intact
     app.handle_key(key(KeyCode::Char('z')));
-    app.handle_key(key(KeyCode::Char('j'))); // Pop
-    app.handle_key(key(KeyCode::Char('j'))); // Apply
+    app.handle_key(key(KeyCode::Down)); // Pop
+    app.handle_key(key(KeyCode::Down)); // Apply
     app.handle_key(key(KeyCode::Enter));
     assert!(matches!(app.modal, Some(ActiveModal::Loading(_))));
     assert!(app.wait_for_idle(Duration::from_secs(10)));
@@ -338,8 +338,8 @@ fn merge_split_revert_clean_and_stash_require_dry_run_confirmation() {
 
     // Confirm Apply -> working copy gets stashed edit, stash is kept
     app.handle_key(key(KeyCode::Char('z')));
-    app.handle_key(key(KeyCode::Char('j')));
-    app.handle_key(key(KeyCode::Char('j')));
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Down));
     app.handle_key(key(KeyCode::Enter));
     assert!(app.wait_for_idle(Duration::from_secs(10)));
     app.handle_key(key(KeyCode::Enter));
@@ -357,7 +357,7 @@ fn merge_split_revert_clean_and_stash_require_dry_run_confirmation() {
     assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), original_a);
 
     app.handle_key(key(KeyCode::Char('z')));
-    app.handle_key(key(KeyCode::Char('j'))); // Pop
+    app.handle_key(key(KeyCode::Down)); // Pop
     app.handle_key(key(KeyCode::Enter));
     assert!(app.wait_for_idle(Duration::from_secs(10)));
     app.handle_key(key(KeyCode::Enter));
@@ -371,7 +371,7 @@ fn merge_split_revert_clean_and_stash_require_dry_run_confirmation() {
     assert_eq!(stash_list(&app.client).unwrap().stashes.len(), 1);
 
     app.handle_key(key(KeyCode::Char('z')));
-    app.handle_key(key(KeyCode::Char('j'))); // Pop
+    app.handle_key(key(KeyCode::Down)); // Pop
     app.handle_key(key(KeyCode::Enter));
     assert!(app.wait_for_idle(Duration::from_secs(10)));
     app.handle_key(key(KeyCode::Enter));
@@ -392,9 +392,9 @@ fn merge_split_revert_clean_and_stash_require_dry_run_confirmation() {
     assert_eq!(stash_list(&app.client).unwrap().stashes.len(), 1);
 
     app.handle_key(key(KeyCode::Char('z')));
-    app.handle_key(key(KeyCode::Char('j')));
-    app.handle_key(key(KeyCode::Char('j')));
-    app.handle_key(key(KeyCode::Char('j'))); // Drop
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Down)); // Drop
     app.handle_key(key(KeyCode::Enter));
     assert!(app.wait_for_idle(Duration::from_secs(10)));
     app.handle_key(key(KeyCode::Enter));
@@ -407,9 +407,9 @@ fn merge_split_revert_clean_and_stash_require_dry_run_confirmation() {
     assert_eq!(stash_list(&app.client).unwrap().stashes.len(), 1);
 
     app.handle_key(key(KeyCode::Char('z')));
-    app.handle_key(key(KeyCode::Char('j')));
-    app.handle_key(key(KeyCode::Char('j')));
-    app.handle_key(key(KeyCode::Char('j'))); // Drop
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Down)); // Drop
     app.handle_key(key(KeyCode::Enter));
     assert!(app.wait_for_idle(Duration::from_secs(10)));
     app.handle_key(key(KeyCode::Enter));

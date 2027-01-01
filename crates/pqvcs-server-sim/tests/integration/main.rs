@@ -30,4 +30,5 @@ mod df02_storage_performance;
 mod fixture_cache;
 mod m6_contracts;
 mod realfs;
+mod retain_borrowed_tests;
 mod simfs;

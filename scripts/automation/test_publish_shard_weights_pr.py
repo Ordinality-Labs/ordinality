@@ -258,7 +258,7 @@ class PublishShardWeightsPrTest(unittest.TestCase):
         self.assertEqual(action, "created")
         self.assertEqual(
             self._parse_outputs(),
-            {"published": "true", "fallback_artifacts": "false", "pr_action": "created"},
+            {"published": "true", "fallback_artifacts": "false", "pr_action": "created", "token_source": "github_token", "checks_auto_triggered": "false"},
         )
         self.assertFalse(any(cmd[:2] == ["gh", "api"] for cmd, _ in calls))
         pr_create_cmd, pr_create_env = calls[-1]
@@ -430,7 +430,7 @@ class PublishShardWeightsPrTest(unittest.TestCase):
         self.assertEqual(action, "created")
         self.assertEqual(
             self._parse_outputs(),
-            {"published": "true", "fallback_artifacts": "false", "pr_action": "created"},
+            {"published": "true", "fallback_artifacts": "false", "pr_action": "created", "token_source": "github_app", "checks_auto_triggered": "true"},
         )
 
         cmds = [cmd for cmd, _ in calls]
@@ -546,7 +546,7 @@ class PublishShardWeightsPrTest(unittest.TestCase):
         self.assertEqual(action, "updated")
         self.assertEqual(
             self._parse_outputs(),
-            {"published": "true", "fallback_artifacts": "false", "pr_action": "updated"},
+            {"published": "true", "fallback_artifacts": "false", "pr_action": "updated", "token_source": "github_app", "checks_auto_triggered": "true", "pr_url": "https://github.com/Ordinality-Labs/ordinality/pull/412", "pr_number": "412"},
         )
         self.assertIn(
             [

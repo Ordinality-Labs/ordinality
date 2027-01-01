@@ -13,6 +13,7 @@ use super::pairs_types::{Completion, PairClass, Rehearsal};
 
 mod payload;
 mod script_core;
+mod script_hash;
 mod script_views;
 mod styles;
 #[cfg(test)]
@@ -20,6 +21,7 @@ mod tests;
 
 use payload::{build_json_payload, is_plan_stage};
 use script_core::JS_CORE;
+use script_hash::JS_HASH;
 use script_views::JS_VIEWS;
 use styles::CSS;
 
@@ -110,6 +112,7 @@ pub(crate) fn render_html(result: &Rehearsal) -> String {
 
     let mut out = String::with_capacity(
         CSS.len()
+            .saturating_add(JS_HASH.len())
             .saturating_add(JS_CORE.len())
             .saturating_add(JS_VIEWS.len())
             .saturating_add(json_payload.len())
@@ -181,7 +184,13 @@ pub(crate) fn render_html(result: &Rehearsal) -> String {
     out.push_str("      <button id=\"zoom-in\" type=\"button\" class=\"ctrl-btn\" title=\"Zoom in (+)\" aria-label=\"Zoom in\">+</button>\n");
     out.push_str("      <button id=\"zoom-fit\" type=\"button\" class=\"ctrl-btn\" title=\"Fit to viewport (f)\" aria-label=\"Fit to viewport\">Fit</button>\n");
     out.push_str("    </div>\n");
+    let export_svg_disabled = if cand_count == 0 { " disabled" } else { "" };
     out.push_str("    <button id=\"shortcuts-toggle\" type=\"button\" class=\"ctrl-btn\" title=\"Toggle single-key shortcuts\" aria-pressed=\"true\" aria-label=\"Keys: single-key shortcuts on\">Keys</button>\n");
+    out.push_str("    <button id=\"copy-link-btn\" type=\"button\" class=\"ctrl-btn\" title=\"Copy shareable link to current view\" aria-label=\"Copy link to current view\">Link</button>\n");
+    let _ = writeln!(
+        out,
+        "    <button id=\"export-svg\" type=\"button\" class=\"ctrl-btn\" title=\"Download standalone SVG\" aria-label=\"Download standalone SVG\"{export_svg_disabled}>SVG</button>"
+    );
     out.push_str("    <button id=\"theme-toggle\" type=\"button\" class=\"ctrl-btn\" title=\"Cycle theme (auto, light, dark)\" aria-label=\"Theme: auto\">Theme</button>\n");
     out.push_str("    <button id=\"help-toggle\" type=\"button\" class=\"ctrl-btn\" title=\"Keyboard shortcuts (?)\" aria-label=\"Keyboard shortcuts\" aria-expanded=\"false\" aria-controls=\"shortcut-guide\">?</button>\n");
     out.push_str("  </div>\n");
@@ -277,6 +286,8 @@ pub(crate) fn render_html(result: &Rehearsal) -> String {
     out.push_str("<script type=\"application/json\" id=\"ord-rehearsal-data\">");
     out.push_str(&json_payload);
     out.push_str("</script>\n<script>");
+    out.push_str(JS_HASH);
+    out.push('\n');
     out.push_str(JS_CORE);
     out.push('\n');
     out.push_str(JS_VIEWS);

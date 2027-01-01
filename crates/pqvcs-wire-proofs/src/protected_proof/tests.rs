@@ -151,24 +151,24 @@ fn encode_signed_transition_package(
     out
 }
 
-struct OperatorKeys {
-    id: [u8; 16],
-    note_name: String,
-    note_key: Ed25519KeyPair,
-    strict_key: PqdsaKeyPair,
-    monitor_key: PqdsaKeyPair,
+pub(super) struct OperatorKeys {
+    pub(super) id: [u8; 16],
+    pub(super) note_name: String,
+    pub(super) note_key: Ed25519KeyPair,
+    pub(super) strict_key: PqdsaKeyPair,
+    pub(super) monitor_key: PqdsaKeyPair,
 }
 
-struct SignedEpochFixture {
-    anchors: WitnessTrustAnchors,
-    descriptors: Vec<WitnessEvidenceDescriptor>,
-    objects: BTreeMap<Vec<u8>, Vec<u8>>,
-    publisher_note_name: String,
-    publisher_note_key: Ed25519KeyPair,
-    operators: Vec<OperatorKeys>,
+pub(super) struct SignedEpochFixture {
+    pub(super) anchors: WitnessTrustAnchors,
+    pub(super) descriptors: Vec<WitnessEvidenceDescriptor>,
+    pub(super) objects: BTreeMap<Vec<u8>, Vec<u8>>,
+    pub(super) publisher_note_name: String,
+    pub(super) publisher_note_key: Ed25519KeyPair,
+    pub(super) operators: Vec<OperatorKeys>,
 }
 
-fn build_signed_fixture(strict_profile: bool) -> SignedEpochFixture {
+pub(super) fn build_signed_fixture(strict_profile: bool) -> SignedEpochFixture {
     let policy_key = PqdsaKeyPair::generate(&ML_DSA_87_SIGNING).expect("policy key");
     let policy_pk = policy_key.public_key().as_ref().to_vec();
     let policy_pinned =

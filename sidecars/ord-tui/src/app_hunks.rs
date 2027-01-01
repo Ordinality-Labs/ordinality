@@ -2,6 +2,7 @@
 //! configuration application, and action dispatch for [`App`].
 
 use crate::app::{App, PaneFocus, Tab};
+use crate::app_commands::LogTargetOp;
 use crate::client::ClientError;
 use crate::client_ext::SplitOptions;
 use crate::config::ConfigLoadResult;
@@ -32,10 +33,11 @@ pub(crate) fn append_preview_diff_lines(lines: &mut Vec<String>, preview_diff: O
 }
 
 impl App {
-    /// Applies a loaded TOML configuration (theme, keymap, and non-fatal warnings).
+    /// Applies a loaded TOML configuration (theme, keymap, custom commands, and non-fatal warnings).
     pub fn apply_config(&mut self, loaded: ConfigLoadResult) {
         self.theme = loaded.theme;
         self.keymap = loaded.keymap;
+        self.custom_commands = loaded.custom_commands;
         if !loaded.warnings.is_empty() {
             self.set_info(format!("config warning: {}", loaded.warnings.join("; ")));
         }
@@ -620,7 +622,7 @@ impl App {
                 _ => {}
             },
             Action::Squash => match self.active_tab {
-                Tab::Log => self.open_squash_prompt(),
+                Tab::Log => self.start_log_target_selection(LogTargetOp::Squash),
                 Tab::Diff => self.open_squash_from_diff(),
                 _ => {}
             },
@@ -631,7 +633,7 @@ impl App {
             },
             Action::Rebase => {
                 if self.active_tab == Tab::Log {
-                    self.open_rebase_prompt();
+                    self.start_log_target_selection(LogTargetOp::Rebase);
                 }
             }
             Action::Abandon => {
@@ -740,6 +742,11 @@ impl App {
                     self.request_pr_ready_preview();
                 }
             }
+            Action::CommandPalette => self.open_command_palette(),
+            Action::AdHocCommand => self.open_adhoc_command_prompt(),
+            Action::SwitchTheme => self.open_theme_picker(),
+            Action::OpenEditor => self.open_editor_for_selected_file(),
+            other => self.dispatch_lifecycle_action(other),
         }
     }
 }

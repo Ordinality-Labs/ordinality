@@ -7,8 +7,10 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use crate::app_commands::{LogTargetSelection, PendingExternalCommand};
 use crate::app_mouse::MouseState;
 use crate::client::OrdClient;
+use crate::custom_commands::CustomCommand;
 use crate::graph::GraphRow;
 use crate::keymap::{Action, Keymap};
 use crate::modal::ActiveModal;
@@ -188,6 +190,8 @@ pub struct App {
     pub proof_bundle_path: Option<PathBuf>,
     pub theme: Theme,
     pub keymap: Keymap,
+    pub custom_commands: Vec<CustomCommand>,
+    pub(crate) pending_external_command: Option<PendingExternalCommand>,
     pub active_tab: Tab,
     pub focused_pane: PaneFocus,
     pub should_quit: bool,
@@ -221,6 +225,7 @@ pub struct App {
     pub log_selected: usize,
     pub log_scroll: u16,
     pub log_revset: Option<String>,
+    pub log_target_select: Option<LogTargetSelection>,
 
     pub diff: DiffData,
     pub diff_selected: usize,
@@ -235,6 +240,7 @@ pub struct App {
     pub files: FileListData,
     pub blame_file_selected: usize,
     pub blame: BlameData,
+    pub blame_line_selected: usize,
     pub blame_scroll: u16,
     pub blame_hscroll: u16,
     pub wrap_code: bool,
@@ -346,6 +352,8 @@ impl App {
             proof_bundle_path,
             theme: Theme::dark(),
             keymap: Keymap::default(),
+            custom_commands: Vec::new(),
+            pending_external_command: None,
             active_tab: Tab::Status,
             focused_pane: PaneFocus::Left,
             should_quit: false,
@@ -376,6 +384,7 @@ impl App {
             log_selected: 0,
             log_scroll: 0,
             log_revset: None,
+            log_target_select: None,
             diff: DiffData::default(),
             diff_selected: 0,
             diff_scroll: 0,
@@ -388,6 +397,7 @@ impl App {
             files: FileListData::default(),
             blame_file_selected: 0,
             blame: BlameData::default(),
+            blame_line_selected: 0,
             blame_scroll: 0,
             blame_hscroll: 0,
             wrap_code: false,
@@ -588,6 +598,7 @@ impl App {
         self.active_tab = tab;
         self.focused_pane = PaneFocus::Left;
         self.filter_editing = false;
+        self.log_target_select = None;
         self.stop_pane_search_editing();
         self.clear_cached_pane_scroll_bounds();
         self.ensure_tab_loaded(tab);
@@ -667,6 +678,11 @@ impl App {
             return;
         }
 
+        if self.log_target_select.is_some() {
+            self.handle_log_target_select_key(key);
+            return;
+        }
+
         if self.active_tab.is_split() && self.focused_pane == PaneFocus::Right {
             if self.keymap.matches_action(key, Action::PaneSearch) {
                 self.start_pane_search();
@@ -682,6 +698,10 @@ impl App {
                     return;
                 }
             }
+        }
+
+        if self.try_dispatch_custom_command_key(key) {
+            return;
         }
 
         if let Some(action) = self.keymap.resolve(key, self.active_tab) {

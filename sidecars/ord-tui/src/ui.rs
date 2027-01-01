@@ -49,10 +49,16 @@ pub(crate) fn right_pane_lines_for_tab<'a>(app: &'a App, tab: Tab) -> Vec<Line<'
 /// Renders the entire `ord-tui` screen for the current `App` state.
 pub fn draw(frame: &mut Frame<'_>, app: &App) {
     app.mouse.layout.borrow_mut().clear();
-    if !matches!(app.modal, Some(ActiveModal::Picker(_))) {
+    if !matches!(
+        app.modal,
+        Some(ActiveModal::Picker(_) | ActiveModal::CommandPalette(_))
+    ) {
         app.mouse.picker_scroll_offset.set(0);
     }
-    if !matches!(app.modal, Some(ActiveModal::Confirm(_))) {
+    if !matches!(
+        app.modal,
+        Some(ActiveModal::Confirm(_) | ActiveModal::Output(_))
+    ) {
         app.confirm_max_scroll.set(None);
     }
     let footer_height = compute_footer_height(app, frame.area());
@@ -481,16 +487,22 @@ fn render_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
         }
         None => {
             if !app.error_history.is_empty() {
-                block = block.title(format!(" E: Errors ({}) ", app.error_history.len()));
+                block = block.title(format!(
+                    " {}: Errors ({}) ",
+                    sanitize_display(&app.keymap.label(crate::keymap::Action::ErrorInspector)),
+                    app.error_history.len()
+                ));
             }
             let inner_width = area.width.saturating_sub(2);
-            let mut first_line = prefix_spans;
-            first_line.push(Span::raw(footer_hints(
+            let hints = footer_hints(
+                &app.keymap,
                 app.active_tab,
                 app.focused_pane,
                 app.has_active_pane_search(),
                 inner_width,
-            )));
+            );
+            let mut first_line = prefix_spans;
+            first_line.push(Span::raw(sanitize_display(&hints).into_owned()));
             vec![Line::from(first_line)]
         }
     };
@@ -503,54 +515,200 @@ fn render_footer(frame: &mut Frame<'_>, app: &App, area: Rect) {
 }
 
 fn footer_hints(
+    keymap: &crate::keymap::Keymap,
     tab: Tab,
     focused_pane: PaneFocus,
     has_active_search: bool,
     inner_width: u16,
-) -> &'static str {
+) -> String {
+    use crate::keymap::Action;
+
+    let k = |action: Action| keymap.label(action);
+    let primary_key = |action: Action| {
+        keymap
+            .bindings_for(action)
+            .first()
+            .map(ToString::to_string)
+            .unwrap_or_else(|| keymap.label(action))
+    };
+
+    let help = k(Action::Help);
+    let quit = k(Action::Quit);
+    let palette = primary_key(Action::CommandPalette);
+    let refresh = k(Action::Refresh);
+    let prev_tab = primary_key(Action::PrevTab);
+    let next_tab = primary_key(Action::NextTab);
+    let pane = primary_key(Action::TogglePane);
+    let filter = primary_key(Action::Filter);
+    let search = primary_key(Action::PaneSearch);
+
     if tab.is_split() && focused_pane == PaneFocus::Right {
+        let next = primary_key(Action::SearchNext);
+        let prev = primary_key(Action::SearchPrev);
+        let esc = primary_key(Action::CancelOrClear);
         if has_active_search {
-            return if inner_width >= 88 {
-                "/: Search | n/N: Next/Prev match | Esc: Clear search | f: List filter | Tab: Switch pane | ?: Help"
+            let wide = format!(
+                "{search}: Search | {next}/{prev}: Next/Prev match | {esc}: Clear search | {filter}: List filter | {pane}: Switch pane | {help}: Help"
+            );
+            return if usize::from(inner_width) >= wide.len() {
+                wide
             } else {
-                "/:Search n/N:Match Esc:Clr | f:Filter Tab:Pane | ?:Help"
+                format!(
+                    "{search}:Search {next}/{prev}:Match {esc}:Clr | {filter}:Filter {pane}:Pane | {help}:Help"
+                )
             };
         }
-        return if inner_width >= 88 {
-            "/: Search pane | f: List filter | Tab: Switch pane | j/k: Scroll | ?: Help | q: Quit"
+        let down = primary_key(Action::MoveDown);
+        let up = primary_key(Action::MoveUp);
+        let wide = format!(
+            "{search}: Search pane | {filter}: List filter | {pane}: Switch pane | {down}/{up}: Scroll | {palette}: Palette | {help}: Help | {quit}: Quit"
+        );
+        return if usize::from(inner_width) >= wide.len() {
+            wide
         } else {
-            "/:Search f:Filter Tab:Pane | j/k:Scroll | ?:Help | q:Quit"
+            format!(
+                "{search}:Search {filter}:Filter {pane}:Pane | {down}/{up}:Scroll | {help}:Help | {quit}:Quit"
+            )
         };
     }
-    match tab {
+
+    let tabs_wide = format!("1-9,0,-/{prev_tab}/{next_tab}: Tabs");
+    let git_cluster = format!(
+        "{}/{}/{}/{}/{}",
+        primary_key(Action::RemoteFetch),
+        primary_key(Action::RemotePull),
+        primary_key(Action::RemotePush),
+        primary_key(Action::GitSync),
+        primary_key(Action::GitMenu),
+    );
+
+    let (wide, narrow) = match tab {
         Tab::Diff => {
-            if inner_width >= 95 {
-                "1-9,0,-/[/]: Tabs | {/}: Hunk | Space: Toggle | c: Clear | x: Restore L: Split S: Squash | ?: Help"
-            } else {
-                "{/}:Hunk Space:Sel c:Clr | x:Rest L:Split S:Sq | ?:Help | q:Quit"
-            }
+            let prev_blk = primary_key(Action::PrevBlock);
+            let next_blk = primary_key(Action::NextBlock);
+            let toggle = primary_key(Action::ToggleHunk);
+            let clear = primary_key(Action::ClearHunks);
+            let restore = primary_key(Action::Restore);
+            let split = primary_key(Action::Split);
+            let squash = primary_key(Action::Squash);
+            (
+                format!(
+                    "{tabs_wide} | {prev_blk}/{next_blk}: Hunk | {toggle}: Toggle | {clear}: Clear | {restore}: Restore {split}: Split {squash}: Squash | {palette}: Cmd | {help}: Help"
+                ),
+                format!(
+                    "{prev_blk}/{next_blk}:Hunk {toggle}:Sel {clear}:Clr | {restore}:Rest {split}:Split {squash}:Sq | {help}:Help | {quit}:Quit"
+                ),
+            )
         }
         Tab::PullRequests => {
-            if inner_width >= 97 {
-                "1-9,0,-/[/]: Tabs | PR: K:Check y:Sync o:Checkout N:Create M:Ready | r: Forge | ?: Help | q: Quit"
-            } else {
-                "1-9,0,-:Tabs | PR K:Chk y:Sync o:Out N:New M:Rdy | r:Forge | ?:Help | q:Quit"
-            }
+            let chk = primary_key(Action::PrCheck);
+            let sync = primary_key(Action::PrSync);
+            let out = primary_key(Action::PrCheckout);
+            let new = primary_key(Action::PrCreate);
+            let rdy = primary_key(Action::PrReady);
+            (
+                format!(
+                    "{tabs_wide} | PR: {chk}:Check {sync}:Sync {out}:Checkout {new}:Create {rdy}:Ready | {palette}: Cmd | {refresh}: Forge | {help}: Help | {quit}: Quit"
+                ),
+                format!(
+                    "1-9,0,-:Tabs | PR {chk}:Chk {sync}:Sync {out}:Out {new}:New {rdy}:Rdy | {refresh}:Forge | {help}:Help | {quit}:Quit"
+                ),
+            )
         }
         Tab::Status => {
-            if inner_width >= 91 {
-                "1-9,0,-/[/]: Tabs | F/p/P/Y/y: Remote/Git | z/M/L/v/X: Ops | r: Refresh | ?: Help | q: Quit"
-            } else {
-                "1-9,0,-:Tabs | F/p/P/Y/y:Git | z/M/L/v/X:Ops | r:Refresh | ?:Help | q:Quit"
-            }
+            let ops = format!(
+                "{}/{}/{}/{}/{}",
+                primary_key(Action::Stash),
+                primary_key(Action::Merge),
+                primary_key(Action::Split),
+                primary_key(Action::Revert),
+                primary_key(Action::Clean),
+            );
+            (
+                format!(
+                    "{tabs_wide} | {palette}: Cmd | {git_cluster}: Remote/Git | {ops}: Ops | {refresh}: Refresh | {help}: Help | {quit}: Quit"
+                ),
+                format!(
+                    "{palette}:Cmd | {git_cluster}:Git | {ops}:Ops | {refresh}:Ref | {help}:Help | {quit}:Quit"
+                ),
+            )
         }
         Tab::Log => {
-            if inner_width >= 89 {
-                "1-9,0,-/[/]: Tabs | F/p/P/Y/y: Remote/Git | z/M/L/v: Ops | r: Refresh | ?: Help | q: Quit"
-            } else {
-                "1-9,0,-:Tabs | F/p/P/Y/y:Git | z/M/L/v:Ops | r:Refresh | ?:Help | q:Quit"
-            }
+            let ops = format!(
+                "{}/{}/{}/{}",
+                primary_key(Action::Stash),
+                primary_key(Action::Merge),
+                primary_key(Action::Split),
+                primary_key(Action::Revert),
+            );
+            (
+                format!(
+                    "{tabs_wide} | {palette}: Cmd | {git_cluster}: Remote/Git | {ops}: Ops | {refresh}: Refresh | {help}: Help | {quit}: Quit"
+                ),
+                format!(
+                    "{palette}:Cmd | {git_cluster}:Git | {ops}:Ops | {refresh}:Ref | {help}:Help | {quit}:Quit"
+                ),
+            )
         }
-        _ => "1-9,0,-/[/]: Tabs | F/p/P/Y/y: Remote/Git | r: Refresh | ?: Help | q: Quit",
+        Tab::Conflicts => {
+            let hunk = primary_key(Action::ConflictResolveHunk);
+            let take = primary_key(Action::ConflictTakeFile);
+            let mark = primary_key(Action::ConflictMarkResolved);
+            (
+                format!(
+                    "{tabs_wide} | {hunk}: Hunk | {take}: Take | {mark}: Resolved | {palette}: Cmd | {refresh}: Refresh | {help}: Help | {quit}: Quit"
+                ),
+                format!(
+                    "{palette}:Cmd | {hunk}:Hunk {take}:Take {mark}:Done | {help}:Help | {quit}:Quit"
+                ),
+            )
+        }
+        Tab::Workspaces => {
+            let watch = primary_key(Action::WatchToggle);
+            let add = primary_key(Action::WorkspaceAdd);
+            let prune = primary_key(Action::WorkspacePrune);
+            (
+                format!(
+                    "{tabs_wide} | {watch}: Watch | {add}: Add | {prune}: Prune | {palette}: Cmd | {refresh}: Refresh | {help}: Help | {quit}: Quit"
+                ),
+                format!(
+                    "{palette}:Cmd | {watch}:Watch {add}:Add {prune}:Prune | {help}:Help | {quit}:Quit"
+                ),
+            )
+        }
+        Tab::Agents => {
+            let diff = primary_key(Action::AgentDiff);
+            let cp = primary_key(Action::AgentCheckpoint);
+            let prom = primary_key(Action::AgentPromote);
+            (
+                format!(
+                    "{tabs_wide} | {diff}: Diff | {cp}: Checkpoint | {prom}: Promote | {palette}: Cmd | {refresh}: Refresh | {help}: Help | {quit}: Quit"
+                ),
+                format!(
+                    "{palette}:Cmd | {diff}:Diff {cp}:Ckpt {prom}:Prom | {help}:Help | {quit}:Quit"
+                ),
+            )
+        }
+        Tab::Oplog => {
+            let restore = primary_key(Action::OpRestore);
+            (
+                format!(
+                    "{tabs_wide} | {restore}: Restore Op | {palette}: Cmd | {refresh}: Refresh | {help}: Help | {quit}: Quit"
+                ),
+                format!("{palette}:Cmd | {restore}:Restore | {refresh}:Ref | {help}:Help | {quit}:Quit"),
+            )
+        }
+        _ => (
+            format!(
+                "{tabs_wide} | {palette}: Cmd | {git_cluster}: Remote/Git | {refresh}: Refresh | {help}: Help | {quit}: Quit"
+            ),
+            format!("{palette}:Cmd | {git_cluster}:Git | {refresh}:Ref | {help}:Help | {quit}:Quit"),
+        ),
+    };
+
+    if usize::from(inner_width) >= wide.len() {
+        wide
+    } else {
+        narrow
     }
 }

@@ -11,13 +11,15 @@ use crate::license::{
     DEFAULT_PILOT_VALIDITY_MS,
 };
 
-use super::store::{sign_portal_token, verify_portal_token, BillingStore};
+use super::portal_token::{sign_portal_token, verify_portal_token};
+use super::store::BillingStore;
 use super::stripe::{verify_stripe_webhook_signature, StripeCheckoutParams, StripeClient};
 use super::{
     parse_tenant_id_hex, validate_email, BillingConfig, BillingError, CheckoutRequest,
     CheckoutSessionResult, IssuedLicenseRecord, PilotTrialRequest, PortalAuthRequest,
-    PortalAuthResult, PortalSessionResult, WebhookOutcome, PILOT_MAX_REPOS, PILOT_MAX_SEATS,
-    TEAM_MAX_REPOS, TEAM_MAX_SEATS, TEAM_PRICE_PER_SEAT_MONTHLY_USD, TEAM_VALIDITY_MS,
+    PortalAuthResult, PortalSessionResult, SubscriptionStatus, WebhookOutcome, PILOT_MAX_REPOS,
+    PILOT_MAX_SEATS, TEAM_MAX_REPOS, TEAM_MAX_SEATS, TEAM_PRICE_PER_SEAT_MONTHLY_USD,
+    TEAM_VALIDITY_MS,
 };
 
 /// Isolated billing and ML-DSA-87 license-signing service.
@@ -40,7 +42,12 @@ impl<S: StripeClient> BillingService<S> {
                 "license issuer key must be ML-DSA-87".to_owned(),
             ));
         }
-        let store = BillingStore::open(config.state_file.clone())?;
+        let store = BillingStore::open_with_compaction(
+            config.state_file.clone(),
+            config.gcs_store.clone(),
+            config.journal_compact_entries,
+            config.journal_compact_bytes,
+        )?;
         Ok(Self {
             config,
             issuer_key,
@@ -191,7 +198,9 @@ impl<S: StripeClient> BillingService<S> {
             "customer.subscription.updated" => {
                 self.process_subscription_updated(event_id, obj, now_ms)
             }
+            "customer.subscription.deleted" => self.process_subscription_deleted(event_id, obj),
             "invoice.paid" => self.process_invoice_paid(event_id, obj, now_ms),
+            "invoice.payment_failed" => self.process_invoice_payment_failed(event_id, obj),
             other => Ok(WebhookOutcome::Ignored {
                 event_type: other.to_owned(),
             }),
@@ -349,6 +358,7 @@ impl<S: StripeClient> BillingService<S> {
             record.clone(),
             stripe_customer_id,
             stripe_subscription_id,
+            SubscriptionStatus::Active.as_str(),
         )?;
         Ok(WebhookOutcome::Issued(record))
     }
@@ -359,6 +369,15 @@ impl<S: StripeClient> BillingService<S> {
         obj: &Value,
         now_ms: u64,
     ) -> Result<WebhookOutcome, BillingError> {
+        let status_raw = obj.get("status").and_then(Value::as_str).ok_or_else(|| {
+            BillingError::InvalidRequest("subscription update missing `status`".to_owned())
+        })?;
+        let status = SubscriptionStatus::parse(status_raw).ok_or_else(|| {
+            BillingError::InvalidRequest(format!(
+                "unrecognized Stripe subscription status `{status_raw}`"
+            ))
+        })?;
+
         let sub_id = obj.get("id").and_then(Value::as_str);
         let cust_id = obj.get("customer").and_then(Value::as_str);
         let meta = obj.get("metadata").unwrap_or(&Value::Null);
@@ -380,6 +399,33 @@ impl<S: StripeClient> BillingService<S> {
                 )
             })?;
         let (tenant_id, tenant_id_hex) = parse_tenant_id_hex(tenant_raw)?;
+
+        if !status.is_entitled() {
+            self.store.record_subscription_status(
+                event_id,
+                &tenant_id_hex,
+                cust_id.map(ToOwned::to_owned),
+                sub_id.map(ToOwned::to_owned),
+                status.as_str(),
+            )?;
+            return Ok(WebhookOutcome::StatusUpdated {
+                event_type: "customer.subscription.updated".to_owned(),
+                tenant_id_hex,
+                subscription_status: status.as_str().to_owned(),
+            });
+        }
+
+        let period_end_ms = obj
+            .get("current_period_end")
+            .and_then(Value::as_u64)
+            .map(|secs| secs.saturating_mul(1000))
+            .filter(|&ms| ms > now_ms)
+            .ok_or_else(|| {
+                BillingError::InvalidRequest(
+                    "subscription update missing future `current_period_end`".to_owned(),
+                )
+            })?;
+
         let quantity = obj
             .get("items")
             .and_then(|items| items.get("data"))
@@ -395,12 +441,6 @@ impl<S: StripeClient> BillingService<S> {
             .or_else(|| existing.as_ref().map(|c| c.max_repos))
             .unwrap_or(TEAM_MAX_REPOS)
             .clamp(1, TEAM_MAX_REPOS);
-        let period_end_ms = obj
-            .get("current_period_end")
-            .and_then(Value::as_u64)
-            .map(|secs| secs.saturating_mul(1000))
-            .filter(|&ms| ms > now_ms)
-            .unwrap_or_else(|| now_ms.saturating_add(TEAM_VALIDITY_MS));
         let billing_email = existing
             .as_ref()
             .map(|c| c.billing_email.clone())
@@ -430,8 +470,79 @@ impl<S: StripeClient> BillingService<S> {
             record.clone(),
             cust_id.map(ToOwned::to_owned),
             sub_id.map(ToOwned::to_owned),
+            status.as_str(),
         )?;
         Ok(WebhookOutcome::Issued(record))
+    }
+
+    fn process_subscription_deleted(
+        &self,
+        event_id: String,
+        obj: &Value,
+    ) -> Result<WebhookOutcome, BillingError> {
+        let sub_id = obj.get("id").and_then(Value::as_str);
+        let cust_id = obj.get("customer").and_then(Value::as_str);
+        let meta = obj.get("metadata").unwrap_or(&Value::Null);
+        let existing = sub_id
+            .and_then(|id| self.store.find_customer_by_subscription(id))
+            .or_else(|| cust_id.and_then(|id| self.store.find_customer_by_stripe_id(id)))
+            .or_else(|| {
+                meta.get("tenant_id_hex")
+                    .and_then(Value::as_str)
+                    .and_then(|t| self.store.find_customer_by_tenant(t))
+            });
+        let tenant_raw = meta
+            .get("tenant_id_hex")
+            .and_then(Value::as_str)
+            .or_else(|| existing.as_ref().map(|c| c.tenant_id_hex.as_str()))
+            .ok_or_else(|| {
+                BillingError::NotFound(
+                    "customer.subscription.deleted references unknown customer/subscription"
+                        .to_owned(),
+                )
+            })?;
+        let (_, tenant_id_hex) = parse_tenant_id_hex(tenant_raw)?;
+        self.store.record_subscription_status(
+            event_id,
+            &tenant_id_hex,
+            cust_id.map(ToOwned::to_owned),
+            sub_id.map(ToOwned::to_owned),
+            SubscriptionStatus::Canceled.as_str(),
+        )?;
+        Ok(WebhookOutcome::StatusUpdated {
+            event_type: "customer.subscription.deleted".to_owned(),
+            tenant_id_hex,
+            subscription_status: SubscriptionStatus::Canceled.as_str().to_owned(),
+        })
+    }
+
+    fn process_invoice_payment_failed(
+        &self,
+        event_id: String,
+        obj: &Value,
+    ) -> Result<WebhookOutcome, BillingError> {
+        let sub_id = obj.get("subscription").and_then(Value::as_str);
+        let cust_id = obj.get("customer").and_then(Value::as_str);
+        let existing = sub_id
+            .and_then(|id| self.store.find_customer_by_subscription(id))
+            .or_else(|| cust_id.and_then(|id| self.store.find_customer_by_stripe_id(id)))
+            .ok_or_else(|| {
+                BillingError::NotFound(
+                    "invoice.payment_failed references unknown customer/subscription".to_owned(),
+                )
+            })?;
+        self.store.record_subscription_status(
+            event_id,
+            &existing.tenant_id_hex,
+            cust_id.map(ToOwned::to_owned),
+            sub_id.map(ToOwned::to_owned),
+            SubscriptionStatus::PastDue.as_str(),
+        )?;
+        Ok(WebhookOutcome::StatusUpdated {
+            event_type: "invoice.payment_failed".to_owned(),
+            tenant_id_hex: existing.tenant_id_hex,
+            subscription_status: SubscriptionStatus::PastDue.as_str().to_owned(),
+        })
     }
 
     fn process_invoice_paid(
@@ -487,8 +598,23 @@ impl<S: StripeClient> BillingService<S> {
             record.clone(),
             cust_id.map(ToOwned::to_owned),
             sub_id.map(ToOwned::to_owned),
+            SubscriptionStatus::Active.as_str(),
         )?;
         Ok(WebhookOutcome::Issued(record))
+    }
+
+    /// Returns the latest recorded Stripe subscription status for an authenticated portal token.
+    pub fn portal_subscription_status(
+        &self,
+        bearer_token: &str,
+        now_secs: u64,
+    ) -> Result<Option<String>, BillingError> {
+        let (_email, tenant_id_hex) =
+            verify_portal_token(&self.config.portal_token_secret, bearer_token, now_secs)?;
+        Ok(self
+            .store
+            .find_customer_by_tenant(&tenant_id_hex)
+            .map(|c| c.subscription_status))
     }
 
     fn sign_license_text(

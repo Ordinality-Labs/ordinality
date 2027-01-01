@@ -174,7 +174,7 @@ struct LinuxMountPlan {
     net_bridge: Option<(u16, OwnedFd)>,
 }
 
-const STRICT_SYSTEM_DIRS: &[&str] = &[
+pub(super) const STRICT_SYSTEM_DIRS: &[&str] = &[
     "usr", "bin", "sbin", "lib", "lib64", "lib32", "etc", "opt", "run",
 ];
 

@@ -202,6 +202,10 @@ pub(super) const CORE_ORD_HARNESS_NEW_ALLOWLIST: &[(&str, &str)] = &[
         "mutates device/trust keystores during key export, trust, rotate, and revoke tests",
     ),
     (
+        "cli_key_backup_and_hosted_diag.rs",
+        "corrupts/restores isolated device keystore and verifies fresh-machine restore",
+    ),
+    (
         "cli_key_manifest.rs",
         "mutates device/trust keystores during manifest export, import --check/--prune, and verify --fail-on-revoked tests",
     ),

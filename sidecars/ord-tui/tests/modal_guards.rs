@@ -90,9 +90,9 @@ fn mutation_lazily_invalidates_other_tabs_preserves_diff_label_and_syncs_status_
             && p.selected != target_idx
         {
             if p.selected < target_idx {
-                send_key(&mut app, KeyCode::Char('j'));
+                send_key(&mut app, KeyCode::Down);
             } else {
-                send_key(&mut app, KeyCode::Char('k'));
+                send_key(&mut app, KeyCode::Up);
             }
         }
     }

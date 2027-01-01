@@ -5,6 +5,9 @@ use std::ffi::OsString;
 
 pub(crate) fn agent_git_allow_env(extra: &[&str]) -> Vec<String> {
     [
+        "HOME",
+        "XDG_CONFIG_HOME",
+        "USERPROFILE",
         "GIT_CONFIG_NOSYSTEM",
         "GIT_ATTR_NOSYSTEM",
         "GIT_AUTHOR_NAME",

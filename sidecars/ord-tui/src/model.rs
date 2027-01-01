@@ -321,25 +321,18 @@ pub struct AgentRunSummary {
 
 /// Payload of `ord agent show <run> --json`.
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
 pub struct AgentShowData {
-    #[serde(default)]
     pub run_id: String,
-    #[serde(default)]
     pub workload: Option<String>,
-    #[serde(default)]
     pub status: String,
-    #[serde(default)]
     pub started_at: String,
-    #[serde(default)]
     pub ended_at: Option<String>,
-    #[serde(default)]
     pub operations: u64,
-    #[serde(default)]
     pub undone: bool,
-    #[serde(default)]
     pub changed_paths: Vec<String>,
-    #[serde(default)]
     pub changes: Vec<AgentFileChange>,
+    pub checkpoints: Vec<crate::model_lifecycle::AgentCheckpointSummary>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
