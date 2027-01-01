@@ -150,7 +150,7 @@ pub fn rebuild_pack_index(pack_path: &Path) -> Result<PackSummary, KernelError> 
     let max_output_len = usize::try_from(MAX_OBJECT_LEN)
         .map_err(|_| pack_file_err(pack_path, "max object length overflow"))?;
 
-    let mut pack_crc = crc32c::crc32c(&header);
+    let mut pack_crc = pqvcs_kernel::crc32c(&header);
     let mut offset = header_len_u64;
     let mut index_entries: Vec<IndexEntry> = Vec::with_capacity(object_count);
     let mut seen_digests: HashSet<Vec<u8>> = HashSet::with_capacity(object_count);
@@ -226,7 +226,8 @@ pub fn rebuild_pack_index(pack_path: &Path) -> Result<PackSummary, KernelError> 
             .read_exact(&mut entry_crc_bytes)
             .map_err(|_| pack_file_err(pack_path, "pack entry CRC truncated"))?;
         let expected_entry_crc = u32::from_be_bytes(entry_crc_bytes);
-        let computed_entry_crc = crc32c::crc32c_append(crc32c::crc32c(&entry_hdr), &payload);
+        let computed_entry_crc =
+            pqvcs_kernel::crc32c_append(pqvcs_kernel::crc32c(&entry_hdr), &payload);
         if computed_entry_crc != expected_entry_crc {
             return Err(pack_file_err(
                 pack_path,
@@ -234,9 +235,9 @@ pub fn rebuild_pack_index(pack_path: &Path) -> Result<PackSummary, KernelError> 
             ));
         }
 
-        pack_crc = crc32c::crc32c_append(pack_crc, &entry_hdr);
-        pack_crc = crc32c::crc32c_append(pack_crc, &payload);
-        pack_crc = crc32c::crc32c_append(pack_crc, &entry_crc_bytes);
+        pack_crc = pqvcs_kernel::crc32c_append(pack_crc, &entry_hdr);
+        pack_crc = pqvcs_kernel::crc32c_append(pack_crc, &payload);
+        pack_crc = pqvcs_kernel::crc32c_append(pack_crc, &entry_crc_bytes);
 
         let (raw, depth) = decode_sequential_entry(
             pack_path,

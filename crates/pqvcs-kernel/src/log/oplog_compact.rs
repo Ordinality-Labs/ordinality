@@ -33,7 +33,7 @@ fn encode_and_validate_record(record: &StoredRecord) -> Result<Vec<u8>, KernelEr
 fn encode_frame_into(out: &mut Vec<u8>, body: &[u8]) -> Result<(), KernelError> {
     let len = u32::try_from(body.len())
         .map_err(|_| KernelError::InvalidParams("operation record exceeds u32 length"))?;
-    let crc = crc32c::crc32c(body);
+    let crc = crate::crc32c(body);
     out.extend_from_slice(&len.to_be_bytes());
     out.extend_from_slice(body);
     out.extend_from_slice(&crc.to_be_bytes());

@@ -391,7 +391,7 @@ fn decode_frame_slice(
         .get(crc_start..)
         .and_then(read_u32_be)
         .ok_or_else(|| KernelError::Integrity(id.clone()))?;
-    if crc32c::crc32c(entry_body) != expected_crc {
+    if pqvcs_kernel::crc32c(entry_body) != expected_crc {
         return Err(KernelError::Integrity(id.clone()));
     }
 
@@ -431,7 +431,7 @@ fn read_and_decode_direct_frame(
     .map_err(|_| KernelError::Integrity(id.clone()))?;
 
     let expected_crc = read_u32_be(&crc_buf).ok_or_else(|| KernelError::Integrity(id.clone()))?;
-    let actual_crc = crc32c::crc32c_append(crc32c::crc32c(&header_buf), &payload);
+    let actual_crc = pqvcs_kernel::crc32c_append(pqvcs_kernel::crc32c(&header_buf), &payload);
     if actual_crc != expected_crc {
         return Err(KernelError::Integrity(id.clone()));
     }
@@ -593,7 +593,7 @@ pub(super) fn read_and_decode_frame(
 
         let expected_crc =
             read_u32_be(&crc_buf).ok_or_else(|| KernelError::Integrity(id.clone()))?;
-        let actual_crc = crc32c::crc32c_append(crc32c::crc32c(header), &payload);
+        let actual_crc = pqvcs_kernel::crc32c_append(pqvcs_kernel::crc32c(header), &payload);
         if actual_crc != expected_crc {
             return Err(KernelError::Integrity(id.clone()));
         }

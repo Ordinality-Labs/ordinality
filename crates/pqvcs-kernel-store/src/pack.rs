@@ -585,7 +585,7 @@ pub(super) fn load_index(idx_path: &Path) -> Result<LoadedPackIndex, KernelError
         .get(body_end..)
         .and_then(read_u32_be)
         .ok_or_else(|| pack_index_err(idx_path, "index trailer slice"))?;
-    if crc32c::crc32c(body) != expected_crc {
+    if pqvcs_kernel::crc32c(body) != expected_crc {
         return Err(pack_index_err(idx_path, "pack index CRC32C mismatch"));
     }
 

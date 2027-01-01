@@ -175,7 +175,7 @@ fn encode_batch_into<T>(
             let body = buf
                 .get(body_start..)
                 .ok_or(KernelError::InvalidParams("frame body slice out of bounds"))?;
-            crc32c::crc32c(body)
+            crate::crc32c(body)
         };
         let prefix = buf
             .get_mut(prefix_pos..body_start)

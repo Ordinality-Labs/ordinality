@@ -25,6 +25,7 @@ pub mod artifact;
 pub mod atomic_rename;
 pub mod chunk;
 pub mod clock;
+mod crc32c;
 pub mod crypto;
 pub mod encoding;
 pub mod error;
@@ -49,8 +50,20 @@ pub use error::{ArtifactError, DecodeError, DelegationError, KernelError, ProofE
 
 /// Computes the Castagnoli CRC-32C checksum of `data`.
 ///
-/// This is a non-cryptographic integrity check (delegated to the workspace
-/// `crc32c` crate) used for local framing and journal headers.
+/// This is a non-cryptographic integrity check used for local framing and
+/// journal headers. On `x86_64` CPUs with `sse4.2` and `pclmulqdq`, it uses
+/// an SSE4.2/PCLMULQDQ fusion kernel; on all other targets it delegates to
+/// the workspace `crc32c` crate.
+#[inline]
 pub fn crc32c(data: &[u8]) -> u32 {
-    ::crc32c::crc32c(data)
+    crc32c::crc32c_append(0, data)
+}
+
+/// Appends `data` to an existing Castagnoli CRC-32C checksum `crc`.
+///
+/// Produces bit-exact output matching `::crc32c::crc32c_append` while sharing
+/// the accelerated `x86_64` SSE4.2/PCLMULQDQ fusion kernel when available.
+#[inline]
+pub fn crc32c_append(crc: u32, data: &[u8]) -> u32 {
+    crc32c::crc32c_append(crc, data)
 }

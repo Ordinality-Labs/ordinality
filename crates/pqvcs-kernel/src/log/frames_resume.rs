@@ -178,7 +178,7 @@ fn eval_frame<T>(
     let Some(body) = buf.get(span.body_start..span.body_end) else {
         return BatchOutcome::Err(KernelError::Corrupt { index });
     };
-    if crc32c::crc32c(body) != span.expected_crc {
+    if crate::crc32c(body) != span.expected_crc {
         return BatchOutcome::BadCrc;
     }
     match process_body(index, body) {

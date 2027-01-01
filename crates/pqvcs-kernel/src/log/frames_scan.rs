@@ -308,7 +308,7 @@ fn scan_from_single_pass<T>(
         let expected_crc = u32::from_be_bytes(crc_bytes);
         let frame_end = pos.saturating_add(size);
 
-        let crc_ok = crc32c::crc32c(body) == expected_crc;
+        let crc_ok = crate::crc32c(body) == expected_crc;
         if !crc_ok {
             if frame_end == file_len {
                 break;
@@ -405,7 +405,7 @@ fn process_batch_sequential<T>(
         let body = buf
             .get(span.body_start..span.body_end)
             .ok_or(KernelError::Corrupt { index })?;
-        let crc_ok = crc32c::crc32c(body) == span.expected_crc;
+        let crc_ok = crate::crc32c(body) == span.expected_crc;
         if !crc_ok {
             if span.frame_end == file_len {
                 return Ok(BatchStep::Stop);
@@ -473,7 +473,7 @@ fn verify_crc_batch_parallel(
             }
             let ok = buf
                 .get(span.body_start..span.body_end)
-                .is_some_and(|body| crc32c::crc32c(body) == span.expected_crc);
+                .is_some_and(|body| crate::crc32c(body) == span.expected_crc);
             *slot = ok;
             if !ok {
                 first_bad.fetch_min(idx, Ordering::Relaxed);
@@ -513,7 +513,7 @@ fn eval_decode_batch_parallel<T: Send>(
                 break;
             }
             let outcome = match buf.get(span.body_start..span.body_end) {
-                Some(body) if crc32c::crc32c(body) == span.expected_crc => match decode(body) {
+                Some(body) if crate::crc32c(body) == span.expected_crc => match decode(body) {
                     Some(val) => ParallelDecodeOutcome::Valid(val),
                     None => ParallelDecodeOutcome::BadDecode,
                 },
