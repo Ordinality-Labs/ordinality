@@ -52,7 +52,7 @@ pub struct PrArgs {
     pub number: u64,
     /// GitHub repository (`OWNER/REPO`). Optional: inferred from the colocated Git remote when omitted.
     pub github: Option<String>,
-    /// Optional overrides for GitHub, GitLab, Gitea, Forgejo, Azure DevOps, or self-hosted remotes.
+    /// Optional overrides for GitHub, GitLab, Gitea, Forgejo, Azure DevOps, Bitbucket Cloud, Bitbucket Data Center, or self-hosted remotes.
     pub overrides: ForgeOverrideArgs,
     /// Show only pull request metadata without fetching the unified diff.
     pub no_diff: bool,
@@ -67,8 +67,9 @@ pub struct InventoryArgs {
     /// opt-in read-only network call; it fetches nothing.
     pub github: Option<String>,
     /// Also list open pull/merge requests from the auto-detected Git remote
-    /// forge (`gh`, `glab`, `tea`, or `az` for GitHub, GitLab, Gitea, Forgejo,
-    /// or Azure DevOps; read-only, fetches nothing).
+    /// forge (`gh`, `glab`, `tea`, or `az`, or native HTTPS for GitHub, GitLab,
+    /// Gitea, Forgejo, Azure DevOps, Bitbucket Cloud, or Bitbucket Data Center;
+    /// read-only, fetches nothing).
     pub forge: bool,
     /// Override the Git remote used with `--forge`.
     pub remote: Option<String>,
