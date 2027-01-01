@@ -10,6 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::custom_commands::{parse_custom_commands, CustomCommand};
 use crate::keymap::{Action, Keymap};
 use crate::theme::{Theme, ThemePreset};
 use crate::toml_parse::{parse_toml, TomlDocument, TomlValue};
@@ -19,6 +20,7 @@ use crate::toml_parse::{parse_toml, TomlDocument, TomlValue};
 pub struct ConfigLoadResult {
     pub theme: Theme,
     pub keymap: Keymap,
+    pub custom_commands: Vec<CustomCommand>,
     pub source_path: Option<PathBuf>,
     pub warnings: Vec<String>,
 }
@@ -101,6 +103,7 @@ pub fn parse_config_str(input: &str) -> ConfigLoadResult {
     let mut result = ConfigLoadResult::default();
     apply_theme_config(&doc, &mut result);
     apply_keymap_config(&doc, &mut result);
+    result.custom_commands = parse_custom_commands(&doc, &mut result.warnings);
     warn_unknown_sections(&doc, &mut result.warnings);
     result
 }
@@ -196,6 +199,9 @@ fn apply_keymap_config(doc: &TomlDocument, result: &mut ConfigLoadResult) {
 
 fn warn_unknown_sections(doc: &TomlDocument, warnings: &mut Vec<String>) {
     for section in doc.tables.keys() {
+        if section.starts_with("commands.") {
+            continue;
+        }
         if !matches!(
             section.as_str(),
             "" | "theme" | "theme.colors" | "colors" | "keys" | "keymap"
