@@ -1,7 +1,14 @@
 local cli = require("ordinality.cli")
 local config = require("ordinality.config")
+local highlights = require("ordinality.highlights")
 
 local M = {}
+
+---@param v any
+---@return boolean
+local function is_non_empty_str(v)
+  return type(v) == "string" and v ~= ""
+end
 
 M.namespace = vim.api.nvim_create_namespace("ordinality_blame")
 
@@ -159,12 +166,59 @@ local function get_buffer_cursor_line(bufnr)
   return 1
 end
 
+---@param provenance table|nil
+---@return string|nil badge, string|nil hl_group
+function M.format_provenance_badge(provenance)
+  if type(provenance) ~= "table" then
+    return nil, nil
+  end
+  local kind = is_non_empty_str(provenance.signer_kind) and provenance.signer_kind or "unknown"
+  local trust = is_non_empty_str(provenance.trust_status) and provenance.trust_status or nil
+
+  if kind == "working_copy" or trust == "unsaved" then
+    return "[working_copy · unsaved]", "OrdinalityProvenanceWorkingCopy"
+  end
+  if provenance.revoked == true or trust == "revoked" then
+    return string.format("[%s · revoked]", kind), "OrdinalityProvenanceRevoked"
+  end
+  if trust == "trusted" or (trust == nil and provenance.trusted == true) then
+    if kind == "agent" then
+      return "[agent · trusted]", "OrdinalityProvenanceAgent"
+    elseif kind == "human" then
+      return "[human · trusted]", "OrdinalityProvenanceTrusted"
+    end
+    return string.format("[%s · trusted]", kind), "OrdinalityProvenanceUnknown"
+  end
+  if trust == "untrusted" then
+    return string.format("[%s · untrusted]", kind), "OrdinalityProvenanceUntrusted"
+  end
+  local status = trust or "unknown"
+  return string.format("[%s · %s]", kind, status), "OrdinalityProvenanceUnknown"
+end
+
+---@param entry table
+---@param hl string
+---@return table[]
+local function build_blame_virt_text(entry, hl)
+  local chunks = { { format_blame_line(entry), hl } }
+  local blame_cfg = config.values.blame or {}
+  if blame_cfg.show_provenance ~= false and type(entry.provenance) == "table" then
+    local badge, badge_hl = M.format_provenance_badge(entry.provenance)
+    if badge then
+      table.insert(chunks, { " · ", hl })
+      table.insert(chunks, { badge, badge_hl or hl })
+    end
+  end
+  return chunks
+end
+
 ---@param bufnr integer
 ---@param st OrdinalityBlameState
 local function apply_extmarks(bufnr, st)
   if not vim.api.nvim_buf_is_valid(bufnr) then
     return
   end
+  highlights.setup()
   vim.api.nvim_buf_clear_namespace(bufnr, M.namespace, 0, -1)
   local line_count = vim.api.nvim_buf_line_count(bufnr)
   local blame_cfg = config.values.blame or {}
@@ -177,7 +231,7 @@ local function apply_extmarks(bufnr, st)
       local entry = st.lines_by_number[cur_line]
       if entry then
         vim.api.nvim_buf_set_extmark(bufnr, M.namespace, cur_line - 1, 0, {
-          virt_text = { { format_blame_line(entry), hl } },
+          virt_text = build_blame_virt_text(entry, hl),
           virt_text_pos = "eol",
         })
       end
@@ -189,7 +243,7 @@ local function apply_extmarks(bufnr, st)
     local lnum = lnum_1 - 1
     if lnum >= 0 and lnum < line_count then
       vim.api.nvim_buf_set_extmark(bufnr, M.namespace, lnum, 0, {
-        virt_text = { { format_blame_line(entry), hl } },
+        virt_text = build_blame_virt_text(entry, hl),
         virt_text_pos = "eol",
       })
     end
@@ -424,9 +478,12 @@ end
 
 ---@param entry table
 ---@param shown table|nil
----@param source_winid integer|nil
+---@param ctx { bufnr?: integer, source_winid?: integer, repo_root?: string, rel_path?: string, env?: table, async?: boolean }|nil
 ---@return integer float_buf, integer winid
-local function render_hover_window(entry, shown, source_winid)
+local function render_hover_window(entry, shown, ctx)
+  ctx = ctx or {}
+  highlights.setup()
+  local source_winid = ctx.source_winid
   local full_rev = (shown and shown.revision) or entry.revision or ""
   local full_chg = (shown and shown.change_id) or entry.change_id or ""
   local signer = (shown and shown.signer) or entry.signer or "unknown"
@@ -447,15 +504,78 @@ local function render_hover_window(entry, shown, source_winid)
     "Signer:   " .. signer,
     "Time:     " .. ts_display,
   }
-  if entry.origin_path and entry.origin_path ~= "" then
+  local marks = {}
+  if is_non_empty_str(entry.origin_path) then
     table.insert(lines, "Origin:   " .. entry.origin_path)
   end
-  table.insert(lines, string.rep("─", 56))
+
+  local prov = entry.provenance
+  if type(prov) == "table" then
+    local _, prov_hl = M.format_provenance_badge(prov)
+    if is_non_empty_str(prov.signer_kind) then
+      table.insert(lines, "Signer Kind:       " .. prov.signer_kind)
+    end
+    if is_non_empty_str(prov.trust_status) then
+      local label = "Trust Status:      "
+      local line = label .. prov.trust_status
+      table.insert(lines, line)
+      if prov_hl then
+        table.insert(marks, { #lines - 1, #label, #line, prov_hl })
+      end
+    end
+    if is_non_empty_str(prov.key_id) then
+      local local_note = prov.is_local_device == true and " (local device)" or ""
+      table.insert(lines, "Key ID:            " .. prov.key_id .. local_note)
+    end
+    if is_non_empty_str(prov.label) then
+      table.insert(lines, "Label:             " .. prov.label)
+    end
+    if is_non_empty_str(prov.revocation_reason) then
+      local label = "Revocation Reason: "
+      local line = label .. prov.revocation_reason
+      table.insert(lines, line)
+      table.insert(marks, { #lines - 1, #label, #line, "OrdinalityProvenanceRevoked" })
+    end
+    if is_non_empty_str(prov.run_id) then
+      table.insert(lines, "Agent Run ID:      " .. prov.run_id)
+    end
+    if is_non_empty_str(prov.workload) then
+      table.insert(lines, "Workload:          " .. prov.workload)
+    end
+    if type(prov.delegator) == "table" then
+      local del = prov.delegator
+      local del_parts = {}
+      if is_non_empty_str(del.label) then
+        table.insert(del_parts, del.label)
+      end
+      if is_non_empty_str(del.key_id) then
+        table.insert(del_parts, del.key_id)
+      end
+      if is_non_empty_str(del.trust_status) then
+        table.insert(del_parts, "(" .. del.trust_status .. ")")
+      end
+      if is_non_empty_str(del.revocation_reason) then
+        table.insert(del_parts, "— " .. del.revocation_reason)
+      end
+      if #del_parts > 0 then
+        table.insert(lines, "Delegator:         " .. table.concat(del_parts, " "))
+      end
+    end
+    if is_non_empty_str(prov.operation_tag) then
+      table.insert(lines, "Operation Tag:     " .. prov.operation_tag)
+    end
+  end
+
+  local sep = string.rep("─", 56)
+  table.insert(lines, sep)
+  table.insert(marks, { #lines - 1, 0, #sep, "OrdinalitySeparator" })
   for _, dline in ipairs(vim.split(description, "\n", { plain = true })) do
     table.insert(lines, dline)
   end
   table.insert(lines, "")
-  table.insert(lines, "[q / <Esc> close]")
+  local footer = "[d diff · e evolog · b blame · y yank · q / <Esc> close]"
+  table.insert(lines, footer)
+  table.insert(marks, { #lines - 1, 0, #footer, "OrdinalityFooter" })
 
   local float_buf = vim.api.nvim_create_buf(false, true)
   vim.bo[float_buf].buftype = "nofile"
@@ -464,6 +584,14 @@ local function render_hover_window(entry, shown, source_winid)
   vim.bo[float_buf].filetype = "ordinality-blame-hover"
   vim.api.nvim_buf_set_lines(float_buf, 0, -1, false, lines)
   vim.bo[float_buf].modifiable = false
+
+  for _, m in ipairs(marks) do
+    vim.api.nvim_buf_set_extmark(float_buf, M.namespace, m[1], m[2], {
+      end_row = m[1],
+      end_col = m[3],
+      hl_group = m[4],
+    })
+  end
 
   local max_width = 40
   for _, l in ipairs(lines) do
@@ -498,6 +626,91 @@ local function render_hover_window(entry, shown, source_winid)
       vim.api.nvim_win_close(winid, true)
     end
   end
+
+  vim.keymap.set("n", "d", function()
+    close_win()
+    if not is_non_empty_str(ctx.repo_root) or not is_non_empty_str(ctx.rel_path) then
+      vim.notify("Cannot open diff: missing repository path context.", vim.log.levels.WARN)
+      return
+    end
+    local ui = require("ordinality.ui")
+    local from_rev = (shown and type(shown.parents) == "table" and shown.parents[1]) or nil
+    local to_rev = is_non_empty_str(full_rev) and full_rev or nil
+    local file_entry = nil
+    if shown and type(shown.files) == "table" then
+      for _, f in ipairs(shown.files) do
+        if f.path == ctx.rel_path or (is_non_empty_str(entry.origin_path) and f.path == entry.origin_path) then
+          file_entry = f
+          break
+        end
+      end
+    end
+    local target_path = (file_entry and is_non_empty_str(file_entry.path) and file_entry.path)
+      or (is_non_empty_str(entry.origin_path) and entry.origin_path)
+      or ctx.rel_path
+    local from_path = (file_entry and is_non_empty_str(file_entry.old_path) and file_entry.old_path) or target_path
+    local diff_opts = {
+      env = ctx.env,
+      from_path = from_path,
+      to_path = target_path,
+      status = file_entry and file_entry.change or nil,
+    }
+    if ctx.async then
+      ui.open_file_diff_async(ctx.repo_root, target_path, from_rev, to_rev, diff_opts)
+    else
+      ui.open_file_diff(ctx.repo_root, target_path, from_rev, to_rev, diff_opts)
+    end
+  end, { buffer = float_buf, silent = true, desc = "Open file diff against first parent" })
+
+  vim.keymap.set("n", "e", function()
+    close_win()
+    local ui = require("ordinality.ui")
+    local target_rev = (is_non_empty_str(full_rev) and full_rev)
+      or (is_non_empty_str(full_chg) and full_chg)
+      or "@"
+    local evolog_opts = {
+      repo_root = ctx.repo_root,
+      env = ctx.env,
+      origin_win = source_winid,
+      async = ctx.async,
+    }
+    if ctx.async then
+      ui.open_evolog_async(target_rev, evolog_opts, function(_, _, ev_err)
+        if ev_err and ev_err ~= "stale" then
+          vim.notify(ev_err, vim.log.levels.ERROR)
+        end
+      end)
+    else
+      local _, _, ev_err = ui.open_evolog(target_rev, evolog_opts)
+      if ev_err then
+        vim.notify(ev_err, vim.log.levels.ERROR)
+      end
+    end
+  end, { buffer = float_buf, silent = true, desc = "Open evolution log for revision" })
+
+  vim.keymap.set("n", "b", function()
+    close_win()
+    local target_buf = ctx.bufnr
+    if not target_buf or not vim.api.nvim_buf_is_valid(target_buf) then
+      return
+    end
+    local toggle_opts = { repo_root = ctx.repo_root, env = ctx.env }
+    if ctx.async then
+      M.toggle_async(target_buf, toggle_opts)
+    else
+      M.toggle(target_buf, toggle_opts)
+    end
+  end, { buffer = float_buf, silent = true, desc = "Toggle full-file inline blame" })
+
+  vim.keymap.set("n", "y", function()
+    local target_id = (is_non_empty_str(full_chg) and full_chg) or full_rev
+    if is_non_empty_str(target_id) then
+      vim.fn.setreg('"', target_id)
+      pcall(vim.fn.setreg, "+", target_id)
+      vim.notify("Yanked: " .. target_id, vim.log.levels.INFO)
+    end
+  end, { buffer = float_buf, silent = true, desc = "Yank Change ID" })
+
   vim.keymap.set("n", "q", close_win, { buffer = float_buf, silent = true, desc = "Close blame hover" })
   vim.keymap.set("n", "<Esc>", close_win, { buffer = float_buf, silent = true, desc = "Close blame hover" })
 
@@ -540,7 +753,14 @@ function M.hover(bufnr, opts)
     shown = cli.show(entry.revision, { repo_root = repo_root, env = env })
   end
 
-  local float_buf, winid = render_hover_window(entry, shown, vim.api.nvim_get_current_win())
+  local float_buf, winid = render_hover_window(entry, shown, {
+    bufnr = bufnr,
+    source_winid = vim.api.nvim_get_current_win(),
+    repo_root = repo_root,
+    rel_path = rel_path,
+    env = env,
+    async = false,
+  })
   return float_buf, winid, nil
 end
 
@@ -607,7 +827,14 @@ function M.hover_async(bufnr, opts, callback)
           end
           return
         end
-        local float_buf, winid = render_hover_window(entry, shown, source_winid)
+        local float_buf, winid = render_hover_window(entry, shown, {
+          bufnr = bufnr,
+          source_winid = source_winid,
+          repo_root = repo_root,
+          rel_path = rel_path,
+          env = env,
+          async = true,
+        })
         if callback then
           callback(float_buf, winid, nil)
         end
@@ -621,7 +848,14 @@ function M.hover_async(bufnr, opts, callback)
         end
         return
       end
-      local float_buf, winid = render_hover_window(entry, nil, source_winid)
+      local float_buf, winid = render_hover_window(entry, nil, {
+        bufnr = bufnr,
+        source_winid = source_winid,
+        repo_root = repo_root,
+        rel_path = rel_path,
+        env = env,
+        async = true,
+      })
       if callback then
         callback(float_buf, winid, nil)
       end
