@@ -2,9 +2,9 @@
 //! license-signing service.
 
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -18,6 +18,9 @@ use super::{
 };
 
 const MAX_BILLING_REQUEST_BYTES: usize = 256 * 1024;
+const MIN_HTTP_WORKERS: usize = 4;
+const MAX_HTTP_WORKERS: usize = 32;
+const WORKER_QUEUE_MULTIPLIER: usize = 4;
 
 /// Isolated HTTP server exposing `/v1/billing/*` endpoints.
 pub struct BillingHttpServer<S: StripeClient + 'static> {
@@ -39,10 +42,14 @@ impl BillingHttpServerHandle {
         self.addr
     }
 
-    /// Stops the server and joins its listener thread.
+    /// Stops the server and joins its listener and worker threads.
     pub fn shutdown(mut self) {
+        self.stop_and_join();
+    }
+
+    fn stop_and_join(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        let _ = TcpStream::connect(self.addr);
+        let _ = TcpStream::connect(wake_addr(self.addr));
         if let Some(handle) = self.join.take() {
             let _ = handle.join();
         }
@@ -51,11 +58,7 @@ impl BillingHttpServerHandle {
 
 impl Drop for BillingHttpServerHandle {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        let _ = TcpStream::connect(self.addr);
-        if let Some(handle) = self.join.take() {
-            let _ = handle.join();
-        }
+        self.stop_and_join();
     }
 }
 
@@ -78,7 +81,8 @@ impl<S: StripeClient + 'static> BillingHttpServer<S> {
         })
     }
 
-    /// Spawns the server on a background thread and returns its handle.
+    /// Spawns the server on a background accept loop backed by a bounded
+    /// worker pool and returns its handle.
     pub fn spawn(self) -> Result<BillingHttpServerHandle, String> {
         let addr = self
             .listener
@@ -89,16 +93,24 @@ impl<S: StripeClient + 'static> BillingHttpServer<S> {
         let service = self.service;
         let allowed_origin = self.allowed_origin;
         let listener = self.listener;
-        let join = thread::spawn(move || {
-            for stream in listener.incoming() {
-                if stop_flag.load(Ordering::SeqCst) {
-                    break;
+        let pool = HttpWorkerPool::new(default_worker_count(), service, allowed_origin)?;
+        let join = thread::Builder::new()
+            .name("billing-http-accept".to_owned())
+            .spawn(move || {
+                for stream in listener.incoming() {
+                    if stop_flag.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    if let Ok(conn) = stream {
+                        if stop_flag.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        pool.dispatch(conn);
+                    }
                 }
-                if let Ok(mut conn) = stream {
-                    let _ = handle_connection(&mut conn, &service, &allowed_origin);
-                }
-            }
-        });
+                pool.shutdown();
+            })
+            .map_err(|err| format!("spawn billing accept thread: {err}"))?;
         Ok(BillingHttpServerHandle {
             addr,
             stop,
@@ -106,12 +118,91 @@ impl<S: StripeClient + 'static> BillingHttpServer<S> {
         })
     }
 
-    /// Runs the server in the foreground until process termination.
+    /// Runs the server in the foreground with a bounded worker pool until
+    /// process termination.
     pub fn serve_forever(self) -> Result<(), String> {
-        for mut conn in self.listener.incoming().flatten() {
-            let _ = handle_connection(&mut conn, &self.service, &self.allowed_origin);
+        let pool = HttpWorkerPool::new(default_worker_count(), self.service, self.allowed_origin)?;
+        for conn in self.listener.incoming().flatten() {
+            pool.dispatch(conn);
         }
+        pool.shutdown();
         Ok(())
+    }
+}
+
+struct HttpWorkerPool {
+    sender: Option<mpsc::SyncSender<TcpStream>>,
+    workers: Vec<JoinHandle<()>>,
+}
+
+impl HttpWorkerPool {
+    fn new<S: StripeClient + 'static>(
+        worker_count: usize,
+        service: Arc<BillingService<S>>,
+        allowed_origin: String,
+    ) -> Result<Self, String> {
+        let count = worker_count.max(1);
+        let queue_capacity = count.saturating_mul(WORKER_QUEUE_MULTIPLIER);
+        let (tx, rx) = mpsc::sync_channel::<TcpStream>(queue_capacity);
+        let shared_rx = Arc::new(Mutex::new(rx));
+        let origin = Arc::new(allowed_origin);
+        let mut workers = Vec::with_capacity(count);
+        for idx in 0..count {
+            let rx_clone = Arc::clone(&shared_rx);
+            let svc_clone = Arc::clone(&service);
+            let origin_clone = Arc::clone(&origin);
+            let handle = thread::Builder::new()
+                .name(format!("billing-http-worker-{idx}"))
+                .spawn(move || loop {
+                    let next = {
+                        let guard = rx_clone.lock().unwrap_or_else(PoisonError::into_inner);
+                        guard.recv()
+                    };
+                    match next {
+                        Ok(mut stream) => {
+                            let _ = handle_connection(&mut stream, &svc_clone, &origin_clone);
+                        }
+                        Err(_) => break,
+                    }
+                })
+                .map_err(|err| format!("spawn billing worker thread {idx}: {err}"))?;
+            workers.push(handle);
+        }
+        Ok(Self {
+            sender: Some(tx),
+            workers,
+        })
+    }
+
+    fn dispatch(&self, stream: TcpStream) {
+        if let Some(tx) = &self.sender {
+            let _ = tx.send(stream);
+        }
+    }
+
+    fn shutdown(mut self) {
+        drop(self.sender.take());
+        for handle in self.workers.drain(..) {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn default_worker_count() -> usize {
+    thread::available_parallelism()
+        .map(|n| n.get().clamp(MIN_HTTP_WORKERS, MAX_HTTP_WORKERS))
+        .unwrap_or(8)
+}
+
+fn wake_addr(addr: SocketAddr) -> SocketAddr {
+    match addr.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => {
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), addr.port())
+        }
+        IpAddr::V6(ip) if ip.is_unspecified() => {
+            SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), addr.port())
+        }
+        _ => addr,
     }
 }
 
