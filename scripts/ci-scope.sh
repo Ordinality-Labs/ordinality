@@ -919,7 +919,7 @@ if [[ "$mode" == "check" ]]; then
     [[ "$force_doctest" == true || ( "$check_workflow_scoped" == true && "${wf_scope_doctest:-}" == true ) ]] && doctest=true
     [[ "$force_linux_no_default" == true || "$force_windows_no_default" == true || ( "$check_workflow_scoped" == true && ( "${wf_scope_linux_no_default:-}" == true || "${wf_scope_windows_no_default:-}" == true ) ) ]] && no_default_clippy=true
     [[ ( "$gha_rust" == "true" || "$linux_rust_static" == "true" ) && ( "${EVENT_NAME:-}" != "pull_request" || "$cache_pruning" == "true" ) ]] && { static_clippy_packages="workspace"; no_default_clippy=true; sign_https_clippy=true; firewall_provenance_clippy=true; }
-    if [[ "${EVENT_NAME:-}" != "pull_request" || "${HEAD_REF:-}" == mergify/merge-queue/* || "${FULL_CI:-}" == "true" || "$cache_pruning" == "true" || "$e5" == "true" || "$binary_replay" == "true" || "$verify_proof_action" == "true" || "$verify_provenance_action" == "true" || "$ord_tui" == "true" || "$ord_mcp" == "true" || "$vscode_extension" == "true" || "$linux_test_packages" == "workspace" ]]; then
+    if [[ "${EVENT_NAME:-}" != "pull_request" || "${HEAD_REF:-}" == mergify/merge-queue/* || "${FULL_CI:-}" == "true" || "$cache_pruning" == "true" || "$e5" == "true" || "$binary_replay" == "true" || "$linux_test_packages" == "workspace" || ( ( "$verify_proof_action" == "true" || "$verify_provenance_action" == "true" || "$ord_tui" == "true" || "$ord_mcp" == "true" || "$vscode_extension" == "true" ) && ",${linux_test_packages}," != *",pqvcs-cli,"* ) ]]; then
         linux_test_packages="workspace"; linux_shard_matrix="[1,2,3,4]"; linux_shard_count="4"
     fi
 

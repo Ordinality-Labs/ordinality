@@ -929,13 +929,6 @@ jobs:
                 "retentionDays": 1
               },
               {
-                "name": "linux-production-refusals-archive",
-                "enabled": ${{ (needs.scope.outputs.linux_test_packages || 'workspace') == 'workspace' || (contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-kernel,') && contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-build-firewall,') && contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-server-governance,') && contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-server-sim,')) }},
-                "paths": [${{ toJSON(format('{0}/partitioned-archives/linux-production-refusals-archive.tar.zst', runner.temp)) }}],
-                "compressionLevel": 0,
-                "retentionDays": 1
-              },
-              {
                 "name": "linux-e5-nextest-archive",
                 "enabled": ${{ needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true' }},
                 "paths": [${{ toJSON(format('{0}/partitioned-archives/linux-e5-nextest-archive.tar.zst', runner.temp)) }}],
@@ -1305,12 +1298,6 @@ jobs:
         with:
           name: linux-nextest-archive-shard-${{ matrix.shard }}
           path: ${{ runner.temp }}
-      - name: Download Linux ProductionRefusals nextest archive
-        if: matrix.shard == 1 && ((needs.scope.outputs.linux_test_packages || 'workspace') == 'workspace' || (contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-kernel,') && contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-build-firewall,') && contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-server-governance,') && contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-server-sim,')))
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: linux-production-refusals-archive
-          path: ${{ runner.temp }}
       - name: Activate bundled cargo-nextest
         run: |
           mkdir -p "${RUNNER_TEMP}/ci-bin"
@@ -1326,15 +1313,10 @@ jobs:
           LINUX_TEST_PACKAGES: ${{ needs.scope.outputs.linux_test_packages || 'workspace' }}
         run: |
           chmod +x "$PQVCS_FEATURE_QUALIFICATION_ADAPTER_BIN"
-          refusals_args=()
-          if [[ "${{ matrix.shard }}" == "1" && -f "${RUNNER_TEMP}/linux-production-refusals-archive.tar.zst" ]]; then
-            refusals_args=(--refusals-archive-file "${RUNNER_TEMP}/linux-production-refusals-archive.tar.zst")
-          fi
           scripts/check.sh --ci-shard "${{ matrix.shard }}" \
             --ci-shard-count "${LINUX_SHARD_COUNT}" \
             --packages "${LINUX_TEST_PACKAGES}" \
             --archive-file "${RUNNER_TEMP}/linux-nextest-archive-shard-${{ matrix.shard }}.tar.zst" \
-            "${refusals_args[@]}" \
             --test-list-json "${RUNNER_TEMP}/linux-nextest-list.json" \
             --firewall-graph-json "${RUNNER_TEMP}/linux-firewall-graph.json" \
             --evidence-dir "${RUNNER_TEMP}/qualification-evidence"

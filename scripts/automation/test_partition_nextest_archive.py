@@ -281,10 +281,8 @@ class PartitionNextestArchiveTests(unittest.TestCase):
             '"name": "linux-nextest-helpers"',
             '"name": "linux-nextest-archive-shard-1"',
             '"name": "linux-nextest-archive-shard-4"',
-            '"name": "linux-production-refusals-archive"',
             '"name": "linux-e5-nextest-archive"',
             "name: linux-nextest-archive-shard-${{ matrix.shard }}",
-            "--refusals-archive-file",
             '"name": "windows-nextest-helpers"',
             '"name": "windows-nextest-archive-shard-1"',
             '"name": "windows-nextest-archive-shard-8"',
@@ -299,6 +297,10 @@ class PartitionNextestArchiveTests(unittest.TestCase):
             "--extra-shard-bin 4=ord",
         ):
             self.assertIn(expected, workflow)
+
+        # ProductionRefusals binaries are folded into Linux shard 1 rather than uploaded separately.
+        self.assertNotIn("linux-production-refusals-archive", workflow)
+        self.assertNotIn("--refusals-archive-file", workflow)
 
     def test_macos_weighted_partition_succeeds_with_hosted_service_and_macos_only_bins(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
