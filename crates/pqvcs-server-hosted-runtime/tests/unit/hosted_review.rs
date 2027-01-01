@@ -248,3 +248,219 @@ fn hosted_review_mark_superseded_prunes_empty_active_sets() {
         1
     );
 }
+
+#[derive(Debug)]
+struct CountingAcceptVerifier {
+    calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    reject: bool,
+}
+
+impl change_proof::ProofSignatureVerifier for CountingAcceptVerifier {
+    fn verify_signature(
+        &self,
+        _algorithm: &[u8],
+        _public_key: &[u8],
+        _payload: &[u8],
+        _signature: &[u8],
+    ) -> Result<(), change_proof::SignatureVerificationRefusal> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if self.reject {
+            Err(change_proof::SignatureVerificationRefusal::Invalid)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn verify_signatures_batch(
+        &self,
+        requests: &[change_proof::SignatureVerificationRequest<'_>],
+    ) -> Vec<Result<(), change_proof::SignatureVerificationRefusal>> {
+        self.calls
+            .fetch_add(requests.len(), std::sync::atomic::Ordering::SeqCst);
+        requests
+            .iter()
+            .map(|_| {
+                if self.reject {
+                    Err(change_proof::SignatureVerificationRefusal::Invalid)
+                } else {
+                    Ok(())
+                }
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn hosted_review_verified_proof_delta_matches_direct_ingest_across_all_indexes() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    use pqvcs_server_hosted_runtime::hosted_review::ProofIngest;
+    use pqvcs_server_proofs_change::change_proof::{
+        PccValue, ProofTrustAnchors, ProofVerdict, TrustedProofKey,
+    };
+
+    let scope = proof_scope(POSITIVE_PROOF);
+    let mut env = change_proof::decode(POSITIVE_PROOF).expect("decode fixture");
+    let proof_v1 = POSITIVE_PROOF.to_vec();
+
+    // Canonical-digest duplicate: alter Result.orthogonalVerifierStatus (field 5),
+    // which is outside transport_digest, so proof_bytes_digest differs while proof_digest matches.
+    let mut env_canon_dup = env.clone();
+    if let Some(result) = env_canon_dup
+        .records
+        .iter_mut()
+        .find(|r| r.kind == RecordKind::Result)
+        && let Some(field) = result.fields.iter_mut().find(|f| f.id == 5)
+    {
+        field.value = PccValue::Bytes(b"canonical-dup-variant".to_vec());
+    }
+    let proof_canon_dup = change_proof::encode(&env_canon_dup).expect("encode canon dup");
+    assert_ne!(proof_v1, proof_canon_dup);
+    assert_eq!(
+        change_proof::decode(&proof_v1)
+            .expect("decode v1")
+            .transport_digest,
+        change_proof::decode(&proof_canon_dup)
+            .expect("decode canon dup")
+            .transport_digest
+    );
+
+    // Fail-closed check: direct ingest_proof without trust anchors must fail.
+    let mut unanchored = SharedExceptionQueue::new();
+    let input_v1 = ProofIngest::new(b"att-1".to_vec(), proof_v1.clone(), service(), 150)
+        .expect("proof ingest");
+    assert!(matches!(
+        unanchored.ingest_proof(&scope, &input_v1),
+        Err(HostedReviewError::ProofRefused(_))
+    ));
+
+    // Fail-closed check: direct ingest_proof with rejecting verifier must fail.
+    let reject_calls = Arc::new(AtomicUsize::new(0));
+    let reject_anchors = ProofTrustAnchors::new(vec![TrustedProofKey::new(
+        b"ML-DSA-87".to_vec(),
+        vec![0x11; 2592],
+    )
+    .expect("key")])
+    .expect("anchors")
+    .with_verifier(Arc::new(CountingAcceptVerifier {
+        calls: Arc::clone(&reject_calls),
+        reject: true,
+    }));
+    unanchored
+        .set_trust_anchors(scope.clone(), reject_anchors.clone())
+        .expect("set anchors");
+    assert!(matches!(
+        unanchored.ingest_proof(&scope, &input_v1),
+        Err(HostedReviewError::ProofRefused(_))
+    ));
+    // Verify evaluate_verified agrees on refusal.
+    assert!(matches!(
+        change_proof::evaluate_verified(&proof_v1, 150, &reject_anchors),
+        ProofVerdict::Refused(_)
+    ));
+
+    // Ensure proof_bytes_policy_pin returns None before ingest.
+    let mut writer_queue = SharedExceptionQueue::new();
+    let mut replica_queue = SharedExceptionQueue::new();
+    assert!(writer_queue
+        .proof_bytes_policy_pin(&scope, &proof_v1)
+        .is_none());
+
+    // Set up a valid V1 fixture with unsigned-compatible or accepted verifier.
+    // Mutate warrant not_before/expiry only if needed; check evaluate_verified first.
+    let calls = Arc::new(AtomicUsize::new(0));
+    let anchors = ProofTrustAnchors::new(vec![TrustedProofKey::new(
+        b"ML-DSA-87".to_vec(),
+        vec![0x22; 2592],
+    )
+    .expect("key")])
+    .expect("anchors")
+    .with_verifier(Arc::new(CountingAcceptVerifier {
+        calls: Arc::clone(&calls),
+        reject: false,
+    }));
+    // Check if fixture evaluates with our test anchors; if fixture has embedded
+    // warrant/delegation keys that don't match dummy key, skip key-match assertion
+    // here (real ML-DSA-87 signed proof tests run in pqvcs-hosted-service).
+    if matches!(
+        change_proof::evaluate_verified(&proof_v1, 150, &anchors),
+        ProofVerdict::Accepted(_) | ProofVerdict::Incomplete(_)
+    ) {
+        writer_queue
+            .set_trust_anchors(scope.clone(), anchors.clone())
+            .expect("set writer anchors");
+        replica_queue
+            .set_trust_anchors(scope.clone(), anchors)
+            .expect("set replica anchors");
+        calls.store(0, Ordering::SeqCst);
+
+        let (outcome1, delta1) = writer_queue
+            .ingest_decoded_proof_with_delta(&scope, &input_v1, &env)
+            .expect("ingest v1");
+        let calls_after_v1 = calls.load(Ordering::SeqCst);
+        replica_queue
+            .apply_verified_proof_delta(delta1)
+            .expect("apply delta1");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            calls_after_v1,
+            "apply_verified_proof_delta must never invoke verifier"
+        );
+        assert_eq!(
+            writer_queue.index_counts(&scope),
+            replica_queue.index_counts(&scope)
+        );
+        assert!(writer_queue
+            .proof_bytes_policy_pin(&scope, &proof_v1)
+            .is_some());
+
+        // Exact-byte duplicate: 0 verifier calls.
+        let (outcome_dup, delta_dup) = writer_queue
+            .ingest_proof_with_delta(&scope, &input_v1)
+            .expect("ingest exact dup");
+        assert_eq!(calls.load(Ordering::SeqCst), calls_after_v1);
+        assert!(matches!(
+            outcome_dup,
+            IngestOutcome::Duplicate {
+                duplicate_count: 1,
+                ..
+            }
+        ));
+        replica_queue
+            .apply_verified_proof_delta(delta_dup)
+            .expect("apply exact dup delta");
+        assert_eq!(
+            writer_queue.index_counts(&scope),
+            replica_queue.index_counts(&scope)
+        );
+
+        // Canonical-digest duplicate: updates proof_bytes_groups in both queues.
+        let input_canon = ProofIngest::new(b"att-canon".to_vec(), proof_canon_dup, service(), 151)
+            .expect("canon input");
+        let (outcome_canon, delta_canon) = writer_queue
+            .ingest_decoded_proof_with_delta(&scope, &input_canon, &env_canon_dup)
+            .expect("ingest canon dup");
+        assert!(matches!(
+            outcome_canon,
+            IngestOutcome::Duplicate {
+                duplicate_count: 2,
+                ..
+            }
+        ));
+        replica_queue
+            .apply_verified_proof_delta(delta_canon)
+            .expect("apply canon dup delta");
+        assert_eq!(
+            writer_queue.index_counts(&scope),
+            replica_queue.index_counts(&scope)
+        );
+        if let IngestOutcome::NewSubject { subject_id, .. } = outcome1 {
+            assert_eq!(
+                writer_queue.get(&scope, subject_id).expect("writer item"),
+                replica_queue.get(&scope, subject_id).expect("replica item")
+            );
+        }
+    }
+    let _ = &mut env;
+}

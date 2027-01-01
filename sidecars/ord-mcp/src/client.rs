@@ -123,6 +123,19 @@ impl ProcessHandle {
     }
 }
 
+/// Callback invoked for each incremental non-empty stderr line emitted by an `ord` subprocess.
+pub type StderrLineCallback = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// Boxed payload for [`ClientError::Root`] to keep `Result<_, ClientError>` compact.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RootErrorDetail {
+    pub command: String,
+    pub kind: String,
+    pub message: String,
+    pub hint: String,
+    pub details: Option<Value>,
+}
+
 /// Errors returned by [`OrdClient`] when invoking `ord --json`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClientError {
@@ -141,6 +154,8 @@ pub enum ClientError {
         limit_bytes: usize,
         hint: String,
     },
+    /// MCP root validation or multi-root disambiguation error.
+    Root(Box<RootErrorDetail>),
     /// Request was cancelled by the MCP client or shutdown.
     Cancelled { command: String },
 }
@@ -175,12 +190,38 @@ impl ClientError {
         }
     }
 
+    /// Constructs a structured root resolution error with optional machine-readable details.
+    pub fn root_error(
+        command: impl Into<String>,
+        kind: impl Into<String>,
+        message: impl Into<String>,
+        hint: impl Into<String>,
+        details: Option<Value>,
+    ) -> Self {
+        Self::Root(Box::new(RootErrorDetail {
+            command: command.into(),
+            kind: kind.into(),
+            message: message.into(),
+            hint: hint.into(),
+            details,
+        }))
+    }
+
+    /// Returns optional structured error details if present.
+    pub fn details(&self) -> Option<&Value> {
+        match self {
+            Self::Root(root) => root.details.as_ref(),
+            _ => None,
+        }
+    }
+
     /// Returns the structured recovery hint if available.
     pub fn hint(&self) -> Option<&str> {
         match self {
             Self::Envelope { error, .. } => error.hint.as_deref(),
             Self::Spawn { .. } => Some("ensure `ord` is on PATH or pass `--ord-bin /path/to/ord`"),
             Self::BudgetExceeded { hint, .. } => Some(hint.as_str()),
+            Self::Root(root) => Some(root.hint.as_str()),
             Self::Protocol { .. } | Self::Cancelled { .. } => None,
         }
     }
@@ -189,6 +230,7 @@ impl ClientError {
     pub fn kind(&self) -> &str {
         match self {
             Self::Envelope { error, .. } => error.kind.as_str(),
+            Self::Root(root) => root.kind.as_str(),
             Self::Spawn { .. } => "spawn_failed",
             Self::Protocol { .. } => "protocol_error",
             Self::BudgetExceeded { .. } => "budget_exceeded",
@@ -200,6 +242,7 @@ impl ClientError {
     pub fn message(&self) -> String {
         match self {
             Self::Envelope { error, .. } => error.message.clone(),
+            Self::Root(root) => root.message.clone(),
             Self::Spawn { binary, detail } => format!("failed to launch `{binary}`: {detail}"),
             Self::Protocol { command, detail } => {
                 format!("invalid JSON from `ord {command}`: {detail}")
@@ -220,6 +263,7 @@ impl ClientError {
             | Self::Protocol { command, .. }
             | Self::BudgetExceeded { command, .. }
             | Self::Cancelled { command } => command.as_str(),
+            Self::Root(root) => root.command.as_str(),
             Self::Spawn { .. } => "ord",
         }
     }
@@ -236,6 +280,13 @@ impl fmt::Display for ClientError {
                     f,
                     "ord {command} failed [{}]: {}",
                     error.kind, error.message
+                )
+            }
+            Self::Root(root) => {
+                write!(
+                    f,
+                    "ord {} failed [{}]: {}",
+                    root.command, root.kind, root.message
                 )
             }
             Self::Protocol { command, detail } => {
@@ -332,6 +383,11 @@ impl OrdClient {
         self
     }
 
+    /// Returns the configured `ord` binary path.
+    pub fn binary(&self) -> &Path {
+        &self.binary
+    }
+
     /// Returns the configured repository directory.
     pub fn repo_dir(&self) -> &Path {
         &self.repo_dir
@@ -343,6 +399,17 @@ impl OrdClient {
         &self,
         args: &[String],
         handle: &Arc<ProcessHandle>,
+    ) -> Result<OrdSuccess, ClientError> {
+        self.call_json_cancellable_with_stderr(args, handle, None)
+    }
+
+    /// Runs an `ord` command with `--json`, streaming non-empty stderr lines to
+    /// `on_stderr_line` as they arrive while keeping stdout and stderr strictly bounded.
+    pub fn call_json_cancellable_with_stderr(
+        &self,
+        args: &[String],
+        handle: &Arc<ProcessHandle>,
+        on_stderr_line: Option<StderrLineCallback>,
     ) -> Result<OrdSuccess, ClientError> {
         let label = args.first().map(String::as_str).unwrap_or("ord");
         if handle.is_cancelled() {
@@ -385,8 +452,10 @@ impl OrdClient {
             });
         }
 
-        let stderr_thread =
-            stderr_pipe.map(|pipe| thread::spawn(move || read_bounded(pipe, MAX_STDERR_BYTES)));
+        let stderr_thread = stderr_pipe.map(|pipe| {
+            let cb = on_stderr_line;
+            thread::spawn(move || read_bounded_with_lines(pipe, MAX_STDERR_BYTES, cb))
+        });
 
         let (stdout_bytes, stdout_truncated) = match stdout_pipe {
             Some(pipe) => {
@@ -428,6 +497,69 @@ impl OrdClient {
         let stderr = String::from_utf8_lossy(&stderr_bytes);
         parse_envelope(label, &stdout, &stderr, status.and_then(|s| s.code()))
     }
+}
+
+/// Reads from `reader` up to `limit` bytes, invoking `on_line` for each complete
+/// non-empty line (excluding JSON error envelopes) when a callback is provided.
+fn read_bounded_with_lines<R: Read>(
+    mut reader: R,
+    limit: usize,
+    on_line: Option<StderrLineCallback>,
+) -> io::Result<(Vec<u8>, bool)> {
+    let Some(cb) = on_line else {
+        return read_bounded(reader, limit);
+    };
+    let mut out = Vec::new();
+    let mut line_buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let mut truncated = false;
+    loop {
+        let n = reader.read(&mut chunk)?;
+        if n == 0 {
+            break;
+        }
+        let remaining = limit.saturating_sub(out.len());
+        let to_take = if n > remaining {
+            truncated = true;
+            remaining
+        } else {
+            n
+        };
+        let slice = &chunk[..to_take];
+        out.extend_from_slice(slice);
+
+        for &b in slice {
+            if b == b'\n' {
+                emit_progress_line(&line_buf, &cb);
+                line_buf.clear();
+            } else if line_buf.len() < 4096 {
+                line_buf.push(b);
+            }
+        }
+        if truncated {
+            break;
+        }
+    }
+    if !line_buf.is_empty() {
+        emit_progress_line(&line_buf, &cb);
+    }
+    Ok((out, truncated))
+}
+
+fn emit_progress_line(buf: &[u8], cb: &StderrLineCallback) {
+    let text = String::from_utf8_lossy(buf);
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    // Skip raw JSON CLI error envelopes or any line referencing delegated secret env var.
+    if trimmed.starts_with('{') && trimmed.contains(ENVELOPE_SCHEMA) {
+        return;
+    }
+    if trimmed.contains(AGENT_KEY_VAR) {
+        return;
+    }
+    cb(trimmed);
 }
 
 /// Reads from `reader` up to `limit` bytes. Returns `(bytes, truncated)`.

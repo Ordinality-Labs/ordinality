@@ -49,10 +49,16 @@ pub(crate) fn right_pane_lines_for_tab<'a>(app: &'a App, tab: Tab) -> Vec<Line<'
 /// Renders the entire `ord-tui` screen for the current `App` state.
 pub fn draw(frame: &mut Frame<'_>, app: &App) {
     app.mouse.layout.borrow_mut().clear();
-    if !matches!(app.modal, Some(ActiveModal::Picker(_))) {
+    if !matches!(
+        app.modal,
+        Some(ActiveModal::Picker(_) | ActiveModal::CommandPalette(_))
+    ) {
         app.mouse.picker_scroll_offset.set(0);
     }
-    if !matches!(app.modal, Some(ActiveModal::Confirm(_))) {
+    if !matches!(
+        app.modal,
+        Some(ActiveModal::Confirm(_) | ActiveModal::Output(_))
+    ) {
         app.confirm_max_scroll.set(None);
     }
     let footer_height = compute_footer_height(app, frame.area());

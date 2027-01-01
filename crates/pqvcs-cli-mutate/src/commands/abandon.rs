@@ -12,9 +12,9 @@ use pqvcs_kernel::history::{Change, ChangeId, ConflictOrigin, View};
 use pqvcs_kernel::store::ObjectStore;
 
 use super::integrate::{
-    dedup_preserving_order, descendants_of, descendants_of_target_in_repo_cached,
-    ensure_no_existing_conflicts, load_change, load_change_cached, parents_tree,
-    reachable_children_cached, replay_revision_with_cache, resolve_revisions, topo_sort_cached,
+    dedup_preserving_order, descendants_of_any_in_repo_cached, ensure_no_existing_conflicts,
+    load_change, load_change_cached, parents_tree, replay_revision_with_cache, resolve_revisions,
+    topo_sort_cached,
 };
 use super::reshape::{run_reshape, run_reshape_dry_run, ReshapePlan, ReshapeSummary};
 use super::RunContext;
@@ -97,17 +97,8 @@ fn compute_abandon(
         surviving_parents.insert(ab_id.clone(), dedup_preserving_order(parents));
     }
 
-    let all_descendants = if abandoned.len() == 1 {
-        match abandoned.iter().next() {
-            Some(only) => {
-                descendants_of_target_in_repo_cached(repo, store, view, only, &mut changes)?
-            }
-            None => HashSet::new(),
-        }
-    } else {
-        let children = reachable_children_cached(store, view, &mut changes)?;
-        descendants_of(abandoned.iter().cloned(), &children)
-    };
+    let all_descendants =
+        descendants_of_any_in_repo_cached(repo, store, view, &abandoned, &mut changes)?;
     let to_replay: HashSet<ObjectId> = all_descendants.difference(&abandoned).cloned().collect();
     let replay_order = topo_sort_cached(store, &to_replay, &mut changes)?;
 
