@@ -162,6 +162,7 @@ python3 scripts/update-third-party-notice.py --check
 python3 scripts/check-file-size-ratchet.py --check-slack
 python3 scripts/check-visibility-ratchet.py
 python3 scripts/check-cli-docs-coverage.py
+python3 scripts/cli_contract_audit.py
 python3 docs/m4/gen_wire_table.py --check
 python3 docs/m7/gen_wire_table.py --check
 python3 scripts/automation/stitch_snapshot.py check
@@ -171,6 +172,7 @@ python3 -m unittest scripts/test_check_python_imports.py scripts/test_check_wild
 python3 -m unittest discover -s scripts -p 'test_doc_honesty.py'
 python3 docs/prototypes/prototype_audit.py --json
 python3 -m unittest docs/prototypes/test_prototype_audit.py
+python3 -m unittest docs/prototypes/test_prototype_css_audit.py
 git diff --check
 ```
 
