@@ -217,6 +217,10 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
             'cargo nextest archive --archive-file "$archive_file" --zstd-level "$nextest_zstd_level" --locked "${ci_archive_build_pkg_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}',
             check_sh,
         )
+        self.assertIn(
+            'cargo nextest list --list-type binaries-only --message-format json --locked "${ci_archive_build_pkg_args[@]}" "${ci_archive_target_args[@]}" ${feature_args[@]+"${feature_args[@]}"}',
+            check_sh,
+        )
 
         check_ps1 = read_check_ps1_text(CHECK_PS1)
         self.assertIn('$archiveTargetArgs = @("--tests")', check_ps1)
@@ -224,6 +228,10 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
         self.assertIn("scripts/check-archive-bin-allowlist.py", check_ps1)
         self.assertIn(
             'Invoke-NextestArchive "cargo nextest archive" (@("--archive-file", $ArchiveFile, "--zstd-level", $nextestZstdLevel, "--locked") + $cargoWrapperArgs + @("--workspace") + $ciArchiveExcludeArgs + $archiveTargetArgs + $featureArgs)',
+            check_ps1,
+        )
+        self.assertIn(
+            'Invoke-NextestBinariesMetadata "cargo nextest list (binaries metadata)" (@("--locked") + $cargoWrapperArgs + @("--workspace") + $ciArchiveExcludeArgs + $archiveTargetArgs + $featureArgs) $BinariesMetadataJson',
             check_ps1,
         )
         self.assertIn('$prCoreTargetArgs = @("--tests")', check_ps1)
@@ -238,7 +246,11 @@ class CheckArchiveBinAllowlistTests(unittest.TestCase):
         self.assertIn("macos_pr_core_target_args=(--tests)", workflow)
         self.assertNotIn("--print-bins", workflow)
         self.assertIn(
-            'cargo nextest archive --archive-file "${RUNNER_TEMP}/macos-nextest-archive.tar.zst" --zstd-level "${ORD_NEXTEST_ZSTD_LEVEL:-1}" --locked "${macos_pkgs[@]}" "${macos_target_args[@]}"',
+            'cargo nextest list --list-type binaries-only --message-format json --locked "${macos_pkgs[@]}" "${macos_target_args[@]}" > "${RUNNER_TEMP}/macos-binaries-metadata.json"',
+            workflow,
+        )
+        self.assertIn(
+            'cargo metadata --format-version 1 --locked > "${RUNNER_TEMP}/macos-cargo-metadata.json"',
             workflow,
         )
         self.assertIn(
