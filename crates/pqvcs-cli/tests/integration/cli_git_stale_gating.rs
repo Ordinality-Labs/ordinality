@@ -1,14 +1,22 @@
 use std::fmt::Write as _;
 use std::fs;
-use std::thread;
-use std::time::Duration;
+use std::path::Path;
 
 use crate::cli_git_colocate::git_ok;
 use crate::git_commands::run_ord;
 use pqvcs_cli_test_support::git::{
-    colocated_with_bare_origin, colocated_with_save_repo, git_stdin,
+    colocated_with_bare_origin, colocated_with_save_repo, git_head_oid, git_stdin,
 };
 use pqvcs_cli_test_support::snapshot_tree;
+
+fn assert_ref_state_cache_settled(cache_path: &Path, context: &str) {
+    let bytes = fs::read(cache_path).unwrap();
+    let written_ns = u64::from_le_bytes(bytes[8..16].try_into().unwrap());
+    assert_ne!(
+        written_ns, 0,
+        "{context}: ref-state-cache must be settled (non-zero written_ns)"
+    );
+}
 
 #[test]
 fn gated_readonly_commands_emit_empty_stderr_when_git_has_drifted_and_interactive_commands_warn() {
@@ -30,20 +38,13 @@ fn gated_readonly_commands_emit_empty_stderr_when_git_has_drifted_and_interactiv
     );
     let sync = run_ord(&ord, &["git", "sync"]);
     assert!(sync.status.success(), "{sync:?}");
+    let cache_path = ord.work().join(".ord").join("git").join("ref-state-cache");
     assert!(
-        ord.work()
-            .join(".ord")
-            .join("git")
-            .join("ref-state-cache")
-            .is_file(),
+        cache_path.is_file(),
         "ord git sync must write .ord/git/ref-state-cache"
     );
-
-    // Wait past the sub-second racy-timestamp quantum and refresh cache with a no-op sync.
-    let settle_ms = if cfg!(windows) { 80 } else { 15 };
-    thread::sleep(Duration::from_millis(settle_ms));
-    let warm_sync = run_ord(&ord, &["git", "sync"]);
-    assert!(warm_sync.status.success(), "{warm_sync:?}");
+    // `ord git sync` settles `.ord/git/ref-state-cache` via `settle_cache_if_needed`.
+    assert_ref_state_cache_settled(&cache_path, "ord git sync");
 
     let ord_before_warm = snapshot_tree(&ord.work().join(".ord"));
     let git_before_warm = snapshot_tree(&ord.work().join(".git"));
@@ -151,10 +152,11 @@ fn status_on_unsaved_colocated_repo_does_not_rewrite_ref_state_cache_while_save_
         "ord save must populate ref-state-cache"
     );
 
-    // Create an unsaved working-copy change and settle ref-state-cache.
+    // `ord save` settles `.ord/git/ref-state-cache` via `settle_cache_if_needed`.
+    assert_ref_state_cache_settled(&cache_path, "ord save");
+
+    // Create an unsaved working-copy change and run `ord status --json`.
     fs::write(ord.work().join("note.txt"), b"unsaved edit\n").unwrap();
-    let settle_ms = if cfg!(windows) { 80 } else { 15 };
-    thread::sleep(Duration::from_millis(settle_ms));
     let warm = run_ord(&ord, &["status", "--json"]);
     assert!(warm.status.success(), "{warm:?}");
 
@@ -167,7 +169,6 @@ fn status_on_unsaved_colocated_repo_does_not_rewrite_ref_state_cache_while_save_
 
     // Repeated `ord status --json` on an unsaved working copy hits AttemptOutcome::NoWrite
     // and must NOT rewrite `.ord/git/ref-state-cache`.
-    thread::sleep(Duration::from_millis(settle_ms));
     let status = run_ord(&ord, &["status", "--json"]);
     assert!(status.status.success(), "{status:?}");
     assert_eq!(
@@ -206,10 +207,7 @@ fn updating_and_deleting_peeled_annotated_tag_after_settled_cache_hit_import_suc
     .unwrap();
     let save1 = run_ord(&ord, &["save", "-m", "first"]);
     assert!(save1.status.success(), "{save1:?}");
-    let first_sha = String::from_utf8(git_ok(&ord, &["rev-parse", "HEAD"]))
-        .unwrap()
-        .trim()
-        .to_owned();
+    let first_sha = git_head_oid(&ord);
 
     fs::write(
         ord.work().join("annotated_tag_test.txt"),
@@ -218,10 +216,7 @@ fn updating_and_deleting_peeled_annotated_tag_after_settled_cache_hit_import_suc
     .unwrap();
     let save2 = run_ord(&ord, &["save", "-m", "second"]);
     assert!(save2.status.success(), "{save2:?}");
-    let second_sha = String::from_utf8(git_ok(&ord, &["rev-parse", "HEAD"]))
-        .unwrap()
-        .trim()
-        .to_owned();
+    let second_sha = git_head_oid(&ord);
     assert_ne!(first_sha, second_sha);
 
     // Create two peeled annotated tags pointing at the first commit and sync.
@@ -242,11 +237,9 @@ fn updating_and_deleting_peeled_annotated_tag_after_settled_cache_hit_import_suc
     let sync = run_ord(&ord, &["git", "sync"]);
     assert!(sync.status.success(), "{sync:?}");
 
-    // Settle `.ord/git/ref-state-cache` so the next write command takes the cache-hit import path.
-    let settle_ms = if cfg!(windows) { 80 } else { 15 };
-    thread::sleep(Duration::from_millis(settle_ms));
-    let warm = run_ord(&ord, &["git", "sync"]);
-    assert!(warm.status.success(), "{warm:?}");
+    // `ord git sync` settles `.ord/git/ref-state-cache` via `settle_cache_if_needed`.
+    let cache_path = ord.work().join(".ord").join("git").join("ref-state-cache");
+    assert_ref_state_cache_settled(&cache_path, "ord git sync after annotated tags");
 
     // 1. Update peeled annotated tag `v1.0` to point at `main` (`second_sha`) after cache-hit import.
     let update = run_ord(&ord, &["tag", "set", "--force", "-r", "main", "v1.0"]);
@@ -257,10 +250,8 @@ fn updating_and_deleting_peeled_annotated_tag_after_settled_cache_hit_import_suc
         .to_owned();
     assert_eq!(v1_after, second_sha);
 
-    // Re-settle cache before deleting `v2.0`.
-    thread::sleep(Duration::from_millis(settle_ms));
-    let warm2 = run_ord(&ord, &["git", "sync"]);
-    assert!(warm2.status.success(), "{warm2:?}");
+    // `ord tag set` refreshes and settles `.ord/git/ref-state-cache` via `settle_cache_if_needed`.
+    assert_ref_state_cache_settled(&cache_path, "ord tag set");
 
     // 2. Delete peeled annotated tag `v2.0` after cache-hit import.
     let delete = run_ord(&ord, &["tag", "delete", "v2.0"]);
@@ -280,9 +271,15 @@ fn save_and_branch_create_write_settled_ref_state_cache_for_readonly_status_and_
     let save1 = run_ord(&ord, &["save", "-m", "initial"]);
     assert!(save1.status.success(), "{save1:?}");
 
+    let mut ref_commands = String::with_capacity(20 * 32);
     for i in 0..20 {
-        git_ok(&ord, &["branch", &format!("b-{i:02}")]);
+        writeln!(ref_commands, "create refs/heads/b-{i:02} HEAD").unwrap();
     }
+    let update = git_stdin(&ord, ["update-ref", "--stdin"], ref_commands.as_bytes());
+    assert!(
+        update.status.success(),
+        "git update-ref --stdin failed: {update:?}"
+    );
     let sync = run_ord(&ord, &["git", "sync"]);
     assert!(sync.status.success(), "{sync:?}");
 

@@ -19,6 +19,7 @@ use pqvcs_kernel::KernelError;
 use crate::git::binary::Git;
 use crate::git::mapping::Mapping;
 
+mod local_read;
 mod tracking;
 mod tracking_history;
 mod upstream;
@@ -324,8 +325,16 @@ impl BranchRefOids {
 }
 
 /// Resolves all `refs/heads/*` (and, when `remote` is `Some`,
-/// `refs/remotes/<remote>/*`) commit OIDs in a single `git for-each-ref` call.
+/// `refs/remotes/<remote>/*`) commit OIDs, reading `RefStorage::Files` refs
+/// in-process and falling back to `git for-each-ref` on reftable or unreadable refs.
 pub fn collect_branch_ref_oids(git: &Git, remote: Option<&str>) -> BranchRefOids {
+    if let Some(fast) = local_read::collect_branch_ref_oids_in_process(git, remote) {
+        return fast;
+    }
+    collect_branch_ref_oids_via_git(git, remote)
+}
+
+fn collect_branch_ref_oids_via_git(git: &Git, remote: Option<&str>) -> BranchRefOids {
     let remote_ref_dir = remote.map(|r| format!("refs/remotes/{r}"));
     let mut args: Vec<&OsStr> = vec![
         OsStr::new("for-each-ref"),
@@ -391,6 +400,7 @@ pub fn filter_pushable_stack_branches(
     }
     let mapping = crate::git::mapping::load_read_only(repo, idx)?;
     let ref_oids = collect_branch_ref_oids(git, Some(remote));
+    let mut change_cache: HashMap<ObjectId, Change> = HashMap::new();
     let mut branches = Vec::new();
     for (branch, rev) in ordered_branches {
         let exported_hex = mapping
@@ -406,22 +416,46 @@ pub fn filter_pushable_stack_branches(
             if local_head_hex == Some(remote_head_hex) {
                 continue;
             }
-            let local_ref = format!("refs/heads/{branch}");
-            let remote_ref = format!("refs/remotes/{remote}/{branch}");
-            // Skip branches that are strictly behind their remote-tracking ref.
-            if git
-                .run(
-                    &[
-                        OsStr::new("merge-base"),
-                        OsStr::new("--is-ancestor"),
-                        OsStr::new(local_ref.as_str()),
-                        OsStr::new(remote_ref.as_str()),
-                    ],
-                    b"",
+            // Check ancestor relation in-process through the Ordinality commit graph
+            // when both local and remote OIDs exist in `Mapping`.
+            let in_process_ancestor = local_head_hex
+                .and_then(local_read::parse_git_id_hex)
+                .and_then(|local_git| mapping.revision_for_git(&local_git))
+                .zip(
+                    local_read::parse_git_id_hex(remote_head_hex)
+                        .and_then(|remote_git| mapping.revision_for_git(&remote_git)),
                 )
-                .is_ok()
-            {
-                continue;
+                .and_then(|(local_rev, remote_rev)| {
+                    local_read::is_ancestor_in_ordinality_graph(
+                        repo.store(),
+                        &mapping,
+                        local_rev,
+                        remote_rev,
+                        &mut change_cache,
+                    )
+                });
+            match in_process_ancestor {
+                Some(true) => continue,
+                Some(false) => {}
+                None => {
+                    let local_ref = format!("refs/heads/{branch}");
+                    let remote_ref = format!("refs/remotes/{remote}/{branch}");
+                    // Skip branches that are strictly behind their remote-tracking ref.
+                    if git
+                        .run(
+                            &[
+                                OsStr::new("merge-base"),
+                                OsStr::new("--is-ancestor"),
+                                OsStr::new(local_ref.as_str()),
+                                OsStr::new(remote_ref.as_str()),
+                            ],
+                            b"",
+                        )
+                        .is_ok()
+                    {
+                        continue;
+                    }
+                }
             }
         }
         branches.push(branch.clone());
@@ -431,6 +465,13 @@ pub fn filter_pushable_stack_branches(
 
 /// Returns the currently attached local Git branch name (`refs/heads/<name>`), if any.
 pub fn current_attached_branch(git: &Git) -> Option<String> {
+    if let Some(branch) = local_read::read_current_attached_branch_in_process(git) {
+        return branch;
+    }
+    current_attached_branch_via_git(git)
+}
+
+fn current_attached_branch_via_git(git: &Git) -> Option<String> {
     let out = git
         .run(
             &[
@@ -454,6 +495,16 @@ pub fn resolve_push_remote(
     if let Some(remote) = explicit {
         return Ok(remote.to_owned());
     }
+    if let Some(remote) = local_read::resolve_push_remote_in_process(git, current_branch) {
+        return Ok(remote);
+    }
+    resolve_push_remote_via_git(git, current_branch)
+}
+
+fn resolve_push_remote_via_git(
+    git: &Git,
+    current_branch: Option<&str>,
+) -> Result<String, CliError> {
     if let Some(branch) = current_branch {
         let key = format!("branch.{branch}.remote");
         if let Ok(out) = git.run(
@@ -493,6 +544,13 @@ pub fn resolve_push_remote(
 
 /// Resolves the default trunk branch name for `remote` via `refs/remotes/<remote>/HEAD`.
 pub fn resolve_remote_trunk(git: &Git, remote: &str) -> Option<String> {
+    if let Some(trunk) = local_read::read_remote_trunk_in_process(git, remote) {
+        return trunk;
+    }
+    resolve_remote_trunk_via_git(git, remote)
+}
+
+fn resolve_remote_trunk_via_git(git: &Git, remote: &str) -> Option<String> {
     let head_ref = format!("refs/remotes/{remote}/HEAD");
     let out = git
         .run(
