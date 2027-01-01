@@ -182,9 +182,11 @@ git diff --check
 `sidecars/ord-tui` (standalone Cargo workspace), `sidecars/ord-mcp` (standalone
 MCP stdio server workspace, see [`sidecars/ord-mcp/README.md`](sidecars/ord-mcp/README.md)),
 and `editors/vscode` (VS Code extension) require a locally built
-`target/debug/ord` binary for their integration tests (`sidecars/ord-tui`,
-`sidecars/ord-mcp`, and `editors/vscode` are also validated by required Linux CI
-lanes `linux_ord_tui`, `linux_ord_mcp`, and `linux_vscode_extension`):
+`target/debug/ord` binary for their integration tests. In CI, `sidecars/ord-tui`
+is validated by `linux_ord_tui`, `windows_ord_tui`, and `macos_ord_tui`;
+`sidecars/ord-mcp` is validated by `linux_ord_mcp`; and `editors/vscode` is
+validated by `linux_vscode_extension`, `windows_vscode_extension`, and
+`macos_vscode_extension`:
 
 ```console
 # Build the local ord binary once (shared by ord-tui, ord-mcp, and editors/vscode tests)
