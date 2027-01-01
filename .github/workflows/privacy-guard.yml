@@ -34,3 +34,19 @@ jobs:
       # Even docs-only changes can violate Git base-ref line-count ratchet caps.
       - name: Check file sizes against base-ref ratchet caps
         run: python3 scripts/check-file-size-ratchet.py --base-ref HEAD^1
+      - name: Check automation path maps and runner scope
+        run: python3 scripts/automation/run_tests.py --modules test_ci_scope_automation_runner
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "22"
+      - name: Check site build, parity, CSS, link, and ARIA audits
+        run: python3 site/site_audit.py
+      - name: Check fast repo-wide Rust/Python static ratchets and CLI docs coverage
+        run: |
+          set -euo pipefail
+          python3 scripts/check-visibility-ratchet.py
+          python3 scripts/check-wildcard-reexports.py
+          python3 scripts/check-no-path-attrs.py
+          python3 scripts/check-python-imports.py
+          python3 scripts/check-cli-docs-coverage.py

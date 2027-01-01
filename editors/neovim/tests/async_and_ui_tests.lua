@@ -391,6 +391,8 @@ return function(ctx)
         vim.inspect(vim.fn.readfile(sync_unmod))
       )
     )
+    assert_ok(vim.api.nvim_win_is_valid(owin), ":OrdOps window stays open and refreshes in place after undo")
+    vim.api.nvim_win_close(owin, true)
     vim.ui.select = orig_select
   end)
   assert_eq(ops_sync_wait, 0, ":OrdOps undo never called :wait()")
@@ -510,13 +512,22 @@ return function(ctx)
   end, 25)
   assert_ok(described, "d in status updated working copy description")
 
-  trigger_buf_keymap(s2_buf, "u")
-  local undone = vim.wait(5000, function()
-    local log_res = ord.cli.log({ revision = "@", all = false, limit = 1 }, { repo_root = test_repo, env = test_env })
-    return log_res and log_res.revisions and log_res.revisions[1]
-      and log_res.revisions[1].description ~= "describe via status keymap"
-  end, 25)
-  assert_ok(undone, "u in status undid last operation")
+  do
+    local status_undo_prompt = nil
+    vim.ui.select = function(items, select_opts, on_choice)
+      status_undo_prompt = select_opts and select_opts.prompt or ""
+      on_choice(items[1]) -- Confirm
+    end
+    trigger_buf_keymap(s2_buf, "u")
+    local undone = vim.wait(5000, function()
+      local log_res = ord.cli.log({ revision = "@", all = false, limit = 1 }, { repo_root = test_repo, env = test_env })
+      return log_res and log_res.revisions and log_res.revisions[1]
+        and log_res.revisions[1].description ~= "describe via status keymap"
+    end, 25)
+    vim.ui.select = orig_select
+    assert_ok(status_undo_prompt and status_undo_prompt:find("Ordinality Undo Preview", 1, true) ~= nil, "u in status showed dry-run preview before mutating")
+    assert_ok(undone, "u in status undid last operation after confirmation")
+  end
   vim.api.nvim_win_close(s2_win, true)
 
   -- 21. :OrdHistory highlights + y/r keymaps.

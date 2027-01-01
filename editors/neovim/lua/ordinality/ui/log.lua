@@ -94,7 +94,7 @@ end
 ---@param repo_root string
 ---@param query table
 ---@param initial_data table|nil
----@param opts { repo_root?: string, limit?: integer, revision?: string, env?: table, async?: boolean }|nil
+---@param opts { repo_root?: string, limit?: integer, revision?: string, env?: table, async?: boolean, on_mutation?: fun(repo_root: string) }|nil
 ---@return integer bufnr, integer winid
 local function open_log_window(repo_root, query, initial_data, opts)
   local cli_opts = { repo_root = repo_root, env = opts and opts.env }
@@ -176,6 +176,7 @@ local function open_log_window(repo_root, query, initial_data, opts)
         return
       end
       vim.notify("Ordinality: switched to " .. tostring(target), vim.log.levels.INFO)
+      window.notify_mutation(opts, repo_root)
       controller.refresh()
     end)
   end, { buffer = bufnr, silent = true, desc = "Switch to selected revision or branch" })
@@ -199,6 +200,7 @@ local function open_log_window(repo_root, query, initial_data, opts)
           return
         end
         vim.notify("Ordinality: updated description.", vim.log.levels.INFO)
+        window.notify_mutation(opts, repo_root)
         controller.refresh()
       end)
     end)
@@ -208,7 +210,7 @@ local function open_log_window(repo_root, query, initial_data, opts)
 end
 
 --- Render repository revision log with compact DAG prefixes and ref badges.
----@param opts { repo_root?: string, limit?: integer, revision?: string, env?: table, async?: boolean }|nil
+---@param opts { repo_root?: string, limit?: integer, revision?: string, env?: table, async?: boolean, on_mutation?: fun(repo_root: string) }|nil
 ---@return integer|nil bufnr, integer|nil winid, string|nil err
 function M.open_log(opts)
   local repo_root = (opts and opts.repo_root) or cli.find_repo_root()
@@ -236,7 +238,7 @@ function M.open_log(opts)
 end
 
 --- Render repository revision log asynchronously in a floating window.
----@param opts { repo_root?: string, limit?: integer, revision?: string, env?: table }|nil
+---@param opts { repo_root?: string, limit?: integer, revision?: string, env?: table, on_mutation?: fun(repo_root: string) }|nil
 ---@param callback fun(bufnr: integer|nil, winid: integer|nil, err: string|nil)|nil
 ---@return integer|nil generation
 function M.open_log_async(opts, callback)

@@ -222,6 +222,7 @@ local function create_managed_window(spec)
     data = nil,
     line_map = {},
     show_help = false,
+    refresh_gen = 0,
   }
 
   local controller = {
@@ -274,9 +275,14 @@ local function create_managed_window(spec)
 
   function controller.refresh()
     if not (vim.api.nvim_buf_is_valid(bufnr) and vim.api.nvim_win_is_valid(winid)) then
-      return
+      return nil
     end
+    state.refresh_gen = state.refresh_gen + 1
+    local expected_gen = state.refresh_gen
     spec.fetch_async(function(new_data, err)
+      if state.refresh_gen ~= expected_gen then
+        return
+      end
       if not (vim.api.nvim_buf_is_valid(bufnr) and vim.api.nvim_win_is_valid(winid)) then
         return
       end
@@ -286,6 +292,7 @@ local function create_managed_window(spec)
       end
       controller.render(new_data)
     end)
+    return expected_gen
   end
 
   function controller.current_row()
@@ -354,6 +361,14 @@ end
 ---@param opts { from_path?: string, to_path?: string, skip_left?: boolean, skip_right?: boolean }|nil
 ---@return integer left_buf, integer right_buf, nil
 
+---@param opts table|nil
+---@param repo_root string
+local function notify_mutation(opts, repo_root)
+  if opts and type(opts.on_mutation) == "function" then
+    opts.on_mutation(repo_root)
+  end
+end
+
 M.next_generation = next_generation
 M.normalize_lines = normalize_lines
 M.is_non_empty_str = is_non_empty_str
@@ -364,5 +379,6 @@ M.yank_text = yank_text
 M.open_file_in_origin = open_file_in_origin
 M.compute_float_layout = compute_float_layout
 M.create_managed_window = create_managed_window
+M.notify_mutation = notify_mutation
 
 return M

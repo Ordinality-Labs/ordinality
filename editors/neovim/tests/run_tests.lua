@@ -492,6 +492,7 @@ local function run_suite()
   }
   dofile(tests_dir .. "/async_and_ui_tests.lua")(ctx)
   dofile(tests_dir .. "/inspection_hardening_tests.lua")(ctx)
+  dofile(tests_dir .. "/mutation_sync_and_ops_tests.lua")(ctx)
 
   io.stdout:write("OK: all editors/neovim headless tests passed\n")
 end

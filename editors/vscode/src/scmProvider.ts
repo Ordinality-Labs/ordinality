@@ -214,7 +214,7 @@ export class OrdinalityScmProvider
           arguments: [this.repoRoot],
         },
         {
-          command: "ordinality.gitSync",
+          command: "ordinality.remoteMenu",
           title: "$(sync) Git Sync",
           tooltip: "Ordinality: Sync with Git remote (Sync / Fetch / Pull / Push / Colocate)",
           arguments: [this.repoRoot],

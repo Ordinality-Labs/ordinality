@@ -1,5 +1,6 @@
 local cli = require("ordinality.cli")
 local diff = require("ordinality.ui.diff")
+local ops = require("ordinality.ui.ops")
 local window = require("ordinality.ui.window")
 
 local M = {}
@@ -73,7 +74,7 @@ end
 
 ---@param repo_root string
 ---@param initial_data table|nil
----@param opts { repo_root?: string, env?: table, async?: boolean }|nil
+---@param opts { repo_root?: string, env?: table, async?: boolean, on_mutation?: fun(repo_root: string) }|nil
 ---@return integer bufnr, integer winid
 local function open_status_window(repo_root, initial_data, opts)
   local cli_opts = { repo_root = repo_root, env = opts and opts.env }
@@ -93,7 +94,7 @@ local function open_status_window(repo_root, initial_data, opts)
       { "r", "Refresh status asynchronously in place" },
       { "w", "Save working copy (ord save)" },
       { "d", "Describe working copy (ord describe)" },
-      { "u", "Undo last operation (ord undo)" },
+      { "u", "Preview and undo last operation (ord undo)" },
       { "y", "Yank selected file path or working-copy change ID" },
       { "?", "Toggle this keymap legend" },
       { "q", "Close window" },
@@ -140,6 +141,7 @@ local function open_status_window(repo_root, initial_data, opts)
           return
         end
         vim.notify("Ordinality: saved working copy.", vim.log.levels.INFO)
+        window.notify_mutation(opts, repo_root)
         controller.refresh()
       end)
     end)
@@ -156,27 +158,27 @@ local function open_status_window(repo_root, initial_data, opts)
           return
         end
         vim.notify("Ordinality: updated description.", vim.log.levels.INFO)
+        window.notify_mutation(opts, repo_root)
         controller.refresh()
       end)
     end)
   end, { buffer = bufnr, silent = true, desc = "Describe working copy and refresh status" })
 
   vim.keymap.set("n", "u", function()
-    cli.undo_async({}, cli_opts, function(_, err)
-      if err then
-        vim.notify(err, vim.log.levels.ERROR)
+    ops.confirm_undo_async({}, cli_opts, function(data, err, cancelled)
+      if cancelled or err or not data then
         return
       end
-      vim.notify("Ordinality: undo completed.", vim.log.levels.INFO)
+      window.notify_mutation(opts, repo_root)
       controller.refresh()
     end)
-  end, { buffer = bufnr, silent = true, desc = "Undo last operation and refresh status" })
+  end, { buffer = bufnr, silent = true, desc = "Preview and undo last operation and refresh status" })
 
   return controller.bufnr, controller.winid
 end
 
 --- Render working copy status in a floating window.
----@param opts { repo_root?: string, env?: table, async?: boolean }|nil
+---@param opts { repo_root?: string, env?: table, async?: boolean, on_mutation?: fun(repo_root: string) }|nil
 ---@return integer|nil bufnr, integer|nil winid, string|nil err
 function M.open_status(opts)
   local repo_root = (opts and opts.repo_root) or cli.find_repo_root()
@@ -199,7 +201,7 @@ function M.open_status(opts)
 end
 
 --- Render working copy status asynchronously in a floating window.
----@param opts { repo_root?: string, env?: table }|nil
+---@param opts { repo_root?: string, env?: table, on_mutation?: fun(repo_root: string) }|nil
 ---@param callback fun(bufnr: integer|nil, winid: integer|nil, err: string|nil)|nil
 ---@return integer|nil generation
 function M.open_status_async(opts, callback)
