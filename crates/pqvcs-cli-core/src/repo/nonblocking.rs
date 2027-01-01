@@ -219,6 +219,8 @@ impl Repo {
             lock_info: None,
             _lock: lock,
             oplog_owner_checked: AtomicBool::new(true),
+            #[cfg(target_os = "linux")]
+            defer_staging_sync: false,
         };
         Ok(Some((repo, probe_status)))
     }
