@@ -255,6 +255,14 @@ class PrototypeSiteAuditTest(unittest.TestCase):
         errs = _validate_cli_v1_json_block(pending_bad, "pending_bad")
         self.assertTrue(any("verified_offline" in err for err in errs), errs)
 
+    def test_workbench_proof_contract_matches_rust_verifier(self) -> None:
+        from docs.prototypes.test_workbench_proof_contract_parity import (
+            run_repo_workbench_proof_contract_audit,
+        )
+
+        errors = run_repo_workbench_proof_contract_audit()
+        self.assertEqual(errors, [], "\n".join(errors))
+
 
 if __name__ == "__main__":
     unittest.main()
