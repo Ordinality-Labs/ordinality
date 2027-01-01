@@ -23,7 +23,7 @@ use pqvcs_kernel::identity::path_matches;
 use pqvcs_kernel::store::ObjectStore;
 
 use super::integrate::{
-    dedup_preserving_order, descendants_of, load_change, parents_tree, reachable_children,
+    dedup_preserving_order, descendants_of_any_in_repo_cached, load_change, parents_tree,
     replay_revision_with_cache, resolve_revisions, rev_prefix, topo_sort,
 };
 use super::reshape::{
@@ -235,7 +235,7 @@ fn resolve_target_revisions(
     view: &View,
     args: &FixArgs,
     prefs: &LayeredPreferences,
-    children: &HashMap<ObjectId, Vec<ObjectId>>,
+    changes: &mut HashMap<ObjectId, Change>,
 ) -> Result<HashSet<ObjectId>, CliError> {
     let immutable = resolve_immutable_set(repo, store, idx, view)?;
 
@@ -243,7 +243,7 @@ fn resolve_target_revisions(
         let roots = resolve_revisions(repo, store, idx, view, &args.source)?;
         check_not_immutable(&roots, &immutable)?;
         let mut set: HashSet<ObjectId> = roots.iter().cloned().collect();
-        for desc in descendants_of(roots, children) {
+        for desc in descendants_of_any_in_repo_cached(repo, store, view, &roots, changes)? {
             if !immutable.contains(&desc) {
                 set.insert(desc);
             }
@@ -346,9 +346,9 @@ fn compute_fix(
     let folding = repo.config().name_folding();
     let active_wc = repo.workspace_working_copy(view)?;
     let old_wc_change = load_change(store, active_wc)?;
-    let children = reachable_children(store, view)?;
+    let mut changes: HashMap<ObjectId, Change> = HashMap::new();
 
-    let targeted = resolve_target_revisions(repo, store, idx, view, args, &prefs, &children)?;
+    let targeted = resolve_target_revisions(repo, store, idx, view, args, &prefs, &mut changes)?;
     if targeted.is_empty() {
         return Ok((
             None,
@@ -365,7 +365,8 @@ fn compute_fix(
         ));
     }
 
-    let mut affected = descendants_of(targeted.iter().cloned(), &children);
+    let mut affected =
+        descendants_of_any_in_repo_cached(repo, store, view, &targeted, &mut changes)?;
     affected.extend(targeted.iter().cloned());
     let order = topo_sort(store, &affected)?;
 
