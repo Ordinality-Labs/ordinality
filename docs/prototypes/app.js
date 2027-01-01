@@ -6,52 +6,11 @@
       ? shellBus.cloneRepoFixtures(repoId)
       : JSON.parse(JSON.stringify(window.ORD_FIXTURES));
   }
-  var ALL_VIEWS = [
-    'working-copy',
-    'action-log',
-    'conflict-resolver',
-    'offline-proofs',
-    'git-bridge',
-    'pr-workbench',
-    'rehearsal-matrix',
-    'agent-guardrails',
-    'op-diff-evolog',
-    'key-trust-blame',
-    'hosted-policy-gates'
-  ];
-  var MORE_VIEWS = [
-    'rehearsal-matrix',
-    'agent-guardrails',
-    'op-diff-evolog',
-    'key-trust-blame',
-    'hosted-policy-gates'
-  ];
-  var VIEW_LABELS = {
-    'working-copy': 'Working Copy',
-    'action-log': 'Action Log',
-    'conflict-resolver': 'Conflict Resolver',
-    'offline-proofs': 'Offline Proofs',
-    'git-bridge': 'Git Bridge',
-    'pr-workbench': 'Pull Requests',
-    'rehearsal-matrix': 'Rehearsal Matrix',
-    'agent-guardrails': 'Agent Guardrails',
-    'op-diff-evolog': 'Op Diff & Evolog',
-    'key-trust-blame': 'Key Trust & Blame',
-    'hosted-policy-gates': 'Hosted Policy'
-  };
-  var VIEW_TITLES = {
-    'working-copy': 'Working Copy — Ordinality Prototype Suite',
-    'action-log': 'Action Log — Ordinality Prototype Suite',
-    'conflict-resolver': 'Conflict Resolver — Ordinality Prototype Suite',
-    'offline-proofs': 'Offline Proofs — Ordinality Prototype Suite',
-    'git-bridge': 'Git Bridge — Ordinality Prototype Suite',
-    'pr-workbench': 'Pull Requests — Ordinality Prototype Suite',
-    'rehearsal-matrix': 'Rehearsal Matrix — Ordinality Prototype Suite',
-    'agent-guardrails': 'Agent Guardrails — Ordinality Prototype Suite',
-    'op-diff-evolog': 'Op Diff & Evolog — Ordinality Prototype Suite',
-    'key-trust-blame': 'Key Trust & Blame — Ordinality Prototype Suite',
-    'hosted-policy-gates': 'Hosted Policy — Ordinality Prototype Suite'
-  };
+  var ALL_VIEWS = ['working-copy', 'action-log', 'conflict-resolver', 'offline-proofs', 'git-bridge', 'pr-workbench', 'rehearsal-matrix', 'agent-guardrails', 'op-diff-evolog', 'key-trust-blame', 'hosted-policy-gates'];
+  var MORE_VIEWS = ['rehearsal-matrix', 'agent-guardrails', 'op-diff-evolog', 'key-trust-blame', 'hosted-policy-gates'];
+  var VIEW_LABELS = { 'working-copy': 'Working Copy', 'action-log': 'Action Log', 'conflict-resolver': 'Conflict Resolver', 'offline-proofs': 'Offline Proofs', 'git-bridge': 'Git Bridge', 'pr-workbench': 'Pull Requests', 'rehearsal-matrix': 'Rehearsal Matrix', 'agent-guardrails': 'Agent Guardrails', 'op-diff-evolog': 'Op Diff & Evolog', 'key-trust-blame': 'Key Trust & Blame', 'hosted-policy-gates': 'Hosted Policy' };
+  var VIEW_TITLES = {};
+  ALL_VIEWS.forEach(function (v) { VIEW_TITLES[v] = VIEW_LABELS[v] + ' — Ordinality Prototype Suite'; });
   function getChangeToActionId() {
     return (state && state.data && state.data.changeToActionId) || {};
   }
@@ -200,6 +159,8 @@
     }).length;
   }
 
+  var DEFAULT_REPO_ID = shellBus.DEFAULT_REPO_ID || 'my-team/app-repo@main';
+
   function parseHashRoute(rawHash) {
     var cleaned = String(rawHash || '').replace(/^#/, '');
     if (!cleaned) return { view: null, repo: null, rev: null, cli: false, unknownView: null, search: '' };
@@ -221,6 +182,19 @@
     if (opts.cli !== undefined ? Boolean(opts.cli) : parseHashRoute(window.location.hash).cli) params.set('cli', '1');
     var qs = params.toString(); return '#' + viewName + (qs ? '?' + qs : '');
   }
+
+  var routeCoordinator = {
+    normalizeHashRoute: function (rawHash) {
+      var parsed = parseHashRoute(rawHash), cleanRev = parsed.rev ? String(parsed.rev).replace(/^#/, '') : null;
+      return { view: parsed.view || 'working-copy', hasExplicitView: Boolean(parsed.view), repo: parsed.repo || null, repoId: parsed.repo || DEFAULT_REPO_ID, rev: cleanRev || null, revId: cleanRev || null, unknownView: parsed.unknownView, search: parsed.search };
+    },
+    setIntent: function (intent) { return shellBus.setRouteIntent ? shellBus.setRouteIntent(intent) : intent; },
+    getIntent: function () { return shellBus.getRouteIntent ? shellBus.getRouteIntent() : { token: 0, view: state.activeView, repoId: state.repoId, revId: state.activeRevId || null, explicitRev: false }; },
+    syncIntentFromState: function (explicitRev) { return this.setIntent({ view: state.activeView, repoId: state.repoId, revId: state.activeRevId || null, explicitRev: Boolean(explicitRev) }); },
+    getTargetRevForRepo: function (repoId) { var intent = this.getIntent(); return intent && intent.repoId === repoId && intent.revId ? intent.revId : null; },
+    replaceHashRoute: function (viewName, historyState) { var nextHash = serializeHashRoute(viewName || state.activeView); window.history.replaceState(historyState !== undefined ? historyState : null, '', nextHash); return nextHash; },
+    pushHashRoute: function (viewName, historyState) { var targetView = viewName || state.activeView, nextHash = serializeHashRoute(targetView); window.history.pushState(historyState !== undefined ? historyState : { view: targetView }, '', nextHash); return nextHash; }
+  };
 
   function findActionLogEntryById(id) {
     var clean = String(id || '').replace(/^#/, '');
@@ -381,7 +355,7 @@
     }
     if (coreHelpers.clearChunkLoadError) { coreHelpers.clearChunkLoadError('repo-fixtures-auth-v2'); coreHelpers.clearChunkLoadError('repo-fixtures-core-sdk'); }
     repoSwitchToken += 1;
-    var resolvedRepoId = byRepo[repoId] ? repoId : 'my-team/app-repo@main';
+    var resolvedRepoId = byRepo[repoId] ? repoId : DEFAULT_REPO_ID;
     if (!opts.skipSave && state && state.repoId && shellBus.saveStateSnapshot) {
       shellBus.saveStateSnapshot(state.repoId, state.activeWorkspaceName || 'default', state);
     }
@@ -392,20 +366,22 @@
       Object.assign(state, cached.slice);
       state.activeWorkspaceName = targetWs;
       if (shellBus.restoreBanners) shellBus.restoreBanners(cached.banners);
+      if (opts.revId) syncSharedRevisionContext(opts.revId, { fromWorkingCopy: Boolean(opts.fromWorkingCopy), revIndex: opts.revIndex });
     } else {
       var nextData = cloneRepoFixtures(resolvedRepoId);
       Object.assign(state, buildRepoSelections(nextData));
       state.activeWorkspaceName = targetWs;
       if (shellBus.clearAllBanners) shellBus.clearAllBanners();
       var targetRev = opts.revId || nextData.defaultRevId;
-      if (targetRev) syncSharedRevisionContext(targetRev, { fromWorkingCopy: true, revIndex: opts.revIndex });
+      if (targetRev) syncSharedRevisionContext(targetRev, { fromWorkingCopy: Boolean(opts.fromWorkingCopy), revIndex: opts.revIndex });
     }
     if (shellBus.setRepoWorkspace) shellBus.setRepoWorkspace(resolvedRepoId, targetWs);
     if (shellBus.store) shellBus.store.reset(state, { reason: 'repo-switch', repoId: resolvedRepoId });
     if (window.OrdPrWorkbench && typeof window.OrdPrWorkbench.setRepository === 'function') {
       window.OrdPrWorkbench.setRepository(resolvedRepoId, { silent: true, workspaceName: targetWs, force: Boolean(opts.forceFresh) });
     }
-    renderAll(); if (opts.updateHash) window.history.replaceState(null, '', serializeHashRoute(state.activeView));
+    routeCoordinator.syncIntentFromState(Boolean(opts.revId));
+    renderAll(); if (opts.updateHash) routeCoordinator.replaceHashRoute(state.activeView);
     if (!cached && shellBus.registerAppBaseline) { shellBus.registerAppBaseline(resolvedRepoId, targetWs, state); if (shellBus.updateHeaderIndicators) shellBus.updateHeaderIndicators(state); }
     if (!opts.silent) announceStatus('Switched repository to ' + state.data.repo.name + ' on ' + state.data.repo.branch + ' in ' + (VIEW_LABELS[state.activeView] || state.activeView) + '.');
   }
@@ -456,27 +432,32 @@
     if (VIEW_TITLES[viewName]) document.title = VIEW_TITLES[viewName];
     if (updateHash !== false) {
       var nextHash = serializeHashRoute(viewName);
-      if (prevView !== viewName && window.location.hash !== nextHash) window.history.pushState({ view: viewName }, '', nextHash);
-      else if (window.location.hash !== nextHash) window.history.replaceState({ view: viewName }, '', nextHash);
+      routeCoordinator.syncIntentFromState(false);
+      if (prevView !== viewName && window.location.hash !== nextHash) routeCoordinator.pushHashRoute(viewName, { view: viewName });
+      else if (window.location.hash !== nextHash) routeCoordinator.replaceHashRoute(viewName, { view: viewName });
     }
     if (shouldRelocateFocus && incomingPanel && window.OrdFocusManager && window.OrdFocusManager.focusContainer) window.OrdFocusManager.focusContainer(incomingPanel, { focusTarget: opts.focusTarget });
     if (prevView !== viewName && !opts.silent && MORE_VIEWS.indexOf(viewName) !== -1) announceStatus('Switched view to ' + (VIEW_LABELS[viewName] || viewName) + '.');
   }
 
   function applyHashRoute(rawHash) {
-    var parsed = parseHashRoute(rawHash);
-    if (parsed.repo && parsed.repo !== state.repoId) {
-      applyRepositoryState(parsed.repo, { silent: true, revId: parsed.rev });
-      if (window.OrdWorkingCopy && typeof window.OrdWorkingCopy.setRepo === 'function') window.OrdWorkingCopy.setRepo(parsed.repo, { silent: true });
-    } else if (parsed.rev && parsed.rev !== state.activeRevId) {
-      syncSharedRevisionContext(parsed.rev, {});
-      renderActiveView();
+    var route = routeCoordinator.normalizeHashRoute(rawHash);
+    routeCoordinator.setIntent({ view: route.view, repoId: route.repoId, revId: route.revId, explicitRev: Boolean(route.revId) });
+    if (route.repoId !== state.repoId) {
+      applyRepositoryState(route.repoId, { silent: true, revId: route.revId, fromWorkingCopy: false });
+      if (window.OrdWorkingCopy && typeof window.OrdWorkingCopy.setRepo === 'function') window.OrdWorkingCopy.setRepo(route.repoId, { silent: true, revId: route.revId });
+    } else {
+      repoSwitchToken += 1;
+      if (route.revId && route.revId !== state.activeRevId) {
+        syncSharedRevisionContext(route.revId, {});
+        renderActiveView();
+      }
     }
-    if (parsed.unknownView) {
-      window.history.replaceState({ view: 'working-copy' }, '', '#working-copy' + (parsed.search ? '?' + parsed.search : ''));
+    if (route.unknownView) {
+      window.history.replaceState({ view: 'working-copy' }, '', '#working-copy' + (route.search ? '?' + route.search : ''));
       if (state.activeView !== 'working-copy') switchView('working-copy', false, { silent: true });
-      announceStatus('Unknown view "' + parsed.unknownView + '"; showing Working Copy.');
-    } else if (parsed.view) { if (parsed.view !== state.activeView) switchView(parsed.view, false, { silent: true }); }
+      announceStatus('Unknown view "' + route.unknownView + '"; showing Working Copy.');
+    } else if (route.hasExplicitView) { if (route.view !== state.activeView) switchView(route.view, false, { silent: true }); }
     else if (state.activeView !== 'working-copy') switchView('working-copy', false, { silent: true });
     if (parsed.cli && typeof openCliDrawerRef === 'function') openCliDrawerRef();
   }
@@ -491,7 +472,7 @@
     if (mod && stylesReady && runtimeReady) return mod[method].apply(null, args);
     if (loader && state.activeView === viewName) {
       var token = viewSwitchToken;
-      coreHelpers.loadChunkWithRecovery(allChunks, { styles: styles, label: (VIEW_LABELS[viewName] || viewName) + ' view', isStale: function () { return token !== viewSwitchToken || state.activeView !== viewName; }, container: function () { var p = document.getElementById('view-' + viewName); return (p && p.querySelector('.workbench-container')) || p || document.getElementById('main-content'); }, onLoaded: function () { var loaded = ensureFn(); if (loaded && token === viewSwitchToken && state.activeView === viewName) loaded[method](); }, onRetry: function () { runLazyView(chunks, styles, ensureFn, method, viewName, args); } });
+      coreHelpers.loadChunkWithRecovery(allChunks, { styles: styles, label: (VIEW_LABELS[viewName] || viewName) + ' view', isStale: function () { return token !== viewSwitchToken || state.activeView !== viewName; }, container: function () { var p = document.getElementById('view-' + viewName); return (p && p.querySelector('.workbench-container')) || p || document.getElementById('main-content'); }, onLoaded: function () { var loaded = ensureFn(); if (loaded && token === viewSwitchToken && state.activeView === viewName) { loaded[method](); if (shellBus.updateHeaderIndicators) shellBus.updateHeaderIndicators(state); } }, onRetry: function () { runLazyView(chunks, styles, ensureFn, method, viewName, args); } });
     } else if (mod) {
       return mod[method].apply(null, args);
     }
@@ -829,11 +810,12 @@
       var detail = e.detail || {};
       var repoChanged = Boolean(detail.repoId && (detail.repoId !== state.repoId || detail.source === 'repo'));
       if (repoChanged) {
-        applyRepositoryState(detail.repoId, { revId: detail.revId, revIndex: detail.revIndex, workspaceName: detail.workspaceName, silent: detail.source === 'init' || state.activeView === 'working-copy', updateHash: detail.source !== 'init' });
+        applyRepositoryState(detail.repoId, { revId: detail.revId, revIndex: detail.revIndex, workspaceName: detail.workspaceName, fromWorkingCopy: true, silent: detail.source === 'init' || state.activeView === 'working-copy', updateHash: detail.source !== 'init' });
       } else if (detail.revId) {
         syncSharedRevisionContext(detail.revId, { fromWorkingCopy: true, revIndex: detail.revIndex });
+        routeCoordinator.syncIntentFromState(false);
         renderAll();
-        if (detail.source !== 'init') window.history.replaceState(null, '', serializeHashRoute(state.activeView));
+        if (detail.source !== 'init') routeCoordinator.replaceHashRoute(state.activeView);
       }
     });
 
@@ -848,8 +830,9 @@
         if (detail.revId) syncSharedRevisionContext(detail.revId, { fromWorkingCopy: true, revIndex: detail.revIndex });
         if (shellBus.store) shellBus.store.reset(state, { reason: 'workspace-switch', repoId: repoId, workspaceName: nextWs });
         if (shellBus.setRepoWorkspace) shellBus.setRepoWorkspace(repoId, nextWs);
+        routeCoordinator.syncIntentFromState(false);
         renderAll(); if (!cached && shellBus.registerAppBaseline) { shellBus.registerAppBaseline(repoId, nextWs, state); shellBus.updateHeaderIndicators(state); }
-        window.history.replaceState(null, '', serializeHashRoute(state.activeView));
+        routeCoordinator.replaceHashRoute(state.activeView);
       });
     });
 
@@ -1026,7 +1009,7 @@
           if (shellBus.clearAllBanners) shellBus.clearAllBanners();
           if (window.OrdWorkingCopy && typeof window.OrdWorkingCopy.resetRepo === 'function') window.OrdWorkingCopy.resetRepo(activeRepo);
           if (window.OrdPrWorkbench && typeof window.OrdPrWorkbench.resetRepo === 'function') window.OrdPrWorkbench.resetRepo(activeRepo);
-          applyRepositoryState(activeRepo, { skipSave: true, forceFresh: true, workspaceName: 'default', silent: true });
+          applyRepositoryState(activeRepo, { skipSave: true, forceFresh: true, workspaceName: 'default', fromWorkingCopy: true, silent: true, updateHash: true });
           announceStatus('Reset fixtures for ' + state.data.repo.name + ' on ' + state.data.repo.branch + '.');
         });
       });
@@ -1034,12 +1017,15 @@
     resetFixturesBtn.addEventListener('click', function () {
       coreHelpers.withShellStateCache(shellBus, function () {
         var currentView = state.activeView;
+        repoSwitchToken += 1;
         if (shellBus.clearAllCaches) shellBus.clearAllCaches();
         if (shellBus.clearAllBanners) shellBus.clearAllBanners();
         state = createInitialState(); state.activeView = currentView;
         if (shellBus.store) shellBus.store.reset(state, { reason: 'reset', repoId: state.repoId });
         if (window.OrdWorkingCopy && typeof window.OrdWorkingCopy.reset === 'function') window.OrdWorkingCopy.reset();
         if (window.OrdPrWorkbench && typeof window.OrdPrWorkbench.reset === 'function') window.OrdPrWorkbench.reset();
+        routeCoordinator.syncIntentFromState(false);
+        routeCoordinator.replaceHashRoute(state.activeView);
         moveFocusSafely([toggleSettingsBtn]); renderAll();
         if (shellBus.registerAppBaseline) { shellBus.registerAppBaseline(state.repoId, state.activeWorkspaceName || 'default', state); shellBus.updateHeaderIndicators(state); }
         closeSettingsPopover(); announceStatus('Prototype fixtures reset to initial state.');
@@ -1108,6 +1094,8 @@
         var extra = existingUserEntries.filter(function (e) { return !existingIds[e.id]; });
         if (extra.length > 0) state.data.actionLog = extra.concat(state.data.actionLog || []);
       }
+      var desiredActionRev = routeCoordinator.getTargetRevForRepo(state.repoId) || state.activeRevId;
+      if (desiredActionRev) syncSharedRevisionContext(desiredActionRev, { fromWorkingCopy: true });
       if (!state.selectedOpId && state.data.actionLog && state.data.actionLog[0]) state.selectedOpId = state.data.actionLog[0].opId;
       domains.push('actionLog');
     }
