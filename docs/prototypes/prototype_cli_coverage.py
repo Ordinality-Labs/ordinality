@@ -58,6 +58,7 @@ CLI_FAMILY_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
 # deferred workflows not modeled as dedicated prototype controls.
 CLI_SINGLE_VERB_EXCLUSIONS: dict[str, str] = {
     "apply": "Raw unified diff patch application to the working copy; terminal-first patch utility.",
+    "archive": "Read-only deterministic `.tar`, `.tar.gz`, and `.zip` source archive exporter; terminal-first export utility.",
     "backout": "Visible compatibility alias for `ord revert`; covered via ord revert.",
     "bugreport": "Read-only diagnostic bundle generator for bug reports; terminal-first support utility.",
     "checkout": "Visible compatibility alias for `ord switch`; covered via ord switch.",
