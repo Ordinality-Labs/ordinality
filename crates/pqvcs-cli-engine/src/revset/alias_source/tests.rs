@@ -198,3 +198,67 @@ fn custom_revset_aliases_expand_and_preloaded_prefs_avoid_disk() {
     .unwrap();
     assert_eq!(resolved_preloaded.id, second);
 }
+
+#[test]
+fn lazy_prefs_loader_skips_builtins_and_loads_once_for_aliases() {
+    use std::cell::Cell;
+
+    let mut f = fixture();
+    let cfg_home = f.repo.root().join("cfg_home");
+    fs::create_dir_all(&cfg_home).unwrap();
+    let mut env = EnvGuard::new();
+    env.set("ORD_CONFIG_HOME", &cfg_home);
+
+    let (_first, second, third, view) = build_linear_chain(&mut f);
+
+    let local_path = local_preferences_path(f.repo.dir());
+    let mut prefs = Preferences::new();
+    prefs
+        .set(PrefKey::RevsetAlias("prev".to_owned()), "@~1".to_owned())
+        .unwrap();
+    write_preferences(&local_path, &prefs).unwrap();
+
+    // Built-in tokens (`@`, `@-`, `main`, `v1`) must never invoke the lazy loader.
+    for expr in ["@", "@-", "main", "v1"] {
+        let loads = Cell::new(0usize);
+        let res = crate::revset::resolve_with_metadata_lazy_prefs(
+            &f.repo,
+            f.repo.store(),
+            &f.idx,
+            Some(&view),
+            expr,
+            || {
+                loads.set(loads.get().saturating_add(1));
+                LayeredPreferences::load(Some(f.repo.dir()))
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            loads.get(),
+            0,
+            "lazy prefs loader must not run for built-in revset '{expr}'"
+        );
+        if expr == "@" {
+            assert_eq!(res.id, third);
+            assert!(res.targets_working_copy);
+        }
+    }
+
+    // Custom alias invokes the lazy loader exactly once and resolves accurately.
+    let alias_loads = Cell::new(0usize);
+    let resolved = crate::revset::resolve_with_metadata_lazy_prefs(
+        &f.repo,
+        f.repo.store(),
+        &f.idx,
+        Some(&view),
+        "prev",
+        || {
+            alias_loads.set(alias_loads.get().saturating_add(1));
+            LayeredPreferences::load(Some(f.repo.dir()))
+        },
+    )
+    .unwrap();
+    assert_eq!(resolved.id, second);
+    assert!(!resolved.targets_working_copy);
+    assert_eq!(alias_loads.get(), 1);
+}
