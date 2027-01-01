@@ -333,30 +333,18 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             ),
             (
                 ".github/codeql/codeql-config.yml",
-                {
-                    "rust": "false",
-                    "linux_rust": "false",
-                    "windows_rust": "false",
-                    "deps": "false",
-                    "actions": "false",
-                    "action_pins": "false",
-                    "automation": "true",
-                    "m8_lab": "false",
-                    "cache_pruning": "false",
-                    "sign_action": "false",
-                },
-                {
-                    "rust": "true",
-                    "linux_rust": "true",
-                    "windows_rust": "true",
-                    "deps": "false",
-                    "actions": "false",
-                    "action_pins": "false",
-                    "automation": "true",
-                    "m8_lab": "false",
-                    "cache_pruning": "false",
-                    "sign_action": "false",
-                },
+                {"rust": "false", "linux_rust": "false", "windows_rust": "false", "deps": "false", "actions": "false", "action_pins": "false", "automation": "true", "m8_lab": "false", "cache_pruning": "false", "sign_action": "false"},
+                {"rust": "true", "linux_rust": "true", "windows_rust": "true", "deps": "false", "actions": "false", "action_pins": "false", "automation": "true", "m8_lab": "false", "cache_pruning": "false", "sign_action": "false"},
+            ),
+            (
+                "actions/batch-upload-artifacts/action.yml",
+                {"rust": "true", "linux_rust": "true", "windows_rust": "true", "deps": "false", "actions": "true", "action_pins": "true", "automation": "true", "m8_lab": "false", "cache_pruning": "false", "sign_action": "false"},
+                {"rust": "false", "linux_rust": "false", "windows_rust": "false", "deps": "false", "actions": "true", "action_pins": "true", "automation": "true", "m8_lab": "false", "cache_pruning": "false", "sign_action": "false"},
+            ),
+            (
+                "actions/batch-upload-artifacts/src/index.mjs",
+                {"rust": "true", "linux_rust": "true", "windows_rust": "true", "deps": "false", "actions": "true", "action_pins": "false", "automation": "true", "m8_lab": "false", "cache_pruning": "false", "sign_action": "false"},
+                {"rust": "false", "linux_rust": "false", "windows_rust": "false", "deps": "false", "actions": "true", "action_pins": "false", "automation": "true", "m8_lab": "false", "cache_pruning": "false", "sign_action": "false"},
             ),
         )
 
@@ -511,6 +499,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                 [".github/workflows/check.yml"],
                 [
                     "test_aws_lc_prefix",
+                    "test_batch_upload_artifacts",
                     "test_check_archive_bin_allowlist",
                     "test_ci_scope_action_cold", "test_ci_scope_automation_runner", "test_ci_scope_cross_os_pr_lanes", "test_ci_scope_linux_pr",
                     "test_ci_scope_push_doctest",
@@ -719,6 +708,8 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
             (["scripts/automation/stitch_snapshot.py"], ["test_file_size_ratchet", "test_stitch_snapshot"]),
             (["scripts/automation/test_diff_pe_summary.py"], ["test_diff_pe_summary", "test_file_size_ratchet"]),
             (["scripts/sccache-probe.sh"], ["test_ci_runner", "test_file_size_ratchet", "test_gha_sccache_and_scoped_caches"]),
+            (["actions/batch-upload-artifacts/action.yml"], ["test_batch_upload_artifacts"]),
+            (["actions/batch-upload-artifacts/src/index.mjs"], ["test_batch_upload_artifacts", "test_file_size_ratchet"]),
             (
                 ["actions/setup-rust-toolchain/action.yml"],
                 ["test_ci_scope_workflow_contracts", "test_workflow_cache_keys"],
