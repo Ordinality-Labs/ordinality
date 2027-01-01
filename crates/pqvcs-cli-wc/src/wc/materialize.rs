@@ -220,6 +220,9 @@ struct Materializer<'a> {
     /// Cached per-directory on-disk entry names indexed by `self.folding.key`
     /// for O(1) exact-spelling and folded-sibling lookups.
     listings: HashMap<Vec<u8>, Option<FoldedListing>>,
+    /// Relative directory paths whose every component has been verified to
+    /// exist on disk with exact byte-for-byte spelling.
+    exact_dirs: HashSet<Vec<u8>>,
 }
 
 impl<'a> Materializer<'a> {
@@ -232,6 +235,7 @@ impl<'a> Materializer<'a> {
                 dir_cache,
                 folding,
                 listings: HashMap::new(),
+                exact_dirs: HashSet::new(),
             })
         }
         #[cfg(not(unix))]
@@ -242,6 +246,7 @@ impl<'a> Materializer<'a> {
                 dir_cache,
                 folding,
                 listings: HashMap::new(),
+                exact_dirs: HashSet::new(),
             })
         }
     }
@@ -445,69 +450,6 @@ impl<'a> Materializer<'a> {
         Ok(self.listings.get(parent).and_then(Option::as_ref))
     }
 
-    /// Returns whether every component of `rel` exists on disk with exact
-    /// byte-for-byte spelling (never matching a case- or normalization-folded
-    /// sibling).
-    fn exact_spelling_exists(&mut self, rel: &[u8]) -> Result<bool, CliError> {
-        let folding = self.folding;
-        let mut parent = Vec::new();
-        for comp in rel.split(|&b| b == b'/') {
-            if let Some(names) = self.ensure_listing(&parent)?
-                && !names.contains_exact(folding, comp)
-            {
-                return Ok(false);
-            }
-            if !parent.is_empty() {
-                parent.push(b'/');
-            }
-            parent.extend_from_slice(comp);
-        }
-        Ok(true)
-    }
-
-    /// Returns whether `rel`'s parent directory on disk already contains a
-    /// folded-name sibling matching `rel`'s leaf under `self.folding`.
-    ///
-    /// Called only when `self.folding.any()` is true and
-    /// `exact_spelling_exists(rel)` is false so a differently-spelled sibling
-    /// directory or file is never overwritten or silently collided with.
-    fn folded_sibling_exists(&mut self, rel: &[u8]) -> Result<bool, CliError> {
-        let folding = self.folding;
-        let (parent, leaf) = split_last(rel);
-        let Some(names) = self.ensure_listing(parent)? else {
-            return Ok(false);
-        };
-        Ok(names.has_folded_sibling(folding, leaf))
-    }
-
-    fn note_created_listing(&mut self, rel: &[u8]) {
-        if self.listings.is_empty() {
-            return;
-        }
-        let (parent, leaf) = split_last(rel);
-        if let Some(Some(names)) = self.listings.get_mut(parent) {
-            names.insert(self.folding, leaf);
-        }
-    }
-
-    fn note_removed_listing(&mut self, rel: &[u8], is_dir: bool) {
-        if self.listings.is_empty() {
-            return;
-        }
-        let (parent, leaf) = split_last(rel);
-        if let Some(Some(names)) = self.listings.get_mut(parent) {
-            names.remove(self.folding, leaf);
-        }
-        if is_dir {
-            self.listings.retain(|k, _| {
-                k.as_slice() != rel
-                    && !(k.len() > rel.len()
-                        && k.starts_with(rel)
-                        && k.get(rel.len()) == Some(&b'/'))
-            });
-        }
-    }
-
     fn ensure_parents(&mut self, rel: &[u8]) -> Result<(), CliError> {
         let (parent, _) = split_last(rel);
         if parent.is_empty() {
@@ -665,25 +607,6 @@ impl<'a> Materializer<'a> {
         read_file(store, id)
     }
 
-    /// Prepares `rel` for overwriting in [`Self::write_entry`].
-    ///
-    /// When `self.folding.any()` is true, verifies exact on-disk spelling via
-    /// [`Self::exact_spelling_exists`] before removing `rel` so a
-    /// differently-spelled sibling directory (such as a submodule checkout) is
-    /// never recursively deleted.
-    fn prepare_write_target(&mut self, rel: &[u8]) -> Result<(), CliError> {
-        if self.folding.any() && !self.exact_spelling_exists(rel)? {
-            if self.folded_sibling_exists(rel)? {
-                return Err(CliError::Bisect(format!(
-                    "refusing to overwrite folded sibling path '{}'",
-                    escape(rel)
-                )));
-            }
-            return Ok(());
-        }
-        self.remove_path_if_exists(rel)
-    }
-
     fn create_or_replace(
         &mut self,
         rel: &[u8],
@@ -772,9 +695,11 @@ impl<'a> Materializer<'a> {
             };
             file.write_all(bytes)
                 .map_err(|source| CliError::io(display.as_path(), source))?;
-            let perms = fs::Permissions::from_mode(mode);
-            file.set_permissions(perms)
-                .map_err(|source| CliError::io(display.as_path(), source))?;
+            if executable {
+                let perms = fs::Permissions::from_mode(mode);
+                file.set_permissions(perms)
+                    .map_err(|source| CliError::io(display.as_path(), source))?;
+            }
             Ok(())
         }
         #[cfg(not(unix))]
