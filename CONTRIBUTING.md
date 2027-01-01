@@ -157,6 +157,7 @@ python3 scripts/check-cli-mldsa-cfg.py
 python3 scripts/check-no-path-attrs.py
 python3 scripts/check-wildcard-reexports.py
 python3 scripts/check-archive-bin-allowlist.py
+python3 scripts/check-test-target-hygiene.py
 python3 scripts/check-feature-parity.py
 python3 scripts/update-third-party-notice.py --check
 python3 scripts/check-file-size-ratchet.py --check-slack
@@ -168,7 +169,7 @@ python3 docs/m7/gen_wire_table.py --check
 python3 scripts/automation/stitch_snapshot.py check
 python3 -m unittest scripts/test_artifact_schemas.py scripts/test_artifact_schemas_batch.py
 python3 -m unittest scripts/test_check_fmt.py
-python3 -m unittest scripts/test_check_python_imports.py scripts/test_check_wildcard_reexports.py scripts/test_check_feature_parity.py
+python3 -m unittest scripts/test_check_python_imports.py scripts/test_check_wildcard_reexports.py scripts/test_check_feature_parity.py scripts/test_check_test_target_hygiene.py
 python3 -m unittest discover -s scripts -p 'test_doc_honesty.py'
 python3 docs/prototypes/prototype_audit.py --json
 python3 -m unittest docs/prototypes/test_prototype_audit.py

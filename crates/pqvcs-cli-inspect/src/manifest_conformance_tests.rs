@@ -6,10 +6,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::commands::key::{self, KeyCommand, KeyExportManifestArgs, KeyImportArgs};
 use pqvcs_cli_core::env::EnvGuard;
 use pqvcs_cli_core::keys::signer_path;
 use pqvcs_cli_core::repo::Repo;
-use pqvcs_cli_inspect::commands::key::{self, KeyCommand, KeyExportManifestArgs, KeyImportArgs};
 use pqvcs_cli_runtime::run_context::{OutputBuffer, RunContext};
 use pqvcs_cli_runtime::trust::{local_store_path, parse_key_id, ScopeStore};
 use pqvcs_cli_runtime::trust_manifest::{ManifestPublicKey, ManifestStatus, TrustManifest};

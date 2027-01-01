@@ -606,6 +606,7 @@ try {
         PythonImports = "static"
         CliMldsaCfg = "static"
         ArchiveBinAllowlist = "static"
+        TestTargetHygiene = "static"
         FileSizeRatchet = "static"
         VisibilityRatchet = "static"
         BuildFirewall = "static"; FeatureParity = "static"; ThirdPartyNotice = "linux_static"
