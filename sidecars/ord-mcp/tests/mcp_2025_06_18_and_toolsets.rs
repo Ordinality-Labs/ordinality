@@ -237,6 +237,158 @@ fn toolset_profiles_filter_tools_list_and_reject_excluded_tools() {
     let _ = fs::remove_dir_all(&base);
 }
 
+fn list_prompts(mcp: &mut McpSession, id: i64) -> Vec<Value> {
+    mcp.send(&json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "prompts/list"
+    }));
+    let resp = mcp.recv();
+    assert_eq!(resp["id"], id);
+    resp["result"]["prompts"]
+        .as_array()
+        .expect("prompts array")
+        .clone()
+}
+
+fn get_prompt_rpc(mcp: &mut McpSession, id: i64, name: &str, args: Option<Value>) -> Value {
+    let mut params = json!({ "name": name });
+    if let Some(a) = args {
+        params["arguments"] = a;
+    }
+    mcp.send(&json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "prompts/get",
+        "params": params
+    }));
+    let resp = mcp.recv();
+    assert_eq!(resp["id"], id);
+    resp
+}
+
+#[test]
+fn toolset_profiles_gate_prompts_list_and_prompts_get() {
+    let base = unique_temp_dir("toolset-prompts");
+    let repo = base.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let bogus_ord = base.join("nonexistent-ord-binary");
+
+    // 1. --toolset core hides all prompts and rejects prompts/get with -32602.
+    {
+        let mut mcp = McpSession::spawn_with_args(&bogus_ord, &repo, &["--toolset", "core"], &[]);
+        let prompts = list_prompts(&mut mcp, 1);
+        assert!(
+            prompts.is_empty(),
+            "expected empty prompt catalog under --toolset core, got: {prompts:?}"
+        );
+
+        for (idx, name) in [
+            "resolve_conflicts",
+            "review_agent_run",
+            "check_pr_readiness",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let resp = get_prompt_rpc(&mut mcp, 10 + idx as i64, name, None);
+            assert_eq!(resp["error"]["code"], -32602, "prompt {name}: {resp}");
+            let msg = resp["error"]["message"].as_str().unwrap();
+            assert!(msg.contains(name), "got: {msg}");
+            assert!(msg.contains("--toolset core"), "got: {msg}");
+        }
+
+        let (status, _) = mcp.close_and_wait();
+        assert!(status.success());
+    }
+
+    // 2. --toolset inspect exposes only resolve_conflicts without ord_resolve_apply.
+    {
+        let mut mcp =
+            McpSession::spawn_with_args(&bogus_ord, &repo, &["--toolset", "inspect"], &[]);
+        let prompts = list_prompts(&mut mcp, 1);
+        let names: Vec<&str> = prompts
+            .iter()
+            .map(|p| p["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, vec!["resolve_conflicts"]);
+
+        let rendered = get_prompt_rpc(&mut mcp, 2, "resolve_conflicts", None);
+        let text = rendered["result"]["messages"][0]["content"]["text"]
+            .as_str()
+            .unwrap();
+        assert!(text.contains("ord_resolve_show"));
+        assert!(!text.contains("ord_resolve_apply"));
+
+        let blocked = get_prompt_rpc(
+            &mut mcp,
+            3,
+            "review_agent_run",
+            Some(json!({ "run": "deadbeef" })),
+        );
+        assert_eq!(blocked["error"]["code"], -32602);
+        assert!(blocked["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("--toolset inspect"));
+
+        let (status, _) = mcp.close_and_wait();
+        assert!(status.success());
+    }
+
+    // 3. --toolset agent exposes only review_agent_run without ord_verify or ord_undo.
+    {
+        let mut mcp = McpSession::spawn_with_args(&bogus_ord, &repo, &["--toolset", "agent"], &[]);
+        let prompts = list_prompts(&mut mcp, 1);
+        let names: Vec<&str> = prompts
+            .iter()
+            .map(|p| p["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, vec!["review_agent_run"]);
+
+        let rendered = get_prompt_rpc(
+            &mut mcp,
+            2,
+            "review_agent_run",
+            Some(json!({ "run": "deadbeef" })),
+        );
+        let text = rendered["result"]["messages"][0]["content"]["text"]
+            .as_str()
+            .unwrap();
+        assert!(text.contains("ord_agent_show"));
+        assert!(text.contains("ord_agent_diff"));
+        assert!(!text.contains("ord_verify"));
+        assert!(!text.contains("ord_undo"));
+
+        let (status, _) = mcp.close_and_wait();
+        assert!(status.success());
+    }
+
+    // 4. --toolset pr exposes only check_pr_readiness.
+    {
+        let mut mcp = McpSession::spawn_with_args(&bogus_ord, &repo, &["--toolset", "pr"], &[]);
+        let prompts = list_prompts(&mut mcp, 1);
+        let names: Vec<&str> = prompts
+            .iter()
+            .map(|p| p["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, vec!["check_pr_readiness"]);
+
+        let rendered = get_prompt_rpc(&mut mcp, 2, "check_pr_readiness", None);
+        let text = rendered["result"]["messages"][0]["content"]["text"]
+            .as_str()
+            .unwrap();
+        assert!(text.contains("ord_pr_check"));
+        assert!(text.contains("ord://status"));
+        assert!(text.contains("ord://conflicts"));
+
+        let (status, _) = mcp.close_and_wait();
+        assert!(status.success());
+    }
+
+    let _ = fs::remove_dir_all(&base);
+}
+
 #[test]
 fn resources_read_classifies_domain_and_spawn_errors() {
     let ord = ord_binary();
