@@ -24,16 +24,12 @@ pqvcs-path-guard.workspace = true
 aws-lc-rs.workspace = true
 aws-lc-sys = { workspace = true, optional = true }
 fastcdc.workspace = true
-thiserror.workspace = true
 hex.workspace = true
 crc32c.workspace = true
 zeroize.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
-
-[build-dependencies]
-syn.workspace = true
 
 [dev-dependencies]
 pqvcs-kernel-test-support.workspace = true
