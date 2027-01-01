@@ -119,6 +119,7 @@ pub const MUTATE_TOOLS: &[&str] = &[
     "ord_workspace_remove",
     "ord_workspace_prune",
     "ord_workspace_update_stale",
+    "ord_doctor_fix",
     "ord_fetch",
     "ord_pull",
     "ord_push",
