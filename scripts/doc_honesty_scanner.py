@@ -17,13 +17,13 @@ import sys
 from pathlib import Path
 
 try:
-    from scripts import doc_honesty_appliance as _appliance, doc_honesty_homebrew as _homebrew
+    from scripts import doc_honesty_appliance as _appliance, doc_honesty_homebrew as _homebrew, doc_honesty_onboarding as _onboarding
     from scripts.doc_honesty_spec_paths import (
         ALLOWED_CONTACT_EMAIL_DOMAINS, CONTACT_EMAIL_RE, SPEC_PATH_CHECK_DIRS, SPEC_PATH_CHECK_FILES,
         iter_spec_markdown_files, scan_contact_email_domains, scan_spec_paths, scan_spec_paths_in_text,
     )
 except ModuleNotFoundError:
-    import doc_honesty_appliance as _appliance, doc_honesty_homebrew as _homebrew  # type: ignore[import-not-found,no-redef]
+    import doc_honesty_appliance as _appliance, doc_honesty_homebrew as _homebrew, doc_honesty_onboarding as _onboarding  # type: ignore[import-not-found,no-redef]
     from doc_honesty_spec_paths import (  # type: ignore[import-not-found,no-redef]
         ALLOWED_CONTACT_EMAIL_DOMAINS, CONTACT_EMAIL_RE, SPEC_PATH_CHECK_DIRS, SPEC_PATH_CHECK_FILES,
         iter_spec_markdown_files, scan_contact_email_domains, scan_spec_paths, scan_spec_paths_in_text,
@@ -286,7 +286,7 @@ HONESTY_PREFILTER_KEYWORDS = (
     "cnsa", "fips", "notarized", "macos", "silicon", "apple-darwin", "prebuilt",
     "homebrew", "brew", "source-only", "preview", "binaries", "--port", "hsm", "cryptoki",
     "yubikey", "pkcs", "hardware-backed", "kms", "keychain", "sdk", "soc", "27001",
-    "fedramp", "criteria", "daemon", "landing", "hosted", "never", "local-only",
+    "fedramp", "criteria", "daemon", "landing", "hosted", "never", "local-only", "sandboxing",
 )
 
 RUST_DOC_COMMENT_RE = re.compile(r"^\s*///(?:\s?(.*))?$")
@@ -794,9 +794,7 @@ def scan_markdown_text(
         if UNSHIPPED_FORGE_SERVER_RE.search(joined):
             lineno = _first_matching_line(block, UNSHIPPED_FORGE_SERVER_RE)
             violations.append(f"{rel_path}:{lineno}: unshipped `forge --port` server command reference")
-
         violations.extend(_scan_signer_backend_claims(rel_path, block, joined, in_non_goal_section=in_non_goal_section))
-
         if UNSHIPPED_CERT_RE.search(joined) and not CAPABILITY_NEGATION_RE.search(joined):
             lineno = _first_matching_line(block, UNSHIPPED_CERT_RE)
             violations.append(f"{rel_path}:{lineno}: unqualified third-party compliance certification claim")
@@ -804,6 +802,7 @@ def scan_markdown_text(
         if UNSHIPPED_SERVICE_CLAIM_RE.search(joined) and not CAPABILITY_NEGATION_RE.search(joined) and not in_non_goal_section:
             lineno = _first_matching_line(block, UNSHIPPED_SERVICE_CLAIM_RE)
             violations.append(f"{rel_path}:{lineno}: unqualified claim of a shipped daemon or production multi-user service")
+        violations.extend(_onboarding.check_os_sandbox_block(rel_path, block, joined, in_non_goal_section=in_non_goal_section))
 
         if not in_non_goal_section:
             appliance_hosted = _appliance.check_hosted_markdown_block(rel_path, block, joined)

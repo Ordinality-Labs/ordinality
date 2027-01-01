@@ -197,6 +197,8 @@ def audit_status_and_honesty(site_dir: Path) -> list[str]:
         ("windows", "Windows platform mention"),
         ("ord-mcp", "ord-mcp capability mention"),
         ("sidecars/ord-mcp/readme.md", "ord-mcp sidecar link"),
+        ("ordinality.nvim", "ordinality.nvim capability mention"),
+        ("editors/neovim/readme.md", "ordinality.nvim plugin link"),
     )
     for needle, label in required_status_markers:
         if needle not in status_text:
@@ -245,6 +247,22 @@ def audit_install_parity(site_dir: Path) -> list[str]:
 
     if "homebrew" in try_lower and "numbered stable releases" not in try_lower:
         errors.append("site/try.html: Homebrew mention must be scoped to numbered stable releases")
+
+    container_match = re.search(
+        r'id="panel-container".*?(?=<div\s+class="setup-panel"|\Z)',
+        try_lower,
+        re.DOTALL,
+    )
+    if not container_match:
+        errors.append('site/try.html: missing GHCR container tabpanel (id="panel-container")')
+    else:
+        container_panel = container_match.group(0)
+        for needle, label in (
+            ("ord-tui", "ord-tui in GHCR container docs"),
+            ("ord-mcp", "ord-mcp in GHCR container docs"),
+        ):
+            if needle not in container_panel:
+                errors.append(f"site/try.html: missing {label} ({needle!r})")
 
     for platform in ("linux", "macos", "windows"):
         if platform not in build_lower:
@@ -398,12 +416,29 @@ def audit_docs_links(site_dir: Path, summary_md: Path) -> list[str]:
         (f"{REPO_URL}/blob/main/sidecars/ord-tui/README.md", "ord-tui sidecar"),
         (f"{REPO_URL}/blob/main/sidecars/ord-mcp/README.md", "ord-mcp sidecar"),
         (f"{REPO_URL}/blob/main/editors/vscode/README.md", "ordinality-vscode extension"),
+        (f"{REPO_URL}/blob/main/editors/neovim/README.md", "ordinality.nvim plugin"),
         (WALKTHROUGH_URL, "built-in browser walkthrough"),
     )
     for expected, label in required_hrefs:
         if expected not in docs_href_set:
             errors.append(f"site/docs.html: missing {label} link ({expected})")
 
+    return errors
+
+
+def audit_pricing_parity(site_dir: Path) -> list[str]:
+    """Verify Community tier pricing lists shipped companion tools (ord-mcp and ordinality.nvim)."""
+    pricing_path = site_dir / "pricing.html"
+    if not pricing_path.is_file():
+        return ["missing site/pricing.html"]
+    pricing_lower = pricing_path.read_text(encoding="utf-8").lower()
+    errors: list[str] = []
+    for needle, label in (
+        ("ord-mcp", "ord-mcp mention"),
+        ("ordinality.nvim", "ordinality.nvim mention"),
+    ):
+        if needle not in pricing_lower:
+            errors.append(f"site/pricing.html: missing {label} ({needle!r})")
     return errors
 
 
@@ -442,6 +477,7 @@ def run_audit(
         "status_and_honesty": audit_status_and_honesty(site_dir),
         "install_parity": audit_install_parity(site_dir),
         "docs_links": audit_docs_links(site_dir, summary_md),
+        "pricing_parity": audit_pricing_parity(site_dir),
         "mobile_css": audit_mobile_css(site_dir),
         "tablist_aria": audit_tablist_aria(site_dir),
         "try_fixtures": audit_try_fixtures(site_dir),
