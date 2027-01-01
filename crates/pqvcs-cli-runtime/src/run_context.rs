@@ -217,8 +217,8 @@ impl RunContext {
             })?;
             return Ok(Self {
                 repo_dir,
-                external_dir: caller_abs,
-                child_dir: None,
+                external_dir: caller_abs.clone(),
+                child_dir: Some(caller_abs),
                 presentation: Presentation::plain(),
                 pager_cmd: None,
                 stdout: OutputSink::Stdout,
@@ -235,8 +235,8 @@ impl RunContext {
         }
         Ok(Self {
             repo_dir: caller_abs.clone(),
-            external_dir: caller_abs,
-            child_dir: None,
+            external_dir: caller_abs.clone(),
+            child_dir: Some(caller_abs),
             presentation: Presentation::plain(),
             pager_cmd: None,
             stdout: OutputSink::Stdout,
@@ -268,8 +268,9 @@ impl RunContext {
         &self.external_dir
     }
 
-    /// Working directory override for `ord agent` child commands (`Some` under
-    /// `-C`, `None` otherwise so the child inherits the caller's cwd).
+    /// Working directory override for `ord agent` child commands (`Some` for
+    /// resolved contexts — the effective `-C` directory or caller working
+    /// directory — and `None` only for [`Self::without_directory`]).
     pub fn child_dir(&self) -> Option<&Path> {
         self.child_dir.as_deref()
     }
