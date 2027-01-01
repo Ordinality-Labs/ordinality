@@ -109,7 +109,8 @@ fn bookmark_matches(name: &str, pattern: &str) -> bool {
     }
 }
 
-fn glob_match(text: &[u8], pat: &[u8]) -> bool {
+/// Matches `text` against a `*` / `?` glob `pat`.
+pub fn glob_match(text: &[u8], pat: &[u8]) -> bool {
     let (mut ti, mut pi) = (0usize, 0usize);
     let mut star_pi: Option<usize> = None;
     let mut star_ti = 0usize;
