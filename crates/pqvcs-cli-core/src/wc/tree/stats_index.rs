@@ -11,7 +11,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::atomic_rename::rename_with_retry;
-use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 use pqvcs_kernel::{DecodeError, KernelError};
 
@@ -20,6 +20,10 @@ use crate::repo::Repo;
 use crate::temp_name::{create_prefixed_temp_file, TREE_STATS_CACHE_TEMP_PREFIX};
 use crate::wc::tree_snapshot::BoundedLruMap;
 
+use super::stats_journal::{
+    decode_records_payload, encode_record, journal_path_for, parse_base_bytes, replay_journal_into,
+    try_append_journal, STATS_JOURNAL_HEADER_LEN, TREE_STATS_CACHE_JOURNAL_FILE,
+};
 use super::{SubtreeConflictSummary, TreeCache, TreeStats, MAX_DEPTH, MAX_ENTRIES, MAX_PATH_BYTES};
 
 /// File name of the local `TreeStats` index inside `.ord/`.
@@ -29,7 +33,7 @@ pub(crate) const TREE_STATS_CACHE_FILE: &str = "tree-stats.cache";
 pub(crate) const MAX_PERSISTED_TREE_STATS_ENTRIES: usize = 65_536;
 
 /// Magic header and schema version for `.ord/tree-stats.cache`.
-const STATS_INDEX_MAGIC: &[u8; 8] = b"ORDTST\x00\x03";
+pub(super) const STATS_INDEX_MAGIC: &[u8; 8] = b"ORDTST\x00\x03";
 
 /// Persisted subtree conflict state stored alongside [`TreeStats`] in
 /// `.ord/tree-stats.cache`.
@@ -64,12 +68,13 @@ impl SubtreeConflictState {
 /// deferred `.ord/tree-stats.cache` writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TreeStatsRecord {
-    stats: TreeStats,
-    conflict: ConflictState,
+    pub(super) stats: TreeStats,
+    pub(super) conflict: ConflictState,
 }
 
-/// Upper bound on `.ord/tree-stats.cache` size read into memory (16 MiB).
-const MAX_STATS_INDEX_BYTES: u64 = 16 * 1024 * 1024;
+/// Upper bound on combined `.ord/tree-stats.cache` and
+/// `.ord/tree-stats.cache.journal` bytes read into memory (16 MiB).
+pub(super) const MAX_STATS_INDEX_BYTES: u64 = 16 * 1024 * 1024;
 
 impl TreeStats {
     /// Constructs a [`TreeStats`] from raw counts after verifying that they
@@ -202,8 +207,12 @@ impl Default for TreeStatsIndex {
 impl TreeStatsIndex {
     /// Creates an empty index bounded to `max_entries`.
     pub fn new(max_entries: usize) -> Self {
+        Self::with_capacity(max_entries, 0)
+    }
+
+    fn with_capacity(max_entries: usize, initial_capacity: usize) -> Self {
         Self {
-            entries: BoundedLruMap::new(max_entries),
+            entries: BoundedLruMap::with_capacity(max_entries, initial_capacity),
         }
     }
 
@@ -279,13 +288,35 @@ impl TreeStatsIndex {
         Self::load_from(&Self::path(repo), MAX_PERSISTED_TREE_STATS_ENTRIES)
     }
 
-    /// Loads an index from an explicit `path`, bounded to `max_entries`.
-    /// Any I/O, checksum, or structural failure returns an empty index.
+    /// Loads an index from an explicit `path` (replaying any matching sibling
+    /// `.journal` file), bounded to `max_entries`. Any I/O, checksum, or
+    /// structural failure on the base file returns an empty index; invalid
+    /// journal tails stop replay cleanly while keeping all prior valid entries.
     pub fn load_from(path: &Path, max_entries: usize) -> Self {
         let Ok(BoundedFile::Bytes(bytes)) = read_bounded(path, MAX_STATS_INDEX_BYTES) else {
             return Self::new(max_entries);
         };
-        Self::decode(&bytes, max_entries).unwrap_or_else(|| Self::new(max_entries))
+        let Some((base_meta, count, payload)) = parse_base_bytes(&bytes) else {
+            return Self::new(max_entries);
+        };
+        let mut index = Self::with_capacity(max_entries, count);
+        if decode_records_payload(payload, |id, stats, conflict| {
+            index.insert_record(id, stats, conflict);
+        })
+        .is_none()
+        {
+            return Self::new(max_entries);
+        }
+        let remaining_budget = MAX_STATS_INDEX_BYTES.saturating_sub(base_meta.len);
+        if remaining_budget >= STATS_JOURNAL_HEADER_LEN as u64
+            && let Ok(BoundedFile::Bytes(jbytes)) =
+                read_bounded(&journal_path_for(path), remaining_budget)
+        {
+            replay_journal_into(&jbytes, base_meta, |id, stats, conflict| {
+                index.insert_record(id, stats, conflict);
+            });
+        }
+        index
     }
 
     /// Best-effort atomic write of `.ord/tree-stats.cache` for `repo`.
@@ -293,7 +324,8 @@ impl TreeStatsIndex {
         self.save_to(repo.dir());
     }
 
-    /// Best-effort atomic write of `tree-stats.cache` into `dir`.
+    /// Best-effort atomic write of `tree-stats.cache` into `dir`, removing any
+    /// superseded `tree-stats.cache.journal`.
     pub fn save_to(&self, dir: &Path) {
         let Some(encoded) = self.encode() else {
             return;
@@ -311,7 +343,9 @@ impl TreeStatsIndex {
         let target = dir.join(TREE_STATS_CACHE_FILE);
         if written.is_err() || rename_with_retry(&temp_path, &target).is_err() {
             let _ = fs::remove_file(&temp_path);
+            return;
         }
+        let _ = fs::remove_file(dir.join(TREE_STATS_CACHE_JOURNAL_FILE));
     }
 
     /// Merges `entries` (ordered oldest-to-newest) into `.ord/tree-stats.cache`
@@ -346,8 +380,11 @@ impl TreeStatsIndex {
         Self::persist_records_to(dir, &records);
     }
 
-    fn persist_records_to(dir: &Path, records: &[(ObjectId, TreeStatsRecord)]) {
+    pub(crate) fn persist_records_to(dir: &Path, records: &[(ObjectId, TreeStatsRecord)]) {
         if records.is_empty() {
+            return;
+        }
+        if try_append_journal(dir, records) {
             return;
         }
         let path = dir.join(TREE_STATS_CACHE_FILE);
@@ -382,109 +419,11 @@ impl TreeStatsIndex {
         out.extend_from_slice(STATS_INDEX_MAGIC);
         out.extend_from_slice(&count.to_le_bytes());
         for &(_, id, record) in kept {
-            out.push(alg_to_tag(id.alg()));
-            out.extend_from_slice(id.digest());
-            out.extend_from_slice(&(u64::try_from(record.stats.entries).ok()?).to_le_bytes());
-            out.extend_from_slice(&(u64::try_from(record.stats.path_bytes).ok()?).to_le_bytes());
-            out.extend_from_slice(&(u32::try_from(record.stats.max_depth).ok()?).to_le_bytes());
-            out.push(u8::from(record.stats.max_depth_exact));
-            out.push(conflict_state_to_tag(record.conflict));
+            encode_record(&mut out, id, record)?;
         }
         let crc = pqvcs_kernel::crc32c(&out);
         out.extend_from_slice(&crc.to_le_bytes());
         Some(out)
-    }
-
-    fn decode(bytes: &[u8], max_entries: usize) -> Option<Self> {
-        let body_len = bytes.len().checked_sub(4)?;
-        let (body, crc_bytes) = bytes.split_at_checked(body_len)?;
-        let expected_crc = u32::from_le_bytes(crc_bytes.try_into().ok()?);
-        if pqvcs_kernel::crc32c(body) != expected_crc {
-            return None;
-        }
-        let (magic, mut rest) = body.split_at_checked(STATS_INDEX_MAGIC.len())?;
-        if magic != STATS_INDEX_MAGIC {
-            return None;
-        }
-        let (count_bytes, after_count) = rest.split_at_checked(4)?;
-        let count = usize::try_from(u32::from_le_bytes(count_bytes.try_into().ok()?)).ok()?;
-        if count > MAX_PERSISTED_TREE_STATS_ENTRIES {
-            return None;
-        }
-        rest = after_count;
-        let mut index = Self::new(max_entries);
-        for _ in 0..count {
-            let (&alg_tag, after_tag) = rest.split_first()?;
-            let alg = tag_to_alg(alg_tag)?;
-            let (digest, after_digest) = after_tag.split_at_checked(alg_digest_len(alg))?;
-            let id = ObjectId::from_digest(alg, digest).ok()?;
-            let (entries_b, after_entries) = after_digest.split_at_checked(8)?;
-            let (path_bytes_b, after_pb) = after_entries.split_at_checked(8)?;
-            let (depth_b, after_depth) = after_pb.split_at_checked(4)?;
-            let (&exact_tag, after_exact) = after_depth.split_first()?;
-            let max_depth_exact = match exact_tag {
-                0 => false,
-                1 => true,
-                _ => return None,
-            };
-            let (&conflict_tag, next_rest) = after_exact.split_first()?;
-            let conflict = tag_to_conflict_state(conflict_tag)?;
-            let entries = usize::try_from(u64::from_le_bytes(entries_b.try_into().ok()?)).ok()?;
-            let path_bytes =
-                usize::try_from(u64::from_le_bytes(path_bytes_b.try_into().ok()?)).ok()?;
-            let max_depth = usize::try_from(u32::from_le_bytes(depth_b.try_into().ok()?)).ok()?;
-            let stats = TreeStats::from_verified_parts_with_exact(
-                entries,
-                path_bytes,
-                max_depth,
-                max_depth_exact,
-            )?;
-            index.insert_record(id, stats, conflict);
-            rest = next_rest;
-        }
-        if !rest.is_empty() {
-            return None;
-        }
-        Some(index)
-    }
-}
-
-fn conflict_state_to_tag(state: ConflictState) -> u8 {
-    match state {
-        ConflictState::Unknown => 0,
-        ConflictState::Clean => 1,
-        ConflictState::Conflicted => 2,
-    }
-}
-
-fn tag_to_conflict_state(tag: u8) -> Option<ConflictState> {
-    match tag {
-        0 => Some(ConflictState::Unknown),
-        1 => Some(ConflictState::Clean),
-        2 => Some(ConflictState::Conflicted),
-        _ => None,
-    }
-}
-
-fn alg_digest_len(alg: HashAlgorithm) -> usize {
-    match alg {
-        HashAlgorithm::Sha384 => 48,
-        HashAlgorithm::Sha512 => 64,
-    }
-}
-
-fn alg_to_tag(alg: HashAlgorithm) -> u8 {
-    match alg {
-        HashAlgorithm::Sha384 => 0,
-        HashAlgorithm::Sha512 => 1,
-    }
-}
-
-fn tag_to_alg(tag: u8) -> Option<HashAlgorithm> {
-    match tag {
-        0 => Some(HashAlgorithm::Sha384),
-        1 => Some(HashAlgorithm::Sha512),
-        _ => None,
     }
 }
 
@@ -659,15 +598,88 @@ impl<'a> TreeCache<'a> {
         cache
     }
 
-    /// Seeds this cache from `.ord/tree-stats.cache` for `repo`.
+    /// Seeds this cache from `.ord/tree-stats.cache` (and any matching
+    /// `.ord/tree-stats.cache.journal`) for `repo`, streaming entries directly
+    /// in disk order into pre-sized maps without intermediate sorting.
     pub fn load_local_stats(&mut self, repo: &Repo) {
-        self.seed_stats_from_index(&TreeStatsIndex::load(repo));
+        self.load_local_stats_from(&TreeStatsIndex::path(repo));
+    }
+
+    pub(crate) fn load_local_stats_from(&mut self, path: &Path) {
+        let Ok(BoundedFile::Bytes(bytes)) = read_bounded(path, MAX_STATS_INDEX_BYTES) else {
+            return;
+        };
+        let Some((base_meta, count, payload)) = parse_base_bytes(&bytes) else {
+            return;
+        };
+        self.stats.reserve(count);
+        let mut reserved_conflicts = false;
+        let mut seen = 0usize;
+        let _ = decode_records_payload(payload, |id, stats, conflict| {
+            if !matches!(conflict, ConflictState::Unknown) && !reserved_conflicts {
+                self.conflict_summaries.reserve(count.saturating_sub(seen));
+                reserved_conflicts = true;
+            }
+            seen = seen.saturating_add(1);
+            self.seed_streamed_record(id, stats, conflict);
+        });
+        let remaining_budget = MAX_STATS_INDEX_BYTES.saturating_sub(base_meta.len);
+        if remaining_budget >= STATS_JOURNAL_HEADER_LEN as u64
+            && let Ok(BoundedFile::Bytes(jbytes)) =
+                read_bounded(&journal_path_for(path), remaining_budget)
+        {
+            replay_journal_into(&jbytes, base_meta, |id, stats, conflict| {
+                self.seed_streamed_record(id, stats, conflict);
+            });
+        }
+    }
+
+    fn seed_streamed_record(&mut self, id: ObjectId, stats: TreeStats, conflict: ConflictState) {
+        let existing_stats = self.stats.entries.get(&id).and_then(|&(v, _)| v);
+        let (merged_stats, merged_conflict) = match existing_stats {
+            Some(prev) if prev.entries == stats.entries && prev.path_bytes == stats.path_bytes => {
+                let merged_stats = prev.merge_same_tree(stats);
+                let existing_conflict = match self.conflict_summaries.entries.get(&id) {
+                    Some(&(SubtreeConflictSummary::Clean(_), _)) => ConflictState::Clean,
+                    Some(&(SubtreeConflictSummary::Conflicted, _)) => ConflictState::Conflicted,
+                    None => ConflictState::Unknown,
+                };
+                let merged_conflict = match conflict {
+                    ConflictState::Unknown => existing_conflict,
+                    other => other,
+                };
+                (merged_stats, merged_conflict)
+            }
+            _ => (stats, conflict),
+        };
+        self.stats.insert(id.clone(), Some(merged_stats));
+        match merged_conflict {
+            ConflictState::Clean => {
+                self.conflict_summaries
+                    .insert(id, SubtreeConflictSummary::Clean(merged_stats));
+            }
+            ConflictState::Conflicted => {
+                self.conflict_summaries
+                    .insert(id, SubtreeConflictSummary::Conflicted);
+            }
+            ConflictState::Unknown => {
+                self.conflict_summaries.entries.remove(&id);
+            }
+        }
     }
 
     /// Seeds this cache from an in-memory [`TreeStatsIndex`] (preserving LRU
     /// recency order without marking the cache dirty).
     pub fn seed_stats_from_index(&mut self, index: &TreeStatsIndex) {
-        for &(_, id, record) in &index.ordered_entries() {
+        let ordered = index.ordered_entries();
+        self.stats.reserve(ordered.len());
+        let mut reserved_conflicts = false;
+        for (seen, &(_, id, record)) in ordered.iter().enumerate() {
+            if !matches!(record.conflict, ConflictState::Unknown) && !reserved_conflicts {
+                self.conflict_summaries
+                    .reserve(ordered.len().saturating_sub(seen));
+                reserved_conflicts = true;
+            }
             self.stats.insert(id.clone(), Some(record.stats));
             match record.conflict {
                 ConflictState::Clean => {

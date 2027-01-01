@@ -14,7 +14,6 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::LazyLock;
 
-use pqvcs_cli::commands::agent::AgentArgs;
 use pqvcs_cli::commands::status::StatusArgs;
 use pqvcs_cli::commands::undo::UndoArgs;
 use pqvcs_cli::commands::RunContext;
@@ -306,13 +305,14 @@ fn decode_text(text: &str) -> String {
     String::from_utf8(decode_hex(text)).unwrap()
 }
 
-fn run_child_git(work: &Path, args: &[&str]) -> Vec<u8> {
-    let output = Command::new(git_executable())
+fn run_child_cmd(exe: &Path, label: &str, work: &Path, args: &[&str]) -> Vec<u8> {
+    let output = Command::new(exe)
         .current_dir(work)
         .args(args)
+        .stdin(pqvcs_cli_core::executable::null_stdin())
         .output()
         .unwrap();
-    checked(output, "git", args)
+    checked(output, label, args)
 }
 
 fn write_work_path(work: &Path, path: &str, bytes: &[u8]) {
@@ -363,14 +363,14 @@ fn child_helper() {
             "A" | "C" => {
                 let message = decode_text(fields.next().unwrap());
                 if kind == "A" {
-                    run_child_git(&work, &["add", "-A", "--", "."]);
+                    run_child_cmd(git_executable(), "git", &work, &["add", "-A", "--", "."]);
                 }
                 let args = if kind == "A" {
                     vec!["commit", "--quiet", "-m", message.as_str()]
                 } else {
                     vec!["commit", "-a", "--quiet", "-m", message.as_str()]
                 };
-                run_child_git(&work, &args);
+                run_child_cmd(git_executable(), "git", &work, &args);
             }
             "S" => {
                 pqvcs_cli::register_runtime_hooks();
@@ -384,12 +384,7 @@ fn child_helper() {
                 .unwrap_or_else(|error| panic!("in-process child ord status failed: {error}"));
             }
             "B" => {
-                let output = Command::new(binary())
-                    .current_dir(&work)
-                    .args(["status"])
-                    .output()
-                    .unwrap();
-                checked(output, "ord", &["status"]);
+                run_child_cmd(&binary(), "ord", &work, &["status"]);
             }
             other => panic!("unknown plan step {other} at line {}", line_number + 1),
         }
@@ -443,10 +438,8 @@ fn run_agent_case(ord: &OrdHarness, plan: &Path) {
     ] {
         command.push(OsString::from(arg));
     }
-    let mut args = AgentArgs::for_command(command);
-    args.name = Some("prop14".to_owned());
-    args.hours = Some(1);
-    args.allow_env = crate::git_common::agent_git_allow_env(&["ORD_PROP14_PLAN"]);
+    let args =
+        crate::git_common::agent_git_in_process_args("prop14", command, &["ORD_PROP14_PLAN"]);
     let status = run_agent_in_process(ord, &args, |env| {
         env.set("ORD_PROP14_PLAN", plan);
     })

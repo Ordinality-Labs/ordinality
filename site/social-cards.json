@@ -1,0 +1,346 @@
+{
+  "version": 1,
+  "dimensions": {
+    "width": 1200,
+    "height": 630
+  },
+  "defaultRoute": "/",
+  "cards": [
+    {
+      "route": "/",
+      "file": "social.jpg",
+      "assetPath": "/assets/social.jpg",
+      "badge": "VERIFIABLE VERSION CONTROL",
+      "headline": "Order",
+      "headlineAccent": "matters.",
+      "subtitle": "Verifiable version control for humans and coding agents.",
+      "panelHeader": "$ ord verify",
+      "panelBadge": "VERIFIED",
+      "panelBadgeTone": "ok",
+      "rows": [
+        {
+          "dot": "cobalt-solid",
+          "code": "chg-7f3a9c",
+          "tag": "human",
+          "title": "Verify review bundle & export proof",
+          "detail": "change.ocp \u00b7 offline check passed"
+        },
+        {
+          "dot": "cobalt-ring",
+          "code": "chg-4b1e20",
+          "tag": "agent",
+          "title": "Scoped task run with selective undo",
+          "detail": "3 files \u00b7 attested delegation"
+        },
+        {
+          "dot": "ok-ring",
+          "code": "chg-09c4d1",
+          "tag": "git-bridge",
+          "title": "Colocated snapshot on refs/ord/",
+          "detail": "local-first \u00b7 zero server required"
+        }
+      ],
+      "footerLeft": "ordinality.dev",
+      "footerItems": [
+        "Signed snapshots",
+        "Selective undo",
+        "Git colocation"
+      ],
+      "alt": "Ordinality social card: Order matters — verifiable version control for humans and coding agents, showing ord verify with change.ocp offline check passed, scoped agent runs, and Git colocation."
+    },
+    {
+      "route": "/how-it-works/",
+      "file": "social-how-it-works.jpg",
+      "assetPath": "/assets/social-how-it-works.jpg",
+      "badge": "SIGNED WORKFLOW",
+      "headline": "Snapshot to",
+      "headlineAccent": "signed proof.",
+      "subtitle": "Trace human edits, coding agent runs, and selective undo offline.",
+      "panelHeader": "$ ord proof verify change.ocp",
+      "panelBadge": "PASS",
+      "panelBadgeTone": "ok",
+      "rows": [
+        {
+          "dot": "cobalt-solid",
+          "code": "run-8f2a",
+          "tag": "agent",
+          "title": "Try line chart in charts/Sales.tsx",
+          "detail": "isolated run \u00b7 file scope recorded"
+        },
+        {
+          "dot": "cobalt-ring",
+          "code": "ord undo",
+          "tag": "selective",
+          "title": "Revert run 8f2a, keep CSV export",
+          "detail": "toolbar/Export.tsx preserved cleanly"
+        },
+        {
+          "dot": "ok-ring",
+          "code": "change.ocp",
+          "tag": "offline",
+          "title": "ML-DSA-87 + ECDSA P-384 verified",
+          "detail": "SHA-384 intact \u00b7 scope check passed"
+        }
+      ],
+      "footerLeft": "ordinality.dev/how-it-works/",
+      "footerItems": [
+        "Agent runs",
+        "Selective undo",
+        "Offline .ocp proofs"
+      ],
+      "alt": "How Ordinality works social card: Snapshot to signed proof, showing ord proof verify change.ocp passing offline with agent run 8f2a, selective undo, and ML-DSA-87 + ECDSA P-384 verification."
+    },
+    {
+      "route": "/try/",
+      "file": "social-try.jpg",
+      "assetPath": "/assets/social-try.jpg",
+      "badge": "0.1.0 PREVIEW",
+      "headline": "Try Ordinality",
+      "headlineAccent": "in 5 minutes.",
+      "subtitle": "Prebuilt binaries, installers, GHCR container, or Cargo source.",
+      "panelHeader": "$ ord init && ord verify",
+      "panelBadge": "LOCAL",
+      "panelBadgeTone": "cobalt",
+      "rows": [
+        {
+          "dot": "cobalt-solid",
+          "code": "install",
+          "tag": "3 platforms",
+          "title": "macOS, Linux & Windows archives",
+          "detail": "v0.1.0-preview \u00b7 install-ord.sh / .ps1"
+        },
+        {
+          "dot": "cobalt-ring",
+          "code": "ord save",
+          "tag": "git-colocate",
+          "title": "Record first signed change beside .git",
+          "detail": "ord git mapping --json ready"
+        },
+        {
+          "dot": "ok-ring",
+          "code": "change.ocp",
+          "tag": "proof",
+          "title": "Export & verify offline proof bundle",
+          "detail": "ord proof verify change.ocp --json"
+        }
+      ],
+      "footerLeft": "ordinality.dev/try/",
+      "footerItems": [
+        "Prebuilt binaries",
+        "GHCR container",
+        "Zero daemon"
+      ],
+      "alt": "Try Ordinality social card: Try Ordinality in 5 minutes on macOS, Linux, and Windows with prebuilt binaries, ord init, ord save, ord verify, and offline change.ocp proof verification."
+    },
+    {
+      "route": "/pricing/",
+      "file": "social-pricing.jpg",
+      "assetPath": "/assets/social-pricing.jpg",
+      "badge": "SELF-HOSTED LICENSING",
+      "headline": "Local-first",
+      "headlineAccent": "licensing.",
+      "subtitle": "Apache-2.0 Community core with offline-verified Team & Enterprise tiers.",
+      "panelHeader": "Ordinality licensing tiers",
+      "panelBadge": "OFFLINE",
+      "panelBadgeTone": "cobalt",
+      "rows": [
+        {
+          "dot": "ok-ring",
+          "code": "Community",
+          "tag": "Apache-2.0",
+          "title": "$0 \u00b7 Full local CLI, proofs & TUI",
+          "detail": "no account \u00b7 no telemetry"
+        },
+        {
+          "dot": "cobalt-solid",
+          "code": "Team",
+          "tag": "$49/seat/mo",
+          "title": "Annual team licensing & 30-day Pilot",
+          "detail": "offline license.txt \u00b7 HTTPS hot reload"
+        },
+        {
+          "dot": "cobalt-ring",
+          "code": "Enterprise",
+          "tag": "Custom",
+          "title": "Offline appliance & air-gapped rollouts",
+          "detail": "self-hosted \u00b7 dedicated support"
+        }
+      ],
+      "footerLeft": "ordinality.dev/pricing/",
+      "footerItems": [
+        "Apache-2.0 core",
+        "30-day Pilot",
+        "Offline license.txt"
+      ],
+      "alt": "Ordinality pricing social card: Local-first licensing comparing Community (Apache-2.0), 30-day Pilot evaluation, Team ($49/seat/mo annual), and Enterprise offline appliance tiers."
+    },
+    {
+      "route": "/portal/",
+      "file": "social-portal.jpg",
+      "assetPath": "/assets/social-portal.jpg",
+      "badge": "LICENSE PORTAL",
+      "headline": "Offline keys,",
+      "headlineAccent": "simple setup.",
+      "subtitle": "Install license.txt locally, hot-reload via HTTPS, or manage billing.",
+      "panelHeader": "license.txt \u00b7 self-hosted",
+      "panelBadge": "READY",
+      "panelBadgeTone": "ok",
+      "rows": [
+        {
+          "dot": "ok-ring",
+          "code": "license.txt",
+          "tag": "offline",
+          "title": "Signed offline license file install",
+          "detail": "works in air-gapped environments"
+        },
+        {
+          "dot": "cobalt-solid",
+          "code": "HTTPS reload",
+          "tag": "optional",
+          "title": "Remote license refresh without restart",
+          "detail": "graceful fallback on network loss"
+        },
+        {
+          "dot": "cobalt-ring",
+          "code": "billing",
+          "tag": "owner",
+          "title": "Self-serve seat & invoice management",
+          "detail": "enabled when billing origin is set"
+        }
+      ],
+      "footerLeft": "ordinality.dev/portal/",
+      "footerItems": [
+        "Offline license.txt",
+        "HTTPS hot reload",
+        "Owner billing"
+      ],
+      "alt": "Ordinality license portal social card: Offline keys, simple setup — covering offline license.txt installation, optional HTTPS hot reload, and billing owner management."
+    },
+    {
+      "route": "/docs/",
+      "file": "social-docs.jpg",
+      "assetPath": "/assets/social-docs.jpg",
+      "badge": "DOCUMENTATION",
+      "headline": "Guides, CLI",
+      "headlineAccent": "& proof specs.",
+      "subtitle": "Tutorials, Git colocation, portable .ocp proofs, TUI, and VS Code.",
+      "panelHeader": "$ ord --help",
+      "panelBadge": "DOCS",
+      "panelBadgeTone": "cobalt",
+      "rows": [
+        {
+          "dot": "cobalt-solid",
+          "code": "guides/",
+          "tag": "tutorials",
+          "title": "5-minute onboarding & proof demo",
+          "detail": "ord init \u00b7 ord save \u00b7 ord verify"
+        },
+        {
+          "dot": "cobalt-ring",
+          "code": "reference/",
+          "tag": "cli.v1",
+          "title": "CLI commands & JSON envelopes",
+          "detail": "ordinality.cli.v1 schema reference"
+        },
+        {
+          "dot": "ok-ring",
+          "code": "format-spec/",
+          "tag": "draft",
+          "title": "Git colocation, ord-tui & VS Code",
+          "detail": "unfrozen draft format specifications"
+        }
+      ],
+      "footerLeft": "ordinality.dev/docs/",
+      "footerItems": [
+        "CLI reference",
+        "Git colocation",
+        "Draft format specs"
+      ],
+      "alt": "Ordinality documentation social card: Guides, CLI and proof specs covering five-minute tutorials, ordinality.cli.v1 reference, Git colocation, ord-tui, VS Code, and draft format specs."
+    },
+    {
+      "route": "/status/",
+      "file": "social-status.jpg",
+      "assetPath": "/assets/social-status.jpg",
+      "badge": "PROJECT STATUS",
+      "headline": "Early preview",
+      "headlineAccent": "boundaries.",
+      "subtitle": "0.1.0 platform matrix, companion tools, and explicit preview limits.",
+      "panelHeader": "$ ord version --json",
+      "panelBadge": "0.1.0-PREVIEW",
+      "panelBadgeTone": "amber",
+      "rows": [
+        {
+          "dot": "ok-ring",
+          "code": "platforms",
+          "tag": "3 OS",
+          "title": "macOS, Linux & Windows builds",
+          "detail": "ad-hoc signed macOS preview archives"
+        },
+        {
+          "dot": "cobalt-solid",
+          "code": "companions",
+          "tag": "tools",
+          "title": "Git colocation, ord-tui, ord-mcp, VS Code",
+          "detail": "local-first \u00b7 zero daemon required"
+        },
+        {
+          "dot": "amber-ring",
+          "code": "limits",
+          "tag": "draft",
+          "title": "Unfrozen draft formats & software keys",
+          "detail": "not FIPS or CNSA 2.0 certified"
+        }
+      ],
+      "footerLeft": "ordinality.dev/status/",
+      "footerItems": [
+        "0.1.0 preview",
+        "Draft formats",
+        "Explicit boundaries"
+      ],
+      "alt": "Ordinality project status social card: Early preview boundaries for 0.1.0 on macOS, Linux, and Windows, showing Git colocation, companion tools, unfrozen draft formats, and software-only keys."
+    },
+    {
+      "route": "/workbench/",
+      "file": "social-workbench.jpg",
+      "assetPath": "/assets/social-workbench.jpg",
+      "badge": "INTERACTIVE WORKBENCH",
+      "headline": "Explore in",
+      "headlineAccent": "your browser.",
+      "subtitle": "12-view client-side walkthrough with diffs, agent runs, and proofs.",
+      "panelHeader": "app-repo@main \u00b7 12 views",
+      "panelBadge": "CLIENT-SIDE",
+      "panelBadgeTone": "cobalt",
+      "rows": [
+        {
+          "dot": "cobalt-solid",
+          "code": "working-copy",
+          "tag": "diffs",
+          "title": "Inspect hunks, patch shelf & status",
+          "detail": "backed by static ord CLI fixtures"
+        },
+        {
+          "dot": "cobalt-ring",
+          "code": "agent-ops",
+          "tag": "rehearse",
+          "title": "Review signed runs & selective undo",
+          "detail": "conflict resolver \u00b7 rehearsal matrix"
+        },
+        {
+          "dot": "ok-ring",
+          "code": "proofs",
+          "tag": "offline",
+          "title": "Verify change.ocp bundles interactively",
+          "detail": "zero install \u00b7 no server required"
+        }
+      ],
+      "footerLeft": "ordinality.dev/workbench/",
+      "footerItems": [
+        "12 views",
+        "Zero install",
+        "Client-side fixtures"
+      ],
+      "alt": "Ordinality Workbench social card: Explore in your browser — 12-view client-side walkthrough for working-copy diffs, signed agent runs, selective undo, and interactive change.ocp proof verification."
+    }
+  ]
+}

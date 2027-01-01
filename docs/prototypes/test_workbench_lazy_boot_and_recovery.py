@@ -5,9 +5,11 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from collections.abc import Iterator
+import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 from playwright.sync_api import Page, sync_playwright
 
@@ -64,7 +66,12 @@ server.listen(0, '127.0.0.1', () => {
 def serve_built_worker() -> Iterator[int]:
     """Ensure site/dist/worker.mjs is built and serve it on an ephemeral localhost port."""
     if not WORKER_MJS.exists() or not PUBLIC_DIR.exists():
-        subprocess.run(["node", str(BUILD_MJS)], cwd=REPO_ROOT, check=True)
+        subprocess.run(
+            ["node", str(BUILD_MJS)],
+            cwd=REPO_ROOT,
+            env={**os.environ, "ORD_ALLOW_SHALLOW_LASTMOD": "1"},
+            check=True,
+        )
 
     proc = subprocess.Popen(
         [
@@ -155,6 +162,8 @@ def _verify_fresh_load_copy_controls(page: Page, base_url: str) -> None:
     page.goto(f"{base_url}/workbench/", wait_until="load")
     assert page.evaluate("() => Boolean(window.OrdWorkbenchLoader)"), "Expected bundled OrdWorkbenchLoader"
     assert page.evaluate("() => !window.OrdWorkbenchLoader.isLoaded('cli-drawer')"), "cli-drawer must start unloaded"
+    assert page.evaluate("() => !window.OrdWorkbenchLoader.isLoaded('view-agent-ops')"), "view-agent-ops must start unloaded"
+    assert page.evaluate("() => !window.OrdWorkbenchLoader.isLoaded('view-trust-hosted')"), "view-trust-hosted must start unloaded"
     assert page.evaluate("() => typeof window.OrdCliDrawer === 'undefined'"), "OrdCliDrawer must start undefined"
 
     # 1 & 2. Rehearsal Matrix: Copy ord Command + Copy JSON
@@ -316,10 +325,20 @@ def _verify_aborted_chunk_recovery(page: Page, base_url: str) -> None:
         "() => (document.getElementById('ord-live-alert')?.textContent || '').includes('pr-workbench')"
     )
 
-    # Allow chunks and click Retry -> PR workbench loads and error disappears
+    # Allow chunks and click Retry -> PR workbench loads and error disappears.
+    # Intentionally delay command-router so pr-workbench finishes downloading first,
+    # verifying insertion-order script execution (OrdCliEnvelope.buildPr / OrdCommandRouter ready).
     page.unroute("**/workbench/chunks/**")
+
+    def _delay_command_router(route) -> None:
+        time.sleep(0.15)
+        route.continue_()
+
+    page.route("**/workbench/chunks/command-router*.js", _delay_command_router)
     page.click('#pr-workbench-root button[data-chunk-retry="pr-workbench"]')
     page.wait_for_selector("#pr-cli-output-copy-btn")
+    page.wait_for_function("() => Boolean(window.OrdCommandRouter && window.OrdPrWorkbench)")
+    page.unroute("**/workbench/chunks/command-router*.js", _delay_command_router)
     assert page.locator('.chunk-load-error[data-chunk-error="pr-workbench"]').count() == 0
 
     # 2. Abort chunks and switch repository to core-sdk
@@ -355,12 +374,308 @@ def _verify_aborted_chunk_recovery(page: Page, base_url: str) -> None:
     assert not rejections, f"Expected zero unhandled Promise rejections, got: {rejections}"
 
 
+ALL_WORKBENCH_VIEWS: tuple[str, ...] = (
+    "working-copy",
+    "action-log",
+    "conflict-resolver",
+    "offline-proofs",
+    "git-bridge",
+    "pr-workbench",
+    "rehearsal-matrix",
+    "agent-guardrails",
+    "op-diff-evolog",
+    "key-trust-blame",
+    "hosted-policy-gates",
+)
+
+
+def _verify_cold_load_cli_quick_chips_all_views(browser, base_url: str) -> None:
+    """Cold-load every bundled /workbench/ view, open CLI drawer, and click every quick chip."""
+    for view_id in ALL_WORKBENCH_VIEWS:
+        ctx = browser.new_context(viewport={"width": 1280, "height": 800})
+        page = ctx.new_page()
+        _install_clipboard_mock(page)
+        page_errors: list[str] = []
+        page.on("pageerror", lambda err: page_errors.append(str(err)))
+        try:
+            page.goto(f"{base_url}/workbench/#{view_id}", wait_until="load")
+            page.wait_for_selector(f"#view-{view_id}.is-active")
+
+            page.click("#toggle-cli-btn")
+            page.wait_for_selector("#cli-drawer.is-open #cli-quick-chips .cli-chip-btn")
+
+            chips = page.locator("#cli-quick-chips .cli-chip-btn")
+            chip_count = chips.count()
+            assert chip_count > 0, f"[{view_id}] Expected at least one CLI quick chip"
+
+            for idx in range(chip_count):
+                chip = page.locator("#cli-quick-chips .cli-chip-btn").nth(idx)
+                cmd = (chip.get_attribute("data-quick-cmd") or "").strip()
+                before_count = page.locator("#cli-log-entries .cli-entry").count()
+                chip.click()
+                page.wait_for_function(
+                    "(prev) => document.querySelectorAll('#cli-log-entries .cli-entry').length > prev",
+                    arg=before_count,
+                )
+                # Allow any queued microtasks/replays to settle and verify no duplicate entry was appended
+                page.wait_for_timeout(100)
+                after_count = page.locator("#cli-log-entries .cli-entry").count()
+                assert after_count == before_count + 1, (
+                    f"[{view_id}] Expected exactly 1 CLI log entry for `{cmd}`, got {after_count - before_count}"
+                )
+
+                newest = page.locator("#cli-log-entries .cli-entry").first
+                exit_code = newest.get_attribute("data-exit-code")
+                output_text = newest.locator(".cli-entry-out").text_content() or ""
+                assert exit_code == "0", (
+                    f"[{view_id}] Quick chip `{cmd}` exited {exit_code}: {output_text!r}"
+                )
+                assert "Unknown command" not in output_text, (
+                    f"[{view_id}] Quick chip `{cmd}` returned Unknown command: {output_text!r}"
+                )
+
+                if cmd == "ord status" and view_id in ("working-copy", "action-log", "conflict-resolver"):
+                    assert "2 conflicted files" in output_text, (
+                        f"[{view_id}] Expected '2 conflicted files' from `ord status`, got: {output_text!r}"
+                    )
+                    assert "1 parked revision" in output_text, (
+                        f"[{view_id}] Expected '1 parked revision' from `ord status`, got: {output_text!r}"
+                    )
+
+            assert page.locator(".chunk-load-error").count() == 0, (
+                f"[{view_id}] Unexpected chunk-load-error banner during quick chips"
+            )
+            assert not page_errors, f"[{view_id}] Unexpected page errors: {page_errors}"
+            rejections = page.evaluate("() => window.__ordUnhandledRejections || []")
+            assert not rejections, f"[{view_id}] Unexpected unhandled rejections: {rejections}"
+        finally:
+            ctx.close()
+
+
+def _verify_cold_action_log_command_palette_status(page: Page, base_url: str) -> None:
+    """Running `ord status` from #command-palette-input on cold #action-log must succeed without error banners."""
+    page_errors: list[str] = []
+    page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+    page.goto(f"{base_url}/workbench/#action-log", wait_until="load")
+    _wait_for_lazy_view(page, "action-log", ("proof-eval", "view-action-log"))
+    assert page.evaluate("() => !window.OrdWorkbenchLoader.isLoaded('cli-drawer')"), (
+        "cli-drawer should still be unloaded on cold #action-log"
+    )
+
+    page.locator("#command-palette-input").fill("ord status")
+    page.click("#command-run-btn")
+    page.wait_for_selector("#cli-drawer.is-open #cli-log-entries .cli-entry")
+    page.wait_for_function(
+        "() => document.querySelectorAll('#cli-log-entries .cli-entry').length >= 2"
+    )
+
+    newest = page.locator("#cli-log-entries .cli-entry").first
+    output_text = newest.locator(".cli-entry-out").text_content() or ""
+    assert newest.get_attribute("data-exit-code") == "0", f"Expected exit 0, got: {output_text!r}"
+    assert "2 conflicted files" in output_text, f"Expected 2 conflicted files, got: {output_text!r}"
+    assert "1 parked revision" in output_text, f"Expected 1 parked revision, got: {output_text!r}"
+    assert page.locator(".chunk-load-error").count() == 0, (
+        "Cold #action-log command palette `ord status` must not show a chunk load error banner"
+    )
+    assert not page_errors, f"Unexpected page errors on cold #action-log command palette: {page_errors}"
+    rejections = page.evaluate("() => window.__ordUnhandledRejections || []")
+    assert not rejections, f"Unexpected unhandled rejections: {rejections}"
+
+
+def _verify_cold_working_copy_autocomplete_and_onloaded_isolation(page: Page, base_url: str) -> None:
+    """Cold #working-copy autocomplete lists unloaded lazy adapter commands; onLoaded throws do not trigger chunk error banners."""
+    page_errors: list[str] = []
+    page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+    page.goto(f"{base_url}/workbench/#working-copy", wait_until="load")
+    assert page.evaluate("() => !window.OrdWorkbenchLoader.isLoaded('cli-drawer')")
+    assert page.evaluate("() => !window.OrdWorkbenchLoader.isLoaded('view-agent-ops')")
+    assert page.evaluate("() => !window.OrdWorkbenchLoader.isLoaded('view-trust-hosted')")
+
+    page.click("#toggle-cli-btn")
+    page.wait_for_selector("#cli-drawer.is-open #cli-command-input")
+    page.wait_for_function(
+        "() => Boolean(window.OrdCommandRouter && window.OrdCommandRouterHelp)"
+    )
+
+    # Lazy view chunks must remain unloaded when only the CLI drawer is opened
+    assert page.evaluate("() => !window.OrdWorkbenchLoader.isLoaded('view-agent-ops')"), (
+        "view-agent-ops must remain unloaded before executing agent/op commands"
+    )
+    assert page.evaluate("() => !window.OrdWorkbenchLoader.isLoaded('view-trust-hosted')"), (
+        "view-trust-hosted must remain unloaded before executing key/hosted commands"
+    )
+
+    expected_adapters = {
+        "ord agent": "agent-guardrails",
+        "ord op": "op-diff-evolog",
+        "ord key": "key-trust-blame",
+        "ord hosted": "hosted-policy-gates",
+    }
+    for query, expected_adapter in expected_adapters.items():
+        results = page.evaluate(
+            "(q) => window.OrdCommandRouter.getAutocompleteSuggestions(q, 'working-copy', 10)",
+            query,
+        )
+        matched = [item for item in results if item.get("adapterName") == expected_adapter]
+        assert matched, f"Expected autocomplete for {query!r} to include {expected_adapter!r}, got {results!r}"
+
+    # Verify loadChunkWithRecovery does not show a false chunk-load-error banner if opts.onLoaded throws
+    threw_without_banner = page.evaluate(
+        """async () => {
+            let caught = false;
+            try {
+                await window.OrdWorkbenchCoreHelpers.loadChunkWithRecovery('command-router', {
+                    errorKey: 'onloaded-isolation-test',
+                    label: 'OnLoaded isolation test',
+                    onLoaded: () => { throw new TypeError('synthetic onLoaded failure'); },
+                });
+            } catch (err) {
+                caught = err instanceof TypeError && String(err.message).includes('synthetic onLoaded failure');
+            }
+            const bannerCount = document.querySelectorAll('.chunk-load-error[data-chunk-error="onloaded-isolation-test"]').length;
+            return { caught, bannerCount };
+        }"""
+    )
+    assert threw_without_banner["caught"], f"Expected onLoaded TypeError to propagate, got {threw_without_banner}"
+    assert threw_without_banner["bannerCount"] == 0, (
+        f"Post-load onLoaded exception must not render chunk-load-error banner, got {threw_without_banner}"
+    )
+    assert not page_errors, f"Unexpected page errors during autocomplete/isolation check: {page_errors}"
+
+
+def _verify_pr_workbench_direct_load_styles(
+    page: Page,
+    base_url: str,
+    *,
+    label: str,
+    is_desktop: bool,
+) -> None:
+    page_errors: list[str] = []
+    page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+    page.goto(f"{base_url}/workbench/#pr-workbench", wait_until="load")
+    _wait_for_lazy_view(
+        page,
+        "pr-workbench",
+        ("pr-workbench",),
+        ("workbench-views", "pr-workbench"),
+        ready_selector="#pr-workbench-root .pr-workbench-grid .card",
+    )
+
+    styles_info = page.evaluate(
+        """() => {
+            const links = Array.from(document.head.querySelectorAll('link[rel="stylesheet"]'))
+                .map((el) => el.getAttribute('href') || '');
+            const viewsIdx = links.findIndex((href) => href.includes('/workbench/chunks/workbench-views.'));
+            const prIdx = links.findIndex((href) => href.includes('/workbench/chunks/pr-workbench.'));
+            const container = document.querySelector('#view-pr-workbench .workbench-container');
+            const card = document.querySelector('#pr-workbench-root .card');
+            const header = document.querySelector('#pr-workbench-root .card-header');
+            const section = document.querySelector('#pr-workbench-root .pr-workbench-grid > :first-child .card-section');
+            const lastColSection = document.querySelector('#pr-workbench-root .pr-workbench-grid > :last-child .card-section');
+            const viewEl = document.getElementById('view-pr-workbench');
+            const cs = (el) => (el ? getComputedStyle(el) : null);
+            const cStyle = cs(container);
+            const cardStyle = cs(card);
+            const hdrStyle = cs(header);
+            const secStyle = cs(section);
+            const lastSecStyle = cs(lastColSection);
+            return {
+                viewsIdx,
+                prIdx,
+                containerMaxWidth: cStyle?.maxWidth || '',
+                containerPadding: cStyle?.padding || '',
+                cardBg: cardStyle?.backgroundColor || '',
+                cardBorderTopWidth: cardStyle?.borderTopWidth || '',
+                cardBorderRadius: cardStyle?.borderTopLeftRadius || '',
+                headerPadding: hdrStyle?.padding || '',
+                sectionPadding: secStyle?.padding || '',
+                lastColSectionPadding: lastSecStyle?.padding || '',
+                viewHeightBefore: viewEl ? Math.round(viewEl.getBoundingClientRect().height) : -1,
+            };
+        }"""
+    )
+
+    assert styles_info["viewsIdx"] >= 0 and styles_info["prIdx"] >= 0, (
+        f"[{label}] Expected both workbench-views and pr-workbench stylesheet links, got {styles_info}"
+    )
+    assert styles_info["viewsIdx"] < styles_info["prIdx"], (
+        f"[{label}] workbench-views CSS link must precede pr-workbench CSS link in <head>, got {styles_info}"
+    )
+    assert styles_info["cardBg"] not in ("", "rgba(0, 0, 0, 0)", "transparent"), (
+        f"[{label}] Expected non-transparent .card background on direct load, got {styles_info['cardBg']!r}"
+    )
+    assert styles_info["cardBorderTopWidth"] == "1px", (
+        f"[{label}] Expected 1px .card border, got {styles_info['cardBorderTopWidth']!r}"
+    )
+    assert styles_info["cardBorderRadius"] == "4px", (
+        f"[{label}] Expected 4px .card border-radius, got {styles_info['cardBorderRadius']!r}"
+    )
+    assert styles_info["headerPadding"] == "8px 12px", (
+        f"[{label}] Expected 8px 12px .card-header padding, got {styles_info['headerPadding']!r}"
+    )
+    assert styles_info["sectionPadding"] == "12px", (
+        f"[{label}] Expected 12px .card-section padding, got {styles_info['sectionPadding']!r}"
+    )
+    expected_last_sec = "10px 12px" if is_desktop else "12px"
+    assert styles_info["lastColSectionPadding"] == expected_last_sec, (
+        f"[{label}] Expected {expected_last_sec!r} on last-column .card-section, "
+        f"got {styles_info['lastColSectionPadding']!r}"
+    )
+    assert styles_info["containerMaxWidth"] == "1280px", (
+        f"[{label}] Expected 1280px .workbench-container max-width, got {styles_info['containerMaxWidth']!r}"
+    )
+    expected_container_padding = "12px 16px" if is_desktop else "8px"
+    assert styles_info["containerPadding"] == expected_container_padding, (
+        f"[{label}] Expected {expected_container_padding!r} .workbench-container padding, "
+        f"got {styles_info['containerPadding']!r}"
+    )
+
+    # Switch to #conflict-resolver and back to #pr-workbench -> 0px layout shift
+    page.goto(f"{base_url}/workbench/#conflict-resolver", wait_until="load")
+    _wait_for_lazy_view(page, "conflict-resolver", ("proof-eval", "view-conflict-resolver"))
+    page.goto(f"{base_url}/workbench/#pr-workbench", wait_until="load")
+    _wait_for_lazy_view(
+        page,
+        "pr-workbench",
+        ("pr-workbench",),
+        ("workbench-views", "pr-workbench"),
+        ready_selector="#pr-workbench-root .pr-workbench-grid .card",
+    )
+    height_after = page.evaluate(
+        "() => Math.round(document.getElementById('view-pr-workbench').getBoundingClientRect().height)"
+    )
+    assert height_after == styles_info["viewHeightBefore"], (
+        f"[{label}] Expected 0px height change on #view-pr-workbench after round-trip, "
+        f"got before={styles_info['viewHeightBefore']} after={height_after}"
+    )
+    assert not page_errors, f"[{label}] Unexpected page errors: {page_errors}"
+
+
 def main() -> int:
     with serve_built_worker() as port:
         base_url = f"http://127.0.0.1:{port}"
         with sync_playwright() as p:
             browser = p.chromium.launch()
             try:
+                # Direct-load PR workbench CSS + 0px layout shift on desktop and mobile
+                for label, viewport, is_desktop in (
+                    ("pr-direct-desktop-1280x800", {"width": 1280, "height": 800}, True),
+                    ("pr-direct-mobile-375x812", {"width": 375, "height": 812}, False),
+                ):
+                    ctx_pr = browser.new_context(viewport=viewport)
+                    page_pr = ctx_pr.new_page()
+                    _install_clipboard_mock(page_pr)
+                    _verify_pr_workbench_direct_load_styles(
+                        page_pr,
+                        base_url,
+                        label=label,
+                        is_desktop=is_desktop,
+                    )
+                    ctx_pr.close()
+
                 # Copy controls + live regions + chunk recovery (desktop)
                 ctx = browser.new_context(viewport={"width": 1280, "height": 800})
                 page = ctx.new_page()
@@ -389,10 +704,30 @@ def main() -> int:
                 _install_clipboard_mock(page_rec)
                 _verify_aborted_chunk_recovery(page_rec, base_url)
                 ctx_rec.close()
+
+                # Cold-load CLI quick chips across all 11 views
+                _verify_cold_load_cli_quick_chips_all_views(browser, base_url)
+
+                # Cold #action-log command palette `ord status`
+                ctx_pal = browser.new_context(viewport={"width": 1280, "height": 800})
+                page_pal = ctx_pal.new_page()
+                _install_clipboard_mock(page_pal)
+                _verify_cold_action_log_command_palette_status(page_pal, base_url)
+                ctx_pal.close()
+
+                # Cold #working-copy autocomplete & onLoaded error isolation
+                ctx_ac = browser.new_context(viewport={"width": 1280, "height": 800})
+                page_ac = ctx_ac.new_page()
+                _install_clipboard_mock(page_ac)
+                _verify_cold_working_copy_autocomplete_and_onloaded_isolation(page_ac, base_url)
+                ctx_ac.close()
             finally:
                 browser.close()
 
-    print("PASS: bundled /workbench/ clipboard, Repo Doctor boot, chunk recovery, and live-region checks.")
+    print(
+        "PASS: bundled /workbench/ clipboard, Repo Doctor boot, chunk recovery, "
+        "cold-load CLI quick chips (11 views), command palette status, autocomplete, and live-region checks."
+    )
     return 0
 
 

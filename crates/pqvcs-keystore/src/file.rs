@@ -145,14 +145,14 @@ pub use backup::{RestoredKey, KEY_BACKUP_SCHEMA};
 pub use durability::durability_marker_name;
 pub use platform::{check_private, create_private};
 use private_io::check_private_dir;
-#[cfg(not(unix))]
-use private_io::read_private_entry;
 #[cfg(unix)]
 use private_io::{
     open_private_dir, read_optional_private_entry_with_dir, read_private_entry_with_dir,
     require_regular_file,
 };
 pub use private_io::{read_key_file, read_private_key_file};
+#[cfg(not(unix))]
+use private_io::{read_optional_private_entry, read_private_entry};
 pub use rotate::RotatedKey;
 /// The Device_Key entry name for an algorithm binding (Requirement 7.5).
 pub fn device_entry_name(alg: SigAlgorithm) -> &'static str {
@@ -536,11 +536,11 @@ impl KeyStore {
         entry: &str,
         decode: impl FnOnce(&str) -> Result<T, KernelError>,
     ) -> Result<Option<T>, KeyStoreError> {
-        match fs::symlink_metadata(self.path(entry)) {
-            Ok(_) => self.read_existing_with(entry, decode).map(Some),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(source) => Err(unreadable(entry, source)),
-        }
+        let path = self.path(entry);
+        let Some(bytes) = read_optional_private_entry(&self.dir, entry, &path)? else {
+            return Ok(None);
+        };
+        decode_key_bytes(entry, bytes, decode).map(Some)
     }
 
     fn load_or_create_with_pair(
@@ -748,29 +748,28 @@ fn unsupported_rename_error(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::Unsupported
 }
 
-/// Test hook (unit tests only, never in a production build): exposes the
-/// unsupported-rename classifier so tests can pin the mapping.
 #[cfg(test)]
 pub(crate) fn unsupported_rename_error_for_test(error: &io::Error) -> bool {
     unsupported_rename_error(error)
 }
 
-/// Renames `from` to `to`, failing with `AlreadyExists` if `to` exists, in
-/// one atomic step.
 #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
 fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     use rustix::fs::{renameat_with, RenameFlags, CWD};
     renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE).map_err(io::Error::from)
 }
 
-/// No rename that refuses to replace is reachable without `unsafe` here:
-/// std's rename replaces on every platform, so this fails and changes
-/// nothing.
-// shortcut: on Windows `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING`
-// would do, but calling it needs `unsafe` FFI; NTFS and ReFS have hard
-// links, so only FAT and exFAT volumes reach this. Upgrade if std gains a
-// no-replace rename.
-#[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+#[cfg(windows)]
+fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    crate::windows_acl::rename_no_replace(from, to)
+}
+
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple",
+    windows
+)))]
 fn rename_no_replace(_from: &Path, _to: &Path) -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,

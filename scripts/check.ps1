@@ -80,6 +80,8 @@ param(
     [ValidateRange(1, [int]::MaxValue)]
     [int]$CiShardCount = 4,
     [string]$ArchiveFile = "",
+    [string]$BinariesMetadataJson = "",
+    [string]$CargoMetadataJson = "",
     [string]$TestListJson = "",
     [string]$FirewallGraphJson = "",
     [string]$ActiveUnitsFile = "",
@@ -117,7 +119,14 @@ if ($ArchiveFile -ne "" -and -not $CiBuild -and $CiShard -eq 0 -and $CiLane -ne 
 if ($ArchiveFile -ne "" -and $CiLane -ne "" -and -not $isArchiveCapableLane -and $CiLane -ne "E5") {
     throw "-ArchiveFile cannot be combined with -CiLane $CiLane."
 }
-if ($CiBuild -and $ArchiveFile -eq "") { throw "-CiBuild requires -ArchiveFile <path>." }
+if ($BinariesMetadataJson -ne "" -or $CargoMetadataJson -ne "") {
+    if (-not $CiBuild -or $CiLane -ne "" -or $CiPrCore) { throw "-BinariesMetadataJson and -CargoMetadataJson require default workspace -CiBuild (without -CiLane or -CiPrCore)." }
+    if ($BinariesMetadataJson -eq "" -or $CargoMetadataJson -eq "") { throw "-BinariesMetadataJson and -CargoMetadataJson must be specified together." }
+    if ($ArchiveFile -ne "") { throw "-ArchiveFile cannot be combined with -BinariesMetadataJson / -CargoMetadataJson." }
+}
+if ($CiBuild -and $ArchiveFile -eq "" -and $BinariesMetadataJson -eq "") { throw "-CiBuild requires -ArchiveFile <path> or -BinariesMetadataJson <path> and -CargoMetadataJson <path>." }
+if ($BinariesMetadataJson -ne "" -and -not [IO.Path]::IsPathRooted($BinariesMetadataJson)) { $BinariesMetadataJson = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $BinariesMetadataJson)) }
+if ($CargoMetadataJson -ne "" -and -not [IO.Path]::IsPathRooted($CargoMetadataJson)) { $CargoMetadataJson = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $CargoMetadataJson)) }
 if ($ArchiveFile -ne "" -and $CiShard -ne 0 -and $Features -ne "") {
     throw "-Features cannot be combined with -ArchiveFile when running a shard; pass -Features to -CiBuild instead."
 }
@@ -597,6 +606,7 @@ try {
         PythonImports = "static"
         CliMldsaCfg = "static"
         ArchiveBinAllowlist = "static"
+        TestTargetHygiene = "static"
         FileSizeRatchet = "static"
         VisibilityRatchet = "static"
         BuildFirewall = "static"; FeatureParity = "static"; ThirdPartyNotice = "linux_static"

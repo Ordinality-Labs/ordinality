@@ -376,7 +376,8 @@ pub(super) fn store_reader_chunks_parallel<R: io::Read>(
             return batcher.finish();
         }
 
-        break cdc.take_prepared_window(std::mem::take(&mut ranges), Vec::new());
+        let second_buf = cdc.take_second_window_buffer();
+        break cdc.take_prepared_window(std::mem::take(&mut ranges), second_buf);
     };
 
     let submit_window = |window: OwnedChunkWindow| {
@@ -423,6 +424,7 @@ pub(super) fn store_reader_chunks_parallel<R: io::Read>(
                 .take_prepared_window(std::mem::replace(&mut next_ranges, prev_ranges), prev_buf);
             in_flight = Some(submit_window(next_window));
         } else {
+            cdc.recycle_window_buffer(prev_buf);
             next_ranges = prev_ranges;
         }
 

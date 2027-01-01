@@ -297,6 +297,12 @@ impl clap::Args for PairsArgs {
                 })
                 .help("Output format (`text`, `matrix`, `dot`, `mermaid`, or `html`)"),
         );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::path("out")
+                .long("out")
+                .value_name("PATH")
+                .help("Atomically write the `ordinality.cli.v1` JSON envelope to PATH while still emitting stdout (requires `--json`)"),
+        );
         cmd
     }
 
@@ -321,6 +327,7 @@ impl clap::FromArgMatches for PairsArgs {
             base: pqvcs_cli_runtime::cli_args::take_opt(matches, "base")?,
             overlay_cap_mib: pqvcs_cli_runtime::cli_args::take_req(matches, "overlay_cap_mib")?,
             format: pqvcs_cli_runtime::cli_args::take_req(matches, "format")?,
+            out: pqvcs_cli_runtime::cli_args::take_opt(matches, "out")?,
         })
     }
 
@@ -421,6 +428,12 @@ impl clap::Args for PlanArgs {
                 })
                 .help("Output format (`text` or `html`)"),
         );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::path("out")
+                .long("out")
+                .value_name("PATH")
+                .help("Atomically write the `ordinality.cli.v1` JSON envelope to PATH while still emitting stdout (requires `--json`)"),
+        );
         cmd
     }
 
@@ -448,6 +461,7 @@ impl clap::FromArgMatches for PlanArgs {
             orders: pqvcs_cli_runtime::cli_args::take_opt(matches, "orders")?,
             max_groups: pqvcs_cli_runtime::cli_args::take_req(matches, "max_groups")?,
             format: pqvcs_cli_runtime::cli_args::take_req(matches, "format")?,
+            out: pqvcs_cli_runtime::cli_args::take_opt(matches, "out")?,
         })
     }
 

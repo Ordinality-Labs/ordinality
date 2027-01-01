@@ -1,4 +1,4 @@
-use pqvcs_path_guard::{is_any_repository_alias, is_hfs_repository_alias, is_repository_alias};
+use crate::{is_any_repository_alias, is_hfs_repository_alias, is_repository_alias};
 
 #[test]
 fn any_repository_alias_combines_repository_and_hfs_aliases() {

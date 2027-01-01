@@ -7,9 +7,10 @@ use pqvcs_cli_engine::commands::diff_core::PlannedDiffEntry;
 use pqvcs_cli_git::git::config::{find_and_read_read_only, FoundGitConfig};
 use pqvcs_cli_git::git::promisor::{
     hydrate_promisor_entries, try_decode_promisor_ref, try_load_promisor_ref, PromisorEntry,
-    PromisorKey,
+    PromisorEquivalence, PromisorKey,
 };
 use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::git::GitPromisorRef;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind};
 use pqvcs_kernel::store::ObjectStore;
@@ -86,71 +87,148 @@ fn hydrate_entries_read_only(
     }
 }
 
-/// Batch-hydrates any deferred [`GitPromisorRef`] targets referenced by
-/// `planned` into `overlay` against their owning revision trees (`from_tree`
-/// for `before` entries, `to_tree` for `after` entries) and rewrites the
-/// entries in place to point to the hydrated blob/manifest IDs.
-pub(crate) fn hydrate_planned_diffs(
+fn is_promisor_eligible(kind: EntryKind) -> bool {
+    matches!(
+        kind,
+        EntryKind::File | EntryKind::Executable | EntryKind::Symlink
+    )
+}
+
+fn classify_target(
+    overlay: &ScanOverlayStore<'_>,
+    target: &ObjectId,
+    preload_blobs: bool,
+    classified: &mut HashMap<ObjectId, Option<GitPromisorRef>>,
+) -> Result<Option<GitPromisorRef>, CliError> {
+    if let Some(cached) = classified.get(target) {
+        return Ok(cached.clone());
+    }
+    let result = if preload_blobs && overlay.can_read_through_cache(target) {
+        let encoded = overlay.get(target)?;
+        try_decode_promisor_ref(&encoded)?
+    } else {
+        try_load_promisor_ref(overlay, target)?
+    };
+    classified.insert(target.clone(), result.clone());
+    Ok(result)
+}
+
+/// Filters out unchanged promisor/hydrated entry pairs from `planned` and, when
+/// `hydrate` is `true`, batch-hydrates any remaining deferred
+/// [`GitPromisorRef`] targets into `overlay` against their owning revision
+/// trees (`from_tree` for `before` entries, `to_tree` for `after` entries),
+/// rewriting entries in place to point to the hydrated blob/manifest IDs.
+///
+/// Both stages share a single per-`ObjectId` classification pass. When
+/// `hydrate` is `true` (`StatsOnly`, `FullPatch`, or external difftools),
+/// eligible targets are read through `overlay.get` while `overlay`'s read cache
+/// has headroom so subsequent diff reads reuse the cached bytes without
+/// reopening backing files, falling back to lightweight prefix probing once the
+/// read cache budget is exhausted. When `hydrate` is `false` (`MetadataOnly`),
+/// only lightweight prefix probing is used and full blob payloads are never
+/// loaded into memory.
+pub(crate) fn filter_and_hydrate_planned_diffs(
     repo: &Repo,
     overlay: &ScanOverlayStore<'_>,
     from_tree: Option<&ObjectId>,
     to_tree: &ObjectId,
-    planned: &mut [PlannedDiffEntry],
+    planned: &mut Vec<PlannedDiffEntry>,
+    hydrate: bool,
 ) -> Result<(), CliError> {
+    if planned.is_empty() {
+        return Ok(());
+    }
+
+    let mut equiv =
+        PromisorEquivalence::new(repo, overlay, from_tree.cloned(), Some(to_tree.clone()));
+    let mut classified: HashMap<ObjectId, Option<GitPromisorRef>> = HashMap::new();
     let mut before_entries = Vec::new();
     let mut after_entries = Vec::new();
     let mut seen_before: HashSet<PromisorKey> = HashSet::new();
     let mut seen_after: HashSet<PromisorKey> = HashSet::new();
+    let mut filtered = Vec::with_capacity(planned.len());
 
-    for item in planned.iter() {
-        if let Some(before) = &item.before
+    for item in std::mem::take(planned) {
+        let can_check_equiv = item.old_path.is_none()
             && matches!(
-                before.kind,
-                EntryKind::File | EntryKind::Executable | EntryKind::Symlink
-            )
+                (&item.before, &item.after),
+                (Some(before), Some(after))
+                    if before.kind == after.kind
+                        && before.target != after.target
+                        && is_promisor_eligible(before.kind)
+            );
+
+        if !hydrate && !can_check_equiv {
+            filtered.push(item);
+            continue;
+        }
+
+        let before_promisor = match &item.before {
+            Some(before) if is_promisor_eligible(before.kind) => {
+                classify_target(overlay, &before.target, hydrate, &mut classified)?
+            }
+            _ => None,
+        };
+        let after_promisor = match &item.after {
+            Some(after) if is_promisor_eligible(after.kind) => {
+                classify_target(overlay, &after.target, hydrate, &mut classified)?
+            }
+            _ => None,
+        };
+
+        if can_check_equiv
+            && let (Some(before), Some(after)) = (&item.before, &item.after)
+            && equiv.entries_equivalent_with_promisors(
+                &item.path,
+                before,
+                before_promisor.as_ref(),
+                after,
+                after_promisor.as_ref(),
+            )?
         {
-            let before_path = item.old_path.as_deref().unwrap_or(&item.path);
-            let key = PromisorKey {
-                path: before_path.to_vec(),
-                kind: before.kind,
-                target: before.target.clone(),
-            };
-            if seen_before.insert(key)
-                && let Some(promisor) = try_load_promisor_ref(overlay, &before.target)?
-            {
-                before_entries.push(PromisorEntry {
+            continue;
+        }
+
+        if hydrate {
+            if let (Some(before), Some(promisor)) = (&item.before, before_promisor) {
+                let before_path = item.old_path.as_deref().unwrap_or(&item.path);
+                let key = PromisorKey {
                     path: before_path.to_vec(),
                     kind: before.kind,
                     target: before.target.clone(),
-                    promisor,
-                });
+                };
+                if seen_before.insert(key) {
+                    before_entries.push(PromisorEntry {
+                        path: before_path.to_vec(),
+                        kind: before.kind,
+                        target: before.target.clone(),
+                        promisor,
+                    });
+                }
             }
-        }
-        if let Some(after) = &item.after
-            && matches!(
-                after.kind,
-                EntryKind::File | EntryKind::Executable | EntryKind::Symlink
-            )
-        {
-            let key = PromisorKey {
-                path: item.path.clone(),
-                kind: after.kind,
-                target: after.target.clone(),
-            };
-            if seen_after.insert(key)
-                && let Some(promisor) = try_load_promisor_ref(overlay, &after.target)?
-            {
-                after_entries.push(PromisorEntry {
+            if let (Some(after), Some(promisor)) = (&item.after, after_promisor) {
+                let key = PromisorKey {
                     path: item.path.clone(),
                     kind: after.kind,
                     target: after.target.clone(),
-                    promisor,
-                });
+                };
+                if seen_after.insert(key) {
+                    after_entries.push(PromisorEntry {
+                        path: item.path.clone(),
+                        kind: after.kind,
+                        target: after.target.clone(),
+                        promisor,
+                    });
+                }
             }
         }
+
+        filtered.push(item);
     }
 
-    if before_entries.is_empty() && after_entries.is_empty() {
+    *planned = filtered;
+
+    if !hydrate || (before_entries.is_empty() && after_entries.is_empty()) {
         return Ok(());
     }
 

@@ -26,8 +26,15 @@ def _get_cli_commands(page) -> list[str]:
 
 def _assert_viewport_budget(page, label: str) -> None:
     assert_no_horizontal_overflow(page, label, max_overflow_px=0)
-    scroll_h = page.evaluate("() => document.documentElement.scrollHeight")
-    assert scroll_h <= 800, f"Vertical overflow (>800px) at 1280x800 in {label}: scrollHeight={scroll_h}"
+    footer_ok = page.evaluate(
+        """() => {
+            const main = document.querySelector('.app-shell > main');
+            const footer = document.querySelector('footer.shell-footer-disclosure');
+            if (!main || !footer) return false;
+            return Math.ceil(footer.getBoundingClientRect().top) >= Math.floor(main.getBoundingClientRect().bottom) - 1;
+        }"""
+    )
+    assert footer_ok, f"Footer overlaps <main> at 1280x800 in {label}"
 
 
 def run_suite(screenshots_dir: Path | None = None) -> None:

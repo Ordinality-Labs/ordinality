@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import struct
@@ -32,19 +33,28 @@ TITLE_MAX_LEN = 60
 DESCRIPTION_MIN_LEN = 120
 DESCRIPTION_MAX_LEN = 155
 SOCIAL_IMAGE_DIMENSIONS = (1200, 630)
+SOCIAL_CARD_MAX_BYTES = 100_000
+SOCIAL_CARD_COMMENT_PREFIX = "ordinality-social-card:v1:"
+FORBIDDEN_SOCIAL_CARD_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("nonexistent CLI flag 'ord log --verify'", re.compile(r"\bord\s+log\s+--verify\b", re.IGNORECASE)),
+    ("invalid proof extension 'proof.ord'", re.compile(r"\bproof\.ord\b", re.IGNORECASE)),
+)
 LOGO_MIN_DIMENSION = 112
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _JPEG_SOF_MARKERS = frozenset({0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF})
 _JPEG_STANDALONE_MARKERS = frozenset({0x01, 0xD0, 0xD1, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7})
 
 
-def _read_jpeg_dimensions(path: Path) -> tuple[int, int] | None:
-    """Return (width, height) for a JPEG file using stdlib binary parsing, or None if invalid."""
+def _read_jpeg_metadata(path: Path) -> tuple[tuple[int, int] | None, bool, list[str]]:
+    """Return ((width, height) | None, is_progressive, com_comments) using stdlib binary parsing."""
     data = path.read_bytes()
     if len(data) < 4 or data[:2] != b"\xff\xd8":
-        return None
+        return (None, False, [])
     pos = 2
     length = len(data)
+    dims: tuple[int, int] | None = None
+    is_progressive = False
+    comments: list[str] = []
     while pos < length:
         while pos < length and data[pos] != 0xFF:
             pos += 1
@@ -63,13 +73,149 @@ def _read_jpeg_dimensions(path: Path) -> tuple[int, int] | None:
         seg_len = struct.unpack(">H", data[pos : pos + 2])[0]
         if seg_len < 2 or pos + seg_len > length:
             break
-        if marker in _JPEG_SOF_MARKERS:
+        if marker in _JPEG_SOF_MARKERS and dims is None:
             if seg_len < 7:
-                return None
+                return (None, False, comments)
             height, width = struct.unpack(">HH", data[pos + 3 : pos + 7])
-            return (width, height)
+            dims = (width, height)
+            is_progressive = marker == 0xC2
+        elif marker == 0xFE:
+            raw_comment = data[pos + 2 : pos + seg_len]
+            comments.append(raw_comment.decode("utf-8", errors="replace"))
         pos += seg_len
-    return None
+    return (dims, is_progressive, comments)
+
+
+def _read_jpeg_dimensions(path: Path) -> tuple[int, int] | None:
+    """Return (width, height) for a JPEG file using stdlib binary parsing, or None if invalid."""
+    dims, _, _ = _read_jpeg_metadata(path)
+    return dims
+
+
+def _compute_social_card_source_hash(card: dict[str, Any], template_text: str, icon_svg: str) -> str:
+    payload = {
+        "card": card,
+        "template_sha256": hashlib.sha256(template_text.encode("utf-8")).hexdigest(),
+        "icon_sha256": hashlib.sha256(icon_svg.encode("utf-8")).hexdigest(),
+    }
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _audit_social_cards_manifest(site_dir: Path) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    errors: list[str] = []
+    cards_by_route: dict[str, dict[str, Any]] = {}
+
+    manifest_path = site_dir / "social-cards.json"
+    template_path = site_dir / "social-card-template.html"
+    icon_path = site_dir / "ordinality-icon.svg"
+
+    if not manifest_path.is_file():
+        return (cards_by_route, ["missing site/social-cards.json"])
+    if not template_path.is_file():
+        errors.append("missing site/social-card-template.html")
+        template_text = ""
+    else:
+        template_text = template_path.read_text(encoding="utf-8")
+    if not icon_path.is_file():
+        errors.append("missing site/ordinality-icon.svg")
+        icon_svg = ""
+    else:
+        icon_svg = icon_path.read_text(encoding="utf-8")
+
+    manifest_text = manifest_path.read_text(encoding="utf-8")
+    for rel_name, text in (
+        ("site/social-cards.json", manifest_text),
+        ("site/social-card-template.html", template_text),
+    ):
+        for label, pattern in FORBIDDEN_SOCIAL_CARD_PATTERNS:
+            if pattern.search(text):
+                errors.append(f"{rel_name}: contains forbidden stale text ({label})")
+
+    try:
+        manifest_data = json.loads(manifest_text)
+    except json.JSONDecodeError as exc:
+        return (cards_by_route, errors + [f"site/social-cards.json: invalid JSON: {exc}"])
+
+    cards = manifest_data.get("cards")
+    if not isinstance(cards, list) or not cards:
+        return (cards_by_route, errors + ["site/social-cards.json: expected non-empty cards array"])
+
+    seen_files: dict[str, str] = {}
+    seen_assets: dict[str, str] = {}
+    seen_alts: dict[str, str] = {}
+    for entry in cards:
+        if not isinstance(entry, dict):
+            errors.append("site/social-cards.json: card entry must be an object")
+            continue
+        route = str(entry.get("route", "")).strip()
+        card_file = str(entry.get("file", "")).strip()
+        asset_path = str(entry.get("assetPath", "")).strip()
+        alt = str(entry.get("alt", "")).strip()
+        if not route or not card_file or not asset_path or not alt:
+            errors.append(f"site/social-cards.json: incomplete card entry for route {route!r}")
+            continue
+        if route in cards_by_route:
+            errors.append(f"site/social-cards.json: duplicate route {route!r}")
+        else:
+            cards_by_route[route] = entry
+        if card_file in seen_files:
+            errors.append(f"site/social-cards.json: duplicate file {card_file!r} also used by {seen_files[card_file]}")
+        else:
+            seen_files[card_file] = route
+        if asset_path in seen_assets:
+            errors.append(
+                f"site/social-cards.json: duplicate assetPath {asset_path!r} also used by {seen_assets[asset_path]}"
+            )
+        else:
+            seen_assets[asset_path] = route
+        if not asset_path.startswith("/assets/") or not asset_path.endswith(".jpg"):
+            errors.append(f"site/social-cards.json: {route} assetPath must be /assets/*.jpg, got {asset_path!r}")
+        if alt in seen_alts:
+            errors.append(f"site/social-cards.json: duplicate alt text also used by {seen_alts[alt]}")
+        else:
+            seen_alts[alt] = route
+
+        img_path = site_dir / card_file
+        if not img_path.is_file():
+            errors.append(f"missing site/{card_file}")
+            continue
+        dims, is_progressive, comments = _read_jpeg_metadata(img_path)
+        if dims is None:
+            errors.append(f"site/{card_file}: invalid JPEG file")
+        elif dims != SOCIAL_IMAGE_DIMENSIONS:
+            errors.append(
+                f"site/{card_file}: expected {SOCIAL_IMAGE_DIMENSIONS[0]}x{SOCIAL_IMAGE_DIMENSIONS[1]} JPEG, "
+                f"got {dims[0]}x{dims[1]}"
+            )
+        elif not is_progressive:
+            errors.append(f"site/{card_file}: expected progressive JPEG (SOF2)")
+
+        file_size = img_path.stat().st_size
+        if file_size > SOCIAL_CARD_MAX_BYTES:
+            errors.append(
+                f"site/{card_file}: size {file_size} bytes exceeds {SOCIAL_CARD_MAX_BYTES} byte budget"
+            )
+        if template_text and icon_svg:
+            expected_comment = (
+                f"{SOCIAL_CARD_COMMENT_PREFIX}{_compute_social_card_source_hash(entry, template_text, icon_svg)}"
+            )
+            if expected_comment not in comments:
+                errors.append(
+                    f"site/{card_file}: out of sync with site/social-cards.json "
+                    "(re-run python3 site/generate_social_cards.py)"
+                )
+
+    for route in INDEXABLE_ROUTES:
+        if route not in cards_by_route:
+            errors.append(f"site/social-cards.json: missing card entry for route {route}")
+
+    default_card = cards_by_route.get("/")
+    if default_card is not None:
+        if default_card.get("file") != "social.jpg" or default_card.get("assetPath") != "/assets/social.jpg":
+            errors.append("site/social-cards.json: default route '/' must map to social.jpg and /assets/social.jpg")
+
+    return (cards_by_route, errors)
 
 
 def _read_png_dimensions(path: Path) -> tuple[int, int] | None:
@@ -125,18 +271,8 @@ class _HeadMetadataParser(HTMLParser):
 def audit_metadata_and_social(site_dir: Path, *, reuse_build: bool = False) -> list[str]:
     errors: list[str] = []
 
-    social_path = site_dir / "social.jpg"
-    if not social_path.is_file():
-        errors.append("missing site/social.jpg")
-    else:
-        dims = _read_jpeg_dimensions(social_path)
-        if dims is None:
-            errors.append("site/social.jpg: invalid JPEG file")
-        elif dims != SOCIAL_IMAGE_DIMENSIONS:
-            errors.append(
-                f"site/social.jpg: expected {SOCIAL_IMAGE_DIMENSIONS[0]}x{SOCIAL_IMAGE_DIMENSIONS[1]} JPEG, "
-                f"got {dims[0]}x{dims[1]}"
-            )
+    social_cards_by_route, social_card_errors = _audit_social_cards_manifest(site_dir)
+    errors.extend(social_card_errors)
 
     logo_path = site_dir / "ordinality-logo.png"
     if not logo_path.is_file():
@@ -204,6 +340,7 @@ console.log(JSON.stringify(pages));
 
     seen_titles: dict[str, str] = {}
     seen_descriptions: dict[str, str] = {}
+    seen_og_images: dict[str, str] = {}
     seen_og_alts: dict[str, str] = {}
     seen_twitter_alts: dict[str, str] = {}
 
@@ -254,13 +391,40 @@ console.log(JSON.stringify(pages));
         if og_image_type != "image/jpeg":
             errors.append(f"{route}: expected og:image:type='image/jpeg', got {og_image_type!r}")
 
+        og_image = parser.meta_by_property.get("og:image", "").strip()
+        twitter_image = parser.meta_by_name.get("twitter:image", "").strip()
+        expected_card = social_cards_by_route.get(route)
+        if not og_image:
+            errors.append(f"{route}: missing og:image")
+        else:
+            if og_image in seen_og_images:
+                errors.append(f"{route}: duplicate og:image also used by {seen_og_images[og_image]}")
+            else:
+                seen_og_images[og_image] = route
+            if expected_card is not None:
+                asset_stem = str(expected_card["assetPath"]).removesuffix(".jpg")
+                expected_re = re.compile(
+                    rf"^https://ordinality\.dev{re.escape(asset_stem)}\.[0-9a-f]{{16}}\.jpg$"
+                )
+                if not expected_re.match(og_image):
+                    errors.append(
+                        f"{route}: og:image {og_image!r} does not match manifest asset {expected_card['assetPath']!r}"
+                    )
+        if not twitter_image:
+            errors.append(f"{route}: missing twitter:image")
+        elif og_image and twitter_image != og_image:
+            errors.append(f"{route}: twitter:image does not match og:image")
+
         og_image_alt = parser.meta_by_property.get("og:image:alt", "").strip()
         if not og_image_alt:
             errors.append(f"{route}: missing og:image:alt")
-        elif og_image_alt in seen_og_alts:
-            errors.append(f"{route}: duplicate og:image:alt also used by {seen_og_alts[og_image_alt]}")
         else:
-            seen_og_alts[og_image_alt] = route
+            if expected_card is not None and og_image_alt != str(expected_card["alt"]):
+                errors.append(f"{route}: og:image:alt does not match site/social-cards.json")
+            if og_image_alt in seen_og_alts:
+                errors.append(f"{route}: duplicate og:image:alt also used by {seen_og_alts[og_image_alt]}")
+            else:
+                seen_og_alts[og_image_alt] = route
 
         twitter_image_alt = parser.meta_by_name.get("twitter:image:alt", "").strip()
         if not twitter_image_alt:
