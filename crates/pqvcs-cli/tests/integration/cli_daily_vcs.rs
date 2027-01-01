@@ -13,8 +13,8 @@ use std::process::{Command, Output};
 
 use pqvcs_cli_test_support::git::{
     bare_remote_with_seed, cloned_bare_remote_with_seed, colocated_with_save_repo,
-    disable_git_maintenance_at, git_executable, git_ok, git_text, ok_ord_in_process, ord_command,
-    run_ord_in_process, run_ord_in_process_with_env,
+    disable_git_maintenance_at, diverged_cloned_bare_remote_with_seed, git_executable, git_ok,
+    git_text, ok_ord_in_process, ord_command, run_ord_in_process, run_ord_in_process_with_env,
 };
 use pqvcs_cli_test_support::{binary, shared_keys, stderr, stdout, OrdHarness};
 
@@ -464,19 +464,10 @@ fn git_pull_fast_forward_dry_run_ff_only_and_verify() {
 }
 
 #[test]
-fn git_pull_diverged_refuses_default_and_rebases_with_verify() {
-    let (ord, _bare, seed) = cloned_bare_remote_with_seed("daily-git-pull-diverge");
+fn git_pull_diverged_refuses_default_and_dry_run() {
+    let (ord, _bare, _seed) =
+        diverged_cloned_bare_remote_with_seed("daily-git-pull-diverge-refuse");
     let local = ord.work();
-
-    // Create divergence: push remote2.txt, and save local.txt locally.
-    fs::write(seed.join("remote2.txt"), b"remote 2\n").unwrap();
-    git_in(&seed, &["add", "remote2.txt"]);
-    git_in(&seed, &["commit", "-m", "remote commit 2"]);
-    git_in(&seed, &["push", "origin", "main"]);
-
-    fs::write(local.join("local.txt"), b"local work\n").unwrap();
-    let save_local = run_ord(&ord, &["save", "-m", "local commit"]);
-    assert!(save_local.status.success(), "{}", stderr(&save_local));
 
     // `--ff-only` refuses on diverged branch.
     let ff_fail = run_ord(&ord, &["git", "pull", "--ff-only"]);
@@ -541,6 +532,13 @@ fn git_pull_diverged_refuses_default_and_rebases_with_verify() {
     );
     assert_eq!(git_in(&local, &["rev-parse", "HEAD"]), head_before_pull);
     assert!(!local.join("remote2.txt").exists());
+}
+
+#[test]
+fn git_pull_diverged_rebases_and_verifies() {
+    let (ord, _bare, _seed) =
+        diverged_cloned_bare_remote_with_seed("daily-git-pull-diverge-rebase");
+    let local = ord.work();
 
     // Explicit `ord git pull --rebase` rebases local work onto origin/main.
     let pull_rebase = run_ord(&ord, &["git", "pull", "--rebase"]);
