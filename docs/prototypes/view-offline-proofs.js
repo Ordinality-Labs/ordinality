@@ -583,6 +583,16 @@
         });
       });
 
+      var copyProofCmdBtn = document.getElementById('proof-copy-cmd-btn');
+      if (copyProofCmdBtn) {
+        copyProofCmdBtn.addEventListener('click', function () {
+          state = ctx.getState();
+          var cmdEl = document.getElementById('proof-detail-cmd');
+          var cmdText = (cmdEl && (cmdEl.title || cmdEl.textContent) || '').trim();
+          copyValueText('verification command', cmdText, document.getElementById('proof-verify-feedback'), copyProofCmdBtn);
+        });
+      }
+
       document.getElementById('reset-faults-btn').addEventListener('click', function () {
         state = ctx.getState();
         var bundle = getSelectedProofBundle();
