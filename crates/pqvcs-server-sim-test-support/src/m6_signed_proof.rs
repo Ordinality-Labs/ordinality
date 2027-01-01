@@ -195,6 +195,36 @@ pub fn signed_agent_proof_for_scope(
     )
 }
 
+/// Loads or builds the default M6 alpha-scoped signed proof together with
+/// pre-parsed `alpha_scope` and `beta_scope`, avoiding per-process
+/// `POSITIVE_PROOF` decoding on warm cache hits.
+pub fn signed_agent_proof_with_alpha_beta_scopes(
+    not_before: u64,
+    expiry: u64,
+) -> crate::m6_signed_proof_cache::CachedSignedM6Proof {
+    let cache_key = crate::m6_signed_proof_cache::default_alpha_proof_cache_key(not_before, expiry);
+    crate::m6_signed_proof_cache::load_or_build_signed_proof_with_scopes_in(
+        &crate::m6_signed_proof_cache::m6_cache_dir(),
+        &cache_key,
+        not_before,
+        expiry,
+        || {
+            let alpha_scope = scope_from_proof([1; 16], POSITIVE_PROOF);
+            let beta_scope = crate::hosted::beta_scope(POSITIVE_PROOF);
+            let (signed, signer_keys) =
+                build_signed_agent_proof_for_scope(&alpha_scope, not_before, expiry);
+            (
+                crate::m6_signed_proof_cache::CachedSignedM6Proof {
+                    signed,
+                    alpha_scope,
+                    beta_scope,
+                },
+                signer_keys,
+            )
+        },
+    )
+}
+
 pub fn build_signed_agent_proof_for_scope(
     scope: &HostedScope,
     not_before: u64,
