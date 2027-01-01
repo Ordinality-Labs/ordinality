@@ -363,7 +363,7 @@ pub(super) fn fast_current_attached_branch(git: &Git) -> Option<Option<String>> 
 /// Returns `Some(result)` when resolved in-process, or `None` when the caller
 /// should fall back to `git symbolic-ref --quiet refs/remotes/<remote>/HEAD`.
 pub(super) fn fast_resolve_remote_trunk(git: &Git, remote: &str) -> Option<Option<String>> {
-    let cfg = read_files_storage_config(git)?;
+    let _cfg = read_files_storage_config(git)?;
     if remote.is_empty() || !valid_ref_name(format!("refs/remotes/{remote}/HEAD").as_bytes()) {
         return None;
     }
@@ -380,7 +380,11 @@ pub(super) fn fast_resolve_remote_trunk(git: &Git, remote: &str) -> Option<Optio
             Ok(HeadLink::Detached(_)) => Some(None),
             Err(_) => None,
         },
-        Ok(BoundedFile::NotFound) if !cfg.ignorecase => Some(None),
+        // In `RefStorage::Files`, `packed-refs` never stores symbolic refs, and
+        // `read_bounded` uses the same OS path lookup semantics as Git's files
+        // backend. A missing loose `HEAD` therefore always means no remote
+        // trunk symref exists, regardless of `core.ignorecase`.
+        Ok(BoundedFile::NotFound) => Some(None),
         _ => None,
     }
 }
@@ -527,6 +531,44 @@ fn scan_loose_branch_dir(
     Some(())
 }
 
+/// Returns `true` when overlaying `loose` refs onto `packed` refs under
+/// `core.ignorecase = true` could encounter case-folded shadowing or
+/// non-ASCII normalization ambiguity, signalling a fallback to `git for-each-ref`.
+fn has_case_folding_ambiguity(
+    packed: &HashMap<String, String>,
+    loose: &HashMap<String, String>,
+) -> bool {
+    if packed.is_empty() || loose.is_empty() {
+        return false;
+    }
+    let mut packed_folded: HashMap<String, Option<&str>> = HashMap::with_capacity(packed.len());
+    for name in packed.keys() {
+        if !name.is_ascii() {
+            return true;
+        }
+        let folded = name.to_ascii_uppercase();
+        packed_folded
+            .entry(folded)
+            .and_modify(|existing| {
+                if *existing != Some(name.as_str()) {
+                    *existing = None;
+                }
+            })
+            .or_insert(Some(name.as_str()));
+    }
+    for name in loose.keys() {
+        if !name.is_ascii() {
+            return true;
+        }
+        if let Some(packed_name) = packed_folded.get(&name.to_ascii_uppercase())
+            && *packed_name != Some(name.as_str())
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// In-process `RefStorage::Files` fast path for [`super::collect_branch_ref_oids`].
 ///
 /// Scans loose refs before reading `packed-refs` so concurrent `git pack-refs`
@@ -579,9 +621,6 @@ pub(super) fn fast_collect_branch_ref_oids(
     let packed_path = git.common_dir().join("packed-refs");
     match read_bounded(&packed_path, MAX_PACKED_REFS_BYTES) {
         Ok(BoundedFile::Bytes(data)) => {
-            if cfg.ignorecase {
-                return None;
-            }
             for line in byte_lines(&data) {
                 if line.starts_with(b"#") || line.starts_with(b"^") {
                     continue;
@@ -617,6 +656,13 @@ pub(super) fn fast_collect_branch_ref_oids(
         }
         Ok(BoundedFile::NotFound) => {}
         _ => return None,
+    }
+
+    if cfg.ignorecase
+        && (has_case_folding_ambiguity(&result.local, &loose_local)
+            || has_case_folding_ambiguity(&result.remote, &loose_remote))
+    {
+        return None;
     }
 
     // Loose refs take precedence over packed-refs.

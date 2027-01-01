@@ -221,12 +221,24 @@ mod fast_read_parity_tests {
         assert_eq!(actual.remote, expected.remote, "remote branch OID mismatch");
     }
 
-    #[test]
-    fn fast_paths_match_git_for_loose_packed_detached_unborn_and_remotes() {
-        let dir = ScratchDir::new("loose-packed");
+    fn assert_fast_paths_match_git_with_ignorecase(ignorecase: bool) {
+        let label = if ignorecase {
+            "loose-packed-ic-true"
+        } else {
+            "loose-packed-ic-false"
+        };
+        let dir = ScratchDir::new(label);
         let work = dir.path().join("work");
         fs::create_dir_all(&work).unwrap();
         run_git(&work, &["init", "-q", "-b", "main"]);
+        run_git(
+            &work,
+            &[
+                "config",
+                "core.ignorecase",
+                if ignorecase { "true" } else { "false" },
+            ],
+        );
 
         let git = Git::find(&work).expect("find git");
 
@@ -352,6 +364,46 @@ mod fast_read_parity_tests {
             &["symbolic-ref", "refs/heads/alias-main", "refs/heads/main"],
         );
         assert_oids_parity(&git, Some("origin"), false);
+    }
+
+    #[test]
+    fn fast_paths_match_git_for_loose_packed_detached_unborn_and_remotes() {
+        assert_fast_paths_match_git_with_ignorecase(false);
+        assert_fast_paths_match_git_with_ignorecase(true);
+    }
+
+    #[test]
+    fn ignorecase_packed_loose_case_collision_falls_back_with_exact_parity() {
+        let dir = ScratchDir::new("ignorecase-collision");
+        let work = dir.path().join("work");
+        fs::create_dir_all(&work).unwrap();
+        run_git(&work, &["init", "-q", "-b", "main"]);
+        run_git(&work, &["config", "core.ignorecase", "true"]);
+
+        fs::write(work.join("a.txt"), "one\n").unwrap();
+        run_git(&work, &["add", "a.txt"]);
+        run_git(&work, &["commit", "-q", "-m", "first"]);
+        run_git(&work, &["pack-refs", "--all"]);
+
+        let git = Git::find(&work).expect("find git");
+        let first_oid = String::from_utf8(
+            git.run(&[OsStr::new("rev-parse"), OsStr::new("HEAD")], b"")
+                .unwrap(),
+        )
+        .unwrap()
+        .trim()
+        .to_owned();
+
+        // Advance `main` as a loose ref and add a differently-cased packed entry `Main`.
+        fs::write(work.join("b.txt"), "two\n").unwrap();
+        run_git(&work, &["add", "b.txt"]);
+        run_git(&work, &["commit", "-q", "-m", "second"]);
+        let packed_path = git.common_dir().join("packed-refs");
+        let mut packed = fs::read_to_string(&packed_path).unwrap();
+        packed.push_str(&format!("{first_oid} refs/heads/Main\n"));
+        fs::write(&packed_path, packed).unwrap();
+
+        assert_oids_parity(&git, None, false);
     }
 
     #[test]
