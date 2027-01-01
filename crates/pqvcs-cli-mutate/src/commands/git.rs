@@ -398,23 +398,22 @@ fn collect_bidirectional_stack_branches(
         remote,
         remote_trunk.as_deref(),
     );
-    let ordered = super::integrate::discover_stack_branches(
+    let ordered = super::integrate::discover_stack_branches_in_repo(
+        repo,
         repo.store(),
         &view,
         active_wc,
         &trunk_revs,
         include_trunk,
         |name_bytes| {
-            if crate::git::drift::base_for_parked_branch(name_bytes).is_some() {
-                return true;
-            }
-            if !include_trunk
-                && let Ok(branch) = std::str::from_utf8(name_bytes)
-                && pqvcs_cli_git::git::remotes::is_excluded_trunk(branch, remote_trunk.as_deref())
-            {
-                return true;
-            }
-            false
+            crate::git::drift::base_for_parked_branch(name_bytes).is_some()
+                || (!include_trunk
+                    && std::str::from_utf8(name_bytes).is_ok_and(|branch| {
+                        pqvcs_cli_git::git::remotes::is_excluded_trunk(
+                            branch,
+                            remote_trunk.as_deref(),
+                        )
+                    }))
         },
     )?;
     pqvcs_cli_git::git::remotes::filter_pushable_stack_branches(repo, idx, git, remote, &ordered)
