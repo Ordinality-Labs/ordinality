@@ -249,7 +249,7 @@ fn proof_create_json_emits_refusal_json_for_warrant_window_and_delegation_failur
         "cmd",
         "/D",
         "/C",
-        r"echo %ORD_AGENT_RUN%> ..\agent-env.txt & echo %ORD_AGENT_KEY%>> ..\agent-env.txt",
+        r"echo %ORD_AGENT_RUN%>..\agent-env.txt&echo %ORD_AGENT_KEY%>>..\agent-env.txt",
     ]);
     #[cfg(not(windows))]
     let agent = {
@@ -278,8 +278,8 @@ fn proof_create_json_emits_refusal_json_for_warrant_window_and_delegation_failur
     );
     let env_text = fs::read_to_string(&env_file).unwrap();
     let mut lines = env_text.lines();
-    let run_hex = lines.next().unwrap().to_owned();
-    let agent_key_hex = lines.next().unwrap().to_owned();
+    let run_hex = lines.next().unwrap().trim().to_owned();
+    let agent_key_hex = lines.next().unwrap().trim().to_owned();
 
     // Create a pending change after the agent command exits so `ord proof warrant`
     // and `ord proof create` see a non-empty working-copy scan.

@@ -406,13 +406,15 @@ fn prepare_windows_launch(
     let exe_path = PathBuf::from(&exe_os);
     let mut exec_paths = Vec::new();
     if exe_path.is_file() {
-        exec_paths.push(exe_path.clone());
+        exec_paths.push(canonical_win32_path(&exe_path));
     }
     if let Some(resolved_prog) = crate::executable::resolve_executable(program, child_dir)
         && resolved_prog.is_file()
-        && !exec_paths.iter().any(|p| p == &resolved_prog)
     {
-        exec_paths.push(resolved_prog);
+        let canon_prog = canonical_win32_path(&resolved_prog);
+        if !exec_paths.iter().any(|p| p == &canon_prog) {
+            exec_paths.push(canon_prog);
+        }
     }
 
     let is_batch = exe_path
@@ -446,15 +448,20 @@ fn prepare_windows_launch(
         });
     }
 
-    let exe_units = to_wide_units(&exe_os)?;
+    let resolved_exe = if exe_path.is_file() {
+        canonical_win32_path(&exe_path)
+    } else {
+        exe_path
+    };
+    let exe_units = to_wide_units(resolved_exe.as_os_str())?;
     let mut arg_units = Vec::new();
     for arg in cmd.get_args() {
         arg_units.push(to_wide_units(arg)?);
     }
     let command_line = build_windows_command_line_utf16(&exe_units, &arg_units)?;
-    let app_name = exe_path
+    let app_name = resolved_exe
         .is_file()
-        .then(|| to_wide_nul(&exe_os))
+        .then(|| to_wide_nul(resolved_exe.as_os_str()))
         .transpose()?;
     Ok(PreparedLaunch {
         app_name,
@@ -595,18 +602,19 @@ fn grant_dir_acl(
     if !path.exists() {
         return Ok(());
     }
-    apply_appcontainer_acl(path, sid, mode).map_err(|e| {
+    let resolved = canonical_win32_path(path);
+    apply_appcontainer_acl(&resolved, sid, mode).map_err(|e| {
         sandbox_unavailable(
             sandbox_mode,
             format!(
                 "failed to grant AppContainer ACL on '{}': {e}",
-                path.display()
+                resolved.display()
             ),
             "ensure target directories are on an NTFS volume with modifiable ACLs or pass '--sandbox off' to run unconfined",
         )
     })?;
-    guard.record_acl_path(path);
-    allowed_paths.push(path.to_path_buf());
+    guard.record_acl_path(&resolved);
+    allowed_paths.push(resolved);
     Ok(())
 }
 
@@ -695,17 +703,18 @@ pub(crate) fn spawn(
         if !path_within_any(denied, &allowed_paths) || !denied.exists() {
             continue;
         }
-        apply_appcontainer_acl(denied, &appcontainer_sid, AclMode::DenyAll).map_err(|e| {
+        let resolved = canonical_win32_path(denied);
+        apply_appcontainer_acl(&resolved, &appcontainer_sid, AclMode::DenyAll).map_err(|e| {
             sandbox_unavailable(
                 config.mode,
                 format!(
                     "failed to apply AppContainer deny ACL on '{}': {e}",
-                    denied.display()
+                    resolved.display()
                 ),
                 "ensure denied paths support NTFS ACLs or pass '--sandbox off' to run unconfined",
             )
         })?;
-        guard.record_acl_path(denied);
+        guard.record_acl_path(&resolved);
     }
 
     let mut launch = prepare_windows_launch(program, operands, child_dir)?;
@@ -746,11 +755,13 @@ pub(crate) fn spawn(
     })?;
     guard.job = Some(job);
 
+    let canon_temp_dir = canonical_win32_path(&config.temp_dir);
+    let canon_workspace_root = canonical_win32_path(&config.workspace_root);
     let env_pairs = build_sandboxed_env_pairs_windows(
         config.mode,
         &config.allow_env,
-        &config.temp_dir,
-        &config.workspace_root,
+        &canon_temp_dir,
+        &canon_workspace_root,
         None,
         run,
         &secret,

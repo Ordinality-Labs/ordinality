@@ -1575,9 +1575,8 @@ fn agent_launches_extensionless_shim_on_path() {
                 "@echo off\r\n\
                  if not defined {AGENT_RUN_VAR} exit /b 2\r\n\
                  if not defined {AGENT_KEY_VAR} exit /b 3\r\n\
-                 > \"{}\" echo %~1^|%~2\r\n\
+                 > \"..\\shim-args.txt\" echo %~1^|%~2\r\n\
                  > \"shim-output.txt\" echo from-shim\r\n",
-                args_file.display()
             ),
         )
         .unwrap();
