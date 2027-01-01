@@ -674,6 +674,7 @@ class CiScopeWorkflowContractsTest(
             "scripts/prune-target-cache.py",
             "scripts/prune_target_cache.py",
             "scripts/prune_target_cache_units.py",
+            "scripts/check_sh/ci_modes.sh", "scripts/check_ps1/sharding.ps1",
             "scripts/cargo-env.sh",
             "scripts/cargo-tee-active-units.sh",
             "scripts/cargo-tee-active-units.cmd",
@@ -686,8 +687,7 @@ class CiScopeWorkflowContractsTest(
             "actions/batch-upload-artifacts/*", "actions/cargo-registry-cache/*",
             "actions/export-gha-cache-env/*",
             "actions/restore-aws-lc-prefix/*",
-            "actions/setup-ci-tools/*",
-            "actions/setup-rust-toolchain/*",
+            "actions/setup-ci-tools/*", "actions/setup-rust-toolchain/*",
         )
         self.assertEqual(graph.NON_SECONDARY_CI_CONFIG_PATTERNS, expected_ci_config_paths)
         for ci_cfg_path in expected_ci_config_paths:
