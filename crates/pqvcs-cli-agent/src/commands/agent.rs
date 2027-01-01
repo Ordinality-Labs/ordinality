@@ -15,10 +15,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 #[cfg(test)]
 use std::ffi::OsString;
 use std::fmt::Write as _;
-use std::fs;
 #[cfg(test)]
 use std::fs::{File, OpenOptions};
-use std::io;
+use std::{fs, io};
 
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::KeyId;
@@ -82,7 +81,8 @@ pub(crate) use workspace_view::changed_by_run_with_cache;
 use workspace_view::view_root_tree_cached;
 pub use {
     checkpoint::{
-        read_run_checkpoints, AgentCheckpointArgs, AgentCheckpointCommand, CheckpointEntry,
+        encode_checkpoints, read_run_checkpoints, AgentCheckpointArgs, AgentCheckpointCommand,
+        CheckpointEntry,
     },
     close::AgentCloseArgs,
     compare::AgentCompareArgs,
