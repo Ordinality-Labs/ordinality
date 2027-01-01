@@ -517,7 +517,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_windows_secondary_sharding",
                     "test_workflow_cache_keys",
                     "test_workflow_concurrency",
-                    "test_workflow_defender_shell",
+                    "test_workflow_defender_shell", "test_zstd_prefix",
                 ],
             ),
             (
@@ -529,7 +529,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_storefront_audit",
                     "test_workflow_cache_keys",
                     "test_workflow_concurrency",
-                    "test_workflow_defender_shell",
+                    "test_workflow_defender_shell", "test_zstd_prefix",
                 ],
             ),
             (
@@ -542,7 +542,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_gha_sccache_and_scoped_caches",
                     "test_required_checks",
                     "test_workflow_cache_keys",
-                    "test_workflow_concurrency",
+                    "test_workflow_concurrency", "test_zstd_prefix",
                 ],
             ),
             (
@@ -551,7 +551,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_aws_lc_prefix",
                     "test_ci_scope_action_cold",
                     "test_ci_scope_workflows", "test_gha_sccache_and_scoped_caches",
-                    "test_workflow_cache_keys",
+                    "test_workflow_cache_keys", "test_zstd_prefix",
                 ],
             ),
             (
@@ -562,7 +562,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_preview_release",
                     "test_release_distribution", "test_sidecar_profiles",
                     "test_workflow_cache_keys",
-                    "test_workflow_defender_shell",
+                    "test_workflow_defender_shell", "test_zstd_prefix",
                 ],
             ),
             (
@@ -573,7 +573,7 @@ class CiScopeAutomationRunnerTest(CiScopeTestBase):
                     "test_ci_scope_workflow_contracts",
                     "test_preview_release",
                     "test_release_distribution", "test_sidecar_profiles",
-                    "test_workflow_cache_keys",
+                    "test_workflow_cache_keys", "test_zstd_prefix",
                 ],
             ),
             (

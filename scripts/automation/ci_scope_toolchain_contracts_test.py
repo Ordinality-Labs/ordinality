@@ -72,9 +72,10 @@ class CiScopeToolchainContractsMixin:
     def test_secondary_jobs_version_target_cache_keys_for_symbol_stripping(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
         awslc_expr = "${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}"
+        zstd_expr = "${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}"
         toolchain_expr = "${{ hashFiles('rust-toolchain.toml') }}"
-        expected_state_seg = f"-{awslc_expr}-strip1-{toolchain_expr}"
-        expected_fallback_seg = f"-awslc1-strip1-{toolchain_expr}"
+        expected_state_seg = f"-{awslc_expr}-{zstd_expr}-strip1-{toolchain_expr}"
+        expected_fallback_seg = f"-awslc1-zstd1-strip1-{toolchain_expr}"
 
         for job_name in (
             "linux_secondary",

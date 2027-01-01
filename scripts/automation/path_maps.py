@@ -186,6 +186,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_workflow_cache_keys",
         "test_workflow_concurrency",
         "test_workflow_defender_shell",
+        "test_zstd_prefix",
     ),
     ".github/workflows/bencher.yml": (
         "test_aws_lc_prefix",
@@ -196,6 +197,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_required_checks",
         "test_workflow_cache_keys",
         "test_workflow_concurrency",
+        "test_zstd_prefix",
     ),
     ".github/workflows/nightly.yml": (
         "test_aws_lc_prefix",
@@ -203,6 +205,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_ci_scope_workflows",
         "test_gha_sccache_and_scoped_caches",
         "test_workflow_cache_keys",
+        "test_zstd_prefix",
     ),
     ".github/workflows/preview-release.yml": (
         "test_check_pe_imports",
@@ -212,6 +215,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_sidecar_profiles",
         "test_workflow_cache_keys",
         "test_workflow_defender_shell",
+        "test_zstd_prefix",
     ),
     ".github/workflows/release.yml": (
         "test_check_pe_imports",
@@ -221,6 +225,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_release_distribution",
         "test_sidecar_profiles",
         "test_workflow_cache_keys",
+        "test_zstd_prefix",
     ),
     "scripts/automation/github_api.py": (
         "test_github_api",
@@ -291,6 +296,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_workflow_cache_keys",
         "test_workflow_concurrency",
         "test_workflow_defender_shell",
+        "test_zstd_prefix",
     ),
     ".githooks/pre-commit": (
         "test_githooks_guards",
@@ -340,6 +346,8 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/sccache-probe.ps1": ("test_ci_runner", "test_gha_sccache_and_scoped_caches"),
     "scripts/aws-lc-prefix.py": ("test_aws_lc_prefix",),
     "scripts/aws_lc_prefix.py": ("test_aws_lc_prefix",),
+    "scripts/zstd-prefix.py": ("test_zstd_prefix",),
+    "scripts/zstd_prefix.py": ("test_zstd_prefix",),
     "Dockerfile": ("test_ci_runner", "test_preview_release"),
     "rust-toolchain.toml": ("test_ci_runner", "test_stitch_loop_sync_hardening"),
     "scripts/cargo-env.sh": ("test_cargo_env_windows_linker", "test_githooks_launcher_env"),
@@ -488,6 +496,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ),
     "actions/cargo-registry-cache/action.yml": ("test_ci_scope_workflow_contracts", "test_workflow_cache_keys"),
     "actions/restore-aws-lc-prefix/action.yml": ("test_aws_lc_prefix", "test_workflow_cache_keys"),
+    "actions/restore-zstd-prefix/action.yml": ("test_zstd_prefix", "test_workflow_cache_keys"),
     "actions/configure-windows-lld-link/action.yml": ("test_configure_windows_lld_link",),
     "actions/compare-repro-records/action.yml": ("test_workflow_cache_keys",),
     "actions/push-and-attest-ghcr/action.yml": (

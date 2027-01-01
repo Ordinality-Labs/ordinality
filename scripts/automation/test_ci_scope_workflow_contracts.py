@@ -680,13 +680,13 @@ class CiScopeWorkflowContractsTest(
             "scripts/cargo-tee-active-units.cmd",
             "scripts/cargo_tee_active_units.py",
             "scripts/sccache-probe.ps1",
-            "scripts/aws-lc-prefix.py",
-            "scripts/aws_lc_prefix.py",
+            "scripts/aws-lc-prefix.py", "scripts/aws_lc_prefix.py",
+            "scripts/zstd-prefix.py", "scripts/zstd_prefix.py",
             "scripts/generate-firewall-graph.py", "scripts/generate_firewall_graph.py",
             "scripts/partition-nextest-archive.py", "scripts/partition_nextest_archive.py", "scripts/partition_nextest_archive_io.py",
             "actions/batch-upload-artifacts/*", "actions/cargo-registry-cache/*",
             "actions/export-gha-cache-env/*",
-            "actions/restore-aws-lc-prefix/*",
+            "actions/restore-aws-lc-prefix/*", "actions/restore-zstd-prefix/*",
             "actions/setup-ci-tools/*", "actions/setup-rust-toolchain/*",
         )
         self.assertEqual(graph.NON_SECONDARY_CI_CONFIG_PATTERNS, expected_ci_config_paths)

@@ -70,7 +70,7 @@ SENTRY_SIDECAR_KEY_RE = re.compile(r"^(sentry-sidecar-(?:target|cargo-registry-p
 ORD_TUI_TARGET_KEY_RE = re.compile(r"^(ord-tui-target-(?:Linux|Windows|macOS)-[^-]+)-", re.IGNORECASE)
 ORD_MCP_TARGET_KEY_RE = re.compile(r"^(ord-mcp-target-(?:Linux|Windows|macOS)-[^-]+)-", re.IGNORECASE)
 ORD_REPLAY_KEY_RE = re.compile(r"^(ord-replay-(?:Linux|Windows|macOS)-[^-]+)-", re.IGNORECASE)
-AWS_LC_PREFIX_KEY_RE = re.compile(r"^aws-lc-prefix-(?:v\d+-)?((?:Linux|Windows|macOS)-[^-]+)-([^-]+)-.+$", re.IGNORECASE)
+AWS_LC_PREFIX_KEY_RE = re.compile(r"^(aws-lc-prefix|zstd-prefix)-(?:v\d+-)?((?:Linux|Windows|macOS)-[^-]+)-([^-]+)-.+$", re.IGNORECASE)
 AWS_LC_PRIMITIVE_BOUNDARY_KEY_RE = re.compile(r"^(aws-lc-primitive-boundary-(?:Linux|Windows|macOS)-[^-]+)-.+$", re.IGNORECASE)
 SIMPLE_OS_ARCH_FAMILIES = ("appliance-builder-base", "playwright-chromium", "playwright-venv", "ci-tools", "homebrew-bash")
 SIMPLE_OS_ARCH_KEY_RE = re.compile(r"^((?:appliance-builder-base|playwright-chromium|playwright-venv|ci-tools|homebrew-bash)-(?:Linux|Windows|macOS)-[^-]+)-.+$", re.IGNORECASE)
@@ -109,7 +109,7 @@ FAMILY_ORDER = (
     "rust-target", "v0-rust", "cargo-registry-packed", "codeql-rust-target",
     "scip-cargo-target", "scip-cli", "action-build", "cargo-deny-advisory-db",
     "sentry-sidecar", "ord-tui-target", "ord-mcp-target", "ord-replay",
-    "aws-lc-prefix", "aws-lc-primitive-boundary", "appliance-builder-base",
+    "aws-lc-prefix", "zstd-prefix", "aws-lc-primitive-boundary", "appliance-builder-base",
     "node-cache", "rust-toolchain", "playwright-chromium", "playwright-venv",
     "ci-tools", "homebrew-bash", "sccache-gha", "buildkit-index", "buildkit-gha",
     "stale-pr",
@@ -180,9 +180,9 @@ def classify_cache_key(cache_key: str) -> tuple[str, str] | None:
             return None
         extra = match.group(2)
         return ("rust-toolchain", f"rust-toolchain-{match.group(1)}-{extra}" if extra else f"rust-toolchain-{match.group(1)}")
-    if cache_key.startswith("aws-lc-prefix-"):
+    if cache_key.startswith(("aws-lc-prefix-", "zstd-prefix-")):
         match = AWS_LC_PREFIX_KEY_RE.match(cache_key)
-        return ("aws-lc-prefix", f"aws-lc-prefix-{match.group(1)}-{match.group(2)}") if match else None
+        return (match.group(1), f"{match.group(1)}-{match.group(2)}-{match.group(3)}") if match else None
     if cache_key.startswith("sccache/"):
         return ("sccache-gha", "sccache/")
     if cache_key.startswith("index-"):

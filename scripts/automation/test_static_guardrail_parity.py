@@ -25,7 +25,7 @@ CONTRIBUTING_MD = ROOT / "CONTRIBUTING.md"
 # `cargo fmt --all -- --check` in contributor docs.
 INTERNAL_WRAPPER_SCRIPTS = frozenset({"scripts/check_fmt.py"})
 # CI-only runner/cache helper scripts invoked in workflow setup steps rather than offline audits.
-CI_CACHE_HELPER_SCRIPTS = frozenset({"scripts/aws-lc-prefix.py"})
+CI_CACHE_HELPER_SCRIPTS = frozenset({"scripts/aws-lc-prefix.py", "scripts/zstd-prefix.py"})
 
 
 def _extract_block(text: str, start_marker: str, end_marker: str) -> str:

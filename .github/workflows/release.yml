@@ -126,6 +126,7 @@ jobs:
         run: |
           set -euo pipefail
           unset AWS_LC_SYS_SYSTEM_DIR
+          unset ZSTD_SYS_USE_PKG_CONFIG
           if [[ "$REPRO_ENV" == "a" ]]; then
             work="/tmp/repro-a/tree"
             bin_args=(--bin-out-dir dist-bins)
@@ -469,6 +470,8 @@ jobs:
           AWS_LC_SYS_SMALL: "1"
         run: |
           $ErrorActionPreference = 'Stop'
+          Remove-Item Env:AWS_LC_SYS_SYSTEM_DIR -ErrorAction SilentlyContinue
+          Remove-Item Env:ZSTD_SYS_USE_PKG_CONFIG -ErrorAction SilentlyContinue
           $work = if ($env:REPRO_ENV -eq 'a') { 'C:\repro-a\tree' } else { 'D:\repro-b\src' }
           New-Item -ItemType Directory -Force (Split-Path $work) | Out-Null
           $binArgs = @()

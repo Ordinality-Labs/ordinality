@@ -161,16 +161,16 @@ def assert_macos_job_caches_cargo_nextest_dual_paths_main_only(
         test_case.assertIn(token, action_text)
 
 
-AWS_LC_PREFIX_STATE_SEGMENT = (
-    "${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}"
-)
+AWS_LC_PREFIX_STATE_SEGMENT = "${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}"
+ZSTD_PREFIX_STATE_SEGMENT = "${{ steps.zstd_prefix.outputs.valid == 'true' && 'zstd1' || 'zstd0' }}"
+PREFIX_STATE_SEGMENTS = f"{AWS_LC_PREFIX_STATE_SEGMENT}-{ZSTD_PREFIX_STATE_SEGMENT}"
 AWS_LC_PREFIX_VALID_GUARD = "steps.aws_lc_prefix.outputs.valid == 'true'"
 
 
 def assert_target_cache_encodes_aws_lc_prefix_state(
     test_case: unittest.TestCase,
 ) -> None:
-    """Verify every rust-target-* restore, prune, and save step in check.yml enforces AWS-LC prefix state."""
+    """Verify every rust-target-* restore, prune, and save step in check.yml enforces AWS-LC and Zstd prefix state."""
     check_text = (ROOT / ".github" / "workflows" / "check.yml").read_text(encoding="utf-8")
     jobs_section = check_text.split("\njobs:\n", 1)[1]
     job_re = re.compile(
@@ -179,7 +179,7 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
     )
     key_prefix_re = re.compile(
         r"^rust-target-[^\n]+-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-"
-        + re.escape(AWS_LC_PREFIX_STATE_SEGMENT)
+        + re.escape(PREFIX_STATE_SEGMENTS)
         + r"-"
     )
 
@@ -213,14 +213,11 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
         found_restore_jobs.add(job_id)
 
         with test_case.subTest(job=job_id):
-            aws_pos = body.find("id: aws_lc_prefix")
-            restore_pos = body.find("- name: Restore target cache")
+            aws_pos, zstd_pos, restore_pos = body.find("id: aws_lc_prefix"), body.find("id: zstd_prefix"), body.find("- name: Restore target cache")
             test_case.assertNotEqual(aws_pos, -1, f"{job_id} missing id: aws_lc_prefix")
-            test_case.assertLess(
-                aws_pos,
-                restore_pos,
-                f"{job_id} must run Activate AWS-LC static prefix before Restore target cache",
-            )
+            test_case.assertNotEqual(zstd_pos, -1, f"{job_id} missing id: zstd_prefix")
+            test_case.assertLess(aws_pos, restore_pos, f"{job_id} must run Activate AWS-LC static prefix before Restore target cache")
+            test_case.assertLess(zstd_pos, restore_pos, f"{job_id} must run Restore Zstd static prefix before Restore target cache")
 
             restore_match = re.search(
                 r"^      - name: Restore target cache\n(.*?)(?=^      - |\Z)",
@@ -261,8 +258,8 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
                 )
             test_case.assertEqual(
                 fallback_keys,
-                [rk.replace(AWS_LC_PREFIX_STATE_SEGMENT, "awslc1") for rk in state_scoped_keys],
-                f"{job_id} must append matching explicit awslc1 fallback restore-keys",
+                [rk.replace(PREFIX_STATE_SEGMENTS, "awslc1-zstd1") for rk in state_scoped_keys],
+                f"{job_id} must append matching explicit awslc1-zstd1 fallback restore-keys",
             )
 
             prefix_match = re.search(
@@ -378,8 +375,8 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
                 test_case.assertRegex(rk, key_prefix_re)
             test_case.assertEqual(
                 fallback_keys,
-                [rk.replace(AWS_LC_PREFIX_STATE_SEGMENT, "awslc1") for rk in state_scoped_keys],
-                f"{rel_path}:{expected_job} must append matching explicit awslc1 fallback restore-keys",
+                [rk.replace(PREFIX_STATE_SEGMENTS, "awslc1-zstd1") for rk in state_scoped_keys],
+                f"{rel_path}:{expected_job} must append matching explicit awslc1-zstd1 fallback restore-keys",
             )
 
             if expect_save:
@@ -464,8 +461,9 @@ def assert_release_and_nightly_restore_shared_rust_caches_readonly(
         "SCCACHE_GHA_RW_MODE: READ_ONLY",
         "run: scripts/sccache-probe.sh",
         "uses: ./actions/restore-aws-lc-prefix",
-        "rust-target-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.aws_lc_prefix.outputs.valid == 'true' && 'awslc1' || 'awslc0' }}-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-",
-        "rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-",
+        "uses: ./actions/restore-zstd-prefix",
+        f"rust-target-build-${{{{ runner.os }}}}-${{{{ runner.arch }}}}-{PREFIX_STATE_SEGMENTS}-strip1-${{{{ hashFiles('rust-toolchain.toml') }}}}-${{{{ hashFiles('Cargo.lock') }}}}-",
+        "rust-target-build-${{ runner.os }}-${{ runner.arch }}-awslc1-zstd1-strip1-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-",
         "if: runner.environment == 'github-hosted' && steps.target_cache.outputs.cache-matched-key != ''",
         "run: python3 scripts/prune-target-cache.py --restore-mtimes --target target",
         "cargo test --locked -p pqvcs-server-sim --test integration --test sim_atc --test sim_recovery -- atc12_at09_",
@@ -860,7 +858,7 @@ def validate_target_cache_strip_state(workflow_texts: dict[str, str]) -> list[st
             if lane_m := re.match(r"^(rust-target-[^-]+)-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-", primary_key):
                 lane_members.setdefault(lane_m.group(1), []).append((label, strip_env))
             restore_keys = re.findall(r"^\s{12}(rust-target-.+?)\s*$", restore_m.group(1), flags=re.M)
-            half, state_tok, fb_tok = len(restore_keys) // 2, f"{AWS_LC_PREFIX_STATE_SEGMENT}-strip1-", "-awslc1-strip1-"
+            half, state_tok, fb_tok = len(restore_keys) // 2, f"{PREFIX_STATE_SEGMENTS}-strip1-", "-awslc1-zstd1-strip1-"
             checks = [(primary_key, state_tok, "primary key")] + [(rk, state_tok, "restore-key") for rk in restore_keys[:half]] + [(rk, fb_tok, "fallback restore-key") for rk in restore_keys[half:]]
             if prefix_m := re.search(r"^\s+CACHE_KEY_PREFIX:\s*(rust-target-.+?)\s*$", body, flags=re.M):
                 checks.append((prefix_m.group(1), state_tok, "CACHE_KEY_PREFIX"))
@@ -886,7 +884,7 @@ def assert_target_cache_strip_state_contract(test_case: unittest.TestCase) -> No
     env_violations = "\n".join(validate_target_cache_strip_state({".github/workflows/check.yml": sim_missing_env}))
     test_case.assertIn("linux_ord_tui", env_violations)
     test_case.assertIn("lane rust-target-build has mismatched CARGO_PROFILE_*_STRIP settings", env_violations)
-    sim_missing_key = re.sub(r"(  linux_build:\n.*?key: rust-target-build-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-" + re.escape(AWS_LC_PREFIX_STATE_SEGMENT) + r"-)strip1-", r"\1", check_text, count=1, flags=re.S)
+    sim_missing_key = re.sub(r"(  linux_build:\n.*?key: rust-target-build-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-" + re.escape(PREFIX_STATE_SEGMENTS) + r"-)strip1-", r"\1", check_text, count=1, flags=re.S)
     test_case.assertNotEqual(sim_missing_key, check_text)
     key_violations = "\n".join(validate_target_cache_strip_state({".github/workflows/check.yml": sim_missing_key}))
     test_case.assertIn("linux_build: stripped job primary key must include strip1", key_violations)
