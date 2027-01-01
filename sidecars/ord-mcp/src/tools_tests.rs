@@ -268,6 +268,14 @@ fn agent_self_supervision_arg_builders_validate_and_format() {
     assert_eq!(
         invocation_args(
             "ord_agent_rollback",
+            Some(&json!({ "name": "cp1", "run": "abcd" }))
+        )
+        .unwrap(),
+        vec!["agent", "rollback", "--run", "abcd", "--yes", "--", "cp1"]
+    );
+    assert_eq!(
+        invocation_args(
+            "ord_agent_rollback",
             Some(&json!({ "to_start": true, "force": true }))
         )
         .unwrap(),
