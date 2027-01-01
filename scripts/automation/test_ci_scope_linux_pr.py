@@ -218,6 +218,69 @@ class CiScopeLinuxPrIntegrationTest(CiScopeTestBase):
                 self.assertEqual(out["linux_shard_matrix"], "[1,2,3,4]")
                 self.assertEqual(out["linux_shard_count"], "4")
 
+    def test_ci_scope_keeps_scoped_linux_pr_when_pqvcs_cli_is_in_closure(self) -> None:
+        repo, base = self.init_workspace_repo()
+        graph = ci_scope_graph.load_workspace_graph(ROOT)
+        downstream_flags = (
+            "verify_proof_action",
+            "verify_provenance_action",
+            "ord_tui",
+            "ord_mcp",
+            "vscode_extension",
+        )
+        cases = (
+            ("pqvcs-cli", "crates/pqvcs-cli/src/lib.rs", 3),
+            ("pqvcs-cli-core", "crates/pqvcs-cli-core/src/lib.rs", 15),
+            ("pqvcs-platform-signers", "crates/pqvcs-platform-signers/src/lib.rs", 18),
+            ("pqvcs-kernel", "crates/pqvcs-kernel/src/lib.rs", 30),
+        )
+        last_head = base
+        for label, rel_path, expected_pkg_count in cases:
+            with self.subTest(crate=label):
+                git(repo, "checkout", "-B", f"pr-{label}", base)
+                target = repo / rel_path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(f"// edit {label}\n", encoding="utf-8")
+                git(repo, "add", rel_path)
+                git(repo, "commit", "-m", f"edit {label}")
+                head_sha = git(repo, "rev-parse", "HEAD")
+                last_head = head_sha
+
+                expected_plan = ci_scope_graph.compute_linux_test_plan(repo, [rel_path], graph=graph)
+                self.assertFalse(expected_plan.fail_closed)
+                self.assertEqual(len(expected_plan.packages), expected_pkg_count)
+                self.assertIn("pqvcs-cli", expected_plan.packages)
+                self.assertLess(expected_plan.shard_count, 4)
+
+                pr_out = self.run_gha_mode(
+                    repo,
+                    {"EVENT_NAME": "pull_request", "BASE_SHA": base, "HEAD_SHA": head_sha},
+                    mode="check",
+                    include_metadata=True,
+                )
+                self.assertEqual(pr_out["linux_test_packages"], ",".join(expected_plan.packages))
+                self.assertNotEqual(pr_out["linux_test_packages"], "workspace")
+                self.assertIn("pqvcs-cli", pr_out["linux_test_packages"].split(","))
+                self.assertEqual(len(pr_out["linux_test_packages"].split(",")), expected_pkg_count)
+                self.assertEqual(pr_out["linux_shard_count"], str(expected_plan.shard_count))
+                self.assertEqual(pr_out["linux_shard_matrix"], expected_plan.shard_matrix)
+                for flag in downstream_flags:
+                    self.assertEqual(pr_out[flag], "true", f"{label}: expected {flag}=true")
+
+        for label, env_vars in (
+            ("main_push", {"EVENT_NAME": "push", "REF_NAME": "main", "BASE_SHA": base, "HEAD_SHA": last_head}),
+            (
+                "mergify_queue",
+                {"EVENT_NAME": "pull_request", "HEAD_REF": "mergify/merge-queue/main/pr-99", "BASE_SHA": base, "HEAD_SHA": last_head},
+            ),
+            ("full_ci", {"EVENT_NAME": "pull_request", "FULL_CI": "true", "BASE_SHA": base, "HEAD_SHA": last_head}),
+        ):
+            with self.subTest(protected=label):
+                out = self.run_gha_mode(repo, env_vars, mode="check", include_metadata=True)
+                self.assertEqual(out["linux_test_packages"], "workspace")
+                self.assertEqual(out["linux_shard_matrix"], "[1,2,3,4]")
+                self.assertEqual(out["linux_shard_count"], "4")
+
 
 @unittest.skipIf(os.name == "nt", "scripts/check.sh requires POSIX bash")
 class CheckShLinuxPrCliTest(unittest.TestCase):
@@ -233,6 +296,8 @@ class CheckShLinuxPrCliTest(unittest.TestCase):
         self.bin_dir.mkdir(parents=True)
         (self.target_dir / "debug").mkdir(parents=True)
         shutil.copy2(CHECK_SH, self.repo / "scripts" / "check.sh")
+        shutil.copy2(CHECK_SH.parent / "cargo-tee-active-units.sh", self.repo / "scripts" / "cargo-tee-active-units.sh")
+        shutil.copytree(CHECK_SH.parent / "check_sh", self.repo / "scripts" / "check_sh")
         shutil.copy2(WEIGHTS_PATH, self.repo / ".config" / "linux-shard-weights.json")
         (self.repo / "scripts" / "cargo-env.sh").write_text("restore_sparse_registry_config() { :; }\n", encoding="utf-8")
         (self.repo / ".config" / "nextest-archive-bins.txt").write_text("ord\n", encoding="utf-8")
@@ -282,13 +347,15 @@ class CheckShLinuxPrCliTest(unittest.TestCase):
     def tearDown(self) -> None:
         self._td.cleanup()
 
-    def _run_check(self, args: list[str]) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    def _run_check(self, args: list[str], extra_env: dict[str, str] | None = None) -> tuple[subprocess.CompletedProcess[str], list[str]]:
         if self.log_file.exists():
             self.log_file.unlink()
         env = os.environ.copy()
         env["PATH"] = f"{self.bin_dir}:{env.get('PATH', '')}"
         env["CARGO_TARGET_DIR"] = str(self.target_dir)
         env["ORD_STUB_LOG"] = str(self.log_file)
+        if extra_env:
+            env.update(extra_env)
         proc = subprocess.run(
             ["bash", str(self.repo / "scripts" / "check.sh"), *args],
             cwd=self.repo,
@@ -327,6 +394,117 @@ class CheckShLinuxPrCliTest(unittest.TestCase):
             self.assertNotIn("--exclude", call)
             self.assertNotIn("pqvcs-e5-test-adapter", call)
             self.assertNotIn("pqvcs-feature-qualification-adapter", call)
+        self.assertFalse(any("-p pqvcs-cli --bin ord" in line for line in lines), lines)
+
+    def test_ci_build_builds_ord_when_pqvcs_cli_in_scope_and_missing(self) -> None:
+        archive = self.tmp / "out" / "cli.tar.zst"
+        ord_path = self.target_dir / "debug" / "ord"
+        if ord_path.exists():
+            ord_path.unlink()
+
+        proc, lines = self._run_check(
+            [
+                "--ci-build",
+                "--archive-file",
+                str(archive),
+                "--scope-e5",
+                "false",
+                "--packages",
+                "pqvcs-cli,pqvcs-cli-assets,pqvcs-cli-test-support",
+            ]
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue(any("build --locked -p pqvcs-cli --bin ord" in line for line in lines), lines)
+
+        active_units = self.tmp / "out" / "active-units.jsonl"
+        proc_units, lines_units = self._run_check(
+            [
+                "--ci-build",
+                "--archive-file",
+                str(archive),
+                "--scope-e5",
+                "false",
+                "--packages",
+                "pqvcs-cli,pqvcs-cli-assets,pqvcs-cli-test-support",
+            ],
+            extra_env={"CARGO_ACTIVE_UNITS_FILE": str(active_units)},
+        )
+        self.assertEqual(proc_units.returncode, 0, proc_units.stdout + proc_units.stderr)
+        self.assertTrue(
+            any("build --locked --message-format=json-render-diagnostics -p pqvcs-cli --bin ord" in line for line in lines_units),
+            lines_units,
+        )
+        self.assertTrue(active_units.exists())
+
+        ord_path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        ord_path.chmod(0o755)
+        proc_present, lines_present = self._run_check(
+            [
+                "--ci-build",
+                "--archive-file",
+                str(archive),
+                "--scope-e5",
+                "false",
+                "--packages",
+                "pqvcs-cli,pqvcs-cli-assets,pqvcs-cli-test-support",
+            ]
+        )
+        self.assertEqual(proc_present.returncode, 0, proc_present.stdout + proc_present.stderr)
+        self.assertFalse(any("-p pqvcs-cli --bin ord" in line for line in lines_present), lines_present)
+
+    def test_ci_build_adds_allowlisted_binary_provider_packages_to_archive_only(self) -> None:
+        # Install the real allowlist helper and minimal synthetic crates so helpers.sh resolves
+        # pqvcs-test-git-shim as the provider for binaries referenced by pqvcs-cli.
+        shutil.copy2(ROOT / "scripts" / "check-archive-bin-allowlist.py", self.repo / "scripts" / "check-archive-bin-allowlist.py")
+        shutil.copy2(ROOT / "scripts" / "check_archive_bin_allowlist.py", self.repo / "scripts" / "check_archive_bin_allowlist.py")
+        (self.repo / ".config" / "nextest-archive-bins.txt").write_text("ord\nfake_git\n", encoding="utf-8")
+
+        cli_dir = self.repo / "crates" / "pqvcs-cli"
+        (cli_dir / "src").mkdir(parents=True)
+        (cli_dir / "tests").mkdir(parents=True)
+        (cli_dir / "Cargo.toml").write_text(
+            '[package]\nname = "pqvcs-cli"\nversion = "0.1.0"\n\n[[bin]]\nname = "ord"\npath = "src/main.rs"\n',
+            encoding="utf-8",
+        )
+        (cli_dir / "src" / "main.rs").write_text("fn main() {}\n", encoding="utf-8")
+        (cli_dir / "tests" / "it.rs").write_text(
+            'const _ORD: &str = env!("CARGO_BIN_EXE_ord");\nconst _SHIM: &str = test_git_shim("fake_git");\n',
+            encoding="utf-8",
+        )
+
+        shim_dir = self.repo / "crates" / "pqvcs-test-git-shim"
+        (shim_dir / "src").mkdir(parents=True)
+        (shim_dir / "tests").mkdir(parents=True)
+        (shim_dir / "Cargo.toml").write_text(
+            '[package]\nname = "pqvcs-test-git-shim"\nversion = "0.1.0"\n\n[[bin]]\nname = "fake_git"\npath = "src/main.rs"\n',
+            encoding="utf-8",
+        )
+        (shim_dir / "src" / "main.rs").write_text("fn main() {}\n", encoding="utf-8")
+        (shim_dir / "tests" / "bins.rs").write_text("#[test] fn smoke() {}\n", encoding="utf-8")
+
+        archive = self.tmp / "out" / "cli-with-providers.tar.zst"
+        test_list = self.tmp / "out" / "cli-with-providers-list.json"
+        proc, lines = self._run_check(
+            [
+                "--ci-build",
+                "--archive-file",
+                str(archive),
+                "--test-list-json",
+                str(test_list),
+                "--scope-e5",
+                "false",
+                "--packages",
+                "pqvcs-cli",
+            ]
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        archive_calls = [line for line in lines if "nextest archive" in line]
+        list_calls = [line for line in lines if "nextest list" in line]
+        self.assertEqual(len(archive_calls), 1, lines)
+        self.assertEqual(len(list_calls), 1, lines)
+        self.assertIn("-p pqvcs-cli -p pqvcs-test-git-shim", archive_calls[0])
+        self.assertIn("-p pqvcs-cli", list_calls[0])
+        self.assertNotIn("pqvcs-test-git-shim", list_calls[0])
 
     def test_ci_build_workspace_packages_keeps_workspace_and_excludes(self) -> None:
         archive = self.tmp / "out" / "ws.tar.zst"
@@ -374,7 +552,7 @@ class CheckWorkflowLinuxPrContractTest(unittest.TestCase):
         self.assertIn("LINUX_TEST_PACKAGES:", linux_build)
         self.assertIn('--packages "${LINUX_TEST_PACKAGES}"', linux_build)
         self.assertIn(
-            "if: needs.scope.outputs.linux_test_packages == 'workspace' || contains(format(',{0},', needs.scope.outputs.linux_test_packages), ',pqvcs-cli,')",
+            '"enabled": ${{ needs.scope.outputs.linux_test_packages == \'workspace\' || contains(format(\',{0},\', needs.scope.outputs.linux_test_packages), \',pqvcs-cli,\') }}',
             linux_build,
         )
         self.assertIn("- name: Save target cache", linux_build)

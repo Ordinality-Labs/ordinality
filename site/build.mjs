@@ -3,8 +3,17 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import vm from 'node:vm';
 import { routeToPublicPath } from './assets_shim.mjs';
+import { buildLlmsFullTxt, buildLlmsTxt } from './build_llms.mjs';
+import { writeStandalonePrototypes } from './build_standalone.mjs';
+import {
+  packageWorkbenchIndex,
+  prerenderInitialWorkingCopy,
+  workbenchCoreCssFiles,
+  workbenchCoreJsFiles,
+  workbenchLazyChunks,
+  workbenchLazyCssChunks
+} from './build_workbench.mjs';
 import { minifyCss, minifyHtml, minifyJs } from './minify.mjs';
 
 const file = name => new URL(name, import.meta.url);
@@ -75,7 +84,7 @@ const repoDocEntries = [
 const layout = read('layout.html');
 const tokensCss = read('../docs/prototypes/tokens.css');
 const controlStatesCss = read('../docs/prototypes/control-states.css');
-const siteCss = read('site.css');
+const siteCss = `${read('site.css')}\n${read('site-sandbox.css')}\n${read('site-portal.css')}`;
 const siteCssInlined = siteCss.replace(/@import\s+["']\.\/control-states\.css["'];\s*/g, '');
 const inlineStyles = `<style>${minifyCss(`${tokensCss}\n${controlStatesCss}\n${siteCssInlined}`)}</style>`;
 const inlineCss = inlineStyles.slice('<style>'.length, -'</style>'.length);
@@ -86,11 +95,10 @@ const cspHashes = {
     ? { scriptHash: `'sha256-${createHash('sha256').update(inlineScriptMatch[1]).digest('base64')}'` }
     : {})
 };
-const cliFixturesRaw = read('cli-fixtures.json');
-const cliFixtures = JSON.parse(cliFixturesRaw);
-const initFixture = cliFixtures.init;
-if (!initFixture || typeof initFixture !== 'object') {
-  throw new Error('site/cli-fixtures.json must define an "init" fixture');
+const tryFixtures = JSON.parse(read('try-fixtures.generated.json'));
+const initFixture = tryFixtures.init;
+if (!initFixture || !initFixture.json) {
+  throw new Error('site/try-fixtures.generated.json is missing the required init JSON fixture.');
 }
 function expandDocsLinks(html) {
   if (docsIsRepoBlob) {
@@ -108,10 +116,14 @@ function expandDocsLinks(html) {
     return `${docs}/${relPath}`;
   }).replaceAll('{{docs}}', docs);
 }
-const escapeHtmlText = text =>
-  String(text).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
-const tryInitOk = initFixture.json?.ok ? 'ok: true' : 'ok: false';
-const tryInitJson = JSON.stringify(initFixture.json, null, 2);
+const escapeHtmlText = value => String(value)
+  .replaceAll('&', '&amp;')
+  .replaceAll('<', '&lt;')
+  .replaceAll('>', '&gt;');
+const tryInitStatusHtml = escapeHtmlText(initFixture.status);
+const tryInitDiffHtml = escapeHtmlText(initFixture.diff);
+const tryInitJsonPillHtml = escapeHtmlText(initFixture.json_pill || 'ok: true');
+const tryInitJsonHtml = escapeHtmlText(JSON.stringify(initFixture.json, null, 2));
 const manifest = {};
 const publicFiles = new Map();
 const assetUrls = new Map();
@@ -479,9 +491,7 @@ function addStaticText(path, type, content, urlMap) {
   const hash = hashBuffer(buf);
   const fingerprinted = fingerprintPath(path, hash);
   manifest[fingerprinted] = [mime, buf.byteLength, hash, 1];
-  manifest[path] = [mime, buf.byteLength, hash, 0];
   publicFiles.set(fingerprinted, buf);
-  publicFiles.set(path, buf);
   urlMap.set(path, fingerprinted);
   return fingerprinted;
 }
@@ -490,9 +500,7 @@ function addStaticBinary(path, type, content, urlMap) {
   const hash = hashBuffer(content);
   const fingerprinted = fingerprintPath(path, hash);
   manifest[fingerprinted] = [type, content.byteLength, hash, 1];
-  manifest[path] = [type, content.byteLength, hash, 0];
   publicFiles.set(fingerprinted, content);
-  publicFiles.set(path, content);
   urlMap.set(path, fingerprinted);
   return fingerprinted;
 }
@@ -500,12 +508,12 @@ function addStaticBinary(path, type, content, urlMap) {
 addStaticText('/assets/tokens.css', 'text/css', tokensCss, assetUrls);
 addStaticText('/assets/control-states.css', 'text/css', controlStatesCss, assetUrls);
 addStaticText('/assets/site.css', 'text/css', siteCss, assetUrls);
-const siteJsSource = read('site.js');
-const fixturePlaceholder = '/*__CLI_FIXTURES__*/ {}';
-if (!siteJsSource.includes(fixturePlaceholder)) {
-  throw new Error('site/site.js missing /*__CLI_FIXTURES__*/ {} placeholder');
+const siteJsSource = `${read('site.js')}\n${read('site-pages.js')}`;
+const fixturesMarker = '/*__TRY_CLI_FIXTURES__*/ {}';
+if (!siteJsSource.includes(fixturesMarker)) {
+  throw new Error('site/site.js is missing the /*__TRY_CLI_FIXTURES__*/ {} placeholder.');
 }
-const siteJsBundled = siteJsSource.replace(fixturePlaceholder, JSON.stringify(cliFixtures));
+const siteJsBundled = siteJsSource.replace(fixturesMarker, () => JSON.stringify(tryFixtures));
 addStaticText('/assets/site.js', 'text/javascript', minifyJs(siteJsBundled, 'site.js'), assetUrls);
 addStaticText('/assets/ordinality-icon.svg', 'image/svg+xml', read('ordinality-icon.svg'), assetUrls);
 addStaticBinary('/assets/ordinality-logo.png', 'image/png', readFileSync(file('ordinality-logo.png')), assetUrls);
@@ -547,181 +555,6 @@ function lastModDate(relPaths) {
   }
   return formatUtcDate(latestMs || Date.now());
 }
-const htmlEntities = {
-  amp: '&',
-  lt: '<',
-  gt: '>',
-  quot: '"',
-  apos: "'",
-  nbsp: ' ',
-  middot: '·',
-  mdash: '—',
-  ndash: '–',
-  rsquo: '’',
-  lsquo: '‘',
-  rdquo: '”',
-  ldquo: '“',
-  rarr: '→'
-};
-function decodeEntities(text) {
-  return text.replace(/&(?:#(\d+)|#x([0-9a-fA-F]+)|([a-zA-Z]+));/g, (match, dec, hex, named) => {
-    if (dec) return String.fromCodePoint(Number(dec));
-    if (hex) return String.fromCodePoint(Number.parseInt(hex, 16));
-    return Object.hasOwn(htmlEntities, named) ? htmlEntities[named] : match;
-  });
-}
-function resolveUrl(href) {
-  if (href.startsWith('/')) return `${origin}${href}`;
-  return href;
-}
-function htmlToMarkdown(html) {
-  const codeBlocks = [];
-  let text = html
-    .replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, '')
-    .replace(/<button\b[^>]*class="[^"]*\bcopy\b[^"]*"[^>]*>[\s\S]*?<\/button>/gi, '')
-    .replace(/<span\b[^>]*aria-hidden="true"[^>]*>[\s\S]*?<\/span>/gi, '')
-    .replace(/<pre\b[^>]*>\s*<code\b[^>]*>([\s\S]*?)<\/code>\s*<\/pre>/gi, (_, code) => {
-      const idx = codeBlocks.push(decodeEntities(code).replace(/\r\n/g, '\n').trimEnd()) - 1;
-      return `\n\n@@CODEBLOCK_${idx}@@\n\n`;
-    });
-
-  // Convert HTML tables to Markdown tables.
-  text = text.replace(/<table\b[^>]*>([\s\S]*?)<\/table>/gi, (_, tableHtml) => {
-    const captionMatch = tableHtml.match(/<caption\b[^>]*>([\s\S]*?)<\/caption>/i);
-    const rows = [];
-    for (const rowMatch of tableHtml.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)) {
-      const cells = [];
-      for (const cellMatch of rowMatch[1].matchAll(/<(?:th|td)\b[^>]*>([\s\S]*?)<\/(?:th|td)>/gi)) {
-        cells.push(inlineHtmlToMarkdown(cellMatch[1]).replace(/\|/g, '\\|'));
-      }
-      if (cells.length > 0) rows.push(cells);
-    }
-    const out = [];
-    if (captionMatch) {
-      const caption = inlineHtmlToMarkdown(captionMatch[1]);
-      if (caption) out.push(`**${caption}**`, '');
-    }
-    if (rows.length > 0) {
-      out.push(`| ${rows[0].join(' | ')} |`);
-      out.push(`| ${rows[0].map(() => '---').join(' | ')} |`);
-      for (const row of rows.slice(1)) {
-        out.push(`| ${row.join(' | ')} |`);
-      }
-    }
-    return `\n\n${out.join('\n')}\n\n`;
-  });
-
-  // Convert definition list pairs (<dt>/<dd>) to Markdown bullets.
-  text = text.replace(
-    /<dt\b[^>]*>([\s\S]*?)<\/dt>\s*<dd\b[^>]*>([\s\S]*?)<\/dd>/gi,
-    (_, dt, dd) => `\n- **${inlineHtmlToMarkdown(dt)}**: ${inlineHtmlToMarkdown(dd)}\n`
-  );
-
-  // Convert headings (shifted by 2 levels inside each page section).
-  text = text.replace(/<h([1-4])\b[^>]*>([\s\S]*?)<\/h\1>/gi, (_, level, inner) => {
-    const hashes = '#'.repeat(Math.min(6, Number(level) + 2));
-    return `\n\n${hashes} ${inlineHtmlToMarkdown(inner)}\n\n`;
-  });
-
-  // Convert list items.
-  text = text.replace(/<li\b[^>]*>([\s\S]*?)<\/li>/gi, (_, inner) => {
-    const item = inlineHtmlToMarkdown(inner);
-    return item ? `\n- ${item}` : '';
-  });
-
-  // Convert paragraphs and figure captions.
-  text = text.replace(/<(?:p|figcaption)\b[^>]*>([\s\S]*?)<\/(?:p|figcaption)>/gi, (_, inner) => {
-    const body = inlineHtmlToMarkdown(inner);
-    return body ? `\n\n${body}\n\n` : '';
-  });
-
-  // Convert remaining inline elements and strip residual block tags.
-  text = text
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/(?:div|section|article|aside|figure|ul|ol|dl|noscript|button)>/gi, '\n')
-    .replace(/<a\b[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi, (_, href, label) => {
-      const cleanLabel = inlineHtmlToMarkdown(label);
-      return cleanLabel ? `[${cleanLabel}](${resolveUrl(href)})` : resolveUrl(href);
-    })
-    .replace(/<code\b[^>]*>([\s\S]*?)<\/code>/gi, (_, code) => `\`${decodeEntities(code).trim()}\``)
-    .replace(/<(?:strong|b)\b[^>]*>([\s\S]*?)<\/(?:strong|b)>/gi, (_, inner) => `**${inlineHtmlToMarkdown(inner)}**`)
-    .replace(/<em\b[^>]*>([\s\S]*?)<\/em>/gi, (_, inner) => `*${inlineHtmlToMarkdown(inner)}*`)
-    .replace(/<[^>]+>/g, ' ');
-
-  text = decodeEntities(text)
-    .split('\n')
-    .map(line => line.replace(/[ \t]+/g, ' ').trim())
-    .join('\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-
-  return text.replace(/@@CODEBLOCK_(\d+)@@/g, (_, idx) => `\`\`\`\n${codeBlocks[Number(idx)]}\n\`\`\``);
-}
-function inlineHtmlToMarkdown(html) {
-  return decodeEntities(
-    html
-      .replace(/<a\b[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi, (_, href, label) => {
-        const cleanLabel = inlineHtmlToMarkdown(label);
-        return cleanLabel ? `[${cleanLabel}](${resolveUrl(href)})` : resolveUrl(href);
-      })
-      .replace(/<code\b[^>]*>([\s\S]*?)<\/code>/gi, (_, code) => `\`${decodeEntities(code).trim()}\``)
-      .replace(/<(?:strong|b)\b[^>]*>([\s\S]*?)<\/(?:strong|b)>/gi, (_, inner) => `**${inlineHtmlToMarkdown(inner)}**`)
-      .replace(/<em\b[^>]*>([\s\S]*?)<\/em>/gi, (_, inner) => `*${inlineHtmlToMarkdown(inner)}*`)
-      .replace(/<[^>]+>/g, ' ')
-  ).replace(/\s+/g, ' ').trim();
-}
-function buildLlmsTxt() {
-  const pageLinks = [
-    ...pages.map(([path, , title, description]) => `- [${title}](${origin}${path}): ${description}`),
-    `- [Ordinality Workbench](${origin}/workbench/): Interactive 12-view browser workbench running on local static fixtures modeled on ord CLI output.`
-  ];
-  const resourceLinks = [
-    ...repoDocEntries.map(([title, url, description]) => `- [${title}](${resolveUrl(url)}): ${description}`),
-    `- [Full site content](${origin}/llms-full.txt): Complete plain-text Markdown rendering of all public pages on ordinality.dev.`
-  ];
-  return [
-    '# Ordinality',
-    '',
-    `> ${pages[0][3]}`,
-    '',
-    '## Pages',
-    '',
-    ...pageLinks,
-    '',
-    '## Documentation & Resources',
-    '',
-    ...resourceLinks,
-    ''
-  ].join('\n');
-}
-function buildLlmsFullTxt(renderedPages) {
-  const sections = renderedPages.map(({ path, title, description, html }) => {
-    const mainMatch = html.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i);
-    const mainMarkdown = htmlToMarkdown(mainMatch ? mainMatch[1] : '');
-    return [
-      `## ${title}`,
-      '',
-      `URL: ${origin}${path}`,
-      '',
-      description,
-      '',
-      mainMarkdown
-    ].join('\n');
-  });
-  return [
-    '# Ordinality',
-    '',
-    `> ${pages[0][3]}`,
-    '',
-    `Site: ${origin}/`,
-    `Repository: ${repo}`,
-    `Documentation: ${docs}/index.md`,
-    `Walkthrough: ${resolveUrl(walkthrough)}`,
-    '',
-    sections.join('\n\n---\n\n'),
-    ''
-  ].join('\n');
-}
 function renderPage(path, id, title, description, ogType = '', ogImageAlt = '', interactive = false) {
   const nav = renderNav(path);
   const bodyClass = id === '404' ? 'not-found' : id;
@@ -755,10 +588,10 @@ function renderPage(path, id, title, description, ogType = '', ogImageAlt = '', 
     .replaceAll('{{walkthrough}}', walkthrough);
   if (id === 'try') {
     mainHtml = mainHtml
-      .replaceAll('{{try_init_status}}', escapeHtmlText(initFixture.status))
-      .replaceAll('{{try_init_diff}}', escapeHtmlText(initFixture.diff))
-      .replaceAll('{{try_init_ok}}', escapeHtmlText(tryInitOk))
-      .replaceAll('{{try_init_json}}', escapeHtmlText(tryInitJson));
+      .replaceAll('{{try_init_status}}', () => tryInitStatusHtml)
+      .replaceAll('{{try_init_diff}}', () => tryInitDiffHtml)
+      .replaceAll('{{try_init_json_pill}}', () => tryInitJsonPillHtml)
+      .replaceAll('{{try_init_json}}', () => tryInitJsonHtml);
   }
   const jsonld = buildRouteJsonLd(path, title, description, mainHtml);
   const scripts = interactive ? '\n  <script defer src="/assets/site.js"></script>' : '';
@@ -793,8 +626,8 @@ addText('/404.html', 'text/html', renderPage(
   'The requested page could not be found on ordinality.dev.'
 ));
 addText('/robots.txt', 'text/plain', `User-agent: *\nAllow: /\nSitemap: ${origin}/sitemap.xml\n`);
-addText('/llms.txt', 'text/plain', buildLlmsTxt());
-addText('/llms-full.txt', 'text/plain', buildLlmsFullTxt(renderedPages));
+addText('/llms.txt', 'text/plain', buildLlmsTxt({ origin, pages, repoDocEntries }));
+addText('/llms-full.txt', 'text/plain', buildLlmsFullTxt({ origin, repo, docs, walkthrough, pages, renderedPages }));
 
 // Bundle runtime /workbench/ core CSS, deferred core JS, and lazy view/fixture chunks
 // with content-hashed immutable URLs. Legacy standalone prototype HTML files
@@ -802,275 +635,6 @@ addText('/llms-full.txt', 'text/plain', buildLlmsFullTxt(renderedPages));
 // handled via 308 redirects in handler.mjs.
 const protoDir = new URL('../docs/prototypes/', import.meta.url);
 const readProto = name => readFileSync(new URL(name, protoDir), 'utf8');
-
-const workbenchCoreCssFiles = [
-  'tokens.css',
-  'control-states.css',
-  'styles.css',
-  'workbench-layout.css',
-  'workbench-controls.css',
-  'workbench-extensions.css',
-  'cli-drawer-autocomplete.css',
-  'interactive-readouts.css'
-];
-
-const workbenchLazyCssChunks = {
-  'pr-workbench': ['pr-workbench.css'],
-  'workbench-views': [
-    'view-conflict-resolver.css',
-    'view-bridge-proofs.css',
-    'view-offline-proofs.css',
-    'view-more-secondary.css',
-    'workbench-views.css'
-  ],
-  'workbench-agent-rehearsal': ['workbench-agent-rehearsal.css'],
-  'walkthrough-chrome': ['walkthrough-chrome.css']
-};
-
-const workbenchCoreJsFiles = [
-  'cli-envelope.js',
-  'ord-cli-builders.js',
-  'live-announcer.js',
-  'focus-manager.js',
-  'aria-state.js',
-  'keyboard-widgets.js',
-  'command-router-help.js',
-  'command-router.js',
-  'home-fixtures.js',
-  'hunk-selection.js',
-  'workbench-branches-history.js',
-  'workbench-controls.js',
-  'home-workbench.js',
-  'fixtures.js',
-  'repo-fixtures.js',
-  'shell-bus.js',
-  'shell-state-cache.js',
-  'app-view-adapters.js',
-  'app.js'
-];
-
-const workbenchLazyChunks = {
-  'hunk-patch-engine': [
-    'hunk-patch-engine.js'
-  ],
-  'proof-eval': [
-    'fixtures-offline-proofs.js',
-    'view-offline-proofs-eval.js'
-  ],
-  'view-conflict-resolver': [
-    'fixtures-conflict-resolver.js',
-    'resolver-receipt.js',
-    'view-conflict-resolver.js'
-  ],
-  'view-git-bridge': [
-    'fixtures-git-bridge.js',
-    'view-git-bridge.js'
-  ],
-  'view-offline-proofs': [
-    'view-offline-proofs.js'
-  ],
-  'view-action-log': [
-    'fixtures-action-log.js',
-    'action-log-controls.js',
-    'view-action-log.js'
-  ],
-  'view-rehearsal-matrix': [
-    'fixtures-rehearsal.js',
-    'view-rehearsal-matrix.js'
-  ],
-  'workbench-extensions': [
-    'workbench-extensions.js'
-  ],
-  'pr-workbench': [
-    'pr-fixtures.js',
-    'pr-workbench-comments.js',
-    'pr-workbench-cli.js',
-    'pr-workbench.js'
-  ],
-  'view-agent-ops': [
-    'fixtures-agent-ops.js',
-    'view-agent-controls.js',
-    'view-agent-cli.js',
-    'view-agent-ops.js'
-  ],
-  'view-trust-hosted': [
-    'fixtures-trust-hosted.js',
-    'view-trust-hosted-controls.js',
-    'view-trust-hosted-cli.js',
-    'view-trust-hosted.js'
-  ],
-  'cli-drawer': [
-    'cli-drawer-autocomplete.js',
-    'cli-drawer.js'
-  ],
-  'workbench-controls-cmds': [
-    'repo-doctor.js',
-    'workbench-controls-cmds.js'
-  ],
-  'repo-fixtures-auth-v2': [
-    'repo-fixtures-auth-v2.js'
-  ],
-  'repo-fixtures-core-sdk': [
-    'repo-fixtures-core-sdk.js'
-  ]
-};
-function prerenderInitialWorkingCopy() {
-  const sandbox = { window: null };
-  sandbox.window = sandbox;
-  vm.createContext(sandbox);
-  vm.runInContext(readProto('cli-envelope.js'), sandbox, { filename: 'cli-envelope.js' });
-  vm.runInContext(readProto('home-fixtures.js'), sandbox, { filename: 'home-fixtures.js' });
-  const fixtures = sandbox.HOME_WORKBENCH_FIXTURES;
-  const repoId = fixtures.defaultRepoId || 'my-team/app-repo@main';
-  const repoData = fixtures.repoWorkspaces[repoId];
-  const revIdx = typeof repoData.defaultRevisionIndex === 'number' ? repoData.defaultRevisionIndex : fixtures.defaultRevisionIndex;
-  const rev = repoData.revisions[revIdx];
-  const fileOrder = repoData.fileOrder || fixtures.fileOrder;
-  const selectedFile = rev.defaultFile || fileOrder[0];
-  const entry = rev.files[selectedFile];
-  const hunksHtml = (entry.hunks || [])
-    .map((hunk, idx) => {
-      const statusBadgeId = idx === 0 ? ' id="hunk-status-badge"' : '';
-      const revertBtnId = idx === 0 ? ' id="btn-revert-hunk"' : '';
-      const linesWrapId = idx === 0 ? ' id="wc-diff-lines"' : '';
-      const selectCtrl =
-        hunk.status === 'modified'
-          ? `<label class="hunk-select-label"><input type="checkbox" class="hunk-select-checkbox" data-hunk-id="${escapeHtmlAttr(hunk.id)}" checked aria-label="Select hunk ${escapeHtmlAttr(hunk.header)} for patch operation">Select</label>`
-          : '';
-      const linesHtml = (hunk.lines || [])
-        .map(line => {
-          const oldCls = line.type === 'del' ? 'line-num is-del' : 'line-num';
-          const newCls = line.type === 'add' ? 'line-num is-add' : 'line-num';
-          const oldTxt = line.oldLine !== null ? String(line.oldLine) : '';
-          const newTxt = line.newLine !== null ? String(line.newLine) : '';
-          return `<div class="diff-line diff-line-${escapeHtmlAttr(line.type)}"><span class="${oldCls}">${oldTxt}</span><span class="${newCls}">${newTxt}</span><span class="line-code">${escapeHtmlText(line.text)}</span></div>`;
-        })
-        .join('');
-      return (
-        `<div class="hunk-block" data-hunk-id="${escapeHtmlAttr(hunk.id)}">` +
-        `<div class="hunk-header">` +
-        `<div class="hunk-header-left"><span class="hunk-range">${escapeHtmlText(hunk.header)}</span>` +
-        `<span class="hunk-status-pill is-${escapeHtmlAttr(hunk.status)}" data-hunk-status="${escapeHtmlAttr(hunk.status)}"${statusBadgeId}>${escapeHtmlText(hunk.status.toUpperCase())}</span></div>` +
-        `<div class="hunk-actions">${selectCtrl}<button type="button" class="btn-hunk btn-hunk-revert"${revertBtnId} data-hunk-action="revert">${hunk.status === 'reverted' ? 'Restore Hunk' : 'Revert Hunk'}</button></div>` +
-        `</div>` +
-        `<div class="diff-lines${hunk.status === 'reverted' ? ' is-reverted' : ''}"${linesWrapId}>${linesHtml}</div>` +
-        `</div>`
-      );
-    })
-    .join('');
-  const repoMeta = (fixtures.repositories || []).find(r => r.id === repoId) || {};
-  const changes = [];
-  const conflicts = [];
-  fileOrder.forEach(p => {
-    const f = rev.files[p];
-    if (!f) return;
-    if (f.status === 'M') changes.push({ path: p, kind: 'modified' });
-    else if (f.status === 'C') conflicts.push({ path: p, kind: 'content' });
-  });
-  const statusOutput = sandbox.OrdCliEnvelope.buildStatus({
-    working_copy: rev.changeId,
-    parent: (rev.parents && rev.parents[0]) || null,
-    branch: repoMeta.branch || repoData.branch || 'main',
-    changes,
-    conflicts
-  });
-  return { revId: rev.id, filePath: selectedFile, diffHtml: hunksHtml, statusOutput };
-}
-
-function packageWorkbenchIndex(rawHtml, coreCssUrl, coreJsUrl, ssrInit) {
-  const headerRe = /<header class="topbar unified-header wb-topbar"[^>]*>([\s\S]*?)<\/header>/;
-  const headerMatch = rawHtml.match(headerRe);
-  if (!headerMatch) {
-    throw new Error('Missing expected workbench header in docs/prototypes/index.html');
-  }
-  const subbarInner = headerMatch[1]
-    .replace(/<div class="header-row-1-left wb-topbar-group">[\s\S]*?<\/div>\s*/, '')
-    .replace(/\s*<a href="HowItWorks\.html">[^<]*<\/a>/g, '')
-    .replace(/\s*<a href="TryIt\.html">[^<]*<\/a>/g, '');
-
-  const subbarHtml = `<div class="workbench-subbar unified-header wb-topbar" data-purpose="workbench-subbar" role="region" aria-label="Workbench controls">${subbarInner}</div>`;
-  const mastheadHtml = renderMasthead('/workbench/');
-
-  const stylesheetRe = /\s*<link\s+rel="stylesheet"\s+href="\.\/[^"]+\.css"\s*>/g;
-  const scriptRe = /\s*<script\s+src="\.\/[^"]+\.js"><\/script>/g;
-  let coreCssInserted = false;
-  let coreJsInserted = false;
-
-  const workbenchTitle = 'Ordinality Workbench | Interactive browser walkthrough';
-  const workbenchDescription =
-    'Explore Ordinality in your browser: inspect working-copy diffs, review signed agent runs, try selective undo, and verify proofs interactively.';
-  const workbenchHead = [
-    `<title>${workbenchTitle}</title>`,
-    `  <meta name="description" content="${workbenchDescription}">`,
-    '  <meta name="theme-color" content="#F8FAFC">',
-    `  <link rel="canonical" href="${origin}/workbench/">`,
-    '  <link rel="icon" href="/assets/ordinality-icon.svg" type="image/svg+xml">',
-    '  <meta property="og:type" content="website">',
-    '  <meta property="og:locale" content="en_US">',
-    '  <meta property="og:site_name" content="Ordinality">',
-    `  <meta property="og:url" content="${origin}/workbench/">`,
-    `  <meta property="og:title" content="${workbenchTitle}">`,
-    `  <meta property="og:description" content="${workbenchDescription}">`,
-    `  <meta property="og:image" content="${origin}/assets/social.jpg">`,
-    '  <meta property="og:image:type" content="image/jpeg">',
-    '  <meta property="og:image:width" content="1200">',
-    '  <meta property="og:image:height" content="630">',
-    '  <meta property="og:image:alt" content="Ordinality. Order matters. Verifiable version control for humans and coding agents.">',
-    '  <meta name="twitter:card" content="summary_large_image">',
-    `  <meta name="twitter:title" content="${workbenchTitle}">`,
-    `  <meta name="twitter:description" content="${workbenchDescription}">`,
-    `  <meta name="twitter:image" content="${origin}/assets/social.jpg">`,
-    '  <meta name="twitter:image:alt" content="Ordinality. Order matters. Verifiable version control for humans and coding agents.">'
-  ].join('\n');
-
-  const diffContainerTarget = '<div class="unified-diff-view wb-2d-scroll" data-purpose="unified-diff-view" id="diff-container" tabindex="0" role="region" aria-label="File diff code"></div>';
-  const diffContainerPrerendered = `<div class="unified-diff-view wb-2d-scroll" data-purpose="unified-diff-view" id="diff-container" data-ssr-rev="${escapeHtmlAttr(ssrInit.revId)}" data-ssr-file="${escapeHtmlAttr(ssrInit.filePath)}" tabindex="0" role="region" aria-label="File diff for ${escapeHtmlAttr(ssrInit.filePath)} at ${escapeHtmlAttr(ssrInit.revId)}">${ssrInit.diffHtml}</div>`;
-  const cmdPreTarget = '<pre class="command-output-pre" id="command-output-pre" tabindex="0" role="region" aria-label="Command output"></pre>';
-  const cmdPrePrerendered = `<pre class="command-output-pre" id="command-output-pre" tabindex="0" role="region" aria-label="Command output">${escapeHtmlText(ssrInit.statusOutput)}</pre>`;
-  if (!rawHtml.includes(diffContainerTarget) || !rawHtml.includes(cmdPreTarget)) {
-    throw new Error('Failed to locate #diff-container or #command-output-pre in docs/prototypes/index.html for pre-rendering');
-  }
-
-  const bundledHtml = minifyHtml(
-    rewriteAssetRefs(
-      rawHtml
-        .replace('<html lang="en">', '<html lang="en" class="has-sticky-header">')
-        .replace(/<title>[^<]*<\/title>/, workbenchHead)
-        .replace('</head>', `${buildWorkbenchJsonLd()}</head>`)
-        .replace(headerRe, mastheadHtml)
-        .replace(
-          '<main id="main-content" tabindex="-1">',
-          `<main id="main-content" tabindex="-1">\n      ${subbarHtml}`
-        )
-        .replaceAll('href="HowItWorks.html"', 'href="/how-it-works/"')
-        .replaceAll('href="TryIt.html"', 'href="/try/"')
-        .replace(
-          '<div class="shell-footer-links">',
-          '<div class="shell-footer-links">\n          <a href="/">Home</a>\n          <a href="/docs/">Docs</a>\n          <a href="/status/">Project status</a>'
-        )
-        .replace(diffContainerTarget, () => diffContainerPrerendered)
-        .replace(cmdPreTarget, () => cmdPrePrerendered)
-        .replace(stylesheetRe, () => {
-          if (coreCssInserted) return '';
-          coreCssInserted = true;
-          return `\n  <link rel="stylesheet" href="${coreCssUrl}">`;
-        })
-        .replace(scriptRe, () => {
-          if (coreJsInserted) return '';
-          coreJsInserted = true;
-          return `\n  <script src="${coreJsUrl}" defer></script>`;
-        })
-    )
-  );
-
-  if (!coreCssInserted || !coreJsInserted) {
-    throw new Error('Failed to rewrite workbench core stylesheet or script tags in docs/prototypes/index.html');
-  }
-  if (/href=["']index\.html(?:#[^"']*)?["']/.test(bundledHtml)) {
-    throw new Error('docs/prototypes/index.html contains non-canonical index.html workbench link(s); use hash routes instead.');
-  }
-  return bundledHtml;
-}
 
 if (existsSync(new URL('index.html', protoDir))) {
   const coreCssRaw = [
@@ -1122,8 +686,20 @@ if (existsSync(new URL('index.html', protoDir))) {
   );
 
   const rawIndexHtml = readProto('index.html');
-  const ssrInit = prerenderInitialWorkingCopy();
-  addText('/workbench/', 'text/html', packageWorkbenchIndex(rawIndexHtml, coreCssUrl, coreJsUrl, ssrInit));
+  const ssrInit = prerenderInitialWorkingCopy({ readProto, escapeHtmlAttr, escapeHtmlText });
+  addText('/workbench/', 'text/html', packageWorkbenchIndex({
+    rawHtml: rawIndexHtml,
+    coreCssUrl,
+    coreJsUrl,
+    ssrInit,
+    origin,
+    renderMasthead,
+    buildWorkbenchJsonLd,
+    escapeHtmlAttr,
+    escapeHtmlText,
+    rewriteAssetRefs,
+    minifyHtml
+  }));
 }
 
 const workbenchSourcePaths = [
@@ -1143,18 +719,38 @@ ${sitemapRoutes.map(([path, sources]) => `  <url><loc>${origin}${path}</loc><las
 </urlset>`);
 
 // The live Worker serves an explicit route manifest backed by Cloudflare Workers Static Assets.
-const distDir = fileURLToPath(file('dist/'));
-const publicDir = resolve(distDir, 'public');
-rmSync(publicDir, { recursive: true, force: true });
-mkdirSync(publicDir, { recursive: true });
-for (const [route, buf] of publicFiles) {
-  const outPath = resolve(publicDir, routeToPublicPath(route));
-  mkdirSync(dirname(outPath), { recursive: true });
-  writeFileSync(outPath, buf);
+if (process.env.ORD_SKIP_WORKER_WRITE !== '1') {
+  const distDir = fileURLToPath(file('dist/'));
+  const publicDir = resolve(distDir, 'public');
+  rmSync(publicDir, { recursive: true, force: true });
+  mkdirSync(publicDir, { recursive: true });
+  for (const [route, buf] of publicFiles) {
+    const outPath = resolve(publicDir, routeToPublicPath(route));
+    mkdirSync(dirname(outPath), { recursive: true });
+    writeFileSync(outPath, buf);
+  }
+  const assetRedirects = Object.fromEntries(assetUrls);
+  const handlerSource = minifyJs(read('handler.mjs'), 'handler.mjs', { isModule: true });
+  writeFileSync(
+    file('dist/worker.mjs'),
+    `${handlerSource}\nconst manifest=${JSON.stringify(manifest)};\nexport const cspHashes=${JSON.stringify(cspHashes)};\nexport const routes=Object.fromEntries(Object.entries(manifest).map(([path,[type]])=>[path,type]));\nexport const assetRedirects=${JSON.stringify(assetRedirects)};\nexport default createHandler(manifest, cspHashes, assetRedirects);\n`
+  );
+  console.log('Packaged', Object.keys(manifest).join(' '));
 }
-const handlerSource = minifyJs(read('handler.mjs'), 'handler.mjs', { isModule: true });
-writeFileSync(
-  file('dist/worker.mjs'),
-  `${handlerSource}\nconst manifest=${JSON.stringify(manifest)};\nexport const cspHashes=${JSON.stringify(cspHashes)};\nexport const routes=Object.fromEntries(Object.entries(manifest).map(([path,[type]])=>[path,type]));\nexport default createHandler(manifest, cspHashes);\n`
-);
-console.log('Packaged', Object.keys(manifest).join(' '));
+
+writeStandalonePrototypes({
+  read,
+  layout,
+  protoDir,
+  origin,
+  repo,
+  docs,
+  siteCssInlined,
+  siteJsBundled,
+  tryInitStatusHtml,
+  tryInitDiffHtml,
+  tryInitJsonPillHtml,
+  tryInitJsonHtml,
+  escapeHtmlAttr,
+  expandDocsLinks
+});

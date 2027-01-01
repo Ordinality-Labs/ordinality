@@ -12,7 +12,6 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use clap::{Args, Subcommand};
 use pqvcs_kernel::crypto::{KeyId, Profile, PublicKey};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::PublicKeyFile;
@@ -41,7 +40,7 @@ use crate::trust::{
 const MAX_PUBLIC_KEY_FILE_LEN: u64 = 16 * 1024;
 
 /// Subcommands of `ord key`.
-#[derive(Debug, Subcommand)]
+#[derive(Debug)]
 pub enum KeyCommand {
     /// Export the current device public key (or a repository signer) in pqvcs/publickey/v1 format.
     Export(KeyExportArgs),
@@ -64,85 +63,69 @@ pub enum KeyCommand {
 }
 
 /// Arguments of `ord key export`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct KeyExportArgs {
     /// Export this repository signer Key_ID (or unique hex prefix) instead of the current device key.
-    #[arg(value_name = "KEY_ID")]
     pub key_id: Option<String>,
     /// Write the public key file to <PATH> instead of standard output.
-    #[arg(short = 'o', long = "output", value_name = "PATH")]
     pub output: Option<PathBuf>,
 }
 
 /// Arguments of `ord key rotate`.
-#[derive(Debug, Default, Args)]
+#[derive(Debug, Default)]
 pub struct KeyRotateArgs {
     /// Store the carried-over or specified label in the repository-local trust store.
-    #[arg(long)]
     pub local: bool,
     /// Optional human-readable label to assign to the newly generated device key.
-    #[arg(long, value_name = "NAME", allow_hyphen_values = true)]
     pub label: Option<String>,
 }
 
 /// Arguments of `ord key revoke`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct KeyRevokeArgs {
     /// Signer Key_ID (full 96-character hex ID or unique hex prefix of at least 4 characters).
-    #[arg(value_name = "KEY_ID")]
     pub key_id: String,
     /// Record revocation in the repository-local store instead of the user-global store.
-    #[arg(long)]
     pub local: bool,
     /// Optional human-readable revocation reason.
-    #[arg(long, value_name = "REASON", allow_hyphen_values = true)]
     pub reason: Option<String>,
 }
 
 /// Arguments of `ord key list`.
-#[derive(Debug, Default, Args)]
+#[derive(Debug, Default)]
 pub struct KeyListArgs {
     /// Print full 96-character hex Key_IDs instead of 12-character prefixes.
-    #[arg(long)]
     pub full: bool,
 }
 
 /// Arguments of `ord key label`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct KeyLabelArgs {
     /// Signer Key_ID (full 96-character hex ID or unique hex prefix of at least 4 characters).
-    #[arg(value_name = "KEY_ID")]
     pub key_id: String,
     /// Human-readable label for this signer.
-    #[arg(allow_hyphen_values = true)]
     pub label: String,
     /// Store the label in the repository-local store instead of the user-global store.
-    #[arg(long)]
     pub local: bool,
 }
 
 /// Arguments of `ord key trust`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct KeyTrustArgs {
     /// Path to a pqvcs/publickey/v1 file, full 96-character hex Key_ID, or unique hex prefix.
-    #[arg(value_name = "KEY_FILE_OR_KEY_ID")]
     pub target: String,
     /// Optional human-readable label to assign to this signer.
-    #[arg(long, value_name = "NAME", allow_hyphen_values = true)]
     pub label: Option<String>,
     /// Store trust in the repository-local store instead of the user-global store.
-    #[arg(long)]
     pub local: bool,
 }
 
 /// Arguments of `ord key untrust`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct KeyUntrustArgs {
     /// Signer Key_ID (full 96-character hex ID or unique hex prefix of at least 4 characters).
-    #[arg(value_name = "KEY_ID")]
     pub key_id: String,
     /// Clear trust in the repository-local store instead of the user-global store.
-    #[arg(long)]
     pub local: bool,
 }
 
@@ -770,3 +753,5 @@ fn revoke(args: &KeyRevokeArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
     ctx.print_human(&msg)
 }
+
+mod cli_args;

@@ -1,7 +1,5 @@
 //! `ord version [--json]`: identifies this binary as Ordinality's `ord`.
 
-use clap::Args;
-
 use crate::error::CliError;
 use crate::json;
 
@@ -26,7 +24,7 @@ pub const VERSION_BANNER: &str = concat!(
 );
 
 /// Arguments of `ord version`.
-#[derive(Debug, Default, Args)]
+#[derive(Debug, Default)]
 pub struct VersionArgs {}
 
 /// Prints the CLI identity. Positive identification matters because `ord` is
@@ -45,4 +43,29 @@ pub fn version(_args: &VersionArgs, ctx: &super::RunContext) -> Result<(), CliEr
         });
     }
     ctx.print_human(&format!("{VERSION_BANNER}\n"))
+}
+
+impl clap::Args for VersionArgs {
+    fn augment_args(cmd: clap::Command) -> clap::Command {
+        cmd
+    }
+
+    fn augment_args_for_update(cmd: clap::Command) -> clap::Command {
+        Self::augment_args(cmd)
+    }
+}
+
+impl clap::FromArgMatches for VersionArgs {
+    fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
+        Self::from_arg_matches_mut(&mut matches.clone())
+    }
+
+    fn from_arg_matches_mut(_matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
+        Ok(Self {})
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &clap::ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
 }

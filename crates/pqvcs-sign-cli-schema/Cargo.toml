@@ -1,0 +1,16 @@
+[package]
+name = "pqvcs-sign-cli-schema"
+description = "Pure clap CLI schema and argument definitions for pqvcs-sign"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+clap.workspace = true
+
+[lints]
+workspace = true

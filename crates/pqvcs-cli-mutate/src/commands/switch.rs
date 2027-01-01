@@ -4,7 +4,6 @@ mod output;
 #[cfg(test)]
 mod tests;
 
-use clap::Args;
 use pqvcs_cli_git::git::remotes::{validate_upstream, ResolvedUpstream};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -45,39 +44,25 @@ use pqvcs_cli_wc::wc::checkout::{execute_transaction_with_hooks, CheckoutTx};
 use pqvcs_cli_wc::wc::resolution_cache::open_resolution_cache_if_enabled;
 
 /// Arguments of `ord switch`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct SwitchArgs {
     /// Branch name to switch to (or create with `-c`), or revision to detach at with `--detach`.
-    #[arg(value_name = "TARGET", required_unless_present = "detach")]
     pub target: Option<String>,
     /// Create a new branch named `<TARGET>` and switch to it.
-    #[arg(short = 'c', long, conflicts_with = "detach")]
     pub create: bool,
     /// Detach HEAD at the target revision (defaults to `@-` when `<TARGET>` is omitted).
-    #[arg(long, conflicts_with = "create")]
     pub detach: bool,
     /// Starting revision when creating a branch with `-c`/`--create` (defaults to `@-`).
-    #[arg(
-        short = 'r',
-        long = "revision",
-        value_name = "REV",
-        requires = "create"
-    )]
     pub revision: Option<String>,
     /// Configure upstream tracking for the newly created branch (requires `-c`/`--create`).
-    #[arg(long, value_name = "UPSTREAM", requires = "create")]
     pub track: Option<String>,
     /// Carry unsaved working-copy edits onto the target branch or revision.
-    #[arg(long, conflicts_with = "discard")]
     pub carry: bool,
     /// Discard unsaved working-copy edits into an unreferenced snapshot revision and switch cleanly.
-    #[arg(long, conflicts_with = "carry")]
     pub discard: bool,
     /// Preview planned branch and working-copy changes without mutating `.ord/`, `.git/`, or the working copy.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Allow switching during an active Git merge/rebase or to a branch checked out in another workspace.
-    #[arg(short = 'f', long)]
     pub force: bool,
 }
 
@@ -758,3 +743,5 @@ fn finish_switch_plan(
         conflicts,
     })
 }
+
+mod cli_args;

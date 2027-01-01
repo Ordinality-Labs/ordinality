@@ -392,7 +392,7 @@ fn setup_synthetic_scan(
 fn measure_single_file_edit_reads(dir_count: usize) -> usize {
     let mut f = fixture();
     init(&mut f);
-    let store = f.repo.store();
+    let batch = f.repo.store().batch();
     let mut old_entries = Vec::with_capacity(dir_count);
     let mut new_entries = Vec::with_capacity(dir_count);
     let mut unchanged_subtree_ids = Vec::new();
@@ -400,26 +400,24 @@ fn measure_single_file_edit_reads(dir_count: usize) -> usize {
     for i in 0..dir_count {
         let dir_name = format!("dir_{i:04}").into_bytes();
         if i == 0 {
-            let old_blob = put_blob(store, b"before");
-            let new_blob = put_blob(store, b"after");
             let old_deep = put_tree(
-                store,
+                &batch,
                 vec![TreeEntry {
                     name: b"file.txt".to_vec(),
                     kind: EntryKind::File,
-                    target: old_blob,
+                    target: put_blob(&batch, b"before"),
                 }],
             );
             let new_deep = put_tree(
-                store,
+                &batch,
                 vec![TreeEntry {
                     name: b"file.txt".to_vec(),
                     kind: EntryKind::File,
-                    target: new_blob,
+                    target: put_blob(&batch, b"after"),
                 }],
             );
             let old_dir = put_tree(
-                store,
+                &batch,
                 vec![TreeEntry {
                     name: b"nested".to_vec(),
                     kind: EntryKind::Directory,
@@ -427,7 +425,7 @@ fn measure_single_file_edit_reads(dir_count: usize) -> usize {
                 }],
             );
             let new_dir = put_tree(
-                store,
+                &batch,
                 vec![TreeEntry {
                     name: b"nested".to_vec(),
                     kind: EntryKind::Directory,
@@ -445,9 +443,9 @@ fn measure_single_file_edit_reads(dir_count: usize) -> usize {
                 target: new_dir,
             });
         } else {
-            let blob = put_blob(store, format!("unchanged-{i}").as_bytes());
+            let blob = put_blob(&batch, format!("unchanged-{i}").as_bytes());
             let deep = put_tree(
-                store,
+                &batch,
                 vec![TreeEntry {
                     name: b"keep.txt".to_vec(),
                     kind: EntryKind::File,
@@ -455,7 +453,7 @@ fn measure_single_file_edit_reads(dir_count: usize) -> usize {
                 }],
             );
             let dir = put_tree(
-                store,
+                &batch,
                 vec![TreeEntry {
                     name: b"nested".to_vec(),
                     kind: EntryKind::Directory,
@@ -477,8 +475,9 @@ fn measure_single_file_edit_reads(dir_count: usize) -> usize {
         }
     }
 
-    let old_root = put_tree(store, old_entries);
-    let new_root = put_tree(store, new_entries);
+    let old_root = put_tree(&batch, old_entries);
+    let new_root = put_tree(&batch, new_entries);
+    batch.finish().unwrap();
     let (old_view_id, old_rev_id, scan, new_view_id, new_rev_id) =
         setup_synthetic_scan(&mut f, old_root.clone(), new_root.clone());
     let counting = CountingStore::new(f.repo.store());
@@ -921,20 +920,20 @@ fn structural_diff_refuses_changes_exceeding_pcc_max_paths() {
 fn structural_diff_enforces_tree_budget_depth_limit() {
     let mut f = fixture();
     init(&mut f);
-    let store = f.repo.store();
-    let old_root = put_tree(store, Vec::new());
+    let batch = f.repo.store().batch();
+    let old_root = put_tree(&batch, Vec::new());
     let mut current = put_tree(
-        store,
+        &batch,
         vec![TreeEntry {
             name: b"leaf.txt".to_vec(),
             kind: EntryKind::File,
-            target: put_blob(store, b"deep"),
+            target: put_blob(&batch, b"deep"),
         }],
     );
     // 256 nested directory levels exceeds TreeBudget MAX_DEPTH (256).
     for _ in 0..256 {
         current = put_tree(
-            store,
+            &batch,
             vec![TreeEntry {
                 name: b"d".to_vec(),
                 kind: EntryKind::Directory,
@@ -942,6 +941,7 @@ fn structural_diff_enforces_tree_budget_depth_limit() {
             }],
         );
     }
+    batch.finish().unwrap();
     let (_ov, _or, scan, _nv, _nr) = setup_synthetic_scan(&mut f, old_root, current);
     let err = capture_scan(&f.repo, &f.idx, &scan, input(f.device)).unwrap_err();
     assert!(matches!(

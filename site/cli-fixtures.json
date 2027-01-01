@@ -7,23 +7,15 @@
       "command": "init",
       "ok": true,
       "data": {
-        "repo_root": ".ord",
-        "colocated_git": true,
-        "signature_profile": "composite-mldsa87-p384"
-      }
-    }
-  },
-  "init-no-git": {
-    "status": "clean · standalone",
-    "diff": "Initialized standalone repository in .ord/\nWorking copy: clean (0 modified, 0 conflicted)\nHEAD: rev_4091 (composite ML-DSA-87 + ECDSA P-384)",
-    "json": {
-      "schema": "ordinality.cli.v1",
-      "command": "init",
-      "ok": true,
-      "data": {
-        "repo_root": ".ord",
-        "colocated_git": false,
-        "signature_profile": "composite-mldsa87-p384"
+        "schema": "pqvcs/init/v1",
+        "root": "/workspace/dashboard",
+        "op_id": "sha384:000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001",
+        "colocated": true,
+        "git_colocation": "active",
+        "signing_profile": "default",
+        "hash": "sha384",
+        "device_key_id": "000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002",
+        "tracked_files": 2
       }
     }
   },
@@ -35,14 +27,43 @@
       "command": "status",
       "ok": true,
       "data": {
-        "head": "rev_4092",
-        "modified": [
-          "charts/Sales.tsx"
+        "working_copy": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkklk",
+        "working_copy_prefix": "kkkkkkkk",
+        "parent": "sha384:000300000000000000000000000000000000000000000000000000000000000000000000000000000000000000000003",
+        "parent_prefix": "sha384:000300000000",
+        "changes": [
+          {
+            "path": "charts/Sales.tsx",
+            "kind": "modified",
+            "line_endings": "none"
+          },
+          {
+            "path": "toolbar/Export.tsx",
+            "kind": "added"
+          }
         ],
-        "added": [
-          "toolbar/Export.tsx"
-        ],
-        "conflicted": []
+        "conflicts": [],
+        "unmaterialized_paths": [],
+        "pending_paths": [],
+        "too_large": [],
+        "rescues": [],
+        "portability_warnings": [],
+        "git": {
+          "status": "active",
+          "head": {
+            "state": "attached",
+            "branch": "main",
+            "oid": "0001000000000000000000000000000000000001",
+            "oid_prefix": "000100000000"
+          },
+          "parked_branches": [],
+          "pending_index": false,
+          "operation": null,
+          "sparse_paths": []
+        },
+        "bisect": null,
+        "rebase": null,
+        "warnings": []
       }
     }
   },
@@ -54,27 +75,37 @@
       "command": "save",
       "ok": true,
       "data": {
-        "revision": "rev_4093",
-        "message": "Add CSV export",
-        "paths": [
+        "schema": "pqvcs/save/v1",
+        "dry_run": false,
+        "op_id": "sha384:000400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000004",
+        "change_id": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkklk",
+        "revision": "sha384:000500000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005",
+        "working_copy": "sha384:000600000000000000000000000000000000000000000000000000000000000000000000000000000000000000000006",
+        "description": "Add CSV export",
+        "summary": {
+          "added": 1,
+          "modified": 0,
+          "deleted": 0
+        },
+        "added": [
           "toolbar/Export.tsx"
         ],
-        "signed": true
+        "modified": [],
+        "deleted": [],
+        "proof_path": null,
+        "replayed_descendants": 0,
+        "moved_branches": [
+          "main"
+        ],
+        "conflicts": []
       }
     }
   },
   "restore": {
     "status": "read-only · help",
     "diff": "Usage: ord restore [--from <REV>] [--dry-run] [--force] [--patch] [<PATH>...]\nPreview or restore working-copy files from a signed revision (default --from @-) without losing history.",
-    "json": {
-      "schema": "ordinality.cli.v1",
-      "command": "restore",
-      "ok": true,
-      "data": {
-        "dry_run_supported": true,
-        "default_source": "@-"
-      }
-    }
+    "json": null,
+    "jsonNotice": "Plain-text output only: `ord restore --help` prints command usage as plain text.\nRun `ord restore --dry-run --json` to preview a restore as `ordinality.cli.v1` JSON."
   },
   "log": {
     "status": "3 revisions · signed",
@@ -84,12 +115,120 @@
       "command": "log",
       "ok": true,
       "data": {
+        "schema": "pqvcs/log/v1",
+        "mode": "revisions",
         "revisions": [
-          "rev_4093",
-          "rev_4092",
-          "rev_4091"
-        ],
-        "total": 3
+          {
+            "change_id": "llllllllllllllllllllllllllllllml",
+            "revision": "sha384:000700000000000000000000000000000000000000000000000000000000000000000000000000000000000000000007",
+            "parents": [
+              "sha384:000900000000000000000000000000000000000000000000000000000000000000000000000000000000000000000009"
+            ],
+            "effective_parents": [
+              "sha384:000900000000000000000000000000000000000000000000000000000000000000000000000000000000000000000009"
+            ],
+            "time": 1768471200000,
+            "timestamp": "2026-01-15T10:00:00Z",
+            "signer": "agent 8f2a9c41 local:agent",
+            "signer_key_id": "000800000000000000000000000000000000000000000000000000000000000000000000000000000000000000000008",
+            "agent_run": "8f2a9c41000000000000000000000001",
+            "trust": {
+              "status": "untrusted",
+              "revocation_reason": null
+            },
+            "tag": null,
+            "description": "",
+            "working_copy": true,
+            "has_conflict": false,
+            "branches": [],
+            "remotes": [],
+            "tags": [],
+            "files": null,
+            "stat": null
+          },
+          {
+            "change_id": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmnm",
+            "revision": "sha384:000900000000000000000000000000000000000000000000000000000000000000000000000000000000000000000009",
+            "parents": [
+              "sha384:000500000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005"
+            ],
+            "effective_parents": [
+              "sha384:000500000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005"
+            ],
+            "time": 1768471200000,
+            "timestamp": "2026-01-15T10:00:00Z",
+            "signer": "agent 8f2a9c41 local:agent",
+            "signer_key_id": "000800000000000000000000000000000000000000000000000000000000000000000000000000000000000000000008",
+            "agent_run": "8f2a9c41000000000000000000000001",
+            "trust": {
+              "status": "untrusted",
+              "revocation_reason": null
+            },
+            "tag": null,
+            "description": "",
+            "working_copy": false,
+            "has_conflict": false,
+            "branches": [
+              "main"
+            ],
+            "remotes": [],
+            "tags": [],
+            "files": null,
+            "stat": null
+          },
+          {
+            "change_id": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkklk",
+            "revision": "sha384:000500000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005",
+            "parents": [
+              "sha384:000300000000000000000000000000000000000000000000000000000000000000000000000000000000000000000003"
+            ],
+            "effective_parents": [
+              "sha384:000300000000000000000000000000000000000000000000000000000000000000000000000000000000000000000003"
+            ],
+            "time": 1768471200000,
+            "timestamp": "2026-01-15T10:00:00Z",
+            "signer": "you 000200000000",
+            "signer_key_id": "000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002",
+            "agent_run": null,
+            "trust": {
+              "status": "untrusted",
+              "revocation_reason": null
+            },
+            "tag": null,
+            "description": "Add CSV export",
+            "working_copy": false,
+            "has_conflict": false,
+            "branches": [],
+            "remotes": [],
+            "tags": [],
+            "files": null,
+            "stat": null
+          },
+          {
+            "change_id": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnon",
+            "revision": "sha384:000300000000000000000000000000000000000000000000000000000000000000000000000000000000000000000003",
+            "parents": [],
+            "effective_parents": [],
+            "time": 1768471200000,
+            "timestamp": "2026-01-15T10:00:00Z",
+            "signer": "you 000200000000",
+            "signer_key_id": "000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002",
+            "agent_run": null,
+            "trust": {
+              "status": "untrusted",
+              "revocation_reason": null
+            },
+            "tag": null,
+            "description": "Save dashboard\\x0a",
+            "working_copy": false,
+            "has_conflict": false,
+            "branches": [],
+            "remotes": [],
+            "tags": [],
+            "files": null,
+            "stat": null
+          }
+        ]
       }
     }
   },
@@ -101,17 +240,29 @@
       "command": "who",
       "ok": true,
       "data": {
+        "schema": "pqvcs/who/v1",
+        "mode": "path",
         "path": "charts/Sales.tsx",
-        "signers": [
+        "revisions": [
           {
-            "rev": "rev_4092",
-            "run": "8f2a",
-            "verified": true
+            "action": "changed",
+            "revision_id": "sha384:000900000000000000000000000000000000000000000000000000000000000000000000000000000000000000000009",
+            "change_id": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmnm",
+            "timestamp_ns": 1768471200000,
+            "signer": "agent 8f2a9c41 local:agent",
+            "signer_key_id": "000800000000000000000000000000000000000000000000000000000000000000000000000000000000000000000008",
+            "tag": null,
+            "description": ""
           },
           {
-            "rev": "rev_4091",
-            "actor": "human",
-            "verified": true
+            "action": "added",
+            "revision_id": "sha384:000300000000000000000000000000000000000000000000000000000000000000000000000000000000000000000003",
+            "change_id": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnon",
+            "timestamp_ns": 1768471200000,
+            "signer": "you 000200000000",
+            "signer_key_id": "000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002",
+            "tag": null,
+            "description": "Save dashboard\n"
           }
         ]
       }
@@ -125,9 +276,34 @@
       "command": "verify",
       "ok": true,
       "data": {
-        "checked_revisions": 3,
-        "invalid": 0,
-        "mode": "offline"
+        "operations": 10,
+        "signers": [
+          {
+            "key_id": "000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002",
+            "kind": "device",
+            "label": null,
+            "trusted": false,
+            "revoked": false,
+            "revocation_reason": null
+          },
+          {
+            "key_id": "000800000000000000000000000000000000000000000000000000000000000000000000000000000000000000000008",
+            "kind": "agent",
+            "run": "8f2a9c41000000000000000000000001",
+            "delegator": "000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002",
+            "label": null,
+            "trusted": false,
+            "revoked": false,
+            "revocation_reason": null
+          }
+        ],
+        "objects": 34,
+        "unknown_kind_objects": 0,
+        "warnings": [],
+        "operation_log": {
+          "unrecovered_tail_bytes": 0,
+          "unrecovered_tail_offset": 48000
+        }
       }
     }
   },
@@ -147,11 +323,24 @@
       "data": {
         "runs": [
           {
-            "id": "8f2a",
+            "run_id": "8f2a9c41000000000000000000000001",
+            "workload": "local:agent",
             "status": "ended",
-            "paths": [
-              "charts/Sales.tsx"
-            ]
+            "started_at": "2026-01-15T10:00:00Z",
+            "ended_at": "2026-01-15T10:00:00Z",
+            "start_op": "sha384:000a0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000a",
+            "end_op": "sha384:000b0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000b",
+            "operations": 4,
+            "undone": false,
+            "duration_secs": 0,
+            "description": null,
+            "command": [
+              "./update-chart"
+            ],
+            "exit_code": 0,
+            "sandbox": "workspace",
+            "sandbox_backend": "linux-landlock-userns",
+            "network": "off"
           }
         ]
       }
@@ -165,11 +354,71 @@
       "command": "agent show",
       "ok": true,
       "data": {
-        "run_id": "8f2a",
+        "run_id": "8f2a9c41000000000000000000000001",
+        "workload": "local:agent",
+        "status": "ended",
+        "started_at": "2026-01-15T10:00:00Z",
+        "ended_at": "2026-01-15T10:00:00Z",
+        "start_op": "sha384:000a0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000a",
+        "end_op": "sha384:000b0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000b",
+        "operations": 4,
+        "undone": false,
+        "duration_secs": 0,
+        "description": null,
+        "command": [
+          "./update-chart"
+        ],
+        "exit_code": 0,
+        "sandbox": "workspace",
+        "sandbox_backend": "linux-landlock-userns",
+        "network": "off",
         "scope": [
           "charts/**"
         ],
-        "files_changed": 1
+        "deny_paths": [],
+        "changed_paths": [
+          "charts/Sales.tsx"
+        ],
+        "changes": [
+          {
+            "path": "charts/Sales.tsx",
+            "action": "modified",
+            "added_lines": 1,
+            "removed_lines": 1,
+            "binary": false
+          }
+        ],
+        "checkpoints": [],
+        "timeline": [
+          {
+            "op_id": "sha384:000a0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000a",
+            "op_type": "run start",
+            "time": "2026-01-15T10:00:00Z",
+            "revision": null,
+            "description": null
+          },
+          {
+            "op_id": "sha384:000c0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000c",
+            "op_type": "save",
+            "time": "2026-01-15T10:00:00Z",
+            "revision": "sha384:000900000000000000000000000000000000000000000000000000000000000000000000000000000000000000000009",
+            "description": null
+          },
+          {
+            "op_id": "sha384:000d0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000d",
+            "op_type": "git export",
+            "time": "2026-01-15T10:00:00Z",
+            "revision": null,
+            "description": null
+          },
+          {
+            "op_id": "sha384:000b0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000b",
+            "op_type": "run end",
+            "time": "2026-01-15T10:00:00Z",
+            "revision": null,
+            "description": null
+          }
+        ]
       }
     }
   },
@@ -181,29 +430,62 @@
       "command": "undo",
       "ok": true,
       "data": {
+        "schema": "pqvcs/undo/v1",
+        "mode": "run",
         "dry_run": true,
-        "run_id": "8f2a",
-        "reverts": [
-          "charts/Sales.tsx"
-        ],
-        "preserves": [
-          "toolbar/Export.tsx"
+        "noop": false,
+        "op_id": null,
+        "run_id": "8f2a9c41000000000000000000000001",
+        "target_op_id": "sha384:000a0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000a",
+        "plans": [
+          {
+            "path": "charts/Sales.tsx",
+            "action": "revert"
+          }
         ]
       }
     }
   },
   "resolve": {
     "status": "1 conflict · token.rs",
-    "diff": "Conflicted paths:\n  src/auth/token.rs  (2 hunks: Ours #4092 vs Theirs run 8f2a)\nRun `ord resolve --show src/auth/token.rs` or open Conflict Resolver.",
+    "diff": "Conflicted paths:\n  src/auth/token.rs  (1 hunk: Ours vs Theirs)\nRun `ord resolve --show src/auth/token.rs` or open Conflict Resolver.",
     "json": {
       "schema": "ordinality.cli.v1",
       "command": "resolve",
       "ok": true,
       "data": {
-        "conflicted_paths": [
+        "schema": "pqvcs/resolve/v1",
+        "mode": "list",
+        "revision": "sha384:000e0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000e",
+        "is_working_copy": true,
+        "conflicts": [
           {
             "path": "src/auth/token.rs",
-            "hunks": 2
+            "kind": "text",
+            "origin": "merge",
+            "multi_sided": false,
+            "modified_on_disk": false,
+            "hunk_count": 1,
+            "sides": [
+              {
+                "role": "add",
+                "label": "ours",
+                "kind": "file",
+                "detail": "32 bytes"
+              },
+              {
+                "role": "base",
+                "label": "base",
+                "kind": "file",
+                "detail": "31 bytes"
+              },
+              {
+                "role": "add",
+                "label": "theirs",
+                "kind": "file",
+                "detail": "32 bytes"
+              }
+            ]
           }
         ]
       }
@@ -217,28 +499,69 @@
       "command": "proof verify",
       "ok": true,
       "data": {
+        "contract": "pqvcs/read-only-verifier-contract/v1",
         "accepted": true,
+        "status": "accepted",
         "code": "OK",
-        "bundle": "change.ocp",
-        "scope_match": true
+        "proof_digest": "sha384:000f0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000f",
+        "capsule_digest": "sha384:001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010",
+        "evidence": {
+          "repository": {
+            "status": "verified"
+          },
+          "proposal": {
+            "status": "verified"
+          },
+          "policy": {
+            "status": "verified"
+          },
+          "warrant": {
+            "status": "verified"
+          },
+          "authorization": {
+            "status": "verified"
+          },
+          "integration": {
+            "status": "verified"
+          },
+          "durability": {
+            "status": "verified"
+          },
+          "publication": {
+            "status": "verified"
+          }
+        },
+        "verifier_status": {
+          "integrity": "verified",
+          "authorization": "verified",
+          "witness_quorum": "not_required"
+        },
+        "missing_dependencies": [],
+        "resource_budget": {
+          "max_bytes": 268435456,
+          "max_framed_items": 65536,
+          "max_paths": 4096,
+          "max_objects": 4096,
+          "max_path_bytes": 4096,
+          "max_path_segment_bytes": 255,
+          "max_nesting": 32,
+          "max_proof_path_nodes": 64,
+          "max_proof_work": 65536
+        },
+        "evaluation_time": 1768471200000,
+        "input": {
+          "format": "pqvcs/change-proof/v1",
+          "canonical": true,
+          "digest_basis": "pqvcs/change-proof/envelope-transport-digest/v1"
+        }
       }
     }
   },
   "proof-warrant": {
-    "status": "warrant · allowed.acw",
+    "status": "read-only · help",
     "diff": "Usage: ord proof warrant [--run <RUN_ID> | --latest] [-o <PATH> | --output <PATH>]\nIssues a device-signed capability warrant authorizing an agent run.",
-    "json": {
-      "schema": "ordinality.cli.v1",
-      "command": "proof warrant",
-      "ok": true,
-      "data": {
-        "output": "allowed.acw",
-        "run": "8f2a",
-        "scope_globs": [
-          "charts/**"
-        ]
-      }
-    }
+    "json": null,
+    "jsonNotice": "Plain-text output only: `ord proof warrant --help` prints command usage as plain text.\nRun `ord proof warrant --latest --output allowed.acw --json` outside the active agent run for machine-readable output."
   },
   "proof-create": {
     "status": "created · change.ocp",
@@ -248,40 +571,130 @@
       "command": "proof create",
       "ok": true,
       "data": {
-        "bundle": "change.ocp",
-        "run_id": "8f2a",
-        "warrant": "allowed.acw"
+        "accepted": true,
+        "code": "OK",
+        "warrant_id": "001100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000011",
+        "warrant_path": ".ord/proofs/warrants/001200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000012.acw",
+        "proof_path": "change.ocp",
+        "proof_digest": "sha384:000f0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000f",
+        "capsule_digest": "sha384:001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010",
+        "durable_receipt": {
+          "operation_id": "000c0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000c",
+          "position": 7
+        },
+        "git_mapping": {
+          "present": true,
+          "branch": "refs/heads/main"
+        },
+        "evidence": {
+          "repository": {
+            "status": "verified",
+            "repository_id": "0123456789abcdef0123456789abcdef",
+            "authoritative_revision": "sha384:000500000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005",
+            "authoritative_tree": "sha384:001300000000000000000000000000000000000000000000000000000000000000000000000000000000000000000013"
+          },
+          "proposal": {
+            "status": "verified"
+          },
+          "policy": {
+            "status": "verified",
+            "policy_id": "001400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000014",
+            "policy_epoch": 0,
+            "policy_digest": "sha384:001500000000000000000000000000000000000000000000000000000000000000000000000000000000000000000015"
+          },
+          "warrant": {
+            "status": "verified"
+          },
+          "authorization": {
+            "status": "verified"
+          },
+          "integration": {
+            "status": "verified"
+          },
+          "durability": {
+            "status": "verified"
+          },
+          "publication": {
+            "status": "verified"
+          }
+        }
       }
     }
   },
   "proof-show": {
-    "status": "bundle · pcc_8f2a9c41",
-    "diff": "Bundle: pcc_8f2a9c41 (change.ocp)\n  Signer: agent-runner-04\n  Scope:  charts/**\n  Parent: 4a91e0c..8f2a",
+    "status": "bundle · change.ocp",
+    "diff": "Bundle: change.ocp (pqvcs/change-proof/v1)\n  Scope:  charts/Sales.tsx\n  Target: refs/heads/main (git-colocation)",
     "json": {
       "schema": "ordinality.cli.v1",
       "command": "proof show",
       "ok": true,
       "data": {
-        "bundle_id": "pcc_8f2a9c41",
-        "signer": "agent-runner-04",
-        "allowed": [
-          "charts/**"
-        ]
+        "diagnostic_only": true,
+        "schema": "pqvcs/change-proof/v1",
+        "ids": {
+          "bundle_id": "001600000000000000000000000000000000000000000000000000000000000000000000000000000000000000000016",
+          "proof_digest": "000f0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000f",
+          "repository_id": "0123456789abcdef0123456789abcdef",
+          "change_id": "000900000000000000000000000000000000000000000000000000000000000000000000000000000000000000000009",
+          "proposal_digest": "001700000000000000000000000000000000000000000000000000000000000000000000000000000000000000000017",
+          "warrant_id": "001100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000011"
+        },
+        "evidence_statuses": {
+          "repository": "present_unverified",
+          "proposal": "present_unverified",
+          "policy": "present_unverified",
+          "warrant": "present_unverified",
+          "authorization": "present_unverified",
+          "integration": "present_unverified",
+          "durability": "present_unverified",
+          "publication": "present_unverified"
+        },
+        "producer_status_claim": "local-ordinal-status",
+        "warrant_scope": {
+          "present": true,
+          "paths": [
+            "charts/Sales.tsx"
+          ]
+        },
+        "publication": {
+          "kind": "git-colocation",
+          "target_ref": "refs/heads/main",
+          "before_git_head": "0002000000000000000000000000000000000002",
+          "after_git_commit": "0003000000000000000000000000000000000003",
+          "git_tree": "0004000000000000000000000000000000000004",
+          "ordinal_head": "000900000000000000000000000000000000000000000000000000000000000000000000000000000000000000000009",
+          "mapping_record": "001800000000000000000000000000000000000000000000000000000000000000000000000000000000000000000018",
+          "receipt": "70717663732f67697473796e632f76310000000000000000000000000000000000000000000000000000000000000000",
+          "reread": true,
+          "producer_status": "published"
+        },
+        "first_refusal": null
       }
     }
   },
   "proof-protect": {
-    "status": "protected · protected.ocp",
+    "status": "read-only · help",
     "diff": "Usage: ord proof protect <PROOF> --descriptor <PATH> --reconciliation <PATH> --evaluation-time <MS> --trust-anchors <PATH> --output <PATH>\nComposes an offline protected v2 proof from local witness evidence.",
+    "json": null,
+    "jsonNotice": "Plain-text output only: `ord proof protect --help` prints command usage as plain text.\nRun `ord proof protect <PROOF> ... --output <PATH> --json` with local witness evidence for machine-readable output."
+  },
+  "init-no-git": {
+    "status": "clean · standalone",
+    "diff": "Initialized standalone repository in .ord/\nWorking copy: clean (0 modified, 0 conflicted)\nHEAD: rev_4091 (composite ML-DSA-87 + ECDSA P-384)",
     "json": {
       "schema": "ordinality.cli.v1",
-      "command": "proof protect",
+      "command": "init",
       "ok": true,
       "data": {
-        "output_path": "protected.ocp",
-        "bytes_written": 4096,
-        "evaluation_time": 1735689600000,
-        "strict_witness": true
+        "schema": "pqvcs/init/v1",
+        "root": "/workspace/dashboard",
+        "op_id": "sha384:001900000000000000000000000000000000000000000000000000000000000000000000000000000000000000000019",
+        "colocated": false,
+        "git_colocation": "off_no_git",
+        "signing_profile": "default",
+        "hash": "sha384",
+        "device_key_id": "000200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002",
+        "tracked_files": 0
       }
     }
   },
@@ -294,9 +707,174 @@
       "ok": true,
       "data": {
         "format": 1,
+        "repository": "0123456789abcdef0123456789abcdef",
         "hash": "sha384",
         "profile": "default",
-        "git_provenance_trailers": false
+        "case_insensitive": false,
+        "normalization": "none",
+        "max_new_file_size": 1048576,
+        "git_provenance_trailers": false,
+        "mergetool": null,
+        "pre_save_hook": null,
+        "commit_msg_hook": null,
+        "post_save_hook": null,
+        "pre_push_hook": null,
+        "allow_tracked_pre_save_hook": false,
+        "allow_tracked_hooks": false,
+        "git_pre_commit_hook": false,
+        "git_hooks": false,
+        "git_pre_push_hook": false,
+        "hook_timeout_seconds": 60,
+        "lock_timeout_ms": null,
+        "auto_pack_loose_objects": 256,
+        "auto_pack_loose_bytes": 33554432,
+        "entries": [
+          {
+            "key": "format",
+            "value": 1,
+            "mutable": false,
+            "scope": "repo"
+          },
+          {
+            "key": "repository",
+            "value": "0123456789abcdef0123456789abcdef",
+            "mutable": false,
+            "scope": "repo"
+          },
+          {
+            "key": "hash",
+            "value": "sha384",
+            "mutable": false,
+            "scope": "repo"
+          },
+          {
+            "key": "profile",
+            "value": "default",
+            "mutable": false,
+            "scope": "repo"
+          },
+          {
+            "key": "case_insensitive",
+            "value": false,
+            "mutable": false,
+            "scope": "repo"
+          },
+          {
+            "key": "normalization",
+            "value": "none",
+            "mutable": false,
+            "scope": "repo"
+          },
+          {
+            "key": "max_new_file_size",
+            "value": 1048576,
+            "mutable": true,
+            "scope": "repo"
+          },
+          {
+            "key": "git_provenance_trailers",
+            "value": false,
+            "mutable": true,
+            "scope": "repo"
+          },
+          {
+            "key": "mergetool",
+            "value": null,
+            "mutable": true,
+            "scope": "repo"
+          },
+          {
+            "key": "pre_save_hook",
+            "value": null,
+            "mutable": true,
+            "scope": "repo"
+          },
+          {
+            "key": "commit_msg_hook",
+            "value": null,
+            "mutable": true,
+            "scope": "repo"
+          },
+          {
+            "key": "post_save_hook",
+            "value": null,
+            "mutable": true,
+            "scope": "repo"
+          },
+          {
+            "key": "pre_push_hook",
+            "value": null,
+            "mutable": true,
+            "scope": "repo"
+          },
+          {
+            "key": "allow_tracked_pre_save_hook",
+            "value": false,
+            "mutable": true,
+            "scope": "repo"
+          },
+          {
+            "key": "allow_tracked_hooks",
+            "value": false,
+            "mutable": true,
+            "scope": "repo"
+          },
+          {
+            "key": "git_pre_commit_hook",
+            "value": false,
+            "mutable": true,
+            "scope": "repo"
+          },
+          {
+            "key": "git_hooks",
+            "value": false,
+            "mutable": true,
+            "scope": "repo"
+          },
+          {
+            "key": "git_pre_push_hook",
+            "value": false,
+            "mutable": true,
+            "scope": "repo"
+          },
+          {
+            "key": "hook_timeout_seconds",
+            "value": 60,
+            "mutable": true,
+            "scope": "repo"
+          },
+          {
+            "key": "lock_timeout_ms",
+            "value": null,
+            "mutable": true,
+            "scope": "repo"
+          },
+          {
+            "key": "auto_pack_loose_objects",
+            "value": 256,
+            "mutable": true,
+            "scope": "repo"
+          },
+          {
+            "key": "auto_pack_loose_bytes",
+            "value": 33554432,
+            "mutable": true,
+            "scope": "repo"
+          },
+          {
+            "key": "user.email",
+            "value": "dev@ordinality.dev",
+            "mutable": true,
+            "scope": "local"
+          },
+          {
+            "key": "user.name",
+            "value": "Demo Developer",
+            "mutable": true,
+            "scope": "local"
+          }
+        ],
+        "scope": "merged"
       }
     }
   },
@@ -324,10 +902,9 @@
       "command": "git colocate",
       "ok": true,
       "data": {
-        "colocated": true,
-        "tracked_refs": [
-          "refs/heads/main"
-        ]
+        "schema": "pqvcs/git-colocate/v1",
+        "already_colocated": false,
+        "colocated": true
       }
     }
   },
@@ -339,9 +916,12 @@
       "command": "git sync",
       "ok": true,
       "data": {
-        "synced_refs": 1,
+        "schema": "pqvcs/git-sync/v1",
+        "changed": false,
+        "imported_commits": 0,
         "parked_refs": [],
-        "uncommitted_drift": 0
+        "exported_commits": 0,
+        "updated_refs": []
       }
     }
   },
@@ -355,12 +935,16 @@
       "data": {
         "entries": [
           {
-            "git": "9f82c1d4a7b6e50123456789abcdef0123456789",
-            "revision": "rev_4093"
+            "git": "0001000000000000000000000000000000000001",
+            "revision": "sha384:000300000000000000000000000000000000000000000000000000000000000000000000000000000000000000000003"
           },
           {
-            "git": "4a91e0c8b7d6f50123456789abcdef0123456789",
-            "revision": "rev_4092"
+            "git": "0002000000000000000000000000000000000002",
+            "revision": "sha384:000500000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005"
+          },
+          {
+            "git": "0003000000000000000000000000000000000003",
+            "revision": "sha384:000900000000000000000000000000000000000000000000000000000000000000000000000000000000000000000009"
           }
         ]
       }

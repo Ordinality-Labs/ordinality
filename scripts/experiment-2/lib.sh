@@ -369,14 +369,9 @@ e2e_build_base_fixture() {
     ) >"$E2E_WORK/base-fixture.log" 2>&1
 }
 
-e2e_strip_ord_from_plain() {
-    local plain="$1"
-    rm -rf "$plain/.ord" || return 1
-    if [ -f "$plain/.git/info/exclude" ]; then
-        awk '$0 != "/.ord/"' "$plain/.git/info/exclude" > "$plain/.git/info/exclude.experiment" || return 1
-        mv "$plain/.git/info/exclude.experiment" "$plain/.git/info/exclude" || return 1
-    fi
-}
+# e2e_strip_ord_from_plain, e2e_is_cacheable_setup, e2e_build_setup_cache_entry,
+# e2e_prepare_pair, and e2e_prepare_drift_repo live in
+# scripts/experiment-2/eval.sh (sourced at top of this file).
 
 # Succeeds when a command or drift row touches the local bare remote (`origin`
 # or `$EXPERIMENT_REMOTE`). The other 195 rows skip bare remote creation.
@@ -417,52 +412,6 @@ e2e_is_readonly_command_row() {
             ;;
     esac
     return 1
-}
-
-e2e_prepare_pair() {
-    local row="$1" setup="$2" needs_remote="${3:-1}"
-    local colocated="$row/colocated" plain="$row/plain"
-    local remote_colocated="$row/remote-colocated.git" remote_plain="$row/remote-plain.git"
-    [ -d "$row" ] || mkdir -p "$row" || return 1
-    if [ "$setup" = "-" ] && [ -n "${E2E_BASE_PLAIN:-}" ] && [ -d "$E2E_BASE_PLAIN" ]; then
-        e2e_copy_pair_parallel "$E2E_BASE_COLOCATED" "$colocated" "$E2E_BASE_PLAIN" "$plain" || return 1
-    else
-        cp -a "$E2E_BASE_COLOCATED" "$colocated" || return 1
-        if [ "$setup" != "-" ]; then
-            local code
-            code="$(e2e_run_eval "$colocated" "$setup" "$row/setup.out" "$row/setup.err" "" "$row" "")"
-            if [ "$code" != 0 ]; then
-                return 1
-            fi
-        fi
-        cp -a "$colocated" "$plain" || return 1
-        e2e_strip_ord_from_plain "$plain" || return 1
-    fi
-    if [ "$needs_remote" = 1 ]; then
-        if [ "$setup" = "-" ] && [ -n "${E2E_BASE_REMOTE:-}" ] && [ -d "$E2E_BASE_REMOTE" ]; then
-            e2e_copy_pair_parallel "$E2E_BASE_REMOTE" "$remote_colocated" "$E2E_BASE_REMOTE" "$remote_plain" || return 1
-        else
-            git clone -q --bare "$colocated" "$remote_colocated" || return 1
-            cp -a "$remote_colocated" "$remote_plain" || return 1
-        fi
-        git -C "$colocated" remote add origin "$remote_colocated" || return 1
-        git -C "$plain" remote add origin "$remote_plain" || return 1
-    fi
-}
-
-e2e_prepare_drift_repo() {
-    local row="$1" needs_remote="${2:-1}"
-    local repo="$row/colocated" remote="$row/remote.git"
-    [ -d "$row" ] || mkdir -p "$row" || return 1
-    cp -a "$E2E_BASE_COLOCATED" "$repo" || return 1
-    if [ "$needs_remote" = 1 ]; then
-        if [ -n "${E2E_BASE_REMOTE:-}" ] && [ -d "$E2E_BASE_REMOTE" ]; then
-            cp -a "$E2E_BASE_REMOTE" "$remote" || return 1
-        else
-            git clone -q --bare "$repo" "$remote" || return 1
-        fi
-        git -C "$repo" remote add origin "$remote" || return 1
-    fi
 }
 
 e2e_default_jobs() {
@@ -805,8 +754,31 @@ e2e_compare_files() {
     if [ "$left" = "$right" ] && [ -r "$left" ]; then
         return 0
     fi
-    if [ -f "$left" ] && [ -f "$right" ] && [ -r "$left" ] && [ -r "$right" ] && [ ! -s "$left" ] && [ ! -s "$right" ]; then
-        return 0
+    if [ -f "$left" ] && [ -f "$right" ] && [ -r "$left" ] && [ -r "$right" ]; then
+        if [ ! -s "$left" ] && [ ! -s "$right" ]; then
+            return 0
+        fi
+        if [ ! -s "$left" ] || [ ! -s "$right" ]; then
+            e2e_problem "$label differ"
+            return 0
+        fi
+        # Pure-bash fast path on Bash 4+ for non-binary files up to 64 KiB.
+        # `read -d '' -n 65537` returns 1 only when EOF is reached before any
+        # NUL byte and before 65537 bytes; status 0 indicates either a NUL byte
+        # or a file of at least 65537 bytes, so fall back to `cmp -s`.
+        if [ "${BASH_VERSINFO[0]:-0}" -ge 4 ]; then
+            local left_buf="" right_buf="" left_rc=0 right_rc=0
+            LC_ALL=C IFS= read -r -d '' -n 65537 left_buf < "$left" || left_rc=$?
+            if [ "$left_rc" -eq 1 ]; then
+                LC_ALL=C IFS= read -r -d '' -n 65537 right_buf < "$right" || right_rc=$?
+                if [ "$right_rc" -eq 1 ]; then
+                    if [ "$left_buf" != "$right_buf" ]; then
+                        e2e_problem "$label differ"
+                    fi
+                    return 0
+                fi
+            fi
+        fi
     fi
     if ! cmp -s "$left" "$right"; then
         e2e_problem "$label differ"
@@ -1010,9 +982,10 @@ e2e_join_notes() {
 
 e2e_run_command_row() {
     local line="$1" index="$2"
-    local cmd category setup scenario expected guide row colocated plain remote_colocated remote_plain needs_remote=0 readonly_row=0
+    local cmd category setup scenario expected guide row idx_pad colocated plain remote_colocated remote_plain needs_remote=0 readonly_row=0
     IFS=$'\t' read -r cmd category setup scenario expected guide <<< "$line"
-    row="$E2E_WORK/rows/commands/$(printf '%03d' "$index")-$cmd"
+    printf -v idx_pad '%03d' "$index"
+    row="$E2E_WORK/rows/commands/$idx_pad-$cmd"
     colocated="$row/colocated"
     plain="$row/plain"
     remote_colocated="$row/remote-colocated.git"
@@ -1089,7 +1062,10 @@ e2e_run_command_row() {
 
     local result evidence notes row_status record
     if [ "${#E2E_ROW_PROBLEMS[@]}" -eq 0 ]; then
-        notes="$(e2e_join_notes)"
+        notes=""
+        if [ "${#E2E_ROW_NOTES[@]}" -gt 0 ]; then
+            notes="$(e2e_join_notes)"
+        fi
         if [ "$guide" != "-" ]; then
             result="documented difference (docs/m3/README.md$guide)"
             evidence="exit status $expected as expected; comparison passed; documented behavior${notes:+; $notes}"
@@ -1112,8 +1088,9 @@ e2e_run_command_row() {
 }
 
 e2e_run_command_matrix() {
-    local commands_file line cmd category index=0 jobs="${E2E_JOBS:-1}"
+    local commands_file line cmd category setup idx_pad index=0 jobs="${E2E_JOBS:-1}"
     local planned_lines=() planned_cmds=() planned_cats=() planned_rows=()
+    local seen_setups=" " repeated_setups=()
     commands_file="$(e2e_commands_file)"
     while IFS= read -r line; do
         case "$line" in
@@ -1124,10 +1101,26 @@ e2e_run_command_matrix() {
         index=$((index + 1))
         local rest="${line#*$'\t'}"
         category="${rest%%$'\t'*}"
+        rest="${rest#*$'\t'}"
+        setup="${rest%%$'\t'*}"
+        if [ "$setup" != "-" ] && e2e_is_cacheable_setup "$setup"; then
+            case "$seen_setups" in
+                *" $setup "*)
+                    case " ${repeated_setups[*]:-} " in
+                        *" $setup "*) ;;
+                        *) repeated_setups+=("$setup") ;;
+                    esac
+                    ;;
+                *)
+                    seen_setups+="$setup "
+                    ;;
+            esac
+        fi
+        printf -v idx_pad '%03d' "$index"
         planned_lines+=("$line")
         planned_cmds+=("$cmd")
         planned_cats+=("$category")
-        planned_rows+=("$E2E_WORK/rows/commands/$(printf '%03d' "$index")-$cmd")
+        planned_rows+=("$E2E_WORK/rows/commands/$idx_pad-$cmd")
     done < "$commands_file"
 
     e2e_probe_find_printf
@@ -1135,6 +1128,11 @@ e2e_run_command_matrix() {
         e2e_probe_git_for_each_ref_exclude "$E2E_ROOT"
     fi
     [ "${#planned_rows[@]}" -eq 0 ] || mkdir -p "${planned_rows[@]}"
+    if [ "${#repeated_setups[@]}" -gt 0 ] && [ -n "${E2E_BASE_COLOCATED:-}" ] && [ -d "$E2E_BASE_COLOCATED" ]; then
+        for setup in "${repeated_setups[@]}"; do
+            e2e_build_setup_cache_entry "$setup" || true
+        done
+    fi
     local E2E_SKIP_TEMP_CLEANUP=1
     export E2E_SKIP_TEMP_CLEANUP
 

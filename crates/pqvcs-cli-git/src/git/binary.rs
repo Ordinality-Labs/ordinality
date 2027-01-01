@@ -1,20 +1,28 @@
 //! Git executable discovery and plumbing commands.
 
-use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
 
 use pqvcs_cli_core::helpers::strip_windows_verbatim_prefix;
 use pqvcs_cli_core::CliError;
 
 mod batch;
 mod paths;
+mod version_cache;
 pub use batch::Batch;
 use paths::{discovery_path_from_bytes, hooks_path_from_bytes, prefixed_os};
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub use version_cache::clear_process_caches;
+#[doc(hidden)]
+pub use version_cache::user_version_cache_path;
+use version_cache::{
+    cache_process_version, cache_selected_executable_for_key, cached_process_git,
+    cached_process_version, cached_selected_executable, ExecutableEnvKey,
+};
 
 /// The oldest Git version the bridge supports.
 const MINIMUM_VERSION: (u32, u32, u32) = (2, 34, 0);
@@ -31,7 +39,7 @@ pub const HOOKS_OVERRIDE: &str = r"core.hooksPath=\\.\NUL";
 /// Variables that can redirect Git's repository, object or configuration
 /// lookup, plus the agent secret that no Git child needs.
 #[doc(hidden)]
-pub const REMOVED_ENVIRONMENT: &[&str] = &[
+pub(crate) const REMOVED_ENVIRONMENT: &[&str] = &[
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_INDEX_FILE",
@@ -55,7 +63,7 @@ pub const REMOVED_ENVIRONMENT: &[&str] = &[
 /// applying [`HOOKS_OVERRIDE`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[doc(hidden)]
-pub enum GitHooksPath {
+pub(crate) enum GitHooksPath {
     /// `core.hooksPath` is not configured; Git uses `.git/hooks`.
     Unset,
     /// `core.hooksPath` is explicitly set to an empty value.
@@ -92,16 +100,6 @@ pub struct Unavailable(
 );
 
 type GitVersion = (u32, u32, u32);
-type VersionCache = BTreeMap<PathBuf, GitVersion>;
-
-/// Environment variables that determine which Git executable is selected.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct ExecutableEnvKey {
-    ord_git: Option<OsString>,
-    path: Option<OsString>,
-    pathext: Option<OsString>,
-    msystem: Option<OsString>,
-}
 
 pub use pqvcs_cli_core::executable::{
     override_git_executable as override_executable, GitExecutableGuard,
@@ -126,54 +124,44 @@ pub(crate) fn effective_ord_git_bytes() -> Option<Vec<u8>> {
     effective_ord_git().map(|value| value.as_encoded_bytes().to_vec())
 }
 
-impl ExecutableEnvKey {
-    fn current() -> Self {
-        Self {
-            ord_git: effective_ord_git(),
-            path: pqvcs_cli_core::env::var_os("PATH"),
-            pathext: pqvcs_cli_core::env::var_os("PATHEXT"),
-            msystem: pqvcs_cli_core::env::var_os("MSYSTEM"),
-        }
-    }
-}
-
-type ExecutableCache = BTreeMap<ExecutableEnvKey, PathBuf>;
-
-/// Verified Git versions cached per resolved executable path for this process.
-static VERIFIED_VERSIONS: Mutex<VersionCache> = Mutex::new(BTreeMap::new());
-/// Resolved Git executable paths cached per environment key for this process.
-static SELECTED_EXECUTABLES: Mutex<ExecutableCache> = Mutex::new(BTreeMap::new());
-
-fn cached_process_version(exe: &Path) -> Option<GitVersion> {
-    VERIFIED_VERSIONS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(exe)
-        .copied()
-}
-
-fn cache_process_version(exe: PathBuf, version: GitVersion) {
-    VERIFIED_VERSIONS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(exe, version);
-}
-
 impl Git {
     /// Finds a supported Git binary for the repository at `root`.
     pub fn find(root: &Path) -> Result<Git, Unavailable> {
         let root =
             std::path::absolute(root).map_err(|_| Unavailable("repository root unavailable"))?;
         let root = strip_windows_verbatim_prefix(&root).into_owned();
-        let exe = selected_executable().ok_or(Unavailable("git not found"))?;
+        let env_key = ExecutableEnvKey::current();
+        if let Some((exe, version)) = cached_process_git(&env_key)
+            && let Some(git) = Self::from_cached_version(root.clone(), exe, version)
+        {
+            return Ok(git);
+        }
+        if let Some((exe, version)) = version_cache::lookup_verbatim(&env_key)
+            && let Some(git) = Self::from_cached_version(root.clone(), exe.clone(), version)
+        {
+            cache_selected_executable_for_key(env_key, exe);
+            return Ok(git);
+        }
+        let exe = selected_executable_for_key(&env_key).ok_or(Unavailable("git not found"))?;
+        let mut from_user_resolved = false;
         let cached_version = cached_process_version(&exe)
+            .or_else(|| {
+                let version = version_cache::lookup_for_resolved(&env_key, &exe)?;
+                from_user_resolved = true;
+                Some(version)
+            })
             .or_else(|| crate::git::config::cached_version(&root, &exe));
         if let Some(version) = cached_version
             && let Some(git) = Self::from_cached_version(root.clone(), exe.clone(), version)
         {
+            if from_user_resolved {
+                version_cache::store_best_effort(&env_key, git.exe(), version);
+            }
             return Ok(git);
         }
-        Self::find_without_config_cache(root, exe)
+        let git = Self::find_without_config_cache(root, exe)?;
+        version_cache::store_best_effort(&env_key, git.exe(), git.version());
+        Ok(git)
     }
 
     /// Constructs a [`Git`] handle from a version validated by a caller's
@@ -668,11 +656,7 @@ impl Git {
 /// Seeds the in-process selected-executable cache for the current environment
 /// selection key when warm `config-cache` validation confirms `exe`.
 pub(crate) fn cache_selected_executable(exe: PathBuf) {
-    let key = ExecutableEnvKey::current();
-    SELECTED_EXECUTABLES
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(key, exe);
+    cache_selected_executable_for_key(ExecutableEnvKey::current(), exe);
 }
 
 /// The Git executable the next lookup would use, resolved like [`Git::find`]
@@ -681,19 +665,15 @@ pub(crate) fn cache_selected_executable(exe: PathBuf) {
 #[doc(hidden)]
 pub fn selected_executable() -> Option<PathBuf> {
     let key = ExecutableEnvKey::current();
-    if let Some(cached) = SELECTED_EXECUTABLES
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&key)
-        .cloned()
-    {
+    selected_executable_for_key(&key)
+}
+
+fn selected_executable_for_key(key: &ExecutableEnvKey) -> Option<PathBuf> {
+    if let Some(cached) = cached_selected_executable(key) {
         return Some(cached);
     }
     let resolved = select_executable().map(|path| resolved_path(&path))?;
-    SELECTED_EXECUTABLES
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(key, resolved.clone());
+    cache_selected_executable_for_key(key.clone(), resolved.clone());
     Some(resolved)
 }
 

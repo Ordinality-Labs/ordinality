@@ -8,6 +8,7 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+from scripts.automation.harness_helpers import read_check_ps1_text
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECK_PS1 = ROOT / "scripts" / "check.ps1"
@@ -169,7 +170,7 @@ class CheckScopeE5Test(unittest.TestCase):
         self.assertIn("-ScopeE5 requires -CiBuild.", proc_bad.stdout + proc_bad.stderr)
 
     def test_check_ps1_declares_scope_e5_contract(self) -> None:
-        text = CHECK_PS1.read_text(encoding="utf-8")
+        text = read_check_ps1_text(CHECK_PS1)
         self.assertIn('[string]$ScopeE5 = "true"', text)
         self.assertIn('throw "-ScopeE5 requires -CiBuild."', text)
         self.assertIn('if ($ScopeE5 -ne "false") {', text)

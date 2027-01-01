@@ -5,7 +5,6 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use clap::Args;
 use pqvcs_cli_core::helpers::dir_usage_no_follow;
 
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -61,33 +60,23 @@ const OBJECT_WALK_BATCH_SIZE: usize = 64;
 const MAX_RETAINED_LOOSE_BYTES: usize = 8 * 1024 * 1024;
 
 /// Arguments of `ord gc`.
-#[derive(Debug, Args)]
+#[derive(Debug)]
 pub struct GcArgs {
     /// Scan reachability and crash artifacts under a read lock without modifying storage.
-    #[arg(short = 'n', long)]
     pub dry_run: bool,
     /// Verify every reachable leaf chunk payload (hash and canonical framing) instead of
     /// checking pack index and loose object existence.
-    #[arg(long)]
     pub verify: bool,
     /// Retain `.discarded-<unix-ms>-<offset>` log recovery sidecars newer than this many days
     /// (pass `0` to remove all discarded sidecars).
-    #[arg(
-        long = "keep-discarded-days",
-        value_name = "DAYS",
-        default_value_t = DEFAULT_KEEP_DISCARDED_DAYS
-    )]
     pub keep_discarded_days: u64,
     /// Force full consolidation of all reachable objects into a single packfile.
-    #[arg(long)]
     pub full: bool,
     /// Proceed even when local orphans or recovery markers exist (human-only;
     /// refused inside `ord agent` runs; writes a `RESCUE` (9) operation for
     /// unsaved working-copy files before pruning).
-    #[arg(long)]
     pub force: bool,
     /// Compact `.ord/oplog` by abandoning operations older than `DATE` before scanning objects.
-    #[arg(long = "prune-ops-before", value_name = "DATE")]
     pub prune_ops_before: Option<String>,
 }
 
@@ -874,3 +863,5 @@ mod tests {
         assert_eq!(chunks, vec![(chunk1, 10), (chunk2, 20)]);
     }
 }
+
+mod cli_args;

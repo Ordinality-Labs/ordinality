@@ -2,53 +2,20 @@
 //! sanitization, horizontal scrolling, wrap toggling, hunk/conflict jumps,
 //! and help modal documentation.
 
-use std::path::PathBuf;
+mod common;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::backend::TestBackend;
+use crossterm::event::KeyCode;
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier};
-use ratatui::Terminal;
 
+use common::input::key;
+use common::process::dummy_client;
+use common::render::{buffer_to_string, render_buffer};
 use ord_tui::app::{App, Tab};
-use ord_tui::client::OrdClient;
 use ord_tui::model::{
     BlameData, BlameLine, DiffData, DiffFile, DiffSummary, FileListData, ResolveConflict,
     ResolveListData, ResolveShowEntry, ResolveSideSummary,
 };
-use ord_tui::ui;
-
-fn dummy_client() -> OrdClient {
-    OrdClient::new(
-        PathBuf::from("ord-nonexistent-for-unit-test"),
-        PathBuf::from("/tmp/ord-tui-diff-nav"),
-        "5s".to_owned(),
-    )
-}
-
-fn key(code: KeyCode) -> KeyEvent {
-    KeyEvent::new(code, KeyModifiers::NONE)
-}
-
-fn render_buffer(app: &App, width: u16, height: u16) -> Buffer {
-    let backend = TestBackend::new(width, height);
-    let mut terminal = Terminal::new(backend).expect("create test terminal");
-    terminal
-        .draw(|frame| ui::draw(frame, app))
-        .expect("draw frame");
-    terminal.backend().buffer().clone()
-}
-
-fn buffer_to_string(buf: &Buffer) -> String {
-    let mut out = String::new();
-    for y in 0..buf.area.height {
-        for x in 0..buf.area.width {
-            out.push_str(buf[(x, y)].symbol());
-        }
-        out.push('\n');
-    }
-    out
-}
 
 fn row_text(buf: &Buffer, y: u16) -> String {
     (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect()
@@ -452,23 +419,29 @@ fn diff_hunk_jumps_advance_and_clamp_cleanly() {
     );
     let mut app = make_diff_app(vec![make_diff_file("f.rs", patch)]);
     assert_eq!(app.diff_scroll, 0);
+    assert_eq!(app.focused_diff_hunk_number(), Some(1));
 
+    // First `}` advances directly from hunk #1 (offset 3) to hunk #2 (offset 7).
     app.handle_key(key(KeyCode::Char('}')));
-    assert_eq!(app.diff_scroll, 3);
-    app.handle_key(key(KeyCode::Char('}')));
+    assert_eq!(app.focused_diff_hunk_number(), Some(2));
     assert_eq!(app.diff_scroll, 7);
     app.handle_key(key(KeyCode::Char('}')));
+    assert_eq!(app.focused_diff_hunk_number(), Some(3));
     assert_eq!(app.diff_scroll, 10);
     // Clamps at last hunk.
     app.handle_key(key(KeyCode::Char('}')));
+    assert_eq!(app.focused_diff_hunk_number(), Some(3));
     assert_eq!(app.diff_scroll, 10);
 
     // Jump backwards and clamp at first hunk.
     app.handle_key(key(KeyCode::Char('{')));
+    assert_eq!(app.focused_diff_hunk_number(), Some(2));
     assert_eq!(app.diff_scroll, 7);
     app.handle_key(key(KeyCode::Char('{')));
+    assert_eq!(app.focused_diff_hunk_number(), Some(1));
     assert_eq!(app.diff_scroll, 3);
     app.handle_key(key(KeyCode::Char('{')));
+    assert_eq!(app.focused_diff_hunk_number(), Some(1));
     assert_eq!(app.diff_scroll, 3);
 }
 

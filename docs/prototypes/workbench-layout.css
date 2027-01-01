@@ -241,9 +241,8 @@ body {
     overflow-y: auto;
   }
 
-  .action-graph-timeline {
-    flex-shrink: 0;
-  }
+  .action-graph-timeline { flex-shrink: 0; padding: var(--space-2) var(--space-3-5); gap: var(--space-1-5); }
+  .svg-dag-container { padding: var(--space-1-5) var(--space-3); }
 }
 
 /* ── Interactive Conflict Resolver Proof Receipt Rows ─────────────────── */
@@ -617,7 +616,6 @@ body {
 
   /* Technique C31: Collapse flex split-pane workbenches into vertical column */
   .wb-split,
-  .resolver-workbench,
   .upper-split-pane {
     flex-direction: column;
     min-height: auto;
@@ -627,9 +625,6 @@ body {
   /* Reset fixed rail and pane widths in stacked order (DOM order preserved) */
   .wb-rail,
   .wb-main,
-  .resolver-left,
-  .resolver-center,
-  .resolver-right,
   .file-tree-panel,
   .diff-command-pane,
   .left-rail,
@@ -641,73 +636,32 @@ body {
     min-width: 0;
   }
 
-  .resolver-left,
-  .resolver-center {
-    border-right: none;
-    border-bottom: 1px solid var(--border);
-  }
-
-  .resolver-right {
-    border-left: none;
-    border-right: none;
-  }
-
   .left-rail,
-  .center-stream,
-  #view-action-log .left-rail, #view-action-log .center-stream {
+  .center-stream {
     border-right: none;
     border-bottom: 1px solid var(--hairline);
     overflow-y: visible;
   }
 
-  .right-inspector, #view-action-log .right-inspector {
+  .right-inspector {
     overflow-y: visible;
   }
 
   /* Technique C32: Collapse multi-column CSS grids to single column */
   .wb-grid,
-  .workbench-grid, .al-workbench-grid,
-  .bridge-grid,
-  .proofs-grid,
-  .log-grid,
-  .rehearsal-grid,
-  .agent-grid,
-  .opdiff-grid,
-  .keytrust-grid,
-  .hosted-grid,
-  .lifecycle-split,
-  .lifecycle-inputs-row,
-  .hosted-sync-split,
-  .diff-grid {
+  .workbench-grid, .al-workbench-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .workbench-grid, .al-workbench-grid {
+  .workbench-grid {
     min-height: auto;
     overflow: visible;
-  }
-
-  .diff-col {
-    border-right: none;
-    border-bottom: 1px solid var(--border);
-  }
-
-  .diff-col:last-child {
-    border-bottom: none;
   }
 
   /* Ensure cards and grid children cannot expand past viewport width */
   .card,
   .wb-grid > *,
-  .workbench-grid > *, .al-workbench-grid > *,
-  .bridge-grid > *,
-  .proofs-grid > *,
-  .log-grid > *,
-  .rehearsal-grid > *,
-  .agent-grid > *,
-  .opdiff-grid > *,
-  .keytrust-grid > *,
-  .hosted-grid > * {
+  .workbench-grid > * {
     min-width: 0;
     max-width: 100%;
   }
@@ -717,12 +671,7 @@ body {
   .file-header,
   .file-header-left,
   .file-header-right,
-  .hunk-toolbar,
-  .hunk-toolbar-actions,
-  .resolved-header,
   .card-header,
-  .card-footer,
-  .action-row-end,
   .hunk-header,
   .hunk-header-left,
   .hunk-actions,
@@ -735,8 +684,7 @@ body {
   .dry-run-controls,
   .inspector-tabs,
   .diff-card-header,
-  .proof-card-top,
-  .cli-drawer-head {
+  .proof-card-top {
     flex-wrap: wrap;
     min-width: 0;
   }
@@ -759,11 +707,11 @@ body {
     gap: var(--space-2);
   }
 
-  .topbar.unified-header,
-  .unified-header {
-    padding: 0;
-    gap: 0;
-  }
+  .topbar.unified-header, .unified-header { padding: 0; gap: 0; }
+  .unified-header .header-row-1 { padding: var(--space-1-5) var(--space-2); gap: var(--space-1-5); }
+  .unified-header .header-row-1-left { flex: 0 0 auto; }
+  .unified-header .doctor-toggle-btn { width: 32px; height: 32px; padding: 0; justify-content: center; gap: 0; }
+  .unified-header .doctor-toggle-btn span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
   .mobile-nav-drawer .command-palette-wrap {
     flex-wrap: nowrap;

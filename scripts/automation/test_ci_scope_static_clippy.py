@@ -18,7 +18,7 @@ from scripts.ci_scope_graph_cache import load_workspace_graph_from_cache, serial
 
 try:
     from scripts.automation.ci_scope_test_support import CiScopeTestBase
-    from scripts.automation.harness_helpers import git
+    from scripts.automation.harness_helpers import git, copy_check_sh, read_check_sh_text
 except ModuleNotFoundError:
     from ci_scope_test_support import CiScopeTestBase
     from harness_helpers import git
@@ -229,7 +229,7 @@ class CheckShStaticClippyCliTest(unittest.TestCase):
         (self.repo / "docs" / "m8").mkdir(parents=True)
         self.bin_dir.mkdir(parents=True)
         self.target_dir.mkdir(parents=True)
-        shutil.copy2(CHECK_SH, self.repo / "scripts" / "check.sh")
+        copy_check_sh(CHECK_SH, self.repo / "scripts" / "check.sh")
         (self.repo / "scripts" / "cargo-env.sh").write_text("restore_sparse_registry_config() { :; }\n", encoding="utf-8")
         (self.repo / "docs" / "m8" / "test_stub.py").write_text("# stub\n", encoding="utf-8")
         for rel in ("scripts/experiment-2/selftest.sh", "scripts/onramp-action-test.sh"):
@@ -431,7 +431,7 @@ class CheckShStaticClippyCliTest(unittest.TestCase):
         self.assertIn("pqvcs-build-firewall", test_calls[1])
         self.assertIn("provenance", test_calls[1])
 
-        check_sh_text = (self.repo / "scripts" / "check.sh").read_text(encoding="utf-8")
+        check_sh_text = read_check_sh_text(self.repo / "scripts" / "check.sh")
         parser_match = re.search(
             r'(?ms)^[ \t]*(ci_static_clippy_pkg_args=\(--workspace\)\n[ \t]*if \[\[ "\$ci_static_scope_clippy_packages".*?\n[ \t]*fi)$',
             check_sh_text,
@@ -497,7 +497,7 @@ class StaticClippyWorkflowContractTest(unittest.TestCase):
         assert tested_match is not None
         macos_tested_env = " ".join(tested_match.group(1).split())
         all_macos_crates = re.findall(r"-p ([A-Za-z0-9_-]+)", macos_tested_env)
-        self.assertEqual(len(all_macos_crates), 37)
+        self.assertEqual(len(all_macos_crates), 38)
 
         job_match = re.search(
             r"^  macos_clippy:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
@@ -597,23 +597,23 @@ class StaticClippyWorkflowContractTest(unittest.TestCase):
             self.assertNotIn("pqvcs-kernel", calls[0])
             self.assertIn("https-transport", calls[1])
 
-            # 4. Workspace / cache_pruning run with CARGO_ACTIVE_UNITS_FILE lints all 37 crates + sign https-transport.
+            # 4. Workspace / cache_pruning run with CARGO_ACTIVE_UNITS_FILE lints all 38 crates + sign https-transport.
             units_file = tmp / "macos-active-units.jsonl"
             proc, calls = run_step("workspace", "true", active_units=units_file)
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             self.assertEqual(len(calls), 2, calls)
-            self.assertEqual(calls[0].count("-p"), 37, calls[0])
+            self.assertEqual(calls[0].count("-p"), 38, calls[0])
             self.assertIn("--message-format=json-render-diagnostics", calls[0])
             self.assertIn("--message-format=json-render-diagnostics", calls[1])
             self.assertEqual(len(units_file.read_text(encoding="utf-8").splitlines()), 2)
 
-            # 5. Empty or malformed scope flags fail closed to all 37 MACOS_TESTED_PACKAGES + sign https-transport.
+            # 5. Empty or malformed scope flags fail closed to all 38 MACOS_TESTED_PACKAGES + sign https-transport.
             for bad_pkgs, bad_sign in (("", ""), ("pqvcs-cli bad", "bogus"), ("pqvcs-cli,", "invalid")):
                 with self.subTest(bad_pkgs=bad_pkgs, bad_sign=bad_sign):
                     proc, calls = run_step(bad_pkgs, bad_sign)
                     self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                     self.assertEqual(len(calls), 2, calls)
-                    self.assertEqual(calls[0].count("-p"), 37, calls[0])
+                    self.assertEqual(calls[0].count("-p"), 38, calls[0])
                     self.assertIn("https-transport", calls[1])
 
 

@@ -112,7 +112,7 @@ pub fn ref_for_branch(branch: &[u8]) -> Vec<u8> {
 
 /// The View tag for a Git tag ref (`refs/tags/<tag>`), or `None` otherwise.
 #[doc(hidden)]
-pub fn tag_for_ref(name: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn tag_for_ref(name: &[u8]) -> Option<Vec<u8>> {
     name.strip_prefix(b"refs/tags/")
         .filter(|tag| !tag.is_empty())
         .map(<[u8]>::to_vec)
@@ -120,13 +120,13 @@ pub fn tag_for_ref(name: &[u8]) -> Option<Vec<u8>> {
 
 /// The Git ref for a View tag (`refs/tags/<tag>`).
 #[doc(hidden)]
-pub fn ref_for_tag(tag: &[u8]) -> Vec<u8> {
+pub(crate) fn ref_for_tag(tag: &[u8]) -> Vec<u8> {
     [b"refs/tags/", tag].concat()
 }
 
 /// The short remote-tracking name `<remote>/<branch>` for a Git remote ref
 /// (`refs/remotes/<remote>/<branch>`), or `None` otherwise.
-pub fn remote_branch_for_ref(name: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn remote_branch_for_ref(name: &[u8]) -> Option<Vec<u8>> {
     pqvcs_kernel::git::is_remote_tracking_ref_name(name)
         .then(|| name.strip_prefix(b"refs/remotes/").map(<[u8]>::to_vec))
         .flatten()
@@ -336,7 +336,7 @@ impl ParkedNumbering {
 /// One commit parked by the drift rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[doc(hidden)]
-pub struct Parked {
+pub(crate) struct Parked {
     /// The new Parked_Branch.
     pub branch: Vec<u8>,
     /// Its Git ref.
