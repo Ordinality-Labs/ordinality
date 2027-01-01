@@ -3,6 +3,7 @@
 //! parity, filesystem/mtime/content invariance across `.ord/` and the working
 //! tree, hook/editor isolation, descendant replay conflicts, and flag guards.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};

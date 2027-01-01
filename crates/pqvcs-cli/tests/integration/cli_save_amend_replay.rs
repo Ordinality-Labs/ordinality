@@ -1,5 +1,6 @@
 //! Integration tests for automatic descendant replay on mid-stack `ord save --amend`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::ffi::OsStr;
 use std::io::Cursor;
 use std::path::PathBuf;

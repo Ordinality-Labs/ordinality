@@ -1,6 +1,7 @@
 //! CLI integration tests for `ord resolve` flag parity, styled previews, and
 //! bounded multi-sided previews.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use pqvcs_cli::ops::record;
 use pqvcs_cli::term::strip_ansi;
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};

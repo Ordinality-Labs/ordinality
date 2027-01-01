@@ -8,11 +8,12 @@ mod unix_pr_multi_forge_stack_tests {
     use std::path::Path;
     use std::sync::{Arc, Mutex};
 
+    use crate::in_process_runner::run_ord_with_env;
     use pqvcs_cli_test_support::forge::{
         arg_value, current_stdin, has_flag, mock_forge_commands, ForgeCommandOutput,
     };
     use pqvcs_cli_test_support::git::{
-        colocated_with_two_branch_stack_bare_origin, rewrite_origin_url, run_ord_with_env,
+        colocated_with_two_branch_stack_bare_origin, rewrite_origin_url,
     };
     use pqvcs_cli_test_support::stdout;
 

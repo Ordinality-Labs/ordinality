@@ -1,7 +1,9 @@
 //! CLI integration tests for explicit hosted enrollment pins and sync gating.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 
+use pqvcs_cli_test_support::{text, OrdHarness};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{HostedPolicyRelease, PublicKeyFile, SignedRecord, StoredRecord};
@@ -9,8 +11,6 @@ use pqvcs_wire::hosted_enrollment::{HostedPolicyPin, LocalEnrollmentPin, SyncHea
 use pqvcs_wire::policy::{Policy, Rule, Voter};
 use pqvcs_wire::rec_codec::put_b;
 use pqvcs_wire_proofs::change_proof::canonical_policy_digest;
-
-use pqvcs_cli_test_support::{text, OrdHarness};
 
 fn hex16(byte: u8) -> String {
     hex::encode([byte; 16])

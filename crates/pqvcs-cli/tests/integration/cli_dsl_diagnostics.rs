@@ -1,6 +1,7 @@
 //! Integration tests for caret diagnostics, styled `ord log -T` templates,
 //! and built-in DSL help (`ord log --help`, `ord help revsets`, `ord help templates`).
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::ffi::OsStr;
 
 use pqvcs_cli::term::strip_ansi;

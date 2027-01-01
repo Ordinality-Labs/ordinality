@@ -1,6 +1,7 @@
 //! Cryptographic trust-anchor, signature-forgery, bounded-file, and action regression tests
 //! for `ord proof verify` and `actions/verify-proof/run.sh`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -8,9 +9,8 @@ use std::process::{Command, Output};
 
 use pqvcs_wire_proofs::change_proof::{self, PccValue, RecordKind, W_NOT_BEFORE};
 
-use pqvcs_cli_test_support::{
-    binary, run_in_process_in, run_in_process_with_env, OrdHarness, TestDir,
-};
+use crate::in_process_runner::{run_in_process_in, run_in_process_with_env};
+use pqvcs_cli_test_support::{binary, OrdHarness, TestDir};
 
 const AUTH_SIGNATURE_BYTES_FIELD: u64 = 12;
 const WARRANT_DEVICE_SIGNATURE_BYTES_FIELD: u64 = 24;

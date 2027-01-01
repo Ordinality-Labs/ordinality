@@ -1,6 +1,7 @@
 //! Regression tests ensuring `ord config path`, `ord config set`, `ord log --ops`,
 //! and `ord log -r` avoid redundant repository locks and preference reloads.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};

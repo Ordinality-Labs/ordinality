@@ -1,5 +1,6 @@
 //! Lazy read-only `OpIndex` checkpoint loading unit tests.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use pqvcs_cli::error::CliError;
 use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli_test_support::lib_fixture::{fixture, init, revision, snapshot, undo, view, Fixture};

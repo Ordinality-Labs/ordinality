@@ -1,5 +1,6 @@
 //! Color styling and quiet-mode parity tests for `ord shelve`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use pqvcs_cli::term::strip_ansi;
 use pqvcs_cli_test_support::{
     init_repo_with_snapshot as init_repo, ok_output as ok, stdout, write_work as write, OrdHarness,

@@ -2,6 +2,7 @@
 //! `--run-id-file`, `--quiet` suppression, `--isolated` promotion hints, and
 //! non-zero / expired child exits.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
