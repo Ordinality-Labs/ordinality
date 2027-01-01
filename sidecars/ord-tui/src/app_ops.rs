@@ -13,11 +13,13 @@ use crate::model_ext::GitColocateData;
 use crate::worker::{RequestId, RequestKind};
 
 impl App {
-    /// Dispatches `ord git colocate --json` on the unified remote worker slot.
+    /// Dispatches `ord git colocate --json` under the write mutation lock.
     pub fn dispatch_git_colocate(&mut self) {
-        let id = self.dispatch(RequestKind::GitColocate);
-        self.latest_remote_req = Some(id);
-        self.set_info("running `ord git colocate` in background (Esc to cancel)...");
+        self.dispatch_write_mutation(
+            RequestKind::GitColocate,
+            " Colocating Git Bridge ",
+            "Running `ord git colocate`...",
+        );
     }
 
     pub(crate) fn apply_git_colocate_payload(
@@ -25,7 +27,7 @@ impl App {
         id: RequestId,
         result: Result<GitColocateData, ClientError>,
     ) {
-        if self.latest_remote_req != Some(id) {
+        if !self.take_write_mutation_if_active(id) {
             return;
         }
         match result {

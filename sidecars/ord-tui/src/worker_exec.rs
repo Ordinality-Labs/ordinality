@@ -603,11 +603,9 @@ impl RequestKind {
             Self::UndoDryRun { .. } => CancelSlot::UndoDryRun,
             Self::UndoConfirm { .. } => CancelSlot::UndoConfirm,
             Self::Workspaces => CancelSlot::Workspaces,
-            Self::GitColocate
-            | Self::GitFetch { .. }
-            | Self::Pull { .. }
-            | Self::GitPush { .. }
-            | Self::GitSync => CancelSlot::RemoteSync,
+            Self::GitFetch { .. }
+            | Self::Pull { dry_run: true, .. }
+            | Self::GitPush { dry_run: true, .. } => CancelSlot::RemoteSync,
             Self::PrStatus => CancelSlot::PrStatus,
             Self::PrStackStatus => CancelSlot::PrStackStatus,
             Self::PrList { .. } => CancelSlot::PrList,
@@ -615,10 +613,10 @@ impl RequestKind {
             Self::PrChecks { .. } => CancelSlot::PrChecks,
             Self::PrComments { .. } => CancelSlot::PrComments,
             Self::PrCheck { .. } => CancelSlot::PrCheck,
-            Self::PrCreate { .. }
-            | Self::PrSync { .. }
-            | Self::PrCheckout { .. }
-            | Self::PrReady { .. } => CancelSlot::PrAction,
+            Self::PrCreate { dry_run: true, .. }
+            | Self::PrSync { dry_run: true }
+            | Self::PrCheckout { dry_run: true, .. }
+            | Self::PrReady { dry_run: true, .. } => CancelSlot::PrAction,
             Self::DescribePrefill
             | Self::BranchList { .. }
             | Self::LogRevsetFilter { .. }
@@ -641,7 +639,15 @@ impl RequestKind {
             | Self::StashPopDryRun { .. }
             | Self::StashApplyDryRun { .. }
             | Self::StashDropDryRun { .. } => CancelSlot::ModalDryRun,
-            Self::Save { .. }
+            Self::GitColocate
+            | Self::GitSync
+            | Self::Pull { dry_run: false, .. }
+            | Self::GitPush { dry_run: false, .. }
+            | Self::PrCreate { dry_run: false, .. }
+            | Self::PrSync { dry_run: false }
+            | Self::PrCheckout { dry_run: false, .. }
+            | Self::PrReady { dry_run: false, .. }
+            | Self::Save { .. }
             | Self::Describe { .. }
             | Self::BranchCreate { .. }
             | Self::BranchDelete { .. }
