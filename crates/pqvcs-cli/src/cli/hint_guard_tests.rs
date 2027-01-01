@@ -207,6 +207,9 @@ fn substitute_placeholder(token: &str) -> Option<String> {
             "<message>" | "<MESSAGE>" => "msg".to_owned(),
             "<key>" | "<KEY>" => "user.name".to_owned(),
             "<value>" | "<VALUE>" => "value".to_owned(),
+            "<range>" | "<RANGE>" => "..@".to_owned(),
+            "<date>" | "<DATE>" => "30d".to_owned(),
+            "<count>" | "<COUNT>" => "10".to_owned(),
             _ => "value".to_owned(),
         };
         return Some(replacement);
@@ -353,6 +356,11 @@ fn all_representative_cli_errors() -> Vec<(&'static str, CliError)> {
         ("AgentGcForce", CliError::AgentGcForce),
         ("AgentCleanForce", CliError::AgentCleanForce),
         ("GcBlocked", CliError::GcBlocked("blocked".to_owned())),
+        ("AgentOpAbandon", CliError::AgentOpAbandon),
+        (
+            "OpAbandonBlocked",
+            CliError::OpAbandonBlocked("blocked".to_owned()),
+        ),
         (
             "HookFailed",
             CliError::HookFailed {
@@ -751,22 +759,33 @@ fn every_cli_diagnostic_hint_command_parses_with_clap() {
     }
 }
 
+fn assert_diagnostic_text_hints_parse(cases: &[(&str, String)]) {
+    for (label, content) in cases {
+        let cmds = extract_quoted_ord_commands(content);
+        assert!(!cmds.is_empty(), "{label}: no ord commands in {content:?}");
+        cmds.iter()
+            .for_each(|cmd| assert_command_parses(label, cmd));
+    }
+}
+
 #[test]
 fn hosted_unenrolled_status_hints_parse_with_clap() {
     let [text, json] = pqvcs_cli_hosted::hosted::unenrolled_status_diagnostic_texts();
-    for (label, content) in [
+    assert_diagnostic_text_hints_parse(&[
         ("hosted::status::text", text),
         ("hosted::status::json", json),
-    ] {
-        let commands = extract_quoted_ord_commands(&content);
-        assert!(
-            !commands.is_empty(),
-            "{label}: expected at least one quoted ord command in {content:?}"
-        );
-        for command in commands {
-            assert_command_parses(label, &command);
-        }
-    }
+    ]);
+}
+
+#[test]
+fn op_abandon_blocker_and_dry_run_hints_parse_with_clap() {
+    let [blocked, dry_text, dry_json] =
+        pqvcs_cli_inspect::commands::op::op_abandon_blocker_diagnostic_texts();
+    assert_diagnostic_text_hints_parse(&[
+        ("op_abandon::format_blockers", blocked),
+        ("op_abandon::dry_run::text", dry_text),
+        ("op_abandon::dry_run::json", dry_json),
+    ]);
 }
 
 #[test]

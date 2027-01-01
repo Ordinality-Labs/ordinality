@@ -183,6 +183,7 @@ impl super::CliError {
             Self::RehearseExit { .. } => "rehearse_exit",
             Self::DoctorExit { .. } => "doctor_exit",
             Self::ForgeExit { .. } => "forge_exit",
+            Self::DiffExit { .. } => "diff_exit",
             Self::Bundle(_) => "bundle_error",
         }
     }

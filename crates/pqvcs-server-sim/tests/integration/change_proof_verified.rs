@@ -29,7 +29,7 @@ use pqvcs_server_proofs::offline_bundle::{
     read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes,
 };
 use pqvcs_server_sim::SimArchiveStore;
-use pqvcs_server_sim_test_support::test_keys::{load_key_pair, TEST_ONLY_STRICT_UNRELATED_KEY};
+use pqvcs_server_sim_test_support::test_keys::{cached_key_pair, TEST_ONLY_STRICT_UNRELATED_KEY};
 use pqvcs_wire::hosted_enrollment::{
     EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
     RetentionTerms, TransferChoices, TransferKind,
@@ -202,7 +202,7 @@ fn evaluate_verified_accepts_valid_signed_agent_proof_and_rejects_mutants() {
     assert!(ProofTrustAnchors::new(Vec::new()).is_err());
 
     // Untrusted key (different device keypair) must refuse.
-    let other_kp = load_key_pair(TEST_ONLY_STRICT_UNRELATED_KEY);
+    let other_kp = cached_key_pair(TEST_ONLY_STRICT_UNRELATED_KEY);
     let other_anchors = ProofTrustAnchors::new(vec![TrustedProofKey::new(
         other_kp.public().alg().id().to_vec(),
         other_kp.public().encode(),
@@ -708,7 +708,7 @@ fn evaluate_decoded_verified_with_objects_matches_evaluate_verified_with_objects
     ));
     assert_eq!(actual_expired, expected_expired);
 
-    let other_kp = load_key_pair(TEST_ONLY_STRICT_UNRELATED_KEY);
+    let other_kp = cached_key_pair(TEST_ONLY_STRICT_UNRELATED_KEY);
     let other_anchors = ProofTrustAnchors::new(vec![TrustedProofKey::new(
         other_kp.public().alg().id().to_vec(),
         other_kp.public().encode(),
