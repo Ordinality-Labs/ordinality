@@ -1,0 +1,298 @@
+use super::{status_to_writer, CliError, ObjectId, Repo, StatusArgs};
+use crate::commands::bisect::BisectState;
+use crate::commands::RunContext;
+use crate::ops::test_support::{fixture, init, TestDir};
+use crate::repo::LockMode;
+use crate::term::Presentation;
+use pqvcs_kernel::record::op_type;
+
+#[test]
+fn default_status_on_clean_repo_succeeds_while_another_reader_holds_read_lock() {
+    let mut f = fixture();
+    init(&mut f);
+    let root = f.repo.root().to_path_buf();
+    let key_dir = TestDir::new();
+    let key_store_path = key_dir.0.join("keys");
+    let key_store = pqvcs_keystore::KeyStore::file(key_store_path.clone());
+    let verified = crate::keys::ensure_key_store_outside_repo(&root, &key_store).unwrap();
+
+    std::fs::write(root.join("clean.txt"), b"hello\n").unwrap();
+    let _ = crate::commands::prepare_for_status(&f.repo, &mut f.idx, &f.device, &verified).unwrap();
+    let ops_before = f.idx.ops().len();
+
+    // Release the fixture's write lock and settle wc-state so a subsequent clean
+    // status does not need to persist freshness updates.
+    drop(f.idx);
+    drop(f.repo);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let ctx = RunContext::resolve_from(&root, &[], None)
+        .unwrap()
+        .with_presentation(Presentation::plain())
+        .with_key_store_dir(&key_store_path);
+    let mut warmup = Vec::new();
+    status_to_writer(&StatusArgs::default(), &ctx, &mut warmup).unwrap();
+
+    // Remove .ord/lock.info and hold a shared read lock. Default `ord status`
+    // must complete on the read-only fast path without acquiring LockMode::Write.
+    let lock_info = root.join(".ord").join("lock.info");
+    let _ = std::fs::remove_file(&lock_info);
+    let _reader = Repo::open(&root, LockMode::Read).unwrap();
+
+    let mut out = Vec::new();
+    status_to_writer(&StatusArgs::default(), &ctx, &mut out).unwrap();
+    let rendered = String::from_utf8(out).unwrap();
+    assert!(rendered.contains("clean.txt"), "{rendered}");
+    assert!(
+        !lock_info.exists(),
+        "clean default status must not acquire LockMode::Write or create .ord/lock.info"
+    );
+
+    let idx = crate::commands::open_index_read_only(&_reader).unwrap();
+    assert_eq!(idx.ops().len(), ops_before);
+}
+
+#[test]
+fn default_status_escalates_and_snapshots_dirty_working_copy() {
+    let mut f = fixture();
+    init(&mut f);
+    let root = f.repo.root().to_path_buf();
+    let key_dir = TestDir::new();
+    let key_store_path = key_dir.0.join("keys");
+    let key_store = pqvcs_keystore::KeyStore::file(key_store_path.clone());
+    let verified = crate::keys::ensure_key_store_outside_repo(&root, &key_store).unwrap();
+
+    std::fs::write(root.join("tracked.txt"), b"v1\n").unwrap();
+    let _ = crate::commands::prepare_for_status(&f.repo, &mut f.idx, &f.device, &verified).unwrap();
+    let ops_before = f.idx.ops().len();
+    drop(f.idx);
+    drop(f.repo);
+
+    // Dirty the working copy and run default `ord status`.
+    std::fs::write(root.join("tracked.txt"), b"v2\n").unwrap();
+    std::fs::write(root.join("added.txt"), b"new\n").unwrap();
+
+    let ctx = RunContext::resolve_from(&root, &[], None)
+        .unwrap()
+        .with_presentation(Presentation::plain())
+        .with_key_store_dir(&key_store_path);
+    let mut out = Vec::new();
+    status_to_writer(&StatusArgs::default(), &ctx, &mut out).unwrap();
+    let rendered = String::from_utf8(out).unwrap();
+    assert!(rendered.contains("tracked.txt"), "{rendered}");
+    assert!(rendered.contains("added.txt"), "{rendered}");
+
+    let reader = Repo::open(&root, LockMode::Read).unwrap();
+    let idx = crate::commands::open_index_read_only(&reader).unwrap();
+    assert_eq!(
+        idx.ops().len(),
+        ops_before + 1,
+        "dirty working copy must escalate to LockMode::Write and record a SNAPSHOT op"
+    );
+    assert_eq!(idx.ops().last().unwrap().op_type, op_type::SNAPSHOT);
+}
+
+#[test]
+fn default_status_escalates_to_recover_torn_oplog_tail_and_checkout_marker() {
+    use std::io::Write as _;
+
+    let mut f = fixture();
+    init(&mut f);
+    let root = f.repo.root().to_path_buf();
+    let key_dir = TestDir::new();
+    let key_store_path = key_dir.0.join("keys");
+    let key_store = pqvcs_keystore::KeyStore::file(key_store_path.clone());
+    let verified = crate::keys::ensure_key_store_outside_repo(&root, &key_store).unwrap();
+
+    std::fs::write(root.join("a.txt"), b"hello\n").unwrap();
+    let _ = crate::commands::prepare_for_status(&f.repo, &mut f.idx, &f.device, &verified).unwrap();
+    let current_view_id = f.idx.current_view().unwrap().clone();
+    let view = crate::helpers::load_view(f.repo.store(), &current_view_id).unwrap();
+    let wc = crate::commands::integrate::load_change(
+        f.repo.store(),
+        f.repo.workspace_working_copy(&view).unwrap(),
+    )
+    .unwrap();
+    let marker_path = pqvcs_cli_wc::wc::checkout::marker_path(&f.repo);
+    drop(f.idx);
+    drop(f.repo);
+
+    // 1. Append an unacknowledged torn tail to `.ord/oplog`; default status
+    //    must escalate to LockMode::Write and move it to a sidecar.
+    let oplog_path = root.join(".ord").join("oplog");
+    {
+        let mut oplog = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&oplog_path)
+            .unwrap();
+        oplog.write_all(&[0xde, 0xad, 0xbe, 0xef]).unwrap();
+        oplog.sync_all().unwrap();
+    }
+
+    let ctx = RunContext::resolve_from(&root, &[], None)
+        .unwrap()
+        .with_presentation(Presentation::plain())
+        .with_key_store_dir(&key_store_path);
+    let mut out = Vec::new();
+    status_to_writer(&StatusArgs::default(), &ctx, &mut out).unwrap();
+
+    let reader = Repo::open(&root, LockMode::Read).unwrap();
+    let (_, report) = crate::ops::OpIndex::open_read_only(&reader).unwrap();
+    assert_eq!(
+        report.unrecovered_tail_bytes, 0,
+        "torn oplog tail must be recovered by default status"
+    );
+    drop(reader);
+
+    // 2. Plant an unrecorded checkout marker in `.ord/checkout-pending`;
+    //    default status must escalate to LockMode::Write and clear it.
+    let other_tree = ObjectId::of_encoded(pqvcs_kernel::hash::HashAlgorithm::Sha384, b"unrecorded");
+    std::fs::write(
+        &marker_path,
+        format!(
+            "from = {}\nto = {}\n",
+            wc.tree.render(),
+            other_tree.render()
+        ),
+    )
+    .unwrap();
+    assert!(marker_path.exists());
+
+    let mut out = Vec::new();
+    status_to_writer(&StatusArgs::default(), &ctx, &mut out).unwrap();
+    assert!(
+        !marker_path.exists(),
+        "stale checkout marker must be recovered by default status"
+    );
+}
+
+#[test]
+fn default_status_reports_active_bisect_under_read_lock_and_rejects_corrupt_bisect() {
+    let mut f = fixture();
+    init(&mut f);
+    let root = f.repo.root().to_path_buf();
+    let key_dir = TestDir::new();
+    let key_store_path = key_dir.0.join("keys");
+    let key_store = pqvcs_keystore::KeyStore::file(key_store_path.clone());
+    let verified = crate::keys::ensure_key_store_outside_repo(&root, &key_store).unwrap();
+
+    std::fs::write(root.join("file.txt"), b"content\n").unwrap();
+    let _ = crate::commands::prepare_for_status(&f.repo, &mut f.idx, &f.device, &verified).unwrap();
+    let view_id = f.idx.current_view().unwrap().clone();
+    let view = crate::helpers::load_view(f.repo.store(), &view_id).unwrap();
+    let wc_rev = f.repo.workspace_working_copy(&view).unwrap().clone();
+    let wc_change = crate::commands::integrate::load_change(f.repo.store(), &wc_rev).unwrap();
+
+    let state = BisectState {
+        original_revision: wc_rev.clone(),
+        original_tree: wc_change.tree.clone(),
+        checked_out_tree: wc_change.tree.clone(),
+        bad: wc_rev.clone(),
+        good: vec![],
+        skipped: vec![],
+        paths: vec![],
+        current: Some(wc_rev),
+        culprit: None,
+        steps: vec![],
+    };
+    state.save(&f.repo).unwrap();
+    let bisect_path = BisectState::path(&f.repo);
+    drop(f.idx);
+    drop(f.repo);
+
+    let ctx = RunContext::resolve_from(&root, &[], None)
+        .unwrap()
+        .with_presentation(Presentation::plain())
+        .with_key_store_dir(&key_store_path);
+
+    // 1. Active bisect succeeds under LockMode::Read even while another reader
+    //    holds LockMode::Read, and renders the bisect banner.
+    let lock_info = root.join(".ord").join("lock.info");
+    let _ = std::fs::remove_file(&lock_info);
+    let _reader = Repo::open(&root, LockMode::Read).unwrap();
+
+    let mut out = Vec::new();
+    status_to_writer(&StatusArgs::default(), &ctx, &mut out).unwrap();
+    let rendered = String::from_utf8(out).unwrap();
+    assert!(rendered.contains("bisect: in progress"), "{rendered}");
+    assert!(
+        !lock_info.exists(),
+        "active bisect status must not acquire LockMode::Write"
+    );
+
+    // 2. Corrupt `.ord/bisect-state.json` fails immediately with
+    //    CorruptLocalMetadata without acquiring LockMode::Write.
+    std::fs::write(&bisect_path, b"{not valid json").unwrap();
+    let mut out = Vec::new();
+    let err = status_to_writer(&StatusArgs::default(), &ctx, &mut out).unwrap_err();
+    assert!(
+        matches!(err, CliError::CorruptLocalMetadata { .. }),
+        "expected CorruptLocalMetadata, got {err:?}"
+    );
+    assert!(
+        !lock_info.exists(),
+        "corrupt bisect state must fail without acquiring LockMode::Write"
+    );
+}
+
+#[test]
+fn default_status_escalates_for_uncheckpointed_incomplete_trailing_snapshot() {
+    use pqvcs_kernel::encoding::Canonical;
+    use pqvcs_kernel::history::{Change, Tree, View};
+    use pqvcs_kernel::store::ObjectStore;
+
+    let mut f = fixture();
+    init(&mut f);
+    let root = f.repo.root().to_path_buf();
+    let key_dir = TestDir::new();
+    let key_store_path = key_dir.0.join("keys");
+    let key_store = pqvcs_keystore::KeyStore::file(key_store_path.clone());
+    let verified = crate::keys::ensure_key_store_outside_repo(&root, &key_store).unwrap();
+
+    std::fs::write(root.join("base.txt"), b"base\n").unwrap();
+    let _ = crate::commands::prepare_for_status(&f.repo, &mut f.idx, &f.device, &verified).unwrap();
+    let cache_path = root.join(".ord").join("opindex.cache");
+    let prev_cache = std::fs::read(&cache_path).unwrap();
+
+    std::fs::write(root.join("dirty.txt"), b"edited-before-crash\n").unwrap();
+    let _ = crate::commands::prepare_for_status(&f.repo, &mut f.idx, &f.device, &verified).unwrap();
+    let view = View::decode(&f.repo.store().get(f.idx.current_view().unwrap()).unwrap()).unwrap();
+    let wc_rev = f.repo.workspace_working_copy(&view).unwrap();
+    let change = Change::decode(&f.repo.store().get(wc_rev).unwrap()).unwrap();
+    let tree = Tree::decode(&f.repo.store().get(&change.tree).unwrap()).unwrap();
+    let blob_id = tree
+        .entries()
+        .iter()
+        .find(|e| e.name == b"dirty.txt")
+        .unwrap()
+        .target
+        .clone();
+    let blob_path = f.repo.store().object_path(&blob_id);
+    drop(f.idx);
+    drop(f.repo);
+
+    // Simulate a crash before opindex.cache was written and before the blob was flushed.
+    std::fs::remove_file(&blob_path).unwrap();
+    std::fs::write(&cache_path, &prev_cache).unwrap();
+
+    let ctx = RunContext::resolve_from(&root, &[], None)
+        .unwrap()
+        .with_presentation(Presentation::plain())
+        .with_key_store_dir(&key_store_path);
+    let mut out = Vec::new();
+    status_to_writer(&StatusArgs::default(), &ctx, &mut out).unwrap();
+    let rendered = String::from_utf8(out).unwrap();
+    assert!(rendered.contains("dirty.txt"), "{rendered}");
+
+    let sidecar_exists = std::fs::read_dir(root.join(".ord"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .any(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("oplog.discarded-")
+        });
+    assert!(
+        sidecar_exists,
+        "uncheckpointed incomplete trailing snapshot must escalate and write oplog.discarded-* sidecar"
+    );
+}

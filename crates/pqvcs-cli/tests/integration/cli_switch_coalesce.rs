@@ -51,14 +51,14 @@ mod linux_syncfs_barriers {
         ok_ord_in_process(&ord, &["save", "-m", "base"]);
 
         // 1. Equal-tree colocated switch (`ord switch -c b2`): must skip checkout
-        //    and emit at most 2 syncfs barriers total (Barrier 1 + Barrier 2).
+        //    and emit at most 3 syncfs barriers total (two-phase Barrier 1 + Barrier 2).
         pqvcs_kernel_store::fs::syncfs_hook::reset();
         pqvcs_cli_core::oplog_syncfs_hook::reset();
         ok_ord_in_process(&ord, &["switch", "-c", "b2"]);
         let kernel = pqvcs_kernel_store::fs::syncfs_hook::take_count();
         let oplog = pqvcs_cli_core::oplog_syncfs_hook::take_count();
         assert!(
-            kernel <= 1 && oplog <= 1,
+            kernel <= 2 && oplog <= 1,
             "equal-tree colocated switch emitted unexpected barrier counts: kernel={kernel} oplog={oplog}"
         );
         assert_eq!(git_text(&ord, &["rev-parse", "--abbrev-ref", "HEAD"]), "b2");
@@ -69,8 +69,8 @@ mod linux_syncfs_barriers {
         );
 
         // 2. File-changing colocated switch (`ord switch main`): must coalesce
-        //    Git export into Barriers 1 and 3 and emit at most 1 kernel + 1 oplog
-        //    in-process syncfs barrier.
+        //    Git export into two-phase Barrier 1 and Barrier 3 and emit at most
+        //    2 kernel + 1 oplog in-process syncfs barriers.
         for i in 1..=5 {
             fs::write(ord.work().join(format!("f{i}.txt")), format!("v2-{i}\n")).unwrap();
         }
@@ -82,7 +82,7 @@ mod linux_syncfs_barriers {
         let kernel = pqvcs_kernel_store::fs::syncfs_hook::take_count();
         let oplog = pqvcs_cli_core::oplog_syncfs_hook::take_count();
         assert!(
-            kernel <= 1 && oplog <= 1,
+            kernel <= 2 && oplog <= 1,
             "file-changing colocated switch emitted unexpected kernel/oplog barriers: kernel={kernel} oplog={oplog}"
         );
 
@@ -114,8 +114,8 @@ mod linux_syncfs_barriers {
 
         if let Some(count) = strace_syncfs_count(&ord, &["switch", "-c", "b3"]) {
             assert!(
-                count <= 2,
-                "equal-tree colocated `ord switch -c b3` emitted {count} syncfs barriers (expected <= 2)"
+                count <= 3,
+                "equal-tree colocated `ord switch -c b3` emitted {count} syncfs barriers (expected <= 3)"
             );
             assert_eq!(git_text(&ord, &["rev-parse", "--abbrev-ref", "HEAD"]), "b3");
         }
@@ -127,8 +127,8 @@ mod linux_syncfs_barriers {
 
         if let Some(count) = strace_syncfs_count(&ord, &["switch", "main"]) {
             assert!(
-                count <= 3,
-                "file-changing colocated `ord switch main` emitted {count} syncfs barriers (expected <= 3)"
+                count <= 4,
+                "file-changing colocated `ord switch main` emitted {count} syncfs barriers (expected <= 4)"
             );
         }
     }

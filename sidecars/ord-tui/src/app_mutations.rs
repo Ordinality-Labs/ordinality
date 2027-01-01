@@ -129,24 +129,28 @@ impl App {
                 }
             },
             ActiveModal::Confirm(mut confirm) => match key.code {
-                KeyCode::Char('y') | KeyCode::Char('Y') => self.execute_confirm_modal(confirm),
+                KeyCode::Char('y') | KeyCode::Char('Y') => {
+                    self.confirm_max_scroll.set(None);
+                    self.execute_confirm_modal(confirm);
+                }
                 KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                    self.confirm_max_scroll.set(None);
                     self.set_info("canceled (no repository changes made)");
                 }
                 KeyCode::Down | KeyCode::Char('j') => {
-                    confirm.scroll_down(1);
+                    confirm.scroll_down(1, self.confirm_max_scroll.get());
                     self.modal = Some(ActiveModal::Confirm(confirm));
                 }
                 KeyCode::Up | KeyCode::Char('k') => {
-                    confirm.scroll_up(1);
+                    confirm.scroll_up(1, self.confirm_max_scroll.get());
                     self.modal = Some(ActiveModal::Confirm(confirm));
                 }
                 KeyCode::PageDown => {
-                    confirm.scroll_down(10);
+                    confirm.scroll_down(10, self.confirm_max_scroll.get());
                     self.modal = Some(ActiveModal::Confirm(confirm));
                 }
                 KeyCode::PageUp => {
-                    confirm.scroll_up(10);
+                    confirm.scroll_up(10, self.confirm_max_scroll.get());
                     self.modal = Some(ActiveModal::Confirm(confirm));
                 }
                 _ => {

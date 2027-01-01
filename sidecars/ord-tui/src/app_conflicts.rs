@@ -21,6 +21,39 @@ fn append_wc_change_lines(lines: &mut Vec<String>, changes: &[UndoFilePlan]) {
 }
 
 impl App {
+    pub(crate) fn conflict_block_scroll_offsets(&self) -> Vec<u16> {
+        let Some(entry) = self.conflict_preview.as_ref() else {
+            return Vec::new();
+        };
+        let right_pane = self.mouse.layout.borrow().right_pane;
+        if let Some(area) = right_pane {
+            let inner_width = area.width.saturating_sub(2).max(1);
+            crate::ui_conflicts::conflict_block_wrapped_offsets(self, inner_width)
+        } else {
+            crate::ui_conflicts::conflict_block_offsets(entry)
+        }
+    }
+
+    fn scroll_to_conflict_hunk(&mut self, target_idx: usize) {
+        let offsets = self.conflict_block_scroll_offsets();
+        if let Some(&row) = offsets.get(target_idx).or_else(|| offsets.last()) {
+            self.conflict_scroll = row;
+        }
+    }
+
+    fn announce_selected_conflict_hunk(&mut self) {
+        let Some(entry) = self.conflict_preview.as_ref() else {
+            return;
+        };
+        let count = entry.hunks.len();
+        if let Some(hunk) = entry.hunks.get(self.conflict_hunk_selected) {
+            self.set_info(format!(
+                "selected hunk {}/{} (lines {}-{})",
+                hunk.index, count, hunk.start_line, hunk.end_line
+            ));
+        }
+    }
+
     pub(crate) fn select_next_conflict_hunk(&mut self) {
         let count = self
             .conflict_preview
@@ -31,16 +64,8 @@ impl App {
             return;
         }
         self.conflict_hunk_selected = (self.conflict_hunk_selected + 1) % count;
-        if let Some(hunk) = self
-            .conflict_preview
-            .as_ref()
-            .and_then(|e| e.hunks.get(self.conflict_hunk_selected))
-        {
-            self.set_info(format!(
-                "selected hunk {}/{} (lines {}-{})",
-                hunk.index, count, hunk.start_line, hunk.end_line
-            ));
-        }
+        self.scroll_to_conflict_hunk(self.conflict_hunk_selected);
+        self.announce_selected_conflict_hunk();
     }
 
     pub(crate) fn select_prev_conflict_hunk(&mut self) {
@@ -57,16 +82,68 @@ impl App {
         } else {
             self.conflict_hunk_selected - 1
         };
-        if let Some(hunk) = self
+        self.scroll_to_conflict_hunk(self.conflict_hunk_selected);
+        self.announce_selected_conflict_hunk();
+    }
+
+    pub(crate) fn jump_next_conflict_hunk(&mut self) {
+        let hunk_count = self
             .conflict_preview
             .as_ref()
-            .and_then(|e| e.hunks.get(self.conflict_hunk_selected))
-        {
-            self.set_info(format!(
-                "selected hunk {}/{} (lines {}-{})",
-                hunk.index, count, hunk.start_line, hunk.end_line
-            ));
+            .map_or(0, |entry| entry.hunks.len());
+        let offsets = self.conflict_block_scroll_offsets();
+        if offsets.is_empty() {
+            if hunk_count > 0 {
+                self.conflict_hunk_selected = (self.conflict_hunk_selected + 1).min(hunk_count - 1);
+                self.announce_selected_conflict_hunk();
+            }
+            return;
         }
+        let target_idx =
+            if let Some(idx) = offsets.iter().position(|&off| off > self.conflict_scroll) {
+                idx
+            } else if hunk_count > 0 && self.conflict_hunk_selected + 1 < hunk_count {
+                self.conflict_hunk_selected + 1
+            } else {
+                offsets.len() - 1
+            };
+        self.conflict_hunk_selected = if hunk_count > 0 {
+            target_idx.min(hunk_count - 1)
+        } else {
+            target_idx
+        };
+        self.scroll_to_conflict_hunk(target_idx);
+        self.announce_selected_conflict_hunk();
+    }
+
+    pub(crate) fn jump_prev_conflict_hunk(&mut self) {
+        let hunk_count = self
+            .conflict_preview
+            .as_ref()
+            .map_or(0, |entry| entry.hunks.len());
+        let offsets = self.conflict_block_scroll_offsets();
+        if offsets.is_empty() {
+            if hunk_count > 0 {
+                self.conflict_hunk_selected = self.conflict_hunk_selected.saturating_sub(1);
+                self.announce_selected_conflict_hunk();
+            }
+            return;
+        }
+        let target_idx = if hunk_count > 0 && self.conflict_hunk_selected >= offsets.len() {
+            self.conflict_hunk_selected.saturating_sub(1)
+        } else {
+            offsets
+                .iter()
+                .rposition(|&off| off < self.conflict_scroll)
+                .unwrap_or(0)
+        };
+        self.conflict_hunk_selected = if hunk_count > 0 {
+            target_idx.min(hunk_count - 1)
+        } else {
+            target_idx
+        };
+        self.scroll_to_conflict_hunk(target_idx);
+        self.announce_selected_conflict_hunk();
     }
 
     pub(crate) fn open_resolve_hunk_take_picker(&mut self) {

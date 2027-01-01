@@ -6,11 +6,17 @@ mod tests {
 
     use pqvcs_cli::ops::OpIndex;
     use pqvcs_cli::repo::{LockMode, Repo};
+    use pqvcs_kernel::crypto::default_composite_algorithm;
     use pqvcs_kernel::encoding::Canonical;
-    use pqvcs_kernel::git::{GitCommitRecord, GitSyncRecord, Origin};
+    use pqvcs_kernel::git::{git_object_id, GitCommitRecord, GitObjectType, GitSyncRecord, Origin};
     use pqvcs_kernel::hash::ObjectId;
-    use pqvcs_kernel::record::LocalOperationRecord;
+    use pqvcs_kernel::history::ChangeId;
+    use pqvcs_kernel::log::OpLogFile;
+    use pqvcs_kernel::record::{
+        op_type, LocalOperationRecord, OpCheckpointState, SignedRecord, StoredRecord,
+    };
     use pqvcs_kernel::store::ObjectStore;
+    use pqvcs_keystore::{device_entry_name, KeyStore};
 
     use pqvcs_cli_test_support::git::git;
     use pqvcs_cli_test_support::git::{
@@ -228,5 +234,214 @@ mod tests {
         move_git_away(&ord);
         let offline = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["verify"]);
         assert!(stdout(&offline).starts_with("verified "), "{offline:?}");
+    }
+
+    static COMPACTED_GIT_HISTORY: OnceLock<RepoTemplate> = OnceLock::new();
+
+    fn compacted_git_history(name: &str) -> OrdHarness {
+        COMPACTED_GIT_HISTORY
+            .get_or_init(|| {
+                RepoTemplate::cached("cli-git-verify-compacted", |ord| {
+                    init_git(ord, "false");
+                    pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["init"]);
+                    fs::write(ord.work().join("first.txt"), b"first\n").unwrap();
+                    pqvcs_cli_test_support::git::ok_ord_in_process(
+                        ord,
+                        &["save", "-m", "first save"],
+                    );
+                    fs::write(ord.work().join("second.txt"), b"second\n").unwrap();
+                    pqvcs_cli_test_support::git::ok_ord_in_process(
+                        ord,
+                        &["save", "-m", "second save"],
+                    );
+                    pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["git", "sync"]);
+                    fs::write(ord.work().join("third.txt"), b"third\n").unwrap();
+                    pqvcs_cli_test_support::git::ok_ord_in_process(
+                        ord,
+                        &["save", "-m", "third save"],
+                    );
+                    pqvcs_cli_test_support::git::ok_ord_in_process(
+                        ord,
+                        &["op", "abandon", "--keep", "1"],
+                    );
+                })
+            })
+            .instantiate(name)
+    }
+
+    fn tamper_checkpoint_commit(
+        ord: &OrdHarness,
+        mutate: impl FnOnce(&mut GitCommitRecord),
+    ) -> ObjectId {
+        let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
+        let oplog_path = repo.dir().join("oplog");
+        let (raw_log, _) = OpLogFile::open(&oplog_path).unwrap();
+        let all_stored = raw_log.read_all().unwrap();
+        let first_stored = all_stored.first().expect("checkpoint op");
+        let mut checkpoint_rec = first_stored
+            .to_signed::<LocalOperationRecord>()
+            .unwrap()
+            .decode_record()
+            .unwrap();
+        assert_eq!(checkpoint_rec.operation_type, op_type::CHECKPOINT);
+
+        let blob_id = checkpoint_rec
+            .outputs
+            .get(1)
+            .expect("checkpoint state blob output")
+            .clone();
+        let mut state =
+            OpCheckpointState::decode_stored_blob(&repo.store().get(&blob_id).unwrap()).unwrap();
+        assert!(
+            state.git_commit_records.len() >= 2,
+            "expected at least 2 checkpointed git commit records, got {}",
+            state.git_commit_records.len()
+        );
+
+        let target_slot = state
+            .git_commit_records
+            .last_mut()
+            .expect("last checkpointed commit");
+        let mut commit = GitCommitRecord::decode(&repo.store().get(target_slot).unwrap()).unwrap();
+        mutate(&mut commit);
+
+        let new_commit_id = repo
+            .with_store_batch(|batch| batch.put(&commit.encode().unwrap()).map_err(Into::into))
+            .unwrap();
+        *target_slot = new_commit_id.clone();
+
+        let new_blob_bytes = state.to_blob().unwrap().encode().unwrap();
+        let new_blob_id = repo
+            .with_store_batch(|batch| batch.put(&new_blob_bytes).map_err(Into::into))
+            .unwrap();
+        if let Some(slot) = checkpoint_rec.outputs.get_mut(1) {
+            *slot = new_blob_id;
+        }
+
+        let alg = default_composite_algorithm();
+        let (secret, _) = KeyStore::file(ord.key_dir())
+            .load_or_create(device_entry_name(alg), repo.config().profile)
+            .unwrap();
+        let key = secret.key_pair().unwrap();
+        let signed = SignedRecord::sign(&checkpoint_rec, &key, repo.config().profile).unwrap();
+        let new_checkpoint_stored = StoredRecord::from_signed(&signed);
+        let surviving = all_stored.get(1..).unwrap_or(&[]);
+
+        drop(raw_log);
+        OpLogFile::compact_with_checkpoint(&oplog_path, &new_checkpoint_stored, surviving).unwrap();
+        for cache_name in ["op-index", "git-mapping"] {
+            let path = repo.dir().join(cache_name);
+            if path.exists() {
+                fs::remove_file(path).unwrap();
+            }
+        }
+        new_commit_id
+    }
+
+    #[test]
+    fn verify_passes_on_unmodified_compacted_checkpoint() {
+        let ord = compacted_git_history("git-verify-checkpoint-pass");
+        let online = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["verify"]);
+        assert!(stdout(&online).starts_with("verified "), "{online:?}");
+
+        move_git_away(&ord);
+        let offline = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["verify"]);
+        assert!(stdout(&offline).starts_with("verified "), "{offline:?}");
+    }
+
+    #[test]
+    fn verify_fails_at_op_0_when_checkpoint_commit_has_body_hash_mismatch() {
+        let ord = compacted_git_history("git-verify-checkpoint-body-hash");
+        let tampered_id = tamper_checkpoint_commit(&ord, |commit| {
+            commit.body.extend_from_slice(b"\ntampered\n");
+        });
+
+        let out = pqvcs_cli_test_support::git::run_ord_in_process(&ord, &["verify"]);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let err = stderr(&out);
+        assert!(err.contains("verification failed at operation 0:"), "{err}");
+        assert!(
+            err.contains(&format!(
+                "git commit record {} has a Git_ID that doesn't match its body",
+                tampered_id.render()
+            )),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn verify_fails_at_op_0_when_checkpoint_commit_has_parent_mismatch() {
+        let ord = compacted_git_history("git-verify-checkpoint-parent-mismatch");
+        let tampered_id = tamper_checkpoint_commit(&ord, |commit| {
+            let body_str = String::from_utf8(commit.body.clone()).unwrap();
+            let mut removed = false;
+            let mut new_body = String::with_capacity(body_str.len());
+            for line in body_str.split_inclusive('\n') {
+                if !removed && line.starts_with("parent ") {
+                    removed = true;
+                    continue;
+                }
+                new_body.push_str(line);
+            }
+            assert!(
+                removed,
+                "expected a parent line in commit body:\n{body_str}"
+            );
+            commit.body = new_body.into_bytes();
+            commit.id = git_object_id(commit.id.format(), GitObjectType::Commit, &commit.body);
+        });
+
+        let out = pqvcs_cli_test_support::git::run_ord_in_process(&ord, &["verify"]);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let err = stderr(&out);
+        assert!(err.contains("verification failed at operation 0:"), "{err}");
+        assert!(
+            err.contains(&format!(
+                "git commit record {} has mapped parents that aren't the revision's parents in order",
+                tampered_id.render()
+            )),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn verify_fails_at_op_0_when_checkpoint_commit_has_invalid_ord_change_header() {
+        let ord = compacted_git_history("git-verify-checkpoint-ord-change");
+        let tampered_id = tamper_checkpoint_commit(&ord, |commit| {
+            let body_str = String::from_utf8(commit.body.clone()).unwrap();
+            let mut replaced = false;
+            let mut new_body = String::with_capacity(body_str.len());
+            for line in body_str.split_inclusive('\n') {
+                if !replaced && let Some(rest) = line.strip_prefix("ord-change ") {
+                    let alt_a = ChangeId([0xaa; ChangeId::LEN]).render();
+                    let alt_b = ChangeId([0xbb; ChangeId::LEN]).render();
+                    let bogus = if rest.trim() == alt_a { alt_b } else { alt_a };
+                    new_body.push_str("ord-change ");
+                    new_body.push_str(&bogus);
+                    new_body.push('\n');
+                    replaced = true;
+                    continue;
+                }
+                new_body.push_str(line);
+            }
+            assert!(
+                replaced,
+                "expected an ord-change header in commit body:\n{body_str}"
+            );
+            commit.body = new_body.into_bytes();
+            commit.id = git_object_id(commit.id.format(), GitObjectType::Commit, &commit.body);
+        });
+
+        let out = pqvcs_cli_test_support::git::run_ord_in_process(&ord, &["verify"]);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let err = stderr(&out);
+        assert!(err.contains("verification failed at operation 0:"), "{err}");
+        assert!(
+            err.contains(&format!(
+                "git commit record {} has an ord-change header that doesn't match its revision's Change_ID",
+                tampered_id.render()
+            )),
+            "{err}"
+        );
     }
 }

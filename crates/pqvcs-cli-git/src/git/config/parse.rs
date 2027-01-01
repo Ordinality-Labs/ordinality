@@ -124,3 +124,15 @@ pub(super) fn filter_bool_driver<'a>(key: &'a [u8], suffix: &[u8]) -> Option<&'a
     let name = rest.strip_suffix(suffix)?;
     (!name.is_empty()).then_some(name)
 }
+
+/// Whether `entries` contains any `includeIf.onbranch:` conditional include
+/// entry (matched ASCII case-insensitively on the prefix).
+pub(super) fn has_onbranch_include(entries: &[ConfigEntry]) -> bool {
+    const PREFIX: &[u8] = b"includeif.onbranch:";
+    entries.iter().any(|entry| {
+        entry
+            .key
+            .get(..PREFIX.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(PREFIX))
+    })
+}
