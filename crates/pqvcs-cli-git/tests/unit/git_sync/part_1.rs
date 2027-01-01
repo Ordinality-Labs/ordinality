@@ -1,6 +1,6 @@
 use super::{
     assert_marker_rejected, commit_on_ref, commit_on_ref_in, detach_head_in,
-    detach_head_on_unbranched_commit_in, fake_git, fault, fs, import_and_undo,
+    detach_head_on_unbranched_commit_in, empty_marker, fake_git, fault, fs, import_and_undo,
     index_retry_delay_ms, install_race_commits, load, logical_sync_state, marker_path, op_type,
     parse_marker, real_git, remove_marker_line, resume_export, undo, write_marker, Arc, BTreeMap,
     BTreeSet, CliError, EnvGuard, GitId, GitState, GitSyncRecord, HeadState, Interference, Marker,
@@ -101,8 +101,6 @@ fn marker_round_trips_and_rejects_unknown_keys() {
     .unwrap();
     let marker = Marker {
         workspace: Some(scratch.fixture.repo.workspace_name().to_owned()),
-        sync: sync.clone(),
-        from: None,
         before_head: Some(HeadState::Detached(
             GitId::new(ObjectFormat::Sha1, &[8; 20]).unwrap(),
         )),
@@ -126,8 +124,9 @@ fn marker_round_trips_and_rejects_unknown_keys() {
             revision: sync.clone(),
             staged_tree: Some(GitId::new(ObjectFormat::Sha1, &[6; 20]).unwrap()),
         }),
-        exported: Some(sync),
+        exported: Some(sync.clone()),
         operation_cursor: Some(17),
+        ..empty_marker(sync)
     };
     write_marker(&scratch.fixture.repo, &marker).unwrap();
     let read = parse_marker(&scratch.fixture.repo, ObjectFormat::Sha1).unwrap();
@@ -261,7 +260,6 @@ fn marker_parser_rejects_structurally_inconsistent_files() {
     let git_id = GitId::new(ObjectFormat::Sha1, &[7; 20]).unwrap();
     let marker = Marker {
         workspace: Some(repo.workspace_name().to_owned()),
-        sync: object.clone(),
         from: Some(object.clone()),
         before_head: Some(HeadState::Attached(b"refs/heads/main".to_vec())),
         before_head_commit: Some(Some(git_id.clone())),
@@ -276,11 +274,10 @@ fn marker_parser_rejects_structurally_inconsistent_files() {
             staged: Some(git_id.clone()),
         }),
         rescue: Some(MarkerRescue {
-            revision: object,
+            revision: object.clone(),
             staged_tree: Some(git_id),
         }),
-        exported: None,
-        operation_cursor: None,
+        ..empty_marker(object)
     };
     write_marker(repo, &marker).unwrap();
     let path = marker_path(repo);
