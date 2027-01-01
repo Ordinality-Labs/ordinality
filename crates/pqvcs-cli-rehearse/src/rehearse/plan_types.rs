@@ -234,6 +234,8 @@ pub(crate) struct PackageDigests {
     pub conflicting_heads: Vec<HeadDigest>,
     /// SHA-384 digest of the `--from-rehearsal` file bytes when loaded from a file.
     pub rehearsal_sha384: Option<String>,
+    /// SHA-384 digest of the companion `--resolution-bundle` file bytes when emitted.
+    pub resolution_bundle_sha384: Option<String>,
 }
 
 /// Advice-only, digest-bound repair package (`pqvcs/repair-package/v1`, R8).
