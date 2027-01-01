@@ -20,67 +20,22 @@ use crate::progress::{
 use crate::prompts::{self, PromptError};
 use crate::protocol::{
     negotiate_protocol_version, supports_structured_content, IncomingMessage, JsonRpcNotification,
-    JsonRpcResponse, RequestId, ResourceContents, ResourceReadResult, ToolAnnotations,
-    ToolCallResult, DEFAULT_PROTOCOL_VERSION, DOMAIN_ERROR, INTERNAL_ERROR, INVALID_PARAMS,
-    INVALID_REQUEST, JSONRPC_VERSION, METHOD_NOT_FOUND, PARSE_ERROR, RESOURCE_NOT_FOUND,
+    JsonRpcResponse, RequestId, ResourceContents, ResourceReadResult, ToolCallResult,
+    DEFAULT_PROTOCOL_VERSION, DOMAIN_ERROR, INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST,
+    JSONRPC_VERSION, METHOD_NOT_FOUND, PARSE_ERROR, RESOURCE_NOT_FOUND,
 };
 use crate::resources;
 use crate::roots::RootsManager;
 use crate::subscriptions::{self, SubscriptionRegistry, DEFAULT_POLL_INTERVAL};
 use crate::tools::{build_tool_invocation, catalog, find_tool, ToolArgsError};
-use crate::toolsets::ToolsetMask;
+
+pub use crate::policy::CapabilityPolicy;
 
 /// Read-only MCP resource URI backed by `ord context --json`.
 pub const CONTEXT_RESOURCE_URI: &str = resources::URI_CONTEXT;
 
 /// Default interval between heartbeat `notifications/progress` frames during long commands.
 pub const DEFAULT_PROGRESS_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
-
-/// Server-level tool capability filter enforced across `tools/list` and `tools/call`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct CapabilityPolicy {
-    /// When `true`, only tools with `read_only_hint == true` are exposed and allowed.
-    pub read_only: bool,
-    /// When `true`, only tools with `open_world_hint == false` are exposed and allowed.
-    pub local_only: bool,
-    /// Active composable toolset profiles (defaults to [`ToolsetMask::FULL`]).
-    pub toolsets: ToolsetMask,
-}
-
-impl CapabilityPolicy {
-    pub(crate) fn allows(self, tool_name: &str, annotations: &ToolAnnotations) -> bool {
-        self.toolsets.allows_tool(tool_name)
-            && (!self.read_only || annotations.read_only_hint)
-            && (!self.local_only || !annotations.open_world_hint)
-    }
-
-    pub(crate) fn block_reason(
-        self,
-        tool_name: &str,
-        annotations: &ToolAnnotations,
-    ) -> Option<String> {
-        let blocked_toolset = !self.toolsets.allows_tool(tool_name);
-        let blocked_mutation = self.read_only && !annotations.read_only_hint;
-        let blocked_open_world = self.local_only && annotations.open_world_hint;
-        if !blocked_toolset && !blocked_mutation && !blocked_open_world {
-            return None;
-        }
-        let mut flags = Vec::new();
-        if blocked_toolset {
-            flags.push(format!("--toolset {}", self.toolsets.describe()));
-        }
-        if blocked_mutation {
-            flags.push("--read-only".to_owned());
-        }
-        if blocked_open_world {
-            flags.push("--local-only".to_owned());
-        }
-        Some(format!(
-            "tool `{tool_name}` is blocked by active server mode (`{}`)",
-            flags.join(" ")
-        ))
-    }
-}
 
 /// Stateful MCP JSON-RPC 2.0 server backed by an [`OrdClient`].
 pub struct McpServer {
@@ -432,9 +387,14 @@ impl McpServer {
 
         let tool_def = find_tool(tool_name);
         if let Some(def) = &tool_def
-            && let Some(reason) = self.policy.block_reason(tool_name, &def.annotations)
+            && let Some(block) = self.policy.block_detail(tool_name, &def.annotations)
         {
-            let resp = JsonRpcResponse::err(Some(id), INVALID_PARAMS, reason);
+            let resp = JsonRpcResponse::err_with_data(
+                Some(id),
+                INVALID_PARAMS,
+                block.message,
+                Some(block.data),
+            );
             write_response(writer, &resp)?;
             return Ok(None);
         }

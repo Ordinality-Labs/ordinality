@@ -815,7 +815,7 @@ jobs:
     name: check (linux build)
     needs: [scope]
     if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true'
-    runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
+    runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_dispatch' || ((github.ref == 'refs/heads/main' || github.ref_protected == true) && contains(fromJSON('["ord-local"]'), inputs.runner || vars.ORD_RUNNER))) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: 0
@@ -1098,7 +1098,7 @@ jobs:
     name: check (linux static)
     needs: [scope]
     if: needs.scope.outputs.skip != 'true' && (needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.linux_rust_static == 'true' || needs.scope.outputs.static_scripts == 'true')
-    runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
+    runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_dispatch' || ((github.ref == 'refs/heads/main' || github.ref_protected == true) && contains(fromJSON('["ord-local"]'), inputs.runner || vars.ORD_RUNNER))) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: 0
@@ -1212,7 +1212,7 @@ jobs:
     name: check (linux ${{ matrix.lane }})
     needs: [scope]
     if: needs.scope.outputs.skip != 'true' && (needs.scope.outputs.linux_fault == 'true' || needs.scope.outputs.linux_no_default == 'true')
-    runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
+    runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_dispatch' || ((github.ref == 'refs/heads/main' || github.ref_protected == true) && contains(fromJSON('["ord-local"]'), inputs.runner || vars.ORD_RUNNER))) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -1318,7 +1318,7 @@ jobs:
     name: check (linux shard ${{ matrix.shard }})
     needs: [scope, linux_build]
     if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true'
-    runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
+    runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_dispatch' || ((github.ref == 'refs/heads/main' || github.ref_protected == true) && contains(fromJSON('["ord-local"]'), inputs.runner || vars.ORD_RUNNER))) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -1383,7 +1383,7 @@ jobs:
     name: check (linux E5)
     needs: [scope, linux_build]
     if: "!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && ((needs.scope.outputs.linux_rust == 'true' && (needs.scope.outputs.e5 == 'true' || needs.scope.outputs.binary_replay == 'true') && needs.linux_build.result == 'success') || (needs.scope.outputs.linux_rust != 'true' && needs.scope.outputs.binary_replay == 'true'))"
-    runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
+    runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_dispatch' || ((github.ref == 'refs/heads/main' || github.ref_protected == true) && contains(fromJSON('["ord-local"]'), inputs.runner || vars.ORD_RUNNER))) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 30
     env:
       CARGO_INCREMENTAL: 0
@@ -1519,7 +1519,7 @@ jobs:
     name: check (linux cli smoke)
     needs: [scope, linux_build]
     if: "!cancelled() && needs.scope.result == 'success' && needs.scope.outputs.skip != 'true' && needs.scope.outputs.cli_smoke == 'true' && ((needs.scope.outputs.linux_rust == 'true' && needs.linux_build.result == 'success') || needs.scope.outputs.linux_rust != 'true')"
-    runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
+    runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_dispatch' || ((github.ref == 'refs/heads/main' || github.ref_protected == true) && contains(fromJSON('["ord-local"]'), inputs.runner || vars.ORD_RUNNER))) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 15
     env:
       CARGO_INCREMENTAL: 0
@@ -3640,7 +3640,7 @@ jobs:
     name: check (linux)
     needs: [scope, linux_automation, linux_conformance_static, linux_docs_static, linux_prototype_browser, linux_pulumi, linux_site, linux_appliance_container, linux_build, linux_static, linux_secondary, linux_shard, linux_e5, linux_cli_smoke, linux_sign_action, linux_sign_action_cold, linux_verify_proof_action, linux_verify_proof_action_cold, linux_verify_provenance_action, linux_verify_provenance_action_cold, linux_sentry_sidecar, linux_ord_tui, linux_ord_mcp, linux_vscode_extension, prune_target_caches_dry_run]
     if: always() && !cancelled()
-    runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
+    runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'workflow_dispatch' || ((github.ref == 'refs/heads/main' || github.ref_protected == true) && contains(fromJSON('["ord-local"]'), inputs.runner || vars.ORD_RUNNER))) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
       - name: Require Linux checks to pass

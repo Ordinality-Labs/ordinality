@@ -125,6 +125,12 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_workflow_concurrency",
         "test_workflow_permissions",
     ),
+    ".github/workflows/mergify-requeue.yml": (
+        "test_check_action_pins",
+        "test_mergify_requeue_reconciler",
+        "test_workflow_concurrency",
+        "test_workflow_permissions",
+    ),
     ".github/workflows/trunk-fix-labeler.yml": (
         "test_check_action_pins",
         "test_trunk_fix_labeler",
@@ -218,6 +224,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ),
     "scripts/automation/github_api.py": (
         "test_github_api",
+        "test_mergify_requeue_reconciler",
         "test_required_checks",
         "test_storefront_audit",
         "test_storefront_drift_issue",
@@ -226,6 +233,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ),
     "scripts/automation/github_token.py": (
         "test_github_token",
+        "test_mergify_requeue_reconciler",
         "test_required_checks",
         "test_storefront_audit",
         "test_storefront_drift_issue",
@@ -248,6 +256,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_batch_upload_artifacts",
         "test_cancel_closed_pr_runs",
         "test_check_archive_bin_allowlist",
+        "test_check_workflow_runner_guard",
         "test_ci_scope_action_cold",
         "test_ci_scope_automation_runner",
         "test_ci_scope_cross_os_pr_lanes",
@@ -643,6 +652,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ),
     "scripts/automation/storefront_workflow_runs.py": ("test_storefront_workflow_runs",),
     "scripts/automation/test_storefront_workflow_runs.py": ("test_storefront_workflow_runs",),
+    "scripts/automation/mergify_requeue_reconciler.py": ("test_mergify_requeue_reconciler",),
     "scripts/automation/trunk_fix_labeler.py": ("test_trunk_fix_labeler",),
     "scripts/automation/agent_corpus_budget_test.py": ("test_agent_navigation_hygiene",),
     "scripts/automation/agent_hook_hygiene_test.py": ("test_agent_navigation_hygiene",),

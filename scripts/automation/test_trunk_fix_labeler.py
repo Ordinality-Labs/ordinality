@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import os
+import re
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -599,6 +600,29 @@ class TrunkFixWorkflowContractTest(unittest.TestCase):
             self.assertIn(wf_name, workflow_run_text)
         self.assertIn("completed", workflow_run_text)
 
+        branches: list[str] | None = None
+        for idx, line in enumerate(triggers["workflow_run"]):
+            inline_match = re.match(r"^\s+branches:\s*\[(?P<items>[^\]]*)\]\s*(?:#.*)?$", line)
+            if inline_match:
+                branches = [
+                    wf_concurrency.strip_yaml_scalar(item)
+                    for item in inline_match.group("items").split(",")
+                    if item.strip()
+                ]
+                break
+            block_match = re.match(r"^(?P<indent>\s+)branches:\s*(?:#.*)?$", line)
+            if block_match:
+                branches_block = wf_concurrency.extract_indented_block(
+                    triggers["workflow_run"], idx, len(block_match.group("indent"))
+                )
+                branches = [
+                    wf_concurrency.strip_yaml_scalar(item_line.strip()[2:])
+                    for item_line in branches_block
+                    if item_line.strip().startswith("- ")
+                ]
+                break
+        self.assertEqual(branches, ["main"])
+
         self.assertEqual(
             wf_permissions.check_workflow_top_level_permissions(WORKFLOW_PATH.name, text),
             [],
@@ -629,7 +653,9 @@ class TrunkFixWorkflowContractTest(unittest.TestCase):
 
         job_block = extract_workflow_job_block(text, "label-trunk-fix")
         job_if = extract_job_property(job_block, "if") or ""
-        self.assertIn("cancelled", job_if)
+        self.assertIn("github.event_name == 'workflow_dispatch'", job_if)
+        self.assertIn("github.event.workflow_run.head_branch == 'main'", job_if)
+        self.assertIn("github.event.workflow_run.conclusion != 'cancelled'", job_if)
         self.assertIn("github.event.workflow_run.head_repository.full_name == github.repository", job_if)
         job_text = "\n".join(job_block)
         self.assertIn("scripts/automation/trunk_fix_labeler.py", job_text)
