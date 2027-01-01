@@ -11,7 +11,10 @@ use serde_json::{json, Value};
 
 use crate::appliance::write_file_atomic;
 
-use super::{BillingError, CustomerSubscriptionRecord, IssuedLicenseRecord};
+use super::{
+    BillingError, CustomerSubscriptionRecord, IssuedLicenseRecord, PortalChallengeRecord,
+    PORTAL_AUTH_FAILED_MSG,
+};
 
 #[derive(Debug, Default)]
 struct BillingState {
@@ -25,6 +28,16 @@ struct BillingState {
     pilot_by_email_ms: BTreeMap<String, u64>,
     /// `tenant_id_hex` -> last Pilot issuance timestamp (ms).
     pilot_by_tenant_ms: BTreeMap<String, u64>,
+    /// `tenant_id_hex` -> active single-use portal email challenge (keyed MAC only).
+    portal_challenges: BTreeMap<String, PortalChallengeRecord>,
+    /// Normalized email -> recent portal challenge request timestamps (secs).
+    portal_challenge_requests_by_email_secs: BTreeMap<String, Vec<u64>>,
+    /// `tenant_id_hex` -> recent portal challenge request timestamps (secs).
+    portal_challenge_requests_by_tenant_secs: BTreeMap<String, Vec<u64>>,
+    /// Normalized email -> recent portal auth verification attempt timestamps (secs).
+    portal_auth_attempts_by_email_secs: BTreeMap<String, Vec<u64>>,
+    /// `tenant_id_hex` -> recent portal auth verification attempt timestamps (secs).
+    portal_auth_attempts_by_tenant_secs: BTreeMap<String, Vec<u64>>,
     /// Monotonic counter for deterministic unique license IDs.
     next_seq: u64,
 }
@@ -247,6 +260,178 @@ impl BillingStore {
             .cloned()
     }
 
+    pub(super) fn check_and_record_portal_challenge_request(
+        &self,
+        email: &str,
+        tenant_id_hex: &str,
+        now_secs: u64,
+        window_secs: u64,
+        max_requests: usize,
+    ) -> Result<(), BillingError> {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let purged = purge_expired_portal_state(&mut guard, now_secs, window_secs);
+        if rate_limit_exceeded(
+            &guard.portal_challenge_requests_by_email_secs,
+            email,
+            max_requests,
+        ) || rate_limit_exceeded(
+            &guard.portal_challenge_requests_by_tenant_secs,
+            tenant_id_hex,
+            max_requests,
+        ) {
+            if purged {
+                let _ = self.persist_locked(&guard);
+            }
+            return Err(BillingError::RateLimited(
+                "too many portal authentication requests; please try again later".to_owned(),
+            ));
+        }
+        guard
+            .portal_challenge_requests_by_email_secs
+            .entry(email.to_owned())
+            .or_default()
+            .push(now_secs);
+        guard
+            .portal_challenge_requests_by_tenant_secs
+            .entry(tenant_id_hex.to_owned())
+            .or_default()
+            .push(now_secs);
+        if purged {
+            self.persist_locked(&guard)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn store_portal_challenge(
+        &self,
+        record: PortalChallengeRecord,
+        now_secs: u64,
+        window_secs: u64,
+    ) -> Result<(), BillingError> {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        purge_expired_portal_state(&mut guard, now_secs, window_secs);
+        guard
+            .portal_challenges
+            .insert(record.tenant_id_hex.clone(), record);
+        self.persist_locked(&guard)
+    }
+
+    pub(super) fn remove_portal_challenge(&self, tenant_id_hex: &str) -> Result<(), BillingError> {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.portal_challenges.remove(tenant_id_hex).is_some() {
+            self.persist_locked(&guard)?;
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn verify_and_consume_portal_challenge(
+        &self,
+        tenant_id_hex: &str,
+        email: &str,
+        candidate_mac: &[u8],
+        now_secs: u64,
+        window_secs: u64,
+        max_attempts_per_window: usize,
+        max_failed_per_challenge: u32,
+    ) -> Result<(), BillingError> {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let purged = purge_expired_portal_state(&mut guard, now_secs, window_secs);
+
+        if rate_limit_exceeded(
+            &guard.portal_auth_attempts_by_email_secs,
+            email,
+            max_attempts_per_window,
+        ) || rate_limit_exceeded(
+            &guard.portal_auth_attempts_by_tenant_secs,
+            tenant_id_hex,
+            max_attempts_per_window,
+        ) {
+            if purged {
+                let _ = self.persist_locked(&guard);
+            }
+            return Err(BillingError::RateLimited(
+                "too many portal authentication attempts; please try again later".to_owned(),
+            ));
+        }
+
+        guard
+            .portal_auth_attempts_by_email_secs
+            .entry(email.to_owned())
+            .or_default()
+            .push(now_secs);
+        guard
+            .portal_auth_attempts_by_tenant_secs
+            .entry(tenant_id_hex.to_owned())
+            .or_default()
+            .push(now_secs);
+
+        let customer_matches = guard
+            .customers
+            .get(tenant_id_hex)
+            .is_some_and(|c| c.billing_email == email);
+        let dummy_mac = [0u8; 32];
+
+        if !customer_matches {
+            let _ = constant_time::verify_slices_are_equal(candidate_mac, &dummy_mac);
+            if purged {
+                let _ = self.persist_locked(&guard);
+            }
+            return Err(BillingError::Unauthorized(
+                PORTAL_AUTH_FAILED_MSG.to_owned(),
+            ));
+        }
+
+        let Some(challenge) = guard.portal_challenges.get_mut(tenant_id_hex) else {
+            let _ = constant_time::verify_slices_are_equal(candidate_mac, &dummy_mac);
+            if purged {
+                let _ = self.persist_locked(&guard);
+            }
+            return Err(BillingError::Unauthorized(
+                PORTAL_AUTH_FAILED_MSG.to_owned(),
+            ));
+        };
+
+        if now_secs > challenge.expires_at_secs {
+            guard.portal_challenges.remove(tenant_id_hex);
+            let _ = self.persist_locked(&guard);
+            return Err(BillingError::Unauthorized(
+                PORTAL_AUTH_FAILED_MSG.to_owned(),
+            ));
+        }
+
+        let stored_mac = hex::decode(&challenge.code_mac_hex).unwrap_or_default();
+        let mac_ok = constant_time::verify_slices_are_equal(candidate_mac, &stored_mac).is_ok();
+        let email_ok = challenge.billing_email == email;
+
+        if mac_ok && email_ok {
+            guard.portal_challenges.remove(tenant_id_hex);
+            self.persist_locked(&guard)?;
+            return Ok(());
+        }
+
+        challenge.failed_attempts = challenge.failed_attempts.saturating_add(1);
+        if challenge.failed_attempts >= max_failed_per_challenge {
+            guard.portal_challenges.remove(tenant_id_hex);
+        }
+        let _ = self.persist_locked(&guard);
+        Err(BillingError::Unauthorized(
+            PORTAL_AUTH_FAILED_MSG.to_owned(),
+        ))
+    }
+
     fn persist_locked(&self, state: &BillingState) -> Result<(), BillingError> {
         let Some(path) = &self.state_file else {
             return Ok(());
@@ -257,6 +442,64 @@ impl BillingStore {
         write_file_atomic(path, &bytes, true)
             .map_err(|err| BillingError::Upstream(format!("persist billing state: {err}")))
     }
+}
+
+/// Computes a domain-separated keyed HMAC-SHA256 digest for a portal challenge code.
+pub(super) fn compute_challenge_mac(
+    secret: &str,
+    tenant_id_hex: &str,
+    email: &str,
+    normalized_code: &str,
+) -> Vec<u8> {
+    let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
+    let mut ctx = hmac::Context::with_key(&key);
+    ctx.update(b"pqvcs/portal-challenge/v1|");
+    ctx.update(tenant_id_hex.as_bytes());
+    ctx.update(b"|");
+    ctx.update(email.as_bytes());
+    ctx.update(b"|");
+    ctx.update(normalized_code.as_bytes());
+    ctx.sign().as_ref().to_vec()
+}
+
+fn purge_expired_portal_state(state: &mut BillingState, now_secs: u64, window_secs: u64) -> bool {
+    let before = state.portal_challenges.len();
+    state
+        .portal_challenges
+        .retain(|_, rec| now_secs <= rec.expires_at_secs);
+    let purged_challenges = state.portal_challenges.len() != before;
+    prune_rate_limit_map(
+        &mut state.portal_challenge_requests_by_email_secs,
+        now_secs,
+        window_secs,
+    );
+    prune_rate_limit_map(
+        &mut state.portal_challenge_requests_by_tenant_secs,
+        now_secs,
+        window_secs,
+    );
+    prune_rate_limit_map(
+        &mut state.portal_auth_attempts_by_email_secs,
+        now_secs,
+        window_secs,
+    );
+    prune_rate_limit_map(
+        &mut state.portal_auth_attempts_by_tenant_secs,
+        now_secs,
+        window_secs,
+    );
+    purged_challenges
+}
+
+fn prune_rate_limit_map(map: &mut BTreeMap<String, Vec<u64>>, now_secs: u64, window_secs: u64) {
+    map.retain(|_, timestamps| {
+        timestamps.retain(|&ts| now_secs.saturating_sub(ts) < window_secs);
+        !timestamps.is_empty()
+    });
+}
+
+fn rate_limit_exceeded(map: &BTreeMap<String, Vec<u64>>, key: &str, max_requests: usize) -> bool {
+    map.get(key).is_some_and(|ts| ts.len() >= max_requests)
 }
 
 /// Signs a stateless HMAC-SHA256 portal bearer token bound to `(email, tenant, exp_secs)`.
@@ -356,6 +599,20 @@ fn serialize_state(state: &BillingState) -> Value {
             })
         })
         .collect();
+    let portal_challenges: Vec<Value> = state
+        .portal_challenges
+        .values()
+        .map(|c| {
+            json!({
+                "tenant_id_hex": c.tenant_id_hex,
+                "billing_email": c.billing_email,
+                "code_mac_hex": c.code_mac_hex,
+                "issued_at_secs": c.issued_at_secs,
+                "expires_at_secs": c.expires_at_secs,
+                "failed_attempts": c.failed_attempts,
+            })
+        })
+        .collect();
     json!({
         "schema": "pqvcs/billing-state/v1",
         "next_seq": state.next_seq,
@@ -364,6 +621,7 @@ fn serialize_state(state: &BillingState) -> Value {
         "pilot_by_tenant_ms": state.pilot_by_tenant_ms,
         "customers": customers,
         "licenses": licenses,
+        "portal_challenges": portal_challenges,
     })
 }
 
@@ -459,6 +717,37 @@ fn load_state_file(path: &Path) -> Result<BillingState, BillingError> {
                             .unwrap_or("unknown")
                             .to_owned(),
                         license_text: text.to_owned(),
+                    },
+                );
+            }
+        }
+    }
+    if let Some(arr) = val.get("portal_challenges").and_then(Value::as_array) {
+        for item in arr {
+            if let (Some(tenant), Some(email), Some(mac)) = (
+                item.get("tenant_id_hex").and_then(Value::as_str),
+                item.get("billing_email").and_then(Value::as_str),
+                item.get("code_mac_hex").and_then(Value::as_str),
+            ) {
+                state.portal_challenges.insert(
+                    tenant.to_owned(),
+                    PortalChallengeRecord {
+                        tenant_id_hex: tenant.to_owned(),
+                        billing_email: email.to_owned(),
+                        code_mac_hex: mac.to_owned(),
+                        issued_at_secs: item
+                            .get("issued_at_secs")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0),
+                        expires_at_secs: item
+                            .get("expires_at_secs")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0),
+                        failed_attempts: item
+                            .get("failed_attempts")
+                            .and_then(Value::as_u64)
+                            .and_then(|v| u32::try_from(v).ok())
+                            .unwrap_or(0),
                     },
                 );
             }
