@@ -124,6 +124,21 @@ impl NameFolding {
         self.normalization.decompose(&folded).into_bytes()
     }
 
+    /// Writes [`Self::key`] for `name` into `out`, clearing any previous
+    /// contents so callers can reuse one buffer without extra heap allocations
+    /// for ASCII names.
+    pub fn key_into(self, name: &[u8], out: &mut Vec<u8>) {
+        out.clear();
+        if name.is_ascii() {
+            out.extend_from_slice(name);
+            if self.case {
+                out.make_ascii_uppercase();
+            }
+            return;
+        }
+        out.extend_from_slice(&self.key(name));
+    }
+
     /// The comparison key of a `/`-separated `path`: folds each component with
     /// [`Self::key`] and joins the folded components with `/`.
     ///
