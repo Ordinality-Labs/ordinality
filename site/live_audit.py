@@ -19,17 +19,19 @@ LIVE_SITE_ORIGIN = "https://ordinality.dev"
 LIVE_HTML_ROUTES: tuple[str, ...] = (
     "/",
     "/how-it-works/",
-    "/status/",
     "/try/",
+    "/pricing/",
+    "/portal/",
     "/docs/",
+    "/status/",
     "/workbench/",
 )
 LIVE_ROUTES: tuple[str, ...] = (
     *LIVE_HTML_ROUTES,
     "/security/",
 )
-PREDEPLOY_LINK_ROUTES: tuple[str, ...] = ("/docs/", "/status/", "/try/")
-LIVE_LINK_ROUTES: tuple[str, ...] = ("/", "/status/", "/try/", "/docs/")
+PREDEPLOY_LINK_ROUTES: tuple[str, ...] = LIVE_HTML_ROUTES
+LIVE_LINK_ROUTES: tuple[str, ...] = LIVE_HTML_ROUTES
 DEFAULT_TIMEOUT_SECONDS = 15.0
 USER_AGENT = "ordinality-site-audit/1.0"
 
@@ -194,7 +196,7 @@ def audit_rendered_external_links(
     routes: tuple[str, ...] = PREDEPLOY_LINK_ROUTES,
     link_checker: LinkChecker = check_external_link,
 ) -> list[str]:
-    """Verify every external link rendered on /docs/, /status/, and /try/ returns HTTP 2xx."""
+    """Verify every external link rendered on public HTML routes returns HTTP 2xx."""
     pages, errors = render_worker_routes(site_dir, routes=routes)
     if errors:
         return errors
