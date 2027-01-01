@@ -11,6 +11,7 @@ use pqvcs_kernel::crypto::{KeyId, PublicKey};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::json::{JsonArray, JsonObject, JsonSink};
 use pqvcs_kernel::object::InspectedObject;
+use pqvcs_kernel::tag::Tag;
 
 use super::format::BundlePayload;
 use super::verify::{write_signers_json, BundleSignerRole, VerifiedBundle};
@@ -231,6 +232,22 @@ pub(super) fn write_tags_json<S: JsonSink>(arr: &mut JsonArray<'_, S>, tags: &[V
     }
 }
 
+fn flush_pending_tag_signatures(pending: &[(&[u8], &Tag, &PublicKey)]) -> Result<(), CliError> {
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let items: Vec<(&Tag, &PublicKey)> = pending.iter().map(|&(_, tag, pk)| (tag, pk)).collect();
+    for ((tag_name, _, _), res) in pending.iter().zip(Tag::verify_signatures_batch(&items)) {
+        res.map_err(|e| {
+            CliError::Bundle(format!(
+                "bundle tag '{}' native signature failed verification: {e}",
+                escape(tag_name),
+            ))
+        })?;
+    }
+    Ok(())
+}
+
 /// Verifies packaged `Tag` objects, target matching, and native PQ tag
 /// signatures, returning verified tag metadata and unique native tag signers.
 pub(super) fn verify_packaged_tags(
@@ -247,11 +264,13 @@ pub(super) fn verify_packaged_tags(
     let mut verified_tags: Vec<VerifiedBundleTag> = Vec::with_capacity(payload.tags.len());
     let mut seen_tag_signers: HashSet<KeyId> = HashSet::new();
     let mut tag_signers: Vec<KeyId> = Vec::new();
+    let mut pending_sigs: Vec<(&[u8], &Tag, &PublicKey)> = Vec::new();
     for (tag_name, tag_target) in &payload.tags {
         if let Some(&tag_obj_id) = tag_objects_map.get(tag_name.as_slice()) {
             let tag = match inspected_objects.get(&tag_obj_id) {
                 Some(InspectedObject::Tag(tag)) => tag,
                 Some(other) => {
+                    flush_pending_tag_signatures(&pending_sigs)?;
                     return Err(CliError::Bundle(format!(
                         "bundle tag '{}' object {} has unexpected kind {}",
                         escape(tag_name),
@@ -260,6 +279,7 @@ pub(super) fn verify_packaged_tags(
                     )));
                 }
                 None => {
+                    flush_pending_tag_signatures(&pending_sigs)?;
                     return Err(CliError::Bundle(format!(
                         "bundle tag '{}' references missing Tag object {}",
                         escape(tag_name),
@@ -268,6 +288,7 @@ pub(super) fn verify_packaged_tags(
                 }
             };
             if tag.target != *tag_target {
+                flush_pending_tag_signatures(&pending_sigs)?;
                 return Err(CliError::Bundle(format!(
                     "bundle tag '{}' object {} target {} does not match tag table target {}",
                     escape(tag_name),
@@ -278,24 +299,21 @@ pub(super) fn verify_packaged_tags(
             }
             let (kind, signer_key_id) = if let Some(sig) = &tag.signature {
                 if agent_signers.contains(&sig.signer) {
+                    flush_pending_tag_signatures(&pending_sigs)?;
                     return Err(CliError::Bundle(format!(
                         "bundle tag '{}' native signature is signed by an agent key",
                         escape(tag_name),
                     )));
                 }
                 let Some(pk) = signer_keys.get(&sig.signer) else {
+                    flush_pending_tag_signatures(&pending_sigs)?;
                     return Err(CliError::Bundle(format!(
                         "bundle tag '{}' signer {} has no embedded PublicKeyFile",
                         escape(tag_name),
                         hex::encode(sig.signer.as_bytes()),
                     )));
                 };
-                tag.verify_signature(pk).map_err(|e| {
-                    CliError::Bundle(format!(
-                        "bundle tag '{}' native signature failed verification: {e}",
-                        escape(tag_name),
-                    ))
-                })?;
+                pending_sigs.push((tag_name.as_slice(), tag, pk));
                 if seen_tag_signers.insert(sig.signer) {
                     tag_signers.push(sig.signer);
                 }
@@ -327,6 +345,7 @@ pub(super) fn verify_packaged_tags(
             });
         }
     }
+    flush_pending_tag_signatures(&pending_sigs)?;
     Ok((verified_tags, tag_signers))
 }
 
