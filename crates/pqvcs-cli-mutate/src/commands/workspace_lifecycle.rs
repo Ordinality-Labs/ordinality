@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use pqvcs_cli_core::workspace_registry;
 use pqvcs_cli_engine::commands::workspace::{
     preview_remove_workspace, primary_root, remove_workspace, RemoveWorkspaceOptions,
+    WorkspaceRemovePreview,
 };
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -238,7 +239,13 @@ pub(super) fn remove(args: &WorkspaceRemoveArgs, ctx: &RunContext) -> Result<(),
             )));
         }
         let idx = super::open_index_read_only(&repo)?;
-        let preview = preview_remove_workspace(
+        let WorkspaceRemovePreview {
+            name,
+            path,
+            would_remove_directory,
+            would_remove_git_worktree,
+            corrupt_root_warning,
+        } = preview_remove_workspace(
             &repo,
             &idx,
             &args.name,
@@ -247,7 +254,7 @@ pub(super) fn remove(args: &WorkspaceRemoveArgs, ctx: &RunContext) -> Result<(),
                 allow_unsaved_changes: false,
             },
         )?;
-        if let Some(ref warning) = preview.corrupt_root_warning
+        if let Some(ref warning) = corrupt_root_warning
             && !ctx.is_json()
         {
             ctx.write_warning(warning);
@@ -255,10 +262,10 @@ pub(super) fn remove(args: &WorkspaceRemoveArgs, ctx: &RunContext) -> Result<(),
         return emit_remove_output(
             ctx,
             true,
-            &preview.name,
-            preview.path.as_deref(),
-            preview.would_remove_directory,
-            preview.would_remove_git_worktree,
+            &name,
+            path.as_deref(),
+            would_remove_directory,
+            would_remove_git_worktree,
             None,
         );
     }
