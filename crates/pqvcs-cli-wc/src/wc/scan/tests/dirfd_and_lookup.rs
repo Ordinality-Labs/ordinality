@@ -43,7 +43,7 @@ fn run_scan(
         GitWcRules::default(),
         None,
         true,
-        true,
+        SnapshotRetention::FOR_STATUS,
         base_tree,
         Some(workers),
         min_entries,
@@ -204,7 +204,13 @@ fn dir_open_nofollow_rejects_directory_symlink() {
     assert_eq!(serial.changed, par.changed);
     assert_eq!(serial.report.warnings, par.report.warnings);
     assert_eq!(serial.state.records, par.state.records);
-    let entries = &serial.snapshot_tree.as_ref().unwrap().entries;
+    let entries = serial
+        .snapshot_tree
+        .as_ref()
+        .unwrap()
+        .entries
+        .as_ref()
+        .unwrap();
     assert_eq!(
         entries.get(b"link_dir".as_slice()).map(|e| e.kind),
         Some(EntryKind::Symlink)
@@ -254,6 +260,8 @@ fn execute_only_nested_repo_matches_between_serial_and_parallel_scans() {
             .as_ref()
             .unwrap()
             .entries
+            .as_ref()
+            .unwrap()
             .get(b"nested/tracked.txt".as_slice())
             .is_some(),
         "tracked file inside execute-only nested repo must be preserved"
