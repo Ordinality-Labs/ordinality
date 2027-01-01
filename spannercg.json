@@ -134,7 +134,6 @@
     "site/**/*.woff",
     "site/**/*.woff2",
     "site/ordinality-icon.svg",
-    "site/cli-fixtures.json",
     "site/try-fixtures.generated.json",
     "site/workflow-proof-fixtures.generated.json",
     "NOTICE",
