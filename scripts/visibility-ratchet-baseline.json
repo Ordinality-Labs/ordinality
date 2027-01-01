@@ -62,7 +62,7 @@
       "own_test_only_pub": 0
     },
     "pqvcs-cli-wc": {
-      "unreferenced_pub": 11,
+      "unreferenced_pub": 10,
       "own_test_only_pub": 0
     },
     "pqvcs-e5-test-adapter": {
