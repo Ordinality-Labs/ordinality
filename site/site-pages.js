@@ -1,3 +1,4 @@
+/* @docs-only-start */
 if (byId('docs-quick-filter')) {
   const filterInput = byId('docs-filter-input');
   const catButtons = [...document.querySelectorAll('#docs-quick-filter [data-docs-cat]')];
@@ -90,6 +91,7 @@ if (byId('docs-quick-filter')) {
     });
   }
 }
+/* @docs-only-end */
 
 function resolveDefaultFormat(el, cmdText) {
   const explicit = (el?.dataset?.defaultFormat || '').trim().toLowerCase();
@@ -97,6 +99,7 @@ function resolveDefaultFormat(el, cmdText) {
   return /(?:^|\s)--json(?:\s|$)/.test(String(cmdText || '')) ? 'json' : 'text';
 }
 
+/* @docs-only-start */
 for (const card of document.querySelectorAll('.fixture-card[data-fixture-cmd]')) {
   const cmdId = card.dataset.fixtureCmd;
   const runBtn = card.querySelector('[data-fixture-run]');
@@ -186,7 +189,9 @@ if (byId('wb-views-filter')) {
     });
   }
 }
+/* @docs-only-end */
 
+/* @status-only-start */
 for (const probeBtn of document.querySelectorAll('.capability-probe[data-probe-cmd]')) {
   const cmdId = probeBtn.dataset.probeCmd;
   const panelId = probeBtn.getAttribute('aria-controls');
@@ -248,7 +253,6 @@ for (const probeBtn of document.querySelectorAll('.capability-probe[data-probe-c
   }
 }
 
-/* @status-only-start */
 if (byId('status-capability-filter')) {
   const statusCatBtns = [...document.querySelectorAll('#status-capability-filter [data-status-cat]')];
   const capabilityRows = [...document.querySelectorAll('.availability tbody tr[data-status-category]')];

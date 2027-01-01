@@ -418,9 +418,17 @@ fn blocked_persistence_write_does_not_stall_concurrent_http_reads() {
     );
     assert!(!writer_done.load(Ordering::SeqCst));
 
+    // Opening the FIFO read end unblocks `open(O_WRONLY | O_APPEND)` in
+    // `append_journal_line`, which then rejects the non-regular FIFO file
+    // descriptor deterministically on both Linux and macOS (returning HTTP 502
+    // without writing the record or mutating in-memory state).
     let mut fifo_reader = fs::File::open(&jpath).expect("open FIFO read end");
     let mut sink = Vec::new();
     let _ = fifo_reader.read_to_end(&mut sink);
+    assert!(
+        sink.is_empty(),
+        "journal persistence must not write license records to a FIFO"
+    );
     let (write_status, _) = writer_thread.join().expect("writer finished");
     assert_eq!(write_status, 502);
 

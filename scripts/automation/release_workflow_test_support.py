@@ -8,9 +8,9 @@ import unittest
 from pathlib import Path
 
 try:
-    from scripts.automation import ghcr_attestation_test_support as ghcr_support
+    from scripts.automation import ghcr_attestation_test_support as ghcr_support, vscode_publish_bundle_test_support as vscode_bundle_support
 except ModuleNotFoundError:
-    import ghcr_attestation_test_support as ghcr_support
+    import ghcr_attestation_test_support as ghcr_support, vscode_publish_bundle_test_support as vscode_bundle_support
 
 
 def extract_push_tag_filters(workflow_text: str) -> tuple[list[str], list[str]]:
@@ -365,6 +365,7 @@ def assert_release_workflow_publish_isolation(
         secondary_tag="${{ needs.resolve.outputs.is_prerelease != 'true' && 'latest' || '' }}",
     )
     ghcr_support.assert_push_and_attest_ghcr_action_contract(test_case)
+    vscode_bundle_support.assert_release_vscode_publish_verifies_bundle(test_case, release_text, extract_job_block, extract_job_needs, extract_job_permissions, extract_step_block)
 
 
 _BLOCK_SCALAR_RE = re.compile(r"^[|>][+-]?[0-9]*$")
@@ -708,17 +709,8 @@ def assert_preview_workflow_publish_isolation(
 
     container_body = extract_job_block(preview_text, "publish_container")
     container_needs = extract_job_needs(container_body)
-    test_case.assertIn("resolve", container_needs, "publish_container must depend on resolve")
-    test_case.assertIn(
-        "publish_release",
-        container_needs,
-        "publish_container must depend on publish_release",
-    )
-    test_case.assertIn(
-        "build_container",
-        container_needs,
-        "publish_container must depend on build_container",
-    )
+    for dep in ("resolve", "publish_release", "build_container"):
+        test_case.assertIn(dep, container_needs, f"publish_container must depend on {dep}")
     test_case.assertRegex(
         container_body,
         r"(?m)^    if: needs\.resolve\.outputs\.publish == 'true'$",
@@ -793,6 +785,7 @@ def assert_preview_workflow_publish_isolation(
         secondary_tag="preview",
     )
     ghcr_support.assert_push_and_attest_ghcr_action_contract(test_case)
+    vscode_bundle_support.assert_preview_vscode_publish_verifies_bundle(test_case, preview_text, extract_job_block, extract_job_needs, extract_job_permissions, extract_step_block)
 
     test_case.assertNotIn("HOMEBREW_TAP_TOKEN", preview_text)
     test_case.assertNotIn("homebrew-tap", preview_text)
@@ -989,4 +982,5 @@ def assert_release_contract_guards_catch_regressions(
     with test_case.assertRaises(AssertionError):
         assert_preview_workflow_publish_isolation(test_case, mutated_appliance_push)
     ghcr_support.assert_push_and_attest_ghcr_regressions(test_case)
+    vscode_bundle_support.assert_vscode_publish_bundle_regressions(test_case, release_text, preview_text, assert_release_fn=assert_release_workflow_publish_isolation, assert_preview_fn=assert_preview_workflow_publish_isolation)
 

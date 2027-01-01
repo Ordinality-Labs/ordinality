@@ -91,6 +91,10 @@ if (Test-StepEnabled "StaticGuardTests") {
 if (Test-StepEnabled "DocHonesty") {
     if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the documentation honesty checks" }; $localStaticSteps.Add(@{ Name = "documentation honesty check"; Key = "doc_honesty"; Weight = 1; Args = @("-m", "unittest", "discover", "-s", "scripts", "-p", "test_doc_honesty.py") })
 }
+if (Test-StepEnabled "CliContractAudit") {
+    if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the CLI contract audit" }
+    $localStaticSteps.Add(@{ Name = "CLI contract audit"; Key = "cli_contract_audit"; Weight = 1; Args = @("scripts/cli_contract_audit.py") })
+}
 if (Test-StepEnabled "PrototypeAudit") {
     if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the prototype suite audit" }
     $localStaticSteps.Add(@{ Name = "prototype suite audit"; Key = "prototype_audit"; Weight = 1; Args = @("docs/prototypes/prototype_audit.py", "--json") })
@@ -98,6 +102,10 @@ if (Test-StepEnabled "PrototypeAudit") {
 if (Test-StepEnabled "PrototypeAuditTests") {
     if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the prototype audit unit tests" }
     $localStaticSteps.Add(@{ Name = "prototype audit unit tests"; Key = "prototype_audit_tests"; Weight = 6; Args = @("-m", "unittest", "docs/prototypes/test_prototype_audit.py") })
+}
+if (Test-StepEnabled "PrototypeCssAuditTests") {
+    if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the prototype CSS audit unit tests" }
+    $localStaticSteps.Add(@{ Name = "prototype CSS audit unit tests"; Key = "prototype_css_audit_tests"; Weight = 8; Args = @("-m", "unittest", "docs/prototypes/test_prototype_css_audit.py") })
 }
 if ($localStaticSteps.Count -gt 0) {
     $pythonCommand = Resolve-PythonCommand $localStaticPythonPurpose

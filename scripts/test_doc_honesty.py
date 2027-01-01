@@ -31,23 +31,23 @@ import unittest
 from pathlib import Path
 
 try:
-    from scripts import doc_honesty_appliance as _appliance, doc_honesty_homebrew as _homebrew
+    from scripts import doc_honesty_appliance as _appliance, doc_honesty_appliance_flags as _appliance_flags, doc_honesty_homebrew as _homebrew
     from scripts.doc_honesty_scanner import (
         APPLE_SILICON_MACOS_RE, BUG_REPORT_TEMPLATE_REL_PATH, CNSA_NEGATION_RE, CNSA_RE,
         FIPS_NEGATION_RE, PREVIEW_RELEASE_WORKFLOW_REL_PATH, PUBLIC_HTML_FILES,
-        RELEASE_WORKFLOW_REL_PATH, REPO, extract_workflow_targets, is_macos_ci_manual_only,
-        iter_issue_template_files, iter_logical_blocks, iter_public_markdown_files,
+        RELEASE_WORKFLOW_REL_PATH, REPO, RUST_CLI_DOC_DIRS, extract_workflow_targets, is_macos_ci_manual_only,
+        iter_issue_template_files, iter_logical_blocks, iter_public_html_files, iter_public_markdown_files,
         iter_rust_cli_files, iter_spec_markdown_files, repo_macos_ci_is_manual_only,
         scan_markdown_text, scan_paths, scan_repository, scan_rust_cli_doc_comments,
         scan_spec_paths,
     )
 except ModuleNotFoundError:
-    import doc_honesty_appliance as _appliance, doc_honesty_homebrew as _homebrew  # type: ignore[import-not-found,no-redef]
+    import doc_honesty_appliance as _appliance, doc_honesty_appliance_flags as _appliance_flags, doc_honesty_homebrew as _homebrew  # type: ignore[import-not-found,no-redef]
     from doc_honesty_scanner import (  # type: ignore[import-not-found,no-redef]
         APPLE_SILICON_MACOS_RE, BUG_REPORT_TEMPLATE_REL_PATH, CNSA_NEGATION_RE, CNSA_RE,
         FIPS_NEGATION_RE, PREVIEW_RELEASE_WORKFLOW_REL_PATH, PUBLIC_HTML_FILES,
-        RELEASE_WORKFLOW_REL_PATH, REPO, extract_workflow_targets, is_macos_ci_manual_only,
-        iter_issue_template_files, iter_logical_blocks, iter_public_markdown_files,
+        RELEASE_WORKFLOW_REL_PATH, REPO, RUST_CLI_DOC_DIRS, extract_workflow_targets, is_macos_ci_manual_only,
+        iter_issue_template_files, iter_logical_blocks, iter_public_html_files, iter_public_markdown_files,
         iter_rust_cli_files, iter_spec_markdown_files, repo_macos_ci_is_manual_only,
         scan_markdown_text, scan_paths, scan_repository, scan_rust_cli_doc_comments,
         scan_spec_paths,
@@ -71,18 +71,16 @@ class DocHonestyRepositoryTests(unittest.TestCase):
         ):
             self.assertIn(Path(rel), files)
         for html_rel in (
-            "docs/prototypes/TryIt.html", "docs/prototypes/index.html",
-            "docs/prototypes/Home.html", "docs/prototypes/HowItWorks.html",
-            "site/home.html", "site/workflow.html", "site/try.html",
-            "site/docs.html", "site/status.html", "site/layout.html", "site/404.html",
+            "docs/prototypes/TryIt.html", "docs/prototypes/index.html", "docs/prototypes/Home.html", "docs/prototypes/HowItWorks.html",
+            "site/home.html", "site/workflow.html", "site/try.html", "site/docs.html", "site/status.html", "site/layout.html", "site/404.html", "site/portal.html", "site/pricing.html",
         ):
             self.assertIn(Path(html_rel), PUBLIC_HTML_FILES)
             self.assertTrue((REPO / html_rel).is_file(), html_rel)
         self.assertIn(BUG_REPORT_TEMPLATE_REL_PATH, iter_issue_template_files(REPO))
         rust_files = iter_rust_cli_files(REPO)
         for rel in (
-            "crates/pqvcs-sign/src/cli/mod.rs", "crates/pqvcs-sign/src/keys.rs", "crates/pqvcs-sign/src/oidc.rs",
-            "crates/pqvcs-cli/src/cli.rs", "crates/pqvcs-cli-hosted/src/hosted.rs",
+            "crates/pqvcs-sign/src/cli/mod.rs", "crates/pqvcs-sign-cli-schema/src/lib.rs", "crates/pqvcs-sign/src/keys.rs", "crates/pqvcs-sign/src/oidc.rs",
+            "crates/pqvcs-cli/src/cli.rs", "crates/pqvcs-cli-hosted/src/hosted.rs", "sidecars/ord-tui/src/main.rs", "sidecars/ord-mcp/src/main.rs",
         ):
             self.assertIn(Path(rel), rust_files)
         violations = scan_repository(REPO)
@@ -943,6 +941,7 @@ class DocHonestySyntheticTests(unittest.TestCase):
 
 ApplianceAndHostedHonestyTests = _appliance.make_appliance_honesty_test_case(scan_repository)
 HomebrewHonestyTests = _homebrew.make_homebrew_honesty_test_case(scan_markdown_text, scan_repository, scan_paths)
+DiscoveryAndApplianceFlagsTests = _appliance_flags.make_discovery_and_appliance_flags_test_case(REPO, RUST_CLI_DOC_DIRS, iter_rust_cli_files, iter_public_html_files, scan_repository, scan_paths, _appliance._iter_shell_commands)
 
 class GuideDriftParityTests(unittest.TestCase):
     def test_guide_parity_checks_pass_on_repo_and_detect_omissions(self) -> None:
