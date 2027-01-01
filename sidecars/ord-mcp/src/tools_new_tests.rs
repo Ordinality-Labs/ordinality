@@ -437,6 +437,27 @@ fn context_builds_expected_cli_args() {
 }
 
 #[test]
+fn agent_promote_tool_documents_drift_merge_and_forwards_force() {
+    assert_eq!(
+        invocation_args(
+            "ord_agent_promote",
+            Some(&json!({ "run": "aa11", "force": true }))
+        )
+        .unwrap(),
+        vec!["agent", "promote", "--force", "--", "aa11"]
+    );
+    let promote_tool =
+        crate::tools::find_tool("ord_agent_promote").expect("ord_agent_promote tool definition");
+    assert!(promote_tool.description.contains("3-way merging"));
+    assert!(
+        promote_tool.input_schema["properties"]["force"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("3-way drift merge")
+    );
+}
+
+#[test]
 fn undo_builds_path_filters_parent_stat_and_patch_and_validates_constraints() {
     let run_filtered = invocation_args(
         "ord_undo",
