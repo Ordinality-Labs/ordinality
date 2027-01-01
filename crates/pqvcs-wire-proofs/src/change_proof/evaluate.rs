@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use pqvcs_wire::merge::{is_supported_merge_engine_version, MERGE_ENGINE_ID};
 
 use super::digests::{
@@ -7,6 +5,7 @@ use super::digests::{
     intrinsic_missing_dependencies,
 };
 use super::evaluate_api::{all_items_covered, first_uncovered_item};
+use super::object_lookup::ObjectLookup;
 use super::{
     bool_field, bytes_field, list_field, projected_envelope_digest, refusal, sha384, stored_digest,
     uint_field, use_key, AcceptedProof, DigestDomain, EvalFailure, PccRefusal, ProofDigests,
@@ -24,33 +23,13 @@ use super::{
 };
 
 #[doc(hidden)]
-pub fn evaluate_inner_impl(
+pub fn evaluate_inner_impl_with_lookup(
     envelope: &ProofEnvelope,
     evaluation_time: Option<u64>,
     permit_explicit_human_warrant_absence: bool,
     policy_bytes_override: Option<&[u8]>,
     defer_integration_conflict: bool,
-    evidence_objects: Option<&BTreeMap<Vec<u8>, Vec<u8>>>,
-) -> Result<AcceptedProof, EvalFailure> {
-    evaluate_inner_impl_with_witness(
-        envelope,
-        evaluation_time,
-        permit_explicit_human_warrant_absence,
-        policy_bytes_override,
-        defer_integration_conflict,
-        evidence_objects,
-        None,
-    )
-}
-
-#[doc(hidden)]
-pub fn evaluate_inner_impl_with_witness(
-    envelope: &ProofEnvelope,
-    evaluation_time: Option<u64>,
-    permit_explicit_human_warrant_absence: bool,
-    policy_bytes_override: Option<&[u8]>,
-    defer_integration_conflict: bool,
-    evidence_objects: Option<&BTreeMap<Vec<u8>, Vec<u8>>>,
+    evidence_objects: Option<&dyn ObjectLookup>,
     witness: Option<&crate::protected_proof::WitnessReplayContext<'_>>,
 ) -> Result<AcceptedProof, EvalFailure> {
     // Header and repository scope precede all evidence predicates.

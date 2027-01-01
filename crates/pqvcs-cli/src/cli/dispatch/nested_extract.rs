@@ -27,8 +27,8 @@ use crate::commands::git::{
     RemoteArgs, SparseArgs as GitSparseArgs, SubmoduleArgs, SyncArgs,
 };
 use crate::commands::hosted::{
-    EnrollArgs, HostedCommand, PolicyImportArgs, PreviewArgs, StatusArgs as HostedStatusArgs,
-    TrustPublisherArgs, UnenrollArgs,
+    EnrollArgs, HostedCommand, LogoutArgs, PolicyImportArgs, PreviewArgs,
+    StatusArgs as HostedStatusArgs, TrustPublisherArgs, UnenrollArgs,
 };
 use crate::commands::op::{
     OpAbandonArgs, OpCommand, OpDiffArgs, OpLogArgs, OpRestoreArgs, OpShowArgs,
@@ -58,8 +58,8 @@ use pqvcs_cli_agent::commands::agent::{
 #[cfg(feature = "hosted-client")]
 use pqvcs_cli_hosted::hosted::{LoginArgs, PolicyPullArgs, ProofPushArgs, SyncStatusArgs};
 use pqvcs_cli_inspect::commands::key::{
-    KeyCommand, KeyExportArgs, KeyExportManifestArgs, KeyImportArgs, KeyLabelArgs, KeyListArgs,
-    KeyRevokeArgs, KeyRotateArgs, KeyTrustArgs, KeyUntrustArgs,
+    KeyBackupArgs, KeyCommand, KeyExportArgs, KeyExportManifestArgs, KeyImportArgs, KeyLabelArgs,
+    KeyListArgs, KeyRestoreArgs, KeyRevokeArgs, KeyRotateArgs, KeyTrustArgs, KeyUntrustArgs,
 };
 use pqvcs_cli_mutate::commands::git::SetupSigningArgs;
 use pqvcs_cli_mutate::commands::sparse::{
@@ -149,6 +149,9 @@ impl NestedChild {
             ))),
             Self::HostedDisableSync => Command::Hosted(Box::new(HostedCommand::DisableSync)),
             Self::HostedEnableSync => Command::Hosted(Box::new(HostedCommand::EnableSync)),
+            Self::HostedLogout => Command::Hosted(Box::new(HostedCommand::Logout(
+                LogoutArgs::from_arg_matches(matches)?,
+            ))),
             #[cfg(feature = "hosted-client")]
             Self::HostedLogin => Command::Hosted(Box::new(HostedCommand::Login(
                 LoginArgs::from_arg_matches(matches)?,
@@ -296,6 +299,12 @@ impl NestedChild {
             }
             Self::KeyUntrust => Command::Key(KeyCommand::Untrust(
                 KeyUntrustArgs::from_arg_matches(matches)?,
+            )),
+            Self::KeyBackup => Command::Key(KeyCommand::Backup(KeyBackupArgs::from_arg_matches(
+                matches,
+            )?)),
+            Self::KeyRestore => Command::Key(KeyCommand::Restore(
+                KeyRestoreArgs::from_arg_matches(matches)?,
             )),
             Self::RehearseInventory => Command::Rehearse(RehearseCommand::Inventory(
                 InventoryArgs::from_arg_matches(matches)?,

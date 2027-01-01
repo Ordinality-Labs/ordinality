@@ -484,6 +484,7 @@ impl App {
                 match result {
                     Ok(data) => {
                         self.blame = data;
+                        self.blame_line_selected = 0;
                         self.blame_scroll = 0;
                         self.blame_hscroll = 0;
                         self.refresh_pane_search_on_content_change(Tab::Blame);

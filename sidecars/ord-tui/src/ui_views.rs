@@ -201,8 +201,14 @@ pub(crate) fn render_blame(frame: &mut Frame<'_>, app: &App, area: Rect) {
         ""
     };
     let blame_mode = code_view_mode_indicator(app.wrap_code, app.blame_hscroll);
+    let blame_search = app.pane_search(Tab::Blame);
+    let blame_hints = if blame_search.editing || blame_search.is_active() {
+        ""
+    } else {
+        " (Enter: diff, e: evolog, C: copy, h/l: pan, W: wrap)"
+    };
     let blame_title = format!(
-        " Blame: {}{blame_loading}{blame_mode} (h/l: pan, W: wrap) ",
+        " Blame: {}{blame_loading}{blame_mode}{blame_hints} ",
         if app.blame.path.is_empty() {
             std::borrow::Cow::Borrowed("-")
         } else {
