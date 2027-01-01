@@ -39,6 +39,11 @@ impl ResolvedGitDirs {
         self.common_dir.join("config")
     }
 
+    /// Returns the per-worktree `git_dir/config.worktree` path.
+    pub fn worktree_config_path(&self) -> PathBuf {
+        self.git_dir.join("config.worktree")
+    }
+
     /// Returns the shared `common_dir/hooks` directory path.
     pub fn hooks_dir(&self) -> PathBuf {
         self.common_dir.join("hooks")
