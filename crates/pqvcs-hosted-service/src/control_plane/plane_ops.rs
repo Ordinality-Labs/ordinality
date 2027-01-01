@@ -19,7 +19,7 @@ use pqvcs_wire::hosted_enrollment::{EnrollmentPreview, HostedScope as CoreScope}
 use crate::control_plane::plane::Plane;
 use crate::control_plane::{
     bad, decode_stored_result, encode_stored_result, event, journal_head, key, matches_wire,
-    next_journal_chain_hash, outcome, parse_event, rb, rej, retry_outcome, review_delta_for, ru,
+    next_journal_chain_hash, outcome, parse_event, rb, read_delta_for, rej, retry_outcome, ru,
     store_err, ControlPlaneReadState, Evaluation, IndexedEvent, ReadStateDelta, EV_ENROLL,
     EV_POLICY, EV_REVIEW, MAX_EVENTS, R_CLAIM, R_GET, R_HANDOFF, R_LIST, R_PROOF, R_REPORT,
     R_REVIEWED, SUBJECT,
@@ -269,7 +269,7 @@ impl<S: HostedStateStore> Plane<S> {
         }
 
         let evaluation = self.evaluate_inner(actor, &request, allow_bootstrap_enroll)?;
-        let (kind, outcome, result, evaluation_time_ms) = match evaluation {
+        let (kind, outcome, result, evaluation_time_ms, proof_delta) = match evaluation {
             Evaluation::Direct(response) => {
                 if let Some(reservation_fence) = pending_fence
                     && let Err(failure) = self
@@ -306,8 +306,9 @@ impl<S: HostedStateStore> Plane<S> {
                 (
                     evaluated_kind,
                     applied.outcome.to_owned(),
-                    applied.result.clone(),
+                    applied.result,
                     evaluation_time_ms,
+                    applied.proof_delta,
                 )
             }
         };
@@ -478,11 +479,13 @@ impl<S: HostedStateStore> Plane<S> {
                 self.event_count = next_count;
                 self.journal_chain_hash = next_chain_hash;
                 self.legacy_snapshot = false;
-                self.pending_read_delta = if kind == EV_REVIEW {
-                    review_delta_for(actor, &request.payload, evaluation_time_ms)
-                } else {
-                    ReadStateDelta::ScopesOnly
-                };
+                self.pending_read_delta = read_delta_for(
+                    kind,
+                    actor,
+                    &request.payload,
+                    evaluation_time_ms,
+                    proof_delta,
+                );
                 self.request_index
                     .entry((kind, request.request_id.clone()))
                     .or_insert(IndexedEvent {
