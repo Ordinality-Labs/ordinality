@@ -7,8 +7,9 @@ use std::sync::OnceLock;
 
 use crate::git::disk_cache::cached_repo_template;
 use crate::git::{
-    append_git_config, git_ok, init_colocated_in_process, ok_ord_in_process, RepoTemplate,
+    append_git_config, git_ok, init_colocated_in_process, init_default_in_process, RepoTemplate,
 };
+use crate::git_in_process::{git_setup_signing_in_process, git_sync_in_process};
 use crate::OrdHarness;
 
 static SSH_SIGNING_FIXTURE: OnceLock<RepoTemplate> = OnceLock::new();
@@ -30,23 +31,12 @@ pub fn copy_cached_ssh_signing_fixture(dest_dir: &Path) -> (PathBuf, PathBuf) {
             let fixture_dir = ord.sign_key_dir().join("ssh-fixture");
             let ssh_key = fixture_dir.join("id_ed25519");
             let allowed = fixture_dir.join("allowed_signers");
-            ok_ord_in_process(
-                ord,
-                &[
-                    "git",
-                    "setup-signing",
-                    "--format",
-                    "ssh",
-                    "--ssh-key",
-                    ssh_key.to_str().unwrap(),
-                    "--allowed-signers",
-                    allowed.to_str().unwrap(),
-                    "--program",
-                    "ssh-keygen",
-                    "--principal",
-                    "alice@example.test",
-                ],
-            );
+            let mut args = pqvcs_cli_mutate::commands::git::SetupSigningArgs::default();
+            args.ssh_key = Some(ssh_key);
+            args.allowed_signers = Some(allowed);
+            args.program = Some(PathBuf::from("ssh-keygen"));
+            args.principal = Some("alice@example.test".to_owned());
+            git_setup_signing_in_process(ord, args);
         })
     });
     let src_dir = template.sign_key_dir().join("ssh-fixture");
@@ -106,8 +96,8 @@ pub fn colocated_with_backend(name: &str, ref_format: &str) -> OrdHarness {
             fs::write(ord.work().join("app.txt"), b"one\n").unwrap();
             git_ok(ord, &["add", "app.txt"]);
             git_ok(ord, &["commit", "-q", "-m", "commit one"]);
-            ok_ord_in_process(ord, &["init"]);
-            ok_ord_in_process(ord, &["git", "sync"]);
+            init_default_in_process(ord);
+            git_sync_in_process(ord);
         })
     })
     .instantiate(name)

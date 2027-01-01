@@ -28,16 +28,16 @@ use crate::witness_quorum::{
     WitnessQuorumInput, WitnessQuorumPins, WitnessQuorumReport, WitnessQuorumResponse,
     WitnessQuorumVerifiers,
 };
+mod cache;
 mod storage_io;
 
-use pqvcs_server_error::error::{BackendError, BackendErrorKind, StorageFailure};
+use cache::{CachedHeartbeat, PublisherCache, SteadyStateFloorCache};
+use pqvcs_server_error::error::StorageFailure;
 use pqvcs_server_foundation::config::Profile;
 use pqvcs_server_foundation::rec_codec::{
     put_b, put_id, put_n, put_u64, Reader, RecordError, RecordErrorKind, TypedId,
 };
-use pqvcs_server_foundation::storage::{
-    CreateExclusiveOutcome, PublishMode, PublishReceipt, StoragePath,
-};
+use pqvcs_server_foundation::storage::{PublishMode, PublishReceipt, StoragePath};
 use pqvcs_server_identity::checkpoint_v2::{self, CheckpointPin};
 use pqvcs_server_ops_core::envelope_v2::NativeHash;
 use pqvcs_server_proofs_core::note_time::parse_publication_note;
@@ -46,7 +46,10 @@ use pqvcs_wire::roster_transition::{
     RosterEpochScope, SignedTransitionPackage, VerifiedRosterEpoch,
 };
 use pqvcs_wire::sha384;
-use storage_io::{publish_conflict, read_object};
+use storage_io::{
+    expect_exact, load_prior_heartbeat_serial, put_immutable_batch, read_object,
+    write_epoch_state_bytes, write_global_bytes,
+};
 
 /// Candidate epoch-indexed witness state tag, including its terminal NUL.
 pub const STATE_TAG: &[u8] = b"pqvcs/witnessstate/v2\0";
@@ -203,6 +206,20 @@ impl WitnessQuorumV2Paths {
         epoch: u64,
     ) -> Result<StoragePath, WitnessQuorumV2Error> {
         child(&epoch_child(&self.transitions, epoch)?, "predecessor")
+    }
+
+    fn overlaps_any(&self, path: &StoragePath) -> bool {
+        [
+            &self.global_floor,
+            &self.epoch_states,
+            &self.notes,
+            &self.strict,
+            &self.receipts,
+            &self.intents,
+            &self.transitions,
+        ]
+        .into_iter()
+        .any(|managed| overlap(managed, path))
     }
 }
 
@@ -652,6 +669,7 @@ pub struct WitnessQuorumPublisherV2<S> {
     storage: S,
     paths: WitnessQuorumV2Paths,
     pins: WitnessQuorumV2Pins,
+    cache: PublisherCache,
 }
 
 impl<S: FloorStorageFs> WitnessQuorumPublisherV2<S> {
@@ -671,12 +689,31 @@ impl<S: FloorStorageFs> WitnessQuorumPublisherV2<S> {
             storage,
             paths,
             pins,
+            cache: PublisherCache::default(),
         })
     }
 
     /// Mutably borrows storage for deterministic fault control.
     pub fn storage_mut(&mut self) -> &mut S {
+        self.cache.invalidate();
         &mut self.storage
+    }
+
+    /// Persists immutable objects at paths disjoint from this publisher's
+    /// managed namespaces without invalidating the steady-state floor cache.
+    pub fn put_disjoint_immutable_batch(
+        &mut self,
+        items: &[(&StoragePath, &[u8])],
+    ) -> Result<(), WitnessQuorumV2Error> {
+        if items.iter().any(|(path, _)| self.paths.overlaps_any(path)) {
+            self.cache.invalidate();
+            return Err(WitnessQuorumV2Error::InvalidConfig("paths"));
+        }
+        let result = put_immutable_batch(&mut self.storage, items, true);
+        if result.is_err() {
+            self.cache.invalidate();
+        }
+        result
     }
 
     /// Consumes this publisher and returns storage.
@@ -705,6 +742,7 @@ impl<S: FloorStorageFs> WitnessQuorumPublisherV2<S> {
         &mut self,
         verified: &VerifiedRosterEpoch,
     ) -> Result<PublishReceipt, WitnessQuorumV2Error> {
+        self.cache.invalidate();
         if verified.roster().epoch != 0 || verified.cut().is_some() {
             return Err(WitnessQuorumV2Error::InvalidTransition("genesis"));
         }
@@ -751,6 +789,7 @@ impl<S: FloorStorageFs> WitnessQuorumPublisherV2<S> {
         package_bytes: &[u8],
         final_old_receipt: &[u8],
     ) -> Result<WitnessCutoverReport, WitnessQuorumV2Error> {
+        self.cache.invalidate();
         self.pins.pins_for_epoch(successor)?;
         let cut = successor
             .cut()
@@ -899,11 +938,38 @@ impl<S: FloorStorageFs> WitnessQuorumPublisherV2<S> {
         input: WitnessQuorumInput<'_>,
         verifiers: WitnessQuorumVerifiers<'_>,
     ) -> Result<WitnessQuorumV2Outcome, WitnessQuorumV2Error> {
-        let epoch_pins = self.pins.pins_for_epoch(verified)?;
+        match self.publish_signed_note_inner(verified, input, verifiers) {
+            Ok(outcome) => Ok(outcome),
+            Err(error) => {
+                self.cache.invalidate();
+                Err(error)
+            }
+        }
+    }
+
+    fn publish_signed_note_inner(
+        &mut self,
+        verified: &VerifiedRosterEpoch,
+        input: WitnessQuorumInput<'_>,
+        verifiers: WitnessQuorumVerifiers<'_>,
+    ) -> Result<WitnessQuorumV2Outcome, WitnessQuorumV2Error> {
+        self.cache.ensure_pins(&self.pins, verified)?;
         let global_meta = self.global_metadata()?;
-        let global = self
-            .read_global_floor()?
-            .ok_or(WitnessQuorumV2Error::InvalidTransition("missingGenesis"))?;
+        let (global, cached_epoch_meta, cached_heartbeat, cache_hit) =
+            if let Some(cached) = self.cache.match_global(global_meta) {
+                (
+                    cached.global_floor.clone(),
+                    Some(cached.epoch_state_meta),
+                    cached.heartbeat.clone(),
+                    true,
+                )
+            } else {
+                self.cache.invalidate_floor();
+                let global = self
+                    .read_global_floor()?
+                    .ok_or(WitnessQuorumV2Error::InvalidTransition("missingGenesis"))?;
+                (global, None, None, false)
+            };
         if global.epoch != verified.roster().epoch {
             return Err(WitnessQuorumV2Error::EpochMismatch {
                 supplied: verified.roster().epoch,
@@ -940,7 +1006,9 @@ impl<S: FloorStorageFs> WitnessQuorumPublisherV2<S> {
         {
             return Err(WitnessQuorumV2Error::InvalidState("countedOperators"));
         }
-        self.repair_epoch_state(verified.roster().epoch, &global)?;
+        if !cache_hit {
+            self.repair_epoch_state(verified.roster().epoch, &global)?;
+        }
         let epoch = verified.roster().epoch;
         let strict_required = self.pins.publication.profiles.contains(Profile::Strict);
         if !strict_required && !input.strict_items.is_empty() {
@@ -968,42 +1036,28 @@ impl<S: FloorStorageFs> WitnessQuorumPublisherV2<S> {
         if note.tree_size < global.size {
             return Err(WitnessQuorumError::MonotonicityViolation("treeSize").into());
         }
-        let prior_receipt = if global.size == 0 {
+        let prior_heartbeat_serial = if global.size == 0 {
             None
+        } else if let Some(cached) = cached_heartbeat.filter(|entry| {
+            entry.epoch == epoch
+                && entry.size == global.size
+                && entry.receipt_digest == global.receipt_digest
+        }) {
+            Some(cached.heartbeat_serial)
         } else {
-            let bytes = read_object(
-                &mut self.storage,
-                &self.paths.receipt_path(epoch, global.size)?,
-                MAX_RECEIPT_BYTES,
-            )?
-            .ok_or(WitnessQuorumV2Error::InvalidState("missingFloorReceipt"))?;
-            let receipt = WitnessPublisherReceipt::decode(&bytes)?;
-            let receipt_epoch_valid =
-                if verified.continuity_floor() == global.size && verified.continuity_floor() != 0 {
-                    receipt
-                        .epoch
-                        .checked_add(1)
-                        .is_some_and(|predecessor| predecessor == global.epoch)
-                } else {
-                    receipt.epoch == global.epoch
-                };
-            if sha384(&bytes) != global.receipt_digest
-                || receipt.size != global.size
-                || receipt.root != global.root
-                || receipt.operators != global.counted_operators
-                || !receipt_epoch_valid
-            {
-                return Err(WitnessQuorumV2Error::InvalidState("floorReceipt"));
-            }
-            Some(receipt)
+            load_prior_heartbeat_serial(&mut self.storage, &self.paths, verified, epoch, &global)?
         };
-        if let Some(prior) = &prior_receipt
-            && input.head.heartbeat_serial < prior.heartbeat_serial
+        if let Some(prior_serial) = prior_heartbeat_serial
+            && input.head.heartbeat_serial < prior_serial
         {
             return Err(WitnessQuorumError::MonotonicityViolation("heartbeatSerial").into());
         }
 
-        let operators = verify_note_signers(&epoch_pins, &note, input.signed_note, verifiers.notes)
+        let epoch_pins = self
+            .cache
+            .pins_ref()
+            .ok_or(WitnessQuorumV2Error::InvalidConfig("pins"))?;
+        let operators = verify_note_signers(epoch_pins, &note, input.signed_note, verifiers.notes)
             .map_err(WitnessQuorumV2Error::Quorum)?;
         let anchor = self.target(
             input.anchor_payload,
@@ -1024,7 +1078,7 @@ impl<S: FloorStorageFs> WitnessQuorumPublisherV2<S> {
         )?;
         let strict_heads = if strict_required {
             validate_strict_items(
-                &epoch_pins,
+                epoch_pins,
                 input.strict_items,
                 &note,
                 &[&anchor, &dependent],
@@ -1125,7 +1179,18 @@ impl<S: FloorStorageFs> WitnessQuorumPublisherV2<S> {
             .ok_or(WitnessQuorumV2Error::InvalidState("fenceOverflow"))?;
         let next_bytes = next.encode()?;
         let global_receipt = self.write_global_bytes(&next_bytes, Some(global_meta))?;
-        let epoch_receipt = self.write_epoch_state_bytes(epoch, &next_bytes, None)?;
+        let epoch_receipt = self.write_epoch_state_bytes(epoch, &next_bytes, cached_epoch_meta)?;
+        self.cache.update_floor(SteadyStateFloorCache {
+            global_meta: (global_receipt.generation, global_receipt.fence),
+            global_floor: next.clone(),
+            epoch_state_meta: (epoch_receipt.generation, epoch_receipt.fence),
+            heartbeat: Some(CachedHeartbeat {
+                epoch,
+                size: note.tree_size,
+                receipt_digest,
+                heartbeat_serial: input.head.heartbeat_serial,
+            }),
+        });
         Ok(WitnessQuorumV2Outcome::Published(Box::new(
             WitnessQuorumV2Report {
                 quorum: WitnessQuorumReport {
@@ -1281,18 +1346,7 @@ impl<S: FloorStorageFs> WitnessQuorumPublisherV2<S> {
         bytes: &[u8],
         expected: Option<(u64, pqvcs_server_foundation::storage::FenceToken)>,
     ) -> Result<PublishReceipt, WitnessQuorumV2Error> {
-        let mode = match expected {
-            Some((generation, fence)) => PublishMode::ReplaceExpected { generation, fence },
-            None => PublishMode::NoReplace,
-        };
-        let receipt = self
-            .storage
-            .publish(self.paths.global_floor(), bytes, mode)
-            .map_err(publish_conflict)?;
-        self.storage
-            .sync_dir(&self.paths.global_floor().parent())
-            .map_err(WitnessQuorumV2Error::Storage)?;
-        Ok(receipt)
+        write_global_bytes(&mut self.storage, &self.paths, bytes, expected)
     }
 
     fn write_epoch_state_bytes(
@@ -1301,63 +1355,14 @@ impl<S: FloorStorageFs> WitnessQuorumPublisherV2<S> {
         bytes: &[u8],
         expected: Option<(u64, pqvcs_server_foundation::storage::FenceToken)>,
     ) -> Result<PublishReceipt, WitnessQuorumV2Error> {
-        let path = self.paths.epoch_state_path(epoch)?;
-        let metadata = match expected {
-            Some(value) => Some(value),
-            None => match self.storage.object_metadata(&path) {
-                Ok(value) => Some(value),
-                Err(StorageFailure::NotFound) => None,
-                Err(error) => return Err(WitnessQuorumV2Error::Storage(error)),
-            },
-        };
-        let mode = match metadata {
-            Some((generation, fence)) => PublishMode::ReplaceExpected { generation, fence },
-            None => PublishMode::NoReplace,
-        };
-        let receipt = match self.storage.publish(&path, bytes, mode) {
-            Ok(receipt) => receipt,
-            Err(StorageFailure::AlreadyExists) if metadata.is_none() => {
-                self.expect_exact(&path, bytes)?;
-                let (generation, fence) = self
-                    .storage
-                    .object_metadata(&path)
-                    .map_err(WitnessQuorumV2Error::Storage)?;
-                PublishReceipt { generation, fence }
-            }
-            Err(error) => return Err(publish_conflict(error)),
-        };
-        self.storage
-            .sync_dir(&path.parent())
-            .map_err(WitnessQuorumV2Error::Storage)?;
-        Ok(receipt)
+        write_epoch_state_bytes(&mut self.storage, &self.paths, epoch, bytes, expected)
     }
 
     fn put_immutable_batch(
         &mut self,
         items: &[(&StoragePath, &[u8])],
     ) -> Result<(), WitnessQuorumV2Error> {
-        if items.is_empty() {
-            return Ok(());
-        }
-        let outcomes = self
-            .storage
-            .create_exclusive_batch(items)
-            .map_err(WitnessQuorumV2Error::Storage)?;
-        if outcomes.len() != items.len() {
-            let err = BackendError::new(BackendErrorKind::ProtocolViolation);
-            return Err(WitnessQuorumV2Error::Storage(StorageFailure::Backend(err)));
-        }
-        let mut parents = BTreeSet::new();
-        for ((path, bytes), outcome) in items.iter().zip(outcomes) {
-            if outcome == CreateExclusiveOutcome::AlreadyExists {
-                self.expect_exact(path, bytes)?;
-            }
-            parents.insert(path.parent());
-        }
-        let sync_paths: Vec<&StoragePath> = parents.iter().collect();
-        self.storage
-            .sync_dirs(&sync_paths)
-            .map_err(WitnessQuorumV2Error::Storage)
+        put_immutable_batch(&mut self.storage, items, false)
     }
 
     fn expect_exact(
@@ -1365,12 +1370,6 @@ impl<S: FloorStorageFs> WitnessQuorumPublisherV2<S> {
         path: &StoragePath,
         bytes: &[u8],
     ) -> Result<(), WitnessQuorumV2Error> {
-        let actual = read_object(&mut self.storage, path, bytes.len().saturating_add(1))?
-            .ok_or(WitnessQuorumV2Error::Storage(StorageFailure::Corrupted))?;
-        if actual == bytes {
-            Ok(())
-        } else {
-            Err(WitnessQuorumV2Error::ForkHaltEvidence)
-        }
+        expect_exact(&mut self.storage, path, bytes, false)
     }
 }

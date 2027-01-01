@@ -58,6 +58,7 @@ CLI_FAMILY_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
 # deferred workflows not modeled as dedicated prototype controls.
 CLI_SINGLE_VERB_EXCLUSIONS: dict[str, str] = {
     "apply": "Raw unified diff patch application to the working copy; terminal-first patch utility.",
+    "archive": "Read-only deterministic `.tar`, `.tar.gz`, and `.zip` source archive exporter; terminal-first export utility.",
     "backout": "Visible compatibility alias for `ord revert`; covered via ord revert.",
     "bugreport": "Read-only diagnostic bundle generator for bug reports; terminal-first support utility.",
     "checkout": "Visible compatibility alias for `ord switch`; covered via ord switch.",
@@ -78,8 +79,7 @@ CLI_SINGLE_VERB_EXCLUSIONS: dict[str, str] = {
 
 
 # Explicit, documented exclusion list for non-UI or deferred subcommands within
-# covered CLI families. Covered families with full UI parity (`key`, `hosted`)
-# intentionally have zero subcommand exclusions.
+# covered CLI families.
 CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
     "branch rename": "Local branch rename utility; terminal-first pointer maintenance command.",
     "branch track": "Upstream tracking configuration in colocated `.git/config`; terminal-first Git config utility.",
@@ -91,12 +91,13 @@ CLI_SUBCOMMAND_PROTOTYPE_EXCLUSIONS: dict[str, str] = {
     "git remote": "Remote repository URL management; terminal-first configuration utility.",
     "git setup-signing": "Local Git GPG/SSH config helper; terminal-first setup command.",
     "git submodule": "Nested Git submodule management; filesystem-level CLI utility.",
+    "hosted logout": "Local hosted credential removal and transport profile cleanup; terminal-first auth lifecycle command.",
+    "key backup": "Passphrase-encrypted device signing key backup to file; terminal-first key recovery utility.",
+    "key restore": "Passphrase-encrypted device signing key restore from backup file; terminal-first key recovery utility.",
     "op abandon": "Checkpointed operation-log prefix compaction utility; terminal-first maintenance command.",
     "op restore": "Low-level operation-log state restore; superseded by ord undo/redo in prototype.",
     "pr close": "PR close mutation; emitted dynamically via action template in PR workbench preview.",
     "pr reopen": "Reopen closed PR; emitted dynamically via action template in PR workbench preview.",
-    "proof protect": "Low-level proof policy protection helper; terminal-first utility.",
-    "proof warrant": "Standalone agent warrant inspection; reflected via Agent Guardrails.",
     "rehearse package": "Offline rehearsal archive packaging; terminal-first export utility.",
     "shelve apply": "Named shelf apply alias; superseded by ord stash apply in Working Copy workbench preview.",
     "shelve drop": "Named shelf deletion; handled dynamically via prefix in Working Copy workbench preview.",

@@ -644,6 +644,7 @@ pub(super) fn run_fast_path(
                 &WhoArgs {
                     revision: None,
                     count: None,
+                    owners: false,
                     path: None,
                 },
                 &base

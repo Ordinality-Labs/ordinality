@@ -22,7 +22,11 @@ mod commands;
 mod console;
 #[cfg(test)]
 mod console_tests;
+#[cfg(test)]
+mod format_doc_m2_trust_tests;
 pub mod json;
+#[cfg(test)]
+mod json_tests;
 pub use commands::message;
 #[cfg(test)]
 mod non_interactive_guards_tests;

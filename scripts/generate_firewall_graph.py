@@ -21,7 +21,6 @@ TREE_SCOPES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "workspace": (
         ("--workspace",),
         (
-            "syn@3.0.10",
             "rand@0.10.4",
             "pqvcs-wire",
             "pqvcs-wire-proofs",
@@ -69,16 +68,15 @@ TREE_SCOPES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "pqvcs-keystore",
             "--no-default-features",
         ),
-        ("syn@3.0.10", "rand@0.10.4", "pqvcs-wire", "pqvcs-wire-proofs", "rustix@1.1.6"),
+        ("rand@0.10.4", "pqvcs-wire", "pqvcs-wire-proofs", "rustix@1.1.6"),
     ),
     "pqvcs-kernel": (
         ("-p", "pqvcs-kernel"),
-        ("syn@3.0.10", "rustix@1.1.6"),
+        ("rustix@1.1.6",),
     ),
     "pqvcs-cli": (
         ("-p", "pqvcs-cli"),
         (
-            "syn@3.0.10",
             "rustix@1.1.6",
             "pqvcs-kernel",
             "clap_builder@4.6.10",
@@ -87,7 +85,6 @@ TREE_SCOPES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "pqvcs-cli-no-dev": (
         ("-p", "pqvcs-cli", "-e", "no-dev"),
         (
-            "syn@3.0.10",
             "rustix@1.1.6",
             "pqvcs-kernel",
             "clap_builder@4.6.10",
@@ -144,10 +141,21 @@ TREE_SCOPES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
 # on Windows they are absent from the resolved cargo tree graph and resolve to [].
 UNIX_ONLY_PACKAGES: frozenset[str] = frozenset({"libc@0.2.191", "rustix@1.1.6"})
 
+_DEFAULT_FORBIDDEN_PROC_MACROS: frozenset[str] = frozenset({"syn", "thiserror-impl"})
+
 # Packages that must never appear in a given default-feature cargo tree scope.
 # Enforced during CI graph generation so regressions fail fast before shards run.
 FORBIDDEN_SCOPE_PACKAGES: dict[str, frozenset[str]] = {
-    "pqvcs-sign": frozenset({"zstd-sys", "cryptoki"}),
+    "workspace": _DEFAULT_FORBIDDEN_PROC_MACROS,
+    "interim": _DEFAULT_FORBIDDEN_PROC_MACROS,
+    "pqvcs-kernel": _DEFAULT_FORBIDDEN_PROC_MACROS,
+    "pqvcs-cli": _DEFAULT_FORBIDDEN_PROC_MACROS,
+    "pqvcs-cli-no-dev": _DEFAULT_FORBIDDEN_PROC_MACROS,
+    "pqvcs-sign": frozenset({"zstd-sys", "cryptoki"}) | _DEFAULT_FORBIDDEN_PROC_MACROS,
+    "pqvcs-keystore": _DEFAULT_FORBIDDEN_PROC_MACROS,
+    "pqvcs-proof-verifier": _DEFAULT_FORBIDDEN_PROC_MACROS,
+    "pqvcs-cli-inspect": _DEFAULT_FORBIDDEN_PROC_MACROS,
+    "pqvcs-hosted-service": _DEFAULT_FORBIDDEN_PROC_MACROS,
 }
 
 

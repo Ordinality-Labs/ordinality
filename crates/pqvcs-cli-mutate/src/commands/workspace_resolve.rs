@@ -248,10 +248,11 @@ fn emit_outcome(ctx: &RunContext, outcome: &ResolveOutcome) -> Result<(), CliErr
     }
 
     if !outcome.found {
-        return Err(CliError::Workspace(format!(
-            "workspace '{}' not found",
-            escape(outcome.name.as_bytes())
-        )));
+        return Err(CliError::entity_not_found(
+            crate::error::EntityKind::Workspace,
+            outcome.name.as_bytes(),
+            outcome.registered_workspaces.iter().map(String::as_bytes),
+        ));
     }
     if outcome.available
         && let Some(ref p) = outcome.path

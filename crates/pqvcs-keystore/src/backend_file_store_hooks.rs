@@ -10,12 +10,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use pqvcs_kernel::crypto::{default_composite_algorithm, Profile};
 
+#[cfg(unix)]
+use crate::durability_marker_name;
 use crate::file::unsupported_rename_error_for_test;
 #[cfg(unix)]
 use crate::file::{fail_next_dir_sync_for_test, DirSyncFault};
-use crate::{device_entry_name, durability_marker_name, Created, KeyStore, KeyStoreError};
-
-/// A directory under the system temp dir, removed on drop.
+use crate::{device_entry_name, Created, KeyStore, KeyStoreError};
 struct TestDir(PathBuf);
 
 impl TestDir {
@@ -123,7 +123,8 @@ fn a_rename_failure_other_than_unsupported_maps_to_io() {
 const FALLBACK_PUBLISHES: bool = cfg!(any(
     target_os = "linux",
     target_os = "android",
-    target_vendor = "apple"
+    target_vendor = "apple",
+    windows
 ));
 
 /// The names in `dir`, sorted.
@@ -165,6 +166,7 @@ fn the_fallback_leaves_a_file_named_like_a_lock_byte_for_byte() {
     if FALLBACK_PUBLISHES {
         assert!(matches!(r, Ok((_, Created::New))), "{r:?}");
         expected.push(OsString::from(entry));
+        #[cfg(unix)]
         expected.push(OsString::from(durability_marker_name(entry)));
         expected.sort();
     } else {
@@ -177,10 +179,7 @@ fn the_fallback_leaves_a_file_named_like_a_lock_byte_for_byte() {
     assert_eq!(sorted_names(&dir), expected);
 }
 
-/// Devin Review on PR #42, finding 2: a key another tool creates at the entry
-/// after this store found it absent, as `pqvcs-sign keygen --out <entry>`
-/// can, is never replaced. The store loads it as a lost race, or, where no
-/// no-replace rename exists, fails and leaves it as it was.
+/// Keeps a key created by another tool just before fallback publish.
 #[test]
 fn the_fallback_keeps_a_key_created_just_before_its_publish() {
     let t = TestDir::new("rival");
@@ -207,10 +206,9 @@ fn the_fallback_keeps_a_key_created_just_before_its_publish() {
         );
     }
     assert_eq!(std::fs::read(dir.join(entry)).unwrap(), rival);
-    // The temporary file is gone and only the entry (and, after confirmed
-    // lost-race recovery, its durability marker) is present.
     let mut expected = vec![OsString::from(entry)];
     if FALLBACK_PUBLISHES {
+        #[cfg(unix)]
         expected.push(OsString::from(durability_marker_name(entry)));
         expected.sort();
     }
@@ -544,6 +542,7 @@ fn load_or_create_key_pair_lost_race_returns_rival_key_pair() {
         assert_eq!(created, Created::Existing);
         assert_eq!(pair.key_id(), rival_pair.key_id());
         assert_eq!(pair.public(), rival_pair.public());
+        #[cfg(unix)]
         expected.push(OsString::from(durability_marker_name(entry)));
         expected.sort();
     } else {

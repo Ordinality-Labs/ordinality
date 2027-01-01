@@ -44,6 +44,7 @@ pqvcs-kernel-store.workspace = true
 pqvcs-keystore = { path = "../pqvcs-keystore", default-features = false }
 clap.workspace = true
 hex.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 pqvcs-kernel-test-support.workspace = true

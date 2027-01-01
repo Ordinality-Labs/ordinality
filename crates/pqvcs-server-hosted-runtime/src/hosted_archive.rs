@@ -22,6 +22,7 @@ use pqvcs_wire::hosted_enrollment::HostedScope;
 
 mod deletion;
 mod delta;
+mod direct_encode;
 mod export_ops;
 mod indexes;
 mod package_codec;
@@ -43,11 +44,11 @@ use snapshot_codec::{
     snapshot_count, snapshot_decode_receipt, snapshot_encode_receipt, snapshot_request_id,
 };
 pub use types::{
-    preview_proof_set, u64_len, ArchiveEntry, ArchiveObjectInput, ArchiveObjectKind,
-    ArchivePreview, ArchivePreviewItem, ArchiveReceipt, ArchiveRestoreReport, ArchivedObject,
-    ArchivedProofSet, CancellationReceipt, DecodedExport, DeletionMarker, DeletionReport,
-    EntryState, ExportArtifact, ExportReceipt, ExportedProofSet, HostedArchiveError,
-    HostedArchiveService, ProofSetInput,
+    preview_proof_set, preview_proof_set_and_bundle, u64_len, ArchiveEntry, ArchiveObjectInput,
+    ArchiveObjectKind, ArchivePreview, ArchivePreviewItem, ArchiveReceipt, ArchiveRestoreReport,
+    ArchivedObject, ArchivedProofSet, CancellationReceipt, DecodedExport, DeletionMarker,
+    DeletionReport, EntryState, ExportArtifact, ExportReceipt, ExportedProofSet,
+    HostedArchiveError, HostedArchiveService, ProofSetInput,
 };
 use types::{CancellationState, ExportRecord, IntakeRecord};
 

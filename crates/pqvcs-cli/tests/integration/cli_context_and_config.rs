@@ -1,9 +1,9 @@
 //! Integration tests for global `-C` / `-R`/`--repository` flags,
 //! `ord init [<directory>]`, and `ord config`.
 
-use std::ffi::OsStr;
-use std::fs;
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::path::Path;
+use std::{ffi::OsStr, fs};
 
 use pqvcs_cli::repo::{Config, DEFAULT_MAX_NEW_FILE_SIZE};
 

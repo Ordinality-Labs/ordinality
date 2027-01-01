@@ -106,6 +106,12 @@ pub(super) fn command_name(command: &Command) -> &'static str {
                 Some(pqvcs_cli_agent::commands::agent::AgentCheckpointCommand::List(_)) => {
                     "agent checkpoint list"
                 }
+                Some(pqvcs_cli_agent::commands::agent::AgentCheckpointCommand::Show(_)) => {
+                    "agent checkpoint show"
+                }
+                Some(pqvcs_cli_agent::commands::agent::AgentCheckpointCommand::Diff(_)) => {
+                    "agent checkpoint diff"
+                }
                 None => "agent checkpoint",
             },
             Some(AgentCommand::Rollback(_)) => "agent rollback",
@@ -122,6 +128,7 @@ pub(super) fn command_name(command: &Command) -> &'static str {
             HostedCommand::PolicyImport(_) => "hosted policy-import",
             HostedCommand::DisableSync => "hosted disable-sync",
             HostedCommand::EnableSync => "hosted enable-sync",
+            HostedCommand::Logout(_) => "hosted logout",
             #[cfg(feature = "hosted-client")]
             HostedCommand::Login(_) => "hosted login",
             #[cfg(feature = "hosted-client")]
@@ -196,6 +203,7 @@ pub(super) fn command_name(command: &Command) -> &'static str {
             FileCommand::CheckIgnore(_) => "file check-ignore",
         },
         Command::Blame(_) => "file annotate",
+        Command::Archive(_) => "archive",
         Command::Branch(args) => match &args.subcommand {
             None | Some(BranchCommand::List(_)) => "branch list",
             Some(BranchCommand::Create(_)) => "branch create",
@@ -236,6 +244,8 @@ pub(super) fn command_name(command: &Command) -> &'static str {
             KeyCommand::Label(_) => "key label",
             KeyCommand::Trust(_) => "key trust",
             KeyCommand::Untrust(_) => "key untrust",
+            KeyCommand::Backup(_) => "key backup",
+            KeyCommand::Restore(_) => "key restore",
         },
         Command::Rehearse(cmd) => match cmd {
             RehearseCommand::Inventory(_) => "rehearse inventory",

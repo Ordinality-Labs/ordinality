@@ -114,7 +114,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         follow_info: Option<&HashMap<ObjectId, FollowRevInfo>>,
         line_range_info: Option<&HashMap<ObjectId, LineRangeRevInfo>>,
     ) -> Result<String, CliError> {
-        let mut tree_cache = TreeCache::new(self.store);
+        let mut tree_cache = TreeCache::with_local_stats(self.store, self.repo);
         let conflict_by_rev = collect_conflicts(&mut tree_cache, ordered, changes);
         let working_copy = view.map(View::default_working_copy);
         let mut branch_map: HashMap<ObjectId, Vec<String>> = HashMap::new();

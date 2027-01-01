@@ -20,9 +20,9 @@ const FORMAT_HEADER: &str = "format = 1";
 /// Maximum revocation reason length in UTF-8 bytes.
 const MAX_REASON_LEN: usize = 256;
 /// Maximum team trust manifest file size read (4 MiB).
-pub const MAX_MANIFEST_LEN: u64 = 4 * 1024 * 1024;
+pub(crate) const MAX_MANIFEST_LEN: u64 = 4 * 1024 * 1024;
 /// Maximum public key file size read when resolving manifest keys (16 KiB).
-pub const MAX_MANIFEST_PUBLIC_KEY_LEN: u64 = 16 * 1024;
+pub(crate) const MAX_MANIFEST_PUBLIC_KEY_LEN: u64 = 16 * 1024;
 
 /// Returns `true` when `bytes` begins with a plain-text `format = 1` trust manifest header.
 pub fn looks_like_manifest(bytes: &[u8]) -> bool {

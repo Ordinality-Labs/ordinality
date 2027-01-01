@@ -16,12 +16,10 @@ from __future__ import annotations
 
 import argparse
 import difflib
-import hashlib
 import json
 import os
 import re
 import shutil
-import struct
 import subprocess
 import sys
 import tempfile
@@ -29,6 +27,19 @@ import time
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
+
+try:
+    from scripts.try_fixtures_workflow import (
+        FIXED_WORKFLOW_TAMPER_OFFSETS,
+        _rewrite_scope_ocp,
+        generate_workflow_proof_fixtures as _generate_workflow_proof_fixtures_impl,
+    )
+except ImportError:
+    from try_fixtures_workflow import (
+        FIXED_WORKFLOW_TAMPER_OFFSETS,
+        _rewrite_scope_ocp,
+        generate_workflow_proof_fixtures as _generate_workflow_proof_fixtures_impl,
+    )
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_TRY_HTML = ROOT / "site" / "try.html"
@@ -40,7 +51,6 @@ FIXED_TIMESTAMP_ISO = "2026-01-15T12:00:00Z"
 FIXED_TIMESTAMP_MS = 1768478400000
 FIXED_LOG_TAIL_OFFSET = 40960
 FIXED_VERSION_COMMIT = "dev"
-FIXED_WORKFLOW_TAMPER_OFFSETS = {"composite": 28068, "strict": 27389}
 ZERO_SHA384_HEX = "0" * 96
 
 SHA384_PREFIXED_RE = re.compile(r"\bsha384:([0-9a-f]{96})\b")
@@ -53,7 +63,12 @@ CHANGE_ID_32_RE = re.compile(r"\b([k-z]{32})\b")
 ISO_TS_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\b")
 DURATION_SECS_RE = re.compile(r"\b\d+s\b")
 
-NON_JSON_METADATA_COMMANDS = frozenset({"agent"})
+NON_JSON_METADATA_COMMANDS: frozenset[str] = frozenset()
+
+try:
+    from scripts.try_companion_fixtures import build_companion_fixtures
+except ImportError:
+    from try_companion_fixtures import build_companion_fixtures
 
 
 class _TryCommandParser(HTMLParser):
@@ -81,14 +96,16 @@ def parse_try_commands(try_html: Path) -> list[tuple[str, str]]:
 
 
 def verify_metadata_json_eligibility(metadata_rs: Path) -> None:
-    """Confirm metadata.rs rejects --json for direct `agent`."""
+    """Confirm metadata.rs allows --json for direct `agent`."""
     text = metadata_rs.read_text(encoding="utf-8")
-    for arm in (
+    if "fn supports_json(" not in text:
+        raise RuntimeError(f"{metadata_rs}: expected supports_json function not found")
+    for forbidden_arm in (
         "Command::Agent(args) if args.subcommand.is_none() => false",
     ):
-        if arm not in text:
+        if forbidden_arm in text:
             raise RuntimeError(
-                f"{metadata_rs}: expected supports_json arm {arm!r} not found; "
+                f"{metadata_rs}: unexpected supports_json exclusion arm {forbidden_arm!r}; "
                 "update NON_JSON_METADATA_COMMANDS in scripts/generate_try_fixtures.py"
             )
 
@@ -119,10 +136,15 @@ class _Normalizer:
         self._change_prefix: dict[str, str] = {}
         self._receipts: dict[str, str] = {}
         self._raw_commit: str | None = None
+        self._raw_eval_time: str | None = None
 
     def set_raw_commit(self, commit: str) -> None:
         if commit and commit != FIXED_VERSION_COMMIT:
             self._raw_commit = commit
+
+    def set_raw_eval_time(self, eval_time_ms: str) -> None:
+        if eval_time_ms and eval_time_ms != str(FIXED_TIMESTAMP_MS):
+            self._raw_eval_time = eval_time_ms
 
     def register_run_id(self, run_id: str) -> str:
         """Map the first agent run ID to prefix `8f2a` matching site/try.html."""
@@ -214,13 +236,15 @@ class _Normalizer:
         text = re.sub(r"(sandbox:\s+\S+\s+\()(?!none\))[^)]+(\))", r"\1linux-landlock-userns\2", text)
         if self._raw_commit:
             text = text.replace(f"({self._raw_commit}, Ordinality)", f"({FIXED_VERSION_COMMIT}, Ordinality)")
+        if self._raw_eval_time:
+            text = text.replace(self._raw_eval_time, str(FIXED_TIMESTAMP_MS))
         return text
 
     def normalize_json(self, value: Any, *, key: str | None = None) -> Any:
         if isinstance(value, dict):
             out: dict[str, Any] = {}
             for k, v in value.items():
-                if k in ("time", "timestamp_ns") and isinstance(v, int):
+                if k in ("time", "timestamp_ns", "evaluation_time") and isinstance(v, int):
                     out[k] = FIXED_TIMESTAMP_MS
                 elif k == "unrecovered_tail_offset" and isinstance(v, int):
                     out[k] = FIXED_LOG_TAIL_OFFSET
@@ -256,7 +280,7 @@ def _run_cmd(
     return proc
 
 
-def _parse_cli_json(stdout: str, label: str) -> dict[str, Any]:
+def _parse_cli_json(stdout: str, label: str, *, expected_schema: str = "ordinality.cli.v1") -> dict[str, Any]:
     try:
         payload = json.loads(stdout)
     except json.JSONDecodeError as exc:
@@ -264,7 +288,7 @@ def _parse_cli_json(stdout: str, label: str) -> dict[str, Any]:
     expected_keys = {"schema", "command", "ok", "data"}
     if not isinstance(payload, dict) or set(payload.keys()) != expected_keys:
         raise RuntimeError(f"{label}: unexpected JSON envelope keys: {payload!r}")
-    if payload.get("schema") != "ordinality.cli.v1" or payload.get("ok") is not True:
+    if payload.get("schema") != expected_schema or payload.get("ok") is not True:
         raise RuntimeError(f"{label}: unexpected envelope header: {payload!r}")
     return payload
 
@@ -295,9 +319,12 @@ def _build_env(tmp_path: Path) -> dict[str, str]:
     return env
 
 
-def _truncate_help(text: str, max_lines: int = 16) -> str:
-    lines = text.rstrip("\n").splitlines()
-    return "\n".join(lines[:max_lines]) if len(lines) > max_lines else "\n".join(lines)
+def _truncate_help(text: str) -> str:
+    """Keep full command-specific help (up to Global Options) without splitting options."""
+    cleaned = text.rstrip("\n")
+    marker = "\n\nGlobal Options:\n"
+    idx = cleaned.find(marker)
+    return cleaned[:idx] if idx != -1 else cleaned
 
 
 def generate_fixtures(
@@ -305,6 +332,9 @@ def generate_fixtures(
     *,
     try_html: Path = DEFAULT_TRY_HTML,
     metadata_rs: Path = DEFAULT_METADATA_RS,
+    pqvcs_sign_bin: Path | None = None,
+    ord_tui_bin: Path | None = None,
+    ord_mcp_bin: Path | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Execute `ord` in an isolated temp workspace and return normalized fixtures."""
     verify_metadata_json_eligibility(metadata_rs)
@@ -324,11 +354,13 @@ def generate_fixtures(
         repo_nogit = tmp_path / "repo-nogit"
         repo_nogit_txt = tmp_path / "repo-nogit-txt"
         verify_dir = tmp_path / "verify"
-        for directory in (repo_main, repo_init_txt, repo_nogit, repo_nogit_txt, verify_dir):
+        art_dir = tmp_path / "proof-artifacts"
+        for directory in (repo_main, repo_init_txt, repo_nogit, repo_nogit_txt, verify_dir, art_dir):
             directory.mkdir(parents=True, exist_ok=True)
 
         norm = _Normalizer(
             [
+                (str(art_dir) + os.sep, ""),
                 (str(repo_main), "/workspace/repo"),
                 (str(repo_init_txt), "/workspace/repo"),
                 (str(repo_nogit), "/workspace/repo"),
@@ -389,6 +421,11 @@ def generate_fixtures(
             "export function ExportCsv() {\n  return <button>Export CSV</button>;\n}\n", encoding="utf-8"
         )
         capture_json("status", "1 added · main", ["status"])
+        editor_status_json = _parse_cli_json(
+            _run_cmd([ord_str, "status", "--no-snapshot", "--json"], repo_main, env).stdout,
+            "editors-status",
+        )
+        editor_status_diff = _run_cmd([ord_str, "status", "--no-snapshot"], repo_main, env).stdout
 
         save_json = _parse_cli_json(
             _run_cmd([ord_str, "save", "-m", "Add CSV export", "--json"], repo_main, env).stdout, "save"
@@ -405,56 +442,123 @@ def generate_fixtures(
             "json_pill": "ok: true",
         }
 
-        # 4. Agent direct run (unsupported --json), agent list, agent show, undo
-        agent_probe = _run_cmd(
-            [ord_str, "agent", "--json", "--name", "agent", "--", "true"], repo_main, env, expect_ok=False
-        )
-        if agent_probe.returncode == 0 or json.loads(agent_probe.stderr).get("error", {}).get("kind") != "json_unsupported":
-            raise RuntimeError(f"expected json_unsupported from `ord agent --json`, got: {agent_probe.stderr!r}")
-
-        agent_txt = _run_cmd(
+        # 4. Agent direct run (--json supported), agent list, agent show, undo
+        agent_proc = _run_cmd(
             [
-                ord_str, "agent", "--name", "agent", "--scope", "charts/**", "--", "sh", "-c",
+                ord_str, "agent", "--json", "--name", "agent", "--scope", "charts/**", "--", "sh", "-c",
                 f'printf "export function SalesChart() {{\\n  return <LineChart />;\\n}}\\n" > charts/Sales.tsx '
                 f'&& "{ord_str}" save -m "Try line chart"',
             ],
             repo_main,
             env,
-        ).stdout
+        )
+        agent_json = _parse_cli_json(agent_proc.stdout, "agent")
+        run_id = agent_json["data"]["run_id"]
+        norm.register_run_id(run_id)
+        run_prefix = agent_json["data"]["run_prefix"]
+        next_cmds = agent_json["data"]["next_commands"]
+        child_out = agent_proc.stderr.strip()
+        agent_summary_lines = [
+            f"agent run {run_prefix} ({agent_json['data']['status']})",
+            f"  next: {next_cmds['show']} | {next_cmds['diff']} | {next_cmds['undo']}",
+        ]
+        agent_txt = f"{child_out}\n" + "\n".join(agent_summary_lines) if child_out else "\n".join(agent_summary_lines)
         raw["agent"] = {
             "status": "run 8f2a · scoped",
             "diff": agent_txt,
-            "json": None,
-            "json_pill": "--json unsupported",
-            "json_text": (
-                "Direct `ord agent` runs do not support --json output (json_unsupported).\n"
-                "Re-run without '--json' for human-readable or raw output."
-            ),
+            "json": agent_json,
+            "json_pill": "ok: true",
+            "_normalize_duration": True,
         }
 
-        agent_list_json = capture_json("agent-list", "1 recorded run", ["agent", "list"], normalize_duration=True)
-        run_id = agent_list_json["data"]["runs"][0]["run_id"]
-        norm.register_run_id(run_id)
-        run_prefix = run_id[:8]
+        capture_json("agent-list", "1 recorded run", ["agent", "list"], normalize_duration=True)
         capture_json("agent-show", "run 8f2a · 1 file", ["agent", "show", run_prefix], normalize_duration=True)
         capture_json("undo", "dry-run · 1 revert", ["undo", "--run", run_prefix, "--dry-run"])
 
         # 5. History inspection and verification
         log_json = capture_json("log", "revisions · signed", ["log"])
         raw["log"]["status"] = f"{len(log_json['data']['revisions'])} revisions · signed"
-        capture_json("who", "1 revision · Sales.tsx", ["who", "charts/Sales.tsx"])
+        who_json = capture_json("who", "revisions · Sales.tsx", ["who", "charts/Sales.tsx"])
+        who_count = len(who_json["data"]["revisions"])
+        raw["who"]["status"] = f"{who_count} {'revision' if who_count == 1 else 'revisions'} · Sales.tsx"
         verify_json = capture_json("verify", "ops · offline", ["verify"])
         raw["verify"]["status"] = f"{verify_json['data']['operations']} ops · offline"
         capture_json("resolve", "0 conflicts · clean", ["resolve", "--list"])
 
-        # 6. Proofs (create, show, verify)
-        (repo_main / "NOTES.md").write_text("release notes\n", encoding="utf-8")
+        # 6. Warranted proofs (delegated agent run + host-issued warrant + create, show, verify)
+        ready_path = art_dir / "agent.ready"
+        warrant_tmp = art_dir / "allowed.acw.tmp"
+        warrant_path = art_dir / "allowed.acw"
+        proof_path = art_dir / "change.ocp"
+        proof_create_json_path = art_dir / "proof-create.json"
+        helper_script = art_dir / "warranted_proof_agent.py"
+        helper_script.write_text(
+            f"#!/usr/bin/env python3\n"
+            f"import subprocess, sys, time\n"
+            f"from pathlib import Path\n"
+            f'Path("charts/Sales.tsx").write_text('
+            f'"export function SalesChart() {{\\n  return <LineChart variant=\\"warranted\\" />;\\n}}\\n", '
+            f'encoding="utf-8")\n'
+            f"Path({str(ready_path)!r}).write_text('ready\\n', encoding='utf-8')\n"
+            f"warrant, deadline = Path({str(warrant_path)!r}), time.monotonic() + 30.0\n"
+            f"while not warrant.exists():\n"
+            f"    if time.monotonic() > deadline:\n"
+            f"        sys.exit('timed out waiting for host warrant')\n"
+            f"    time.sleep(0.02)\n"
+            f"proc = subprocess.run(\n"
+            f"    [{ord_str!r}, 'proof', 'create', '--warrant', str(warrant), '--output', {str(proof_path)!r}, '--json'],\n"
+            f"    text=True, capture_output=True, check=False,\n"
+            f")\n"
+            f"if proc.returncode != 0:\n"
+            f"    print(proc.stdout, proc.stderr, file=sys.stderr)\n"
+            f"    sys.exit(proc.returncode)\n"
+            f"Path({str(proof_create_json_path)!r}).write_text(proc.stdout, encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        helper_script.chmod(0o755)
+        agent_cmd = [
+            ord_str,
+            "agent",
+            "--name",
+            "agent",
+            "--scope",
+            "charts/**",
+            "--allow-write",
+            str(art_dir),
+            "--",
+            sys.executable,
+            str(helper_script),
+        ]
+        agent_proc = subprocess.Popen(
+            agent_cmd,
+            cwd=str(repo_main),
+            env=env,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            deadline = time.monotonic() + 30.0
+            while not ready_path.exists() and agent_proc.poll() is None:
+                if time.monotonic() > deadline:
+                    raise RuntimeError("timed out waiting for sandboxed ord agent to become ready")
+                time.sleep(0.02)
+            if agent_proc.poll() is None:
+                _run_cmd([ord_str, "proof", "warrant", "--latest", "--output", str(warrant_tmp)], repo_main, env)
+                warrant_tmp.replace(warrant_path)
+            stdout, stderr = agent_proc.communicate(timeout=60)
+            if agent_proc.returncode != 0:
+                raise RuntimeError(
+                    f"command failed (exit {agent_proc.returncode}): {' '.join(agent_cmd)}\n"
+                    f"stdout:\n{stdout}\nstderr:\n{stderr}"
+                )
+        finally:
+            if agent_proc.poll() is None:
+                agent_proc.terminate()
+                agent_proc.wait(timeout=5)
+
         proof_create_json = _parse_cli_json(
-            _run_cmd(
-                [ord_str, "proof", "create", "-m", "Add release notes", "--output", "change.ocp", "--json"],
-                repo_main,
-                env,
-            ).stdout,
+            proof_create_json_path.read_text(encoding="utf-8"),
             "proof-create",
         )
         raw["proof-create"] = {
@@ -463,13 +567,15 @@ def generate_fixtures(
             "json": proof_create_json,
             "json_pill": "ok: true",
         }
-        capture_json("proof-show", "bundle · change.ocp", ["proof", "show", "change.ocp"])
-        shutil.copy2(repo_main / "change.ocp", verify_dir / "change.ocp")
+        capture_json("proof-show", "bundle · change.ocp", ["proof", "show", str(proof_path)])
+        shutil.copy2(proof_path, verify_dir / "change.ocp")
         shutil.copytree(repo_main / ".ord" / "signers", verify_dir / "signers")
+        now_ms = str(int(time.time() * 1000))
+        norm.set_raw_eval_time(now_ms)
         capture_json(
             "proof-verify",
             "accepted · OK",
-            ["proof", "verify", "change.ocp", "--trust-anchors", "signers"],
+            ["proof", "verify", "change.ocp", "--trust-anchors", "signers", "--evaluation-time", now_ms],
             cwd=verify_dir,
         )
 
@@ -559,6 +665,21 @@ def generate_fixtures(
                 out_entry["json_text"] = entry["json_text"]
             ordered[cmd_key] = out_entry
 
+        # Normalize editor status probe after Pass 1/2 so /try/ placeholder indices stay untouched.
+        ordered.update(
+            build_companion_fixtures(
+                editor_status_diff=norm.normalize_text(editor_status_diff),
+                editor_status_json=norm.normalize_json(editor_status_json),
+                tmp_path=tmp_path,
+                env=env,
+                run_cmd=_run_cmd,
+                parse_cli_json=_parse_cli_json,
+                pqvcs_sign_bin=pqvcs_sign_bin,
+                ord_tui_bin=ord_tui_bin,
+                ord_mcp_bin=ord_mcp_bin,
+            )
+        )
+
     return ordered
 
 
@@ -566,171 +687,16 @@ def format_fixtures_json(fixtures: dict[str, dict[str, Any]]) -> str:
     return json.dumps(fixtures, indent=2, ensure_ascii=False) + "\n"
 
 
-def _rewrite_scope_ocp(raw: bytes, new_paths: list[bytes]) -> bytes:
-    """Narrow warrant.paths (record 5, field 13) in a v1 .ocp bundle and recompute digests."""
-    tag = b"pqvcs/change-proof/v1\x00"
-    if not raw.startswith(tag):
-        raise RuntimeError("expected pqvcs/change-proof/v1 bundle")
-    pos = len(tag)
-    (rec_count,) = struct.unpack_from(">I", raw, pos)
-    pos += 4
-    if rec_count != 11:
-        raise RuntimeError(f"expected 11 proof records, got {rec_count}")
-    records: list[tuple[int, list[list[Any]]]] = []
-    for _ in range(rec_count):
-        (rlen,) = struct.unpack_from(">I", raw, pos)
-        pos += 4
-        rbody = raw[pos : pos + rlen]
-        pos += rlen
-        (rkind,) = struct.unpack_from(">Q", rbody, 0)
-        (flen,) = struct.unpack_from(">I", rbody, 8)
-        fbytes = rbody[12 : 12 + flen]
-        fpos = 0
-        (fcount,) = struct.unpack_from(">I", fbytes, fpos)
-        fpos += 4
-        fields: list[list[Any]] = []
-        for _ in range(fcount):
-            fid, vtype = struct.unpack_from(">QQ", fbytes, fpos)
-            fpos += 16
-            (plen,) = struct.unpack_from(">I", fbytes, fpos)
-            fpos += 4
-            fields.append([fid, vtype, fbytes[fpos : fpos + plen]])
-            fpos += plen
-        records.append((rkind, fields))
-
-    def _enc_record(rkind: int, fields: list[list[Any]]) -> bytes:
-        fbuf = bytearray(struct.pack(">I", len(fields)))
-        for fid, vtype, payload in fields:
-            fbuf += struct.pack(">QQI", fid, vtype, len(payload)) + payload
-        return struct.pack(">QI", rkind, len(fbuf)) + bytes(fbuf)
-
-    encoded_paths = bytearray(struct.pack(">I", len(new_paths)))
-    for item in new_paths:
-        encoded_paths += struct.pack(">I", len(item)) + item
-    for rkind, fields in records:
-        if rkind == 5:
-            for field in fields:
-                if field[0] == 13:
-                    field[2] = bytes(encoded_paths)
-
-    prefix = bytearray(tag + struct.pack(">I", rec_count))
-    for rkind, fields in records[:10]:
-        body = _enc_record(rkind, fields)
-        prefix += struct.pack(">I", len(body)) + body
-    transport_digest = hashlib.sha384(prefix).digest()
-    for field in records[10][1]:
-        if field[0] == 6:
-            field[2] = transport_digest
-    res_body = _enc_record(records[10][0], records[10][1])
-    return bytes(prefix) + struct.pack(">I", len(res_body)) + res_body + struct.pack(">I", 48) + transport_digest
-
-
-def _run_warranted_agent(
-    ord_str: str, repo: Path, env: dict[str, str], scopes: list[str], edit_sh: str, warrant_path: Path
-) -> Path:
-    agent_sh = f'{edit_sh} && printf "READY\\n" && read _go && "{ord_str}" proof create --warrant "{warrant_path}" --json'
-    scope_args = [arg for scope in scopes for arg in ("--scope", scope)]
-    proc = subprocess.Popen(
-        [ord_str, "agent", "--name", "agent", *scope_args, "--", "sh", "-c", agent_sh],
-        cwd=str(repo), env=env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-    )
-    assert proc.stdout is not None and proc.stdin is not None
-    if proc.stdout.readline().strip() != "READY":
-        out, err = proc.communicate(timeout=15)
-        raise RuntimeError(f"warranted agent did not signal READY:\nstdout:\n{out}\nstderr:\n{err}")
-    _run_cmd([ord_str, "proof", "warrant", "--latest", "--output", str(warrant_path), "--json"], repo, env)
-    out, err = proc.communicate("go\n", timeout=15)
-    if proc.returncode != 0:
-        raise RuntimeError(f"warranted agent failed (exit {proc.returncode}):\nstdout:\n{out}\nstderr:\n{err}")
-    for line in reversed(out.splitlines()):
-        if line.strip().startswith("{"):
-            return repo / json.loads(line)["data"]["proof_path"]
-    raise RuntimeError(f"missing proof_path JSON in agent stdout:\n{out}")
-
-
-def _normalize_workflow_envelope(value: Any, norm: _Normalizer, tamper_offset: int) -> Any:
-    if isinstance(value, dict):
-        out: dict[str, Any] = {}
-        for k, v in value.items():
-            if k == "evaluation_time" and isinstance(v, int):
-                out[k] = FIXED_TIMESTAMP_MS
-            elif k == "offset" and isinstance(v, int):
-                out[k] = tamper_offset
-            else:
-                out[k] = _normalize_workflow_envelope(v, norm, tamper_offset)
-        return out
-    if isinstance(value, list):
-        return [_normalize_workflow_envelope(item, norm, tamper_offset) for item in value]
-    if isinstance(value, str):
-        return norm.normalize_str(value)
-    return value
-
-
 def generate_workflow_proof_fixtures(ord_bin: Path) -> dict[str, dict[str, Any]]:
     """Run real `ord proof verify --json` for /how-it-works/ valid, tamper, and scope scenarios."""
-    ord_str = str(ord_bin)
-    norm = _Normalizer([(ord_str, "ord")])
-    out: dict[str, dict[str, Any]] = {}
-    for profile in ("composite", "strict"):
-        with tempfile.TemporaryDirectory(prefix=f"ord-wf-proof-{profile}-") as tmp_root:
-            tp = Path(tmp_root)
-            env = _build_env(tp)
-            repo = tp / "repo"
-            vdir = tp / "verify"
-            repo.mkdir()
-            vdir.mkdir()
-            init_args = [ord_str, "init", "--no-git"] + (["--strict"] if profile == "strict" else [])
-            _run_cmd(init_args, repo, env)
-            (repo / "charts").mkdir()
-            (repo / "charts" / "Sales.tsx").write_text("export const SalesChart = () => <BarChart />;\n", encoding="utf-8")
-            _run_cmd([ord_str, "save", "-m", "Save dashboard"], repo, env)
-
-            valid_ocp = _run_warranted_agent(
-                ord_str, repo, env, ["charts/**"],
-                'printf "export const SalesChart = () => <LineChart />;\\n" > charts/Sales.tsx',
-                tp / "tmp" / "allowed.acw",
-            )
-            eval_ms = str(int(time.time() * 1000))
-            shutil.copy2(valid_ocp, vdir / "change.ocp")
-            shutil.copytree(repo / ".ord" / "signers", vdir / "signers")
-            valid_env = _parse_cli_json(
-                _run_cmd([ord_str, "proof", "verify", "change.ocp", "--trust-anchors", "signers", "--evaluation-time", eval_ms, "--json"], vdir, env).stdout,
-                f"workflow-{profile}-valid",
-            )
-
-            tampered = bytearray((vdir / "change.ocp").read_bytes())
-            tampered[-1] ^= 0x01
-            (vdir / "tampered.ocp").write_bytes(tampered)
-            tamper_proc = _run_cmd(
-                [ord_str, "proof", "verify", "tampered.ocp", "--trust-anchors", "signers", "--evaluation-time", eval_ms, "--json"],
-                vdir, env, expect_ok=False,
-            )
-            tamper_env = json.loads(tamper_proc.stderr)
-            if tamper_proc.returncode != 1 or tamper_env.get("error", {}).get("code") != "ERR_PCC_DIGEST_MISMATCH":
-                raise RuntimeError(f"{profile} tamper expected ERR_PCC_DIGEST_MISMATCH, got: {tamper_proc.stderr!r}")
-
-            scope_base = _run_warranted_agent(
-                ord_str, repo, env, ["charts/**", "toolbar/**"],
-                'mkdir -p toolbar && printf "export const SalesChart = () => <LineChart v2 />;\\n" > charts/Sales.tsx && printf "export function ExportCsv() { return null; }\\n" > toolbar/Export.tsx',
-                tp / "tmp" / "allowed-scope.acw",
-            )
-            eval_ms2 = str(int(time.time() * 1000))
-            (vdir / "scope.ocp").write_bytes(_rewrite_scope_ocp(scope_base.read_bytes(), [b"charts/Sales.tsx"]))
-            scope_proc = _run_cmd(
-                [ord_str, "proof", "verify", "scope.ocp", "--trust-anchors", "signers", "--evaluation-time", eval_ms2, "--json"],
-                vdir, env, expect_ok=False,
-            )
-            scope_env = json.loads(scope_proc.stderr)
-            if scope_proc.returncode != 1 or scope_env.get("error", {}).get("code") != "ERR_ACW_SCOPE":
-                raise RuntimeError(f"{profile} scope expected ERR_ACW_SCOPE, got: {scope_proc.stderr!r}")
-
-            offset = FIXED_WORKFLOW_TAMPER_OFFSETS[profile]
-            out[profile] = {
-                "valid": _normalize_workflow_envelope(valid_env, norm, offset),
-                "tamper": _normalize_workflow_envelope(tamper_env, norm, offset),
-                "scope": _normalize_workflow_envelope(scope_env, norm, offset),
-            }
-    return out
+    return _generate_workflow_proof_fixtures_impl(
+        ord_bin,
+        normalizer_cls=_Normalizer,
+        build_env=_build_env,
+        parse_cli_json=_parse_cli_json,
+        run_cmd=_run_cmd,
+        fixed_timestamp_ms=FIXED_TIMESTAMP_MS,
+    )
 
 
 def _write_or_check(path: Path, rendered: str, *, check: bool, ord_arg: str, label: str) -> int:
@@ -760,6 +726,9 @@ def main(argv: list[str] | None = None) -> int:
         description="Generate or verify deterministic /try/ and /how-it-works/ CLI fixtures from real `ord` outputs."
     )
     parser.add_argument("--ord", default=os.environ.get("ORD", "target/debug/ord"))
+    parser.add_argument("--pqvcs-sign", default=None, help="Optional path to pqvcs-sign binary for live verify fixture capture.")
+    parser.add_argument("--ord-tui", default=None, help="Optional path to ord-tui binary for live --version fixture capture.")
+    parser.add_argument("--ord-mcp", default=None, help="Optional path to ord-mcp binary for live --version fixture capture.")
     parser.add_argument("--try-html", type=Path, default=DEFAULT_TRY_HTML)
     parser.add_argument("--metadata-rs", type=Path, default=DEFAULT_METADATA_RS)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
@@ -767,12 +736,31 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args(argv)
 
+    def _resolve_optional_bin(raw_path: str | None, label: str) -> Path | None:
+        if raw_path is None:
+            return None
+        resolved = Path(raw_path).resolve()
+        if not (resolved.is_file() and os.access(resolved, os.X_OK)):
+            print(f"error: {label} binary not found or not executable: {resolved}", file=sys.stderr)
+            raise SystemExit(1)
+        return resolved
+
     ord_bin = Path(args.ord).resolve()
     if not (ord_bin.is_file() and os.access(ord_bin, os.X_OK)):
         print(f"error: ord binary not found or not executable: {ord_bin}", file=sys.stderr)
         return 1
+    pqvcs_sign_bin = _resolve_optional_bin(args.pqvcs_sign, "pqvcs-sign")
+    ord_tui_bin = _resolve_optional_bin(args.ord_tui, "ord-tui")
+    ord_mcp_bin = _resolve_optional_bin(args.ord_mcp, "ord-mcp")
 
-    fixtures = generate_fixtures(ord_bin, try_html=args.try_html, metadata_rs=args.metadata_rs)
+    fixtures = generate_fixtures(
+        ord_bin,
+        try_html=args.try_html,
+        metadata_rs=args.metadata_rs,
+        pqvcs_sign_bin=pqvcs_sign_bin,
+        ord_tui_bin=ord_tui_bin,
+        ord_mcp_bin=ord_mcp_bin,
+    )
     rc_try = _write_or_check(
         args.output, format_fixtures_json(fixtures), check=args.check, ord_arg=args.ord, label=f"{len(fixtures)} /try/ CLI fixtures"
     )

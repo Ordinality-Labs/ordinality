@@ -1,3 +1,4 @@
+use aws_lc_rs::digest;
 use pqvcs_wire::path::valid_wire_path;
 use pqvcs_wire::rec_codec::{put_b, put_n, put_u64, Reader};
 
@@ -5,9 +6,10 @@ use super::schema::{
     field_spec, map_length_error, map_record_error, schema, structural_refusal, Width,
 };
 use super::{
-    refusal, sha384, FieldSpec, PccField, PccRefusal, PccValue, ProofEnvelope, ProofRecord,
-    ProofVersion, RecordKind, RefusalCode, ValueKind, CHANGE_PROOF_TAG, CHANGE_PROOF_TAG_V2,
-    PCC_MAX_BYTES, PCC_MAX_FRAMED_ITEMS, PCC_MAX_PROOF_WORK, PCC_RECORD_COUNT, PCC_V2_MAX_BYTES,
+    domain_digest, refusal, sha384, Digest384, DigestDomain, FieldSpec, PccField, PccRefusal,
+    PccValue, ProofEnvelope, ProofRecord, ProofVersion, RecordKind, RefusalCode, ValueKind,
+    CHANGE_PROOF_TAG, CHANGE_PROOF_TAG_V2, PCC_MAX_BYTES, PCC_MAX_FRAMED_ITEMS, PCC_MAX_PROOF_WORK,
+    PCC_RECORD_COUNT, PCC_V2_MAX_BYTES,
 };
 
 fn encode_payload(value: &PccValue) -> Result<Vec<u8>, PccRefusal> {
@@ -56,7 +58,7 @@ pub fn encode_record_body(record: &ProofRecord) -> Result<Vec<u8>, PccRefusal> {
     Ok(out)
 }
 
-fn width_valid(width: Width, len: usize) -> bool {
+pub(super) fn width_valid(width: Width, len: usize) -> bool {
     match width {
         Width::Any => true,
         Width::Exact(want) => len == want,
@@ -163,7 +165,7 @@ pub fn encode(envelope: &ProofEnvelope) -> Result<Vec<u8>, PccRefusal> {
     Ok(out)
 }
 
-fn decode_uint_payload(bytes: &[u8]) -> Option<u64> {
+pub(super) fn decode_uint_payload(bytes: &[u8]) -> Option<u64> {
     if bytes.len() != 8 {
         return None;
     }
@@ -304,13 +306,18 @@ pub fn decode(bytes: &[u8]) -> Result<ProofEnvelope, PccRefusal> {
     decode_with_work_limit(bytes, PCC_MAX_PROOF_WORK)
 }
 
-/// Decodes the canonical envelope while applying a caller-selected cap to
-/// structural field and list-item work. A lower limit never changes wire
-/// semantics; it only refuses inputs before allocating their decoded values.
-pub fn decode_with_work_limit(
+struct ParsedEnvelopeFrame {
+    version: ProofVersion,
+    records: Vec<ProofRecord>,
+    evidence_digest_end: usize,
+    transport_digest: Digest384,
+    digest_prefix: usize,
+}
+
+fn parse_envelope_frame(
     bytes: &[u8],
     work_limit: usize,
-) -> Result<ProofEnvelope, PccRefusal> {
+) -> Result<ParsedEnvelopeFrame, PccRefusal> {
     if bytes.len() > PCC_MAX_BYTES {
         return Err(refusal(RefusalCode::PccResourceLimit, "envelope.bytes"));
     }
@@ -389,23 +396,92 @@ pub fn decode_with_work_limit(
     reader
         .finish()
         .map_err(|error| map_record_error(error, RecordKind::Header, "envelope.trailingBytes"))?;
-    let covered = bytes
-        .get(..evidence_digest_end)
-        .ok_or_else(|| refusal(RefusalCode::PccTruncated, "header.transportDigest"))?;
-    let expected_digest = sha384(covered);
     let mut transport_digest = [0u8; 48];
     transport_digest.copy_from_slice(digest_span.bytes);
-    if transport_digest != expected_digest {
+    Ok(ParsedEnvelopeFrame {
+        version,
+        records,
+        evidence_digest_end,
+        transport_digest,
+        digest_prefix,
+    })
+}
+
+pub(crate) struct DecodedEnvelopeWithDigests {
+    pub envelope: ProofEnvelope,
+    pub envelope_digest: Digest384,
+    pub projected_envelope_digest: Digest384,
+}
+
+/// Decodes the canonical envelope while computing `transport_digest` and
+/// `envelope_digest` in a single streaming SHA-384 pass (cloning the digest
+/// state at `evidence_digest_end` to avoid hashing the covered prefix twice),
+/// and computing `projected_envelope_digest` directly over the verified prefix
+/// slice without re-encoding `canonical_envelope_prefix`.
+pub(crate) fn decode_with_work_limit_and_digests(
+    bytes: &[u8],
+    work_limit: usize,
+) -> Result<DecodedEnvelopeWithDigests, PccRefusal> {
+    let parsed = parse_envelope_frame(bytes, work_limit)?;
+    let covered = bytes
+        .get(..parsed.evidence_digest_end)
+        .ok_or_else(|| refusal(RefusalCode::PccTruncated, "header.transportDigest"))?;
+    let mut ctx = digest::Context::new(&digest::SHA384);
+    ctx.update(covered);
+    let mut full_ctx = ctx.clone();
+    let expected_digest = ctx.finish();
+    if parsed.transport_digest.as_slice() != expected_digest.as_ref() {
         return Err(PccRefusal::at_offset(
             RefusalCode::PccDigestMismatch,
             "header.transportDigest",
-            digest_prefix,
+            parsed.digest_prefix,
+        ));
+    }
+    let trailing = bytes
+        .get(parsed.evidence_digest_end..)
+        .ok_or_else(|| refusal(RefusalCode::PccTruncated, "envelope.bytes"))?;
+    full_ctx.update(trailing);
+    let full_digest = full_ctx.finish();
+    let mut envelope_digest = [0u8; 48];
+    envelope_digest.copy_from_slice(full_digest.as_ref());
+    let projected_envelope_digest = match parsed.version {
+        ProofVersion::V1 => parsed.transport_digest,
+        ProofVersion::V2 => domain_digest(DigestDomain::ChangeProofEnvelopeV2, covered),
+    };
+    Ok(DecodedEnvelopeWithDigests {
+        envelope: ProofEnvelope {
+            version: parsed.version,
+            records: parsed.records,
+            transport_digest: parsed.transport_digest,
+        },
+        envelope_digest,
+        projected_envelope_digest,
+    })
+}
+
+/// Decodes the canonical envelope while applying a caller-selected cap to
+/// structural field and list-item work. A lower limit never changes wire
+/// semantics; it only refuses inputs before allocating their decoded values.
+pub fn decode_with_work_limit(
+    bytes: &[u8],
+    work_limit: usize,
+) -> Result<ProofEnvelope, PccRefusal> {
+    let parsed = parse_envelope_frame(bytes, work_limit)?;
+    let covered = bytes
+        .get(..parsed.evidence_digest_end)
+        .ok_or_else(|| refusal(RefusalCode::PccTruncated, "header.transportDigest"))?;
+    let expected_digest = sha384(covered);
+    if parsed.transport_digest != expected_digest {
+        return Err(PccRefusal::at_offset(
+            RefusalCode::PccDigestMismatch,
+            "header.transportDigest",
+            parsed.digest_prefix,
         ));
     }
     Ok(ProofEnvelope {
-        version,
-        records,
-        transport_digest,
+        version: parsed.version,
+        records: parsed.records,
+        transport_digest: parsed.transport_digest,
     })
 }
 

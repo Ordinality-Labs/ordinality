@@ -73,9 +73,9 @@ ord: path(s) out of delegation scope: src/secrets/key.txt (allowed: src/**; deni
 hint: ord agent will automatically revert rejected path(s) on disk when this run closes; pass '--on-scope-violation keep' to preserve them for inspection
 ord: automatically reverted out-of-scope path(s): src/secrets/key.txt
 exit=1
-$ printf 'release notes\n' > NOTES.md && "$ORD" proof create -m "add notes" --output notes.ocp
-proof /tmp/ord-demo.TVKCTB/repo/notes.ocp
-$ "$ORD" proof verify --repo . notes.ocp
+$ "$ORD" proof create --revision @- --output change.ocp
+proof /tmp/ord-demo.TVKCTB/repo/change.ocp
+$ "$ORD" proof verify change.ocp
 proof accepted
 $ "$ORD" agent list
 RUN       STATUS     STARTED               ENDED                 DURATION  OPS    WORKLOAD     SUMMARY
@@ -139,7 +139,7 @@ See [`sidecars/ord-tui/README.md`](sidecars/ord-tui/README.md) for keybindings, 
 
 ## Evaluate in a container
 
-Run the published Linux evaluation container from GHCR without installing Rust locally (includes `ord` with `hosted-client` and `pqvcs-sign` with `https-transport`; build with `--build-arg ORD_OFFLINE_ONLY=true` for an offline-only image):
+Run the published Linux evaluation container from GHCR without installing Rust locally (includes `ord` with `hosted-client`, `pqvcs-sign` with `https-transport`, `ord-tui`, and `ord-mcp`; build with `--build-arg ORD_OFFLINE_ONLY=true` for an offline-only image):
 
 ```console
 docker run --rm ghcr.io/ordinality-labs/ordinality:preview ord version --json
@@ -151,14 +151,14 @@ VS Code Dev Containers and GitHub Codespaces users can open `.devcontainer/devco
 
 ## Command overview
 
-The `ord` CLI ships 59 visible commands across five workflow groups (see the full table of all commands and subcommands in [`docs/reference/cli-commands.md`](docs/reference/cli-commands.md)):
+The `ord` CLI ships 60 visible commands across five workflow groups (see the full table of all commands and subcommands in [`docs/reference/cli-commands.md`](docs/reference/cli-commands.md)):
 
 | Workflow group | Key commands |
 | --- | --- |
 | **Repository & everyday workflow** | `ord init`, `ord clone`, `ord fetch`, `ord pull`, `ord push`, `ord workspace`, `ord status`, `ord diff`, `ord save`, `ord branch`, `ord switch`, `ord stash`, `ord tag`, `ord restore`, `ord shelve`, `ord apply`, `ord undo`, `ord redo` |
 | **History editing & conflicts** | `ord describe`, `ord squash`, `ord absorb`, `ord fix`, `ord split`, `ord abandon`, `ord rebase`, `ord merge`, `ord duplicate`, `ord cherry-pick`, `ord revert`, `ord resolve`, `ord edit`, `ord next`, `ord prev` |
 | **Agent control, proofs & keys** | `ord agent`, `ord proof`, `ord bundle`, `ord verify`, `ord provenance`, `ord who`, `ord key` |
-| **Inspection & Git colocation** | `ord context`, `ord show`, `ord range-diff`, `ord log`, `ord evolog`, `ord op`, `ord file`, `ord blame`, `ord bisect`, `ord git`, `ord pr`, `ord rehearse` |
+| **Inspection & Git colocation** | `ord context`, `ord show`, `ord range-diff`, `ord log`, `ord evolog`, `ord op`, `ord file`, `ord blame`, `ord archive`, `ord bisect`, `ord git`, `ord pr`, `ord rehearse` |
 | **Maintenance & diagnostics** | `ord gc`, `ord clean`, `ord doctor`, `ord config`, `ord version`, `ord completions`, `ord bugreport` |
 
 > **Self-hosted governance controls (hidden from default `ord --help`):**

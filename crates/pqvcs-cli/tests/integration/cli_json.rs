@@ -1,5 +1,6 @@
 //! FD-17's stable JSON envelope and exit-code contract examples.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::ffi::OsStr;
 
 use pqvcs_cli_test_support::{stderr, stdout, OrdHarness};
@@ -265,14 +266,14 @@ fn unsupported_commands_emit_structured_json_unsupported_error() {
         "{err_text}"
     );
 
-    let agent_pass = ord.run_in_process(["--json", "agent", "--", "echo", "hi"]);
-    assert_eq!(agent_pass.status.code(), Some(1));
-    assert!(agent_pass.stdout.is_empty(), "{}", stdout(&agent_pass));
-    let agent_err = stderr(&agent_pass);
-    assert_valid_envelope(&agent_err, "agent", false);
+    let git_lfs = ord.run_in_process(["--json", "git", "lfs", "status"]);
+    assert_eq!(git_lfs.status.code(), Some(1));
+    assert!(git_lfs.stdout.is_empty(), "{}", stdout(&git_lfs));
+    let git_lfs_err = stderr(&git_lfs);
+    assert_valid_envelope(&git_lfs_err, "git lfs", false);
     assert!(
-        agent_err.contains("\"kind\":\"json_unsupported\""),
-        "{agent_err}"
+        git_lfs_err.contains("\"kind\":\"json_unsupported\""),
+        "{git_lfs_err}"
     );
 }
 
@@ -923,7 +924,7 @@ fn git_bridge_commands_emit_json_envelopes() {
     );
 
     let colocate =
-        pqvcs_cli_test_support::git::run_ord_in_process(&ord, &["git", "colocate", "--json"]);
+        crate::in_process_runner::run_ord_in_process(&ord, &["git", "colocate", "--json"]);
     assert_eq!(colocate.status.code(), Some(0), "{}", stderr(&colocate));
     assert!(colocate.stderr.is_empty(), "{}", stderr(&colocate));
     let colocate_text = stdout(&colocate);
@@ -940,7 +941,7 @@ fn git_bridge_commands_emit_json_envelopes() {
     }
 
     // `ord git sync --json`
-    let sync = pqvcs_cli_test_support::git::run_ord_in_process(&ord, &["git", "sync", "--json"]);
+    let sync = crate::in_process_runner::run_ord_in_process(&ord, &["git", "sync", "--json"]);
     assert_eq!(sync.status.code(), Some(0), "{}", stderr(&sync));
     assert!(sync.stderr.is_empty(), "{}", stderr(&sync));
     assert!(
@@ -952,7 +953,7 @@ fn git_bridge_commands_emit_json_envelopes() {
     );
 
     // `ord git push --dry-run --json` and `ord git push --json`
-    let push_dry = pqvcs_cli_test_support::git::run_ord_in_process(
+    let push_dry = crate::in_process_runner::run_ord_in_process(
         &ord,
         &["git", "push", "origin", "main", "--dry-run", "--json"],
     );
@@ -963,7 +964,7 @@ fn git_bridge_commands_emit_json_envelopes() {
         stdout(&push_dry)
     );
 
-    let push = pqvcs_cli_test_support::git::run_ord_in_process(
+    let push = crate::in_process_runner::run_ord_in_process(
         &ord,
         &["git", "push", "origin", "main", "--json"],
     );
@@ -976,10 +977,8 @@ fn git_bridge_commands_emit_json_envelopes() {
     );
 
     // `ord git fetch --json`
-    let fetch = pqvcs_cli_test_support::git::run_ord_in_process(
-        &ord,
-        &["git", "fetch", "origin", "--json"],
-    );
+    let fetch =
+        crate::in_process_runner::run_ord_in_process(&ord, &["git", "fetch", "origin", "--json"]);
     assert_eq!(fetch.status.code(), Some(0), "{}", stderr(&fetch));
     assert!(fetch.stderr.is_empty(), "{}", stderr(&fetch));
     assert!(

@@ -347,6 +347,8 @@ fn windows_env_scrubber_preserves_localappdata_and_scrubs_ord_key_dir() {
     assert_eq!(localappdata_entries[0].1, r"C:\Override\Local");
 }
 
+mod windows;
+
 #[cfg(unix)]
 #[test]
 fn allowlist_proxy_unix_socket_enforces_0600_allowlist_and_cleans_up_on_drop() {
@@ -604,7 +606,7 @@ assert marker == b"ORD_ALLOWED_OK", f"expected ORD_ALLOWED_OK, got {{marker!r}}"
     )
     .expect("spawn_sandboxed should succeed in allowlist mode");
 
-    let status = sandboxed.child.wait().unwrap();
+    let status = sandboxed.wait().unwrap();
     drop(sandboxed);
 
     canary_stop.store(true, Ordering::Relaxed);

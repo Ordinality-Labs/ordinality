@@ -8,8 +8,12 @@ use std::sync::OnceLock;
 use crate::git::disk_cache::cached_repo_template;
 use crate::git::{
     append_git_config, append_git_config_at, disable_git_maintenance_at, git_executable, git_ok,
-    init_colocated_in_process, init_git_on_branch, isolate_git, ok_ord_in_process,
-    ok_ord_in_process_in, rebase_config_cache, rebase_config_cache_paths, RepoTemplate,
+    init_colocated_in_process, init_git_on_branch, isolate_git, rebase_config_cache,
+    rebase_config_cache_paths, save_message_in_process, RepoTemplate,
+};
+use crate::git_in_process::{
+    clone_in_process, git_sparse_set_in_process, git_sync_in_process, switch_create_in_process,
+    switch_in_process,
 };
 use crate::OrdHarness;
 
@@ -132,7 +136,7 @@ pub fn colocated_with_remote(name: &str, remote_url: &str) -> OrdHarness {
             cached_repo_template("shared-colocated-readme-repo", |ord| {
                 init_colocated_in_process(ord);
                 fs::write(ord.work().join("README.md"), "hello\n").unwrap();
-                ok_ord_in_process(ord, &["save", "-m", "initial"]);
+                save_message_in_process(ord, "initial", false);
             })
         })
         .instantiate(name);
@@ -157,13 +161,13 @@ pub fn colocated_with_bare_origin(name: &str) -> (OrdHarness, PathBuf) {
         cached_repo_template("shared-colocated-bare-origin", |ord| {
             init_colocated_in_process(ord);
             fs::write(ord.work().join("README.md"), "hello\n").unwrap();
-            ok_ord_in_process(ord, &["save", "-m", "initial"]);
+            save_message_in_process(ord, "initial", false);
 
             let bare = ord.dir().join("origin.git");
             init_bare_remote_at(&bare, ord);
             git_ok(ord, &["remote", "add", "origin", bare.to_str().unwrap()]);
             git_ok(ord, &["push", "-q", "-u", "origin", "main"]);
-            ok_ord_in_process(ord, &["git", "sync"]);
+            git_sync_in_process(ord);
         })
     });
     let ord = template.instantiate_raw(name);
@@ -196,7 +200,7 @@ pub fn colocated_with_untracked_bare_origin(name: &str) -> (OrdHarness, PathBuf)
         cached_repo_template("coloc-untracked", |ord| {
             init_colocated_in_process(ord);
             fs::write(ord.work().join("README.md"), "hello\n").unwrap();
-            ok_ord_in_process(ord, &["save", "-m", "initial"]);
+            save_message_in_process(ord, "initial", false);
 
             let bare = ord.dir().join("origin.git");
             init_bare_remote_at(&bare, ord);
@@ -218,7 +222,7 @@ pub fn colocated_with_untracked_bare_origin_alpha_beta(name: &str) -> (OrdHarnes
         cached_repo_template("coloc-untracked-ab", |ord| {
             init_colocated_in_process(ord);
             fs::write(ord.work().join("README.md"), "hello\n").unwrap();
-            ok_ord_in_process(ord, &["save", "-m", "initial"]);
+            save_message_in_process(ord, "initial", false);
 
             let bare = ord.dir().join("origin.git");
             init_bare_remote_at(&bare, ord);
@@ -248,23 +252,23 @@ pub fn colocated_with_two_branch_stack_bare_origin(name: &str) -> (OrdHarness, P
         cached_repo_template("shared-colocated-two-branch-stack-bare-origin", |ord| {
             init_colocated_in_process(ord);
             fs::write(ord.work().join("README.md"), "hello\n").unwrap();
-            ok_ord_in_process(ord, &["save", "-m", "initial"]);
+            save_message_in_process(ord, "initial", false);
 
             let bare = ord.dir().join("origin.git");
             init_bare_remote_at(&bare, ord);
             git_ok(ord, &["remote", "add", "origin", bare.to_str().unwrap()]);
             git_ok(ord, &["push", "-q", "-u", "origin", "main"]);
 
-            ok_ord_in_process(ord, &["switch", "-c", "feat/base"]);
+            switch_create_in_process(ord, "feat/base");
             fs::write(ord.work().join("base.txt"), "base v1\n").unwrap();
-            ok_ord_in_process(ord, &["save", "-m", "Add base"]);
+            save_message_in_process(ord, "Add base", false);
 
-            ok_ord_in_process(ord, &["switch", "-c", "feat/top"]);
+            switch_create_in_process(ord, "feat/top");
             fs::write(ord.work().join("top.txt"), "top v1\n").unwrap();
-            ok_ord_in_process(ord, &["save", "-m", "Add top"]);
+            save_message_in_process(ord, "Add top", false);
 
             git_ok(ord, &["push", "-q", "origin", "feat/base", "feat/top"]);
-            ok_ord_in_process(ord, &["git", "sync"]);
+            git_sync_in_process(ord);
         })
     });
     instantiate_bare_origin_template(template, name)
@@ -283,7 +287,7 @@ pub fn colocated_with_three_branch_stack_bare_origin(name: &str) -> (OrdHarness,
         cached_repo_template("shared-colocated-three-branch-stack-bare-origin", |ord| {
             init_colocated_in_process(ord);
             fs::write(ord.work().join("README.md"), "hello\n").unwrap();
-            ok_ord_in_process(ord, &["save", "-m", "initial"]);
+            save_message_in_process(ord, "initial", false);
 
             let bare = ord.dir().join("origin.git");
             init_bare_remote_at(&bare, ord);
@@ -295,16 +299,16 @@ pub fn colocated_with_three_branch_stack_bare_origin(name: &str) -> (OrdHarness,
                 ("feat/s2", "s2.txt", "Layer 2\n\nBody 2"),
                 ("feat/s3", "s3.txt", "Layer 3\n\nBody 3"),
             ] {
-                ok_ord_in_process(ord, &["switch", "-c", branch]);
+                switch_create_in_process(ord, branch);
                 fs::write(ord.work().join(file), format!("{branch}\n")).unwrap();
-                ok_ord_in_process(ord, &["save", "-m", msg]);
+                save_message_in_process(ord, msg, false);
             }
 
             git_ok(
                 ord,
                 &["push", "-q", "origin", "feat/s1", "feat/s2", "feat/s3"],
             );
-            ok_ord_in_process(ord, &["git", "sync"]);
+            git_sync_in_process(ord);
         })
     });
     instantiate_bare_origin_template(template, name)
@@ -322,7 +326,7 @@ pub fn colocated_with_bare_remote(name: &str) -> (OrdHarness, PathBuf, PathBuf) 
         cached_repo_template("shared-colocated-bare-remote", |ord| {
             init_colocated_in_process(ord);
             fs::write(ord.work().join("note.txt"), b"first\n").unwrap();
-            ok_ord_in_process(ord, &["save", "-m", "first"]);
+            save_message_in_process(ord, "first", false);
 
             let bare = ord.dir().join("remote.git");
             let peer = ord.dir().join("peer");
@@ -330,7 +334,7 @@ pub fn colocated_with_bare_remote(name: &str) -> (OrdHarness, PathBuf, PathBuf) 
 
             git_ok(ord, &["remote", "add", "origin", bare.to_str().unwrap()]);
             git_ok(ord, &["push", "-q", "-u", "origin", "main"]);
-            ok_ord_in_process(ord, &["git", "sync"]);
+            git_sync_in_process(ord);
 
             git_in_dir(
                 ord.dir(),
@@ -378,7 +382,7 @@ pub fn colocated_with_two_branch_stack_bare_remote(name: &str) -> (OrdHarness, P
         cached_repo_template("coloc-2stack-rem", |ord| {
             init_colocated_in_process(ord);
             fs::write(ord.work().join("note.txt"), b"first\n").unwrap();
-            ok_ord_in_process(ord, &["save", "-m", "first"]);
+            save_message_in_process(ord, "first", false);
 
             let bare = ord.dir().join("remote.git");
             let peer = ord.dir().join("peer");
@@ -386,7 +390,7 @@ pub fn colocated_with_two_branch_stack_bare_remote(name: &str) -> (OrdHarness, P
 
             git_ok(ord, &["remote", "add", "origin", bare.to_str().unwrap()]);
             git_ok(ord, &["push", "-q", "-u", "origin", "main"]);
-            ok_ord_in_process(ord, &["git", "sync"]);
+            git_sync_in_process(ord);
 
             git_in_dir(
                 ord.dir(),
@@ -410,15 +414,15 @@ pub fn colocated_with_two_branch_stack_bare_remote(name: &str) -> (OrdHarness, P
             );
 
             // Build 2-branch stack: main -> feat-1 -> feat-2, then switch back to feat-1.
-            ok_ord_in_process(ord, &["switch", "-c", "feat-1"]);
+            switch_create_in_process(ord, "feat-1");
             fs::write(ord.work().join("f1.txt"), b"feat-1\n").unwrap();
-            ok_ord_in_process(ord, &["save", "-m", "feat 1"]);
+            save_message_in_process(ord, "feat 1", false);
 
-            ok_ord_in_process(ord, &["switch", "-c", "feat-2"]);
+            switch_create_in_process(ord, "feat-2");
             fs::write(ord.work().join("f2.txt"), b"feat-2\n").unwrap();
-            ok_ord_in_process(ord, &["save", "-m", "feat 2"]);
+            save_message_in_process(ord, "feat 2", false);
 
-            ok_ord_in_process(ord, &["switch", "feat-1"]);
+            switch_in_process(ord, "feat-1");
         })
     });
     let ord = template.instantiate_raw(name);
@@ -504,10 +508,19 @@ pub fn cloned_bare_remote_with_seed(name: &str) -> (OrdHarness, PathBuf, PathBuf
 
             let work = ord.work();
             fs::remove_dir(&work).unwrap();
-            ok_ord_in_process_in(
+            clone_in_process(
                 ord,
                 ord.dir(),
-                &["clone", bare.to_str().unwrap(), work.to_str().unwrap()],
+                &pqvcs_cli_mutate::commands::git::CloneArgs {
+                    url: bare.to_str().unwrap().to_owned(),
+                    directory: Some(work.clone()),
+                    branch: None,
+                    depth: None,
+                    filter: None,
+                    sparse: false,
+                    single_branch: false,
+                    recursive: false,
+                },
             );
             disable_git_maintenance_at(&work);
         })
@@ -600,23 +613,26 @@ pub fn promisor_sparse_remote(name: &str) -> (OrdHarness, PathBuf, PathBuf) {
             let work = ord.work();
             fs::remove_dir(&work).unwrap();
             let remote_url = file_remote_url(&bare);
-            ok_ord_in_process_in(
+            clone_in_process(
                 ord,
                 ord.dir(),
-                &[
-                    "clone",
-                    "--filter=blob:none",
-                    "--sparse",
-                    &remote_url,
-                    work.to_str().unwrap(),
-                ],
+                &pqvcs_cli_mutate::commands::git::CloneArgs {
+                    url: remote_url,
+                    directory: Some(work.clone()),
+                    branch: None,
+                    depth: None,
+                    filter: Some("blob:none".to_owned()),
+                    sparse: true,
+                    single_branch: false,
+                    recursive: false,
+                },
             );
             disable_git_maintenance_at(&work);
             append_git_config(ord, "\n[core]\n\tautocrlf = false\n");
-            ok_ord_in_process(ord, &["git", "sparse", "set", "dir-a"]);
+            git_sparse_set_in_process(ord, &["dir-a"]);
             git_ok(ord, &["branch", "feature-a", "origin/feature-a"]);
             git_ok(ord, &["branch", "feature-b", "origin/feature-b"]);
-            ok_ord_in_process(ord, &["git", "sync"]);
+            git_sync_in_process(ord);
         })
     });
     let ord = template.instantiate_raw(name);
@@ -665,10 +681,19 @@ pub fn diverged_cloned_bare_remote_with_seed(name: &str) -> (OrdHarness, PathBuf
 
             let work = ord.work();
             fs::remove_dir(&work).unwrap();
-            ok_ord_in_process_in(
+            clone_in_process(
                 ord,
                 ord.dir(),
-                &["clone", bare.to_str().unwrap(), work.to_str().unwrap()],
+                &pqvcs_cli_mutate::commands::git::CloneArgs {
+                    url: bare.to_str().unwrap().to_owned(),
+                    directory: Some(work.clone()),
+                    branch: None,
+                    depth: None,
+                    filter: None,
+                    sparse: false,
+                    single_branch: false,
+                    recursive: false,
+                },
             );
             disable_git_maintenance_at(&work);
 
@@ -678,7 +703,7 @@ pub fn diverged_cloned_bare_remote_with_seed(name: &str) -> (OrdHarness, PathBuf
             git_in_dir(&seed, ord, &["push", "-q", "origin", "main"]);
 
             fs::write(work.join("local.txt"), b"local work\n").unwrap();
-            ok_ord_in_process(ord, &["save", "-m", "local commit"]);
+            save_message_in_process(ord, "local commit", false);
         })
     });
     let ord = template.instantiate_raw(name);

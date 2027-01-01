@@ -25,7 +25,6 @@ use cryptoki::slot::{Limit, Slot};
 use cryptoki::types::AuthPin;
 use pqvcs_kernel::crypto::{KeyId, KeyPair, PublicKey, SecretKey, SigAlgorithm, Signature};
 use pqvcs_kernel::{KernelError, SigError};
-use thiserror::Error;
 use zeroize::Zeroizing;
 
 /// Upper bound on pooled read-only sessions when the token reports
@@ -36,10 +35,9 @@ const DEFAULT_MAX_POOL_SIZE: usize = 16;
 static MODULE_CACHE: OnceLock<Mutex<HashMap<PathBuf, Pkcs11>>> = OnceLock::new();
 
 /// Errors returned by the native PKCS#11 adapter.
-#[derive(Debug, Error)]
+#[derive(Debug)]
 pub enum Pkcs11Error {
     /// Failed to load or initialize the PKCS#11 module shared library.
-    #[error("PKCS#11 module '{path}' failed to load/initialize: {reason}")]
     ModuleLoad {
         /// Path to the PKCS#11 module.
         path: String,
@@ -47,13 +45,10 @@ pub enum Pkcs11Error {
         reason: String,
     },
     /// No matching slot or token was found.
-    #[error("PKCS#11 slot/token not found: {0}")]
     SlotNotFound(String),
     /// Failed to open a session or log in to the token.
-    #[error("PKCS#11 session/login failed: {0}")]
     Session(String),
     /// Requested key object was not found or could not be decoded.
-    #[error("PKCS#11 object '{object}' error: {reason}")]
     Object {
         /// Object label.
         object: String,
@@ -61,6 +56,26 @@ pub enum Pkcs11Error {
         reason: String,
     },
 }
+
+impl fmt::Display for Pkcs11Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ModuleLoad { path, reason } => {
+                write!(
+                    f,
+                    "PKCS#11 module '{path}' failed to load/initialize: {reason}"
+                )
+            }
+            Self::SlotNotFound(msg) => write!(f, "PKCS#11 slot/token not found: {msg}"),
+            Self::Session(msg) => write!(f, "PKCS#11 session/login failed: {msg}"),
+            Self::Object { object, reason } => {
+                write!(f, "PKCS#11 object '{object}' error: {reason}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for Pkcs11Error {}
 
 /// Parameters for opening a native PKCS#11 signing handle.
 #[derive(Debug, Clone)]

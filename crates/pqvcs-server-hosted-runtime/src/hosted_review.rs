@@ -24,7 +24,7 @@ mod trace;
 mod types;
 mod workflow;
 
-pub use self::queue::SharedExceptionQueue;
+pub use self::queue::{SharedExceptionQueue, VerifiedProofDelta};
 pub use self::trace::{
     DurabilityTrace, ExceptionProjection, GitMappingTrace, IngestOutcome, IntegrationTrace,
     PolicyDecisionTrace, ProofTrace, PublicationTrace, QueueFilter, QueueIndexCounts, QueueItem,

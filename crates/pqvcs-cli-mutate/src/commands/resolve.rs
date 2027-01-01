@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use clap::ArgGroup;
 use pqvcs_cli_core::helpers::{classify_metadata, classify_metadata_at, os_bytes, FsEntryKind};
+use pqvcs_cli_engine::commands::integrate::is_revision_reachable_in_repo;
 use pqvcs_kernel::chunk::{read_file, store_file, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -963,8 +964,7 @@ fn commit_tool_resolution(
     let target = if is_wc {
         load_target_revision(&repo, &idx, None)?
     } else {
-        let reachable = crate::revset::all_reachable(&repo, &idx)?;
-        if !reachable.contains(target_rev) {
+        if !is_revision_reachable_in_repo(&repo, repo.store(), &idx, target_rev)? {
             return Err(CliError::Resolve(format!(
                 "cannot commit merge for {}: revision {} was rewritten by another command while the merge tool was open; run 'ord status' to inspect the repository",
                 escape(path),

@@ -2,6 +2,7 @@
 //! expanded `ord context` text rendering (banners, conflicts, scan warnings,
 //! diffstat truncation, and conflicted/active-run sibling workspaces).
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs::{self, File, OpenOptions};
 
 use pqvcs_cli::ops::record;

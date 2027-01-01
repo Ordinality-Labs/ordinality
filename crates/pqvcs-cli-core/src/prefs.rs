@@ -1,5 +1,4 @@
-//! Layered user-global and repository-local preferences, aliases, and log
-//! templates.
+//! Layered user-global and repository-local preferences, aliases, and log templates.
 //!
 //! Preferences are stored separately from the strict repository storage
 //! configuration in `.ord/config` so storage invariants remain unchanged.
@@ -155,6 +154,7 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "git",
     "file",
     "blame",
+    "archive",
     "branch",
     "bookmark",
     "switch",

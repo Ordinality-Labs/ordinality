@@ -1,0 +1,62 @@
+/* Mobile masthead sticky-offset observer and workbench mobile context pill helper. */
+(function () {
+  'use strict';
+
+  function formatShortRepoLabel(repoId) {
+    var raw = String(repoId || '').trim();
+    if (!raw) return 'app-repo@main';
+    var slashIdx = raw.indexOf('/');
+    var atIdx = raw.indexOf('@');
+    if (slashIdx !== -1 && (atIdx === -1 || slashIdx < atIdx)) {
+      return raw.slice(slashIdx + 1);
+    }
+    return raw;
+  }
+
+  function syncMobileContextPill(state, viewLabels) {
+    var viewEl = document.getElementById('workbench-context-view');
+    var repoEl = document.getElementById('workbench-context-repo');
+    var activeView = state && state.activeView ? state.activeView : 'working-copy';
+    var viewLabel = (viewLabels && viewLabels[activeView]) || activeView || 'Working Copy';
+    var repoId = state && state.repoId ? state.repoId : '';
+    var shortRepo = formatShortRepoLabel(repoId);
+    if (viewEl) viewEl.textContent = viewLabel;
+    if (repoEl) {
+      repoEl.textContent = shortRepo;
+      repoEl.title = repoId || shortRepo;
+    }
+  }
+
+  function initStickyMastheadObserver() {
+    var masthead = document.querySelector('header.masthead');
+    if (!masthead || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return;
+    var root = document.documentElement;
+    var syncMastheadMetrics = function () {
+      if (!root || !root.style || typeof masthead.getBoundingClientRect !== 'function') return;
+      var pos = window.getComputedStyle(masthead).position;
+      if (pos !== 'sticky' && pos !== 'fixed') {
+        root.style.removeProperty('--sticky-header-offset');
+        root.style.removeProperty('--masthead-height');
+        return;
+      }
+      var height = Math.ceil(masthead.getBoundingClientRect().height);
+      if (height > 0) {
+        root.style.setProperty('--masthead-height', height + 'px');
+        root.style.setProperty('--sticky-header-offset', (height + 15) + 'px');
+      }
+    };
+    syncMastheadMetrics();
+    if (typeof ResizeObserver === 'function') {
+      new ResizeObserver(syncMastheadMetrics).observe(masthead);
+    }
+    if (typeof window.addEventListener === 'function') {
+      window.addEventListener('resize', syncMastheadMetrics);
+    }
+  }
+
+  window.OrdMobileChrome = {
+    formatShortRepoLabel: formatShortRepoLabel,
+    syncMobileContextPill: syncMobileContextPill,
+    initStickyMastheadObserver: initStickyMastheadObserver
+  };
+})();

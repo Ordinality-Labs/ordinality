@@ -303,25 +303,8 @@ impl WitnessEvidenceDescriptor {
         &self,
         objects: &BTreeMap<Vec<u8>, Vec<u8>>,
     ) -> Result<BTreeMap<(u64, u64), Vec<u8>>, ProtectedEvidenceError> {
-        let mut resolved = BTreeMap::new();
-        for entry in &self.entries {
-            let bytes = if entry.inline.is_empty() {
-                let object = objects
-                    .get(entry.content_id.as_slice())
-                    .ok_or(ProtectedEvidenceError::MissingObject)?;
-                if object.len() > MAX_EVIDENCE_OBJECT_BYTES || sha384(object) != entry.content_id {
-                    return Err(ProtectedEvidenceError::ObjectDigestMismatch);
-                }
-                object.clone()
-            } else {
-                if sha384(&entry.inline) != entry.content_id {
-                    return Err(ProtectedEvidenceError::ObjectDigestMismatch);
-                }
-                entry.inline.clone()
-            };
-            resolved.insert((entry.kind.as_u64(), entry.index), bytes);
-        }
-        Ok(resolved)
+        self.resolve_with_lookup(objects)
+            .map(|resolved| resolved.into_iter().map(|(k, v)| (k, v.to_vec())).collect())
     }
 }
 
@@ -332,25 +315,25 @@ fn record_error(error: RecordError) -> ProtectedEvidenceError {
     }
 }
 
-fn required_one(
-    resolved: &BTreeMap<(u64, u64), Vec<u8>>,
+fn required_one<'a>(
+    resolved: &BTreeMap<(u64, u64), &'a [u8]>,
     kind: EvidenceKind,
     index: u64,
-) -> Result<Vec<u8>, ProtectedEvidenceError> {
+) -> Result<&'a [u8], ProtectedEvidenceError> {
     resolved
         .get(&(kind.as_u64(), index))
-        .cloned()
+        .copied()
         .ok_or(ProtectedEvidenceError::MissingEvidence)
 }
 
-fn series(resolved: &BTreeMap<(u64, u64), Vec<u8>>, kind: EvidenceKind) -> Vec<Vec<u8>> {
+fn series<'a>(resolved: &BTreeMap<(u64, u64), &'a [u8]>, kind: EvidenceKind) -> Vec<&'a [u8]> {
     let mut out = Vec::new();
     for index in 0.. {
         let key = (kind.as_u64(), index);
         let Some(bytes) = resolved.get(&key) else {
             break;
         };
-        out.push(bytes.clone());
+        out.push(*bytes);
     }
     out
 }
@@ -1614,11 +1597,22 @@ pub fn replay_witness_evidence(
     strict_native_heads: bool,
     context: &WitnessReplayContext<'_>,
 ) -> Result<ReplayedWitnessEvidence, ProtectedEvidenceError> {
+    replay_witness_evidence_with_lookup(descriptor, objects, strict_native_heads, context)
+}
+
+/// Replays the descriptor closure against a borrowed content-addressed object
+/// lookup without cloning object payloads.
+pub(crate) fn replay_witness_evidence_with_lookup(
+    descriptor: &WitnessEvidenceDescriptor,
+    objects: &dyn crate::change_proof::ObjectLookup,
+    strict_native_heads: bool,
+    context: &WitnessReplayContext<'_>,
+) -> Result<ReplayedWitnessEvidence, ProtectedEvidenceError> {
     let anchors = context.anchors;
     let verifiers = &context.verifiers;
     anchors.validate()?;
 
-    let resolved = descriptor.resolve(objects)?;
+    let resolved = descriptor.resolve_with_lookup(objects)?;
 
     for (kind, minimum) in [
         (EvidenceKind::Anchor, 1usize),
@@ -1661,7 +1655,7 @@ pub fn replay_witness_evidence(
         if descriptor.entries(kind).iter().any(|entry| {
             resolved
                 .get(&(entry.kind.as_u64(), entry.index))
-                .is_some_and(Vec::is_empty)
+                .is_some_and(|bytes| bytes.is_empty())
         }) {
             return Err(ProtectedEvidenceError::MalformedEvidence);
         }
@@ -1669,7 +1663,7 @@ pub fn replay_witness_evidence(
 
     // 1. Validate pinned Anchor evidence.
     let anchor_bytes = required_one(&resolved, EvidenceKind::Anchor, 0)?;
-    if sha384(&anchor_bytes) != anchors.anchor_digest {
+    if sha384(anchor_bytes) != anchors.anchor_digest {
         return Err(ProtectedEvidenceError::UntrustedAnchor);
     }
 
@@ -1812,7 +1806,7 @@ pub fn replay_witness_evidence(
                     ProtectedEvidenceError::TransitionMismatch
                 }
             })?;
-        if current_epoch.roster_bytes() != to_roster.as_slice()
+        if current_epoch.roster_bytes() != *to_roster
             || current_epoch.roster_digest() != sha384(to_roster)
             || current_epoch.roster_digest() != next_policy.roster_digest
             || current_epoch.transition_id() != next_policy.transition_id
@@ -1837,13 +1831,13 @@ pub fn replay_witness_evidence(
     // 4. Verify active Request and Receipt bindings + cryptographic signed_note quorum.
     let request_bytes = required_one(&resolved, EvidenceKind::Request, 0)?;
     let receipt_bytes = required_one(&resolved, EvidenceKind::Receipt, 0)?;
-    if sha384(&request_bytes) != descriptor.request_digest
-        || sha384(&receipt_bytes) != descriptor.receipt_digest
+    if sha384(request_bytes) != descriptor.request_digest
+        || sha384(receipt_bytes) != descriptor.receipt_digest
     {
         return Err(ProtectedEvidenceError::WitnessMismatch);
     }
-    let request = HostedWitnessRequest::decode_vec(&request_bytes).map_err(record_error)?;
-    let receipt = HostedWitnessReceipt::decode_vec(&receipt_bytes).map_err(record_error)?;
+    let request = HostedWitnessRequest::decode_vec(request_bytes).map_err(record_error)?;
+    let receipt = HostedWitnessReceipt::decode_vec(receipt_bytes).map_err(record_error)?;
     if receipt.request_digest != descriptor.request_digest
         || request.policy.digest != descriptor.policy_digest
         || request.roster.digest != descriptor.roster_digest
@@ -1892,8 +1886,8 @@ pub fn replay_witness_evidence(
 
     // 5. Verify chain-link receipts and their cryptographic signed_note quorums.
     let expected_immediate = chain_links.last().map(std::slice::from_ref).unwrap_or(&[]);
-    if receipt.chain_link_evidence != chain_links
-        && receipt.chain_link_evidence.as_slice() != expected_immediate
+    if !borrowed::slices_eq(&receipt.chain_link_evidence, &chain_links)
+        && !borrowed::slices_eq(&receipt.chain_link_evidence, expected_immediate)
     {
         return Err(ProtectedEvidenceError::WitnessMismatch);
     }
@@ -1930,7 +1924,7 @@ pub fn replay_witness_evidence(
     // 6. Validate Checkpoint structurally and cryptographically against active_roster.
     let checkpoint_bytes = required_one(&resolved, EvidenceKind::Checkpoint, 0)?;
     let _ = verify_signed_note_against_roster(
-        &checkpoint_bytes,
+        checkpoint_bytes,
         &receipt.publication.origin,
         receipt.publication.tree_size,
         &receipt.publication.tree_root,
@@ -1943,7 +1937,7 @@ pub fn replay_witness_evidence(
     let descriptor_strict_items = series(&resolved, EvidenceKind::StrictItem);
     if strict_native_heads {
         if descriptor_strict_items.is_empty()
-            || descriptor_strict_items != receipt.strict_items
+            || !borrowed::slices_eq(&receipt.strict_items, &descriptor_strict_items)
             || receipt.publication.strict_heads.is_empty()
         {
             return Err(ProtectedEvidenceError::WitnessMismatch);
@@ -1980,5 +1974,9 @@ pub fn verify_witness_evidence(
     replay_witness_evidence(&descriptor, objects, strict_native_heads, context)
 }
 
+mod borrowed;
+
+#[cfg(test)]
+mod multi_time_tests;
 #[cfg(test)]
 mod tests;

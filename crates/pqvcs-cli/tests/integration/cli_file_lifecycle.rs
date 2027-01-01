@@ -1,13 +1,15 @@
 //! Integration tests for `ord file {untrack, track, check-ignore}`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 use std::path::Path;
 
+use crate::in_process_runner::ok_ord_in_process;
 use pqvcs_cli::ops::open_index_read_only;
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::wc::state::WcState;
 use pqvcs_cli_core::wc::tree::{tree_stats_from_sorted_leaf_paths, TreeStatsIndex};
-use pqvcs_cli_test_support::git::{git_ok, init_git_on_branch, ok_ord_in_process};
+use pqvcs_cli_test_support::git::{git_ok, init_git_on_branch};
 use pqvcs_cli_test_support::{
     current_view, inspect, load as get, set_case_insensitive, stderr, stdout, OrdHarness,
 };
@@ -476,13 +478,20 @@ fn untrack_refreshes_wc_state_stats_summary_flags_and_tree_stats_cache() {
         assert_eq!(wc_after.base_tree.as_ref(), Some(&post_untrack_tree));
         assert_eq!(wc_after.base_tree_stats, Some(expected_after_stats));
         assert_ne!(wc_after.base_tree_stats, wc_before_stats);
+        let exact_after_flags = wc_after.summary_flags_from_records(false);
+        let max_len_mask = 0xFFu64 << 16;
         assert_eq!(
-            wc_after.summary_flags,
-            wc_after.summary_flags_from_records(false)
+            wc_after.summary_flags & !max_len_mask,
+            exact_after_flags & !max_len_mask,
+            "non-length summary_flags bits must match full recomputation after untrack"
         );
-        assert_ne!(
+        assert!(
+            (wc_after.summary_flags & max_len_mask) >= (exact_after_flags & max_len_mask),
+            "summary_flags max-path-length must remain a conservative upper bound after untrack"
+        );
+        assert_eq!(
             wc_after.summary_flags, wc_before_flags,
-            "summary_flags max-path-length should shrink after untracking a longer filename"
+            "untracking a normal file on a clean repo preserves conservative max-path-length without full rescan"
         );
     }
 

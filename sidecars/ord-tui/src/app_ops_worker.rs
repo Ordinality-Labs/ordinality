@@ -41,13 +41,12 @@ impl App {
                                 }
                             })
                             .collect();
-                        self.modal = Some(ActiveModal::Picker(PickerModal {
-                            title: format!(" Select Stash ({op}) "),
-                            subtitle: format!("Choose a stash for `ord stash {op}`:"),
+                        self.modal = Some(ActiveModal::Picker(PickerModal::new(
+                            format!(" Select Stash ({op}) "),
+                            format!("Choose a stash for `ord stash {op}`:"),
                             items,
-                            selected: 0,
-                            action: PickerAction::StashSelect { op },
-                        }));
+                            PickerAction::StashSelect { op },
+                        )));
                     }
                     Err(err) => self.set_active_error(&err),
                 }

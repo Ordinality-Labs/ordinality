@@ -4,6 +4,8 @@ use std::cmp::Ordering as CmpOrdering;
 use std::collections::HashSet;
 use std::io;
 use std::path::Path;
+#[cfg(debug_assertions)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use super::super::pack::{LoadedPackIndex, LookupHit};
@@ -345,6 +347,8 @@ pub(super) struct MergedPackSnapshot {
     slots: Arc<[Arc<PackHandleSlot>]>,
     sha384: MergedAlgIndex,
     sha512: MergedAlgIndex,
+    #[cfg(debug_assertions)]
+    probes: Arc<AtomicUsize>,
 }
 
 impl MergedPackSnapshot {
@@ -354,7 +358,15 @@ impl MergedPackSnapshot {
             slots: Arc::from([]),
             sha384: MergedAlgIndex::empty(HashAlgorithm::Sha384),
             sha512: MergedAlgIndex::empty(HashAlgorithm::Sha512),
+            #[cfg(debug_assertions)]
+            probes: Arc::new(AtomicUsize::new(0)),
         }
+    }
+
+    #[cfg(debug_assertions)]
+    pub(super) fn with_probe_counter(mut self, probes: Arc<AtomicUsize>) -> Self {
+        self.probes = probes;
+        self
     }
 
     pub(super) fn build(
@@ -368,6 +380,8 @@ impl MergedPackSnapshot {
             slots,
             sha384,
             sha512,
+            #[cfg(debug_assertions)]
+            probes: Arc::new(AtomicUsize::new(0)),
         })
     }
 
@@ -407,7 +421,15 @@ impl MergedPackSnapshot {
             slots,
             sha384,
             sha512,
+            #[cfg(debug_assertions)]
+            probes: Arc::clone(&self.probes),
         })
+    }
+
+    #[inline]
+    fn record_probe(&self) {
+        #[cfg(debug_assertions)]
+        self.probes.fetch_add(1, Ordering::Relaxed);
     }
 
     fn alg_index(&self, alg: HashAlgorithm) -> &MergedAlgIndex {
@@ -418,16 +440,19 @@ impl MergedPackSnapshot {
     }
 
     pub(super) fn contains(&self, id: &ObjectId) -> bool {
+        self.record_probe();
         self.alg_index(id.alg()).lookup(id.digest()).is_some()
     }
 
     pub(super) fn lookup_uncompressed_len(&self, id: &ObjectId) -> Option<u32> {
+        self.record_probe();
         self.alg_index(id.alg())
             .lookup(id.digest())
             .map(|loc| loc.hit.uncompressed_len())
     }
 
     pub(super) fn lookup(&self, id: &ObjectId) -> Option<(&Arc<PackHandleSlot>, LookupHit)> {
+        self.record_probe();
         let loc = self.alg_index(id.alg()).lookup(id.digest())?;
         let slot = self.slots.get(loc.pack_slot)?;
         Some((slot, loc.hit))

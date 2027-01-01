@@ -59,6 +59,10 @@ pub(super) const WORKFLOW_SUBPROCESS_ALLOWLIST: &[(&str, &str)] = &[
         "real-OS `ord agent -- ...` sandbox enforcement checks",
     ),
     (
+        "cli_agent_summary.rs",
+        "real-OS `ord agent -- ...` subprocess stdout-to-stderr redirection and exit-code checks",
+    ),
+    (
         "cli_apply.rs",
         "`ord agent -- ...` delegation scope and `--no-verify` refusal checks",
     ),
@@ -200,6 +204,10 @@ pub(super) const CORE_ORD_HARNESS_NEW_ALLOWLIST: &[(&str, &str)] = &[
     (
         "cli_key.rs",
         "mutates device/trust keystores during key export, trust, rotate, and revoke tests",
+    ),
+    (
+        "cli_key_backup_and_hosted_diag.rs",
+        "corrupts/restores isolated device keystore and verifies fresh-machine restore",
     ),
     (
         "cli_key_manifest.rs",

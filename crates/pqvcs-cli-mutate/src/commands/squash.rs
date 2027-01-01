@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead};
 use std::path::PathBuf;
 
+use pqvcs_cli_core::commit_graph::CommitGraphCache;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -16,9 +17,9 @@ use super::editor;
 use super::file_diff::hunk_select::{build_candidates, prompt_select_hunks, HunkSelection};
 use super::file_diff::hunk_spec::{materialize_selection_split, select_and_split_tree_hunks};
 use super::integrate::{
-    dedup_preserving_order, descendants_of, ensure_no_existing_conflicts, load_change,
-    load_change_cached, load_current_view, parents_tree, reachable_children_cached,
-    replay_revision_with_cache, resolve_single, rev_prefix, topo_sort_cached,
+    dedup_preserving_order, ensure_no_existing_conflicts, load_change, load_change_cached,
+    load_current_view, parents_tree, replay_revision_with_cache, resolve_single, rev_prefix,
+    topo_sort_cached,
 };
 use super::message::{self, MessageArgs};
 use super::reshape::{
@@ -340,9 +341,10 @@ fn compute_squash(
     ensure_no_existing_conflicts(&mut cache, &source_id, &source_change, active_wc, "squash")?;
     ensure_no_existing_conflicts(&mut cache, &dest_id, &dest_change, active_wc, "squash into")?;
 
-    let children = reachable_children_cached(store, view, &mut changes)?;
-    let source_descendants = descendants_of([source_id.clone()], &children);
-    let dest_descendants = descendants_of([dest_id.clone()], &children);
+    let mut graph = CommitGraphCache::load(repo);
+    let source_descendants =
+        graph.strict_descendants(store, view, &source_id, Some(&mut changes))?;
+    let dest_descendants = graph.strict_descendants(store, view, &dest_id, Some(&mut changes))?;
     let dest_is_descendant_of_source = source_descendants.contains(&dest_id);
 
     let mut all_affected: HashSet<ObjectId> = source_descendants

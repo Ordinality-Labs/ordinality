@@ -1,4 +1,4 @@
-"""Async cargo metadata overlap and failure tests for scripts/check.sh --ci-static."""
+"""Static cargo metadata ordering and failure tests for scripts/check.sh --ci-static."""
 
 from __future__ import annotations
 
@@ -18,15 +18,15 @@ except ModuleNotFoundError:
 
 class CheckShCiStaticAsyncMetadataMixin:
     @unittest.skipIf(os.name == "nt", "scripts/check.sh requires POSIX bash")
-    def test_ci_static_overlaps_cargo_metadata_with_build_clippy_and_gates_consumers(self) -> None:
-        repo = self._init_check_sh_repo("async-meta-overlap", with_aux_scripts=True)
-        bin_dir = self.tmp_root / "async-meta-bin"
+    def test_ci_static_serializes_cargo_metadata_before_build_clippy_and_gates_consumers(self) -> None:
+        repo = self._init_check_sh_repo("serial-meta-order", with_aux_scripts=True)
+        bin_dir = self.tmp_root / "serial-meta-bin"
         bin_dir.mkdir()
-        target_dir = self.tmp_root / "async-meta-target"
-        events_log = self.tmp_root / "async-meta-events.jsonl"
+        target_dir = self.tmp_root / "serial-meta-target"
+        events_log = self.tmp_root / "serial-meta-events.jsonl"
         build_marker = self.tmp_root / "build-started.marker"
         clippy_marker = self.tmp_root / "clippy-started.marker"
-        overlap_marker = self.tmp_root / "metadata-saw-build-and-clippy.marker"
+        metadata_finished_marker = self.tmp_root / "metadata-finished.marker"
 
         cargo_stub = textwrap.dedent(
             """\
@@ -41,7 +41,7 @@ class CheckShCiStaticAsyncMetadataMixin:
             events = Path(os.environ["STUB_EVENTS_LOG"])
             build_marker = Path(os.environ["STUB_BUILD_MARKER"])
             clippy_marker = Path(os.environ["STUB_CLIPPY_MARKER"])
-            overlap_marker = Path(os.environ["STUB_OVERLAP_MARKER"])
+            metadata_finished_marker = Path(os.environ["STUB_METADATA_FINISHED_MARKER"])
             debug_dir = Path(os.environ["CARGO_TARGET_DIR"]) / "debug"
             debug_dir.mkdir(parents=True, exist_ok=True)
 
@@ -51,19 +51,23 @@ class CheckShCiStaticAsyncMetadataMixin:
 
             if cmd == "metadata":
                 log({"event": "metadata_start", "args": args})
-                deadline = time.monotonic() + 5.0
-                while time.monotonic() < deadline:
-                    if build_marker.exists() and clippy_marker.exists():
-                        overlap_marker.write_text("ok\\n", encoding="utf-8")
-                        break
-                    time.sleep(0.02)
-                log({"event": "metadata_finish", "saw_overlap": overlap_marker.exists()})
+                time.sleep(0.05)
+                saw_build = build_marker.exists()
+                saw_clippy = clippy_marker.exists()
+                metadata_finished_marker.write_text("ok\\n", encoding="utf-8")
+                log(
+                    {
+                        "event": "metadata_finish",
+                        "saw_build_before_finish": saw_build,
+                        "saw_clippy_before_finish": saw_clippy,
+                    }
+                )
                 print(json.dumps({"packages": [{"name": "pqvcs-kernel", "targets": []}]}))
                 raise SystemExit(0)
 
             if cmd == "build":
                 build_marker.write_text("1\\n", encoding="utf-8")
-                log({"event": "build"})
+                log({"event": "build", "metadata_finished": metadata_finished_marker.exists()})
                 if "pqvcs-build-firewall" in args:
                     fw = debug_dir / "pqvcs-build-firewall"
                     fw.write_text(
@@ -89,7 +93,7 @@ class CheckShCiStaticAsyncMetadataMixin:
 
             if cmd == "clippy":
                 clippy_marker.write_text("1\\n", encoding="utf-8")
-                log({"event": "clippy", "args": args})
+                log({"event": "clippy", "args": args, "metadata_finished": metadata_finished_marker.exists()})
                 raise SystemExit(0)
 
             if cmd == "deny":
@@ -155,7 +159,7 @@ class CheckShCiStaticAsyncMetadataMixin:
                 "STUB_EVENTS_LOG": str(events_log),
                 "STUB_BUILD_MARKER": str(build_marker),
                 "STUB_CLIPPY_MARKER": str(clippy_marker),
-                "STUB_OVERLAP_MARKER": str(overlap_marker),
+                "STUB_METADATA_FINISHED_MARKER": str(metadata_finished_marker),
             }
         )
         env.pop("CI", None)
@@ -171,12 +175,32 @@ class CheckShCiStaticAsyncMetadataMixin:
         plain = re.sub(r"\x1b\[[0-9;]*m", "", proc.stdout)
         self.assertIn("==> cargo metadata (shared static graph)", plain)
         self.assertIn("Linux CI static checks passed.", plain)
-        self.assertTrue(
-            overlap_marker.exists(),
-            "cargo build and cargo clippy must start before background cargo metadata finishes",
-        )
 
         events = [json.loads(line) for line in events_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+        meta_start_idx = next(i for i, e in enumerate(events) if e.get("event") == "metadata_start")
+        meta_finish_idx = next(i for i, e in enumerate(events) if e.get("event") == "metadata_finish")
+        build_indices = [i for i, e in enumerate(events) if e.get("event") == "build"]
+        clippy_indices = [i for i, e in enumerate(events) if e.get("event") == "clippy"]
+        self.assertTrue(build_indices, events)
+        self.assertTrue(clippy_indices, events)
+        self.assertLess(meta_start_idx, meta_finish_idx, events)
+        self.assertLess(
+            meta_finish_idx,
+            build_indices[0],
+            f"cargo metadata must finish before cargo build starts: {events}",
+        )
+        self.assertLess(
+            meta_finish_idx,
+            clippy_indices[0],
+            f"cargo metadata must finish before cargo clippy starts: {events}",
+        )
+        self.assertFalse(events[meta_finish_idx]["saw_build_before_finish"], events[meta_finish_idx])
+        self.assertFalse(events[meta_finish_idx]["saw_clippy_before_finish"], events[meta_finish_idx])
+        for idx in build_indices:
+            self.assertTrue(events[idx]["metadata_finished"], events[idx])
+        for idx in clippy_indices:
+            self.assertTrue(events[idx]["metadata_finished"], events[idx])
+
         fmt_events = [e for e in events if e.get("event") == "python" and e["args"][:1] == ["scripts/check_fmt.py"]]
         fmt_test_events = [
             e for e in events if e.get("event") == "python" and "scripts/test_check_fmt.py" in e["args"]
@@ -312,3 +336,149 @@ class CheckShCiStaticAsyncMetadataMixin:
             ),
             f"non-metadata checks must still run when metadata fails: {events}",
         )
+
+    @unittest.skipIf(os.name == "nt", "scripts/check.sh requires POSIX bash")
+    def test_ci_static_caps_worker_b_during_clippy_pass1_and_scales_up_after(self) -> None:
+        repo = self._init_check_sh_repo("worker-b-cap", with_aux_scripts=True)
+        bin_dir = self.tmp_root / "worker-b-cap-bin"
+        bin_dir.mkdir()
+        target_dir = self.tmp_root / "worker-b-cap-target"
+        runner_tmp = self.tmp_root / "worker-b-cap-tmp"
+        runner_tmp.mkdir()
+        active_dir = self.tmp_root / "worker-b-active"
+        active_dir.mkdir()
+        clippy_running = self.tmp_root / "clippy-pass1.running"
+        clippy_done = self.tmp_root / "clippy-pass1.finished"
+        samples_log = self.tmp_root / "worker-b-concurrency.jsonl"
+
+        nproc_stub = bin_dir / "nproc"
+        self._write_executable(nproc_stub, "#!/bin/sh\necho 4\n")
+
+        cargo_stub = textwrap.dedent(
+            """\
+            import json
+            import os
+            import sys
+            import time
+            from pathlib import Path
+
+            args = sys.argv[1:]
+            cmd = args[0] if args else ""
+            debug_dir = Path(os.environ["CARGO_TARGET_DIR"]) / "debug"
+            debug_dir.mkdir(parents=True, exist_ok=True)
+
+            if cmd == "metadata":
+                print(json.dumps({"packages": [{"name": "pqvcs-kernel", "targets": []}]}))
+                raise SystemExit(0)
+
+            if cmd == "build":
+                for name in ("pqvcs-build-firewall", "pqvcs-sign"):
+                    if name in args:
+                        stub = debug_dir / name
+                        stub.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+                        stub.chmod(0o755)
+                raise SystemExit(0)
+
+            if cmd == "clippy" and "--features" not in args and "--no-default-features" not in args:
+                running = Path(os.environ["STUB_CLIPPY_RUNNING"])
+                done = Path(os.environ["STUB_CLIPPY_DONE"])
+                running.write_text("1\\n", encoding="utf-8")
+                time.sleep(0.35)
+                running.unlink(missing_ok=True)
+                done.write_text("1\\n", encoding="utf-8")
+                raise SystemExit(0)
+
+            if cmd == "test":
+                print("test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out")
+                raise SystemExit(0)
+
+            raise SystemExit(0)
+            """
+        )
+
+        python_stub = textwrap.dedent(
+            """\
+            import json
+            import os
+            import sys
+            import time
+            from pathlib import Path
+
+            args = sys.argv[1:]
+            joined = " ".join(args)
+            # Only track Worker B Python invocations (exclude Worker A's check_fmt.py).
+            if "scripts/check_fmt.py" in joined:
+                raise SystemExit(0)
+
+            active_dir = Path(os.environ["STUB_ACTIVE_DIR"])
+            running = Path(os.environ["STUB_CLIPPY_RUNNING"])
+            done = Path(os.environ["STUB_CLIPPY_DONE"])
+            samples = Path(os.environ["STUB_SAMPLES_LOG"])
+            marker = active_dir / f"{os.getpid()}.pid"
+            marker.write_text(joined, encoding="utf-8")
+            try:
+                time.sleep(0.08)
+                concurrent = len(list(active_dir.glob("*.pid")))
+                phase = "during_clippy" if running.exists() else ("after_clippy" if done.exists() else "other")
+                with samples.open("a", encoding="utf-8") as handle:
+                    handle.write(json.dumps({"phase": phase, "concurrent": concurrent, "cmd": joined}) + "\\n")
+            finally:
+                marker.unlink(missing_ok=True)
+            raise SystemExit(0)
+            """
+        )
+
+        _write_python_stub_binary(bin_dir, "cargo", cargo_stub)
+        _write_python_stub_binary(bin_dir, "python3", python_stub)
+
+        env = os.environ.copy()
+        env.update(
+            {
+                "PATH": f"{bin_dir}{os.pathsep}{env.get('PATH', '')}",
+                "CARGO_TARGET_DIR": str(target_dir),
+                "RUNNER_TEMP": str(runner_tmp),
+                "STUB_ACTIVE_DIR": str(active_dir),
+                "STUB_CLIPPY_RUNNING": str(clippy_running),
+                "STUB_CLIPPY_DONE": str(clippy_done),
+                "STUB_SAMPLES_LOG": str(samples_log),
+            }
+        )
+        env.pop("CI", None)
+
+        proc = subprocess.run(
+            ["bash", str(repo / "scripts" / "check.sh"), "--ci-static"],
+            cwd=repo,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        records = [json.loads(line) for line in samples_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+        during = [r["concurrent"] for r in records if r["phase"] == "during_clippy"]
+        after = [r["concurrent"] for r in records if r["phase"] == "after_clippy"]
+        self.assertTrue(during, f"expected Worker B samples during Clippy Pass 1: {records}")
+        self.assertEqual(max(during), 1, f"Worker B exceeded 1 slot during Clippy Pass 1: {during}")
+        self.assertTrue(after, f"expected Worker B samples after Clippy Pass 1: {records}")
+        self.assertGreaterEqual(max(after), 2, f"Worker B did not scale up after Clippy Pass 1: {after}")
+        self.assertEqual(list(runner_tmp.glob("ord-ci-static-*")), [], "temp static_tmp dir leaked after exit")
+
+        # Verify --scope-linux-rust false runs Worker B uncapped at full bg_job_limit().
+        samples_log.unlink()
+        clippy_done.unlink(missing_ok=True)
+        proc_no_rust = subprocess.run(
+            ["bash", str(repo / "scripts" / "check.sh"), "--ci-static", "--scope-linux-rust", "false"],
+            cwd=repo,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc_no_rust.returncode, 0, proc_no_rust.stdout + proc_no_rust.stderr)
+        no_rust_records = [
+            json.loads(line) for line in samples_log.read_text(encoding="utf-8").splitlines() if line.strip()
+        ]
+        self.assertGreaterEqual(
+            max(r["concurrent"] for r in no_rust_records),
+            2,
+            f"Worker B should run uncapped when --scope-linux-rust false: {no_rust_records}",
+        )
+        self.assertEqual(list(runner_tmp.glob("ord-ci-static-*")), [], "temp static_tmp dir leaked after exit")

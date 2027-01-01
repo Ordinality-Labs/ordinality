@@ -1,5 +1,6 @@
 //! CLI integration tests for `ord apply` `--include`, `--exclude`, and `--directory` scoping.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -343,6 +344,8 @@ diff --git a/src/secrets/key.txt b/src/secrets/key.txt
         "src/**",
         "--deny-path",
         "src/secrets/**",
+        "--allow-read",
+        ord.dir().to_str().unwrap(),
         "--",
         ord_bin.to_str().unwrap(),
         "apply",
@@ -366,6 +369,8 @@ diff --git a/src/secrets/key.txt b/src/secrets/key.txt
         "src/**",
         "--deny-path",
         "src/secrets/**",
+        "--allow-read",
+        ord.dir().to_str().unwrap(),
         "--",
         ord_bin.to_str().unwrap(),
         "apply",

@@ -752,46 +752,46 @@ class GitHooksGuardsTest(GitHooksTestBase):
             write_executable(bin_dir / "uname", f"#!/bin/sh\nprintf '{value}\\n'\n")
             write_text(self.tmp_root / "uname_value", f"{value}\n")
 
-        # Linux host: editing scripts/check.ps1 skips Cargo; editing scripts/check.sh runs Cargo.
-        write_uname("Linux")
-        cargo_log = self.tmp_root / "cargo_linux_ps1.log"
-        env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log)
         write_text(self.repo / "scripts" / "check.ps1", "# windows check edit\n")
-        git(self.repo, "add", "scripts/check.ps1")
-        res = self.run_hook(".githooks/pre-commit", env)
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertIn("automation unit tests", res.stdout)
-        self.assertFalse(cargo_log.exists(), "pre-commit should skip Cargo on Linux for scripts/check.ps1")
-
-        git(self.repo, "reset", "HEAD", "scripts/check.ps1")
-        cargo_log = self.tmp_root / "cargo_linux_sh.log"
-        env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log)
         write_text(self.repo / "scripts" / "check.sh", "#!/usr/bin/env bash\n# linux check edit\n")
-        git(self.repo, "add", "scripts/check.sh")
-        res = self.run_hook(".githooks/pre-commit", env)
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertTrue(cargo_log.exists(), "pre-commit should run Cargo on Linux for scripts/check.sh")
-        self.assertIn("clippy", cargo_log.read_text(encoding="utf-8"))
+        write_text(self.repo / "rustfmt.toml", "max_width = 100\n")
+        write_text(self.repo / "clippy.toml", "too-many-arguments-threshold = 8\n")
+        write_text(self.repo / "NOTICE", "Third-party notice edit\n")
 
-        # Windows host: editing scripts/check.sh skips Cargo; editing scripts/check.ps1 runs Cargo.
-        write_uname("MINGW64_NT-10.0")
-        cargo_log = self.tmp_root / "cargo_win_sh.log"
-        env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log)
-        res = self.run_hook(".githooks/pre-commit", env)
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertFalse(cargo_log.exists(), "pre-commit should skip Cargo on Windows for scripts/check.sh")
+        cases = [
+            ("Linux", "scripts/check.ps1", False, "automation unit tests"),
+            ("Linux", "scripts/check.sh", True, None),
+            ("MINGW64_NT-10.0", "scripts/check.sh", False, None),
+            ("MINGW64_NT-10.0", "scripts/check.ps1", True, None),
+            ("Linux", "rustfmt.toml", True, None),
+            ("MINGW64_NT-10.0", "rustfmt.toml", True, None),
+            ("Linux", "clippy.toml", True, None),
+            ("MINGW64_NT-10.0", "clippy.toml", True, None),
+            ("Linux", "NOTICE", False, None),
+            ("MINGW64_NT-10.0", "NOTICE", False, None),
+        ]
+        for idx, (uname_val, rel_path, expect_cargo, expect_stdout) in enumerate(cases):
+            write_uname(uname_val)
+            git(self.repo, "reset", "HEAD")
+            git(self.repo, "add", rel_path)
+            cargo_log = self.tmp_root / f"cargo_case_{idx}.log"
+            env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log)
+            res = self.run_hook(".githooks/pre-commit", env)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            if expect_stdout is not None:
+                self.assertIn(expect_stdout, res.stdout)
+            if expect_cargo:
+                self.assertTrue(cargo_log.exists(), f"pre-commit should run Cargo on {uname_val} for {rel_path}")
+                log_text = cargo_log.read_text(encoding="utf-8")
+                self.assertIn("clippy", log_text)
+                self.assertIn("--workspace", log_text)
+            else:
+                self.assertFalse(cargo_log.exists(), f"pre-commit should skip Cargo on {uname_val} for {rel_path}")
 
-        git(self.repo, "reset", "HEAD", "scripts/check.sh")
-        git(self.repo, "add", "scripts/check.ps1")
-        cargo_log = self.tmp_root / "cargo_win_ps1.log"
-        env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log)
-        res = self.run_hook(".githooks/pre-commit", env)
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertTrue(cargo_log.exists(), "pre-commit should run Cargo on Windows for scripts/check.ps1")
-        self.assertIn("clippy", cargo_log.read_text(encoding="utf-8"))
-
-        # Omitted platform flags fail open to rust=true.
+        # Omitted platform and static flags fail open to rust=true.
         write_uname("Linux")
+        git(self.repo, "reset", "HEAD")
+        git(self.repo, "add", "scripts/check.ps1")
         write_executable(
             self.repo / "scripts" / "ci-scope.sh",
             "#!/usr/bin/env bash\n"
@@ -817,72 +817,53 @@ class GitHooksGuardsTest(GitHooksTestBase):
             write_executable(bin_dir / "uname", f"#!/bin/sh\nprintf '{value}\\n'\n")
             write_text(self.tmp_root / "uname_value", f"{value}\n")
 
-        # Commit editing only scripts/check.ps1
-        write_text(self.repo / "scripts" / "check.ps1", "# windows check edit\n")
-        git(self.repo, "add", "scripts/check.ps1")
-        git(self.repo, "commit", "-m", "edit check.ps1")
-        ps1_sha = git(self.repo, "rev-parse", "HEAD")
+        def commit_file(rel_path, content, executable=False):
+            target = self.repo / rel_path
+            if executable:
+                write_executable(target, content)
+            else:
+                write_text(target, content)
+            git(self.repo, "add", rel_path)
+            git(self.repo, "commit", "-m", f"edit {rel_path}")
+            return git(self.repo, "rev-parse", "HEAD")
 
-        # Commit editing only scripts/check.sh
-        write_executable(
-            self.repo / "scripts" / "check.sh",
+        ps1_sha = commit_file("scripts/check.ps1", "# windows check edit\n")
+        sh_sha = commit_file(
+            "scripts/check.sh",
             "#!/usr/bin/env bash\nprintf 'sh:%s\\n' \"$*\" >> \"$HOOK_TEST_CHECK_LOG\"\n",
+            executable=True,
         )
-        git(self.repo, "add", "scripts/check.sh")
-        git(self.repo, "commit", "-m", "edit check.sh")
-        sh_sha = git(self.repo, "rev-parse", "HEAD")
+        rustfmt_sha = commit_file("rustfmt.toml", "max_width = 100\n")
+        clippy_sha = commit_file("clippy.toml", "too-many-arguments-threshold = 8\n")
+        notice_sha = commit_file("NOTICE", "Third-party notice edit\n")
 
-        # Linux host: check.ps1-only push skips check.sh; check.sh-only push runs check.sh.
-        write_uname("Linux")
-        check_log = self.tmp_root / "push_linux_ps1.log"
-        env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
-        res = self.run_hook(
-            ".githooks/pre-push",
-            env,
-            f"refs/heads/main {ps1_sha} refs/heads/main {base_sha}\n",
-        )
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertIn("automation unit tests", res.stdout)
-        self.assertIn("skipping full check suite", res.stdout)
-        self.assertFalse(check_log.exists())
+        cases = [
+            ("Linux", ps1_sha, base_sha, None, ("automation unit tests", "skipping full check suite")),
+            ("Linux", sh_sha, ps1_sha, "sh:--worker --workspace", ()),
+            ("MINGW64_NT-10.0", sh_sha, ps1_sha, None, ("automation unit tests", "skipping full check suite")),
+            ("MINGW64_NT-10.0", ps1_sha, base_sha, "pwsh:scripts/check.ps1 -Worker --workspace", ()),
+            ("Linux", rustfmt_sha, sh_sha, "sh:--worker --workspace", ()),
+            ("MINGW64_NT-10.0", rustfmt_sha, sh_sha, "pwsh:scripts/check.ps1 -Worker --workspace", ()),
+            ("Linux", clippy_sha, rustfmt_sha, "sh:--worker --workspace", ()),
+            ("MINGW64_NT-10.0", clippy_sha, rustfmt_sha, "pwsh:scripts/check.ps1 -Worker --workspace", ()),
+            ("Linux", notice_sha, clippy_sha, None, ("skipping remaining checks",)),
+            ("MINGW64_NT-10.0", notice_sha, clippy_sha, None, ("skipping remaining checks",)),
+        ]
+        for idx, (uname_val, new_sha, old_sha, expect_cmd, expect_out) in enumerate(cases):
+            write_uname(uname_val)
+            check_log = self.tmp_root / f"push_case_{idx}.log"
+            env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
+            res = self.run_hook(".githooks/pre-push", env, f"refs/heads/main {new_sha} refs/heads/main {old_sha}\n")
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            for text in expect_out:
+                self.assertIn(text, res.stdout)
+            if expect_cmd is None:
+                self.assertFalse(check_log.exists(), f"pre-push should skip checks on {uname_val} for case {idx}")
+            else:
+                self.assertTrue(check_log.exists(), f"pre-push should run checks on {uname_val} for case {idx}")
+                self.assertIn(expect_cmd, check_log.read_text(encoding="utf-8"))
 
-        check_log = self.tmp_root / "push_linux_sh.log"
-        env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
-        res = self.run_hook(
-            ".githooks/pre-push",
-            env,
-            f"refs/heads/main {sh_sha} refs/heads/main {ps1_sha}\n",
-        )
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertTrue(check_log.exists())
-        self.assertIn("sh:--worker --workspace", check_log.read_text(encoding="utf-8"))
-
-        # Windows host: check.sh-only push skips check.ps1; check.ps1-only push runs pwsh check.ps1.
-        write_uname("MINGW64_NT-10.0")
-        check_log = self.tmp_root / "push_win_sh.log"
-        env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
-        res = self.run_hook(
-            ".githooks/pre-push",
-            env,
-            f"refs/heads/main {sh_sha} refs/heads/main {ps1_sha}\n",
-        )
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertIn("automation unit tests", res.stdout)
-        self.assertIn("skipping full check suite", res.stdout)
-        self.assertFalse(check_log.exists())
-
-        check_log = self.tmp_root / "push_win_ps1.log"
-        env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
-        res = self.run_hook(
-            ".githooks/pre-push",
-            env,
-            f"refs/heads/main {ps1_sha} refs/heads/main {base_sha}\n",
-        )
-        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        self.assertTrue(check_log.exists())
-        self.assertIn("pwsh:scripts/check.ps1 -Worker --workspace", check_log.read_text(encoding="utf-8"))
-
-        # Omitted platform flags fail open to rust=true.
+        # Omitted platform and static flags fail open to rust=true.
         write_uname("Linux")
         write_executable(
             self.repo / "scripts" / "ci-scope.sh",
@@ -891,11 +872,7 @@ class GitHooksGuardsTest(GitHooksTestBase):
         )
         check_log = self.tmp_root / "push_fail_open.log"
         env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
-        res = self.run_hook(
-            ".githooks/pre-push",
-            env,
-            f"refs/heads/main {ps1_sha} refs/heads/main {base_sha}\n",
-        )
+        res = self.run_hook(".githooks/pre-push", env, f"refs/heads/main {ps1_sha} refs/heads/main {base_sha}\n")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertTrue(check_log.exists())
         self.assertIn("sh:--worker --workspace", check_log.read_text(encoding="utf-8"))

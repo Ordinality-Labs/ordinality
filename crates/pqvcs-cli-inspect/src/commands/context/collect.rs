@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use pqvcs_cli_core::agent_policy::ResolvedSandboxPolicy;
 use pqvcs_cli_core::tree_path::{path_matches_prefix, paths_for_repo, resolve_path_filter};
 use pqvcs_cli_core::wc::portable::NameFolding;
+use pqvcs_cli_engine::blast_radius::{BlastRadiusHeadroom, BlastRadiusMeasurement};
 use pqvcs_cli_engine::commands::diff_core::{
     compute_tree_diffs, DiffDetail, DiffOptions, FileDiff,
 };
@@ -17,6 +18,7 @@ use pqvcs_cli_git::git::remotes::BranchUpstream;
 use pqvcs_cli_git::BridgeContextGitExt;
 use pqvcs_kernel::KernelError;
 
+use super::active_run::active_run_id_from_env;
 use super::collect_sections::{
     collect_agent_section, collect_branches_section, collect_log_section,
     collect_workspaces_section, index_branches_by_rev,
@@ -56,6 +58,15 @@ pub(crate) struct ActiveRunSummary {
     pub(crate) description: Option<String>,
     pub(crate) workspace: Option<String>,
     pub(crate) active: bool,
+    pub(crate) remaining_ttl: Option<String>,
+    pub(crate) remaining_ttl_ms: Option<u64>,
+    pub(crate) expired: Option<bool>,
+    pub(crate) max_files: Option<u64>,
+    pub(crate) max_lines: Option<u64>,
+    pub(crate) max_bytes: Option<u64>,
+    pub(crate) usage: BlastRadiusMeasurement,
+    pub(crate) headroom: BlastRadiusHeadroom,
+    pub(crate) exceeded: bool,
 }
 
 pub(crate) struct AgentPolicySummary {
@@ -215,9 +226,12 @@ pub(crate) fn collect_context(
     let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
 
     // Always reuse the read-only scan pipeline when status or diffstat is enabled,
-    // or to obtain the current view/working copy consistently under one read lock.
-    let need_scan =
-        enabled.contains(&ContextSection::Status) || enabled.contains(&ContextSection::Diffstat);
+    // or when an active agent run is present and the agent section is enabled.
+    let has_active_run =
+        enabled.contains(&ContextSection::Agent) && active_run_id_from_env().is_some();
+    let need_scan = enabled.contains(&ContextSection::Status)
+        || enabled.contains(&ContextSection::Diffstat)
+        || has_active_run;
     let (view, wc_rev, wc_change, status_report, mut bridge, has_view_override, cached_wc_rev) =
         if need_scan {
             let ReadOnlyScan {
@@ -303,9 +317,11 @@ pub(crate) fn collect_context(
     let agent = if enabled.contains(&ContextSection::Agent) {
         Some(collect_agent_section(
             repo,
+            &overlay,
             &idx,
             ctx,
             args.profile.as_deref(),
+            has_view_override.then_some(&wc_change.tree),
         )?)
     } else {
         None

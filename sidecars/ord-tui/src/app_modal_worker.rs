@@ -133,15 +133,15 @@ impl App {
                                 })
                                 .collect();
                             let selected = data.branches.iter().position(|b| b.active).unwrap_or(0);
-                            self.modal = Some(ActiveModal::Picker(PickerModal {
-                                title: " Switch Branch ".to_owned(),
-                                subtitle:
-                                    "Select a branch to preview `ord switch --non-interactive --dry-run`:"
-                                        .to_owned(),
-                                items,
-                                selected,
-                                action: PickerAction::SwitchBranch,
-                            }));
+                            self.modal = Some(ActiveModal::Picker(
+                                PickerModal::new(
+                                    " Switch Branch ",
+                                    "Select a branch to preview `ord switch --non-interactive --dry-run`:",
+                                    items,
+                                    PickerAction::SwitchBranch,
+                                )
+                                .with_selected(selected),
+                            ));
                         }
                         BranchListPurpose::Delete => {
                             if data.branches.is_empty() {
@@ -160,13 +160,12 @@ impl App {
                                     }
                                 })
                                 .collect();
-                            self.modal = Some(ActiveModal::Picker(PickerModal {
-                                title: " Delete Branch ".to_owned(),
-                                subtitle: "Select a local branch to delete:".to_owned(),
+                            self.modal = Some(ActiveModal::Picker(PickerModal::new(
+                                " Delete Branch ",
+                                "Select a local branch to delete:",
                                 items,
-                                selected: 0,
-                                action: PickerAction::DeleteBranch,
-                            }));
+                                PickerAction::DeleteBranch,
+                            )));
                         }
                     },
                     Err(err) => self.set_active_error(&err),

@@ -55,12 +55,19 @@ class PulumiCiScopeMixin:
         )
         for mode in ("check", "codeql"):
             self.assertEqual(self.run_classify_stdin("", mode=mode, include_metadata=True)["pulumi"], "true")
-        for path in ("README.md", "docs/onramp/README.md", "crates/pqvcs-cli/src/main.rs", "scripts/check.sh"):
+        for path in (
+            "README.md",
+            "docs/onramp/README.md",
+            "infra/pulumi/README.md",
+            "infra/pulumi/policy/README.md",
+            "crates/pqvcs-cli/src/main.rs",
+            "scripts/check.sh",
+        ):
             with self.subTest(unrelated_path=path):
-                self.assertEqual(
-                    self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)["pulumi"],
-                    "false",
-                )
+                out = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
+                self.assertEqual(out["pulumi"], "false")
+                if path.endswith(".md"):
+                    self.assertEqual(out["docs_static"], "true")
 
         repo, base = self.init_repo()
         policy_ts = repo / "infra" / "pulumi" / "policy" / "index.ts"

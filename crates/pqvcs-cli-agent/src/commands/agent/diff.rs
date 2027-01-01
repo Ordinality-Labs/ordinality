@@ -79,7 +79,7 @@ pub(super) fn agent_diff(args: &AgentDiffArgs, ctx: &RunContext) -> Result<(), C
     log::print_paged(&out, ctx)
 }
 
-fn render_agent_diff(
+pub(super) fn render_agent_diff(
     diffs: &[FileDiff],
     stat: bool,
     style: Style,

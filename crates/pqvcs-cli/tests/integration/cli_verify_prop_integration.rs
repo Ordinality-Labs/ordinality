@@ -1,5 +1,7 @@
 //! Verification, proof, M8/M9, property-based, and working-copy integration tests for `pqvcs-cli`.
 
+mod in_process_runner;
+
 mod cli_proof_warrant;
 mod cli_provenance;
 mod cli_undo;
@@ -10,6 +12,7 @@ mod cli_verify_scope;
 mod m8_evidence;
 mod m8_protected;
 mod m8_protected_json;
+mod proof_saved_and_defaults;
 mod proof_trust_unified;
 mod proof_verify;
 mod proof_verify_anchor_config;

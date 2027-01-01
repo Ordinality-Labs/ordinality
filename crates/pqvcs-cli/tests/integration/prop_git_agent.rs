@@ -14,7 +14,6 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::LazyLock;
 
-use pqvcs_cli::commands::agent::AgentArgs;
 use pqvcs_cli::commands::status::StatusArgs;
 use pqvcs_cli::commands::undo::UndoArgs;
 use pqvcs_cli::commands::RunContext;
@@ -306,13 +305,14 @@ fn decode_text(text: &str) -> String {
     String::from_utf8(decode_hex(text)).unwrap()
 }
 
-fn run_child_git(work: &Path, args: &[&str]) -> Vec<u8> {
-    let output = Command::new(git_executable())
+fn run_child_cmd(exe: &Path, label: &str, work: &Path, args: &[&str]) -> Vec<u8> {
+    let output = Command::new(exe)
         .current_dir(work)
         .args(args)
+        .stdin(pqvcs_cli_core::executable::null_stdin())
         .output()
         .unwrap();
-    checked(output, "git", args)
+    checked(output, label, args)
 }
 
 fn write_work_path(work: &Path, path: &str, bytes: &[u8]) {
@@ -363,14 +363,14 @@ fn child_helper() {
             "A" | "C" => {
                 let message = decode_text(fields.next().unwrap());
                 if kind == "A" {
-                    run_child_git(&work, &["add", "-A", "--", "."]);
+                    run_child_cmd(git_executable(), "git", &work, &["add", "-A", "--", "."]);
                 }
                 let args = if kind == "A" {
                     vec!["commit", "--quiet", "-m", message.as_str()]
                 } else {
                     vec!["commit", "-a", "--quiet", "-m", message.as_str()]
                 };
-                run_child_git(&work, &args);
+                run_child_cmd(git_executable(), "git", &work, &args);
             }
             "S" => {
                 pqvcs_cli::register_runtime_hooks();
@@ -384,12 +384,7 @@ fn child_helper() {
                 .unwrap_or_else(|error| panic!("in-process child ord status failed: {error}"));
             }
             "B" => {
-                let output = Command::new(binary())
-                    .current_dir(&work)
-                    .args(["status"])
-                    .output()
-                    .unwrap();
-                checked(output, "ord", &["status"]);
+                run_child_cmd(&binary(), "ord", &work, &["status"]);
             }
             other => panic!("unknown plan step {other} at line {}", line_number + 1),
         }
@@ -443,10 +438,8 @@ fn run_agent_case(ord: &OrdHarness, plan: &Path) {
     ] {
         command.push(OsString::from(arg));
     }
-    let mut args = AgentArgs::for_command(command);
-    args.name = Some("prop14".to_owned());
-    args.hours = Some(1);
-    args.allow_env = crate::git_common::agent_git_allow_env(&["ORD_PROP14_PLAN"]);
+    let args =
+        crate::git_common::agent_git_in_process_args("prop14", command, &["ORD_PROP14_PLAN"]);
     let status = run_agent_in_process(ord, &args, |env| {
         env.set("ORD_PROP14_PLAN", plan);
     })
@@ -650,18 +643,9 @@ fn run_case(case: u64, template: &Template) {
     undo_run_in_process(
         &ord,
         &UndoArgs {
-            op: None,
-            selective: false,
             run: Some(run_hex),
-            revision: None,
-            parent: None,
             yes: true,
-            force: false,
-            dry_run: false,
-            patch: false,
-            stat: false,
-            paths: Vec::new(),
-            exclude: Vec::new(),
+            ..UndoArgs::default()
         },
     );
     assert_eq!(
@@ -683,26 +667,26 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 }
 
 fn agent_runs_cover_git_commits_shard(shard: usize) {
-    let cases = pqvcs_cli_test_support::shard_indices_with_offset(
+    let range = pqvcs_cli_test_support::shard_range_with_offset(
         pqvcs_cli_test_support::cases(100),
         shard,
         8,
         pqvcs_cli_test_support::shard_offset("prop_git_agent"),
     );
-    if cases.is_empty() {
+    if range.is_empty() {
         return;
     }
     let template_ref = template();
-    let next = std::sync::atomic::AtomicUsize::new(0);
+    let next = std::sync::atomic::AtomicU64::new(range.start);
     let failures = std::sync::Mutex::new(Vec::new());
-    let worker_count = pqvcs_cli_test_support::workers().min(cases.len());
+    let worker_count = pqvcs_cli_test_support::workers().min(range.clone().count());
     std::thread::scope(|scope| {
         for _ in 0..worker_count {
             scope.spawn(|| loop {
-                let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let Some(&case) = cases.get(index) else {
+                let case = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if case >= range.end {
                     break;
-                };
+                }
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     run_case(case, template_ref)
                 }));

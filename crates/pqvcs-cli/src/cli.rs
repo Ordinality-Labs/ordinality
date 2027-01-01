@@ -71,6 +71,7 @@ use crate::commands::abandon::{self, AbandonArgs};
 use crate::commands::absorb::{self, AbsorbArgs};
 use crate::commands::agent::{self, AgentArgs};
 use crate::commands::apply::{self, ApplyArgs};
+use crate::commands::archive::{self, ArchiveArgs};
 use crate::commands::bisect::{self, BisectCommand};
 use crate::commands::branch::{self, BranchArgs};
 use crate::commands::bugreport::{self, BugreportArgs};
@@ -262,18 +263,20 @@ enum Command {
     /// Identify this Ordinality binary.
     Version(VersionArgs),
     /// Run a command (a coding agent) under its own key.
-    Agent(AgentArgs),
+    Agent(Box<AgentArgs>),
     Hosted(Box<HostedCommand>),
     /// Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository.
     Git(GitCommand),
     /// Manage Git sparse-checkout patterns in a colocated repository.
     Sparse(SparseCommand),
-    /// Check readiness and manage pull/merge requests across GitHub, GitLab, Gitea, Forgejo, and Azure DevOps (gh, glab, tea, az).
+    /// Check readiness and manage pull/merge requests across GitHub, GitLab, Gitea, Forgejo, Azure DevOps, Bitbucket Cloud, and Bitbucket Data Center (gh, glab, tea, az).
     Pr(PrCommand),
     /// Inspect files at any revision without modifying the working copy.
     File(FileCommand),
     /// Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`).
     Blame(FileAnnotateArgs),
+    /// Export a reproducible `.tar`, `.tar.gz`, or `.zip` source archive from a revision (read-only).
+    Archive(ArchiveArgs),
     /// Create, list, inspect, verify, or delete lightweight, annotated, and signed tags.
     Tag(TagCommand),
     /// Export, list, label, and manage local trust for signer keys.
@@ -559,6 +562,7 @@ fn run_with_sinks(
         },
         Command::File(command) => file::file(command, &ctx),
         Command::Blame(a) => file::annotate(a, &ctx),
+        Command::Archive(a) => archive::run(a, &ctx),
         Command::Tag(command) => tag::tag(command, &ctx),
         Command::Key(command) => key::key(command, &ctx),
         Command::Rehearse(command) => rehearse::rehearse(command, &ctx),

@@ -572,3 +572,187 @@ def normalize_spannercg_cli_status(
     if isinstance(graph_db, str) and graph_db.strip():
         normalized["graph_database"] = graph_db.strip()
     return normalized
+
+
+DEFAULT_INDEXED_CODE_PATHS: tuple[str, ...] = (
+    "Cargo.toml",
+    "Cargo.lock",
+    "crates/**",
+    ".cargo/**",
+    "sidecars/**",
+    "scripts/**",
+    "docs/**/*.py",
+    "pyproject.toml",
+    "editors/vscode/**",
+    "infra/pulumi/**",
+    "site/**",
+    "actions/export-gha-cache-env/**",
+    "actions/batch-upload-artifacts/**",
+    "rust-toolchain.toml",
+    ".spannercgignore",
+    "spannercg.json",
+    ".github/npm-tools/package-lock.json",
+    ".github/scip/**",
+    ".github/workflows/spannercg-scip-index.yml",
+)
+
+
+def _strip_yaml_list_item(raw: str) -> str:
+    val = raw.strip()
+    if len(val) >= 2 and val[0] in ("'", '"') and val[0] in val[1:]:
+        end = val.find(val[0], 1)
+        return val[1:end].strip()
+    if "#" in val:
+        val = val.split("#", 1)[0].strip()
+    return val
+
+
+def load_indexed_code_paths(repo_root: str | os.PathLike[str]) -> tuple[str, ...]:
+    """Load SCIP-indexed code path globs from `.github/workflows/spannercg-scip-index.yml`."""
+    wf_path = os.path.join(os.fspath(repo_root), ".github", "workflows", "spannercg-scip-index.yml")
+    if not os.path.isfile(wf_path):
+        return DEFAULT_INDEXED_CODE_PATHS
+    try:
+        with open(wf_path, encoding="utf-8") as handle:
+            lines = handle.read().splitlines()
+    except OSError:
+        return DEFAULT_INDEXED_CODE_PATHS
+
+    in_on = False
+    push_indent: int | None = None
+    paths_indent: int | None = None
+    collected: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip())
+        if indent == 0:
+            if in_on:
+                break
+            in_on = stripped == "on:"
+            continue
+        if not in_on:
+            continue
+        if push_indent is None:
+            if stripped == "push:":
+                push_indent = indent
+            continue
+        if indent <= push_indent:
+            break
+        if paths_indent is None:
+            if stripped == "paths:":
+                paths_indent = indent
+            continue
+        if indent <= paths_indent:
+            break
+        if stripped.startswith("- "):
+            item = _strip_yaml_list_item(stripped[2:])
+            if item:
+                collected.append(item)
+    return tuple(collected) if collected else DEFAULT_INDEXED_CODE_PATHS
+
+
+def _github_path_pattern_to_regex(pattern: str) -> Any:
+    import re
+
+    parts: list[str] = [r"\A"]
+    i = 0
+    n = len(pattern)
+    while i < n:
+        if i == 0 and pattern.startswith("**/"):
+            parts.append("(?:.+/)?")
+            i += 3
+        elif pattern.startswith("/**/", i):
+            parts.append("(?:/|/.+/)")
+            i += 4
+        elif i + 3 == n and pattern.endswith("/**"):
+            parts.append("/.+")
+            i += 3
+        elif pattern.startswith("**", i):
+            parts.append(".*")
+            i += 2
+        elif pattern[i] == "*":
+            parts.append("[^/]*")
+            i += 1
+        elif pattern[i] == "?":
+            parts.append("[^/]")
+            i += 1
+        else:
+            parts.append(re.escape(pattern[i]))
+            i += 1
+    parts.append(r"\Z")
+    return re.compile("".join(parts))
+
+
+def matches_indexed_code_path(rel_path: str, patterns: Sequence[str]) -> bool:
+    normalized = rel_path.replace("\\", "/").lstrip("./")
+    return any(_github_path_pattern_to_regex(pat).match(normalized) for pat in patterns)
+
+
+def check_spannercg_ancestor_parity(
+    repo_root: str | os.PathLike[str],
+    indexed_sha: str,
+    target_sha: str,
+    *,
+    indexed_paths: Sequence[str] | None = None,
+) -> str | None:
+    """Return None when `indexed_sha` is an ancestor of `target_sha` with no code-path diffs."""
+    if not _is_commit_hex(indexed_sha) or not _is_commit_hex(target_sha):
+        return "invalid commit SHA format for ancestor parity check"
+
+    import subprocess
+
+    root = os.fspath(repo_root)
+
+    def _run_git(*args: str) -> Any:
+        try:
+            return subprocess.run(
+                ["git", *args],
+                cwd=root,
+                check=False,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+        except OSError:
+            return None
+
+    def _is_ancestor() -> bool:
+        proc = _run_git("merge-base", "--is-ancestor", indexed_sha, target_sha)
+        return proc is not None and proc.returncode == 0
+
+    def _is_shallow() -> bool:
+        proc = _run_git("rev-parse", "--is-shallow-repository")
+        return proc is not None and proc.returncode == 0 and proc.stdout.strip() == "true"
+
+    if not _is_ancestor():
+        if _is_shallow():
+            _run_git("fetch", "--no-tags", "--filter=blob:none", "--deepen=50", "origin", target_sha)
+            if not _is_ancestor() and _is_shallow():
+                unshallow = _run_git("fetch", "--no-tags", "--filter=blob:none", "--unshallow", "origin")
+                if unshallow is None or unshallow.returncode != 0:
+                    _run_git("fetch", "--no-tags", "--unshallow", "origin")
+        if not _is_ancestor():
+            cat_proc = _run_git("cat-file", "-e", f"{indexed_sha}^{{commit}}")
+            if cat_proc is None or cat_proc.returncode != 0:
+                return "indexed commit is not present in local git history"
+            return "indexed commit is not an ancestor of target commit"
+
+    diff_proc = _run_git("diff", "--name-only", "--no-renames", "-z", f"{indexed_sha}..{target_sha}")
+    if diff_proc is None or diff_proc.returncode != 0:
+        return "failed to diff indexed commit against target commit"
+
+    patterns = tuple(indexed_paths) if indexed_paths is not None else load_indexed_code_paths(root)
+    compiled = tuple(_github_path_pattern_to_regex(pat) for pat in patterns)
+    changed_code = [
+        cleaned
+        for raw_path in diff_proc.stdout.split("\0")
+        if raw_path and (cleaned := raw_path.replace("\\", "/").lstrip("./"))
+        and any(rx.match(cleaned) for rx in compiled)
+    ]
+    if changed_code:
+        sample = ", ".join(changed_code[:5])
+        extra = f" (+{len(changed_code) - 5} more)" if len(changed_code) > 5 else ""
+        return f"indexed code paths changed since {indexed_sha[:8]}: {sample}{extra}"
+    return None

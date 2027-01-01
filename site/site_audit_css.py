@@ -42,7 +42,7 @@ def audit_mobile_css(site_dir: Path) -> list[str]:
         return ["missing site/site.css"]
 
     css_text = css_path.read_text(encoding="utf-8")
-    for extra_css in ("site-sandbox.css", "site-portal.css"):
+    for extra_css in ("site-sandbox.css", "site-pages.css", "site-chart.css", "site-portal.css"):
         extra_css_path = site_dir / extra_css
         if extra_css_path.is_file():
             css_text = f"{css_text}\n{extra_css_path.read_text(encoding='utf-8')}"
@@ -50,11 +50,14 @@ def audit_mobile_css(site_dir: Path) -> list[str]:
     blocks = _extract_media_blocks(css_text)
     narrow_index: int | None = None
     narrow_nav_ok = False
+    mobile_60rem_bodies: list[str] = []
     mobile_38rem_bodies: list[str] = []
     mobile_36rem_bodies: list[str] = []
 
     for i, (query, body) in enumerate(blocks):
-        if "(max-width: 38rem)" in query:
+        if "(max-width: 60rem)" in query:
+            mobile_60rem_bodies.append(body)
+        elif "(max-width: 38rem)" in query:
             mobile_38rem_bodies.append(body)
         elif "(max-width: 36rem)" in query:
             mobile_36rem_bodies.append(body)
@@ -118,6 +121,34 @@ def audit_mobile_css(site_dir: Path) -> list[str]:
             errors.append("site/site.css: .try-status-pill must not set flex-shrink: 0")
         if not re.search(r"\bmax-width\s*:\s*100%(?:\s*;|\s*$)", pill_decls):
             errors.append("site/site.css: .try-status-pill must set max-width: 100%")
+
+    if not mobile_60rem_bodies:
+        errors.append("site/site-sandbox.css: missing @media (max-width: 60rem) block")
+    else:
+        mobile_60rem_body = "\n".join(mobile_60rem_bodies)
+        sandbox_grid_match = re.search(r"(?:^|[\s}])\.sandbox-grid\s*\{([^}]*)\}", mobile_60rem_body)
+        if not sandbox_grid_match:
+            errors.append("site/site-sandbox.css: @media (max-width: 60rem) missing .sandbox-grid rule")
+        else:
+            grid_decls = re.sub(r"\s+", " ", sandbox_grid_match.group(1)).strip()
+            if not re.search(r"\bgrid-template-columns\s*:\s*minmax\(\s*0\s*,\s*1fr\s*\)(?:\s*;|\s*$)", grid_decls):
+                errors.append(
+                    "site/site-sandbox.css: @media (max-width: 60rem) .sandbox-grid must use grid-template-columns: minmax(0, 1fr)"
+                )
+
+    inspector_hint_match = re.search(r"\.sales-inspector-hint\s*\{([^}]*)\}", cleaned)
+    if not inspector_hint_match:
+        errors.append("site/site-chart.css: missing .sales-inspector-hint rule")
+    else:
+        hint_decls = re.sub(r"\s+", " ", inspector_hint_match.group(1)).strip()
+        if re.search(r"\bwhite-space\s*:\s*nowrap\b", hint_decls):
+            errors.append("site/site-chart.css: .sales-inspector-hint must not set white-space: nowrap")
+        if re.search(r"\bflex-shrink\s*:\s*0\b", hint_decls):
+            errors.append("site/site-chart.css: .sales-inspector-hint must not set flex-shrink: 0")
+        if not re.search(r"\bmin-width\s*:\s*0(?:\s*;|\s*$)", hint_decls):
+            errors.append("site/site-chart.css: .sales-inspector-hint must set min-width: 0")
+        if not re.search(r"\boverflow-wrap\s*:\s*break-word(?:\s*;|\s*$)", hint_decls):
+            errors.append("site/site-chart.css: .sales-inspector-hint must set overflow-wrap: break-word")
 
     if re.search(r"\.directory\s+li\s+a\s+span\s*\{", cleaned):
         errors.append(
@@ -238,7 +269,20 @@ def audit_mobile_css(site_dir: Path) -> list[str]:
     if not portal_css_path.is_file():
         errors.append("missing site/site-portal.css")
     else:
-        portal_blocks = _extract_media_blocks(portal_css_path.read_text(encoding="utf-8"))
+        portal_css_text = portal_css_path.read_text(encoding="utf-8")
+        portal_cleaned = re.sub(r"/\*.*?\*/", "", portal_css_text, flags=re.DOTALL)
+        pricing_cta_btn_match = re.search(r"\.pricing-cta\s+\.btn\s*\{([^}]*)\}", portal_cleaned)
+        if not pricing_cta_btn_match:
+            errors.append("site/site-portal.css: missing .pricing-cta .btn rule")
+        else:
+            cta_btn_decls = re.sub(r"\s+", " ", pricing_cta_btn_match.group(1)).strip()
+            if not re.search(r"\bmax-width\s*:\s*100%(?:\s*;|\s*$)", cta_btn_decls):
+                errors.append("site/site-portal.css: .pricing-cta .btn must set max-width: 100%")
+            if not re.search(r"\btext-align\s*:\s*center(?:\s*;|\s*$)", cta_btn_decls):
+                errors.append("site/site-portal.css: .pricing-cta .btn must set text-align: center")
+            if not re.search(r"\boverflow-wrap\s*:\s*anywhere(?:\s*;|\s*$)", cta_btn_decls):
+                errors.append("site/site-portal.css: .pricing-cta .btn must set overflow-wrap: anywhere")
+        portal_blocks = _extract_media_blocks(portal_css_text)
         portal_36rem_indices: list[int] = []
         portal_collapsed_36rem: set[str] = set()
         for idx, (query, body) in enumerate(portal_blocks):
@@ -329,7 +373,7 @@ def audit_control_border_contrast_check(site_dir: Path) -> list[str]:
     from prototype_border_contrast_audit import audit_control_border_contrast  # type: ignore[import-not-found]
 
     css_sources = {"site/site.css": site_css_path.read_text(encoding="utf-8")}
-    for extra_css in ("site-sandbox.css", "site-portal.css"):
+    for extra_css in ("site-sandbox.css", "site-pages.css", "site-chart.css", "site-portal.css"):
         extra_css_path = site_dir / extra_css
         if extra_css_path.exists():
             css_sources[f"site/{extra_css}"] = extra_css_path.read_text(encoding="utf-8")
@@ -343,3 +387,129 @@ def audit_control_border_contrast_check(site_dir: Path) -> list[str]:
             '.form-field input[type="number"]',
         ),
     )
+
+
+LAYERED_SITE_CSS_FILES: tuple[str, ...] = (
+    "site.css",
+    "site-sandbox.css",
+    "site-pages.css",
+    "site-try.css",
+    "site-chart.css",
+    "site-portal.css",
+)
+EXPECTED_LAYER_ORDER = "@layer site-base, control-states, site-overrides;"
+_ALLOWED_TOP_LEVEL_LAYERS = frozenset({"site-base", "site-overrides"})
+
+
+def _find_unlayered_top_level_headers(css_text: str) -> tuple[set[str], list[str]]:
+    """Return (declared_layer_blocks, unlayered_rule_headers) from top-level CSS."""
+    cleaned = re.sub(r"/\*.*?\*/", "", css_text, flags=re.DOTALL)
+    declared_layers: set[str] = set()
+    unlayered: list[str] = []
+    idx = 0
+    length = len(cleaned)
+    while idx < length:
+        while idx < length and cleaned[idx].isspace():
+            idx += 1
+        if idx >= length:
+            break
+        start = idx
+        in_quote: str | None = None
+        while idx < length:
+            ch = cleaned[idx]
+            if in_quote:
+                if ch == "\\" and idx + 1 < length:
+                    idx += 2
+                    continue
+                if ch == in_quote:
+                    in_quote = None
+                idx += 1
+                continue
+            if ch in ('"', "'"):
+                in_quote = ch
+                idx += 1
+                continue
+            if ch in ("{", ";"):
+                break
+            idx += 1
+        header = re.sub(r"\s+", " ", cleaned[start:idx]).strip()
+        if idx >= length:
+            if header:
+                unlayered.append(header[:80])
+            break
+        delim = cleaned[idx]
+        idx += 1
+        if delim == ";":
+            if header and not header.startswith("@layer "):
+                unlayered.append(header[:80])
+            continue
+        depth = 1
+        in_quote = None
+        while idx < length and depth > 0:
+            ch = cleaned[idx]
+            if in_quote:
+                if ch == "\\" and idx + 1 < length:
+                    idx += 2
+                    continue
+                if ch == in_quote:
+                    in_quote = None
+                idx += 1
+                continue
+            if ch in ('"', "'"):
+                in_quote = ch
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+            idx += 1
+        layer_match = re.fullmatch(r"@layer\s+([a-zA-Z0-9_-]+)", header)
+        if layer_match and layer_match.group(1) in _ALLOWED_TOP_LEVEL_LAYERS:
+            declared_layers.add(layer_match.group(1))
+        else:
+            unlayered.append(header[:80])
+    return declared_layers, unlayered
+
+
+def audit_css_layer_order(site_dir: Path) -> list[str]:
+    """Verify explicit @layer ordering so @layer control-states beats site-base rules."""
+    errors: list[str] = []
+    for builder_name in ("build_bundles.mjs", "build.mjs"):
+        builder_path = site_dir / builder_name
+        if not builder_path.is_file():
+            errors.append(f"missing site/{builder_name}")
+            continue
+        builder_text = builder_path.read_text(encoding="utf-8")
+        if EXPECTED_LAYER_ORDER not in builder_text:
+            errors.append(
+                f"site/{builder_name}: must declare explicit cascade order `{EXPECTED_LAYER_ORDER}`"
+            )
+
+    for css_name in LAYERED_SITE_CSS_FILES:
+        css_path = site_dir / css_name
+        if not css_path.is_file():
+            errors.append(f"missing site/{css_name}")
+            continue
+        css_text = css_path.read_text(encoding="utf-8")
+        declared_layers, unlayered = _find_unlayered_top_level_headers(css_text)
+        if "site-base" not in declared_layers:
+            errors.append(f"site/{css_name}: must wrap base styles inside `@layer site-base`")
+        for header in unlayered:
+            errors.append(
+                f"site/{css_name}: unlayered top-level CSS rule overrides `@layer control-states`: {header}"
+            )
+
+    pages_css_path = site_dir / "site-pages.css"
+    if pages_css_path.is_file():
+        pages_cleaned = re.sub(
+            r"/\*.*?\*/", "", pages_css_path.read_text(encoding="utf-8"), flags=re.DOTALL
+        )
+        for redundant in (
+            r"\.wb-views-cats\s+\.filter-btn\[aria-pressed=",
+            r"\.status-filter-cats\s+\.filter-btn\[aria-pressed=",
+        ):
+            if re.search(redundant, pages_cleaned):
+                errors.append(
+                    f"site/site-pages.css: redundant filter-btn [aria-pressed] override should be handled by `@layer control-states` ({redundant})"
+                )
+
+    return errors

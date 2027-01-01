@@ -96,13 +96,34 @@ class SiteTrySmokeTests(unittest.TestCase):
         commands = generate_try_fixtures.parse_try_commands(TRY_HTML)
         self.assertEqual(len(commands), 23)
         modes = {cmd: generate_try_fixtures.classify_json_mode(cmd, ex) for cmd, ex in commands}
-        self.assertEqual(modes["agent"], "unsupported")
+        self.assertEqual(modes["agent"], "json")
         self.assertEqual(modes["proof-protect"], "help")
         self.assertEqual(modes["restore"], "help")
         self.assertEqual(modes["proof-warrant"], "help")
         self.assertEqual(modes["init"], "json")
         self.assertEqual(modes["status"], "json")
         self.assertEqual(modes["git-mapping"], "json")
+
+    def test_companion_fallback_fixtures_match_real_cli_contracts(self) -> None:
+        from scripts import try_companion_fixtures
+
+        fixtures = try_companion_fixtures.COMPANION_PROBE_FIXTURES
+        self.assertNotIn("editors-vscode", fixtures)
+        self.assertNotIn("editors-neovim", fixtures)
+
+        sign_claims = fixtures["pqvcs-sign"]["json"]["data"]["claims"]
+        self.assertEqual(
+            set(sign_claims.keys()),
+            {"name", "repository", "revision", "tag", "run", "signed_at_utc", "signed_at_ms"},
+        )
+        self.assertEqual(len(fixtures["pqvcs-sign"]["json"]["data"]["key_id"]), 96)
+
+        for key, schema in (("ord-tui", "ordinality.tui.v1"), ("ord-mcp", "ordinality.mcp.v1")):
+            entry = fixtures[key]
+            self.assertEqual(entry["json"]["schema"], schema)
+            self.assertEqual(entry["json"]["command"], "version")
+            self.assertEqual(entry["json"]["data"], {"product": key, "version": "0.1.0"})
+            self.assertEqual(entry["diff"], f"{key} 0.1.0")
 
 
 if __name__ == "__main__":

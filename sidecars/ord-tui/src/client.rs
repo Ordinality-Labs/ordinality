@@ -14,7 +14,8 @@ use serde::de::DeserializeOwned;
 
 use crate::client_args::{
     build_abandon_args, build_branch_create_args, build_branch_delete_args, build_describe_args,
-    build_log_args, build_op_log_args, build_op_restore_args, build_op_show_args,
+    build_diff_args, build_diff_range_args, build_log_args, build_op_diff_patch_args,
+    build_op_log_args, build_op_restore_args, build_op_show_args, build_op_show_patch_args,
     build_rebase_args, build_redo_args, build_resolve_mark_resolved_args, build_resolve_show_args,
     build_resolve_take_args, build_restore_args, build_save_args, build_squash_args,
     build_switch_args, build_undo_args,
@@ -27,6 +28,7 @@ use crate::model::{
     SquashData, StatusData, SwitchData, UndoOpData, UndoPlanData, VerifyData, WorkspaceListData,
     ENVELOPE_SCHEMA,
 };
+use crate::model_diff::{OpDiffData, OpShowPatchData};
 
 /// Upper bound on bytes read from a single `ord --json` stdout pipe (32 MiB).
 pub(crate) const MAX_STDOUT_BYTES: usize = 32 * 1024 * 1024;
@@ -325,16 +327,19 @@ impl OrdClient {
         path: Option<&str>,
         handle: &Arc<ProcessHandle>,
     ) -> Result<DiffData, ClientError> {
-        let mut args: Vec<&str> = vec!["diff"];
-        if let Some(rev) = revision {
-            args.push("-r");
-            args.push(rev);
-        }
-        if let Some(p) = path {
-            args.push("--");
-            args.push(p);
-        }
-        self.call_json_cancellable(&args, handle)
+        let args = build_diff_args(revision, path);
+        self.call_json_owned_cancellable(&args, handle)
+    }
+
+    pub(crate) fn diff_range_cancellable(
+        &self,
+        from: &str,
+        to: &str,
+        path: Option<&str>,
+        handle: &Arc<ProcessHandle>,
+    ) -> Result<DiffData, ClientError> {
+        let args = build_diff_range_args(from, to, path);
+        self.call_json_owned_cancellable(&args, handle)
     }
 
     pub(crate) fn file_list_cancellable(
@@ -600,6 +605,27 @@ impl OrdClient {
     ) -> Result<OpShowData, ClientError> {
         let args = build_op_show_args(op);
         self.call_json_owned_cancellable(&args, handle)
+    }
+
+    pub(crate) fn op_show_patch_cancellable(
+        &self,
+        op: &str,
+        handle: &Arc<ProcessHandle>,
+    ) -> Result<DiffData, ClientError> {
+        let args = build_op_show_patch_args(op);
+        self.call_json_owned_cancellable::<OpShowPatchData>(&args, handle)
+            .map(OpShowPatchData::into_diff_data)
+    }
+
+    pub(crate) fn op_diff_patch_cancellable(
+        &self,
+        from: &str,
+        to: Option<&str>,
+        handle: &Arc<ProcessHandle>,
+    ) -> Result<DiffData, ClientError> {
+        let args = build_op_diff_patch_args(from, to);
+        self.call_json_owned_cancellable::<OpDiffData>(&args, handle)
+            .map(OpDiffData::into_diff_data)
     }
 
     pub(crate) fn op_restore_cancellable(

@@ -38,11 +38,10 @@ use crate::wc::checkout;
 use crate::wc::tree::TreeCache;
 pub(crate) use pqvcs_cli_engine::commands::integrate::replay_revision_with_cache;
 use pqvcs_cli_engine::commands::integrate::{
-    after_snapshot, dedup_preserving_order, descendants_of,
+    after_snapshot, dedup_preserving_order, descendants_of_any_in_repo_cached,
     descendants_of_target_in_repo_cached as target_descendants, ensure_no_existing_conflicts,
     format_conflict_summary, format_dry_run_conflicts, load_change, load_change_cached,
-    load_current_view, reachable_children_cached, resolve_revisions, resolve_single, rev_prefix,
-    topo_sort_cached,
+    load_current_view, resolve_revisions, resolve_single, rev_prefix, topo_sort_cached,
 };
 use pqvcs_cli_wc::wc::resolution_cache::{open_resolution_cache_if_enabled, ResolutionCache};
 
@@ -503,14 +502,8 @@ fn compute_rebase(
                 roots.insert(rev_id.clone());
             }
         }
-        let mut to_rebase = if roots.len() == 1
-            && let Some(only) = roots.iter().next()
-        {
-            target_descendants(repo, store, view, only, &mut changes)?
-        } else {
-            let children = reachable_children_cached(store, view, &mut changes)?;
-            descendants_of(roots.iter().cloned(), &children)
-        };
+        let mut to_rebase =
+            descendants_of_any_in_repo_cached(repo, store, view, &roots, &mut changes)?;
         to_rebase.extend(branch_only);
 
         for d in &destinations {

@@ -25,7 +25,9 @@ STATIC_DRIFT_REFRESH_SUFFIX = "${{ hashFiles('Cargo.toml', 'crates/**/Cargo.toml
 
 def drift_refresh_threshold_suffix(job_id: str) -> str:
     """Return the --refresh-threshold flag for drift-refreshed target-cache jobs."""
-    if job_id in DRIFT_REFRESH_JOBS:
+    if job_id in BUILD_DRIFT_REFRESH_JOBS:
+        return " --refresh-threshold 40"
+    if job_id in STATIC_DRIFT_REFRESH_JOBS:
         return " --refresh-threshold 15"
     return ""
 
@@ -34,21 +36,21 @@ def static_drift_refresh_cache_clause(job_id: str) -> str:
     """Return the drift-refresh target-cache condition used by build and static Clippy jobs on main."""
     if job_id == "linux_build":
         prefix_expr = (
-            "format('rust-target-build-{0}-{1}-awslc1-strip1-{2}-{3}-{4}-{5}-{6}-', "
+            "format('rust-target-build-{0}-{1}-awslc1-zstd1-strip1-{2}-{3}-{4}-{5}-{6}-', "
             "runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), "
             "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), "
             "hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)"
         )
     elif job_id in ("linux_static", "windows_static"):
         prefix_expr = (
-            "format('rust-target-static-{0}-{1}-awslc1-{2}-{3}-{4}-{5}-{6}-', "
+            "format('rust-target-static-{0}-{1}-awslc1-zstd1-{2}-{3}-{4}-{5}-{6}-', "
             "runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), "
             "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), "
             "hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)"
         )
     elif job_id == "windows_build":
         prefix_expr = (
-            "format('rust-target-build-{0}-{1}-awslc1-strip1-{2}-{3}-{4}-{5}-{6}-{7}-', "
+            "format('rust-target-build-{0}-{1}-awslc1-zstd1-strip1-{2}-{3}-{4}-{5}-{6}-{7}-', "
             "runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), "
             "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), "
             "steps.windows_linker.outputs.rustflags_hash, "
@@ -56,14 +58,14 @@ def static_drift_refresh_cache_clause(job_id: str) -> str:
         )
     elif job_id == "macos_build":
         prefix_expr = (
-            "format('rust-target-macosbuild-{0}-{1}-awslc1-strip1-{2}-{3}-{4}-{5}-{6}-', "
+            "format('rust-target-macosbuild-{0}-{1}-awslc1-zstd1-strip1-{2}-{3}-{4}-{5}-{6}-', "
             "runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), "
             "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), "
             "hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)"
         )
     elif job_id == "macos_clippy":
         prefix_expr = (
-            "format('rust-target-macosclippy-{0}-{1}-awslc1-{2}-{3}-{4}-{5}-{6}-', "
+            "format('rust-target-macosclippy-{0}-{1}-awslc1-zstd1-{2}-{3}-{4}-{5}-{6}-', "
             "runner.os, runner.arch, hashFiles('rust-toolchain.toml'), hashFiles('Cargo.lock'), "
             "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py'), "
             "hashFiles('Cargo.toml', 'crates/**/Cargo.toml'), needs.scope.outputs.cache_bucket)"
@@ -84,8 +86,14 @@ def static_drift_refresh_prepare_clause(
 ) -> str:
     """Return the main-branch Prepare target cache pruning guard for drift-refreshed jobs."""
     base = f"github.event_name == 'push' && github.ref == 'refs/heads/main' && {aws_lc_guard}"
-    if job_id in ("linux_static", "windows_static"):
+    if job_id == "linux_static":
         return f"{base} && needs.scope.outputs.fault == 'true' && needs.scope.outputs.no_default == 'true'"
+    if job_id == "windows_static":
+        return (
+            f"{base} && needs.scope.outputs.fault == 'true' "
+            "&& needs.scope.outputs.no_default == 'true' "
+            "&& needs.scope.outputs.doctest == 'true'"
+        )
     return base
 
 
@@ -99,13 +107,35 @@ def assert_static_drift_refresh_duration_step(
         return
     if job_id in STATIC_DRIFT_REFRESH_JOBS:
         step_id = "static_checks"
-        expected_min_secs = 30 if job_id == "macos_clippy" else 45
+        expected_min_secs = 60 if job_id == "macos_clippy" else 120
     else:
         step_id = "build_archive"
-        expected_min_secs = 90 if job_id == "windows_build" else 75
+        expected_min_secs = {
+            "linux_build": 150,
+            "windows_build": 240,
+            "macos_build": 180,
+        }[job_id]
     test_case.assertIn(f"id: {step_id}", body)
     test_case.assertIn("--check-duration --marker ", body)
     test_case.assertIn(f"--min-duration-seconds {expected_min_secs}", body)
+    if job_id == "linux_static":
+        advisory_restore_pos = body.find("- name: Restore cargo-deny advisory-db cache")
+        prepare_pos = body.find("- name: Prepare target cache pruning")
+        test_case.assertNotEqual(
+            advisory_restore_pos,
+            -1,
+            "linux_static missing Restore cargo-deny advisory-db cache",
+        )
+        test_case.assertNotEqual(
+            prepare_pos,
+            -1,
+            "linux_static missing Prepare target cache pruning",
+        )
+        test_case.assertLess(
+            advisory_restore_pos,
+            prepare_pos,
+            "linux_static must restore cargo-deny advisory-db cache before Prepare target cache pruning",
+        )
 
 
 def assert_target_cache_encodes_linker_rustflags_hash(

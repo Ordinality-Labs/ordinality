@@ -5,6 +5,8 @@ pub(crate) mod merge_rehearsal;
 #[cfg(any(test, debug_assertions))]
 pub use self::merge_rehearsal::merge_from_rehearsal_with_terminal_for_test;
 pub(crate) mod pr_check;
+pub(crate) mod pr_check_json;
+pub(crate) mod pr_check_owners;
 pub(crate) mod pr_check_refs;
 pub(crate) mod pr_provenance;
 #[cfg(test)]
@@ -15,7 +17,7 @@ pub use pqvcs_cli_engine::commands::{
     open_index_read_only, open_index_write, BridgeContext, RunContext,
 };
 pub(crate) use pqvcs_cli_hosted::hosted;
-pub(crate) use pqvcs_cli_inspect::commands::{bisect, context, evolog};
+pub(crate) use pqvcs_cli_inspect::commands::{archive, bisect, context, evolog};
 pub use pqvcs_cli_inspect::commands::{
     bugreport, config, diff, doctor, file, gc, key, log, op, orphan, provenance, range_diff, show,
     status, tag, verify, version, who,

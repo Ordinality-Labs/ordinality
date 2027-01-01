@@ -10,12 +10,28 @@ impl clap::Args for ProofCreateArgs {
                 .short('m')
                 .long("message")
                 .value_name("MESSAGE")
+                .conflicts_with_all(["revision", "run"])
                 .help("The description of the saved change"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("revision")
+                .long("revision")
+                .value_name("REV")
+                .conflicts_with_all(["run", "message", "warrant"])
+                .help("Export a proof bundle read-only for an already-saved revision (for example `@-`)"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::string("run")
+                .long("run")
+                .value_name("RUN_ID")
+                .conflicts_with_all(["revision", "message", "warrant"])
+                .help("Export a proof bundle read-only for the saved change from an agent run ID or prefix"),
         );
         cmd = cmd.arg(
             pqvcs_cli_runtime::cli_args::path("warrant")
                 .long("warrant")
                 .value_name("PATH")
+                .conflicts_with_all(["revision", "run"])
                 .help("Use an existing signed agent change warrant"),
         );
         cmd = cmd.arg(
@@ -41,6 +57,8 @@ impl clap::FromArgMatches for ProofCreateArgs {
     fn from_arg_matches_mut(matches: &mut clap::ArgMatches) -> Result<Self, clap::Error> {
         Ok(Self {
             message: pqvcs_cli_runtime::cli_args::take_opt(matches, "message")?,
+            revision: pqvcs_cli_runtime::cli_args::take_opt(matches, "revision")?,
+            run: pqvcs_cli_runtime::cli_args::take_opt(matches, "run")?,
             warrant: pqvcs_cli_runtime::cli_args::take_opt(matches, "warrant")?,
             output: pqvcs_cli_runtime::cli_args::take_opt(matches, "output")?,
         })

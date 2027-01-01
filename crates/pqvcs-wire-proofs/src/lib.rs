@@ -22,6 +22,7 @@
 pub mod change_proof;
 mod change_proof_decode;
 mod change_proof_verify;
+mod change_proof_verify_multi;
 pub mod offline_bundle;
 pub mod proof_composition;
 pub mod protected_proof;

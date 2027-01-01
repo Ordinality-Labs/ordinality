@@ -33,6 +33,26 @@ pub(super) fn write_agent_section<S: JsonSink>(
             r.field_opt_str("description", run.description.as_deref());
             r.field_opt_str("workspace", run.workspace.as_deref());
             r.field_bool("active", run.active);
+            r.field_opt_str("remaining_ttl", run.remaining_ttl.as_deref());
+            r.field_opt_u64("remaining_ttl_ms", run.remaining_ttl_ms);
+            match run.expired {
+                Some(expired) => r.field_bool("expired", expired),
+                None => r.field_null("expired"),
+            }
+            r.field_opt_u64("max_files", run.max_files);
+            r.field_opt_u64("max_lines", run.max_lines);
+            r.field_opt_u64("max_bytes", run.max_bytes);
+            r.field_object("usage", |u| {
+                u.field_u64("files", run.usage.files);
+                u.field_u64("lines", run.usage.lines);
+                u.field_u64("bytes", run.usage.bytes);
+            });
+            r.field_object("headroom", |h| {
+                h.field_opt_u64("files", run.headroom.files);
+                h.field_opt_u64("lines", run.headroom.lines);
+                h.field_opt_u64("bytes", run.headroom.bytes);
+            });
+            r.field_bool("exceeded", run.exceeded);
         }),
         None => obj.field_null("active_run"),
     }

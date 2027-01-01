@@ -9,6 +9,7 @@ mod change_proof_verified;
 mod local_agent_environment;
 mod m4_wire_spec_conformance;
 mod m6_archive;
+mod m6_archive_closure_cache;
 mod m6_archive_precheck;
 mod m6_cache;
 mod m6_cache_tests;

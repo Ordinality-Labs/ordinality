@@ -12,6 +12,7 @@ use super::RunContext;
 use crate::error::CliError;
 use crate::repo::LockMode;
 
+mod active_run;
 mod budget;
 mod budget_write;
 mod collect;

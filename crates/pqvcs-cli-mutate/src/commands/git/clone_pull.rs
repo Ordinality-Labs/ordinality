@@ -2,7 +2,7 @@
 
 use super::super::dry_run::{render_dry_run_preview, run_dry_run};
 use super::super::init::InitArgs;
-use super::super::integrate::{discover_stack_branches, load_change};
+use super::super::integrate::{discover_stack_branches_in_repo, load_change};
 use super::super::log::{hex_prefix, HEX_PREFIX};
 use super::super::save::id_prefix;
 use super::super::undo::refuse_git_in_progress;
@@ -674,20 +674,20 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext, json_cmd: &str) -> Result<(),
             {
                 trunk_revs.push(rev.clone());
             }
-            let stack_entries = discover_stack_branches(
+            let stack_entries = discover_stack_branches_in_repo(
+                state.repo,
                 state.overlay,
                 &view,
                 active_wc,
                 &trunk_revs,
                 false,
                 |name_bytes| {
-                    if crate::git::drift::base_for_parked_branch(name_bytes).is_some() {
-                        return true;
-                    }
-                    let Ok(name) = std::str::from_utf8(name_bytes) else {
-                        return true;
-                    };
-                    name == upstream_branch || is_excluded_trunk(name, remote_trunk.as_deref())
+                    crate::git::drift::base_for_parked_branch(name_bytes).is_some()
+                        || std::str::from_utf8(name_bytes).is_err_and(|_| true)
+                        || std::str::from_utf8(name_bytes).is_ok_and(|name| {
+                            name == upstream_branch
+                                || is_excluded_trunk(name, remote_trunk.as_deref())
+                        })
                 },
             )?;
             let stack_names: Vec<String> = stack_entries.iter().map(|(n, _)| n.clone()).collect();

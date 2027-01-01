@@ -59,6 +59,8 @@ class CheckShDebugInfoTest(unittest.TestCase):
                 "args": args,
                 "dev_debug": os.environ.get("CARGO_PROFILE_DEV_DEBUG"),
                 "test_debug": os.environ.get("CARGO_PROFILE_TEST_DEBUG"),
+                "dev_strip": os.environ.get("CARGO_PROFILE_DEV_STRIP"),
+                "test_strip": os.environ.get("CARGO_PROFILE_TEST_STRIP"),
             }
             with Path(os.environ["STUB_CARGO_LOG"]).open("a", encoding="utf-8") as h:
                 h.write(json.dumps(record) + "\\n")
@@ -92,6 +94,8 @@ class CheckShDebugInfoTest(unittest.TestCase):
             env["STUB_CARGO_LOG"] = str(cargo_log)
             env.pop("CARGO_PROFILE_DEV_DEBUG", None)
             env.pop("CARGO_PROFILE_TEST_DEBUG", None)
+            env.pop("CARGO_PROFILE_DEV_STRIP", None)
+            env.pop("CARGO_PROFILE_TEST_STRIP", None)
             env.pop("CI", None)
             if extra_env:
                 env.update(extra_env)
@@ -109,7 +113,7 @@ class CheckShDebugInfoTest(unittest.TestCase):
             )
             return proc, calls
 
-        # 1. Local default run (CI unset) leaves both dev and test debuginfo unset.
+        # 1. Local default run (CI unset) leaves dev/test debuginfo and strip unset.
         archive = self.tmp_root / "default.tar.zst"
         proc, calls = run_sh(["--ci-build", "--archive-file", str(archive)])
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -117,27 +121,39 @@ class CheckShDebugInfoTest(unittest.TestCase):
         for rec in calls:
             self.assertIsNone(rec["dev_debug"], rec)
             self.assertIsNone(rec["test_debug"], rec)
+            self.assertIsNone(rec["dev_strip"], rec)
+            self.assertIsNone(rec["test_strip"], rec)
 
-        # 2. CI default run (CI=true) sets both dev and test debuginfo to 0 when unset.
+        # 2. CI default run (CI=true) sets both dev and test debuginfo to 0 when unset and leaves strip unset.
         proc, calls = run_sh(["--ci-build", "--archive-file", str(archive)], {"CI": "true"})
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertTrue(calls, "expected stub cargo invocations")
         for rec in calls:
             self.assertEqual(rec["dev_debug"], "0", rec)
             self.assertEqual(rec["test_debug"], "0", rec)
+            self.assertIsNone(rec["dev_strip"], rec)
+            self.assertIsNone(rec["test_strip"], rec)
 
         # 3. Caller environment overrides are preserved on both local and CI runs when --with-debuginfo is absent.
         for ci_env in ({}, {"CI": "true"}):
             with self.subTest(ci_env=ci_env):
                 proc, calls = run_sh(
                     ["--ci-build", "--archive-file", str(archive)],
-                    {**ci_env, "CARGO_PROFILE_DEV_DEBUG": "2", "CARGO_PROFILE_TEST_DEBUG": "1"},
+                    {
+                        **ci_env,
+                        "CARGO_PROFILE_DEV_DEBUG": "2",
+                        "CARGO_PROFILE_TEST_DEBUG": "1",
+                        "CARGO_PROFILE_DEV_STRIP": "debuginfo",
+                        "CARGO_PROFILE_TEST_STRIP": "none",
+                    },
                 )
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertTrue(calls)
                 for rec in calls:
                     self.assertEqual(rec["dev_debug"], "2", rec)
                     self.assertEqual(rec["test_debug"], "1", rec)
+                    self.assertEqual(rec["dev_strip"], "debuginfo", rec)
+                    self.assertEqual(rec["test_strip"], "none", rec)
 
         # 4. Partial caller override preserves the set variable; unset variable stays unset locally and defaults to 0 in CI.
         proc, calls = run_sh(
@@ -160,7 +176,7 @@ class CheckShDebugInfoTest(unittest.TestCase):
             self.assertEqual(rec["dev_debug"], "2", rec)
             self.assertEqual(rec["test_debug"], "0", rec)
 
-        # 5. --with-debuginfo restores line-tables-only in any flag position (even when CI=true or 0 was inherited).
+        # 5. --with-debuginfo restores line-tables-only and strip=none in any flag position (even when CI=true or 0/symbols were inherited).
         for flag_order in (
             ["--with-debuginfo", "--ci-build", "--archive-file", str(archive)],
             ["--ci-build", "--archive-file", str(archive), "--with-debuginfo"],
@@ -168,21 +184,31 @@ class CheckShDebugInfoTest(unittest.TestCase):
             with self.subTest(flag_order=flag_order):
                 proc, calls = run_sh(
                     flag_order,
-                    {"CI": "true", "CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_PROFILE_TEST_DEBUG": "0"},
+                    {
+                        "CI": "true",
+                        "CARGO_PROFILE_DEV_DEBUG": "0",
+                        "CARGO_PROFILE_TEST_DEBUG": "0",
+                        "CARGO_PROFILE_DEV_STRIP": "symbols",
+                        "CARGO_PROFILE_TEST_STRIP": "symbols",
+                    },
                 )
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertTrue(calls)
                 for rec in calls:
                     self.assertEqual(rec["dev_debug"], "line-tables-only", rec)
                     self.assertEqual(rec["test_debug"], "line-tables-only", rec)
+                    self.assertEqual(rec["dev_strip"], "none", rec)
+                    self.assertEqual(rec["test_strip"], "none", rec)
 
-        # 6. --worker leaves debuginfo unset locally, defaults to debug=0 in CI, and accepts --with-debuginfo before --worker.
+        # 6. --worker leaves debuginfo/strip unset locally, defaults to debug=0 in CI, and accepts --with-debuginfo before --worker.
         proc, calls = run_sh(["--worker", "-p", "pqvcs-cli", "-E", "test(smoke)"])
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertTrue(calls)
         for rec in calls:
             self.assertIsNone(rec["dev_debug"], rec)
             self.assertIsNone(rec["test_debug"], rec)
+            self.assertIsNone(rec["dev_strip"], rec)
+            self.assertIsNone(rec["test_strip"], rec)
 
         proc, calls = run_sh(["--worker", "-p", "pqvcs-cli", "-E", "test(smoke)"], {"CI": "true"})
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -190,16 +216,20 @@ class CheckShDebugInfoTest(unittest.TestCase):
         for rec in calls:
             self.assertEqual(rec["dev_debug"], "0", rec)
             self.assertEqual(rec["test_debug"], "0", rec)
+            self.assertIsNone(rec["dev_strip"], rec)
+            self.assertIsNone(rec["test_strip"], rec)
 
         proc, calls = run_sh(
             ["--with-debuginfo", "--worker", "-p", "pqvcs-cli", "-E", "test(smoke)"],
-            {"CI": "true"},
+            {"CI": "true", "CARGO_PROFILE_DEV_STRIP": "symbols", "CARGO_PROFILE_TEST_STRIP": "symbols"},
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertTrue(calls)
         for rec in calls:
             self.assertEqual(rec["dev_debug"], "line-tables-only", rec)
             self.assertEqual(rec["test_debug"], "line-tables-only", rec)
+            self.assertEqual(rec["dev_strip"], "none", rec)
+            self.assertEqual(rec["test_strip"], "none", rec)
         nextest_calls = [rec["args"] for rec in calls if rec["args"][:2] == ["nextest", "run"]]
         self.assertTrue(
             any("-p" in args and "pqvcs-cli" in args and "test(smoke)" in args for args in nextest_calls),
@@ -237,7 +267,7 @@ class CheckShDebugInfoTest(unittest.TestCase):
         shutil.copy2(ROOT / ".config" / "nextest-archive-bins.txt", repo / ".config" / "nextest-archive-bins.txt")
         cargo_env_log = self.tmp_root / "cargo-env-seen.txt"
         (repo / "scripts" / "cargo-env.sh").write_text(
-            f'printf "%s:%s\\n" "${{CARGO_PROFILE_DEV_DEBUG:-<unset>}}" "${{CARGO_PROFILE_TEST_DEBUG:-<unset>}}" > "{cargo_env_log}"\n',
+            f'printf "%s:%s:%s:%s\\n" "${{CARGO_PROFILE_DEV_DEBUG:-<unset>}}" "${{CARGO_PROFILE_TEST_DEBUG:-<unset>}}" "${{CARGO_PROFILE_DEV_STRIP:-<unset>}}" "${{CARGO_PROFILE_TEST_STRIP:-<unset>}}" > "{cargo_env_log}"\n',
             encoding="utf-8",
         )
         (target_dir / "debug" / "pqvcs-build-firewall").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
@@ -259,12 +289,12 @@ class CheckShDebugInfoTest(unittest.TestCase):
 
         archive = self.tmp_root / "order.tar.zst"
         for sh_args, extra_env, expected in (
-            (["--ci-build", "--archive-file", str(archive)], {}, "<unset>:<unset>"),
-            (["--ci-build", "--archive-file", str(archive)], {"CI": "true"}, "0:0"),
+            (["--ci-build", "--archive-file", str(archive)], {}, "<unset>:<unset>:<unset>:<unset>"),
+            (["--ci-build", "--archive-file", str(archive)], {"CI": "true"}, "0:0:<unset>:<unset>"),
             (
                 ["--with-debuginfo", "--ci-build", "--archive-file", str(archive)],
                 {"CI": "true"},
-                "line-tables-only:line-tables-only",
+                "line-tables-only:line-tables-only:none:none",
             ),
         ):
             with self.subTest(sh_args=sh_args, extra_env=extra_env):
@@ -275,6 +305,8 @@ class CheckShDebugInfoTest(unittest.TestCase):
                 env["CARGO_TARGET_DIR"] = str(target_dir)
                 env.pop("CARGO_PROFILE_DEV_DEBUG", None)
                 env.pop("CARGO_PROFILE_TEST_DEBUG", None)
+                env.pop("CARGO_PROFILE_DEV_STRIP", None)
+                env.pop("CARGO_PROFILE_TEST_STRIP", None)
                 env.pop("CI", None)
                 env.update(extra_env)
                 proc = subprocess.run(
@@ -301,8 +333,12 @@ class CheckPs1DebugInfoTest(unittest.TestCase):
         self.assertIn("$originalMsvcRustflags = $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS", text)
         self.assertIn("$hadCargoProfileDevDebug = Test-Path Env:CARGO_PROFILE_DEV_DEBUG", text)
         self.assertIn("$hadCargoProfileTestDebug = Test-Path Env:CARGO_PROFILE_TEST_DEBUG", text)
+        self.assertIn("$hadCargoProfileDevStrip = Test-Path Env:CARGO_PROFILE_DEV_STRIP", text)
+        self.assertIn("$hadCargoProfileTestStrip = Test-Path Env:CARGO_PROFILE_TEST_STRIP", text)
         self.assertIn('$env:CARGO_PROFILE_DEV_DEBUG = "line-tables-only"', text)
         self.assertIn('$env:CARGO_PROFILE_TEST_DEBUG = "line-tables-only"', text)
+        self.assertIn('$env:CARGO_PROFILE_DEV_STRIP = "none"', text)
+        self.assertIn('$env:CARGO_PROFILE_TEST_STRIP = "none"', text)
         self.assertIn("elseif ($env:CI)", text)
         self.assertIn('$env:CARGO_PROFILE_DEV_DEBUG = "0"', text)
         self.assertIn('$env:CARGO_PROFILE_TEST_DEBUG = "0"', text)
@@ -313,6 +349,8 @@ class CheckPs1DebugInfoTest(unittest.TestCase):
         self.assertIn("Remove-Item Env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS -ErrorAction SilentlyContinue", text)
         self.assertIn("Remove-Item Env:CARGO_PROFILE_DEV_DEBUG -ErrorAction SilentlyContinue", text)
         self.assertIn("Remove-Item Env:CARGO_PROFILE_TEST_DEBUG -ErrorAction SilentlyContinue", text)
+        self.assertIn("Remove-Item Env:CARGO_PROFILE_DEV_STRIP -ErrorAction SilentlyContinue", text)
+        self.assertIn("Remove-Item Env:CARGO_PROFILE_TEST_STRIP -ErrorAction SilentlyContinue", text)
 
     @unittest.skipUnless(
         shutil.which("pwsh"),
@@ -334,6 +372,8 @@ class CheckPs1DebugInfoTest(unittest.TestCase):
                 "args": args,
                 "dev_debug": os.environ.get("CARGO_PROFILE_DEV_DEBUG"),
                 "test_debug": os.environ.get("CARGO_PROFILE_TEST_DEBUG"),
+                "dev_strip": os.environ.get("CARGO_PROFILE_DEV_STRIP"),
+                "test_strip": os.environ.get("CARGO_PROFILE_TEST_STRIP"),
                 "msvc_rustflags": os.environ.get("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS"),
             }
             with Path(os.environ["STUB_CARGO_LOG"]).open("a", encoding="utf-8") as handle:
@@ -367,6 +407,8 @@ class CheckPs1DebugInfoTest(unittest.TestCase):
             env.pop("CI", None)
             env.pop("CARGO_PROFILE_DEV_DEBUG", None)
             env.pop("CARGO_PROFILE_TEST_DEBUG", None)
+            env.pop("CARGO_PROFILE_DEV_STRIP", None)
+            env.pop("CARGO_PROFILE_TEST_STRIP", None)
             env.pop("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS", None)
             env.update(initial_env)
             post_path = self.tmp_root / "post-env.json"
@@ -387,6 +429,10 @@ class CheckPs1DebugInfoTest(unittest.TestCase):
                 "dev = $env:CARGO_PROFILE_DEV_DEBUG; "
                 "test_present = (Test-Path Env:CARGO_PROFILE_TEST_DEBUG); "
                 "test = $env:CARGO_PROFILE_TEST_DEBUG; "
+                "dev_strip_present = (Test-Path Env:CARGO_PROFILE_DEV_STRIP); "
+                "dev_strip = $env:CARGO_PROFILE_DEV_STRIP; "
+                "test_strip_present = (Test-Path Env:CARGO_PROFILE_TEST_STRIP); "
+                "test_strip = $env:CARGO_PROFILE_TEST_STRIP; "
                 "rustflags_present = (Test-Path Env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS); "
                 "rustflags = $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS } | "
                 f"ConvertTo-Json -Compress | Set-Content -LiteralPath '{post_literal}' -Encoding UTF8; "
@@ -407,25 +453,31 @@ class CheckPs1DebugInfoTest(unittest.TestCase):
             post_state = json.loads(post_path.read_text(encoding="utf-8")) if post_path.exists() else {}
             return proc, calls, post_state
 
-        # 1. Local default run (CI unset) leaves both variables unset, skips /DEBUG:NONE, and leaves env unset in finally.
+        # 1. Local default run (CI unset) leaves debuginfo and strip variables unset, skips /DEBUG:NONE, and leaves env unset in finally.
         proc, calls, post = run_case(["-CiBuild", "-ArchiveFile", str(archive_path)], {})
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertTrue(calls)
         for rec in calls:
             self.assertIsNone(rec["dev_debug"], rec)
             self.assertIsNone(rec["test_debug"], rec)
+            self.assertIsNone(rec["dev_strip"], rec)
+            self.assertIsNone(rec["test_strip"], rec)
             self.assertIsNone(rec["msvc_rustflags"], rec)
         self.assertFalse(post.get("dev_present"), post)
         self.assertFalse(post.get("test_present"), post)
+        self.assertFalse(post.get("dev_strip_present"), post)
+        self.assertFalse(post.get("test_strip_present"), post)
         self.assertFalse(post.get("rustflags_present"), post)
 
-        # 2. CI default run (CI=true) exports 0 when unset, appends /DEBUG:NONE and /OPT:NO{REF,ICF}, and restores unset state in finally.
+        # 2. CI default run (CI=true) exports 0 when unset, leaves strip unset, appends /DEBUG:NONE and /OPT:NO{REF,ICF}, and restores unset state in finally.
         proc, calls, post = run_case(["-CiBuild", "-ArchiveFile", str(archive_path)], {"CI": "true"})
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertTrue(calls)
         for rec in calls:
             self.assertEqual(rec["dev_debug"], "0", rec)
             self.assertEqual(rec["test_debug"], "0", rec)
+            self.assertIsNone(rec["dev_strip"], rec)
+            self.assertIsNone(rec["test_strip"], rec)
             self.assertEqual(
                 rec["msvc_rustflags"],
                 "-C link-arg=/DEBUG:NONE -C link-arg=/OPT:NOREF -C link-arg=/OPT:NOICF",
@@ -433,6 +485,8 @@ class CheckPs1DebugInfoTest(unittest.TestCase):
             )
         self.assertFalse(post.get("dev_present"), post)
         self.assertFalse(post.get("test_present"), post)
+        self.assertFalse(post.get("dev_strip_present"), post)
+        self.assertFalse(post.get("test_strip_present"), post)
         self.assertFalse(post.get("rustflags_present"), post)
 
         # 3. Caller environment overrides are preserved and restored without /DEBUG:NONE on both local and CI runs.
@@ -440,34 +494,51 @@ class CheckPs1DebugInfoTest(unittest.TestCase):
             with self.subTest(ci_env=ci_env):
                 proc, calls, post = run_case(
                     ["-CiBuild", "-ArchiveFile", str(archive_path)],
-                    {**ci_env, "CARGO_PROFILE_DEV_DEBUG": "2", "CARGO_PROFILE_TEST_DEBUG": "1"},
+                    {
+                        **ci_env,
+                        "CARGO_PROFILE_DEV_DEBUG": "2",
+                        "CARGO_PROFILE_TEST_DEBUG": "1",
+                        "CARGO_PROFILE_DEV_STRIP": "debuginfo",
+                        "CARGO_PROFILE_TEST_STRIP": "none",
+                    },
                 )
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertTrue(calls)
                 for rec in calls:
                     self.assertEqual(rec["dev_debug"], "2", rec)
                     self.assertEqual(rec["test_debug"], "1", rec)
+                    self.assertEqual(rec["dev_strip"], "debuginfo", rec)
+                    self.assertEqual(rec["test_strip"], "none", rec)
                     self.assertIsNone(rec["msvc_rustflags"], rec)
                 self.assertTrue(post.get("dev_present"), post)
                 self.assertEqual(post.get("dev"), "2", post)
                 self.assertTrue(post.get("test_present"), post)
                 self.assertEqual(post.get("test"), "1", post)
+                self.assertTrue(post.get("dev_strip_present"), post)
+                self.assertEqual(post.get("dev_strip"), "debuginfo", post)
+                self.assertTrue(post.get("test_strip_present"), post)
+                self.assertEqual(post.get("test_strip"), "none", post)
                 self.assertFalse(post.get("rustflags_present"), post)
 
-        # 4. -WithDebugInfo forces line-tables-only, skips /DEBUG:NONE, and restores original env in finally (even in CI).
+        # 4. -WithDebugInfo forces line-tables-only and strip=none, skips /DEBUG:NONE, and restores original env in finally (even in CI).
         proc, calls, post = run_case(
             ["-CiBuild", "-ArchiveFile", str(archive_path), "-WithDebugInfo"],
-            {"CI": "true", "CARGO_PROFILE_DEV_DEBUG": "0"},
+            {"CI": "true", "CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_PROFILE_DEV_STRIP": "symbols"},
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertTrue(calls)
         for rec in calls:
             self.assertEqual(rec["dev_debug"], "line-tables-only", rec)
             self.assertEqual(rec["test_debug"], "line-tables-only", rec)
+            self.assertEqual(rec["dev_strip"], "none", rec)
+            self.assertEqual(rec["test_strip"], "none", rec)
             self.assertIsNone(rec["msvc_rustflags"], rec)
         self.assertTrue(post.get("dev_present"), post)
         self.assertEqual(post.get("dev"), "0", post)
         self.assertFalse(post.get("test_present"), post)
+        self.assertTrue(post.get("dev_strip_present"), post)
+        self.assertEqual(post.get("dev_strip"), "symbols", post)
+        self.assertFalse(post.get("test_strip_present"), post)
         self.assertFalse(post.get("rustflags_present"), post)
 
         # 5. Pre-set rustflags without /DEBUG or /OPT get /DEBUG:NONE and /OPT:NO{REF,ICF} appended in CI and restored in finally.

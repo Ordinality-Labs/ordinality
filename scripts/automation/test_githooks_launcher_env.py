@@ -54,6 +54,10 @@ class CargoEnvConfigTest(GitHooksTestBase):
             ["-C", "link-arg=-Wl,-z,pack-relative-relocs"],
         )
         self.assertEqual(
+            targets.get("aarch64-unknown-linux-gnu", {}).get("linker"),
+            ".cargo/linux-x86_64-linker.sh",
+        )
+        self.assertEqual(
             targets.get("aarch64-unknown-linux-gnu", {}).get("rustflags"),
             ["-C", "link-arg=-Wl,-z,pack-relative-relocs"],
         )

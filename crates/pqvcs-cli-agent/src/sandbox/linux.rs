@@ -174,7 +174,7 @@ struct LinuxMountPlan {
     net_bridge: Option<(u16, OwnedFd)>,
 }
 
-const STRICT_SYSTEM_DIRS: &[&str] = &[
+pub(super) const STRICT_SYSTEM_DIRS: &[&str] = &[
     "usr", "bin", "sbin", "lib", "lib64", "lib32", "etc", "opt", "run",
 ];
 
@@ -590,6 +590,7 @@ pub(crate) fn spawn(
     child_dir: Option<&Path>,
     config: &SandboxConfig,
     backend: SandboxBackend,
+    redirect_stdout_to_stderr: bool,
 ) -> Result<SandboxedChild, CliError> {
     if backend == SandboxBackend::LinuxBwrap {
         return super::linux_bwrap::spawn_bwrap(
@@ -600,6 +601,7 @@ pub(crate) fn spawn(
             on_scope_violation,
             child_dir,
             config,
+            redirect_stdout_to_stderr,
         );
     }
 
@@ -643,6 +645,9 @@ pub(crate) fn spawn(
     let mut cmd = crate::executable::command_for_script(program, child_dir)
         .map_err(|e| CliError::io(Path::new(program), e))?;
     cmd.args(operands);
+    if redirect_stdout_to_stderr {
+        cmd.stdout(super::stderr_stdio().map_err(|e| CliError::io(Path::new(program), e))?);
+    }
     apply_sandboxed_env(
         &mut cmd,
         config.mode,
@@ -689,9 +694,5 @@ pub(crate) fn spawn(
         }
         None => PlatformGuard::TempDirs(temp_dirs),
     };
-    Ok(SandboxedChild {
-        child,
-        backend,
-        guard,
-    })
+    Ok(SandboxedChild::from_std(child, backend, guard))
 }

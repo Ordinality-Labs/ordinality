@@ -86,7 +86,7 @@
           ? null
           : {
               source: 'offline_verifier',
-              code: 'ENVELOPE_SIZE_EXCEEDED',
+              code: 'ERR_PCC_RESOURCE_LIMIT',
               field: 'evidenceStatuses.envelope'
             }
       });
@@ -104,7 +104,7 @@
             : faults.signer
               ? 'simulated untrusted signer key ' + bundle.signer
               : 'device key ' + bundle.signer + ' (trusted)',
-        refusal: sigFailed ? { source: 'offline_verifier', code: 'UNTRUSTED_SIGNER_KEY', field: 'signerDevice', signer: bundle.signer } : null
+        refusal: sigFailed ? { source: 'offline_verifier', code: 'ERR_PCC_ACTION_SIGNATURE_INVALID', field: 'signerDevice', signer: bundle.signer } : null
       });
 
       var digestFailed = Boolean(faults.digest);
@@ -118,7 +118,7 @@
         refusal: digestFailed
           ? {
               source: 'offline_verifier',
-              code: 'SHA384_TREE_HASH_MISMATCH',
+              code: 'ERR_PCC_DIGEST_MISMATCH',
               field: 'treeHash',
               expected: bundle.treeDigest,
               actual: bundle.corruptedDigest || 'sha384:deadbeef'
@@ -137,7 +137,7 @@
         refusal: scopeFailed
           ? {
               source: 'offline_verifier',
-              code: 'WARRANT_SCOPE_VIOLATION',
+              code: 'ERR_ACW_SCOPE',
               field: 'warrantScope.paths',
               touchedPath: offendingPath
             }
@@ -180,8 +180,8 @@
       if (parentMissing) {
         return {
           verdict: 'incomplete',
-          exitCode: 2,
-          badgeText: 'INCOMPLETE (EXIT 2)',
+          exitCode: 3,
+          badgeText: 'INCOMPLETE (EXIT 3)',
           shortLabel: 'INCOMPLETE',
           checks: checks,
           firstRefusal: null,
@@ -272,7 +272,7 @@
           '.';
       } else {
         cliOut =
-          'INCOMPLETE (exit 2) for ' +
+          'INCOMPLETE (exit 3) for ' +
           bundle.bundleId +
           ': missing objects [' +
           verification.missingObjects.join(', ') +

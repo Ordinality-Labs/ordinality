@@ -13,6 +13,9 @@ use crate::display::escape;
 /// hostile inputs stay strictly O(1) in time and memory.
 const MAX_EDIT_DISTANCE_CHARS: usize = 128;
 
+/// Default maximum Levenshtein edit distance used for missing-entity typo suggestions.
+pub(crate) const MAX_ENTITY_SUGGESTION_DISTANCE: usize = 2;
+
 /// Computes the Levenshtein edit distance between `a` and `b` if it is at most
 /// `max_dist`, returning `None` otherwise.
 ///
@@ -115,6 +118,26 @@ pub fn closest_match<'a>(
         }
     }
     best.map(|(_, name)| name)
+}
+
+/// Finds the closest matching candidate name to `query` within
+/// [`MAX_ENTITY_SUGGESTION_DISTANCE`] edits, escaping both `query` and every
+/// raw byte candidate through [`crate::display::escape`] before matching.
+///
+/// Ties are broken deterministically by smallest edit distance first, then
+/// lexicographical order on the escaped candidate string.
+pub(crate) fn suggest_entity_name<'a>(
+    query: &[u8],
+    candidates: impl IntoIterator<Item = &'a [u8]>,
+) -> Option<String> {
+    let escaped_query = escape(query);
+    let escaped_candidates: Vec<String> = candidates.into_iter().map(escape).collect();
+    closest_match(
+        &escaped_query,
+        escaped_candidates.iter().map(String::as_str),
+        MAX_ENTITY_SUGGESTION_DISTANCE,
+    )
+    .map(str::to_owned)
 }
 
 /// Clamps `byte_idx` to a valid UTF-8 character boundary at or before

@@ -1,13 +1,17 @@
 //! Workflow, conflict resolution, rehearsal, and undo integration tests for `pqvcs-cli`.
 
+mod in_process_runner;
+
 mod cli_absorb;
 mod cli_agent_checkpoint;
 mod cli_agent_compare_promote;
 mod cli_agent_inspect;
 mod cli_agent_isolated;
 mod cli_agent_metadata;
+mod cli_agent_promote_merge;
 mod cli_agent_review;
 mod cli_agent_sandbox;
+mod cli_agent_summary;
 mod cli_apply;
 mod cli_apply_scoping;
 mod cli_bisect;
@@ -20,6 +24,7 @@ mod cli_branch_switch;
 mod cli_branch_tracking_undo;
 mod cli_checkout_tx_migration;
 mod cli_cherry_pick;
+mod cli_codeowners;
 mod cli_commit_graph_cache;
 mod cli_dry_run_save_resolve_tag;
 mod cli_edit;
@@ -55,6 +60,7 @@ mod cli_pr_trust;
 mod cli_rebase_resume_and_guards;
 mod cli_rebase_splice_interactive;
 mod cli_rehearse;
+mod cli_rehearse_out_and_dry_run;
 mod cli_rehearse_pairs;
 mod cli_rehearse_plan;
 mod cli_rehearse_workspace_merge;
@@ -77,6 +83,7 @@ mod cli_switch_coalesce;
 mod cli_switch_dirty;
 mod cli_tree_stats_cache;
 mod m9_schema;
+mod undo_hunks;
 mod undo_revision;
 mod undo_run;
 mod undo_run_preview;

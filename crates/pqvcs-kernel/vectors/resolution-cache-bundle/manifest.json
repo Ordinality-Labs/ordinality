@@ -1,0 +1,21 @@
+{
+  "schema": "pqvcs/resolution-cache-bundle/v1",
+  "vectors": [
+    {
+      "name": "empty",
+      "file": "empty.bundle.json",
+      "digest": "sha384:b6dacaece9aa70727a17b6f695b3f2cc6137249d0d91ec81ce941fe366c8567206be0ebd2f0dc59f05146f79bf3d27a1",
+      "file_sha384": "sha384:27752a18829c6360cbce81e457ce88d64a194a924bf174af5bb90098682f55239ab755f23a4175d74f07f8406b728cae",
+      "entries": 0,
+      "objects": 0
+    },
+    {
+      "name": "multi-entry",
+      "file": "multi-entry.bundle.json",
+      "digest": "sha384:c6a3a893a45aae98199295167f686abe92c29f6436561fc17b4427948537618479bad8202007f0389fd3ca359b1cdb03",
+      "file_sha384": "sha384:ebff0127ff28169d0c386971223809af41e0b0b9df9d5c23709879e16565df21ff01c3965f30a1811d615f204ab7df91",
+      "entries": 4,
+      "objects": 4
+    }
+  ]
+}

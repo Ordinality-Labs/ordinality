@@ -12,8 +12,10 @@ use ratatui::Terminal;
 use serde::Serialize;
 
 use ord_tui::app::App;
+use ord_tui::app_commands::{execute_external_command, ExternalCommandOutcome};
 use ord_tui::cli::Args;
 use ord_tui::client::OrdClient;
+use ord_tui::custom_commands::CommandOutputMode;
 use ord_tui::terminal::{install_panic_hook, write_osc52, TerminalGuard};
 use ord_tui::ui;
 
@@ -80,6 +82,37 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
                     needs_redraw = true;
                 }
                 _ => {}
+            }
+            if let Some(cmd) = app.take_pending_external_command() {
+                let repo_dir = app.client.repo_dir().to_path_buf();
+                let outcome = match cmd.output_mode {
+                    CommandOutputMode::Terminal => {
+                        match guard.suspend_for(|| execute_external_command(&cmd, &repo_dir)) {
+                            Ok(outcome) => {
+                                terminal.clear()?;
+                                outcome
+                            }
+                            Err(err) => {
+                                let _ = terminal.clear();
+                                ExternalCommandOutcome {
+                                    label: cmd.label.clone(),
+                                    status_code: None,
+                                    stdout: String::new(),
+                                    stderr: String::new(),
+                                    spawn_error: Some(format!(
+                                        "terminal suspend/resume failed: {err}"
+                                    )),
+                                    output_mode: cmd.output_mode,
+                                }
+                            }
+                        }
+                    }
+                    CommandOutputMode::Banner | CommandOutputMode::Modal => {
+                        execute_external_command(&cmd, &repo_dir)
+                    }
+                };
+                app.finish_external_command(outcome);
+                needs_redraw = true;
             }
             if let Some(text) = app.take_pending_clipboard()
                 && let Err(err) = write_osc52(&text)

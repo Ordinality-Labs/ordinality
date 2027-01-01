@@ -6,23 +6,25 @@ use pqvcs_hosted_store::HostedStateStore;
 use pqvcs_server_foundation::rec_codec::{put_b, put_n, put_u64, Reader};
 use pqvcs_server_foundation::storage::FenceToken;
 use pqvcs_server_hosted_runtime::hosted_review::{
-    ProofIngest, QueueFilter, QueueItemKind, QueueOutcome, SharedExceptionQueue,
+    HostedReviewError, ProofIngest, QueueFilter, QueueItemKind, QueueOutcome, SharedExceptionQueue,
 };
 use pqvcs_server_hosted_runtime::hosted_scope::{
     HostOutcome, HostedCaller, HostedRequestId, HostedScopeService,
 };
-use pqvcs_server_proofs_change::change_proof::{ProofTrustAnchors, TrustedProofKey};
+use pqvcs_server_proofs_change::change_proof::{
+    self, ProofSignatureVerifier, ProofTrustAnchors, TrustedProofKey,
+};
 use pqvcs_wire::hosted_enrollment::{EnrollmentPreview, HostedGrant, HostedScope as CoreScope};
 
 use crate::control_plane::{
-    bad, decode_wire_key, done, encode_ingest, encode_item, event, fixed, journal_head,
-    kernel_proof_verifier, key, next_journal_chain_hash, outcome, parse_event, parse_journal_head,
-    parse_snap, principal, proof_matches_active_release, rb, read_opt, read_u64_opt, rej,
-    report_input, retry_outcome, review_delta_for, ru, service_projection, store_err,
-    system_now_ms, verify_release, wire_scope, Applied, FencedOperationExecutor, IndexedEvent,
-    LoadedJournal, ReadStateDelta, ServerClock, EV_ENROLL, EV_POLICY, EV_REVIEW, MAX_EVENTS,
-    R_CLAIM, R_GET, R_HANDOFF, R_LIST, R_PROOF, R_REPORT, R_REVIEWED, R_TRUST_ANCHORS, SUBJECT,
-    TAG,
+    bad, decode_wire_key, done, encode_ingest, encode_item, envelope_matches_active_release, event,
+    fixed, journal_head, kernel_proof_verifier, key, next_journal_chain_hash, outcome, parse_event,
+    parse_journal_head, parse_snap, policy_pin_matches_active_release, principal, rb,
+    read_delta_for, read_opt, read_u64_opt, rej, report_input, retry_outcome, ru,
+    service_projection, store_err, system_now_ms, verify_release, wire_scope, Applied,
+    FencedOperationExecutor, IndexedEvent, LoadedJournal, ReadStateDelta, ServerClock, EV_ENROLL,
+    EV_POLICY, EV_REVIEW, MAX_EVENTS, R_CLAIM, R_GET, R_HANDOFF, R_LIST, R_PROOF, R_REPORT,
+    R_REVIEWED, R_TRUST_ANCHORS, SUBJECT, TAG,
 };
 use crate::control_plane_audit::ControlPlaneAuditState;
 
@@ -30,6 +32,7 @@ use crate::control_plane_audit::ControlPlaneAuditState;
 pub struct Plane<S> {
     pub(super) store: S,
     pub(super) clock: ServerClock,
+    pub(super) proof_verifier: Arc<dyn ProofSignatureVerifier>,
     #[doc(hidden)]
     pub scopes: HostedScopeService,
     #[doc(hidden)]
@@ -133,14 +136,20 @@ impl<S: HostedStateStore> Plane<S> {
         Self::open_with_clock(store, Arc::new(system_now_ms))
     }
 
-    pub(crate) fn open_with_clock(
+    pub(crate) fn open_with_clock(store: S, clock: ServerClock) -> Result<Self, TransportError> {
+        Self::open_with_clock_and_verifier(store, clock, kernel_proof_verifier())
+    }
+
+    pub(crate) fn open_with_clock_and_verifier(
         mut store: S,
         clock: ServerClock,
+        proof_verifier: Arc<dyn ProofSignatureVerifier>,
     ) -> Result<Self, TransportError> {
         let loaded = Self::load_journal_events(&mut store)?;
         let mut plane = Self {
             store,
             clock,
+            proof_verifier,
             scopes: HostedScopeService::new(),
             queue: SharedExceptionQueue::new(),
             core_scopes: BTreeMap::new(),
@@ -320,7 +329,7 @@ impl<S: HostedStateStore> Plane<S> {
                 }
                 let anchors = ProofTrustAnchors::new(keys)
                     .map_err(|_| bad())?
-                    .with_verifier(kernel_proof_verifier());
+                    .with_verifier(Arc::clone(&self.proof_verifier));
                 self.scopes
                     .set_proof_trust_anchors(&scope, anchors.clone())
                     .map_err(|e| rej(e.to_string()))?;
@@ -338,26 +347,50 @@ impl<S: HostedStateStore> Plane<S> {
                 let eval_time = evaluation_time_ms.ok_or_else(bad)?;
                 let input = ProofIngest::new(attempt_id, proof_bytes, service, eval_time)
                     .map_err(|_| bad())?;
-                if let Some(active) = self.scopes.active_policy_release(&scope)
-                    && !proof_matches_active_release(&input.proof_bytes, active)
+                let active = self.scopes.active_policy_release(&scope);
+                let (ingested, proof_delta) = if let Some(existing_pin) = self
+                    .queue
+                    .proof_bytes_policy_pin(&scope, &input.proof_bytes)
                 {
-                    return Ok(Applied::new("host-conflict", Vec::new(), false));
-                }
-                let ingested = match self.queue.ingest_proof(&scope, &input) {
-                    Ok(x) => x,
-                    Err(
-                        pqvcs_server_hosted_runtime::hosted_review::HostedReviewError::ProofRefused(
-                            _,
-                        ),
-                    ) => {
+                    if let Some(active) = active
+                        && !policy_pin_matches_active_release(existing_pin, active)
+                    {
                         return Ok(Applied::new("host-conflict", Vec::new(), false));
                     }
-                    Err(e) => return Err(rej(e.to_string())),
+                    self.queue
+                        .ingest_proof_with_delta(&scope, &input)
+                        .map_err(|e| rej(e.to_string()))?
+                } else {
+                    let envelope = match change_proof::decode(&input.proof_bytes) {
+                        Ok(envelope) => envelope,
+                        Err(err) => {
+                            if active.is_some() {
+                                return Ok(Applied::new("host-conflict", Vec::new(), false));
+                            }
+                            return Err(rej(HostedReviewError::ProofEvidence(err).to_string()));
+                        }
+                    };
+                    if let Some(active) = active
+                        && !envelope_matches_active_release(&envelope, active)
+                    {
+                        return Ok(Applied::new("host-conflict", Vec::new(), false));
+                    }
+                    match self
+                        .queue
+                        .ingest_decoded_proof_with_delta(&scope, &input, &envelope)
+                    {
+                        Ok(x) => x,
+                        Err(HostedReviewError::ProofRefused(_)) => {
+                            return Ok(Applied::new("host-conflict", Vec::new(), false));
+                        }
+                        Err(e) => return Err(rej(e.to_string())),
+                    }
                 };
-                Ok(Applied::new(
+                Ok(Applied::with_proof_delta(
                     "host-accepted",
                     encode_ingest(&ingested),
                     true,
+                    proof_delta,
                 ))
             }
             R_REPORT => {
@@ -562,11 +595,13 @@ impl<S: HostedStateStore> Plane<S> {
                             outcome: applied.outcome.to_owned(),
                             result: applied.result.clone(),
                         });
-                    self.pending_read_delta = if kind == EV_REVIEW {
-                        review_delta_for(actor, &request.payload, evaluation_time_ms)
-                    } else {
-                        ReadStateDelta::ScopesOnly
-                    };
+                    self.pending_read_delta = read_delta_for(
+                        kind,
+                        actor,
+                        &request.payload,
+                        evaluation_time_ms,
+                        applied.proof_delta,
+                    );
                 }
                 Err(error) => {
                     self.durable_failure = true;

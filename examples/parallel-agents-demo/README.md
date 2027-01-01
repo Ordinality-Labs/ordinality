@@ -5,8 +5,12 @@
 > landing service. File formats are drafts and not frozen, no FIPS-validated build
 > is shipped and no CNSA 2.0 compliance claim is offered, no hardware-backed keys
 > are provided, and Git author/committer identities remain unverified claims.
-> Local agent attribution is cooperative within the same OS user account and is
-> not OS-level sandboxing.
+
+> **Native OS sandboxing by default.** `ord agent` enforces native OS sandboxing
+> on Linux (Landlock, namespaces, or `bwrap`) and macOS (Seatbelt); Windows
+> AppContainer containment remains in preview, and passing `--sandbox off` opts
+> out to cooperative-only attribution and path scoping (not OS-level
+> sandboxing).
 
 This self-contained sample runs entirely inside a disposable temporary
 directory with a temporary `ORD_KEY_DIR`. It never modifies your repository

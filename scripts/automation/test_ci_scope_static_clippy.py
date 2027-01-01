@@ -38,7 +38,7 @@ class StaticClippyScopeGraphTest(unittest.TestCase):
             self.graph, ["crates/pqvcs-cli/src/lib.rs"]
         )
         self.assertFalse(cli_plan.fail_closed)
-        self.assertEqual(cli_plan.packages, ("pqvcs-cli", "pqvcs-cli-assets", "pqvcs-cli-test-support"))
+        self.assertEqual(cli_plan.packages, ("pqvcs-cli", "pqvcs-cli-assets"))
         self.assertFalse(cli_plan.no_default_clippy)
         self.assertFalse(cli_plan.sign_https_clippy)
         self.assertFalse(cli_plan.firewall_provenance_clippy)
@@ -131,7 +131,7 @@ class StaticClippyScopeGraphTest(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         parsed = dict(line.split("=", 1) for line in proc.stdout.splitlines() if "=" in line)
-        self.assertEqual(parsed["static_clippy_packages"], "pqvcs-cli,pqvcs-cli-assets,pqvcs-cli-test-support")
+        self.assertEqual(parsed["static_clippy_packages"], "pqvcs-cli,pqvcs-cli-assets")
         self.assertEqual(parsed["no_default_clippy"], "false")
         self.assertEqual(parsed["sign_https_clippy"], "false")
         self.assertEqual(parsed["firewall_provenance_clippy"], "false")
@@ -162,7 +162,7 @@ class CiScopeStaticClippyIntegrationTest(CiScopeTestBase):
             mode="check",
             include_metadata=True,
         )
-        self.assertEqual(pr_out["static_clippy_packages"], "pqvcs-cli,pqvcs-cli-assets,pqvcs-cli-test-support")
+        self.assertEqual(pr_out["static_clippy_packages"], "pqvcs-cli,pqvcs-cli-assets")
         self.assertEqual(pr_out["no_default_clippy"], "false")
         self.assertEqual(pr_out["sign_https_clippy"], "false")
         self.assertEqual(pr_out["firewall_provenance_clippy"], "false")
@@ -484,6 +484,22 @@ class StaticClippyWorkflowContractTest(unittest.TestCase):
             "SCOPE_FIREWALL_PROVENANCE: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.firewall_provenance_clippy || 'true' }}",
         ):
             self.assertIn(env_line, workflow_text)
+        windows_static_match = re.search(
+            r"^  windows_static:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+            workflow_text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(windows_static_match, "missing windows_static job in check.yml")
+        assert windows_static_match is not None
+        windows_static_body = windows_static_match.group(1)
+        self.assertIn(
+            "SCOPE_FIREWALL_PROVENANCE: ${{ (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning != 'true') && needs.scope.outputs.firewall_provenance_clippy || 'true' }}",
+            windows_static_body,
+        )
+        self.assertIn(
+            '-ScopeFirewallProvenance "$env:SCOPE_FIREWALL_PROVENANCE"',
+            windows_static_body,
+        )
 
     @unittest.skipIf(os.name == "nt", "macos_clippy step script requires POSIX bash")
     def test_macos_clippy_scopes_packages_and_sign_https_in_workflow(self) -> None:

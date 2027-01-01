@@ -183,9 +183,18 @@ def check_context_doc_drift(
     )
 
 
-def validate_spannercg_block(spannercg: Any, *, expected_commit_sha: str | None = None) -> list[str]:
+def validate_spannercg_block(
+    spannercg: Any,
+    *,
+    expected_commit_sha: str | None = None,
+    allow_ancestor_fn: Any = None,
+) -> list[str]:
     """Validate the `spannercg` status block in a snapshot payload."""
-    return _import_support().validate_spannercg_block(spannercg, expected_commit_sha=expected_commit_sha)
+    return _import_support().validate_spannercg_block(
+        spannercg,
+        expected_commit_sha=expected_commit_sha,
+        allow_ancestor_fn=allow_ancestor_fn,
+    )
 
 
 def parse_cli_envelope(raw: Any) -> tuple[dict[str, Any] | None, str | None]:

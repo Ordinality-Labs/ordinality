@@ -1,5 +1,6 @@
 //! Core CLI command and configuration integration tests for `pqvcs-cli`.
 
+mod cli_archive;
 mod cli_auto_pack_counter;
 mod cli_bundle;
 mod cli_bundle_v2;
@@ -26,6 +27,7 @@ mod cli_doctor_oplog_integrity;
 mod cli_doctor_pack_index;
 mod cli_doctor_rebase_state;
 mod cli_dsl_diagnostics;
+mod cli_entity_not_found;
 mod cli_ergonomics;
 mod cli_file;
 mod cli_file_annotate;
@@ -44,6 +46,7 @@ mod cli_init;
 mod cli_json;
 mod cli_json_early_errors;
 mod cli_key;
+mod cli_key_backup_and_hosted_diag;
 mod cli_key_manifest;
 mod cli_key_prefix;
 mod cli_local_metadata_unification;
@@ -73,6 +76,7 @@ mod cli_status;
 mod cli_tag;
 mod cli_tag_describe_shortlog;
 mod cli_tag_objects;
+mod cli_tree_conflict_cache;
 mod cli_typed_errors;
 mod cli_usage;
 mod cli_workspace;
@@ -81,6 +85,7 @@ mod cli_workspace_mutations;
 mod cli_workspace_safety;
 mod common_tests;
 mod golden_wc_state;
+mod in_process_runner;
 mod m9_schema;
 #[cfg(unix)]
 mod unix_pty;

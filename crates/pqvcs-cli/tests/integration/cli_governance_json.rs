@@ -5,6 +5,7 @@
 //!   `trust-publisher`, `disable-sync`, `enable-sync`)
 //! - negative contract checks that non-governance utilities still return `json_unsupported`.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 
 use pqvcs_kernel::crypto::{KeyPair, Profile};
@@ -560,7 +561,6 @@ fn non_governance_utilities_remain_json_unsupported() {
 
     for (args, expected_cmd) in [
         (vec!["--json", "completions", "bash"], "completions"),
-        (vec!["--json", "agent", "--", "echo", "hi"], "agent"),
         (vec!["--json", "git", "lfs", "status"], "git lfs"),
         (
             vec!["--json", "git", "submodule", "status"],

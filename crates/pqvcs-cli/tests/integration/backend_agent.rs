@@ -4,13 +4,13 @@
 //! commands write, and the child executes in-process via `pqvcs_cli::test_agent`
 //! and `pqvcs_cli::run_in_process` through the real agent environment.
 
-use std::ffi::OsStr;
-use std::fs;
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output};
 use std::sync::mpsc;
 use std::time::Duration;
+use std::{ffi::OsStr, fs};
 
 use pqvcs_cli::keys::{current_signer, Signer, AGENT_KEY_VAR, AGENT_RUN_VAR};
 use pqvcs_cli::ops::{record, IndexedOp, OpIndex};
@@ -305,13 +305,13 @@ fn git_probe(work: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .args(args)
         .current_dir(work)
+        .stdin(pqvcs_cli_core::executable::null_stdin())
         .output()
         .unwrap();
     if out.status.success() {
-        String::from_utf8_lossy(&out.stdout).trim().to_owned()
-    } else {
-        format!("exit:{}", out.status.code().unwrap_or(-1))
+        return String::from_utf8_lossy(&out.stdout).trim().to_owned();
     }
+    format!("exit:{}", out.status.code().unwrap_or(-1))
 }
 
 /// The durable and Git publication state the out-of-scope attempt must leave untouched.
@@ -1575,9 +1575,8 @@ fn agent_launches_extensionless_shim_on_path() {
                 "@echo off\r\n\
                  if not defined {AGENT_RUN_VAR} exit /b 2\r\n\
                  if not defined {AGENT_KEY_VAR} exit /b 3\r\n\
-                 > \"{}\" echo %~1^|%~2\r\n\
+                 > \"..\\shim-args.txt\" echo %~1^|%~2\r\n\
                  > \"shim-output.txt\" echo from-shim\r\n",
-                args_file.display()
             ),
         )
         .unwrap();

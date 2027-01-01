@@ -35,7 +35,8 @@ DEFAULT_WEIGHT_SECS = 0.25
 DEFAULT_MIN_TEST_WEIGHT_SECS = 0.5
 DEFAULT_MIN_MODULE_WEIGHT_SECS = 0.5
 DEFAULT_SHARD_OVERHEAD_SECS = {"1": 0.0}
-DEFAULT_M7_PROBE_OVERHEAD_SECS = 5.0
+DEFAULT_M7_PROBE_OVERHEAD_SECS = 9.0
+M7_PROBE_TIMING_GLOB = "*m7-probe-timing*.json"
 DEFAULT_MACOS_WEIGHT_SECS = 0.05
 DEFAULT_MACOS_MIN_TEST_WEIGHT_SECS = 0.15
 DEFAULT_MACOS_MIN_MODULE_WEIGHT_SECS = 0.15
@@ -160,6 +161,75 @@ def load_existing_m7_probe_overhead(path: Path) -> float:
         if math.isfinite(val_f) and val_f >= 0.0:
             return round(val_f, 3)
     return DEFAULT_M7_PROBE_OVERHEAD_SECS
+
+
+def discover_m7_probe_timing_files(
+    inputs: Iterable[Path],
+    *,
+    strict: bool = False,
+) -> list[Path]:
+    """Discover optional M7 probe timing JSON sidecars from directories or matching XML siblings."""
+    found: list[Path] = []
+    seen: set[Path] = set()
+    for raw in inputs:
+        path = raw.resolve()
+        if path.is_dir():
+            for candidate in sorted(path.rglob(M7_PROBE_TIMING_GLOB)):
+                resolved = candidate.resolve()
+                if resolved.is_file() and resolved not in seen:
+                    seen.add(resolved)
+                    found.append(resolved)
+        elif path.is_file():
+            lower_name = path.name.lower()
+            if "m7-probe-timing" in lower_name and lower_name.endswith(".json"):
+                if path not in seen:
+                    seen.add(path)
+                    found.append(path)
+            elif lower_name.endswith("-junit.xml"):
+                sibling = path.with_name(path.name[: -len("-junit.xml")] + "-m7-probe-timing.json")
+                if sibling.is_file():
+                    resolved = sibling.resolve()
+                    if resolved not in seen:
+                        seen.add(resolved)
+                        found.append(resolved)
+        elif strict:
+            raise FileNotFoundError(f"M7 probe timing input not found: {raw}")
+    found.sort(key=lambda p: p.as_posix())
+    return found
+
+
+def parse_m7_probe_timing(path: Path) -> float | None:
+    """Parse an M7 probe timing JSON sidecar and return elapsed seconds if valid."""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    val = raw.get("m7_probe_elapsed_secs")
+    if val is None:
+        val = raw.get("elapsed_secs")
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        val_f = float(val)
+        if math.isfinite(val_f) and val_f >= 0.0:
+            return val_f
+    return None
+
+
+def aggregate_m7_probe_timings(
+    paths: Iterable[Path],
+    *,
+    aggregate_mode: str = "median",
+) -> float | None:
+    """Aggregate valid M7 probe timing sidecars into a single rounded duration in seconds."""
+    values: list[float] = []
+    for path in paths:
+        parsed = parse_m7_probe_timing(path)
+        if parsed is not None:
+            values.append(parsed)
+    if not values:
+        return None
+    return round(_aggregate(values, aggregate_mode), 3)
 
 
 def compute_manifest_drift(
@@ -423,7 +493,17 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "--m7-probe-overhead",
         type=float,
         default=None,
-        help=f"Override M7 offline preflight probe overhead in seconds (default: preserve existing or {DEFAULT_M7_PROBE_OVERHEAD_SECS}).",
+        help=(
+            f"Override M7 offline preflight probe overhead in seconds "
+            f"(default: median of M7 probe timing sidecars when present, else existing manifest or {DEFAULT_M7_PROBE_OVERHEAD_SECS})."
+        ),
+    )
+    parser.add_argument(
+        "--m7-probe-timing",
+        action="append",
+        type=Path,
+        default=None,
+        help="Optional M7 probe timing JSON sidecar file or directory (may be repeated).",
     )
     parser.add_argument(
         "--drift-report",
@@ -511,7 +591,19 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         m7_probe_overhead = args.m7_probe_overhead
     else:
-        m7_probe_overhead = load_existing_m7_probe_overhead(output_path)
+        aggregated_m7: float | None = None
+        if args.platform == "windows":
+            try:
+                explicit_sidecars = discover_m7_probe_timing_files(args.m7_probe_timing or [], strict=True)
+            except FileNotFoundError as exc:
+                print(f"ERROR: {exc}", file=sys.stderr)
+                return 1
+            discovered_sidecars = discover_m7_probe_timing_files(args.inputs)
+            sidecars = sorted({*discovered_sidecars, *explicit_sidecars}, key=lambda p: p.as_posix())
+            aggregated_m7 = aggregate_m7_probe_timings(sidecars, aggregate_mode=args.aggregate)
+        m7_probe_overhead = (
+            aggregated_m7 if aggregated_m7 is not None else load_existing_m7_probe_overhead(output_path)
+        )
 
     old_manifest: dict[str, object] | None = None
     if output_path.is_file():

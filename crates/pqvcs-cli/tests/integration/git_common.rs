@@ -2,7 +2,7 @@
 
 mod agent_helpers;
 pub(crate) use agent_helpers::{
-    agent_git_allow_env, agent_git_helper_command, agent_git_prefix_args,
+    agent_git_helper_command, agent_git_in_process_args, agent_git_prefix_args,
 };
 
 #[cfg(test)]
@@ -10,14 +10,13 @@ mod tests {
     use std::fs;
     use std::process::Output;
 
+    use crate::in_process_runner::run_ord_in_process_with_env;
     use ::pqvcs_kernel::record::op_type;
-    use pqvcs_cli_test_support::git::{
-        colocated_repo, git, init_git, parse_cat_file_batch, run_ord_in_process_with_env,
-    };
+    use pqvcs_cli_test_support::git::{colocated_repo, git, init_git, parse_cat_file_batch};
     use pqvcs_cli_test_support::{op_types, OrdHarness};
 
     fn run_ord(ord: &OrdHarness, args: &[&str]) -> Output {
-        pqvcs_cli_test_support::git::run_ord_in_process(ord, args)
+        crate::in_process_runner::run_ord_in_process(ord, args)
     }
 
     #[test]

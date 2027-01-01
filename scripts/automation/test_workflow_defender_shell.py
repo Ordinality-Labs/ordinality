@@ -31,6 +31,8 @@ EXPECTED_DEFENDER_JOBS: dict[str, tuple[str, ...]] = {
         "windows_sentry_sidecar",
         "windows_pr_core_build",
         "windows_pr_core_shard",
+        "windows_ord_tui",
+        "windows_vscode_extension",
     ),
     "preview-release.yml": ("build_windows",),
     "release.yml": ("build_windows",),
@@ -46,6 +48,14 @@ class WorkflowStep:
     name: str | None
     shell: str | None
     run: str | None
+
+
+@dataclass(frozen=True)
+class WorkflowJob:
+    job_name: str
+    line_no: int
+    runs_on: str | None
+    steps: tuple[WorkflowStep, ...]
 
 
 def _strip_yaml_scalar(raw: str) -> str:
@@ -75,8 +85,8 @@ def _extract_indented_block(
     return block
 
 
-def extract_workflow_job_steps(text: str) -> list[WorkflowStep]:
-    """Extract all steps per job from a GitHub Actions workflow YAML."""
+def extract_workflow_jobs(text: str) -> list[WorkflowJob]:
+    """Extract jobs (with `runs-on` and steps) from a GitHub Actions workflow YAML."""
     lines = text.splitlines()
     jobs_idx: int | None = None
     for idx, line in enumerate(lines):
@@ -86,7 +96,7 @@ def extract_workflow_job_steps(text: str) -> list[WorkflowStep]:
     if jobs_idx is None:
         return []
 
-    results: list[WorkflowStep] = []
+    jobs: list[WorkflowJob] = []
     idx = jobs_idx + 1
     while idx < len(lines):
         line = lines[idx]
@@ -106,90 +116,108 @@ def extract_workflow_job_steps(text: str) -> list[WorkflowStep]:
         job_start_line = idx + 1
         idx += 1 + len(job_block)
 
+        runs_on: str | None = None
         steps_rel_idx: int | None = None
         for rel_i, job_line in enumerate(job_block):
+            runs_on_match = re.match(r"^    runs-on:\s*(?P<val>.*)$", job_line)
+            if runs_on_match:
+                runs_on = _strip_yaml_scalar(runs_on_match.group("val"))
             if re.match(r"^    steps:\s*(?:#.*)?$", job_line):
                 steps_rel_idx = rel_i
                 break
-        if steps_rel_idx is None:
-            continue
 
-        steps_block = _extract_indented_block(job_block, steps_rel_idx, 4)
-        steps_base_line = job_start_line + steps_rel_idx + 1
+        job_steps: list[WorkflowStep] = []
+        if steps_rel_idx is not None:
+            steps_block = _extract_indented_block(job_block, steps_rel_idx, 4)
+            steps_base_line = job_start_line + steps_rel_idx + 1
 
-        # Split steps_block into individual step items starting with `      - `
-        item_starts: list[tuple[int, int]] = []
-        step_indent: int | None = None
-        for rel_i, step_line in enumerate(steps_block):
-            if not step_line.strip() or step_line.lstrip().startswith("#"):
-                continue
-            m = re.match(r"^(?P<ind> +)-\s+(?P<rest>.*)$", step_line)
-            if m:
-                ind = len(m.group("ind"))
-                if step_indent is None:
-                    step_indent = ind
-                if ind == step_indent:
-                    item_starts.append((rel_i, ind))
-
-        for step_index, (start_i, item_indent) in enumerate(item_starts):
-            end_i = (
-                item_starts[step_index + 1][0]
-                if step_index + 1 < len(item_starts)
-                else len(steps_block)
-            )
-            item_lines = steps_block[start_i:end_i]
-            key_indent = item_indent + 2
-            name: str | None = None
-            shell: str | None = None
-            run_text: str | None = None
-
-            # Normalize first line `- key: val` to `  key: val` at key_indent
-            normalized = [
-                (" " * key_indent) + item_lines[0][key_indent:],
-                *item_lines[1:],
-            ]
-            sub_i = 0
-            while sub_i < len(normalized):
-                sub_line = normalized[sub_i]
-                kv = re.match(
-                    rf"^{' ' * key_indent}(?P<key>[A-Za-z0-9_-]+):\s*(?P<val>.*)$",
-                    sub_line,
-                )
-                if not kv:
-                    sub_i += 1
+            # Split steps_block into individual step items starting with `      - `
+            item_starts: list[tuple[int, int]] = []
+            step_indent: int | None = None
+            for rel_i, step_line in enumerate(steps_block):
+                if not step_line.strip() or step_line.lstrip().startswith("#"):
                     continue
-                key = kv.group("key")
-                val = kv.group("val")
-                if key == "name":
-                    name = _strip_yaml_scalar(val)
-                    sub_i += 1
-                elif key == "shell":
-                    shell = _strip_yaml_scalar(val)
-                    sub_i += 1
-                elif key == "run":
-                    val_stripped = val.strip()
-                    if val_stripped and val_stripped[0] in ("|", ">"):
-                        block = _extract_indented_block(normalized, sub_i, key_indent)
-                        run_text = "\n".join(block)
-                        sub_i += 1 + len(block)
-                    else:
-                        run_text = _strip_yaml_scalar(val)
-                        sub_i += 1
-                else:
-                    sub_i += 1
+                m = re.match(r"^(?P<ind> +)-\s+(?P<rest>.*)$", step_line)
+                if m:
+                    ind = len(m.group("ind"))
+                    if step_indent is None:
+                        step_indent = ind
+                    if ind == step_indent:
+                        item_starts.append((rel_i, ind))
 
-            results.append(
-                WorkflowStep(
-                    job_name=job_name,
-                    step_index=step_index,
-                    line_no=steps_base_line + start_i + 1,
-                    name=name,
-                    shell=shell,
-                    run=run_text,
+            for step_index, (start_i, item_indent) in enumerate(item_starts):
+                end_i = (
+                    item_starts[step_index + 1][0]
+                    if step_index + 1 < len(item_starts)
+                    else len(steps_block)
                 )
-            )
+                item_lines = steps_block[start_i:end_i]
+                key_indent = item_indent + 2
+                name: str | None = None
+                shell: str | None = None
+                run_text: str | None = None
 
-    return results
+                # Normalize first line `- key: val` to `  key: val` at key_indent
+                normalized = [
+                    (" " * key_indent) + item_lines[0][key_indent:],
+                    *item_lines[1:],
+                ]
+                sub_i = 0
+                while sub_i < len(normalized):
+                    sub_line = normalized[sub_i]
+                    kv = re.match(
+                        rf"^{' ' * key_indent}(?P<key>[A-Za-z0-9_-]+):\s*(?P<val>.*)$",
+                        sub_line,
+                    )
+                    if not kv:
+                        sub_i += 1
+                        continue
+                    key = kv.group("key")
+                    val = kv.group("val")
+                    if key == "name":
+                        name = _strip_yaml_scalar(val)
+                        sub_i += 1
+                    elif key == "shell":
+                        shell = _strip_yaml_scalar(val)
+                        sub_i += 1
+                    elif key == "run":
+                        val_stripped = val.strip()
+                        if val_stripped and val_stripped[0] in ("|", ">"):
+                            block = _extract_indented_block(normalized, sub_i, key_indent)
+                            run_text = "\n".join(block)
+                            sub_i += 1 + len(block)
+                        else:
+                            run_text = _strip_yaml_scalar(val)
+                            sub_i += 1
+                    else:
+                        sub_i += 1
+
+                job_steps.append(
+                    WorkflowStep(
+                        job_name=job_name,
+                        step_index=step_index,
+                        line_no=steps_base_line + start_i + 1,
+                        name=name,
+                        shell=shell,
+                        run=run_text,
+                    )
+                )
+
+        jobs.append(
+            WorkflowJob(
+                job_name=job_name,
+                line_no=job_start_line,
+                runs_on=runs_on,
+                steps=tuple(job_steps),
+            )
+        )
+
+    return jobs
+
+
+def extract_workflow_job_steps(text: str) -> list[WorkflowStep]:
+    """Extract all steps per job from a GitHub Actions workflow YAML."""
+    return [step for job in extract_workflow_jobs(text) for step in job.steps]
 
 
 def check_defender_steps_contract(
@@ -233,6 +261,25 @@ def check_defender_steps_contract(
     return matched_jobs, violations
 
 
+def check_windows_jobs_defender_coverage(
+    workflow_name: str,
+    text: str,
+) -> list[str]:
+    """Ensure every `windows-*` job in a workflow runs the Defender disable step at `steps[0]`."""
+    violations: list[str] = []
+    for job in extract_workflow_jobs(text):
+        if not job.runs_on or not job.runs_on.startswith("windows-"):
+            continue
+        if not job.steps or job.steps[0].name != DEFENDER_STEP_NAME:
+            first_step = job.steps[0].name if job.steps else None
+            violations.append(
+                f"{workflow_name}:{job.line_no} (job '{job.job_name}', runs-on '{job.runs_on}'): "
+                f"Windows job must start with '{DEFENDER_STEP_NAME}' at steps[0] "
+                f"(found {first_step!r})"
+            )
+    return violations
+
+
 class WorkflowDefenderShellContractTest(unittest.TestCase):
     def test_all_workflows_use_windows_powershell_for_defender_steps(self) -> None:
         workflow_files = sorted(
@@ -255,6 +302,12 @@ class WorkflowDefenderShellContractTest(unittest.TestCase):
                     found_by_workflow[workflow_path.name] = tuple(matched_jobs)
 
         self.assertEqual(found_by_workflow, EXPECTED_DEFENDER_JOBS)
+
+    def test_check_workflow_all_windows_jobs_disable_defender(self) -> None:
+        check_workflow = WORKFLOWS_DIR / "check.yml"
+        text = check_workflow.read_text(encoding="utf-8")
+        violations = check_windows_jobs_defender_coverage(check_workflow.name, text)
+        self.assertEqual(violations, [], "\n".join(violations))
 
     def test_contract_rejects_pwsh_missing_shell_and_non_zero_step_index(self) -> None:
         valid_yaml = (
@@ -321,6 +374,36 @@ class WorkflowDefenderShellContractTest(unittest.TestCase):
         )
         self.assertEqual(len(renamed_violations), 1)
         self.assertIn("shell: powershell", renamed_violations[0])
+
+    def test_coverage_guard_rejects_windows_job_missing_defender_step(self) -> None:
+        synthetic_yaml = (
+            "name: Test\n"
+            "jobs:\n"
+            "  linux_ok:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    steps:\n"
+            "      - uses: actions/checkout@deadbeef\n"
+            "  win_ok:\n"
+            "    runs-on: windows-latest\n"
+            "    steps:\n"
+            "      - name: Disable Defender real-time scanning\n"
+            "        shell: powershell\n"
+            "        run: |\n"
+            "          Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop\n"
+            "          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE -ErrorAction Stop\n"
+            "      - uses: actions/checkout@deadbeef\n"
+            "  win_missing:\n"
+            "    runs-on: windows-latest\n"
+            "    steps:\n"
+            "      - uses: actions/checkout@deadbeef\n"
+            "      - name: Build\n"
+            "        shell: pwsh\n"
+            "        run: cargo build\n"
+        )
+        violations = check_windows_jobs_defender_coverage("synthetic.yml", synthetic_yaml)
+        self.assertEqual(len(violations), 1)
+        self.assertIn("win_missing", violations[0])
+        self.assertIn(DEFENDER_STEP_NAME, violations[0])
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@
 //! `trust`, `untrust`, `revoke`), file-vs-prefix precedence in `ord key trust`,
 //! and strict 96-character parsing for persisted files.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::fs;
 
 use pqvcs_cli::trust::parse_key_id;

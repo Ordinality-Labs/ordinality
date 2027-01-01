@@ -13,7 +13,7 @@ use pqvcs_kernel::store::ObjectStore;
 use super::edit::{
     is_in_place_revision, refuse_branch_checked_out_elsewhere, refuse_immutable_edit,
 };
-use super::integrate::{load_change, reachable_children_cached};
+use super::integrate::{children_above_min_generation_in_repo_cached, load_change};
 use super::log::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
 use super::switch::{plan_target_switch, run_switch_with_planner, SwitchOptions, SwitchPlan};
 use super::RunContext;
@@ -175,7 +175,7 @@ fn plan_step(
 
     let (target_rev, target_change) = match direction {
         StepDirection::Prev => walk_prev(store, start_rev, steps, conflict_only)?,
-        StepDirection::Next => walk_next(store, view, start_rev, steps, conflict_only)?,
+        StepDirection::Next => walk_next(repo, store, view, start_rev, steps, conflict_only)?,
     };
 
     if opts.edit_in_place && !opts.force {
@@ -293,6 +293,7 @@ fn walk_prev(
 }
 
 fn walk_next(
+    repo: &Repo,
     store: &dyn ObjectStore,
     view: &View,
     start_rev: ObjectId,
@@ -300,7 +301,13 @@ fn walk_next(
     conflict_only: bool,
 ) -> Result<(ObjectId, Change), CliError> {
     let mut change_cache: HashMap<ObjectId, Change> = HashMap::new();
-    let children_map = reachable_children_cached(store, view, &mut change_cache)?;
+    let children_map = children_above_min_generation_in_repo_cached(
+        repo,
+        store,
+        view,
+        [&start_rev],
+        &mut change_cache,
+    )?;
     let wc_ids: HashSet<&ObjectId> = view.all_working_copies().map(|(_, id)| id).collect();
 
     let mut cur_rev = start_rev;

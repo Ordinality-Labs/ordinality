@@ -4,15 +4,17 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 
 use crate::wc::state::PathState;
-#[cfg(windows)]
+#[cfg(any(unix, windows))]
 use crate::wc::state::WcFingerprint;
 
 use super::{remove_entry, Ctx, PendingSync};
 use crate::wc::state::Entry;
 use pqvcs_cli_core::error::CliError;
 
+#[cfg(any(unix, windows))]
+pub(super) type RecordMetadata = (u64, u64, Option<WcFingerprint>);
 #[cfg(windows)]
-pub(super) type WindowsRecordMetadata = (u64, u64, Option<WcFingerprint>);
+pub(super) type WindowsRecordMetadata = RecordMetadata;
 
 pub(super) enum Staged {
     Temp {

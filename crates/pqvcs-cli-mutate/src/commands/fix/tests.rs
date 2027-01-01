@@ -2,14 +2,22 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
 
 use pqvcs_cli_core::prefs::{
     FixToolConfig, FixToolField, LayeredPreferences, PrefKey, Preferences,
 };
 use pqvcs_kernel::hash::HashAlgorithm;
+#[cfg(unix)]
+use pqvcs_kernel::history::EntryKind;
 
 use super::runner::{expand_tool_argv, FormatterCache, ToolRunOutcome};
+#[cfg(unix)]
+use super::runner::{format_files_with_worker_limit, FileFormatWork};
 use super::{is_binary_or_non_utf8, matching_tools, select_tools};
 use crate::env::EnvGuard;
 
@@ -165,7 +173,7 @@ fn formatter_cache_deduplicates_identical_blobs() {
         patterns: vec![b"**/*.txt".to_vec()],
         enabled: true,
     };
-    let mut cache = FormatterCache::new();
+    let cache = FormatterCache::new();
     let dir = std::env::temp_dir();
 
     let first = cache.run_tool(&tool, "a.txt", b"hello\n", HashAlgorithm::Sha384, &dir);
@@ -177,8 +185,8 @@ fn formatter_cache_deduplicates_identical_blobs() {
         }
         other => panic!("expected success, got {other:?}"),
     }
-    assert_eq!(cache.tool_invocations, 1);
-    assert_eq!(cache.cache_hits, 1);
+    assert_eq!(cache.tool_invocations(), 1);
+    assert_eq!(cache.cache_hits(), 1);
 }
 
 #[test]
@@ -269,7 +277,7 @@ fn formatter_runner_passes_normalized_leading_hyphen_path() {
         patterns: vec![b"*.txt".to_vec()],
         enabled: true,
     };
-    let mut cache = FormatterCache::new();
+    let cache = FormatterCache::new();
     let dir = std::env::temp_dir();
 
     let outcome = cache.run_tool(
@@ -318,7 +326,7 @@ fn formatter_resolves_relative_path_against_work_dir() {
         patterns: vec![b"**/*.txt".to_vec()],
         enabled: true,
     };
-    let mut cache = FormatterCache::new();
+    let cache = FormatterCache::new();
     let outcome = cache.run_tool(
         &tool,
         "sub/a.txt",
@@ -390,7 +398,7 @@ fn formatter_honors_env_guard_path_override() {
             env.set("PATHEXT", ".CMD;.BAT;.EXE");
         }
 
-        let mut cache = FormatterCache::new();
+        let cache = FormatterCache::new();
         let outcome = cache.run_tool(
             &tool,
             "a.txt",
@@ -419,7 +427,7 @@ fn formatter_honors_env_guard_path_override() {
     // Without `bin` on PATH, spawning the bare tool fails cleanly.
     let mut env = EnvGuard::new();
     env.set("PATH", &empty_bin);
-    let mut cache = FormatterCache::new();
+    let cache = FormatterCache::new();
     let outcome = cache.run_tool(
         &tool,
         "a.txt",
@@ -466,7 +474,7 @@ fn formatter_runs_extensionless_cmd_and_bat_shims_on_path() {
     env.set("PATH", std::env::join_paths(entries).unwrap());
     env.set("PATHEXT", ".CMD;.BAT;.EXE");
 
-    let mut cache = FormatterCache::new();
+    let cache = FormatterCache::new();
     let cmd_tool = FixToolConfig {
         name: "cmdfmt".to_owned(),
         command: vec!["myfmt".to_owned()],
@@ -539,7 +547,7 @@ fn formatter_runs_ps1_script_and_reports_missing_powershell() {
     };
 
     // With PowerShell on PATH, the relative `.ps1` formatter runs and transforms stdin.
-    let mut cache = FormatterCache::new();
+    let cache = FormatterCache::new();
     match cache.run_tool(
         &tool,
         "a.txt",
@@ -554,7 +562,7 @@ fn formatter_runs_ps1_script_and_reports_missing_powershell() {
     // Without PowerShell on PATH, `command_for_script` error maps to `ToolRunOutcome::Failed`.
     let mut env = EnvGuard::new();
     env.set("PATH", &empty_bin);
-    let mut empty_cache = FormatterCache::new();
+    let empty_cache = FormatterCache::new();
     match empty_cache.run_tool(
         &tool,
         "a.txt",
@@ -575,4 +583,212 @@ fn formatter_runs_ps1_script_and_reports_missing_powershell() {
         }
         other => panic!("expected spawn failure without PowerShell, got {other:?}"),
     }
+}
+
+fn test_tool(name: &str, command: &[&str]) -> FixToolConfig {
+    FixToolConfig {
+        name: name.to_owned(),
+        command: command.iter().map(|s| (*s).to_owned()).collect(),
+        patterns: vec![b"**/*.txt".to_vec()],
+        enabled: true,
+    }
+}
+
+#[test]
+fn formatter_cache_single_flight_deduplicates_concurrent_identical_blobs() {
+    let tool = test_tool("upper", &["upper"]);
+    let cache = FormatterCache::new();
+    let dir = std::env::temp_dir();
+    let exec_calls = AtomicUsize::new(0);
+    let started = (Mutex::new(false), Condvar::new());
+    let release = (Mutex::new(false), Condvar::new());
+
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..4)
+            .map(|i| {
+                let (tool, cache, dir) = (&tool, &cache, &dir);
+                let (exec_calls, started, release) = (&exec_calls, &started, &release);
+                scope.spawn(move || {
+                    let path = format!("f{i}.txt");
+                    cache.run_tool_with(
+                        tool,
+                        &path,
+                        b"same-blob\n",
+                        HashAlgorithm::Sha384,
+                        dir,
+                        |_argv, input, _wd| {
+                            exec_calls.fetch_add(1, Ordering::SeqCst);
+                            *started.0.lock().unwrap() = true;
+                            started.1.notify_all();
+                            let mut go = release.0.lock().unwrap();
+                            while !*go {
+                                go = release.1.wait(go).unwrap();
+                            }
+                            ToolRunOutcome::Success(input.to_ascii_uppercase())
+                        },
+                    )
+                })
+            })
+            .collect();
+
+        let mut is_started = started.0.lock().unwrap();
+        while !*is_started {
+            is_started = started.1.wait(is_started).unwrap();
+        }
+        drop(is_started);
+        std::thread::sleep(Duration::from_millis(20));
+        *release.0.lock().unwrap() = true;
+        release.1.notify_all();
+
+        for handle in handles {
+            match handle.join().unwrap() {
+                ToolRunOutcome::Success(out) => assert_eq!(out, b"SAME-BLOB\n"),
+                other => panic!("expected success, got {other:?}"),
+            }
+        }
+    });
+
+    assert_eq!(exec_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(cache.tool_invocations(), 1);
+    assert_eq!(cache.cache_hits(), 3);
+}
+
+#[test]
+fn formatter_cache_clears_inflight_entry_on_worker_panic() {
+    let tool = test_tool("flaky", &["flaky"]);
+    let cache = Arc::new(FormatterCache::new());
+    let dir = std::env::temp_dir();
+    let entered = Arc::new((Mutex::new(false), Condvar::new()));
+    let proceed_to_panic = Arc::new((Mutex::new(false), Condvar::new()));
+
+    let (c1, t1, d1, e1, p1) = (
+        Arc::clone(&cache),
+        tool.clone(),
+        dir.clone(),
+        Arc::clone(&entered),
+        Arc::clone(&proceed_to_panic),
+    );
+    let leader = std::thread::spawn(move || {
+        c1.run_tool_with(
+            &t1,
+            "a.txt",
+            b"panic-test\n",
+            HashAlgorithm::Sha384,
+            &d1,
+            |_argv, _input, _wd| {
+                *e1.0.lock().unwrap() = true;
+                e1.1.notify_all();
+                let mut go = p1.0.lock().unwrap();
+                while !*go {
+                    go = p1.1.wait(go).unwrap();
+                }
+                panic!("simulated worker panic during subprocess execution");
+            },
+        )
+    });
+
+    let mut is_entered = entered.0.lock().unwrap();
+    while !*is_entered {
+        is_entered = entered.1.wait(is_entered).unwrap();
+    }
+    drop(is_entered);
+
+    let (c2, t2, d2) = (Arc::clone(&cache), tool, dir);
+    let waiter = std::thread::spawn(move || {
+        c2.run_tool_with(
+            &t2,
+            "b.txt",
+            b"panic-test\n",
+            HashAlgorithm::Sha384,
+            &d2,
+            |_argv, input, _wd| ToolRunOutcome::Success(input.to_ascii_uppercase()),
+        )
+    });
+
+    std::thread::sleep(Duration::from_millis(20));
+    *proceed_to_panic.0.lock().unwrap() = true;
+    proceed_to_panic.1.notify_all();
+
+    assert!(leader.join().is_err(), "leader thread should panic");
+    match waiter.join().unwrap() {
+        ToolRunOutcome::Success(out) => assert_eq!(out, b"PANIC-TEST\n"),
+        other => panic!("expected waiter to recover and succeed, got {other:?}"),
+    }
+    assert_eq!(cache.tool_invocations(), 2);
+    assert_eq!(cache.cache_hits(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn parallel_pool_formats_distinct_files_concurrently_and_preserves_chaining_and_order() {
+    let dir = TestDir::new("parallel-pool");
+    let upper = test_tool("01-upper", &["sh", "-c", "sleep 0.12; exec tr a-z A-Z"]);
+    let bang_or_fail = test_tool(
+        "02-bang",
+        &[
+            "sh",
+            "-c",
+            "case \"$1\" in a.txt) sleep 0.10; printf 'err-a\\n' >&2; exit 2 ;; c.txt) printf 'err-c\\n' >&2; exit 3 ;; *) cat; printf '!' ;; esac",
+            "_",
+            "$path",
+        ],
+    );
+    let make_work = |path: &str, bytes: &[u8]| FileFormatWork {
+        path: path.to_owned(),
+        kind: EntryKind::File,
+        was_rebase_conflict: false,
+        orig_bytes: bytes.to_vec(),
+        matched_tools: vec![&upper, &bang_or_fail],
+    };
+    let work_items = vec![
+        make_work("a.txt", b"alpha\n"),
+        make_work("b.txt", b"bravo\n"),
+        make_work("c.txt", b"charlie\n"),
+        make_work("d.txt", b"delta\n"),
+    ];
+
+    let cache = FormatterCache::new();
+    let started = Instant::now();
+    let results =
+        format_files_with_worker_limit(&work_items, &cache, HashAlgorithm::Sha384, dir.path(), 4);
+    let elapsed = started.elapsed();
+
+    let paths: Vec<&[u8]> = results.iter().map(|r| r.path.as_slice()).collect();
+    assert_eq!(
+        paths,
+        vec![&b"a.txt"[..], &b"b.txt"[..], &b"c.txt"[..], &b"d.txt"[..]]
+    );
+    assert_eq!(results[1].final_bytes.as_deref(), Some(&b"BRAVO\n!"[..]));
+    assert_eq!(results[1].applied_tools, vec!["01-upper", "02-bang"]);
+    assert_eq!(results[3].final_bytes.as_deref(), Some(&b"DELTA\n!"[..]));
+    assert_eq!(results[3].applied_tools, vec!["01-upper", "02-bang"]);
+
+    assert_eq!(results[0].errors.len(), 1);
+    assert_eq!(results[0].errors[0].exit_code, Some(2));
+    assert_eq!(results[0].errors[0].stderr, "err-a");
+    assert!(results[1].errors.is_empty());
+    assert_eq!(results[2].errors.len(), 1);
+    assert_eq!(results[2].errors[0].exit_code, Some(3));
+    assert_eq!(results[2].errors[0].stderr, "err-c");
+    assert!(results[3].errors.is_empty());
+
+    assert_eq!(cache.tool_invocations(), 8);
+    assert_eq!(cache.cache_hits(), 0);
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "expected parallel speedup (<500ms), took {elapsed:?}"
+    );
+
+    let inline_cache = FormatterCache::new();
+    let inline = format_files_with_worker_limit(
+        &work_items[1..2],
+        &inline_cache,
+        HashAlgorithm::Sha384,
+        dir.path(),
+        1,
+    );
+    assert_eq!(inline.len(), 1);
+    assert_eq!(inline[0].final_bytes.as_deref(), Some(&b"BRAVO\n!"[..]));
+    assert_eq!(inline_cache.tool_invocations(), 2);
+    assert_eq!(inline_cache.cache_hits(), 0);
 }

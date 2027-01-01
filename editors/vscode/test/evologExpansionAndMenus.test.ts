@@ -59,17 +59,31 @@ test("package.json contributes Evolution Log view/title and evologEntry view/ite
   assert.ok(resetCmd, "expected ordinality.evologResetTarget command contribution");
   assert.ok(resetCmd.icon, "expected icon on ordinality.evologResetTarget");
 
+  const toggleCmd = pkg.contributes.commands.find(
+    (c) => c.command === "ordinality.evologToggleDiffMode"
+  );
+  assert.ok(toggleCmd, "expected ordinality.evologToggleDiffMode command contribution");
+  assert.ok(toggleCmd.icon, "expected icon on ordinality.evologToggleDiffMode");
+
+  const diffPredCmd = pkg.contributes.commands.find(
+    (c) => c.command === "ordinality.evologDiffPredecessor"
+  );
+  assert.ok(diffPredCmd, "expected ordinality.evologDiffPredecessor command contribution");
+  assert.ok(diffPredCmd.icon, "expected icon on ordinality.evologDiffPredecessor");
+
   const titleMenus = pkg.contributes.menus["view/title"].filter(
     (m) => m.when === "view == ordinality.evolog"
   );
   const titleCmds = new Set(titleMenus.map((m) => m.command));
   assert.ok(titleCmds.has("ordinality.evologResetTarget"));
+  assert.ok(titleCmds.has("ordinality.evologToggleDiffMode"));
   assert.ok(titleCmds.has("ordinality.refresh"));
 
   const itemMenus = pkg.contributes.menus["view/item/context"].filter(
     (m) => m.when === "view == ordinality.evolog && viewItem == evologEntry"
   );
   const itemCmds = new Set(itemMenus.map((m) => m.command));
+  assert.ok(itemCmds.has("ordinality.evologDiffPredecessor"));
   assert.ok(itemCmds.has("ordinality.switch"));
   assert.ok(itemCmds.has("ordinality.copyRevisionId"));
   assert.ok(itemCmds.has("ordinality.copyChangeId"));
@@ -122,7 +136,7 @@ test("EvologTreeItem formats relative timestamp in description and structured me
   });
 });
 
-test("EvologTreeProvider expands snapshots to LogFileTreeItem diffs, falls back to predecessors[0], and handles empty file lists", async () => {
+test("EvologTreeProvider defaults to predecessor interdiffs, falls back to show for empty predecessors, and supports toggling to parent mode", async () => {
   const repoRoot = path.join(os.tmpdir(), "ord-evolog-expand");
   const harness = createVscodeHarness({ folders: [repoRoot] });
 
@@ -131,32 +145,52 @@ test("EvologTreeProvider expands snapshots to LogFileTreeItem diffs, falls back 
     ext.activate(context as unknown as vscode.ExtensionContext);
 
     const showCalls: Array<{ rev: string; stat?: boolean }> = [];
+    const diffCallsArgs: Array<{ from?: string; to?: string; stat?: boolean }> = [];
     const requestedRoots: Array<string | undefined> = [];
 
-    const snapWithFrom = makeEvologEntry({
-      revision: "rev_snap_with_from",
-      predecessors: ["rev_pred_unused"],
+    const snapWithPred = makeEvologEntry({
+      revision: "rev_snap_with_pred",
+      predecessors: ["rev_pred_1", "rev_pred_2"],
     });
-    const snapFallbackPred = makeEvologEntry({
-      revision: "rev_snap_fallback_pred",
-      predecessors: ["rev_pred_fallback"],
-    });
-    const snapEmpty = makeEvologEntry({
-      revision: "rev_snap_empty",
+    const snapInitial = makeEvologEntry({
+      revision: "rev_snap_initial",
       predecessors: [],
+    });
+    const snapEmptyInterdiff = makeEvologEntry({
+      revision: "rev_snap_empty_diff",
+      predecessors: ["rev_pred_same"],
     });
 
     const fakeClient = {
       getRepoDir: () => repoRoot,
       evolog: async () => ({
         revision: "@",
-        entries: [snapWithFrom, snapFallbackPred, snapEmpty],
+        entries: [snapWithPred, snapInitial, snapEmptyInterdiff],
       }),
+      diff: async (options?: { from?: string; to?: string; stat?: boolean }) => {
+        diffCallsArgs.push({ from: options?.from, to: options?.to, stat: options?.stat });
+        if (options?.to === "rev_snap_with_pred") {
+          return {
+            from: options.from ?? null,
+            to: options.to,
+            files: [
+              { path: "src/interdiff.ts", change: "modified", binary: false, insertions: 2, deletions: 1 },
+            ],
+            summary: { files: 1, insertions: 2, deletions: 1 },
+          };
+        }
+        return {
+          from: options?.from ?? null,
+          to: options?.to ?? "",
+          files: [],
+          summary: { files: 0, insertions: 0, deletions: 0 },
+        };
+      },
       show: async (rev: string, options?: { stat?: boolean }) => {
         showCalls.push({ rev, stat: options?.stat });
-        if (rev === "rev_snap_with_from") {
+        if (rev === "rev_snap_with_pred") {
           return {
-            change_id: snapWithFrom.change_id,
+            change_id: snapWithPred.change_id,
             revision: rev,
             parents: ["rev_parent_1"],
             time: "2026-01-15T12:30:00Z",
@@ -164,48 +198,31 @@ test("EvologTreeProvider expands snapshots to LogFileTreeItem diffs, falls back 
             signer: "alice@example.com",
             branches: [],
             tags: [],
-            description: "with from",
-            from: "rev_explicit_from",
+            description: "parent diff",
+            from: "rev_parent_1",
             to: rev,
             files: [
-              { path: "src/app.ts", change: "modified", binary: false, insertions: 4, deletions: 2 },
+              { path: "src/parent.ts", change: "modified", binary: false, insertions: 4, deletions: 2 },
             ],
             summary: { files: 1, insertions: 4, deletions: 2 },
           };
         }
-        if (rev === "rev_snap_fallback_pred") {
-          return {
-            change_id: snapFallbackPred.change_id,
-            revision: rev,
-            parents: [],
-            time: "2026-01-15T12:30:00Z",
-            time_ms: 1700000000000,
-            signer: "alice@example.com",
-            branches: [],
-            tags: [],
-            description: "fallback pred",
-            from: null,
-            to: rev,
-            files: [
-              { path: "src/fallback.ts", change: "modified", binary: false, insertions: 1, deletions: 0 },
-            ],
-            summary: { files: 1, insertions: 1, deletions: 0 },
-          };
-        }
         return {
-          change_id: snapEmpty.change_id,
+          change_id: snapInitial.change_id,
           revision: rev,
-          parents: [],
+          parents: ["rev_base_parent"],
           time: "2026-01-15T12:30:00Z",
           time_ms: 1700000000000,
           signer: "alice@example.com",
           branches: [],
           tags: [],
-          description: "empty",
-          from: null,
+          description: "initial",
+          from: "rev_base_parent",
           to: rev,
-          files: [],
-          summary: { files: 0, insertions: 0, deletions: 0 },
+          files: [
+            { path: "src/initial.ts", change: "added", binary: false, insertions: 5, deletions: 0 },
+          ],
+          summary: { files: 1, insertions: 5, deletions: 0 },
         };
       },
     } as unknown as OrdClientModule.OrdClient;
@@ -214,48 +231,34 @@ test("EvologTreeProvider expands snapshots to LogFileTreeItem diffs, falls back 
       requestedRoots.push(requestedRoot);
       return fakeClient;
     });
+    assert.equal(provider.getDiffMode(), "predecessor");
 
     const roots = await provider.getChildren();
     assert.equal(roots.length, 3);
-    for (const item of roots) {
-      assert.ok(item instanceof providers.EvologTreeItem);
-      assert.equal(item.repoRoot, repoRoot);
-      assert.equal(
-        item.collapsibleState,
-        harness.vscodeMock.TreeItemCollapsibleState.Collapsed
-      );
-    }
-
-    // 1. Expand snapshot with explicit shown.from
-    const children1 = await provider.getChildren(roots[0]);
-    assert.equal(children1.length, 1);
-    assert.ok(children1[0] instanceof providers.LogFileTreeItem);
-    assert.equal(children1[0].label, "src/app.ts");
-    assert.equal(children1[0].command?.command, "ordinality.openRevisionFileDiff");
 
     const openRevDiff = harness.registeredCommands.get("ordinality.openRevisionFileDiff");
     assert.ok(openRevDiff);
-    await openRevDiff(...(children1[0].command?.arguments ?? []));
 
-    // 2. Expand snapshot where shown.from is null -> falls back to predecessors[0]
+    // 1. Predecessor mode uses client.diff with predecessors[0]
+    const children1 = await provider.getChildren(roots[0]);
+    assert.equal(children1.length, 1);
+    assert.ok(children1[0] instanceof providers.LogFileTreeItem);
+    const fileItem1 = children1[0] as InstanceType<typeof providers.LogFileTreeItem>;
+    assert.equal(fileItem1.label, "src/interdiff.ts");
+    assert.equal(fileItem1.fromRev, "rev_pred_1");
+    assert.equal(fileItem1.toRev, "rev_snap_with_pred");
+    await openRevDiff(...(fileItem1.command?.arguments ?? []));
+
+    // 2. Empty predecessors falls back to client.show
     const children2 = await provider.getChildren(roots[1]);
     assert.equal(children2.length, 1);
     assert.ok(children2[0] instanceof providers.LogFileTreeItem);
     const fileItem2 = children2[0] as InstanceType<typeof providers.LogFileTreeItem>;
-    assert.equal(fileItem2.fromRev, "rev_pred_fallback");
-    assert.equal(fileItem2.toRev, "rev_snap_fallback_pred");
-    await openRevDiff(...(fileItem2.command?.arguments ?? []));
+    assert.equal(fileItem2.label, "src/initial.ts");
+    assert.equal(fileItem2.fromRev, "rev_base_parent");
+    assert.equal(fileItem2.toRev, "rev_snap_initial");
 
-    const diffCalls = harness.executedCommands.filter((c) => c.command === "vscode.diff");
-    assert.equal(diffCalls.length, 2);
-    const [left1, right1] = diffCalls[0].args as [{ query: string }, { query: string }];
-    assert.match(left1.query, /rev=rev_explicit_from/);
-    assert.match(right1.query, /rev=rev_snap_with_from/);
-    const [left2, right2] = diffCalls[1].args as [{ query: string }, { query: string }];
-    assert.match(left2.query, /rev=rev_pred_fallback/);
-    assert.match(right2.query, /rev=rev_snap_fallback_pred/);
-
-    // 3. Expand snapshot with empty files -> non-clickable placeholder
+    // 3. Empty predecessor interdiff returns (no file changes) placeholder
     const children3 = await provider.getChildren(roots[2]);
     assert.equal(children3.length, 1);
     assert.equal(children3[0].label, "(no file changes)");
@@ -265,16 +268,40 @@ test("EvologTreeProvider expands snapshots to LogFileTreeItem diffs, falls back 
       harness.vscodeMock.TreeItemCollapsibleState.None
     );
 
-    // 4. Leaf item returns []
+    // 4. Toggle to parent mode -> expands via client.show against commit parent
+    let refreshCount = 0;
+    context.subscriptions.push(provider.onDidChangeTreeData(() => refreshCount++));
+    assert.equal(provider.toggleDiffMode(), "parent");
+    assert.equal(refreshCount, 1);
+    const parentChildren = await provider.getChildren(roots[0]);
+    assert.equal(parentChildren.length, 1);
+    assert.ok(parentChildren[0] instanceof providers.LogFileTreeItem);
+    const parentFileItem = parentChildren[0] as InstanceType<typeof providers.LogFileTreeItem>;
+    assert.equal(parentFileItem.label, "src/parent.ts");
+    assert.equal(parentFileItem.fromRev, "rev_parent_1");
+    await openRevDiff(...(parentFileItem.command?.arguments ?? []));
+
+    const diffCmds = harness.executedCommands.filter((c) => c.command === "vscode.diff");
+    assert.equal(diffCmds.length, 2);
+    const [left1, right1] = diffCmds[0].args as [{ query: string }, { query: string }];
+    assert.match(left1.query, /rev=rev_pred_1/);
+    assert.match(right1.query, /rev=rev_snap_with_pred/);
+    const [left2, right2] = diffCmds[1].args as [{ query: string }, { query: string }];
+    assert.match(left2.query, /rev=rev_parent_1/);
+    assert.match(right2.query, /rev=rev_snap_with_pred/);
+
+    // 5. Leaf item returns []
     assert.deepEqual(await provider.getChildren(children1[0]), []);
 
-    // Verify show was invoked with { stat: true } and repoRoot was passed to getClient
-    assert.deepEqual(showCalls, [
-      { rev: "rev_snap_with_from", stat: true },
-      { rev: "rev_snap_fallback_pred", stat: true },
-      { rev: "rev_snap_empty", stat: true },
+    assert.deepEqual(diffCallsArgs, [
+      { from: "rev_pred_1", to: "rev_snap_with_pred", stat: true },
+      { from: "rev_pred_same", to: "rev_snap_empty_diff", stat: true },
     ]);
-    assert.deepEqual(requestedRoots.slice(1, 4), [repoRoot, repoRoot, repoRoot]);
+    assert.deepEqual(showCalls, [
+      { rev: "rev_snap_initial", stat: true },
+      { rev: "rev_snap_with_pred", stat: true },
+    ]);
+    assert.deepEqual(requestedRoots.slice(1, 5), [repoRoot, repoRoot, repoRoot, repoRoot]);
 
     for (const sub of context.subscriptions) {
       sub.dispose?.();
@@ -451,6 +478,135 @@ test("copyRevisionId, copyChangeId, and switch accept EvologTreeItem with repo o
 
       assert.deepEqual(harness.errorMessages, []);
 
+      for (const sub of context.subscriptions) {
+        sub.dispose?.();
+      }
+    });
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("ordinality.evologDiffPredecessor and ordinality.evologToggleDiffMode handle single, multiple, empty, and no-change predecessors", async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "ord-evolog-pred-diff-"));
+  const repoDir = path.join(base, "repo");
+  fs.mkdirSync(path.join(repoDir, ".ord"), { recursive: true });
+  const logFile = path.join(base, "ord-calls.jsonl");
+
+  const mockOrd = createMockOrdScript(base, logFile, {
+    "diff --from rev_pred_only --to rev_snap_one --stat": {
+      command: "diff",
+      data: {
+        from: "rev_pred_only",
+        to: "rev_snap_one",
+        files: [
+          { path: "src/one.ts", change: "modified", binary: false, insertions: 2, deletions: 1 },
+        ],
+        summary: { files: 1, insertions: 2, deletions: 1 },
+      },
+    },
+    "diff --from rev_pred_second --to rev_snap_multi --stat": {
+      command: "diff",
+      data: {
+        from: "rev_pred_second",
+        to: "rev_snap_multi",
+        files: [
+          { path: "src/multi.ts", change: "modified", binary: false, insertions: 5, deletions: 0 },
+        ],
+        summary: { files: 1, insertions: 5, deletions: 0 },
+      },
+    },
+    "diff --from rev_pred_noop --to rev_snap_noop --stat": {
+      command: "diff",
+      data: {
+        from: "rev_pred_noop",
+        to: "rev_snap_noop",
+        files: [],
+        summary: { files: 0, insertions: 0, deletions: 0 },
+      },
+    },
+  });
+
+  try {
+    const harness = createVscodeHarness({
+      folders: [repoDir],
+      executablePath: mockOrd,
+    });
+
+    await withMockedVscode(harness.vscodeMock, async ({ ext, providers }) => {
+      const context = { subscriptions: [] as Array<{ dispose?: () => void }> };
+      ext.activate(context as unknown as vscode.ExtensionContext);
+
+      const diffPredCmd = harness.registeredCommands.get("ordinality.evologDiffPredecessor");
+      const toggleModeCmd = harness.registeredCommands.get("ordinality.evologToggleDiffMode");
+      const evologProvider = harness.treeProviders.get("ordinality.evolog") as {
+        getDiffMode: () => string;
+      };
+      assert.ok(diffPredCmd && toggleModeCmd && evologProvider);
+
+      // 1. Toggle mode command flips between predecessor and parent
+      assert.equal(evologProvider.getDiffMode(), "predecessor");
+      toggleModeCmd();
+      assert.equal(evologProvider.getDiffMode(), "parent");
+      toggleModeCmd();
+      assert.equal(evologProvider.getDiffMode(), "predecessor");
+
+      // 2. Entry with no predecessors shows information message
+      const noPredItem = new providers.EvologTreeItem(
+        makeEvologEntry({ revision: "rev_snap_none", predecessors: [] }),
+        repoDir
+      );
+      await diffPredCmd(noPredItem);
+      assert.ok(harness.infoMessages.some((m) => /no predecessor/i.test(m)));
+
+      // 3. Entry with single predecessor opens diff directly
+      const onePredItem = new providers.EvologTreeItem(
+        makeEvologEntry({ revision: "rev_snap_one", predecessors: ["rev_pred_only"] }),
+        repoDir
+      );
+      await diffPredCmd(onePredItem);
+      const revDiffCalls1 = harness.executedCommands.filter(
+        (c) => c.command === "ordinality.openRevisionFileDiff"
+      );
+      assert.equal(revDiffCalls1.length, 1);
+      assert.equal(revDiffCalls1[0].args[1], "rev_pred_only");
+      assert.equal(revDiffCalls1[0].args[2], "rev_snap_one");
+      assert.equal(revDiffCalls1[0].args[3], "src/one.ts");
+
+      // 4. Entry with multiple predecessors prompts via QuickPick (cancel then pick second)
+      const multiPredItem = new providers.EvologTreeItem(
+        makeEvologEntry({
+          revision: "rev_snap_multi",
+          predecessors: ["rev_pred_first", "rev_pred_second"],
+        }),
+        repoDir
+      );
+      harness.queueQuickPicks(undefined);
+      await diffPredCmd(multiPredItem);
+      assert.equal(
+        harness.executedCommands.filter((c) => c.command === "ordinality.openRevisionFileDiff").length,
+        1
+      );
+
+      harness.queueQuickPicks((items) => items[1]);
+      await diffPredCmd(multiPredItem);
+      const revDiffCalls2 = harness.executedCommands.filter(
+        (c) => c.command === "ordinality.openRevisionFileDiff"
+      );
+      assert.equal(revDiffCalls2.length, 2);
+      assert.equal(revDiffCalls2[1].args[1], "rev_pred_second");
+      assert.equal(revDiffCalls2[1].args[2], "rev_snap_multi");
+      assert.equal(revDiffCalls2[1].args[3], "src/multi.ts");
+
+      // 5. Entry with no file changes shows info message
+      const noopItem = new providers.EvologTreeItem(
+        makeEvologEntry({ revision: "rev_snap_noop", predecessors: ["rev_pred_noop"] }),
+        repoDir
+      );
+      await diffPredCmd(noopItem);
+      assert.ok(harness.infoMessages.some((m) => /no file changes/i.test(m)));
+
+      assert.deepEqual(harness.errorMessages, []);
       for (const sub of context.subscriptions) {
         sub.dispose?.();
       }

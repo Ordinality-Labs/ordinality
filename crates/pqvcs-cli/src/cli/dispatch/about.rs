@@ -84,11 +84,14 @@ impl TopCommand {
             }
             Self::Sparse => "Manage Git sparse-checkout patterns in a colocated repository",
             Self::Pr => {
-                "Check readiness and manage pull/merge requests across GitHub, GitLab, Gitea, Forgejo, and Azure DevOps (gh, glab, tea, az)"
+                "Check readiness and manage pull/merge requests across GitHub, GitLab, Gitea, Forgejo, Azure DevOps, Bitbucket Cloud, and Bitbucket Data Center (gh, glab, tea, az)"
             }
             Self::File => "Inspect files at any revision without modifying the working copy",
             Self::Blame => {
                 "Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`)"
+            }
+            Self::Archive => {
+                "Export a reproducible `.tar`, `.tar.gz`, or `.zip` source archive from a revision (read-only)"
             }
             Self::Tag => {
                 "Create, list, inspect, verify, or delete lightweight, annotated, and signed tags"

@@ -21,7 +21,7 @@ and [Proof bundles and local hosted-policy guide](../guides/proofs-and-hosted.md
 
 ## Command reference
 
-The `ord` CLI ships 59 local commands covering everyday version control,
+The `ord` CLI ships 60 local commands covering everyday version control,
 history editing, agent attribution, portable proofs, and Git colocation.
 
 ### Repository and everyday workflow
@@ -88,8 +88,8 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord bundle` | Export, offline-verify, inspect packaged refs (`list-refs`), and atomically import self-contained signed history bundles (`.ordb`, including branches, lightweight/annotated/signed tags, `--prefix`, and `--no-tags`; see [bundle wire format](../format-spec/bundle.md)) across air-gapped repositories (`create`, `verify`, `list-refs`, `import`). |
 | `ord verify` | Verify the entire repository history and Git bridge records offline. |
 | `ord provenance` | Summarize signed human and agent provenance for a revision range (Git metadata is advisory until verified offline). |
-| `ord who` | Show this computer's device key, or who changed a path. |
-| `ord key` | Export, list, label, rotate, revoke, and manage local trust and team manifests for signer keys (`export`, `export-manifest`, `import`, `list`, `label`, `trust`, `untrust`, `rotate`, `revoke`). |
+| `ord who` | Show this computer's device key, who changed a path, or declared `CODEOWNERS` offline (`--owners <PATH>`). |
+| `ord key` | Export, list, label, rotate, revoke, back up, restore, and manage local trust and team manifests for signer keys (`export`, `export-manifest`, `import`, `list`, `label`, `trust`, `untrust`, `rotate`, `revoke`, `backup`, `restore`). |
 
 ### Inspection and Git colocation
 
@@ -103,6 +103,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord op` | Inspect signed operations, compare repository views between operations, restore prior views, and compact old operation-log prefixes into checkpoints (`log`, `show`, `diff`, `restore`, `abandon`). |
 | `ord file` | Inspect files at any revision, diagnose ignore rules, or explicitly track and untrack paths in `@` (`annotate`, `show`, `list`, `search`, `untrack`, `track`, `check-ignore`). |
 | `ord blame` | Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`). |
+| `ord archive` | Export a reproducible `.tar`, `.tar.gz`, or `.zip` source archive from any revision without `.ord/`, `.git/`, or ignored files (`--rev`, `--format`, `--prefix`, `-o`/`--output`, `[PATH...]`, `--json`). |
 | `ord bisect` | Binary-search revision history with local-only state and offline signer/run attribution (`start`, `good`, `bad`, `skip`, `run`, `status`, `reset`). |
 | `ord git` | Set up, sync, or bridge a colocated Git repository (`colocate`, `sync`, `clone`, `fetch`, `pull`, `push`, `remote`, `lfs`, `submodule`, `sparse`, `mapping`, `setup-signing`, and drift handling), including LFS/submodule parity subcommands, batched sparse promisor hydration, and opt-in auto-sync preferences. |
 | `ord pr` | Check readiness offline, or list, view, inspect/reply/resolve review comments and threads, create (single or stacked with optional verified `.ocp` proof receipts), sync stacks (retargeting bases and refreshing stack links and proof receipts), manage daily lifecycle, inspect stack status and CI checks (with watch/stack/failed-log modes), review (including inline comments), or merge single or stacked pull/merge requests via native synchronous HTTPS transport (authenticating via forge environment tokens or `git credential fill`, with automatic fallback to external CLIs when native credentials are absent) across GitHub (`github`, fallback `gh`, full capabilities), GitLab (`gitlab`, fallback `glab`, full capabilities), Azure DevOps (`azure-devops`, fallback `az`, full capabilities except merge queue), Gitea / Forgejo (`gitea` / `forgejo`, fallback `tea`, full capabilities except merge queue), Bitbucket Cloud (`bitbucket`, REST 2.0, full capabilities except merge queue), and Bitbucket Data Center (`bitbucket-dc`, REST 1.0, full capabilities except merge queue) (`check`, `list`, `view`, `comments`, `reply`, `resolve-thread`, `create`, `sync`, `checkout`, `checks`, `edit`, `close`, `reopen`, `ready`, `diff`, `status`, `review`, `merge`). |
@@ -110,6 +111,6 @@ history editing, agent attribution, portable proofs, and Git colocation.
 
 ### Hidden and compatibility commands (`ord help --all`)
 
-- `ord hosted` — hidden from default `ord --help` unless built with `--features hosted-client`; always accessible via `ord hosted --help` and `ord help --all`. Manages local enrollment pins, signed policies, sync gates, and optional self-hosted appliance sync over TLS 1.3 (`preview`, `enroll`, `unenroll`, `status`, `trust-publisher`, `policy-import`, `disable-sync`, `enable-sync`, and with `--features hosted-client`: `login`, `policy-pull`, `proof-push`, `sync-status`).
+- `ord hosted` — hidden from default `ord --help` unless built with `--features hosted-client`; always accessible via `ord hosted --help` and `ord help --all`. Manages local enrollment pins, signed policies, sync gates, and optional self-hosted appliance sync over TLS 1.3 (`preview`, `enroll`, `unenroll`, `logout`, `status`, `trust-publisher`, `policy-import`, `disable-sync`, `enable-sync`, and with `--features hosted-client`: `login`, `policy-pull`, `proof-push`, `sync-status`).
 - `ord sparse` — deprecated hidden compatibility shim forwarding to `ord git sparse <init|set|add|list|disable>`.
 - `ord rehearse pr` — deprecated hidden compatibility shim forwarding to `ord pr view`.

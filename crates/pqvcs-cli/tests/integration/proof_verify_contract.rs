@@ -1,11 +1,13 @@
 //! M5 verifier and proof-create JSON contract integration tests.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::ffi::OsStr;
 use std::fs;
 
 use pqvcs_wire_proofs::change_proof::{self, RecordKind};
 
-use pqvcs_cli_test_support::{run_in_process_in, TestDir};
+use crate::in_process_runner::run_in_process_in;
+use pqvcs_cli_test_support::TestDir;
 
 const POSITIVE_BUNDLE: &[u8] = include_bytes!("../fixtures/positive-agent-change.ocp");
 
@@ -236,10 +238,7 @@ fn proof_create_json_emits_refusal_json_for_warrant_window_and_delegation_failur
 
     // Start an agent run that prints its env and leaves an active delegation.
     let env_file = ord.dir().join("agent-env.txt");
-    let script = format!(
-        "printf '%s\\n%s\\n' \"$ORD_AGENT_RUN\" \"$ORD_AGENT_KEY\" > '{}'",
-        env_file.display()
-    );
+    #[cfg(windows)]
     let agent = ord.run([
         "agent",
         "--name",
@@ -249,10 +248,31 @@ fn proof_create_json_emits_refusal_json_for_warrant_window_and_delegation_failur
         "--allow-write",
         ord.dir().to_str().unwrap(),
         "--",
-        "sh",
-        "-c",
-        &script,
+        "cmd",
+        "/D",
+        "/C",
+        r"echo %ORD_AGENT_RUN%>..\agent-env.txt&echo %ORD_AGENT_KEY%>>..\agent-env.txt",
     ]);
+    #[cfg(not(windows))]
+    let agent = {
+        let script = format!(
+            "printf '%s\\n%s\\n' \"$ORD_AGENT_RUN\" \"$ORD_AGENT_KEY\" > '{}'",
+            env_file.display()
+        );
+        ord.run([
+            "agent",
+            "--name",
+            "warrant-test",
+            "--hours",
+            "1",
+            "--allow-write",
+            ord.dir().to_str().unwrap(),
+            "--",
+            "sh",
+            "-c",
+            &script,
+        ])
+    };
     assert!(
         agent.status.success(),
         "ord agent failed: {}",
@@ -260,8 +280,8 @@ fn proof_create_json_emits_refusal_json_for_warrant_window_and_delegation_failur
     );
     let env_text = fs::read_to_string(&env_file).unwrap();
     let mut lines = env_text.lines();
-    let run_hex = lines.next().unwrap().to_owned();
-    let agent_key_hex = lines.next().unwrap().to_owned();
+    let run_hex = lines.next().unwrap().trim().to_owned();
+    let agent_key_hex = lines.next().unwrap().trim().to_owned();
 
     // Create a pending change after the agent command exits so `ord proof warrant`
     // and `ord proof create` see a non-empty working-copy scan.
@@ -409,8 +429,7 @@ fn proof_create_clean_tree_exits_with_proof_specific_diagnostic() {
         "expected proof-specific clean-tree diagnostic, got: {stderr}"
     );
     assert!(
-        stderr.contains("uncommitted working-copy edits rather than already-saved revisions")
-            && stderr.contains("ord status"),
+        stderr.contains("ord proof create --revision @-") && stderr.contains("ord status"),
         "expected actionable proof hint, got: {stderr}"
     );
 
@@ -428,7 +447,7 @@ fn proof_create_clean_tree_exits_with_proof_specific_diagnostic() {
         "expected proof-specific diagnostic after save, got: {after_save_stderr}"
     );
     assert!(
-        after_save_stderr.contains("already-saved revisions")
+        after_save_stderr.contains("ord proof create --revision @-")
             && after_save_stderr.contains("ord status"),
         "expected actionable proof hint after save, got: {after_save_stderr}"
     );

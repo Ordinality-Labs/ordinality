@@ -5,9 +5,10 @@ use pqvcs_cli::repo::{LockMode, Repo};
 
 use crate::cli_git_colocate::git_ok;
 use crate::git_commands::{run_ord, setup_colocated_with_bare_remote};
+use crate::in_process_runner::{ok_ord_in_process as ok_ord, run_ord_in_process_with_env};
 use pqvcs_cli_test_support::git::{
     colocated_with_bare_origin, colocated_with_two_branch_stack_bare_remote, git_ref_exists_in,
-    git_ref_oid, git_ref_oid_in, ok_ord_in_process as ok_ord, run_ord_in_process_with_env,
+    git_ref_oid, git_ref_oid_in,
 };
 use pqvcs_cli_test_support::{snapshot_tree, OrdHarness};
 

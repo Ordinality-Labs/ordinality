@@ -38,7 +38,7 @@ MAIN_PUSH_COALESCING_ALLOWLIST: frozenset[str] = frozenset(
 # allowlisted to coalesce stale runs (`cancel-in-progress: true` on a shared
 # `refs/heads/main` group) because `scripts/ci-scope.sh` resolves cumulative
 # diffs from the last completed non-cancelled run across all cancelled commits.
-MAIN_PUSH_CUMULATIVE_COALESCING_WORKFLOW_ALLOWLIST: frozenset[str] = frozenset({"codeql.yml"})
+MAIN_PUSH_CUMULATIVE_COALESCING_WORKFLOW_ALLOWLIST: frozenset[str] = frozenset()
 
 # Workflows whose top-level concurrency on `push` to `main` is explicitly
 # allowlisted to share a serialized group (`cancel-in-progress: false`) so
@@ -47,7 +47,7 @@ MAIN_PUSH_CUMULATIVE_COALESCING_WORKFLOW_ALLOWLIST: frozenset[str] = frozenset({
 MAIN_PUSH_SERIALIZED_WORKFLOW_ALLOWLIST: frozenset[str] = frozenset(
     {
         "bencher.yml",
-        "check.yml",
+        "check.yml", "codeql.yml",
         "gitleaks.yml",
         "privacy-guard.yml",
         "pages.yml", "site-deploy.yml",
@@ -409,19 +409,18 @@ def check_workflow_main_push_safety(workflow_name: str, text: str) -> list[str]:
 
 class WorkflowConcurrencyContractTest(unittest.TestCase):
     def test_draft_fast_exit_runs_the_suite_for_mergify_queue_drafts(self):
-        check_text = (ROOT / ".github/workflows/check.yml").read_text(encoding="utf-8")
-        step = check_text.split("- name: Draft PR fast-exit", 1)[1].split("- name:", 1)[0]
+        step = (ROOT / ".github/workflows/check.yml").read_text(encoding="utf-8").split("- name: Draft PR fast-exit", 1)[1].split("- name:", 1)[0]
+        self.assertIn("HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}", step)
         script = textwrap.dedent(step.split("run: |\n", 1)[1])
-        for head_ref, expected in (
-            ("feature/x", "skip=true"),
-            ("mergify/merge-queue/batch-1", "skip=false"),
-        ):
+        cases = (("feature/x", "Ordinality-Labs/ordinality", "skip=true"), ("mergify/merge-queue/batch-1", "Ordinality-Labs/ordinality", "skip=false"),
+                 ("mergify/merge-queue/probe", "external-fork/ordinality", "skip=true"), ("mergify/merge-queue/probe", "", "skip=true"))
+        for head_ref, head_repo, expected in cases:
             with tempfile.TemporaryDirectory() as tmp:
                 output = Path(tmp) / "out"
-                env = {**os.environ, "EVENT_NAME": "pull_request", "IS_DRAFT": "true",
-                       "HEAD_REF": head_ref, "GITHUB_OUTPUT": str(output)}
+                env = {**os.environ, "EVENT_NAME": "pull_request", "IS_DRAFT": "true", "HEAD_REF": head_ref,
+                       "HEAD_REPO": head_repo, "GH_REPO": "Ordinality-Labs/ordinality", "GITHUB_OUTPUT": str(output)}
                 subprocess.run(["bash", "-c", script], env=env, check=True, capture_output=True)
-                self.assertEqual(output.read_text(encoding="utf-8").strip(), expected, head_ref)
+                self.assertEqual(output.read_text(encoding="utf-8").strip(), expected, (head_ref, head_repo))
 
     def test_all_workflows_never_cancel_main_push_runs(self) -> None:
         workflow_files = sorted(WORKFLOWS_DIR.glob("*.yml"))
@@ -663,7 +662,7 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
             + "\n".join(missing),
         )
 
-    def test_codeql_coalesces_main_pushes_and_serializes_scheduled_runs_without_cancellation(self) -> None:
+    def test_codeql_serializes_main_pushes_and_non_pr_runs_without_cancellation(self) -> None:
         codeql_path = WORKFLOWS_DIR / "codeql.yml"
         text = codeql_path.read_text(encoding="utf-8")
         workflow_configs = [
@@ -679,8 +678,8 @@ class WorkflowConcurrencyContractTest(unittest.TestCase):
         }
         push_b = {**push_a, "github.run_id": "3002"}
         other_branch_push = {**push_a, "github.ref": "refs/heads/release", "github.run_id": "3005"}
-        self.assertTrue(eval_cancel_in_progress(config.cancel_in_progress, push_a))
-        self.assertTrue(eval_cancel_in_progress(config.cancel_in_progress, push_b))
+        self.assertFalse(eval_cancel_in_progress(config.cancel_in_progress, push_a))
+        self.assertFalse(eval_cancel_in_progress(config.cancel_in_progress, push_b))
         self.assertEqual(eval_group(config.group, push_a), "codeql-refs/heads/main")
         self.assertEqual(eval_group(config.group, push_b), "codeql-refs/heads/main")
         self.assertFalse(eval_cancel_in_progress(config.cancel_in_progress, other_branch_push))

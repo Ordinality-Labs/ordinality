@@ -3,7 +3,10 @@
 //! preserving newer operations and recording overlapping edits as conflicts.
 
 use std::collections::BTreeSet;
+use std::io::BufRead;
 
+use pqvcs_cli_engine::commands::file_diff::hunk_select::HunkSelection;
+use pqvcs_cli_wc::wc::overlay::ScanOverlayStore;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -16,11 +19,17 @@ use super::diff::PatchRenderMode;
 use super::integrate::after_snapshot;
 use super::save::{id_prefix, write_stdout};
 use super::undo_engine::{
-    build_target, confirm, plan_changed_paths, render_done_with_header, render_plan_json,
-    render_preview, render_preview_diffs, view_root_tree, Action, Plan, PlanDiffCache, PlanJson,
+    build_target, confirm, filter_changed_paths_with, plan_changed_paths, render_done_with_header,
+    render_plan_json, render_preview, render_preview_diffs, view_root_tree, Action, Plan,
+    PlanDiffCache, PlanJson,
+};
+use super::undo_hunks::{
+    compute_effective_before_tree, finish_interactive_outcome, persist_effective_before_tree,
+    run_interactive_selection, verify_no_drift, DriftBaseline, InteractiveOutcome,
+    InteractiveTarget, DRIFT_MESSAGE,
 };
 use crate::commands::dry_run::run_dry_run;
-use crate::commands::save::print_snapshot_warnings;
+use crate::commands::save::{paths_for_repo, print_snapshot_warnings};
 use crate::commands::undo::UndoArgs;
 use crate::commands::RunContext;
 use crate::display::escape;
@@ -36,6 +45,8 @@ use crate::wc::tree::TreeCache;
 struct PreparedSelective {
     target: IndexedOp,
     op_hex: String,
+    after_tree: ObjectId,
+    selection: Option<HunkSelection>,
     plans: Vec<Plan>,
     current_view: View,
     current_change: Change,
@@ -44,6 +55,70 @@ struct PreparedSelective {
 /// Selectively reverts a single operation's file changes via 3-way merge,
 /// preserving newer operations and recording overlapping edits as conflicts.
 pub fn undo_selective(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let interactive = if args.interactive {
+        let stdin = std::io::stdin();
+        let is_terminal = ctx.stdin_is_interactive();
+        let mut locked = stdin.lock();
+        let outcome = prompt_selective_hunks(args, ctx, is_terminal, &mut locked)?;
+        drop(locked);
+        match finish_interactive_outcome(ctx, outcome)? {
+            Some(selected) => Some(selected),
+            None => return Ok(()),
+        }
+    } else {
+        None
+    };
+    undo_selective_exec(args, ctx, interactive)
+}
+
+#[cfg(any(test, debug_assertions))]
+pub(crate) fn undo_selective_with_terminal_and_input(
+    args: &UndoArgs,
+    ctx: &RunContext,
+    is_terminal: bool,
+    input: &mut dyn BufRead,
+) -> Result<(), CliError> {
+    let interactive = if args.interactive {
+        let outcome = prompt_selective_hunks(args, ctx, is_terminal, input)?;
+        match finish_interactive_outcome(ctx, outcome)? {
+            Some(selected) => Some(selected),
+            None => return Ok(()),
+        }
+    } else {
+        None
+    };
+    undo_selective_exec(args, ctx, interactive)
+}
+
+fn prompt_selective_hunks(
+    args: &UndoArgs,
+    ctx: &RunContext,
+    is_terminal: bool,
+    input: &mut dyn BufRead,
+) -> Result<InteractiveOutcome, CliError> {
+    run_interactive_selection(
+        args,
+        ctx,
+        is_terminal,
+        input,
+        |repo, idx, _simulated_view, include, exclude, folding| {
+            let resolved =
+                resolve_selective_target(repo, repo.store(), idx, args, include, exclude, folding)?;
+            Ok(InteractiveTarget {
+                before_tree: resolved.before_tree,
+                after_tree: resolved.after_tree,
+                changed: resolved.changed,
+                label: format!("operation {}", resolved.op_hex),
+            })
+        },
+    )
+}
+
+fn undo_selective_exec(
+    args: &UndoArgs,
+    ctx: &RunContext,
+    interactive: Option<(HunkSelection, DriftBaseline)>,
+) -> Result<(), CliError> {
     if args.dry_run {
         return undo_selective_dry_run(args, ctx);
     }
@@ -52,7 +127,13 @@ pub fn undo_selective(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError>
     }
     let repo = ctx.open_repo(LockMode::Write)?;
     crate::commands::undo::refuse_git_in_progress(&repo, args.force)?;
+    let include = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
+    let exclude = paths_for_repo(&repo, ctx.work_dir(), &args.exclude)?;
+    let folding = repo.config().name_folding();
     let mut idx = super::open_index_write(&repo)?;
+    if let Some((_, ref baseline)) = interactive {
+        verify_no_drift(&repo, &idx, baseline)?;
+    }
     let key_store = crate::keys::device_key_store()?;
     let signer =
         LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
@@ -61,8 +142,27 @@ pub fn undo_selective(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError>
     print_snapshot_warnings(ctx, &report);
     let snapshot_op = report.op.clone();
 
-    let prepared = prepare_selective(&repo, repo.store(), &idx, args, None)
-        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
+    let prepared = prepare_selective(
+        &repo,
+        &overlay,
+        &idx,
+        args,
+        None,
+        &include,
+        &exclude,
+        folding,
+        interactive.as_ref().map(|(sel, _)| sel),
+    )
+    .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    if let Some((_, ref baseline)) = interactive
+        && prepared.current_change.tree != baseline.wc_tree
+    {
+        return Err(after_snapshot(
+            snapshot_op.as_ref(),
+            CliError::Integrate(DRIFT_MESSAGE.to_owned()),
+        ));
+    }
     if prepared.plans.is_empty() {
         if ctx.is_json() {
             let out = render_plan_json(&PlanJson {
@@ -100,7 +200,7 @@ pub fn undo_selective(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError>
             },
         ));
     }
-    let mut diff_cache = PlanDiffCache::new(repo.store(), &prepared.plans);
+    let mut diff_cache = PlanDiffCache::new(&overlay, &prepared.plans);
     if !ctx.is_json() && (args.stat || args.patch) {
         let extra = render_preview_diffs(
             &mut diff_cache,
@@ -118,6 +218,11 @@ pub fn undo_selective(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError>
         .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     if !confirmed {
         return Ok(());
+    }
+
+    if let Some(ref selection) = prepared.selection {
+        persist_effective_before_tree(&repo, &prepared.after_tree, selection)
+            .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     }
 
     let target = build_target(
@@ -206,12 +311,19 @@ pub fn undo_selective(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError>
 /// Read-only preview of `ord undo --op <prefix> --selective --dry-run`.
 fn undo_selective_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     run_dry_run(ctx, args.force, "ord undo", |state| {
+        let include = paths_for_repo(state.repo, ctx.work_dir(), &args.paths)?;
+        let exclude = paths_for_repo(state.repo, ctx.work_dir(), &args.exclude)?;
+        let folding = state.repo.config().name_folding();
         let prepared = prepare_selective(
             state.repo,
             state.overlay,
             state.idx,
             args,
             state.simulated_view.clone(),
+            &include,
+            &exclude,
+            folding,
+            None,
         )?;
         let style = ctx.presentation().style();
         if let Some(plan) = prepared
@@ -262,15 +374,24 @@ fn undo_selective_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliEr
     })
 }
 
-/// Resolves a single operation, computes its before and after Trees, and plans
-/// every path change for selective single-operation undo. Read-only.
-fn prepare_selective(
+struct ResolvedSelectiveTarget {
+    target: IndexedOp,
+    op_hex: String,
+    before_tree: ObjectId,
+    after_tree: ObjectId,
+    changed: BTreeSet<Vec<u8>>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_selective_target(
     repo: &Repo,
     store: &dyn ObjectStore,
     idx: &OpIndex,
     args: &UndoArgs,
-    simulated_view: Option<View>,
-) -> Result<PreparedSelective, CliError> {
+    include: &[Vec<u8>],
+    exclude: &[Vec<u8>],
+    folding: crate::wc::portable::NameFolding,
+) -> Result<ResolvedSelectiveTarget, CliError> {
     let prefix = args
         .op
         .as_deref()
@@ -296,7 +417,50 @@ fn prepare_selective(
     let mut tree_cache = TreeCache::new(store);
     let mut changed_set = BTreeSet::new();
     tree_cache.diff_paths_into(&before_tree, &after_tree, &mut changed_set)?;
-    let changed: Vec<Vec<u8>> = changed_set.into_iter().collect();
+    let changed = filter_changed_paths_with(&changed_set, include, exclude, folding, |path| {
+        CliError::PathNotChangedByOperation {
+            path,
+            op: prefix.to_owned(),
+        }
+    })?;
+    let op_hex = id_prefix(&target.op_id);
+    Ok(ResolvedSelectiveTarget {
+        target,
+        op_hex,
+        before_tree,
+        after_tree,
+        changed,
+    })
+}
+
+/// Resolves a single operation, computes its before and after Trees, and plans
+/// every path change for selective single-operation undo. Read-only against
+/// the durable store.
+#[allow(clippy::too_many_arguments)]
+fn prepare_selective(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    idx: &OpIndex,
+    args: &UndoArgs,
+    simulated_view: Option<View>,
+    include: &[Vec<u8>],
+    exclude: &[Vec<u8>],
+    folding: crate::wc::portable::NameFolding,
+    interactive: Option<&HunkSelection>,
+) -> Result<PreparedSelective, CliError> {
+    let resolved = resolve_selective_target(repo, store, idx, args, include, exclude, folding)?;
+    let mut tree_cache = TreeCache::new(store);
+    let (effective_before, selection) = compute_effective_before_tree(
+        store,
+        &mut tree_cache,
+        repo.config().hash,
+        &resolved.before_tree,
+        &resolved.after_tree,
+        &resolved.changed,
+        folding,
+        &args.hunks,
+        interactive,
+    )?;
 
     let current_view = match simulated_view {
         Some(view) => view,
@@ -310,15 +474,16 @@ fn prepare_selective(
     let plans = plan_changed_paths(
         store,
         &mut tree_cache,
-        &changed,
-        &before_tree,
-        &after_tree,
+        &resolved.changed,
+        &effective_before,
+        &resolved.after_tree,
         &current_change.tree,
     )?;
-    let op_hex = id_prefix(&target.op_id);
     Ok(PreparedSelective {
-        target,
-        op_hex,
+        target: resolved.target,
+        op_hex: resolved.op_hex,
+        after_tree: resolved.after_tree,
+        selection,
         plans,
         current_view,
         current_change,

@@ -14,7 +14,7 @@ use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::git::ObjectFormat;
 use pqvcs_kernel::hash::HashAlgorithm;
 
-use super::{cached_probe_git, init_repos};
+use super::{cached_probe_git, effective_from, init_repos};
 
 pub(super) fn sample_cache() -> Cache {
     Cache {
@@ -64,7 +64,11 @@ pub(super) fn sample_cache() -> Cache {
             partial_clone_filter: None,
             branch_remotes: BTreeMap::new(),
             branch_merges: BTreeMap::new(),
+            local_tracking_branches: std::collections::BTreeSet::new(),
             remote_fetches: BTreeMap::new(),
+            remote_urls: BTreeMap::new(),
+            remote_push_urls: BTreeMap::new(),
+            has_url_rewrites: false,
         },
     }
 }
@@ -99,15 +103,17 @@ fn cache_codec_round_trips_head_state_and_rejects_format_10_or_missing_head_stat
     let mut cache = sample_cache();
     cache.head_state = Some(b"ref: refs/heads/work/caf\xc3\xa9\n".to_vec());
     let rendered = render_cache(&cache);
-    assert!(rendered.starts_with("format = 11\n"));
-    let parsed = parse_cache(rendered.as_bytes()).expect("format 11 with head_state should parse");
+    assert!(rendered.starts_with("format = 13\n"));
+    let parsed = parse_cache(rendered.as_bytes()).expect("format 13 with head_state should parse");
     assert_eq!(parsed.head_state, cache.head_state);
 
-    let legacy_v10 = rendered.replacen("format = 11\n", "format = 10\n", 1);
-    assert!(
-        parse_cache(legacy_v10.as_bytes()).is_none(),
-        "legacy format 10 cache must be rejected"
-    );
+    for legacy in ["10", "11", "12"] {
+        let legacy_text = rendered.replacen("format = 13\n", &format!("format = {legacy}\n"), 1);
+        assert!(
+            parse_cache(legacy_text.as_bytes()).is_none(),
+            "legacy format {legacy} cache must be rejected"
+        );
+    }
 
     let missing_head = rendered
         .lines()
@@ -118,7 +124,7 @@ fn cache_codec_round_trips_head_state_and_rejects_format_10_or_missing_head_stat
     assert_ne!(missing_head, rendered);
     assert!(
         parse_cache(missing_head.as_bytes()).is_none(),
-        "format 11 cache missing head_state must be rejected"
+        "format 13 cache missing head_state must be rejected"
     );
 }
 
@@ -414,4 +420,77 @@ fn onbranch_include_invalidates_config_cache_for_reftable_storage() {
     );
     assert_eq!(updated.eol, Eol::Crlf);
     assert_eq!(updated.hooks_path, Some(PathBuf::from(".work-hooks")));
+}
+
+#[test]
+fn remote_urls_and_url_rewrites_parse_and_round_trip_through_cache() {
+    let cfg = effective_from(&[
+        (b"remote.origin.url", b"https://example.com/first.git"),
+        (b"Remote.origin.URL", b"https://example.com/second.git"),
+        (b"remote.origin.pushurl", b"ssh://example.com/push1.git"),
+        (b"remote.origin.pushUrl", b"ssh://example.com/push2.git"),
+        (b"remote.Upstream.url", b"https://example.com/upstream.git"),
+        (b"remote.cleared.url", b"https://example.com/gone.git"),
+        (b"remote.cleared.url", b""),
+        (b"remote.cleared.pushurl", b"ssh://example.com/gone.git"),
+        (b"remote.cleared.pushurl", b""),
+        (
+            b"remote.fetchonly.fetch",
+            b"+refs/heads/*:refs/remotes/fetchonly/*",
+        ),
+    ])
+    .unwrap();
+    assert!(!cfg.has_url_rewrites);
+    assert_eq!(
+        cfg.remote_urls.get(b"origin".as_slice()),
+        Some(&b"https://example.com/second.git".to_vec())
+    );
+    assert_eq!(
+        cfg.remote_push_urls.get(b"origin".as_slice()),
+        Some(&b"ssh://example.com/push2.git".to_vec())
+    );
+    assert_eq!(
+        cfg.remote_urls.get(b"Upstream".as_slice()),
+        Some(&b"https://example.com/upstream.git".to_vec())
+    );
+    assert!(!cfg.remote_urls.contains_key(b"cleared".as_slice()));
+    assert!(!cfg.remote_push_urls.contains_key(b"cleared".as_slice()));
+    assert!(cfg.remote_fetches.contains_key(b"fetchonly".as_slice()));
+
+    let with_instead_of = effective_from(&[(
+        b"url.https://rewritten.example.com/.insteadOf",
+        b"https://alias.example.com/",
+    )])
+    .unwrap();
+    assert!(with_instead_of.has_url_rewrites);
+
+    let with_push_instead_of = effective_from(&[(
+        b"url.ssh://git@example.com/.pushInsteadOf",
+        b"https://example.com/",
+    )])
+    .unwrap();
+    assert!(with_push_instead_of.has_url_rewrites);
+
+    let mut cache = sample_cache();
+    cache.config.remote_urls = cfg.remote_urls.clone();
+    cache.config.remote_push_urls = cfg.remote_push_urls.clone();
+    cache.config.has_url_rewrites = true;
+    let rendered = render_cache(&cache);
+    assert!(rendered.starts_with("format = 13\n"));
+    let parsed = parse_cache(rendered.as_bytes()).expect("format 13 cache should round-trip");
+    assert_eq!(parsed.config.remote_urls, cfg.remote_urls);
+    assert_eq!(parsed.config.remote_push_urls, cfg.remote_push_urls);
+    assert!(parsed.config.has_url_rewrites);
+
+    let missing_rewrites = rendered
+        .lines()
+        .filter(|line| !line.starts_with("has_url_rewrites = "))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    assert_ne!(missing_rewrites, rendered);
+    assert!(
+        parse_cache(missing_rewrites.as_bytes()).is_none(),
+        "format 13 cache missing has_url_rewrites must be rejected"
+    );
 }

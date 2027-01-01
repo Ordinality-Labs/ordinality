@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import base64
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
@@ -229,6 +230,66 @@ def _append_remediation_summary(
             "",
         ]
     )
+    with summary_path.open("a", encoding="utf-8") as fh:
+        fh.write("\n".join(lines))
+
+
+def _extract_pr_url(
+    stdout: str,
+    *,
+    server_url: str,
+    repo: str,
+    pr_number: str = "",
+) -> str:
+    for line in (stdout or "").splitlines():
+        match = re.search(r"https?://\S+/pull/\d+", line.strip())
+        if match:
+            return match.group(0)
+    if pr_number.strip() and repo.strip():
+        clean_server = (server_url or DEFAULT_GITHUB_SERVER_URL).rstrip("/")
+        return f"{clean_server}/{repo.strip()}/pull/{pr_number.strip()}"
+    return ""
+
+
+def _extract_pr_number(pr_url: str, fallback_number: str = "") -> str:
+    if fallback_number.strip():
+        return fallback_number.strip()
+    match = re.search(r"/pull/(\d+)\b", pr_url or "")
+    return match.group(1) if match else ""
+
+
+def _append_publish_summary(
+    summary_path: Path | None,
+    *,
+    pr_action: str,
+    manifests: Sequence[str],
+    branch: str,
+    token_source: str,
+    pr_url: str,
+    pr_number: str,
+) -> None:
+    if summary_path is None:
+        return
+    manifest_display = ", ".join(f"`{item}`" for item in manifests)
+    checks_auto = token_source == "github_app"
+    pr_ref = f"[#{pr_number}]({pr_url})" if pr_url and pr_number else (pr_url or (f"#{pr_number}" if pr_number else f"`{branch}`"))
+    summary_path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [
+        "### Shard Weights PR Published",
+        "",
+        f"- **Action:** `{pr_action}`",
+        f"- **Pull request:** {pr_ref}",
+        f"- **Branch:** `{branch}`",
+        f"- **Updated manifest:** {manifest_display}",
+        f"- **Credential source:** `{token_source}`",
+        f"- **Required checks auto-triggered:** `{'true' if checks_auto else 'false'}`",
+    ]
+    if not checks_auto:
+        lines.append(
+            "- **Next step:** Close and reopen this PR to trigger ruleset `29454572` checks "
+            "(or configure `SHARD_WEIGHTS_APP_ID` and `SHARD_WEIGHTS_APP_PRIVATE_KEY` for automatic triggering)."
+        )
+    lines.append("")
     with summary_path.open("a", encoding="utf-8") as fh:
         fh.write("\n".join(lines))
 
@@ -493,6 +554,13 @@ def publish_shard_weights_pr(
                 f"Command failed ({edit_proc.returncode}): {' '.join(edit_cmd)}\n{detail}"
             )
         pr_action = "updated"
+        pr_url = _extract_pr_url(
+            edit_proc.stdout or "",
+            server_url=server_url,
+            repo=repo,
+            pr_number=existing_pr,
+        )
+        pr_number = _extract_pr_number(pr_url, existing_pr)
     else:
         create_cmd = [
             "gh",
@@ -537,14 +605,52 @@ def publish_shard_weights_pr(
                 f"Command failed ({create_proc.returncode}): {' '.join(create_cmd)}\n{detail}"
             )
         pr_action = "created"
+        pr_url = _extract_pr_url(
+            create_proc.stdout or "",
+            server_url=server_url,
+            repo=repo,
+        )
+        pr_number = _extract_pr_number(pr_url)
 
-    _append_github_output(
-        github_output,
-        {
-            "published": "true",
-            "fallback_artifacts": "false",
-            "pr_action": pr_action,
-        },
+    checks_auto = preflight.token_source == "github_app"
+    pr_display = pr_url or (f"#{pr_number}" if pr_number else branch)
+    print(
+        f"Published shard weights PR ({pr_action}): {pr_display} "
+        f"[token_source={preflight.token_source}, checks_auto_triggered={'true' if checks_auto else 'false'}]"
+    )
+    if not checks_auto:
+        print(
+            f"::warning title=Shard weights PR requires manual check trigger::"
+            f"PR {pr_display} ({pr_action}) was published with GITHUB_TOKEN; close and reopen it "
+            f"to trigger ruleset 29454572 checks or configure SHARD_WEIGHTS_APP_ID and SHARD_WEIGHTS_APP_PRIVATE_KEY."
+        )
+        if pr_action == "updated":
+            print(
+                f"::warning title=Stale shard weights refresh PR::"
+                f"Open refresh PR {pr_display} on {branch} was updated via GITHUB_TOKEN and remains unmerged; "
+                f"close and reopen to trigger required checks and merge."
+            )
+
+    outputs: dict[str, str] = {
+        "published": "true",
+        "fallback_artifacts": "false",
+        "pr_action": pr_action,
+        "token_source": preflight.token_source,
+        "checks_auto_triggered": "true" if checks_auto else "false",
+    }
+    if pr_url:
+        outputs["pr_url"] = pr_url
+    if pr_number:
+        outputs["pr_number"] = pr_number
+    _append_github_output(github_output, outputs)
+    _append_publish_summary(
+        github_step_summary,
+        pr_action=pr_action,
+        manifests=manifests,
+        branch=branch,
+        token_source=preflight.token_source,
+        pr_url=pr_url,
+        pr_number=pr_number,
     )
     return pr_action
 

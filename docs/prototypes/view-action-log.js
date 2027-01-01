@@ -597,7 +597,7 @@
                 ' (0 network calls)';
             } else if (verdictKind === 'incomplete') {
               msg =
-                'INCOMPLETE (EXIT 2): Local check #' +
+                'INCOMPLETE (EXIT 3): Local check #' +
                 state.actionLogVerifyCount +
                 ': ' +
                 cliCmd +

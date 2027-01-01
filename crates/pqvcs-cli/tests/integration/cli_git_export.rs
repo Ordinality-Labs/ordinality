@@ -19,9 +19,12 @@ mod tests {
     use pqvcs_kernel_store::FsStore;
 
     use crate::cli_git_colocate::{git_ok, git_sync_ids, ord_command, GitProbe};
+    use crate::in_process_runner::{
+        ok_ord_in_process, run_ord_in_process, run_ord_in_process_with_env, GitProbeInProcessExt,
+    };
     use pqvcs_cli_test_support::git::{
         colocated_repo, colocated_with_save_repo, git, git_head_oid, git_ignorecase, git_ref_oid,
-        git_text, ok_ord_in_process, run_ord_in_process, run_ord_in_process_with_env,
+        git_text,
     };
     use pqvcs_cli_test_support::OrdHarness;
 
@@ -31,7 +34,7 @@ mod tests {
 
     fn save(ord: &OrdHarness, text: &str) {
         fs::write(ord.work().join("note.txt"), text).unwrap();
-        pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["save", "-m", text.trim()]);
+        crate::in_process_runner::ok_ord_in_process(ord, &["save", "-m", text.trim()]);
     }
 
     struct Running(Option<Child>);
@@ -195,7 +198,7 @@ mod tests {
         let body = git_ok(&ord, &["cat-file", "commit", &second]);
         assert_ne!(first, second);
 
-        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["undo"]);
+        crate::in_process_runner::ok_ord_in_process(&ord, &["undo"]);
         assert_eq!(git_head_oid(&ord), first);
         let undo_id = {
             let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
@@ -216,7 +219,7 @@ mod tests {
         let missing = git(&ord, ["cat-file", "-e", &second]);
         assert!(!missing.status.success(), "git gc did not prune {second}");
 
-        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["undo", "--op", &undo_id]);
+        crate::in_process_runner::ok_ord_in_process(&ord, &["undo", "--op", &undo_id]);
         assert_eq!(git_head_oid(&ord), second);
         assert_eq!(git_ok(&ord, &["cat-file", "commit", &second]), body);
         assert_eq!(git_ok(&ord, &["show", "HEAD:note.txt"]), b"second\n");
@@ -224,7 +227,7 @@ mod tests {
     }
 
     fn mapping_lines(ord: &OrdHarness) -> Vec<String> {
-        let out = pqvcs_cli_test_support::git::ok_ord_in_process(ord, &["git", "mapping"]);
+        let out = crate::in_process_runner::ok_ord_in_process(ord, &["git", "mapping"]);
         assert!(out.stderr.is_empty(), "{out:?}");
         String::from_utf8(out.stdout)
             .unwrap()
@@ -239,7 +242,7 @@ mod tests {
         let first = git_head_oid(&ord);
         save(&ord, "second\n");
         let second = git_head_oid(&ord);
-        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["undo"]);
+        crate::in_process_runner::ok_ord_in_process(&ord, &["undo"]);
         git_ok(
             &ord,
             &["-c", "gc.reflogExpireUnreachable=now", "gc", "--prune=now"],
@@ -282,7 +285,7 @@ mod tests {
     #[test]
     fn mapping_is_empty_without_colocated_git() {
         let ord = OrdHarness::shared("mapping-no-git");
-        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["init", "--no-git"]);
+        crate::in_process_runner::ok_ord_in_process(&ord, &["init", "--no-git"]);
         save(&ord, "first\n");
         assert!(mapping_lines(&ord).is_empty());
         assert!(!ord.work().join(".git").exists());
@@ -338,7 +341,7 @@ mod tests {
         assert_eq!(fs::read(&lock_path).unwrap(), b"external Git lock\n");
         fs::remove_file(&lock_path).unwrap();
 
-        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["git", "sync"]);
+        crate::in_process_runner::ok_ord_in_process(&ord, &["git", "sync"]);
         assert!(!marker.exists());
         assert!(!lock_path.exists());
         assert_eq!(git_ok(&ord, &["show", ":note.txt"]), b"second\n");
@@ -571,7 +574,7 @@ mod tests {
         drop(paused.child.take());
         git_ok(&ord, &["symbolic-ref", "HEAD", "refs/heads/topic"]);
 
-        let out = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["git", "sync"]);
+        let out = crate::in_process_runner::ok_ord_in_process(&ord, &["git", "sync"]);
 
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
@@ -607,7 +610,7 @@ mod tests {
         );
         let moved = git_ref_oid(&ord, "refs/heads/main");
 
-        let out = pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["git", "sync"]);
+        let out = crate::in_process_runner::ok_ord_in_process(&ord, &["git", "sync"]);
 
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
@@ -817,37 +820,32 @@ mod tests {
             fs::write(dir.join("file.txt"), format!("initial {i}\n")).unwrap();
         }
         fs::write(ord.work().join(".gitattributes"), "*.txt text\n").unwrap();
-        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "initial tree"]);
+        crate::in_process_runner::ok_ord_in_process(&ord, &["save", "-m", "initial tree"]);
 
-        // 1. Single-file edit: scan populates BridgeContext.snapshot_tree.cached_trees,
-        // so staged colocated export performs zero redundant packfile Tree decodes.
+        // 1. Single-file edit: zero attr tree decodes and zero FlatEntries clones.
         fs::write(ord.work().join("d03/sub/file.txt"), "edited v2\n").unwrap();
         let _ = pqvcs_cli_git::git::attributes::take_ord_attr_tree_decodes();
-        pqvcs_cli_test_support::git::ok_ord_in_process(&ord, &["save", "-m", "single edit"]);
+        use pqvcs_cli_core::wc::state::FlatEntries as FE;
+        FE::reset_from_wc_records_count();
+        crate::in_process_runner::ok_ord_in_process(&ord, &["save", "-m", "single edit"]);
         let edit_decodes = pqvcs_cli_git::git::attributes::take_ord_attr_tree_decodes();
-        assert_eq!(
-            edit_decodes, 0,
-            "staged colocated single-file save must reuse scan-cached trees with 0 attr tree decodes (got {edit_decodes})"
-        );
+        assert_eq!(FE::from_wc_records_count(), 0);
+        assert_eq!(edit_decodes, 0, "got {edit_decodes} attr tree decodes");
         assert_eq!(git_text(&ord, &["status", "--porcelain"]), "");
         assert_eq!(
             git_text(&ord, &["show", "HEAD:d03/sub/file.txt"]),
             "edited v2"
         );
 
-        // 2. Editing `.gitattributes` still reflects updated attribute rules
-        // while reusing scan-cached trees with zero redundant decodes.
+        // 2. Editing `.gitattributes` still reflects updated rules with 0 decodes.
         fs::write(ord.work().join(".gitattributes"), "*.txt text eol=lf\n").unwrap();
         fs::write(ord.work().join("d07/sub/file.txt"), "crlf-to-lf\r\n").unwrap();
         let _ = pqvcs_cli_git::git::attributes::take_ord_attr_tree_decodes();
-        pqvcs_cli_test_support::git::ok_ord_in_process(
-            &ord,
-            &["save", "-m", "update gitattributes"],
-        );
+        crate::in_process_runner::ok_ord_in_process(&ord, &["save", "-m", "update gitattributes"]);
         let attr_decodes = pqvcs_cli_git::git::attributes::take_ord_attr_tree_decodes();
         assert_eq!(
             attr_decodes, 0,
-            "staged colocated save editing .gitattributes must reuse scan-cached trees (got {attr_decodes})"
+            "expected 0 attr tree decodes (got {attr_decodes})"
         );
         assert_eq!(git_text(&ord, &["status", "--porcelain"]), "");
         assert_eq!(

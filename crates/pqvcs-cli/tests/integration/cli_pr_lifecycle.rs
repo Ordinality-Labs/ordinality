@@ -7,13 +7,13 @@ mod unix_pr_lifecycle_tests {
     use std::fs;
     use std::sync::{Arc, Mutex, OnceLock};
 
+    use crate::in_process_runner::{ok_ord_in_process, run_ord_in_process, run_ord_with_env};
     use pqvcs_cli_test_support::fixture::copy_dir_linking_objects;
     use pqvcs_cli_test_support::forge::{arg_value, mock_forge_commands, ForgeCommandOutput};
     use pqvcs_cli_test_support::git::{
         append_git_config_at, colocated_with_bare_origin, colocated_with_remote,
         colocated_with_two_branch_stack_bare_origin, disable_git_maintenance_at, git_in_dir,
-        git_text, ok_ord_in_process, rewrite_origin_url, run_ord_in_process, run_ord_with_env,
-        RepoTemplate, SharedTemplateCache,
+        git_text, rewrite_origin_url, RepoTemplate, SharedTemplateCache,
     };
     use pqvcs_cli_test_support::{stdout, OrdHarness, TestDir};
 

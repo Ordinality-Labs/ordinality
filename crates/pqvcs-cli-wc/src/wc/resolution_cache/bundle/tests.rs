@@ -483,3 +483,263 @@ fn refuses_conflict_kind_and_missing_target_even_with_valid_digest() {
     );
     assert!(cache.list(now).is_empty());
 }
+
+const GOLDEN_NOW: u64 = 1_700_000_000;
+
+fn golden_vectors_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("crates/pqvcs-kernel/vectors/resolution-cache-bundle")
+}
+
+fn build_multi_entry_golden() -> (
+    crate::wc::resolution_cache::bundle::ExportedBundle,
+    Vec<(MultiConflict, CachedResolution)>,
+) {
+    let dir = temp_dir("bundle-golden-gen");
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let cache = ResolutionCache::open(dir.path());
+
+    // 1. Absent entry with null path_hex.
+    let c_absent = make_conflict(&store, b"golden-absent");
+    cache
+        .record(&c_absent, None, &CachedResolution::Absent, GOLDEN_NOW)
+        .unwrap();
+
+    // 2. File entry (small Blob) with non-null path_hex.
+    let c_file = make_conflict(&store, b"golden-file");
+    let file_blob = put_file(&store, b"resolved file contents\n");
+    let res_file = CachedResolution::Entry(Entry {
+        kind: EntryKind::File,
+        target: file_blob,
+    });
+    cache
+        .record(&c_file, Some(b"src/hello.txt"), &res_file, GOLDEN_NOW)
+        .unwrap();
+
+    // 3. Directory entry (Tree + nested Blob) with non-null path_hex.
+    let c_dir = make_conflict(&store, b"golden-dir");
+    let nested_blob = put_file(&store, b"nested tree file\n");
+    let mut flat = BTreeMap::new();
+    flat.insert(
+        b"nested.txt".to_vec(),
+        Entry {
+            kind: EntryKind::File,
+            target: nested_blob,
+        },
+    );
+    let tree_id = build_tree(&store, &flat).unwrap();
+    let res_dir = CachedResolution::Entry(Entry {
+        kind: EntryKind::Directory,
+        target: tree_id,
+    });
+    cache
+        .record(&c_dir, Some(b"dir"), &res_dir, GOLDEN_NOW)
+        .unwrap();
+
+    // 4. Submodule entry (GitLink) with non-null path_hex.
+    let c_sub = make_conflict(&store, b"golden-submodule");
+    let gitlink = GitLink {
+        id: GitId::new(ObjectFormat::Sha1, &[0x42; 20]).unwrap(),
+    };
+    let gitlink_id = store.put(&gitlink.encode().unwrap()).unwrap();
+    let res_sub = CachedResolution::Entry(Entry {
+        kind: EntryKind::Submodule,
+        target: gitlink_id,
+    });
+    cache
+        .record(&c_sub, Some(b"vendor/sub"), &res_sub, GOLDEN_NOW)
+        .unwrap();
+
+    let exported = export_bundle(&cache, &store, &BundleFilter::default(), GOLDEN_NOW).unwrap();
+    let expected = vec![
+        (c_absent, CachedResolution::Absent),
+        (c_file, res_file),
+        (c_dir, res_dir),
+        (c_sub, res_sub),
+    ];
+    (exported, expected)
+}
+
+#[test]
+fn golden_vectors_match_export_and_import_roundtrip() {
+    use pqvcs_kernel::json::{
+        parse_with_options, DuplicateKeyPolicy, LeadingZeroPolicy, NumberMode, ParseOptions,
+        SurrogatePolicy,
+    };
+
+    let vectors_dir = golden_vectors_dir();
+
+    // Build empty bundle.
+    let empty_dir = temp_dir("bundle-golden-empty");
+    let empty_store = MemoryStore::new(HashAlgorithm::Sha384);
+    let empty_cache = ResolutionCache::open(empty_dir.path());
+    let empty_exported = export_bundle(
+        &empty_cache,
+        &empty_store,
+        &BundleFilter::default(),
+        GOLDEN_NOW,
+    )
+    .unwrap();
+
+    // Build multi-entry bundle.
+    let (multi_exported, expected_lookups) = build_multi_entry_golden();
+
+    let manifest_text = fs::read_to_string(vectors_dir.join("manifest.json")).unwrap();
+    let manifest_val = parse_with_options(
+        &manifest_text,
+        ParseOptions {
+            max_depth: 32,
+            duplicate_keys: DuplicateKeyPolicy::Reject,
+            surrogates: SurrogatePolicy::Decode,
+            leading_zeros: LeadingZeroPolicy::Reject,
+            numbers: NumberMode::U64Only,
+        },
+    )
+    .unwrap();
+    let vectors = manifest_val
+        .as_object()
+        .unwrap()
+        .get("vectors")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    assert_eq!(vectors.len(), 2);
+
+    let cases = [
+        ("empty", &empty_exported, None),
+        ("multi-entry", &multi_exported, Some(&expected_lookups)),
+    ];
+
+    for (idx, (expected_name, exported, lookups)) in cases.iter().enumerate() {
+        let meta = vectors.get(idx).unwrap().as_object().unwrap();
+        assert_eq!(meta.get("name").unwrap().as_str().unwrap(), *expected_name);
+        let file_name = meta.get("file").unwrap().as_str().unwrap();
+        let file_path = vectors_dir.join(file_name);
+        let disk_bytes = fs::read_to_string(&file_path).unwrap();
+
+        assert_eq!(
+            disk_bytes, exported.json,
+            "golden vector {expected_name} bytes drifted from export_bundle"
+        );
+        assert_eq!(
+            meta.get("digest").unwrap().as_str().unwrap(),
+            exported.digest
+        );
+        assert_eq!(
+            meta.get("file_sha384").unwrap().as_str().unwrap(),
+            exported.file_sha384
+        );
+        assert_eq!(
+            meta.get("entries").unwrap().as_u64().unwrap(),
+            u64::try_from(exported.entries).unwrap()
+        );
+        assert_eq!(
+            meta.get("objects").unwrap().as_u64().unwrap(),
+            u64::try_from(exported.objects).unwrap()
+        );
+
+        let import_dir = temp_dir(&format!("bundle-golden-imp-{expected_name}"));
+        let import_store = MemoryStore::new(HashAlgorithm::Sha384);
+        let import_cache = ResolutionCache::open(import_dir.path());
+        let report = import_bundle(
+            &import_cache,
+            &import_store,
+            HashAlgorithm::Sha384,
+            &file_path,
+            BundleImportOptions::default(),
+            GOLDEN_NOW,
+        )
+        .unwrap();
+        assert_eq!(report.digest, exported.digest);
+        assert_eq!(report.entries, exported.entries);
+        assert_eq!(report.imported, exported.entries);
+        assert_eq!(report.objects_staged, exported.objects);
+
+        if let Some(expected_entries) = lookups {
+            for (conflict, expected_res) in *expected_entries {
+                assert_eq!(
+                    import_cache.lookup(&import_store, &conflict.bases, &conflict.adds, GOLDEN_NOW),
+                    Some(expected_res.clone())
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn golden_vectors_reject_tampered_and_malformed_fixtures() {
+    let golden_text =
+        fs::read_to_string(golden_vectors_dir().join("multi-entry.bundle.json")).unwrap();
+    let dir = temp_dir("bundle-golden-neg");
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let cache = ResolutionCache::open(dir.path());
+
+    let digest_prefix = "\"digest\":\"sha384:";
+    let digest_pos = golden_text
+        .find(digest_prefix)
+        .unwrap()
+        .saturating_add(digest_prefix.len());
+    let mut tampered_digest_bytes = golden_text.clone().into_bytes();
+    if let Some(slot) = tampered_digest_bytes.get_mut(digest_pos) {
+        *slot = if *slot == b'0' { b'1' } else { b'0' };
+    }
+    let tampered_digest = String::from_utf8(tampered_digest_bytes).unwrap();
+
+    let cases: [(&str, String, &str); 5] = [
+        ("tampered-digest.json", tampered_digest, "digest mismatch"),
+        (
+            "tampered-created-at.json",
+            golden_text.replacen("\"created_at\":1700000000", "\"created_at\":1700000001", 1),
+            "digest mismatch",
+        ),
+        (
+            "unknown-top-field.json",
+            golden_text.replacen("\"objects\":[", "\"extra\":1,\"objects\":[", 1),
+            "unknown top-level field",
+        ),
+        (
+            "conflict-kind.json",
+            golden_text.replacen("\"kind\":\"file\"", "\"kind\":\"conflict\"", 1),
+            "Conflict",
+        ),
+        (
+            "absent-with-target.json",
+            golden_text.replacen(
+                "\"kind\":\"absent\",\"target\":null",
+                &format!(
+                    "\"kind\":\"absent\",\"target\":\"sha384:{}\"",
+                    "a".repeat(96)
+                ),
+                1,
+            ),
+            "target must be null",
+        ),
+    ];
+
+    for (name, mutated, expected_err) in cases {
+        assert_ne!(
+            mutated, golden_text,
+            "fixture {name} must differ from golden"
+        );
+        let path = dir.path().join(name);
+        fs::write(&path, &mutated).unwrap();
+        let err = import_bundle(
+            &cache,
+            &store,
+            HashAlgorithm::Sha384,
+            &path,
+            BundleImportOptions::default(),
+            GOLDEN_NOW,
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains(expected_err),
+            "fixture {name}: expected error containing '{expected_err}', got: {err}"
+        );
+        assert!(cache.list(GOLDEN_NOW).is_empty());
+    }
+}

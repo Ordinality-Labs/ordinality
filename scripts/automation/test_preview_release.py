@@ -567,6 +567,7 @@ class PreviewReleaseContractTests(unittest.TestCase):
         self.assertIn("workflow_dispatch:", text)
         self.assertIn("--profile release-dist", text)
         self.assertIn("-Profile release-dist", text)
+        self.assertIn("scripts/repro-record.sh", text)
         self.assertIn("scripts/repro-record.ps1", text)
         self.assertIn("uses: ./actions/compare-repro-records", text)
         self.assertIn("actions/attest-build-provenance@", text)
@@ -587,18 +588,17 @@ class PreviewReleaseContractTests(unittest.TestCase):
             self.assertIn(target, text)
         for runner in ("ubuntu-latest", "ubuntu-24.04-arm", "macos-15-intel", "macos-15", "windows-latest", "windows-11-arm"):
             self.assertIn(runner, text)
-        self.assertIn("ord-${TAG}-${TARGET}.tar.gz", text)
-        self.assertIn("pqvcs-sign-${TAG}-${TARGET}.tar.gz", text)
+        self.assertIn("ord-${TAG}-${target}.tar.gz", text)
+        self.assertIn("pqvcs-sign-${TAG}-${target}.tar.gz", text)
         self.assertIn("ord-tui-${TAG}-${TARGET}.tar.gz", text)
         self.assertIn("ord-tui-$($env:TAG)-aarch64-pc-windows-msvc.zip", text)
         self.assertIn("build_vscode:", text)
         self.assertIn("ordinality-vscode-${TAG}.vsix", text)
-        self.assertIn("needs: [resolve, build_linux, build_macos, build_windows_arm64, verify_windows_repro, build_vscode]", text)
+        self.assertIn("needs: [resolve, build_linux, build_macos, build_windows_arm64, build_windows, verify_repro, build_vscode]", text)
         self.assertIn("ad-hoc signed / unsigned", text)
         self.assertNotIn("Prebuilt macOS binaries are not published", text)
-        self.assertIn("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS", text)
-        self.assertIn("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS", text)
-        self.assertIn("-C link-arg=-Wl,-z,pack-relative-relocs", text)
+        repro_sh_text = (ROOT / "scripts" / "repro-record.sh").read_text(encoding="utf-8")
+        self.assertIn("-C link-arg=-Wl,-z,pack-relative-relocs", repro_sh_text)
         self.assertIn("readelf -d", text)
         self.assertIn("(RELR)", text)
         self.assertIn("(RELRSZ)", text)
@@ -641,7 +641,7 @@ class PreviewReleaseContractTests(unittest.TestCase):
         win_arm64_body = extract_workflow_job_body(
             text, "build_windows_arm64", workflow_label="preview-release.yml"
         )
-        self.assertIn("--features pqvcs-cli/hosted-client", win_arm64_body)
+        self.assertIn("-Features 'pqvcs-cli/hosted-client,pqvcs-sign/https-transport'", win_arm64_body)
         self.assertIn("ord.exe hosted --help", win_arm64_body)
         for sub in hosted_subcommands:
             self.assertIn(sub, win_arm64_body)
@@ -861,7 +861,7 @@ class PreviewReleaseContractTests(unittest.TestCase):
             "pqvcs-cli-assets",
             "share/man/man1",
             "for cmd_name in ord ordinality;",
-            "preview-windows-assets",
+            "preview-assets-x86_64-pc-windows-msvc", "preview-assets-aarch64-pc-windows-msvc",
         ):
             self.assertIn(token, preview_text)
         self.assertNotIn("completions --command-name", preview_text)

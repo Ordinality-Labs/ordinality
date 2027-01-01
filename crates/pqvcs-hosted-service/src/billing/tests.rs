@@ -1,7 +1,7 @@
 use aws_lc_rs::hmac;
 use serde_json::{json, Value};
 
-use super::store::{sign_portal_token, verify_portal_token};
+use super::portal_token::{sign_portal_token, verify_portal_token};
 use super::{validate_email, BillingError};
 
 const SECRET: &str = "portal_test_hmac_secret";

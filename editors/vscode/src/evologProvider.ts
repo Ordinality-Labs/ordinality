@@ -9,6 +9,8 @@ import {
 } from "./providerHelpers";
 import { EvologEntry } from "./types";
 
+export type EvologDiffMode = "predecessor" | "parent";
+
 export class EvologTreeItem extends vscode.TreeItem {
   public readonly entry: EvologEntry;
   public readonly repoRoot?: string;
@@ -52,11 +54,30 @@ export class EvologTreeProvider
   public readonly onDidChangeTreeData = this.onDidChangeEmitter.event;
   private readonly targetRevisions = new Map<string, string>();
   private fallbackTargetRevision = "@";
+  private diffMode: EvologDiffMode = "predecessor";
 
   constructor(
     private readonly getClient: (repoRoot?: string) => OrdClient | undefined,
     private readonly getWorkspaceRoot?: () => string | undefined
   ) {}
+
+  public getDiffMode(): EvologDiffMode {
+    return this.diffMode;
+  }
+
+  public setDiffMode(mode: EvologDiffMode): void {
+    if (this.diffMode !== mode) {
+      this.diffMode = mode;
+      this.onDidChangeEmitter.fire();
+    }
+  }
+
+  public toggleDiffMode(): EvologDiffMode {
+    this.diffMode =
+      this.diffMode === "predecessor" ? "parent" : "predecessor";
+    this.onDidChangeEmitter.fire();
+    return this.diffMode;
+  }
 
   public setTarget(revision: string, repoRoot?: string): void {
     const repoKey =
@@ -108,6 +129,30 @@ export class EvologTreeProvider
           ? client.getRepoDir()
           : undefined;
       if (element instanceof EvologTreeItem) {
+        const itemRepoRoot = element.repoRoot ?? repoRoot;
+        const firstPredecessor = element.entry.predecessors
+          ?.map((p) => p.trim())
+          .find((p) => p.length > 0);
+        if (this.diffMode === "predecessor" && firstPredecessor) {
+          const diff = await client.diff({
+            from: firstPredecessor,
+            to: element.entry.revision,
+            stat: true,
+          });
+          if (!diff.files || diff.files.length === 0) {
+            const empty = new vscode.TreeItem(
+              "(no file changes)",
+              vscode.TreeItemCollapsibleState.None
+            );
+            empty.iconPath = new vscode.ThemeIcon("dash");
+            return [empty];
+          }
+          const fromRev = diff.from || firstPredecessor;
+          const toRev = diff.to || element.entry.revision;
+          return diff.files.map(
+            (f) => new LogFileTreeItem(f, fromRev, toRev, itemRepoRoot)
+          );
+        }
         const shown = await client.show(element.entry.revision, {
           stat: true,
         });
@@ -119,8 +164,7 @@ export class EvologTreeProvider
           empty.iconPath = new vscode.ThemeIcon("dash");
           return [empty];
         }
-        const itemRepoRoot = element.repoRoot ?? repoRoot;
-        const fromRev = shown.from || element.entry.predecessors?.[0] || null;
+        const fromRev = shown.from || firstPredecessor || null;
         return shown.files.map(
           (f) =>
             new LogFileTreeItem(

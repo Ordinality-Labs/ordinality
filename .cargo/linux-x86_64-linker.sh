@@ -1,5 +1,5 @@
 #!/bin/sh
-# Repo-local x86-64 Linux linker wrapper configured via .cargo/config.toml.
+# Repo-local Linux (x86-64 and ARM64) linker wrapper configured via .cargo/config.toml.
 # Selects mold when available on PATH and supported by the C compiler driver,
 # falls back to lld when ld.lld is available, and otherwise uses the default
 # C compiler driver. Keeping linker selection here avoids splitting RUSTFLAGS

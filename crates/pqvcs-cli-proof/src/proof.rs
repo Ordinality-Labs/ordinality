@@ -17,9 +17,7 @@ use std::rc::Rc;
 
 use pqvcs_kernel::crypto::{KeyId, Profile, PublicKey};
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::git::{
-    GitCommitRecord, GitId, GitObjectType, GitSyncRecord, HeadState, ObjectFormat, Origin,
-};
+use pqvcs_kernel::git::{GitCommitRecord, GitId, GitObjectType, GitSyncRecord, HeadState, Origin};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, EntryKind, Tree, TreeEntry, View};
 use pqvcs_kernel::record::{
@@ -51,65 +49,14 @@ use crate::repo::Repo;
 use crate::wc::portable::NameFolding;
 use crate::wc::scan::{scan_revision, RevisionScan};
 use crate::wc::tree::{join, TreeBudget};
-use crate::CliError;
 use pqvcs_cli_git::bridge_context::{BridgeContext, BridgeContextGitExt};
 
 const DIGEST_LEN: usize = 48;
 const ZERO_DELEGATION: [u8; DIGEST_LEN] = [0; DIGEST_LEN];
 const GIT_CONVERSION: &[u8] = b"ord-git-sync/v1";
 
-/// A proof snapshot capture failure.
-#[derive(Debug, thiserror::Error)]
-pub enum ProofSnapshotError {
-    /// A repository, object or Git operation failed.
-    #[error(transparent)]
-    Cli(#[from] CliError),
-    /// Canonical PCC record construction failed closed.
-    #[error(transparent)]
-    Pcc(#[from] PccRefusal),
-    /// The scan contained no proposed change.
-    #[error("proof snapshot requires a changed working-copy scan")]
-    UnchangedScan,
-    /// The operation log has no current view.
-    #[error("proof snapshot requires an initialized operation log")]
-    NoCurrentView,
-    /// PCC evidence is fixed to SHA-384 object digests.
-    #[error("proof snapshot requires SHA-384 repository object IDs")]
-    UnsupportedHash,
-    /// A canonical object list repeated an object.
-    #[error("proof snapshot object list is not duplicate-free")]
-    DuplicateObject,
-    /// A canonical object list exceeds the PCC object bound.
-    #[error("proof snapshot object list exceeds the PCC object bound")]
-    TooManyObjects,
-    /// The changed-path list exceeds the PCC path bound.
-    #[error("proof snapshot path list exceeds the PCC path bound")]
-    TooManyPaths,
-    /// A changed path is not canonical repository-relative byte form.
-    #[error("proof snapshot changed path is not canonical repository-relative bytes: {0}")]
-    NonCanonicalChangedPath(&'static str),
-    /// Two distinct changed paths name the same entry under repository name folding.
-    #[error("proof snapshot changed paths collide under repository name normalization")]
-    NormalizationCollision,
-    /// The scan output does not decode to the expected tree.
-    #[error("working-copy scan output is internally inconsistent")]
-    InconsistentScan,
-    /// A colocated Git repository could not be observed.
-    #[error("colocated Git is unavailable: {0}")]
-    GitUnavailable(&'static str),
-    /// Live Git and the bridge disagree about the object format.
-    #[error("colocated Git object format differs from the bridge configuration")]
-    GitFormatMismatch,
-    /// Required post-acceptance Git publication evidence is absent.
-    #[error("colocated Git publication evidence is unavailable: {0}")]
-    GitPublicationUnavailable(&'static str),
-}
-
-impl From<KernelError> for ProofSnapshotError {
-    fn from(error: KernelError) -> Self {
-        Self::Cli(CliError::from(error))
-    }
-}
+mod error;
+pub use self::error::ProofSnapshotError;
 
 /// Authority scope identifiers supplied by the caller.
 ///
@@ -1469,15 +1416,10 @@ fn canonical_object_list(ids: &[ObjectId]) -> Result<Vec<[u8; DIGEST_LEN]>, Proo
     Ok(set.into_iter().collect())
 }
 
-fn object_format_name(format: ObjectFormat) -> &'static [u8] {
-    match format {
-        ObjectFormat::Sha1 => b"sha1",
-        ObjectFormat::Sha256 => b"sha256",
-    }
-}
-
 pub(crate) mod git_bridge;
+pub(crate) mod saved;
 use git_bridge::{observe_git, resolve_git_and_config_read_only};
+use saved::object_format_name;
 
 /// Captures a typed proof snapshot from an already computed scan.
 ///

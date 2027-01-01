@@ -1,5 +1,7 @@
 //! Deterministic lifecycle deltas, replay, and checkpoint codecs for [`HostedArchiveService`].
 
+use std::sync::OnceLock;
+
 use super::{
     put_b, put_n, put_u64, snapshot_count, snapshot_decode_receipt, snapshot_encode_receipt,
     snapshot_request_id, ArchiveEntry, ArchiveReceipt, CancellationState, DeletionMarker,
@@ -194,6 +196,7 @@ impl HostedArchiveService {
                     expires_at_ms: *expires_at_ms,
                     receipt: receipt.clone(),
                     state: EntryState::Stored,
+                    closure_roots: OnceLock::new(),
                 };
                 let previous = self
                     .entries
@@ -260,6 +263,7 @@ impl HostedArchiveService {
                     expires_at_ms: *expires_at_ms,
                     receipt: receipt.clone(),
                     state: EntryState::Pending,
+                    closure_roots: OnceLock::new(),
                 };
                 let previous = self
                     .entries

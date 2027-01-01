@@ -15,8 +15,8 @@ use pqvcs_server_error::StorageFailure;
 use pqvcs_server_foundation::rec_codec::{put_b, put_n, put_u64, Reader};
 use pqvcs_server_hosted_ops::hosted_operations::AuditAction;
 use pqvcs_server_hosted_runtime::hosted_archive::{
-    preview_proof_set, ArchivePreviewItem, ArchiveReceipt, CancellationReceipt, DeletionReport,
-    ExportArtifact, HostedArchiveService, ProofSetInput,
+    ArchivePreviewItem, ArchiveReceipt, CancellationReceipt, DeletionReport, ExportArtifact,
+    HostedArchiveService, ProofSetInput,
 };
 use pqvcs_server_hosted_runtime::hosted_exit::TrustedServiceTime;
 use pqvcs_server_hosted_runtime::hosted_scope::HostOutcome;
@@ -429,8 +429,25 @@ pub fn inventory_matches(
     input: &ProofSetInput,
     expected: &ExpectedArchiveInventory,
 ) -> Result<bool, LifecycleError> {
-    let preview = preview_proof_set(input)?;
-    Ok(preview.items == expected.objects && preview.aggregate_bytes == expected.aggregate_bytes)
+    inventory_matches_and_bundle(input, expected).map(|(matched, _)| matched)
+}
+
+pub(crate) fn inventory_matches_and_bundle(
+    input: &ProofSetInput,
+    expected: &ExpectedArchiveInventory,
+) -> Result<
+    (
+        bool,
+        pqvcs_server_proofs_change::offline_bundle::ChangeProofBundleIndex,
+    ),
+    LifecycleError,
+> {
+    let (preview, bundle) =
+        pqvcs_server_hosted_runtime::hosted_archive::preview_proof_set_and_bundle(input)?;
+    Ok((
+        preview.items == expected.objects && preview.aggregate_bytes == expected.aggregate_bytes,
+        bundle,
+    ))
 }
 
 pub(crate) type LifecycleWork<'a, S, T> =

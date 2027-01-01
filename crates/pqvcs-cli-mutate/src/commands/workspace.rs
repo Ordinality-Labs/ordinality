@@ -317,10 +317,11 @@ fn forget(args: &WorkspaceForgetArgs, ctx: &RunContext) -> Result<(), CliError> 
         ))?;
     let view = load_view(&repo, &view_id)?;
     if view.workspace(args.name.as_bytes()).is_none() {
-        return Err(CliError::Workspace(format!(
-            "workspace '{}' does not exist",
-            args.name
-        )));
+        return Err(CliError::entity_not_found(
+            crate::error::EntityKind::Workspace,
+            args.name.as_bytes(),
+            view.workspaces().iter().map(|(k, _)| k.as_slice()),
+        ));
     }
     let next_view = view.without_workspace(args.name.as_bytes())?;
     let op = record(

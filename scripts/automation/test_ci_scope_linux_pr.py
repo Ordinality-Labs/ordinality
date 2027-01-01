@@ -50,7 +50,7 @@ class LinuxPrScopeGraphTest(unittest.TestCase):
 
         cli_plan = ci_scope_graph.compute_linux_test_plan(ROOT, ["crates/pqvcs-cli/src/lib.rs"], graph=self.graph)
         self.assertFalse(cli_plan.fail_closed)
-        self.assertEqual(cli_plan.packages, ("pqvcs-cli", "pqvcs-cli-assets", "pqvcs-cli-test-support"))
+        self.assertEqual(cli_plan.packages, ("pqvcs-cli", "pqvcs-cli-assets"))
         self.assertIn("pqvcs-cli", cli_plan.packages)
         expected_cli_shards = compute_linux_shard_count(cli_plan.packages, weights_path=WEIGHTS_PATH)
         self.assertGreaterEqual(expected_cli_shards, 1)
@@ -79,7 +79,7 @@ class LinuxPrScopeGraphTest(unittest.TestCase):
     def test_runtime_fixture_seeds_consumer_reverse_closure(self) -> None:
         plan = ci_scope_graph.compute_linux_test_plan(ROOT, ["docs/m9/schemas/sample.json"], graph=self.graph)
         self.assertFalse(plan.fail_closed)
-        self.assertEqual(plan.packages, ("pqvcs-cli", "pqvcs-cli-assets", "pqvcs-cli-test-support"))
+        self.assertEqual(plan.packages, ("pqvcs-cli", "pqvcs-cli-assets"))
 
     def test_fail_closed_paths_return_workspace_four_shards(self) -> None:
         cases = (
@@ -169,7 +169,14 @@ class CiScopeLinuxPrIntegrationTest(CiScopeTestBase):
             ("workflow_dispatch", {"EVENT_NAME": "workflow_dispatch", "BASE_SHA": base, "HEAD_SHA": head_bench}),
             (
                 "mergify_queue",
-                {"EVENT_NAME": "pull_request", "HEAD_REF": "mergify/merge-queue/main/pr-42", "BASE_SHA": base, "HEAD_SHA": head_bench},
+                {
+                    "EVENT_NAME": "pull_request",
+                    "HEAD_REF": "mergify/merge-queue/main/pr-42",
+                    "HEAD_REPO": "Ordinality-Labs/ordinality",
+                    "GH_REPO": "Ordinality-Labs/ordinality",
+                    "BASE_SHA": base,
+                    "HEAD_SHA": head_bench,
+                },
             ),
             ("full_ci", {"EVENT_NAME": "pull_request", "FULL_CI": "true", "BASE_SHA": base, "HEAD_SHA": head_bench}),
         )
@@ -179,6 +186,36 @@ class CiScopeLinuxPrIntegrationTest(CiScopeTestBase):
                 self.assertEqual(out["linux_test_packages"], "workspace")
                 self.assertEqual(out["linux_shard_matrix"], "[1,2,3,4]")
                 self.assertEqual(out["linux_shard_count"], "4")
+
+        # Fork PRs spoofing mergify/merge-queue/* must stay scoped and never expand to workspace.
+        for label, env_vars in (
+            (
+                "fork_mergify_spoof",
+                {
+                    "EVENT_NAME": "pull_request",
+                    "HEAD_REF": "mergify/merge-queue/probe",
+                    "HEAD_REPO": "external-fork/ordinality",
+                    "GH_REPO": "Ordinality-Labs/ordinality",
+                    "BASE_SHA": base,
+                    "HEAD_SHA": head_bench,
+                },
+            ),
+            (
+                "missing_head_repo_mergify_spoof",
+                {
+                    "EVENT_NAME": "pull_request",
+                    "HEAD_REF": "mergify/merge-queue/probe",
+                    "GH_REPO": "Ordinality-Labs/ordinality",
+                    "BASE_SHA": base,
+                    "HEAD_SHA": head_bench,
+                },
+            ),
+        ):
+            with self.subTest(untrusted=label):
+                out = self.run_gha_mode(repo, env_vars, mode="check", include_metadata=True)
+                self.assertEqual(out["linux_test_packages"], "pqvcs-bench")
+                self.assertEqual(out["linux_shard_matrix"], "[1]")
+                self.assertEqual(out["linux_shard_count"], "1")
 
         # Mixed visual-tool + unrelated crate PR fails closed to workspace so linux-ord-binary is uploaded.
         git(repo, "checkout", "-B", "pr-bench-tui", head_bench)
@@ -229,7 +266,7 @@ class CiScopeLinuxPrIntegrationTest(CiScopeTestBase):
             "vscode_extension",
         )
         cases = (
-            ("pqvcs-cli", "crates/pqvcs-cli/src/lib.rs", 3),
+            ("pqvcs-cli", "crates/pqvcs-cli/src/lib.rs", 2),
             ("pqvcs-cli-core", "crates/pqvcs-cli-core/src/lib.rs", 15),
             ("pqvcs-platform-signers", "crates/pqvcs-platform-signers/src/lib.rs", 18),
             ("pqvcs-kernel", "crates/pqvcs-kernel/src/lib.rs", 30),
@@ -271,7 +308,14 @@ class CiScopeLinuxPrIntegrationTest(CiScopeTestBase):
             ("main_push", {"EVENT_NAME": "push", "REF_NAME": "main", "BASE_SHA": base, "HEAD_SHA": last_head}),
             (
                 "mergify_queue",
-                {"EVENT_NAME": "pull_request", "HEAD_REF": "mergify/merge-queue/main/pr-99", "BASE_SHA": base, "HEAD_SHA": last_head},
+                {
+                    "EVENT_NAME": "pull_request",
+                    "HEAD_REF": "mergify/merge-queue/main/pr-99",
+                    "HEAD_REPO": "Ordinality-Labs/ordinality",
+                    "GH_REPO": "Ordinality-Labs/ordinality",
+                    "BASE_SHA": base,
+                    "HEAD_SHA": last_head,
+                },
             ),
             ("full_ci", {"EVENT_NAME": "pull_request", "FULL_CI": "true", "BASE_SHA": base, "HEAD_SHA": last_head}),
         ):
@@ -550,6 +594,13 @@ class CheckWorkflowLinuxPrContractTest(unittest.TestCase):
 
         linux_build = _extract_job_body(workflow_text, "linux_build")
         self.assertIn("LINUX_TEST_PACKAGES:", linux_build)
+        self.assertEqual(
+            linux_build.count(
+                "!(startsWith(github.event.pull_request.head.ref, 'mergify/merge-queue/') && github.event.pull_request.head.repo.full_name == github.repository)"
+            ),
+            2,
+            "linux_build LINUX_TEST_PACKAGES must gate mergify/merge-queue/* on same-repository origin in both archive and partition steps",
+        )
         self.assertIn('--packages "${LINUX_TEST_PACKAGES}"', linux_build)
         self.assertIn(
             '"enabled": ${{ needs.scope.outputs.linux_test_packages == \'workspace\' || contains(format(\',{0},\', needs.scope.outputs.linux_test_packages), \',pqvcs-cli,\') }}',

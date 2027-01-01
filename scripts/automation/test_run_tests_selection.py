@@ -49,6 +49,7 @@ class SelectWorkflowContractsTest(unittest.TestCase):
                 "test_agent_navigation_hygiene",
                 "test_file_size_ratchet",
                 "test_site_audit",
+                "test_static_guardrail_parity",
                 "test_stitch_snapshot",
             ],
         )
@@ -60,6 +61,23 @@ class SelectWorkflowContractsTest(unittest.TestCase):
         )
         self.assertNotIn("test_ci_scope_workflow_contracts", selected_crate_plus_agents)
         self.assertIn("test_agent_navigation_hygiene", selected_crate_plus_agents)
+
+    def test_site_paths_select_agent_navigation_hygiene(self) -> None:
+        discovered = run_tests.discover_test_modules(AUTOMATION_DIR)
+        self.assertIn("test_agent_navigation_hygiene", discovered)
+
+        for path, expected_extra in (
+            ("site/build.mjs", ("test_file_size_ratchet", "test_site_audit")),
+            ("site/docs.html", ("test_file_size_ratchet", "test_site_audit", "test_site_try_smoke")),
+            ("site/try.html", ("test_file_size_ratchet", "test_site_audit", "test_site_try_smoke")),
+        ):
+            with self.subTest(site_path=path):
+                selected = run_tests.select_modules_for_paths([path], discovered)
+                self.assertIn("test_agent_navigation_hygiene", selected)
+                self.assertEqual(
+                    selected,
+                    sorted({"test_agent_navigation_hygiene", *expected_extra}),
+                )
 
 
 class SelectModulesRatchetTest(unittest.TestCase):
@@ -104,6 +122,7 @@ class SelectModulesRatchetTest(unittest.TestCase):
             selected_docs,
             [
                 "test_agent_navigation_hygiene",
+                "test_static_guardrail_parity",
                 "test_stitch_snapshot",
             ],
         )

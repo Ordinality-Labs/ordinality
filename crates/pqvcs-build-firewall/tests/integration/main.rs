@@ -8,3 +8,4 @@ mod at_c20_release_boundary;
 mod bounded_regular_file_reads;
 mod compare_builds_checksums;
 mod metadata_path;
+mod repro_targets;

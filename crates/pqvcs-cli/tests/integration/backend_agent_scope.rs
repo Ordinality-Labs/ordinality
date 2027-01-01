@@ -1,6 +1,7 @@
 //! Integration tests for delegated agent path-scope enforcement across
 //! colocated Git branch imports and writing CLI pre-snapshots.
 
+use crate::in_process_runner::OrdHarnessInProcessExt;
 use std::ffi::OsStr;
 use std::fs;
 use std::path::Path;
@@ -226,7 +227,12 @@ fn scope_colocated_git_branch_child(work: &Path) {
         let out = Command::new("git")
             .args(args)
             .current_dir(work)
-            .output()
+            .stdin(pqvcs_cli_core::executable::null_stdin())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+            .wait_with_output()
             .unwrap();
         assert!(
             out.status.success(),

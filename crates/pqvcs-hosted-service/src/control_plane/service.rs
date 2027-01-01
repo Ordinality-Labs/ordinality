@@ -17,11 +17,13 @@ use pqvcs_server_hosted_ops::hosted_operations::{
     verify_audit_checkpoint, AuditChain, AuditCheckpoint,
 };
 use pqvcs_server_hosted_runtime::hosted_review::{
-    FailureProjection, IngestOutcome, QueueItem, RefusalReportSubmission, ReviewPolicyPin,
-    ServiceProjection,
+    FailureProjection, IngestOutcome, QueueIndexCounts, QueueItem, RefusalReportSubmission,
+    ReviewPolicyPin, ServiceProjection,
 };
 use pqvcs_server_hosted_runtime::hosted_scope::{HostedScopeService, ScopedPolicyRelease};
-use pqvcs_server_proofs_change::change_proof::{self, RecordKind};
+use pqvcs_server_proofs_change::change_proof::{
+    self, ProofEnvelope, ProofSignatureVerifier, RecordKind,
+};
 use pqvcs_wire::hosted_enrollment::{EnrollmentPreview, HostedScope as CoreScope};
 
 use crate::control_plane::plane::Plane;
@@ -74,6 +76,61 @@ impl<S: HostedStateStore + Send + 'static> ControlPlaneService<S> {
             writer: Mutex::new(plane),
             transaction_executor: RwLock::new(None),
         })
+    }
+
+    #[doc(hidden)]
+    pub fn open_with_clock_and_verifier(
+        store: S,
+        clock: impl Fn() -> Result<u64, TransportError> + Send + Sync + 'static,
+        verifier: Arc<dyn ProofSignatureVerifier>,
+    ) -> Result<Self, TransportError> {
+        let plane = Plane::open_with_clock_and_verifier(store, Arc::new(clock), verifier)?;
+        let read_state = plane.build_read_state();
+        Ok(Self {
+            read_state: RwLock::new(read_state),
+            writer: Mutex::new(plane),
+            transaction_executor: RwLock::new(None),
+        })
+    }
+
+    #[doc(hidden)]
+    pub fn read_and_plane_queue_counts(
+        &self,
+        scope: &CoreScope,
+    ) -> Result<(QueueIndexCounts, QueueIndexCounts), TransportError> {
+        let plane = self
+            .writer
+            .lock()
+            .map_err(|_| rej("control-plane lock poisoned"))?;
+        let rs = self
+            .read_state
+            .read()
+            .map_err(|_| rej("control-plane snapshot lock poisoned"))?;
+        Ok((
+            rs.queue.index_counts(scope),
+            plane.queue.index_counts(scope),
+        ))
+    }
+
+    #[doc(hidden)]
+    pub fn install_read_state_proof_verifier(
+        &self,
+        scope: &CoreScope,
+        verifier: Arc<dyn ProofSignatureVerifier>,
+    ) -> Result<(), TransportError> {
+        let mut rs = self
+            .read_state
+            .write()
+            .map_err(|_| rej("control-plane snapshot lock poisoned"))?;
+        let existing = rs
+            .queue
+            .trust_anchors(scope)
+            .cloned()
+            .ok_or_else(|| rej("read-state trust anchors absent"))?;
+        rs.queue
+            .set_trust_anchors(scope.clone(), existing.with_verifier(verifier))
+            .map_err(|e| rej(e.to_string()))?;
+        Ok(())
     }
 
     pub(super) fn sync_read_state(&self, plane: &mut Plane<S>) -> Result<(), TransportError> {
@@ -324,6 +381,7 @@ pub(crate) fn decode_wire_key(bytes: &[u8]) -> Result<WireScope, TransportError>
     WireScope::new(team, repository, authority_journal, target_log, target)
 }
 
+#[allow(dead_code)]
 pub(crate) fn proof_matches_active_release(
     proof_bytes: &[u8],
     release: &ScopedPolicyRelease,
@@ -331,6 +389,13 @@ pub(crate) fn proof_matches_active_release(
     let Ok(envelope) = change_proof::decode(proof_bytes) else {
         return false;
     };
+    envelope_matches_active_release(&envelope, release)
+}
+
+pub(crate) fn envelope_matches_active_release(
+    envelope: &ProofEnvelope,
+    release: &ScopedPolicyRelease,
+) -> bool {
     let Some(policy) = envelope.record(RecordKind::Policy) else {
         return false;
     };
@@ -338,6 +403,16 @@ pub(crate) fn proof_matches_active_release(
         && policy.uint(2) == Some(release.epoch)
         && policy.uint(3) == Some(release.version)
         && policy.bytes(7) == Some(&release.digest[..])
+}
+
+pub(crate) fn policy_pin_matches_active_release(
+    pin: &ReviewPolicyPin,
+    release: &ScopedPolicyRelease,
+) -> bool {
+    pin.policy_id == release.policy_id
+        && pin.epoch == release.epoch
+        && pin.version == release.version
+        && pin.digest == release.digest
 }
 
 pub(crate) fn verify_release(

@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 #
 # Evaluation container for Ordinality (early developer preview).
-# Builds `ord` (pqvcs-cli) and `pqvcs-sign` with the pinned Rust 1.100.1
+# Builds `ord` (pqvcs-cli), `pqvcs-sign`, `ord-tui`, and `ord-mcp` with the pinned Rust 1.100.1
 # toolchain from rust-toolchain.toml and packages them into a minimal Debian
 # runtime image with git, bash, and python3 for disposable-repository evaluation.
 
@@ -18,6 +18,7 @@ COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY .cargo ./.cargo
 COPY crates ./crates
 COPY sidecars/ord-tui ./sidecars/ord-tui
+COPY sidecars/ord-mcp ./sidecars/ord-mcp
 
 ARG ORD_OFFLINE_ONLY=false
 
@@ -59,10 +60,13 @@ RUN AWS_LC_SYS_SMALL=1 \
 RUN cargo build --locked --release --manifest-path sidecars/ord-tui/Cargo.toml \
     && sidecars/ord-tui/target/release/ord-tui --version --json
 
+RUN cargo build --locked --release --manifest-path sidecars/ord-mcp/Cargo.toml \
+    && sidecars/ord-mcp/target/release/ord-mcp --version --json
+
 FROM docker.io/library/debian:12.11-slim@sha256:b1a741487078b369e78119849663d7f1a5341ef2768798f7b7406c4240f86aef AS runtime
 
 LABEL org.opencontainers.image.title="Ordinality Evaluation Container" \
-      org.opencontainers.image.description="Offline-first Ordinality CLI (ord and pqvcs-sign) with optional self-hosted appliance client support. Zero network access when unenrolled; no frozen file format and no cryptographic certification." \
+      org.opencontainers.image.description="Offline-first Ordinality evaluation container (ord, pqvcs-sign, ord-tui, and ord-mcp) with optional self-hosted appliance client support. Zero network access when unenrolled; no frozen file format and no cryptographic certification." \
       org.opencontainers.image.source="https://github.com/Ordinality-Labs/ordinality" \
       org.opencontainers.image.licenses="Apache-2.0"
 
@@ -81,6 +85,7 @@ COPY --from=builder /src/target/release-dist/ord /usr/local/bin/ord
 COPY --from=builder /src/target/release-dist/ord /usr/local/bin/ordinality
 COPY --from=builder /src/target/release-dist/pqvcs-sign /usr/local/bin/pqvcs-sign
 COPY --from=builder /src/sidecars/ord-tui/target/release/ord-tui /usr/local/bin/ord-tui
+COPY --from=builder /src/sidecars/ord-mcp/target/release/ord-mcp /usr/local/bin/ord-mcp
 
 COPY scripts/m5-demo-contract.sh /opt/ordinality/scripts/m5-demo-contract.sh
 COPY docs/harness_common.py /opt/ordinality/docs/harness_common.py
@@ -93,13 +98,14 @@ RUN printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail' 'exec /opt/ordinalit
         /usr/local/bin/ordinality \
         /usr/local/bin/pqvcs-sign \
         /usr/local/bin/ord-tui \
+        /usr/local/bin/ord-mcp \
         /usr/local/bin/ord-demo \
         /opt/ordinality/scripts/m5-demo-contract.sh \
     && printf '%s\n' \
       'case $- in *i*)' \
       '  printf "\nOrdinality Evaluation Container (early developer preview)\n"' \
       '  printf "Offline-first by default (zero network unless enrolled in a self-hosted appliance). Draft file formats, no CNSA 2.0/FIPS certification.\n"' \
-      '  printf "Try: ord --version | ord-tui --version | pqvcs-sign --version | ord-demo | ord init | ord hosted --help\n\n"' \
+      '  printf "Try: ord --version | ord-tui --version --json | ord-mcp --version --json | pqvcs-sign --version | ord-demo | ord init | ord hosted --help\n\n"' \
       ';; esac' \
       >> /home/dev/.bashrc \
     && chown dev:dev /home/dev/.bashrc

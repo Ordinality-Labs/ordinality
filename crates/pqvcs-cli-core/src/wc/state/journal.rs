@@ -580,7 +580,7 @@ fn apply_frame_payload(
             r.finish()?;
             state.written_ms = written_ms;
             if !upserts.is_empty() || !deletes.is_empty() {
-                state.records.apply_delta(&upserts, &deletes);
+                state.records.apply_delta_trusted(&upserts, &deletes);
             }
             state.set_base_tree_with_stats(base_tree, summary_flags, base_tree_stats);
             Ok(())

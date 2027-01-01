@@ -37,6 +37,8 @@ async function loadStackWithConfig(configMap) {
                     state.name = `projects/${project}/serviceAccounts/${state.email}`;
                 } else if (args.type === "gcp:spanner/instance:Instance") {
                     state.state = "READY";
+                } else if (args.type === "gcp:cloudrunv2/service:Service") {
+                    state.uri = `https://${args.inputs.name}-abc123-uc.a.run.app`;
                 }
                 createdResources.push({
                     type: args.type,
@@ -156,4 +158,97 @@ test("manages GCP_WIF_INDEX_SERVICE_ACCOUNT even when optional stitchApiUrl is o
     );
     assert.equal(githubVars.length, 1);
     assert.equal(githubVars[0].inputs.variableName, "GCP_WIF_INDEX_SERVICE_ACCOUNT");
+});
+
+test("provisions pqvcs-billing-service on Cloud Run with Secret Manager mounts, GCS state bucket, and domain mapping", async () => {
+    const { exportsObj, createdResources } = await loadStackWithConfig({
+        "gcp:project": "ordinality-spannercg",
+        "ordinality-infra:wifPoolName": SAMPLE_WIF_POOL,
+        "ordinality-infra:billingDnsZoneName": "ordinality-dev-zone",
+        "ordinality-infra:stripeTeamPriceId": "price_team_live_123",
+    });
+
+    const billingSaEmail = await resolveOutput(exportsObj.outBillingServiceAccountEmail);
+    assert.equal(billingSaEmail, "pqvcs-billing-service@ordinality-spannercg.iam.gserviceaccount.com");
+    assert.equal(await resolveOutput(exportsObj.outBillingDomain), "billing.ordinality.dev");
+    assert.equal(exportsObj.outBillingDnsTarget, "ghs.googlehosted.com.");
+    assert.equal(await resolveOutput(exportsObj.outBillingStateBucket), "ordinality-spannercg-billing-state");
+
+    // Verify all 4 Secret Manager secrets and least-privilege accessor bindings exist.
+    const secrets = createdResources.filter((r) => r.type === "gcp:secretmanager/secret:Secret");
+    assert.deepEqual(
+        secrets.map((r) => r.inputs.secretId).sort(),
+        [
+            "pqvcs-license-signing-key",
+            "pqvcs-portal-token-secret",
+            "stripe-secret-key",
+            "stripe-webhook-secret",
+        ],
+    );
+    const secretBindings = createdResources.filter(
+        (r) => r.type === "gcp:secretmanager/secretIamMember:SecretIamMember",
+    );
+    assert.equal(secretBindings.length, 4);
+    for (const binding of secretBindings) {
+        assert.equal(binding.inputs.role, "roles/secretmanager.secretAccessor");
+        assert.equal(binding.inputs.member, `serviceAccount:${billingSaEmail}`);
+    }
+
+    // Verify GCS state bucket and IAM binding.
+    const bucket = createdResources.find(
+        (r) => r.type === "gcp:storage/bucket:Bucket" && r.name === "pqvcs-billing-state",
+    );
+    assert.ok(bucket, "expected pqvcs-billing-state GCS bucket");
+    assert.equal(bucket.inputs.uniformBucketLevelAccess, true);
+    assert.equal(bucket.inputs.publicAccessPrevention, "enforced");
+    assert.equal(bucket.inputs.versioning.enabled, true);
+
+    const bucketIam = createdResources.find(
+        (r) => r.type === "gcp:storage/bucketIAMMember:BucketIAMMember",
+    );
+    assert.ok(bucketIam, "expected GCS bucket IAM binding");
+    assert.equal(bucketIam.inputs.role, "roles/storage.objectUser");
+    assert.equal(bucketIam.inputs.member, `serviceAccount:${billingSaEmail}`);
+
+    // Verify Cloud Run v2 Service mounts ML-DSA-87 signing key volume and Stripe secrets.
+    const cloudRun = createdResources.find(
+        (r) => r.type === "gcp:cloudrunv2/service:Service" && r.name === "pqvcs-billing-service",
+    );
+    assert.ok(cloudRun, "expected pqvcs-billing-service Cloud Run service");
+    assert.equal(cloudRun.inputs.template.serviceAccount, billingSaEmail);
+    const container = cloudRun.inputs.template.containers[0];
+    assert.equal(container.startupProbe.httpGet.path, "/healthz");
+    assert.equal(container.livenessProbe.httpGet.path, "/healthz");
+    assert.equal(container.volumeMounts[0].mountPath, "/run/secrets/license-signing-key");
+    const envByName = Object.fromEntries(container.envs.map((e) => [e.name, e]));
+    assert.equal(
+        envByName.PQVCS_LICENSE_SIGNING_KEY_FILE.value,
+        "/run/secrets/license-signing-key/key.txt",
+    );
+    assert.equal(envByName.PQVCS_BILLING_GCS_BUCKET.value, "ordinality-spannercg-billing-state");
+    assert.equal(envByName.STRIPE_TEAM_PRICE_ID.value, "price_team_live_123");
+    assert.equal(envByName.STRIPE_SECRET_KEY.valueSource.secretKeyRef.secret, "stripe-secret-key");
+    assert.equal(
+        envByName.STRIPE_WEBHOOK_SECRET.valueSource.secretKeyRef.secret,
+        "stripe-webhook-secret",
+    );
+    assert.equal(
+        envByName.PQVCS_PORTAL_TOKEN_SECRET.valueSource.secretKeyRef.secret,
+        "pqvcs-portal-token-secret",
+    );
+
+    // Verify Cloud Run DomainMapping and Cloud DNS CNAME record.
+    const domainMapping = createdResources.find(
+        (r) => r.type === "gcp:cloudrun/domainMapping:DomainMapping",
+    );
+    assert.ok(domainMapping, "expected Cloud Run DomainMapping");
+    assert.equal(domainMapping.inputs.name, "billing.ordinality.dev");
+    assert.equal(domainMapping.inputs.spec.routeName, "pqvcs-billing-service");
+
+    const dnsRecord = createdResources.find((r) => r.type === "gcp:dns/recordSet:RecordSet");
+    assert.ok(dnsRecord, "expected Cloud DNS CNAME RecordSet");
+    assert.equal(dnsRecord.inputs.managedZone, "ordinality-dev-zone");
+    assert.equal(dnsRecord.inputs.name, "billing.ordinality.dev.");
+    assert.equal(dnsRecord.inputs.type, "CNAME");
+    assert.deepEqual(dnsRecord.inputs.rrdatas, ["ghs.googlehosted.com."]);
 });

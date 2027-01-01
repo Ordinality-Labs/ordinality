@@ -17,6 +17,7 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use pqvcs_cli_core::codeowners::{Codeowners, CodeownersRule};
 use pqvcs_kernel::crypto::Profile;
 use pqvcs_kernel::store::ObjectStore;
 
@@ -43,13 +44,27 @@ pub struct WhoArgs {
     pub revision: Option<String>,
     /// Show at most this many matching revisions (requires `<PATH>`).
     pub count: Option<u64>,
+    /// Show declared `CODEOWNERS` for `<PATH>` instead of revision history (requires `<PATH>`).
+    pub owners: bool,
     /// Show who changed this path, instead of this computer's key.
     pub path: Option<PathBuf>,
 }
 
-/// Shows the device key, or who changed a path (Requirements 15.4, 15.5).
+/// Shows the device key, who changed a path, or declared `CODEOWNERS` (Requirements 15.4, 15.5).
 pub fn who(args: &WhoArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Read)?;
+    if args.owners {
+        let path = args
+            .path
+            .as_deref()
+            .ok_or_else(|| CliError::InvalidUsage("ord who --owners requires <PATH>".to_owned()))?;
+        if ctx.is_json() {
+            let out = owners_report_json(&repo, ctx, path)?;
+            return write_stdout(ctx, &out);
+        }
+        let text = owners_report(&repo, ctx, path, ctx.presentation().style())?;
+        return print_paged(&text, ctx);
+    }
     let limit = args
         .count
         .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));
@@ -423,6 +438,140 @@ pub(crate) fn path_report_with_listing<S: ObjectStore>(
     Ok(out)
 }
 
+fn owners_report_json(repo: &Repo, ctx: &RunContext, path: &Path) -> Result<String, CliError> {
+    let names = tree_path::repo_names(
+        repo.root(),
+        ctx.work_dir(),
+        path,
+        repo.config().name_folding(),
+    )?;
+    let shown_path = names
+        .iter()
+        .map(|n| String::from_utf8_lossy(n).into_owned())
+        .collect::<Vec<_>>()
+        .join("/");
+    let codeowners = Codeowners::load_from_repo(repo.root(), false)?;
+    let matched: Option<&CodeownersRule> = codeowners
+        .as_ref()
+        .and_then(|co| co.owners_for(&shown_path));
+    Ok(json::success_stream("who", 320, |w| {
+        w.object(|obj| {
+            obj.field_str("schema", WHO_JSON_SCHEMA);
+            obj.field_str("mode", "owners");
+            obj.field_str("path", &shown_path);
+            obj.field_opt_str(
+                "codeowners_path",
+                codeowners.as_ref().map(Codeowners::source_path),
+            );
+            obj.field_bool("owned", matched.is_some());
+            match matched {
+                Some(rule) => {
+                    obj.field_object("matched_rule", |r| {
+                        r.field_u64("line", u64::try_from(rule.line_number).unwrap_or(u64::MAX));
+                        r.field_str("pattern", &rule.pattern);
+                    });
+                    obj.field_array("owners", |arr| {
+                        for owner in &rule.owners {
+                            arr.str(owner);
+                        }
+                    });
+                }
+                None => {
+                    obj.field_null("matched_rule");
+                    obj.field_array("owners", |_| {});
+                }
+            }
+        });
+    }))
+}
+
+fn owners_report(
+    repo: &Repo,
+    ctx: &RunContext,
+    path: &Path,
+    style: Style,
+) -> Result<String, CliError> {
+    let names = tree_path::repo_names(
+        repo.root(),
+        ctx.work_dir(),
+        path,
+        repo.config().name_folding(),
+    )?;
+    let shown_path = names
+        .iter()
+        .map(|n| String::from_utf8_lossy(n).into_owned())
+        .collect::<Vec<_>>()
+        .join("/");
+    let escaped_path = names
+        .iter()
+        .map(|n| escape(n))
+        .collect::<Vec<_>>()
+        .join("/");
+    let codeowners = Codeowners::load_from_repo(repo.root(), false)?;
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "{} {}",
+        style.header("Path:"),
+        style.path(&escaped_path)
+    );
+    match codeowners {
+        None => {
+            let _ = writeln!(
+                out,
+                "{} {}",
+                style.header("CODEOWNERS:"),
+                style.dim("none found")
+            );
+            let _ = writeln!(
+                out,
+                "{} {}",
+                style.header("Owners:"),
+                style.warning("unowned")
+            );
+        }
+        Some(co) => match co.owners_for(&shown_path) {
+            Some(rule) => {
+                let _ = writeln!(
+                    out,
+                    "{} {}:{}",
+                    style.header("CODEOWNERS:"),
+                    escape(co.source_path().as_bytes()),
+                    rule.line_number
+                );
+                let _ = writeln!(
+                    out,
+                    "{} {}",
+                    style.header("Pattern:"),
+                    escape(rule.pattern.as_bytes())
+                );
+                let owners = rule
+                    .owners
+                    .iter()
+                    .map(|o| escape(o.as_bytes()))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let _ = writeln!(out, "{} {owners}", style.header("Owners:"));
+            }
+            None => {
+                let _ = writeln!(
+                    out,
+                    "{} {}",
+                    style.header("CODEOWNERS:"),
+                    escape(co.source_path().as_bytes())
+                );
+                let _ = writeln!(
+                    out,
+                    "{} {}",
+                    style.header("Owners:"),
+                    style.warning("unowned")
+                );
+            }
+        },
+    }
+    Ok(out)
+}
+
 impl clap::Args for WhoArgs {
     fn augment_args(cmd: clap::Command) -> clap::Command {
         let mut cmd = cmd;
@@ -440,6 +589,13 @@ impl clap::Args for WhoArgs {
                 .value_name("COUNT")
                 .requires("path")
                 .help("Show at most this many matching revisions (requires `<PATH>`)"),
+        );
+        cmd = cmd.arg(
+            pqvcs_cli_runtime::cli_args::flag("owners")
+                .long("owners")
+                .requires("path")
+                .conflicts_with_all(["revision", "count"])
+                .help("Show declared CODEOWNERS for `<PATH>` instead of revision history (requires `<PATH>`)"),
         );
         cmd = cmd.arg(
             pqvcs_cli_runtime::cli_args::path("path")
@@ -463,6 +619,7 @@ impl clap::FromArgMatches for WhoArgs {
         Ok(Self {
             revision: pqvcs_cli_runtime::cli_args::take_opt(matches, "revision")?,
             count: pqvcs_cli_runtime::cli_args::take_opt(matches, "count")?,
+            owners: pqvcs_cli_runtime::cli_args::take_flag(matches, "owners"),
             path: pqvcs_cli_runtime::cli_args::take_opt(matches, "path")?,
         })
     }

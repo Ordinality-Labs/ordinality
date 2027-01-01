@@ -111,7 +111,7 @@ pub(crate) fn render_workspaces(frame: &mut Frame<'_>, app: &App, area: Rect) {
     };
 
     let list_title = format_list_title(
-        "Workspaces (w: Watch, a: All/Sel, r: Refresh)",
+        "Workspaces (n:Add R:Rename x:Remove D:Forget P:Prune U:UpdateStale w:Watch)",
         filter,
         filtered.len(),
         app.workspaces.workspaces.len(),

@@ -72,8 +72,7 @@ use pqvcs_kernel::object::check_object;
 #[doc(hidden)]
 pub use pqvcs_kernel::store::MAX_OBJECT_LEN;
 use pqvcs_kernel::store::{
-    check_object_len, object_too_large, try_map_parallel, try_map_parallel_with_bytes, verified,
-    ObjectStore, ObjectWriteBatch, PreparedObject, PARALLEL_MIN_BYTES,
+    check_object_len, object_too_large, verified, ObjectStore, ObjectWriteBatch, PreparedObject,
 };
 
 /// Temporary file names start with this; object file names are pure hex, so they never collide.
@@ -192,10 +191,10 @@ impl FsStore {
         read_object(&self.object_path(id))
     }
 
-    fn loose_object_exists(&self, id: &ObjectId) -> io::Result<bool> {
+    pub(super) fn loose_path_exists(&self, path: &Path) -> io::Result<bool> {
         #[cfg(debug_assertions)]
         self.loose_probes.fetch_add(1, Ordering::Relaxed);
-        self.object_path(id).try_exists()
+        path.try_exists()
     }
 
     pub(super) fn read_loose_or_pack_fallback(
@@ -233,7 +232,7 @@ impl FsStore {
         id: &ObjectId,
         snapshot: &PackIndexSnapshot,
     ) -> Result<bool, KernelError> {
-        Ok(snapshot.contains(id)? || self.loose_object_exists(id)? || self.pack_contains(id)?)
+        loose::fs_contains_with_snapshot(self, id, snapshot)
     }
 
     #[cfg(debug_assertions)]
@@ -899,9 +898,11 @@ impl ObjectStore for FsStore {
     }
 
     fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-        Ok(self.pack_cache.contains_cached(id)?
-            || self.loose_object_exists(id)?
-            || self.pack_contains(id)?)
+        loose::fs_contains(self, id)
+    }
+
+    fn contains_batch(&self, ids: &[&ObjectId]) -> Result<Vec<bool>, KernelError> {
+        loose::fs_contains_batch(self, ids)
     }
 
     fn begin_write_batch(&self) -> Option<Box<dyn ObjectWriteBatch + '_>> {
@@ -955,17 +956,6 @@ impl ObjectStore for FsStore {
         ids: &[&ObjectId],
         total_bytes: usize,
     ) -> Result<Vec<Vec<u8>>, KernelError> {
-        match ids {
-            [] => return Ok(Vec::new()),
-            [single] => return Ok(vec![self.get(single)?]),
-            _ => {}
-        }
-        let pack_snapshot = self.pack_cache.read_snapshot()?;
-        let fetch = |id: &&ObjectId| self.get_with_snapshot(id, &pack_snapshot);
-        if total_bytes >= PARALLEL_MIN_BYTES {
-            try_map_parallel_with_bytes(ids, total_bytes, fetch)
-        } else {
-            try_map_parallel(ids, fetch)
-        }
+        loose::fs_get_batch_with_bytes(self, ids, total_bytes)
     }
 }

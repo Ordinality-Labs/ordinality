@@ -11,6 +11,8 @@ import {
   parseEnvelope,
   resolveExecInvocation,
 } from "../src/ordClient";
+import { buildDiffArgs } from "../src/opsArgs";
+import { createMockOrdScript } from "./scmWorkflowsHarness";
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..", "..", "..");
 const ORD_BIN = path.join(
@@ -763,6 +765,34 @@ process.stdout.write(JSON.stringify({
         return true;
       }
     );
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("OrdClient.diff formats --from, --to, and --stat arguments and parses DiffData", async () => {
+  assert.deepEqual(buildDiffArgs({ from: "rev_a", to: "rev_b", stat: true }), ["diff", "--from", "rev_a", "--to", "rev_b", "--stat"]);
+  assert.deepEqual(buildDiffArgs({ to: "rev_b" }), ["diff", "--to", "rev_b"]);
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "ord-vscode-diff-"));
+  const repoDir = path.join(base, "repo");
+  fs.mkdirSync(repoDir, { recursive: true });
+  const logFile = path.join(base, "calls.jsonl");
+  const mockOrd = createMockOrdScript(base, logFile, {
+    "diff --from rev_pred_1 --to rev_snap_2 --stat": {
+      command: "diff",
+      data: {
+        from: "rev_pred_1", to: "rev_snap_2", to_tree: "tree_2",
+        files: [{ path: "src/a.ts", change: "modified", binary: false, insertions: 3, deletions: 1 }],
+        summary: { files: 1, insertions: 3, deletions: 1 },
+      },
+    },
+  });
+  try {
+    const client = new OrdClient({ executablePath: mockOrd, repoDir, lockTimeout: "1s" });
+    const res = await client.diff({ from: "rev_pred_1", to: "rev_snap_2", stat: true });
+    assert.deepEqual([res.from, res.to, res.files[0]?.path], ["rev_pred_1", "rev_snap_2", "src/a.ts"]);
+    const logged = JSON.parse(fs.readFileSync(logFile, "utf8").trim()) as string[];
+    assert.deepEqual(logged.slice(-6), ["diff", "--from", "rev_pred_1", "--to", "rev_snap_2", "--stat"]);
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
   }

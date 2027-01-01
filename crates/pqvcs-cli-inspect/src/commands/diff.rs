@@ -314,7 +314,24 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
         DiffDetail::FullPatch
     };
     let include_patch = detail == DiffDetail::FullPatch;
-    let context = if include_patch {
+    let mut planned = plan_tree_diffs(
+        &overlay,
+        from_tree.as_ref(),
+        &to_change.tree,
+        &include,
+        repo.config().name_folding(),
+        args.find_renames,
+        args.find_copies,
+    )?;
+    super::promisor_hydrate::filter_and_hydrate_planned_diffs(
+        &repo,
+        &overlay,
+        from_tree.as_ref(),
+        &to_change.tree,
+        &mut planned,
+        detail != DiffDetail::MetadataOnly,
+    )?;
+    let context = if include_patch && !planned.is_empty() {
         match args.context {
             Some(lines) => lines,
             None => resolve_diff_context(None, prefs.get()?)?,
@@ -331,43 +348,6 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
         whitespace: ws.mode,
         ignore_blank_lines: ws.ignore_blank_lines,
     };
-    let mut planned = plan_tree_diffs(
-        &overlay,
-        from_tree.as_ref(),
-        &to_change.tree,
-        &include,
-        repo.config().name_folding(),
-        options.find_renames,
-        options.find_copies,
-    )?;
-    if !planned.is_empty() {
-        let mut equiv = pqvcs_cli_git::git::promisor::PromisorEquivalence::new(
-            &repo,
-            &overlay,
-            from_tree.clone(),
-            Some(to_change.tree.clone()),
-        );
-        let mut filtered = Vec::with_capacity(planned.len());
-        for item in planned {
-            if item.old_path.is_none()
-                && let (Some(before), Some(after)) = (&item.before, &item.after)
-                && equiv.entries_equivalent(&item.path, before, after)?
-            {
-                continue;
-            }
-            filtered.push(item);
-        }
-        planned = filtered;
-    }
-    if detail != DiffDetail::MetadataOnly {
-        super::promisor_hydrate::hydrate_planned_diffs(
-            &repo,
-            &overlay,
-            from_tree.as_ref(),
-            &to_change.tree,
-            &mut planned,
-        )?;
-    }
 
     if ctx.is_json() {
         if include_patch {
@@ -494,27 +474,28 @@ pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 
     let render_mode = PatchRenderMode::from_context(ctx);
-    let (layout_pref, overflow_pref, syntax_mode) = if args.name_only || args.name_status {
-        (
-            DiffLayoutMode::Unified,
-            DiffSideBySideOverflowMode::Wrap,
-            DiffSyntaxMode::Auto,
-        )
-    } else {
-        let layout_pref = match layout_pref {
-            Some(mode) => mode,
-            None => resolve_diff_layout(None, prefs.get()?)?,
+    let (layout_pref, overflow_pref, syntax_mode) =
+        if args.name_only || args.name_status || planned.is_empty() {
+            (
+                DiffLayoutMode::Unified,
+                DiffSideBySideOverflowMode::Wrap,
+                DiffSyntaxMode::Auto,
+            )
+        } else {
+            let layout_pref = match layout_pref {
+                Some(mode) => mode,
+                None => resolve_diff_layout(None, prefs.get()?)?,
+            };
+            let overflow_pref = match args.overflow {
+                Some(choice) => choice.into_mode(),
+                None => resolve_diff_side_by_side_overflow(None, prefs.get()?)?,
+            };
+            let syntax_mode = match args.syntax {
+                Some(choice) => choice.into_mode(),
+                None => resolve_diff_syntax(None, prefs.get()?)?,
+            };
+            (layout_pref, overflow_pref, syntax_mode)
         };
-        let overflow_pref = match args.overflow {
-            Some(choice) => choice.into_mode(),
-            None => resolve_diff_side_by_side_overflow(None, prefs.get()?)?,
-        };
-        let syntax_mode = match args.syntax {
-            Some(choice) => choice.into_mode(),
-            None => resolve_diff_syntax(None, prefs.get()?)?,
-        };
-        (layout_pref, overflow_pref, syntax_mode)
-    };
     let use_side_by_side = args.side_by_side
         || (layout_pref == DiffLayoutMode::SideBySide
             && !args.word_diff
@@ -611,7 +592,14 @@ fn launch_external_difftool(
         find_renames,
         find_copies,
     )?;
-    super::promisor_hydrate::hydrate_planned_diffs(repo, store, from_tree, to_tree, &mut planned)?;
+    super::promisor_hydrate::filter_and_hydrate_planned_diffs(
+        repo,
+        store,
+        from_tree,
+        to_tree,
+        &mut planned,
+        true,
+    )?;
     for item in &planned {
         let left_bytes = match &item.before {
             Some(entry) if is_regular_file(entry.kind) => read_file(store, &entry.target)?,

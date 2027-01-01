@@ -8,11 +8,12 @@ mod unix_pr_multi_forge_stack_tests {
     use std::path::Path;
     use std::sync::{Arc, Mutex};
 
+    use crate::in_process_runner::run_ord_with_env;
     use pqvcs_cli_test_support::forge::{
         arg_value, current_stdin, has_flag, mock_forge_commands, ForgeCommandOutput,
     };
     use pqvcs_cli_test_support::git::{
-        colocated_with_two_branch_stack_bare_origin, rewrite_origin_url, run_ord_with_env,
+        colocated_with_two_branch_stack_bare_origin, rewrite_origin_url,
     };
     use pqvcs_cli_test_support::stdout;
 
@@ -237,8 +238,24 @@ mod unix_pr_multi_forge_stack_tests {
         );
         assert!(stdout(&diff).contains("src/lib.rs"), "{}", stdout(&diff));
 
-        // 3. Stack merge executes bottom-to-top, retargets child PR #51, and completes both.
-        let merge = run_ord_with_env(&ord, &["pr", "merge", "--stack", "--squash", "--json"], &[]);
+        // 3. Stack merge executes bottom-to-top, restacks against local bare origin, retargets
+        //    child PR #51, and completes both.
+        rewrite_origin_url(&ord.work(), _bare.as_path());
+        let merge = run_ord_with_env(
+            &ord,
+            &[
+                "pr",
+                "merge",
+                "--forge",
+                "azure-devops",
+                "--repo",
+                "acme/proj/widgets",
+                "--stack",
+                "--squash",
+                "--json",
+            ],
+            &[],
+        );
         assert!(
             merge.status.success(),
             "stderr={}",

@@ -9,14 +9,22 @@
 //!   files via [`crate::license::SignedApplianceLicense::sign`].
 //! - Customer appliances remain 100% offline with zero phone-home calls.
 
+mod email;
+mod gcs_store;
 mod http;
+mod journal;
+mod portal_challenge;
+mod portal_token;
 mod service;
 mod store;
+mod store_codec;
 mod stripe;
 
 use std::fmt;
 use std::path::PathBuf;
 
+pub use email::{HttpPortalEmailSender, PortalEmailSender, UnconfiguredPortalEmailSender};
+pub use gcs_store::GcsStoreConfig;
 pub use http::BillingHttpServer;
 pub use service::BillingService;
 pub use stripe::{compute_stripe_signature, HttpStripeClient, StripeCheckoutParams, StripeClient};
@@ -39,6 +47,26 @@ pub(crate) const DEFAULT_STRIPE_WEBHOOK_TOLERANCE_SECS: u64 = 300;
 pub(crate) const DEFAULT_PILOT_RATE_LIMIT_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 /// Default lifetime of a signed customer portal bearer session token (1 hour).
 pub(crate) const DEFAULT_PORTAL_TOKEN_TTL_SECS: u64 = 3600;
+/// Default lifetime of a single-use portal email verification challenge (10 minutes).
+pub(crate) const DEFAULT_PORTAL_CHALLENGE_TTL_SECS: u64 = 600;
+/// Default maximum failed verification attempts before a portal challenge is invalidated.
+pub(crate) const DEFAULT_PORTAL_CHALLENGE_MAX_ATTEMPTS: u32 = 5;
+/// Default sliding window for per-email and per-tenant portal challenge rate limits (10 minutes).
+pub(crate) const DEFAULT_PORTAL_CHALLENGE_RATE_LIMIT_WINDOW_SECS: u64 = 600;
+/// Default maximum portal challenge initiations per email or tenant within the rate-limit window.
+pub(crate) const DEFAULT_PORTAL_CHALLENGE_MAX_REQUESTS_PER_WINDOW: usize = 5;
+/// Default maximum portal auth verification attempts per email or tenant within the window.
+pub(crate) const DEFAULT_PORTAL_AUTH_MAX_ATTEMPTS_PER_WINDOW: usize = 10;
+/// Uniform 401 message returned on any portal challenge/credential verification failure.
+pub(crate) const PORTAL_AUTH_FAILED_MSG: &str =
+    "invalid or expired portal authentication credentials";
+/// Uniform 202 message returned on portal challenge initiation regardless of tenant existence.
+pub(crate) const PORTAL_CHALLENGE_ACCEPTED_MSG: &str =
+    "If the email and tenant ID match a billing account, a verification code has been sent.";
+/// Default number of appended journal records before compacting into a snapshot.
+pub(crate) const DEFAULT_JOURNAL_COMPACT_ENTRIES: usize = 1024;
+/// Default appended journal size in bytes (4 MiB) before compacting into a snapshot.
+pub(crate) const DEFAULT_JOURNAL_COMPACT_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Free/consumer email domains rejected for automated Pilot work-email issuance.
 const CONSUMER_EMAIL_DOMAINS: &[&str] = &[
@@ -71,12 +99,28 @@ pub struct BillingConfig {
     pub public_site_origin: String,
     /// Optional path to persist billing state JSON atomically.
     pub state_file: Option<PathBuf>,
+    /// Optional durable Google Cloud Storage backend for multi-instance Cloud Run persistence.
+    pub gcs_store: Option<GcsStoreConfig>,
     /// Webhook replay tolerance in seconds.
     pub webhook_tolerance_secs: u64,
     /// Cooldown in ms for repeated Pilot trial requests per email or tenant.
     pub pilot_rate_limit_ms: u64,
     /// Portal session token TTL in seconds.
     pub portal_token_ttl_secs: u64,
+    /// Single-use portal email challenge TTL in seconds.
+    pub portal_challenge_ttl_secs: u64,
+    /// Maximum failed verification attempts before invalidating an active challenge.
+    pub portal_challenge_max_attempts: u32,
+    /// Sliding rate-limit window in seconds for portal challenge/auth requests.
+    pub portal_challenge_rate_limit_window_secs: u64,
+    /// Maximum portal challenge requests per email or tenant per window.
+    pub portal_challenge_max_requests_per_window: usize,
+    /// Maximum portal auth verification attempts per email or tenant per window.
+    pub portal_auth_max_attempts_per_window: usize,
+    /// Compact the sibling journal into an atomic snapshot after this many appended entries (`0` disables entry-count trigger).
+    pub journal_compact_entries: usize,
+    /// Compact the sibling journal into an atomic snapshot after this many appended bytes (`0` disables byte-size trigger).
+    pub journal_compact_bytes: u64,
 }
 
 impl BillingConfig {
@@ -92,9 +136,19 @@ impl BillingConfig {
             portal_token_secret: portal_token_secret.into(),
             public_site_origin: "https://ordinality.dev".to_owned(),
             state_file: None,
+            gcs_store: None,
             webhook_tolerance_secs: DEFAULT_STRIPE_WEBHOOK_TOLERANCE_SECS,
             pilot_rate_limit_ms: DEFAULT_PILOT_RATE_LIMIT_MS,
             portal_token_ttl_secs: DEFAULT_PORTAL_TOKEN_TTL_SECS,
+            portal_challenge_ttl_secs: DEFAULT_PORTAL_CHALLENGE_TTL_SECS,
+            portal_challenge_max_attempts: DEFAULT_PORTAL_CHALLENGE_MAX_ATTEMPTS,
+            portal_challenge_rate_limit_window_secs:
+                DEFAULT_PORTAL_CHALLENGE_RATE_LIMIT_WINDOW_SECS,
+            portal_challenge_max_requests_per_window:
+                DEFAULT_PORTAL_CHALLENGE_MAX_REQUESTS_PER_WINDOW,
+            portal_auth_max_attempts_per_window: DEFAULT_PORTAL_AUTH_MAX_ATTEMPTS_PER_WINDOW,
+            journal_compact_entries: DEFAULT_JOURNAL_COMPACT_ENTRIES,
+            journal_compact_bytes: DEFAULT_JOURNAL_COMPACT_BYTES,
         }
     }
 }
@@ -213,6 +267,8 @@ pub(crate) struct CustomerSubscriptionRecord {
     pub stripe_subscription_id: Option<String>,
     /// Active tier name (`enterprise-pilot` or `team`).
     pub tier: String,
+    /// Latest Stripe subscription lifecycle status (`active`, `trialing`, `past_due`, `canceled`, etc.).
+    pub subscription_status: String,
     /// Current licensed seat limit.
     pub max_seats: u64,
     /// Current licensed repository limit.
@@ -263,6 +319,79 @@ pub enum WebhookOutcome {
         /// Stripe event type.
         event_type: String,
     },
+    /// Subscription status was updated in the store without minting a new license.
+    StatusUpdated {
+        /// Stripe event type (`customer.subscription.deleted`, `invoice.payment_failed`, etc.).
+        event_type: String,
+        /// Tenant ID whose subscription status was updated.
+        tenant_id_hex: String,
+        /// Recorded Stripe subscription status.
+        subscription_status: String,
+    },
+}
+
+/// The eight Stripe Subscription API lifecycle statuses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SubscriptionStatus {
+    Incomplete,
+    IncompleteExpired,
+    Trialing,
+    Active,
+    PastDue,
+    Canceled,
+    Unpaid,
+    Paused,
+}
+
+impl SubscriptionStatus {
+    pub(crate) fn parse(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "incomplete" => Some(Self::Incomplete),
+            "incomplete_expired" => Some(Self::IncompleteExpired),
+            "trialing" => Some(Self::Trialing),
+            "active" => Some(Self::Active),
+            "past_due" => Some(Self::PastDue),
+            "canceled" => Some(Self::Canceled),
+            "unpaid" => Some(Self::Unpaid),
+            "paused" => Some(Self::Paused),
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Incomplete => "incomplete",
+            Self::IncompleteExpired => "incomplete_expired",
+            Self::Trialing => "trialing",
+            Self::Active => "active",
+            Self::PastDue => "past_due",
+            Self::Canceled => "canceled",
+            Self::Unpaid => "unpaid",
+            Self::Paused => "paused",
+        }
+    }
+
+    /// Only `active` and `trialing` subscriptions are entitled to a minted Team license.
+    pub(crate) const fn is_entitled(self) -> bool {
+        matches!(self, Self::Active | Self::Trialing)
+    }
+}
+
+/// Stored keyed-MAC portal email challenge record (never stores plaintext code).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PortalChallengeRecord {
+    /// 32-char lowercase hex tenant ID.
+    pub tenant_id_hex: String,
+    /// Normalized lowercase billing owner email.
+    pub billing_email: String,
+    /// Hex-encoded HMAC-SHA256 digest of the challenge code bound to tenant and email.
+    pub code_mac_hex: String,
+    /// Issuance timestamp in Unix epoch seconds.
+    pub issued_at_secs: u64,
+    /// Expiration timestamp in Unix epoch seconds.
+    pub expires_at_secs: u64,
+    /// Count of failed verification attempts against this challenge.
+    pub failed_attempts: u32,
 }
 
 /// Request to authenticate a billing owner for the customer license portal.
@@ -272,6 +401,8 @@ pub struct PortalAuthRequest {
     pub email: String,
     /// 32-char lowercase hex tenant ID.
     pub tenant_id_hex: String,
+    /// Single-use verification code delivered out-of-band to the billing owner email.
+    pub challenge_code: String,
 }
 
 /// Authenticated customer portal session token response.

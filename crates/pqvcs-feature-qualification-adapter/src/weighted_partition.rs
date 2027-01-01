@@ -363,12 +363,21 @@ pub(crate) fn partition_all_shards_with_concurrency<'a>(
                 });
             }
 
-            let split_threshold_ms = if shard_count > 1 {
-                total_runnable_ms / ((10 * shard_count) as u64)
+            let target_chunk_ms = if shard_count > 1 {
+                (total_runnable_ms / ((5 * shard_count) as u64)).max(1)
             } else {
-                total_runnable_ms
+                total_runnable_ms.max(1)
             };
             let multi_binary = by_binary.len() > 1;
+            let mut planned_load: Vec<u64> = states
+                .iter()
+                .map(|st| {
+                    st.overhead_ms
+                        .saturating_mul(effective_threads as u64)
+                        .saturating_add(st.total_work)
+                })
+                .collect();
+            let all_shards: Vec<usize> = (0..shard_count).collect();
 
             struct ScheduleUnit<'a> {
                 total_weight_ms: u64,
@@ -376,11 +385,24 @@ pub(crate) fn partition_all_shards_with_concurrency<'a>(
                 min_group_limit: usize,
                 sort_key: String,
                 preferred_shard: usize,
+                affinity_shards: Vec<usize>,
                 items: Vec<PlannedTest<'a>>,
             }
 
+            let mut ranked_bins: Vec<(String, u64, Vec<PlannedTest<'a>>)> = by_binary
+                .into_iter()
+                .map(|(bin_key, items)| {
+                    let bin_weight = items
+                        .iter()
+                        .fold(0u64, |acc, item| acc.saturating_add(item.weight_ms));
+                    (bin_key, bin_weight, items)
+                })
+                .collect();
+            ranked_bins
+                .sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+
             let mut units: Vec<ScheduleUnit<'a>> = Vec::new();
-            for (bin_key, mut items) in by_binary {
+            for (bin_key, bin_weight, mut items) in ranked_bins {
                 items.sort_by(|left, right| {
                     right
                         .weight_ms
@@ -404,10 +426,17 @@ pub(crate) fn partition_all_shards_with_concurrency<'a>(
                         })
                         .then_with(|| left.test.test_id.cmp(&right.test.test_id))
                 });
-                let bin_weight: u64 = items
-                    .iter()
-                    .fold(0u64, |acc, item| acc.saturating_add(item.weight_ms));
-                if multi_binary && split_threshold_ms > 0 && bin_weight <= split_threshold_ms {
+                let k = if !multi_binary && shard_count > 1 {
+                    shard_count
+                } else {
+                    usize::try_from(bin_weight.div_ceil(target_chunk_ms))
+                        .unwrap_or(shard_count)
+                        .clamp(1, shard_count)
+                };
+                let mut ordered: Vec<usize> = (0..shard_count).collect();
+                ordered.sort_by_key(|&s| (planned_load[s], s));
+                if k <= 1 {
+                    planned_load[ordered[0]] = planned_load[ordered[0]].saturating_add(bin_weight);
                     let max_threads = items
                         .iter()
                         .map(|item| item.concurrency.threads_required)
@@ -429,9 +458,16 @@ pub(crate) fn partition_all_shards_with_concurrency<'a>(
                         min_group_limit,
                         sort_key: bin_key,
                         preferred_shard: preferred,
+                        affinity_shards: all_shards.clone(),
                         items,
                     });
                 } else {
+                    let mut aff: Vec<usize> = ordered.into_iter().take(k).collect();
+                    aff.sort_unstable();
+                    let per_shard = bin_weight / (k as u64);
+                    for &s in &aff {
+                        planned_load[s] = planned_load[s].saturating_add(per_shard);
+                    }
                     for item in items {
                         let group_lim = item
                             .concurrency
@@ -443,6 +479,7 @@ pub(crate) fn partition_all_shards_with_concurrency<'a>(
                             min_group_limit: group_lim,
                             sort_key: item.test.test_id.clone(),
                             preferred_shard: item.preferred_shard,
+                            affinity_shards: aff.clone(),
                             items: vec![item],
                         });
                     }
@@ -460,11 +497,12 @@ pub(crate) fn partition_all_shards_with_concurrency<'a>(
 
             let mut binary_shards: BTreeMap<String, Vec<usize>> = BTreeMap::new();
             for unit in units {
-                let mut best_shard = 0usize;
+                let mut best_shard = unit.affinity_shards[0];
                 let mut best_key = (u64::MAX, u64::MAX, u64::MAX, u64::MAX, u64::MAX, usize::MAX);
                 let mut best_state: Option<ShardSimState> = None;
 
-                for (shard_idx, state) in states.iter().enumerate() {
+                for &shard_idx in &unit.affinity_shards {
+                    let state = &states[shard_idx];
                     let mut sim = ShardSimState {
                         overhead_ms: state.overhead_ms,
                         global_slots: state.global_slots.clone(),

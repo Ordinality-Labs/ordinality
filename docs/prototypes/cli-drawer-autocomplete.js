@@ -26,10 +26,10 @@
       'ord undo --dry-run',
       'ord op log --json',
       'ord status',
-      'ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers'
+      'ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers --evaluation-time 1797868330'
     ],
     'offline-proofs': [
-      'ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers',
+      'ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers --evaluation-time 1797868330',
       'ord status',
       'ord key list',
       'ord agent list',
@@ -72,7 +72,7 @@
     ],
     'key-trust-blame': [
       'ord key list --json',
-      'ord key trust 8a1e4d90c3f2 --local',
+      'ord key trust 9c3f11d05a62 --local',
       'ord blame src/auth/token.rs --json',
       'ord provenance main..@ --format json',
       'ord status'

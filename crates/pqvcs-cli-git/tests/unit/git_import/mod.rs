@@ -564,6 +564,7 @@ mod overlay_tree_tests;
 mod part_1;
 mod part_2;
 mod part_3;
+mod predecessor_and_drift_tests;
 mod ref_state_cache_raw_tag_tests;
 mod ref_state_cache_tests;
 mod sync_point_tests;
