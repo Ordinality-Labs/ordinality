@@ -41,42 +41,42 @@ pub(super) fn object_format_name(format: ObjectFormat) -> &'static [u8] {
 
 /// Inputs for reconstructing a [`ProofSnapshot`] from a recorded `SAVE` operation.
 #[derive(Debug, Clone, Copy)]
-pub struct SavedRevisionSnapshotInput<'a> {
+pub(crate) struct SavedRevisionSnapshotInput<'a> {
     /// Explicit authority scope pinned by the caller.
-    pub authority: AuthorityScope,
+    pub(crate) authority: AuthorityScope,
     /// View object ID before the saved change.
-    pub previous_view_id: &'a ObjectId,
+    pub(crate) previous_view_id: &'a ObjectId,
     /// Parent revision object ID (or target revision if root).
-    pub previous_revision: &'a ObjectId,
+    pub(crate) previous_revision: &'a ObjectId,
     /// Parent tree object ID.
-    pub previous_tree: &'a ObjectId,
+    pub(crate) previous_tree: &'a ObjectId,
     /// Operation-log position immediately before the saved change.
-    pub previous_log_position: u64,
+    pub(crate) previous_log_position: u64,
     /// View object ID recorded as the `SAVE` operation output.
-    pub target_view_id: &'a ObjectId,
+    pub(crate) target_view_id: &'a ObjectId,
     /// Saved revision object ID.
-    pub target_revision: &'a ObjectId,
+    pub(crate) target_revision: &'a ObjectId,
     /// Decoded target [`Change`] object.
-    pub target_change: &'a Change,
+    pub(crate) target_change: &'a Change,
     /// Exact intent bytes (the saved change description).
-    pub intent_bytes: &'a [u8],
+    pub(crate) intent_bytes: &'a [u8],
     /// Agent run ID when the save was performed by an agent.
-    pub agent_run_id: Option<[u8; 16]>,
+    pub(crate) agent_run_id: Option<[u8; 16]>,
     /// Delegation entry digest when the save was performed by an agent.
-    pub delegation_id: Option<[u8; DIGEST_LEN]>,
+    pub(crate) delegation_id: Option<[u8; DIGEST_LEN]>,
 }
 
 /// Reconstructed colocated Git observation and publication record for a saved revision.
 #[derive(Debug, Clone)]
-pub struct SavedGitEvidence {
+pub(crate) struct SavedGitEvidence {
     /// Pre-save Git observation reconstructed from the operation log.
-    pub observation: GitObservationSnapshot,
+    pub(crate) observation: GitObservationSnapshot,
     /// Post-save Git publication record, if a `GIT_EXPORT` exported the revision.
-    pub publication: Option<ProofRecord>,
+    pub(crate) publication: Option<ProofRecord>,
 }
 
 /// Reconstructs a [`ProofSnapshot`] read-only from objects already persisted in `store`.
-pub fn capture_saved_revision(
+pub(crate) fn capture_saved_revision(
     repo: &Repo,
     store: &dyn ObjectStore,
     input: SavedRevisionSnapshotInput<'_>,
@@ -163,7 +163,7 @@ pub fn capture_saved_revision(
 
 /// Reconstructs colocated Git observation and publication records for a saved
 /// revision purely from the recorded operation log and object store.
-pub fn reconstruct_saved_git_evidence(
+pub(crate) fn reconstruct_saved_git_evidence(
     repo: &Repo,
     idx: &OpIndex,
     save_position: usize,
@@ -282,7 +282,7 @@ pub fn reconstruct_saved_git_evidence(
 
 /// Captures [`AuthorizationSnapshot`] for a saved agent revision using the stored
 /// signed action and delegation records without needing the ephemeral agent private key.
-pub fn capture_saved_agent_authorization(
+pub(crate) fn capture_saved_agent_authorization(
     proposal: &ProposalSnapshot,
     signed_action: &SignedRecord<ActionRecord>,
     delegation: &SignedRecord<DelegationRecord>,

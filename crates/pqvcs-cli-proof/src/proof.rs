@@ -1417,7 +1417,7 @@ fn canonical_object_list(ids: &[ObjectId]) -> Result<Vec<[u8; DIGEST_LEN]>, Proo
 }
 
 pub(crate) mod git_bridge;
-pub mod saved;
+pub(crate) mod saved;
 use git_bridge::{observe_git, resolve_git_and_config_read_only};
 use saved::object_format_name;
 
