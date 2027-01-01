@@ -506,10 +506,12 @@ Flags:
 - `-y` / `--yes`: apply a `--selective`, `--run`, or `--revision` undo without asking for interactive confirmation.
 - `-n` / `--dry-run`: preview what `ord undo` would change under a read lock without modifying the repository or working copy.
 - `-f` / `--force`: allow undo while a colocated Git operation is in progress.
-- `--stat`: show per-file diffstat in the undo preview (requires `--run`).
-- `--patch`: show unified diff patches in the undo preview (requires `--run`).
-- `--exclude <path>...`: exclude file or directory paths when undoing with `--run` or `-r`/`--revision` (repeatable).
-- `<path>...`: undo only these file or directory paths when undoing with `--run` or `-r`/`--revision`.
+- `--stat`: show per-file diffstat in the undo preview or summary.
+- `-p` / `--patch`: show unified diff patches in the undo preview or summary.
+- `-i` / `--interactive`: interactively select individual diff hunks to undo when using `--selective`, `--run`, or `-r`/`--revision` (conflicts with `--hunks`, `--dry-run`, and `--json`).
+- `--hunks <path>:<indices>`: non-interactively select hunks to undo (repeatable; requires `--selective`, `--run`, or `-r`/`--revision`).
+- `--exclude <path>...`: exclude file or directory paths when undoing with `--selective`, `--run`, or `-r`/`--revision` (repeatable).
+- `<path>...`: undo only these file or directory paths when undoing with `--selective`, `--run`, or `-r`/`--revision`.
 - `--json`: emit the `ordinality.cli.v1` JSON envelope.
 
 Without `--op`, the target is the most recent snapshot, save, restore or undo-by-agent-run operation that is not already undone. Running `ord undo` again takes back the next earlier one. Init, run start, run end, rescue and run closed operations are not plain undo targets.

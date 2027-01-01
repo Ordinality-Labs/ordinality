@@ -79,6 +79,7 @@ mod cli_switch_coalesce;
 mod cli_switch_dirty;
 mod cli_tree_stats_cache;
 mod m9_schema;
+mod undo_hunks;
 mod undo_revision;
 mod undo_run;
 mod undo_run_preview;
