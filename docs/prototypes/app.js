@@ -163,24 +163,24 @@
 
   function parseHashRoute(rawHash) {
     var cleaned = String(rawHash || '').replace(/^#/, '');
-    if (!cleaned) return { view: null, repo: null, rev: null, unknownView: null, search: '' };
-    var parts = cleaned.split('?');
-    var rawView = parts[0] || null;
+    if (!cleaned) return { view: null, repo: null, rev: null, cli: false, unknownView: null, search: '' };
+    var parts = cleaned.split('?'), rawView = parts[0] || null;
     var unknownView = rawView && ALL_VIEWS.indexOf(rawView) === -1 ? rawView : null;
-    var repo = null, rev = null;
+    var repo = null, rev = null, cli = false;
     if (parts[1]) {
-      var params = new URLSearchParams(parts[1]);
+      var params = new URLSearchParams(parts[1]), rawCli = params.get('cli');
       repo = params.get('repo'); rev = params.get('rev');
+      cli = rawCli === '1' || (rawCli !== null && rawCli.toLowerCase() === 'true');
     }
-    return { view: unknownView ? 'working-copy' : rawView, repo: repo, rev: rev, unknownView: unknownView, search: parts[1] || '' };
+    return { view: unknownView ? 'working-copy' : rawView, repo: repo, rev: rev, cli: cli, unknownView: unknownView, search: parts[1] || '' };
   }
 
-  function serializeHashRoute(viewName) {
-    var params = new URLSearchParams();
+  function serializeHashRoute(viewName, options) {
+    var opts = options || {}, params = new URLSearchParams();
     if (state.repoId) params.set('repo', state.repoId);
     if (state.activeRevId) params.set('rev', state.activeRevId);
-    var qs = params.toString();
-    return '#' + viewName + (qs ? '?' + qs : '');
+    if (opts.cli !== undefined ? Boolean(opts.cli) : parseHashRoute(window.location.hash).cli) params.set('cli', '1');
+    var qs = params.toString(); return '#' + viewName + (qs ? '?' + qs : '');
   }
 
   var routeCoordinator = {
@@ -424,7 +424,7 @@
     if ((viewName === 'pr-workbench' || viewName === 'git-bridge') && window.OrdWorkbenchLoader) {
       var prToken = ++viewSwitchToken;
       var prChunks = coreHelpers.prependCoreLazyChunks(window.OrdPrWorkbench ? [] : ['pr-workbench'], shellBus);
-      var prStyles = viewName === 'pr-workbench' ? ['pr-workbench'] : [];
+      var prStyles = viewName === 'pr-workbench' ? ['workbench-views', 'pr-workbench'] : [];
       coreHelpers.loadChunkWithRecovery(prChunks, { styles: prStyles, errorKey: 'pr-workbench', label: viewName === 'pr-workbench' ? 'Pull Requests workbench' : 'Git Bridge PR tools', isStale: function () { return prToken !== viewSwitchToken; }, container: function () { return document.querySelector('#view-' + viewName + ' .workbench-container') || document.getElementById('view-' + viewName); }, onLoaded: function () { if (window.OrdPrWorkbench && typeof window.OrdPrWorkbench.setRepository === 'function') window.OrdPrWorkbench.setRepository(state.repoId, { silent: true, workspaceName: state.activeWorkspaceName || 'default' }); if (prToken === viewSwitchToken && state.activeView === 'pr-workbench' && window.OrdPrWorkbench && window.OrdPrWorkbench.render) window.OrdPrWorkbench.render(); if (prToken === viewSwitchToken && state.activeView === 'git-bridge') renderGitBridge(); }, onRetry: function () { switchView(viewName, false, { silent: true }); } });
     } else { viewSwitchToken += 1; }
     renderViewByName(viewName);
@@ -459,12 +459,10 @@
       announceStatus('Unknown view "' + route.unknownView + '"; showing Working Copy.');
     } else if (route.hasExplicitView) { if (route.view !== state.activeView) switchView(route.view, false, { silent: true }); }
     else if (state.activeView !== 'working-copy') switchView('working-copy', false, { silent: true });
+    if (parsed.cli && typeof openCliDrawerRef === 'function') openCliDrawerRef();
   }
 
-
   /* ── Lazy View & Style Dispatch ───────────────────────────────────────── */
-
-
   function runLazyView(chunks, styles, ensureFn, method, viewName, args) {
     var loader = window.OrdWorkbenchLoader;
     var allChunks = coreHelpers.prependCoreLazyChunks(chunks, shellBus);
@@ -914,6 +912,7 @@
     function closeCliDrawer() {
       syncSharedOverlay('cli-drawer', false);
       setOverlayOpen(cliDrawer, toggleCliBtn, false, { rootClass: 'cli-drawer-open' });
+      if (parseHashRoute(window.location.hash).cli) window.history.replaceState({ view: state.activeView }, '', serializeHashRoute(state.activeView, { cli: false }));
     }
 
     window.OrdShellCommandDispatcher = function (rawCmd) {
