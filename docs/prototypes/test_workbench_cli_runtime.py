@@ -28,12 +28,12 @@ class TestWorkbenchCliRuntime(unittest.TestCase):
                 proof_btn = page.locator(".ord-verb-btn[data-ord-cmd^='ord proof verify ']")
                 self.assertEqual(
                     proof_btn.get_attribute("data-ord-cmd"),
-                    "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --trust-anchors .ord/signers",
+                    "ord proof verify --trust-anchors .ord/signers .ord/proofs/pcc_8f2a9c41.ocp",
                 )
                 page.locator("#repo-selector").select_option("my-team/core-sdk@main")
                 self.assertEqual(
                     proof_btn.get_attribute("data-ord-cmd"),
-                    "ord proof verify .ord/proofs/pcc_2203c9e1.ocp --trust-anchors .ord/signers",
+                    "ord proof verify --trust-anchors .ord/signers .ord/proofs/pcc_2203c9e1.ocp",
                 )
                 page.locator("#repo-selector").select_option("my-team/app-repo@main")
 
