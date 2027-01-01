@@ -10,9 +10,11 @@ use pqvcs_cli_core::prefs::{AgentDuration, LayeredPreferences};
 use pqvcs_cli_core::workspace_registry;
 use pqvcs_cli_engine::commands::integrate::load_change;
 use pqvcs_cli_engine::commands::run_meta::{probe_active_run_lock, read_run_metadata};
+use pqvcs_cli_git::git::binary::Git;
 use pqvcs_cli_git::git::remotes::{
-    has_configured_branch_upstream, observe_all_upstreams, BranchUpstream,
+    has_configured_branch_upstream, observe_all_upstreams_in_process, BranchUpstream,
 };
+use pqvcs_cli_git::BridgeContextGitExt;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitSyncRecord, HeadState};
 use pqvcs_kernel::hash::ObjectId;
@@ -29,7 +31,7 @@ use super::collect::{
 };
 use crate::commands::log::{prefix, CHANGE_PREFIX, RUN_PREFIX};
 use crate::commands::status::{revision_full, revision_prefix};
-use crate::commands::RunContext;
+use crate::commands::{BridgeContext, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::ops::{IndexedOp, OpIndex};
@@ -278,21 +280,80 @@ fn effective_active_branch(
     Ok(None)
 }
 
-fn load_branch_upstreams(repo: &Repo, colocated: bool) -> HashMap<Vec<u8>, BranchUpstream> {
+fn load_branch_upstreams(
+    repo: &Repo,
+    idx: &OpIndex,
+    bridge: &mut BridgeContext,
+    colocated: bool,
+) -> HashMap<Vec<u8>, BranchUpstream> {
     if !colocated {
         return HashMap::new();
     }
-    if let Ok(dirs) = crate::git::colocate::resolve_git_dirs(repo.root())
+    if let Some(cfg) = bridge.config() {
+        if cfg.branch_remotes.is_empty() || cfg.branch_merges.is_empty() {
+            return HashMap::new();
+        }
+    } else if let Ok(dirs) = bridge.resolved_git_dirs(repo)
         && !has_configured_branch_upstream(&dirs.common_dir)
     {
         return HashMap::new();
     }
-    match crate::git::config::find_and_read_best_effort(repo) {
-        Ok(crate::git::config::FoundGitConfig::Ready(git, _cfg)) => observe_all_upstreams(&git),
-        _ => HashMap::new(),
+
+    let (git, config) = match (bridge.take_git(), bridge.take_config()) {
+        (Some(git), Some(config)) => (git, config),
+        (Some(git), None) => match crate::git::config::read_uncached(&git) {
+            Ok(config) => (git, config),
+            Err(_) => {
+                bridge.set_git(git);
+                return HashMap::new();
+            }
+        },
+        (None, Some(config)) => match Git::find(repo.root()) {
+            Ok(git) => (git, config),
+            Err(_) => {
+                bridge.set_config(config);
+                return HashMap::new();
+            }
+        },
+        (None, None) => match crate::git::config::find_and_read_read_only(repo) {
+            Ok(crate::git::config::FoundGitConfig::Ready(git, config)) => (git, *config),
+            _ => return HashMap::new(),
+        },
+    };
+
+    if config.branch_remotes.is_empty() || config.branch_merges.is_empty() {
+        bridge.set_git(git);
+        bridge.set_config(config);
+        return HashMap::new();
     }
+
+    let state = if let Some(state) = bridge.git_state() {
+        state.clone()
+    } else {
+        let Ok(git_dirs) = bridge.resolved_git_dirs(repo) else {
+            bridge.set_git(git);
+            bridge.set_config(config);
+            return HashMap::new();
+        };
+        match crate::git::import::fast_files::observe_git_state(
+            repo, idx, &git, &config, bridge, &git_dirs,
+        ) {
+            Ok(state) => state,
+            Err(_) => {
+                bridge.set_git(git);
+                bridge.set_config(config);
+                return HashMap::new();
+            }
+        }
+    };
+
+    let upstreams = observe_all_upstreams_in_process(&git, &config, &state);
+    bridge.set_git(git);
+    bridge.set_config(config);
+    upstreams
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn collect_branches_section(
     repo: &Repo,
     store: &dyn ObjectStore,
@@ -301,9 +362,10 @@ pub(super) fn collect_branches_section(
     parent_rev: Option<&ObjectId>,
     branches_by_rev: &HashMap<ObjectId, Vec<String>>,
     colocated: bool,
+    bridge: &mut BridgeContext,
 ) -> Result<BranchesSection, CliError> {
     let active = effective_active_branch(repo, store, idx, view, colocated)?;
-    let upstreams = load_branch_upstreams(repo, colocated);
+    let upstreams = load_branch_upstreams(repo, idx, bridge, colocated);
     let mut change_cache: HashMap<ObjectId, Change> = HashMap::new();
 
     let mut branches = Vec::with_capacity(view.branches().len());
