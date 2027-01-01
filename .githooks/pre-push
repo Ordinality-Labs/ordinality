@@ -464,7 +464,7 @@ hook_cr="$(printf '\r')"
 hook_tab="$(printf '\t')"
 
 reset_parsed_scope() {
-    parsed_rust=""; parsed_linux_rust=""; parsed_windows_rust=""; parsed_rust_workspace=""
+    parsed_rust=""; parsed_linux_rust=""; parsed_linux_rust_static=""; parsed_windows_rust=""; parsed_rust_workspace=""
     parsed_local_rust=""; parsed_local_rust_workspace=""
     parsed_deps=""; parsed_action_pins=""; parsed_automation=""; parsed_m8_lab=""
     parsed_docs_static=""; parsed_binary_replay=""; parsed_sentry_sidecar=""
@@ -482,6 +482,8 @@ apply_parsed_scope() {
     fi
     if [ "${parsed_local_rust:-true}" = "false" ]; then
         host_rust=false
+    elif [ "$parsed_linux_rust_static" = "true" ]; then
+        host_rust=true
     elif is_windows_host; then
         host_rust="${parsed_windows_rust:-${parsed_local_rust:-$parsed_rust}}"
     else
@@ -550,6 +552,7 @@ parse_scope_line() {
     case "$1" in
         rust=true|rust=false) parsed_rust="${1#rust=}" ;;
         linux_rust=true|linux_rust=false) parsed_linux_rust="${1#linux_rust=}" ;;
+        linux_rust_static=true|linux_rust_static=false) parsed_linux_rust_static="${1#linux_rust_static=}" ;;
         windows_rust=true|windows_rust=false) parsed_windows_rust="${1#windows_rust=}" ;;
         rust_workspace=true|rust_workspace=false) parsed_rust_workspace="${1#rust_workspace=}" ;;
         local_rust=true|local_rust=false) parsed_local_rust="${1#local_rust=}" ;;
