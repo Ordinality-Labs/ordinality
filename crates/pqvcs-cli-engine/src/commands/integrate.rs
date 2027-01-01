@@ -297,7 +297,8 @@ fn all_view_roots_equal(view: &View, target: &ObjectId) -> bool {
 
 /// Builds a deterministic parent -> sorted-children map for all revisions
 /// reachable from `view`.
-pub fn reachable_children(
+#[cfg(test)]
+pub(crate) fn reachable_children(
     store: &dyn ObjectStore,
     view: &View,
 ) -> Result<HashMap<ObjectId, Vec<ObjectId>>, CliError> {
@@ -308,7 +309,8 @@ pub fn reachable_children(
 /// Builds a deterministic parent -> sorted-children map for all revisions
 /// reachable from `view`, populating and reusing `cache` so each reachable
 /// [`Change`] is read and decoded at most once.
-pub fn reachable_children_cached(
+#[cfg(test)]
+pub(crate) fn reachable_children_cached(
     store: &dyn ObjectStore,
     view: &View,
     cache: &mut HashMap<ObjectId, Change>,
@@ -343,7 +345,12 @@ pub fn reachable_children_cached(
 }
 
 mod descendants;
-pub use self::descendants::{descendants_of_target_cached, descendants_of_target_in_repo_cached};
+use self::descendants::descendants_of_any_cached;
+pub use self::descendants::{
+    children_above_min_generation_in_repo_cached, descendants_of_any_in_repo_cached,
+    descendants_of_target_cached, descendants_of_target_in_repo_cached,
+    is_revision_reachable_in_repo,
+};
 
 /// Returns all strict descendants of `seeds` within `children`.
 pub fn descendants_of(
@@ -380,14 +387,16 @@ pub struct DiscoveredStack {
 }
 
 /// Discovers local branches in the working copy's stack in bottom-up
-/// topological order (closest to trunk first, tips last).
+/// topological order (closest to trunk first, tips last), loading `repo`'s
+/// `.ord/commit-graph.cache` read-only in memory to prune historical commits.
 ///
 /// Collects both ancestors of `working_copy`'s parents above `trunk_revs` and
-/// descendants of `working_copy`'s parents using [`reachable_children_cached`]
-/// and [`descendants_of`]. Branches for which `is_excluded_branch` returns
+/// descendants of `working_copy`'s parents using generation-pruned
+/// `CommitGraphCache` queries. Branches for which `is_excluded_branch` returns
 /// `true` (such as parked branches, and trunk when `include_trunk` is `false`)
 /// are omitted.
-pub fn discover_stack_branches(
+pub fn discover_stack_branches_in_repo(
+    repo: &Repo,
     store: &dyn ObjectStore,
     view: &View,
     working_copy: &ObjectId,
@@ -395,7 +404,8 @@ pub fn discover_stack_branches(
     include_trunk: bool,
     is_excluded_branch: impl FnMut(&[u8]) -> bool,
 ) -> Result<Vec<(String, ObjectId)>, CliError> {
-    discover_stack_branches_with_cache(
+    discover_stack_branches_inner(
+        Some(repo),
         store,
         view,
         working_copy,
@@ -406,10 +416,31 @@ pub fn discover_stack_branches(
     .map(|discovered| discovered.branches)
 }
 
-/// Like [`discover_stack_branches`], returning the discovered stack revision
-/// set, excluded trunk boundary, and shared [`Change`] cache so callers can
-/// perform bounded ordering walks without re-reading the object store.
+/// Like [`discover_stack_branches_in_repo`], returning the discovered stack
+/// revision set, excluded trunk boundary, and shared [`Change`] cache so
+/// callers can perform bounded ordering walks without re-reading the object
+/// store.
 pub fn discover_stack_branches_with_cache(
+    store: &dyn ObjectStore,
+    view: &View,
+    working_copy: &ObjectId,
+    trunk_revs: &[ObjectId],
+    include_trunk: bool,
+    is_excluded_branch: impl FnMut(&[u8]) -> bool,
+) -> Result<DiscoveredStack, CliError> {
+    discover_stack_branches_inner(
+        None,
+        store,
+        view,
+        working_copy,
+        trunk_revs,
+        include_trunk,
+        is_excluded_branch,
+    )
+}
+
+fn discover_stack_branches_inner(
+    repo: Option<&Repo>,
     store: &dyn ObjectStore,
     view: &View,
     working_copy: &ObjectId,
@@ -445,8 +476,10 @@ pub fn discover_stack_branches_with_cache(
             &mut changes,
         )?
     };
-    let children = reachable_children_cached(store, view, &mut changes)?;
-    let descendants = descendants_of(wc_parents, &children);
+    let descendants = match repo {
+        Some(r) => descendants_of_any_in_repo_cached(r, store, view, &wc_parents, &mut changes)?,
+        None => descendants_of_any_cached(store, view, &wc_parents, &mut changes)?,
+    };
 
     let mut stack_revs: HashSet<ObjectId> = wc_ancestors
         .into_iter()
