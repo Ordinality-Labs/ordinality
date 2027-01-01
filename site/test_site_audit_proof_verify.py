@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import site as py_site
+import sys
 import tempfile
 import unittest
 
@@ -71,6 +73,9 @@ class ProofVerifyAuditContractTest(unittest.TestCase):
         self.assertTrue(any("expected_scope must be a JSON array" in e for e in ref_errs), ref_errs)
 
     def test_cli_contract_json_rejects_proof_verify_drift_and_pascal_codes(self) -> None:
+        repo_root_str = str(site_audit_try.REPO_ROOT.resolve())
+        if repo_root_str not in sys.path:
+            py_site.addsitedir(repo_root_str)
         from scripts.cli_contract_json import audit_json_and_wire_contracts, load_json_contract
 
         contract = load_json_contract(site_audit_try.REPO_ROOT)
