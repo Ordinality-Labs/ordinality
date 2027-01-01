@@ -119,3 +119,52 @@ fn html_supports_range_swap_summary_copy_patch_splitter_and_kind_conflict_pills(
     assert!(html.contains("function toggleConflictFilter()"));
     assert!(!html.contains("function makeBadge("));
 }
+
+#[test]
+fn html_syncs_state_with_url_hash_and_exposes_copy_link_button() {
+    let nodes = rich_nodes();
+    let html1 = render_html(&nodes);
+    let html2 = render_html(&nodes);
+    assert_eq!(html1, html2, "DAG HTML output must remain deterministic");
+    assert_eq!(
+        html1.matches("</script>").count(),
+        2,
+        "DAG viewer must keep exactly 2 script tags (JSON + inline JS)"
+    );
+
+    // Topbar #copy-link button uses existing .controls button tokens and accessible name.
+    assert!(html1.contains(
+        "id=\"copy-link\" type=\"button\" title=\"Copy shareable link to current view\" aria-label=\"Copy link to current view\">Link</button>"
+    ));
+    assert!(html1.contains(".copy-btn.copied, .controls button.copied"));
+
+    // URL hash read/write helpers, non-default params, history.replaceState, and hashchange guard.
+    for needle in [
+        "function readHashState(",
+        "function writeHashState(",
+        "new URLSearchParams(",
+        "window.history.replaceState(",
+        "window.addEventListener('hashchange'",
+        "isHydratingHash",
+        "params.set('rev'",
+        "params.set('cmp'",
+        "params.set('q'",
+        "params.set('run'",
+        "params.set('kind'",
+        "params.set('conflicts'",
+        "copyLinkBtn = $('copy-link')",
+        "copyText(window.location.href, copyLinkBtn)",
+        "hydrateFromHash(true)",
+    ] {
+        assert!(
+            html1.contains(needle),
+            "missing URL hash sync marker: {needle}"
+        );
+    }
+
+    // Offline and flat-token invariants remain intact.
+    assert!(!html1.contains("rgba("));
+    assert!(!html1.contains("box-shadow:"));
+    assert!(!html1.contains("<script src="));
+    assert!(!html1.contains("https://"));
+}
