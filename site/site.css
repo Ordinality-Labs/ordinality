@@ -475,7 +475,11 @@ p + .textlink { margin-top: var(--space-3) }
   border-radius: var(--radius-md);
   font: .78rem/1.55 var(--font-mono);
   color: var(--ink);
-  overflow-x: auto;
+  max-height: 22rem;
+  overflow: auto;
+}
+.proof-file.is-pending .proof-json-preview {
+  color: var(--ink-muted);
 }
 .proof-json-preview code {
   display: block;
