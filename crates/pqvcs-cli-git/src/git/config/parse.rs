@@ -6,6 +6,7 @@ use pqvcs_cli_core::wc::portable::Normalization;
 use pqvcs_cli_core::CliError;
 use pqvcs_kernel::git::ObjectFormat;
 
+use super::path_helpers::LocalConfigMatcher;
 use super::{AutoCrlf, ConfigEntry, Eol, GitConfig, RefStorage};
 
 impl Default for GitConfig {
@@ -38,6 +39,7 @@ impl Default for GitConfig {
             hooks_path: None,
             branch_remotes: BTreeMap::new(),
             branch_merges: BTreeMap::new(),
+            local_tracking_branches: BTreeSet::new(),
             remote_fetches: BTreeMap::new(),
             remote_urls: BTreeMap::new(),
             remote_push_urls: BTreeMap::new(),
@@ -167,9 +169,18 @@ pub(super) fn filter_bool_driver<'a>(key: &'a [u8], suffix: &[u8]) -> Option<&'a
 }
 
 /// Applies `branch.<name>.{remote,merge}`, `remote.<name>.{fetch,url,pushurl}`,
-/// and `url.<base>.{insteadOf,pushInsteadOf}` entries to `config`.
-pub(super) fn apply_remote_and_branch_entry(config: &mut GitConfig, entry: &ConfigEntry) -> bool {
+/// and `url.<base>.{insteadOf,pushInsteadOf}` entries to `config`, recording
+/// local-origin branch tracking names (including empty values) in
+/// `config.local_tracking_branches`.
+pub(super) fn apply_remote_and_branch_entry(
+    config: &mut GitConfig,
+    entry: &ConfigEntry,
+    local_matcher: Option<&mut LocalConfigMatcher<'_>>,
+) -> bool {
     if let Some(branch) = subsection_key(&entry.key, b"branch.", b".remote") {
+        if local_matcher.is_some_and(|m| m.matches(&entry.origin)) {
+            config.local_tracking_branches.insert(branch.to_vec());
+        }
         if entry.has_value && !entry.value.is_empty() {
             config
                 .branch_remotes
@@ -180,6 +191,9 @@ pub(super) fn apply_remote_and_branch_entry(config: &mut GitConfig, entry: &Conf
         return true;
     }
     if let Some(branch) = subsection_key(&entry.key, b"branch.", b".merge") {
+        if local_matcher.is_some_and(|m| m.matches(&entry.origin)) {
+            config.local_tracking_branches.insert(branch.to_vec());
+        }
         if entry.has_value && !entry.value.is_empty() {
             config
                 .branch_merges

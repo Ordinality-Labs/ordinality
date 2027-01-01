@@ -42,6 +42,12 @@ pub fn has_pending_export(repo: &Repo) -> bool {
 /// `.ord/git/config` when present and falling back to trying both Git object
 /// formats (`Sha1`, then `Sha256`) without invoking Git.
 pub fn validate_marker(repo: &Repo) -> Result<bool, CliError> {
+    if matches!(
+        std::fs::symlink_metadata(super::marker_path(repo)),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound
+    ) {
+        return Ok(false);
+    }
     let parsed = match super::super::colocate::read_config(repo) {
         Ok(Some(bridge)) => parse_marker(repo, bridge.object_format),
         Ok(None) | Err(_) => match parse_marker(repo, pqvcs_kernel::git::ObjectFormat::Sha1) {
