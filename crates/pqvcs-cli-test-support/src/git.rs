@@ -72,6 +72,8 @@ pub fn isolate_git(command: &mut Command, ord: &OrdHarness) {
 mod colocated_fixtures;
 mod config_cache;
 mod disk_cache;
+#[cfg(not(windows))]
+mod hooks;
 mod probe;
 mod remote;
 mod template_cache;
@@ -79,14 +81,12 @@ mod version;
 
 pub use crate::git_in_process::{
     git_head_oid, git_head_oid_in, git_ref_exists, git_ref_exists_in, git_ref_oid, git_ref_oid_in,
-    git_symbolic_head, init_default_in_process, isolate_git_env, read_loose_objects_in_process,
-    read_refs_in_process_or_git, run_agent_in_process, save_in_process, save_message_in_process,
-    status_in_process, status_output_in_process, try_git_sync_with_git_shim_in_process,
-    try_save_with_git_shim_in_process, try_status_with_git_shim_in_process, undo_in_process,
-    undo_run_in_process,
+    git_symbolic_head, init_default_in_process, isolate_git_env, read_git_local_config,
+    read_loose_objects_in_process, read_refs_in_process_or_git, run_agent_in_process,
+    save_in_process, save_message_in_process, status_in_process, status_output_in_process,
+    try_git_sync_with_git_shim_in_process, try_save_with_git_shim_in_process,
+    try_status_with_git_shim_in_process, undo_in_process, undo_run_in_process,
 };
-#[cfg(not(windows))]
-pub use colocated_fixtures::{colocated_hooks_saved, colocated_hooks_unborn};
 pub use colocated_fixtures::{colocated_with_backend, copy_cached_ssh_signing_fixture};
 pub use config_cache::{
     rebase_config_cache, rebase_config_cache_paths, rebase_config_cache_paths_with,
@@ -95,13 +95,16 @@ pub use disk_cache::{
     colocated_repo, colocated_with_save_repo, git_repo, git_repo_executable,
     DISABLE_TEMPLATE_CACHE_ENV,
 };
+#[cfg(not(windows))]
+pub use hooks::{colocated_hooks_saved, colocated_hooks_unborn};
 pub use probe::GitProbe;
 pub use remote::{
     bare_remote_with_seed, cloned_bare_remote_with_seed, colocated_with_bare_origin,
     colocated_with_bare_remote, colocated_with_remote,
     colocated_with_three_branch_stack_bare_origin, colocated_with_two_branch_stack_bare_origin,
-    colocated_with_two_branch_stack_bare_remote, diverged_cloned_bare_remote_with_seed, git_in_dir,
-    promisor_sparse_remote, rewrite_origin_url,
+    colocated_with_two_branch_stack_bare_remote, colocated_with_untracked_bare_origin,
+    colocated_with_untracked_bare_origin_alpha_beta, diverged_cloned_bare_remote_with_seed,
+    git_in_dir, promisor_sparse_remote, rewrite_origin_url,
 };
 pub use template_cache::SharedTemplateCache;
 pub(crate) use version::git_version_text;

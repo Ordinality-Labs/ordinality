@@ -206,3 +206,66 @@ fn proof_push_fails_closed_in_agent_run_before_network_io() {
         "blocked hosted proof-push must not open any TCP socket"
     );
 }
+
+#[test]
+fn write_private_file_atomically_creates_and_refreshes_with_0600_mode() {
+    let work = crate::test_tmp::temp_root()
+        .join(format!("hosted-write-private-file-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&work);
+    let creds_path = work.join(".ord").join("hosted-credentials.conf");
+
+    super::write_private_file(&creds_path, b"initial-credentials")
+        .expect("initial private credentials write");
+    assert_eq!(
+        fs::read(&creds_path).expect("read initial credentials"),
+        b"initial-credentials"
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&creds_path)
+                .expect("stat initial credentials")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        // Simulate a pre-existing file with looser permissions before refresh.
+        fs::set_permissions(&creds_path, fs::Permissions::from_mode(0o644))
+            .expect("loosen credentials mode");
+    }
+
+    super::write_private_file(&creds_path, b"refreshed-credentials")
+        .expect("refresh private credentials overwrite");
+    assert_eq!(
+        fs::read(&creds_path).expect("read refreshed credentials"),
+        b"refreshed-credentials"
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&creds_path)
+                .expect("stat refreshed credentials")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+
+    let entries: Vec<_> = fs::read_dir(work.join(".ord"))
+        .expect("read .ord dir")
+        .map(|entry| entry.expect("dir entry").file_name())
+        .collect();
+    assert_eq!(
+        entries.len(),
+        1,
+        "atomic publish must not leave staging temp files behind"
+    );
+
+    let _ = fs::remove_dir_all(&work);
+}

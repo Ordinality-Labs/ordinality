@@ -58,6 +58,8 @@ mod cli_rehearse;
 mod cli_rehearse_pairs;
 mod cli_rehearse_plan;
 mod cli_rehearse_workspace_merge;
+#[cfg(unix)]
+mod cli_rehearse_workspace_merge_editor;
 mod cli_reshape;
 mod cli_resolution_cache;
 mod cli_resolution_cache_bundle;

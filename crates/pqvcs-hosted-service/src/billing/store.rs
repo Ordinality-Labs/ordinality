@@ -1,17 +1,25 @@
 //! Persistent idempotency, customer subscription, issued license artifact,
 //! Pilot rate-limiting, and signed portal session token store.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use aws_lc_rs::{constant_time, hmac};
+use serde::de::{self, MapAccess, Visitor};
+use serde::ser::SerializeStruct;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{json, Value};
 
 use crate::appliance::write_file_atomic;
 
-use super::{BillingError, CustomerSubscriptionRecord, IssuedLicenseRecord};
+use super::{
+    parse_tenant_id_hex, validate_email, BillingError, CustomerSubscriptionRecord,
+    IssuedLicenseRecord,
+};
 
 #[derive(Debug, Default)]
 struct BillingState {
@@ -81,6 +89,11 @@ impl BillingStore {
                 "a 30-day Pilot license was already issued for this tenant ID recently".to_owned(),
             ));
         }
+        if guard.customers.contains_key(tenant_id_hex) {
+            return Err(BillingError::Conflict(
+                "a billing record already exists for this tenant ID".to_owned(),
+            ));
+        }
         Ok(())
     }
 
@@ -102,6 +115,11 @@ impl BillingStore {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.customers.contains_key(&record.tenant_id_hex) {
+            return Err(BillingError::Conflict(
+                "a billing record already exists for this tenant ID".to_owned(),
+            ));
+        }
         guard
             .pilot_by_email_ms
             .insert(record.billing_email.clone(), now_ms);
@@ -111,14 +129,8 @@ impl BillingStore {
         let customer = CustomerSubscriptionRecord {
             tenant_id_hex: record.tenant_id_hex.clone(),
             billing_email: record.billing_email.clone(),
-            stripe_customer_id: guard
-                .customers
-                .get(&record.tenant_id_hex)
-                .and_then(|c| c.stripe_customer_id.clone()),
-            stripe_subscription_id: guard
-                .customers
-                .get(&record.tenant_id_hex)
-                .and_then(|c| c.stripe_subscription_id.clone()),
+            stripe_customer_id: None,
+            stripe_subscription_id: None,
             tier: record.tier.clone(),
             max_seats: record.max_seats,
             max_repos: record.max_repos,
@@ -259,6 +271,96 @@ impl BillingStore {
     }
 }
 
+const PORTAL_TOKEN_CLAIM_FIELDS: &[&str] = &["email", "tenant_id_hex", "exp_secs"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PortalTokenClaims {
+    email: String,
+    tenant_id_hex: String,
+    exp_secs: u64,
+}
+
+impl Serialize for PortalTokenClaims {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut state = serializer.serialize_struct("PortalTokenClaims", 3)?;
+        state.serialize_field("email", &self.email)?;
+        state.serialize_field("tenant_id_hex", &self.tenant_id_hex)?;
+        state.serialize_field("exp_secs", &self.exp_secs)?;
+        state.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for PortalTokenClaims {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct ClaimsVisitor;
+
+        impl<'de> Visitor<'de> for ClaimsVisitor {
+            type Value = PortalTokenClaims;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a portal token claims JSON object")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut email: Option<String> = None;
+                let mut tenant_id_hex: Option<String> = None;
+                let mut exp_secs: Option<u64> = None;
+
+                while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+                    match key.as_ref() {
+                        "email" => {
+                            if email.is_some() {
+                                return Err(de::Error::duplicate_field("email"));
+                            }
+                            email = Some(map.next_value()?);
+                        }
+                        "tenant_id_hex" => {
+                            if tenant_id_hex.is_some() {
+                                return Err(de::Error::duplicate_field("tenant_id_hex"));
+                            }
+                            tenant_id_hex = Some(map.next_value()?);
+                        }
+                        "exp_secs" => {
+                            if exp_secs.is_some() {
+                                return Err(de::Error::duplicate_field("exp_secs"));
+                            }
+                            exp_secs = Some(map.next_value()?);
+                        }
+                        unknown => {
+                            return Err(de::Error::unknown_field(
+                                unknown,
+                                PORTAL_TOKEN_CLAIM_FIELDS,
+                            ));
+                        }
+                    }
+                }
+
+                let email = email.ok_or_else(|| de::Error::missing_field("email"))?;
+                let tenant_id_hex =
+                    tenant_id_hex.ok_or_else(|| de::Error::missing_field("tenant_id_hex"))?;
+                let exp_secs = exp_secs.ok_or_else(|| de::Error::missing_field("exp_secs"))?;
+
+                Ok(PortalTokenClaims {
+                    email,
+                    tenant_id_hex,
+                    exp_secs,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(ClaimsVisitor)
+    }
+}
+
 /// Signs a stateless HMAC-SHA256 portal bearer token bound to `(email, tenant, exp_secs)`.
 pub(super) fn sign_portal_token(
     secret: &str,
@@ -266,12 +368,18 @@ pub(super) fn sign_portal_token(
     tenant_id_hex: &str,
     exp_secs: u64,
 ) -> String {
-    let payload = format!("{email}|{tenant_id_hex}|{exp_secs}");
+    let claims = PortalTokenClaims {
+        email: email.to_owned(),
+        tenant_id_hex: tenant_id_hex.to_owned(),
+        exp_secs,
+    };
+    let payload_bytes =
+        serde_json::to_vec(&claims).expect("PortalTokenClaims JSON serialization is infallible");
     let key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
-    let sig = hmac::sign(&key, payload.as_bytes());
+    let sig = hmac::sign(&key, &payload_bytes);
     format!(
         "{}.{}",
-        hex::encode(payload.as_bytes()),
+        hex::encode(&payload_bytes),
         hex::encode(sig.as_ref())
     )
 }
@@ -304,21 +412,28 @@ pub(super) fn verify_portal_token(
             "portal session token signature invalid".to_owned(),
         ));
     }
-    let payload_str = String::from_utf8(payload_bytes)
-        .map_err(|_| BillingError::Unauthorized("portal token payload not UTF-8".to_owned()))?;
-    let mut parts = payload_str.split('|');
-    let email = parts.next().unwrap_or_default().to_owned();
-    let tenant = parts.next().unwrap_or_default().to_owned();
-    let exp_secs: u64 = parts
-        .next()
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| BillingError::Unauthorized("portal token missing expiry".to_owned()))?;
-    if now_secs > exp_secs {
+    let claims: PortalTokenClaims = serde_json::from_slice(&payload_bytes)
+        .map_err(|_| BillingError::Unauthorized("invalid portal token claims".to_owned()))?;
+    if now_secs > claims.exp_secs {
         return Err(BillingError::Unauthorized(
             "portal session token has expired".to_owned(),
         ));
     }
-    Ok((email, tenant))
+    let email = validate_email(&claims.email, false)
+        .map_err(|_| BillingError::Unauthorized("invalid portal token email".to_owned()))?;
+    if email != claims.email {
+        return Err(BillingError::Unauthorized(
+            "invalid portal token email".to_owned(),
+        ));
+    }
+    let (_, tenant_id_hex) = parse_tenant_id_hex(&claims.tenant_id_hex)
+        .map_err(|_| BillingError::Unauthorized("invalid portal token tenant".to_owned()))?;
+    if tenant_id_hex != claims.tenant_id_hex {
+        return Err(BillingError::Unauthorized(
+            "invalid portal token tenant".to_owned(),
+        ));
+    }
+    Ok((email, tenant_id_hex))
 }
 
 fn serialize_state(state: &BillingState) -> Value {
