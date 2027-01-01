@@ -169,10 +169,9 @@ impl Keymap {
             ),
             row(
                 format!(
-                    "{} / {} / {} (Diff)",
+                    "{} / {} (Diff)",
                     self.label(Action::ToggleHunk),
                     self.label(Action::ClearHunks),
-                    self.label(Action::ToggleDiffLayout),
                 ),
                 &format!(
                     "Hunk select / clear | {}: Diff layout (unified / split)",
