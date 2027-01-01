@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 use crate::error::CliError;
 use crate::repo::bad;
 
-mod agent;
+pub(crate) mod agent;
 mod alias;
 mod conditional;
 mod diff;
@@ -29,18 +29,18 @@ mod io;
 mod layered;
 #[cfg(test)]
 mod rebase_tests;
-mod sandbox;
+pub(crate) mod sandbox;
 mod template;
 mod template_preset;
 pub use agent::{
-    normalize_scope_pattern, parse_agent_budget_limit, parse_agent_hours, parse_agent_pattern_list,
-    validate_agent_name, validate_agent_pref_value, validate_agent_profile_name, AgentDuration,
-    AgentProfileField, BlastRadiusBudget, RemoteActionsPolicy, ScopeViolationAction,
-    AGENT_FINALIZATION_RESERVE_ENV, AGENT_MAX_BYTES_VAR, AGENT_MAX_FILES_VAR, AGENT_MAX_LINES_VAR,
-    AGENT_MIN_DURATION_ENV, DEFAULT_AGENT_HOURS_STR, DEFAULT_AGENT_NAME, DEFAULT_AGENT_SCOPE,
+    normalize_scope_pattern, validate_agent_name, validate_agent_pref_value,
+    validate_agent_profile_name, AgentDuration, BlastRadiusBudget, RemoteActionsPolicy,
+    ScopeViolationAction, AGENT_FINALIZATION_RESERVE_ENV, AGENT_MAX_BYTES_VAR, AGENT_MAX_FILES_VAR,
+    AGENT_MAX_LINES_VAR, AGENT_MIN_DURATION_ENV, DEFAULT_AGENT_HOURS_STR,
 };
 use agent::{
-    DEFAULT_AGENT_ON_SCOPE_VIOLATION_STR, DEFAULT_AGENT_REMOTE_ACTIONS_STR, DEFAULT_AGENT_TTL_STR,
+    AgentProfileField, DEFAULT_AGENT_ON_SCOPE_VIOLATION_STR, DEFAULT_AGENT_REMOTE_ACTIONS_STR,
+    DEFAULT_AGENT_TTL_STR,
 };
 pub use conditional::{
     expand_tilde_path, path_prefix_matches, remote_pattern_matches, ConditionalBlock,
@@ -62,8 +62,8 @@ pub use io::{
     read_preferences_if_exists, write_preferences,
 };
 pub use sandbox::{
-    parse_agent_env_list, parse_agent_host_list, parse_agent_path_list, validate_env_var_name,
-    validate_network_host_entry, validate_sandbox_path_entry, NetworkPolicy, SandboxMode,
+    validate_env_var_name, validate_network_host_entry, validate_sandbox_path_entry, NetworkPolicy,
+    SandboxMode,
 };
 use sandbox::{DEFAULT_AGENT_NETWORK_STR, DEFAULT_AGENT_SANDBOX_STR};
 pub use template::{
@@ -671,12 +671,12 @@ impl PrefKey {
                 Some("false")
             }
             Self::LogDefaultRevset => Some(DEFAULT_LOG_REVSET),
-            Self::AgentDefaultName => Some(DEFAULT_AGENT_NAME),
+            Self::AgentDefaultName => Some(agent::DEFAULT_AGENT_NAME),
             Self::AgentDefaultHours => Some(DEFAULT_AGENT_HOURS_STR),
             Self::AgentDefaultTtl => Some(DEFAULT_AGENT_TTL_STR),
             Self::AgentOnScopeViolation => Some(DEFAULT_AGENT_ON_SCOPE_VIOLATION_STR),
             Self::AgentRemoteActions => Some(DEFAULT_AGENT_REMOTE_ACTIONS_STR),
-            Self::AgentDefaultScope => Some(DEFAULT_AGENT_SCOPE),
+            Self::AgentDefaultScope => Some(agent::DEFAULT_AGENT_SCOPE),
             Self::AgentSandbox => Some(DEFAULT_AGENT_SANDBOX_STR),
             Self::AgentNetwork => Some(DEFAULT_AGENT_NETWORK_STR),
             _ => None,
