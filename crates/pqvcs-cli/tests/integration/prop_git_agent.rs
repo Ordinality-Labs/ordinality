@@ -650,18 +650,9 @@ fn run_case(case: u64, template: &Template) {
     undo_run_in_process(
         &ord,
         &UndoArgs {
-            op: None,
-            selective: false,
             run: Some(run_hex),
-            revision: None,
-            parent: None,
             yes: true,
-            force: false,
-            dry_run: false,
-            patch: false,
-            stat: false,
-            paths: Vec::new(),
-            exclude: Vec::new(),
+            ..UndoArgs::default()
         },
     );
     assert_eq!(

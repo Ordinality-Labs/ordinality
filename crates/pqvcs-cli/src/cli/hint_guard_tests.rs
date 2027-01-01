@@ -469,6 +469,13 @@ fn all_representative_cli_errors() -> Vec<(&'static str, CliError)> {
             },
         ),
         (
+            "PathNotChangedByOperation",
+            CliError::PathNotChangedByOperation {
+                path: b"file.txt".to_vec(),
+                op: "abcd1234".to_owned(),
+            },
+        ),
+        (
             "UndoRevisionExistingConflict",
             CliError::UndoRevisionExistingConflict {
                 path: "src/lib.rs".to_owned(),
