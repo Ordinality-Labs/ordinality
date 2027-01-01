@@ -165,7 +165,7 @@ fn aliased_nested_repositories_are_protected_across_serial_parallel_and_verify()
     // Scan verification must also treat directories with aliased markers as
     // nested repositories and return Ok(false) (fall back to full scan).
     assert!(
-        !verify_wc_matches_state(&f.repo, &saved_state, &GitWcRules::default()).unwrap(),
+        !verify_wc_matches_state(&f.repo, &saved_state, &verify_rules()).unwrap(),
         "verify_wc_matches_state must return Ok(false) when aliased nested repo markers exist"
     );
 }
@@ -264,13 +264,24 @@ fn is_skipped_metadata_entry_handles_case_folding_and_aliases() {
     }
 }
 
+/// `GitWcRules` for `verify_wc_matches_state` tests that exercise the directory
+/// walk on all platforms. `GitWcRules::default()` sets `symlinks_as_files` to
+/// `cfg!(windows)`, which causes `verify_wc_matches_state` to conservatively
+/// return `Ok(false)` before walking the working copy on Windows.
+fn verify_rules() -> GitWcRules {
+    GitWcRules {
+        symlinks_as_files: false,
+        ..GitWcRules::default()
+    }
+}
+
 fn fresh_saved_state(f: &Fixture) -> WcState {
     let mut saved_state = WcState::load(&f.repo).unwrap();
     // Advance written_ms past the racily-clean / fingerprint settle window so
     // verify_wc_matches_state checks directory entries rather than mtime races.
     saved_state.written_ms = saved_state.written_ms.saturating_add(5_000);
     assert!(
-        verify_wc_matches_state(&f.repo, &saved_state, &GitWcRules::default()).unwrap(),
+        verify_wc_matches_state(&f.repo, &saved_state, &verify_rules()).unwrap(),
         "precondition: clean working copy must verify before introducing test entries"
     );
     saved_state
@@ -317,7 +328,7 @@ fn case_folded_root_metadata_dirs_are_skipped_when_case_insensitive() {
     }
 
     assert!(
-        verify_wc_matches_state(&f.repo, &saved_state, &GitWcRules::default()).unwrap(),
+        verify_wc_matches_state(&f.repo, &saved_state, &verify_rules()).unwrap(),
         "verify_wc_matches_state must return Ok(true) for case-folded root metadata dirs on case-insensitive volumes"
     );
 }
@@ -359,7 +370,7 @@ fn case_folded_root_metadata_dirs_warn_and_fail_verify_when_case_sensitive() {
     }
 
     assert!(
-        !verify_wc_matches_state(&f.repo, &saved_state, &GitWcRules::default()).unwrap(),
+        !verify_wc_matches_state(&f.repo, &saved_state, &verify_rules()).unwrap(),
         "verify_wc_matches_state must return Ok(false) for case-folded root metadata dirs on case-sensitive volumes"
     );
 }
@@ -370,12 +381,12 @@ fn non_ascii_and_hfs_root_aliases_still_warn_and_fail_verify_when_case_insensiti
     let aliases: &[&str] = &[
         ".g\u{200C}it",
         ".g\u{0131}t",
-        "GIT~1",
+        "GIT~9",
         ".git.",
         ".git:$DATA",
     ];
     #[cfg(not(unix))]
-    let aliases: &[&str] = &[".g\u{200C}it", ".g\u{0131}t", "GIT~1"];
+    let aliases: &[&str] = &[".g\u{200C}it", ".g\u{0131}t", "GIT~9"];
 
     let mut f = setup();
     write(&f, "tracked.txt", b"hello");
@@ -407,7 +418,7 @@ fn non_ascii_and_hfs_root_aliases_still_warn_and_fail_verify_when_case_insensiti
     }
 
     assert!(
-        !verify_wc_matches_state(&f.repo, &saved_state, &GitWcRules::default()).unwrap(),
+        !verify_wc_matches_state(&f.repo, &saved_state, &verify_rules()).unwrap(),
         "verify_wc_matches_state must return Ok(false) for non-case-folding root aliases even when case_insensitive = true"
     );
 }

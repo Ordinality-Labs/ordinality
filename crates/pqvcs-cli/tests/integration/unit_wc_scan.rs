@@ -352,21 +352,21 @@ fn skips_repository_dirs_ignored_untracked_paths_and_bad_names() {
     assert!(r.warnings.is_empty(), "{:?}", r.warnings);
 }
 
-/// `GIT~1` warns on every volume; root `.Git` warns only when case-sensitive.
+/// `GIT~2` warns on every volume; root `.Git` warns only when case-sensitive.
 #[test]
 fn names_a_tree_cannot_hold_are_skipped_with_a_warning() {
     let f = setup();
     write(&f, ".Git/HEAD", b"bad name");
-    write(&f, "GIT~1/HEAD", b"bad alias");
+    write(&f, "GIT~2/HEAD", b"bad alias");
     write(&f, "ok", b"x");
     let bad = |p: &[u8]| Warning::BadName { path: p.to_vec() };
     let off = [("case_insensitive = true", "case_insensitive = false")];
     let mut f = set_config(f, &off);
-    assert_eq!(snap(&mut f).warnings, [bad(b".Git"), bad(b"GIT~1")]);
+    assert_eq!(snap(&mut f).warnings, [bad(b".Git"), bad(b"GIT~2")]);
     assert_eq!(tree(&f).keys().collect::<Vec<_>>(), ["ok"]);
     let on = [("case_insensitive = false", "case_insensitive = true")];
     let mut f = set_config(f, &on);
-    assert_eq!(snap(&mut f).warnings, [bad(b"GIT~1")]);
+    assert_eq!(snap(&mut f).warnings, [bad(b"GIT~2")]);
 }
 
 #[test]
