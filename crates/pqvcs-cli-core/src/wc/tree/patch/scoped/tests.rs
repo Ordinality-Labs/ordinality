@@ -521,3 +521,248 @@ fn scoped_flatten_enforces_budget_across_name_folding_ancestor_dag_fanout() {
     assert_eq!(budget.entries, 0);
     assert_eq!(out.len(), 64);
 }
+
+fn entry(name: &[u8], kind: EntryKind, target: &ObjectId) -> TreeEntry {
+    TreeEntry {
+        name: name.to_vec(),
+        kind,
+        target: target.clone(),
+    }
+}
+
+#[test]
+fn scoped_flatten_wide_ancestor_directory_under_name_folding() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let blob_id = put_blob(&store, b"data");
+    let outside_sub = put_tree(
+        &store,
+        vec![entry(b"never_decoded.rs", EntryKind::File, &blob_id)],
+    );
+    let leaf_dir = put_tree(
+        &store,
+        (0..32u32)
+            .map(|i| {
+                entry(
+                    format!("file_{i:03}.rs").as_bytes(),
+                    EntryKind::File,
+                    &blob_id,
+                )
+            })
+            .collect(),
+    );
+
+    let mut root_entries: Vec<TreeEntry> = (0..256u32)
+        .map(|i| {
+            entry(
+                format!("sibling_{i:04}").as_bytes(),
+                EntryKind::Directory,
+                &outside_sub,
+            )
+        })
+        .collect();
+    root_entries.push(entry(b"TargetDir", EntryKind::Directory, &leaf_dir));
+    root_entries.sort_by(|a, b| a.name.cmp(&b.name));
+    let root = put_tree(&store, root_entries);
+
+    let scope = vec![
+        b"targetdir/FILE_005.rs".to_vec(),
+        b"TARGETDIR/file_020.RS".to_vec(),
+    ];
+    let folding = NameFolding {
+        case: true,
+        normalization: Normalization::Canonical,
+    };
+
+    let counting = CountingStore::new(&store);
+    let mut cache = TreeCache::new(&counting);
+    let mut out = FlatEntries::new();
+    let mut budget = TreeBudget {
+        entries: 3,
+        path_bytes: b"TargetDir".len()
+            + b"TargetDir/file_005.rs".len()
+            + b"TargetDir/file_020.rs".len(),
+    };
+    cache
+        .flatten_entries_scoped_with_budget(
+            &root,
+            &scope,
+            folding,
+            &mut out,
+            None,
+            EmptyDirs::Keep,
+            &mut budget,
+        )
+        .unwrap();
+
+    assert_eq!((budget.entries, budget.path_bytes), (0, 0));
+    let paths: Vec<&[u8]> = out.keys().collect();
+    assert_eq!(
+        paths,
+        vec![
+            b"TargetDir/file_005.rs".as_slice(),
+            b"TargetDir/file_020.rs".as_slice(),
+        ]
+    );
+    assert_eq!(counting.get_ids().len(), 2);
+}
+
+#[test]
+fn scoped_flatten_overlapping_scopes_in_both_orders() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let blob_id = put_blob(&store, b"x");
+    let sub = put_tree(
+        &store,
+        vec![
+            entry(b"a.rs", EntryKind::File, &blob_id),
+            entry(b"b.rs", EntryKind::File, &blob_id),
+        ],
+    );
+    let root = put_tree(&store, vec![entry(b"dir", EntryKind::Directory, &sub)]);
+
+    let foldings = [
+        NameFolding::default(),
+        NameFolding {
+            case: true,
+            normalization: Normalization::None,
+        },
+        NameFolding {
+            case: true,
+            normalization: Normalization::Canonical,
+        },
+    ];
+    let scope_orders = [
+        vec![b"dir".to_vec(), b"dir/a.rs".to_vec()],
+        vec![b"dir/a.rs".to_vec(), b"dir".to_vec()],
+    ];
+
+    for folding in foldings {
+        for scope in &scope_orders {
+            let mut cache = TreeCache::new(&store);
+            let mut out = FlatEntries::new();
+            let mut budget = TreeBudget {
+                entries: 3,
+                path_bytes: b"dir".len() + b"dir/a.rs".len() + b"dir/b.rs".len(),
+            };
+            cache
+                .flatten_entries_scoped_with_budget(
+                    &root,
+                    scope,
+                    folding,
+                    &mut out,
+                    None,
+                    EmptyDirs::Keep,
+                    &mut budget,
+                )
+                .unwrap();
+            assert_eq!((budget.entries, budget.path_bytes), (0, 0));
+            let paths: Vec<&[u8]> = out.keys().collect();
+            assert_eq!(paths, vec![b"dir/a.rs".as_slice(), b"dir/b.rs".as_slice()]);
+        }
+    }
+}
+
+#[test]
+fn scoped_flatten_duplicate_and_case_colliding_scopes() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let blob_id = put_blob(&store, b"dup");
+    let src_tree = put_tree(
+        &store,
+        vec![
+            entry(b"a.rs", EntryKind::File, &blob_id),
+            entry(b"b.rs", EntryKind::File, &blob_id),
+            entry(b"c.rs", EntryKind::File, &blob_id),
+        ],
+    );
+    let root = put_tree(&store, vec![entry(b"src", EntryKind::Directory, &src_tree)]);
+
+    let scope = vec![
+        b"Src/a.rs".to_vec(),
+        b"src/A.RS".to_vec(),
+        b"SRC/b.rs".to_vec(),
+        b"src/b.rs".to_vec(),
+    ];
+    let folding = NameFolding {
+        case: true,
+        normalization: Normalization::None,
+    };
+
+    let mut cache = TreeCache::new(&store);
+    let mut out = FlatEntries::new();
+    let mut budget = TreeBudget {
+        entries: 3,
+        path_bytes: b"src".len() + b"src/a.rs".len() + b"src/b.rs".len(),
+    };
+    cache
+        .flatten_entries_scoped_with_budget(
+            &root,
+            &scope,
+            folding,
+            &mut out,
+            None,
+            EmptyDirs::Keep,
+            &mut budget,
+        )
+        .unwrap();
+
+    assert_eq!((budget.entries, budget.path_bytes), (0, 0));
+    let paths: Vec<&[u8]> = out.keys().collect();
+    assert_eq!(paths, vec![b"src/a.rs".as_slice(), b"src/b.rs".as_slice()]);
+}
+
+#[test]
+fn scoped_flatten_apfs_canonical_normalization() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let blob_id = put_blob(&store, b"apfs");
+    let nfd_dir = "Cafe\u{0301}".as_bytes();
+    let nfd_file = "Re\u{0301}sume\u{0301}.txt".as_bytes();
+    let nfd_other = "o\u{0308}ther".as_bytes();
+
+    let cafe_tree = put_tree(
+        &store,
+        vec![
+            entry(nfd_file, EntryKind::File, &blob_id),
+            entry(b"skip.txt", EntryKind::File, &blob_id),
+        ],
+    );
+    let other_tree = put_tree(
+        &store,
+        vec![entry(b"unused.txt", EntryKind::File, &blob_id)],
+    );
+    let mut root_entries = vec![
+        entry(nfd_dir, EntryKind::Directory, &cafe_tree),
+        entry(nfd_other, EntryKind::Directory, &other_tree),
+    ];
+    root_entries.sort_by(|a, b| a.name.cmp(&b.name));
+    let root = put_tree(&store, root_entries);
+
+    let nfc_scope = vec!["caf\u{00e9}/r\u{00e9}sum\u{00e9}.txt".as_bytes().to_vec()];
+
+    let counting = CountingStore::new(&store);
+    let mut cache = TreeCache::new(&counting);
+    let mut out = FlatEntries::new();
+    let apfs = NameFolding {
+        case: true,
+        normalization: Normalization::Canonical,
+    };
+    cache
+        .flatten_entries_scoped(&root, &nfc_scope, apfs, &mut out, None, EmptyDirs::Keep)
+        .unwrap();
+
+    let mut expected_path = nfd_dir.to_vec();
+    expected_path.push(b'/');
+    expected_path.extend_from_slice(nfd_file);
+    let paths: Vec<&[u8]> = out.keys().collect();
+    assert_eq!(paths, vec![expected_path.as_slice()]);
+    assert_eq!(counting.get_ids().len(), 2);
+
+    let mut cache = TreeCache::new(&store);
+    let mut out = FlatEntries::new();
+    let ntfs = NameFolding {
+        case: true,
+        normalization: Normalization::None,
+    };
+    cache
+        .flatten_entries_scoped(&root, &nfc_scope, ntfs, &mut out, None, EmptyDirs::Keep)
+        .unwrap();
+    assert!(out.is_empty());
+}

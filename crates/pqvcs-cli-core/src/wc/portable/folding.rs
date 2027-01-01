@@ -95,6 +95,13 @@ impl NameFolding {
     /// folding, so `j\u{30c}`, `J\u{30c}` and `\u{1f0}` share a key.
     /// Names that aren't UTF-8 fold ASCII only.
     pub fn key(self, name: &[u8]) -> Vec<u8> {
+        if name.is_ascii() {
+            return if self.case {
+                name.to_ascii_uppercase()
+            } else {
+                name.to_vec()
+            };
+        }
         let Ok(s) = std::str::from_utf8(name) else {
             return if self.case {
                 name.to_ascii_uppercase()
@@ -115,6 +122,21 @@ impl NameFolding {
         }
         let folded = fold(&decomposed);
         self.normalization.decompose(&folded).into_bytes()
+    }
+
+    /// Writes [`Self::key`] for `name` into `out`, clearing any previous
+    /// contents so callers can reuse one buffer without extra heap allocations
+    /// for ASCII names.
+    pub fn key_into(self, name: &[u8], out: &mut Vec<u8>) {
+        out.clear();
+        if name.is_ascii() {
+            out.extend_from_slice(name);
+            if self.case {
+                out.make_ascii_uppercase();
+            }
+            return;
+        }
+        out.extend_from_slice(&self.key(name));
     }
 
     /// The comparison key of a `/`-separated `path`: folds each component with
