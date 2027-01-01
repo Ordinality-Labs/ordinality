@@ -335,9 +335,9 @@ export function runStatusSandboxSmoke(doc) {
   const caveats = doc.querySelectorAll('.limitations dl div[data-caveat-id]');
   const summary = doc.getElementById('status-readiness-summary');
 
-  assert.equal(probeBtns.length, 9, '/status/ must expose 9 capability probe buttons');
+  assert.equal(probeBtns.length, 10, '/status/ must expose 10 capability probe buttons');
   assert.equal(statusCatBtns.length, 4, '/status/ must expose 4 capability category filter buttons');
-  assert.equal(capabilityRows.length, 9, '/status/ must expose 9 categorized capability rows');
+  assert.equal(capabilityRows.length, 10, '/status/ must expose 10 categorized capability rows');
   assert.equal(platformBtns.length, 3, '/status/ must expose 3 platform buttons');
   assert.equal(profileBtns.length, 2, '/status/ must expose 2 signature profile buttons');
   assert.equal(caveats.length, 5, '/status/ must preserve all 5 limitation caveats');
@@ -346,15 +346,15 @@ export function runStatusSandboxSmoke(doc) {
   const companionCatBtn = statusCatBtns.find(b => b.dataset.statusCat === 'companion');
   companionCatBtn.click();
   assert.equal(companionCatBtn.getAttribute('aria-pressed'), 'true');
-  assert.equal(capabilityRows.filter(r => !r.hidden).length, 4, 'Companion tools filter must show 4 rows');
-  assert.match(statusCountEl.textContent, /Showing 4 of 9/);
+  assert.equal(capabilityRows.filter(r => !r.hidden).length, 5, 'Companion tools filter must show 5 rows');
+  assert.match(statusCountEl.textContent, /Showing 5 of 10/);
   statusCatBtns[0].click();
-  assert.equal(capabilityRows.filter(r => !r.hidden).length, 9, 'All filter must restore all 9 rows');
+  assert.equal(capabilityRows.filter(r => !r.hidden).length, 10, 'All filter must restore all 10 rows');
 
   // Verify row 5 is bound to pqvcs-sign (not ord verify)
   assert.equal(probeBtns[4].dataset.probeCmd, 'pqvcs-sign', 'Row 5 must bind to dedicated pqvcs-sign fixture');
 
-  const jsonDefaultCmds = new Set(['git-mapping', 'pqvcs-sign', 'ord-tui', 'ord-mcp', 'editors-vscode']);
+  const jsonDefaultCmds = new Set(['git-mapping', 'pqvcs-sign', 'ord-tui', 'ord-mcp', 'editors-vscode', 'editors-neovim']);
   for (const btn of probeBtns) {
     const cmdId = btn.dataset.probeCmd;
     const panel = doc.getElementById(btn.getAttribute('aria-controls'));
