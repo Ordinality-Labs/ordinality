@@ -391,6 +391,14 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_ci_scope_linux_pr",
         "test_partition_nextest_archive",
     ),
+    "scripts/check-test-target-hygiene.py": (
+        "test_check_static_workers",
+        "test_static_guardrail_parity",
+    ),
+    "scripts/check_test_target_hygiene.py": (
+        "test_check_static_workers",
+        "test_static_guardrail_parity",
+    ),
     "scripts/partition-nextest-archive.py": ("test_partition_nextest_archive",),
     "scripts/partition_nextest_archive.py": ("test_partition_nextest_archive",),
     "scripts/partition_nextest_archive_io.py": ("test_partition_nextest_archive",),

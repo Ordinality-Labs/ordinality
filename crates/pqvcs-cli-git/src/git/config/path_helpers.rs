@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use pqvcs_cli_core::CliError;
 
-use super::parse::subsection_key;
-use super::{ConfigEntry, GitConfig};
+use super::parse::{ascii_lower, parse_bool};
+use super::ConfigEntry;
 
 /// Matches `git config --show-origin` `file:` origins against the repository's
 /// local `<common_dir>/config` file.
@@ -49,43 +49,6 @@ impl<'a> LocalConfigMatcher<'a> {
         }
         false
     }
-}
-
-/// Applies `branch.<name>.remote` or `branch.<name>.merge` to `config`,
-/// recording local-origin branch names (including empty values) in
-/// `config.local_tracking_branches`. Returns `true` if `entry` was handled.
-pub(super) fn apply_branch_tracking_entry(
-    config: &mut GitConfig,
-    entry: &ConfigEntry,
-    local_matcher: Option<&mut LocalConfigMatcher<'_>>,
-) -> bool {
-    if let Some(branch) = subsection_key(&entry.key, b"branch.", b".remote") {
-        if local_matcher.is_some_and(|m| m.matches(&entry.origin)) {
-            config.local_tracking_branches.insert(branch.to_vec());
-        }
-        if entry.has_value && !entry.value.is_empty() {
-            config
-                .branch_remotes
-                .insert(branch.to_vec(), entry.value.clone());
-        } else {
-            config.branch_remotes.remove(branch);
-        }
-        return true;
-    }
-    if let Some(branch) = subsection_key(&entry.key, b"branch.", b".merge") {
-        if local_matcher.is_some_and(|m| m.matches(&entry.origin)) {
-            config.local_tracking_branches.insert(branch.to_vec());
-        }
-        if entry.has_value && !entry.value.is_empty() {
-            config
-                .branch_merges
-                .insert(branch.to_vec(), entry.value.clone());
-        } else {
-            config.branch_merges.remove(branch);
-        }
-        return true;
-    }
-    false
 }
 
 /// The default global config-data file named by git-config(1).
@@ -133,6 +96,48 @@ pub(super) fn home_dir() -> Option<PathBuf> {
         .filter(|value| !value.is_empty())
         .or_else(|| pqvcs_cli_core::env::var_os("USERPROFILE").filter(|value| !value.is_empty()))
         .map(PathBuf::from)
+}
+
+/// Whether Git skips the system-wide configuration file. An unparseable
+/// value counts as unset so the system candidates stay keyed.
+pub(super) fn system_config_disabled() -> bool {
+    pqvcs_cli_core::env::var_os("GIT_CONFIG_NOSYSTEM")
+        .and_then(|value| parse_bool(value.as_encoded_bytes()).ok())
+        .unwrap_or(false)
+}
+
+/// The system-wide configuration paths Git may read. Unix builds read
+/// `/etc/gitconfig` unless compiled for a different sysconfdir, so the
+/// install root derived from the binary covers custom prefixes; Git for
+/// Windows reads `<install>/etc/gitconfig`.
+pub(super) fn system_config_paths(exe: &Path) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    #[cfg(unix)]
+    paths.push(PathBuf::from("/etc/gitconfig"));
+    let mut root = exe.parent();
+    while let Some(dir) = root {
+        let install_component = dir.file_name().is_some_and(|name| {
+            matches!(
+                ascii_lower(name.as_encoded_bytes()).as_slice(),
+                b"bin" | b"cmd" | b"mingw64" | b"mingw32" | b"ucrt64" | b"clang64" | b"clangarm64"
+            )
+        });
+        if !install_component {
+            break;
+        }
+        root = dir.parent();
+    }
+    if let Some(dir) = root {
+        #[cfg(unix)]
+        let skip_prefix_etc = dir == Path::new("/")
+            || (dir == Path::new("/usr") && !Path::new("/usr/etc/gitconfig").exists());
+        #[cfg(not(unix))]
+        let skip_prefix_etc = false;
+        if !skip_prefix_etc {
+            paths.push(dir.join("etc").join("gitconfig"));
+        }
+    }
+    paths
 }
 
 /// Converts Git's bytes to a path. Unix paths are byte-exact; Windows paths

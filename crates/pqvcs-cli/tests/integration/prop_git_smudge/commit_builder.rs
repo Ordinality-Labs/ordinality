@@ -52,6 +52,9 @@ fn conversion_config(autocrlf: AutoCrlfSpec, eol: EolSpec) -> GitConfig {
         branch_merges: BTreeMap::new(),
         local_tracking_branches: std::collections::BTreeSet::new(),
         remote_fetches: BTreeMap::new(),
+        remote_urls: BTreeMap::new(),
+        remote_push_urls: BTreeMap::new(),
+        has_url_rewrites: false,
     }
 }
 

@@ -5,7 +5,7 @@ use super::{
     GitState, HashMap, HeadState, LazyStatusAttributes, LineEndings, ObjectId, PathChange,
     PathChangeKind, Repo, StatusReport, Style, View, WcState, MAX_EXPORT_MARKER_BYTES,
 };
-use crate::git::config::{AutoCrlf, Eol, RefStorage};
+use crate::git::config::AutoCrlf;
 use crate::ops::test_support::fixture;
 use pqvcs_cli_core::wc::state::FlatEntries;
 use pqvcs_kernel::encoding::Canonical;
@@ -16,34 +16,7 @@ use pqvcs_kernel::{object::Blob, record::op_type, store::ObjectStore};
 fn test_config(autocrlf: AutoCrlf) -> GitConfig {
     GitConfig {
         autocrlf,
-        eol: Eol::Native,
-        symlinks: true,
-        ignorecase: false,
-        normalization: pqvcs_cli_core::wc::portable::Normalization::None,
-        name: None,
-        email: None,
-        editor: None,
-        commit_template: None,
-        excludes_file: None,
-        attributes_file: None,
-        attributes_file_exists: false,
-        info_attributes_exists: false,
-        object_format: ObjectFormat::Sha1,
-        ref_storage: RefStorage::Files,
-        sparse_checkout: false,
-        worktree: None,
-        bare: false,
-        filters: std::collections::BTreeMap::new(),
-        filter_required: std::collections::BTreeSet::new(),
-        non_deterministic_filters: std::collections::BTreeSet::new(),
-        lfs_storage: None,
-        hooks_path: None,
-        partial_clone_remote: None,
-        partial_clone_filter: None,
-        branch_remotes: std::collections::BTreeMap::new(),
-        branch_merges: std::collections::BTreeMap::new(),
-        local_tracking_branches: std::collections::BTreeSet::new(),
-        remote_fetches: std::collections::BTreeMap::new(),
+        ..GitConfig::default()
     }
 }
 

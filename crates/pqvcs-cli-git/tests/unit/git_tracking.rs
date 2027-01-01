@@ -293,8 +293,8 @@ fn git_config_records_and_caches_local_tracking_branches_matching_git_local() {
         config: cfg,
     };
     let rendered = config::render_cache(&cache);
-    assert!(rendered.starts_with("format = 12\n"));
-    let parsed = config::parse_cache(rendered.as_bytes()).expect("parse format 12 cache");
+    assert!(rendered.starts_with("format = 13\n"));
+    let parsed = config::parse_cache(rendered.as_bytes()).expect("parse format 13 cache");
     assert_eq!(parsed.config.local_tracking_branches, expected);
 
     let _ = fs::remove_dir_all(&root);

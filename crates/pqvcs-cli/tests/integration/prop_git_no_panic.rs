@@ -14,7 +14,7 @@ use std::thread;
 
 use pqvcs_cli::commands::status::StatusArgs;
 use pqvcs_cli::git::attributes::Attributes;
-use pqvcs_cli::git::config::{AutoCrlf, Eol, GitConfig, RefStorage};
+use pqvcs_cli::git::config::GitConfig;
 use pqvcs_cli::git::mapping;
 use pqvcs_cli::git::objects::{parse_tree, zlib::write_stored_zlib_unbuffered};
 use pqvcs_cli::ops::OpIndex;
@@ -449,35 +449,8 @@ fn target_loose_ref(seed: u64, template: &Template) {
 
 fn test_git_config() -> GitConfig {
     GitConfig {
-        autocrlf: AutoCrlf::False,
-        eol: Eol::Native,
-        symlinks: true,
-        ignorecase: false,
-        normalization: pqvcs_cli_core::wc::portable::Normalization::None,
-        name: None,
-        email: None,
-        editor: None,
-        commit_template: None,
-        excludes_file: None,
-        attributes_file: None,
-        attributes_file_exists: false,
-        info_attributes_exists: false,
         object_format: FORMAT,
-        ref_storage: RefStorage::Files,
-        sparse_checkout: false,
-        worktree: None,
-        bare: false,
-        filters: std::collections::BTreeMap::new(),
-        filter_required: std::collections::BTreeSet::new(),
-        non_deterministic_filters: std::collections::BTreeSet::new(),
-        lfs_storage: None,
-        hooks_path: None,
-        partial_clone_remote: None,
-        partial_clone_filter: None,
-        branch_remotes: std::collections::BTreeMap::new(),
-        branch_merges: std::collections::BTreeMap::new(),
-        local_tracking_branches: std::collections::BTreeSet::new(),
-        remote_fetches: std::collections::BTreeMap::new(),
+        ..GitConfig::default()
     }
 }
 fn target_attributes(seed: u64, template: &Template) {

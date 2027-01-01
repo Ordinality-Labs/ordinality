@@ -23,12 +23,14 @@ use std::time::UNIX_EPOCH;
 use pqvcs_cli_core::display::escape_ascii;
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 
-use super::{effective_ord_git, GitVersion, MINIMUM_VERSION};
+use super::{effective_ord_git, resolved_path, select_executable, GitVersion, MINIMUM_VERSION};
 use crate::git::atomic_write::{atomic_write_with_retry, WriteDurability};
 
-/// Largest user-level Git version cache file read (64 KiB).
+/// Largest user-level Git version cache file read or written (64 KiB).
 const MAX_VERSION_CACHE_BYTES: u64 = 64 * 1024;
-const CACHE_FORMAT_VERSION: &str = "1";
+/// Maximum number of recent environment entries retained in the user cache.
+const MAX_VERSION_CACHE_ENTRIES: usize = 16;
+const CACHE_FORMAT_VERSION: &str = "2";
 const CACHE_FILE_NAME: &str = "git-version-cache";
 
 /// Environment variables that determine which Git executable is selected.
@@ -67,8 +69,14 @@ impl ExecutableEnvKey {
     }
 }
 
+#[derive(Debug, Clone)]
+pub(super) struct CachedExecutable {
+    pub(super) path: PathBuf,
+    pub(super) persisted_in_user_cache: bool,
+}
+
 type VersionCache = BTreeMap<PathBuf, GitVersion>;
-type ExecutableCache = BTreeMap<ExecutableEnvKey, PathBuf>;
+type ExecutableCache = BTreeMap<ExecutableEnvKey, CachedExecutable>;
 
 /// Verified Git versions cached per resolved executable path for this process.
 static VERIFIED_VERSIONS: Mutex<VersionCache> = Mutex::new(BTreeMap::new());
@@ -90,7 +98,7 @@ pub(super) fn cache_process_version(exe: PathBuf, version: GitVersion) {
         .insert(exe, version);
 }
 
-pub(super) fn cached_selected_executable(key: &ExecutableEnvKey) -> Option<PathBuf> {
+pub(super) fn cached_selected_executable(key: &ExecutableEnvKey) -> Option<CachedExecutable> {
     SELECTED_EXECUTABLES
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -98,17 +106,98 @@ pub(super) fn cached_selected_executable(key: &ExecutableEnvKey) -> Option<PathB
         .cloned()
 }
 
-pub(super) fn cache_selected_executable_for_key(key: ExecutableEnvKey, exe: PathBuf) {
+pub(super) fn cache_selected_executable_for_key(
+    key: ExecutableEnvKey,
+    exe: PathBuf,
+    persisted_in_user_cache: bool,
+) {
     SELECTED_EXECUTABLES
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .insert(key, exe);
+        .insert(
+            key,
+            CachedExecutable {
+                path: exe,
+                persisted_in_user_cache,
+            },
+        );
+}
+
+fn mark_selected_executable_persisted(key: &ExecutableEnvKey, exe: &Path) {
+    let mut cache = SELECTED_EXECUTABLES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(entry) = cache.get_mut(key)
+        && entry.path == exe
+    {
+        entry.persisted_in_user_cache = true;
+    }
 }
 
 pub(super) fn cached_process_git(key: &ExecutableEnvKey) -> Option<(PathBuf, GitVersion)> {
-    let exe = cached_selected_executable(key)?;
-    let version = cached_process_version(&exe)?;
-    Some((exe, version))
+    let cached = cached_selected_executable(key)?;
+    let version = cached_process_version(&cached.path)?;
+    Some((cached.path, version))
+}
+
+/// Seeds the in-process selected-executable cache for the current environment
+/// selection key when warm `config-cache` validation confirms `exe`.
+pub(crate) fn cache_selected_executable(exe: PathBuf) {
+    cache_selected_executable_for_key(ExecutableEnvKey::current(), exe, true);
+}
+
+/// Records a verified `(env, exe, version)` mapping in the user-level version
+/// cache on a best-effort basis without spawning `git version`.
+pub(crate) fn store_verified_executable_best_effort(exe: &Path, version: GitVersion) {
+    let key = ExecutableEnvKey::current();
+    store_best_effort(&key, exe, version);
+}
+
+/// The Git executable the next lookup would use, resolved like [`super::Git::find`]
+/// resolves it, without starting the executable. Positive results are cached
+/// per environment selection key for this process.
+#[doc(hidden)]
+pub fn selected_executable() -> Option<PathBuf> {
+    let key = ExecutableEnvKey::current();
+    selected_executable_for_key(&key)
+}
+
+/// Like [`selected_executable`], also reporting whether the mapping still needs
+/// to be persisted in the user-level executable cache.
+pub(crate) fn selected_executable_with_source() -> Option<(PathBuf, bool)> {
+    let key = ExecutableEnvKey::current();
+    selected_executable_for_key_with_source(&key)
+}
+
+fn selected_executable_for_key(key: &ExecutableEnvKey) -> Option<PathBuf> {
+    selected_executable_for_key_with_source(key).map(|(exe, _)| exe)
+}
+
+fn selected_executable_for_key_with_source(key: &ExecutableEnvKey) -> Option<(PathBuf, bool)> {
+    if let Some(cached) = cached_selected_executable(key) {
+        return Some((cached.path, !cached.persisted_in_user_cache));
+    }
+    if let Some((exe, version)) = lookup_verbatim(key)
+        && cached_process_version(&exe).is_none_or(|cached| cached == version)
+    {
+        cache_process_version(exe.clone(), version);
+        cache_selected_executable_for_key(key.clone(), exe.clone(), true);
+        return Some((exe, false));
+    }
+    let resolved = select_executable().map(|path| resolved_path(&path))?;
+    cache_selected_executable_for_key(key.clone(), resolved.clone(), false);
+    Some((resolved, true))
+}
+
+pub(super) fn select_executable_for_key_without_user_cache(
+    key: &ExecutableEnvKey,
+) -> Option<PathBuf> {
+    if let Some(cached) = cached_selected_executable(key) {
+        return Some(cached.path);
+    }
+    let resolved = select_executable().map(|path| resolved_path(&path))?;
+    cache_selected_executable_for_key(key.clone(), resolved.clone(), false);
+    Some(resolved)
 }
 
 /// Clears in-process Git executable and version caches (debug/test builds only).
@@ -194,12 +283,30 @@ impl VersionCacheEntry {
     }
 }
 
+/// Whether executable resolution for `env` is independent of the current
+/// working directory and therefore safe to cache across processes.
+fn is_cacheable_env(env: &ExecutableEnvKey) -> bool {
+    if let Some(ord_git) = env.ord_git.as_deref() {
+        return Path::new(ord_git).is_absolute();
+    }
+    let Some(path) = env.path.as_deref() else {
+        return false;
+    };
+    !std::env::split_paths(path).any(|dir| !dir.as_os_str().is_empty() && !dir.is_absolute())
+}
+
 /// Validates the user-level Git version cache on a verbatim environment hit
 /// without scanning `PATH`.
 pub(super) fn lookup_verbatim(env: &ExecutableEnvKey) -> Option<(PathBuf, GitVersion)> {
+    if !is_cacheable_env(env) {
+        return None;
+    }
     let cache_path = user_version_cache_path()?;
-    let entry = read_entry(&cache_path)?;
-    if entry.version < MINIMUM_VERSION || !entry.env_matches_verbatim(env) {
+    let entries = read_entries(&cache_path)?;
+    let entry = entries
+        .into_iter()
+        .find(|entry| entry.env_matches_verbatim(env))?;
+    if entry.version < MINIMUM_VERSION {
         return None;
     }
     let current = stat_binary_key(&entry.binary.path).ok()?;
@@ -211,18 +318,20 @@ pub(super) fn lookup_verbatim(env: &ExecutableEnvKey) -> Option<(PathBuf, GitVer
 /// changed, resolving to the same binary).
 pub(super) fn lookup_for_resolved(env: &ExecutableEnvKey, exe: &Path) -> Option<GitVersion> {
     let cache_path = user_version_cache_path()?;
-    let entry = read_entry(&cache_path)?;
-    if entry.version < MINIMUM_VERSION || !entry.strict_env_matches(env) {
-        return None;
-    }
+    let entries = read_entries(&cache_path)?;
     let current = stat_binary_key(exe).ok()?;
-    (current == entry.binary).then_some(entry.version)
+    entries.into_iter().find_map(|entry| {
+        (entry.version >= MINIMUM_VERSION
+            && entry.strict_env_matches(env)
+            && current == entry.binary)
+            .then_some(entry.version)
+    })
 }
 
 /// Best-effort atomic write of the verified Git executable metadata and version
 /// to the user-level cache. Never returns an error or follows symlinks.
 pub(super) fn store_best_effort(env: &ExecutableEnvKey, exe: &Path, version: GitVersion) {
-    if version < MINIMUM_VERSION {
+    if version < MINIMUM_VERSION || !is_cacheable_env(env) {
         return;
     }
     let Some(cache_path) = user_version_cache_path() else {
@@ -234,7 +343,7 @@ pub(super) fn store_best_effort(env: &ExecutableEnvKey, exe: &Path, version: Git
     let Ok(binary) = stat_binary_key(exe) else {
         return;
     };
-    let entry = VersionCacheEntry {
+    let new_entry = VersionCacheEntry {
         version,
         binary,
         ord_git: env.ord_git_bytes().map(ToOwned::to_owned),
@@ -242,8 +351,16 @@ pub(super) fn store_best_effort(env: &ExecutableEnvKey, exe: &Path, version: Git
         pathext: env.pathext_bytes().map(ToOwned::to_owned),
         msystem: env.msystem_bytes().map(ToOwned::to_owned),
     };
-    let rendered = render_entry(&entry);
-    let _ = atomic_write_with_retry(&cache_path, rendered.as_bytes(), WriteDurability::NONE);
+    let mut entries = read_entries(&cache_path).unwrap_or_default();
+    entries.retain(|existing| !existing.env_matches_verbatim(env));
+    entries.insert(0, new_entry);
+    entries.truncate(MAX_VERSION_CACHE_ENTRIES);
+    let Some(rendered) = render_entries(&entries) else {
+        return;
+    };
+    if atomic_write_with_retry(&cache_path, rendered.as_bytes(), WriteDurability::NONE).is_ok() {
+        mark_selected_executable_persisted(env, exe);
+    }
 }
 
 fn stat_binary_key(path: &Path) -> io::Result<BinaryFileKey> {
@@ -277,16 +394,41 @@ fn stat_binary_key(path: &Path) -> io::Result<BinaryFileKey> {
     })
 }
 
-fn read_entry(path: &Path) -> Option<VersionCacheEntry> {
+fn read_entries(path: &Path) -> Option<Vec<VersionCacheEntry>> {
     let BoundedFile::Bytes(bytes) = read_bounded(path, MAX_VERSION_CACHE_BYTES).ok()? else {
         return None;
     };
-    parse_entry(&bytes)
+    parse_entries(&bytes)
 }
 
-fn render_entry(entry: &VersionCacheEntry) -> String {
+fn render_entries(entries: &[VersionCacheEntry]) -> Option<String> {
+    let limit = usize::try_from(MAX_VERSION_CACHE_BYTES).ok()?;
     let mut out = String::new();
     push_line(&mut out, "format", CACHE_FORMAT_VERSION);
+    let footer = "end = 1\n";
+    let mut written = 0usize;
+    for entry in entries.iter().take(MAX_VERSION_CACHE_ENTRIES) {
+        let block = render_entry_block(entry);
+        let next_len = out
+            .len()
+            .saturating_add(block.len())
+            .saturating_add(footer.len());
+        if next_len > limit {
+            break;
+        }
+        out.push_str(&block);
+        written = written.saturating_add(1);
+    }
+    if written == 0 {
+        return None;
+    }
+    out.push_str(footer);
+    Some(out)
+}
+
+fn render_entry_block(entry: &VersionCacheEntry) -> String {
+    let mut out = String::new();
+    push_line(&mut out, "entry", "1");
     push_line(
         &mut out,
         "version",
@@ -317,7 +459,7 @@ fn render_entry(entry: &VersionCacheEntry) -> String {
     push_line(&mut out, "path", &render_option_bytes(&entry.path));
     push_line(&mut out, "pathext", &render_option_bytes(&entry.pathext));
     push_line(&mut out, "msystem", &render_option_bytes(&entry.msystem));
-    push_line(&mut out, "end", "1");
+    push_line(&mut out, "end_entry", "1");
     out
 }
 
@@ -335,10 +477,40 @@ fn render_option_bytes(value: &Option<Vec<u8>>) -> String {
     }
 }
 
-fn parse_entry(bytes: &[u8]) -> Option<VersionCacheEntry> {
+fn parse_entries(bytes: &[u8]) -> Option<Vec<VersionCacheEntry>> {
     let text = std::str::from_utf8(bytes).ok()?;
     let body = text.strip_suffix('\n')?;
-    let mut format_ok = None;
+    let mut lines = body.split('\n');
+    let (format_key, format_value) = lines.next()?.split_once(" = ")?;
+    if format_key != "format" || format_value != CACHE_FORMAT_VERSION {
+        return None;
+    }
+
+    let mut entries = Vec::new();
+    let mut saw_end = false;
+    while let Some(text_line) = lines.next() {
+        if saw_end {
+            return None;
+        }
+        let (key, value) = text_line.split_once(" = ")?;
+        match (key, value) {
+            ("entry", "1") => {
+                if entries.len() >= MAX_VERSION_CACHE_ENTRIES {
+                    return None;
+                }
+                entries.push(parse_entry_block(&mut lines)?);
+            }
+            ("end", "1") => saw_end = true,
+            _ => return None,
+        }
+    }
+    if !saw_end || entries.is_empty() {
+        return None;
+    }
+    Some(entries)
+}
+
+fn parse_entry_block<'a>(lines: &mut impl Iterator<Item = &'a str>) -> Option<VersionCacheEntry> {
     let mut version = None;
     let mut binary_meta: Option<(PathBuf, u64, u128)> = None;
     #[cfg(unix)]
@@ -349,20 +521,11 @@ fn parse_entry(bytes: &[u8]) -> Option<VersionCacheEntry> {
     let mut path = None;
     let mut pathext = None;
     let mut msystem = None;
-    let mut saw_end = false;
+    let mut saw_end_entry = false;
 
-    for text_line in body.split('\n') {
-        if saw_end {
-            return None;
-        }
+    for text_line in lines {
         let (key, value) = text_line.split_once(" = ")?;
         match key {
-            "format" => {
-                if value != CACHE_FORMAT_VERSION {
-                    return None;
-                }
-                set_once(&mut format_ok, ())?;
-            }
             "version" => set_once(&mut version, parse_version_triplet(value)?)?,
             "binary" => set_once(&mut binary_meta, parse_binary_meta(value)?)?,
             "binary_id" => {
@@ -380,17 +543,17 @@ fn parse_entry(bytes: &[u8]) -> Option<VersionCacheEntry> {
             "path" => set_once(&mut path, parse_option_bytes(value)?)?,
             "pathext" => set_once(&mut pathext, parse_option_bytes(value)?)?,
             "msystem" => set_once(&mut msystem, parse_option_bytes(value)?)?,
-            "end" => {
+            "end_entry" => {
                 if value != "1" {
                     return None;
                 }
-                saw_end = true;
+                saw_end_entry = true;
+                break;
             }
             _ => return None,
         }
     }
-    format_ok?;
-    if !saw_end {
+    if !saw_end_entry {
         return None;
     }
     let (binary_path, size, mtime_ns) = binary_meta?;

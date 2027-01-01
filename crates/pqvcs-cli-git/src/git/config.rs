@@ -22,14 +22,14 @@ mod path_helpers;
 mod warm_cache;
 
 use self::parse::{
-    ascii_lower, filter_bool_driver, is_filter_command_key, parse_entry_bool, parse_eol,
-    parse_object_format, parse_ref_storage, subsection_key,
+    apply_remote_and_branch_entry, ascii_lower, filter_bool_driver, is_filter_command_key,
+    parse_entry_bool, parse_eol, parse_object_format, parse_ref_storage,
 };
 #[doc(hidden)]
 pub use self::parse::{parse_bool, parse_entry_autocrlf};
 use self::path_helpers::{
-    apply_branch_tracking_entry, default_config_file, expand_tilde_path, home_dir,
-    optional_config_path, path_from_bytes, LocalConfigMatcher,
+    default_config_file, expand_tilde_path, home_dir, optional_config_path, path_from_bytes,
+    system_config_disabled, system_config_paths, LocalConfigMatcher,
 };
 
 #[doc(hidden)]
@@ -144,6 +144,15 @@ pub struct GitConfig {
     /// Configured `remote.<name>.fetch` refspec lists in precedence order, keyed
     /// by case-sensitive remote name.
     pub remote_fetches: BTreeMap<Vec<u8>, Vec<Vec<u8>>>,
+    /// Configured `remote.<name>.url` values (last non-empty value wins), keyed
+    /// by case-sensitive remote name.
+    pub remote_urls: BTreeMap<Vec<u8>, Vec<u8>>,
+    /// Configured `remote.<name>.pushurl` values (last non-empty value wins),
+    /// keyed by case-sensitive remote name.
+    pub remote_push_urls: BTreeMap<Vec<u8>, Vec<u8>>,
+    /// Whether any `url.<base>.insteadOf` or `url.<base>.pushInsteadOf` entry
+    /// is present in effective Git configuration.
+    pub has_url_rewrites: bool,
 }
 
 impl GitConfig {
@@ -642,22 +651,12 @@ fn effective_config_in(
         branch_merges: BTreeMap::new(),
         local_tracking_branches: BTreeSet::new(),
         remote_fetches: BTreeMap::new(),
+        remote_urls: BTreeMap::new(),
+        remote_push_urls: BTreeMap::new(),
+        has_url_rewrites: false,
     };
     for entry in entries {
-        if apply_branch_tracking_entry(&mut config, entry, local_matcher.as_mut()) {
-            continue;
-        }
-        if let Some(remote) = subsection_key(&entry.key, b"remote.", b".fetch") {
-            if entry.has_value && !entry.value.is_empty() {
-                config
-                    .remote_fetches
-                    .entry(remote.to_vec())
-                    .or_default()
-                    .push(entry.value.clone());
-            } else {
-                // An empty `remote.<name>.fetch` entry resets the refspec list.
-                config.remote_fetches.remove(remote);
-            }
+        if apply_remote_and_branch_entry(&mut config, entry, local_matcher.as_mut()) {
             continue;
         }
         if is_filter_command_key(&entry.key) {
@@ -806,48 +805,6 @@ fn config_candidates(
         .is_some_and(|file| push_candidate(work_tree.join(file)));
     let info_attributes_exists = push_candidate(common_dir.join("info").join("attributes"));
     (candidates, attributes_file_exists, info_attributes_exists)
-}
-
-/// Whether Git skips the system-wide configuration file. An unparseable
-/// value counts as unset so the system candidates stay keyed.
-fn system_config_disabled() -> bool {
-    pqvcs_cli_core::env::var_os("GIT_CONFIG_NOSYSTEM")
-        .and_then(|value| parse_bool(value.as_encoded_bytes()).ok())
-        .unwrap_or(false)
-}
-
-/// The system-wide configuration paths Git may read. Unix builds read
-/// `/etc/gitconfig` unless compiled for a different sysconfdir, so the
-/// install root derived from the binary covers custom prefixes; Git for
-/// Windows reads `<install>/etc/gitconfig`.
-fn system_config_paths(exe: &Path) -> Vec<PathBuf> {
-    let mut paths = Vec::new();
-    #[cfg(unix)]
-    paths.push(PathBuf::from("/etc/gitconfig"));
-    let mut root = exe.parent();
-    while let Some(dir) = root {
-        let install_component = dir.file_name().is_some_and(|name| {
-            matches!(
-                ascii_lower(name.as_encoded_bytes()).as_slice(),
-                b"bin" | b"cmd" | b"mingw64" | b"mingw32" | b"ucrt64" | b"clang64" | b"clangarm64"
-            )
-        });
-        if !install_component {
-            break;
-        }
-        root = dir.parent();
-    }
-    if let Some(dir) = root {
-        #[cfg(unix)]
-        let skip_prefix_etc = dir == Path::new("/")
-            || (dir == Path::new("/usr") && !Path::new("/usr/etc/gitconfig").exists());
-        #[cfg(not(unix))]
-        let skip_prefix_etc = false;
-        if !skip_prefix_etc {
-            paths.push(dir.join("etc").join("gitconfig"));
-        }
-    }
-    paths
 }
 
 /// The file's size and modification time in nanoseconds since the Unix epoch.
