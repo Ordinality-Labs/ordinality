@@ -1,6 +1,9 @@
 const byId = id => document.getElementById(id);
-// Populated at build time by site/build.mjs from site/try-fixtures.generated.json.
-const cliFixtures = /*__TRY_CLI_FIXTURES__*/ {};
+// Populated via /assets/site-cli-fixtures.<hash>.js on /try/, /docs/, and /status/,
+// or at build time by site/build.mjs for standalone prototypes.
+const getCliFixtures = () =>
+  (typeof window !== 'undefined' && window.__ORD_CLI_FIXTURES__) ||
+  /*__TRY_CLI_FIXTURES__*/ {};
 // Populated at build time by site/build.mjs from site/workflow-proof-fixtures.generated.json.
 const workflowProofFixtures = /*__WORKFLOW_PROOF_FIXTURES__*/ {};
 
@@ -528,7 +531,7 @@ if (byId('commands')) {
 
 for (const button of document.querySelectorAll('.copy')) {
   const targetId = button.dataset.copyTarget;
-  const block = button.closest('.snippet, .fixture-card, .reference-example, .try-output-pane, .example, .step-row');
+  const block = button.closest('.snippet, .fixture-card, .probe-readout, .reference-example, .try-output-pane, .example, .step-row');
   const code = targetId ? byId(targetId) : block?.querySelector('code');
   const statusId = button.dataset.copyStatus;
   const note = statusId ? byId(statusId) : block?.querySelector('[role="status"]');

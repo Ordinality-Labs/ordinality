@@ -101,7 +101,7 @@ class CiScopeWorkflowContractsTest(
                 body = self._extract_check_workflow_job_body(workflow_text, job_name)
                 pr_clause = "(github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true')"
                 cache_gate = static_drift_refresh_cache_clause(job_name) if job_name in DRIFT_REFRESH_JOBS else "steps.target_cache.outputs.cache-hit != 'true'"
-                static_full_scope_main_clause = f"(github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && {cache_gate} && needs.scope.outputs.fault == 'true' && needs.scope.outputs.no_default == 'true') || {pr_clause}"
+                static_full_scope_guard = "needs.scope.outputs.fault == 'true' && needs.scope.outputs.no_default == 'true'" + (" && needs.scope.outputs.doctest == 'true'" if job_name == "windows_static" else "")
 
                 prep_match = re.search(
                     r"^      - name: Prepare target cache pruning\n(.*?)(?=^      - |\Z)",
@@ -130,7 +130,7 @@ class CiScopeWorkflowContractsTest(
                 assert prune_match is not None
                 self.assertIn(pr_clause, prune_match.group(1))
                 if job_name in ("linux_static", "windows_static"):
-                    self.assertIn(static_full_scope_main_clause, prune_match.group(1))
+                    self.assertIn(f"(github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && {cache_gate} && {static_full_scope_guard}) || {pr_clause}", prune_match.group(1))
                 self.assertIn("--active-units", prune_match.group(1))
                 self.assertIn("--dry-run", prune_match.group(1))
 
@@ -146,7 +146,7 @@ class CiScopeWorkflowContractsTest(
                 if job_name == "linux_static":
                     expected_save_if = f"if: (needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.linux_rust_static == 'true') && runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.aws_lc_prefix.outputs.valid == 'true' && {cache_gate}"
                 if job_name in ("linux_static", "windows_static"):
-                    expected_save_if += " && needs.scope.outputs.fault == 'true' && needs.scope.outputs.no_default == 'true'"
+                    expected_save_if += f" && {static_full_scope_guard}"
                 if job_name in ("linux_build", "windows_build", "macos_build", "windows_secondary_fault_build", "windows_secondary_no_default_build"):
                     expected_save_if += " && steps.prune_target_cache.outputs.should_save == 'true'"
                 self.assertEqual(save_if, expected_save_if)

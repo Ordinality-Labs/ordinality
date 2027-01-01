@@ -86,8 +86,14 @@ def static_drift_refresh_prepare_clause(
 ) -> str:
     """Return the main-branch Prepare target cache pruning guard for drift-refreshed jobs."""
     base = f"github.event_name == 'push' && github.ref == 'refs/heads/main' && {aws_lc_guard}"
-    if job_id in ("linux_static", "windows_static"):
+    if job_id == "linux_static":
         return f"{base} && needs.scope.outputs.fault == 'true' && needs.scope.outputs.no_default == 'true'"
+    if job_id == "windows_static":
+        return (
+            f"{base} && needs.scope.outputs.fault == 'true' "
+            "&& needs.scope.outputs.no_default == 'true' "
+            "&& needs.scope.outputs.doctest == 'true'"
+        )
     return base
 
 

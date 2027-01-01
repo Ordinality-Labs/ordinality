@@ -412,6 +412,7 @@ def run_audit(
     repo_root: Path | None = None,
     *,
     skip_build: bool = False,
+    reuse_build: bool = False,
     check_external_links: bool = False,
     external_link_timeout: float = DEFAULT_EXTERNAL_LINK_TIMEOUT,
     external_link_fetcher: Callable[[str, float], tuple[int | None, str | None]] | None = None,
@@ -441,8 +442,8 @@ def run_audit(
         checks["cli_fixtures_and_scopes"] = audit_cli_fixtures_and_scopes(site_dir)
         checks["standalone_prototypes"] = audit_standalone_prototypes(site_dir, repo_root)
         checks["proof_refusal_codes"] = audit_proof_refusal_codes(site_dir, repo_root)
-        checks["build_and_worker"] = audit_build_and_worker(site_dir)
-        checks["metadata_and_social"] = audit_metadata_and_social(site_dir)
+        checks["build_and_worker"] = audit_build_and_worker(site_dir, reuse_build=reuse_build)
+        checks["metadata_and_social"] = audit_metadata_and_social(site_dir, reuse_build=reuse_build)
     if check_external_links:
         checks["external_links"] = audit_external_links(
             site_dir,
@@ -469,6 +470,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Audit site/ parity, CSS cascade, 404, and Worker build.")
     parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON report.")
     parser.add_argument("--skip-build", action="store_true", help="Run static parity checks only and skip Node build/Worker runtime probe.")
+    parser.add_argument("--reuse-build", action="store_true", help="Reuse existing site/dist/worker.mjs and site/dist/public/ instead of rebuilding with node site/build.mjs.")
     parser.add_argument("--check-external-links", action="store_true", help="Verify every external HTTP(S) anchor rendered in site/dist/worker.mjs returns HTTP 200.")
     parser.add_argument("--external-link-timeout", type=float, default=DEFAULT_EXTERNAL_LINK_TIMEOUT, help=f"Per-request timeout in seconds for --check-external-links (default: {DEFAULT_EXTERNAL_LINK_TIMEOUT}).")
     parser.add_argument("--check-links", action="store_true", help="Probe rendered external links on /docs/, /status/, and /try/ for HTTP 2xx.")
@@ -478,6 +480,7 @@ def main(argv: list[str] | None = None) -> int:
 
     report = run_audit(
         skip_build=args.skip_build,
+        reuse_build=args.reuse_build,
         check_external_links=args.check_external_links,
         external_link_timeout=args.external_link_timeout,
         check_links=args.check_links,

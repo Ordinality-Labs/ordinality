@@ -10,6 +10,8 @@ from site_audit_links import (
     MAX_WORKER_BUNDLE_BYTES,
     _build_worker_bundle,
     _extract_status_limitations_pairs,
+    _extract_worker_manifest_keys,
+    _resolve_existing_worker_bundle,
 )
 
 
@@ -17,9 +19,13 @@ def audit_build_and_worker(
     site_dir: Path,
     *,
     max_bundle_bytes: int = MAX_WORKER_BUNDLE_BYTES,
+    reuse_build: bool = False,
 ) -> list[str]:
     errors: list[str] = []
-    worker_path, build_stdout, build_errors = _build_worker_bundle(site_dir)
+    if reuse_build:
+        worker_path, build_errors = _resolve_existing_worker_bundle(site_dir)
+    else:
+        worker_path, _, build_errors = _build_worker_bundle(site_dir)
     if build_errors or worker_path is None:
         return build_errors
 
@@ -30,14 +36,10 @@ def audit_build_and_worker(
             f"of {max_bundle_bytes} bytes"
         )
 
-    packaged_tokens = build_stdout.strip().split()
-    packaged_assets = (
-        set(packaged_tokens[1:])
-        if packaged_tokens and packaged_tokens[0] == "Packaged"
-        else set()
-    )
     public_dir = site_dir / "dist" / "public"
     worker_source = worker_path.read_text(encoding="utf-8")
+    packaged_assets, manifest_errors = _extract_worker_manifest_keys(worker_source)
+    errors.extend(manifest_errors)
     for forbidden in (
         "/workbench/tokens.css",
         "/workbench/app.js",
@@ -63,13 +65,9 @@ def audit_build_and_worker(
                 f'site/dist/public: unexpected static asset file "{forbidden}"'
             )
     for unhashed_asset in (
-        "/assets/tokens.css",
-        "/assets/control-states.css",
-        "/assets/site.css",
-        "/assets/site.js",
-        "/assets/ordinality-icon.svg",
-        "/assets/ordinality-logo.png",
-        "/assets/social.jpg",
+        "/assets/tokens.css", "/assets/control-states.css", "/assets/site.css",
+        "/assets/site.js", "/assets/site-cli-fixtures.js", "/assets/site-billing.js",
+        "/assets/ordinality-icon.svg", "/assets/ordinality-logo.png", "/assets/social.jpg",
     ):
         if unhashed_asset in packaged_assets:
             errors.append(
@@ -124,8 +122,8 @@ function resolveFingerprinted(unhashedPath) {
 
 const routeKeys = Object.keys(routes);
 const fingerprintedRouteKeys = routeKeys.filter(r => FINGERPRINTED_RE.test(r));
-if (routeKeys.length !== 43 || fingerprintedRouteKeys.length !== 30) {
-  errors.push(`routes manifest: expected 43 total routes (30 fingerprinted static), got ${routeKeys.length} total (${fingerprintedRouteKeys.length} fingerprinted)`);
+if (routeKeys.length !== 45 || fingerprintedRouteKeys.length !== 32) {
+  errors.push(`routes manifest: expected 45 total routes (32 fingerprinted static), got ${routeKeys.length} total (${fingerprintedRouteKeys.length} fingerprinted)`);
 }
 
 const EXPECTED_HSTS = 'max-age=31536000; includeSubDomains';
@@ -133,8 +131,9 @@ const EXPECTED_PERMISSIONS_POLICY = 'camera=(), microphone=(), geolocation=(), p
 const cspHashes = workerMod.cspHashes || {};
 const defaultScriptSrc = cspHashes.scriptHash ? `'self' ${cspHashes.scriptHash}` : "'self'";
 const defaultStyleSrc = cspHashes.styleHash ? `'self' ${cspHashes.styleHash}` : "'self'";
+const billingStyleSrc = (cspHashes.billingStyleHash || cspHashes.styleHash) ? `'self' ${cspHashes.billingStyleHash || cspHashes.styleHash}` : "'self'";
 const DEFAULT_CSP = `default-src 'self'; script-src ${defaultScriptSrc}; style-src ${defaultStyleSrc}; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`;
-const BILLING_CSP = `default-src 'self'; script-src ${defaultScriptSrc}; style-src ${defaultStyleSrc}; img-src 'self'; font-src 'self'; connect-src 'self' https://billing.ordinality.dev; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`;
+const BILLING_CSP = `default-src 'self'; script-src ${defaultScriptSrc}; style-src ${billingStyleSrc}; img-src 'self'; font-src 'self'; connect-src 'self' https://billing.ordinality.dev; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'`;
 const WORKBENCH_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
 
 const isWorkbenchPath = path => { const p = path.split('?', 1)[0]; return p === '/workbench' || p.startsWith('/workbench/'); };
@@ -502,13 +501,9 @@ for (const [fromPath, expectedLocation] of expectedRedirects) {
 }
 
 const expectedAssetAliases = [
-  '/assets/tokens.css',
-  '/assets/control-states.css',
-  '/assets/site.css',
-  '/assets/site.js',
-  '/assets/ordinality-icon.svg',
-  '/assets/ordinality-logo.png',
-  '/assets/social.jpg',
+  '/assets/tokens.css', '/assets/control-states.css', '/assets/site.css',
+  '/assets/site.js', '/assets/site-cli-fixtures.js', '/assets/site-billing.js',
+  '/assets/ordinality-icon.svg', '/assets/ordinality-logo.png', '/assets/social.jpg',
 ];
 for (const assetAlias of expectedAssetAliases) {
   const fpTarget = assetRedirects[assetAlias];
@@ -736,8 +731,16 @@ const siteJsPath = resolveFingerprinted('/assets/site.js');
 const siteJs = await check(siteJsPath || '/assets/site.js', 'GET');
 if (siteJs.status !== 200 || siteJs.cc !== IMMUTABLE_CC) errors.push(`GET ${siteJsPath}: expected 200 immutable, got ${siteJs.status} cc=${siteJs.cc}`);
 if (siteJs.text.includes('__TRY_CLI_FIXTURES__')) errors.push(`GET ${siteJsPath}: unexpanded __TRY_CLI_FIXTURES__ placeholder`);
+if (siteJs.text.includes('__WORKFLOW_PROOF_FIXTURES__')) errors.push(`GET ${siteJsPath}: unexpanded __WORKFLOW_PROOF_FIXTURES__ placeholder`);
 if (siteJs.text.includes('schema_version')) errors.push(`GET ${siteJsPath}: contains legacy schema_version`);
-if (!siteJs.text.includes('"ordinality.cli.v1"')) errors.push(`GET ${siteJsPath}: missing injected try-fixtures.generated.json payload`);
+if (siteJs.text.includes('"git mapping"')) errors.push(`GET ${siteJsPath}: must not inline try-fixtures.generated.json payload in global site.js`);
+for (const [alias, needle] of [['/assets/site-cli-fixtures.js', '"ordinality.cli.v1"'], ['/assets/site-billing.js', 'pricing-configurator']]) {
+  const fp = resolveFingerprinted(alias);
+  const res = await check(fp || alias, 'GET');
+  if (res.status !== 200 || res.cc !== IMMUTABLE_CC) errors.push(`GET ${fp}: expected 200 immutable, got ${res.status} cc=${res.cc}`);
+  if (res.text.includes('schema_version')) errors.push(`GET ${fp}: contains legacy schema_version`);
+  if (!res.text.includes(needle)) errors.push(`GET ${fp}: missing expected content ${needle}`);
+}
 
 const method405 = await check('/', 'POST');
 if (method405.status !== 405) errors.push(`POST /: expected 405, got ${method405.status}`);

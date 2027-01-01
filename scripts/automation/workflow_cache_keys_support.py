@@ -300,8 +300,8 @@ def assert_target_cache_encodes_aws_lc_prefix_state(
                 )
 
                 static_full_scope_guard = (
-                    "needs.scope.outputs.fault == 'true' && "
-                    "needs.scope.outputs.no_default == 'true'"
+                    "needs.scope.outputs.fault == 'true' && needs.scope.outputs.no_default == 'true'"
+                    + (" && needs.scope.outputs.doctest == 'true'" if job_id == "windows_static" else "")
                 )
                 if job_id in ("linux_static", "windows_static"):
                     test_case.assertIn(
