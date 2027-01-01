@@ -365,6 +365,71 @@ class CliDocsGuideChecksTests(unittest.TestCase):
             ed_errs = drift.check_docs_editor_links_parity(index_md, readme_md)
             self.assertTrue(any("../editors/neovim/README.md" in e for e in ed_errs), ed_errs)
 
+    def test_reverse_primary_flag_parity_for_who_and_pr_subcommands(self) -> None:
+        for cmd in ("who", "pr check", "pr create", "pr checkout"):
+            self.assertIn(cmd, drift.REVERSE_FLAG_PARITY_COMMANDS)
+        who_spec = parity.CommandFlagsSpec(
+            "who", False, {"--revision": True, "--owners": False}, {},
+            primary_longs=("--revision", "--owners"),
+        )
+        pr_check_spec = parity.CommandFlagsSpec(
+            "check", False, {"--require-owners": False}, {},
+            primary_longs=("--require-owners",),
+        )
+        pr_create_spec = parity.CommandFlagsSpec(
+            "create", False,
+            {
+                "--reviewer": True, "--auto-reviewers": False, "--assignee": True,
+                "--label": True, "--milestone": True, "--web": False,
+            },
+            {},
+            primary_longs=("--reviewer", "--auto-reviewers", "--assignee", "--label", "--milestone", "--web"),
+        )
+        pr_checkout_spec = parity.CommandFlagsSpec(
+            "checkout", False,
+            {"--workspace": True, "--isolated": False, "--force": False, "--dry-run": False},
+            {},
+            primary_longs=("--workspace", "--isolated", "--force", "--dry-run"),
+        )
+        pr_spec = parity.CommandFlagsSpec(
+            "pr", False, {},
+            {"check": pr_check_spec, "create": pr_create_spec, "checkout": pr_checkout_spec},
+        )
+        commands = {"who": who_spec, "pr": pr_spec}
+        sections = {
+            "who": ["### `ord who`", "Supports `--revision` and `--owners`."],
+            "pr": [
+                "### `ord pr <check | create | checkout>`",
+                "- `ord pr check [--require-owners]`: check.",
+                "- `ord pr create [--reviewer <U>] [--auto-reviewers] [--assignee <U>] [--label <L>] [--milestone <M>] [--web]`: create.",
+                "- `ord pr checkout <N> [--workspace <P> | --isolated] [--force] [--dry-run]`: checkout.",
+            ],
+        }
+        self.assertEqual(
+            drift.check_reverse_primary_flags(
+                sections, commands, checked_commands=("who", "pr check", "pr create", "pr checkout"),
+            ),
+            [],
+        )
+        for cmd, key_name, line_idx, flag in (
+            ("who", "who", 1, "--owners"),
+            ("pr check", "pr", 1, "--require-owners"),
+            ("pr create", "pr", 2, "--reviewer"),
+            ("pr create", "pr", 2, "--auto-reviewers"),
+            ("pr create", "pr", 2, "--assignee"),
+            ("pr create", "pr", 2, "--label"),
+            ("pr create", "pr", 2, "--milestone"),
+            ("pr create", "pr", 2, "--web"),
+            ("pr checkout", "pr", 3, "--workspace"),
+            ("pr checkout", "pr", 3, "--isolated"),
+            ("pr checkout", "pr", 3, "--force"),
+        ):
+            with self.subTest(cmd=cmd, flag=flag):
+                mutated = {k: list(v) for k, v in sections.items()}
+                mutated[key_name][line_idx] = mutated[key_name][line_idx].replace(flag, "")
+                errs = drift.check_reverse_primary_flags(mutated, commands, checked_commands=(cmd,))
+                self.assertTrue(any(f"Primary flag `{flag}` for `ord {cmd}`" in e for e in errs), errs)
+
     def test_plan_cli_docs_scope_triggers_guide_detail_for_ord_mcp_src(self) -> None:
         scope = drift.plan_cli_docs_scope(["sidecars/ord-mcp/src/main.rs"])
         self.assertTrue(scope.check_guide_detail)

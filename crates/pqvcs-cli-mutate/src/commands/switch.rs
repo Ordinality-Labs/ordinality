@@ -596,10 +596,11 @@ fn plan_switch(
             )
         } else {
             let Some(target_rev) = view.branch(name_bytes).cloned() else {
-                return Err(CliError::Switch(format!(
-                        "branch '{}' does not exist; pass --create (-c) to create it or --detach to switch to a revision",
-                        escape(name_bytes),
-                    )));
+                return Err(CliError::entity_not_found(
+                    crate::error::EntityKind::SwitchBranch,
+                    name_bytes,
+                    view.branches().iter().map(|(k, _)| k.as_slice()),
+                ));
             };
             if !args.force {
                 refuse_branch_checked_out_elsewhere(repo, store, view, name_bytes)?;

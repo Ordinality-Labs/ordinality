@@ -88,7 +88,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord bundle` | Export, offline-verify, inspect packaged refs (`list-refs`), and atomically import self-contained signed history bundles (`.ordb`, including branches, lightweight/annotated/signed tags, `--prefix`, and `--no-tags`; see [bundle wire format](../format-spec/bundle.md)) across air-gapped repositories (`create`, `verify`, `list-refs`, `import`). |
 | `ord verify` | Verify the entire repository history and Git bridge records offline. |
 | `ord provenance` | Summarize signed human and agent provenance for a revision range (Git metadata is advisory until verified offline). |
-| `ord who` | Show this computer's device key, or who changed a path. |
+| `ord who` | Show this computer's device key, who changed a path, or declared `CODEOWNERS` offline (`--owners <PATH>`). |
 | `ord key` | Export, list, label, rotate, revoke, back up, restore, and manage local trust and team manifests for signer keys (`export`, `export-manifest`, `import`, `list`, `label`, `trust`, `untrust`, `rotate`, `revoke`, `backup`, `restore`). |
 
 ### Inspection and Git colocation
