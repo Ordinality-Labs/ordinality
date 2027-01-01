@@ -489,3 +489,26 @@ where
     }
     StoreBatchPool::global().try_map_slice_with_bytes(items, total_bytes, f)
 }
+
+/// Applies `f` mutably to every item in `items` inline when `total_bytes` is
+/// below `PARALLEL_MIN_BYTES` (or fewer than 2 items), otherwise dispatches
+/// across the shared bounded store batch worker pool with lock-free exclusive
+/// per-index access.
+///
+/// Preserves exact input order in the returned vector. If one or more items
+/// fail, returns the error for the lowest-indexed failing item deterministically.
+#[doc(hidden)]
+pub fn try_map_parallel_mut_with_bytes<T, U>(
+    items: &mut [T],
+    total_bytes: usize,
+    f: impl Fn(&mut T) -> Result<U, KernelError> + Sync,
+) -> Result<Vec<U>, KernelError>
+where
+    T: Send,
+    U: Send,
+{
+    if items.len() <= 1 || total_bytes < PARALLEL_MIN_BYTES || available_parallel_workers() <= 1 {
+        return batch_pool::run_inline_mut(items, f);
+    }
+    StoreBatchPool::global().try_map_slice_mut_with_bytes(items, total_bytes, f)
+}

@@ -487,3 +487,204 @@ fn direct_pack_custom_config_caps_in_memory_buffer_at_32_mib_and_spills_safely()
         assert_eq!(&store.get(id).unwrap(), bytes);
     }
 }
+
+#[test]
+fn direct_pack_parallel_sharded_delta_chains_are_deterministic_and_compressed() {
+    fn build_dataset() -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        for family in 0..8usize {
+            let mut state = 0x1234_5678_u64.wrapping_add(family as u64);
+            let len = 4_096 + (family % 4) * 4_096;
+            let mut base = Vec::with_capacity(len);
+            while base.len() < len {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                base.extend_from_slice(&state.to_le_bytes());
+            }
+            base.truncate(len);
+            for rev in 0..16usize {
+                let mut payload = base.clone();
+                let pos = (rev * 193) % (len - 64);
+                payload[pos..pos + 32].fill((rev as u8).wrapping_add(11));
+                out.push(encoded_blob(&payload));
+            }
+        }
+        out
+    }
+
+    let dataset = build_dataset();
+    let total_raw: u64 = dataset.iter().map(|b| b.len() as u64).sum();
+
+    let run_once = |label: &str| {
+        let dir = TestDir::new(label);
+        let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+        let batch = store.batch_with_pack_config(BatchPackConfig {
+            object_threshold: 32,
+            byte_threshold: 0,
+        });
+        let prepared: Vec<PreparedObject> = dataset
+            .iter()
+            .map(|bytes| {
+                let id = ObjectId::of_encoded(HashAlgorithm::Sha384, bytes);
+                PreparedObject::new_validated(id, bytes.clone())
+            })
+            .collect();
+        let ids = batch.put_prepared_batch(prepared).unwrap();
+        batch.finish().unwrap();
+
+        assert_eq!(count_pack_files_with_ext(&store, "pack"), 1);
+        assert_eq!(count_pack_files_with_ext(&store, "idx"), 1);
+        assert_no_temp_files(dir.path());
+        for (id, expected) in ids.iter().zip(dataset.iter()) {
+            assert_eq!(&store.get(id).unwrap(), expected);
+        }
+
+        let mut pack_bytes = Vec::new();
+        let mut idx_bytes = Vec::new();
+        for entry in fs::read_dir(store.packs_dir()).unwrap().flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) == Some("pack") {
+                pack_bytes = fs::read(&path).unwrap();
+            } else if path.extension().and_then(|s| s.to_str()) == Some("idx") {
+                idx_bytes = fs::read(&path).unwrap();
+            }
+        }
+        (pack_bytes, idx_bytes)
+    };
+
+    let (pack_a, idx_a) = run_once("direct-pack-det-a");
+    let (pack_b, idx_b) = run_once("direct-pack-det-b");
+    assert_eq!(pack_a, pack_b, "pack bytes must be deterministic");
+    assert_eq!(idx_a, idx_b, "idx bytes must be deterministic");
+    assert!(
+        (pack_a.len() as u64) < total_raw / 2,
+        "expected delta compression across sharded families: pack={} raw={}",
+        pack_a.len(),
+        total_raw
+    );
+}
+
+#[test]
+fn direct_pack_concurrent_puts_and_read_your_writes_gets() {
+    use std::sync::{Arc, Mutex};
+
+    let dir = TestDir::new("direct-pack-concurrent-rw");
+    let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+    let batch = store.batch_with_pack_config(BatchPackConfig {
+        object_threshold: 32,
+        byte_threshold: 0,
+    });
+    type WrittenEntries = Arc<Mutex<Vec<(ObjectId, Vec<u8>)>>>;
+    let written: WrittenEntries = Arc::new(Mutex::new(Vec::new()));
+
+    std::thread::scope(|scope| {
+        // Two writer threads concurrently pushing batches and incremental puts.
+        for worker in 0..2usize {
+            let batch_ref = &batch;
+            let written_ref = Arc::clone(&written);
+            scope.spawn(move || {
+                for round in 0..4usize {
+                    let mut prepared = Vec::with_capacity(48);
+                    let mut pairs = Vec::with_capacity(48);
+                    for i in 0..48usize {
+                        let payload = format!(
+                            "concurrent-w{worker}-r{round}-i{i:03}-{}",
+                            "z".repeat(2048 + (i % 4) * 512)
+                        );
+                        let bytes = encoded_blob(payload.as_bytes());
+                        let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &bytes);
+                        pairs.push((id.clone(), bytes.clone()));
+                        prepared.push(PreparedObject::new_validated(id, bytes));
+                    }
+                    batch_ref.put_prepared_batch(prepared).unwrap();
+                    written_ref.lock().unwrap().extend(pairs);
+                }
+            });
+        }
+
+        // Reader thread continuously exercising read-your-writes get/contains while encoding runs.
+        let batch_ref = &batch;
+        let written_ref = Arc::clone(&written);
+        scope.spawn(move || {
+            for _ in 0..64usize {
+                let snapshot: Vec<(ObjectId, Vec<u8>)> = {
+                    let guard = written_ref.lock().unwrap();
+                    guard.iter().rev().take(8).cloned().collect()
+                };
+                for (id, expected) in snapshot {
+                    assert!(batch_ref.contains(&id).unwrap());
+                    assert_eq!(batch_ref.get(&id).unwrap(), expected);
+                }
+                std::thread::yield_now();
+            }
+        });
+    });
+
+    let all = written.lock().unwrap().clone();
+    assert_eq!(all.len(), 2 * 4 * 48);
+    for (id, expected) in &all {
+        assert_eq!(&batch.get(id).unwrap(), expected);
+    }
+
+    batch.finish().unwrap();
+    assert_eq!(count_pack_files_with_ext(&store, "idx"), 1);
+    assert_no_temp_files(dir.path());
+    for (id, expected) in &all {
+        assert_eq!(&store.get(id).unwrap(), expected);
+    }
+}
+
+#[test]
+fn direct_pack_duplicate_ids_and_drop_cleanup() {
+    let dir = TestDir::new("direct-pack-dups-and-drop");
+    let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+    let cfg = BatchPackConfig {
+        object_threshold: 16,
+        byte_threshold: 0,
+    };
+
+    // 1. Dropped unfinished batch after parallel chunk encoding leaves zero packs or temps.
+    {
+        let aborted = store.batch_with_pack_config(cfg);
+        let prepared: Vec<PreparedObject> = (0..40usize)
+            .map(|i| {
+                let bytes =
+                    encoded_blob(format!("abort-obj-{i:03}-{}", "a".repeat(2048)).as_bytes());
+                let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &bytes);
+                PreparedObject::new_validated(id, bytes)
+            })
+            .collect();
+        aborted.put_prepared_batch(prepared).unwrap();
+        drop(aborted);
+    }
+    assert_eq!(count_pack_files_with_ext(&store, "pack"), 0);
+    assert_eq!(count_pack_files_with_ext(&store, "idx"), 0);
+    assert_no_temp_files(dir.path());
+
+    // 2. Duplicate IDs within a chunk and across put/put_batch/put_prepared_batch.
+    let batch = store.batch_with_pack_config(cfg);
+    let unique: Vec<(ObjectId, Vec<u8>)> = (0..32usize)
+        .map(|i| {
+            let bytes =
+                encoded_blob(format!("dup-family-{}-{}", i / 4, "m".repeat(4096)).as_bytes());
+            let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &bytes);
+            (id, bytes)
+        })
+        .collect();
+    let mut with_dups: Vec<PreparedObject> = Vec::new();
+    for (id, bytes) in &unique {
+        with_dups.push(PreparedObject::new_validated(id.clone(), bytes.clone()));
+    }
+    for (id, bytes) in unique.iter().take(10) {
+        with_dups.push(PreparedObject::new_validated(id.clone(), bytes.clone()));
+    }
+    batch.put_prepared_batch(with_dups).unwrap();
+    let dup_refs: Vec<&[u8]> = unique.iter().map(|(_, b)| b.as_slice()).collect();
+    batch.put_batch(&dup_refs).unwrap();
+    batch.finish().unwrap();
+
+    assert_eq!(count_pack_files_with_ext(&store, "idx"), 1);
+    assert_no_temp_files(dir.path());
+    for (id, expected) in &unique {
+        assert_eq!(&store.get(id).unwrap(), expected);
+    }
+}

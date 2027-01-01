@@ -7,7 +7,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use super::super::pack::StreamingPackWriter;
+use super::super::pack::{PayloadBytes, StreamingPackWriter};
 use super::super::pack_cache::PackIndexSnapshot;
 #[cfg(target_os = "linux")]
 pub(super) use super::batch_linux::sync_staged_file;
@@ -20,8 +20,8 @@ use super::batch_linux::{
 };
 use super::batch_pack::{
     flush_pack_pending, lookup_in_state, materialize_mem_staged, read_staged_or_store_lookup,
-    should_use_direct_pack_for_batch, stage_direct_pack_slice, try_stage_single_direct_pack,
-    BatchPackConfig, StagedLookup,
+    should_use_direct_pack_for_batch, stage_direct_pack_payloads, stage_direct_pack_slice,
+    try_stage_single_direct_pack, BatchPackConfig, StagedLookup,
 };
 use super::{check_object_len, existing_loose_object_is_valid, object_too_large, FsStore};
 use pqvcs_kernel::error::KernelError;
@@ -86,12 +86,12 @@ pub struct BatchState {
     pub(super) staged_paths: HashMap<ObjectId, PathBuf>,
     pub(super) non_preserved_loose_count: u64,
     pub(super) mem_staged_order: Vec<ObjectId>,
-    pub(super) mem_staged: HashMap<ObjectId, Arc<Vec<u8>>>,
+    pub(super) mem_staged: HashMap<ObjectId, Arc<[u8]>>,
     pub(super) mem_staged_bytes: u64,
     pub(super) pack_pending_order: Vec<ObjectId>,
-    pub(super) pack_pending: HashMap<ObjectId, Arc<Vec<u8>>>,
+    pub(super) pack_pending: HashMap<ObjectId, Arc<[u8]>>,
     pub(super) pack_pending_bytes: usize,
-    pub(super) in_flight_pack: HashMap<ObjectId, Arc<Vec<u8>>>,
+    pub(super) in_flight_pack: HashMap<ObjectId, Arc<[u8]>>,
     pub(super) promoted: bool,
     pub(super) known_dirs: HashSet<PathBuf>,
     pub(super) missing_dirs: HashSet<PathBuf>,
@@ -123,7 +123,7 @@ impl BatchState {
             || self.pack_writer.as_ref().is_some_and(|pw| pw.contains(id))
     }
 
-    pub(super) fn lookup_in_memory(&self, id: &ObjectId) -> Option<Arc<Vec<u8>>> {
+    pub(super) fn lookup_in_memory(&self, id: &ObjectId) -> Option<Arc<[u8]>> {
         self.mem_staged
             .get(id)
             .or_else(|| self.pack_pending.get(id))
@@ -156,6 +156,9 @@ impl BatchState {
 #[must_use = "call finish() to flush staged objects before the commit point"]
 pub struct FsStoreBatch<'a> {
     pub(super) store: &'a FsStore,
+    /// Serializes streaming pack chunk encoding without blocking `state` reads
+    /// or pre-flush buffering. Lock order: always acquire before `state`.
+    pub(super) pack_stream_lock: Mutex<()>,
     /// Mutex-protected staging state (test seam).
     #[doc(hidden)]
     pub state: Mutex<BatchState>,
@@ -176,6 +179,7 @@ impl<'a> FsStoreBatch<'a> {
     pub(super) fn new(store: &'a FsStore, pack_config: BatchPackConfig) -> Self {
         Self {
             store,
+            pack_stream_lock: Mutex::new(()),
             state: Mutex::new(BatchState {
                 pack_config,
                 ..BatchState::default()
@@ -513,6 +517,17 @@ impl FsStoreBatch<'_> {
             bufs.reserve(objects.len());
         }
         if should_use_direct_pack_for_batch(self, objects.len(), total_bytes) {
+            if reclaim.is_none() {
+                let mut ids = Vec::with_capacity(objects.len());
+                let mut items = Vec::with_capacity(objects.len());
+                for obj in objects {
+                    let (id, bytes) = obj.into_parts();
+                    ids.push(id.clone());
+                    items.push((id, PayloadBytes::Owned(bytes)));
+                }
+                stage_direct_pack_payloads(self, self.store, items)?;
+                return Ok(ids);
+            }
             let items: Vec<(ObjectId, &[u8])> = objects
                 .iter()
                 .map(|obj| (obj.id().clone(), obj.as_bytes()))
@@ -574,7 +589,7 @@ impl ObjectStore for FsStoreBatch<'_> {
         match lookup {
             StagedLookup::InMemory(bytes) => {
                 if bytes.starts_with(prefix) {
-                    pqvcs_kernel::store::verified(id, bytes.as_ref().clone()).map(Some)
+                    pqvcs_kernel::store::verified(id, bytes.to_vec()).map(Some)
                 } else {
                     Ok(None)
                 }

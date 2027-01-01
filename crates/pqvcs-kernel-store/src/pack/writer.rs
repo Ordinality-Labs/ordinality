@@ -8,14 +8,15 @@ use std::path::Path;
 #[cfg(debug_assertions)]
 use super::publish_hook;
 #[cfg(test)]
-use super::window::SelectedDelta;
+use super::window::size_bucket;
 use super::window::{
-    delta_shard_for_key, extract_domain_tag, size_bucket, DeltaWindow, WindowKey,
-    DELTA_SHARD_COUNT, MAX_DELTA_OBJECT_LEN, MAX_WINDOW_TOTAL_BYTES, SHARD_WINDOW_MAX_BYTES,
+    delta_shard_for_key, WindowKey, DELTA_SHARD_COUNT, MAX_WINDOW_TOTAL_BYTES,
+    SHARD_WINDOW_MAX_BYTES,
 };
+pub(crate) use super::window::{DeltaWindow, PayloadBytes};
 use super::{
     alg_to_byte, invalid_data, IndexEntry, LookupHit, PackSummary, PackVersion, COMP_OFS_DELTA_LZ4,
-    COMP_OFS_DELTA_RAW, COMP_OFS_DELTA_ZSTD, COMP_RAW, ENTRY_HEADER_LEN, HEADER_LEN, IDX_MAGIC,
+    COMP_OFS_DELTA_RAW, COMP_OFS_DELTA_ZSTD, ENTRY_HEADER_LEN, HEADER_LEN, IDX_MAGIC,
     IDX_RECORD_META_LEN, OFS_DELTA_HEADER_LEN, OFS_DELTA_LZ4_HEADER_LEN, PACK_WRITE_BUF_CAPACITY,
     TRAILER_LEN,
 };
@@ -26,7 +27,6 @@ use pqvcs_kernel::atomic_rename::{
 use pqvcs_kernel::error::KernelError;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::log::combine_prefix_crc;
-use pqvcs_kernel::store::MAX_OBJECT_LEN;
 
 /// Minimum number of unique objects required before spawning worker threads.
 const PARALLEL_PACK_MIN_OBJECTS: usize = 32;
@@ -58,27 +58,35 @@ fn default_worker_count(object_count: usize) -> usize {
 
 pub(crate) struct PreparedEntry {
     id: ObjectId,
-    raw: Vec<u8>,
+    raw: PayloadBytes,
     uncompressed_len: u32,
     compressed: Option<Vec<u8>>,
     window_key: Option<WindowKey>,
     _permit: Option<BudgetPermit>,
 }
 
+impl PreparedEntry {
+    pub(crate) fn id(&self) -> &ObjectId {
+        &self.id
+    }
+}
+
 enum EncodedPayload {
     Base {
         comp: u8,
-        payload: Vec<u8>,
+        payload: PayloadBytes,
+        entry_crc: Option<u32>,
     },
     Delta {
         base_seq: usize,
         comp: u8,
         raw_delta_len: usize,
         body: Vec<u8>,
+        body_crc: Option<u32>,
     },
 }
 
-struct EncodedEntry {
+pub(crate) struct EncodedEntry {
     seq: usize,
     id: ObjectId,
     uncompressed_len: u32,
@@ -100,167 +108,6 @@ fn write_pack_chunk(
         .checked_add(len_u64)
         .ok_or_else(|| invalid_data("pack offset overflow"))?;
     Ok(())
-}
-
-#[cfg(test)]
-fn encode_delta_payload(
-    selected: &SelectedDelta,
-    rel_offset: u64,
-) -> Result<(u8, Vec<u8>), KernelError> {
-    let raw_delta_len = u32::try_from(selected.raw_delta_len)
-        .map_err(|_| invalid_data("delta length exceeds u32"))?;
-    match selected.comp {
-        COMP_OFS_DELTA_LZ4 | COMP_OFS_DELTA_ZSTD => {
-            let comp_total = OFS_DELTA_LZ4_HEADER_LEN.saturating_add(selected.body.len());
-            let mut buf = Vec::with_capacity(comp_total);
-            buf.extend_from_slice(&rel_offset.to_be_bytes());
-            buf.extend_from_slice(&raw_delta_len.to_be_bytes());
-            buf.extend_from_slice(&selected.body);
-            Ok((selected.comp, buf))
-        }
-        COMP_OFS_DELTA_RAW => {
-            let raw_total = OFS_DELTA_HEADER_LEN.saturating_add(selected.body.len());
-            let mut buf = Vec::with_capacity(raw_total);
-            buf.extend_from_slice(&rel_offset.to_be_bytes());
-            buf.extend_from_slice(&selected.body);
-            Ok((COMP_OFS_DELTA_RAW, buf))
-        }
-        _ => Err(invalid_data("invalid selected delta compression mode").into()),
-    }
-}
-
-fn validate_raw_object(raw: &[u8]) -> Result<u32, KernelError> {
-    if u64::try_from(raw.len()).map_or(true, |n| n > MAX_OBJECT_LEN) {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "object exceeds 256 MiB").into());
-    }
-    u32::try_from(raw.len())
-        .map_err(|_| invalid_data("object length exceeds u32"))
-        .map_err(KernelError::from)
-}
-
-fn build_window_key(raw: &[u8], format: PackVersion) -> Option<WindowKey> {
-    if format.delta_codec().is_some() && raw.len() <= MAX_DELTA_OBJECT_LEN {
-        Some(WindowKey {
-            tag: extract_domain_tag(raw).to_vec(),
-            size_bucket: size_bucket(raw.len()),
-        })
-    } else {
-        None
-    }
-}
-
-fn encode_base_only(
-    seq: usize,
-    id: ObjectId,
-    raw: Vec<u8>,
-    uncompressed_len: u32,
-    compressed: Option<Vec<u8>>,
-    permit: Option<BudgetPermit>,
-    format: PackVersion,
-) -> EncodedEntry {
-    let payload = match compressed {
-        Some(c) if c.len() < raw.len() => EncodedPayload::Base {
-            comp: format.base_codec(),
-            payload: c,
-        },
-        _ => EncodedPayload::Base {
-            comp: COMP_RAW,
-            payload: raw,
-        },
-    };
-    EncodedEntry {
-        seq,
-        id,
-        uncompressed_len,
-        payload,
-        _permit: permit,
-    }
-}
-
-fn encode_with_window(
-    window: &mut DeltaWindow,
-    entry: PreparedEntry,
-    seq: usize,
-    format: PackVersion,
-) -> EncodedEntry {
-    let PreparedEntry {
-        id,
-        raw,
-        uncompressed_len,
-        compressed,
-        window_key,
-        _permit,
-        ..
-    } = entry;
-
-    let (use_compressed, base_len) = match compressed.as_deref() {
-        Some(c) if c.len() < raw.len() => (true, c.len()),
-        _ => (false, raw.len()),
-    };
-
-    let target_ref = u64::try_from(seq).unwrap_or(u64::MAX);
-    let delta_choice = match (window_key.as_ref(), format.delta_codec()) {
-        (Some(key), Some(delta_codec)) => {
-            window.find_best_delta(key, &raw, target_ref, base_len, delta_codec)
-        }
-        _ => None,
-    };
-
-    if let Some(selected) = delta_choice {
-        let header_len = match selected.comp {
-            COMP_OFS_DELTA_LZ4 | COMP_OFS_DELTA_ZSTD => OFS_DELTA_LZ4_HEADER_LEN,
-            _ => OFS_DELTA_HEADER_LEN,
-        };
-        let delta_stored_len = header_len.saturating_add(selected.body.len());
-        if delta_stored_len < base_len {
-            let base_seq = usize::try_from(selected.base_ref).unwrap_or(usize::MAX);
-            if let Some(key) = window_key {
-                window.insert(key, target_ref, selected.depth, raw);
-            }
-            return EncodedEntry {
-                seq,
-                id,
-                uncompressed_len,
-                payload: EncodedPayload::Delta {
-                    base_seq,
-                    comp: selected.comp,
-                    raw_delta_len: selected.raw_delta_len,
-                    body: selected.body,
-                },
-                _permit,
-            };
-        }
-    }
-
-    let payload = if use_compressed {
-        if let Some(key) = window_key {
-            window.insert(key, target_ref, 0, raw);
-        }
-        EncodedPayload::Base {
-            comp: format.base_codec(),
-            payload: compressed.unwrap_or_default(),
-        }
-    } else if let Some(key) = window_key {
-        let raw_for_window = raw.clone();
-        window.insert(key, target_ref, 0, raw_for_window);
-        EncodedPayload::Base {
-            comp: COMP_RAW,
-            payload: raw,
-        }
-    } else {
-        EncodedPayload::Base {
-            comp: COMP_RAW,
-            payload: raw,
-        }
-    };
-
-    EncodedEntry {
-        seq,
-        id,
-        uncompressed_len,
-        payload,
-        _permit,
-    }
 }
 
 fn new_delta_shards() -> Vec<DeltaWindow> {
@@ -349,6 +196,10 @@ impl PackEmitter {
         std::mem::take(&mut self.delta_shards)
     }
 
+    fn restore_delta_shards(&mut self, shards: Vec<DeltaWindow>) {
+        self.delta_shards = shards;
+    }
+
     fn emit(&mut self, entry: PreparedEntry) -> Result<LookupHit, KernelError> {
         let seq = self.entry_offsets.len();
         let encoded = match entry.window_key.as_ref() {
@@ -392,13 +243,24 @@ impl PackEmitter {
 
         let entry_offset = self.offset;
         let mut delta_hdr_buf = [0u8; OFS_DELTA_LZ4_HEADER_LEN];
-        let (comp, delta_hdr_len, body_storage): (u8, usize, Vec<u8>) = match payload {
-            EncodedPayload::Base { comp, payload } => (comp, 0, payload),
+        let (comp, delta_hdr_len, body_storage, precomputed_entry_crc, precomputed_body_crc): (
+            u8,
+            usize,
+            PayloadBytes,
+            Option<u32>,
+            Option<u32>,
+        ) = match payload {
+            EncodedPayload::Base {
+                comp,
+                payload,
+                entry_crc,
+            } => (comp, 0, payload, entry_crc, None),
             EncodedPayload::Delta {
                 base_seq,
                 comp,
                 raw_delta_len,
                 body,
+                body_crc,
             } => {
                 let base_offset = *self
                     .entry_offsets
@@ -418,13 +280,25 @@ impl PackEmitter {
                         if let Some(slot) = delta_hdr_buf.get_mut(8..12) {
                             slot.copy_from_slice(&raw_delta_len_u32.to_be_bytes());
                         }
-                        (comp, OFS_DELTA_LZ4_HEADER_LEN, body)
+                        (
+                            comp,
+                            OFS_DELTA_LZ4_HEADER_LEN,
+                            PayloadBytes::Owned(body),
+                            None,
+                            body_crc,
+                        )
                     }
                     COMP_OFS_DELTA_RAW => {
                         if let Some(slot) = delta_hdr_buf.get_mut(..8) {
                             slot.copy_from_slice(&rel_offset.to_be_bytes());
                         }
-                        (COMP_OFS_DELTA_RAW, OFS_DELTA_HEADER_LEN, body)
+                        (
+                            COMP_OFS_DELTA_RAW,
+                            OFS_DELTA_HEADER_LEN,
+                            PayloadBytes::Owned(body),
+                            None,
+                            body_crc,
+                        )
                     }
                     _ => return Err(invalid_data("invalid selected delta compression mode").into()),
                 }
@@ -449,11 +323,19 @@ impl PackEmitter {
         if let Some(slot) = entry_hdr.get_mut(5..9) {
             slot.copy_from_slice(&stored_len.to_be_bytes());
         }
-        let mut entry_crc = crc32c::crc32c(&entry_hdr);
-        if !delta_hdr.is_empty() {
-            entry_crc = crc32c::crc32c_append(entry_crc, delta_hdr);
-        }
-        entry_crc = crc32c::crc32c_append(entry_crc, &body_storage);
+        let entry_crc = if let Some(crc) = precomputed_entry_crc {
+            crc
+        } else {
+            let mut hdr_crc = crc32c::crc32c(&entry_hdr);
+            if !delta_hdr.is_empty() {
+                hdr_crc = crc32c::crc32c_append(hdr_crc, delta_hdr);
+            }
+            if let Some(body_crc) = precomputed_body_crc {
+                combine_prefix_crc(hdr_crc, body_crc, body_storage.len())
+            } else {
+                crc32c::crc32c_append(hdr_crc, &body_storage)
+            }
+        };
         let entry_crc_bytes = entry_crc.to_be_bytes();
 
         self.total_uncompressed = self
@@ -545,7 +427,7 @@ fn emit_inline_entry(
     let window_key = build_window_key(&raw, format);
     emitter.emit(PreparedEntry {
         id: id.clone(),
-        raw,
+        raw: PayloadBytes::Owned(raw),
         uncompressed_len,
         compressed,
         window_key,
@@ -907,6 +789,10 @@ pub fn write_v1_pack(
     write_objects_in_format(packs_dir, alg, objects, PackVersion::V1)
 }
 
+mod encode;
+#[cfg(test)]
+use encode::encode_delta_payload;
+use encode::{build_window_key, encode_base_only, encode_with_window, validate_raw_object};
 mod parallel;
 #[cfg(test)]
 use parallel::InFlightBudget;

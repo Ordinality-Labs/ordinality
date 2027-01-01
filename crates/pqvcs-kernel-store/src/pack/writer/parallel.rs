@@ -19,7 +19,9 @@ use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, PoisonError};
 
-use super::super::window::{delta_shard_for_key, DeltaWindow, WindowKey, DELTA_SHARD_COUNT};
+use super::super::window::{
+    delta_shard_for_key, DeltaWindow, PayloadBytes, WindowKey, DELTA_SHARD_COUNT,
+};
 use super::{
     build_window_key, encode_base_only, encode_with_window, validate_raw_object, EncodedEntry,
     PackBuildOutput, PackEmitter, PackVersion, PreparedEntry, MAX_IN_FLIGHT_BYTES,
@@ -149,7 +151,7 @@ impl BaseCompressedEntry {
     fn into_prepared(self) -> PreparedEntry {
         PreparedEntry {
             id: self.id,
-            raw: self.raw,
+            raw: PayloadBytes::Owned(self.raw),
             uncompressed_len: self.uncompressed_len,
             compressed: self.compressed,
             window_key: self.window_key,
@@ -267,7 +269,7 @@ where
                     let encoded = encode_base_only(
                         item.seq,
                         item.id,
-                        item.raw,
+                        PayloadBytes::Owned(item.raw),
                         item.uncompressed_len,
                         compressed,
                         Some(item.permit),

@@ -458,7 +458,7 @@ pub(super) fn run_inline<T, U>(
     }
 }
 
-fn run_inline_mut<T, U>(
+pub(super) fn run_inline_mut<T, U>(
     items: &mut [T],
     f: impl Fn(&mut T) -> Result<U, KernelError>,
 ) -> Result<Vec<U>, KernelError> {

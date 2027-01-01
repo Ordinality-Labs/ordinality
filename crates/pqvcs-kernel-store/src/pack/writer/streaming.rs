@@ -6,9 +6,7 @@
 //! - read-your-writes lookup & verification before `finish`, and
 //! - two-phase atomic publication (`.pack` durable before `.idx`).
 
-use std::collections::HashMap;
-#[cfg(target_os = "linux")]
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Seek, SeekFrom, Write};
 #[cfg(target_os = "linux")]
@@ -17,9 +15,10 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering as AtomicOrdering;
 use std::sync::Arc;
 
+use super::super::window::{delta_shard_for_key, DeltaWindow, PayloadBytes};
 use super::{
-    build_window_key, publish_index_file_with_sync, validate_raw_object, PackEmitter,
-    PreparedEntry, MAX_IN_FLIGHT_BYTES,
+    build_window_key, encode_base_only, encode_with_window, publish_index_file_with_sync,
+    validate_raw_object, EncodedEntry, PackEmitter, PreparedEntry, MAX_IN_FLIGHT_BYTES,
 };
 #[cfg(not(target_os = "linux"))]
 use crate::fs::create_dirs_durably;
@@ -36,7 +35,7 @@ use pqvcs_kernel::atomic_rename::{rename_with_retry, AtomicPublishSyncMode};
 use pqvcs_kernel::error::KernelError;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::log::combine_prefix_crc;
-use pqvcs_kernel::store::try_map_parallel_with_bytes;
+use pqvcs_kernel::store::try_map_parallel_mut_with_bytes;
 
 /// Minimum number of objects in a chunk before compressing them in parallel.
 const PARALLEL_CHUNK_MIN_OBJECTS: usize = 8;
@@ -189,8 +188,12 @@ impl StreamingPackWriter {
         self.id_to_hit.contains_key(id)
     }
 
-    /// Compresses and prepares a single object for emission.
-    pub(crate) fn prepare_single(id: ObjectId, raw: Vec<u8>) -> Result<PreparedEntry, KernelError> {
+    /// Compresses and prepares a single object for emission without copying its
+    /// underlying [`PayloadBytes`].
+    pub(crate) fn prepare_single(
+        id: ObjectId,
+        raw: PayloadBytes,
+    ) -> Result<PreparedEntry, KernelError> {
         let uncompressed_len = validate_raw_object(&raw)?;
         let format = PackVersion::V3;
         let compressed = format.compress_base(&raw).filter(|c| c.len() < raw.len());
@@ -205,35 +208,28 @@ impl StreamingPackWriter {
         })
     }
 
-    /// Compresses a bounded slice of `(ObjectId, &[u8])` items, using bounded
-    /// worker threads when the chunk is large enough.
-    pub(crate) fn prepare_slice_parallel(
-        items: &[(ObjectId, &[u8])],
+    /// Validates and base-compresses a bounded chunk of `(ObjectId, PayloadBytes)`
+    /// items on the shared store worker pool without cloning payloads.
+    pub(crate) fn prepare_payloads_parallel(
+        items: Vec<(ObjectId, PayloadBytes)>,
     ) -> Result<Vec<PreparedEntry>, KernelError> {
-        let format = PackVersion::V3;
         if items.len() < PARALLEL_CHUNK_MIN_OBJECTS {
             let mut out = Vec::with_capacity(items.len());
-            for (id, bytes) in items {
-                out.push(Self::prepare_single(id.clone(), bytes.to_vec())?);
+            for (id, raw) in items {
+                out.push(Self::prepare_single(id, raw)?);
             }
             return Ok(out);
         }
         let total_bytes: usize = items
             .iter()
             .fold(0usize, |acc, (_, b)| acc.saturating_add(b.len()));
-        try_map_parallel_with_bytes(items, total_bytes, |(id, bytes)| {
-            let raw = bytes.to_vec();
-            let uncompressed_len = validate_raw_object(&raw)?;
-            let compressed = format.compress_base(&raw).filter(|c| c.len() < raw.len());
-            let window_key = build_window_key(&raw, format);
-            Ok(PreparedEntry {
-                id: id.clone(),
-                raw,
-                uncompressed_len,
-                compressed,
-                window_key,
-                _permit: None,
-            })
+        let mut slots: Vec<Option<(ObjectId, PayloadBytes)>> =
+            items.into_iter().map(Some).collect();
+        try_map_parallel_mut_with_bytes(&mut slots, total_bytes, |slot| {
+            let Some((id, raw)) = slot.take() else {
+                return Err(invalid_data("missing payload slot during pack preparation").into());
+            };
+            Self::prepare_single(id, raw)
         })
     }
 
@@ -242,7 +238,173 @@ impl StreamingPackWriter {
         MAX_IN_FLIGHT_BYTES
     }
 
+    /// Checks out the emitter's deterministic delta shards and starting
+    /// sequence number so sharded delta encoding can execute outside the batch
+    /// state mutex.
+    pub(crate) fn checkout_delta_shards(&mut self) -> (Vec<DeltaWindow>, usize) {
+        (self.emitter.take_delta_shards(), self.emitter.entry_count())
+    }
+
+    /// Restores previously checked-out delta shards to the emitter.
+    pub(crate) fn restore_delta_shards(&mut self, shards: Vec<DeltaWindow>) {
+        self.emitter.restore_delta_shards(shards);
+    }
+
+    /// Encodes a deduplicated chunk of validated [`PreparedEntry`] items across
+    /// `delta_shards` in parallel, precomputing entry/body CRC32C on worker
+    /// threads and preserving exact caller order.
+    pub(crate) fn encode_prepared_parallel(
+        delta_shards: &mut [DeltaWindow],
+        start_seq: usize,
+        entries: Vec<PreparedEntry>,
+    ) -> Result<Vec<EncodedEntry>, KernelError> {
+        let format = PackVersion::V3;
+        let total_count = entries.len();
+        if total_count == 0 {
+            return Ok(Vec::new());
+        }
+        let shard_count = delta_shards.len();
+        if total_count <= 1 || shard_count <= 1 {
+            let mut out = Vec::with_capacity(total_count);
+            for (idx, entry) in entries.into_iter().enumerate() {
+                let seq = start_seq.saturating_add(idx);
+                let encoded = match entry.window_key.as_ref() {
+                    Some(key) if format.delta_codec().is_some() => {
+                        let shard_idx = delta_shard_for_key(key, shard_count);
+                        if let Some(window) = delta_shards.get_mut(shard_idx) {
+                            encode_with_window(window, entry, seq, format)
+                        } else {
+                            encode_base_only(
+                                seq,
+                                entry.id,
+                                entry.raw,
+                                entry.uncompressed_len,
+                                entry.compressed,
+                                entry._permit,
+                                format,
+                            )
+                        }
+                    }
+                    _ => encode_base_only(
+                        seq,
+                        entry.id,
+                        entry.raw,
+                        entry.uncompressed_len,
+                        entry.compressed,
+                        entry._permit,
+                        format,
+                    ),
+                };
+                out.push(encoded);
+            }
+            return Ok(out);
+        }
+
+        type IndexedPrepared = (usize, usize, PreparedEntry);
+        type ShardWork<'a> = (&'a mut DeltaWindow, Vec<IndexedPrepared>);
+
+        let mut shard_buckets: Vec<Vec<IndexedPrepared>> =
+            (0..shard_count).map(|_| Vec::new()).collect();
+        let mut non_delta: Vec<IndexedPrepared> = Vec::new();
+        let mut total_delta_bytes: usize = 0;
+
+        for (idx, entry) in entries.into_iter().enumerate() {
+            let seq = start_seq.saturating_add(idx);
+            if let Some(ref key) = entry.window_key
+                && format.delta_codec().is_some()
+            {
+                let shard_idx = delta_shard_for_key(key, shard_count);
+                total_delta_bytes = total_delta_bytes.saturating_add(entry.raw.len());
+                if let Some(bucket) = shard_buckets.get_mut(shard_idx) {
+                    bucket.push((idx, seq, entry));
+                } else {
+                    non_delta.push((idx, seq, entry));
+                }
+            } else {
+                non_delta.push((idx, seq, entry));
+            }
+        }
+
+        let mut shard_work: Vec<ShardWork<'_>> = delta_shards
+            .iter_mut()
+            .zip(shard_buckets)
+            .filter(|(_, bucket)| !bucket.is_empty())
+            .collect();
+
+        let encoded_shards = try_map_parallel_mut_with_bytes(
+            &mut shard_work,
+            total_delta_bytes,
+            |(window, bucket)| {
+                let mut shard_out = Vec::with_capacity(bucket.len());
+                for (idx, seq, entry) in bucket.drain(..) {
+                    shard_out.push((idx, encode_with_window(window, entry, seq, format)));
+                }
+                Ok(shard_out)
+            },
+        )?;
+
+        let mut ordered: Vec<Option<EncodedEntry>> = (0..total_count).map(|_| None).collect();
+        for shard_out in encoded_shards {
+            for (idx, encoded) in shard_out {
+                if let Some(slot) = ordered.get_mut(idx) {
+                    *slot = Some(encoded);
+                }
+            }
+        }
+        for (idx, seq, entry) in non_delta {
+            let encoded = encode_base_only(
+                seq,
+                entry.id,
+                entry.raw,
+                entry.uncompressed_len,
+                entry.compressed,
+                entry._permit,
+                format,
+            );
+            if let Some(slot) = ordered.get_mut(idx) {
+                *slot = Some(encoded);
+            }
+        }
+
+        Ok(ordered.into_iter().flatten().collect())
+    }
+
+    /// Streams an already-encoded entry into the packfile, resolving delta
+    /// offsets, combining CRC32C, updating SHA-384, and writing to disk.
+    pub(crate) fn emit_encoded(&mut self, entry: EncodedEntry) -> Result<(), KernelError> {
+        let id = entry.id.clone();
+        let hit = self.emitter.emit_encoded(entry)?;
+        self.id_to_hit.insert(id, hit);
+        Ok(())
+    }
+
+    /// Prepares, deduplicates, parallel delta-encodes, and emits a chunk of
+    /// owned payloads directly into an unshared [`StreamingPackWriter`].
+    pub(crate) fn encode_and_emit_chunk_owned(
+        &mut self,
+        items: Vec<(ObjectId, PayloadBytes)>,
+    ) -> Result<(), KernelError> {
+        let prepared = Self::prepare_payloads_parallel(items)?;
+        let mut seen = HashSet::with_capacity(prepared.len());
+        let unique: Vec<PreparedEntry> = prepared
+            .into_iter()
+            .filter(|entry| !self.contains(entry.id()) && seen.insert(entry.id().clone()))
+            .collect();
+        if unique.is_empty() {
+            return Ok(());
+        }
+        let start_seq = self.emitter.entry_count();
+        let mut shards = self.emitter.take_delta_shards();
+        let encoded_res = Self::encode_prepared_parallel(&mut shards, start_seq, unique);
+        self.emitter.restore_delta_shards(shards);
+        for entry in encoded_res? {
+            self.emit_encoded(entry)?;
+        }
+        Ok(())
+    }
+
     /// Streams an already-prepared entry into the packfile if not already present.
+    #[cfg(test)]
     pub(crate) fn emit_prepared(&mut self, entry: PreparedEntry) -> Result<(), KernelError> {
         if self.id_to_hit.contains_key(&entry.id) {
             return Ok(());

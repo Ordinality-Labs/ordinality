@@ -280,3 +280,152 @@ fn in_flight_budget_charges_raw_and_compressed_bytes_until_permit_drop() {
     assert!(acquired.load(Ordering::Acquire));
     assert_eq!(budget.in_flight(), 0);
 }
+
+#[test]
+fn streaming_parallel_sharded_encoding_matches_serial_byte_for_byte() {
+    use std::collections::HashSet;
+    use std::fs;
+    use std::sync::Arc;
+
+    use super::{PayloadBytes, StreamingPackWriter};
+    use crate::pack::{load_index, open_verified_pack, read_pack_entry_from_file};
+    use pqvcs_kernel::atomic_rename::AtomicPublishSyncMode;
+    use pqvcs_kernel::encoding::Canonical;
+    use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+    use pqvcs_kernel::object::Blob;
+
+    let alg = HashAlgorithm::Sha384;
+    let mut items: Vec<(ObjectId, Vec<u8>)> = Vec::new();
+
+    // 4 delta-similar families across different sizes (exercises all 4 shards & delta chains).
+    for family in 0..4usize {
+        let base_len = 4_096 + family * 4_096;
+        let base_payload = pseudo_random_bytes(0x7000 + family as u64, base_len);
+        for rev in 0..10usize {
+            let mut payload = base_payload.clone();
+            let edit_pos = (rev * 257) % (base_len - 128);
+            payload[edit_pos..edit_pos + 64].fill((rev as u8).wrapping_mul(17).wrapping_add(3));
+            let encoded = Blob { content: payload }.encode().unwrap();
+            let id = ObjectId::of_encoded(alg, &encoded);
+            items.push((id, encoded));
+        }
+    }
+    // Incompressible random blobs (exercises COMP_RAW Arc<[u8]> sharing into DeltaWindow).
+    for i in 0..16usize {
+        let payload = pseudo_random_bytes(0x9000 + i as u64, 6_000 + (i % 4) * 2_000);
+        let encoded = Blob { content: payload }.encode().unwrap();
+        let id = ObjectId::of_encoded(alg, &encoded);
+        items.push((id, encoded));
+    }
+    // Duplicate IDs interleaved across chunk boundaries.
+    items.push(items[0].clone());
+    items.push(items[12].clone());
+    items.push(items[25].clone());
+
+    let unique_count = items
+        .iter()
+        .map(|(id, _)| id.clone())
+        .collect::<HashSet<_>>()
+        .len();
+
+    let tmp_root =
+        std::env::temp_dir().join(format!("pqvcs-streaming-parity-{}", std::process::id()));
+    let serial_dir = tmp_root.join("serial");
+    let parallel_dir = tmp_root.join("parallel");
+    let _ = fs::remove_dir_all(&tmp_root);
+    fs::create_dir_all(&serial_dir).unwrap();
+    fs::create_dir_all(&parallel_dir).unwrap();
+
+    // 1. Serial baseline via emit_prepared.
+    #[cfg(target_os = "linux")]
+    let mut serial_writer = {
+        let mut created = HashSet::new();
+        StreamingPackWriter::new_deferred_dir_sync(serial_dir.clone(), alg, &mut created).unwrap()
+    };
+    #[cfg(not(target_os = "linux"))]
+    let mut serial_writer = StreamingPackWriter::new(serial_dir.clone(), alg).unwrap();
+    for (id, bytes) in &items {
+        let entry =
+            StreamingPackWriter::prepare_single(id.clone(), PayloadBytes::Owned(bytes.clone()))
+                .unwrap();
+        serial_writer.emit_prepared(entry).unwrap();
+    }
+    let serial_summary = serial_writer
+        .finalize_and_rename_pack(false)
+        .unwrap()
+        .expect("serial pack should be non-empty")
+        .publish_index(AtomicPublishSyncMode::None, false)
+        .unwrap();
+
+    // 2. Parallel sharded path split across two chunks (Shared Arc<[u8]> + Owned Vec<u8>).
+    #[cfg(target_os = "linux")]
+    let mut parallel_writer = {
+        let mut created = HashSet::new();
+        StreamingPackWriter::new_deferred_dir_sync(parallel_dir.clone(), alg, &mut created).unwrap()
+    };
+    #[cfg(not(target_os = "linux"))]
+    let mut parallel_writer = StreamingPackWriter::new(parallel_dir.clone(), alg).unwrap();
+    let split = items.len() / 2;
+    let chunk1: Vec<(ObjectId, PayloadBytes)> = items[..split]
+        .iter()
+        .map(|(id, bytes)| {
+            (
+                id.clone(),
+                PayloadBytes::Shared(Arc::from(bytes.as_slice())),
+            )
+        })
+        .collect();
+    let chunk2: Vec<(ObjectId, PayloadBytes)> = items[split..]
+        .iter()
+        .map(|(id, bytes)| (id.clone(), PayloadBytes::Owned(bytes.clone())))
+        .collect();
+
+    // Chunk 1 via explicit checkout/encode/restore/emit (same protocol as FsStoreBatch).
+    let prepared1 = StreamingPackWriter::prepare_payloads_parallel(chunk1).unwrap();
+    let mut seen1 = HashSet::new();
+    let unique1: Vec<_> = prepared1
+        .into_iter()
+        .filter(|e| !parallel_writer.contains(e.id()) && seen1.insert(e.id().clone()))
+        .collect();
+    let (mut shards, start_seq) = parallel_writer.checkout_delta_shards();
+    let encoded1 =
+        StreamingPackWriter::encode_prepared_parallel(&mut shards, start_seq, unique1).unwrap();
+    parallel_writer.restore_delta_shards(shards);
+    for entry in encoded1 {
+        parallel_writer.emit_encoded(entry).unwrap();
+    }
+
+    // Chunk 2 via encode_and_emit_chunk_owned (same protocol as ensure_pack_writer).
+    parallel_writer.encode_and_emit_chunk_owned(chunk2).unwrap();
+
+    let parallel_summary = parallel_writer
+        .finalize_and_rename_pack(false)
+        .unwrap()
+        .expect("parallel pack should be non-empty")
+        .publish_index(AtomicPublishSyncMode::None, false)
+        .unwrap();
+
+    assert_eq!(serial_summary.object_count, unique_count as u64);
+    assert_eq!(parallel_summary.object_count, unique_count as u64);
+    assert_eq!(
+        fs::read(&serial_summary.pack_path).unwrap(),
+        fs::read(&parallel_summary.pack_path).unwrap(),
+        "parallel sharded StreamingPackWriter must match serial pack bytes bit-for-bit"
+    );
+    assert_eq!(
+        fs::read(&serial_summary.idx_path).unwrap(),
+        fs::read(&parallel_summary.idx_path).unwrap(),
+        "parallel sharded StreamingPackWriter must match serial idx bytes bit-for-bit"
+    );
+
+    // Verify every entry decodes and passes CRC32C + hash verification.
+    let idx = load_index(&parallel_summary.idx_path).unwrap();
+    let verified = open_verified_pack(&parallel_summary.pack_path, &items[0].0).unwrap();
+    for (id, expected) in &items {
+        let hit = idx.lookup(id).unwrap().expect("indexed object");
+        let got = read_pack_entry_from_file(&verified, id, hit, None).unwrap();
+        assert_eq!(&got, expected);
+    }
+
+    let _ = fs::remove_dir_all(&tmp_root);
+}
