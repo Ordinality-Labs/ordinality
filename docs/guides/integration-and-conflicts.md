@@ -1,12 +1,12 @@
 # Revision integration and conflict resolution guide
 
-Ordinality supports conflict-preserving revision integration (`ord rebase`, `ord merge`, `ord duplicate`, `ord cherry-pick`, `ord revert`) and structured working-copy conflict inspection and resolution (`ord resolve`).
+Ordinality supports conflict-preserving revision integration (`ord rebase`, `ord merge`, `ord duplicate`, `ord cherry-pick`, `ord revert`, and `ord agent promote` into a drifted workspace) and structured working-copy conflict inspection and resolution (`ord resolve`).
 
 > **Early developer preview.** Ordinality is a local-first early developer preview with no server, no background daemon, and no multi-user landing service. File formats are drafts and not frozen, no FIPS-validated build is shipped and no CNSA 2.0 compliance claim is offered, and Git author/committer identities remain unverified claims.
 
 ## How conflict-preserving integration works
 
-Unlike workflows that halt mid-rebase or mid-merge in an unrecorded state, `ord rebase`, `ord merge`, `ord duplicate`, `ord cherry-pick`, and `ord revert` record a signed operation in the append-only operation log even when paths conflict. Any conflicting path is recorded as a first-class conflict entry in the resulting tree and materialized with 3-way conflict markers for text files (or the current side for binary files).
+Unlike workflows that halt mid-rebase or mid-merge in an unrecorded state, `ord rebase`, `ord merge`, `ord duplicate`, `ord cherry-pick`, `ord revert`, and `ord agent promote` (when 3-way merging into a drifted workspace) record a signed operation in the append-only operation log even when paths conflict. Any conflicting path is recorded as a first-class conflict entry in the resulting tree and materialized with 3-way conflict markers for text files (or the current side for binary files).
 
 Every integration command can be undone cleanly with `ord undo`.
 

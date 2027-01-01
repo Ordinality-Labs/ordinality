@@ -663,29 +663,29 @@ def check_revsets_help_paths(help_rs: Path, root: Path) -> list[str]:
 
 
 REVERSE_FLAG_PARITY_COMMANDS: tuple[str, ...] = (
-    "doctor", "merge", "agent", "rebase", "next", "prev", "edit", "push",
-    "apply", "verify", "key import", "restore", "squash", "split",
+    "doctor", "merge", "agent", "agent promote", "rebase", "next", "prev", "edit",
+    "push", "apply", "verify", "key import", "restore", "squash", "split",
 )
 
 try:
     from scripts.cli_docs_guide_checks import (
         check_agent_base_default, check_agent_exit_status_subcommands,
-        check_agent_readonly_lock_classification, check_agent_scope_violation_modes,
-        check_agent_workflows_pref_keys, check_agent_workflows_shipped_flags,
-        check_context_min_max_bytes, check_docs_editor_links_parity,
-        check_m3_git_surface_and_push_flags, check_ord_mcp_guide_parity,
-        check_ord_tui_cli_flags, extract_ord_tui_cli_flags,
-        resolve_and_check_ord_tui_cli_flags,
+        check_agent_promote_drift_merge_docs, check_agent_readonly_lock_classification,
+        check_agent_scope_violation_modes, check_agent_workflows_pref_keys,
+        check_agent_workflows_shipped_flags, check_context_min_max_bytes,
+        check_docs_editor_links_parity, check_m3_git_surface_and_push_flags,
+        check_ord_mcp_guide_parity, check_ord_tui_cli_flags,
+        extract_ord_tui_cli_flags, resolve_and_check_ord_tui_cli_flags,
     )
 except ModuleNotFoundError:
     from cli_docs_guide_checks import (  # type: ignore[import-not-found,no-redef]
         check_agent_base_default, check_agent_exit_status_subcommands,
-        check_agent_readonly_lock_classification, check_agent_scope_violation_modes,
-        check_agent_workflows_pref_keys, check_agent_workflows_shipped_flags,
-        check_context_min_max_bytes, check_docs_editor_links_parity,
-        check_m3_git_surface_and_push_flags, check_ord_mcp_guide_parity,
-        check_ord_tui_cli_flags, extract_ord_tui_cli_flags,
-        resolve_and_check_ord_tui_cli_flags,
+        check_agent_promote_drift_merge_docs, check_agent_readonly_lock_classification,
+        check_agent_scope_violation_modes, check_agent_workflows_pref_keys,
+        check_agent_workflows_shipped_flags, check_context_min_max_bytes,
+        check_docs_editor_links_parity, check_m3_git_surface_and_push_flags,
+        check_ord_mcp_guide_parity, check_ord_tui_cli_flags,
+        extract_ord_tui_cli_flags, resolve_and_check_ord_tui_cli_flags,
     )
 
 
@@ -726,10 +726,8 @@ def check_guide_detail_parity(
 ) -> list[str]:
     """Run detailed guide and built-in help parity checks against CLI Rust sources."""
     errors: list[str] = []
-    m2_readme, m3_readme = root / "docs/m2/README.md", root / "docs/m3/README.md"
-    agent_workflows_md = root / "docs/guides/agent-workflows.md"
-    prefs_rs = root / "crates/pqvcs-cli-core/src/prefs.rs"
-    agent_dir = root / "crates/pqvcs-cli-agent/src/commands/agent"
+    m2_readme, m3_readme, agent_workflows_md = root / "docs/m2/README.md", root / "docs/m3/README.md", root / "docs/guides/agent-workflows.md"
+    prefs_rs, agent_dir = root / "crates/pqvcs-cli-core/src/prefs.rs", root / "crates/pqvcs-cli-agent/src/commands/agent"
     agent_args_rs = agent_dir / "args.rs"
 
     errors.extend(check_json_exclusions_parity(root / "crates/pqvcs-cli/src/cli/metadata.rs", m2_readme, commands=commands))
@@ -746,6 +744,7 @@ def check_guide_detail_parity(
     errors.extend(check_context_min_max_bytes(root / "crates/pqvcs-cli-inspect/src/commands/context.rs", m2_readme))
     errors.extend(check_agent_base_default(agent_args_rs, m2_readme))
     errors.extend(check_agent_readonly_lock_classification(m2_readme, agent_dir / "close.rs", agent_dir / "review.rs"))
+    errors.extend(check_agent_promote_drift_merge_docs(m2_readme, agent_workflows_md))
     return errors
 
 

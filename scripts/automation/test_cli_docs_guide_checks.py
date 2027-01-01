@@ -373,6 +373,83 @@ class CliDocsGuideChecksTests(unittest.TestCase):
         self.assertFalse(scope.check_actions)
         self.assertFalse(scope.check_readme)
 
+    def test_reverse_primary_flag_parity_for_agent_promote(self) -> None:
+        self.assertIn("agent promote", drift.REVERSE_FLAG_PARITY_COMMANDS)
+        promote_spec = parity.CommandFlagsSpec(
+            "promote",
+            False,
+            {
+                "--save": False,
+                "--message": True,
+                "--discard": True,
+                "--dry-run": False,
+                "--keep-workspaces": False,
+                "--force": False,
+            },
+            {},
+            primary_longs=("--save", "--message", "--discard", "--dry-run", "--keep-workspaces", "--force"),
+        )
+        commands = {"agent": parity.CommandFlagsSpec("agent", False, {}, {"promote": promote_spec})}
+        good_line = (
+            "- `ord agent promote <Run_ID prefix> [--save] [-m | --message <text>] "
+            "[--discard <Run_ID prefix>...] [--keep-workspaces] [-n | --dry-run] [-f | --force]`: promotes a run."
+        )
+        sections = {"agent": ["### `ord agent` subcommands", good_line]}
+        self.assertEqual(
+            drift.check_reverse_primary_flags(sections, commands, checked_commands=("agent promote",)),
+            [],
+        )
+        for omitted in ("--save", "--message", "--discard", "--dry-run", "--keep-workspaces", "--force"):
+            mutated = {"agent": ["### `ord agent` subcommands", good_line.replace(omitted, "")]}
+            errs = drift.check_reverse_primary_flags(mutated, commands, checked_commands=("agent promote",))
+            self.assertTrue(
+                any(f"Primary flag `{omitted}` for `ord agent promote`" in e for e in errs),
+                f"expected missing `{omitted}` error, got: {errs}",
+            )
+
+    def test_agent_promote_drift_merge_docs_catches_omissions(self) -> None:
+        good_m2 = (
+            "### `ord agent` subcommands\n\n"
+            "- `ord agent promote <Run_ID prefix> [--save] [-f | --force]`: runs a deterministic "
+            "3-way tree merge on drift, records `pqvcs/conflict/v1` conflict entries resolvable with "
+            "`ord resolve`, refuses `--save` when conflicts remain, and bypasses merge with `--force`.\n"
+        )
+        good_workflows = (
+            "### Comparing competing runs and promoting a winner\n\n"
+            "When drifted, `ord agent promote` runs a 3-way tree merge, records conflict entries "
+            "resolvable with `ord resolve`, refuses `--save` on unresolved conflicts, and overwrites "
+            "drifted edits only when `--force` is passed.\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            m2 = root / "README.md"
+            wf = root / "agent-workflows.md"
+            m2.write_text(good_m2, encoding="utf-8")
+            wf.write_text(good_workflows, encoding="utf-8")
+            self.assertEqual(drift.check_agent_promote_drift_merge_docs(m2, wf), [])
+
+            for label, target, good_text in (
+                ("docs/m2/README.md", m2, good_m2),
+                ("docs/guides/agent-workflows.md", wf, good_workflows),
+            ):
+                for needle, expected in (
+                    ("3-way tree merge", "3-way drift merge"),
+                    ("`ord resolve`", "conflict resolution (`ord resolve`)"),
+                    ("refuses `--save`", "`--save` conflict refusal"),
+                    ("bypasses merge with `--force`", "`--force` merge bypass"),
+                    ("overwrites drifted edits only when `--force` is passed", "`--force` merge bypass"),
+                ):
+                    if needle not in good_text:
+                        continue
+                    m2.write_text(good_m2, encoding="utf-8")
+                    wf.write_text(good_workflows, encoding="utf-8")
+                    target.write_text(good_text.replace(needle, ""), encoding="utf-8")
+                    errs = drift.check_agent_promote_drift_merge_docs(m2, wf)
+                    self.assertTrue(
+                        any(label in e and expected in e for e in errs),
+                        f"expected {label} error mentioning {expected}, got: {errs}",
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()
