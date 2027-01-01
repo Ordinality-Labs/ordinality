@@ -23,8 +23,7 @@ mod tests {
         ok_ord_in_process, run_ord_in_process, run_ord_in_process_with_env, GitProbeInProcessExt,
     };
     use pqvcs_cli_test_support::git::{
-        colocated_repo, colocated_with_save_repo, git, git_head_oid, git_ignorecase, git_ref_oid,
-        git_text,
+        colocated_repo, colocated_with_save_repo, git, git_head_oid, git_ref_oid, git_text,
     };
     use pqvcs_cli_test_support::OrdHarness;
 
@@ -702,7 +701,7 @@ mod tests {
     fn no_change_on_the_files_ref_store_starts_no_git_child() {
         let ord = colocated_repo("export-no-change");
         let probe = GitProbe::new(&ord);
-        let ignorecase = git_ignorecase(&ord);
+        let ignorecase = pqvcs_cli_test_support::git::git_ignorecase(&ord);
         probe.clear();
         fs::write(ord.work().join("note.txt"), "packed tip\n").unwrap();
         probe.ok_in_process(&ord, &["save", "-m", "packed tip"]);
